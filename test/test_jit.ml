@@ -918,6 +918,64 @@ let test_repl_nested_local_fn_jit () =
       "  end"; "  go(xs, 0)"; "end"; "len2([1, 2, 3])" ]
     [ "val len2 = <fn>"; "= 3" ]
 
+(* A RingBuf element whose Option is boxed at the call site (a Float, an
+   Option(Int) None) read at the JIT prompt: compiled code asks
+   `ring_buf_has` before the reader and boxes the answer from it
+   ([emit_ring_buf_read]), an extern that must resolve against the runtime
+   the JIT links, declared once per fragment.  A RingBuf is linear, so it
+   cannot be a prompt `let`: each fragment builds its own through fns of
+   earlier fragments.  Also the first test of a zero-argument prompt fn
+   called from two fragments (`none_buf`), which crashed: see the next case.
+   specs/progress/2026-12-18-ringbuf-repl-jit-untested.md *)
+let ringbuf_prompt_lines =
+  [ "fn first_of(rb : RingBuf(a)) : Option(a) do";
+    "  match ring_buf_get(rb, 0) do";
+    "    (x, r) ->";
+    "      ring_buf_drop(r)";
+    "      x";
+    "  end";
+    "end";
+    "fn pop_twice(rb : RingBuf(a)) : (Option(a), Option(a)) do";
+    "  match ring_buf_pop(rb) do";
+    "    (x, r) ->";
+    "      match ring_buf_pop(r) do";
+    "        (y, r2) ->";
+    "          ring_buf_drop(r2)";
+    "          (x, y)";
+    "      end";
+    "  end";
+    "end";
+    "fn none_buf() : RingBuf(Option(Int)) do ring_buf_push(ring_buf_make(4), None) end";
+    "first_of(ring_buf_push(ring_buf_make(4), 2.5))";
+    "pop_twice(ring_buf_push(ring_buf_make(4), 2.5))";
+    "first_of(none_buf())";
+    "pop_twice(none_buf())" ]
+
+let ringbuf_prompt_want =
+  [ "= Some(2.5)"; "= (Some(2.5), None)"; "= Some(None)"; "= (Some(None), None)" ]
+
+let test_repl_ringbuf_jit () =
+  check_jit_session ~what:"RingBuf at the prompt" ringbuf_prompt_lines ringbuf_prompt_want
+
+let test_repl_ringbuf_interp () =
+  let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" ringbuf_prompt_lines in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
+    ringbuf_prompt_want
+
+(* A zero-argument fn declared at the prompt, called from several later
+   fragments and from a fn: its call reaches the emitter as a direct call of
+   the slot's closure, whose apply wrapper releases the closure, and nothing
+   took a reference for it, so the second call ran through freed memory
+   (SIGSEGV, the REPL gone). *)
+let test_repl_zero_arg_fn_jit () =
+  check_jit_session ~what:"zero-argument prompt fn"
+    [ "fn k() : Int do 5 end"; "k()"; "k()"; "fn g() : Int do k() + k() end";
+      "g()"; "g()"; "k()" ]
+    [ "= 5"; "= 10" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2502,6 +2560,12 @@ let () =
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
         Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
           test_repl_nested_local_fn_jit;
+        Alcotest.test_case "RingBuf Float and Option elements at the prompt (JIT)" `Quick
+          test_repl_ringbuf_jit;
+        Alcotest.test_case "RingBuf Float and Option elements at the prompt (interpreter)" `Quick
+          test_repl_ringbuf_interp;
+        Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
+          test_repl_zero_arg_fn_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick

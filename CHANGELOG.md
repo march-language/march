@@ -60,6 +60,7 @@ git log is authoritative for exact commits.
 
 - A local generic `fn` called at several types is compiled once per type. The compiled program used the first call's type for every call, so `show(Meters(1))` then `show("s")` printed `Meters(<bits>)`; a body that matched on the argument read it at the wrong type.
 - A built-in interface method bound to a name (`let f = show`) and called through it compiles. It failed at link time (`use of undefined value '@show'`); `f(3)` now prints `3` compiled and with `--target js`, where JS printed `()`.
+- The JIT REPL no longer crashes when a zero-argument fn declared at the prompt is called a second time (`fn k() do 5 end`, then `k()` twice): the first call released the fn's closure.
 - Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
