@@ -7,6 +7,3 @@
 bench/http_get.march                                 # menhir-rejects: `if` without `else`
 bench/http_get_close.march                           # menhir-rejects: `if` without `else`
 test/imports/test_sibling_parse_error/test_b.march   # menhir-rejects: intentionally invalid fixture
-#
-# The compiler accepts these; the grammar lacks a construct (see the todo named):
-test/imports/glob_to_string_interp.march            # string literal inside `${...}`: specs/todos/2026-12-16-tree-sitter-string-inside-interpolation.md

@@ -59,6 +59,34 @@ mod Foo do let x = "hello" end
       value: (string))))
 
 ================================================================================
+String with interpolations holding strings
+================================================================================
+mod Foo do let x = "a ${"b"} -- not a comment ${Some("c")} \n $ ${ {n: 1}.n }" end
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_def
+    name: (module_path
+      (type_identifier))
+    (let_declaration
+      pattern: (variable_pattern
+        (variable_pattern))
+      value: (string
+        (interpolation
+          (string))
+        (interpolation
+          (constructor_expression
+            name: (type_identifier)
+            (string)))
+        (interpolation
+          (field_expression
+            object: (record_expression
+              (record_field
+                name: (identifier)
+                value: (integer)))
+            field: (identifier)))))))
+
+================================================================================
 Boolean literals
 ================================================================================
 mod Foo do let x = true end

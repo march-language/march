@@ -676,7 +676,10 @@ let jit_binding_text jit ~tc_env name =
     [tc_env] is the environment from BEFORE the declaration. *)
 let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
   match jit_ctx, decl with
-  | Some jit, March_ast.Ast.DMod _ ->
+  (* An interface or impl typed at the prompt too, as the preload registers
+     them: without it the JIT never saw a prompt `impl Show(Mine)` and
+     `show(Mine(2))` took the structural fallback. *)
+  | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
     (try March_jit.Repl_jit.register_module_decl jit ~tc_env decl
      with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
   | _ -> ()
