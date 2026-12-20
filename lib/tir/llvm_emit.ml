@@ -1908,6 +1908,27 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
           | _ -> false) ->
     Llvm_emit_data.emit_record_walk ~emit_atom ctx f r
 
+  (* march_record_get answers with the NICHE encoding (None = null, Some v = v)
+     for every payload kind but Float, which it boxes itself.  Where the call
+     site decodes the answer as a BOXED Option ([opt_boxed_at_call_site]: a
+     niche-unsafe payload such as Option('_), Unit, Option(Int)), that word is
+     re-encoded here, as for vault_get.  Absence cannot be read off the word:
+     a stored None (or any other null-encoded value) is null too, so presence
+     is asked of the runtime with record_has_key, before the read.  Without
+     this, `record_get(r, k) == Some(None)` loaded the boxed tag from address 8
+     (null + 8) and a stored None matched as an absent key. *)
+  | Tir.EApp (f, [r; k]) when Builtin_name.is Builtin_name.Record_get f.Tir.v_name
+                              && (let ret = fn_ret_tir f.Tir.v_ty in
+                                  opt_boxed_at_call_site ctx ret
+                                  && (match ret with
+                                      | Tir.TCon ("Option", [Tir.TFloat]) -> false
+                                      | _ -> true)) ->
+    let (_, has) = Llvm_emit_data.emit_record_has_key ~emit_atom ctx r k in
+    let (_, v) = Llvm_emit_data.emit_record_get ~emit_atom ctx f r k in
+    ("ptr", emit_boxed_option ctx v ~is_none:(fun () ->
+       let absent = fresh ctx "rget_absent" in
+       emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 0" absent has);
+       absent))
   | Tir.EApp (f, [r; k]) when Builtin_name.is Builtin_name.Record_get f.Tir.v_name ->
     Llvm_emit_data.emit_record_get ~emit_atom ctx f r k
 

@@ -18886,3 +18886,38 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/session_outcome_superseded.expected native_session_outcome_superseded.out)))
+
+; ── 2026-12-19: record_get's niche answer where the call site decodes a
+; boxed Option(Option(_)).  `record_get(r, k) == Some(None)` loaded the boxed
+; tag from null + 8 (SIGSEGV) once b632162 made Option(Option('_)) boxed, and
+; a stored None read back as absent.  Compiled and interpreted against ONE
+; .expected (no JS: record_* builtins have no JS implementation).
+(rule
+ (targets native_record_get_nested_option native_record_get_nested_option.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_get_nested_option.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_get_nested_option
+        native/record_get_nested_option.march)
+   (with-stdout-to native_record_get_nested_option.out
+        (system "./native_record_get_nested_option")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_get_nested_option.expected native_record_get_nested_option.out)))
+
+(rule
+ (targets interp_record_get_nested_option.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/record_get_nested_option.march))
+ (action
+  (with-stdout-to interp_record_get_nested_option.out
+    (run %{exe:../bin/main.exe} native/record_get_nested_option.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_get_nested_option.expected interp_record_get_nested_option.out)))

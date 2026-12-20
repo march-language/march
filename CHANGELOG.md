@@ -51,6 +51,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
   `\r\n` and an indented map or a `- ` list failed with "unexpected content after the

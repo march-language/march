@@ -1,0 +1,12 @@
+true
+false
+true
+false
+some(none)
+some(some(41))
+absent
+some(none)
+true
+true
+true
+false
