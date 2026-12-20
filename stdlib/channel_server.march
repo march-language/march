@@ -218,7 +218,7 @@ mod ChannelServer do
         Reply(status, payload_json, new_st) ->
           do
             let reply_m = Channel.reply_msg(join_ref, ref, topic, status, payload_json)
-            actor_cast(transport_pid, ChannelPush("reply", Channel.serialize(reply_m)))
+            let _ = send(pid_of_int(transport_pid), ChannelPush("reply", Channel.serialize(reply_m)))
             new_st
           end
         NoReply(new_st) ->
@@ -245,7 +245,8 @@ mod ChannelServer do
   fn handle_broadcast(cfg, event, payload_json) do
     match cfg do
     ChannelConfig(socket, _, _, _, _, _) ->
-      actor_cast(Channel.socket_transport_pid(socket), ChannelPush(event, payload_json))
+      let _ = send(pid_of_int(Channel.socket_transport_pid(socket)), ChannelPush(event, payload_json))
+      ()
     end
   end
 
@@ -262,7 +263,11 @@ mod ChannelServer do
     ChannelConfig(socket, _, _, _, _, _) ->
       do
         let my_pid = self()
-        if my_pid == excl_pid do () else actor_cast(Channel.socket_transport_pid(socket), ChannelPush(event, payload_json)) end
+        if my_pid == excl_pid do ()
+        else
+          let _ = send(pid_of_int(Channel.socket_transport_pid(socket)), ChannelPush(event, payload_json))
+          ()
+        end
       end
     end
   end
@@ -295,7 +300,7 @@ mod ChannelServer do
   doc """
   Process a PubSubBroadcast message inside a shard actor.
   Fans out to all subscribers, optionally excluding a pid.
-  Returns the PubSubState unchanged. Requires actor runtime (`actor_cast`).
+  Returns the PubSubState unchanged. Requires actor runtime.
 
       ChannelServer.shard_handle_broadcast(st, "room:lobby", None, "new_msg", "{}")
   """

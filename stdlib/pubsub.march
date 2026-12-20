@@ -8,7 +8,7 @@
 --   Pure layer  — PubSubState + subscribe_state/unsubscribe_state/get_subscribers.
 --                 Fully testable without the actor runtime.
 --   Runtime API — subscribe/unsubscribe/broadcast/broadcast_from.
---                 Requires the actor system (spawn, actor_cast).
+--                 Requires the actor system (spawn, send).
 --
 -- Sharding: topics are routed to a shard by hashing the topic string.
 -- topic_shard(topic, n) → 0..n-1  uses the built-in hash() for simplicity.
@@ -292,7 +292,7 @@ mod PubSub do
   doc """
   Send a broadcast message to all subscribers in `pids` except `excluded_pid`.
   When `excluded_pid` is None, all subscribers receive the message.
-  Uses actor_cast to deliver `BroadcastMsg(event, payload)` to each pid, in
+  Sends `BroadcastMsg(event, payload)` to each pid (`send(pid_of_int(pid), _)`), in
   list order; a pid listed twice receives it twice. Returns `()`.
   Requires actor runtime.
 
@@ -308,7 +308,10 @@ mod PubSub do
           None       -> false
         end
         if should_skip do ()
-        else actor_cast(pid, BroadcastMsg(event, payload)) end
+        else
+          let _ = send(pid_of_int(pid), BroadcastMsg(event, payload))
+          ()
+        end
         broadcast_to(rest, excluded_pid, event, payload)
       end
     end
@@ -327,7 +330,8 @@ mod PubSub do
       PubSub.subscribe_in_shard(ChannelServer.select_shard(shards, topic), topic, self())
   """
   fn subscribe_in_shard(shard_pid, topic, subscriber_pid) do
-    actor_cast(shard_pid, PubSubSubscribe(topic, subscriber_pid))
+    let _ = send(pid_of_int(shard_pid), PubSubSubscribe(topic, subscriber_pid))
+    ()
   end
 
   doc """
@@ -338,7 +342,8 @@ mod PubSub do
       PubSub.unsubscribe_in_shard(shard_pid, "room:lobby", self())
   """
   fn unsubscribe_in_shard(shard_pid, topic, subscriber_pid) do
-    actor_cast(shard_pid, PubSubUnsubscribe(topic, subscriber_pid))
+    let _ = send(pid_of_int(shard_pid), PubSubUnsubscribe(topic, subscriber_pid))
+    ()
   end
 
   doc """
@@ -351,7 +356,8 @@ mod PubSub do
       PubSub.broadcast_in_shard(shard_pid, "room:lobby", None, "new_msg", "{}")
   """
   fn broadcast_in_shard(shard_pid, topic, excluded_pid, event, payload) do
-    actor_cast(shard_pid, PubSubBroadcast(topic, excluded_pid, event, payload))
+    let _ = send(pid_of_int(shard_pid), PubSubBroadcast(topic, excluded_pid, event, payload))
+    ()
   end
 
 end
