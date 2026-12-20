@@ -913,7 +913,7 @@ in parallel.
 | 1 | ~~P1, P11, P3~~ (done on main); P6 backlog; P7 fragmentation test; P12 checked on the benchmark machine | B1, now (it depends on nothing here) | Clone Arena, write the `march` entry for 8080 and 8081, find out what `validate.sh` rejects |
 | 2 | P9 JSONTestSuite; P13. ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); libFuzzer target still to add (no server change) | | Phase A validation green locally; Linux benchmark machine chosen |
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
-| 4 | P2 listeners, including per-listener ALPN | B2 options | |
+| 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server; `Http2` refused until step 5) | B2 options | |
 | 5 | Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure. h2spec mostly passing | | Phase A2 if P10 allows |
 | 6 | Several jobs per connection; taking unrun requests back from a parked job | B3 WebSocket test | |
 | 7 | Flow control, the body budget, the output cap, the HTTP/2 timers | | h2load numbers on the Linux machine; `perf` pass |

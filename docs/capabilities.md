@@ -942,8 +942,8 @@ authority: `main`'s request, narrowed by `--grant` or `MARCH_GRANT` at launch,
 and by each function `needs` clause and `restrict` block it runs under; see
 [Run-time authority](#run-time-authority). UDP sockets and TLS contexts are handles opened by a
 checked open (`Udp.open`, `Tls.client_ctx`). `HttpServer.listen`, `spawn_n` and
-`bind_host` check `IO.NetListen` (on the port, a `plain_listener` port, the bind
-address) and return `Result((), CapError)` / `Result(Int, CapError)`;
+`bind_host` check `IO.NetListen` (on the port, each extra `listener` or `plain_listener`
+port, the bind address) and return `Result((), CapError)` / `Result(Int, CapError)`;
 `Udp.resolve` checks `IO.NetConnect` on its `host:port` and returns
 `Result(Result(UdpAddr, UdpError), CapError)`. `HttpClient` and `Tls.https_get`
 still return their old types, but dial through `Socket.connect`, so their

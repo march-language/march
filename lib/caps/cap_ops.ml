@@ -57,6 +57,7 @@ let table : (string * cls) list = [
   ("http_server_listen",     c ~gated:false ["HttpServer.listen"]);
   ("http_server_spawn_n",    c ~gated:false ["HttpServer.spawn_n"]);
   ("http_server_plain_listener", c ~gated:false ["HttpServer.plain_listener"]);
+  ("http_server_add_listener", c ~gated:false ["HttpServer.plain_listener"; "HttpServer.listener"]);
   ("http_server_bind_host",  c ~gated:false ["HttpServer.bind_host"]);
   ("http_server_wait",       Use);
   ("http_server_set_timeouts", Use);

@@ -11,6 +11,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* An extra listener (HttpServer.listener / plain_listener), beside the main
+ * port listen() is given.  At most MARCH_HTTP_MAX_LISTENERS; the stdlib
+ * refuses more before any is added. */
+#define MARCH_HTTP_MAX_LISTENERS 8
+typedef struct {
+    int      port;
+    int      tls;           /* 1: TLS with the server's certificate */
+    uint32_t protos;        /* ALPN list, MTS_PROTOS packing; 0 = [http/1.1] */
+    void    *pipeline;      /* its pipeline closure (owned) */
+} march_http_listener_t;
+
 typedef struct {
     int   tls;              /* 1 once tls_configure succeeded */
     int   handshake_secs;   /* TLS handshake deadline */
@@ -20,8 +31,9 @@ typedef struct {
     int   poll_secs;        /* certificate file poll interval; 0 = off */
     int   wait_for_cert;    /* bootstrap: missing files are not fatal */
     int   files;            /* the certificate came from files (pollable) */
-    int   plain_port;       /* extra plain-HTTP listener; 0 = none */
-    void *plain_pipeline;   /* its pipeline closure (owned) */
+    uint32_t main_protos;   /* the main listener's ALPN list; 0 = [http/1.1] */
+    int   nlisteners;       /* extra listeners in use */
+    march_http_listener_t listeners[MARCH_HTTP_MAX_LISTENERS];
     int64_t max_request;    /* bytes one request (headers + body) may take;
                                HttpServer.max_request_bytes, default 32 MiB */
 } march_https_config_t;
@@ -30,7 +42,7 @@ typedef struct {
  * configurable. */
 #define MARCH_HTTP_MAX_REQUEST_DEFAULT ((int64_t)32 * 1024 * 1024)
 
-extern march_https_config_t g_march_https;   /* defaults: 0,10,30,30,60,60,0,0,NULL */
+extern march_https_config_t g_march_https;   /* defaults: see march_https.c */
 
 /* kind 0 = files (a, b are paths), 1 = PEM text. Result(Int, String). */
 void   *march_http_server_tls_configure(int64_t kind, void *a, void *b,
@@ -38,7 +50,13 @@ void   *march_http_server_tls_configure(int64_t kind, void *a, void *b,
 void    march_http_server_set_timeouts(int64_t handshake_secs, int64_t header_secs,
                                        int64_t progress_secs);
 void   *march_http_server_reload_tls(int64_t kind, void *a, void *b);
+/* Add an extra listener on [port]: [tls] 1 serves TLS with the server's
+ * certificate, [protos] is its ALPN list (MTS_PROTOS packing, 0 = HTTP/1.1).
+ * plain_listener(port, pipeline) is add_listener(port, 0, 0, pipeline). */
+void    march_http_server_add_listener(int64_t port, int64_t tls, int64_t protos, void *pipeline);
 void    march_http_server_plain_listener(int64_t port, void *pipeline);
+/* Extra listeners that are TLS (0..nlisteners). */
+int     march_https_tls_listeners(void);
 /* HttpServer.max_request_bytes: n > 0 sets the per-request cap. */
 void    march_http_server_set_max_request(int64_t n);
 /* The cap both servers enforce: MARCH_HTTP_MAX_REQUEST_BYTES when set to a

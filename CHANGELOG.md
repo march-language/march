@@ -26,6 +26,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
+  one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
+  protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
+  event-loop server; `listen` refuses a port given twice, an empty list, a `Tls` port
+  without `tls`, and `Http2`, which is not served yet. The thread-pool server and the
+  interpreter refuse anything past one `plain_listener`.
+
 - `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
   backends. A program that should have settled every call can check it ends at 0.
 

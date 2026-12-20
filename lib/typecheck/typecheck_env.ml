@@ -2543,6 +2543,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("http_server_spawn_n", "use `HttpServer.spawn_n(server, n)`");
       ("http_server_wait", "use `HttpServer.wait_for(handle)`");
       ("http_server_plain_listener", "use `HttpServer.plain_listener(server, port, plugs)`");
+      ("http_server_add_listener", "use `HttpServer.listener(server, port, transport, protocols)`");
       ("http_conn_is_tls", "use `HttpServer.scheme(conn)`");
       ("http_send_early_hints", "use `HttpServer.send_early_hints(conn, headers)`");
       ("process_spawn_async", "use `Process.spawn_async(command, args)`");

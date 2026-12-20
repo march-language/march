@@ -41,43 +41,36 @@ static void make_cert(void) {
     CHECK(X509_sign(g_cert, g_key, EVP_sha256()) > 0, "X509_sign");
 }
 
-static int alpn_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
-                   const unsigned char *in, unsigned int inlen, void *arg) {
-    (void)ssl; (void)arg;
-    static const unsigned char want[] = "\x08http/1.1";
-    unsigned char *o = NULL;
-    if (SSL_select_next_proto(&o, outlen, want, sizeof want - 1, in, inlen)
-        != OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_NOACK;
-    *out = o;
-    return SSL_TLSEXT_ERR_OK;
-}
-
 static SSL_CTX *server_ctx(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     CHECK(ctx, "server SSL_CTX_new");
     CHECK(SSL_CTX_use_certificate(ctx, g_cert) == 1, "use_certificate");
     CHECK(SSL_CTX_use_PrivateKey(ctx, g_key) == 1, "use_PrivateKey");
-    SSL_CTX_set_alpn_select_cb(ctx, alpn_cb, NULL);
+    SSL_CTX_set_alpn_select_cb(ctx, mts_alpn_select_cb, NULL);   /* the runtime's */
     return ctx;
 }
 
 typedef struct { SSL *ssl; BIO *rbio, *wbio; } client_t;
 
-static client_t client_new(void) {
+/* A client offering [alpn] (wire format; NULL offers no ALPN at all). */
+static client_t client_new_alpn(const char *alpn, size_t alpn_len) {
     static SSL_CTX *cctx;
     if (!cctx) {
         cctx = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
-        static const unsigned char protos[] = "\x08http/1.1";
-        SSL_CTX_set_alpn_protos(cctx, protos, sizeof protos - 1);
     }
     client_t c;
     c.ssl = SSL_new(cctx);
+    if (alpn) SSL_set_alpn_protos(c.ssl, (const unsigned char *)alpn, (unsigned)alpn_len);
     c.rbio = BIO_new(BIO_s_mem());
     c.wbio = BIO_new(BIO_s_mem());
     SSL_set_bio(c.ssl, c.rbio, c.wbio);
     SSL_set_connect_state(c.ssl);
     return c;
+}
+
+static client_t client_new(void) {
+    return client_new_alpn("\x08http/1.1", 9);
 }
 
 /* Move all pending ciphertext both ways. feed_chunk 0 = all at once. */
@@ -293,6 +286,75 @@ static void t_buffers_shrink_after_large_transfer(SSL_CTX *ctx) {
     printf("ok %s\n", g_case);
 }
 
+/* ── ALPN per listener (mts_set_protocols, mts_alpn_select_cb) ────────── */
+
+#define H1 "\x08http/1.1"
+#define H2 "\x02h2"
+
+/* Handshake a session that accepts [protos] with a client offering [alpn];
+ * returns 1 when the handshake completed, 0 when it failed.  *server_proto
+ * is mts_protocol on success; [client_sel] gets what the client saw chosen. */
+static int alpn_case(SSL_CTX *ctx, uint32_t protos, const char *alpn, size_t alpn_len,
+                     uint32_t *server_proto, char *client_sel, size_t sel_cap) {
+    march_tls_session_t *s = mts_new_server(ctx);
+    CHECK(s, "mts_new_server");
+    if (protos) mts_set_protocols(s, protos);
+    client_t c = client_new_alpn(alpn, alpn_len);
+    int ok = 0;
+    for (int round = 0; round < 10; round++) {
+        SSL_do_handshake(c.ssl);
+        pump(s, &c, 0);
+        mts_rc rc = mts_handshake(s);
+        pump(s, &c, 0);
+        if (rc == MTS_FAIL) break;
+        if (rc == MTS_DONE && SSL_is_init_finished(c.ssl)) { ok = 1; break; }
+    }
+    *server_proto = ok ? mts_protocol(s) : 0;
+    const unsigned char *p = NULL; unsigned int plen = 0;
+    SSL_get0_alpn_selected(c.ssl, &p, &plen);
+    snprintf(client_sel, sel_cap, "%.*s", (int)plen, p ? (const char *)p : "");
+    SSL_free(c.ssl); mts_free(s);
+    return ok;
+}
+
+static void t_alpn_per_listener(SSL_CTX *ctx) {
+    g_case = "alpn_per_listener";
+    uint32_t got; char sel[32];
+    /* No protocols set: HTTP/1.1, as before listeners carried a list. */
+    CHECK(alpn_case(ctx, 0, H2 H1, 12, &got, sel, sizeof sel), "default handshake");
+    CHECK(strcmp(sel, "http/1.1") == 0 && got == MTS_PROTO_HTTP1, "default picks http/1.1");
+    /* [Http1]: never h2, even when the client prefers it. */
+    uint32_t h1 = MTS_PROTOS(MTS_PROTO_HTTP1, 0);
+    CHECK(alpn_case(ctx, h1, H2 H1, 12, &got, sel, sizeof sel), "h1 handshake");
+    CHECK(strcmp(sel, "http/1.1") == 0 && got == MTS_PROTO_HTTP1, "h1 listener picks http/1.1");
+    /* [Http1] and a client offering only h2: no ALPN, served HTTP/1.1. */
+    CHECK(alpn_case(ctx, h1, H2, 3, &got, sel, sizeof sel), "h1 listener, h2-only client");
+    CHECK(sel[0] == 0 && got == 0, "no ALPN agreed");
+    /* [Http2, Http1]: the server's order wins over the client's. */
+    uint32_t h21 = MTS_PROTOS(MTS_PROTO_H2, MTS_PROTO_HTTP1);
+    CHECK(alpn_case(ctx, h21, H1 H2, 12, &got, sel, sizeof sel), "h2,h1 handshake");
+    CHECK(strcmp(sel, "h2") == 0 && got == MTS_PROTO_H2, "server preference: h2");
+    CHECK(alpn_case(ctx, h21, H1, 9, &got, sel, sizeof sel), "h2,h1 listener, h1 client");
+    CHECK(strcmp(sel, "http/1.1") == 0 && got == MTS_PROTO_HTTP1, "falls back to http/1.1");
+    /* [Http1, Http2]: http/1.1 first. */
+    uint32_t h12 = MTS_PROTOS(MTS_PROTO_HTTP1, MTS_PROTO_H2);
+    CHECK(alpn_case(ctx, h12, H2 H1, 12, &got, sel, sizeof sel), "h1,h2 handshake");
+    CHECK(strcmp(sel, "http/1.1") == 0, "server preference: http/1.1");
+    /* [Http2] only: a client without h2 is refused (no_application_protocol). */
+    uint32_t h2 = MTS_PROTOS(MTS_PROTO_H2, 0);
+    CHECK(alpn_case(ctx, h2, H2 H1, 12, &got, sel, sizeof sel), "h2-only handshake");
+    CHECK(strcmp(sel, "h2") == 0 && got == MTS_PROTO_H2, "h2-only picks h2");
+    CHECK(!alpn_case(ctx, h2, H1, 9, &got, sel, sizeof sel), "h2-only listener refuses an h1 client");
+    /* A client with no ALPN at all is not refused by the callback (it never
+     * runs); mts_protocol says nothing was agreed, for the caller to decide. */
+    CHECK(alpn_case(ctx, h2, NULL, 0, &got, sel, sizeof sel), "no-ALPN client handshake");
+    CHECK(got == 0, "no protocol agreed without ALPN");
+    /* A malformed client list (a length past the end) is no match. */
+    CHECK(!alpn_case(ctx, h2, "\x05h2", 3, &got, sel, sizeof sel) || got == 0,
+          "malformed client list never selects");
+    printf("ok %s\n", g_case);
+}
+
 int main(void) {
     make_cert();
     SSL_CTX *ctx = server_ctx();
@@ -305,6 +367,7 @@ int main(void) {
     t_garbage_fails(ctx);
     t_shutdown_queues_close_notify(ctx);
     t_buffers_shrink_after_large_transfer(ctx);
+    t_alpn_per_listener(ctx);
     SSL_CTX_free(ctx);
     printf("all tls session tests passed\n");
     return 0;

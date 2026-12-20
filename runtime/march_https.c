@@ -15,7 +15,7 @@
 march_https_config_t g_march_https = {
     .tls = 0, .handshake_secs = 10, .header_secs = 30, .progress_secs = 30,
     .idle_secs = 60, .poll_secs = 60, .wait_for_cert = 0, .files = 0,
-    .plain_port = 0, .plain_pipeline = NULL,
+    .main_protos = 0, .nlisteners = 0,
     .max_request = MARCH_HTTP_MAX_REQUEST_DEFAULT,
 };
 
@@ -55,11 +55,31 @@ size_t march_http_max_request(void) {
     return (size_t)n;
 }
 
-void march_http_server_plain_listener(int64_t port, void *pipeline) {
+void march_http_server_add_listener(int64_t port, int64_t tls, int64_t protos,
+                                    void *pipeline) {
     /* The closure is owned (Borrow.extern_owned_builtins): it lives for the
-     * whole server run, like listen's pipeline. */
-    g_march_https.plain_port = (int)port;
-    g_march_https.plain_pipeline = pipeline;
+     * whole server run, like listen's pipeline.  The stdlib checks the count,
+     * the ports and the protocols before adding any; past the cap this is a
+     * bug, not a configuration error. */
+    if (g_march_https.nlisteners >= MARCH_HTTP_MAX_LISTENERS) {
+        fprintf(stderr, "march: http: more than %d listeners\n", MARCH_HTTP_MAX_LISTENERS);
+        abort();
+    }
+    march_http_listener_t *l = &g_march_https.listeners[g_march_https.nlisteners++];
+    l->port = (int)port;
+    l->tls = tls != 0;
+    l->protos = (uint32_t)protos;
+    l->pipeline = pipeline;
+}
+
+void march_http_server_plain_listener(int64_t port, void *pipeline) {
+    march_http_server_add_listener(port, 0, 0, pipeline);
+}
+
+int march_https_tls_listeners(void) {
+    int n = 0;
+    for (int i = 0; i < g_march_https.nlisteners; i++) n += g_march_https.listeners[i].tls;
+    return n;
 }
 
 void march_https_on_listen(void) {

@@ -1287,6 +1287,178 @@ let run_expired_startup ~mode ~evloop () =
         ctx.bail (Printf.sprintf "expired_at_startup: handshake did not serve the expired leaf (%S)" got);
       assert_alive ctx "expired_at_startup_serves")
 
+(* ── Listeners: HttpServer.listener and per-listener ALPN ───────────────── *)
+
+let listeners_server_src = {|mod HttpsListeners do
+  needs IO.Process
+  needs IO.NetListen
+
+  fn env_str(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  fn env_int(name) do
+    match string_to_int(env_str(name)) do
+    Some(n) -> n
+    None -> 0
+    end
+  end
+
+  fn router(conn) do
+    conn |> HttpServer.text(200, "router:" ++ HttpServer.scheme(conn))
+  end
+
+  fn plain(conn) do
+    conn |> HttpServer.text(200, "plain:" ++ HttpServer.scheme(conn))
+  end
+
+  -- MARCH_TEST_CASE picks a set-up listen must refuse; empty: the good one.
+  fn configure(server) do
+    let tls_port = env_int("MARCH_TEST_TLS2_PORT")
+    let clear_port = env_int("MARCH_TEST_CLEAR_PORT")
+    match env_str("MARCH_TEST_CASE") do
+    "dup_port" -> server |> HttpServer.listener(clear_port, HttpServer.Cleartext, [HttpServer.Http1])
+                         |> HttpServer.listener(clear_port, HttpServer.Tls, [HttpServer.Http1])
+    "dup_main" -> server |> HttpServer.listener(env_int("MARCH_TEST_HTTP_PORT"), HttpServer.Cleartext, [HttpServer.Http1])
+    "no_protocols" -> server |> HttpServer.listener(clear_port, HttpServer.Cleartext, [])
+    "http2" -> server |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
+    "tls_no_cert" -> server |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http1])
+    _ ->
+      server
+      |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
+      |> HttpServer.listener(clear_port, HttpServer.Cleartext, [HttpServer.Http1])
+      |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http1])
+      |> HttpServer.plain_listener(env_int("MARCH_TEST_PLAIN_PORT"), [plain])
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    Authority.must(HttpServer.new(env_int("MARCH_TEST_HTTP_PORT"))
+    |> configure()
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end
+|}
+
+(* The application protocol [openssl s_client] reports after a handshake
+   offering [alpn] ("" when none was agreed); None when the handshake failed. *)
+let alpn_negotiated ~port ~ca ~alpn =
+  let ic = Unix.open_process_in (Printf.sprintf
+      "openssl s_client -connect 127.0.0.1:%d -servername localhost -CAfile %s -alpn %s \
+       -verify_return_error </dev/null 2>&1" port (Filename.quote ca) (Filename.quote alpn)) in
+  let lines = ref [] in
+  (try while true do lines := input_line ic :: !lines done with End_of_file -> ());
+  ignore (Unix.close_process_in ic);
+  let out = String.concat "\n" (List.rev !lines) in
+  let prefix = "ALPN protocol: " in
+  match List.find_opt (fun l -> String.length l >= String.length prefix
+                                && String.sub l 0 (String.length prefix) = prefix) !lines with
+  | Some l -> Some (String.trim (String.sub l (String.length prefix)
+                                   (String.length l - String.length prefix)))
+  | None -> if contains out "No ALPN negotiated" then Some "" else None
+
+let get_body (ctx : Test_http_native.server_ctx) fd label ~body =
+  ctx.send fd (ctx.request_bytes ~meth:"GET" ~path:"/" ~body:"" ~keep_alive:false);
+  let pending = ref "" in
+  ctx.check_response label ~exp_status:200 ~exp_body:body
+    (ctx.read_response fd pending ~deadline:(Unix.gettimeofday () +. 20.))
+
+let listener_ports () =
+  let p () = Test_http_native.pick_free_port () in
+  let clear = p () and tls2 = p () and plain = p () in
+  (clear, tls2, plain)
+
+let listener_env ~pki ~clear ~tls2 ~plain ~case =
+  [| "MARCH_TEST_CERT=" ^ pki.cert; "MARCH_TEST_KEY=" ^ pki.key;
+     Printf.sprintf "MARCH_TEST_CLEAR_PORT=%d" clear;
+     Printf.sprintf "MARCH_TEST_TLS2_PORT=%d" tls2;
+     Printf.sprintf "MARCH_TEST_PLAIN_PORT=%d" plain;
+     "MARCH_TEST_CASE=" ^ case |]
+
+(* Every kind of listener at once, on the event-loop server: the main TLS
+   port, an extra cleartext and an extra TLS listener (both on the server's
+   plugs), and plain_listener with its own; then ALPN on both TLS ports. *)
+let test_listeners () =
+  let dir = fresh_dir "listeners" in
+  let pki = make_pki ~dir ~name:"a" () in
+  let clear, tls2, plain = listener_ports () in
+  let extra_env = listener_env ~pki ~clear ~tls2 ~plain ~case:"" in
+  Fun.protect ~finally:reap_s_clients (fun () ->
+    Test_http_native.with_compiled_server ~extra_env ~variant:"listeners, evloop"
+      ~slug:"listeners" ~evloop:true ~server_src:listeners_server_src (fun ctx ->
+        let fd = tls_connect_or_bail ctx ~ca:pki.ca () in
+        get_body ctx fd "main TLS port" ~body:"router:https";
+        tls_close fd;
+        let fd = connect_port ctx clear in
+        get_body ctx fd "extra cleartext listener" ~body:"router:http";
+        close_quietly fd;
+        let fd = tls_connect_or_bail ctx ~port:tls2 ~ca:pki.ca () in
+        get_body ctx fd "extra TLS listener" ~body:"router:https";
+        tls_close fd;
+        let fd = connect_port ctx plain in
+        get_body ctx fd "plain_listener keeps its own plugs" ~body:"plain:http";
+        close_quietly fd;
+        List.iter (fun port ->
+          let check alpn want =
+            let got = alpn_negotiated ~port ~ca:pki.ca ~alpn in
+            if got <> Some want then
+              ctx.bail (Printf.sprintf "port %d, client offers %s: ALPN %s, want %S" port alpn
+                          (match got with Some s -> Printf.sprintf "%S" s | None -> "handshake failed")
+                          want) in
+          check "h2,http/1.1" "http/1.1";   (* an [Http1] listener never agrees to h2 *)
+          check "h2" "")                    (* nothing in common: served without ALPN *)
+          [ ctx.port; tls2 ];
+        assert_alive ctx "listeners"))
+
+(* Set-ups listen refuses before binding anything, each with a message
+   naming the problem. *)
+let test_listener_refusals () =
+  match compile_src ~slug:"listeners_bad" listeners_server_src with
+  | None -> ()
+  | Some (dir, bin) ->
+    let pki = make_pki ~dir ~name:"a" () in
+    List.iter (fun (case, want) ->
+      let main = Test_http_native.pick_free_port () in
+      let clear, tls2, plain = listener_ports () in
+      let env = Array.append [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main |]
+          (listener_env ~pki ~clear ~tls2 ~plain ~case) in
+      let st, out = run_capture ~env ~timeout:10. [| bin |] in
+      (match st with
+       | `Exited rc when rc <> 0 -> ()
+       | st -> Alcotest.failf "%s: listen %s, want a refusal:\n%s" case (show_status st) out);
+      if not (contains out want) then
+        Alcotest.failf "%s: the refusal does not say %S:\n%s" case want out;
+      List.iter (fun p ->
+        if not (port_refuses p) then Alcotest.failf "%s: port %d is open after a refusal" case p)
+        [ main; clear; tls2 ])
+      [ ("dup_port", "is given to more than one listener");
+        ("dup_main", "is given to more than one listener");
+        ("no_protocols", "has no protocols");
+        ("http2", "asks for Http2, which is not served yet");
+        ("tls_no_cert", "is Tls, but the server has no certificate") ]
+
+(* The thread-pool server serves one extra plain HTTP/1.1 listener at most:
+   it refuses the full set-up at startup instead of serving part of it. *)
+let test_listeners_pool_refuses () =
+  match compile_src ~slug:"listeners_pool" listeners_server_src with
+  | None -> ()
+  | Some (dir, bin) ->
+    let pki = make_pki ~dir ~name:"a" () in
+    let main = Test_http_native.pick_free_port () in
+    let clear, tls2, plain = listener_ports () in
+    let env = Array.concat [ [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main; "MARCH_HTTP_EVLOOP=0" |];
+                             listener_env ~pki ~clear ~tls2 ~plain ~case:"" ] in
+    let st, out = run_capture ~env ~timeout:10. [| bin |] in
+    (match st with
+     | `Exited rc when rc <> 0 -> ()
+     | st -> Alcotest.failf "pool server with extra listeners %s, want a refusal:\n%s" (show_status st) out);
+    if not (contains out "this server needs the event-loop server") then
+      Alcotest.failf "the pool refusal does not explain itself:\n%s" out
+
 let rotation_modes = [ ("evloop", true); ("pool", false) ]
 
 let suites =
@@ -1294,6 +1466,9 @@ let suites =
       [ Alcotest.test_case "config_errors" `Quick test_config_errors;
         Alcotest.test_case "listen_bad_cert_exits" `Quick test_listen_bad_cert_exits;
         Alcotest.test_case "importer_needs_unchanged" `Quick test_importer_needs_unchanged;
+        Alcotest.test_case "listeners" `Quick test_listeners;
+        Alcotest.test_case "listener_refusals" `Quick test_listener_refusals;
+        Alcotest.test_case "listeners_pool_refuses" `Quick test_listeners_pool_refuses;
       ]
       @ List.map (fun (mode, evloop, extra_env) ->
           Alcotest.test_case ("deadlines: " ^ mode) `Quick

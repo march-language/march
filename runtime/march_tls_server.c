@@ -18,22 +18,6 @@
 
 /* ── building a context ───────────────────────────────────────────────── */
 
-/* ALPN: HTTP/1.1 only. A client that offers no http/1.1 still connects
- * without ALPN (NOACK) and is served HTTP/1.1. The wire string is static, so
- * nothing is allocated per context. */
-static const unsigned char k_alpn_http11[] = "\x08http/1.1";
-
-static int alpn_select_http11(SSL *ssl, const unsigned char **out, unsigned char *outlen,
-                              const unsigned char *in, unsigned int inlen, void *arg) {
-    (void)ssl; (void)arg;
-    unsigned char *o = NULL;
-    if (SSL_select_next_proto(&o, outlen, k_alpn_http11, sizeof k_alpn_http11 - 1, in, inlen)
-        != OPENSSL_NPN_NEGOTIATED)
-        return SSL_TLSEXT_ERR_NOACK;
-    *out = o;
-    return SSL_TLSEXT_ERR_OK;
-}
-
 /* A key file with a passphrase would otherwise make OpenSSL prompt on the
  * terminal and hang the server; refuse instead. */
 static int no_passphrase(char *buf, int size, int rwflag, void *u) {
@@ -123,7 +107,9 @@ int mts_ctx_from_pem(const char *cert, size_t cert_len, const char *key, size_t 
     SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
     SSL_CTX_set_max_early_data(ctx, 0);
     if (SSL_CTX_set1_groups_list(ctx, MARCH_TLS_PQ_GROUPS) != 1) ERR_clear_error();
-    SSL_CTX_set_alpn_select_cb(ctx, alpn_select_http11, NULL);
+    /* ALPN follows each session's listener (mts_set_protocols); a session
+     * whose listener set none is [http/1.1], as before listeners had lists. */
+    SSL_CTX_set_alpn_select_cb(ctx, mts_alpn_select_cb, NULL);
     *out = ctx;
     ctx = NULL;
     rc = 0;
@@ -366,4 +352,6 @@ const march_tls_ops_t mts_real_ops = {
     .ws_fd_busy      = mts_ws_fd_busy,
     .ws_mute         = mts_ws_mute,
     .ws_muted        = mts_ws_muted,
+    .set_protocols   = mts_set_protocols,
+    .protocol        = mts_protocol,
 };

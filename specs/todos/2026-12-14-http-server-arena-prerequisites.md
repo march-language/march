@@ -13,9 +13,8 @@ test first.
 - Covered: P7. Arena's own validator, which splits requests at every offset,
   passes on the `bastion-httparena` entry; a local regression test is still worth
   adding.
-- P2: one process cannot serve four ports with different protocols
-  (`g_march_https` is a single global; `plain_listener` allows one extra port).
-  Needed from Arena's Phase B, not Phase A.
+- Done: P2, `HttpServer.listener` gives one process up to 8 extra ports, each
+  `Cleartext` or `Tls` with its own protocol list (event-loop server only).
 - P4: no stdlib plug that applies `Compress.best_encoding` to a response.
 - P5: no stdlib static-file plug; the plan's decision is to move Bastion's down.
 - P12: listeners are IPv4-only.
