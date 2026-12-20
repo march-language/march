@@ -25,5 +25,17 @@ step 2: the libFuzzer target and the `hpack-test-case` corpus.
 **Progress, 2026-12-19:** the listener list with per-listener ALPN (step 4) is
 done: `HttpServer.listener(server, port, transport, protocols)`, up to 8 extra
 listeners on the event-loop server, each TLS session choosing its protocol from
-its listener's list (`mts_alpn_select_cb`). `listen` still refuses `Http2` until
-the protocol switch (step 5) lands. Next: step 5.
+its listener's list (`mts_alpn_select_cb`).
+
+**Progress, 2026-12-20:** the protocol switch (step 5) is done for extra
+listeners: a listener whose protocols include `Http2` serves HTTP/2 over TLS
+(ALPN `h2`) and, cleartext, with prior knowledge (h2c, told from HTTP/1.1 by the
+first bytes). The engine is `runtime/march_h2_conn.c` (unit test
+`test/test_h2_conn.c`); the event loop runs one job of up to 32 requests per
+connection at a time, and a failed handler costs only its stream a 500.
+h2spec 2.6.0, run by hand on macOS, passes all 146 tests (147 with `--strict`)
+over TLS and h2c; it found one bug, fixed: a finished connection closed with
+the peer's last frames unread, so the kernel reset it (now a lingering close).
+Still open from step 5: h2spec as a Linux CI job, and
+`HttpServer.http2(server)` so the main listener can offer `h2` (it needs a new
+builtin to set `g_march_https.main_protos`). Then step 6.

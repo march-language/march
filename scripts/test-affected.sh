@@ -33,7 +33,9 @@ expect suites "!ALL" -- test/test_dispatch.c test/test_hcr_migrate_order.c test/
 expect dune "@test/runtest-hcr-runtime" -- test/test_reload_activate4.c
 expect dune "@forge/test/runtest" -- test/hcr_stub_so.c
 expect dune "@test/runtest-h2-codec" -- runtime/march_hpack.c test/test_h2_codec.c scripts/gen-hpack-tables.py
-expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_frame.h test/hpack_rfc7541_vectors.h
+expect suites "stdlib" -- runtime/march_hpack.c runtime/march_h2_frame.h runtime/march_h2_conn.c
+expect dune "@test/runtest-h2-conn" -- runtime/march_h2_conn.c test/test_h2_conn.c
+expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_conn.h test/hpack_rfc7541_vectors.h test/test_h2_conn.c
 expect checks "scripts/test-two-node.sh" -- scripts/two-node.sh
 expect checks "scripts/test-two-node.sh" -- scripts/test-two-node.sh
 expect checks "scripts/test-release-gate.sh" -- scripts/release-gate.sh

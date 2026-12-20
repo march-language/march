@@ -10,7 +10,7 @@
 #   http            linked only when march_http.c is present (the HTTP/TLS stack)
 #   hcr             linked by the driver, skipped under --compile-so (hot-reload plane)
 #   unit-test-only  code not yet wired into a program (the not-yet-default per-process
-#                   arena; the HTTP/2 codec until the server uses it); linked only by C
+#                   arena); linked only by C
 #                   unit-test harnesses in test/dune and demo/dune, never by the driver
 #   codec           an optional compression codec (march_compress_zstd.c needs libzstd,
 #                   march_compress_brotli.c libbrotli): the driver compiles it only when
@@ -44,8 +44,9 @@ march_http_parse_simd.c      http            -
 march_http_response.c        http            -
 march_http_io.c              http            -
 march_http_evloop.c          http            -
-march_hpack.c                unit-test-only  -
-march_h2_frame.c             unit-test-only  -
+march_hpack.c                http            -
+march_h2_frame.c             http            -
+march_h2_conn.c              http            -
 march_udp.c                  http            -
 march_tls.c                  http            -
 march_tls_session.c          http            -

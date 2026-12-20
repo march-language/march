@@ -26,6 +26,7 @@
 #include "march_reclaim.h"     /* march_reclaim_block_begin/end around the blocking listen */
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
+#include "march_h2_conn.h"
 
 /* ── SIMD HTTP parser feature gate ────────────────────────────────────
  * Define MARCH_HTTP_DISABLE_SIMD to force the legacy scalar parser path.
@@ -2248,6 +2249,31 @@ void *march_conn_from_parsed(const march_http_request_t *req,
         0, CONN_NIL, CONN_EMPTY_STR,
         make_bool(0), CONN_NIL, CONN_NO_UPGRADE
     );
+}
+
+/* The same Conn from an HTTP/2 request (march_h2_conn.c): method and path
+ * from the pseudo-headers, the fields already lowercase (:authority is the
+ * host field), the body whole.  Strings are copied; [r] may be freed after. */
+void *march_conn_from_h2(const march_h2_request_t *r, void *sock) {
+    int64_t method = method_string_to_atom(r->method, r->method_len);
+    const char *qmark = memchr(r->path, '?', r->path_len);
+    size_t path_len = qmark ? (size_t)(qmark - r->path) : r->path_len;
+    void *path_str  = march_string_lit(r->path, (int64_t)path_len);
+    void *query_str = qmark ? march_string_lit(qmark + 1, (int64_t)(r->path_len - path_len - 1))
+                            : CONN_EMPTY_STR;
+    void *path_info = split_path_info(r->path, path_len);
+    void *headers = CONN_NIL;
+    for (size_t i = 0; i < r->nfields; i++) {
+        const march_h2_field_t *f = &r->fields[i];
+        void *hname = conn_header_name(f->name, f->name_len);
+        void *hval  = march_string_lit(f->value, (int64_t)f->value_len);
+        headers     = make_cons(make_header(hname, hval), headers);
+    }
+    void *req_body = r->body_len > 0 ? march_string_lit((const char *)r->body, (int64_t)r->body_len)
+                                     : CONN_EMPTY_STR;
+    march_incrc(sock);
+    return make_conn(sock, method, path_str, path_info, query_str, headers, req_body,
+                     0, CONN_NIL, CONN_EMPTY_STR, make_bool(0), CONN_NIL, CONN_NO_UPGRADE);
 }
 
 /* A request handler panicked (march_http_call_pipeline): say so on stderr,
