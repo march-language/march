@@ -46,6 +46,7 @@
 (integer) @number
 (float) @number
 (string) @string
+(interpolation ["${" "}"] @punctuation.special)
 (boolean) @boolean
 
 ; Atoms

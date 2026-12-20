@@ -62,6 +62,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Editor highlighting: a string inside `${...}` no longer breaks the tree-sitter parse.**
+  `"x: ${Some("b")}"` ended the string at the inner quote and left an error node; the
+  grammar now parses interpolations, with the expression inside them highlighted as code.
 - **The termination checker no longer certifies a function that loops through a top-level
   value.** A call argument spelled like a pattern component in another arm (`ZEnd -> f(k)`,
   where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
