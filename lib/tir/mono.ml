@@ -566,6 +566,167 @@ let rec find_first_call (fn_name : string) (expr : Tir.expr)
      | Some _ as r -> r
      | None -> find_first_call fn_name e2)
 
+(** Every direct call to [fn_name] in [expr], as argument-type lists, in the
+    order [find_first_call] would meet them.  Same scope rules: nested fn
+    bodies are not searched. *)
+let find_all_calls (fn_name : string) (expr : Tir.expr) : Tir.ty list list =
+  let acc = ref [] in
+  let rec go = function
+    | Tir.EApp (fv, args) when fv.Tir.v_name = fn_name ->
+      acc := List.map atom_ty args :: !acc
+    | Tir.ECallPtr (Tir.AVar fv, args) when fv.Tir.v_name = fn_name ->
+      acc := List.map atom_ty args :: !acc
+    | Tir.ELet (_, e1, e2) | Tir.ESeq (e1, e2) -> go e1; go e2
+    | Tir.ELetRec (_, body) -> go body
+    | Tir.ECase (_, brs, def) ->
+      List.iter (fun br -> go br.Tir.br_body) brs;
+      Option.iter go def
+    | _ -> ()
+  in
+  go expr;
+  List.rev !acc
+
+(** Rename every reference (call target or atom) to a name in [m]; binders
+    are left alone.  Local fn names are unique within their host fn
+    ([Lower_decls.uniquify_fn]), so no shadowing check is needed. *)
+let rec rename_refs (m : (string * string) list) (e : Tir.expr) : Tir.expr =
+  let rv (v : Tir.var) =
+    match List.assoc_opt v.Tir.v_name m with
+    | Some n -> { v with Tir.v_name = n }
+    | None -> v
+  in
+  let ra = function Tir.AVar v -> Tir.AVar (rv v) | a -> a in
+  let ral = List.map ra in
+  let rf = List.map (fun (n, a) -> (n, ra a)) in
+  let go = rename_refs m in
+  match e with
+  | Tir.EAtom a -> Tir.EAtom (ra a)
+  | Tir.EApp (f, args) -> Tir.EApp (rv f, ral args)
+  | Tir.ECallPtr (f, args) -> Tir.ECallPtr (ra f, ral args)
+  | Tir.ELet (v, e1, e2) -> Tir.ELet (v, go e1, go e2)
+  | Tir.ELetRec (fns, body) ->
+    Tir.ELetRec (List.map (fun fn -> { fn with Tir.fn_body = go fn.Tir.fn_body }) fns,
+                 go body)
+  | Tir.ECase (a, brs, def) ->
+    Tir.ECase (ra a,
+               List.map (fun br -> { br with Tir.br_body = go br.Tir.br_body }) brs,
+               Option.map go def)
+  | Tir.ETuple atoms -> Tir.ETuple (ral atoms)
+  | Tir.ERecord fs -> Tir.ERecord (rf fs)
+  | Tir.EField (a, n) -> Tir.EField (ra a, n)
+  | Tir.EUpdate (a, fs) -> Tir.EUpdate (ra a, rf fs)
+  | Tir.EAlloc (ty, args) -> Tir.EAlloc (ty, ral args)
+  | Tir.EStackAlloc (ty, args) -> Tir.EStackAlloc (ty, ral args)
+  | Tir.EFree a -> Tir.EFree (ra a)
+  | Tir.EIncRC a -> Tir.EIncRC (ra a)
+  | Tir.EDecRC a -> Tir.EDecRC (ra a)
+  | Tir.EAtomicIncRC a -> Tir.EAtomicIncRC (ra a)
+  | Tir.EAtomicDecRC a -> Tir.EAtomicDecRC (ra a)
+  | Tir.EReuse (a, ty, args) -> Tir.EReuse (ra a, ty, ral args)
+  | Tir.EAllocHole (tok, ty, args, hole) ->
+    Tir.EAllocHole (Option.map ra tok, ty, ral args, hole)
+  | Tir.ESetField (o, i, v) -> Tir.ESetField (ra o, i, ra v)
+  | Tir.ESeq (e1, e2) -> Tir.ESeq (go e1, go e2)
+
+(** Point each direct call to [fn_name] in [expr] whose argument types give
+    substitution [s] (by [subst_of]) at [new_name] instead. *)
+let rec retarget_calls ~(fn_name : string) ~(new_name : string)
+    ~(subst_of : Tir.ty list -> ty_subst) ~(s : ty_subst) (e : Tir.expr) : Tir.expr =
+  let go = retarget_calls ~fn_name ~new_name ~subst_of ~s in
+  match e with
+  | Tir.EApp (fv, args) when fv.Tir.v_name = fn_name
+                          && subst_of (List.map atom_ty args) = s ->
+    Tir.EApp ({ fv with Tir.v_name = new_name }, args)
+  | Tir.ECallPtr (Tir.AVar fv, args) when fv.Tir.v_name = fn_name
+                                       && subst_of (List.map atom_ty args) = s ->
+    Tir.ECallPtr (Tir.AVar { fv with Tir.v_name = new_name }, args)
+  | Tir.ELet (v, e1, e2) -> Tir.ELet (v, go e1, go e2)
+  | Tir.ESeq (e1, e2) -> Tir.ESeq (go e1, go e2)
+  | Tir.ELetRec (fns, body) -> Tir.ELetRec (fns, go body)
+  | Tir.ECase (a, brs, def) ->
+    Tir.ECase (a, List.map (fun br -> { br with Tir.br_body = go br.Tir.br_body }) brs,
+               Option.map go def)
+  | other -> other
+
+(** [e] with every free reference to [name] renamed [new_name]; stops where
+    a binder (let, letrec fn, parameter, pattern variable) rebinds [name]. *)
+let rec rename_free (name : string) (new_name : string) (e : Tir.expr) : Tir.expr =
+  let binds (vs : Tir.var list) = List.exists (fun (v : Tir.var) -> v.Tir.v_name = name) vs in
+  match e with
+  | Tir.ELet (v, e1, e2) ->
+    let e1 = rename_free name new_name e1 in
+    if v.Tir.v_name = name then Tir.ELet (v, e1, e2)
+    else Tir.ELet (v, e1, rename_free name new_name e2)
+  | Tir.ELetRec (fns, body) ->
+    if List.exists (fun (f : Tir.fn_def) -> f.Tir.fn_name = name) fns then e
+    else
+      Tir.ELetRec (List.map (fun (f : Tir.fn_def) ->
+          if binds f.Tir.fn_params then f
+          else { f with Tir.fn_body = rename_free name new_name f.Tir.fn_body }) fns,
+        rename_free name new_name body)
+  | Tir.ECase (a, brs, def) ->
+    let a = match rename_refs [ (name, new_name) ] (Tir.EAtom a) with
+      | Tir.EAtom a -> a | _ -> a in
+    Tir.ECase (a, List.map (fun (br : Tir.branch) ->
+        if binds br.Tir.br_vars then br
+        else { br with Tir.br_body = rename_free name new_name br.Tir.br_body }) brs,
+      Option.map (rename_free name new_name) def)
+  | Tir.ESeq (e1, e2) -> Tir.ESeq (rename_free name new_name e1, rename_free name new_name e2)
+  | leaf -> rename_refs [ (name, new_name) ] leaf
+
+(** Suffix of a per-substitution copy of a local generic fn
+    ([split_local_instances]); [Provenance.source_name_of_local] strips it. *)
+let local_instance_suffix = "$mi"
+
+(** A generalized local fn group [let v = letrec fns in bb in cont] whose
+    calls in [cont] disagree on the substitution.  The in-place
+    specialization below can give the one copy only one substitution, so
+    each further substitution gets its own copy of the group, renamed
+    [<name>$mi<k>] and bound just outside the original, and the calls at
+    that substitution are pointed at it.  The original keeps the first
+    call's substitution, as before.  [None] when the calls agree. *)
+let split_local_instances (v : Tir.var) (fns : Tir.fn_def list)
+    (binding_body : Tir.expr) (cont : Tir.expr) : Tir.expr option =
+  let substs_of (fn : Tir.fn_def) =
+    let subst_of tys = build_subst fn tys in
+    let all = List.filter_map (fun tys ->
+        match subst_of tys with [] -> None | s -> Some s)
+        (find_all_calls fn.Tir.fn_name cont) in
+    let distinct = List.fold_left (fun acc s ->
+        if List.mem s acc then acc else acc @ [ s ]) [] all in
+    (fn, subst_of, distinct)
+  in
+  let extra = List.concat_map (fun (fn, subst_of, distinct) ->
+      match distinct with
+      | [] | [ _ ] -> []
+      | _ :: rest -> List.map (fun s -> (fn, subst_of, s)) rest)
+      (List.map substs_of fns) in
+  if extra = [] then None
+  else begin
+    let k = ref 0 in
+    let cont = ref cont in
+    let copies = List.map (fun ((fn : Tir.fn_def), subst_of, s) ->
+        incr k;
+        let suffix = local_instance_suffix ^ string_of_int !k in
+        let m = List.map (fun (f : Tir.fn_def) ->
+            (f.Tir.fn_name, f.Tir.fn_name ^ suffix)) fns in
+        let m = if List.mem_assoc v.Tir.v_name m then m
+          else (v.Tir.v_name, v.Tir.v_name ^ suffix) :: m in
+        let fns' = List.map (fun (f : Tir.fn_def) ->
+            let f = subst_fn_def s f in
+            { f with Tir.fn_name = List.assoc f.Tir.fn_name m;
+                     Tir.fn_body = rename_refs m f.Tir.fn_body }) fns in
+        let bb' = rename_refs m (subst_expr s binding_body) in
+        let v' = { (subst_var s v) with Tir.v_name = List.assoc v.Tir.v_name m } in
+        cont := retarget_calls ~fn_name:fn.Tir.fn_name
+            ~new_name:(List.assoc fn.Tir.fn_name m) ~subst_of ~s !cont;
+        (v', fns', bb'))
+        extra in
+    let inner = Tir.ELet (v, Tir.ELetRec (fns, binding_body), !cont) in
+    Some (List.fold_right (fun (v', fns', bb') acc ->
+        Tir.ELet (v', Tir.ELetRec (fns', bb'), acc)) copies inner)
+  end
+
 (** The substitution the wrapper of an authority-capture split is called at,
     searched for in [expr], the scope of [bv].  [Auth_rt.captures] turns a
     self-recursive local fn [go] into
@@ -1184,9 +1345,13 @@ let rec rewrite_calls
           (match args with
            | [] -> expr
            | first_arg :: _ ->
+             (* A literal dispatches on its own type: `f(3)` with
+                `let f = show` reaches here as `show(3)`, and took the Unit
+                impl (printing `()`) when a literal read as Unit. *)
              let arg_ty = match first_arg with
                | Tir.AVar v -> v.Tir.v_ty
-               | _ -> Tir.TUnit
+               | Tir.ALit _ -> atom_ty first_arg
+               | Tir.ADefRef _ -> Tir.TUnit
              in
              (* Get the concrete type name from the first argument. *)
              let type_name = match arg_ty with
@@ -1386,6 +1551,20 @@ let rec rewrite_calls
            Queue.add (mangled, orig_fn, subst) worklist;
          let f_var' = { f_var with Tir.v_name = mangled;
                                    v_ty = subst_ty subst f_var.Tir.v_ty } in
+         (* An interface method passed as a value whose own type is still
+            generic (`let f = show` then `List.map(xs, f)`, renamed back to
+            `show` by the alias case below): the specialisation's parameter
+            type says which impl it is. *)
+         let args =
+           if List.length args <> List.length param_tys_concrete then args
+           else List.map2 (fun a pty ->
+               match a with
+               | Tir.AVar av when has_tvar av.Tir.v_ty && not (has_tvar pty) ->
+                 (match resolve_iface_value (Tir.AVar { av with Tir.v_ty = pty }) with
+                  | Tir.AVar rv as r when rv.Tir.v_name <> av.Tir.v_name -> r
+                  | _ -> a)
+               | _ -> a) args param_tys_concrete
+         in
          Tir.EApp (f_var', args)
        end))
   (* ECallPtr: if the callee is a known top-level fn, ensure it's discovered *)
@@ -1416,9 +1595,12 @@ let rec rewrite_calls
              (match args with
               | [] -> expr
               | first_arg :: _ ->
+                (* A literal dispatches on its own type, as in the EApp
+                   branch above. *)
                 let arg_ty = match first_arg with
                   | Tir.AVar av -> av.Tir.v_ty
-                  | _ -> Tir.TUnit
+                  | Tir.ALit _ -> atom_ty first_arg
+                  | Tir.ADefRef _ -> Tir.TUnit
                 in
                 let type_name = match arg_ty with
                   | Tir.TCon (n, _) -> Some n
@@ -1518,6 +1700,14 @@ let rec rewrite_calls
        [List(String,String), Map(String,String)].  Matching against go's params
        (List(K_go, V_go), Map(K_go, V_go)) gives {K_go→String, V_go→String}
        — a subst that covers go's own generalised TVars. *)
+    (* Calls at different substitutions: one copy per substitution first
+       (see [split_local_instances]); the copies then each meet this case
+       with calls that agree. *)
+    (match split_local_instances v fns binding_body cont with
+     | Some split ->
+       rewrite_calls fn_table done_set worklist iface_methods record_to_typename
+         shadowed split
+     | None ->
     (* For each inner fn: derive a local subst from its first concrete call
        site in [cont], apply it in-place, then run rewrite_calls on the body. *)
     let per_fn_substs : (string * ty_subst) list =
@@ -1573,7 +1763,19 @@ let rec rewrite_calls
          `eq(a, b)` must call the closure, not the [Eq] method -- the plain
          [ELet] case below adds its binder, and this special case must too. *)
       rewrite_calls fn_table done_set worklist iface_methods record_to_typename
-        (SSet.add v.Tir.v_name inner_shadowed) cont)
+        (SSet.add v.Tir.v_name inner_shadowed) cont))
+  (* `let f = show` with [f] still generic: a bare interface method bound to
+     a name.  Nothing calls [show] by name, so Mono would never resolve it and
+     the emitter would reference an undefined `@show`.  Every use of [f] is
+     an alias of the method, so rename them back to it: a call [f(x)] then
+     dispatches on [x]'s type like a direct [show(x)] (the ECallPtr arm). *)
+  | Tir.ELet (v, Tir.EAtom (Tir.AVar m), cont)
+    when has_tvar v.Tir.v_ty
+      && not (SSet.mem m.Tir.v_name shadowed)
+      && fn_find fn_table m.Tir.v_name = None
+      && Tir_names.find_iface_impls iface_methods m.Tir.v_name <> None ->
+    rewrite_calls fn_table done_set worklist iface_methods record_to_typename
+      shadowed (rename_free v.Tir.v_name m.Tir.v_name cont)
   | Tir.ELet (v, e1, e2) ->
     (* [v] is bound in [e2]; if it names a local fn/closure it shadows a
        same-named top-level fn for callee resolution there.  A block-level

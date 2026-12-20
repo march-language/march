@@ -1,0 +1,43 @@
+-- A local generic fn called at several types: one specialisation per type.
+-- Mono used to specialise the one copy for the first call's type, so the
+-- later calls rendered (or matched on) their raw bits as that type.
+mod LocalGenericFnSeveralTypes do
+  needs IO.Console
+  type Meters = Meters(Int)
+
+  fn main() needs IO.Console do
+    fn show2(x) do to_string(x) end
+    println(show2(Meters(1)))
+    println(show2("s"))
+    println(show2(2.5))
+
+    -- The body matches on the argument.
+    fn first_or(xs, d) do
+      match xs do
+        Nil -> d
+        Cons(h, _) -> h
+      end
+    end
+    println(to_string(first_or([Meters(3)], Meters(0))))
+    println(first_or(["a", "b"], "z"))
+    println(to_string(first_or([1.5], 0.0)))
+    println(to_string(first_or([], 7)))
+
+    -- Recursive, so the copies' self-calls must follow the copy.
+    fn count(xs, acc) do
+      match xs do
+        Nil -> acc
+        Cons(_, t) -> count(t, acc + 1)
+      end
+    end
+    println(to_string(count([1, 2, 3], 0)))
+    println(to_string(count(["x"], 0)))
+    println(to_string(count([Meters(1), Meters(2)], 0)))
+
+    fn pair(x) do (x, x) end
+    let (a, b) = pair("p")
+    println(a ++ b)
+    let (c, _) = pair(Meters(9))
+    println(to_string(c))
+  end
+end

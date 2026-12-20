@@ -380,6 +380,8 @@ native_if_branch_dead_value_probe: coverage audit (user + stdlib): 415 enforced,
 native_if_branch_dead_value_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_collision_ambiguous_call: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_collision_ambiguous_call: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_iface_method_as_value: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_iface_method_as_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -476,6 +478,8 @@ native_local_colliding_type: coverage audit (user + stdlib): 415 enforced, 0 ine
 native_local_colliding_type: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_local_fn_capture_not_generalized: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_local_fn_capture_not_generalized: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_local_generic_fn_several_types: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_local_generic_fn_several_types: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_local_named_like_builtin: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_local_named_like_builtin: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_logger_appenders_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

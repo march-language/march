@@ -1971,6 +1971,43 @@ let test_phase4_nonrecursive_caller_has_check () =
   Alcotest.(check bool) "apply_double: preemption check present" true
     (ir_contains ir "load volatile i64, ptr @march_preempt_request")
 
+(* A closure call whose argument count ends inside a multi-parameter link
+   of a mixed TFn chain: [TFn([Int], TFn([Float; String], Float))] called
+   with 2 arguments is a closure of the remaining String parameter.  The
+   return-type walk ([emit_callptr_closure]'s [uncurry_ret]) answered
+   [TVar "_"] for it, and the fallback then took the ENCLOSING fn's return
+   type (Float), so the closure pointer was read as a boxed Float and
+   released: the 2026-12-17 partial-application bug one link down.  No
+   source program is known to produce the shape (lower_ty makes single-
+   parameter links, convert_ty one flat link), so it is pinned on hand-built
+   TIR (specs/progress/2026-12-18-partial-application-mixed-chain-return-type.md). *)
+let test_llvm_callptr_mixed_chain_partial_return () =
+  let open March_tir.Tir in
+  let rest = TFn ([TString], TFloat) in
+  let f = mk_var "f" (TFn ([TInt], TFn ([TFloat; TString], TFloat))) in
+  let k = mk_var "k" TInt in
+  let g = mk_var "g" rest in
+  let body =
+    ELet (g, ECallPtr (AVar f, [AVar k; ALit (March_ast.Ast.LitFloat 0.5)]),
+          ECallPtr (AVar g, [ALit (March_ast.Ast.LitString "abc")])) in
+  let fd = { fn_name = "outer"; fn_params = [f; k]; fn_ret_ty = TFloat;
+             fn_body = body; fn_kind = FnNormal } in
+  let ir = March_tir.Llvm_emit.emit_module (mk_module [fd]) in
+  let outer =
+    match String.split_on_char '\n' ir
+          |> List.fold_left (fun (inside, acc) line ->
+              if String.length line > 0 && String.sub line 0 (min 7 (String.length line)) = "define " then
+                (ir_contains line "@outer(", if ir_contains line "@outer(" then line :: acc else acc)
+              else if inside then (line <> "}", line :: acc)
+              else (false, acc)) (false, [])
+    with (_, acc) -> String.concat "\n" (List.rev acc) in
+  Alcotest.(check bool) "outer is emitted" true (ir_contains outer "define");
+  (* One unbox: the final call's Float.  The partial result is a closure. *)
+  let unboxes =
+    List.length (List.filter (fun l -> ir_contains l "@march_unbox_float(")
+                   (String.split_on_char '\n' outer)) in
+  Alcotest.(check int) "only the Float result is unboxed" 1 unboxes
+
 (* A `send` whose message var is linear used to lower to
    `@march_send_linear`, defined only by the unit-test-only arena runtime
    (march_message.c), which the driver never links: a program reaching that
@@ -24074,6 +24111,8 @@ let codegen_suites =
           test_llvm_no_call_to_double_underscore;
         Alcotest.test_case "linear send lowers to @march_send" `Quick
           test_llvm_linear_send_lowers_to_march_send;
+        Alcotest.test_case "closure call ending inside a mixed TFn chain link" `Quick
+          test_llvm_callptr_mixed_chain_partial_return;
       ]);
       ("string stdlib", [
         Alcotest.test_case "byte_size"           `Quick test_string_byte_size;

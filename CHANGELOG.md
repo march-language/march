@@ -30,6 +30,10 @@ git log is authoritative for exact commits.
   `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
   such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
 
+- **A callback parameter can be both `scoped` and `affine` (or `linear`):**
+  `fn with_conn(c : Conn, f : scoped affine Conn -> r) : r`, also spelled `affine scoped
+  Conn`. The callback may neither keep the value nor use it twice. Both spellings were parse
+  errors, and `scoped` alone dropped the affinity.
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
@@ -80,6 +84,21 @@ git log is authoritative for exact commits.
 - Under `--jit` and the JIT REPL, `==` on a `List`, `Option` or `Result` of a type with a
   hand-written `impl Eq`, and on `Decimal`, now calls that impl, as compiled and interpreted
   code do. It compared structurally before (`[Frac(1, 2)] == [Frac(2, 4)]` was `false`).
+- **A failed `assert` inside the stdlib names its file `stdlib/<file>`**, not the path the
+  compiler found it at, so the report (and the compiled binary's IR) no longer depends on
+  where March is installed.
+- **Editor highlighting: a string inside `${...}` no longer breaks the tree-sitter parse.**
+  `"x: ${Some("b")}"` ended the string at the inner quote and left an error node; the
+  grammar now parses interpolations, with the expression inside them highlighted as code.
+- **The termination checker no longer certifies a function that loops through a top-level
+  value.** A call argument spelled like a pattern component in another arm (`ZEnd -> f(k)`,
+  where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
+  calling itself for ever was certified `structural`, and an `@[measure]` of that shape
+  passed its gate. Such a name is no longer trusted.
+- A local generic `fn` called at several types is compiled once per type. The compiled program used the first call's type for every call, so `show(Meters(1))` then `show("s")` printed `Meters(<bits>)`; a body that matched on the argument read it at the wrong type.
+- A built-in interface method bound to a name (`let f = show`) and called through it compiles. It failed at link time (`use of undefined value '@show'`); `f(3)` now prints `3` compiled and with `--target js`, where JS printed `()`.
+- The JIT REPL no longer crashes when a zero-argument fn declared at the prompt is called a second time (`fn k() do 5 end`, then `k()` twice): the first call released the fn's closure.
+- The JIT REPL uses an `impl` typed at the prompt, and an `impl` inside a `:load`ed module. The first was ignored (`show(Mine(2))` printed the structural `Mine(2)`), the second was an "ambiguous interface-method call".
 - **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
   `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
   `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
@@ -269,6 +288,14 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`march check` runs the refinement checks**, as `march --check` does: refinement
+  preconditions, division and overflow safety in `cap no_panic`, the proof-based panic
+  surface and capability hints. `forge build` and `forge check` on a library use it, so a
+  library with a refinement error now fails its own build instead of only a consumer's,
+  and a `cap no_panic` call guarded by a proof (`if List.length(xs) > 0 do List.tail(xs)
+  ...`) is accepted there instead of banned by name. It adds the solver's time to a
+  library check.
 
 - **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
   `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no

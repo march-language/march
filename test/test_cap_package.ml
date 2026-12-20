@@ -304,3 +304,62 @@ let tests =
       Alcotest.test_case "genuine cross-package ambiguity still errors" `Slow
         test_genuine_cross_package_ambiguity_still_errors;
     ]
+
+(* ── `march check` runs the refinement passes ────────────────────────────
+   `forge build` on a library and `forge check` use `march check`, which
+   before 2026-12-20 ran none of the refinement passes `march --check` runs:
+   a library with a provable division by zero in a `cap no_panic` module
+   checked clean and failed only in a consumer's build (todo
+   2026-12-16-march-check-runs-no-refinement-checks).  The accept twin guards
+   the divisor, which the checker reads as proof.  Both also guard a
+   `List.tail`, which `cap no_panic` admits only on that proof (the
+   typechecker's by-name ban used to refuse it under `march check`). *)
+
+let div_lib guard =
+  Printf.sprintf
+    {|
+mod DivLib do
+  cap no_panic
+  fn per(total : Int, n : Int) : Int do
+    %s
+  end
+  fn rest(xs : List(Int)) : List(Int) do
+    if List.length(xs) > 0 do List.tail(xs) else xs end
+  end
+end
+|}
+    (if guard then "if n == 0 do 0 else total / n end" else "total / n")
+
+let other_lib = {|
+mod OtherLib do
+  fn two() : Int do 2 end
+end
+|}
+
+let have_z3 = lazy (Sys.command "command -v z3 > /dev/null 2>&1" = 0)
+
+let test_march_check_runs_refinement () =
+  if not (Lazy.force have_z3) then Alcotest.skip ();
+  with_pkg
+    [ ("other_lib.march", other_lib); ("div_lib.march", div_lib false) ]
+    (fun dir paths ->
+      let rc, out = check_files dir paths in
+      Alcotest.(check bool) "an unguarded division fails `march check`" true (rc <> 0);
+      Alcotest.(check bool) "with division_by_zero" true (contains out "[division_by_zero]"))
+
+let test_march_check_refinement_accepts_guard () =
+  if not (Lazy.force have_z3) then Alcotest.skip ();
+  with_pkg
+    [ ("other_lib.march", other_lib); ("div_lib.march", div_lib true) ]
+    (fun dir paths ->
+      let rc, out = check_files dir paths in
+      if rc <> 0 then Alcotest.failf "a guarded division was rejected:\n%s" out)
+
+let tests =
+  tests
+  @ [
+      Alcotest.test_case "march check runs the refinement passes" `Slow
+        test_march_check_runs_refinement;
+      Alcotest.test_case "march check: a guarded division passes" `Slow
+        test_march_check_refinement_accepts_guard;
+    ]

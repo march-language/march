@@ -10,6 +10,11 @@ module.exports = grammar({
     // Never used by a rule: valid only during error recovery, when the
     // scanner must not produce _stmt_lparen.
     $._error_sentinel,
+    // A run of a "..." string's text up to a `"`, a `\` or a `${`.  From
+    // the scanner so no extra (a `--` comment, whitespace) is ever lexed
+    // inside a string: the scanner runs before the lexer and claims the
+    // text first (src/scanner.c).
+    $._string_content,
   ],
 
   extras: $ => [
@@ -909,21 +914,26 @@ module.exports = grammar({
     float: _ => /[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?/,
     boolean: _ => choice('true', 'false'),
 
-    // Wrapped in token() so the entire string is lexed as one atomic unit.
-    // Without this, the tree-sitter lexer tries to match comment tokens (which
-    // start with '--') inside string content.  After '--' the lexer enters a
-    // comment-scanning state; when it then sees the closing '"' it advances to
-    // the comment-accept state and swallows the quote, breaking the string.
-    // Making the rule atomic prevents any extra-token (comment/whitespace)
-    // matching from occurring mid-string.
-    string: _ => token(seq(
+    // A "..." string with its `${...}` interpolations, which may hold any
+    // expression, other strings included (`"x: ${Some("b")}"`).  Its text
+    // comes from the external scanner ([_string_content]), and the escape,
+    // the `${` and the closing quote are immediate tokens, so no extra can
+    // start inside the string: a `--` there was once lexed as a comment that
+    // swallowed the closing quote, the reason the string used to be one
+    // atomic token (which ended at the first `"` of an interpolation).
+    string: $ => seq(
       '"',
       repeat(choice(
-        /[^"\\]+/,
-        seq('\\', /[^x]|x[0-9a-fA-F]{2}/),
+        $._string_content,
+        $._escape_sequence,
+        $.interpolation,
       )),
-      '"',
-    )),
+      token.immediate('"'),
+    ),
+
+    _escape_sequence: _ => token.immediate(seq('\\', /[^x]|x[0-9a-fA-F]{2}/)),
+
+    interpolation: $ => seq(token.immediate('${'), $._expr, '}'),
 
     atom_literal: _ => seq(':', /[a-z][a-zA-Z0-9_']*/),
 

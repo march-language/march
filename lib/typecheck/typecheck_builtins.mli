@@ -40,6 +40,11 @@ val stdlib_source_files : string list ref
 val stdlib_roots : string list ref
 val note_stdlib_root : string -> unit
 
+(** [f] as a test-failure header names it: `stdlib/<path under the root>`
+    for a file under a stdlib root, [f] itself otherwise.  Installed as
+    [Test_report.display_file]. *)
+val stdlib_display_path : string -> string
+
 (** How [note_stdlib_root] and [file_is_stdlib] canonicalise a path. The
     loader installs [Unix.realpath] (wrapped in an option); the default
     answers [None], under which no root is ever registered. *)
