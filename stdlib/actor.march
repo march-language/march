@@ -163,7 +163,7 @@ mod Actor do
       Actor.cast(pid, Inc(1))
       run_until_idle()          -- let the actor process it
   """
-  fn cast(pid, msg) do
+  fn cast(pid : Pid(a), msg) do
     actor_cast(pid, msg)
   end
 

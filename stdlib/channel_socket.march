@@ -12,9 +12,10 @@
 -- The live path needs a compiled program. Interpreted, a channel process
 -- gets no turn while the socket loop is parked reading the next frame.
 --
--- A callback that panics ends the whole program, not just its channel: a
--- channel process is not supervised
--- (specs/todos/2026-12-16-channel-handler-panic-is-process-fatal.md).
+-- A callback that panics ends its own channel, not the server: the panic is
+-- logged (Logger.error), the client gets `error` on the topic (a reply
+-- "error" for a join), and the topic is no longer joined. The leave callback
+-- does not run for a crashed channel.
 --
 -- NOT YET: connect_fn is never called, so connections are not authenticated,
 -- and only the V1 object envelope is spoken. See
@@ -238,12 +239,17 @@ mod ChannelSocket do
     -- process, so a later send to it returns None.
     on ChanProcJoin(ref : String, params : String) do
       let sock = Channel.new_socket(state.topic, pid_to_int(self()), 0, state.join_ref)
-      match Channel.start(state.handler, state.topic, params, sock) do
-      Ok(s) ->
+      match __try_call_val(fn _ -> Channel.start(state.handler, state.topic, params, sock)) do
+      Ok(Ok(s)) ->
         proc_write(state.ws, Channel.reply_msg(state.join_ref, ref, state.topic, "ok", "{}"))
         { state with step: Some(s) }
-      Err(reason) ->
+      Ok(Err(reason)) ->
         proc_write(state.ws, error_reply(state.join_ref, ref, state.topic, reason))
+        let _ = Actor.stop(self(), 1000)
+        state
+      Err(panic_msg) ->
+        proc_crashed(state.topic, panic_msg)
+        proc_write(state.ws, error_reply(state.join_ref, ref, state.topic, "crashed"))
         let _ = Actor.stop(self(), 1000)
         state
       end
@@ -255,13 +261,18 @@ mod ChannelSocket do
         proc_write(state.ws, error_reply(state.join_ref, ref, state.topic, "unmatched topic"))
         state
       Some(s) ->
-        match Channel.step(s, ChanIn(event, payload)) do
-        Reply(status, out, next) ->
+        match __try_call_val(fn _ -> Channel.step(s, ChanIn(event, payload))) do
+        Ok(Reply(status, out, next)) ->
           proc_write(state.ws, Channel.reply_msg(state.join_ref, ref, state.topic, status, out))
           { state with step: Some(next) }
-        NoReply(next) -> { state with step: Some(next) }
-        Stop(_, _) ->
+        Ok(NoReply(next)) -> { state with step: Some(next) }
+        Ok(Stop(_, _)) ->
           proc_write(state.ws, Channel.close_msg(state.join_ref, state.topic))
+          let _ = Actor.stop(self(), 1000)
+          { state with step: None }
+        Err(panic_msg) ->
+          proc_crashed(state.topic, panic_msg)
+          proc_write(state.ws, Channel.error_msg(state.join_ref, ref, state.topic, "crashed"))
           let _ = Actor.stop(self(), 1000)
           { state with step: None }
         end
@@ -272,13 +283,18 @@ mod ChannelSocket do
       match state.step do
       None -> state
       Some(s) ->
-        match Channel.step(s, ChanInfo(event, payload)) do
-        Reply(out_event, out, next) ->
+        match __try_call_val(fn _ -> Channel.step(s, ChanInfo(event, payload))) do
+        Ok(Reply(out_event, out, next)) ->
           proc_write(state.ws, Channel.make_msg(state.join_ref, "", state.topic, out_event, out))
           { state with step: Some(next) }
-        NoReply(next) -> { state with step: Some(next) }
-        Stop(_, _) ->
+        Ok(NoReply(next)) -> { state with step: Some(next) }
+        Ok(Stop(_, _)) ->
           proc_write(state.ws, Channel.close_msg(state.join_ref, state.topic))
+          let _ = Actor.stop(self(), 1000)
+          { state with step: None }
+        Err(panic_msg) ->
+          proc_crashed(state.topic, panic_msg)
+          proc_write(state.ws, Channel.error_msg(state.join_ref, "", state.topic, "crashed"))
           let _ = Actor.stop(self(), 1000)
           { state with step: None }
         end
@@ -296,7 +312,7 @@ mod ChannelSocket do
 
     -- The client left: run `leave`, answer the leave, then close.
     on ChanProcLeave(ref : String) do
-      proc_end(state.step, "leave")
+      proc_end(state.topic, state.step, "leave")
       proc_write(state.ws, Channel.reply_msg(state.join_ref, ref, state.topic, "ok", "{}"))
       proc_write(state.ws, Channel.close_msg(state.join_ref, state.topic))
       let _ = Actor.stop(self(), 1000)
@@ -305,7 +321,7 @@ mod ChannelSocket do
 
     -- Closed from the server side (`close`, or a second join on the topic).
     on ChanProcClose(reason : String) do
-      proc_end(state.step, reason)
+      proc_end(state.topic, state.step, reason)
       proc_write(state.ws, Channel.close_msg(state.join_ref, state.topic))
       let _ = Actor.stop(self(), 1000)
       { state with step: None }
@@ -313,20 +329,29 @@ mod ChannelSocket do
 
     -- The socket closed: run `leave` and write nothing.
     on ChanProcDown() do
-      proc_end(state.step, "disconnect")
+      proc_end(state.topic, state.step, "disconnect")
       let _ = Actor.stop(self(), 1000)
       { state with step: None }
     end
   end
 
-  -- Run the leave callback of a channel that is still running.
-  pfn proc_end(step, reason) do
+  -- Run the leave callback of a channel that is still running. A panic in it
+  -- is logged; the channel closes either way.
+  pfn proc_end(topic, step, reason) do
     match step do
     Some(s) ->
-      let _ = Channel.step(s, ChanLeave(reason))
-      ()
+      match __try_call_val(fn _ -> Channel.step(s, ChanLeave(reason))) do
+      Ok(_) -> ()
+      Err(panic_msg) -> proc_crashed(topic, panic_msg)
+      end
     None -> ()
     end
+  end
+
+  -- A callback panicked: say so in the log. The client is told only that the
+  -- channel crashed, not why.
+  pfn proc_crashed(topic, panic_msg) do
+    Logger.error("channel " ++ topic ++ " crashed: " ++ panic_msg)
   end
 
   -- Queue one message on the socket without parking the channel process. A

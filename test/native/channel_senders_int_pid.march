@@ -1,0 +1,51 @@
+-- The Channel, ChannelServer, PubSub and Presence senders keep pids as Int.
+-- They used to `actor_cast` that Int, which the compiled runtime dereferenced
+-- as a pointer (SIGSEGV/SIGBUS) and the interpreter rejected. They now go
+-- through `send(pid_of_int(n), _)`: an unknown index is a dead pid, and a live
+-- actor with no handler for the message drops it.
+-- specs/progress/2026-12-16-actor-cast-accepts-non-pid.md
+mod ChannelSendersIntPid do
+  needs IO.Console
+
+  actor Counter do
+    state { n : Int }
+    init() { n: 0 }
+    on Bump(k : Int) do
+      { state with n: state.n + k }
+    end
+    on Total(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let live = spawn(Counter)
+    let n = pid_to_int(live)
+    let sock = Channel.new_socket("room:lobby", 7, 0, "0")
+    Channel.push(sock, "e", "{}")
+    Channel.broadcast(sock, "e", "{}")
+    Channel.broadcast_from(sock, "e", "{}")
+    PubSub.broadcast_to([7, 0, 12345, n], None, "e", "{}")
+    PubSub.subscribe_in_shard(n, "t", 4)
+    PubSub.unsubscribe_in_shard(3, "t", 4)
+    PubSub.broadcast_in_shard(n, "t", None, "e", "{}")
+    Presence.track(sock, "alice", "{}")
+    Presence.untrack(sock, "alice", "{}")
+    let _ = Presence.untrack_with_state(Presence.new_state(), sock, "alice", 7, "{}")
+    let cfg = ChannelServer.make_config(Channel.new_socket("t", 7, n, "0"),
+      fn (_, _, _) -> Ok(0),
+      fn (_, _, s, _) -> Channel.noreply(s),
+      fn (_, _, s, _) -> Channel.noreply(s),
+      fn (_, _, _) -> (), 0)
+    let _ = ChannelServer.apply_result(cfg, Channel.reply("ok", "{}", 1), "r")
+    ChannelServer.handle_broadcast(cfg, "e", "{}")
+    Actor.cast(live, Bump(2))
+    let _ = send(live, Bump(3))
+    match Actor.call(live, Total, 1000) do
+      Ok(v) -> println("counter " ++ int_to_string(v))
+      Err(e) -> println("call failed: " ++ e)
+    end
+    println("alive")
+  end
+end
