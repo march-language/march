@@ -1307,6 +1307,17 @@ void   *march_dir_open_write(void *path);
 void   *march_file_open_at(int64_t dirfd, void *rel, int64_t flags);
 void   *march_dir_list_at(int64_t dirfd, void *rel);
 int     march_beneath_open(int dirfd, const char *rel, int flags, int mode);
+/* Actor.CallError constructor tags: the declaration order of
+ * stdlib/actor.march's `type CallError` (test_codegen pins them).  CALL_SENT
+ * and CALL_NO_SCHEDULER are not constructors: actor_call_send's other
+ * outcomes. */
+#define CALLERR_TIMEOUT    0
+#define CALLERR_ABANDONED  1
+#define CALLERR_ACTOR_DIED 2
+#define CALLERR_NOT_ALIVE  3
+#define CALLERR_NOT_FOUND  4
+#define CALL_SENT          (-1)
+#define CALL_NO_SCHEDULER  (-2)
 /* FileError constructor tags: the declaration order of stdlib/file.march's
  * `ptype FileError`.  Add new constructors at the end, in both places. */
 #define FILEERR_NOT_FOUND    0

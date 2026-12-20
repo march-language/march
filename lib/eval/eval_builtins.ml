@@ -526,7 +526,12 @@ let random_int_state : Random.State.t Lazy.t =
    typed form ([typed]) takes a call constructor, whose name selects the
    handler and whose arguments are the payload; the untyped form takes a
    sentinel whose name, or tag index, selects it. *)
-let actor_call_impl ~typed name = function
+let actor_call_impl ~typed name =
+  (* A typed call fails with a CallError value, the untyped form with its
+     text (stdlib/actor.march, CallError.to_string). *)
+  let fail why =
+    VCon ("Err", [if typed then call_error_value why else VString (call_error_text why)]) in
+  function
         | [VPid pid; msg; VInt timeout_ms] ->
           let call_started_ms = Unix.gettimeofday () *. 1000. in
           let deadline_ms = call_started_ms +. float_of_int timeout_ms in
@@ -539,9 +544,8 @@ let actor_call_impl ~typed name = function
                      name (value_to_string msg)
           in
           (match Hashtbl.find_opt actor_registry pid with
-           | None -> VCon ("Err", [VString "actor not found"])
-           | Some inst when not inst.ai_alive ->
-             VCon ("Err", [VString "actor not alive"])
+           | None -> fail Call_not_found
+           | Some inst when not inst.ai_alive -> fail Call_not_alive
            | Some inst ->
              let handlers = inst.ai_def.actor_handlers in
              let handler_name =
@@ -586,8 +590,7 @@ let actor_call_impl ~typed name = function
                   | None -> None)
              in
              (match handler_name with
-              | None ->
-                VCon ("Err", [VString "no reply (timeout or unhandled Call)"])
+              | None -> fail Call_timeout
               | Some hname ->
                 Hashtbl.replace open_calls ref_id (pid, true);
                 (* The reply id is the handler's first argument; a typed call's
@@ -604,7 +607,7 @@ let actor_call_impl ~typed name = function
                 | Some reason ->
                   Hashtbl.remove pending_replies ref_id;
                   Hashtbl.remove pending_reply_times ref_id;
-                  VCon ("Err", [VString reason])
+                  fail reason
                 | None ->
                 (* timeout_ms is a REAL wall-clock deadline, not decoration.
                    The interpreter's scheduler runs a handler to completion
@@ -629,10 +632,10 @@ let actor_call_impl ~typed name = function
                      | None   -> true   (* no timestamp: treat as in time *)
                    in
                    if in_time then VCon ("Ok", [result])
-                   else VCon ("Err", [VString "call timed out"])
+                   else fail Call_timeout
                  | None ->
                    Hashtbl.remove pending_reply_times ref_id;
-                   VCon ("Err", [VString "no reply (timeout or unhandled Call)"]))))
+                   fail Call_timeout)))
         | _ -> eval_error "%s: expected (Pid, message, Int)" name
 
 let base_env : env =
@@ -5562,7 +5565,7 @@ let base_env : env =
         | _ -> eval_error "actor_reply: expected (Int, value)"))
   ; ("actor_abandon", VBuiltin ("actor_abandon", function
         | [VInt ref_id; VString reason] ->
-          open_call_fail ref_id ("abandoned: " ^ reason);
+          open_call_fail ref_id (Call_abandoned (Some reason));
           VUnit
         | _ -> eval_error "actor_abandon: expected (reply channel, String)"))
   (* actor_send_after/actor_cancel_timer (specs/progress/2026-08-12-language-

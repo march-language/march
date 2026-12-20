@@ -690,17 +690,44 @@ let next_call_ref : int ref = ref 0
 (** The interpreter's open-call table (the compiled runtime's is "Open calls"
     in runtime/march_runtime.c): call ref -> (pid of the actor holding the
     reply channel, tracked).  [actor_call] opens an entry; a reply closes it;
-    [actor_abandon] and the death of the holder fail it, recording the [Err]
-    text the call returns in [call_failures].  Tracked is false once the ref
+    [actor_abandon] and the death of the holder fail it, recording why in
+    [call_failures].  Tracked is false once the ref
     was kept with [actor_reply_retain]: it may be anywhere, so the holder's
     death does not fail it. *)
 let open_calls : (int, int * bool) Hashtbl.t = Hashtbl.create 4
 
-(** Failed calls: call ref -> the text [actor_call] returns as [Err]. *)
-let call_failures : (int, string) Hashtbl.t = Hashtbl.create 4
+(** Why a call got no answer: stdlib/actor.march's [CallError].
+    [Call_abandoned None] is the runtime's own abandonment, [Some r] an
+    [Actor.abandon(reply_to, r)]. *)
+type call_error =
+  | Call_timeout
+  | Call_abandoned of string option
+  | Call_actor_died
+  | Call_not_alive
+  | Call_not_found
+
+(** The [CallError] value a typed [actor_call] returns in [Err]. *)
+let call_error_value : call_error -> value = function
+  | Call_timeout -> VCon ("Timeout", [])
+  | Call_abandoned r -> VCon ("Abandoned", [VString (Option.value r ~default:"")])
+  | Call_actor_died -> VCon ("ActorDied", [])
+  | Call_not_alive -> VCon ("NotAlive", [])
+  | Call_not_found -> VCon ("NotFound", [])
+
+(** The text [actor_call_untyped] returns in [Err]: [CallError.to_string]. *)
+let call_error_text : call_error -> string = function
+  | Call_timeout -> "no reply (timeout or unhandled Call)"
+  | Call_abandoned None -> "abandoned"
+  | Call_abandoned (Some r) -> "abandoned: " ^ r
+  | Call_actor_died -> "actor died"
+  | Call_not_alive -> "actor not alive"
+  | Call_not_found -> "actor not found"
+
+(** Failed calls: call ref -> why [actor_call] returns [Err]. *)
+let call_failures : (int, call_error) Hashtbl.t = Hashtbl.create 4
 
 (** Fail [ref_id]'s call with [reason], if it is still open. *)
-let open_call_fail (ref_id : int) (reason : string) : unit =
+let open_call_fail (ref_id : int) (reason : call_error) : unit =
   if Hashtbl.mem open_calls ref_id then begin
     Hashtbl.remove open_calls ref_id;
     Hashtbl.replace call_failures ref_id reason
@@ -711,7 +738,7 @@ let open_calls_actor_died (pid : int) : unit =
   if Hashtbl.length open_calls > 0 then begin
     let held = Hashtbl.fold (fun ref_id (holder, tracked) acc ->
         if holder = pid && tracked then ref_id :: acc else acc) open_calls [] in
-    List.iter (fun ref_id -> open_call_fail ref_id "actor died") held
+    List.iter (fun ref_id -> open_call_fail ref_id Call_actor_died) held
   end
 
 (** Pid of the actor whose handler is currently executing.

@@ -5,7 +5,7 @@
 --
 -- call/3 is synchronous: it sends a request to the target actor and
 -- blocks until the handler answers with Actor.reply(reply_to, result).
--- Returns Ok(result), or Err(reason) if no answer comes.
+-- Returns Ok(result), or Err(why), a CallError, if no answer comes.
 --
 -- call protocol: a handler whose first parameter is `reply_to : Reply(T)`
 -- is a call handler. Call it with its own constructor, the channel left
@@ -37,7 +37,7 @@
 --   run_until_idle()
 --   match Actor.call(pid, Total, 5000) do
 --     Ok(n)  -> println("count = " ++ int_to_string(n))
---     Err(e) -> println("error: " ++ e)
+--     Err(e) -> println("error: " ++ Actor.CallError.to_string(e))
 --   end
 -- end
 -- ```
@@ -167,25 +167,66 @@ mod Actor do
     actor_cast(pid, msg)
   end
 
+  -- Why an `Actor.call` got no answer. The runtime builds these values
+  -- (runtime/march_runtime.c, lib/eval/eval_runtime.ml): keep the
+  -- constructors in this order, which the C runtime's CALLERR_* tags pin.
+  --   Timeout:       no answer within timeout_ms (a late reply is discarded);
+  --   Abandoned(r):  the handler declined with Actor.abandon(reply_to, r); ""
+  --                  when the runtime gave up on it (the handler returned
+  --                  without replying, or a full mailbox dropped the request);
+  --   ActorDied:     the actor holding the reply channel died;
+  --   NotAlive:      the target was dead when the call was made;
+  --   NotFound:      no actor behind the pid.
+  type CallError = Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound
+  derive Eq for CallError
+
+  mod CallError do
+    doc """
+    The error as text: `"no reply (timeout or unhandled Call)"`,
+    `"abandoned: <reason>"` (`"abandoned"` for `Abandoned("")`),
+    `"actor died"`, `"actor not alive"` or `"actor not found"`, the strings
+    `Actor.call` returned before its error was a `CallError`.
+
+        march> Actor.CallError.to_string(Actor.Abandoned("busy"))
+        "abandoned: busy"
+    """
+    fn to_string(e : CallError) : String do
+      match e do
+        Timeout -> "no reply (timeout or unhandled Call)"
+        Abandoned(r) -> if r == "" do "abandoned" else "abandoned: " ++ r end
+        ActorDied -> "actor died"
+        NotAlive -> "actor not alive"
+        NotFound -> "actor not found"
+      end
+    end
+  end
+
+  impl Show(CallError) do
+    fn show(e : CallError) : String do
+      CallError.to_string(e)
+    end
+  end
+
   doc """
   Synchronous call: send a request to the actor and wait for the answer.
   msg is a call handler's constructor with its reply channel left out:
   `Total` for `on Total(reply_to : Reply(Int))`, `Bump(5)` for
   `on Bump(reply_to : Reply(Int), n : Int)`. Returns Ok(result), or
-  Err(reason) when no answer will come: `"abandoned: <reason>"`,
-  `"actor died"`, `"actor not alive"`, or a timeout.
+  Err(why) when no answer will come, a `CallError`: `Timeout`,
+  `Abandoned(reason)`, `ActorDied`, `NotAlive` or `NotFound`.
   timeout_ms is a real wall-clock deadline on both backends: a reply produced
-  after it has passed is discarded and the call returns Err, so the timeout you
-  write is a bound you can build retry and fallback logic on.
+  after it has passed is discarded and the call returns Err(Timeout), so the
+  timeout you write is a bound you can build retry and fallback logic on.
 
       match Actor.call(pid, Total, 5000) do
         Ok(n)  -> println("count = " ++ int_to_string(n))
-        Err(e) -> println("no answer: " ++ e)
+        Err(Timeout) -> println("busy, try later")
+        Err(e) -> println("no answer: " ++ Actor.CallError.to_string(e))
       end
 
   See the module header for a complete program.
   """
-  fn call(pid, msg : Actor.Request(m, a), timeout_ms : Int) : Result(a, String) do
+  fn call(pid, msg : Actor.Request(m, a), timeout_ms : Int) : Result(a, CallError) do
     actor_call(pid, msg, timeout_ms)
   end
 
@@ -234,7 +275,7 @@ mod Actor do
 
   doc """
   Decline a synchronous call instead of answering it. The caller's
-  `Actor.call` returns `Err("abandoned: " ++ reason)` at once, rather than
+  `Actor.call` returns `Err(Abandoned(reason))` at once, rather than
   waiting out its timeout. Use it where a handler cannot or will not answer:
   the actor is overloaded, the request is no longer valid, a newer caller
   replaced this one. A call is answered once: `reply` or `abandon`, not both.

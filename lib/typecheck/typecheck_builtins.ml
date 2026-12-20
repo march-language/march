@@ -1588,14 +1588,16 @@ let builtin_bindings : (string * scheme) list =
     ("actor_cast",  poly2 (fun a b -> TArrow (TCon ("Pid", [a]), TArrow (b, t_unit))));
     (* actor_call takes a call constructor's Request(m, a) and answers a; the
        request's actor is checked against the pid at the call site
-       (check_call_site). *)
+       (check_call_site).  Its error is stdlib/actor.march's `CallError`,
+       spelled bare like `FileError` below (the bare name is the type's
+       canonical identity), built by the runtime (CALLERR_* tags). *)
     ("actor_call",
       let pid_a = fresh_var 0 in
       let msg_m = fresh_var 0 in
       let ret_c = fresh_var 0 in
       Poly ([get_id pid_a; get_id msg_m; get_id ret_c], [],
         TArrow (pid_a, TArrow (TCon ("Actor.Request", [msg_m; ret_c]),
-                               TArrow (t_int, t_result ret_c t_string)))));
+                               TArrow (t_int, t_result ret_c (TCon ("CallError", [])))))));
     (* The typed call (specs/2026-12-15-typed-actor-call-design.md): a call
        constructor's request, answered through the handler's Reply(a). *)
     ("actor_reply", poly1 (fun a -> TArrow (TCon ("Actor.Reply", [a]), TArrow (a, t_unit))));
@@ -1608,7 +1610,7 @@ let builtin_bindings : (string * scheme) list =
       Poly ([get_id pid_a; get_id msg_b; get_id ret_c], [],
         TArrow (pid_a, TArrow (msg_b, TArrow (t_int, t_result ret_c t_string)))));
     ("actor_reply_untyped", poly2 (fun a b -> TArrow (a, TArrow (b, t_unit))));
-    (* Decline a call with a reason: the caller gets Err("abandoned: " ++ reason). *)
+    (* Decline a call with a reason: the caller gets Err(Abandoned(reason)). *)
     ("actor_abandon", poly1 (fun a -> TArrow (TCon ("Actor.Reply", [a]), TArrow (t_string, t_unit))));
     (* Hold a call's reply ref across handler turns (see march_actor_reply_retain). *)
     ("actor_reply_retain", poly1 (fun a -> TArrow (a, a)));

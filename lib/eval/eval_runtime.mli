@@ -223,8 +223,24 @@ val pending_replies : (int, value) Hashtbl.t
 val pending_reply_times : (int, float) Hashtbl.t
 val next_call_ref : int ref
 val open_calls : (int, int * bool) Hashtbl.t
-val call_failures : (int, string) Hashtbl.t
-val open_call_fail : int -> string -> unit
+
+(** Why a call got no answer: stdlib/actor.march's [CallError].
+    [Call_abandoned None] is the runtime's own abandonment. *)
+type call_error =
+  | Call_timeout
+  | Call_abandoned of string option
+  | Call_actor_died
+  | Call_not_alive
+  | Call_not_found
+
+(** The [CallError] value a typed [actor_call] returns in [Err]. *)
+val call_error_value : call_error -> value
+
+(** The text the untyped form returns in [Err] ([CallError.to_string]). *)
+val call_error_text : call_error -> string
+
+val call_failures : (int, call_error) Hashtbl.t
+val open_call_fail : int -> call_error -> unit
 val open_calls_actor_died : int -> unit
 val process_start_time : float
 val uname_info : (string * string) option Lazy.t
