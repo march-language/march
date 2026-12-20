@@ -18646,6 +18646,51 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/show_container_strings.expected js_show_container_strings.out)))
 
+; ── `derive Show` quotes a String field
+; A derived Show printed a String field bare (`D(a)`) where the structural
+; printer prints `D("a")` (2026-12-16). One program, one .expected, three
+; backends: interpreted, compiled, and `--target js` under node.
+(rule
+ (targets interp_derive_show_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/derive_show_strings.march))
+ (action (with-stdout-to interp_derive_show_strings.out
+          (run %{exe:../bin/main.exe} native/derive_show_strings.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/derive_show_strings.expected interp_derive_show_strings.out)))
+
+(rule
+ (targets native_derive_show_strings native_derive_show_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/derive_show_strings.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_derive_show_strings native/derive_show_strings.march)
+   (with-stdout-to native_derive_show_strings.out (system "./native_derive_show_strings")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/derive_show_strings.expected native_derive_show_strings.out)))
+
+(rule
+ (targets js_derive_show_strings.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/derive_show_strings.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_derive_show_strings.mjs native/derive_show_strings.march)))
+
+(rule
+ (targets js_derive_show_strings.out)
+ (deps js_derive_show_strings.mjs march_runtime.mjs)
+ (action (with-stdout-to js_derive_show_strings.out (run node js_derive_show_strings.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/derive_show_strings.expected js_derive_show_strings.out)))
+
 ; ── An unanswered call returns Err("abandoned") at once
 ; Compiled only: the interpreter has no free event or dropping mailbox, so
 ; there the call still times out (specs/plans/2026-12-17-typed-actor-call-plan.md,

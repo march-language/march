@@ -19181,7 +19181,7 @@ let test_derived_impl_not_captured_by_user_method_fn_compiled () =
   end
 end
 |}
-    ~expected:"P(1, a)\ntrue\nR { a = 1, b = x }\ntrue\ntrue\nfalse\nU"
+    ~expected:"P(1, \"a\")\ntrue\nR { a = 1, b = \"x\" }\ntrue\ntrue\nfalse\nU"
     ()
 
 (** The plain builtins a derived body calls: `derive Json` decodes an `Int`
@@ -19244,7 +19244,7 @@ let test_derived_impl_not_captured_in_nested_module_compiled () =
   end
 end
 |}
-    ~expected:"Box(3)\nBox(Pt { x = 4, tag = t })\ntrue\nfalse\nVU"
+    ~expected:"Box(3)\nBox(Pt { x = 4, tag = \"t\" })\ntrue\nfalse\nVU"
     ()
 
 (** The qualified method written by hand: on a primitive (compiled: "no `Ord`
@@ -19270,7 +19270,7 @@ let test_qualified_builtin_iface_method_compiled () =
   end
 end
 |}
-    ~expected:"5U\n-1\ntrue\ntrue\nP(1, a)R { a = 1, b = x }\ntrue"
+    ~expected:"5U\n-1\ntrue\ntrue\nP(1, \"a\")R { a = 1, b = \"x\" }\ntrue"
     ()
 
 (** An entry-level `mod List` whose fn has the stdlib's exact signature:

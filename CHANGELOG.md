@@ -265,6 +265,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
+  `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
+  quoted the same way in an underived record or constructor and inside a list, option,
+  result or tuple. Interpreted, compiled and `--target js` agree. Update test expectations that
+  compare the printed form of a derived type with a String field.
+
 - **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
   `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no
   longer overflows the accept queue.

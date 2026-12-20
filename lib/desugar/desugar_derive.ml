@@ -371,6 +371,17 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
     [impl_one "eq" ["a"; "b"] body]
 
   | "Show" ->
+    (* A field's printed form: `$show_elem(f, Show.show(f))`.  A String field
+       is quoted and escaped, as the structural printer and the prelude's
+       List / Option / Result / tuple impls print it; any other field keeps
+       its own `show`.  `$show_elem` is [Ast.unshadowable_builtins]' spelling
+       of the stdlib-only `__show_elem`.
+       specs/progress/2026-12-16-derive-show-string-fields-unquoted.md *)
+    let show_field (e : expr) : expr =
+      EApp (EVar (mk_name "$show_elem"),
+            [e; EApp (EVar (mk_name "Show.show"), [e], dummy_span)],
+            dummy_span)
+    in
     let body = match td with
       | TDVariant variants ->
         let branches = List.map (fun (v : variant) ->
@@ -384,7 +395,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
               let pats = List.map (fun s -> PatVar (mk_name s)) arg_names in
               (* "Ctor(" ++ show(a0) ++ ", " ++ show(a1) ++ ... ++ ")" *)
               let parts = List.mapi (fun i s ->
-                  let show_e = EApp (EVar (mk_name "Show.show"), [EVar (mk_name s)], dummy_span) in
+                  let show_e = show_field (EVar (mk_name s)) in
                   if i = 0 then show_e
                   else EApp (EVar (mk_name "++"),
                              [ELit (LitString ", ", dummy_span); show_e],
@@ -410,10 +421,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
         (* "TypeName { f1 = " ++ show(x.f1) ++ ", f2 = " ++ show(x.f2) ++ " }" *)
         let field_strs = List.mapi (fun i f ->
             let prefix = if i = 0 then f.fld_name.txt ^ " = " else ", " ^ f.fld_name.txt ^ " = " in
-            let show_e = EApp (EVar (mk_name "Show.show"),
-                               [EField (EVar (mk_name "x"), f.fld_name, dummy_span)],
-                               dummy_span)
-            in
+            let show_e = show_field (EField (EVar (mk_name "x"), f.fld_name, dummy_span)) in
             EApp (EVar (mk_name "++"),
                   [ELit (LitString prefix, dummy_span); show_e],
                   dummy_span)
