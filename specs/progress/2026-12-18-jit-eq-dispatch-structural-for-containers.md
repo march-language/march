@@ -30,3 +30,29 @@ stdlib), then drop the `has_body` restriction for them.
 Before the fix lands, a case pinning that the same fragment *runs* (no unresolved-symbol
 crash) documents what the `has_body` guard prevents; the review deliberately did not pin
 the half-wrong `false`.
+
+## Fixed (2026-12-20)
+
+Two gaps, both in what Mono's `needs_eq_dispatch` could see under the JIT:
+
+- `Lower.collect_iface_impls` lowered a stdlib-context impl's body into a fragment only
+  for a generic impl at the top level (`mod_prefix = ""`). `Eq(List(a))`, `Eq(Option(a))`
+  and `Eq(Result(a, e))` are declared inside `mod List` / `mod Option` / `mod Result`, so
+  a fragment had no body for them. Any generic impl is now lowered, nested or not; its
+  calls to module-local helpers are qualified by `direct_fn_names` (now also computed on
+  this path) and bind to the prelude's compiled copies. These three impls call no helper.
+- `Eq$Decimal.eq` is monomorphic and compiled into the prelude `.so`, but `has_body` only
+  looked at the fragment's `fn_table`. It now also accepts a function an earlier fragment
+  or the prelude compiled (`Llvm_ctx.is_repl_prior_fn`), and `Repl_jit.run_program`
+  lowers under `with_prior_fns`, as `run_expr` already did, so whole-program `--jit` sees
+  the prelude's names during Mono.
+
+Tests: `test/test_jit.ml` "`==` on containers of a hand-written-Eq type and Decimal (JIT)"
+(a REPL session preloading a `Frac` module: List, Option, Result and Decimal lines `true`,
+an unequal list `false`; it failed before the fix) and "`==` calls hand-written Eq impls,
+also in containers (ORC JIT)" (`march --jit test/native/user_eq_dispatch.march` against
+its golden).
+
+Not covered: an `impl` typed at the REPL prompt is still evaluated by the interpreter only,
+so the JIT never routes through it (`specs/todos/2026-12-16-jit-repl-impl-in-module-or-at-prompt.md`,
+item 2).

@@ -1054,6 +1054,47 @@ let test_repl_session_redefine_then_call_orc () =
     else check_redefine_then_call ~label:"orc backend" (out, code)
   end
 
+(* `==` through the stdlib's generic container impls in the JIT REPL.  A
+   fragment had no body for `Eq$List.eq` / `Eq$Option.eq` / `Eq$Result.eq`
+   (declared inside `mod List` &c.) and could not see that the prelude
+   compiled `Eq$Decimal.eq`, so Mono kept the structural compare:
+   `[Frac(1, 2)] == [Frac(2, 4)]` and Decimal("1.0") == Decimal("1.00") were
+   `false`.  The last line is unequal, so an always-true route cannot pass.
+   specs/progress/2026-12-18-jit-eq-dispatch-structural-for-containers.md *)
+let test_repl_eq_dispatch_containers_jit () =
+  with_temp_dirs [ "march_repl_eq" ] @@ fun dirs ->
+  let entry = Filename.concat (List.hd dirs) "frac.march" in
+  let oc = open_out entry in
+  output_string oc
+    "mod F do
+    \  type Frac = Frac(Int, Int)
+    \  impl Eq(Frac) do
+    \    fn eq(a, b) do
+    \      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> n1 * d2 == n2 * d1 end
+    \    end
+    \  end
+     end
+";
+  close_out oc;
+  let lines =
+    [ "[Frac(1, 2)] == [Frac(2, 4)]";
+      "Some(Frac(1, 2)) == Some(Frac(2, 4))";
+      "let r : Result(Frac, Int) = Ok(Frac(1, 2))";
+      "r == Ok(Frac(2, 4))";
+      "Decimal.from_string(\"1.0\") == Decimal.from_string(\"1.00\")";
+      "[Frac(1, 2)] == [Frac(1, 3)]" ] in
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry) ~env_prefix:"MARCH_REPL_INTERP=0"
+      lines in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  let count needle =
+    let n = ref 0 and i = ref 0 and nl = String.length needle in
+    while !i + nl <= String.length out do
+      if String.sub out !i nl = needle then (incr n; i := !i + nl) else incr i
+    done; !n in
+  if count "= true" <> 4 || count "= false" <> 1 then
+    Alcotest.failf "expected four `= true` and one `= false`, got:\n%s" out
+
 (* ── `march --jit file.march` (whole-program JIT) ─────────────────────────
 
    Task 4.1: --jit runs a whole program through the in-process ORC JIT
@@ -1148,6 +1189,26 @@ let test_jit_file_shadowed_builtin fixture () =
     let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" src in
     Alcotest.(check int) (fixture ^ " --jit exit code") 0 code;
     Alcotest.(check string) (fixture ^ " --jit output equals its golden") want out
+  end
+
+(* The same through `march --jit FILE`: the whole of
+   test/native/user_eq_dispatch.march, against its golden. *)
+let test_jit_file_user_eq_dispatch () =
+  if not (clang_available ()) then ()
+  else begin
+    let dir = Filename.concat (Filename.dirname Sys.executable_name) "native" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let src = read (Filename.concat dir "user_eq_dispatch.march") in
+    let want = read (Filename.concat dir "user_eq_dispatch.expected") in
+    let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=orc" src in
+    if contains ~needle:"libLLVM not found" out then ()
+    else begin
+      Alcotest.(check int) ("user_eq_dispatch --jit exit code; " ^ out) 0 code;
+      Alcotest.(check string) "user_eq_dispatch --jit output equals its golden" want out
+    end
   end
 
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
@@ -2497,6 +2558,8 @@ let () =
         test_repl_preload_fns_jit;
       Alcotest.test_case "a preloaded file's interface methods are callable (JIT)" `Slow
         test_repl_preload_impl_jit;
+      Alcotest.test_case "`==` on containers of a hand-written-Eq type and Decimal (JIT)" `Slow
+        test_repl_eq_dispatch_containers_jit;
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
@@ -2577,6 +2640,8 @@ let () =
         (test_jit_file_shadowed_builtin "shadowed_negate_not");
       Alcotest.test_case "entry fn named like a builtin (cross-module)" `Slow
         (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
+      Alcotest.test_case "`==` calls hand-written Eq impls, also in containers (ORC JIT)" `Slow
+        test_jit_file_user_eq_dispatch;
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
         (test_jit_file_extern ~backend:"clang");
       Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow

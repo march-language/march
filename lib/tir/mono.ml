@@ -692,10 +692,12 @@ let eq_helper_of_op (op : string) : string option =
     answer the structural compare gives, at the cost of two string
     allocations per `==`.
 
-    An impl counts only if [has_body] its symbol: a REPL/JIT fragment has no
-    body for a generic impl declared inside a stdlib module (`Eq$List.eq`;
-    see [Lower]'s [lower_bodies]), so a route through it would leave an
-    unresolvable call; such a type keeps the structural compare there. *)
+    An impl counts only if [has_body] its symbol: it is in this module's
+    [fn_table], or (REPL / --jit) an earlier fragment or the precompiled
+    prelude compiled it (`Eq$Decimal.eq`).  A route through an impl with
+    neither would leave an unresolvable call, so such a type keeps the
+    structural compare.  [Lower] lowers the stdlib's generic container
+    impls (`Eq$List.eq`) into every fragment so they can be specialised. *)
 let needs_eq_dispatch
     ~(iface_methods : (string, (string * string) list) Hashtbl.t)
     ~(record_to_typename : (string, string) Hashtbl.t)
@@ -1125,7 +1127,8 @@ let rec rewrite_calls
       | None, Some h, [ _; _ ]
         when fn_mem fn_table h
           && needs_eq_dispatch ~iface_methods ~record_to_typename
-               ~has_body:(fn_mem fn_table) (first_arg_ty args) ->
+               ~has_body:(fun s -> fn_mem fn_table s || Llvm_ctx.is_repl_prior_fn s)
+               (first_arg_ty args) ->
         Some h
       | _ -> None
     in

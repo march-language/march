@@ -1456,7 +1456,12 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
     refs = ref []; current_decl = ref "" } in
   let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
   (* A whole program: its `main` launches the authority (ocap phase 4). *)
-  let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true ~shadow_builtins:true m in
+  (* [with_prior_fns], as [run_expr] does: Mono routes `==` through an
+     `Eq` impl the precompiled prelude holds (`Eq$Decimal.eq`) only when it
+     can see that the prelude compiled it. *)
+  let tir = with_prior_fns ctx (fun () ->
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true
+        ~shadow_builtins:true m) in
   (* Prune functions unreachable from `main`, exactly as the ahead-of-time
      pipeline does immediately before LLVM emit (see [Dce.prune_unreachable]'s
      call in bin/main.ml).  This is a LINKABILITY requirement here, not an
