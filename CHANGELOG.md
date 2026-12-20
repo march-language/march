@@ -62,6 +62,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
+  inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
+  `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds
+  for every `Set` function that hashes an element.
+
 - Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
   every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
   component's hand-written `Eq`. A 13-tuple or wider still compares structurally.
