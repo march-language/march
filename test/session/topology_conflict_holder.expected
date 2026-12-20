@@ -1,0 +1,2 @@
+topology: Echo.Server: cannot be offered on node-n0: its endpoint name is held by another offer on this node [holder of ap:Echo/2/ccb3642aa06e9cf704b45236d4213afb/n0: pid 4242 on n0, creation 7, bound, no offer Topology opened here] (two roles serving the same protocol role share one endpoint per node: place them on different nodes or give each its own protocol); retrying when this node's offers change, with backoff
+placed: offers []
