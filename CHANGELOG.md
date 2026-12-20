@@ -62,6 +62,17 @@ git log is authoritative for exact commits.
 - A built-in interface method bound to a name (`let f = show`) and called through it compiles. It failed at link time (`use of undefined value '@show'`); `f(3)` now prints `3` compiled and with `--target js`, where JS printed `()`.
 - The JIT REPL no longer crashes when a zero-argument fn declared at the prompt is called a second time (`fn k() do 5 end`, then `k()` twice): the first call released the fn's closure.
 - The JIT REPL uses an `impl` typed at the prompt, and an `impl` inside a `:load`ed module. The first was ignored (`show(Mine(2))` printed the structural `Mine(2)`), the second was an "ambiguous interface-method call".
+- **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
+  `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
+  `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
+  `to_string` was in scope. It now always calls the builtin (a type's `impl Show` still prints
+  it), interpreted, compiled and on the JS target. A module's own `fn to_string` no longer takes
+  over its interpolations either.
+- **`use` of a stdlib submodule nested inside a stdlib file works.** `use Compress.Gzip`,
+  `use CRDT.GCounter.*` and the like failed with ``Module `Compress.Gzip` not found``; the
+  qualified call worked. A user file at that path still wins. A dotted `use A.B` followed by
+  `B.f()` also failed when compiled (`B.f` "is not a function in scope"), and when interpreted
+  for a top-level `mod A.B` in its own file ("unbound variable"); both now run.
 - **A panic in a channel callback ends that channel, not the server.** A `Channel.handler`
   callback that panicked took down every connection of a `ChannelSocket` server. Now the
   client gets `error` on the topic (a join gets reply "error", reason "crashed"), the topic

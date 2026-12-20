@@ -1273,7 +1273,10 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
                  real `Show$T.show`, exactly as `println` already does.  If no
                  Show impl resolves (a Show-less type), fall through to the old
                  `to_string` builtin — no regression. *)
-              let dispatch_name = if name = "to_string" then "show" else name in
+              (* [Ast.interp_to_string]: an interpolation hole's callee. *)
+              let dispatch_name =
+                if name = "to_string" || name = March_ast.Ast.interp_to_string
+                then "show" else name in
               (match resolve_iface_method env dispatch_name (Typecheck.span_of_expr first_arg) with
                | Some mangled_name -> Ast.EVar { txt = mangled_name; span = fn_span }
                | None -> f_expr)
