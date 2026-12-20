@@ -6652,7 +6652,8 @@ and infer_block env exprs =
        && (match repr rhs_ty with TArrow _ | TVar _ -> false | _ -> true)
     then demote_to_level env.level rhs_ty;
     let gen_binding bnd = match bnd with
-      | (name, Mono t) -> (name, generalize env.level t)
+      | (name, Mono t) ->
+        (name, lift_pending_constraints env env.level (generalize env.level t))
       | other          -> other
     in
     let bindings' = match b.bind_pat with
@@ -6929,7 +6930,9 @@ and infer_block env exprs =
         ~span:sp ~reason:None fn_ty arrow_ty
     else
       unify env ~span:sp ~reason:None fn_ty arrow_ty;
-    let gen_ty = generalize (env.level - 1) arrow_ty in
+    let gen_ty =
+      lift_pending_constraints env (env.level - 1)
+        (generalize (env.level - 1) arrow_ty) in
     let env' = bind_var name.txt gen_ty env in
     (* Register this local fn's arity in [fn_arities] (mirrors the top-level
        `DFn` registration — see the [env_rec] comment above [check_fn]) so
@@ -7728,6 +7731,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
       mark_trusted_linear_vars env def ~fn_span ~fn_tvars:!fn_tvars trusted_vars;
       settle_vault_pins param_tys;
       let base_sch = generalize env.level fn_ty in
+      lift_pending_constraints env env.level @@
       (match all_constraints with
        | [] -> base_sch
        | cs  ->
@@ -9058,6 +9062,60 @@ let register_actor_ctors ~ci_module env (name : Ast.name) (actor : Ast.actor_def
             (actor_msg_ctor_keys ~ci_module name.txt h.ah_msg.txt) }
     ) env actor.actor_handlers
 
+(** Warn on an [impl Eq] / [impl Ord] method whose whole body hands its own
+    two parameters back to the same operation: [a == b], [a != b],
+    [eq(a, b)] or [Eq.eq(a, b)] in an [eq]; [compare(a, b)] or
+    [Ord.compare(a, b)] in a [compare] (either argument order).  `==` on a
+    type with a hand-written [Eq] calls that impl on every backend, so such
+    a body calls itself forever.  A program copying the old "coherence
+    witness" idiom used to get a structural compare when compiled.
+    specs/progress/2026-12-18-warn-self-recursive-eq-impl.md *)
+let warn_self_recursive_impl env (idef : Ast.impl_def) =
+  (* On a primitive, `==` and `compare` are the builtin comparison, so
+     `impl Eq(Int) do fn eq(a, b) do a == b end end` is fine. *)
+  let primitive = match idef.impl_ty with
+    | Ast.TyCon ({ txt = ("Int" | "Float" | "String" | "Bool" | "Unit" | "Atom" | "Char"); _ }, []) -> true
+    | _ -> false in
+  let ops = match idef.impl_iface.txt with
+    | _ when primitive -> None
+    | "Eq" -> Some ("eq", [ "=="; "!="; "eq"; "Eq.eq" ])
+    | "Ord" -> Some ("compare", [ "compare"; "Ord.compare" ])
+    | _ -> None in
+  match ops with
+  | None -> ()
+  | Some (meth, callees) ->
+    List.iter (fun ((mname : Ast.name), (fd : Ast.fn_def)) ->
+        if mname.txt = meth then
+          match fd.fn_clauses with
+          | [ { fc_params = [ p1; p2 ]; fc_guard = None; fc_body; _ } ] ->
+            let pname = function
+              | Ast.FPNamed { param_name; _ } -> Some param_name.txt
+              | Ast.FPPat (Ast.PatVar n) -> Some n.txt
+              | _ -> None in
+            let rec strip = function
+              | Ast.EBlock ([ e ], _) | Ast.EAnnot (e, _, _) -> strip e
+              | e -> e in
+            let var_name = function Ast.EVar n -> Some n.txt | _ -> None in
+            (match pname p1, pname p2, strip fc_body with
+             | Some a, Some b, Ast.EApp (f, [ x; y ], sp) when a <> b ->
+               (match var_name (strip f), var_name (strip x), var_name (strip y) with
+                | Some callee, Some x, Some y
+                  when List.mem callee callees
+                       && ((x = a && y = b) || (x = b && y = a)) ->
+                  let call =
+                    if callee = "==" || callee = "!=" then Printf.sprintf "%s %s %s" x callee y
+                    else Printf.sprintf "%s(%s, %s)" callee x y in
+                  Err.warning ~code:Err.Code.self_recursive_impl env.errors ~span:sp
+                    (Printf.sprintf
+                       "This `%s` calls itself and never returns: `%s` on this type \
+                        runs this impl's `%s` again.\n\
+                        Compare the fields instead, or use `derive %s`."
+                       meth call meth idef.impl_iface.txt)
+                | _ -> ())
+             | _ -> ())
+          | _ -> ())
+      idef.impl_methods
+
 let rec check_decl env (d : Ast.decl) : env =
   check_reply_placement_decl env d;
   match d with
@@ -9188,7 +9246,8 @@ let rec check_decl env (d : Ast.decl) : env =
     if b.bind_ty = None then demote_block_vault_handle_vars rhs_ty;
     (* Generalise simple variable bindings at module level *)
     let gen_bnd bnd = match bnd with
-      | (name, Mono t) -> (name, generalize env.level t)
+      | (name, Mono t) ->
+        (name, lift_pending_constraints env env.level (generalize env.level t))
       | other          -> other
     in
     let bindings' = match b.bind_pat with
@@ -10236,6 +10295,7 @@ let rec check_decl env (d : Ast.decl) : env =
       ) env' idef.iface_methods
 
   | Ast.DImpl (idef, _sp) ->
+    warn_self_recursive_impl env idef;
     (* `impl Sem(Int)` uses the interface `Sem`: a `use Alg.*` that brought
        it in is not unused. *)
     record_use idef.impl_iface.txt idef.impl_iface.span env;

@@ -1,0 +1,12 @@
+exit: 0
+-- WARNING: RECURSION -- errors/self_recursive_impl_1.march
+
+This `eq` calls itself and never returns: `a == b` on this type runs this impl's `eq` again. [self_recursive_impl]
+Compare the fields instead, or use `derive Eq`.
+
+7 |     fn eq(a, b) do a == b end
+                       ^^^^^^
+
+    run `march --explain self_recursive_impl`
+
+

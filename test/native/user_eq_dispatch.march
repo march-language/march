@@ -6,10 +6,11 @@
 -- and a tuple ignored the element impl on every backend. The first ten lines
 -- are true; the next four are false (unequal values with `==`, equal values
 -- with `!=`, unequal values inside Some and a list), so an always-true
--- `__eq_op` or always-false `__ne_op` cannot pass. The 6-tuple line is false:
--- tuple Eq impls stop at 5 components, so a wider tuple compares
--- structurally on every backend (specs/todos/
--- 2026-12-18-eq-tuples-wider-than-five-compare-structurally.md).
+-- `__eq_op` or always-false `__ne_op` cannot pass. The 6-tuple line is true
+-- (tuple Eq impls go up to 12 components; specs/progress/
+-- 2026-12-18-eq-tuples-wider-than-five-compare-structurally.md); a wider
+-- tuple has no impl and compares structurally, so the 13-tuple line is false
+-- on every backend.
 -- The last line compares two 200,000-element lists through `Eq(List)`, which
 -- must recurse as a tail call.
 mod Main do
@@ -48,6 +49,8 @@ mod Main do
     println(to_string(Some(x) == Some(z)))
     println(to_string([x, y] == [y, z]))
     println(to_string((x, 1, 2, 3, 4, 5) == (y, 1, 2, 3, 4, 5)))
+    println(to_string((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, x) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, y)))
+    println(to_string((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, x) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, y)))
     let xs = List.repeat(x, 200000)
     let ys = List.repeat(y, 200000)
     println(to_string(xs == ys))

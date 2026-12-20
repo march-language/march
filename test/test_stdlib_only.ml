@@ -282,6 +282,41 @@ let test_stdlib_root_provenance () =
           Alcotest.(check bool) "a bare stdlib-manifest basename is user code" true
             (has_error_with bare_ctx message)))
 
+(* A test-failure header names a stdlib file by its path under the root, so a
+   compiled `assert` in the stdlib embeds the same text wherever the compiler
+   found the stdlib (todo 2026-12-16-ir-oracle-gpu-cpu-embeds-stdlib-path:
+   `stdlib/gpu.march`'s assert made the ir oracle differ on every run). *)
+let test_assert_header_names_stdlib_by_root () =
+  with_temp_dir (fun root ->
+      with_temp_dir (fun elsewhere ->
+          let src = "mod G do\n  fn f() do\n    assert 1 >= 2\n  end\nend\n" in
+          let inside = Filename.concat root "gpu.march" in
+          let outside = Filename.concat elsewhere "gpu.march" in
+          write_file inside src;
+          write_file outside src;
+          let span file =
+            { March_ast.Ast.file; start_line = 3; start_col = 11; end_line = 3; end_col = 17 } in
+          let header file =
+            with_stdlib_root root (fun () ->
+                March_errors.Test_report.assert_header ~span:(span file) ~op:">=") in
+          (* The same file through another spelling of the root. *)
+          let dotted = Filename.concat (Filename.concat root ".") "gpu.march" in
+          let first_line s = List.hd (String.split_on_char '\n' s) in
+          let names line file =
+            String.starts_with ~prefix:"-- TEST FAILURE --" line
+            && String.ends_with ~suffix:(" " ^ file) line in
+          Alcotest.(check bool) ("a stdlib file is named under the root: " ^ first_line (header inside)) true
+            (names (first_line (header inside)) "stdlib/gpu.march");
+          Alcotest.(check string) "whatever spelling found it" (header inside) (header dotted);
+          Alcotest.(check bool) ("a user file keeps its own path: " ^ first_line (header outside)) true
+            (names (first_line (header outside)) outside);
+          Alcotest.(check bool) "the excerpt is still read from the file" true
+            (let h = header inside in
+             let needle = "assert 1 >= 2" in
+             let n = String.length needle in
+             let rec go i = i + n <= String.length h && (String.sub h i n = needle || go (i + 1)) in
+             go 0)))
+
 (* The stdlib's own test files (test/stdlib/ beside a stdlib root, or the
    source tree's test/stdlib/ for a dune-staged <repo>/_build/default/stdlib)
    may name internals; a test/stdlib/ anywhere else may not. *)
@@ -1332,6 +1367,8 @@ let tests =
        Alcotest.test_case "control wiring may name internals" `Quick test_control_wiring_may_name_internal;
        Alcotest.test_case "stdlib test files may name internals" `Quick
          test_stdlib_test_files_may_name_internals;
+       Alcotest.test_case "a test-failure header names a stdlib file by its root" `Quick
+         test_assert_header_names_stdlib_by_root;
        Alcotest.test_case "adversarial sweep: every name, every spelling, same text" `Quick
          test_adversarial_sweep;
        Alcotest.test_case "sweep negative control: rebound names are silent" `Quick

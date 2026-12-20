@@ -2692,6 +2692,51 @@ let generalize level ty =
     Poly (!ids, [], copy ty)
   end
 
+(** Interfaces whose use-site constraint on a type variable a function is
+    about to generalize is carried into that function's scheme, so the
+    function's own callers are checked.  Only [Hash]: a hashing call on a key
+    type with no [Hash] impl runs interpreted (structural fallback) but
+    cannot be compiled, so an unannotated generic wrapper such as
+    `fn add(m, k) do HashMap.put(m, k, 1) end` used to defer the error from
+    [--check] to [--compile].  Other interfaces keep the old rule: a
+    constraint on a variable the function generalizes is dropped unless its
+    `when` clause states it. *)
+let inferred_scheme_ifaces = [ "Hash" ]
+
+(** [lift_pending_constraints env level sch] adds to [sch] each pending
+    constraint of an [inferred_scheme_ifaces] interface whose type is a
+    variable [sch] quantifies (one above [level]).  The constraint stays
+    pending too; [discharge_constraints] skips it while it is a variable,
+    and each instantiation of the scheme re-raises it on the caller's type.
+    The constraint keeps the body's own variable: [instantiate] substitutes
+    by id, which [generalize]'s fresh copies share. *)
+let lift_pending_constraints env level sch =
+  match sch with
+  | Mono _ -> sch
+  | Poly (ids, cs, t) ->
+    let rec var_id ty = match repr ty with
+      | TLin (_, inner) -> var_id inner
+      | TVar { contents = Unbound (id, l) } when l > level && List.mem id ids ->
+        Some id
+      | _ -> None
+    in
+    let key = function
+      | CInterface (n, ty) -> Option.map (fun id -> (n, id)) (var_id ty)
+      | _ -> None
+    in
+    let seen = ref (List.filter_map key cs) in
+    let lifted = List.filter_map (fun (c, _) ->
+        match c with
+        | CInterface (n, ty) when List.mem n inferred_scheme_ifaces ->
+          (match var_id ty with
+           | Some id when not (List.mem (n, id) !seen) ->
+             seen := (n, id) :: !seen;
+             Some (CInterface (n, ty))
+           | _ -> None)
+        | _ -> None) !(env.pending_constraints)
+    in
+    if lifted = [] then sch else Poly (ids, cs @ List.rev lifted, t)
+
 (** [instantiate level env sch] replaces each quantified variable in [sch]
     with a fresh unification variable at [level].  Any class constraints
     carried by [sch] are instantiated and appended to [env.pending_constraints]

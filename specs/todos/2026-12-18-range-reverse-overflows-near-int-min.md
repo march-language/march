@@ -27,3 +27,24 @@ other Int-limit fixes did (compare against `first` by remainder, or clamp the st
 limit once the step is known to leave no further element). Done when the repro prints
 the range's last element (`int_min_value() + 1`) and a `Check.all` property that `to_list(reverse(r))` equals
 `List.reverse(to_list(r))` holds for ranges touching either Int limit.
+
+## Not fixable inside the current record (checked 2026-12-20)
+
+The repro's range is `[int_min_value(), int_min_value() + 1]`. Its reverse must yield
+`int_min_value() + 1, int_min_value()` with step `-1`. A descending range is
+`(stop, start]`, so it holds `int_min_value()` only when `stop < int_min_value()`:
+no Int is a valid stop. Clamping the stop to `int_min_value()` (the fix direction
+above) makes `past_stop` drop `int_min_value()` itself, so `to_list(reverse(r))`
+would silently lose an element instead of panicking. Remainder tricks do not
+help either: every walk (`to_list`, `contains`, `size`, `last`, `is_empty`)
+reads the exclusive stop.
+
+The same holds for every ascending range whose first element is
+`int_min_value()` (any step), and for every descending range whose first
+element is `int_max_value()`. Ranges that only reach a limit at their far end
+reverse fine.
+
+So the fix needs one of: a different representation (an inclusive end, or a
+flag), a `reverse` whose return type is not `IntRange`, or a documented panic
+with a clear message for this case. That is an API decision; left open (lane B
+of the 2026-12-20 todo sweep).

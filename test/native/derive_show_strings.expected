@@ -1,0 +1,22 @@
+D("a")
+E(1, "x")
+F
+D("z")
+D("z")
+D("i")
+D("q\"q\n")
+D("")
+R { name = "bob", n = 3 }
+Holder { inner = R { name = "b", n = 1 }, tags = ["t"] }
+[D("a")]
+Some(D("a"))
+(D("a"), "b")
+W(D("q"), Some("r"))
+[R { name = "c", n = 2 }]
+Box("s")
+Box(1)
+Pair("t", 2)
+[Box(Box("n"))]
+Box(D("a"))
+Box(["l"])
+captured

@@ -1,0 +1,13 @@
+mod Main do
+  needs IO.Console
+
+  type Meters = Meters(Int)
+
+  impl Eq(Meters) do
+    fn eq(a, b) do a == b end
+  end
+
+  fn main() do
+    println(to_string(Meters(1) == Meters(1)))
+  end
+end

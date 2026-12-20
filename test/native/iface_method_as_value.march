@@ -1,0 +1,29 @@
+-- A built-in interface method bound to a name and called through it.
+-- `let f = show` is generic, so nothing called `show` by name and the
+-- compiled program referenced an undefined `@show` (clang failed). Mono
+-- now renames the alias's uses back to the method, so each call dispatches
+-- on its argument's type, a literal one included.
+mod IfaceMethodAsValue do
+  needs IO.Console
+  type Meters = Meters(Int)
+  derive Show for Meters
+
+  fn main() needs IO.Console do
+    let f = show
+    println(f(3))
+    println(f("x"))
+    println(f(Meters(4)))
+    let n = 41 + 1
+    println(f(n))
+    -- Passed on as a value: the callee's parameter type picks the impl.
+    println(String.join(List.map([1, 2], f), ","))
+    println(String.join(List.map([Meters(5)], f), ","))
+    let g = Show.show
+    println(g(2.5))
+    let h : Int -> String = Show.show
+    println(h(7))
+    -- A later local named like the method is not the method.
+    let show = fn x -> "local " ++ int_to_string(x)
+    println(show(1))
+  end
+end

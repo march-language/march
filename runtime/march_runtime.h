@@ -298,12 +298,18 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
  * first 14) naming the field's static kind: MARCH_ATOM_FIELD_*.  The payload
  * is in uniform (erased-slot) form: an Int or Bool is tagged (v<<1)|1, an
  * Atom or any heap value is stored raw.  The cell owns one reference to each
- * payload slot, released by its destructor (march_run_resource_dtor_slow). */
+ * payload slot, released by its destructor (march_run_resource_dtor_slow).
+ * A field of kind MARCH_ATOM_FIELD_DESC (an ADT, record or tuple) is read by
+ * its token in a descriptor row (march_extras.c, march_ctor_table_ensure):
+ * a cell with such a field has one more slot after the payload holding that
+ * row's table index (a tuple-instance type), which nothing but the renderer
+ * reads. */
 #define MARCH_ATOM_TAG ((int32_t)-11)
 #define MARCH_ATOM_FIELD_ANY  0
 #define MARCH_ATOM_FIELD_INT  1
 #define MARCH_ATOM_FIELD_BOOL 2
 #define MARCH_ATOM_FIELD_ATOM 3
+#define MARCH_ATOM_FIELD_DESC 4
 /* Structural equality of two Atom values (== on Atom, compiled). */
 int64_t march_atom_eq(void *a, void *b);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"

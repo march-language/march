@@ -3246,6 +3246,69 @@ let enable_test_build () =
                mo_target = March_caps.Mock_target.of_op cap op; mo_shape = shape })
       March_typecheck.Typecheck_builtins.builtin_cap_table
 
+(* The refinement passes, in the one order every checking path runs them:
+   [compile] (`--check`, `--check-json`, a build), [run_test_cmd] and
+   [run_check_cmd] (`march check`, so `forge build` / `forge check` on a
+   library).  Before 2026-12-20 the first two each had their own copy and
+   `march check` ran none of them, so a library with a refinement error built
+   clean and failed only in a consumer's build (todo
+   2026-12-16-march-check-runs-no-refinement-checks).
+
+   The hooks run the callers' report printers at the points they always ran:
+   [after_refine] once [Refine_check] has filled the obligation ledger,
+   [after_safety] after division and overflow safety (whose obligations join
+   it), [after_panic] after the panic surface; the suggestion probes go there,
+   since each refills the per-call-site verdict index from a hypothesis module
+   and [Panic_surface_by_proof] must read the program's own.  Ends by
+   reaping the solver. *)
+let run_refine_passes ?audit ?reflect_certs ?skip_stdlib_bodies ?(after_refine = ignore)
+    ?(after_safety = ignore) ?(after_panic = ignore) ~stdlib_decls ~pre_desugar_decls ~type_map
+    ~filename ~user_files errors desugared =
+  (* --termination-report demands every recursive SCC of user code (design
+     §9); otherwise only an `@[decreases]` one is checked (D2). *)
+  March_refinecheck.Refine_term.check_all := !termination_report;
+  (* Phase 5: metric inference (§3.5) only under the report or
+     --refine-infer; a plain --check never infers. *)
+  March_refinecheck.Refine_term.infer :=
+    !termination_report || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff;
+  Schema_migration.load_baseline ~filename;
+  March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
+    ~stdlib_files:(stdlib_span_files stdlib_decls)
+    ?audit ?reflect_certs ~pre_desugar_decls ~type_map ?skip_stdlib_bodies
+    errors desugared;
+  after_refine ();
+  (* Division- and overflow-safety: Z3-backed checks for `cap no_panic` modules. *)
+  March_refinecheck.Division_safety.check_module errors desugared;
+  March_refinecheck.Overflow_safety.check_module ~type_map errors desugared;
+  after_safety ();
+  (* Panic-surface-by-proof: the `cap no_panic` names that carry a real
+     refinement contract are admitted when their call site's PRECONDITION was
+     actually discharged, rather than banned by name.  It must run after
+     [Refine_check.check_module] has populated the per-call-site verdict index
+     (and after [Division_safety], which only adds to it); inside the
+     typechecker, where the syntactic ban lives, that index does not exist
+     yet.  And before any suggestion probe ([after_panic]): every probe
+     refills the index from a HYPOTHESIS module, and reading a speculative
+     contract's verdicts as the program's flipped `cap no_panic` both ways. *)
+  March_refinecheck.Panic_surface_by_proof.check_module errors desugared;
+  after_panic ();
+  (* Cap-infer: emit hints at call sites missing a `needs` declaration. *)
+  March_refinecheck.Cap_infer.check_module errors desugared;
+  (* A promoted call-site failure (a requirement the enclosing function
+     propagates without declaring) ends in the signature to write, not the
+     panic to fear: infer the precondition that discharges it and attach it as
+     a machine-applicable fix. Costs nothing when nothing was promoted, and
+     must run LAST among the refinement passes for the same reason the
+     suggestion printers do: every probe refills the per-call-site verdict
+     index from a hypothesis module. Before [shutdown]: the probes need the
+     solver. *)
+  March_refinecheck.Precond_infer.attach_promoted_fixes errors desugared;
+  report_z3 errors ~filename ~user_files;
+  (* Solving scope ends here: reap the shared z3 child now rather than
+     holding an idle solver process for the rest of the run.  A later pass
+     that needs one (--check-migration) lazily respawns it. *)
+  March_refine.Refine.shutdown ()
+
 (** Run the test subcommand and exit.
     Discovers test files, parses/typechecks them, and runs all test blocks.
     Usage: march test [--verbose|-v] [--filter=pattern] [file...] *)
@@ -3380,81 +3443,47 @@ let run_test_cmd args =
        taught the flag) but is dead code from the CLI's point of view; see
        task-3-review.md finding 3. *)
     let audit_result = ref [] in
-    (* --termination-report demands every recursive SCC of user code (design
-       §9); otherwise only an `@[decreases]` one is checked (D2). *)
-    March_refinecheck.Refine_term.check_all := !termination_report;
-    (* Phase 5: metric inference (§3.5) only under the report or
-       --refine-infer; a plain --check never infers. *)
-    March_refinecheck.Refine_term.infer :=
-      !termination_report || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff;
-    Schema_migration.load_baseline ~filename;
     let reflect_certs = ref None in
-    March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-      ~stdlib_files:(stdlib_span_files stdlib_decls)
+    run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+      ~filename ~user_files
       ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
       ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
-      ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
-      ~type_map
+      ~after_refine:(fun () ->
+        if !refine_report then print_refine_report ~filename ~user_files ();
+        if !refine_report_sites && not !refine_report_sites_all then
+          print_refine_report_sites ~filename ~user_files ();
+        if !validate_projections then Session_validate.print module_ast.March_ast.Ast.mod_decls;
+        if !guarantees then
+          Guarantees.print ~filename ~user_files ~surface:module_ast.March_ast.Ast.mod_decls
+            desugared.March_ast.Ast.mod_decls;
+        if !termination_report then
+          print_termination_report ~filename ~user_files ~type_map desugared;
+        if !refine_audit then print_refine_audit ~filename ~user_files !audit_result)
+      ~after_safety:(fun () ->
+        (* After [Division_safety]: its [Division] obligations are part of the
+           listing (and what R4 reads). *)
+        if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
+        if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
+        if !reflect_parity then run_reflect_parity ~filename ~user_files ();
+        if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
+        if !reflect_report then
+          print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
+            ~recheck:(fun () ->
+              March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
+                ~stdlib_files:(stdlib_span_files stdlib_decls)
+                ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+                (March_errors.Errors.create ()) desugared)
+            desugared;
+        if !law_coverage then
+          print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
+            ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
+            ~recheck:(fun () ->
+              March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
+                ~stdlib_files:(stdlib_span_files stdlib_decls)
+                ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+                (March_errors.Errors.create ()) desugared)
+            desugared)
       errors desugared;
-    if !refine_report then print_refine_report ~filename ~user_files ();
-    if !refine_report_sites && not !refine_report_sites_all then
-      print_refine_report_sites ~filename ~user_files ();
-    if !validate_projections then Session_validate.print module_ast.March_ast.Ast.mod_decls;
-    if !guarantees then
-      Guarantees.print ~filename ~user_files ~surface:module_ast.March_ast.Ast.mod_decls
-        desugared.March_ast.Ast.mod_decls;
-    if !termination_report then
-      print_termination_report ~filename ~user_files ~type_map desugared;
-    if !refine_audit then print_refine_audit ~filename ~user_files !audit_result;
-    (* Division- and overflow-safety: Z3-backed checks for `cap no_panic` modules. *)
-    March_refinecheck.Division_safety.check_module errors desugared;
-    March_refinecheck.Overflow_safety.check_module ~type_map errors desugared;
-    (* After [Division_safety]: its [Division] obligations are part of the
-       listing (and what R4 reads). *)
-    if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
-    if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
-    if !reflect_parity then run_reflect_parity ~filename ~user_files ();
-    if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
-    if !reflect_report then
-      print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
-        ~recheck:(fun () ->
-          March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-            ~stdlib_files:(stdlib_span_files stdlib_decls)
-            ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
-            (March_errors.Errors.create ()) desugared)
-        desugared;
-    if !law_coverage then
-      print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
-        ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
-        ~recheck:(fun () ->
-          March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-            ~stdlib_files:(stdlib_span_files stdlib_decls)
-            ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
-            (March_errors.Errors.create ()) desugared)
-        desugared;
-    (* Panic-surface-by-proof: the `cap no_panic` names that carry a real
-       refinement contract are admitted when their call site's PRECONDITION was
-       actually discharged, rather than banned by name.  It must run here, after
-       [Refine_check.check_module] has populated the per-call-site verdict index
-       (and after [Division_safety], which only adds to it) — inside the
-       typechecker, where the syntactic ban lives, that index does not exist
-       yet. *)
-    March_refinecheck.Panic_surface_by_proof.check_module errors desugared;
-    (* Cap-infer: emit hints at call sites missing a `needs` declaration. *)
-    March_refinecheck.Cap_infer.check_module errors desugared;
-    (* A promoted call-site failure (a requirement the enclosing function
-       propagates without declaring) ends in the signature to write, not the
-       panic to fear: infer the precondition that discharges it and attach it as
-       a machine-applicable fix. Costs nothing when nothing was promoted, and
-       must run LAST among the refinement passes for the same reason the
-       suggestion printers do — every probe refills the per-call-site verdict
-       index from a hypothesis module. Before [shutdown]: the probes need the
-       solver. *)
-    March_refinecheck.Precond_infer.attach_promoted_fixes errors desugared;
-    report_z3 errors ~filename ~user_files;
-    (* Solving scope ends here: reap the shared z3 child now rather than
-       holding an idle solver process for the rest of the run. *)
-    March_refine.Refine.shutdown ();
     let diags = March_errors.Errors.sorted errors in
     (* Fatal when the diagnostic points into any file loaded as user code:
        the entry file or imported modules (source dir / MARCH_LIB_PATH). *)
@@ -4687,8 +4716,9 @@ let compile filename =
   (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
      syntactic ban must leave the contracted names to it.  Set BEFORE
      [check_module_full] — the flag is read during that call.  [run_check_cmd]
-     (`march check`/`march caps`) and the LSP deliberately do NOT set it: they
-     never run refinecheck, so they keep the old unconditional ban. *)
+     sets it too for `march check`, which runs the same passes; `march caps`
+     and the LSP never run refinecheck, so they keep the old unconditional
+     ban. *)
   March_typecheck.Typecheck.proof_based_panic_surface := true;
   (* Seed pass 1 from the cached stdlib typecheck env instead of
      re-typechecking [stdlib_decls] from scratch every run — stdlib
@@ -4735,128 +4765,83 @@ let compile filename =
   stamp "infer";
   (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
   let audit_result = ref [] in
-  (* --termination-report demands every recursive SCC of user code (design
-     §9); otherwise only an `@[decreases]` one is checked (D2). *)
-  March_refinecheck.Refine_term.check_all := !termination_report;
-  (* Phase 5: metric inference (§3.5) only under the report or
-     --refine-infer; a plain --check never infers. *)
-  March_refinecheck.Refine_term.infer :=
-    !termination_report || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff;
-  Schema_migration.load_baseline ~filename;
   let reflect_certs = ref None in
-  March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-    ~stdlib_files:(stdlib_span_files stdlib_decls)
+  run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+    ~filename ~user_files
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
     ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
-    ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
-    ~type_map
     ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
+    ~after_refine:(fun () ->
+      if !refine_report then print_refine_report ~filename ~user_files ();
+      if !refine_report_sites && not !refine_report_sites_all then
+        print_refine_report_sites ~filename ~user_files ();
+      if !validate_projections then Session_validate.print module_ast.March_ast.Ast.mod_decls;
+      if !guarantees then
+        Guarantees.print ~filename ~user_files ~surface:module_ast.March_ast.Ast.mod_decls
+          desugared.March_ast.Ast.mod_decls;
+      if !termination_report then
+        print_termination_report ~filename ~user_files ~type_map desugared;
+      if !refine_audit then print_refine_audit ~filename ~user_files !audit_result;
+      stamp "refine")
+    ~after_safety:(fun () ->
+      stamp "div-overflow";
+      if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
+      if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
+      if !emit_lemma_manifest then begin
+        print_string
+          "# The stdlib lemmas the refinement checker proved, with a digest of every file each one's\n\
+           # theorem and proof reach (reflection design, phase 3).  A stdlib lemma whose line\n\
+           # still matches is admitted without re-proving it.  Regenerate with\n\
+           # scripts/gen-lemma-manifest.sh; a test fails when this file is stale.\n";
+        List.iter (fun (q, d) -> Printf.printf "%s\t%s\n" q d)
+          (List.sort_uniq compare !March_refinecheck.Refine_check.manifest_rows)
+      end;
+      if !reflect_parity then run_reflect_parity ~filename ~user_files ();
+      if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
+      if !reflect_report then
+        print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
+          ~recheck:(fun () ->
+            March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
+              ~stdlib_files:(stdlib_span_files stdlib_decls)
+              ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+              (March_errors.Errors.create ()) desugared)
+          desugared;
+      if !law_coverage then
+        print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
+          ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
+          ~recheck:(fun () ->
+            March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
+              ~stdlib_files:(stdlib_span_files stdlib_decls)
+              ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+              (March_errors.Errors.create ()) desugared)
+          desugared)
+    ~after_panic:(fun () ->
+      stamp "panic-surface";
+      (* Precondition suggestion.  Must follow the report and the two passes
+         above: every hypothesis probe resets the obligation ledger, so
+         anything that reads it afterwards would describe the last hypothesis
+         rather than the program. *)
+      if !refine_suggest_target <> None || !refine_suggest_all then
+        print_refine_suggestions ~filename ~user_files desugared;
+      if !refine_suggest_post <> None || !refine_suggest_post_all then
+        print_refine_postconditions ~filename ~user_files desugared;
+      (* Never propose on a program that does not check: the tree may be half
+         typed, and a proposal would describe a program that does not exist. *)
+      if (!refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff) then begin
+        if not typed_ok then begin
+          prerr_endline "--refine-infer: skipped, the program has errors (fix them first)";
+          (* Name where, so a skip is never the only line: the first three. *)
+          List.iteri (fun i (d : March_errors.Errors.diagnostic) ->
+              if i < 3 then
+                let msg = match String.index_opt d.message '\n' with
+                  | Some j -> String.sub d.message 0 j | None -> d.message in
+                Printf.eprintf "  %s:%d: %s\n" d.span.March_ast.Ast.file
+                  d.span.March_ast.Ast.start_line msg)
+            infer_gate_errors
+        end
+        else print_refine_infer ~filename ~user_files desugared
+      end)
     errors desugared;
-  if !refine_report then print_refine_report ~filename ~user_files ();
-  if !refine_report_sites && not !refine_report_sites_all then
-    print_refine_report_sites ~filename ~user_files ();
-  if !validate_projections then Session_validate.print module_ast.March_ast.Ast.mod_decls;
-  if !guarantees then
-    Guarantees.print ~filename ~user_files ~surface:module_ast.March_ast.Ast.mod_decls
-      desugared.March_ast.Ast.mod_decls;
-  if !termination_report then
-    print_termination_report ~filename ~user_files ~type_map desugared;
-  if !refine_audit then print_refine_audit ~filename ~user_files !audit_result;
-  stamp "refine";
-  (* Division- and overflow-safety: Z3-backed checks for `cap no_panic` modules. *)
-  March_refinecheck.Division_safety.check_module errors desugared;
-  March_refinecheck.Overflow_safety.check_module ~type_map errors desugared;
-  stamp "div-overflow";
-  if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
-  if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
-  if !emit_lemma_manifest then begin
-    print_string
-      "# The stdlib lemmas the refinement checker proved, with a digest of every file each one's\n\
-       # theorem and proof reach (reflection design, phase 3).  A stdlib lemma whose line\n\
-       # still matches is admitted without re-proving it.  Regenerate with\n\
-       # scripts/gen-lemma-manifest.sh; a test fails when this file is stale.\n";
-    List.iter (fun (q, d) -> Printf.printf "%s\t%s\n" q d)
-      (List.sort_uniq compare !March_refinecheck.Refine_check.manifest_rows)
-  end;
-  if !reflect_parity then run_reflect_parity ~filename ~user_files ();
-  if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
-  if !reflect_report then
-    print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
-      ~recheck:(fun () ->
-        March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-          ~stdlib_files:(stdlib_span_files stdlib_decls)
-          ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
-          (March_errors.Errors.create ()) desugared)
-      desugared;
-  if !law_coverage then
-    print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
-      ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
-      ~recheck:(fun () ->
-        March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
-          ~stdlib_files:(stdlib_span_files stdlib_decls)
-          ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
-          (March_errors.Errors.create ()) desugared)
-      desugared;
-  (* Panic-surface-by-proof: the `cap no_panic` names that carry a real
-     refinement contract are admitted when their call site's PRECONDITION was
-     actually discharged, rather than banned by name.  It must run here, after
-     [Refine_check.check_module] has populated the per-call-site verdict index
-     (and after [Division_safety], which only adds to it) — inside the
-     typechecker, where the syntactic ban lives, that index does not exist yet.
-     NOTE: [run_test_cmd] has its own copy of this pipeline and needs the same
-     call; the two are the only places these passes run.
-
-     These two run BEFORE the suggestion printers below, matching
-     [run_test_cmd]'s order.  They used to run after, and that was a live
-     soundness hole: every suggestion probe refills the per-call-site verdict
-     index from a HYPOTHESIS module, so this pass read a speculative
-     contract's verdicts as if they were the program's.  `--refine-suggest-all`
-     (and `forge refine`, which shells out to `--refine-suggest-json`) flipped
-     `cap no_panic` in both directions — an unguarded `List.tail` compiled
-     clean, a correctly-guarded one errored.  The probes are also
-     non-destructive now ([Obligation.with_scratch]), so this ordering is
-     belt-and-braces rather than the only thing holding it up; keep both. *)
-  March_refinecheck.Panic_surface_by_proof.check_module errors desugared;
-  stamp "panic-surface";
-  (* Precondition suggestion.  Must follow the report and the two passes above:
-     every hypothesis probe resets the obligation ledger, so anything that reads
-     it afterwards would describe the last hypothesis rather than the program. *)
-  if !refine_suggest_target <> None || !refine_suggest_all then
-    print_refine_suggestions ~filename ~user_files desugared;
-  if !refine_suggest_post <> None || !refine_suggest_post_all then
-    print_refine_postconditions ~filename ~user_files desugared;
-  (* Never propose on a program that does not check: the tree may be half
-     typed, and a proposal would describe a program that does not exist. *)
-  if (!refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff) then begin
-    if not typed_ok then begin
-      prerr_endline "--refine-infer: skipped, the program has errors (fix them first)";
-      (* Name where, so a skip is never the only line: the first three. *)
-      List.iteri (fun i (d : March_errors.Errors.diagnostic) ->
-          if i < 3 then
-            let msg = match String.index_opt d.message '\n' with
-              | Some j -> String.sub d.message 0 j | None -> d.message in
-            Printf.eprintf "  %s:%d: %s\n" d.span.March_ast.Ast.file
-              d.span.March_ast.Ast.start_line msg)
-        infer_gate_errors
-    end
-    else print_refine_infer ~filename ~user_files desugared
-  end;
-  (* Cap-infer: emit hints at call sites missing a `needs` declaration. *)
-  March_refinecheck.Cap_infer.check_module errors desugared;
-  (* A promoted call-site failure (a requirement the enclosing function
-     propagates without declaring) ends in the signature to write, not the
-     panic to fear: infer the precondition that discharges it and attach it as
-     a machine-applicable fix. Costs nothing when nothing was promoted, and
-     must run LAST among the refinement passes for the same reason the
-     suggestion printers do — every probe refills the per-call-site verdict
-     index from a hypothesis module. Before [shutdown]: the probes need the
-     solver. *)
-  March_refinecheck.Precond_infer.attach_promoted_fixes errors desugared;
-  (* Solving scope ends here: reap the shared z3 child now rather than holding
-     an idle solver for the rest of the run (eval servers live indefinitely).
-     --check-migration below lazily respawns; its child is reaped by at_exit. *)
-  report_z3 errors ~filename ~user_files;
-  March_refine.Refine.shutdown ();
   stamp "typecheck";
   (* Capture inference (ocap phase 8a) runs only on demand: for
      --dump-captures above, for an editor hover, and for the soundness
@@ -8064,6 +8049,9 @@ let run_check_cmd ?(emit_caps = false) files =
      [resolve_imports] call.  Fatal, as in `march --check` and a build;
      before 2026-12-13 they were dropped and the first module silently won. *)
   let resolve_errors = ref [] in
+  (* Each listed file's declarations before desugaring, for the refinement
+     audit's view of what desugaring dropped ([run_refine_passes]). *)
+  let pre_desugar = ref [] in
   (* Parse and desugar each file; collect all declarations *)
   let all_decls = List.concat_map (fun filename ->
     let src =
@@ -8080,6 +8068,9 @@ let run_check_cmd ?(emit_caps = false) files =
             (March_errors.Errors.render_diagnostic ~src ~filename d)) diags;
         exit 1
     in
+    pre_desugar := March_ast.Ast.DMod (module_ast.March_ast.Ast.mod_name, March_ast.Ast.Public,
+                                       module_ast.March_ast.Ast.mod_decls, March_ast.Ast.dummy_span)
+                   :: !pre_desugar;
     let desugared = March_desugar.Desugar.desugar_module module_ast in
     (* Record which modules this file declares, top-level and nested, so caps
        mode can filter to the package's own code. *)
@@ -8166,6 +8157,11 @@ let run_check_cmd ?(emit_caps = false) files =
      verdicts, so it runs neither. *)
   March_typecheck.Typecheck.stdlib_source_files := stdlib_span_files stdlib_decls;
   March_typecheck.Typecheck.cap_strict_ceiling := !cap_strict && not emit_caps;
+  (* `march check` runs the refinement passes (below), [Panic_surface_by_proof]
+     among them, so the typechecker leaves the contracted `cap no_panic` names
+     to it, as in [compile].  `march caps` runs none and keeps the ban.  Read
+     during the check, so set before it. *)
+  March_typecheck.Typecheck.proof_based_panic_surface := not emit_caps;
   set_library_lint files;
   if !stdlib_source then
     List.iter (fun f ->
@@ -8254,6 +8250,31 @@ let run_check_cmd ?(emit_caps = false) files =
     List.map March_resolver.Resolver.diagnostic_of_error
       (List.sort_uniq compare resolve_errors) in
   let user_errors = resolve_diags @ user_errors in
+  (* The refinement passes, as `march --check` runs them, once the combined
+     program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
+     checks).  `march caps` reports capabilities, not verdicts: none. *)
+  let user_errors, user_warnings =
+    if user_errors <> [] || emit_caps then (user_errors, user_warnings)
+    else begin
+      let ctx = March_errors.Errors.create () in
+      let whole = {
+        March_ast.Ast.mod_name = { March_ast.Ast.txt = "LibCheck"; span = dummy_span };
+        March_ast.Ast.mod_decls = stdlib_decls @ all_decls;
+      } in
+      let filename = List.hd files in
+      run_refine_passes ~stdlib_decls ~pre_desugar_decls:(List.rev !pre_desugar)
+        ~type_map:check_type_map ~filename ~user_files:lib_files
+        ?skip_stdlib_bodies:
+          (Option.map
+             (fun _ f -> not (List.mem f lib_files) && March_typecheck.Typecheck_builtins.file_is_stdlib f)
+             (refine_skip_stdlib_bodies ~filename))
+        ctx whole;
+      let refine_diags sev =
+        List.filter (fun (d : March_errors.Errors.diagnostic) -> is_user_file d && d.severity = sev)
+          (March_errors.Errors.sorted ctx) in
+      (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
+    end
+  in
   List.iter (print_diag "warning") user_warnings;
   List.iter (print_diag "error") user_errors;
   if user_errors <> [] then begin

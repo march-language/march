@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
+  `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
+  such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
+
+- **A callback parameter can be both `scoped` and `affine` (or `linear`):**
+  `fn with_conn(c : Conn, f : scoped affine Conn -> r) : r`, also spelled `affine scoped
+  Conn`. The callback may neither keep the value nor use it twice. Both spellings were parse
+  errors, and `scoped` alone dropped the affinity.
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
@@ -73,6 +81,45 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
+  inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
+  `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds
+  for every `Set` function that hashes an element.
+
+- **A compiled payload atom prints a List, tuple, record or constructor field.** `:q([1, 2])`
+  printed `q(#<tag:1>)` and `:o(Some(1))` printed `o(1)`; they now print `q([1, 2])` and
+  `o(Some(1))`, as interpreted and on `--target js`. A payload atom hashes its printed form, so
+  its compiled `hash` now equals the interpreter's, and `:q([1, 2])` and `:q([3, 4])` no longer
+  hash the same.
+
+- Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
+  every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
+  component's hand-written `Eq`. A 13-tuple or wider still compares structurally.
+- `--target js` builds a program that calls `==` (or another interface method) on two
+  same-named types from different modules, each with its own impl. It failed with "builtin
+  `__march_ifdispatch$...` has no JavaScript-target implementation". If the two types share
+  a constructor name, JS cannot tell them apart and the build names both types instead.
+- `derive Hash` on a record no longer throws a `RangeError` under `--target js`. A derived
+  record hash now masks each step to 48 bits, as the tuple and container impls do, so
+  derived record hash values change on every backend.
+- Under `--jit` and the JIT REPL, `==` on a `List`, `Option` or `Result` of a type with a
+  hand-written `impl Eq`, and on `Decimal`, now calls that impl, as compiled and interpreted
+  code do. It compared structurally before (`[Frac(1, 2)] == [Frac(2, 4)]` was `false`).
+- **A failed `assert` inside the stdlib names its file `stdlib/<file>`**, not the path the
+  compiler found it at, so the report (and the compiled binary's IR) no longer depends on
+  where March is installed.
+- **Editor highlighting: a string inside `${...}` no longer breaks the tree-sitter parse.**
+  `"x: ${Some("b")}"` ended the string at the inner quote and left an error node; the
+  grammar now parses interpolations, with the expression inside them highlighted as code.
+- **The termination checker no longer certifies a function that loops through a top-level
+  value.** A call argument spelled like a pattern component in another arm (`ZEnd -> f(k)`,
+  where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
+  calling itself for ever was certified `structural`, and an `@[measure]` of that shape
+  passed its gate. Such a name is no longer trusted.
+- A local generic `fn` called at several types is compiled once per type. The compiled program used the first call's type for every call, so `show(Meters(1))` then `show("s")` printed `Meters(<bits>)`; a body that matched on the argument read it at the wrong type.
+- A built-in interface method bound to a name (`let f = show`) and called through it compiles. It failed at link time (`use of undefined value '@show'`); `f(3)` now prints `3` compiled and with `--target js`, where JS printed `()`.
+- The JIT REPL no longer crashes when a zero-argument fn declared at the prompt is called a second time (`fn k() do 5 end`, then `k()` twice): the first call released the fn's closure.
+- The JIT REPL uses an `impl` typed at the prompt, and an `impl` inside a `:load`ed module. The first was ignored (`show(Mine(2))` printed the structural `Mine(2)`), the second was an "ambiguous interface-method call".
 - **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
   `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
   `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
@@ -121,6 +168,11 @@ git log is authoritative for exact commits.
   plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
   address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
   freed was not allocated").
+- **`forge deps` works when a `[patch]` or git dep replaces a package that another dep
+  asks the registry for.** With `[patch.depot]` pinning depot to a git rev while conduit
+  asks the registry for `depot = "0.4.1"`, forge still solved the registry request, put the
+  pin in the solution as version 0.0.0, and stopped with "depot 0.0.0: no checksum in
+  registry metadata". A pinned package now satisfies registry requests for it.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
@@ -262,6 +314,20 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
+  `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
+  quoted the same way in an underived record or constructor and inside a list, option,
+  result or tuple. Interpreted, compiled and `--target js` agree. Update test expectations that
+  compare the printed form of a derived type with a String field.
+
+- **`march check` runs the refinement checks**, as `march --check` does: refinement
+  preconditions, division and overflow safety in `cap no_panic`, the proof-based panic
+  surface and capability hints. `forge build` and `forge check` on a library use it, so a
+  library with a refinement error now fails its own build instead of only a consumer's,
+  and a `cap no_panic` call guarded by a proof (`if List.length(xs) > 0 do List.tail(xs)
+  ...`) is accepted there instead of banned by name. It adds the solver's time to a
+  library check.
 
 - **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
   `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no

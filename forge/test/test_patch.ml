@@ -194,6 +194,21 @@ let test_patches_appear_in_dep_resolution_plan () =
   Alcotest.(check string) "solver dep is json" "json" (fst (List.hd solver_deps));
   Alcotest.(check string) "patched dep is depot" "depot" (fst (List.hd patched_deps))
 
+
+(* A transitive registry request for a package the app pins (here a
+   [patch.depot] to a git rev, while conduit asks the registry for depot) is
+   satisfied by the pin. Solving it too put depot in the solution as 0.0.0 and
+   `forge deps` failed: "depot 0.0.0: no checksum in registry metadata". *)
+let test_transitive_registry_request_for_patched_dep_skipped () =
+  let override_deps = [
+    ("depot", Project.GitRevDep { url = "https://example.com/depot.git"; rev = "079aa3d" });
+  ] in
+  let pending = [ ("depot", "0.4.1"); ("beacon", "0.2.0"); ("depot", "0.8.1") ] in
+  Alcotest.(check (list (pair string string)))
+    "only beacon left to solve"
+    [ ("beacon", "0.2.0") ]
+    (Cmd_deps.registry_requests ~override_deps pending)
+
 (* ------------------------------------------------------------------ *)
 (*  Suite                                                               *)
 (* ------------------------------------------------------------------ *)
@@ -209,5 +224,7 @@ let () =
     "patch-solver", [
       Alcotest.test_case "patch → override, not registry"   `Quick test_solver_patch_substitutes_registry_dep;
       Alcotest.test_case "patch appears in override plan"   `Quick test_patches_appear_in_dep_resolution_plan;
+      Alcotest.test_case "transitive request for patched dep skipped" `Quick
+        test_transitive_registry_request_for_patched_dep_skipped;
     ];
   ]

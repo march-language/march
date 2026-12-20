@@ -918,6 +918,115 @@ let test_repl_nested_local_fn_jit () =
       "  end"; "  go(xs, 0)"; "end"; "len2([1, 2, 3])" ]
     [ "val len2 = <fn>"; "= 3" ]
 
+(* A RingBuf element whose Option is boxed at the call site (a Float, an
+   Option(Int) None) read at the JIT prompt: compiled code asks
+   `ring_buf_has` before the reader and boxes the answer from it
+   ([emit_ring_buf_read]), an extern that must resolve against the runtime
+   the JIT links, declared once per fragment.  A RingBuf is linear, so it
+   cannot be a prompt `let`: each fragment builds its own through fns of
+   earlier fragments.  Also the first test of a zero-argument prompt fn
+   called from two fragments (`none_buf`), which crashed: see the next case.
+   specs/progress/2026-12-18-ringbuf-repl-jit-untested.md *)
+let ringbuf_prompt_lines =
+  [ "fn first_of(rb : RingBuf(a)) : Option(a) do";
+    "  match ring_buf_get(rb, 0) do";
+    "    (x, r) ->";
+    "      ring_buf_drop(r)";
+    "      x";
+    "  end";
+    "end";
+    "fn pop_twice(rb : RingBuf(a)) : (Option(a), Option(a)) do";
+    "  match ring_buf_pop(rb) do";
+    "    (x, r) ->";
+    "      match ring_buf_pop(r) do";
+    "        (y, r2) ->";
+    "          ring_buf_drop(r2)";
+    "          (x, y)";
+    "      end";
+    "  end";
+    "end";
+    "fn none_buf() : RingBuf(Option(Int)) do ring_buf_push(ring_buf_make(4), None) end";
+    "first_of(ring_buf_push(ring_buf_make(4), 2.5))";
+    "pop_twice(ring_buf_push(ring_buf_make(4), 2.5))";
+    "first_of(none_buf())";
+    "pop_twice(none_buf())" ]
+
+let ringbuf_prompt_want =
+  [ "= Some(2.5)"; "= (Some(2.5), None)"; "= Some(None)"; "= (Some(None), None)" ]
+
+let test_repl_ringbuf_jit () =
+  check_jit_session ~what:"RingBuf at the prompt" ringbuf_prompt_lines ringbuf_prompt_want
+
+let test_repl_ringbuf_interp () =
+  let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" ringbuf_prompt_lines in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
+    ringbuf_prompt_want
+
+(* A zero-argument fn declared at the prompt, called from several later
+   fragments and from a fn: its call reaches the emitter as a direct call of
+   the slot's closure, whose apply wrapper releases the closure, and nothing
+   took a reference for it, so the second call ran through freed memory
+   (SIGSEGV, the REPL gone). *)
+let test_repl_zero_arg_fn_jit () =
+  check_jit_session ~what:"zero-argument prompt fn"
+    [ "fn k() : Int do 5 end"; "k()"; "k()"; "fn g() : Int do k() + k() end";
+      "g()"; "g()"; "k()" ]
+    [ "= 5"; "= 10" ]
+
+(* An impl typed at the prompt: the prompt evaluated it in the interpreter
+   only, so the JIT's `show(Mine(2))` took the structural fallback.
+   specs/progress/2026-12-16-jit-repl-impl-in-module-or-at-prompt.md *)
+let test_repl_prompt_impl_jit () =
+  check_jit_session ~what:"impl at the prompt"
+    [ "type Mine = Mine(Int)";
+      "impl Show(Mine) do fn show(_m) do \"MINE\" end end";
+      "show(Mine(2))" ]
+    [ "= \"MINE\"" ]
+
+(* An impl inside a `:load`ed module: the module was lowered with itself
+   already in the lowering context, where its impl was registered without a
+   body, so the module's own pass skipped it and `Hi$Mine.hi` was never
+   compiled: an ambiguous interface call, at load and at the prompt. *)
+let test_repl_load_module_impl_jit () =
+  with_temp_dirs [ "march_repl_load_impl" ] @@ fun dirs ->
+  let file = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out file in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn hi(m) do\n\
+    \      match m do\n\
+    \        Mine(n) -> \"mine \" ++ int_to_string(helper(n))\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ ":load " ^ file; "Same.hi(Same.Mine(2))"; "Same.main()" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"mine 6\""; "mine 3" ];
+  List.iter (fun needle ->
+      if contains ~needle out then
+        Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
+    [ "Ambiguous_iface_call"; "registration failed"; "error" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -1054,6 +1163,47 @@ let test_repl_session_redefine_then_call_orc () =
     else check_redefine_then_call ~label:"orc backend" (out, code)
   end
 
+(* `==` through the stdlib's generic container impls in the JIT REPL.  A
+   fragment had no body for `Eq$List.eq` / `Eq$Option.eq` / `Eq$Result.eq`
+   (declared inside `mod List` &c.) and could not see that the prelude
+   compiled `Eq$Decimal.eq`, so Mono kept the structural compare:
+   `[Frac(1, 2)] == [Frac(2, 4)]` and Decimal("1.0") == Decimal("1.00") were
+   `false`.  The last line is unequal, so an always-true route cannot pass.
+   specs/progress/2026-12-18-jit-eq-dispatch-structural-for-containers.md *)
+let test_repl_eq_dispatch_containers_jit () =
+  with_temp_dirs [ "march_repl_eq" ] @@ fun dirs ->
+  let entry = Filename.concat (List.hd dirs) "frac.march" in
+  let oc = open_out entry in
+  output_string oc
+    "mod F do
+    \  type Frac = Frac(Int, Int)
+    \  impl Eq(Frac) do
+    \    fn eq(a, b) do
+    \      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> n1 * d2 == n2 * d1 end
+    \    end
+    \  end
+     end
+";
+  close_out oc;
+  let lines =
+    [ "[Frac(1, 2)] == [Frac(2, 4)]";
+      "Some(Frac(1, 2)) == Some(Frac(2, 4))";
+      "let r : Result(Frac, Int) = Ok(Frac(1, 2))";
+      "r == Ok(Frac(2, 4))";
+      "Decimal.from_string(\"1.0\") == Decimal.from_string(\"1.00\")";
+      "[Frac(1, 2)] == [Frac(1, 3)]" ] in
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry) ~env_prefix:"MARCH_REPL_INTERP=0"
+      lines in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  let count needle =
+    let n = ref 0 and i = ref 0 and nl = String.length needle in
+    while !i + nl <= String.length out do
+      if String.sub out !i nl = needle then (incr n; i := !i + nl) else incr i
+    done; !n in
+  if count "= true" <> 4 || count "= false" <> 1 then
+    Alcotest.failf "expected four `= true` and one `= false`, got:\n%s" out
+
 (* ── `march --jit file.march` (whole-program JIT) ─────────────────────────
 
    Task 4.1: --jit runs a whole program through the in-process ORC JIT
@@ -1148,6 +1298,26 @@ let test_jit_file_shadowed_builtin fixture () =
     let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" src in
     Alcotest.(check int) (fixture ^ " --jit exit code") 0 code;
     Alcotest.(check string) (fixture ^ " --jit output equals its golden") want out
+  end
+
+(* The same through `march --jit FILE`: the whole of
+   test/native/user_eq_dispatch.march, against its golden. *)
+let test_jit_file_user_eq_dispatch () =
+  if not (clang_available ()) then ()
+  else begin
+    let dir = Filename.concat (Filename.dirname Sys.executable_name) "native" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let src = read (Filename.concat dir "user_eq_dispatch.march") in
+    let want = read (Filename.concat dir "user_eq_dispatch.expected") in
+    let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=orc" src in
+    if contains ~needle:"libLLVM not found" out then ()
+    else begin
+      Alcotest.(check int) ("user_eq_dispatch --jit exit code; " ^ out) 0 code;
+      Alcotest.(check string) "user_eq_dispatch --jit output equals its golden" want out
+    end
   end
 
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
@@ -2497,11 +2667,22 @@ let () =
         test_repl_preload_fns_jit;
       Alcotest.test_case "a preloaded file's interface methods are callable (JIT)" `Slow
         test_repl_preload_impl_jit;
+      Alcotest.test_case "`==` on containers of a hand-written-Eq type and Decimal (JIT)" `Slow
+        test_repl_eq_dispatch_containers_jit;
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
         Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
           test_repl_nested_local_fn_jit;
+        Alcotest.test_case "RingBuf Float and Option elements at the prompt (JIT)" `Quick
+          test_repl_ringbuf_jit;
+        Alcotest.test_case "RingBuf Float and Option elements at the prompt (interpreter)" `Quick
+          test_repl_ringbuf_interp;
+        Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
+          test_repl_zero_arg_fn_jit;
+        Alcotest.test_case "an impl typed at the prompt (JIT)" `Quick test_repl_prompt_impl_jit;
+        Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
+          test_repl_load_module_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick
@@ -2577,6 +2758,8 @@ let () =
         (test_jit_file_shadowed_builtin "shadowed_negate_not");
       Alcotest.test_case "entry fn named like a builtin (cross-module)" `Slow
         (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
+      Alcotest.test_case "`==` calls hand-written Eq impls, also in containers (ORC JIT)" `Slow
+        test_jit_file_user_eq_dispatch;
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
         (test_jit_file_extern ~backend:"clang");
       Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow

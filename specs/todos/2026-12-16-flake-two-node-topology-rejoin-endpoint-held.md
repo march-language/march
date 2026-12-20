@@ -24,3 +24,40 @@ numbers do not separate the two builds.
 
 Next step: capture node-b's full log on a failure (the evidence artifact has it), and check what
 holds the endpoint name at creation 2: the old offer's registry entry, or an in-flight close.
+
+## 2026-12-20: not reproduced; what the code rules out
+
+Stress run on this branch (4-core container, load average 20-28 from other builds):
+`scripts/two-node.sh topology_rejoin` with prebuilt nodes, 40 runs two at a time and 72
+runs six at a time: 112 passes, 0 failures. The CI evidence artifact could not be
+fetched from this environment (its storage host is blocked), so node-b's full log of the
+failing run is still unread.
+
+What reading the code settles:
+
+- The report fires on the FIRST refused open of creation 2. `open_role` stays silent
+  only within `conflict_grace_ms` (5 s) of this node's last `retire` (`rt` in
+  `st.meta`), and creation 2 retires nothing before it first opens the role, so the
+  transient-name exemption never covers a restarted node.
+- The refusal is `ClusterNode.register` failing inside `SessionNode.open_offer`, which
+  maps ANY `RegisterError` to `AlreadyOffered(my_role)` and drops `Taken(holder)`'s
+  holder. That is why the report cannot say who held the name.
+- It is not the creation-1 binding. `reserve` checks the mirror `h.names`, built from
+  `st.vis`, and `visible` hides a binding of this node whose creation is not the current
+  one (`e.node_id == st.me` -> `e.creation == st.cfg.creation`); `retire_stale`
+  tombstones it on the first registry merge. node-a hides it too once it sees creation 2.
+- `held_by` is empty because `on_conflict` lists this node's OTHER roles with the same
+  index (`name != role_name`), and node-b places only one role. A holder that is an
+  earlier offer or registration of THIS role on creation 2 would also show as empty.
+- So the holder was a creation-2 binding or a pending claim (`h.claims`, released by the
+  node actor only after it processes the `Register`) of the same name under another
+  local pid. The one open path is `reconcile` -> `open_role`, run by `place` once and
+  then by the single `place_loop` task (no SIGHUP reload, no deploy respawn here), so two
+  concurrent opens of the role are not expected either. Unexplained.
+
+Next steps: carry the holder through (an `AlreadyOffered` that keeps `Taken`'s
+`GlobalPid`, or a `MARCH_SESSION_TRACE_HOSTED`-style trace line at the refusal in
+`open_offer`) so the next sighting names the pid and creation; then compare it with the
+offer actors creation 2 spawned. Check also whether a reconcile can run while an earlier
+open's `Register` is still queued in a node actor busy with the first registry merge
+(the claim would still be held).

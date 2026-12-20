@@ -1801,6 +1801,33 @@ let test_impl_coherence_distinct_modules_ok () =
   Alcotest.(check bool) "distinct-module same-name builtin impls: no error"
     false (has_errors ctx)
 
+(* An `impl Eq` / `impl Ord` method whose body is only a self-call (`a == b`,
+   `eq(y, x)`, `Ord.compare(x, y)`) loops forever on every backend: warned,
+   [self_recursive_impl].  Not warned: a primitive's impl (`==` there is the
+   builtin), and an impl that compares fields.
+   specs/progress/2026-12-18-warn-self-recursive-eq-impl.md *)
+let test_self_recursive_eq_impl_warned () =
+  let ctx = typecheck {|mod M do
+    type W = W(Int)
+    impl Eq(W) do fn eq(a, b) do a == b end end
+    type V = V(Int)
+    impl Eq(V) do fn eq(x, y) do Eq.eq(y, x) end end
+    type U = U(Int)
+    impl Eq(U) do fn eq(x, y) do match (x, y) do (U(a), U(b)) -> a == b end end end
+    impl Ord(U) do fn compare(x, y) do compare(x, y) end end
+    type P = P(Int)
+    impl Eq(P) do fn eq(x, y) do match (x, y) do (P(a), P(b)) -> a == b end end end
+    impl Eq(Int) do fn eq(a, b) do a == b end end
+  end|} in
+  let lines =
+    List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+        if d.code = March_errors.Errors.Code.self_recursive_impl
+        && d.severity = March_errors.Errors.Warning
+        then Some d.span.March_ast.Ast.start_line else None)
+      (March_errors.Errors.sorted ctx) in
+  Alcotest.(check (list int)) "warned on W, V and U's compare only" [3; 5; 8]
+    (List.sort compare lines)
+
 let test_impl_coherence_distinct_modules_general_iface_ok () =
   (* Two DISTINCT same-short-name types in sibling nested modules may each
      implement a GENERAL user interface — coherence keys on the declaring
@@ -6178,6 +6205,59 @@ let test_generic_no_constraint_accepts () =
     end
   end|} in
   Alcotest.(check bool) "unconstrained generic accepted" false (has_errors ctx)
+
+let eq_error_lines_of ctx =
+  List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+      if d.March_errors.Errors.severity = March_errors.Errors.Error
+      then Some d.March_errors.Errors.span.March_ast.Ast.start_line else None)
+    (March_errors.Errors.sorted ctx)
+
+(* ── An inferred `Hash` constraint rides on an unannotated wrapper ───────── *)
+
+(* A generic fn that hashes its parameter without stating `when Hash(k)`
+   carries the constraint in its scheme (2026-12-20), so a call at a type
+   with no `Hash` impl is a check error at the call, not a compile failure.
+   Through two wrappers and through a local fn too. *)
+let test_inferred_hash_constraint_rejects () =
+  let ctx = typecheck {|mod M do
+    type Point = Point(Int, Int)
+    type Hue = Rood | Bloo
+    fn key(k) do hash(k) end
+    fn key2(k) do key(k) end
+    fn main() do
+      fn local(k) do key(k) + 1 end
+      let a = key2(Point(1, 2))
+      let b = local(Rood)
+      a + b
+    end
+  end|} in
+  Alcotest.(check int) "names Point/Hash" 1
+    (count_errors_matching ctx "`Point` does not implement interface `Hash`.");
+  Alcotest.(check int) "names Hue/Hash" 1
+    (count_errors_matching ctx "`Hue` does not implement interface `Hash`.");
+  Alcotest.(check (list int)) "reported at the wrapper calls (lines 8, 9)"
+    [8; 9] (List.sort_uniq compare (eq_error_lines_of ctx))
+
+let test_inferred_hash_constraint_let_lambda_rejects () =
+  let ctx = typecheck {|mod M do
+    type Point = Point(Int, Int)
+    fn main() do
+      let f = fn k -> hash(k)
+      f(Point(1, 2))
+    end
+  end|} in
+  Alcotest.(check int) "let-bound lambda carries Hash" 1
+    (count_errors_matching ctx "`Point` does not implement interface `Hash`.")
+
+let test_inferred_hash_constraint_satisfied_accepts () =
+  let ctx = typecheck {|mod M do
+    type Point = Point(Int, Int)
+    derive Hash for Point
+    fn key(k) do hash(k) end
+    fn key2(k) do key(k) end
+    fn main() do key2(Point(1, 2)) + key2("s") + key2(3) end
+  end|} in
+  Alcotest.(check bool) "derived Hash accepted" false (has_errors ctx)
 
 (* ── Test-body constraints are discharged at the test's own boundary ──────── *)
 
@@ -21465,7 +21545,11 @@ let compiler_suites =
           (* Fix 1: Interface constraint discharge *)
           Alcotest.test_case "iface constraint satisfied"   `Quick test_interface_constraint_satisfied;
           Alcotest.test_case "iface constraint missing impl" `Quick test_interface_constraint_missing_impl;
+          Alcotest.test_case "inferred Hash constraint rejects" `Quick test_inferred_hash_constraint_rejects;
+          Alcotest.test_case "inferred Hash constraint satisfied" `Quick test_inferred_hash_constraint_satisfied_accepts;
+          Alcotest.test_case "inferred Hash constraint let lambda" `Quick test_inferred_hash_constraint_let_lambda_rejects;
           Alcotest.test_case "impl coherence: distinct modules ok (builtin)" `Quick test_impl_coherence_distinct_modules_ok;
+          Alcotest.test_case "self-recursive impl Eq / Ord warned" `Quick test_self_recursive_eq_impl_warned;
           Alcotest.test_case "impl coherence: distinct modules general-iface ok" `Quick test_impl_coherence_distinct_modules_general_iface_ok;
           Alcotest.test_case "impl coherence: same-module dup err" `Quick test_impl_coherence_same_module_duplicate_err;
           Alcotest.test_case "impl coherence: shared-ctor double collision ok" `Quick test_impl_coherence_shared_ctor_double_collision_ok;

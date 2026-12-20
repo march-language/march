@@ -514,6 +514,46 @@ let test_scoped_misplaced () =
   Alcotest.(check int) "rejected" 1 rc;
   Alcotest.(check bool) ("names the slug:\n" ^ out) true (contains out "[scoped_misplaced]")
 
+(* `scoped` and `affine` together, in either order (todo 2026-12-16-scoped-
+   and-affine-callback-param): before, both spellings were parse errors, and
+   `scoped` alone dropped the affinity.  The handle wraps a socket so the
+   escape check has something to track; sending it to an actor is a way out
+   the affine rules allow (the constructor takes it once) and `scoped`
+   refuses. *)
+let scoped_affine_prog (marker : string) (callback : string) : string =
+  Printf.sprintf
+    "  type Sess = Sess(Socket, Int)\n\
+    \  actor Keeper do\n\
+    \    state { n : Int }\n\
+    \    init { n: 0 }\n\
+    \    on Keep(c : Sess) do\n\
+    \      state\n\
+    \    end\n\
+    \  end\n\
+    \  fn peek(t : Sess) : Int do match t do Sess(_, n) -> n end end\n\
+    \  fn with_sess(s : Socket, f : %s Sess -> r) : r do f(Sess(s, 1)) end\n\
+    \  fn main() do\n\
+    \    let keeper = spawn(Keeper)\n\
+    \    let _ = Socket.with_connection(\"example.com\", 80, fn s -> Ok(with_sess(s, %s)))\n\
+    \    ()\n\
+    \  end"
+    marker callback
+
+let test_scoped_affine () =
+  List.iter
+    (fun marker ->
+      let rc, out = march (scoped_affine_prog marker "fn t -> peek(t)") in
+      Alcotest.(check int) (Printf.sprintf "`%s`: one use checks clean:\n%s" marker out) 0 rc;
+      let rc, out = march (scoped_affine_prog marker "fn t -> peek(t) + peek(t)") in
+      Alcotest.(check int) (Printf.sprintf "`%s`: two uses rejected:\n%s" marker out) 1 rc;
+      Alcotest.(check bool) (Printf.sprintf "`%s`: linear_used_twice:\n%s" marker out) true
+        (contains out "[linear_used_twice]");
+      let rc, out = march (scoped_affine_prog marker "fn t -> send(keeper, Keep(t))") in
+      Alcotest.(check int) (Printf.sprintf "`%s`: sent to an actor, rejected:\n%s" marker out) 1 rc;
+      Alcotest.(check bool) (Printf.sprintf "`%s`: capture_escape:\n%s" marker out) true
+        (contains out "[capture_escape]"))
+    [ "scoped affine"; "affine scoped"; "scoped linear" ]
+
 (* A function with a `scoped` callback parameter of the test's own, so these
    cases do not depend on which stdlib functions carry the marker. *)
 let opener =
@@ -1932,7 +1972,8 @@ let tests =
     ( "scoped",
       [ Alcotest.test_case "the marker parses in a callback type" `Quick test_scoped_parses;
         Alcotest.test_case "scoped is still an ordinary name" `Quick test_scoped_is_still_a_name;
-        Alcotest.test_case "the marker anywhere else is an error" `Quick test_scoped_misplaced ] );
+        Alcotest.test_case "the marker anywhere else is an error" `Quick test_scoped_misplaced;
+        Alcotest.test_case "scoped with affine or linear, either order" `Quick test_scoped_affine ] );
     ( "signature syntax",
       [ Alcotest.test_case "every written form parses" `Quick test_signature_forms_parse;
         Alcotest.test_case "a clause of variables sets no limit" `Quick test_clause_of_variables_sets_no_limit;

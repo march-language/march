@@ -1,0 +1,37 @@
+-- `==` on two types that share a short name (`NA.Thing`, `NB.Thing`), each
+-- with a hand-written `impl Eq`: each value's own impl decides, compiled,
+-- interpreted and `--target js`. JS used to fail the build ("builtin
+-- __march_ifdispatch$Eq$eq$Thing has no JavaScript-target implementation");
+-- it now tests the value's constructor name
+-- (specs/progress/2026-12-18-js-same-name-eq-dispatch-missing.md).
+-- NA's impl says every pair is equal, so NA lines are true and NB lines
+-- follow the payload.
+mod Top do
+  needs IO.Console
+  mod NA do
+    type Thing = TA(Int) | TA2
+    impl Eq(Thing) do
+      fn eq(_x, _y) do true end
+    end
+    fn mk(n) do TA(n) end
+    fn mk2() do TA2 end
+  end
+  mod NB do
+    type Thing = TB(Int)
+    impl Eq(Thing) do
+      fn eq(x, y) do
+        match (x, y) do (TB(a), TB(b)) -> a == b end
+      end
+    end
+    fn mk(n) do TB(n) end
+  end
+  fn main() do
+    println("NA 1 vs 2: " ++ to_string(NA.mk(1) == NA.mk(2)))
+    println("NA 1 vs TA2: " ++ to_string(NA.mk(1) == NA.mk2()))
+    println("NB 1 vs 2: " ++ to_string(NB.mk(1) == NB.mk(2)))
+    println("NB 3 vs 3: " ++ to_string(NB.mk(3) == NB.mk(3)))
+    println("NA list: " ++ to_string([NA.mk(1)] == [NA.mk(2)]))
+    println("NB list: " ++ to_string([NB.mk(1)] == [NB.mk(2)]))
+    println("NB != : " ++ to_string(NB.mk(1) != NB.mk(2)))
+  end
+end

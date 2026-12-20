@@ -94,6 +94,8 @@ native_as_pattern: coverage audit (user + stdlib): 415 enforced, 0 inert (warned
 native_as_pattern: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_render: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_render: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_base64_decode_strict: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -208,6 +210,8 @@ native_default_args_nested: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_default_args_nested: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_default_method_args: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_default_method_args: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_derive_show_strings: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_derive_show_strings: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_diagnose_fixtures: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_diagnose_fixtures: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_diagnose_runaway: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -380,6 +384,8 @@ native_if_branch_dead_value_probe: coverage audit (user + stdlib): 415 enforced,
 native_if_branch_dead_value_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_collision_ambiguous_call: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_collision_ambiguous_call: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_iface_method_as_value: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_iface_method_as_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -476,6 +482,8 @@ native_local_colliding_type: coverage audit (user + stdlib): 415 enforced, 0 ine
 native_local_colliding_type: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_local_fn_capture_not_generalized: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_local_fn_capture_not_generalized: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_local_generic_fn_several_types: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_local_generic_fn_several_types: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_local_named_like_builtin: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_local_named_like_builtin: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_logger_appenders_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -764,6 +772,8 @@ native_rrb_push_float: coverage audit (user + stdlib): 415 enforced, 0 inert (wa
 native_rrb_push_float: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_run_until_idle_ping_pong: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_run_until_idle_ping_pong: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_same_name_eq_dispatch: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_same_name_eq_dispatch: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_same_named_builtin_abi_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_same_named_builtin_abi_parity: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_sched_stats: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -986,6 +996,8 @@ native_tuple_scalar_fields: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_tuple_scalar_fields: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_tuple_show: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_tuple_show: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_tuple_wide_ord: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_tuple_wide_ord: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_typed_array_builtin_borrow_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_typed_array_builtin_borrow_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_typed_array_elements_released_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

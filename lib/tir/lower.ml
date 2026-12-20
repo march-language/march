@@ -842,7 +842,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
        `BigInt.bigint_eq_impl`.  Applying rename_tir_vars here fixes the
        mismatch so mono can find the callee in fn_table. *)
     let direct_fn_names =
-      if lower_bodies && mod_prefix <> "" then
+      if (lower_bodies || lower_generic) && mod_prefix <> "" then
         List.filter_map (function
           | Ast.DFn (def, _)     -> Some def.fn_name.txt
           | Ast.DLet (_, b, _) ->
@@ -901,21 +901,31 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
              exactly as the whole-program --compile pipeline does; without it
              the call reached LLVM emit as a bare `Show$List.show` and died
              as an "ambiguous interface-method call" (todo
-             2026-09-24-jit-file-to-string-list-ambiguous-iface).  Top-level
-             impls only: a module-nested body names module-local helpers that
-             [direct_fn_names]/[rename_tir_vars] qualify, and those helpers are
-             not lowered into a fragment by this path. *)
+             2026-09-24-jit-file-to-string-list-ambiguous-iface).
+             A generic impl nested in a stdlib module (`Eq(List(a))` in
+             `mod List`, Option's and Result's) is lowered too: without its
+             body Mono could not route `[x] == [y]` through it, and `==` on a
+             list of a hand-written-Eq type compared structurally under --jit
+             (specs/progress/2026-12-18-jit-eq-dispatch-structural-for-containers.md).
+             Its calls to module-local helpers are qualified by
+             [direct_fn_names]/[rename_tir_vars] below and bind to the
+             prelude's compiled copies; a generic helper would have no
+             specialisation there, and none of these impls calls one. *)
+          let is_generic_impl =
+            match idef.impl_ty with
+            | Ast.TyTuple _ | Ast.TyCon (_, _ :: _) -> true
+            | _ -> false
+          in
           let lower_bodies =
             lower_bodies
-            || (lower_generic && mod_prefix = ""
-                && ((match idef.impl_ty with
-                    | Ast.TyTuple _ | Ast.TyCon (_, _ :: _) -> true
-                    | _ -> false)
+            || (lower_generic
+                && (is_generic_impl
                     (* An impl from a file the REPL preloaded is in the
                        context but in no prelude: no earlier fragment
                        compiled it, so its body is lowered for this
                        fragment's call site too. *)
-                    || not (March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp)))
+                    || (mod_prefix = ""
+                        && not (March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp))))
           in
           let iface_self_call_names =
             if is_builtin_dispatched_iface then []

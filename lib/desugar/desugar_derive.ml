@@ -371,6 +371,17 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
     [impl_one "eq" ["a"; "b"] body]
 
   | "Show" ->
+    (* A field's printed form: `$show_elem(f, Show.show(f))`.  A String field
+       is quoted and escaped, as the structural printer and the prelude's
+       List / Option / Result / tuple impls print it; any other field keeps
+       its own `show`.  `$show_elem` is [Ast.unshadowable_builtins]' spelling
+       of the stdlib-only `__show_elem`.
+       specs/progress/2026-12-16-derive-show-string-fields-unquoted.md *)
+    let show_field (e : expr) : expr =
+      EApp (EVar (mk_name "$show_elem"),
+            [e; EApp (EVar (mk_name "Show.show"), [e], dummy_span)],
+            dummy_span)
+    in
     let body = match td with
       | TDVariant variants ->
         let branches = List.map (fun (v : variant) ->
@@ -384,7 +395,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
               let pats = List.map (fun s -> PatVar (mk_name s)) arg_names in
               (* "Ctor(" ++ show(a0) ++ ", " ++ show(a1) ++ ... ++ ")" *)
               let parts = List.mapi (fun i s ->
-                  let show_e = EApp (EVar (mk_name "Show.show"), [EVar (mk_name s)], dummy_span) in
+                  let show_e = show_field (EVar (mk_name s)) in
                   if i = 0 then show_e
                   else EApp (EVar (mk_name "++"),
                              [ELit (LitString ", ", dummy_span); show_e],
@@ -410,10 +421,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
         (* "TypeName { f1 = " ++ show(x.f1) ++ ", f2 = " ++ show(x.f2) ++ " }" *)
         let field_strs = List.mapi (fun i f ->
             let prefix = if i = 0 then f.fld_name.txt ^ " = " else ", " ^ f.fld_name.txt ^ " = " in
-            let show_e = EApp (EVar (mk_name "Show.show"),
-                               [EField (EVar (mk_name "x"), f.fld_name, dummy_span)],
-                               dummy_span)
-            in
+            let show_e = show_field (EField (EVar (mk_name "x"), f.fld_name, dummy_span)) in
             EApp (EVar (mk_name "++"),
                   [ELit (LitString prefix, dummy_span); show_e],
                   dummy_span)
@@ -449,9 +457,25 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
         (match fields with
          | [] -> ELit (LitInt 0, dummy_span)
          | fields ->
-           (* Combine field hashes: fold over fields, mixing with prime.
-              Modulo 2^63 ($int_wrapping_add/mul, [Ast.unshadowable_builtins]): a field hash may be any Int,
-              and `*`/`+` panic on overflow. *)
+           (* Combine field hashes: fold over fields, `acc * 31 + h`, as the
+              prelude's tuple/List/Option/Result impls do: both sides masked to
+              48 bits first, so the result stays below 2^53 and `--target js`
+              (exact Int only within +-(2^53 - 1); its `int_wrapping_mul`
+              throws beyond) computes it too.  The wrapping ops
+              ($int_wrapping_add/mul, [Ast.unshadowable_builtins]) are kept: a
+              lone field's hash is returned unmasked and may be any Int.  The
+              mask is built as `int_shl(1, 48) + -1`, not a literal: the
+              browser compiler's OCaml int is 32-bit.
+              specs/progress/2026-12-18-js-derive-hash-rangeerror.md *)
+           let mask () =
+             EApp (EVar (mk_name "$int_wrapping_add"),
+                   [EApp (EVar (mk_name "$int_shl"),
+                          [ELit (LitInt 1, dummy_span); ELit (LitInt 48, dummy_span)],
+                          dummy_span);
+                    ELit (LitInt (-1), dummy_span)],
+                   dummy_span) in
+           let masked e =
+             EApp (EVar (mk_name "$int_and"), [e; mask ()], dummy_span) in
            let hash_field fld =
              (* Use the polymorphic hash for each field's value.
                 Note: field values may be any type — hash is safe here since
@@ -466,8 +490,9 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
             | f :: rest ->
               List.fold_left (fun acc fld ->
                   EApp (EVar (mk_name "$int_wrapping_add"),
-                        [EApp (EVar (mk_name "$int_wrapping_mul"), [acc; ELit (LitInt 31, dummy_span)], dummy_span);
-                         hash_field fld],
+                        [EApp (EVar (mk_name "$int_wrapping_mul"),
+                               [masked acc; ELit (LitInt 31, dummy_span)], dummy_span);
+                         masked (hash_field fld)],
                         dummy_span)
                 ) (hash_field f) rest))
       | TDAlias _ ->

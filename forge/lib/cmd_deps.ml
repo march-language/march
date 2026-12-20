@@ -164,6 +164,16 @@ let extract_tarball ~tarball ~dest = Offline_deps.extract ~tarball ~dest
 (** Shared with the online integrity re-fetch; see [Dep_refetch]. *)
 let cached_or_download = Dep_refetch.cached_or_download
 
+(** The registry requests [pending] still to solve: those for a package that
+    no path/git dep or [patch] pins. A pinned package is installed from its
+    pin, so a registry constraint on it from a transitive dep (conduit's
+    `depot = "0.4.1"` while the app patches depot to a git rev) is satisfied
+    already. Solving it as well put the pin in the solution as version 0.0.0,
+    and the install step then failed with "depot 0.0.0: no checksum in
+    registry metadata". *)
+let registry_requests ~override_deps pending =
+  List.filter (fun (name, _) -> not (List.mem_assoc name override_deps)) pending
+
 (** Fetch metadata for each registry dep, version-solve with PubGrub (pinning
     path/git deps as overrides), then download+verify+extract each solved
     registry package into ~/.march/cas/deps/<name>/<version>.  Returns lockfile
@@ -787,7 +797,7 @@ let run () =
          or re-claim an already-seen dep, and that also terminates the
          alternation — every pass strictly grows one of the two visited sets. *)
       let rec resolve_wave pending =
-        match dedup pending with
+        match dedup (registry_requests ~override_deps pending) with
         | [] -> ()
         | wave when !reg_error = None ->
           (match resolve_registry_deps ~reg_deps:wave ~override_deps with
