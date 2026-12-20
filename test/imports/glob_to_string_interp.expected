@@ -1,0 +1,7 @@
+json n = 7, list = [1, 2]
+json parse ok = true
+toml s = hi, ok = true
+toml parse ok = true
+yaml f = 1.5, opt = Some(3)
+yaml parse ok = true
+P#4 k=5 bare=own 4

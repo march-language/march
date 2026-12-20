@@ -577,6 +577,7 @@ let try_collect_interp expr =
   in
   let segments = flatten [] expr in
   (* Pattern: LitString, to_string(e), LitString, to_string(e), LitString, ...
+     where each to_string is the parser's [interp_to_string] ("$to_string").
      The first segment must be a LitString (the prefix).
      Then alternating to_string(expr) and LitString pairs.
      The chain always ends with a LitString or to_string(expr). *)
@@ -584,11 +585,11 @@ let try_collect_interp expr =
   | ELit (LitString prefix, _) :: rest ->
     let rec collect_pairs acc = function
       | [] -> Some (prefix, List.rev acc)
-      | EApp (EVar { txt = "to_string"; _ }, [e], _) :: ELit (LitString s, _) :: rest ->
+      | EApp (EVar { txt = "$to_string"; _ }, [e], _) :: ELit (LitString s, _) :: rest ->
         collect_pairs ((e, s) :: acc) rest
       (* Two interpolations with nothing between them ("${a}${b}"):
          [desugar_interp] emits no empty segment there. *)
-      | EApp (EVar { txt = "to_string"; _ }, [e], _) :: rest ->
+      | EApp (EVar { txt = "$to_string"; _ }, [e], _) :: rest ->
         collect_pairs ((e, "") :: acc) rest
       | _ -> None
     in

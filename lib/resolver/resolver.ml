@@ -282,6 +282,46 @@ let parse_march_file path src =
   | Ok m -> Ok m
   | Error (msg, line, _col) -> Error (Printf.sprintf "%s:%d: %s" path line msg)
 
+(* Memo of [stdlib_declares_nested], keyed by (stdlib file, dotted path). *)
+let stdlib_nested_memo : (string * string, bool) Hashtbl.t = Hashtbl.create 8
+
+(** Does the stdlib file of top-level module [outer] declare the submodule
+    path [inner] below it?  [stdlib_declares_nested "Compress" ["Gzip"]] is
+    true: compress.march nests `mod Gzip do` in `mod Compress do`.  A nested
+    module is no top-level declaration, so [is_stdlib_module] cannot see it;
+    the file is parsed (once per process, only for such an import) and its
+    nested [DMod]s walked.  A nested `mod A.B` counts as `A` holding `B`. *)
+let stdlib_declares_nested (outer : string) (inner : string list) : bool =
+  match March_modules.Module_registry.find_stdlib_file outer with
+  | None -> false
+  | Some file ->
+    let key = (file, String.concat "." (outer :: inner)) in
+    match Hashtbl.find_opt stdlib_nested_memo key with
+    | Some b -> b
+    | None ->
+      let rec strip_prefix pre l = match pre, l with
+        | [], rest -> Some rest
+        | p :: pre', x :: l' when p = x -> strip_prefix pre' l'
+        | _ -> None
+      in
+      let rec walk decls segs =
+        segs = []
+        || List.exists (function
+            | March_ast.Ast.DMod (n, _, nested, _) ->
+              (match strip_prefix (String.split_on_char '.' n.March_ast.Ast.txt) segs with
+               | Some rest -> walk nested rest
+               | None -> false)
+            | _ -> false) decls
+      in
+      let b =
+        match parse_march_file_pos file (read_file file) with
+        | Ok m -> m.March_ast.Ast.mod_name.March_ast.Ast.txt = outer && walk m.March_ast.Ast.mod_decls inner
+        | Error _ -> false
+        | exception Sys_error _ -> false
+      in
+      Hashtbl.replace stdlib_nested_memo key b;
+      b
+
 (** Recursively collect all .march files under [dir].
     Entries are sorted so discovery order is deterministic — raw
     [Sys.readdir] order is unspecified and filesystem-dependent, which
@@ -922,17 +962,32 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
            when the whole path is a stdlib module: a user `js.march` with
            `mod Js do mod Dom` serves `use Js.Dom`.  With no user file, a
            whole path that is a stdlib module (`use Js.Dom`, `use
-           Actor.Theory`) is done (`Js` is no module at all); otherwise fall
-           through to the longest remaining candidate so the "not found"
-           diagnostic names the path that was written. *)
+           Actor.Theory`) is done (`Js` is no module at all).  So is a path
+           whose longest stdlib-module prefix's file nests the rest as
+           submodules (`use Compress.Gzip`, `use CRDT.GCounter.*`: compress.march
+           declares `mod Compress do mod Gzip do`).  Otherwise fall through to
+           the longest remaining candidate so the "not found" diagnostic names
+           the path that was written. *)
         let served_by_stdlib c = is_stdlib_module c && not (user_provides c) in
         let filtered = List.filter (fun c -> not (served_by_stdlib c)) candidates in
+        let nested_in_stdlib full =
+          (* The longest strict prefix that is a stdlib module decides: a
+             user-provided one is not the stdlib's, and its file was already
+             tried above. *)
+          let segs = String.split_on_char '.' full in
+          match List.find_opt is_stdlib_module (List.tl candidates) with
+          | Some outer when served_by_stdlib outer ->
+            let n = List.length (String.split_on_char '.' outer) in
+            stdlib_declares_nested outer (List.filteri (fun i _ -> i >= n) segs)
+          | _ -> false
+        in
         let target =
           match List.find_opt (fun c -> find_file c <> None) filtered with
           | Some c -> Some c
           | None ->
             (match candidates, filtered with
              | full :: _, _ when served_by_stdlib full -> None
+             | full :: _ :: _, _ when nested_in_stdlib full -> None
              | _, [] -> None
              | _, c :: _ -> Some c)
         in

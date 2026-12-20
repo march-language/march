@@ -1,0 +1,18 @@
+-- `use Compress.Gzip` names a submodule nested inside a stdlib file, and a
+-- user file sits at that path (compress/gzip.march): the user's module wins
+-- under both `use Compress.Gzip` and `use Compress.Gzip.*`, interpreted and
+-- compiled.  (specs/progress/2026-12-19-use-nested-stdlib-submodule-not-found.md)
+mod Main do
+  mod Glob do
+    use Compress.Gzip.*
+    fn run() : String do hi() end
+  end
+
+  use Compress.Gzip
+  needs IO.Console
+
+  fn main() do
+    println(Gzip.hi())
+    println(Glob.run())
+  end
+end

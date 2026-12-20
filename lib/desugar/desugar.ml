@@ -109,7 +109,8 @@ let mk_named_param name : fn_param =
     The parser emits interpolations as a single shape (see [desugar_interp] in
     [lib/parser/parser.mly]):
       "prefix" ++ to_string(e1) ++ "mid" ++ to_string(e2) ++ "suffix"
-    and this pass then collapses `++` chains of 3+ into [string_concat3], so
+    (the callee spelled [Ast.interp_to_string], "$to_string", so a hole is
+    never confused with a `to_string(...)` the program wrote) and this pass then collapses `++` chains of 3+ into [string_concat3], so
     both shapes reach here — the concat3 one because [ESigil]'s arm calls
     [desugar_expr] on its content before handing it over.
 
@@ -257,7 +258,7 @@ let process_island_tags (parts : expr list) (sp : span) : expr list =
       if has_props then begin
         (* Expect: EApp(to_string, [props_expr]) :: ELit(" />") :: rest' *)
         match rest with
-        | EApp (EVar { txt = "to_string"; _ }, [props_expr], _) :: tail ->
+        | EApp (EVar { txt = "$to_string"; _ }, [props_expr], _) :: tail ->
           (* Skip the closing " />" literal if present *)
           let rest' = match tail with
             | ELit (LitString closing, _) :: r when has_island_close closing -> r
@@ -504,7 +505,7 @@ let is_explicit_csrf_token (e : expr) : bool =
         suffix ".CSRF.tag" || suffix ".CSRF.tag_string")
   in
   match e with
-  | EApp (EVar { txt = "to_string"; _ }, [inner], _) ->
+  | EApp (EVar { txt = "$to_string"; _ }, [inner], _) ->
     (match inner with
      | EApp (EVar { txt; _ }, _, _) -> is_token_name txt
      | _ -> false)
@@ -656,13 +657,13 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
          literal_rejected := true;
          desugar_expr_error ~code:Err.Code.template_unsafe_interpolation ~sp:psp msg;
          [part])
-    | EApp (EVar { txt = "to_string"; _ }, args, psp) ->
+    | EApp (EVar { txt = "$to_string"; _ }, args, psp) ->
       let inner =
         match args with
         | [one] -> one
         | _ ->
           (* Unusual arity — keep the to_string call and escape its result. *)
-          EApp (EVar { txt = "to_string"; span = psp }, args, psp)
+          EApp (EVar { txt = interp_to_string; span = psp }, args, psp)
       in
       (match March_ctxesc.Automaton.consume_interp tbl !ctx with
        | Ok (esc, subst, ctx') ->
@@ -1364,7 +1365,7 @@ let rec desugar_expr (e : expr) : expr =
       let has_hole =
         List.exists
           (function
-            | EApp (EVar { txt = "to_string"; _ }, _, _) -> true
+            | EApp (EVar { txt = "$to_string"; _ }, _, _) -> true
             | _ -> false)
           parts
       in
