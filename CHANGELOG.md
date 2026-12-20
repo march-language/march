@@ -43,10 +43,39 @@ git log is authoritative for exact commits.
     call returns `Err("actor died")`.
   - `Actor.ack(reply_to)` answers a `Reply(Unit)`.
   - Compiled and interpreted.
+- **`Yaml.parse` reads block scalars.** Literal (`|`) and folded (`>`) scalars work after
+  `key:`, after `- ` and at the top level, with the strip (`-`) and keep (`+`) chomping
+  indicators and an explicit indentation digit. The body is raw text and the value is always
+  a `YStr`. Every GitHub workflow with a `run: |` step now parses; before, block scalars
+  were an error.
 
 ### Fixed
 
 - Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
+- The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
+- **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
+  `\r\n` and an indented map or a `- ` list failed with "unexpected content after the
+  document"; only `\n` worked.
+- **`use Yaml.*`, `use Toml.*` and 83 other stdlib imports resolve in a plain `march` run.**
+  They failed with ``Module `Yaml` not found (looked for `yaml.march` in the source
+  directory)`` unless a same-named file happened to sit beside the program; the compiler
+  recognised only a hand-kept list of 58 stdlib modules. It now recognises every module
+  `stdlib/` declares (`UUID`, `Xml`, `Msgpack`, `Deque`, `Js.Dom`, …). A user module that
+  shares one of those names (`Parser`, `Node`, `Task`, …) still loads from the user's file,
+  as before.
+- **`Regex.find_all`, `replace_all` and `split` run in linear time.** Each match scanned on
+  to the end of the input, so the three were quadratic: 34 KB took 1.5 to 2.8 s and 1 MB did
+  not finish. The search now stops once no live state can still change the match; 1 MB
+  takes about 0.2 s compiled. Results are unchanged.
+- **A Vault holding `None` reads back `Some(None)` when compiled.** Compiled code read a
+  stored value whose machine word is null (`None`, or `Dot` in `Dot | Circle(Int)`) as a
+  missing key: `Vault.get` gave `None`, `Vault.has` gave `false`, `Vault.all` left the
+  entry out and `Vault.update` skipped it. The interpreter was right; both now agree.
+- **Compiled code no longer frees a stack value it stored in a Vault.** A constructor
+  value stored with `Vault.set` (or `set_ttl`, `put_new`, `push_capped`, `ns_set`), even a
+  plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
+  address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
+  freed was not allocated").
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
@@ -121,6 +150,29 @@ git log is authoritative for exact commits.
   `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
   disagreed with what a lookup showed; inserting it again made a duplicate entry. `Map`
   and `HashMap` were not affected.
+- **`trim`, nested-string escapes, codepoints, `repeat` and `int_pow` agree everywhere.**
+  `String.trim` strips only space, tab, LF and CR (the interpreter and JS also took form
+  feed; JS took Unicode spaces). A String inside a container prints control bytes as
+  `\xNN` compiled and in JS, as interpreted. `String.to_codepoints` returns invalid UTF-8
+  byte by byte instead of negative or merged values, also on `--target js`.
+  `String.repeat("", n)` returns at once; a result too large to build is "string too
+  large" or "out of memory" alike in both modes (the interpreter crashed). Interpreted
+  `int_pow` no longer loops per unit of the exponent; on `--target js` it wraps like
+  native, throws a RangeError past 2^53 and panics on a negative exponent.
+- **`Csv` reads the same rows interpreted and compiled.** Compiled, a `"` inside a field
+  opened a quoted field (swallowing the rest of the file), a lone `""` was dropped and a
+  field was cut at 65,535 bytes; interpreted, the byte after a bare CR joined the previous
+  row. A delimiter that is not exactly one byte is now `Err(CsvParseError(..))`.
+- **Compiled `Base64.decode` rejects bad length and padding.** It returned `Ok` for
+  `"A"`, unpadded `"AB"`, `"AB=C"` and `"AA==AAAA"`, stopping at the first `=`; now, as
+  interpreted, the length must be a multiple of 4 and `=` may only end the input.
+- **`string_to_int` (and `String.to_int`) reads one decimal grammar everywhere.** The
+  whole string must be an optional `+` or `-` and then digits. The interpreter also took
+  `0x`/`0o`/`0b` prefixes and `_` separators, compiled code skipped leading whitespace and
+  stopped at an embedded NUL byte, and `--target js` trimmed spaces and rejected `+5`,
+  `007` and `-0`. `Yaml.parse` now reads `0x1F` and `0o17` as `YInt` and `.inf`, `-.inf`,
+  `.nan` as `YFloat` in both modes, while `1_000`, `0b101`, `inf` and `infinity` stay
+  strings; `Yaml.to_string` writes a non-finite float as `.inf`, `-.inf` or `.nan`.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
@@ -165,6 +217,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
+  `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no
+  longer overflows the accept queue.
 
 - **A queue's writer pid has a new type.** `NodeQueue` keeps its blocked `BlockSender`
   callers as typed reply channels. Code that names the pid from

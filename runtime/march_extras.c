@@ -780,14 +780,27 @@ void *march_base64_decode(void *str) {
     const uint8_t *src = (const uint8_t *)ms->data;
     size_t slen = (size_t)ms->len;
 
-    /* Decode: ignore whitespace, stop at padding */
-    uint8_t *out = malloc(slen);
+    /* Strict RFC 4648, as the interpreter's base64_decode
+     * (lib/eval/eval_net.ml): the length is a multiple of 4, and `=` is
+     * only the last one or two bytes.  Any other byte outside the alphabet,
+     * whitespace included, is an invalid character. */
+    if (slen % 4 != 0) {
+        char msg[96];
+        snprintf(msg, sizeof msg,
+                 "base64_decode: input length %zu is not a multiple of 4", slen);
+        return make_err_str(msg);
+    }
+    size_t pad = 0;
+    while (pad < slen && pad < 3 && src[slen - 1 - pad] == '=') pad++;
+    if (pad > 2)
+        return make_err_str("base64_decode: too much padding (more than 2 '=' characters)");
+
+    uint8_t *out = malloc(slen > 0 ? slen : 1);
     size_t out_i = 0;
     uint32_t buf = 0; int bits = 0;
-    for (size_t i = 0; i < slen; i++) {
+    for (size_t i = 0; i < slen - pad; i++) {
         int v = b64_decode_table[src[i]];
-        if (v == -1) { free(out); return make_err_str("base64_decode: invalid character"); }
-        if (v == -2) break; /* padding */
+        if (v < 0) { free(out); return make_err_str("base64_decode: invalid character"); }
         buf = (buf << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
@@ -1921,7 +1934,12 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
 
 /* ── march_vault_get ──────────────────────────────────────────────────── */
 
-static void * vault_get_in(vault_data *vd, void *key_val) {
+/* [*found] (when [found] is non-null) is set to 1 when the key holds a live
+ * value and 0 when it does not.  The answer itself cannot say which: a stored
+ * value whose word is null (None, a nullary constructor such as `Dot`) is the
+ * same niche word as an absent key's None.  Asked under the same lock as the
+ * read, so the two always agree. */
+static void * vault_get_in(vault_data *vd, void *key_val, int64_t *found) {
     char kbuf[VAULT_KEYBUF];
     char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
@@ -1947,6 +1965,7 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
         result = make_none();
         expired = vault_has_expired(vd, h, key, now);
     }
+    if (found) *found = n ? 1 : 0;
     vault_rd_unlock(&vault_shard_for(vd, h)->lock, stripe);
     /* A read lock can't unlink: retake the shard for writing to free an
      * expired entry this read found (the stdlib's get reaps after a miss). */
@@ -2018,8 +2037,12 @@ void *march_vault_update(void *handle, void *key_val, void *f) {
      * heap pointer is unaffected) and re-tags its result the same way on
      * return, so the value handed back is already in the exact uniform form
      * march_vault_set expects — no conversion needed on either side here. */
-    void *cur = march_vault_get(handle, key_val);
-    if (cur != NULL) { /* Some(cur) */
+    /* Presence is asked separately: a stored value whose word is null (None,
+     * a nullary constructor such as `Dot`) is present, and f must run on it,
+     * though its answer word is the same as an absent key's. */
+    int64_t found = 0;
+    void *cur = march_vault_get_found(handle, key_val, &found);
+    if (found) { /* Some(cur) */
         /* f is a closure: heap object [rc(8)][tag(4)][pad(4)][fn_ptr@16][captures@24...].
          * The apply fn's first parameter is the closure pointer itself (not a
          * separate "env" field) — it loads its own captures from that pointer.
@@ -2256,12 +2279,24 @@ void * march_vault_push_capped(void *handle, void *key_val, void *value, int64_t
     return r;
 }
 
-void * march_vault_get(void *handle, void *key_val) {
+/* march_vault_get plus presence: [*found] is 1 when the key holds a live
+ * value, 0 when it does not (see vault_get_in).  The compiled call site of
+ * vault_get uses it where it builds a boxed Option, since a stored null word
+ * and an absent key give the same answer word (lib/tir/llvm_emit.ml). */
+void * march_vault_get_found(void *handle, void *key_val, int64_t *found) {
     unsigned st; vault_data *vd = vault_enter(handle, &st);
-    if (vd == VAULT_CLOSED) { vault_leave(handle, st); return make_none(); }
-    void * r = vault_get_in(vd, key_val);
+    if (vd == VAULT_CLOSED) {
+        vault_leave(handle, st);
+        if (found) *found = 0;
+        return make_none();
+    }
+    void * r = vault_get_in(vd, key_val, found);
     vault_leave(handle, st);
     return r;
+}
+
+void * march_vault_get(void *handle, void *key_val) {
+    return march_vault_get_found(handle, key_val, NULL);
 }
 
 void * march_vault_drop(void *handle, void *key_val) {
@@ -2361,7 +2396,8 @@ void *march_vault_ns_set(void *ns_val, void *key_val, void *value) {
     return result;
 }
 
-void *march_vault_ns_get(void *ns_val, void *key_val) {
+/* march_vault_ns_get plus presence, as march_vault_get_found. */
+void *march_vault_ns_get_found(void *ns_val, void *key_val, int64_t *found) {
     /* Use whereis to avoid creating a vault on every read — return None if
      * the namespace doesn't exist yet. */
     char *name = vault_key_cstr(ns_val);
@@ -2373,7 +2409,7 @@ void *march_vault_ns_get(void *ns_val, void *key_val) {
             march_incrc(h);
             pthread_mutex_unlock(&vault_registry_mutex);
             free(name);
-            void *result = march_vault_get(h, key_val);
+            void *result = march_vault_get_found(h, key_val, found);
             march_decrc(h);
             return result;
         }
@@ -2385,7 +2421,12 @@ void *march_vault_ns_get(void *ns_val, void *key_val) {
      * (see make_some/make_none above): None = NULL, Some(v) = v itself.
      * A boxed tag=0 allocation here is a non-NULL pointer, which the niche
      * encoding decodes as Some(<garbage>) instead of None. */
+    if (found) *found = 0;
     return make_none();
+}
+
+void *march_vault_ns_get(void *ns_val, void *key_val) {
+    return march_vault_ns_get_found(ns_val, key_val, NULL);
 }
 
 void *march_vault_ns_drop(void *ns_val, void *key_val) {
@@ -4297,11 +4338,13 @@ static void cb_put_march_string(ctor_buf *b, void *s, int owned) {
     if (owned) march_decrc(s);
 }
 
-/* OCaml [String.escaped], which is what the interpreter's repr-form
- * value_to_string applies to a nested string -- used only when the render
- * is in repr convention (see [ctor_render]'s [repr] argument).  Non-printables become a
- * THREE-digit DECIMAL escape (\ddd), not hex — matching that exactly is the
- * whole point of quoting nested strings here at all. */
+/* A nested String in repr form, quoted and escaped exactly as the
+ * interpreter's value_to_string does it (March_errors.Test_report.quote,
+ * which tr_quote in march_runtime.c and march_show_str in march_runtime.mjs
+ * also match): \", \\, \n, \t, \r, and \xNN (two lowercase hex digits)
+ * for any other byte below 0x20 and for 0x7f.  Bytes >= 0x80 are copied.
+ * Used only when the render is in repr convention (see [ctor_render]'s
+ * [repr] argument). */
 static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
     cb_putc(b, '"');
     for (int64_t i = 0; i < n; i++) {
@@ -4312,11 +4355,10 @@ static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
             case '\n': cb_putz(b, "\\n");  break;
             case '\t': cb_putz(b, "\\t");  break;
             case '\r': cb_putz(b, "\\r");  break;
-            case '\b': cb_putz(b, "\\b");  break;
             default:
                 if (c < 32 || c == 127) {
                     char e[5];
-                    snprintf(e, sizeof(e), "\\%03u", (unsigned)c);
+                    snprintf(e, sizeof(e), "\\x%02x", (unsigned)c);
                     cb_putz(b, e);
                 } else cb_putc(b, (char)c);
         }

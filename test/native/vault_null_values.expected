@@ -1,0 +1,71 @@
+a Some(None)
+b Some(Some(4))
+c None
+ns a Some(None)
+ns b None
+-- option
+  get x = Some(None)
+  get y = Some(Some(4))
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(Some(100))
+  has absent after update = false
+  get_or x = Some(Some(100))
+  get x after drop = None
+-- unit
+  get x = Some(())
+  get y = Some(())
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(())
+  has absent after update = false
+  get_or x = Some(())
+  get x after drop = None
+-- bool
+  get x = Some(false)
+  get y = Some(true)
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(true)
+  has absent after update = false
+  get_or x = Some(true)
+  get x after drop = None
+-- shape
+  get x = Some(Dot)
+  get y = Some(Circle(3))
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(Circle(1))
+  has absent after update = false
+  get_or x = Some(Circle(1))
+  get x after drop = None
+-- color
+  get x = Some(Red)
+  get y = Some(Blue)
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(Green)
+  has absent after update = false
+  get_or x = Some(Green)
+  get x after drop = None
+-- int
+  get x = Some(0)
+  get y = Some(7)
+  get absent = None
+  has x = true
+  has absent = false
+  all = 2
+  get x after update = Some(1)
+  has absent after update = false
+  get_or x = Some(1)
+  get x after drop = None

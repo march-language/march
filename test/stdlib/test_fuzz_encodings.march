@@ -1,0 +1,115 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: Toml's
+-- leading-zero rule, Base64 round trips and malformed input, and Csv rows
+-- written with RFC 4180 quoting and read back.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Run with: march test test/stdlib/test_fuzz_encodings.march
+
+mod TestFuzzEncodings do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn join(parts : List(String)) : String do String.join(parts, "") end
+
+  -- ---- Base64 ----
+
+  pfn decodes_to(r, b : Bytes) : Bool do
+    match r do
+    Ok(d) -> Bytes.to_list(d) == Bytes.to_list(b)
+    Err(_) -> false
+    end
+  end
+
+  -- ---- CSV ----
+
+  pfn csv_field() do
+    Gen.map(Gen.list(Gen.element(["a", "b", ",", "\"", "\n", " ", "é", "\r\n", "1"])),
+            fn xs -> join(xs))
+  end
+
+  pfn csv_rows() do
+    Gen.list(Gen.map(Gen.tuple2(csv_field(), Gen.list(csv_field())), fn p ->
+      match p do (f, fs) -> Cons(f, fs) end))
+  end
+
+  -- Every field quoted, quotes doubled (RFC 4180).
+  pfn csv_encode(rows : List(List(String))) : String do
+    join(List.map(rows, fn row ->
+      String.join(List.map(row, fn f -> "\"" ++ String.replace_all(f, "\"", "\"\"") ++ "\""),
+                  ",") ++ "\n"))
+  end
+
+  describe "Toml" do
+    test "an integer part with a leading zero is an error; zero alone is not" do
+      -- `007`, `+01`, `00.5` and `01e2` were once read as numbers.
+      Check.all_with(Gen.tuple3(Gen.element(["", "+", "-"]),
+                                Gen.list(Gen.element(["0", "1", "7", "9"])),
+                                Gen.element(["", ".5", "e2", ".25e-3"])),
+        fn p ->
+          match p do
+          (sign, ds, tail) ->
+            let lead = Toml.parse("a = " ++ sign ++ "0" ++ join(Cons("0", ds)) ++ tail ++ "\n")
+            let zero = Toml.parse("a = " ++ sign ++ "0" ++ tail ++ "\n")
+            match (lead, zero) do
+            (Err(_), Ok(_)) -> true
+            _ -> false
+            end
+          end, cfg(5))
+    end
+  end
+
+  describe "Base64" do
+    test "decode undoes encode, standard and URL-safe" do
+      Check.all_with(Gen.bytes(), fn b ->
+        let e = Base64.encode(b)
+        let u = Base64.url_encode(b)
+        string_byte_length(e) % 4 == 0
+          && !string_contains(u, "=") && !string_contains(u, "+") && !string_contains(u, "/")
+          && decodes_to(Base64.decode(e), b)
+          && decodes_to(Base64.url_decode(u), b),
+        cfg(20))
+    end
+
+    test "a stray byte or a length of 4n+1 is rejected" do
+      -- The compiled decoder once accepted invalid input.
+      Check.all_with(Gen.tuple3(Gen.bytes(), Gen.element(["!", "*", "$", " ", "\n", "é", "-"]),
+                                Gen.int(0, 64)),
+        fn p ->
+          match p do
+          (b, bad, at) ->
+            let e = Base64.encode(b)
+            let n = string_byte_length(e)
+            let i = at % (n + 1)
+            let corrupt = string_slice(e, 0, i) ++ bad ++ string_slice(e, i, n - i)
+            let odd = e ++ "A"
+            Base64.decode(corrupt) == Err(:invalid) && Base64.decode(odd) == Err(:invalid)
+          end, cfg(20))
+    end
+  end
+
+  describe "Csv" do
+    test "rows written with RFC 4180 quoting read back unchanged" do
+      let path = "/tmp/march_test_fuzz_encodings.csv"
+      let ok = Check.all_with(csv_rows(), fn rows ->
+        match Authority.must(File.write(path, csv_encode(rows))) do
+        Ok(_) ->
+          match Authority.must(Csv.read_all(path, ",", :rfc4180)) do
+          Ok(got) -> got == rows
+          Err(_) -> false
+          end
+        Err(_) -> false
+        end, cfg(6))
+      match Authority.must(File.delete(path)) do _ -> () end
+      ok
+    end
+  end
+
+end

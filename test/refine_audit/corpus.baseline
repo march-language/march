@@ -96,6 +96,8 @@ native_atom_ctor_field: coverage audit (user + stdlib): 415 enforced, 0 inert (w
 native_atom_ctor_field: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_base64_decode_strict: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_base64_decode_strict: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_block_sender_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_block_sender_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_boxed_adt_atom_field_not_boxed: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -108,6 +110,8 @@ native_builtin_borrow_leak_probe: coverage audit (user + stdlib): 415 enforced, 
 native_builtin_borrow_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_builtin_link_backing: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_builtin_link_backing: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_builtin_wide_limits: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_builtin_wide_limits: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bytes_c_built_to_string: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_bytes_c_built_to_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bytes_typeid_base64_sha: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -184,6 +188,8 @@ native_credit_backpressure_loopback: coverage audit (user + stdlib): 415 enforce
 native_credit_backpressure_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_csv_niche_row: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_csv_niche_row: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_csv_reader_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_csv_reader_parity: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_csv_simple_mode: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_csv_simple_mode: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ctor_pattern_multi_param: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -842,6 +848,10 @@ native_static_nullary_ctor: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_static_nullary_ctor: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_stdlib_step_guards: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_stdlib_step_guards: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_string_builtin_bytes: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_string_builtin_bytes: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_string_builtin_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_string_builtin_parity: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_string_concat_n: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_string_concat_n: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_string_concat_scope_drop_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -856,6 +866,10 @@ native_string_to_float_grammar: coverage audit (user + stdlib): 415 enforced, 0 
 native_string_to_float_grammar: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_string_to_float_option: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_string_to_float_option: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_string_to_int_grammar: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_string_to_int_grammar: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_string_to_int_range: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_string_to_int_range: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_supervisor_concurrent_child_crash: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_supervisor_concurrent_child_crash: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_supervisor_deflected_crash_absorbed: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1034,6 +1048,8 @@ native_vault_niche_unsafe_element: coverage audit (user + stdlib): 415 enforced,
 native_vault_niche_unsafe_element: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_non_string_key: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_vault_non_string_key: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_vault_null_values: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_vault_null_values: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_push_capped_ring: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_vault_push_capped_ring: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_ttl_expiry_frees: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

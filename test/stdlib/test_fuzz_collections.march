@@ -1,0 +1,282 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: collections.
+-- Model checks (each structure against a sorted association list; Set also
+-- against list union, intersection and difference), list and
+-- range laws near the Int limits, hashing that agrees with ==, and sorting.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small to keep the interpreted suite fast. test/dune also runs
+-- this file compiled (stdlib_test_fuzz_collections_bin).
+-- Run with: march test test/stdlib/test_fuzz_collections.march
+
+mod TestFuzzCollections do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  type Op = Ins(Int, Int) | Del(Int)
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn gen_op() do
+    Gen.frequency([
+      (3, Gen.map(Gen.tuple2(Gen.int(-8, 8), Gen.int(0, 99)), fn p ->
+             match p do (k, v) -> Ins(k, v) end)),
+      (2, Gen.map(Gen.int(-8, 8), fn k -> Del(k)))
+    ])
+  end
+
+  pfn gen_ops() do Gen.list(gen_op()) end
+
+  -- ---- The model: an association list sorted by key ----
+
+  pfn m_put(al, k, v) do
+    match al do
+    Nil -> [(k, v)]
+    Cons((k2, v2), rest) ->
+      if k == k2 do Cons((k, v), rest)
+      else if k < k2 do Cons((k, v), al)
+      else Cons((k2, v2), m_put(rest, k, v)) end end
+    end
+  end
+
+  pfn m_del(al, k) do
+    match al do
+    Nil -> Nil
+    Cons((k2, v2), rest) -> if k == k2 do rest else Cons((k2, v2), m_del(rest, k)) end
+    end
+  end
+
+  pfn m_get(al, k) do
+    match al do
+    Nil -> None
+    Cons((k2, v2), rest) -> if k == k2 do Some(v2) else m_get(rest, k) end
+    end
+  end
+
+  pfn model(ops) do
+    List.fold_left(ops, Nil, fn (al, op) ->
+      match op do
+      Ins(k, v) -> m_put(al, k, v)
+      Del(k) -> m_del(al, k)
+      end)
+  end
+
+  pfn sort_pairs(xs) do
+    List.fold_left(xs, Nil, fn (acc, p) -> match p do (k, v) -> m_put(acc, k, v) end)
+  end
+
+  pfn probe_keys() do [-9, -8, -5, -3, -1, 0, 1, 2, 4, 7, 8, 9] end
+
+  pfn icmp(a : Int, b : Int) : Int do if a < b do -1 else if a > b do 1 else 0 end end end
+
+  -- Keys collide on the trie path (the low 35 bits) but keep different full
+  -- hashes: Hamt.remove once rebuilt the surviving leaf of a collision bucket
+  -- with the bucket's hash, and lookups compared full hashes, so the
+  -- survivor went missing. k * 2^35 cannot overflow for keys in -8..8.
+  pfn colliding_hash(k : Int) : Int do int_and(k, 3) + k * int_shl(1, 35) end
+  pfn int_eq(a : Int, b : Int) : Bool do a == b end
+
+  -- ---- List models ----
+
+  pfn m_take(xs, n) do
+    if n <= 0 do Nil
+    else match xs do
+      Nil -> Nil
+      Cons(h, t) -> Cons(h, m_take(t, n - 1))
+      end end
+  end
+
+  pfn m_drop(xs, n) do
+    if n <= 0 do xs
+    else match xs do
+      Nil -> Nil
+      Cons(_, t) -> m_drop(t, n - 1)
+      end end
+  end
+
+  -- An n that is small, negative, or at the edge of the Int range.
+  pfn gen_count() do
+    Gen.one_of([Gen.int(-3, 12),
+                Gen.element([int_max_value(), int_min_value(), int_max_value() - 1,
+                             int_min_value() + 1])])
+  end
+
+  pfn fst(p) do match p do (a, _) -> a end end
+
+  -- Pair each element with its position, to check that sorts are stable.
+  pfn tag(xs : List(Int)) : List((Int, Int)) do List.enumerate(xs) |> List.map(fn p ->
+    match p do (i, x) -> (x, i) end) end
+
+  pfn is_sorted_stable(ps : List((Int, Int))) : Bool do
+    match ps do
+    Cons((a, i), Cons((b, j), rest)) ->
+      if a < b || (a == b && i < j) do is_sorted_stable(Cons((b, j), rest)) else false end
+    _ -> true
+    end
+  end
+
+  pfn map_agrees(ops, al) do
+    let m = List.fold_left(ops, Map.empty(), fn (m, op) ->
+      match op do
+      Ins(k, v) -> Map.insert(m, k, v, Map.int_cmp)
+      Del(k) -> Map.remove(m, k, Map.int_cmp)
+      end)
+    Map.size(m) == List.length(al) && sort_pairs(Map.to_list(m)) == al
+      && List.all(probe_keys(), fn k -> Map.get(m, k, Map.int_cmp) == m_get(al, k))
+  end
+
+  pfn hash_map_agrees(ops, al) do
+    let m = List.fold_left(ops, HashMap.new(), fn (m, op) ->
+      match op do
+      Ins(k, v) -> HashMap.put(m, k, v)
+      Del(k) -> HashMap.delete(m, k)
+      end)
+    HashMap.size(m) == List.length(al) && sort_pairs(HashMap.to_list(m)) == al
+      && List.all(probe_keys(), fn k -> HashMap.get(m, k) == m_get(al, k))
+  end
+
+  -- Hamt.remove once lost a key that shared a collision bucket.
+  pfn hamt_agrees(ops, al) do
+    let m = List.fold_left(ops, Hamt.empty(), fn (m, op) ->
+      match op do
+      Ins(k, v) -> Hamt.insert(m, k, v, colliding_hash, int_eq)
+      Del(k) -> Hamt.remove(m, k, colliding_hash, int_eq)
+      end)
+    Hamt.size(m) == List.length(al)
+      && List.all(probe_keys(), fn k -> Hamt.get(m, k, colliding_hash, int_eq) == m_get(al, k))
+  end
+
+  pfn ordered_agrees(ops, al) do
+    let m = List.fold_left(ops, OrderedMap.new(icmp), fn (m, op) ->
+      match op do
+      Ins(k, v) -> OrderedMap.put(m, k, v)
+      Del(k) -> OrderedMap.delete(m, k)
+      end)
+    let s = List.fold_left(ops, SortedSet.new(icmp), fn (s, op) ->
+      match op do
+      Ins(k, _) -> SortedSet.add(s, k)
+      Del(k) -> SortedSet.remove(s, k)
+      end)
+    OrderedMap.to_list(m) == al && SortedSet.to_list(s) == List.map(al, fst)
+  end
+
+  -- Set is a hash trie: to_list comes out in hash order, so compare sorted.
+  pfn lt(a : Int) : Int -> Bool do fn b -> a < b end
+  pfn sorted_keys(xs : List(Int)) : List(Int) do
+    List.map(sort_pairs(List.map(xs, fn k -> (k, 0))), fst)
+  end
+  pfn has(xs : List(Int), k : Int) : Bool do List.any(xs, fn x -> x == k) end
+
+  -- Set against the model's keys, and its algebra against list filters.
+  pfn set_agrees(ops, al) do
+    let s = List.fold_left(ops, Set.empty(), fn (s, op) ->
+      match op do
+      Ins(k, _) -> Set.insert(s, k, lt)
+      Del(k) -> Set.remove(s, k, lt)
+      end)
+    let keys = List.map(al, fst)
+    let other = [-5, -1, 0, 2, 7]
+    let o = Set.from_list(other, lt)
+    sorted_keys(Set.to_list(s)) == keys && Set.size(s) == List.length(keys)
+      && List.all(probe_keys(), fn k -> Set.contains(s, k, lt) == has(keys, k))
+      && sorted_keys(Set.to_list(Set.union(s, o, lt))) == sorted_keys(List.append(keys, other))
+      && sorted_keys(Set.to_list(Set.intersection(s, o, lt)))
+           == List.filter(keys, fn k -> has(other, k))
+      && sorted_keys(Set.to_list(Set.difference(s, o, lt)))
+           == List.filter(keys, fn k -> !has(other, k))
+      && Set.is_subset(s, o, lt) == List.all(keys, fn k -> has(other, k))
+      && Set.eq(Set.union(s, o, lt), Set.union(o, s, lt), lt)
+  end
+
+  describe "maps and sets against a model" do
+    test "Map, HashMap, Hamt (colliding hashes), OrderedMap, SortedSet and Set agree with the model" do
+      Check.all_with(gen_ops(), fn ops ->
+        let al = model(ops)
+        map_agrees(ops, al) && hash_map_agrees(ops, al) && hamt_agrees(ops, al)
+          && ordered_agrees(ops, al) && set_agrees(ops, al),
+        cfg(20))
+    end
+  end
+
+  describe "hashing agrees with ==" do
+    test "equal lists, tuples and options hash alike" do
+      -- The two sides are == but not identical: every 0.0 on one side is -0.0
+      -- on the other. Containers once had no hash at all in compiled code, so
+      -- this file also runs compiled (test/dune, stdlib_test_fuzz_collections_bin).
+      Check.all_with(Gen.list(Gen.map(Gen.int(-3, 3), fn n -> int_to_float(n))), fn xs ->
+        let ys = List.map(xs, fn x -> if x == 0.0 do -0.0 else x end)
+        let t1 = (xs, List.length(xs))
+        let t2 = (ys, List.length(ys))
+        xs == ys && hash(xs) == hash(ys) && hash(t1) == hash(t2)
+          && hash(List.head_opt(xs)) == hash(List.head_opt(ys)),
+        cfg(10))
+    end
+
+    test "a HashMap with list keys finds every key it was given" do
+      Check.all_with(Gen.list(Gen.list(Gen.int(0, 3))), fn keys ->
+        let m = List.fold_left(keys, HashMap.new(), fn (m, k) -> HashMap.put(m, k, List.length(k)))
+        List.all(keys, fn k -> HashMap.get(m, List.reverse(List.reverse(k))) == Some(List.length(k))),
+        cfg(6))
+    end
+
+    test "0.0 and -0.0 are one key" do
+      Check.all_with(Gen.float(-10.0, 10.0), fn f ->
+        let z = f *. 0.0
+        hash(z) == hash(0.0) && HashMap.get(HashMap.put(HashMap.new(), 0.0, 1), z) == Some(1),
+        cfg(10))
+    end
+  end
+
+  describe "lists and ranges" do
+    test "take and drop split the list for any count" do
+      Check.all_with(Gen.tuple2(Gen.list(Gen.int(-9, 9)), gen_count()), fn p ->
+        match p do
+        (xs, n) ->
+          List.take(xs, n) == m_take(xs, n) && List.drop(xs, n) == m_drop(xs, n)
+            && List.split_at(xs, n) == (m_take(xs, n), m_drop(xs, n))
+            && List.append(List.take(xs, n), List.drop(xs, n)) == xs
+        end, cfg(12))
+    end
+
+    test "a range ending at the maximum Int has the expected elements" do
+      -- List.range and Range.to_list once overflowed at the Int limits.
+      -- lo + i * step stays below hi, so the oracle itself cannot overflow.
+      Check.all_with(Gen.tuple2(Gen.int(0, 6), Gen.int(1, 4)), fn p ->
+        match p do
+        (k, step) ->
+          let hi = int_max_value()
+          let lo = hi - k
+          let count = (k + step - 1) / step
+          List.range(lo, hi) == List.map(List.range(0, k), fn i -> lo + i)
+            && Range.to_list(Range.new_step(lo, hi, step))
+                 == List.map(List.range(0, count), fn i -> lo + i * step)
+        end, cfg(10))
+    end
+
+    test "a range starting at the minimum Int has the expected elements" do
+      Check.all_with(Gen.tuple2(Gen.int(0, 6), Gen.int(1, 4)), fn p ->
+        match p do
+        (k, step) ->
+          let lo = int_min_value()
+          let hi = lo + k
+          let count = (k + step - 1) / step
+          List.range(lo, hi) == List.map(List.range(0, k), fn i -> lo + i)
+            && Range.to_list(Range.new_step(hi, lo, 0 - step))
+                 == List.map(List.range(0, count), fn i -> hi - i * step)
+        end, cfg(10))
+    end
+
+    test "sorting by key is stable" do
+      Check.all_with(Gen.list(Gen.int(-4, 4)), fn xs ->
+        let ps = tag(xs)
+        is_sorted_stable(List.sort_by(ps, fn (a, b) -> fst(a) <= fst(b)))
+          && is_sorted_stable(Sort.timsort_by(ps, fn a -> fn b -> fst(a) <= fst(b)))
+          && List.length(List.sort_by(ps, fn (a, b) -> fst(a) <= fst(b))) == List.length(ps),
+        cfg(20))
+    end
+  end
+
+end

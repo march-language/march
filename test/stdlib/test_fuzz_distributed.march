@@ -1,0 +1,223 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: the
+-- distribution building blocks. CRDT and VectorClock merge laws (merge is
+-- commutative, associative and idempotent), Merkle trees, NetFrame framing
+-- and its replay window, and RingBuf against a list model.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small to keep the interpreted suite fast. test/dune also runs
+-- this file compiled (stdlib_test_fuzz_distributed_bin).
+-- Run with: march test test/stdlib/test_fuzz_distributed.march
+
+mod TestFuzzDistributed do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn node(a : Int) : String do "n" ++ int_to_string(a) end
+
+  pfn sorted(xs : List(Int)) : List(Int) do List.sort_by(xs, fn (a, b) -> a < b) end
+
+  -- ---- Counters and clocks, built from (node, amount) steps ----
+
+  pfn counter_steps() do Gen.list(Gen.tuple2(Gen.int(0, 3), Gen.int(0, 5))) end
+
+  pfn gcounter_of(steps : List((Int, Int))) do
+    List.fold_left(steps, CRDT.GCounter.new(), fn (acc, p) ->
+      match p do (a, n) -> CRDT.GCounter.add(acc, node(a), n) end)
+  end
+
+  -- An even amount increments, an odd one decrements.
+  pfn pncounter_of(steps : List((Int, Int))) do
+    List.fold_left(steps, CRDT.PNCounter.new(), fn (acc, p) ->
+      match p do
+      (a, n) ->
+        if n % 2 == 0 do CRDT.PNCounter.increment(acc, node(a))
+        else CRDT.PNCounter.decrement(acc, node(a)) end
+      end)
+  end
+
+  pfn clock_of(steps : List((Int, Int))) : VectorClock do
+    List.fold_left(steps, VectorClock.new(), fn (acc, p) ->
+      match p do (a, n) -> VectorClock.advance(acc, node(a), n) end)
+  end
+
+  pfn clock_eq(a : VectorClock, b : VectorClock) : Bool do VectorClock.compare(a, b) == Equal end
+
+  pfn reversed_order(o) do
+    match o do
+    Before -> After
+    After -> Before
+    Concurrent -> Concurrent
+    Equal -> Equal
+    end
+  end
+
+  -- ---- ORSet: (add?, element) steps; tags are unique per replica ----
+
+  pfn orset_of(replica : Int, steps : List((Bool, Int))) do
+    match List.fold_left(steps, (CRDT.ORSet.new(), 0), fn (acc, p) ->
+      match (acc, p) do
+      ((s, i), (true, e)) ->
+        (CRDT.ORSet.add(s, e, int_to_string, "r" ++ int_to_string(replica) ++ "-" ++ int_to_string(i)), i + 1)
+      ((s, i), (false, e)) -> (CRDT.ORSet.remove(s, e, int_to_string), i + 1)
+      end) do
+    (s, _) -> s
+    end
+  end
+
+  pfn orset_model(steps : List((Bool, Int))) : List(Int) do
+    List.fold_left(steps, Nil, fn (acc, p) ->
+      match p do
+      (true, e) -> Cons(e, List.filter(acc, fn x -> x != e))
+      (false, e) -> List.filter(acc, fn x -> x != e)
+      end)
+  end
+
+  pfn elems(s) : List(Int) do sorted(CRDT.ORSet.elements(s)) end
+
+  -- ---- NetFrame replay window: the model keeps every number seen ----
+
+  pfn window_step(st : (Int, Int, List(Int), Bool), seq : Int) : (Int, Int, List(Int), Bool) do
+    match st do
+    (hi, mask, seen, ok) ->
+      let top = List.fold_left(seen, -1, fn (a, b) -> if b > a do b else a end)
+      let want = not(List.member(seen, seq)) && (seq > top || top - seq < 32)
+      match NetFrame.window_accept(hi, mask, seq) do
+      Some((h2, m2)) -> (h2, m2, Cons(seq, seen), ok && want)
+      None -> (hi, mask, seen, ok && not(want))
+      end
+    end
+  end
+
+  -- ---- RingBuf: the model is the last cap elements pushed ----
+
+  -- RingBuf is linear, so it is threaded through a loop, not List.fold_left.
+  pfn push_all(rb : RingBuf(a), xs : List(a)) : RingBuf(a) do
+    match xs do
+    Nil -> rb
+    Cons(x, rest) -> push_all(RingBuf.push(rb, x), rest)
+    end
+  end
+
+  pfn last_n(xs : List(a), n : Int) : List(a) do
+    let k = List.length(xs)
+    if k <= n do xs else List.drop(xs, k - n) end
+  end
+
+  describe "CRDT and VectorClock" do
+    test "counter and clock merges are commutative, associative and idempotent" do
+      Check.all_with(Gen.tuple2(counter_steps(), counter_steps()), fn p ->
+        match p do
+        (x, y) ->
+          -- A third replica that shares some history with both.
+          let z = List.append(List.drop(x, 1), List.take(y, 2))
+          let ga = gcounter_of(x)
+          let gb = gcounter_of(y)
+          let gc = gcounter_of(z)
+          let gm = fn (u, v) -> CRDT.GCounter.merge(u, v)
+          let g_ok = CRDT.GCounter.equal(gm(ga, gb), gm(gb, ga)) && CRDT.GCounter.equal(gm(ga, ga), ga)
+            && CRDT.GCounter.equal(gm(gm(ga, gb), gc), gm(ga, gm(gb, gc)))
+            && CRDT.GCounter.value(ga) == List.fold_left(x, 0, fn (s, e) -> match e do (_, n) -> s + n end)
+          let pa = pncounter_of(x)
+          let pb = pncounter_of(y)
+          let pm = fn (u, v) -> CRDT.PNCounter.merge(u, v)
+          let p_ok = CRDT.PNCounter.equal(pm(pa, pb), pm(pb, pa)) && CRDT.PNCounter.equal(pm(pa, pa), pa)
+          let ca = clock_of(x)
+          let cb = clock_of(y)
+          let cc = clock_of(z)
+          let cab = VectorClock.merge(ca, cb)
+          let c_ok = clock_eq(cab, VectorClock.merge(cb, ca)) && clock_eq(VectorClock.merge(ca, ca), ca)
+            && clock_eq(VectorClock.merge(cab, cc), VectorClock.merge(ca, VectorClock.merge(cb, cc)))
+            && (VectorClock.compare(ca, cab) == Before || VectorClock.compare(ca, cab) == Equal)
+            && VectorClock.compare(ca, cb) == reversed_order(VectorClock.compare(cb, ca))
+          g_ok && p_ok && c_ok
+        end, cfg(5))
+    end
+
+    test "an ORSet follows the set model and its merge is a join" do
+      let steps = Gen.list(Gen.tuple2(Gen.bool(), Gen.int(0, 4)))
+      Check.all_with(Gen.tuple2(steps, steps), fn p ->
+        match p do
+        (x, y) ->
+          let a = orset_of(1, x)
+          let b = orset_of(2, y)
+          let m = fn (u, v) -> CRDT.ORSet.merge(u, v)
+          elems(a) == sorted(orset_model(x)) && CRDT.ORSet.equal(m(a, b), m(b, a))
+            && CRDT.ORSet.equal(m(a, a), a)
+            && List.all(elems(a), fn e -> CRDT.ORSet.contains(m(a, b), e, int_to_string))
+        end, cfg(5))
+    end
+  end
+
+  describe "Merkle" do
+    test "trees keep their leaves and equal roots mean equal leaves" do
+      Check.all_with(Gen.tuple2(Gen.list(Gen.int(0, 3)), Gen.list(Gen.int(0, 3))), fn p ->
+        match p do
+        (xs, ys) ->
+          match (Merkle.build(xs, int_to_string), Merkle.build(ys, int_to_string)) do
+          (Some(t1), Some(t2)) ->
+            Merkle.leaves(t1) == xs && List.is_empty(Merkle.diff(t1, t1))
+              && (Merkle.root_hash(t1) == Merkle.root_hash(t2)) == (xs == ys)
+              && List.is_empty(Merkle.diff(t1, t2)) == (xs == ys)
+          (None, _) -> List.is_empty(xs)
+          (_, None) -> List.is_empty(ys)
+          end
+        end, cfg(6))
+    end
+  end
+
+  describe "NetFrame" do
+    test "decode undoes encode and leaves trailing bytes; a cut frame is None" do
+      Check.all_with(Gen.tuple3(Gen.list(Gen.byte()), Gen.list(Gen.byte()), Gen.int(0, 1000)), fn p ->
+        match p do
+        (payload, rest, cut) ->
+          let enc = NetFrame.encode(payload)
+          let k = cut % List.length(enc)
+          NetFrame.decode(List.append(enc, rest)) == Some((payload, rest))
+            && NetFrame.decode(List.take(enc, k)) == None
+            && Bytes.to_list(NetFrame.encode_bytes(Bytes.from_list(payload))) == enc
+        end, cfg(6))
+    end
+
+    test "window_accept agrees with a replay model" do
+      Check.all_with(Gen.list(Gen.int(0, 70)), fn seqs ->
+        match List.fold_left(seqs, (-1, 0, Nil, true), fn (st, s) -> window_step(st, s)) do
+        (_, _, _, ok) -> ok
+        end, cfg(25))
+    end
+  end
+
+  describe "RingBuf" do
+    test "a buffer holds the last cap elements pushed, oldest first" do
+      -- Option and Float elements once came back with the wrong layout in
+      -- compiled code; test/dune also runs this file compiled.
+      Check.all_with(Gen.tuple2(Gen.int(1, 5), Gen.list(Gen.option(Gen.int(-3, 3)))), fn p ->
+        match p do
+        (cap, xs) ->
+          let rb = push_all(RingBuf.make(cap), xs)
+          let want = last_n(xs, cap)
+          match RingBuf.pop(rb) do
+          (oldest, rb) ->
+            let rest = RingBuf.to_list(rb)
+            match want do
+            Nil -> oldest == None && rest == Nil
+            Cons(w, ws) -> oldest == Some(w) && rest == ws
+            end
+          end
+        end, cfg(12))
+    end
+
+    test "a Float buffer gives back the floats pushed" do
+      Check.all_with(Gen.list(Gen.float(-1.0e6, 1.0e6)), fn xs ->
+        RingBuf.to_list(push_all(RingBuf.make(4), xs))
+          == last_n(xs, 4),
+        cfg(10))
+    end
+  end
+
+end

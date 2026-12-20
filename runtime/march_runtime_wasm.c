@@ -491,23 +491,23 @@ static void *wasm_some_int(int64_t n) {
     return (void *)(uintptr_t)(((uint64_t)n << 1) | 1);
 }
 
-/* Returns Option(Int).  What strtoll(base 10) reads with the whole string
- * consumed: leading whitespace, one optional sign, then digits only. */
+/* Returns Option(Int).  The grammar every backend shares: the whole string,
+ * by length, is `[+-]?[0-9]+` (no whitespace, no `_`, no radix prefix). */
 void *march_string_to_int(void *s) {
     march_string *str = (march_string *)s;
     const char *p = str->data, *e = str->data + str->length;
-    while (p < e && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
     int neg = 0;
     if (p < e && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
     if (p == e) return (void *)0;
     uint64_t acc = 0;
     for (; p < e; p++) {
         if (*p < '0' || *p > '9') return (void *)0;
-        /* Past 2^62 the value is out of range on every target. */
-        if (acc > (UINT64_C(1) << 62)) return (void *)0;
-        acc = acc * 10 + (uint64_t)(*p - '0');
+        uint64_t d = (uint64_t)(*p - '0');
+        /* Past 2^62 the value is out of range on every target. Checked
+         * BEFORE the multiply, so acc * 10 + d cannot wrap uint64. */
+        if (acc > ((UINT64_C(1) << 62) - d) / 10) return (void *)0;
+        acc = acc * 10 + d;
     }
-    if (acc > (UINT64_C(1) << 62)) return (void *)0;
     return wasm_some_int(neg ? -(int64_t)acc : (int64_t)acc);
 }
 
@@ -1484,6 +1484,7 @@ void *march_vault_acquire_typed(void *name, void *type, int64_t create) {
 void *march_vault_set(void *t, void *k, void *v) { (void)t; (void)k; (void)v; __builtin_trap(); }
 void *march_vault_set_ttl(void *t, void *k, void *v, int64_t ttl) { (void)t;(void)k;(void)v;(void)ttl; __builtin_trap(); }
 void *march_vault_get(void *t, void *k) { (void)t; (void)k; __builtin_trap(); }
+void *march_vault_get_found(void *t, void *k, int64_t *f) { (void)t; (void)k; (void)f; __builtin_trap(); }
 void *march_vault_drop(void *t, void *k) { (void)t; (void)k; __builtin_trap(); }
 void *march_vault_update(void *t, void *k, void *f) { (void)t;(void)k;(void)f; __builtin_trap(); }
 int64_t march_vault_size(void *t) { (void)t; __builtin_trap(); }

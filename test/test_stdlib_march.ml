@@ -30,12 +30,19 @@ let find_stdlib_file name =
     failwith ("missing stdlib file: " ^ name)
   | Some p -> p
 
+(* The source file, never a staged copy. Under `dune build @test/runtest`
+   the cwd is _build/default/test, where a `march test stdlib/<name>` rule
+   may have staged a copy at stdlib/<name>. That copy is not beside the
+   registered stdlib root, so [Typecheck_builtins.file_is_stdlib_test]
+   would refuse its `@[stdlib_internal]` calls although the same file passes
+   from the source tree (scripts/run-tests.sh runs from the repo root): try
+   the source paths ("../../../test/stdlib" from _build/default/test) first. *)
 let find_test_file name =
   let candidates = [
     Filename.concat "test/stdlib" name;
-    Filename.concat "stdlib" name;
     Filename.concat "../../../test/stdlib" name;
     Filename.concat "../../test/stdlib" name;
+    Filename.concat "stdlib" name;
     name;
   ] in
   match find_file candidates with
@@ -575,6 +582,44 @@ let () =
     ("stats", [
       Alcotest.test_case "Stats module"
         `Quick (run_stdlib_test "test_stats.march" "TestStats");
+    ]);
+    (* Property tests kept from the 2026-12-17 stdlib fuzzing pass
+       (specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25). *)
+    ("fuzz_formats", [
+      Alcotest.test_case "fuzz properties: Yaml and Toml"
+        `Quick (run_stdlib_test "test_fuzz_formats.march" "TestFuzzFormats");
+    ]);
+    ("fuzz_yaml", [
+      Alcotest.test_case "fuzz properties: Yaml block scalars and float spellings"
+        `Quick (run_stdlib_test "test_fuzz_yaml.march" "TestFuzzYaml");
+    ]);
+    ("fuzz_encodings", [
+      Alcotest.test_case "fuzz properties: Toml numbers, Base64, Csv"
+        `Quick (run_stdlib_test "test_fuzz_encodings.march" "TestFuzzEncodings");
+    ]);
+    ("fuzz_text", [
+      Alcotest.test_case "fuzz properties: text formats and parsers"
+        `Quick (run_stdlib_test "test_fuzz_text.march" "TestFuzzText");
+    ]);
+    ("fuzz_collections", [
+      Alcotest.test_case "fuzz properties: collections"
+        `Quick (run_stdlib_test "test_fuzz_collections.march" "TestFuzzCollections");
+    ]);
+    ("fuzz_numeric", [
+      Alcotest.test_case "fuzz properties: BigInt, Decimal, number text"
+        `Quick (run_stdlib_test "test_fuzz_numeric.march" "TestFuzzNumeric");
+    ]);
+    ("fuzz_stats", [
+      Alcotest.test_case "fuzz properties: Stats"
+        `Quick (run_stdlib_test "test_fuzz_stats.march" "TestFuzzStats");
+    ]);
+    ("fuzz_datetime", [
+      Alcotest.test_case "fuzz properties: DateTime"
+        `Quick (run_stdlib_test "test_fuzz_datetime.march" "TestFuzzDateTime");
+    ]);
+    ("fuzz_distributed", [
+      Alcotest.test_case "fuzz properties: CRDTs, clocks, framing, buffers"
+        `Quick (run_stdlib_test "test_fuzz_distributed.march" "TestFuzzDistributed");
     ]);
     ("random", [
       Alcotest.test_case "Random module"
