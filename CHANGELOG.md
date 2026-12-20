@@ -64,6 +64,11 @@ git log is authoritative for exact commits.
   `to_string` was in scope. It now always calls the builtin (a type's `impl Show` still prints
   it), interpreted, compiled and on the JS target. A module's own `fn to_string` no longer takes
   over its interpolations either.
+- **`use` of a stdlib submodule nested inside a stdlib file works.** `use Compress.Gzip`,
+  `use CRDT.GCounter.*` and the like failed with ``Module `Compress.Gzip` not found``; the
+  qualified call worked. A user file at that path still wins. A dotted `use A.B` followed by
+  `B.f()` also failed when compiled (`B.f` "is not a function in scope"), and when interpreted
+  for a top-level `mod A.B` in its own file ("unbound variable"); both now run.
 - Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
