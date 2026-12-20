@@ -477,9 +477,7 @@ Equal values hash equal: `0.0` and `-0.0` hash the same. A container, and a reco
 combines its parts' hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the
 result stays below 2^53 and `--target js` computes it too. A payload atom (`:foo(1)`) hashes as the string of
 its printed form (`"foo(1)"`). The interpreter and a compiled program give the same `hash`
-value for the same value, with one exception: a payload atom carrying a list, tuple or
-other constructor value, which a compiled program prints wrongly and so hashes differently
-(specs/todos/2026-12-18-compiled-payload-atom-adt-field-render.md). On `--target js` a
+value for the same value. On `--target js` a
 hash above 2^53 is folded, so a value stored or sent between engines can differ.
 
 ---

@@ -94,6 +94,8 @@ native_as_pattern: coverage audit (user + stdlib): 415 enforced, 0 inert (warned
 native_as_pattern: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_render: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_render: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_base64_decode_strict: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

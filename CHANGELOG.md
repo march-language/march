@@ -66,6 +66,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled payload atom prints a List, tuple, record or constructor field.** `:q([1, 2])`
+  printed `q(#<tag:1>)` and `:o(Some(1))` printed `o(1)`; they now print `q([1, 2])` and
+  `o(Some(1))`, as interpreted and on `--target js`. A payload atom hashes its printed form, so
+  its compiled `hash` now equals the interpreter's, and `:q([1, 2])` and `:q([3, 4])` no longer
+  hash the same.
+
 - Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
   every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
   component's hand-written `Eq`. A 13-tuple or wider still compares structurally.

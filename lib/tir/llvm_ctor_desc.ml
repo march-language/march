@@ -491,11 +491,14 @@ let id_for ctx (ty : Tir.ty) : int option =
     table, so a site that hands the runtime an erased value must make sure
     the table exists first; nothing on the runtime side can find the
     descriptor by itself. *)
-let emit_ensure ctx : unit =
+let emit_ensure_base ctx : string =
   let (dg, cg) = ensure_globals ctx in
   let base = Llvm_ctx.fresh ctx "ctbase" in
   Llvm_ctx.emit ctx (Printf.sprintf
-    "%s = call i32 @march_ctor_table_ensure(ptr %s, ptr %s)" base dg cg)
+    "%s = call i32 @march_ctor_table_ensure(ptr %s, ptr %s)" base dg cg);
+  base
+
+let emit_ensure ctx : unit = ignore (emit_ensure_base ctx)
 
 (** [emit_ensure] iff a value of [ty] could reach the runtime as a heap cell
     the table might identify — an erased component a boxed ADT hides in, or a
