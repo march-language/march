@@ -18921,3 +18921,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_get_nested_option.expected interp_record_get_nested_option.out)))
+
+; ── a local generic fn called at several types: one copy per type ──────────
+; Mono specialised the one copy of a generic local fn for its first call's
+; type, so `show2("s")` after `show2(Meters(1))` printed `Meters(<bits>)`
+; (specs/progress/2026-12-16-local-generic-fn-specialised-to-first-call.md).
+(rule
+ (targets native_local_generic_fn_several_types native_local_generic_fn_several_types.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/local_generic_fn_several_types.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_local_generic_fn_several_types
+        native/local_generic_fn_several_types.march)
+   (with-stdout-to native_local_generic_fn_several_types.out
+        (system "./native_local_generic_fn_several_types")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/local_generic_fn_several_types.expected native_local_generic_fn_several_types.out)))
