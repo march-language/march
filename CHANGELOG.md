@@ -58,6 +58,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The termination checker no longer certifies a function that loops through a top-level
+  value.** A call argument spelled like a pattern component in another arm (`ZEnd -> f(k)`,
+  where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
+  calling itself for ever was certified `structural`, and an `@[measure]` of that shape
+  passed its gate. Such a name is no longer trusted.
 - Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
