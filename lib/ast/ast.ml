@@ -819,4 +819,15 @@ let deprecation_of_fn (fd : fn_def) : string option =
 let unshadowable_builtins : (string * string) list =
   [ ("$int_wrapping_add", "int_wrapping_add");
     ("$int_wrapping_mul", "int_wrapping_mul");
-    ("$float_to_int", "float_to_int") ]
+    ("$float_to_int", "float_to_int");
+    ("$to_string", "to_string") ]
+
+(** The callee a string interpolation `"${e}"` is desugared to (the parser's
+    [desugar_interp]): the builtin [to_string], spelled so no binding can
+    capture it.  It used to be the bare `to_string`, so a glob import of a
+    module exporting one (`use Json.*`, `use Toml.*`, `use Yaml.*`) or a
+    module's own `fn to_string` took over every interpolation in scope.  Every
+    pass that recognises an interpolation hole (the ~H lowering, the template
+    scanner, the formatter) matches this name.
+    specs/progress/2026-12-19-glob-import-to-string-breaks-interpolation.md *)
+let interp_to_string : string = "$to_string"

@@ -1967,6 +1967,57 @@
  (alias runtest)
  (action (diff imports/use_yaml_toml.expected use_yaml_toml.compiled.out)))
 
+;; ── Regression: a glob import's `to_string` does not capture interpolation ──
+; `use Json.*` / `use Toml.*` / `use Yaml.*` bound the module's `to_string`
+; unqualified, and `"${x}"` called whatever `to_string` was in scope: every
+; interpolation of a non-JSON value failed to typecheck.  Interpreted, compiled
+; and JS must print the same.
+(rule
+ (targets glob_to_string_interp.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_interp.march))
+ (action
+  (with-stdout-to glob_to_string_interp.interp.out
+   (run %{exe:../bin/main.exe} imports/glob_to_string_interp.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_interp.expected glob_to_string_interp.interp.out)))
+
+(rule
+ (targets glob_to_string_interp_bin glob_to_string_interp.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_interp.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o glob_to_string_interp_bin
+        imports/glob_to_string_interp.march)
+   (with-stdout-to glob_to_string_interp.compiled.out
+    (system "./glob_to_string_interp_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_interp.expected glob_to_string_interp.compiled.out)))
+
+(rule
+ (targets js_glob_to_string_interp.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file imports/glob_to_string_interp.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_glob_to_string_interp.mjs imports/glob_to_string_interp.march)))
+
+(rule
+ (targets js_glob_to_string_interp.out)
+ (deps js_glob_to_string_interp.mjs march_runtime.mjs)
+ (action (with-stdout-to js_glob_to_string_interp.out (run node js_glob_to_string_interp.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/glob_to_string_interp.expected js_glob_to_string_interp.out)))
+
 ; A user `mod Parser` in my_parser.march beside the entry wins over the stdlib
 ; Parser under `use Parser`, interpreted and compiled (it printed the stdlib's
 ; `1,2` silently when only the conventional path counted as a user file).

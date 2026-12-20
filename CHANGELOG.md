@@ -58,6 +58,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
+  `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
+  `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
+  `to_string` was in scope. It now always calls the builtin (a type's `impl Show` still prints
+  it), interpreted, compiled and on the JS target. A module's own `fn to_string` no longer takes
+  over its interpolations either.
 - Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
