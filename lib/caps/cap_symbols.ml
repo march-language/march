@@ -81,6 +81,7 @@ let table : (string * string) list = [
   ("march_http_server_add_listener",   "IO.NetListen");
   ("march_http_server_set_timeouts",   "IO.NetListen");
   ("march_http_server_set_max_request", "IO.NetListen");
+  ("march_http_server_set_main_protocols", "IO.NetListen");
   ("march_http_server_tls_configure",  "IO.NetListen");
   ("march_http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)

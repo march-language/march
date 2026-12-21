@@ -32,6 +32,10 @@ void march_http_server_set_max_request(int64_t n) {
     if (n > 0) g_march_https.max_request = n;
 }
 
+void march_http_server_set_main_protocols(int64_t protos) {
+    g_march_https.main_protos = (uint32_t)protos;
+}
+
 static int64_t g_max_request_env;   /* 0: unset or invalid */
 static pthread_once_t g_max_request_once = PTHREAD_ONCE_INIT;
 

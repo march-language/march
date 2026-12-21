@@ -39,7 +39,9 @@ the peer's last frames unread, so the kernel reset it (now a lingering close).
 CI's `h2spec` job (`scripts/h2spec.sh`) now runs it on every change to HTTP
 code. Still open from step 5:
 `HttpServer.http2(server)` so the main listener can offer `h2` (it needs a new
-builtin to set `g_march_https.main_protos`).
+builtin to set `g_march_https.main_protos`). Done 2026-12-20:
+`HttpServer.protocols(server, ps)` and `HttpServer.http2(server)`, through the
+builtin `http_server_set_main_protocols`.
 
 **Progress, 2026-12-20:** steps 6 and 7 are done
 (`specs/progress/2026-12-20-http2-streams-budget-timers.md`): several jobs per
