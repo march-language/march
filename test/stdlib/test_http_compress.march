@@ -1,0 +1,199 @@
+-- test/stdlib/test_http_compress.march
+-- Tests for HttpCompress: which responses are compressed, with which
+-- coding, and the headers that go with it. No TCP binding.
+-- Run with: dune exec march -- test test/stdlib/test_http_compress.march
+
+mod TestHttpCompress do
+
+  needs IO.NetListen
+
+pfn big_json() do
+  String.repeat("{\"id\":12345,\"name\":\"march\",\"tags\":[\"a\",\"b\"]}", 40)
+end
+
+pfn req(accept) do
+  match accept do
+  Some(v) -> HttpServer.test_conn(:get, "/items", [Header("accept-encoding", v)], "")
+  None -> HttpServer.test_conn(:get, "/items", [], "")
+  end
+end
+
+pfn json_handler(conn) do
+  HttpServer.json(conn, 200, big_json())
+end
+
+pfn run(handler, accept) do
+  let plug = HttpCompress.wrap(handler)
+  plug(req(accept))
+end
+
+pfn coding(conn) do
+  Option.unwrap_or(HttpServer.get_resp_header(conn, "content-encoding"), "identity")
+end
+
+pfn has_vary(conn) do
+  match HttpServer.get_resp_header(conn, "vary") do
+  Some(v) -> String.to_lowercase(v) == "accept-encoding"
+  None -> false
+  end
+end
+
+pfn body_bytes(conn) do
+  Bytes.from_string(HttpServer.resp_body(conn))
+end
+
+describe "HttpCompress.response picks the coding" do
+  test "gzip when only gzip is accepted, and the body round-trips" do
+    let r = run(json_handler, Some("gzip"))
+    assert (coding(r) == "gzip")
+    assert (has_vary(r))
+    assert (String.byte_size(HttpServer.resp_body(r)) < String.byte_size(big_json()))
+    match Compress.Gzip.decode(body_bytes(r)) do
+    Ok(b) -> assert (Bytes.to_string(b) == big_json())
+    Err(_) -> assert false
+    end
+  end
+
+  test "brotli over gzip, and it round-trips" do
+    let r = run(json_handler, Some("gzip, br"))
+    assert (coding(r) == "br")
+    match Compress.Brotli.decode(body_bytes(r)) do
+    Ok(b) -> assert (Bytes.to_string(b) == big_json())
+    Err(_) -> assert false
+    end
+  end
+
+  test "zstd over brotli, and it round-trips" do
+    let r = run(json_handler, Some("br, zstd, gzip"))
+    assert (coding(r) == "zstd")
+    match Compress.Zstd.decode(body_bytes(r)) do
+    Ok(b) -> assert (Bytes.to_string(b) == big_json())
+    Err(_) -> assert false
+    end
+  end
+
+  test "a coding refused with q=0 is not used" do
+    let r = run(json_handler, Some("gzip;q=0, identity"))
+    assert (coding(r) == "identity")
+    assert (HttpServer.resp_body(r) == big_json())
+    assert (has_vary(r))
+  end
+
+  test "no Accept-Encoding: sent as is, but with Vary" do
+    let r = run(json_handler, None)
+    assert (coding(r) == "identity")
+    assert (HttpServer.resp_body(r) == big_json())
+    assert (has_vary(r))
+  end
+end
+
+describe "HttpCompress.response leaves some responses alone" do
+  test "a body under 256 bytes" do
+    let r = run(fn conn -> HttpServer.json(conn, 200, "{\"ok\":true}"), Some("gzip"))
+    assert (coding(r) == "identity")
+    assert (not (has_vary(r)))
+  end
+
+  test "an image" do
+    let r = run(fn conn ->
+      conn |> HttpServer.put_resp_header("content-type", "image/png") |> HttpServer.send_resp(200, big_json()),
+      Some("gzip"))
+    assert (coding(r) == "identity")
+    assert (not (has_vary(r)))
+  end
+
+  test "a response with no content type" do
+    let r = run(fn conn -> HttpServer.send_resp(conn, 200, big_json()), Some("gzip"))
+    assert (coding(r) == "identity")
+  end
+
+  test "a 404" do
+    let r = run(fn conn -> HttpServer.json(conn, 404, big_json()), Some("gzip"))
+    assert (coding(r) == "identity")
+  end
+
+  test "a 206" do
+    let r = run(fn conn -> HttpServer.json(conn, 206, big_json()), Some("gzip"))
+    assert (coding(r) == "identity")
+  end
+
+  test "a response that already has a Content-Encoding" do
+    let r = run(fn conn ->
+      conn |> HttpServer.put_resp_header("content-encoding", "br") |> HttpServer.json(200, big_json()),
+      Some("gzip"))
+    assert (coding(r) == "br")
+    assert (HttpServer.resp_body(r) == big_json())
+  end
+
+  test "a conn no plug responded to" do
+    let r = run(fn conn -> conn, Some("gzip"))
+    assert (not (HttpServer.halted(r)))
+    assert (HttpServer.status(r) == 0)
+    assert (coding(r) == "identity")
+  end
+end
+
+describe "HttpCompress ETags" do
+  test "a strong ETag is made weak on a compressed copy" do
+    let r = run(fn conn ->
+      conn |> HttpServer.put_resp_header("etag", "\"v1\"") |> HttpServer.json(200, big_json()),
+      Some("gzip"))
+    assert (HttpServer.get_resp_header(r, "etag") == Some("W/\"v1\""))
+    assert (List.length(List.filter(HttpServer.resp_headers(r), fn h -> match h do Header(n, _) -> n == "etag" end)) == 1)
+  end
+
+  test "a weak ETag stays as it is" do
+    let r = run(fn conn ->
+      conn |> HttpServer.put_resp_header("etag", "W/\"v1\"") |> HttpServer.json(200, big_json()),
+      Some("gzip"))
+    assert (HttpServer.get_resp_header(r, "etag") == Some("W/\"v1\""))
+  end
+
+  test "an uncompressed copy keeps its strong ETag" do
+    let r = run(fn conn ->
+      conn |> HttpServer.put_resp_header("etag", "\"v1\"") |> HttpServer.json(200, big_json()),
+      None)
+    assert (HttpServer.get_resp_header(r, "etag") == Some("\"v1\""))
+  end
+end
+
+describe "HttpCompress.compressible" do
+  test "text, JSON, JavaScript, XML and SVG compress" do
+    assert (HttpCompress.compressible("text/html; charset=utf-8"))
+    assert (HttpCompress.compressible("application/json"))
+    assert (HttpCompress.compressible("application/problem+json"))
+    assert (HttpCompress.compressible("text/javascript"))
+    assert (HttpCompress.compressible("image/svg+xml"))
+    assert (HttpCompress.compressible("Application/JSON"))
+  end
+
+  test "images, fonts and archives do not" do
+    assert (not (HttpCompress.compressible("image/png")))
+    assert (not (HttpCompress.compressible("font/woff2")))
+    assert (not (HttpCompress.compressible("application/zip")))
+    assert (not (HttpCompress.compressible("application/octet-stream")))
+  end
+end
+
+describe "HttpServer response rewriting" do
+  test "put_resp_body replaces the body and keeps the rest" do
+    let c = HttpServer.test_conn(:get, "/", [], "")
+      |> HttpServer.text(201, "one")
+      |> HttpServer.put_resp_body("two")
+    assert (HttpServer.resp_body(c) == "two")
+    assert (HttpServer.status(c) == 201)
+    assert (HttpServer.halted(c))
+  end
+
+  test "delete_resp_header removes every copy, ignoring case" do
+    let c = HttpServer.test_conn(:get, "/", [], "")
+      |> HttpServer.put_resp_header("X-A", "1")
+      |> HttpServer.put_resp_header("x-a", "2")
+      |> HttpServer.put_resp_header("x-b", "3")
+      |> HttpServer.delete_resp_header("x-A")
+    assert (HttpServer.get_resp_header(c, "x-a") == None)
+    assert (HttpServer.get_resp_header(c, "x-b") == Some("3"))
+  end
+end
+
+end

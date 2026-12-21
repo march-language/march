@@ -15,10 +15,11 @@ test first.
   adding.
 - Done: P2, `HttpServer.listener` gives one process up to 8 extra ports, each
   `Cleartext` or `Tls` with its own protocol list (event-loop server only).
-- P4: no stdlib plug that applies `Compress.best_encoding` to a response.
-- P5: no stdlib static-file plug; the plan's decision is to move Bastion's down.
+- P4, P5: done 2026-12-21 (`HttpCompress`, `HttpStatic`;
+  `specs/progress/2026-12-21-http-static-and-compress.md`).
 - P12: listeners are IPv4-only.
-- P8–P10, P13: unverified or unmeasured: binary-safe bodies through March code, JSONTestSuite against `Json.parse`,
+- P8: done 2026-12-21 (a binary echo through a March handler over HTTP/1.1, h2c and h2).
+- P9, P10, P13: unverified or unmeasured: JSONTestSuite against `Json.parse`,
   idle CPU and per-connection memory, and the `echo-ws` and `async` contracts.
 
 Split an item into its own todo file when work on it starts.

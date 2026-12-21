@@ -221,6 +221,9 @@ let all_stdlib_decls =
        Accept-Encoding). *)
     "plot.march";
     "compress.march";
+    (* For test_http_compress.march and test_http_static.march. *)
+    "http_compress.march";
+    "http_static.march";
     (* Loaded last: datetime.march's Date/Time/Tz constructors must not steal
        bare-name lookups from modules loaded before it. *)
     "datetime.march";
@@ -522,6 +525,10 @@ let () =
     ("http_server", [
       Alcotest.test_case "HttpServer module"
         `Quick (run_stdlib_test "test_http_server.march" "TestHttpServer");
+      Alcotest.test_case "HttpCompress module"
+        `Quick (run_stdlib_test "test_http_compress.march" "TestHttpCompress");
+      Alcotest.test_case "HttpStatic module"
+        `Quick (run_stdlib_test "test_http_static.march" "TestHttpStatic");
     ]);
     ("websocket", [
       Alcotest.test_case "WebSocket module"
