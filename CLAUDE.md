@@ -165,7 +165,7 @@ before merging to main.
 
 After implementing or completing a feature, `git mv` its file from `specs/todos/` to `specs/progress/` (or file a new dated entry in `specs/progress/`) to keep them current.
 
-After changing a feature, run the benchmark(s) that exercise it to catch regressions; see `specs/benchmarks.md` for the mapping. Quick reference: Perceus/FBIP changes → `bench/tree_transform.march`; closure/HOF changes → `bench/list_ops.march`; allocation/GC changes → `bench/binary_trees.march`. **Always run benchmarks compiled** (`march --compile --opt 2 bench/<name>.march -o /tmp/<name> && /tmp/<name>`); interpreted (`dune exec march --`) can take hours on `fib`-shaped benchmarks.
+After changing a feature, run the benchmark(s) that exercise it to catch regressions; see `specs/benchmarks.md` for the mapping. Quick reference: Perceus/FBIP changes → `bench/tree_transform.march`; closure/HOF changes → `bench/list_ops.march`; allocation/GC changes → `bench/binary_trees.march`. **Always run benchmarks compiled** (`march --compile --opt 2 bench/<name>.march -o /tmp/<name> && /tmp/<name>`), and always with `--opt 2` or `--release`: a plain `--compile` is a dev build, the program at clang `-O0`; interpreted (`dune exec march --`) can take hours on `fib`-shaped benchmarks.
 
 **A new `bench/*.march` must be registered in `test/test_bench_gate.ml`** (gated with its expected output, or skip-listed with a reason), or the `bench-gate` CI job goes red for everyone.
 

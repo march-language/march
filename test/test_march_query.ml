@@ -157,6 +157,15 @@ let test_key_and_why_miss () =
       Alcotest.(check int) "key exit" 0 rc;
       (* a plain --compile is a dev build: program -O0, runtime objects -O2 *)
       Alcotest.(check bool) "opt level is a key input" true (List.mem "O0-rtO2" (strs k "flags"));
+      (* --release and --opt 2 key as "O2", the tag a plain --compile had
+         before the default became the dev build: a release build is the same
+         build, under the same key *)
+      List.iter (fun flags ->
+        let _, k = query ~dir ("key" :: "app.march" :: flags) in
+        let fl = strs k "flags" in
+        Alcotest.(check bool) (String.concat " " flags ^ " keys as O2") true (List.mem "O2" fl);
+        Alcotest.(check bool) (String.concat " " flags ^ " has no dev tag") false (List.mem "O0-rtO2" fl))
+        [ [ "--release" ]; [ "--opt"; "2" ]; [ "--release"; "--opt"; "2" ] ];
       Alcotest.(check bool) "post-TIR key computed" true (U.member "post_key" k <> `Null);
       Alcotest.(check int) "queries store nothing" 0 (store_files ());
       let compile () =

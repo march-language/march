@@ -1,6 +1,6 @@
 # `march --compile` defaults to an -O0 dev build; `--release` for -O2
 
-**Done 2026-12-13.** Step one of the dev-mode idea (fast edit loop, as V does with tcc for dev
+**Done 2026-12-13, landed 2026-12-21.** Step one of the dev-mode idea (fast edit loop, as V does with tcc for dev
 builds); the larger plan is `specs/todos/2026-12-02-incremental-compiler-sub-second-edits.md`.
 
 **Measured before the change** (warm cache, one literal edited, `bench/dataframe_bench.march`):
@@ -35,3 +35,17 @@ today (1.5 s; open item `specs/todos/2026-12-14-small-program-compile-target.md`
 the deterministic parts in `test/test_bench_gate.ml`, group `compile-budget`: the default
 and `--release` clang levels, and an LLVM IR budget for six small benchmarks. Shown to go
 red by lowering fib's function budget below its 10.
+
+**Added when landing (2026-12-21):**
+- `compile-budget` also checks that an explicit `--opt N` wins over `--release` and over the
+  default (`--opt 2`, `--opt 3`, `--release --opt 1`, `--opt 0 --release`).
+- `test/test_march_query.ml` checks that `--release` and `--opt 2` key as `O2`, the tag a
+  plain `--compile` had before: a release build is the same build under the same key.
+- `bench/run_island_perf.sh` was the one benchmark script that compiled with no level; it
+  now passes `--opt 2`. Every other bench and perf script already did.
+- Open: `specs/todos/2026-12-21-dev-build-uncached-runtime-is-o0.md` (the uncached-runtime
+  paths listed above still compile the runtime at `-O0` in a dev build).
+- Coverage note: the native tests that run a plain `--compile` (`test/dune` rules, the
+  `test/*.sh` scripts, `scripts/two-node.sh`, the sanitizer sweeps) now exercise clang
+  `-O0`. The `-O2` back end is checked by `test/test_oracle.ml` (`--release`), the bench
+  gate (`--opt 2`) and `forge build --release`.

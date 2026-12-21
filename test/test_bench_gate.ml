@@ -633,6 +633,18 @@ let test_release_build_is_o2 () =
     Alcotest.(check (list string))
       "`march --compile --release` compiles the program at -O2" [ "2" ] levels
 
+(* An explicit --opt N is the level, with or without --release. *)
+let test_explicit_opt_wins () =
+  List.iter (fun (flags, want) ->
+    match clang_level_of ~flags with
+    | None -> Printf.printf "  [skip] clang unavailable\n%!"
+    | Some levels ->
+      Alcotest.(check (list string))
+        (Printf.sprintf "`march --compile%s` compiles the program at -O%s" flags want)
+        [ want ] levels)
+    [ (" --opt 2", "2"); (" --opt 3", "3"); (" --release --opt 1", "1");
+      (" --opt 0 --release", "0") ]
+
 let () =
   let cases =
     List.map (fun ((name, _, _) as b) ->
@@ -648,6 +660,8 @@ let () =
     ("compile-budget",
      Alcotest.test_case "plain --compile is the -O0 dev build" `Slow test_default_build_is_dev
      :: Alcotest.test_case "--release is -O2" `Slow test_release_build_is_o2
+     :: Alcotest.test_case "an explicit --opt N wins over --release and the default" `Slow
+          test_explicit_opt_wins
      :: List.map (fun ((name, _, _) as b) ->
           Alcotest.test_case ("IR budget: " ^ name) `Slow (check_ir_budget b))
           compile_budgets);
