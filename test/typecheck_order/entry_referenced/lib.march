@@ -1,0 +1,7 @@
+-- Root cause 4 (a library module calls into the entry module).  The entry
+-- module's declarations are unwrapped and checked after every sibling, so
+-- `Entry.helper` is a placeholder here in every mode: the switch orders
+-- sibling modules only.
+mod Lib do
+  fn bad() do Entry.helper("not an int") end
+end

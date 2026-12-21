@@ -1,0 +1,10 @@
+-- Root cause 3: the only reference to `Zed` is inside an actor handler.
+mod AActor do
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+    on Inc(k : Int) do
+      { state with count: state.count + k + Zed.len(42) }
+    end
+  end
+end

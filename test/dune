@@ -19569,3 +19569,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff imports/typed_call_lib.expected typed_call_lib.interp.out)))
+
+; ── Order-dependence fixtures (E2 audit, MARCH_TC_DEP_ORDER) ─────────────
+; Each directory under typecheck_order/ is a multi-module program whose
+; typecheck result depends on the order its modules are checked in.  run.sh
+; checks each one as the compiler does today and under the audit's scratch
+; switch (dependency order, one strongly connected group at a time), and the
+; exit codes and diagnostic headlines are pinned in expected.txt.  A changed
+; line is a change in what the typechecker accepts:
+; specs/plans/audits/2026-12-21-typecheck-order-audit.md.
+(rule
+ (targets typecheck_order.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (source_tree typecheck_order))
+ (action
+  (with-stdout-to typecheck_order.out
+   (run sh typecheck_order/run.sh %{exe:../bin/main.exe} typecheck_order))))
+
+(rule
+ (alias runtest)
+ (action (diff typecheck_order/expected.txt typecheck_order.out)))

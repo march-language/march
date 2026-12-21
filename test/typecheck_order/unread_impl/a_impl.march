@@ -1,0 +1,10 @@
+-- Root cause 3 (a reference today's ordering never reads): the only
+-- reference to `Zed` is inside an impl method, so `AImpl` records no
+-- dependency on `Zed` and is checked first.
+mod AImpl do
+  type Box = Box(Int)
+
+  impl Show(Box) do
+    fn show(_b) do int_to_string(Zed.len(42)) end
+  end
+end
