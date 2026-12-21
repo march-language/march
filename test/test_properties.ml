@@ -831,13 +831,11 @@ let gen_println_list_of_options_module : string Gen.t =
    6cc676fc's own regression tests (`test_newtype_derived_eq_operator_vs_
    named_parity` in test_codegen.ml).
 
-   Derived Ord/Hash on VARIANTS intentionally ignore ctor payload — only the
-   constructor's declared index matters (`syntax_reference.md` "Derived
-   Ord/Hash ignore constructor payloads"), so `compare`'s printed value is a
-   payload-independent, stable 0 for any same-constructor pair regardless of
-   which random payload the generator drew — deterministic across interp and
-   compiled by construction, not by luck. Records are the one case where
-   derived Ord/Hash DO look at payload (field-by-field) — see
+   Derived Ord compares payloads (constructor index first, then the payload
+   fields left to right; -1/0/1), so `compare`'s printed value depends on the
+   random payload, and the generators check interp-vs-compiled parity on it.
+   Derived Hash on a VARIANT still hashes only the constructor index; on a
+   record it combines the field hashes — see
    [gen_derived_method_record_module] below for why `hash` is excluded there.
 
    NEWTYPE HEAP-PAYLOAD `==` OPERATOR (real bug found while scoping this
@@ -950,8 +948,8 @@ let gen_derived_method_boxed_module : string Gen.t =
 
 (** (d) Multi-ctor enum — never Newtype/Niche-shaped with >=3 ctors or two
     non-nullary ctors, so this always took the general Boxed ctor-table
-    path. Exercises `==` and named `eq()`; `compare` prints the
-    payload-IGNORING ctor-index difference (documented semantics). *)
+    path. Exercises `==` and named `eq()`; `compare` orders by constructor,
+    then by payload. *)
 let gen_derived_method_enum_module : string Gen.t =
   Gen.map3
     (fun pick_a pick_b n ->
@@ -977,8 +975,8 @@ let gen_derived_method_enum_module : string Gen.t =
     Gen.nat_small
     (Gen.int_range (-50) 50)
 
-(** (e) Record — derived Ord for records DOES look at payload (field-by-
-    field, unlike variants), so `compare` here is genuinely payload-
+(** (e) Record — derived Ord for records looks at payload (field-by-
+    field, as for variants), so `compare` here is genuinely payload-
     sensitive; still deterministic interp-vs-compiled since it's pure Int
     field comparison. `hash` is still NOT printed here, but the reason
     changed (2026-07-13): the primitive `hash()` forms are now cross-backend

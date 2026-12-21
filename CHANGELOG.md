@@ -72,6 +72,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`derive Ord` on a variant type compares constructor payloads.** Values of different
+  constructors order by declaration, and two values of the same constructor compare their
+  payload fields left to right, the first difference deciding: `compare(B(1, 5), B(1, 6))`
+  is `-1`, not `0`, and `List.sort_by(xs, fn (a, b) -> a < b)` orders by payload too.
+  `compare` returns `-1`, `0` or `1`, never a constructor-index difference. Code that
+  relied on two values of one constructor comparing equal now sees them ordered.
 - On wasm32 (`--target wasm32-unknown-unknown`, `wasm32-wasi`), an `Int` outside
   `[-2^30, 2^30)` no longer loses its high bits when it passes through a list, an
   `Option`, a tuple, a generic field or a generic function: such an Int is boxed in the
