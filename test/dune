@@ -756,6 +756,43 @@
  (deps    (file test_float_box_runner))
  (action  (run ./test_float_box_runner)))
 
+; ── Function tables: more than one registration ───────────────────────────
+; march_fn_table_register appends a table per LLVM unit, each with its own
+; text bounds and its own sorted index; a crash report's PC lookup finds the
+; table whose bounds contain the PC.  Same full-runtime link set as
+; test_float_box_runner above (march_runtime.c is the god-object).
+(rule
+ (targets test_fn_table_runner)
+ (deps    test_fn_table.c (source_tree ../runtime)
+          ../runtime/march_runtime.c ../runtime/march_handle.c ../runtime/march_runtime.h
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h ../runtime/march_scheduler.h
+          ../runtime/march_heap.c ../runtime/march_heap.h
+          ../runtime/march_gc.c ../runtime/march_gc.h
+          ../runtime/march_message.c ../runtime/march_message.h
+          ../runtime/march_deque.h
+          ../runtime/march_extras.c ../runtime/march_ctx_escape.c ../runtime/march_compress.c
+          ../runtime/base64.c ../runtime/sha1.c ../runtime/march_ffi.c
+          ../runtime/march_dispatch.c ../runtime/march_monitor_registry.c ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+         
+          ../runtime/march_remote_registry.c)
+ (action  (run %{cc}
+               -std=gnu11 -Wall -Wextra -Wno-unused-function -I../runtime
+               -o %{targets}
+               test_fn_table.c ../runtime/march_runtime.c ../runtime/march_handle.c
+               ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_heap.c
+               ../runtime/march_gc.c ../runtime/march_message.c
+               ../runtime/march_extras.c ../runtime/march_ctx_escape.c ../runtime/march_compress.c
+               ../runtime/base64.c ../runtime/sha1.c ../runtime/march_ffi.c
+               ../runtime/march_dispatch.c ../runtime/march_monitor_registry.c ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+              
+               ../runtime/march_remote_registry.c
+               -lpthread -lz -lm)))
+
+(rule
+ (alias   runtest)
+ (deps    (file test_fn_table_runner))
+ (action  (run ./test_fn_table_runner)))
+
 ; ── Vault concurrent-reads unit test (named-registry plan, task 1) ────────
 ; march_vault_* lives in march_extras.c, which needs the same full runtime
 ; link set as test_float_box_runner above (march_extras.c pulls in
