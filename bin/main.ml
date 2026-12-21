@@ -403,12 +403,12 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         let (cached_counter : int) = next () in
         let (cached_record_names : (string * string option) list) =
           next () in
-        (* The stdlib's own type identities (Typecheck_nominal): a warm run
-           never sees the stdlib declarations, so it gets them from here and
-           maps `Map.HEntry` back to the bare name for the backends exactly
-           as a cold run does. *)
-        let (cached_std_ids : (string * int) list) = next () in
-        March_typecheck.Typecheck.seed_stdlib_identities := cached_std_ids;
+        (* The stdlib's own type identities and what the type names in its
+           files resolved to (Typecheck_nominal): a warm run never walks the
+           stdlib, so it gets them from here, exactly as the cold run's check
+           of the stdlib left them. *)
+        let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
+        March_typecheck.Typecheck.stdlib_seed := cached_seed;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -467,7 +467,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         Marshal.to_string tm_list [];
         Marshal.to_string !March_typecheck.Typecheck._counter [];
         Marshal.to_string record_names_list [];
-        Marshal.to_string (March_typecheck.Typecheck_nominal.stdlib_identities ()) [] ] in
+        Marshal.to_string !March_typecheck.Typecheck.stdlib_seed [] ] in
     (try
       mkdir_p cache_dir;
       let tmp = Printf.sprintf "%s.%d.tmp" cache_path (Unix.getpid ()) in

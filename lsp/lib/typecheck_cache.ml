@@ -34,10 +34,6 @@ let base_env () : Tc.env =
   | None ->
     let stdlib_decls = Stdlib_cache.load () in
     let (_errs, _tm, env) = Tc.check_module_full (wrap_module stdlib_decls) in
-    (* The stdlib's own type identities, for every seeded check after this
-       one (they never see the stdlib declarations again). *)
-    Tc.seed_stdlib_identities :=
-      March_typecheck.Typecheck_nominal.stdlib_identities ();
     Hashtbl.replace cache k env;
     env
 

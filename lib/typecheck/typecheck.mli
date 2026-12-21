@@ -447,10 +447,14 @@ val register_impl_shape :
 val render_cap_chain : string list -> string
 val last_nonexhaustive_match_spans : Ast.span list ref
 
-(** The stdlib type identities stored with a cached stdlib env
-    ([Typecheck_nominal.stdlib_identities] of the check that built it); a
-    seeded [check_module_core] registers them. *)
-val seed_stdlib_identities : (string * int) list ref
+(** The stdlib's type identities and the identities of type names written
+    in stdlib files, as the last unseeded check left them; a seeded
+    [check_module_core] uses them.  Set it when loading a cached stdlib env. *)
+type stdlib_seed = {
+  seed_ids : (string * int) list;
+  seed_refs : (Ast.span * string) list;
+}
+val stdlib_seed : stdlib_seed ref
 val check_module_core :
   ?errors:Err.ctx ->
   ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env

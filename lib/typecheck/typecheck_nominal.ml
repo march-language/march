@@ -94,6 +94,22 @@ let stdlib_identities () : (string * int) list =
   Hashtbl.fold (fun id a acc -> (id, a) :: acc) std_identity_tbl []
   |> List.sort compare
 
+(** span -> identity of every type name written in a stdlib file that the
+    last [compute] resolved to a stdlib identity.  A seeded check never walks
+    the stdlib, but it still converts the stdlib's surface types (a
+    constructor's field types, `Msgpack.Array(List(Value))`), so it needs
+    these answers: [compute ~stdlib_refs] puts them back. *)
+let std_ref_tbl : (A.span, string) Hashtbl.t = Hashtbl.create 64
+
+(** Spans of the `use` declarations that resolved a type name here (a bare
+    `Level` under `use Logger.*`): such an import is used even when no term
+    names anything from it ([Typecheck.warn_unused_imports]). *)
+let used_use_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 8
+
+let stdlib_refs () : (A.span * string) list =
+  Hashtbl.fold (fun sp id acc -> (sp, id) :: acc) std_ref_tbl []
+  |> List.sort compare
+
 (** identity -> the short name it prints as: the entry-qualified identity of
     a top-level user variant named like a base type ([Main.Color] prints
     `Color`).  For the current check only.  A reserved handle name is not
@@ -155,6 +171,8 @@ let reset () =
   current_entry := "";
   Hashtbl.reset arity_tbl;
   Hashtbl.reset std_identity_tbl;
+  Hashtbl.reset std_ref_tbl;
+  Hashtbl.reset used_use_spans;
   Hashtbl.reset display_short
 
 (** How the type-constructor name [s] is printed in a message. *)
@@ -292,8 +310,11 @@ let path_name_of_identity (id : string) : string =
     never the stdlib's. *)
 let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
     ?(user_only = false) ?(stdlib_identities : (string * int) list = [])
+    ?(stdlib_refs : (A.span * string) list = [])
     (m : A.module_) : unit =
   reset ();
+  List.iter (fun (sp, id) ->
+      Hashtbl.replace refs sp id; Hashtbl.replace std_ref_tbl sp id) stdlib_refs;
   let stdlib_variants : (string, unit) Hashtbl.t = Hashtbl.create 64 in
   let saw_stdlib = ref false in
   let rec collect_stdlib (ds : A.decl list) =
@@ -388,13 +409,14 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
   let colliding = Hashtbl.create 16 in
   Hashtbl.iter (fun short () -> Hashtbl.replace colliding short ()) std_colliding;
   (* path -> the modules its [use] declarations import, with the selector. *)
-  let imports_at : (string, (string * A.use_selector) list) Hashtbl.t = Hashtbl.create 16 in
+  let imports_at : (string, (string * A.use_selector * A.span) list) Hashtbl.t =
+    Hashtbl.create 16 in
   let rec collect_uses path (ds : A.decl list) =
     List.iter (function
-        | A.DUse (u, _) ->
+        | A.DUse (u, sp) ->
           let mpath = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) u.A.use_path) in
           let prev = Option.value ~default:[] (Hashtbl.find_opt imports_at path) in
-          Hashtbl.replace imports_at path ((mpath, u.A.use_sel) :: prev)
+          Hashtbl.replace imports_at path ((mpath, u.A.use_sel, sp) :: prev)
         | A.DMod (n, _, inner, _) -> collect_uses (join path n.A.txt) inner
         | A.DDescribe (_, inner, _) -> collect_uses path inner
         | _ -> ()) ds
@@ -448,7 +470,9 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
             Hashtbl.replace display_short id short
         | `StdVariant (n, arity) when Hashtbl.mem std_colliding short ->
           let id = join path short in
-          Option.iter (fun (n : A.name) -> Hashtbl.replace refs n.A.span id) n;
+          Option.iter (fun (n : A.name) ->
+              Hashtbl.replace refs n.A.span id;
+              Hashtbl.replace std_ref_tbl n.A.span id) n;
           Hashtbl.replace arity_tbl id arity;
           Hashtbl.replace short_tbl id short;
           Hashtbl.replace std_identity_tbl id arity
@@ -596,15 +620,18 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
           | A.UseSingle -> false in
         let found =
           List.concat_map (fun p ->
-              List.filter_map (fun (mpath, sel) ->
+              List.filter_map (fun (mpath, sel, sp) ->
                   if not (admits sel) then None
                   else match kind_at (mpath, short) with
-                    | Some (`StdVariant _) -> Some (join mpath short)
+                    | Some (`StdVariant _) -> Some (join mpath short, sp)
                     | _ -> None)
                 (Option.value ~default:[] (Hashtbl.find_opt imports_at p)))
-            scopes
-          |> List.sort_uniq compare in
-        match found with [ id ] -> Some id | _ -> None
+            scopes in
+        match List.sort_uniq compare (List.map fst found) with
+        | [ id ] ->
+          List.iter (fun (_, sp) -> Hashtbl.replace used_use_spans sp ()) found;
+          Some id
+        | _ -> None
     in
     let note_ambiguous scopes (n : A.name) =
       match imported scopes n.A.txt with
@@ -625,7 +652,9 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         (* ...except a type two stdlib modules declare: a stdlib file's
            reference to it means the stdlib declaration in its own scope. *)
         match resolve ~std:true scopes n.A.txt with
-        | Some id -> Hashtbl.replace refs n.A.span id
+        | Some id ->
+          Hashtbl.replace refs n.A.span id;
+          Hashtbl.replace std_ref_tbl n.A.span id
         | None -> note_ambiguous scopes n
       end
       else if n.A.span <> A.dummy_span then

@@ -11351,7 +11351,8 @@ and check_decls_with_callarity env decls =
 (** Emit warnings for any imports or aliases that were never referenced. *)
 let warn_unused_imports env =
   List.iter (fun ie ->
-    if not !(ie.ie_used) then
+    if not !(ie.ie_used)
+       && not (Hashtbl.mem Typecheck_nominal.used_use_spans ie.ie_span) then
       Err.warning_with_code ~code:Err.Code.unused_import env.errors ~span:ie.ie_span ie.ie_desc
   ) !(env.import_tracker)
 
@@ -14846,11 +14847,17 @@ let stdlib_identities_of_ctors (ctors : ctor_info list StrMap.t) : (string * int
   Hashtbl.fold (fun _ l acc -> if List.length l >= 2 then l @ acc else acc) by_short []
   |> List.sort compare
 
-(** The stdlib identities stored with a cached stdlib env
-    ([Typecheck_nominal.stdlib_identities] of the check that built it), set
-    by whoever loads that env.  [check_module_core] adds them to what the
-    seed's constructors show, which misses a private [ptype]. *)
-let seed_stdlib_identities : (string * int) list ref = ref []
+(** The stdlib's own type identities and the answers for type names written
+    in stdlib files ([Typecheck_nominal.stdlib_identities], [stdlib_refs]),
+    as the last check WITHOUT a seed env left them.  A seeded check never
+    walks the stdlib, so it takes them from here.  Every check of the stdlib
+    sets this; a loader of a Marshal-cached stdlib env sets it from the
+    cache, stored beside the env. *)
+type stdlib_seed = {
+  seed_ids : (string * int) list;
+  seed_refs : (Ast.span * string) list;
+}
+let stdlib_seed : stdlib_seed ref = ref { seed_ids = []; seed_refs = [] }
 
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
@@ -14902,10 +14909,11 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      let stdlib_identities = match seed_env with
        | Some (se : env) ->
          let from_ctors = stdlib_identities_of_ctors se.ctors in
+         let seeded_ids = !stdlib_seed.seed_ids in
          List.sort_uniq compare
-           (!seed_stdlib_identities
+           (seeded_ids
             @ List.filter (fun (id, _) ->
-                not (List.mem_assoc id !seed_stdlib_identities)) from_ctors)
+                not (List.mem_assoc id seeded_ids)) from_ctors)
        | None -> [] in
      List.iter (fun (id, _) ->
          Hashtbl.replace seeded (Typecheck_nominal.short_of id) ()) stdlib_identities;
@@ -14914,8 +14922,12 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      stdlib_identities in
    let (base, stdlib_identities) = base in
    Hashtbl.reset record_home_defs;
+   let stdlib_refs = if seed_env = None then [] else !stdlib_seed.seed_refs in
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
-     ~user_only:(seed_env <> None) ~stdlib_identities m);
+     ~user_only:(seed_env <> None) ~stdlib_identities ~stdlib_refs m;
+   if seed_env = None then
+     stdlib_seed := { seed_ids = Typecheck_nominal.stdlib_identities ();
+                      seed_refs = Typecheck_nominal.stdlib_refs () });
   (* Type-variable letters in messages are assigned on first print from a
      process-wide table.  A cold run typechecks the stdlib first and can
      print one of its variables, so the user's first variable came out `b`
