@@ -61,3 +61,32 @@ Next steps: carry the holder through (an `AlreadyOffered` that keeps `Taken`'s
 offer actors creation 2 spawned. Check also whether a reconcile can run while an earlier
 open's `Register` is still queued in a node actor busy with the first registry merge
 (the claim would still be held).
+
+## 2026-12-20: the refusal now names the holder (not a fix)
+
+`SessionNode.open_offer` records `Taken(holder)` per (node, role index) before it returns
+`AlreadyOffered(role)` (the constructor keeps its arity), and `SessionNode.refused_by(node, role)`
+reads it back. `Topology.on_conflict` appends it to the report in brackets:
+
+```
+topology: <role>: cannot be offered on <node>: its endpoint name is held by <who>
+  [holder of <endpoint name>: pid <local pid> on <node id>, creation <c>, bound|not bound now,
+   the open offer of role R | the draining offer R#n | no offer Topology opened here] (...)
+```
+
+Pinned by `test/session/topology_conflict_holder.march` (a foreign holder) and
+`test/session/topology_conflict.expected` (a holder that is another role's open offer).
+
+What to look for at the next sighting of the topology_rejoin line:
+
+- `creation 1`: the old incarnation's binding or a stale claim was still visible to creation 2,
+  contrary to `visible`/`retire_stale` (see above). `reserve` reports a pending CLAIM with the
+  CURRENT creation, so creation 1 can only come from a binding.
+- `creation 2`, `bound`, and `no offer Topology opened here`: another creation-2 pid registered
+  the name. Compare the pid with the offer actors creation 2 spawned (a first `open_role` whose
+  `Register` won while Topology lost track of its offer).
+- `creation 2`, `not bound now`: a pending claim whose `Register` the node actor had not
+  processed yet, i.e. two opens of the role overlapping; check the reconcile-during-first-merge
+  path noted above.
+- `the open offer of role ...` / `the draining offer ...`: Topology itself holds the name; a
+  role re-opened against its own offer.

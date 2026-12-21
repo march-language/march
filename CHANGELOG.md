@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
+  endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
+  creation, whether its binding is still visible, and whether it is an offer the topology
+  opened. `SessionNode.refused_by(node, role)` returns the holder behind the last
+  `AlreadyOffered(role)` on a node.
+
 - A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
   `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
   such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.

@@ -355,6 +355,8 @@ is named by protocol, role, version and node, not by the topology role. Two role
 on one node that serve the same protocol role through the same `offer_<Role>` share that
 endpoint, so only the first is offered. The node reports the other once
 (`topology: <role>: cannot be offered on <node>: its endpoint name is held by role ...`),
+naming the holder in brackets: its pid, node and creation, whether its binding is still
+visible, and whether it is an offer the topology opened (`SessionNode.refused_by`). It
 lists it in its status file as `conflict <role> held-by <role>`, and retries it with
 backoff; it is offered, with a report, once the holder's offer closes. Give each role
 its own protocol, or place them on different nodes.

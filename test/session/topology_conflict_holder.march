@@ -1,0 +1,83 @@
+-- A refused offer's conflict report names WHO held the endpoint name: its
+-- pid, node and creation, whether that binding is still visible, and
+-- whether the pid is an offer Topology opened. Before, `SessionNode.open_offer`
+-- dropped `Taken(holder)`'s pid and a lone role's refusal said only "another
+-- offer on this node", which left a CI sighting of two-node[topology_rejoin]
+-- undiagnosable (specs/todos/2026-12-16-flake-two-node-topology-rejoin-endpoint-held.md).
+--
+-- Over a FAKE cluster dictionary (`ClusterNode.attach`), as
+-- topology_conflict does. A foreign pid (4242, creation 7) takes the
+-- role's endpoint name the moment it is first registered, as a binding
+-- left behind by something other than Topology would.
+-- Compiled only: `place` runs a background task.
+mod TopologyConflictHolder do
+  needs IO
+  needs IO.Console
+  needs IO.Mut
+  needs IO.Spawn
+  needs IO.Clock
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Process
+  needs Session.Live
+  needs ClusterNode.Live
+
+  @[endpoints]
+  protocol Echo do
+    ask: Client -> Server : Int
+    answer: Server -> Client : Int
+  end
+
+  pfn serve_one(s : Cap(Session.Live), st : Echo_Server.Entry) : Echo_Server.Yield do
+    Echo_Server.recv_Ask(s, st, fn (n, st1) -> Echo_Server.close(s, Echo_Server.send_Answer(s, st1, n)))
+  end
+
+  type Fake = { members : Vault(Membership.Member), names : Vault(GlobalPid.Pid), meta : Vault(Int) }
+
+  pfn squatter() : GlobalPid.Pid do GlobalPid.make("n0", 4242, 7) end
+
+  -- One placement task writes the fake's tables.
+  @[no_warn_race]
+  pfn fake_ops(fk : Fake) : ClusterNode.ClusterOps do
+    { ClusterNode.ops_stub("n0") with
+      all_members: fn _ -> List.map(Vault.all(fk.members), fn kv -> match kv do (_k, m) -> m end),
+      members: fn _ -> Nil,
+      subscribe: fn _ -> Vault.incr(fk.meta, "sub", 1),
+      names: fn _ -> Vault.keys(fk.names),
+      lookup: fn nm -> Vault.get(fk.names, nm),
+      -- The first registration of a name loses it to the squatter; a held
+      -- name is refused, as the real registry does. Topology's own marker
+      -- names (`topo:...`) are not squatted.
+      register: fn (nm, pid) -> do
+        match Vault.get(fk.names, nm) do
+          Some(holder) -> Err(ClusterNode.Taken(holder))
+          None ->
+            if String.starts_with(nm, "topo:") do
+              Vault.set(fk.names, nm, GlobalPid.make("n0", pid, 1))
+              Ok(())
+            else
+              Vault.set(fk.names, nm, squatter())
+              Err(ClusterNode.Taken(squatter()))
+            end
+        end
+      end,
+      unregister: fn nm -> Vault.drop(fk.names, nm),
+      route: fn (pid, _) -> "p" ++ int_to_string(pid),
+      route_session: fn (pid, _) -> "s" ++ int_to_string(pid),
+      unroute: fn _ -> (),
+      creation: fn _ -> 1 }
+  end
+
+  fn main() needs IO do
+    let fk = { members: Authority.must(Vault.new("tch_members")), names: Authority.must(Vault.new("tch_names")),
+               meta: Authority.must(Vault.new("tch_meta")) }
+    Vault.set(fk.members, "n0",
+              { node_id: "n0", status: Membership.Alive, incarnation: 0, creation: 1, name: "node-n0", addr: "" })
+    let c = Authority.must(ClusterNode.attach(fake_ops(fk)))
+    Topology.place(c, [
+      Topology.role("Echo.Server", Topology.everywhere(),
+                    fn () -> Echo_Run.offer_Server(c, 4, fn (s, st) -> serve_one(s, st))) ])
+    Authority.ignore(println("placed: offers [" ++ String.join(Topology.offered(c), ", ") ++ "]"))
+    Authority.must(Process.exit(0))
+  end
+end
