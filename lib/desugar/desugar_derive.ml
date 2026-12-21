@@ -501,72 +501,86 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
     [impl_one "hash" ["x"] body]
 
   | "Ord" ->
-    (* derive Ord: compare constructors by their declaration index.
-       For records: compare field by field lexicographically. *)
-    let body = match td with
-      | TDVariant variants ->
-        (* fn compare(a, b) -> compare(ctor_index(a), ctor_index(b)) *)
-        let index_of_branches var_name_for arg_count =
-          List.mapi (fun i (v : variant) ->
-              let n = List.length v.var_args in
-              let pats = List.init n (fun _ -> PatWild dummy_span) in
-              { branch_pat  = PatCon (v.var_name, pats);
-                branch_guard = None;
-                branch_body  = ELit (LitInt i, dummy_span) }
-            ) variants
-          |> (fun branches ->
-               EMatch (EVar (mk_name var_name_for), branches, dummy_span))
-          |> (fun e -> ignore arg_count; e)
-        in
-        let ai = index_of_branches "a" (List.length variants) in
-        let bi = index_of_branches "b" (List.length variants) in
-        (* let _ai = ...; let _bi = ...; compare(_ai, _bi) *)
+    (* derive Ord.  Variants: different constructors order by declaration
+       index (-1 / 1); the same constructor compares its payload fields left
+       to right, each by its own `Ord`, and the first non-zero result wins.
+       Records: field by field in declaration order, the same rule.
+       specs/progress/2026-12-21-derive-ord-ignores-payloads.md *)
+    let ord_cmp ea eb = EApp (EVar (mk_name "Ord.compare"), [ea; eb], dummy_span) in
+    (* Lexicographic over [pairs], lazily: a later field is compared only when
+       every earlier one tied. *)
+    let rec lex_chain i = function
+      | [] -> ELit (LitInt 0, dummy_span)
+      | [(ea, eb)] -> ord_cmp ea eb
+      | (ea, eb) :: rest ->
+        let cname = Printf.sprintf "_oc%d" i in
         EBlock ([
-          ELet ({ bind_pat = PatVar (mk_name "_oi_a"); bind_ty = None;
-                  bind_lin = Unrestricted; bind_expr = ai }, dummy_span);
-          ELet ({ bind_pat = PatVar (mk_name "_oi_b"); bind_ty = None;
-                  bind_lin = Unrestricted; bind_expr = bi }, dummy_span);
-          EApp (EVar (mk_name "-"),
-                [EVar (mk_name "_oi_a"); EVar (mk_name "_oi_b")],
-                dummy_span);
+          ELet ({ bind_pat = PatVar (mk_name cname); bind_ty = None;
+                  bind_lin = Unrestricted; bind_expr = ord_cmp ea eb }, dummy_span);
+          EIf (EApp (EVar (mk_name "!="),
+                     [EVar (mk_name cname); ELit (LitInt 0, dummy_span)],
+                     dummy_span),
+               EVar (mk_name cname), lex_chain (i + 1) rest, dummy_span)
         ], dummy_span)
+    in
+    let body = match td with
+      | TDVariant [] -> ELit (LitInt 0, dummy_span)
+      | TDVariant variants ->
+        (* match (a, b) do
+             (C(_oa0, ..), C(_ob0, ..)) -> lex compare of the payloads
+             ...
+             _ -> if ctor_index(a) < ctor_index(b) then -1 else 1
+           end *)
+        let pair = ETuple ([EVar (mk_name "a"); EVar (mk_name "b")], dummy_span) in
+        let same_ctor_arms = List.map (fun (v : variant) ->
+            let n = List.length v.var_args in
+            let an = List.init n (fun i -> Printf.sprintf "_oa%d" i) in
+            let bn = List.init n (fun i -> Printf.sprintf "_ob%d" i) in
+            let pv s = PatVar (mk_name s) in
+            { branch_pat = PatTuple (
+                  [PatCon (v.var_name, List.map pv an);
+                   PatCon (v.var_name, List.map pv bn)], dummy_span);
+              branch_guard = None;
+              branch_body = lex_chain 0
+                  (List.map2 (fun sa sb -> (EVar (mk_name sa), EVar (mk_name sb)))
+                     an bn) }
+          ) variants
+        in
+        let index_of var_name =
+          EMatch (EVar (mk_name var_name),
+                  List.mapi (fun i (v : variant) ->
+                      let pats = List.map (fun _ -> PatWild dummy_span) v.var_args in
+                      { branch_pat  = PatCon (v.var_name, pats);
+                        branch_guard = None;
+                        branch_body  = ELit (LitInt i, dummy_span) }
+                    ) variants,
+                  dummy_span)
+        in
+        (* Mixed-constructor pairs.  A single-constructor type has none, and
+           the arm would be unreachable (see the Eq derive above). *)
+        let mixed_arm = {
+          branch_pat = PatWild dummy_span;
+          branch_guard = None;
+          branch_body = EBlock ([
+              ELet ({ bind_pat = PatVar (mk_name "_oi_a"); bind_ty = None;
+                      bind_lin = Unrestricted; bind_expr = index_of "a" }, dummy_span);
+              ELet ({ bind_pat = PatVar (mk_name "_oi_b"); bind_ty = None;
+                      bind_lin = Unrestricted; bind_expr = index_of "b" }, dummy_span);
+              EIf (EApp (EVar (mk_name "<"),
+                         [EVar (mk_name "_oi_a"); EVar (mk_name "_oi_b")],
+                         dummy_span),
+                   ELit (LitInt (-1), dummy_span),
+                   ELit (LitInt 1, dummy_span), dummy_span)
+            ], dummy_span) }
+        in
+        let arms = if List.length variants <= 1 then same_ctor_arms
+          else same_ctor_arms @ [mixed_arm] in
+        EMatch (pair, arms, dummy_span)
       | TDRecord fields ->
-        (* Compare field by field; return first non-zero *)
-        (match fields with
-         | [] -> ELit (LitInt 0, dummy_span)
-         | [f] ->
-           EApp (EVar (mk_name "Ord.compare"),
-                 [EField (EVar (mk_name "a"), f.fld_name, dummy_span);
-                  EField (EVar (mk_name "b"), f.fld_name, dummy_span)],
-                 dummy_span)
-         | fields ->
-           let stmts = List.mapi (fun i f ->
-               let cmp_e =
-                 EApp (EVar (mk_name "Ord.compare"),
-                       [EField (EVar (mk_name "a"), f.fld_name, dummy_span);
-                        EField (EVar (mk_name "b"), f.fld_name, dummy_span)],
-                       dummy_span)
-               in
-               let name = Printf.sprintf "_cmp%d" i in
-               ELet ({ bind_pat = PatVar (mk_name name); bind_ty = None;
-                       bind_lin = Unrestricted; bind_expr = cmp_e }, dummy_span)
-             ) fields
-           in
-           (* Lexicographic in declaration order: the FIRST field's test is
-              the outermost `if`, the last field the innermost fallback.  The
-              fold used to run over the reversed list, which made the last
-              field outermost and returned only its comparison. *)
-           let last = List.length fields - 1 in
-           EBlock (stmts @ [
-             List.fold_right (fun (i, _f) acc ->
-                 let cname = Printf.sprintf "_cmp%d" i in
-                 if i = last then EVar (mk_name cname)
-                 else EIf (EApp (EVar (mk_name "!="),
-                                 [EVar (mk_name cname); ELit (LitInt 0, dummy_span)],
-                                 dummy_span),
-                           EVar (mk_name cname), acc, dummy_span)
-               ) (List.mapi (fun i f -> (i, f)) fields) (ELit (LitInt 0, dummy_span))
-           ], dummy_span))
+        (* Field by field in declaration order; the first non-zero wins. *)
+        lex_chain 0 (List.map (fun f ->
+            (EField (EVar (mk_name "a"), f.fld_name, dummy_span),
+             EField (EVar (mk_name "b"), f.fld_name, dummy_span))) fields)
       | TDAlias _ ->
         EApp (EVar (mk_name "Ord.compare"), [EVar (mk_name "a"); EVar (mk_name "b")], dummy_span)
     in

@@ -1,0 +1,87 @@
+-- `derive Ord` on a variant type compares constructor payloads: different
+-- constructors order by declaration index, the same constructor compares its
+-- payload fields left to right (each by its own Ord), and the first non-zero
+-- result wins. `compare` returns -1 / 0 / 1, like the built-in compare.
+-- Before, derived Ord looked only at the constructor index and returned the
+-- index difference, so `compare(B(2, 6), B(1, 5))` was 0 and sorting by a
+-- derived Ord left same-constructor values in input order.
+-- specs/progress/2026-12-21-derive-ord-ignores-payloads.md
+mod Main do
+  needs IO.Console
+
+  type B = B(Int, Int)
+  derive Eq, Ord for B
+
+  -- Nullary constructors mixed with payload ones; String and Float payloads.
+  type M = Zero | One(Int) | Two(String, Float) | Top
+  derive Eq, Ord for M
+
+  -- A derive-Ord type inside another's payload.
+  type Box = Box(M, B)
+  derive Eq, Ord for Box
+
+  -- Recursive.
+  type Tr = Lf | Nd(Tr, Int, Tr)
+  derive Eq, Ord for Tr
+
+  -- Generic.
+  type P(a) = P(a, Int)
+  derive Eq, Ord for P
+
+  -- Single-field newtype (no heap cell natively).
+  type Wrap = Wrap(Int)
+  derive Eq, Ord for Wrap
+
+  type WrapS = WrapS(String)
+  derive Eq, Ord for WrapS
+
+  -- A record whose field is a derive-Ord variant.
+  type Rec = { tag : M, n : Int }
+  derive Eq, Ord for Rec
+
+  fn c(x : Int) : String do int_to_string(x) end
+
+  fn show_m(m : M) : String do
+    match m do
+      | Zero -> "Zero"
+      | One(i) -> "One(" ++ int_to_string(i) ++ ")"
+      | Two(s, f) -> "Two(" ++ s ++ "," ++ float_to_string(f) ++ ")"
+      | Top -> "Top"
+    end
+  end
+
+  fn main() : () needs IO.Console do
+    println("B        " ++ c(compare(B(2, 6), B(1, 5))) ++ " " ++ c(compare(B(1, 5), B(1, 6)))
+      ++ " " ++ c(compare(B(1, 5), B(1, 5))) ++ " " ++ c(compare(B(1, 9), B(2, 0))))
+    println("B ops    " ++ bool_to_string(B(1, 5) < B(1, 6)) ++ " " ++ bool_to_string(B(2, 0) > B(1, 9))
+      ++ " " ++ bool_to_string(B(1, 5) >= B(1, 5)))
+    println("M index  " ++ c(compare(Zero, Top)) ++ " " ++ c(compare(Top, One(0)))
+      ++ " " ++ c(compare(One(99), Two("a", 0.0))) ++ " " ++ c(compare(Zero, Zero)))
+    println("M one    " ++ c(compare(One(3), One(7))) ++ " " ++ c(compare(One(7), One(3))))
+    println("M two    " ++ c(compare(Two("b", 0.5), Two("a", 9.0))) ++ " " ++ c(compare(Two("a", 0.5), Two("a", 1.5)))
+      ++ " " ++ c(compare(Two("a", 1.5), Two("a", 1.5))))
+    println("Box      " ++ c(compare(Box(One(1), B(9, 9)), Box(One(2), B(0, 0))))
+      ++ " " ++ c(compare(Box(One(1), B(0, 1)), Box(One(1), B(0, 0))))
+      ++ " " ++ c(compare(Box(Top, B(0, 0)), Box(Top, B(0, 0)))))
+    let t1 = Nd(Lf, 1, Nd(Lf, 2, Lf))
+    let t2 = Nd(Lf, 1, Nd(Lf, 3, Lf))
+    println("Tr       " ++ c(compare(t1, t2)) ++ " " ++ c(compare(t2, t1)) ++ " " ++ c(compare(t1, t1))
+      ++ " " ++ c(compare(Lf, t1)))
+    println("P        " ++ c(compare(P("x", 1), P("x", 2))) ++ " " ++ c(compare(P(2.5, 0), P(1.5, 9)))
+      ++ " " ++ c(compare(P(One(1), 0), P(One(1), 0))))
+    println("Wrap     " ++ c(compare(Wrap(1), Wrap(2))) ++ " " ++ bool_to_string(Wrap(1) < Wrap(2))
+      ++ " " ++ c(compare(WrapS("b"), WrapS("a"))))
+    let r1 : Rec = { tag: One(5), n: 0 }
+    let r2 : Rec = { tag: One(4), n: 9 }
+    println("Rec      " ++ c(compare(r1, r2)) ++ " " ++ c(compare(r2, r1)))
+    let ms = [Top, Two("b", 1.5), One(3), Zero, Two("a", 2.5), One(-1), Two("a", 1.5), Top, One(3)]
+    let sorted = List.sort_by(ms, fn (x, y) -> x < y)
+    println(List.fold_left(sorted, "sorted  ", fn (acc, m) -> acc ++ " " ++ show_m(m)))
+    let bs = List.sort_by([B(2, 1), B(1, 9), B(2, 0), B(1, 1)], fn (x, y) -> x < y)
+    println(List.fold_left(bs, "sortedB ", fn (acc, b) ->
+      match b do
+        | B(x, y) -> acc ++ " " ++ c(x) ++ c(y)
+      end))
+    ()
+  end
+end

@@ -1379,48 +1379,39 @@ expression, and before #1179 the same was true after `}`, a `do ... end`
 block and an interpolated string (for a `do ... end` that evaluated to a
 function, silently calling it).
 
-### Derived `Ord`/`Hash` ignore constructor payloads
+### Derived `Ord` compares payloads; derived `Hash` on a variant does not
 
-(The compiled-crash part of this section, named `eq`/`compare`/`hash` on
-`Newtype`-repr variants SIGSEGV'ing or panicking, was fixed 2026-07-04; see
-`specs/progress/` for the root cause and fix. The
-payload-ignoring `Ord`/`Hash` *semantics* below are unchanged and intentional.)
-
-**Semantics (interpreter, and compiled where it doesn't crash):** `derive Ord
-for T` and `derive Hash for T` on a variant type only look at the
-constructor's declared index, never its payload fields. `expand_derive` in
-`lib/desugar/desugar.ml` builds the derived `compare` body (its `"Ord"` case)
-as `ctor_index(a) - ctor_index(b)`, matching each constructor with wildcard
-patterns (`PatWild`) that discard the arguments; the derived `hash` body (the
-`"Hash"` case) does the same, returning the bare constructor index. Two
-values built from the *same* constructor always compare equal and hash equal,
-regardless of payload. Derived `Eq` is different: it IS payload-aware
-(`eq(Wrap(1), Wrap(2))` is `false`), so a type deriving both `Eq` and `Ord`
-reports `eq(a, b) == false` yet `compare(a, b) == 0` for same-constructor
-values with different payloads.
+`derive Ord for T` on a variant type orders values by constructor first, in
+declaration order, then, for two values of the same constructor, by their
+payload fields left to right, each compared by its own `Ord`; the first
+non-zero result decides. `compare` returns `-1`, `0` or `1`, as the built-in
+`compare` does. A record compares its fields the same way, in declaration
+order. So derived `Ord` agrees with derived `Eq`: `compare(a, b) == 0`
+exactly when `a == b`.
 
 ```march
 mod Main do
-  type Wrap = Wrap(Int)
-  derive Ord for Wrap
-  derive Hash for Wrap
+  needs IO.Console
+  type Shape = Circle(Int) | Rect(Int, Int)
+  derive Eq, Ord, Hash for Shape
 
-  fn main() do
-    println(int_to_string(compare(Wrap(1), Wrap(2))))  -- 0, not -1
-    println(int_to_string(hash(Wrap(1))))               -- 0
-    println(int_to_string(hash(Wrap(2))))               -- 0 (same as Wrap(1))
+  fn main() needs IO.Console do
+    println(int_to_string(compare(Circle(9), Rect(0, 0))))   -- -1: constructor order
+    println(int_to_string(compare(Rect(1, 5), Rect(1, 6))))  -- -1: second field decides
+    println(int_to_string(compare(Rect(2, 0), Rect(1, 9))))  -- 1: first field decides
   end
 end
 ```
 
-Interpreter output: `0` / `0` / `0`, payload ignored. Compiled output is
-identical (this used to crash on single-ctor single-field (`Newtype`-repr)
-variants; fixed 2026-07-04, see `specs/progress/`).
+Before 2026-12-21, derived `Ord` on a variant looked only at the constructor
+index and returned the index difference, so two values of one constructor
+always compared equal (`specs/progress/2026-12-21-derive-ord-ignores-payloads.md`).
 
-Records are unaffected: derived `Ord`/`Hash` for `TDRecord` compares/hashes
-field-by-field as expected. Do not rely on derived `Ord`/`Hash` for any
-variant type with constructors that include payload data that should affect
-ordering or hashing; write a manual `impl` instead.
+Derived `Hash` on a variant still hashes only the constructor index, never
+the payload. That is lawful (equal values hash equal) but every value of one
+constructor lands in the same bucket; write a manual `impl Hash` for a
+payload-heavy variant used as a map key. A record's derived `Hash` combines
+its field hashes.
 
 ### Nested-module default-arg functions (fixed 2026-07-15)
 
