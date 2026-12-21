@@ -1219,7 +1219,8 @@ let variant_ctor_tags
       let tags = List.map (fun (c, _) -> actor_tag (actor_msg ^ "." ^ c)) ctors in
       if not (Hashtbl.mem out name) then Hashtbl.replace out name tags
     | Tir.TDVariant (name, ctors)
-      when Collision_set.is_colliding collision_set name ->
+      when Collision_set.is_colliding collision_set name
+        && not (Collision_set.keeps_declared_tags name) ->
       let tags = List.map (fun _ ->
         reserve ~kind:"colliding-user-type"
           ~limit:Llvm_builtins.collision_tag_limit collision_tag) ctors in
@@ -1467,6 +1468,7 @@ let collision_tag_findings ~collision_set ~(ctors : string -> string list option
              when a user type shares the short name: they are not colliding
              ([Collision_set.is_colliding]); the user's type is. *)
           if Collision_set.is_colliding collision_set name then
+          let pinned = Collision_set.keeps_declared_tags name in
           match ctors name with
           | None -> ()
           | Some cs ->
@@ -1475,12 +1477,19 @@ let collision_tag_findings ~collision_set ~(ctors : string -> string list option
                 match tag_of key with
                 | None -> ()
                 | Some tag ->
-                  if tag < Llvm_builtins.collision_tag_base
-                  || tag >= Llvm_builtins.collision_tag_limit then
+                  (* A runtime-built stdlib type keeps its declaration-index
+                     tags ([Collision_set.keeps_declared_tags]), below the
+                     collision range, so it is still told apart. *)
+                  if (pinned && tag >= Llvm_builtins.collision_tag_base)
+                  || (not pinned
+                      && (tag < Llvm_builtins.collision_tag_base
+                          || tag >= Llvm_builtins.collision_tag_limit)) then
                     report name (Printf.sprintf "collision: `%s` (short name `%s` is \
-                                                 declared by %s) has tag 0x%x, outside \
-                                                 the collision range" key short
-                                   (String.concat ", " (List.sort compare names)) tag);
+                                                 declared by %s) has tag 0x%x, %s" key short
+                                   (String.concat ", " (List.sort compare names)) tag
+                                   (if pinned then "but the runtime builds it with its \
+                                                    declaration-index tags"
+                                    else "outside the collision range"));
                   (match Hashtbl.find_opt seen tag with
                    | Some other when other <> key ->
                      report name (Printf.sprintf "collision: `%s` and `%s` share tag \

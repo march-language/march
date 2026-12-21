@@ -92,6 +92,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A compiled program that declares a type named like a stdlib type the runtime builds
+  (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
+  the runtime hands it one of those values. The user type made the stdlib type renumber its
+  constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
+  stdlib type now keeps its tags; only the user's type is renumbered. A user type named
+  `CsvRow` can still crash a compiled `Csv` reader (open).
+
 - **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
   `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
   `--target js` and in the REPL JIT (`Number(1.5)` instead of `1.5`). The same held for
