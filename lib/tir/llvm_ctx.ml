@@ -476,6 +476,49 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   atom_names = Hashtbl.create 16;
 }
 
+(** The context one unit of a program is emitted through, over the facts of
+    [facts] (a ctx the program prepass filled and emitted nothing through,
+    [Llvm_prepass.prepass]).
+
+    The fact tables are SHARED with [facts], not copied: constructor info, the
+    kind table, top-level function signatures, externs, native-vector
+    parameters, the hot-reload name table and hashes.  A unit reads them and
+    must not write them.  Everything emission accumulates is fresh here: the
+    three text buffers, the name counters, the on-demand helper sets, string
+    and shape globals, the constructor descriptor, atom names, and the
+    per-function scratch tables.  [facts]' own preamble (the unboxed
+    aggregates' type declarations [make_ctx] wrote) is not carried over; the
+    program finaliser emits it once. *)
+let unit_ctx (facts : ctx) : ctx =
+  if Buffer.length facts.buf <> 0 || Buffer.length facts.extra_fns <> 0
+     || facts.ctr <> 0 || facts.blk <> 0 || facts.str_ctr <> 0 then
+    invalid_arg "Llvm_ctx.unit_ctx: the prepass context has emitted code";
+  { facts with
+    buf = Buffer.create 4096;
+    preamble = Buffer.create 1024;
+    call_tag_globals = Hashtbl.create 8;
+    ctr = 0; blk = 0; str_ctr = 0;
+    var_slot = Hashtbl.create 32;
+    local_names = Hashtbl.create 32;
+    emitted_wraps = Hashtbl.create 8;
+    static_clos = Hashtbl.create 16;
+    extra_fns = Buffer.create 1024;
+    emitted_eq_fns = Hashtbl.create 16;
+    emitted_dispatch_fns = Hashtbl.create 8;
+    unknown_decls = Hashtbl.create 8;
+    hr_so_slots = Hashtbl.create 16;
+    var_llvm_ty = Hashtbl.create 32;
+    reuse_orphan_boxes = Hashtbl.create 4;
+    let_alias = Hashtbl.create 16;
+    atom_table_defined = false;
+    rec_shape_globals = Hashtbl.create 16;
+    ctor_desc_globals = None;
+    ctor_desc_ids = Hashtbl.create 64;
+    ctor_desc_insts = Hashtbl.create 16;
+    ctor_desc_inst_rows = Buffer.create 256;
+    atom_names = Hashtbl.create 16;
+  }
+
 (* Shared with the inliner; single source of truth in Hot_reload. *)
 let module_of_name = Hot_reload.module_of_name
 

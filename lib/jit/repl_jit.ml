@@ -1490,7 +1490,7 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
   let tir = March_tir.Dce.prune_unreachable tir in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_types = ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types in
-  (* Same entry-point rule as [Llvm_toplevel.emit_module]: a bare `main` or a
+  (* Same entry-point rule as [Llvm_emit.emit_module]: a bare `main` or a
      module-qualified `Mod.main`. *)
   let main_fn =
     match March_tir.Tir_names.entry_main_of_names
@@ -1503,7 +1503,7 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
   match main_fn with
   | None ->
     (* A library module with no entry point: there is nothing to run.  Mirrors
-       BOTH [Llvm_toplevel.emit_module]'s `| None ->` branch (which no-ops into
+       BOTH [Llvm_emit.emit_module]'s `| None ->` branch (which no-ops into
        a stub `@main` returning 0) and, decisively, the tree-walking
        interpreter, which prints nothing and exits 0 for such a file — a --jit
        run must not differ.  Deliberately detected HERE, before any IR

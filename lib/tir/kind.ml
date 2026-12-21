@@ -877,7 +877,7 @@ let llvm_ty_of (t : table) : Tir.ty -> string = fun ty ->
   (* Milestone 3: a small scalar-only single-ctor variant is an LLVM struct
      VALUE — [{ double, double, double }] for [Vec3(Float, Float, Float)] —
      passed and returned in registers, never a cell.  The identified struct
-     type is declared once per module by [Llvm_toplevel.emit_module] from
+     type is declared once per module by [Llvm_emit.emit_module] from
      [unboxed_types]; this mapping, the construction, the destructuring and
      the RC treatment all read the SAME table so they can never disagree. *)
   | Tir.TCon (name, _) when Hashtbl.mem t.k_unboxed name -> unboxed_llvm_name name

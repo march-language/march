@@ -2662,7 +2662,7 @@ let mangle_extern_tbl : (string, string) Hashtbl.t =
    the emitted code references.  A module-level accumulator with an explicit
    reset — rather than a Llvm_ctx field — because [mangle_extern]'s
    [string -> string] signature is frozen by its jit/repl_jit callers.
-   [Llvm_toplevel.emit_module] resets it at the start of each emission, so
+   [Llvm_emit.emit_module] resets it at the start of each emission, so
    multi-module processes (tests, forge) cannot leak symbols across modules.
 
    The declare PREAMBLE must never feed this table: [emit_preamble] declares

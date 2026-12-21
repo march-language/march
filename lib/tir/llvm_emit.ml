@@ -2969,7 +2969,7 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
    moved to [Llvm_tco] (Wave 3 Task 6, chunk 2).  None of these are called
    from this file: [Llvm_toplevel.emit_fn] calls has_self_tail_call (see
    Llvm_tco.has_self_tail_call at its one call site), and
-   [Llvm_toplevel.emit_module] (Wave 3 Task 7, chunk 2) calls
+   the program emitter ([Llvm_prepass] / [Llvm_unit]) calls
    find_mutual_tco_groups / mutual_tco_combined_name / emit_mutual_tco_group
    to decide per-group dispatch — all referenced qualified, no re-export
    needed for these (only is_trivial_dec_chain_returning/is_trivial_dec_chain
@@ -2977,14 +2977,16 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
    guards). *)
 
 (* ── Function/module emitters, REPL fragment emitters ─────────────────────
-   [emit_fn] / [fn_declare_str] / [build_ctor_info] / [emit_module] moved to
-   [Llvm_toplevel] (Wave 3 Task 7, chunk 2); the five REPL/fragment emitters
+   [emit_fn] / [fn_declare_str] / [build_ctor_info] moved to [Llvm_toplevel]
+   (Wave 3 Task 7, chunk 2), and [emit_module]'s body with them until it became
+   [Llvm_prepass] / [Llvm_unit] / [Llvm_shared] (2026-12-21), which
+   [emit_module] below composes; the five REPL/fragment emitters
    ([emit_repl_expr] / [emit_repl_decl] / [emit_repl_fn] /
    [emit_repl_fn_with_closure_slot] / [emit_fns_fragment]) plus
    [repl_slot_info] moved to [Llvm_repl].  Both new modules need
    [emit_expr] (this file's core, immediately above) to descend into
    function/fragment bodies; since this file in turn calls
-   [Llvm_toplevel.emit_module] / [Llvm_repl.emit_repl_*] below (the
+   [Llvm_unit.emit_unit] / [Llvm_repl.emit_repl_*] below (the
    orchestrator's public API), a direct reference the other way would
    cycle — both modules take [~emit_expr] as a labeled callback parameter
    instead (the same de-cycling pattern [Llvm_case]/[Llvm_tco] already
@@ -2998,10 +3000,14 @@ let emit_preamble = Llvm_toplevel.emit_preamble
 let emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
     ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
     ?cap_manifest ?k_table (m : Tir.tir_module) : string =
-  Llvm_toplevel.emit_module ~emit_expr
-    ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
-    ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
-    ?cap_manifest ?k_table m
+  (* One unit today: the prepass, that unit, then what exists once per
+     program (specs/plans/precompiled-stdlib-plan.md, S2). *)
+  let p =
+    Llvm_prepass.prepass
+      ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+      ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+      ?cap_manifest ?k_table m in
+  Llvm_shared.emit_shared p [ Llvm_unit.emit_unit ~emit_expr p m.Tir.tm_fns ]
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {
