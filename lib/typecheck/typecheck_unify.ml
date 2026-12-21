@@ -1252,6 +1252,17 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
         (Printf.sprintf "`%s` expects %d type argument(s) but got %d."
            name.Ast.txt arity (List.length args'));
     TCon (id, args')
+  | Ast.TyCon (name, args) when Typecheck_nominal.ambiguous_ref name <> None ->
+    (* A bare name several stdlib modules declare a variant of, and no
+       enclosing module does: it names none of them. *)
+    let ids = Option.get (Typecheck_nominal.ambiguous_ref name) in
+    List.iter (fun a -> ignore (surface_ty env ~tvars a)) args;
+    Err.error ~code:Err.Code.ambiguous_type env.errors ~span:name.Ast.span
+      (Printf.sprintf "`%s` could be any of %s: they are different types. \
+                       Write the one you mean."
+         name.Ast.txt
+         (String.concat ", " (List.map (Printf.sprintf "`%s`") ids)));
+    TError
   | Ast.TyCon (name, args) when lexical_qualified_type env name.Ast.txt <> None ->
     let q = Option.get (lexical_qualified_type env name.Ast.txt) in
     surface_ty env ~tvars (Ast.TyCon ({ name with Ast.txt = q }, args))

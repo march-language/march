@@ -583,8 +583,8 @@ mod File do
 
   -- Streaming: closed when callback returns OR panics (via try_finally).
 
-  -- Seq wraps a church-encoded fold closure. Single-pass.
-  ptype Seq(a) = Seq(a)
+  -- The streaming readers hand their callback a `Seq.Seq`: a church-encoded
+  -- fold closure, single-pass.
 
   doc """
   Open `path`, pass the callback a single-pass `Seq(String)` of its lines
@@ -612,7 +612,7 @@ mod File do
         _ -> a
         end
       end
-      let seq = Seq(fn(acc, f) -> do_lines(acc, f))
+      let seq = Seq.Seq(fn(acc, f) -> do_lines(acc, f))
       let result = try_finally(
         fn _ -> callback(seq),
         fn _ -> close(h)
@@ -644,7 +644,7 @@ mod File do
         _ -> a
         end
       end
-      let seq = Seq(fn(acc, f) -> do_chunks(acc, f))
+      let seq = Seq.Seq(fn(acc, f) -> do_chunks(acc, f))
       let result = try_finally(
         fn _ -> callback(seq),
         fn _ -> close(h)

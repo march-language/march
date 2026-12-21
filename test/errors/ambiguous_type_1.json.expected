@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/ambiguous_type_1.march","start_line":3,"start_col":18,"end_line":3,"end_col":23,"message":"`Level` could be any of `Compress.Brotli.Level`, `Compress.Gzip.Level`, `Compress.Zstd.Level`, `Logger.Level`: they are different types. Write the one you mean.","code":"ambiguous_type","fix":null,"labels":[],"notes":[],"category":"NAMING"}

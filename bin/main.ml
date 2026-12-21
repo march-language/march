@@ -435,6 +435,14 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
     let errors = March_errors.Errors.create () in
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
+    (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
+       prints its errors (test_compiler's "the stdlib has no type errors"). *)
+    (if Sys.getenv_opt "MARCH_DEBUG_STDLIB_ERRORS" = Some "1" then
+       List.iter (fun (d : March_errors.Errors.diagnostic) ->
+           if d.severity = March_errors.Errors.Error then
+             Printf.eprintf "STDLIBERR %s:%d: %s\n" d.span.March_ast.Ast.file
+               d.span.March_ast.Ast.start_line d.message)
+         (March_errors.Errors.sorted errors));
     (* Encode the four pieces ONCE, up front.  The cold path hands the typechecker
        the DECODED copy of these exact bytes, never [final_env] itself: a live
        env and its type_map share mutable tvar cells, so the user module's

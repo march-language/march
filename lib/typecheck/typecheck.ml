@@ -14829,6 +14829,23 @@ let check_field_call_arities (errors : Err.ctx) =
       | _ -> ())
     (List.rev !field_fn_values)
 
+(** The identities a stdlib env gave its colliding variants: every
+    module-qualified [ci_type] whose short name two or more such types share
+    ([Typecheck_nominal.compute] gives a type an identity only then), with
+    its arity. *)
+let stdlib_identities_of_ctors (ctors : ctor_info list StrMap.t) : (string * int) list =
+  let by_short : (string, (string * int) list) Hashtbl.t = Hashtbl.create 16 in
+  StrMap.iter (fun _ cis ->
+      List.iter (fun (ci : ctor_info) ->
+          if String.contains ci.ci_type '.' && not ci.ci_is_actor_msg then begin
+            let short = Typecheck_nominal.short_of ci.ci_type in
+            let l = Option.value ~default:[] (Hashtbl.find_opt by_short short) in
+            if not (List.mem_assoc ci.ci_type l) then
+              Hashtbl.replace by_short short ((ci.ci_type, List.length ci.ci_params) :: l)
+          end) cis) ctors;
+  Hashtbl.fold (fun _ l acc -> if List.length l >= 2 then l @ acc else acc) by_short []
+  |> List.sort compare
+
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   untyped_reply_handlers := [];
@@ -14873,11 +14890,21 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                 if not (String.contains ci.ci_type '.') then
                   Hashtbl.replace seeded ci.ci_type ()) cis) se.ctors
       | None -> ());
-     fun short ->
-       Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short in
+     (* The seed's own identities: a variant two stdlib modules declare has
+        its module-qualified name as [ci_type] (`Config.Error`).  Its short
+        name is still a base name for a user declaration. *)
+     let stdlib_identities = match seed_env with
+       | Some (se : env) -> stdlib_identities_of_ctors se.ctors
+       | None -> [] in
+     List.iter (fun (id, _) ->
+         Hashtbl.replace seeded (Typecheck_nominal.short_of id) ()) stdlib_identities;
+     (fun short ->
+        Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short),
+     stdlib_identities in
+   let (base, stdlib_identities) = base in
    Hashtbl.reset record_home_defs;
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
-     ~user_only:(seed_env <> None) m);
+     ~user_only:(seed_env <> None) ~stdlib_identities m);
   (* Type-variable letters in messages are assigned on first print from a
      process-wide table.  A cold run typechecks the stdlib first and can
      print one of its variables, so the user's first variable came out `b`
