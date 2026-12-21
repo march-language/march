@@ -167,8 +167,11 @@ changes before merging the harness or collecting baseline numbers.
 
 **M0. A forgepm that current `main` compiles. Hard blocker for M1's forgepm corpus, A3a, C1, E1,
 E2 and every expected figure.** As of `specs/progress/2026-12-04-gc-space-overhead.md`, `main`
-rejected forgepm with errors. forgepm's `forge.lock` now pins toolchain v0.9.0; whether that means
-it compiles is not checked.
+rejected forgepm with errors. **Done 2026-12-21:** forgepm `main` (`e91544d`) was already pinned to
+March `main` `1d98fbb1` (forgepm#103, 2026-12-20), not to v0.9.0. It builds, checks and passes its
+986 tests with March `origin/main` `3d2ea5ac`, dependencies at their locked versions, with no
+forgepm change. conduit fails standalone on its own depot 0.4.1 pin (draft fix: conduit#22); it
+compiles inside forgepm, which resolves depot 0.9.0.
 - Do: build forgepm and its dependencies with a compiler from `main`. If it fails, migrate the
   packages (`forge fix` applies the ocap 8c-2 machine fixes) or file what blocks it.
 - Fallback corpus until it does: depot's `march check`, `examples/topology_app`, and
@@ -630,7 +633,7 @@ also what makes B5 and B7 safe to change.
   after baseline-4). Phase 1: B0–B7. Phase 2: A3 and deferred A3p. Phase 3: D1–D3. Audits: E1, E2, C1. Phases 4–8
   and S4–S7: wave 3, by reference.
 - **Not in the source plans:** B3p, D1, C2, Q1, A6, the back-end differential guard, the size check.
-- **Unverified by the author:** that forgepm compiles on `main` (M0); how a forge task module
+- **Unverified by the author:** how a forge task module
   strips `Forge` (A1, step 1); what `add_hdef` costs (C2); the line anchors the review supplied
   for counters and for regions of `compile`. Each package's first step checks its own.
 
