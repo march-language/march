@@ -182,6 +182,12 @@ per-function numbering forced, three interleaved rounds (the first is warm-up):
 `list_ops` 0.056–0.061 s / 0.062–0.066 s / 0.056–0.066 s, output `333333666666` each. The
 release IR is byte-identical, so the first two are the same program.
 
+**Suites.** `scripts/run-tests.sh` with a private `TMPDIR` and `HOME`, every suite but
+`refinecheck` (nothing here reaches it): all pass except one `test_jit` case, `jit_file 4`, which
+reads `test/native/user_eq_dispatch.march` from `_build` where `run-tests.sh` does not stage it;
+staged by hand it passes. The codegen suite was also run with `MARCH_FN_LOCAL_COUNTERS=1`, so
+its compiled programs were built and executed with per-function numbering.
+
 **Sanitizer: not run.** ASAN cannot start on this machine (the endpoint agent hangs its shadow
 memory set-up) and no Linux image with the toolchain was at hand. What stands in for it: the A/B
 run shows the per-function build executes the same instructions as the release build, renamed.
