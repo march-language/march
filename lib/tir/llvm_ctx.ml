@@ -706,6 +706,13 @@ let type_id_of_name (name : string) : int =
     and therefore the emitted IR, are byte-identical to the pre-consolidation
     inline code. Returns the final `ptr` register. *)
 let emit_tag_scalar ctx ~sh ~tag ~ptr (i64v : string) : string =
+  if ctx.wasm32 then begin
+    (* wasm32: a 32-bit slot word holds 31 bits, so an Int outside
+       [-2^30, 2^30) is boxed ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+    let as_ptr = fresh ctx ptr in
+    emit ctx (Printf.sprintf "%s = call ptr @march_wasm_tag_int(i64 %s)" as_ptr i64v);
+    as_ptr
+  end else
   let shifted = fresh ctx sh in
   (* A PLAIN shl, deliberately not `shl nsw`.  Under lazy normalisation (see
      [emit_wrap_int63]) the i64 being tagged may be an UNNORMALISED
@@ -762,17 +769,19 @@ let emit_wrap_int63 ctx (i64v : string) : string =
   emit ctx (Printf.sprintf "%s = ashr exact i64 %s, 1" r s);
   r
 
-(** Decode a signed immediate from a pointer bit pattern already widened to
-    i64. LLVM zero-extends ptrtoint on wasm32, so shift at pointer width
-    before sign-extending the resulting scalar. *)
-let emit_untag_shift ~wasm32 ~emit ~dst value =
-  if wasm32 then begin
-    let narrow = dst ^ ".narrow" and signed = dst ^ ".signed" in
-    emit (Printf.sprintf "%s = trunc i64 %s to i32" narrow value);
-    emit (Printf.sprintf "%s = ashr i32 %s, 1" signed narrow);
-    emit (Printf.sprintf "%s = sext i32 %s to i64" dst signed)
-  end else
-    emit (Printf.sprintf "%s = ashr i64 %s, 1" dst value)
+(** Decode a signed immediate from a 64-bit tagged word.  A wasm32 slot word
+    does not come here: it may be an Int box, and [emit_wasm32_untag_int]
+    reads it. *)
+let emit_untag_shift ~emit ~dst value =
+  emit (Printf.sprintf "%s = ashr i64 %s, 1" dst value)
+
+(** wasm32: the Int a uniform slot word [ptr_v] stands for (a tagged word,
+    an Int box, or a heap pointer seen through a scalar view, kept verbatim);
+    see [Llvm_builtins.wasm32_int_slot_helpers]. *)
+let emit_wasm32_untag_int ctx ~dst (ptr_v : string) : string =
+  let r = fresh ctx dst in
+  emit ctx (Printf.sprintf "%s = call i64 @march_wasm_untag_int(ptr %s)" r ptr_v);
+  r
 
 (** Emit a CONDITIONAL untag of an i64 value that may be either a tagged
     scalar ([(n << 1) | 1], always odd) or a heap pointer flowing through a
@@ -794,16 +803,16 @@ let emit_untag_shift ~wasm32 ~emit ~dst value =
     call site must pass its historical prefixes to reproduce byte-identical
     IR. Takes the ALREADY-i64 value (a caller converting from [ptr] must
     [ptrtoint] first — see [coerce]'s ("ptr","i64") case, which does exactly
-    that). Pass [wasm32] when the input came from a wasm32 pointer. Returns
+    that). Not for a wasm32 slot word ([emit_wasm32_untag_int]). Returns
     the final i64 register. *)
-let emit_untag_scalar ?(wasm32=false) ctx ~and_pfx ~ashr_pfx ~icmp_pfx ~sel_pfx (i64v : string) : string =
+let emit_untag_scalar ctx ~and_pfx ~ashr_pfx ~icmp_pfx ~sel_pfx (i64v : string) : string =
   let b = fresh ctx and_pfx in
   let s = fresh ctx ashr_pfx in
   let o = fresh ctx icmp_pfx in
   let r = fresh ctx sel_pfx in
   emit ctx (Printf.sprintf "%s = and i64 %s, 1" b i64v);
   emit ctx (Printf.sprintf "%s = icmp ne i64 %s, 0" o b);
-  emit_untag_shift ~wasm32 ~emit:(emit ctx) ~dst:s i64v;
+  emit_untag_shift ~emit:(emit ctx) ~dst:s i64v;
   emit ctx (Printf.sprintf "%s = select i1 %s, i64 %s, i64 %s" r o s i64v);
   r
 
@@ -822,10 +831,11 @@ let emit_untag_scalar ?(wasm32=false) ctx ~and_pfx ~ashr_pfx ~icmp_pfx ~sel_pfx 
     HAZARD H1: pass each call site's historical prefix pair. Returns the
     final i64 register. *)
 let emit_untag_known_scalar ctx ~raw ~unt (ptr_v : string) : string =
+  if ctx.wasm32 then emit_wasm32_untag_int ctx ~dst:unt ptr_v else
   let r = fresh ctx raw in
   emit ctx (Printf.sprintf "%s = ptrtoint ptr %s to i64" r ptr_v);
   let u = fresh ctx unt in
-  emit_untag_shift ~wasm32:ctx.wasm32 ~emit:(emit ctx) ~dst:u r;
+  emit_untag_shift ~emit:(emit ctx) ~dst:u r;
   u
 
 (** The 5 SIMD vector LLVM type strings and their runtime `kind` tags (must
@@ -981,9 +991,10 @@ let coerce ctx from_ty v to_ty =
        depot's heterogeneous schema opts).  Preserving even bits verbatim
        makes tag→untag a lossless roundtrip for ALL bit patterns, so such
        values survive scalar-typed transit unscathed. *)
+    if ctx.wasm32 then emit_wasm32_untag_int ctx ~dst:"cv" v else
     let i = fresh ctx "cv" in
     emit ctx (Printf.sprintf "%s = ptrtoint ptr %s to i64" i v);
-    emit_untag_scalar ~wasm32:ctx.wasm32 ctx ~and_pfx:"cv" ~ashr_pfx:"cv" ~icmp_pfx:"cv" ~sel_pfx:"cv" i
+    emit_untag_scalar ctx ~and_pfx:"cv" ~ashr_pfx:"cv" ~icmp_pfx:"cv" ~sel_pfx:"cv" i
   | ("i64", "ptr") ->
     (* Tag an integer for polymorphic storage: (n << 1) | 1.
        Low bit 1 marks this as an immediate; heap pointers are always even. *)

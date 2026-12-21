@@ -2385,6 +2385,55 @@ let wasm_scheduler_stub_items : preamble_item list = [   (* WASM-only: no-op sch
     Lives here because the preamble below declares the check. *)
 let rc_checks = ref false
 
+(** wasm32 only: an [Int] in a uniform pointer slot (a type-variable field, a
+    niche [Some], an erased fn's argument or result).  A wasm32 pointer is 32
+    bits, so the tagged word [(n << 1) | 1] holds 31 bits.  An Int outside
+    [-2^30, 2^30) is BOXED instead: a 24-byte cell, tag MARCH_INT_BOX_TAG
+    (-14), the Int at byte 16 ([march_box_int] in march_runtime_wasm.c).  Small
+    Ints stay tagged and unboxed.  [march_wasm_tag_int] normalises its input
+    to 63 bits first (the plain-shl tag on 64-bit targets does the same, see
+    [Llvm_ctx.emit_tag_scalar]).  [march_wasm_untag_int] untags an odd word,
+    reads a box's Int, and keeps any other even word (a heap pointer read
+    through a scalar view) verbatim, as [Llvm_ctx.emit_untag_scalar] does.
+
+    Nothing releases a box: the wasm32 runtime frees no memory on a count
+    (its tracing heap reclaims unreachable cells, a box among them, and the
+    default bump allocator reclaims nothing), so a box needs no owner, and it
+    is never written after it is built, so sharing it is safe.  Native
+    targets never see these: their slot holds 63 bits. *)
+let wasm32_int_slot_helpers =
+  "\ndeclare ptr @march_box_int(i64)\n\
+   declare i64 @march_unbox_int_slot(ptr)\n\n\
+   define internal ptr @march_wasm_tag_int(i64 %n) alwaysinline {\n\
+   entry:\n\
+  \  %s0 = shl i64 %n, 1\n\
+  \  %v = ashr exact i64 %s0, 1\n\
+  \  %b = add i64 %v, 1073741824\n\
+  \  %small = icmp ult i64 %b, 2147483648\n\
+  \  br i1 %small, label %tag, label %box\n\
+   tag:\n\
+  \  %t = or i64 %s0, 1\n\
+  \  %p = inttoptr i64 %t to ptr\n\
+  \  ret ptr %p\n\
+   box:\n\
+  \  %bx = call ptr @march_box_int(i64 %v)\n\
+  \  ret ptr %bx\n\
+   }\n\n\
+   define internal i64 @march_wasm_untag_int(ptr %p) alwaysinline {\n\
+   entry:\n\
+  \  %w = ptrtoint ptr %p to i32\n\
+  \  %bit = and i32 %w, 1\n\
+  \  %odd = icmp ne i32 %bit, 0\n\
+  \  br i1 %odd, label %small, label %wide\n\
+   small:\n\
+  \  %s = ashr i32 %w, 1\n\
+  \  %n = sext i32 %s to i64\n\
+  \  ret i64 %n\n\
+   wide:\n\
+  \  %r = call i64 @march_unbox_int_slot(ptr %p)\n\
+  \  ret i64 %r\n\
+   }\n\n"
+
 (** Emit the LLVM preamble (`declare`d externs for every builtin/runtime
     C symbol) to [buf].  Mirrors llvm_emit.ml's former hand-written
     structure exactly: [core_items] on every target; [native_actor_items]
@@ -2419,8 +2468,11 @@ let emit_preamble ~(is_wasm : bool) ~(triple : string) ?(repl = false) (buf : Bu
          @march_tls_reductions = external thread_local global i64\n\
          declare void @march_yield_from_compiled()\n";
     render_items buf native_net_io_items
-  end else
-    render_items buf wasm_scheduler_stub_items
+  end else begin
+    render_items buf wasm_scheduler_stub_items;
+    if String.length triple >= 6 && String.sub triple 0 6 = "wasm32" then
+      Buffer.add_string buf wasm32_int_slot_helpers
+  end
 
 (* ── Consumers, reimplemented from the table ────────────────────────── *)
 

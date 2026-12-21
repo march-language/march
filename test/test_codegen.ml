@@ -21334,16 +21334,30 @@ let test_wasm32_signed_tagged_immediates () =
       fn_body = EAtom (AVar (mk_var "concrete" closure_ty)); fn_kind = FnNormal }
   in
   let m = mk_module [decode; concrete; make_closure] in
-  List.iter (fun (target, shift_ty) ->
+  let lines_with ir needle =
+    String.split_on_char '\n' ir
+    |> List.filter (fun line -> Test_helpers.contains needle line)
+    |> List.length
+  in
+  (* wasm64: a 64-bit slot word, untagged by an i64 shift. *)
+  let ir = Llvm.emit_module ~target:Llvm.Wasm64Wasi m in
+  Alcotest.(check int) "decode and closure trampoline shift at pointer width on wasm64"
+    2 (lines_with ir " = ashr i64 ");
+  (* wasm32: a 32-bit slot word holds a tagged Int or an Int box; both
+     sites read it through the one helper, which sign-extends a tagged word
+     from 32 bits and reads a box's 64-bit Int. *)
+  List.iter (fun target ->
       let ir = Llvm.emit_module ~target m in
-      let shift_lines =
-        String.split_on_char '\n' ir
-        |> List.filter (fun line -> Test_helpers.contains (" = ashr " ^ shift_ty ^ " ") line)
-      in
-      Alcotest.(check int)
-        ("decode and closure trampoline shift at pointer width on " ^ Llvm.target_triple target)
-        2 (List.length shift_lines))
-    [ Llvm.Wasm32Unknown, "i32"; Llvm.Wasm32Wasi, "i32"; Llvm.Wasm64Wasi, "i64" ]
+      let triple = Llvm.target_triple target in
+      Alcotest.(check int) ("decode and closure trampoline read the slot word on " ^ triple)
+        2 (lines_with ir "call i64 @march_wasm_untag_int(ptr ");
+      Alcotest.(check int) ("the untag helper is defined once on " ^ triple)
+        1 (lines_with ir "define internal i64 @march_wasm_untag_int(ptr %p)");
+      Alcotest.(check int) ("the helper shifts a tagged word at pointer width on " ^ triple)
+        1 (lines_with ir " = ashr i32 %w, 1");
+      Alcotest.(check int) ("the closure trampoline tags its result through the box helper on " ^ triple)
+        1 (lines_with ir "call ptr @march_wasm_tag_int(i64 "))
+    [ Llvm.Wasm32Unknown; Llvm.Wasm32Wasi ]
 
 (** A top-level fn used as a first-class value must NOT emit a fresh
     march_alloc(24) per materialization; it must reference one immortal
