@@ -60,7 +60,7 @@ mod ActorStashBecome do
     run_until_idle()
     match Actor.call(s, Report, 5000) do
       Ok(log) -> println("served: " ++ log)
-      Err(e)  -> println("error: " ++ e)
+      Err(e)  -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

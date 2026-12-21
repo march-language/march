@@ -318,6 +318,14 @@ let march_files_under p =
    collect and apply until a pass applies nothing, at most [max_passes]. *)
 let max_passes = 5
 
+(* The codes whose fixes can uncover another fix in a project (see [run]):
+   the steps of the untyped-call migration
+   (specs/progress/2026-12-18-actor-call-untyped-deprecation.md).  A
+   [deprecated] warning carries a fix only for an untyped call whose handler
+   is typed. *)
+let chaining_codes =
+  [ "call_not_a_request"; "reply_untyped_rename"; "reply_param_unannotated"; "deprecated" ]
+
 let run_paths ?(dry_run = false) ?(only = []) (paths : string list) =
   (* One name per file: a symlink beside its target (test/two_node's
      node_b.march -> node_a.march) would get every fix twice. *)
@@ -391,25 +399,41 @@ let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
     if all_files = [] then Error (Printf.sprintf "no .march files found in %s" lib_dir)
     else begin
       let lib_path_env = Cmd_build.lib_path_env proj in
-      let items =
-        if contracts then
-          collect_all_fixes ~contracts ~opt_in:only
-            ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
-        else
-          collect_project_fixes ~opt_in:only ~lib_path_env
-            ~library:(proj.Project.project_type = Project.Lib)
-            (project_entry_first proj all_files) in
-      let items =
-        if only = [] then items
-        else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in
       let root = proj.Project.root in
+      (* A fix can uncover the next one: the untyped-call migration is a
+         chain (old code renamed to the untyped form, the handler typed, its
+         calls in other files typed, then the callers' use of the error as
+         text).  So when a pass applied a fix of one of those kinds
+         ([chaining_codes]), collect and apply again, until a pass applies
+         nothing, at most [max_passes].  Any other pass is the last: fixing a
+         project stays one compiler run unless a fix can lead to another
+         (test_fix_project_one_compiler_run).  The contracts run is one pass:
+         it compiles. *)
+      let rec go pass files_acc fixes_acc =
+        let items =
+          if contracts then
+            collect_all_fixes ~contracts ~opt_in:only
+              ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
+          else
+            collect_project_fixes ~opt_in:only ~lib_path_env
+              ~library:(proj.Project.project_type = Project.Lib)
+              (project_entry_first proj all_files) in
+        let items =
+          if only = [] then items
+          else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in
         let owned = List.filter (fun fi ->
           let abs      = try Unix.realpath fi.fi_file with _ -> fi.fi_file in
           let abs_root = try Unix.realpath root       with _ -> root in
           let n = String.length abs_root in
           String.length abs >= n && String.sub abs 0 n = abs_root
         ) items in
-        let (total_files, total_fixes) = apply_items owned dry_run in
+        let (nf, nx) = apply_items owned dry_run in
+        let files_acc = files_acc + nf and fixes_acc = fixes_acc + nx in
+        let chains = List.exists (fun fi -> List.mem (base_code fi.fi_code) chaining_codes) owned in
+        if nx = 0 || not chains || dry_run || contracts || pass >= max_passes
+        then (files_acc, fixes_acc)
+        else go (pass + 1) files_acc fixes_acc in
+        let (total_files, total_fixes) = go 1 0 0 in
         let total_files = ref total_files and total_fixes = ref total_fixes in
         if !total_fixes = 0 then
           Ok (if contracts then "no allocation contracts to add"

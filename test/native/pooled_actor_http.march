@@ -56,7 +56,7 @@ mod PooledActorHttp do
   pfn checkout(pool) do
     let t = Authority.must(Task.async(fn () ->
       match actor_call(pool, Checkout, 5000) do
-      Err(e) -> Err("pool actor: " ++ e)
+      Err(e) -> Err("pool actor: " ++ Actor.CallFailure.to_string(e))
       Ok(maybe) ->
         match maybe do
         None    -> Err("no connection available")

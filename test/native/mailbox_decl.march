@@ -34,7 +34,7 @@ mod MailboxDecl do
     println("some dropped: " ++ bool_to_string(dropped > 0))
     match Actor.call(pid, GetN, 10000) do
       Ok(n)  -> println("processed <= sent: " ++ bool_to_string(n <= 5000))
-      Err(e) -> println("err: " ++ e)
+      Err(e) -> println("err: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

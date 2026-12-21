@@ -1,0 +1,22 @@
+mod Main do
+  needs IO.Console
+
+  actor Worker do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Ask(reply_to : Reply(Int)) do
+      Actor.abandon(reply_to, "busy")
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Worker)
+    match Actor.call(pid, Ask, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err("actor not alive") -> println("dead")
+      Err(_) -> println("other")
+    end
+  end
+end

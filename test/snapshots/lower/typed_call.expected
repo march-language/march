@@ -1,12 +1,27 @@
--- types (7) --
+-- types (8) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 type Actor.InspectError = InspectTimeout | InspectDead | InspectSelf | InspectFailed(String)
+type Actor.CallFailure = CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound
 record Counter_State { count : Int }
 type Counter_Msg = Raise(Actor.Reply(Int), Int)
 record Counter_Actor { $d_dispatch : Ptr(Unit), $e_alive : Bool, count : Int }
--- fns (92) --
+-- fns (93) --
+## Actor.CallFailure.to_string
+fn Actor.CallFailure.to_string(e : CallFailure) : String =
+  case e of
+  CallTimeout() -> "no reply (timeout or unhandled Call)"
+  Abandoned($f2) -> let r : '_ = $f2 in
+let $t1 : '_ = ==(r, "") in
+case $t1 of
+  True() -> "abandoned"
+  _ -> ++("abandoned: ", r)
+  ActorDied() -> "actor died"
+  NotAlive() -> "actor not alive"
+  ActorNotFound() -> "actor not found"
+  _ -> panic("non-exhaustive pattern match")
+
 ## Actor.abandon
 fn Actor.abandon(reply_to : Actor.Reply('a), reason : String) : Unit =
   actor_abandon(reply_to, reason)
@@ -17,7 +32,7 @@ fn Actor.ack(reply_to : Actor.Reply(Unit)) : Unit =
 actor_reply(reply_to, $t1)
 
 ## Actor.call
-fn Actor.call(pid : '_, msg : 'm, timeout_ms : Int) : Result('a, String) =
+fn Actor.call(pid : '_, msg : 'm, timeout_ms : Int) : Result('a, CallFailure) =
   actor_call(pid, msg, timeout_ms)
 
 ## Actor.call_untyped

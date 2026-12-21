@@ -44,7 +44,7 @@ mod Main do
     println("stop: " ++ bool_to_string(Actor.stop(w, 2000)))
     match Actor.call(log, Read, 2000) do
     Ok(ls) -> println("log lines: " ++ int_to_string(List.length(ls)))
-    Err(e) -> println("log error: " ++ e)
+    Err(e) -> println("log error: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

@@ -3,31 +3,29 @@
 mod Main do
   needs IO.Console, IO.FileRead, IO.Spawn
 
-  type AReq = AReq
-
   actor W do
     state { s : String }
     init  { s: "app" }
-    on Get(reply_to) do
+    on Get(reply_to : Reply(String)) do
       let v = match Authority.check("IO.FileRead", "/etc/hosts") do
         Ok(_) -> "allowed"
         Err(_) -> "refused"
         end
-      Actor.reply_untyped(reply_to, "app W handler=" ++ v)
+      Actor.reply(reply_to, "app W handler=" ++ v)
       state
     end
   end
 
   fn main() do
     let w = spawn(W)
-    match Actor.call_untyped(w, AReq, 5000) do
+    match Actor.call(w, W.Get, 5000) do
     Ok(s) -> println(s)
-    Err(e) -> println("call failed " ++ e)
+    Err(e) -> println("call failed " ++ Actor.CallFailure.to_string(e))
     end
     let w2 = spawn(Lifecycle.W)
-    match Actor.call_untyped(w2, Lifecycle.GetReq, 5000) do
+    match Actor.call(w2, Lifecycle.Get, 5000) do
     Ok(s) -> println("package W: " ++ s)
-    Err(e) -> println("call failed " ++ e)
+    Err(e) -> println("call failed " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

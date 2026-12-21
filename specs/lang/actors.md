@@ -458,11 +458,11 @@ mod Main do
     let pid = spawn(Counter)
     match Actor.call(pid, Bump(5), 1000) do
       Ok(n)  -> println("count = " ++ int_to_string(n))
-      Err(e) -> println("error: " ++ e)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
     match Actor.call(pid, Total, 1000) do
       Ok(n)  -> println("count = " ++ int_to_string(n))
-      Err(e) -> println("error: " ++ e)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end
@@ -472,14 +472,23 @@ This prints `count = 5` twice, on both backends. The call names the handler's ow
 constructor with the channel left out (`Bump(5)` for `on Bump(reply_to, n)`, `Total` for
 `on Total(reply_to)`): the runtime supplies the channel, the payload arrives as written,
 and the call routes by constructor, so handler order does not matter.
-`Actor.call` returns `Result(T, String)`: `Ok(value)`, or `Err(reason)` when no
-answer comes (below), or none comes before `timeout_ms` (a value `<= 0` waits
-indefinitely).
+`Actor.call` returns `Result(T, Actor.CallFailure)`: `Ok(value)`, or `Err(why)` when no
+answer comes (below), or none comes before `timeout_ms` (`Err(Actor.CallTimeout)`; a value
+`<= 0` waits indefinitely). `CallFailure` is a variant:
+
+```march
+type CallFailure = CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound
+```
+
+`Actor.CallFailure.to_string(e)` gives its text (`"actor died"`, `"abandoned: busy"`,
+...), and it has a `Show`, so `println(e)` and `"${e}"` print that text. Its constructors
+need no qualifier: no other stdlib type declares them.
 
 The typechecker checks both ends:
 
 - **The reply's type.** `Actor.reply(reply_to, "five")` in `Total` is a type error, and so
-  is using the result of `Actor.call(pid, Total, t)` as anything but a `Result(Int, String)`.
+  is using the result of `Actor.call(pid, Total, t)` as anything but a
+  `Result(Int, Actor.CallFailure)`.
 - **The request.** A call constructor is only a request (`Request(Counter_Msg, Int)`),
   not a message: `send(pid, Total)` is rejected (`call_sent_as_cast`), and so is a plain
   message given to `Actor.call` (`call_not_a_request`).
@@ -494,7 +503,7 @@ message to another actor, whose handler declares the parameter `Reply(T)` and an
 in its place. The channel cannot go anywhere else: a list, tuple, closure, a field of
 a named type, or a call's payload is rejected (`reply_misplaced`), because the runtime
 could not then tell who holds it. A held channel follows its holder: if the actor
-holding it dies, the caller's `Actor.call` returns `Err("actor died")` at once.
+holding it dies, the caller's `Actor.call` returns `Err(Actor.ActorDied)` at once.
 
 ```march
 actor Gate do
@@ -561,10 +570,24 @@ so a caller learns why it will get no reply instead of waiting out its timeout:
 
 | `Actor.call` returns | When | Backends |
 |---|---|---|
-| `Err("abandoned: <reason>")` | the handler called `Actor.abandon(reply_to, reason)` | both |
-| `Err("actor died")` | the actor holding the reply channel died first: killed or crashed in the handler, before it reached the call, with the channel kept in its state, or after the channel was passed to it | both (a passed channel: compiled) |
-| `Err("abandoned")` | the handler returned without replying, or the request was dropped by a full mailbox | compiled (the interpreter times out) |
-| `Err("actor not alive")` / `Err("actor not found")` | the target was dead or unknown when the call was made | both |
+| `Err(Abandoned(reason))` | the handler called `Actor.abandon(reply_to, reason)` | both |
+| `Err(ActorDied)` | the actor holding the reply channel died first: killed or crashed in the handler, before it reached the call, with the channel kept in its state, or after the channel was passed to it | both (a passed channel: compiled) |
+| `Err(Abandoned(""))` | the handler returned without replying, or the request was dropped by a full mailbox | compiled (the interpreter times out) |
+| `Err(NotAlive)` / `Err(ActorNotFound)` | the target was dead or unknown when the call was made | both |
+| `Err(CallTimeout)` | no answer within `timeout_ms` (a later reply is discarded) | both |
+
+```march
+match Actor.call(pid, Total, 1000) do
+  Ok(n) -> n
+  Err(CallTimeout) -> -1                  -- busy: try again later
+  Err(Abandoned(why)) -> -2               -- declined, with a reason
+  Err(_) -> -3                            -- the actor is gone
+end
+```
+
+Code written when the error was a `String` (matching `Err("actor died")`, or using the
+error as text) gets `call_failure_string`, whose fix writes the constructor or
+`Actor.CallFailure.to_string(e)`; `forge fix` applies them all.
 
 A reply after the caller timed out is dropped. `Actor.abandon` declines a call with a
 reason the caller sees:
@@ -600,13 +623,35 @@ Before typed calls, a call sent a zero-argument *sentinel* value, whose construc
 index picked the handler by position, and the handler's `reply_to` had no type. That
 form is still available as `Actor.call_untyped(pid, sentinel, timeout_ms)` and
 `Actor.reply_untyped(reply_to, value)`, with its old limits: the call handler takes
-only the channel, it must sit at the sentinel's index among the handlers, and nothing
-checks the reply's type. `forge fix` moves code written against the old names: a
-sentinel given to `Actor.call` is a compile error whose fix renames the call to
-`Actor.call_untyped`, and a handler whose `reply_to` has no annotation gets
-`reply_untyped_rename`, whose fix renames its replies. To move to the typed form
-instead, annotate the handler's channel (`reply_to : Reply(Int)`), call it with its own
-constructor, and delete the sentinel type.
+only the channel, it must sit at the sentinel's index among the handlers, nothing
+checks the reply's type, and a failed call's error is a `String`. It is
+**deprecated**: every use of `Actor.call_untyped`, `Actor.reply_untyped` and their
+builtins `actor_call_untyped` / `actor_reply_untyped` is a `deprecated` warning, and
+the form will be removed in the release after the deprecation.
+
+`forge fix` moves such code to the typed form where it can, in one run:
+
+- A handler whose un-annotated `reply_to` is answered with `Actor.reply_untyped` gets
+  [`reply_param_unannotated`]({{ site.baseurl }}/docs/errors/reply_param_unannotated/). Its fix annotates
+  the channel `Reply(T)`, with `T` the type of the values it answers, renames its
+  replies to `Actor.reply`, and rewrites its calls in the same file to
+  `Actor.call(pid, Handler, timeout_ms)`.
+- A call `Actor.call_untyped(pid, Sentinel, t)` whose handler is typed gets the same
+  rewrite on its `deprecated` warning, and a caller that used the error as text then
+  gets [`call_failure_string`]({{ site.baseurl }}/docs/errors/call_failure_string/).
+
+A handler stays untyped, with the warning saying why, when `T` cannot be inferred (it
+answers with values of different types, or of a type not known there), when it does not
+answer exactly once on every path (a `Reply(T)` is linear), or when it keeps the channel
+with `actor_reply_retain`. A rewrite that would break the program elsewhere is left
+alone too: a helper that takes the results of a typed call and of an untyped one would
+be handed two error types. Annotate those by hand. The sentinel type is unused once its
+calls are typed; nothing warns about an unused type, so delete it by hand.
+
+Code written before typed calls (a sentinel given to `Actor.call`, a handler whose
+un-annotated `reply_to` is answered with `Actor.reply`) is first renamed to the untyped
+form, by the fixes of `call_not_a_request` and `reply_untyped_rename`; the same
+`forge fix` run then moves it on as above.
 
 ### Request-reply by reply address
 
@@ -1372,11 +1417,11 @@ diverge or crash compiled (see [Interpreted vs compiled](#interpreted-vs-compile
 | `task_poll(t)` | `→ Option(Result(a, String))` | both (the interpreter's tasks finish at spawn, so it never answers `None`) | Non-blocking await: `None` while the task runs, else `Some` of what `task_await` answers (use `Task.poll` instead); see [Checking a task without waiting](#checking-a-task-without-waiting) |
 | `Actor.set_queue_limit(pid, limit, policy)` | `→ ()` | both (policy `3` is compiled-only; interpreted treats it as unbounded) | Bound an actor's mailbox; see [Mailbox Limits and Backpressure](#mailbox-limits-and-backpressure) |
 | `Actor.send_after(pid, msg, delay_ms)` | `→ TimerRef` | both | Schedule `msg` for delivery to `pid` after `delay_ms`. Built on the same timer heap that backs `Actor.call`'s timeout and supervisor restart backoff. A pending timer does not keep `run_until_idle()` waiting. |
-| `Actor.call(pid, Ctor(args), timeout_ms)` | `→ Result(a, String)` | both | Call the handler `on Ctor(reply_to : Reply(a), args…)` and wait for its answer; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
+| `Actor.call(pid, Ctor(args), timeout_ms)` | `→ Result(a, Actor.CallFailure)` | both | Call the handler `on Ctor(reply_to : Reply(a), args…)` and wait for its answer; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
 | `Actor.reply(reply_to, value)` | `→ ()` | both | Answer a call: `reply_to : Reply(a)`, `value : a` |
 | `Actor.ack(reply_to)` | `→ ()` | both | Answer a `Reply(Unit)` |
-| `Actor.abandon(reply_to, reason)` | `→ ()` | both | Decline a call: the caller's `Actor.call` returns `Err("abandoned: " ++ reason)` at once; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
-| `Actor.call_untyped(pid, sentinel, timeout_ms)` / `Actor.reply_untyped(reply_to, value)` | `→ Result(c, String)` / `→ ()` | both | The untyped call form, routed by the sentinel's position; see [Older code](#older-code-actorcall_untyped) |
+| `Actor.abandon(reply_to, reason)` | `→ ()` | both | Decline a call: the caller's `Actor.call` returns `Err(Actor.Abandoned(reason))` at once; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
+| `Actor.call_untyped(pid, sentinel, timeout_ms)` / `Actor.reply_untyped(reply_to, value)` | `→ Result(c, String)` / `→ ()` | both | Deprecated. The untyped call form, routed by the sentinel's position; see [Older code](#older-code-actorcall_untyped) |
 | `Actor.cancel_timer(ref)` | `→ ()` | both | Cancel a pending `send_after` timer. Safe to call at any time, including after the timer already fired or was already cancelled (both are no-ops). |
 
 ---

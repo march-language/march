@@ -75,7 +75,7 @@ mod Main do
         check(q, 1, k)
         check(q, 2, k)
         check(q, 3, k)
-      Err(e) -> Authority.ignore(println("err: " ++ e))
+      Err(e) -> Authority.ignore(println("err: " ++ Actor.CallFailure.to_string(e)))
     end
   end
 end

@@ -51,6 +51,7 @@ let cap_result_discarded = "cap_result_discarded"
 let cap_result_unhandled = "cap_result_unhandled"
 let cap_scope_violation = "cap_scope_violation"
 let cap_unchecked = "cap_unchecked"
+let call_failure_string = "call_failure_string"
 let call_not_a_request = "call_not_a_request"
 let call_sent_as_cast = "call_sent_as_cast"
 let callback_arity_mismatch = "callback_arity_mismatch"
@@ -190,6 +191,7 @@ let reflect_conflict = "reflect_conflict"
 let reflect_inconsistent = "reflect_inconsistent"
 let remote_actor_unroutable = "remote_actor_unroutable"
 let reply_misplaced = "reply_misplaced"
+let reply_param_unannotated = "reply_param_unannotated"
 let reply_untyped_rename = "reply_untyped_rename"
 let reserved_type_name = "reserved_type_name"
 let return_refinement_violated = "return_refinement_violated"
@@ -302,6 +304,7 @@ let all = [
   cap_result_unhandled;
   cap_scope_violation;
   cap_unchecked;
+  call_failure_string;
   call_not_a_request;
   call_sent_as_cast;
   callback_arity_mismatch;
@@ -443,6 +446,7 @@ let all = [
   reflect_inconsistent;
   remote_actor_unroutable;
   reply_misplaced;
+  reply_param_unannotated;
   reply_untyped_rename;
   reserved_type_name;
   return_refinement_violated;
@@ -587,8 +591,8 @@ let category_table : (string * string list) list = [
     linear_never_used; linear_unconsumed_early_return; linear_used_twice;
     portable_capture; trusted_linear_invalid; trusted_linear_reserved ];
   "ACTOR", [
-    actor_handler_state_type; actor_init_arity; call_not_a_request;
-    call_sent_as_cast; codec_missing; reply_misplaced; reply_untyped_rename;
+    actor_handler_state_type; actor_init_arity; call_failure_string; call_not_a_request;
+    call_sent_as_cast; codec_missing; reply_misplaced; reply_param_unannotated; reply_untyped_rename;
     duplicate_actor; duplicate_handler; island_missing_fn; migrate_msg_shape; migrate_clause_invalid;
     migrate_rename_suggested;
     handle_not_sendable; pid_serialize; remote_actor_unroutable; send_wrong_actor;

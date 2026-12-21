@@ -20,7 +20,8 @@ the linearity error. Where the handler still checks, it is a hint.
 
 Its fix renames each `Actor.reply` on that parameter to `Actor.reply_untyped`, and
 `forge fix` applies it, so code written before calls were typed migrates in one run
-with no hand edits.
+with no hand edits. The untyped form is deprecated, so the same run then moves the
+handler on to the typed form where it can (see `reply_param_unannotated`).
 
 ## A program that triggers it
 

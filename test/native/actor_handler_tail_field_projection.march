@@ -35,7 +35,7 @@ mod ActorHandlerTailFieldProjection do
     match r do
       Ok(Some(s)) -> s
       Ok(None) -> "none"
-      Err(e) -> "err:" ++ e
+      Err(e) -> "err:" ++ Actor.CallFailure.to_string(e)
     end
   end
 

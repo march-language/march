@@ -15,5 +15,15 @@ exit: 1
     run `march --explain reply_untyped_rename`
 
 
+-- WARNING: PROGRAM -- errors/reply_untyped_rename_4.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+22 |     match Actor.call_untyped(pid, CountReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
 
 after fix: exit 0

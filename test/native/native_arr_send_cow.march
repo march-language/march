@@ -29,7 +29,7 @@ mod Main do
     run_until_idle()
     match Actor.call(s, GetSeen, 5000) do
       Ok(n)  -> println("actor saw " ++ int_to_string(n))
-      Err(e) -> println("error: " ++ e)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
     println("original still sums to " ++ int_to_string(NativeArray.sum_int(xs)))
   end

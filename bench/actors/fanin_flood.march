@@ -51,7 +51,7 @@ mod FaninFlood do
     run_until_idle()
     match Actor.call(pid, GetSeen, 30000) do
       Ok(n)  -> println("delivered " ++ int_to_string(n))
-      Err(e) -> println("call failed: " ++ e)
+      Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

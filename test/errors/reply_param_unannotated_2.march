@@ -1,0 +1,28 @@
+-- The handler answers with values of two types: no `T` to annotate it with.
+mod Main do
+  needs IO.Console
+
+  type PeekReq = PeekReq
+
+  actor Box do
+    state { n : Int }
+    init  { n: 5 }
+
+    on Peek(reply_to) do
+      if state.n > 3 do
+        Actor.reply_untyped(reply_to, state.n)
+      else
+        Actor.reply_untyped(reply_to, "none")
+      end
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Box)
+    match Actor.call_untyped(pid, PeekReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

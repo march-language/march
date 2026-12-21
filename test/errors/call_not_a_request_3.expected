@@ -1,4 +1,32 @@
 exit: 1
+-- WARNING: ACTOR ----- errors/call_not_a_request_3.march
+
+`reply_to` has no type, so `Add` is an untyped call handler, a deprecated form: annotate it `Reply(Int)` and answer with `Actor.reply`. [reply_param_unannotated]
+
+13 |     on Add(reply_to, n : Int) do
+                ^^^^^^^^
+
+
+    possible fix (a guess: check it before applying it):
+
+13 -     on Add(reply_to, n : Int) do
+13 +     on Add(reply_to : Reply(Int), n : Int) do
+14 -       Actor.reply_untyped(reply_to, n)
+14 +       Actor.reply(reply_to, n)
+
+    run `march --explain reply_param_unannotated`
+
+
+-- WARNING: PROGRAM --- errors/call_not_a_request_3.march
+
+`Actor.reply_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can. [deprecated]
+
+14 |       Actor.reply_untyped(reply_to, n)
+           ^^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
 -- ACTOR -------------- errors/call_not_a_request_3.march
 
 This is the untyped call form, a plain value as the message. It is now `Actor.call_untyped`; `Actor.call` takes a call handler's constructor. [call_not_a_request]

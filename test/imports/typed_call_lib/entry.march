@@ -5,10 +5,10 @@
 mod Entry do
   needs IO.Console
 
-  fn show(r : Result(Int, String)) : String do
+  fn show(r : Result(Int, Actor.CallFailure)) : String do
     match r do
       Ok(n) -> "ok " ++ int_to_string(n)
-      Err(e) -> "err " ++ e
+      Err(e) -> "err " ++ Actor.CallFailure.to_string(e)
     end
   end
 
@@ -18,7 +18,7 @@ mod Entry do
     println(show(Actor.call(pid, Store.Bump(2), 1000)))
     match Actor.call(pid, Store.Name, 1000) do
       Ok(s) -> println("name " ++ s)
-      Err(e) -> println("err " ++ e)
+      Err(e) -> println("err " ++ Actor.CallFailure.to_string(e))
     end
     println(show(Actor.call(pid, Store.Refuse, 1000)))
   end
