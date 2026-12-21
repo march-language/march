@@ -292,17 +292,28 @@ mod Yaml do
 
   -- ── Collect to end of line ────────────────────────────────────────────────
 
-  -- Scan forward to the first '\n', '#', or end of input. Returns (index,
+  -- Does a comment start at byte `i` of a token that began at `start`? A `#`
+  -- opens one only after white space: `a#b` is text.
+  pfn comment_at(s, i, start) do
+    if string_byte_at(s, i) != 35 do false
+    else if i <= start do true
+    else
+      let p = string_byte_at(s, i - 1)
+      p == 32 || p == 9
+    end end
+  end
+
+  -- Scan forward to the first '\n', comment, or end of input. Returns (index,
   -- stop_code): 0 = end of input, 1 = newline (not yet consumed), 2 = '#'
   -- (not yet consumed).
-  pfn eol_scan_go(s, i) do
+  pfn eol_scan_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do (i, 0)
     else
       match c do
       10 -> (i, 1)
-      35 -> (i, 2)
-      _  -> eol_scan_go(s, i + 1)
+      35 -> if comment_at(s, i, start) do (i, 2) else eol_scan_go(s, i + 1, start) end
+      _  -> eol_scan_go(s, i + 1, start)
       end
     end
   end
@@ -310,7 +321,7 @@ mod Yaml do
   pfn collect_to_eol(st) do
     match st do
     (s, i, _, _) ->
-      match eol_scan_go(s, i) do
+      match eol_scan_go(s, i, i) do
       (j, code) ->
         let tok = string_trim(string_slice(s, i, j - i))
         let st_j = reposition(st, j)
@@ -767,21 +778,6 @@ mod Yaml do
     if c == 124 || c == 62 do block_header_go(s, 1, 0, 0) else None end
   end
 
-  -- Shape of a token that is meant as a header: `|` or `>` followed only by
-  -- indicator characters. Such a token that is not a valid header is an
-  -- error; anything else starting with `|` or `>` stays a plain scalar.
-  pfn header_like_go(s, i) do
-    let c = string_byte_at(s, i)
-    if c < 0 do true
-    else if c == 43 || c == 45 || (c >= 48 && c <= 57) do header_like_go(s, i + 1)
-    else false end end
-  end
-
-  pfn header_like(s) do
-    let c = string_byte_at(s, 0)
-    (c == 124 || c == 62) && header_like_go(s, 1)
-  end
-
   -- Index of the line break ending the line at `i`, or the end of input.
   pfn bs_line_end(s, i) do
     let c = string_byte_at(s, i)
@@ -921,7 +917,13 @@ mod Yaml do
           let m = if found >= 0 do found
                   else if widest > parent do widest else parent + 1 end end
           match bs_lines(s, i, m, Nil) do
-          (rev, j) -> Ok((YStr(bs_value(rev, literal, chomp)), reposition(st, j)))
+          (rev, j) ->
+            -- The line that ended the scalar is indented by less than `m`
+            -- spaces; a tab there is indentation, which YAML forbids.
+            let t = j + bs_spaces(s, j, 0)
+            if string_byte_at(s, t) == 9 do
+              err_at(st, t, "a tab cannot be used as indentation")
+            else Ok((YStr(bs_value(rev, literal, chomp)), reposition(st, j))) end
           end
         end
       end
@@ -935,7 +937,10 @@ mod Yaml do
     match block_header(s) do
     Some(h) -> block_scalar(h, st2, parent)
     None ->
-      if header_like(s) do err(st, "invalid block scalar header")
+      -- `|` and `>` cannot start a plain scalar, so this was meant as a
+      -- header and has something after its indicators.
+      let c = string_byte_at(s, 0)
+      if c == 124 || c == 62 do err(st, "invalid block scalar header")
       else Ok((coerce_scalar(s), st2)) end
     end
   end
@@ -944,8 +949,8 @@ mod Yaml do
 
   -- Scan a bare block-mapping key: stops at a ':' that is followed by
   -- whitespace/newline/end-of-input (a bare ':' not so followed is just part
-  -- of the key text), or at a raw '\n' or '#'.
-  pfn collect_key_go(s, i) do
+  -- of the key text), or at a raw '\n' or a comment.
+  pfn collect_key_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do i
     else
@@ -953,11 +958,11 @@ mod Yaml do
       58 ->
         let n = string_byte_at(s, i + 1)
         if n == 32 || n == 9 || n == 10 || n == 13 || n < 0 do i
-        else collect_key_go(s, i + 1)
+        else collect_key_go(s, i + 1, start)
         end
       10 -> i
-      35 -> i
-      _  -> collect_key_go(s, i + 1)
+      35 -> if comment_at(s, i, start) do i else collect_key_go(s, i + 1, start) end
+      _  -> collect_key_go(s, i + 1, start)
       end
     end
   end
@@ -965,14 +970,14 @@ mod Yaml do
   pfn collect_key(st) do
     match st do
     (s, i, _, _) ->
-      let j = collect_key_go(s, i)
+      let j = collect_key_go(s, i, i)
       (string_trim(string_slice(s, i, j - i)), reposition(st, j))
     end
   end
 
   -- ── Peek ahead for "key: " pattern ───────────────────────────────────────
 
-  pfn peek_key_colon_go(s, i) do
+  pfn peek_key_colon_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do false
     else
@@ -980,8 +985,10 @@ mod Yaml do
       10 -> false
       58 ->
         let n = string_byte_at(s, i + 1)
-        n == 32 || n == 9 || n == 10 || n == 13 || n < 0
-      _ -> peek_key_colon_go(s, i + 1)
+        if n == 32 || n == 9 || n == 10 || n == 13 || n < 0 do true
+        else peek_key_colon_go(s, i + 1, start) end
+      35 -> if comment_at(s, i, start) do false else peek_key_colon_go(s, i + 1, start) end
+      _ -> peek_key_colon_go(s, i + 1, start)
       end
     end
   end
@@ -1030,7 +1037,7 @@ mod Yaml do
     (s, i, _, _) ->
       let q = string_byte_at(s, i)
       if q == 34 || q == 39 do quoted_key_colon_at(s, i)
-      else peek_key_colon_go(s, i) end
+      else peek_key_colon_go(s, i, i) end
     end
   end
 
@@ -1089,6 +1096,7 @@ mod Yaml do
           Ok((key, st2, quoted)) ->
             if key == "" && not(quoted) do
               block_map(skip_to_eol(st2), map_col, acc, stack, d)
+            else if cur_byte(st2) != 58 do err(st2, "expected ':' after key")
             else
               -- Consume ':'
               let st3 = advance(st2)
@@ -1115,7 +1123,7 @@ mod Yaml do
                   end
                 end
               end
-            end
+            end end
           end
         end
       end

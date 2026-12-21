@@ -100,6 +100,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
+  everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
+  `a#b` work too.
+- **`Yaml.parse` reports broken block scalars where they break.** A tab in the indentation of a
+  `|` or `>` body, and anything but a comment after the header (`|1 2`, `>#c`, `>= 3`), are
+  errors at that place; some were accepted, others failed lines later. A line without a colon
+  inside a mapping is an error instead of a key that takes the next line as its value.
+
 - **`Toml.parse` rejects a table or array that is defined twice.** `[t]` a second time (also
   inside one `[[array]]` element), a `[a.b]` or `[[a]]` header into a value written after `=`,
   and a dotted key into a table that has its own header were accepted and merged; TOML forbids
