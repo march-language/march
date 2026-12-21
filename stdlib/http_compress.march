@@ -1,0 +1,164 @@
+-- HttpCompress: compressing HTTP responses for clients that accept it.
+--
+-- `wrap(plug)` runs a plug (a router, or a whole pipeline) and compresses the
+-- response it sends; `response(conn)` compresses an already-sent response.
+-- The encoding is the best one the client's Accept-Encoding allows, by
+-- `Compress.best_encoding` (zstd, then brotli, then gzip). Compressing is
+-- skipped for a response that is not 2xx (or is 204 or 206), already has a
+-- Content-Encoding, has a content type that does not compress (images,
+-- fonts, archives), or a body under 256 bytes.
+--
+-- A compressible response gets `Vary: Accept-Encoding` whether or not this
+-- client's copy was compressed, so a cache keeps the copies apart, and a
+-- strong ETag on a compressed copy is made weak (`W/"…"`), since its bytes
+-- differ from the uncompressed copy's.
+--
+-- A program that compiles this module links zlib, libzstd and brotli; a
+-- build host without one is a compile error naming the package to install.
+--
+-- Compress a JSON response for a client that accepts gzip.
+--
+-- ```march native
+-- mod ExampleHttpCompress do
+--   needs IO
+--
+--   fn main() do
+--     let body = String.repeat("{\"id\":1,\"name\":\"march\"}", 40)
+--     let handler = fn conn -> HttpServer.json(conn, 200, body)
+--     let request = HttpServer.test_conn(:get, "/items", [Header("accept-encoding", "gzip")], "")
+--     let compressing = HttpCompress.wrap(handler)
+--     let response = compressing(request)
+--     println(Option.unwrap_or(HttpServer.get_resp_header(response, "content-encoding"), "identity"))
+--     println(Option.unwrap_or(HttpServer.get_resp_header(response, "vary"), ""))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- gzip
+-- accept-encoding
+-- ```
+
+mod HttpCompress do
+
+  -- Bodies shorter than this many bytes are sent as they are.
+  let min_bytes = 256
+
+  doc """
+  A plug that runs `plug` and then compresses the response it sent, with
+  `response`. Wrap the router, or a whole pipeline:
+
+  ## Examples
+
+      HttpServer.new(8080)
+      |> HttpServer.plug(HttpCompress.wrap(router))
+      |> HttpServer.listen()
+
+      HttpCompress.wrap(fn conn -> HttpServer.run_pipeline(conn, [auth, router]))
+  """
+  fn wrap(plug) do
+    fn conn -> response(plug(conn))
+  end
+
+  doc """
+  Compress a response a plug has sent, if the request's Accept-Encoding,
+  the status, the content type and the body size allow it; see the module
+  doc. A conn that has not been responded to comes back unchanged.
+  """
+  fn response(conn) do
+    if not(eligible(conn)) do conn
+    else do
+      let varied = HttpServer.put_resp_header(conn, "vary", "accept-encoding")
+      let accepted = match HttpServer.get_req_header(conn, "accept-encoding") do
+        Some(v) -> Compress.accept_encoding(v)
+        None -> Nil
+      end
+      match Compress.best_encoding(accepted) do
+      None -> varied
+      Some(enc) -> encode_body(varied, enc)
+      end
+    end
+    end
+  end
+
+  doc """
+  True for a content type worth compressing: any `text/` type, and types
+  naming JSON, JavaScript, XML (SVG and other `+xml` included), WebAssembly
+  or `x-www-form-urlencoded`. Parameters such as `charset` are ignored.
+
+  ## Examples
+
+      march> HttpCompress.compressible("application/json")
+      true
+      march> HttpCompress.compressible("text/html; charset=utf-8")
+      true
+      march> HttpCompress.compressible("image/png")
+      false
+  """
+  fn compressible(content_type : String) : Bool do
+    let t = String.to_lowercase(content_type)
+    String.starts_with(t, "text/")
+      || String.contains(t, "json")
+      || String.contains(t, "javascript")
+      || String.contains(t, "xml")
+      || String.contains(t, "wasm")
+      || String.contains(t, "x-www-form-urlencoded")
+  end
+
+  -- ── Internals ──────────────────────────────────────────────────────────
+
+  pfn eligible(conn) : Bool do
+    let s = HttpServer.status(conn)
+    let ok_status = s >= 200 && s < 300 && s != 204 && s != 206
+    if not(HttpServer.halted(conn)) || not(ok_status) do false
+    else if String.byte_size(HttpServer.resp_body(conn)) < min_bytes do false
+    else match HttpServer.get_resp_header(conn, "content-encoding") do
+      Some(_) -> false
+      None ->
+        match HttpServer.get_resp_header(conn, "content-type") do
+        Some(ct) -> compressible(ct)
+        None -> false
+        end
+      end
+    end end
+  end
+
+  pfn encode_with(enc : String, data : Bytes) : Result(Bytes, Compress.Error) do
+    if enc == "zstd" do Compress.Zstd.encode(data)
+    else if enc == "br" do Compress.Brotli.encode(data)
+    else Compress.Gzip.encode(data)
+    end end
+  end
+
+  -- An encoder failure, or a "compressed" body no smaller than the original,
+  -- sends the body as it is.
+  pfn encode_body(conn, enc : String) do
+    let body = HttpServer.resp_body(conn)
+    match encode_with(enc, Bytes.from_string(body)) do
+    Err(_) -> conn
+    Ok(packed) -> do
+      let out = Bytes.to_string(packed)
+      if String.byte_size(out) >= String.byte_size(body) do conn
+      else
+        weaken_etag(conn)
+        |> HttpServer.put_resp_header("content-encoding", enc)
+        |> HttpServer.put_resp_body(out)
+      end
+    end
+    end
+  end
+
+  pfn weaken_etag(conn) do
+    match HttpServer.get_resp_header(conn, "etag") do
+    Some(tag) ->
+      if String.starts_with(tag, "W/") do conn
+      else
+        conn
+        |> HttpServer.delete_resp_header("etag")
+        |> HttpServer.put_resp_header("etag", "W/" ++ tag)
+      end
+    None -> conn
+    end
+  end
+
+end

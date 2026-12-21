@@ -16442,6 +16442,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps test_file_handle_compiled.out)
  (action (progn)))
 
+; HttpCompress (step 8 of the HTTP/2 plan): test_http_compress.march runs untyped under stdlib_march; these
+; rules typecheck it (`march test`) and run it compiled.
+(rule
+ (alias runtest)
+ (deps %{exe:../bin/main.exe} (source_tree ../stdlib) (file stdlib/test_http_compress.march))
+ (action (run %{exe:../bin/main.exe} test stdlib/test_http_compress.march)))
+
+(rule
+ (targets test_http_compress_compiled_bin test_http_compress_compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file stdlib/test_http_compress.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --test -o test_http_compress_compiled_bin
+        stdlib/test_http_compress.march)
+   (with-stdout-to test_http_compress_compiled.out
+    (system "./test_http_compress_compiled_bin")))))
+
+(rule
+ (alias runtest)
+ (deps test_http_compress_compiled.out)
+ (action (progn)))
+
+; HttpStatic (step 8 of the HTTP/2 plan): test_http_static.march runs untyped under stdlib_march; these
+; rules typecheck it (`march test`) and run it compiled.
+(rule
+ (alias runtest)
+ (deps %{exe:../bin/main.exe} (source_tree ../stdlib) (file stdlib/test_http_static.march))
+ (action (run %{exe:../bin/main.exe} test stdlib/test_http_static.march)))
+
+(rule
+ (targets test_http_static_compiled_bin test_http_static_compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file stdlib/test_http_static.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --test -o test_http_static_compiled_bin
+        stdlib/test_http_static.march)
+   (with-stdout-to test_http_static_compiled.out
+    (system "./test_http_static_compiled_bin")))))
+
+(rule
+ (alias runtest)
+ (deps test_http_static_compiled.out)
+ (action (progn)))
+
 ; File.Dir (ocap phase 2, Task 7): test_file_dir.march runs untyped under
 ; stdlib_march; these rules typecheck it (`march test`) and run it compiled,
 ; the only CI coverage of the compiled dir_open / file_open_at / dir_list_at

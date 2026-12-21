@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
+  `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
+  for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
+  cache headers, and a precompressed `.br`/`.gz` sibling when the client accepts it.
+  `HttpCompress.wrap(plug)` compresses text, JSON, JavaScript and XML responses with zstd,
+  brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header` rewrite a response another plug sent.
+
 - **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
   endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
   creation, whether its binding is still visible, and whether it is an offer the topology
