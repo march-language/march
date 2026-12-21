@@ -81,6 +81,14 @@ let rec mangle_ty_for_eq : Tir.ty -> string = function
     ^ String.concat "_x_" (List.map mangle_ty_for_eq (ps @ [r]))
   | Tir.TPtr t   -> "Ptr_" ^ mangle_ty_for_eq t
 
+(** wasm32: the Ints two slot words [a] and [b] stand for (either may be a
+    box, [Llvm_builtins.wasm32_int_slot_helpers]). *)
+let wasm32_untag_pair frsh e (a : string) (b : string) : string * string =
+  let ia = frsh "fia" and ib = frsh "fib" in
+  e (Printf.sprintf "%s = call i64 @march_wasm_untag_int(ptr %s)" ia a);
+  e (Printf.sprintf "%s = call i64 @march_wasm_untag_int(ptr %s)" ib b);
+  ia, ib
+
 (** LLVM load type for an ADT field: i64 for scalar types, double for float, ptr for heap. *)
 let field_load_llty : Tir.ty -> string = function
   | Tir.TInt | Tir.TBool | Tir.TUnit -> "i64"
@@ -225,9 +233,17 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
          | _ when Kind.payload_needs_tag ctx.Llvm_ctx.k_table payload_ty ->
            (* Tagged scalar (Int/Bool, or a newtype over one) in a ptr slot:
               compare the raw tagged bits. *)
-           let pa = frsh "pa" in let pb = frsh "pb" in
-           e (Printf.sprintf "%s = ptrtoint ptr %%a to i64" pa);
-           e (Printf.sprintf "%s = ptrtoint ptr %%b to i64" pb);
+           let pa, pb =
+             if ctx.Llvm_ctx.wasm32 then
+               (* wasm32: either word may be an Int box
+                  ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+               wasm32_untag_pair frsh e "%a" "%b"
+             else begin
+               let pa = frsh "pa" in let pb = frsh "pb" in
+               e (Printf.sprintf "%s = ptrtoint ptr %%a to i64" pa);
+               e (Printf.sprintf "%s = ptrtoint ptr %%b to i64" pb);
+               pa, pb
+             end in
            let c = frsh "c" in
            e (Printf.sprintf "%s = icmp eq i64 %s, %s" c pa pb);
            e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
@@ -286,9 +302,17 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
            e (Printf.sprintf "%s = call i64 @march_string_eq(ptr %%a, ptr %%b)" ok)
          | _ when Kind.payload_needs_tag ctx.Llvm_ctx.k_table payload_ty ->
            (* Tagged scalar (Int/Bool) in ptr slot: compare raw tagged bits *)
-           let pa = frsh "pa" in let pb = frsh "pb" in
-           e (Printf.sprintf "%s = ptrtoint ptr %%a to i64" pa);
-           e (Printf.sprintf "%s = ptrtoint ptr %%b to i64" pb);
+           let pa, pb =
+             if ctx.Llvm_ctx.wasm32 then
+               (* wasm32: either word may be an Int box
+                  ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+               wasm32_untag_pair frsh e "%a" "%b"
+             else begin
+               let pa = frsh "pa" in let pb = frsh "pb" in
+               e (Printf.sprintf "%s = ptrtoint ptr %%a to i64" pa);
+               e (Printf.sprintf "%s = ptrtoint ptr %%b to i64" pb);
+               pa, pb
+             end in
            let c = frsh "c" in
            e (Printf.sprintf "%s = icmp eq i64 %s, %s" c pa pb);
            e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
@@ -550,13 +574,23 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
                 && fi < Array.length raw_arr
                 && field_load_llty raw_arr.(fi) = "ptr"
               in
-              let llt = if boxed_float then "ptr" else field_load_llty fty in
+              (* wasm32: an Int in a generic slot may be a box
+                 ([Llvm_builtins.wasm32_int_slot_helpers]), so compare the
+                 Ints, not the slot words. *)
+              let boxed_int =
+                ctx.Llvm_ctx.wasm32 && fty = Tir.TInt
+                && fi < Array.length raw_arr
+                && field_load_llty raw_arr.(fi) = "ptr"
+              in
+              let llt = if boxed_float || boxed_int then "ptr" else field_load_llty fty in
               let fgpa = frsh "fgpa" in let fgpb = frsh "fgpb" in
               let fva  = frsh "fva"  in let fvb  = frsh "fvb"  in
               e (Printf.sprintf "%s = getelementptr i8, ptr %%a, i64 %d" fgpa off);
               e (Printf.sprintf "%s = load %s, ptr %s, align 8" fva llt fgpa);
               e (Printf.sprintf "%s = getelementptr i8, ptr %%b, i64 %d" fgpb off);
               e (Printf.sprintf "%s = load %s, ptr %s, align 8" fvb llt fgpb);
+              let fva, fvb =
+                if boxed_int then wasm32_untag_pair frsh e fva fvb else fva, fvb in
               let self_tail =
                 fi = nf - 1
                 && (match fty with
@@ -679,13 +713,18 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
           if fi > 0 then lbl cont_lbls.(fi);
           let off = 16 + fi * 8 in
           let boxed_float = is_tuple && fty = Tir.TFloat in
-          let llt = if boxed_float then "ptr" else field_load_llty fty in
+          (* wasm32: a tuple's Int may be a box
+             ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+          let boxed_int = is_tuple && ctx.Llvm_ctx.wasm32 && fty = Tir.TInt in
+          let llt = if boxed_float || boxed_int then "ptr" else field_load_llty fty in
           let fgpa = frsh "fgpa" in let fgpb = frsh "fgpb" in
           let fva  = frsh "fva"  in let fvb  = frsh "fvb"  in
           e (Printf.sprintf "%s = getelementptr i8, ptr %%a, i64 %d" fgpa off);
           e (Printf.sprintf "%s = load %s, ptr %s, align 8" fva llt fgpa);
           e (Printf.sprintf "%s = getelementptr i8, ptr %%b, i64 %d" fgpb off);
           e (Printf.sprintf "%s = load %s, ptr %s, align 8" fvb llt fgpb);
+          let fva, fvb =
+            if boxed_int then wasm32_untag_pair frsh e fva fvb else fva, fvb in
           let ok = frsh "ok" in
           (match fty with
            | Tir.TInt | Tir.TBool | Tir.TUnit ->

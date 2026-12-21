@@ -435,12 +435,12 @@ void *march_string_slice(void *s, int64_t start, int64_t len) {
  * text computed wrong results without any error.
  *
  * Results use the representations compiled code reads, on every target:
- *   Option(Int)             None = null, Some(n) = the tagged word (n << 1) | 1
+ *   Option(Int)             None = null, Some(n) = the slot word for n (wasm_int_slot)
  *   Option(String / tuple)  None = null, Some(p) = p itself
  *   Option(Float)           a cell: tag 0 = None, tag 1 = Some(boxed Float)
  * A wasm32 pointer is 32 bits wide, so the tagged word holds 31 bits: an
- * index or integer outside [-2^30, 2^30) cannot be returned as Some and is
- * None here (string_to_int), where the native runtime has 63 bits.
+ * Int outside [-2^30, 2^30) is a box there (wasm_int_slot), as compiled code
+ * builds it.
  *
  * A result never points into its argument's bytes: with the tracing heap
  * (MARCH_WASM_TRACING_HEAP) a string's bytes are their own allocation. */
@@ -481,14 +481,13 @@ static int64_t wasm_find(const char *hay, int64_t hlen, const char *needle,
     return -1;
 }
 
-/* Some(n) as the tagged word, or None when n does not fit a wasm32 one. */
+static void *wasm_int_slot(int64_t n);
+
+/* Some(n): the slot word for n (a tagged word, or on wasm32 a box for an Int
+ * outside [-2^30, 2^30)).  None when n is outside March's Int range. */
 static void *wasm_some_int(int64_t n) {
-#if UINTPTR_MAX == UINT32_MAX
-    if (n < -(INT64_C(1) << 30) || n >= (INT64_C(1) << 30)) return (void *)0;
-#else
     if (n < -(INT64_C(1) << 62) || n >= (INT64_C(1) << 62)) return (void *)0;
-#endif
-    return (void *)(uintptr_t)(((uint64_t)n << 1) | 1);
+    return wasm_int_slot(n);
 }
 
 /* Returns Option(Int).  The grammar every backend shares: the whole string,
@@ -1204,6 +1203,65 @@ double march_unbox_float(void *p) {
     return v;
 }
 
+/* An Int in a uniform pointer slot (a type-variable field such as a List
+ * head, an Option(Int) Some, an erased fn's argument or result).  The slot
+ * is a pointer, 32 bits here, so the tagged word (n << 1) | 1 holds 31 bits:
+ * an Int outside [-2^30, 2^30) is a 24-byte box instead, tag
+ * MARCH_INT_BOX_TAG, the Int at byte 16.  Compiled code tags and untags
+ * through march_wasm_tag_int / march_wasm_untag_int (Llvm_builtins), which
+ * call the two functions below off their fast path.  A box is never written
+ * after it is built and is not released on a count (nothing here frees on
+ * one; the tracing heap reclaims it when unreachable). */
+#define MARCH_INT_BOX_TAG ((int32_t)-14)
+
+void *march_box_int(int64_t n) {
+    char *b = wasm_scalar_alloc(24);
+    *(int64_t *)b = 1;
+    *(int32_t *)(b + 8) = MARCH_INT_BOX_TAG;
+    memcpy(b + 16, &n, 8);
+    return b;
+}
+
+/* True when [p], an even slot word, is an Int box. */
+static int wasm_is_int_box(const void *p) {
+    uintptr_t addr = (uintptr_t)p;
+    if (addr == 0 || (addr & 7) != 0) return 0;
+    uint64_t memory_bytes = (uint64_t)__builtin_wasm_memory_size(0) << 16;
+    if (memory_bytes < 24 || (uint64_t)addr > memory_bytes - 24) return 0;
+    return *(const int32_t *)((const char *)p + 8) == MARCH_INT_BOX_TAG;
+}
+
+/* The Int an EVEN slot word stands for: a box's value, or (a heap pointer
+ * read through a scalar view) the word itself, unchanged. */
+int64_t march_unbox_int_slot(void *p) {
+    if (wasm_is_int_box(p)) {
+        int64_t n;
+        memcpy(&n, (char *)p + 16, 8);
+        return n;
+    }
+    return (int64_t)(uintptr_t)p;
+}
+
+/* The slot word for Int [n], for runtime code building a value compiled code
+ * reads (a List(Int) element, an Option(Int) Some). */
+static void *wasm_int_slot(int64_t n) {
+#if UINTPTR_MAX == UINT32_MAX
+    if (n < -(INT64_C(1) << 30) || n >= (INT64_C(1) << 30)) return march_box_int(n);
+#endif
+    return (void *)(uintptr_t)(((uint64_t)n << 1) | 1);
+}
+
+/* The Int in slot word [p] (the inverse of wasm_int_slot). */
+static int64_t wasm_slot_int(void *p) {
+    uintptr_t w = (uintptr_t)p;
+    if (w & 1) return (int64_t)((intptr_t)w >> 1);
+#if UINTPTR_MAX == UINT32_MAX
+    return march_unbox_int_slot(p);
+#else
+    return (int64_t)w;
+#endif
+}
+
 /* ── Math builtins ──────────────────────────────────────────────────── */
 
 #ifdef MARCH_WASM_HOST_MATH
@@ -1364,22 +1422,20 @@ void *native_int_arr_set(void *arr, int64_t i, int64_t v) {
     *(int64_t *)wasm_native_slot(out, i) = v;
     return out;
 }
-/* List(Int) elements are tagged immediates, (n << 1) | 1, pointer-width. */
+/* List(Int) elements are slot words (wasm_int_slot): tagged immediates,
+ * (n << 1) | 1, pointer-width, or boxes for Ints that do not fit one. */
 void *native_int_arr_from_list(void *lst) {
     void *arr = wasm_native_arr_alloc(wasm_list_length(lst), 0);
     for (int64_t i = 0; *(int32_t *)((char *)lst + 8) == 1; i++) {
-        intptr_t raw = *(intptr_t *)((char *)lst + 16);
-        *(int64_t *)wasm_native_slot(arr, i) = (raw & 1) ? (int64_t)(raw >> 1) : (int64_t)raw;
+        *(int64_t *)wasm_native_slot(arr, i) = wasm_slot_int(*(void **)((char *)lst + 16));
         lst = *(void **)((char *)lst + 24);
     }
     return arr;
 }
 void *native_int_arr_to_list(void *arr) {
     void *lst = wasm_nil();
-    for (int64_t i = wasm_native_arr_length(arr) - 1; i >= 0; i--) {
-        intptr_t tagged = (intptr_t)((native_int_arr_get(arr, i) << 1) | 1);
-        lst = wasm_cons((void *)tagged, lst);
-    }
+    for (int64_t i = wasm_native_arr_length(arr) - 1; i >= 0; i--)
+        lst = wasm_cons(wasm_int_slot(native_int_arr_get(arr, i)), lst);
     return lst;
 }
 

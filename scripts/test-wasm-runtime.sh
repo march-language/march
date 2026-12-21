@@ -245,11 +245,21 @@ function list(ptr) {
   assert.equal(view.getInt32(ptr + 8, true), 0, 'a list ends in Nil');
   return out;
 }
-// Option(Int) as compiled code reads it: null is None, an odd word is Some(word >> 1).
+// Option(Int) as compiled code reads it: null is None, an odd word is
+// Some(word >> 1), and an even one an Int box (tag -14, the Int at byte 16)
+// for an Int outside [-2^30, 2^30), which a 32-bit tagged word cannot hold.
 function optInt(word) {
   if (word === 0) return null;
-  assert.equal(word & 1, 1, 'Some(Int) is a tagged word, not a pointer');
-  return word >> 1;
+  if (word & 1) {
+    const n = word >> 1;
+    assert.ok(n >= -(2 ** 30) && n < 2 ** 30);
+    return n;
+  }
+  const view = new DataView(S.memory.buffer);
+  assert.equal(view.getInt32(word + 8, true), -14, 'an even Some(Int) word is an Int box');
+  const n = view.getBigInt64(word + 16, true);
+  assert.ok(n < -(1n << 30n) || n >= (1n << 30n), 'only an Int a tagged word cannot hold is boxed');
+  return Number.isSafeInteger(Number(n)) ? Number(n) : n;
 }
 
 for (const [s, sep, want] of [
@@ -367,18 +377,19 @@ for (const [fn, s, sub, want] of [
 for (const [s, want] of [
   ['0', 0], ['42', 42], ['-42', -42], ['+7', 7], ['007', 7], ['-0', 0],
   ['1073741823', 1073741823], ['-1073741824', -1073741824],
+  // Past the 31 bits a wasm32 tagged word holds: a boxed Some.
+  ['1073741824', 1073741824], ['-1073741825', -1073741825], ['3000000000', 3000000000],
+  ['4611686018427387903', 4611686018427387903n], ['-4611686018427387904', -4611686018427387904n],
   // One grammar on every backend (test/native/string_to_int_grammar.march):
   // the whole string is [+-]?[0-9]+, so no whitespace on either side.
   ['  12', null], ['\t\n3', null], ['12\u0000abc', null], ['1_000', null],
   ['', null], ['-', null], ['+', null], ['12 ', null], ['1 2', null], ['12a', null],
   ['a12', null], ['1.5', null], ['--1', null], ['0x10', null], ['0b11', null], ['1e3', null],
   // Out of March's Int range on every target.
-  ['4611686018427387904', null], ['99999999999999999999999999', null],
+  ['4611686018427387904', null], ['-4611686018427387905', null], ['99999999999999999999999999', null],
   // 20 digits whose value wraps a 64-bit accumulator.
   ['18446744073709551620', null], ['18446744073709551617', null],
   ['-18446744073709551620', null], ['20000000000000000000', null],
-  // In range natively, but past the 31 bits a wasm32 Some(Int) word holds: None, not a wrong number.
-  ['1073741824', null], ['-1073741825', null], ['4611686018427387903', null],
 ]) {
   assert.equal(optInt(S.march_string_to_int(str(s))), want, `to_int ${JSON.stringify(s)}`);
 }
@@ -521,9 +532,15 @@ cat > bridge.c <<'C'
 static uint64_t result = 17;
 static void mix(int64_t x) { result = result * 1000003u + (uint64_t)x; }
 #ifdef __wasm__
-void wasm_strings_record(int64_t x) { mix(x); }
+static int64_t seen[256];
+static int32_t seen_count;
+void wasm_strings_record(int64_t x) { mix(x); if (seen_count < 256) seen[seen_count++] = x; }
 __attribute__((export_name("result")))
 int64_t browser_result(void) { return (int64_t)result; }
+__attribute__((export_name("recorded_count")))
+int32_t browser_recorded_count(void) { return seen_count; }
+__attribute__((export_name("recorded")))
+int64_t browser_recorded(int32_t i) { return seen[i]; }
 #else
 #include <inttypes.h>
 #include <stdio.h>
@@ -546,3 +563,108 @@ if [ -z "$native" ] || [ "$native" != "$browser" ]; then
     exit 1
 fi
 echo "a compiled string-parsing program gives the same result natively and on wasm32"
+
+# ── Ints in pointer slots: the same answer natively and on wasm32 ──────────
+# A uniform pointer slot (a List head, an Option(Int) Some, a generic field,
+# an erased fn's argument or result) is 32 bits on wasm32, so a tagged word
+# holds 31 bits: an Int outside [-2^30, 2^30) is boxed there. The two runs
+# must record the same values, one by one.
+cat > ints.march <<'MARCH'
+mod WasmInts do
+  needs Ffi
+  needs IO.Foreign
+
+  extern "bridge" : Cap(Ffi) do
+    fn record(x : Int) : Unit = "wasm_strings_record"
+  end
+
+  type Pair(a, b) = Pair(a, b)
+  derive Eq, Hash, Show for Pair
+  type Id = Id(Int)
+  derive Eq, Hash for Id
+
+  pfn wrap(n : Int, keep : Bool) : Option(Int) do
+    if keep do Some(n * 3) else None end
+  end
+  pfn pick(xs : List(Option(Int)), acc : Int) : Int do
+    match xs do
+      Nil -> acc
+      Cons(Some(v), rest) -> pick(rest, acc + v)
+      Cons(None, rest) -> pick(rest, acc)
+    end
+  end
+  pfn sum(xs : List(Int), acc : Int) : Int do
+    match xs do
+      Nil -> acc
+      Cons(x, rest) -> sum(rest, acc + x)
+    end
+  end
+  pfn ident(x : a) : a do x end
+  pfn apply(f : a -> b, x : a) : b do f(x) end
+  pfn triple(n : Int) : Int do n * 3 end
+  pfn bit(b : Bool) : Int do if b do 1 else 0 end end
+
+  fn main() : Unit needs IO.Foreign do
+    -- The table of specs/progress/2026-12-16-wasm32-option-int-31-bits.md.
+    record(pick([wrap(1000000000, true), wrap(5, false), wrap(7, true)], 0))
+    record(sum([3000000000, 4000000000000, 0 - 5000000000], 0))
+    record(match wrap(4000000000000, true) do
+      Some(v) -> v
+      None -> 0
+    end)
+    let (a, _) = (5000000000, 1)
+    record(a)
+    -- The edges of a tagged word and of Int.
+    let edges = [1073741823, 1073741824, 0 - 1073741824, 0 - 1073741825,
+                 4611686018427387903, 0 - 4611686018427387903 - 1]
+    record(List.fold_left(edges, 0, fn (acc, x) -> acc * 7 + x % 1000003))
+    record(List.fold_left(List.map(edges, fn x -> x / 2), 0, fn (acc, x) -> acc + x % 1000))
+    -- Erased generic fns and closures, a named fn as a closure.
+    let big = 5000000000
+    record(ident(big) + 1)
+    record(apply(triple, big))
+    record(apply(fn x -> x - 1, big))
+    record(match List.find(edges, fn x -> x == 4611686018427387903) do
+      Some(v) -> v
+      None -> 0
+    end)
+    -- Equality, hashing and Show of a boxed Int: two equal Ints in
+    -- different boxes are equal and hash the same.
+    let other = string_to_int("5000000000")
+    record(bit(Some(big) == other))
+    record(bit(Some(big + 1) != other))
+    record(bit([big, 2] == [5000000000, 2]))
+    record(bit((big, big) == (5000000000, 5000000000)))
+    record(bit(Pair(big, "s") == Pair(5000000000, "s")))
+    record(bit(Id(big) == Id(5000000000)))
+    record(bit(hash(Pair(big, 1)) == hash(Pair(5000000000, 1))))
+    record(bit(hash(Some(big)) == hash(other)))
+    record(bit(hash([big]) == hash([5000000000])))
+    record(bit(hash(Id(big)) == hash(Id(5000000000))))
+    record(bit(show(Pair(big, 0 - big)) == "Pair(5000000000, -5000000000)"))
+    record(bit(show([big, 7]) == "[5000000000, 7]"))
+  end
+end
+MARCH
+"$march" --compile --ffi-c bridge.c ints.march -o ints_native > compile.log 2>&1 \
+    || { cat compile.log; exit 1; }
+"$march" --compile --target wasm32-unknown-unknown --opt 2 --ffi-c bridge.c ints.march \
+    -o ints.wasm > compile.log 2>&1 || { cat compile.log; exit 1; }
+./ints_native > ints_native.out
+node -e '
+const fs = require("node:fs");
+const { exports } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("ints.wasm")));
+exports._start();
+for (let i = 0; i < exports.recorded_count(); i++) console.log(String(exports.recorded(i)));' > ints_wasm.out
+sed 's/ -> .*//' ints_native.out > ints_native.values
+if [ ! -s ints_native.values ] || ! cmp -s ints_native.values ints_wasm.out; then
+    echo "an Int program records different values natively (left) and on wasm32 (right):" >&2
+    paste ints_native.values ints_wasm.out >&2
+    exit 1
+fi
+if grep -q '^0$' ints_native.values; then
+    echo "an equality, hash or Show case of the Int program is false natively:" >&2
+    cat ints_native.out >&2
+    exit 1
+fi
+echo "a compiled program with Ints past 31 bits in pointer slots gives the same result natively and on wasm32"
