@@ -4,8 +4,6 @@
 mod Lifecycle do
   needs IO.FileRead, IO.Spawn, IO.Console, Actor.Introspect
 
-  type GetReq = GetReq
-
   fn probe(p : String) : String do
     match Authority.check("IO.FileRead", p) do
     Ok(_) -> "allowed"
@@ -16,8 +14,8 @@ mod Lifecycle do
   actor W do
     state { s : String }
     init  { s: probe("/etc/hosts") }
-    on Get(reply_to) do
-      Actor.reply_untyped(reply_to, "init=" ++ state.s ++ " handler=" ++ probe("/etc/hosts"))
+    on Get(reply_to : Reply(String)) do
+      Actor.reply(reply_to, "init=" ++ state.s ++ " handler=" ++ probe("/etc/hosts"))
       state
     end
     on_stop do

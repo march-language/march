@@ -39,10 +39,13 @@ typed form.
   on its `deprecated` warning, the fix to `Actor.call(pid, Handler, t)`. The actor is
   the one whose state type is the pid's (or whose message the sentinel is); the handler
   is the one at the sentinel's index in its type ([variant_ctor_order]).
-- `forge fix` in a project now repeats until a pass applies nothing (at most
-  `max_passes`, as `forge fix PATH` did), since the migration is a chain: old code is
-  renamed to the untyped form, the handler is typed, the cross-file calls follow, and
-  then the callers' use of the error as text (`call_failure_string`).
+- `forge fix` in a project now runs another pass when a pass applied a fix of one of
+  the migration's codes (`chaining_codes` in forge/lib/cmd_fix.ml), until a pass applies
+  nothing (at most `max_passes`), since the migration is a chain: old code is renamed to
+  the untyped form, the handler is typed, the cross-file calls follow, and then the
+  callers' use of the error as text (`call_failure_string`). Any other pass is the last,
+  so fixing a project is still one compiler run when no fix can lead to another
+  (`test_fix_project_one_compiler_run`).
 - Fix verification (bin/fix_verify.ml), three changes the chain needed:
   - a `call_failure_string` diagnostic a fix brings in, carrying a machine fix of its
     own, is excused (it is the next step, not a regression); and `deprecated` /

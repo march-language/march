@@ -9,9 +9,9 @@ mod Main do
   end
 
   fn ask(tag, w) do
-    match Actor.call_untyped(w, Lifecycle.GetReq, 5000) do
+    match Actor.call(w, Lifecycle.Get, 5000) do
     Ok(s) -> println(tag ++ ": " ++ s)
-    Err(e) -> println(tag ++ ": call failed " ++ e)
+    Err(e) -> println(tag ++ ": call failed " ++ Actor.CallFailure.to_string(e))
     end
   end
 

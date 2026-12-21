@@ -339,9 +339,10 @@ git log is authoritative for exact commits.
   `march-hcr-v8`: a server running a v7 build refuses a patch from this compiler and
   needs one restart on a v8 build.
 
-- **`forge fix` in a project repeats until a pass applies nothing**, at most five passes,
-  as `forge fix PATH` already did, so a fix that uncovers the next one (a call moved to the
-  typed form, then its caller's use of the error) lands in one run. A fix in a file other
+- **`forge fix` in a project runs another pass when it applied a step of the untyped-call
+  migration**, until a pass applies nothing (at most five), so a fix that uncovers the next
+  one (a call moved to the typed form, then its caller's use of the error) lands in one run.
+  Any other fix is still one compiler run. A fix in a file other
   than the entry is now also checked in the program the entry loads, and is not applied
   unasked if it would break that program; the fixes of all files are first tried there
   together, so two that need each other still land.
