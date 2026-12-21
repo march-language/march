@@ -59,6 +59,9 @@ void    march_http_server_plain_listener(int64_t port, void *pipeline);
 int     march_https_tls_listeners(void);
 /* HttpServer.max_request_bytes: n > 0 sets the per-request cap. */
 void    march_http_server_set_max_request(int64_t n);
+/* HttpServer.protocols: the main listener's protocol list (MTS_PROTOS
+ * packing; 0 = [http/1.1]). */
+void    march_http_server_set_main_protocols(int64_t protos);
 /* The cap both servers enforce: MARCH_HTTP_MAX_REQUEST_BYTES when set to a
  * positive integer (an operator override, read once), else max_request. */
 size_t  march_http_max_request(void);

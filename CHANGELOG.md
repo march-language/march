@@ -41,6 +41,11 @@ git log is authoritative for exact commits.
   without `tls`. The thread-pool server and the interpreter refuse anything past one
   `plain_listener`.
 
+- **`HttpServer.http2(server)` serves HTTP/2 on the server's own port**, beside HTTP/1.1
+  (`HttpServer.protocols(server, ps)` sets the list in general). Over TLS, browsers get
+  HTTP/2 by ALPN and HTTP/1.1-only clients, WebSocket upgrades included, still work.
+  `listen` refuses an empty list.
+
 - **HTTP/2 on `HttpServer.listener`.** A listener that lists `Http2` serves it over TLS
   (ALPN `h2`) and in cleartext with prior knowledge (h2c), beside HTTP/1.1 on the same
   port when both are listed. Handlers are unchanged. Requests are validated (malformed
