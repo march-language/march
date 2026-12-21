@@ -1,8 +1,9 @@
--- types (15) --
+-- types (16) --
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
 type Actor.InspectError = InspectTimeout | InspectDead | InspectSelf | InspectFailed(String)
+type Actor.CallFailure = CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound
 record Counter_State { count : Int }
 type Counter_Msg = Raise(Actor.Reply(Int), Int)
 record Counter_Actor { $d_dispatch : Ptr(Unit), $e_alive : Bool, count : Int }
@@ -14,7 +15,7 @@ closure $Clo_$jp7_method_words$0_Authority_method_words(Ptr(Unit), '_, '_, List(
 closure $Clo_$jp3_method_words$1_Authority_method_words(Ptr(Unit))
 closure $Clo_go$0_List_range(Ptr(Unit), Int)
 closure $Clo_$lam0_list$0_Actor_list(Ptr(Unit))
--- fns (45) --
+-- fns (46) --
 ## $jp1_parse$apply$0_Authority_parse
 fn $jp1_parse$apply$0_Authority_parse($clo : Ptr(Unit)) : '_ =
   let toks : '_ = $clo.$fv1 in
@@ -112,13 +113,29 @@ alloc Err($t23)
 fn $lam0_list$apply$0_Actor_list($clo : Ptr(Unit), n : '_) : '_ =
   pid_of_int(n)
 
+## Actor.CallFailure.to_string
+fn Actor.CallFailure.to_string(e : CallFailure) : String =
+  case e of
+  CallTimeout() -> "no reply (timeout or unhandled Call)"
+  Abandoned($f2) -> let r : '_ = $f2 in
+let $t1 : '_ = ==(r, "") in
+case $t1 of
+  True() -> dec_rc $t1;
+"abandoned"
+  _ -> dec_rc $t1;
+++("abandoned: ", r)
+  ActorDied() -> "actor died"
+  NotAlive() -> "actor not alive"
+  ActorNotFound() -> "actor not found"
+  _ -> panic("non-exhaustive pattern match")
+
 ## Actor.ack
 fn Actor.ack(reply_to : Actor.Reply(Unit)) : Unit =
   let $t1 : () = () in
 actor_reply(reply_to, $t1)
 
-## Actor.call$V_0$Counter_Msg$Int$Result_Int_String
-fn Actor.call$V_0$Counter_Msg$Int$Result_Int_String(pid : '_, msg : Counter_Msg, timeout_ms : Int) : Result(Int, String) =
+## Actor.call$V_0$Counter_Msg$Int$Result_Int_CallFailure
+fn Actor.call$V_0$Counter_Msg$Int$Result_Int_CallFailure(pid : '_, msg : Counter_Msg, timeout_ms : Int) : Result(Int, CallFailure) =
   actor_call(pid, msg, timeout_ms)
 
 ## Actor.call_untyped
@@ -586,7 +603,7 @@ fn main() : () =
   let pid : Pid({ count : Int }) = let $raw_actor : Ptr(Unit) = Counter_spawn() in
 spawn($raw_actor) in
 let $t2 : Result(Int, String) = let $t1 : Counter_Msg = alloc Counter_Msg.Raise(0, 5) in
-let $rc_179 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_String(pid, $t1, 5000) in
+let $rc_179 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_CallFailure(pid, $t1, 5000) in
 dec_rc pid;
 $rc_179 in
 case $t2 of
