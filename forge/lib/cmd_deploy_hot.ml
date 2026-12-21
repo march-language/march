@@ -1146,7 +1146,10 @@ let same_abi_rest (a : string) (b : string) : bool =
 
 (** What a version bump that a running server predates changed, in words. *)
 let abi_change_note (patch_version : int) : string =
-  if patch_version >= 7 then
+  if patch_version >= 8 then
+    " (march-hcr-v8 changes the error of Actor.call from String to Actor.CallFailure, \
+     which this patch reads)"
+  else if patch_version >= 7 then
     " (march-hcr-v7 adds the runtime entry points of typed Actor.call, which this \
      patch calls)"
   else if patch_version >= 6 then
