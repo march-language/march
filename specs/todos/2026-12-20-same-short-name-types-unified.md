@@ -41,3 +41,28 @@ runtime's `1` and crashed (SIGSEGV) on the first `Actor.call` error.
 Done when the checker keeps the two types apart (the program above is a type error) and
 a runtime-built stdlib type's tags cannot be moved by an unrelated type sharing its
 short name (or a test fails when a stdlib type the runtime builds becomes colliding).
+
+## Codegen part shipped (2026-12-21)
+
+Runtime-built stdlib variants now keep their declaration-index tags when another type shares
+their short name: `Collision_set.runtime_built_types` lists them by TIR name and
+`Llvm_toplevel.variant_ctor_tags` skips the collision counter for them (TIR verifier check 4c
+accepts that: the other group members still take collision-range tags, which never overlap
+the declaration-index range). The repr is unchanged: the group stays forced Boxed, which is
+the layout the runtime already builds for every listed type.
+
+`test/test_ctor_tags.ml` (suite `ctor_tags_runtime_built`, run_codegen) derives the
+runtime-facing stdlib variants (every stdlib type a builtin's signature names, every name
+`runtime/*.c` registers a type id for, and their constructor fields' types, transitively) and
+fails when one is neither listed nor in its `not_tag_pinned` exceptions, when a listed type
+is not naturally Boxed, when two listed types share a short name, when a listed type shares
+its short name with another stdlib type, or when its tags move beside a same-short-name type.
+The compiled repro is `adversarial-regressions` "runtime-built FileError/CsvError keep their
+tags ..." in run_stdlib.
+
+**Still open in codegen:** `Csv.CsvRow` has a declared niche layout
+(`Kind.declared_layout_types`) that `csv_next_row` builds. A user type named `CsvRow` forces
+the whole group Boxed, so a compiled `Csv` reader segfaults; no tag fix helps. Fixing it needs
+the user type to keep a qualified TIR identity (as `Lower_types.shadows_builtin_adt` does for
+a user `Option`), so a bare `CsvRow` always means the stdlib one. That is the same identity
+change as the typechecking part below.
