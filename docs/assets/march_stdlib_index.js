@@ -41,6 +41,16 @@ window.marchModuleIndex = {
     "Scheduler"
    ]
   },
+  "Actor.CallFailure": {
+   "file": "actor.march",
+   "unavailable": null,
+   "uses": [
+    "Authority",
+    "IO",
+    "List",
+    "Scheduler"
+   ]
+  },
   "Actor.Theory": {
    "file": "actor_theory.march",
    "unavailable": null,
