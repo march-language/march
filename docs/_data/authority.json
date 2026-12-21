@@ -25,15 +25,15 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "f1c563060",
-    "date": "2026-12-16",
+    "commit": "56afc573d",
+    "date": "2026-12-21",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
       "inside": 20,
-      "none": 114,
-      "outside": 27
+      "none": 115,
+      "outside": 28
     },
     "list": [
       {
@@ -333,6 +333,12 @@
       {
         "cls": "none",
         "name": "HttpClient",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
+        "name": "HttpCompress",
         "needs": [],
         "own": false
       },
@@ -994,6 +1000,14 @@
       },
       {
         "cls": "outside",
+        "name": "HttpStatic",
+        "needs": [
+          "IO.FileRead"
+        ],
+        "own": false
+      },
+      {
+        "cls": "outside",
         "name": "HttpTransport",
         "needs": [
           "IO.NetConnect",
@@ -1195,7 +1209,7 @@
         "own": true
       }
     ],
-    "total": 161
+    "total": 163
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",
