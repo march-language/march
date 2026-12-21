@@ -403,6 +403,12 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         let (cached_counter : int) = next () in
         let (cached_record_names : (string * string option) list) =
           next () in
+        (* The stdlib's own type identities (Typecheck_nominal): a warm run
+           never sees the stdlib declarations, so it gets them from here and
+           maps `Map.HEntry` back to the bare name for the backends exactly
+           as a cold run does. *)
+        let (cached_std_ids : (string * int) list) = next () in
+        March_typecheck.Typecheck.seed_stdlib_identities := cached_std_ids;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -443,7 +449,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
              Printf.eprintf "STDLIBERR %s:%d: %s\n" d.span.March_ast.Ast.file
                d.span.March_ast.Ast.start_line d.message)
          (March_errors.Errors.sorted errors));
-    (* Encode the four pieces ONCE, up front.  The cold path hands the typechecker
+    (* Encode the five pieces ONCE, up front.  The cold path hands the typechecker
        the DECODED copy of these exact bytes, never [final_env] itself: a live
        env and its type_map share mutable tvar cells, so the user module's
        pass 2 could link a stdlib fn's generic [Pid('a)] annotation to one
@@ -460,7 +466,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       [ Marshal.to_string (March_repl.Repl.marshalable_tc_env final_env) [];
         Marshal.to_string tm_list [];
         Marshal.to_string !March_typecheck.Typecheck._counter [];
-        Marshal.to_string record_names_list [] ] in
+        Marshal.to_string record_names_list [];
+        Marshal.to_string (March_typecheck.Typecheck_nominal.stdlib_identities ()) [] ] in
     (try
       mkdir_p cache_dir;
       let tmp = Printf.sprintf "%s.%d.tmp" cache_path (Unix.getpid ()) in

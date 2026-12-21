@@ -82,6 +82,18 @@ let arity_tbl : (string, int) Hashtbl.t = Hashtbl.create 16
     process), and an identity always maps to the same short name. *)
 let short_tbl : (string, string) Hashtbl.t = Hashtbl.create 16
 
+(** identity -> arity of every stdlib variant the last [compute] gave an
+    identity (its short name is declared by two or more stdlib modules).
+    The stdlib env cache stores this list ([stdlib_identities]) so a warm
+    run, which never sees the stdlib declarations, registers the same
+    identities as a cold one: a private [ptype] (`Map.HEntry`) has no
+    constructors in the env to recover it from. *)
+let std_identity_tbl : (string, int) Hashtbl.t = Hashtbl.create 16
+
+let stdlib_identities () : (string * int) list =
+  Hashtbl.fold (fun id a acc -> (id, a) :: acc) std_identity_tbl []
+  |> List.sort compare
+
 (** identity -> the short name it prints as: the entry-qualified identity of
     a top-level user variant named like a base type ([Main.Color] prints
     `Color`).  For the current check only.  A reserved handle name is not
@@ -142,6 +154,7 @@ let reset () =
   Hashtbl.reset user_reserved_refs;
   current_entry := "";
   Hashtbl.reset arity_tbl;
+  Hashtbl.reset std_identity_tbl;
   Hashtbl.reset display_short
 
 (** How the type-constructor name [s] is printed in a message. *)
@@ -437,7 +450,8 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
           let id = join path short in
           Option.iter (fun (n : A.name) -> Hashtbl.replace refs n.A.span id) n;
           Hashtbl.replace arity_tbl id arity;
-          Hashtbl.replace short_tbl id short
+          Hashtbl.replace short_tbl id short;
+          Hashtbl.replace std_identity_tbl id arity
         | _ -> ()) decls_at;
     (* [~std]: a reference written in a stdlib file, which means a stdlib
        declaration only. *)

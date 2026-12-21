@@ -14846,6 +14846,12 @@ let stdlib_identities_of_ctors (ctors : ctor_info list StrMap.t) : (string * int
   Hashtbl.fold (fun _ l acc -> if List.length l >= 2 then l @ acc else acc) by_short []
   |> List.sort compare
 
+(** The stdlib identities stored with a cached stdlib env
+    ([Typecheck_nominal.stdlib_identities] of the check that built it), set
+    by whoever loads that env.  [check_module_core] adds them to what the
+    seed's constructors show, which misses a private [ptype]. *)
+let seed_stdlib_identities : (string * int) list ref = ref []
+
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   untyped_reply_handlers := [];
@@ -14894,7 +14900,12 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         its module-qualified name as [ci_type] (`Config.Error`).  Its short
         name is still a base name for a user declaration. *)
      let stdlib_identities = match seed_env with
-       | Some (se : env) -> stdlib_identities_of_ctors se.ctors
+       | Some (se : env) ->
+         let from_ctors = stdlib_identities_of_ctors se.ctors in
+         List.sort_uniq compare
+           (!seed_stdlib_identities
+            @ List.filter (fun (id, _) ->
+                not (List.mem_assoc id !seed_stdlib_identities)) from_ctors)
        | None -> [] in
      List.iter (fun (id, _) ->
          Hashtbl.replace seeded (Typecheck_nominal.short_of id) ()) stdlib_identities;
