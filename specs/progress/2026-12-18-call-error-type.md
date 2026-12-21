@@ -18,7 +18,7 @@ string pattern to its constructor, and from `Err(e) -> ... e ...` to
 open-call table and `call_msg_lost` in `runtime/march_runtime.c`, and `open_calls` in
 `lib/eval/eval_runtime.ml`.
 
-## Proposal (2026-12-20, not implemented: a breaking API change)
+## Proposal (2026-12-20, approved; implemented with the name `CallFailure`, below)
 
 ### The type
 
@@ -99,7 +99,9 @@ one of the strings (most in comments); the fixtures that print the error keep th
    "Changed" entry naming the migration. It should ride the same release as the untyped
    API's deprecation, so users migrate their call sites once.
 
-## Blocked: the name `CallError` is taken (2026-12-20)
+## The name `CallError` was taken (2026-12-20)
+
+Decision 2026-12-20: name it Actor.CallFailure.
 
 Implementing the proposal as written hit a design question it does not settle:
 stdlib already has a `CallError`, `RemoteCall.CallError` (`stdlib/remote_call.march`,
@@ -128,16 +130,37 @@ Options (needs the owner's pick):
    by that name). The constructors can stay as proposed.
 2. Rename `RemoteCall.CallError` (a second breaking change, to the node RPC API).
 
-With a non-colliding name (tried with `CallFailure`) the rest works as proposed: the
-interpreter and the compiled runtime return the same values for `Abandoned(r)`,
-`Timeout`, `NotAlive`, `to_string`, `${e}` and `==`. That attempt is on branch
-`claude/actor-call-error` (WIP commit): the runtime's error envelope carries a
-`CALLERR_*` code plus the abandon reason, `call_err_result` builds the cell for a typed
-call or the legacy text for `call_untyped` and inspect, `actor_call_req` without a
-scheduler panics, the interpreter's `call_failures` holds a `call_error` variant, and the
-HCR ABI goes to v8 (a v8 patch reads Err as a cell, so a v7 process must refuse it).
+The checker and codegen half of the collision is filed as
+`specs/todos/2026-12-20-same-short-name-types-unified.md`.
 
-One more thing seen there: in `stdlib/actor.march`, an `impl Show(CallFailure)` whose
-`show` called the nested `CallFailure.to_string(e)` looped forever compiled (the
-interpreter was fine), and the same shape in a user module did not. Inlining the match
-in `show` avoided it; worth a look when this lands.
+## Fixed (2026-12-20)
+
+As proposed, with the name `Actor.CallFailure`:
+
+- `stdlib/actor.march`: `type CallFailure` (derives `Eq`), `Actor.CallFailure.to_string`
+  (the old strings exactly), a `Show`, and `Actor.call : ... -> Result(a, CallFailure)`;
+  the builtin `actor_call` likewise (`lib/typecheck/typecheck_builtins.ml`). `Show`
+  repeats `to_string`'s match: calling the nested function from it loops forever
+  compiled (`specs/todos/2026-12-20-compiled-show-nested-to-string-loops.md`).
+- Compiled (`runtime/march_runtime.c`): the error envelope carries a `CALLERR_*` code
+  (`march_runtime.h`, the declaration order) and the abandon reason; `call_err_result`
+  builds the `CallFailure` cell (stamped with its type id) for a typed call, and the old
+  text for `call_untyped` and `inspect_state`. A typed call outside the scheduler panics.
+- Interpreted (`lib/eval/eval_runtime.ml`): `call_failures` holds a `call_error`
+  variant, turned into the value or the text at the call. The untyped late reply's text
+  is now the timeout text on both backends (it was "call timed out" interpreted).
+- HCR runtime ABI 7 -> 8: a patch built now reads the error as a cell. Inside a v8 process
+  every caller, old epoch or new, was built by a v8 compiler, so none sees a String; a
+  v7 process refuses the patch by identity and needs one restart.
+- JS has no `actor_call`; the JIT links the same runtime.
+- Migration: `call_failure_string` (`lib/typecheck/typecheck_unify.ml`,
+  `migrate_call_failure_*` in `typecheck.ml`) replaces the type mismatch with fixes that
+  write qualified constructors (`Actor.Timeout`, `Actor.NotFound` collide with other
+  stdlib constructors) or `Actor.CallFailure.to_string(e)`. A helper whose parameter is
+  unannotated infers `String` from its own body first, so it gets a plain type error at
+  the call instead (`actor_handler_tail_field_projection` was migrated by hand). Goldens
+  `test/errors/call_failure_string_{1..12}`, explain page
+  `specs/lang/errors/call_failure_string.md`, and
+  `forge/test/test_build_check.ml` `test_fix_migrates_call_failure`.
+- Callers: 26 `test/native` fixtures, `bench/`, `examples/gpu_spike`, the docs; the 68
+  native/interp fixture outputs that reach a call are unchanged.

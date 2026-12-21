@@ -1861,6 +1861,141 @@ let test_fix_migrates_untyped_actor_call () =
         (with_mod_name mod_name untyped_entry_after) (read_file_text entry))
 
 
+(* Actor.call's error became an Actor.CallFailure
+   (specs/progress/2026-12-18-call-error-type.md): `forge fix` moves code that
+   matched the old error strings or used the error as text, with no hand
+   edits, and the program prints what it printed before. *)
+let call_failure_workers = {|mod Workers do
+
+  actor Desk do
+    state { held : Option(Reply(Int)) }
+    init  { held: None }
+
+    on Ask(reply_to : Reply(Int)) do
+      Actor.abandon(reply_to, "busy")
+      state
+    end
+
+    on Hold(reply_to : Reply(Int)) do
+      match state.held do
+        Some(r) -> Actor.abandon(r, "replaced")
+        None -> ()
+      end
+      { held: Some(reply_to) }
+    end
+
+    on Get(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, 7)
+      state
+    end
+  end
+
+  fn start() do
+    spawn(Desk)
+  end
+
+end
+|}
+
+let call_failure_entry_before = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn main() needs IO.Console do
+    let pid = Workers.start()
+    match Actor.call(pid, Workers.Ask, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err("abandoned: busy") -> println("busy")
+      Err(e) -> println("error: " ++ e)
+    end
+    match Actor.call(pid, Workers.Hold, 50) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) when e == "no reply (timeout or unhandled Call)" -> println("timed out")
+      Err(e) -> println("error: " ++ e)
+    end
+    match Actor.call(pid, Workers.Get, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+    match Actor.call(pid, Workers.Ask, 1000) do
+      Ok(_) -> println("?")
+      Err(e) -> println(if e == "actor died" do "died" else "other: " ++ e end)
+    end
+  end
+
+end
+|}
+
+let call_failure_entry_after = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn main() needs IO.Console do
+    let pid = Workers.start()
+    match Actor.call(pid, Workers.Ask, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(Actor.Abandoned("busy")) -> println("busy")
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Actor.call(pid, Workers.Hold, 50) do
+      Ok(n) -> println(int_to_string(n))
+      Err(Actor.Timeout) -> println("timed out")
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Actor.call(pid, Workers.Get, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Actor.call(pid, Workers.Ask, 1000) do
+      Ok(_) -> println("?")
+      Err(e) -> println(if e == Actor.ActorDied do "died" else "other: " ++ Actor.CallFailure.to_string(e) end)
+    end
+  end
+
+end
+|}
+
+let test_fix_migrates_call_failure () =
+  setup_hermetic_march ();
+  with_project ~project_type:Project.App (fun name root ->
+      let lib = Filename.concat root "lib" in
+      let entry = Filename.concat lib (name ^ ".march") in
+      let mod_name =
+        let first = List.hd (String.split_on_char '\n' (read_file_text entry)) in
+        match String.split_on_char ' ' first with
+        | "mod" :: m :: _ -> m
+        | _ -> Alcotest.failf "unexpected scaffolded entry: %s" first in
+      write_file (Filename.concat lib "workers.march") call_failure_workers;
+      write_file entry (with_mod_name mod_name call_failure_entry_before);
+      (* Non-vacuity: the String-error code no longer compiles. *)
+      (match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+       | (Ok o, _) -> Alcotest.failf "the String-error project built before the fix: %s" o
+       | (Error _, _) -> ());
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, err) -> Alcotest.failf "forge fix failed: %s\n%s" e err);
+      Alcotest.(check string) "the callers' file"
+        (with_mod_name mod_name call_failure_entry_after) (read_file_text entry);
+      let (rc, out) = run_to_string
+          (Printf.sprintf "MARCH_LIB_PATH=%s march --check %s"
+             (Filename.quote lib) (Filename.quote entry)) in
+      if rc <> 0 || String.trim out <> "" then
+        Alcotest.failf "march --check after the fix (rc=%d):\n%s" rc out;
+      let bin =
+        match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+        | (Ok o, _) -> o
+        | (Error m, err) -> Alcotest.failf "build after the fix failed: %s\n%s" m err in
+      let (rc, out) = run_to_string (Filename.quote bin) in
+      Alcotest.(check int) "the program exits 0" 0 rc;
+      Alcotest.(check string) "the output the String error gave"
+        "busy\ntimed out\n7\nother: abandoned: busy\n" out;
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, _) -> Alcotest.failf "second forge fix failed: %s" e);
+      Alcotest.(check string) "second run: the entry is unchanged"
+        (with_mod_name mod_name call_failure_entry_after) (read_file_text entry))
+
+
 let () =
   setup_hermetic_march ();
   (* CI's macOS job keeps the native builds and runs and the symlink cases; the
@@ -1962,6 +2097,8 @@ let () =
     "forge fix: typed Actor.call", [
       Alcotest.test_case "migrates an untyped project in one run" `Quick
         test_fix_migrates_untyped_actor_call;
+      Alcotest.test_case "migrates Actor.call's String error to CallFailure" `Quick
+        test_fix_migrates_call_failure;
     ];
     "forge fix --contracts", [
       Alcotest.test_case "inserts @[no_alloc] and is idempotent" `Quick

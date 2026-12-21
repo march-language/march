@@ -306,6 +306,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
+  The error is a variant, `Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound`,
+  so a match on why a call failed is checked; interpreted and compiled agree on every
+  value (they used to disagree on the timeout's text). `Actor.CallFailure.to_string(e)`
+  gives the old text exactly, and `println(e)` / `"${e}"` still print it. Code that
+  matched the strings or used the error as text gets `call_failure_string`, whose fixes
+  write the constructor (`Err("actor died")` becomes `Err(Actor.ActorDied)`) or
+  `Actor.CallFailure.to_string(e)`: run **`forge fix`** to migrate a project in one go.
+  `Actor.call_untyped` keeps its `String` error. Calling `Actor.call` outside the
+  scheduler now panics instead of returning an `Err`. The hot-reload runtime ABI is now
+  `march-hcr-v8`: a server running a v7 build refuses a patch from this compiler and
+  needs one restart on a v8 build.
+
 - **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
   `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
   quoted the same way in an underived record or constructor and inside a list, option,
