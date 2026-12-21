@@ -100,6 +100,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` rejects a table or array that is defined twice.** `[t]` a second time (also
+  inside one `[[array]]` element), a `[a.b]` or `[[a]]` header into a value written after `=`,
+  and a dotted key into a table that has its own header were accepted and merged; TOML forbids
+  them. So are `1._5` and `1e_5`: an underscore needs a digit on both sides. A date or a time now
+  fails with "dates and times are not supported". Documents with thousands of tables parse much
+  faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
