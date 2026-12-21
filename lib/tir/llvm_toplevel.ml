@@ -776,157 +776,142 @@ let buffer_contains (b : Buffer.t) (needle : string) : bool =
    hashed "<atom>(1)" unless the program also showed an atom. *)
 let atom_table_callers = [ "march_atom_to_string"; "march_logger_get_context"; "march_hash_atom" ]
 
-let emit_atom_show_table ?(jit = false) ctx =
+(* Whether the table's call sites are found by searching the emitted text
+   rather than read from [Llvm_builtins.called_c_symbol].
+
+   A call to a builtin reaches the IR through [Llvm_builtins.mangle_extern],
+   which records the C symbol; program emission resets that table before
+   emitting, so for the AOT module it says exactly which runtime symbols the
+   code calls (each text search copied and scanned the whole module: 0.2 s on
+   a 21 MB module).  JIT/REPL emitters never reset it, so they keep the text
+   search (their modules are one fragment each), as does a module with a user
+   [extern] bound to one of these C symbols (its calls go through
+   [extern_map], not [mangle_extern]). *)
+let atom_table_scans ~jit (extern_map : (string, string) Hashtbl.t) : bool =
+  jit
+  || Hashtbl.fold (fun _ c acc ->
+      acc || List.mem c ("march_logger_dispatch" :: atom_table_callers))
+       extern_map false
+
+(* The text search: [ctx]'s emitted code calls one of the table's callers (or,
+   for a JIT module, has atoms of its own), and does not already define the
+   table.  The C runtime renders an LAtom log field through this table too
+   (logvalue_scalar_str, march_runtime.c, via the registration [atom_table_ir]
+   emits), so a program that logs gets it even when it never calls
+   atom_to_string. *)
+let atom_table_scan_hit ~jit ctx : bool =
   let in_module s =
     buffer_contains ctx.Llvm_ctx.buf s
     || buffer_contains ctx.Llvm_ctx.extra_fns s
   in
-  (* The facts, recorded during emission rather than searched for in the
-     finished text (each search copied and scanned the whole module: 0.2 s on
-     a 21 MB module).  A call to a builtin reaches the IR through
-     [Llvm_builtins.mangle_extern], which records the C symbol
-     ([Llvm_builtins.called_c_symbol]); [emit_module] resets that table before emitting, so for
-     the AOT module it says exactly which runtime symbols the code calls.
-     JIT/REPL emitters never reset it, so they keep the text search (their
-     modules are one fragment each), as does a module with a user [extern]
-     bound to one of these C symbols (its calls go through [extern_map], not
-     [mangle_extern]). *)
-  let scan =
-    jit
-    || Hashtbl.fold (fun _ c acc ->
-        acc || List.mem c ("march_logger_dispatch" :: atom_table_callers))
-         ctx.Llvm_ctx.extern_map false in
-  (* The C runtime renders an LAtom log field through this table too
-     (logvalue_scalar_str, march_runtime.c, via the registration emitted
-     below), so a program that logs gets it even when it never calls
-     atom_to_string. *)
-  let referenced =
-    if scan then
-      in_module "call ptr @march_atom_to_string"
-      || in_module "call ptr @march_logger_dispatch("
-      || in_module "call ptr @march_logger_get_context("
-      || in_module "call i64 @march_hash_atom("
-      || (jit && ctx.Llvm_ctx.shape_meta
-          && Hashtbl.length ctx.Llvm_ctx.atom_names > 0)
-    else List.exists Llvm_builtins.called_c_symbol atom_table_callers
+  (in_module "call ptr @march_atom_to_string"
+   || in_module "call ptr @march_logger_dispatch("
+   || in_module "call ptr @march_logger_get_context("
+   || in_module "call i64 @march_hash_atom("
+   || (jit && ctx.Llvm_ctx.shape_meta
+       && Hashtbl.length ctx.Llvm_ctx.atom_names > 0))
+  && not (buffer_contains ctx.Llvm_ctx.extra_fns
+            "define internal ptr @march_atom_to_string")
+
+(* The table's IR for [atom_names], to which the runtime's own atoms are
+   added. *)
+let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : string =
+  (* Pre-seed the atoms the RUNTIME itself produces (the capability plane's
+     :ok/:error from march_send_checked/march_revoke_cap) so they render as
+     ":ok"/":error" even when the program never writes those literals —
+     without this they fall through to the ":<atom>" fallback below. *)
+  List.iter (fun name ->
+      let h = Llvm_ctx.atom_hash name in
+      if not (Hashtbl.mem atom_names h) then
+        Hashtbl.replace atom_names h name)
+    ["ok"; "error"];
+  (* Sort by hash for deterministic IR (Hashtbl.fold order is unspecified),
+     keeping the CAS content hash stable across identical inputs. *)
+  let atoms =
+    Hashtbl.fold (fun h name acc -> (h, name) :: acc) atom_names []
+    |> List.sort (fun (a, _) (b, _) -> Int64.compare a b)
   in
-  let already_defined =
-    ctx.Llvm_ctx.atom_table_defined
-    || (scan && buffer_contains ctx.Llvm_ctx.extra_fns
-                  "define internal ptr @march_atom_to_string")
-  in
-  if referenced && not already_defined then begin
-    ctx.Llvm_ctx.atom_table_defined <- true;
-    (* Pre-seed the atoms the RUNTIME itself produces (the capability plane's
-       :ok/:error from march_send_checked/march_revoke_cap) so they render as
-       ":ok"/":error" even when the program never writes those literals —
-       without this they fall through to the ":<atom>" fallback below. *)
-    List.iter (fun name ->
-        let h = Llvm_ctx.atom_hash name in
-        if not (Hashtbl.mem ctx.Llvm_ctx.atom_names h) then
-          Hashtbl.replace ctx.Llvm_ctx.atom_names h name)
-      ["ok"; "error"];
-    (* Sort by hash for deterministic IR (Hashtbl.fold order is unspecified),
-       keeping the CAS content hash stable across identical inputs. *)
-    let atoms =
-      Hashtbl.fold (fun h name acc -> (h, name) :: acc) ctx.Llvm_ctx.atom_names []
-      |> List.sort (fun (a, _) (b, _) -> Int64.compare a b)
-    in
-    let b = ctx.Llvm_ctx.extra_fns in
-    List.iteri (fun i (_, name) ->
-        let s = ":" ^ name in
-        Printf.bprintf b
-          "@.atomname_%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
-          i (String.length s + 1) (Llvm_ctx.llvm_escape_string s)
-      ) atoms;
-    (* Fallback for any hash not statically known (e.g. a runtime-produced atom
-       whose name never appears in source, or a cross-fragment REPL atom). *)
+  let b = Buffer.create 4096 in
+  List.iteri (fun i (_, name) ->
+      let s = ":" ^ name in
+      Printf.bprintf b
+        "@.atomname_%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
+        i (String.length s + 1) (Llvm_ctx.llvm_escape_string s)
+    ) atoms;
+  (* Fallback for any hash not statically known (e.g. a runtime-produced atom
+     whose name never appears in source, or a cross-fragment REPL atom). *)
+  Buffer.add_string b
+    "@.atomname_unknown = private unnamed_addr constant [8 x i8] c\":<atom>\\00\"\n";
+  (* The lookup proper: ":name" for a hash this module saw, NULL otherwise.
+     The runtime's logger calls it through the registration below, trying
+     every registered module's table in turn. *)
+  Buffer.add_string b "define internal ptr @march_atom_name_or_null(i64 %h) {\nentry:\n";
+  Buffer.add_string b "  switch i64 %h, label %atom_unknown [\n";
+  List.iteri (fun i (h, _) ->
+      Printf.bprintf b "    i64 %Ld, label %%atom_%d\n" h i
+    ) atoms;
+  Buffer.add_string b "  ]\n";
+  List.iteri (fun i (_, name) ->
+      let s = ":" ^ name in
+      Printf.bprintf b
+        "atom_%d:\n\
+        \  %%s%d = call ptr @march_string_lit(ptr @.atomname_%d, i64 %d)\n\
+        \  ret ptr %%s%d\n"
+        i i i (String.length s) i
+    ) atoms;
+  Buffer.add_string b "atom_unknown:\n  ret ptr null\n}\n";
+  (* Show$Atom.show's backing: the lookup, or ":<atom>" for an unknown
+     hash.  INTERNAL linkage, so every module (the AOT program, each REPL
+     JIT fragment, each hot patch) calls its own copy.  With default
+     linkage a fragment dlopen'd RTLD_GLOBAL on Linux bound its call to the
+     first @march_atom_to_string the dynamic linker found (an earlier
+     fragment's, or the runtime's since-removed weak NULL stub) and showed
+     "null" for `show(:ok)`. *)
+  if jit && shape_meta then
     Buffer.add_string b
-      "@.atomname_unknown = private unnamed_addr constant [8 x i8] c\":<atom>\\00\"\n";
-    (* The lookup proper: ":name" for a hash this module saw, NULL otherwise.
-       The runtime's logger calls it through the registration below, trying
-       every registered module's table in turn. *)
-    Buffer.add_string b "define internal ptr @march_atom_name_or_null(i64 %h) {\nentry:\n";
-    Buffer.add_string b "  switch i64 %h, label %atom_unknown [\n";
-    List.iteri (fun i (h, _) ->
-        Printf.bprintf b "    i64 %Ld, label %%atom_%d\n" h i
-      ) atoms;
-    Buffer.add_string b "  ]\n";
-    List.iteri (fun i (_, name) ->
-        let s = ":" ^ name in
-        Printf.bprintf b
-          "atom_%d:\n\
-          \  %%s%d = call ptr @march_string_lit(ptr @.atomname_%d, i64 %d)\n\
-          \  ret ptr %%s%d\n"
-          i i i (String.length s) i
-      ) atoms;
-    Buffer.add_string b "atom_unknown:\n  ret ptr null\n}\n";
-    (* Show$Atom.show's backing: the lookup, or ":<atom>" for an unknown
-       hash.  INTERNAL linkage, so every module (the AOT program, each REPL
-       JIT fragment, each hot patch) calls its own copy.  With default
-       linkage a fragment dlopen'd RTLD_GLOBAL on Linux bound its call to the
-       first @march_atom_to_string the dynamic linker found (an earlier
-       fragment's, or the runtime's since-removed weak NULL stub) and showed
-       "null" for `show(:ok)`. *)
-    if jit && ctx.Llvm_ctx.shape_meta then
-      Buffer.add_string b
-        "declare ptr @march_atom_name_registered(i64)\n\
-         declare ptr @march_atom_value_to_string(ptr)\n\
-         define internal ptr @march_atom_to_string(ptr %hp) {\n\
-         entry:\n\
-        \  %h = ptrtoint ptr %hp to i64\n\
-        \  %low = and i64 %h, 1\n\
-        \  %cell = icmp eq i64 %low, 0\n\
-        \  br i1 %cell, label %atom_cell, label %atom_imm\n\
-         atom_cell:\n\
-        \  %c = call ptr @march_atom_value_to_string(ptr %hp)\n\
-        \  ret ptr %c\n\
-         atom_imm:\n\
-        \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
-        \  %known = icmp ne ptr %s, null\n\
-        \  br i1 %known, label %atom_known, label %atom_other\n\
-         atom_known:\n\
-        \  ret ptr %s\n\
-         atom_other:\n\
-        \  %r = call ptr @march_atom_name_registered(i64 %h)\n\
-        \  %rknown = icmp ne ptr %r, null\n\
-        \  br i1 %rknown, label %atom_reg, label %atom_unknown\n\
-         atom_reg:\n\
-        \  ret ptr %r\n\
-         atom_unknown:\n\
-        \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
-        \  ret ptr %u\n\
-         }\n"
-    else if ctx.Llvm_ctx.shape_meta then
-      (* Native: an even value is a payload-atom cell
-         (Tir_names.atom_cell_ctor), rendered by the runtime through the
-         registered name tables, this module's included (registered below). *)
-      Buffer.add_string b
-        "declare ptr @march_atom_value_to_string(ptr)\n\
-         define internal ptr @march_atom_to_string(ptr %hp) {\n\
-         entry:\n\
-        \  %h = ptrtoint ptr %hp to i64\n\
-        \  %low = and i64 %h, 1\n\
-        \  %cell = icmp eq i64 %low, 0\n\
-        \  br i1 %cell, label %atom_cell, label %atom_imm\n\
-         atom_cell:\n\
-        \  %c = call ptr @march_atom_value_to_string(ptr %hp)\n\
-        \  ret ptr %c\n\
-         atom_imm:\n\
-        \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
-        \  %known = icmp ne ptr %s, null\n\
-        \  br i1 %known, label %atom_known, label %atom_unknown\n\
-         atom_known:\n\
-        \  ret ptr %s\n\
-         atom_unknown:\n\
-        \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
-        \  ret ptr %u\n\
-         }\n"
-    else
-    Buffer.add_string b
-      "define internal ptr @march_atom_to_string(ptr %hp) {\n\
+      "declare ptr @march_atom_name_registered(i64)\n\
+       declare ptr @march_atom_value_to_string(ptr)\n\
+       define internal ptr @march_atom_to_string(ptr %hp) {\n\
        entry:\n\
       \  %h = ptrtoint ptr %hp to i64\n\
+      \  %low = and i64 %h, 1\n\
+      \  %cell = icmp eq i64 %low, 0\n\
+      \  br i1 %cell, label %atom_cell, label %atom_imm\n\
+       atom_cell:\n\
+      \  %c = call ptr @march_atom_value_to_string(ptr %hp)\n\
+      \  ret ptr %c\n\
+       atom_imm:\n\
+      \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
+      \  %known = icmp ne ptr %s, null\n\
+      \  br i1 %known, label %atom_known, label %atom_other\n\
+       atom_known:\n\
+      \  ret ptr %s\n\
+       atom_other:\n\
+      \  %r = call ptr @march_atom_name_registered(i64 %h)\n\
+      \  %rknown = icmp ne ptr %r, null\n\
+      \  br i1 %rknown, label %atom_reg, label %atom_unknown\n\
+       atom_reg:\n\
+      \  ret ptr %r\n\
+       atom_unknown:\n\
+      \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
+      \  ret ptr %u\n\
+       }\n"
+  else if shape_meta then
+    (* Native: an even value is a payload-atom cell
+       (Tir_names.atom_cell_ctor), rendered by the runtime through the
+       registered name tables, this module's included (registered below). *)
+    Buffer.add_string b
+      "declare ptr @march_atom_value_to_string(ptr)\n\
+       define internal ptr @march_atom_to_string(ptr %hp) {\n\
+       entry:\n\
+      \  %h = ptrtoint ptr %hp to i64\n\
+      \  %low = and i64 %h, 1\n\
+      \  %cell = icmp eq i64 %low, 0\n\
+      \  br i1 %cell, label %atom_cell, label %atom_imm\n\
+       atom_cell:\n\
+      \  %c = call ptr @march_atom_value_to_string(ptr %hp)\n\
+      \  ret ptr %c\n\
+       atom_imm:\n\
       \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
       \  %known = icmp ne ptr %s, null\n\
       \  br i1 %known, label %atom_known, label %atom_unknown\n\
@@ -935,31 +920,58 @@ let emit_atom_show_table ?(jit = false) ctx =
        atom_unknown:\n\
       \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
       \  ret ptr %u\n\
-       }\n";
-    (* Register the lookup with the native runtime so Logger can name LAtom
-       fields (march_set_atom_namer, march_runtime.c), and unregister it when
-       the module is unloaded (a REPL fragment or hot patch being
-       dlclose'd), so the runtime never keeps a pointer into unmapped code.
-       The WASM runtime has no logger and no such entry points; [shape_meta]
-       is this ctx's "native runtime present" switch. *)
-    if ctx.Llvm_ctx.shape_meta then
-      Buffer.add_string b
-        "declare void @march_set_atom_namer(ptr)\n\
-         declare void @march_unset_atom_namer(ptr)\n\
-         define internal void @march_atom_namer_register() {\n\
-         entry:\n\
-        \  call void @march_set_atom_namer(ptr @march_atom_name_or_null)\n\
-        \  ret void\n\
-         }\n\
-         define internal void @march_atom_namer_unregister() {\n\
-         entry:\n\
-        \  call void @march_unset_atom_namer(ptr @march_atom_name_or_null)\n\
-        \  ret void\n\
-         }\n\
-         @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] \
-         [{ i32, ptr, ptr } { i32 65535, ptr @march_atom_namer_register, ptr null }]\n\
-         @llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] \
-         [{ i32, ptr, ptr } { i32 65535, ptr @march_atom_namer_unregister, ptr null }]\n"
+       }\n"
+  else
+  Buffer.add_string b
+    "define internal ptr @march_atom_to_string(ptr %hp) {\n\
+     entry:\n\
+    \  %h = ptrtoint ptr %hp to i64\n\
+    \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
+    \  %known = icmp ne ptr %s, null\n\
+    \  br i1 %known, label %atom_known, label %atom_unknown\n\
+     atom_known:\n\
+    \  ret ptr %s\n\
+     atom_unknown:\n\
+    \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
+    \  ret ptr %u\n\
+     }\n";
+  (* Register the lookup with the native runtime so Logger can name LAtom
+     fields (march_set_atom_namer, march_runtime.c), and unregister it when
+     the module is unloaded (a REPL fragment or hot patch being
+     dlclose'd), so the runtime never keeps a pointer into unmapped code.
+     The WASM runtime has no logger and no such entry points; [shape_meta]
+     is the "native runtime present" switch. *)
+  if shape_meta then
+    Buffer.add_string b
+      "declare void @march_set_atom_namer(ptr)\n\
+       declare void @march_unset_atom_namer(ptr)\n\
+       define internal void @march_atom_namer_register() {\n\
+       entry:\n\
+      \  call void @march_set_atom_namer(ptr @march_atom_name_or_null)\n\
+      \  ret void\n\
+       }\n\
+       define internal void @march_atom_namer_unregister() {\n\
+       entry:\n\
+      \  call void @march_unset_atom_namer(ptr @march_atom_name_or_null)\n\
+      \  ret void\n\
+       }\n\
+       @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] \
+       [{ i32, ptr, ptr } { i32 65535, ptr @march_atom_namer_register, ptr null }]\n\
+       @llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] \
+       [{ i32, ptr, ptr } { i32 65535, ptr @march_atom_namer_unregister, ptr null }]\n";
+  Buffer.contents b
+
+let emit_atom_show_table ?(jit = false) ctx =
+  let wanted =
+    if atom_table_scans ~jit ctx.Llvm_ctx.extern_map
+    then atom_table_scan_hit ~jit ctx
+    else List.exists Llvm_builtins.called_c_symbol atom_table_callers
+  in
+  if wanted && not ctx.Llvm_ctx.atom_table_defined then begin
+    ctx.Llvm_ctx.atom_table_defined <- true;
+    Buffer.add_string ctx.Llvm_ctx.extra_fns
+      (atom_table_ir ~jit ~shape_meta:ctx.Llvm_ctx.shape_meta
+         ctx.Llvm_ctx.atom_names)
   end
 
 (** Every (registry key, release function) pair [m]'s closure and actor
@@ -1626,8 +1638,6 @@ let fn_table_block (ir : string) (tir_name_of : string -> string option) : strin
     (List.length entries) (String.concat ",\n  " entries) (List.length entries);
   Buffer.contents b
 
-let fn_table_wanted = ref false
-
 (** An Int is 63 bits, a C [int64_t] 64: an extern that returns [Int] can
     hand back a value with no March representation, which every later use
     would silently wrap (the lazy int63 normalisation).  Such an extern's
@@ -1768,7 +1778,65 @@ let emit_extern_declares ?(target=Native) ctx out (externs : Tir.extern_decl lis
        declare i64 @march_make_float(double)\n";
   preamble_declared
 
-let emit_module ~emit_expr
+(* ── Program emission in three parts ─────────────────────────────────────
+   [emit_module] is [prepass], then [emit_unit] once, then [emit_shared]
+   (specs/plans/precompiled-stdlib-plan.md, S2).  With one unit the text is
+   byte for byte what the single function emitted. *)
+
+(** What emission needs to know about the whole program, computed before the
+    first function body is emitted and not written afterwards. *)
+type prepass = {
+  p_module : Tir.tir_module;
+  p_target : target_config;
+  p_emit_main : bool;
+  p_hot_reload : Hot_reload.config option;
+  p_hr_names : Hot_reload.Name_table.t;
+  p_impl_hashes : (string, string) Hashtbl.t;
+  p_hr_sig_hashes : (string, string) Hashtbl.t;
+  p_cap_attrib : (string * string) list;
+  p_cap_decls : (string * string) list;
+  p_cap_manifest : string option;
+  (* The fact tables, held in an emitter context whose accumulators are never
+     used: constructor info, the kind table, top-level function signatures,
+     externs, native-vector parameters, hot-reload names and hashes.  A unit
+     emits through [Llvm_ctx.unit_ctx p_facts]. *)
+  p_facts : Llvm_ctx.ctx;
+  (* The `%T = type { … }` lines of the unboxed aggregates, which every
+     module that mentions them must declare. *)
+  p_type_decls : string;
+  p_mutual_groups : Tir.fn_def list list;
+  p_mutual_fn_names : string list;
+}
+
+(** One unit's emitted IR, and what the program-level finaliser needs from
+    its emission.  [emit_shared] reads units only through this record. *)
+type unit_ir = {
+  (* Globals and declares the bodies asked for as they were emitted: string
+     constants, static closures, id caches, on-use declares. *)
+  u_preamble : string;
+  (* The function definitions and their aliases. *)
+  u_body : string;
+  (* Helpers emitted on demand: `$clo_wrap` trampolines, `__march_eq_*`,
+     `__march_ifdispatch$*`. *)
+  u_extra_fns : string;
+  (* The constructor-name descriptor's definition ([Llvm_ctor_desc.flush]),
+     "" when no site asked for it. *)
+  u_ctor_desc : string;
+  (* Every atom literal the bodies mention, hash and name. *)
+  u_atom_names : (int64 * string) list;
+  (* Only when a user `extern` binds one of the atom table's callers (their
+     calls bypass [Llvm_builtins.mangle_extern]): the unit's text calls one. *)
+  u_atom_table_scan : bool;
+  (* Record shapes stamped with a deep drop ([Llvm_data.shape_drop_registrations]). *)
+  u_rec_drops : (string * string * string) list;
+  (* A hot patch's slot-id cells, name and global ([Llvm_ctx.hr_slot_id]). *)
+  u_hr_so_slots : (string * string) list;
+  (* The C symbols resolved through [Llvm_builtins.mangle_extern] by the
+     time the unit was emitted, sorted. *)
+  u_called_c_symbols : string list;
+}
+
+let prepass
     ?(fast_math=false) ?(pmap_threshold=1024) ?(target=Native)
     ?(hot_reload=None) ?(impl_hashes=(Hashtbl.create 0 : (string, string) Hashtbl.t))
     ?(remote_impl_hashes=(Hashtbl.create 0 : (string, string) Hashtbl.t))
@@ -1779,14 +1847,13 @@ let emit_module ~emit_expr
     ?(cap_decls=([] : (string * string) list))
     ?(cap_manifest : string option)
     ?(k_table : Kind.table option)
-    (m : Tir.tir_module) : string =
+    (m : Tir.tir_module) : prepass =
   (* type defs are threaded via ctx.type_defs (set below); reset the
      repr-consistency audit per module emission. *)
   Hashtbl.reset Llvm_ctx._repr_audit;
   (* Check 4 reads the recorded decisions back after emission. *)
   Llvm_ctx.repr_audit_forced := Tir_verify.enabled ();
   dbg_reset ();
-  fn_table_wanted := false;
   (* Capability markers: start each module emission with a clean slate so
      symbols recorded by a previous emission in the same process (tests,
      forge multi-entry checks) cannot leak into this module's markers. *)
@@ -1826,109 +1893,9 @@ let emit_module ~emit_expr
      .so's own definitions over same-named symbols in the server binary.  This
      is the compile-time complement to RTLD_DEEPBIND (which is Linux-only). *)
   let ctx = { ctx with Llvm_ctx.compile_so = not emit_main; hr_sig_hashes } in
-  (* Phase 9: in .so patch mode WITH hot-reload enabled, emit the file-static
-     epoch cell into the preamble.  Static (private) linkage keeps it out of
-     the global symbol table so multiple deployed .so files don't collide.
-     @__march_init (exported) lets the reload server stamp the epoch after
-     dlopen via dlsym(handle,"__march_init").
-     Guard on hr_config <> None: a --compile-so build without --hot-reload
-     must not export a spurious epoch entry point. *)
-  if ctx.Llvm_ctx.compile_so && hot_reload <> None then
-    Buffer.add_string ctx.Llvm_ctx.preamble
-      "@__march_hcr_epoch = private global i32 0\n\
-       declare void @march_dispatch_resolve_cell(ptr, ptr)\n";
   (* Distributed OTP L4: populate CAS hash maps for remote_ref_hashes constant folding. *)
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_impl_hashes) remote_impl_hashes;
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_sig_hashes)  remote_sig_hashes;
-  (* Hot Code Reload: IR run in @main (before user main spawns) that sizes the
-     dispatch table and publishes each boundary function as its NATIVE baseline
-     version. Each boundary fn's per-definition impl_hash (a Merkle root over its
-     call graph + type usage, from the CAS) is emitted as a private NUL-terminated
-     string global and passed to march_dispatch_publish so the runtime can match a
-     hot-swap candidate against the running baseline. When no hash is known (e.g.
-     a non-CAS build path) the baseline is published with a null impl_hash and the
-     reload server stamps the real hash on activation; see runtime/march_dispatch.c. *)
-  let hr_setup =
-    match hot_reload with
-    | None -> ""
-    | Some _cfg ->
-      let n = Hot_reload.Name_table.count hr_names in
-      (* Emitted even with NO slots: a `--hot-reload` binary always runs its
-         reload server (HCR_INFO, VERSIONS, TOPOLOGY, and a deploy tool that
-         can connect and be told there is nothing to swap).  Since stdlib
-         actors stopped being slots (2026-09-30), an app whose code all lives
-         in the entry module has zero, and skipping this left it with no
-         reload server at all: `forge deploy hot` could not even connect. *)
-      begin
-        let b = Buffer.create 256 in
-        (* Dispatch slot IDs are 1-based: slot 0 is reserved as the "not set"
-           sentinel in march_actor_meta.dispatch_name_id (0 = no HCR dispatch). *)
-        Printf.bprintf b "  call void @march_dispatch_init(i32 %d)\n" (n + 1);
-        Buffer.add_string b "  call void @march_dispatch_reserve_main()\n";
-        List.iter (fun (fn : Tir.fn_def) ->
-          match Hot_reload.Name_table.id_of hr_names fn.Tir.fn_name with
-          | None -> ()
-          | Some id0 ->
-              let id = id0 + 1 in  (* shift to 1-based *)
-              (* Emit the impl_hash (if known) as a private string global and
-                 pass its ptr; otherwise fall back to a null baseline hash. *)
-              let hash_arg =
-                match Hashtbl.find_opt impl_hashes fn.Tir.fn_name with
-                | Some h when String.length h > 0 ->
-                  let g = Printf.sprintf "@.hr_hash%d" id in
-                  Buffer.add_string ctx.Llvm_ctx.preamble
-                    (Printf.sprintf
-                       "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
-                       g (String.length h + 1) (Llvm_ctx.llvm_escape_string h));
-                  Printf.sprintf "ptr %s" g
-                | _ -> "ptr null"
-              in
-              (* The slot ABI hash (type signature + parameter borrow
-                 modes, March_cas.Hash.hcr_sig_hash), NOT the type-only
-                 RPC hash in remote_sig_hashes: forge's sig_hash gate
-                 compares a patch's against this one. *)
-              let sig_arg =
-                match Hashtbl.find_opt hr_sig_hashes fn.Tir.fn_name with
-                | Some h when String.length h > 0 ->
-                  let sg = Printf.sprintf "@.hr_sighash%d" id in
-                  Buffer.add_string ctx.Llvm_ctx.preamble
-                    (Printf.sprintf
-                       "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
-                       sg (String.length h + 1) (Llvm_ctx.llvm_escape_string h));
-                  Printf.sprintf "ptr %s" sg
-                | _ -> "ptr null"
-              in
-              Printf.bprintf b
-                "  call i32 @march_dispatch_publish(i32 %d, ptr @%s, %s, %s, i8 0)\n"
-                id (Llvm_builtins.mangle_extern fn.Tir.fn_name) hash_arg sig_arg;
-              if String.ends_with ~suffix:"_dispatch" fn.Tir.fn_name then begin
-                let actor = String.sub fn.Tir.fn_name 0 (String.length fn.Tir.fn_name - 9) in
-                let stop = actor ^ Tir_names.actor_on_stop_suffix in
-                if List.exists (fun (f : Tir.fn_def) -> f.fn_name = stop) m.Tir.tm_fns then
-                  Printf.bprintf b
-                    "  call void @march_dispatch_set_initial_on_stop(i32 %d, ptr @%s)\n"
-                    id (Llvm_builtins.mangle_extern stop)
-              end;
-              (* Register name→ID mapping for the reload server. *)
-              let name_g = Printf.sprintf "@.hr_name%d" id in
-              Buffer.add_string ctx.Llvm_ctx.preamble
-                (Printf.sprintf
-                   "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
-                   name_g (String.length fn.Tir.fn_name + 1)
-                   (Llvm_ctx.llvm_escape_string fn.Tir.fn_name));
-              Printf.bprintf b
-                "  call void @march_dispatch_register_name(i32 %d, ptr %s)\n"
-                id name_g
-        ) m.Tir.tm_fns;
-        (* Start the reload server if MARCH_HOT_RELOAD_SOCKET is set. *)
-        Buffer.add_string ctx.Llvm_ctx.preamble
-          "@.hr_sock_env = private unnamed_addr constant [24 x i8] c\"MARCH_HOT_RELOAD_SOCKET\\00\"\n";
-        Buffer.add_string b
-          "  %hr_sock_ptr = call ptr @getenv(ptr @.hr_sock_env)\n\
-          \  call void @march_reload_server_start(ptr %hr_sock_ptr)\n";
-        Buffer.contents b
-      end
-  in
   (* Record shape metadata requires the native runtime (march_extras.c);
      the WASM runtime does not provide march_record_set_shape. *)
   ctx.Llvm_ctx.shape_meta <- not (is_wasm_target target);
@@ -2002,7 +1969,25 @@ let emit_module ~emit_expr
         | [] -> ()
         | idxs -> Hashtbl.replace ctx.Llvm_ctx.native_vec_params fn.Tir.fn_name idxs)
     m.Tir.tm_fns;
+  { p_module = m; p_target = target; p_emit_main = emit_main;
+    p_hot_reload = hot_reload; p_hr_names = hr_names;
+    p_impl_hashes = impl_hashes; p_hr_sig_hashes = hr_sig_hashes;
+    p_cap_attrib = cap_attrib; p_cap_decls = cap_decls;
+    p_cap_manifest = cap_manifest;
+    p_facts = ctx;
+    p_type_decls = Buffer.contents ctx.Llvm_ctx.preamble;
+    p_mutual_groups = mutual_groups; p_mutual_fn_names = mutual_fn_names }
 
+(** Emit one unit: [fns], and the mutual-TCO groups whose members they are. *)
+let emit_unit ~emit_expr (p : prepass) (fns : Tir.fn_def list) : unit_ir =
+  let ctx = Llvm_ctx.unit_ctx p.p_facts in
+  let mutual_fn_names = p.p_mutual_fn_names in
+  let in_unit : (string, unit) Hashtbl.t = Hashtbl.create (List.length fns) in
+  List.iter (fun (fn : Tir.fn_def) -> Hashtbl.replace in_unit fn.Tir.fn_name ()) fns;
+  let mutual_groups =
+    List.filter (fun g ->
+        List.exists (fun (fn : Tir.fn_def) -> Hashtbl.mem in_unit fn.Tir.fn_name) g)
+      p.p_mutual_groups in
   (* Emit the combined function + wrappers for each mutual-TCO group.
      emit_expr is passed as a labeled callback (de-cycling move, Wave 3
      Task 6, chunk 2 — same pattern as Llvm_case.emit_case in Task 5). *)
@@ -2109,13 +2094,157 @@ let emit_module ~emit_expr
           end
         end
       end
-    ) m.Tir.tm_fns;
+    ) fns;
+  let ctor_desc = Buffer.create 256 in
+  Llvm_ctor_desc.flush ctx ctor_desc;
+  { u_preamble = Buffer.contents ctx.Llvm_ctx.preamble;
+    u_body = Buffer.contents ctx.Llvm_ctx.buf;
+    u_extra_fns = Buffer.contents ctx.Llvm_ctx.extra_fns;
+    u_ctor_desc = Buffer.contents ctor_desc;
+    u_atom_names =
+      Hashtbl.fold (fun h n acc -> (h, n) :: acc) ctx.Llvm_ctx.atom_names [];
+    u_atom_table_scan =
+      atom_table_scans ~jit:false ctx.Llvm_ctx.extern_map
+      && atom_table_scan_hit ~jit:false ctx;
+    u_rec_drops = Llvm_data.shape_drop_registrations ctx;
+    u_hr_so_slots =
+      Hashtbl.fold (fun n g acc -> (n, g) :: acc) ctx.Llvm_ctx.hr_so_slots [];
+    u_called_c_symbols =
+      List.sort String.compare (Llvm_builtins.called_c_symbols ()) }
+
+(** Emit what exists once per program around [units]' text: the target
+    preamble and extern declares, the entry point and its registrations, the
+    atom table, capability markers and the function table. *)
+let emit_shared (p : prepass) (units : unit_ir list) : string =
+  let m = p.p_module and target = p.p_target and emit_main = p.p_emit_main in
+  let hot_reload = p.p_hot_reload and hr_names = p.p_hr_names in
+  let impl_hashes = p.p_impl_hashes and hr_sig_hashes = p.p_hr_sig_hashes in
+  let cap_attrib = p.p_cap_attrib and cap_decls = p.p_cap_decls in
+  let cap_manifest = p.p_cap_manifest in
+  (* Read for facts only; a unit's accumulators reach here through [unit_ir]. *)
+  let facts = p.p_facts in
+  let fn_table_wanted = ref false in
+  let rec_drops =
+    List.concat_map (fun u -> u.u_rec_drops) units |> List.sort compare in
+  (* Symbols the units resolved, and those this function resolves itself
+     (entry points, registrations). *)
+  let is_called c =
+    List.exists (fun u -> List.mem c u.u_called_c_symbols) units
+    || Llvm_builtins.called_c_symbol c in
+  let called_c_symbols () =
+    List.sort_uniq String.compare
+      (List.concat_map (fun u -> u.u_called_c_symbols) units
+       @ Llvm_builtins.called_c_symbols ()) in
+  (* Globals of the shared part that precede the units' own. *)
+  let shared_globals = Buffer.create 1024 in
+  (* Phase 9: in .so patch mode WITH hot-reload enabled, emit the file-static
+     epoch cell into the preamble.  Static (private) linkage keeps it out of
+     the global symbol table so multiple deployed .so files don't collide.
+     @__march_init (exported) lets the reload server stamp the epoch after
+     dlopen via dlsym(handle,"__march_init").
+     Guard on hr_config <> None: a --compile-so build without --hot-reload
+     must not export a spurious epoch entry point. *)
+  if facts.Llvm_ctx.compile_so && hot_reload <> None then
+    Buffer.add_string shared_globals
+      "@__march_hcr_epoch = private global i32 0\n\
+       declare void @march_dispatch_resolve_cell(ptr, ptr)\n";
+  (* Hot Code Reload: IR run in @main (before user main spawns) that sizes the
+     dispatch table and publishes each boundary function as its NATIVE baseline
+     version. Each boundary fn's per-definition impl_hash (a Merkle root over its
+     call graph + type usage, from the CAS) is emitted as a private NUL-terminated
+     string global and passed to march_dispatch_publish so the runtime can match a
+     hot-swap candidate against the running baseline. When no hash is known (e.g.
+     a non-CAS build path) the baseline is published with a null impl_hash and the
+     reload server stamps the real hash on activation; see runtime/march_dispatch.c. *)
+  let hr_setup =
+    match hot_reload with
+    | None -> ""
+    | Some _cfg ->
+      let n = Hot_reload.Name_table.count hr_names in
+      (* Emitted even with NO slots: a `--hot-reload` binary always runs its
+         reload server (HCR_INFO, VERSIONS, TOPOLOGY, and a deploy tool that
+         can connect and be told there is nothing to swap).  Since stdlib
+         actors stopped being slots (2026-09-30), an app whose code all lives
+         in the entry module has zero, and skipping this left it with no
+         reload server at all: `forge deploy hot` could not even connect. *)
+      begin
+        let b = Buffer.create 256 in
+        (* Dispatch slot IDs are 1-based: slot 0 is reserved as the "not set"
+           sentinel in march_actor_meta.dispatch_name_id (0 = no HCR dispatch). *)
+        Printf.bprintf b "  call void @march_dispatch_init(i32 %d)\n" (n + 1);
+        Buffer.add_string b "  call void @march_dispatch_reserve_main()\n";
+        List.iter (fun (fn : Tir.fn_def) ->
+          match Hot_reload.Name_table.id_of hr_names fn.Tir.fn_name with
+          | None -> ()
+          | Some id0 ->
+              let id = id0 + 1 in  (* shift to 1-based *)
+              (* Emit the impl_hash (if known) as a private string global and
+                 pass its ptr; otherwise fall back to a null baseline hash. *)
+              let hash_arg =
+                match Hashtbl.find_opt impl_hashes fn.Tir.fn_name with
+                | Some h when String.length h > 0 ->
+                  let g = Printf.sprintf "@.hr_hash%d" id in
+                  Buffer.add_string shared_globals
+                    (Printf.sprintf
+                       "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
+                       g (String.length h + 1) (Llvm_ctx.llvm_escape_string h));
+                  Printf.sprintf "ptr %s" g
+                | _ -> "ptr null"
+              in
+              (* The slot ABI hash (type signature + parameter borrow
+                 modes, March_cas.Hash.hcr_sig_hash), NOT the type-only
+                 RPC hash in remote_sig_hashes: forge's sig_hash gate
+                 compares a patch's against this one. *)
+              let sig_arg =
+                match Hashtbl.find_opt hr_sig_hashes fn.Tir.fn_name with
+                | Some h when String.length h > 0 ->
+                  let sg = Printf.sprintf "@.hr_sighash%d" id in
+                  Buffer.add_string shared_globals
+                    (Printf.sprintf
+                       "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
+                       sg (String.length h + 1) (Llvm_ctx.llvm_escape_string h));
+                  Printf.sprintf "ptr %s" sg
+                | _ -> "ptr null"
+              in
+              Printf.bprintf b
+                "  call i32 @march_dispatch_publish(i32 %d, ptr @%s, %s, %s, i8 0)\n"
+                id (Llvm_builtins.mangle_extern fn.Tir.fn_name) hash_arg sig_arg;
+              if String.ends_with ~suffix:"_dispatch" fn.Tir.fn_name then begin
+                let actor = String.sub fn.Tir.fn_name 0 (String.length fn.Tir.fn_name - 9) in
+                let stop = actor ^ Tir_names.actor_on_stop_suffix in
+                if List.exists (fun (f : Tir.fn_def) -> f.fn_name = stop) m.Tir.tm_fns then
+                  Printf.bprintf b
+                    "  call void @march_dispatch_set_initial_on_stop(i32 %d, ptr @%s)\n"
+                    id (Llvm_builtins.mangle_extern stop)
+              end;
+              (* Register name→ID mapping for the reload server. *)
+              let name_g = Printf.sprintf "@.hr_name%d" id in
+              Buffer.add_string shared_globals
+                (Printf.sprintf
+                   "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
+                   name_g (String.length fn.Tir.fn_name + 1)
+                   (Llvm_ctx.llvm_escape_string fn.Tir.fn_name));
+              Printf.bprintf b
+                "  call void @march_dispatch_register_name(i32 %d, ptr %s)\n"
+                id name_g
+        ) m.Tir.tm_fns;
+        (* Start the reload server if MARCH_HOT_RELOAD_SOCKET is set. *)
+        Buffer.add_string shared_globals
+          "@.hr_sock_env = private unnamed_addr constant [24 x i8] c\"MARCH_HOT_RELOAD_SOCKET\\00\"\n";
+        Buffer.add_string b
+          "  %hr_sock_ptr = call ptr @getenv(ptr @.hr_sock_env)\n\
+          \  call void @march_reload_server_start(ptr %hr_sock_ptr)\n";
+        Buffer.contents b
+      end
+  in
 
   let out = Buffer.create 8192 in
   emit_preamble ~target out;
-  let preamble_declared = emit_extern_declares ~target ctx out m.Tir.tm_externs in
-  Buffer.add_buffer out ctx.Llvm_ctx.preamble;
-  Buffer.add_buffer out ctx.Llvm_ctx.buf;
+  let preamble_declared = emit_extern_declares ~target facts out m.Tir.tm_externs in
+  Buffer.add_string out p.p_type_decls;
+  Buffer.add_buffer out shared_globals;
+  List.iter (fun u -> Buffer.add_string out u.u_preamble) units;
+  List.iter (fun u -> Buffer.add_string out u.u_body) units;
 
   (* Distributed OTP L4 — Compiler-emitted enroll/stub.
      Scan for functions whose name ends in "__rpc_stub".  For each one, emit
@@ -2133,8 +2262,8 @@ let emit_module ~emit_expr
          String.sub name (nlen - stub_suffix_len) stub_suffix_len = stub_suffix
       then begin
         let base = String.sub name 0 (nlen - stub_suffix_len) in
-        match Hashtbl.find_opt ctx.Llvm_ctx.remote_impl_hashes base,
-              Hashtbl.find_opt ctx.Llvm_ctx.remote_sig_hashes base with
+        match Hashtbl.find_opt facts.Llvm_ctx.remote_impl_hashes base,
+              Hashtbl.find_opt facts.Llvm_ctx.remote_sig_hashes base with
         | Some impl_h, Some sig_h when String.length impl_h > 0 ->
           let mangled_stub = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern name) in
           let impl_esc = Llvm_ctx.llvm_escape_string impl_h in
@@ -2322,7 +2451,7 @@ let emit_module ~emit_expr
           names (march_hcr_unit.resolve_fn), so this image's calls to a
           function it introduces go through the new slot. *)
        let cells =
-         Hashtbl.fold (fun n g acc -> (n, g) :: acc) ctx.Llvm_ctx.hr_so_slots []
+         List.concat_map (fun u -> u.u_hr_so_slots) units
          |> List.sort compare
        in
        let resolve = Buffer.create 256 in
@@ -2355,7 +2484,7 @@ let emit_module ~emit_expr
           ^ "  call void @march_clo_drops_register()\n"
           ^ "  ret void\n}\n"
           ^ clo_drop_registration
-              ~rec_drops:(Llvm_data.shape_drop_registrations ctx) m);
+              ~rec_drops m);
        (* The slot ABI hash of every boundary function this patch defines,
           one "<name> <hash>\n" line each: the reload server records it as
           the activated version's sig_hash (runtime/march_reload.c,
@@ -2428,7 +2557,7 @@ let emit_module ~emit_expr
        Buffer.add_string buf2 "  %rc = call i32 @march_test_report()\n";
        Buffer.add_string buf2 "  ret i32 %rc\n}\n";
        Buffer.add_string buf2
-         (clo_drop_registration ~rec_drops:(Llvm_data.shape_drop_registrations ctx) m);
+         (clo_drop_registration ~rec_drops m);
        Buffer.add_buffer out buf2
      end else begin
        (match main_fn_name with
@@ -2469,7 +2598,7 @@ let emit_module ~emit_expr
                 fn_table_setup hr_setup stub_setup
                 (if !pin_main then "_pinned" else "") spawn_target);
           Buffer.add_string out
-            (clo_drop_registration ~rec_drops:(Llvm_data.shape_drop_registrations ctx) m)
+            (clo_drop_registration ~rec_drops m)
         | None ->
           (* Library module with no user-defined main: emit a stub @main so
              clang can link a valid binary (forge build type-checks libraries). *)
@@ -2477,13 +2606,23 @@ let emit_module ~emit_expr
             "\ndefine i32 @main(i32 %argc, ptr %argv_ptr) {\nentry:\n  ret i32 0\n}\n")
      end);
 
-  (* Generate the @march_atom_to_string reverse table into extra_fns (no-op
-     unless a Show$Atom.show was emitted above).  Must precede the extra_fns
-     flush; ctx.atom_names is complete now (all fn bodies emitted). *)
-  emit_atom_show_table ctx;
-  (* Append closure wrapper functions generated for top-level fn-as-value *)
-  Buffer.add_buffer out ctx.Llvm_ctx.extra_fns;
-  Llvm_ctor_desc.flush ctx out;
+  (* The @march_atom_to_string reverse table, after the units' on-demand
+     helpers (a no-op unless the program calls one of the table's callers).
+     Every body has been emitted, so the atom names are complete. *)
+  List.iter (fun u -> Buffer.add_string out u.u_extra_fns) units;
+  (let wanted =
+     if atom_table_scans ~jit:false facts.Llvm_ctx.extern_map
+     then List.exists (fun u -> u.u_atom_table_scan) units
+     else List.exists is_called atom_table_callers in
+   if wanted then begin
+     let names : (int64, string) Hashtbl.t = Hashtbl.create 64 in
+     List.iter (fun u ->
+         List.iter (fun (h, n) -> Hashtbl.replace names h n) u.u_atom_names)
+       units;
+     Buffer.add_string out
+       (atom_table_ir ~jit:false ~shape_meta:facts.Llvm_ctx.shape_meta names)
+   end);
+  List.iter (fun u -> Buffer.add_string out u.u_ctor_desc) units;
 
   (* An embedder can link C implementations beyond the small WASM runtime
      preamble. LLVM still needs a declaration for each referenced symbol,
@@ -2495,7 +2634,7 @@ let emit_module ~emit_expr
     List.iter (fun (fn : Tir.fn_def) ->
         Hashtbl.replace declared
           (Llvm_builtins.c_symbol_of_march_name fn.Tir.fn_name) ()) m.Tir.tm_fns;
-    Llvm_builtins.called_c_symbols ()
+    called_c_symbols ()
     |> List.sort String.compare
     |> List.iter (fun symbol ->
         if not (Hashtbl.mem declared symbol) then
@@ -2515,7 +2654,7 @@ let emit_module ~emit_expr
      marker's absence must always mean "capability unused", never "optimizer
      removed it". *)
   (let caps =
-     Llvm_builtins.called_c_symbols ()
+     called_c_symbols ()
      |> List.filter_map March_caps.Cap_symbols.cap_of_symbol
      (* FFI is self-declaring: extern decls mean the module contains C code
         the cap analysis cannot see.  The audit renders IO.Foreign as a
@@ -2663,7 +2802,7 @@ let emit_module ~emit_expr
   end;
   Llvm_ctx.repr_audit_report ();
   (if Tir_verify.enabled () then
-     match check4_findings ctx m with
+     match check4_findings facts m with
      | [] -> ()
      | fs -> raise (Tir_verify.Failed ("llvm-emit", fs)));
   if !debug_info then begin
@@ -2671,3 +2810,14 @@ let emit_module ~emit_expr
     attach_call_dbg (Buffer.contents out)
   end else
     Buffer.contents out
+
+let emit_module ~emit_expr
+    ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+    ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main
+    ?cap_attrib ?cap_decls ?cap_manifest ?k_table
+    (m : Tir.tir_module) : string =
+  let p =
+    prepass ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+      ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main
+      ?cap_attrib ?cap_decls ?cap_manifest ?k_table m in
+  emit_shared p [ emit_unit ~emit_expr p m.Tir.tm_fns ]
