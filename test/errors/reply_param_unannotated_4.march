@@ -1,0 +1,29 @@
+-- The handler is typed already: the untyped call's deprecation carries the rewrite.
+mod Main do
+  needs IO.Console
+
+  type Req = SizeReq | NameReq
+
+  actor Shelf do
+    state { size : Int }
+    init  { size: 4 }
+
+    on Size(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.size)
+      state
+    end
+
+    on Name(reply_to : Reply(String)) do
+      Actor.reply(reply_to, "shelf")
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Shelf)
+    match Actor.call_untyped(pid, NameReq, 1000) do
+      Ok(s)  -> println(s)
+      Err(e) -> println(e)
+    end
+  end
+end

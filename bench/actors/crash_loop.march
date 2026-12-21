@@ -80,7 +80,7 @@ mod CrashLoop do
     let healed = Authority.must(Actor.pid_from_int(current_child(boss)))
     match Actor.call(healed, Fragile.Ping, 5000) do
       Ok(_)  -> println("self-healed")
-      Err(e) -> println("still dead: " ++ e)
+      Err(e) -> println("still dead: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

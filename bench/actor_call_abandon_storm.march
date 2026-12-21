@@ -24,9 +24,10 @@ mod ActorCallAbandonStorm do
       abandoned
     else
       match Actor.call(pid, Ask(remaining), 5000) do
-        Err(e) ->
-          if String.starts_with(e, "abandoned: busy ") do caller(pid, remaining - 1, abandoned + 1)
+        Err(Actor.Abandoned(why)) ->
+          if String.starts_with(why, "busy ") do caller(pid, remaining - 1, abandoned + 1)
           else caller(pid, remaining - 1, abandoned) end
+        Err(_) -> caller(pid, remaining - 1, abandoned)
         Ok(_) -> caller(pid, remaining - 1, abandoned)
       end
     end

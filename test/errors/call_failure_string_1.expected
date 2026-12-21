@@ -1,0 +1,35 @@
+exit: 1
+-- ACTOR ------------- errors/call_failure_string_1.march
+
+`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`. [call_failure_string]
+
+18 |       Err("actor died") -> println("the worker died")
+               ^^^^^^^^^^^^
+
+    Match the constructor: `Err(Actor.ActorDied)`.
+
+    fix (`forge fix` applies it):
+
+18 -       Err("actor died") -> println("the worker died")
+18 +       Err(Actor.ActorDied) -> println("the worker died")
+
+    run `march --explain call_failure_string`
+
+
+-- ACTOR ------------- errors/call_failure_string_1.march
+
+`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`. [call_failure_string]
+
+19 |       Err(e) -> println("no answer: " ++ e)
+                                              ^
+
+    `e` is the call's error; `Actor.CallFailure.to_string(e)` is its text.
+
+    fix (`forge fix` applies it):
+
+19 -       Err(e) -> println("no answer: " ++ e)
+19 +       Err(e) -> println("no answer: " ++ Actor.CallFailure.to_string(e))
+
+
+
+after fix: exit 0

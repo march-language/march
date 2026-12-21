@@ -3,9 +3,9 @@ mod Main do
 
   fn main() do
     let w = spawn(Prober.Worker)
-    match Actor.call_untyped(w, Prober.ProbeReq, 5000) do
+    match Actor.call(w, Prober.Probe, 5000) do
     Ok(s) -> println(s)
-    Err(e) -> println("call failed: " ++ e)
+    Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
     end
     match Authority.check("IO.FileRead", "/etc/hosts") do
     Ok(_) -> println("main: allowed")

@@ -37,7 +37,7 @@ mod SimdActorMsg do
       -- compiled println/Result-unwrap crash (flagged separately, out of
       -- scope here — task_855e7bbe).
       Ok(n) -> println(to_string(n))
-      Err(e) -> println("error: " ++ e)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
     kill(pid)
   end

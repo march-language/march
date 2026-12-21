@@ -19,3 +19,5 @@ machinery goes:
   them to the typed form or delete them where a typed fixture covers the same path.
 
 This is an HCR runtime ABI change (entry points removed).
+
+Decision 2026-12-20: removal ships the release after the deprecation.

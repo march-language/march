@@ -237,7 +237,7 @@ mod AsyncBuffers do
     end
     Ok(Err("no hardware Metal adapter")) -> Authority.ignore(System.exit(77))
     Ok(Err(message)) -> panic(message)
-    Err(message) -> panic(message)
+    Err(message) -> panic(Actor.CallFailure.to_string(message))
     end
   end
 

@@ -447,6 +447,13 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   Hashtbl.reset Mono.stdlib_impl_syms;
   Hashtbl.reset Mono.derived_impl_syms;
   _use_aliases := Hashtbl.copy !Lower_state.repl_use_seed;
+  (* An import typed at the REPL prompt is lexical for every later fragment:
+     a builtin's name it binds ([to_string] from `use Json.*`) resolves
+     through the module's own table only (see [Lower_state.resolve_use_alias]). *)
+  Hashtbl.iter (fun short q ->
+      if Defun.StringSet.mem short Defun.builtin_names then
+        Hashtbl.replace env.current_module_aliases short q)
+    !Lower_state.repl_use_seed;
   _module_aliases := Hashtbl.create 16;
   _module_alias_snapshots := Hashtbl.create 16;
   Hashtbl.reset _alias_candidates;
@@ -1141,8 +1148,35 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   _current_module_fns := top_level_fns;
   let import_visibility = Hashtbl.create 16 in
   let note_import_visibility short qualified visibility =
-    if Hashtbl.find_opt top_level_fns short = Some Lower_state.Ambient then
+    if Hashtbl.find_opt top_level_fns short = Some Lower_state.Ambient
+       || Defun.StringSet.mem short Defun.builtin_names then
       Hashtbl.replace import_visibility qualified visibility
+  in
+  (* Whether an import written at [sp] can see [qualified]: a private member
+     never, a [stdlib_internal] one only from the stdlib. *)
+  let import_can_see qualified (sp : Ast.span) =
+    match Hashtbl.find_opt import_visibility qualified with
+    | Some `Private -> false
+    | Some `Stdlib_only -> March_typecheck.Typecheck_builtins.span_may_name_internal sp
+    | Some `Public | None -> true
+  in
+  (* A glob or selective import that binds a builtin's name ([to_string] from
+     [use Json.*]) shadows the builtin in the importing module, as the
+     typechecker binds it.  [Lower_state.resolve_use_alias] consults only the
+     module's OWN import table for such a name, so the entry goes there, and
+     only when the import really binds the name: its selector names it and it
+     is visible.  A later import wins, as in the typechecker.
+     specs/progress/2026-12-20-glob-imported-to-string-bare-call-compiled-builtin.md *)
+  let import_binds (sel : Ast.use_selector) short =
+    match sel with
+    | Ast.UseAll -> true
+    | Ast.UseNames ns -> List.exists (fun (n : Ast.name) -> n.txt = short) ns
+    | Ast.UseExcept ns -> not (List.exists (fun (n : Ast.name) -> n.txt = short) ns)
+    | Ast.UseSingle -> false
+  in
+  let register_builtin_import tbl sel sp short qualified =
+    if import_binds sel short && import_can_see qualified sp then
+      Lower_state.set_module_import tbl short qualified
   in
   (* Pass 2: Lower all other declarations, each in its own file's
      builtin-shadow scope (see [Lower_state.with_decl_builtin_shadows]). *)
@@ -1406,7 +1440,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    seed_if (not mod_is_stdlib) fn.fn_name;
                    fns := fn :: !fns
                  | _ -> ())
-              | Ast.DUse (ud, _) ->
+              | Ast.DUse (ud, use_sp) ->
                 (* Handle [import X] inside a module body.  Functions from
                    imported modules are stored under the current context prefix
                    (e.g. "import Query" inside "mod Migration do" → fns are
@@ -1428,6 +1462,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 let all_fn_names =
                   List.map (fun (fn : Tir.fn_def) -> fn.fn_name) !fns
                 in
+                let builtin_bound = Hashtbl.create 4 in
                 let register_aliases p =
                   List.iter (fun fn_name ->
                     let plen = String.length p in
@@ -1445,8 +1480,18 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                         (* Also record in the CURRENT module's own alias table so
                            this import wins over a global alias another module
                            registered for the same short name.  First local
-                           registration wins (mirrors the global first-wins). *)
-                        if not (Hashtbl.mem mod_env.current_module_aliases short) then
+                           registration wins (mirrors the global first-wins).
+                           A builtin's name goes there only if this import
+                           binds it ([register_builtin_import]); the context-
+                           qualified pass, which runs first, wins. *)
+                        if Defun.StringSet.mem short Defun.builtin_names then begin
+                          if not (Hashtbl.mem builtin_bound short) then begin
+                            Hashtbl.replace builtin_bound short ();
+                            register_builtin_import mod_env.current_module_aliases
+                              ud.use_sel use_sp short fn_name
+                          end
+                        end
+                        else if not (Hashtbl.mem mod_env.current_module_aliases short) then
                           Lower_state.set_module_import mod_env.current_module_aliases short fn_name
                       end
                     end
@@ -1564,12 +1609,10 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
              here, matching the typechecker's lexical bindings. *)
           let lexical =
             match Hashtbl.find_opt top_level_fns short with
-            | Some Lower_state.Ambient ->
-              (match Hashtbl.find_opt import_visibility fn_name with
-               | Some `Private -> false
-               | Some `Stdlib_only ->
-                 March_typecheck.Typecheck_builtins.span_may_name_internal sp
-               | Some `Public | None -> true)
+            | Some Lower_state.Ambient -> import_can_see fn_name sp
+            (* A builtin's name, like an ambient one: see [register_builtin_import]. *)
+            | _ when Defun.StringSet.mem short Defun.builtin_names ->
+              import_can_see fn_name sp
             | _ -> not (Hashtbl.mem env.current_module_aliases short)
           in
           if lexical then

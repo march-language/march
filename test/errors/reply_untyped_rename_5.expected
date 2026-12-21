@@ -15,5 +15,31 @@ exit: 1
     run `march --explain reply_untyped_rename`
 
 
+-- WARNING: ACTOR --- errors/reply_untyped_rename_5.march
+
+`reply_to` has no type, so `Later` is an untyped call handler, a deprecated form: annotate it `Reply(T)` by hand, with `T` the type of its answer, and answer with `Actor.reply`. `forge fix` cannot, because the channel is kept with `actor_reply_retain` and answered elsewhere. [reply_param_unannotated]
+
+11 |     on Later(reply_to) do
+                  ^^^^^^^^
+
+
+    fix, with a placeholder to fill in:
+
+11 -     on Later(reply_to) do
+11 +     on Later(reply_to : Reply(_)) do
+
+    run `march --explain reply_param_unannotated`
+
+
+-- WARNING: PROGRAM -- errors/reply_untyped_rename_5.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+21 |     match Actor.call_untyped(pid, LaterReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
 
 after fix: exit 0

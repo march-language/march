@@ -6786,7 +6786,7 @@ static void march_actor_msg_dispose(void *msg);
 /* "Open calls", near march_actor_call: a queued call message is dropped
  * unread (fails its call), or reaches a handler (its reply-ref now answers
  * for it). */
-static void call_msg_lost(void *msg, const char *reason);
+static void call_msg_lost(void *msg, int code);
 static void call_msg_received(void *msg);
 /* The proc pid of the actor whose state is being released (its loop's
  * `stopped:` teardown) on this thread, else -1.  A reply-ref that actor
@@ -7907,7 +7907,7 @@ static void actor_green_thread(void *arg) {
         }
 
         if (!actor_alive_load(actor)) {
-            call_msg_lost(msg, "actor died");
+            call_msg_lost(msg, CALLERR_ACTOR_DIED);
             march_decrc(msg);
             break;
         }
@@ -9604,7 +9604,7 @@ static void march_actor_msg_dispose(void *msg) {
      * eviction, a dead actor's drain): its caller learns now.  The message
      * itself is freed shallowly below, so its reply-ref is never released
      * and the free hook would never see it. */
-    call_msg_lost(msg, "abandoned");
+    call_msg_lost(msg, CALLERR_ABANDONED);
     march_decrc(msg);
 }
 
@@ -11075,8 +11075,10 @@ void march_timer_cancel(void *tok) {
  * or MARCH_MIGRATE_TAG (0x4D494752, a different int64-typed protocol tag on
  * migration messages, not on this struct's int32 header tag field). */
 #define MARCH_CALL_REPLY_TAG 0x00CA11ED
-/* The error envelope: field 0 = corr, field 1 = a March String the caller's
- * Actor.call returns as Err(...).  Sent by open_call_fail. */
+/* The error envelope: field 0 = corr, field 1 = why, a CALLERR_* tag
+ * (march_runtime.h; tagged), field 2 = Actor.abandon's reason String, or a
+ * tagged 0 for none.  Sent by open_call_fail; the wait turns it into the
+ * value the call returns as Err (call_err_result). */
 #define MARCH_CALL_ERR_TAG 0x00CA11EE
 static _Atomic int64_t g_next_call_corr = 1;
 
@@ -11227,34 +11229,36 @@ static void open_call_untrack(int64_t corr) {
     pthread_mutex_unlock(&g_oc_mu);
 }
 
-/* Send the caller [caller_pid] an error envelope for [corr].  Unlimited: a
+/* Send the caller [caller_pid] an error envelope for [corr]: why [code], and
+ * [reason] (an owned String, or NULL) for an Actor.abandon.  Unlimited: a
  * full DROP_NEW mailbox must not drop it, and a BLOCK one must not park a
  * thread that may be inside a free. */
-static void send_call_err(int64_t caller_pid, int64_t corr,
-                          const char *reason, size_t len) {
-    void *str = march_string_lit(reason, (int64_t)len);
-    void *env = march_alloc(16 + 16);
+static void send_call_err(int64_t caller_pid, int64_t corr, int code, void *reason) {
+    void *env = march_alloc(16 + 24);
     MARCH_SET_TAG(env, MARCH_CALL_ERR_TAG);
     MARCH_FIELD(env, 0) = corr;
-    MARCH_FIELD(env, 1) = (int64_t)(uintptr_t)str;
+    MARCH_FIELD(env, 1) = ((int64_t)code << 1) | 1;
+    MARCH_FIELD(env, 2) = reason ? (int64_t)(uintptr_t)reason : 1;
     march_reclaim_enter();
     march_proc *caller = march_sched_find(caller_pid);
     int rc = caller ? march_sched_send_unlimited(caller, env) : MARCH_SEND_DEAD;
     march_reclaim_exit();
     if (rc != MARCH_SEND_OK) {   /* the caller is gone: nobody to tell */
-        march_decrc(str);
+        if (reason) march_decrc(reason);
         march_decrc(env);
     }
 }
 
-/* Fail [corr]'s call with the [len] bytes at [reason], if it is still open. */
-static void open_call_fail_n(int64_t corr, const char *reason, size_t len) {
+/* Fail [corr]'s call with [code] (and, for an abandon, the owned [reason]
+ * String, else NULL), if it is still open. */
+static void open_call_fail_why(int64_t corr, int code, void *reason) {
     int64_t caller;
-    if (open_call_close(corr, &caller)) send_call_err(caller, corr, reason, len);
+    if (open_call_close(corr, &caller)) send_call_err(caller, corr, code, reason);
+    else if (reason) march_decrc(reason);
 }
 
-static void open_call_fail(int64_t corr, const char *reason) {
-    open_call_fail_n(corr, reason, strlen(reason));
+static void open_call_fail(int64_t corr, int code) {
+    open_call_fail_why(corr, code, NULL);
 }
 
 /* The actor [pid] died (or any proc [pid] was reaped): fail every tracked
@@ -11292,7 +11296,7 @@ void march_open_calls_actor_died(int64_t pid) {
     pthread_mutex_unlock(&g_oc_mu);
     /* Sent outside the lock (send_call_err takes the caller's mailbox lock). */
     for (int64_t i = 0; i < n; i++)
-        send_call_err(caller[i], corr[i], "actor died", sizeof "actor died" - 1);
+        send_call_err(caller[i], corr[i], CALLERR_ACTOR_DIED, NULL);
     if (corr != stack_corr) { free(corr); free(caller); }
 }
 
@@ -11308,11 +11312,11 @@ static int is_reply_ref(void *p) {
 static void reply_ref_freed(void *ref) {
     if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
     int64_t corr = reply_ref_corr(ref);
-    const char *why = "abandoned";
+    int why = CALLERR_ABANDONED;
     if (tl_dying_actor_pid >= 0) {
         pthread_mutex_lock(&g_oc_mu);
         oc_slot *s = oc_find(&g_calls, corr);
-        if (s && s->holder == tl_dying_actor_pid) why = "actor died";
+        if (s && s->holder == tl_dying_actor_pid) why = CALLERR_ACTOR_DIED;
         pthread_mutex_unlock(&g_oc_mu);
     }
     open_call_fail(corr, why);
@@ -11389,13 +11393,13 @@ static void reply_slots_moved(void *msg, int64_t target_pid, int target_alive) {
         else fail_corr[nfail++] = corr;
     }
     pthread_mutex_unlock(&g_oc_mu);
-    for (int i = 0; i < nfail; i++) open_call_fail(fail_corr[i], "actor died");
+    for (int i = 0; i < nfail; i++) open_call_fail(fail_corr[i], CALLERR_ACTOR_DIED);
 }
 
 /* [msg], about to be freed shallowly unread, may carry forwarded reply
  * channels (Reply slots): fail each call still open with [reason] and release
  * the channel, which the shallow free would leak. */
-static void reply_slots_lost(void *msg, const char *reason) {
+static void reply_slots_lost(void *msg, int reason) {
     if (atomic_load_explicit(&g_reply_slots_n, memory_order_acquire) == 0) return;
     if (!IS_HEAP_PTR(msg)) return;
     int64_t mask = 0;
@@ -11414,7 +11418,7 @@ static void reply_slots_lost(void *msg, const char *reason) {
 }
 
 
-static void call_msg_lost(void *msg, const char *reason) {
+static void call_msg_lost(void *msg, int reason) {
     int64_t corr = call_msg_unmark(msg);
     if (corr) {
         open_call_fail(corr, reason);
@@ -11435,17 +11439,21 @@ static void call_msg_lost(void *msg, const char *reason) {
  *         It is not this call's answer; the caller keeps it (see
  *         call_held below) and puts it back when the call returns.
  *   2  -> matched error envelope (open_call_fail); *out_payload holds the
- *         String the call returns as Err. */
-static int march_actor_call_unwrap(void *msg, int64_t corr, void **out_payload) {
+ *         Err value the call returns (call_err_result for [typed]). */
+static void *call_err_result(int typed, int code, void *reason);
+static int march_actor_call_unwrap(void *msg, int64_t corr, int typed,
+                                   void **out_payload) {
     if (IS_HEAP_PTR(msg) && ((march_hdr *)msg)->tag == MARCH_CALL_ERR_TAG) {
         int64_t got_corr = MARCH_FIELD(msg, 0);
-        void *reason = (void *)(uintptr_t)MARCH_FIELD(msg, 1);
+        int code = (int)(MARCH_FIELD(msg, 1) >> 1);
+        void *reason = MARCH_FIELD(msg, 2) == 1
+                     ? NULL : (void *)(uintptr_t)MARCH_FIELD(msg, 2);
         march_decrc(msg);
         if (got_corr != corr) {
-            march_decrc(reason);
+            if (reason) march_decrc(reason);
             return 0;
         }
-        *out_payload = reason;
+        *out_payload = call_err_result(typed, code, reason);
         return 2;
     }
     if (IS_HEAP_PTR(msg) && ((march_hdr *)msg)->tag == MARCH_CALL_REPLY_TAG) {
@@ -11460,6 +11468,59 @@ static int march_actor_call_unwrap(void *msg, int64_t corr, void **out_payload) 
         return 1;
     }
     return -1;
+}
+
+/* Actor.CallFailure's header type id, so compiled `to_string` of a runtime-built
+ * CallFailure names its constructor (see file_error_type_id). */
+static int32_t call_failure_type_id(void) {
+    static int32_t id = 0;
+    return march_type_id_memo(&id, "Actor.CallFailure");
+}
+
+/* The Err a failed call returns.  A [typed] call (Actor.call) gets an
+ * Actor.CallFailure cell (tag [code]; Abandoned carries [reason], "" for the
+ * runtime's own); the untyped form and inspect get the text
+ * CallFailure.to_string gives (stdlib/actor.march).  Consumes [reason]. */
+static void *call_err_result(int typed, int code, void *reason) {
+    if (typed) {
+        void *cell;
+        if (code == CALLERR_ABANDONED) {
+            cell = march_alloc(16 + 8);
+            MARCH_FIELD(cell, 0) = (int64_t)(uintptr_t)
+                (reason ? reason : march_string_lit("", 0));
+        } else {
+            if (reason) march_decrc(reason);
+            cell = march_alloc(16);
+        }
+        MARCH_SET_TAG(cell, code);
+        ((march_hdr *)cell)->pad = call_failure_type_id();
+        return mk_err(cell);
+    }
+    const char *text;
+    switch (code) {
+    case CALLERR_ABANDONED:
+        if (reason) {
+            static const char prefix[] = "abandoned: ";
+            march_string *r = (march_string *)reason;
+            size_t plen = sizeof prefix - 1;
+            size_t rlen = IS_HEAP_PTR(reason) ? (size_t)r->len : 0;
+            char *buf = malloc(plen + rlen + 1);
+            if (!buf) { fputs("march: OOM (actor_call)\n", stderr); march_abort(__func__); }
+            memcpy(buf, prefix, plen);
+            if (rlen) memcpy(buf + plen, r->data, rlen);
+            void *str = march_string_lit(buf, (int64_t)(plen + rlen));
+            free(buf);
+            march_decrc(reason);
+            return mk_err(str);
+        }
+        text = "abandoned"; break;
+    case CALLERR_ACTOR_DIED: text = "actor died"; break;
+    case CALLERR_NOT_ALIVE:  text = "actor not alive"; break;
+    case CALLERR_NOT_FOUND:  text = "actor not found"; break;
+    default:                 text = "no reply (timeout or unhandled Call)"; break;
+    }
+    if (reason) march_decrc(reason);
+    return mk_err_cstr(text);
 }
 
 /* Messages an Actor.call's wait received that are not its reply, in arrival
@@ -11507,8 +11568,9 @@ static void *call_held_restore(call_held *h, void *ret) {
  * its request differently but waits the same way): receive until the reply
  * whose correlation is [corr] arrives or [timeout_ms] passes (<= 0: wait
  * forever), holding every other message and putting them back in order.
- * Returns Ok(payload) or Err("no reply (timeout or unhandled Call)"). */
-static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
+ * Returns Ok(payload) or the call's Err (call_err_result: a CallFailure for a
+ * [typed] call, the legacy text for the untyped form and inspect). */
+static void *actor_call_wait(int64_t corr, int64_t timeout_ms, int typed) {
     call_held held = {0};
     uint64_t seq = 0;
 
@@ -11522,14 +11584,14 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
             if (result == MARCH_RECV_NO_MSG) {
                 open_call_close(corr, NULL);
                 return call_held_restore(&held,
-                    mk_err_cstr("no reply (timeout or unhandled Call)"));
+                    call_err_result(typed, CALLERR_TIMEOUT, NULL));
             }
             void *payload;
-            int rc = march_actor_call_unwrap(result, corr, &payload);
+            int rc = march_actor_call_unwrap(result, corr, typed, &payload);
             if (rc == 1)
                 return call_held_restore(&held, mk_ok(payload));
             if (rc == 2)
-                return call_held_restore(&held, mk_err(payload));
+                return call_held_restore(&held, payload);
             if (rc < 0)
                 call_held_push(&held, result, seq);
             /* stale envelope (discarded) or held message: keep waiting */
@@ -11569,11 +11631,11 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
         void *msg = march_sched_recv_user_until_seq(deadline_ms, &seq);
         if (msg != MARCH_RECV_NO_MSG) {
             void *payload;
-            int rc = march_actor_call_unwrap(msg, corr, &payload);
+            int rc = march_actor_call_unwrap(msg, corr, typed, &payload);
             if (rc == 1)
                 return call_held_restore(&held, mk_ok(payload));
             if (rc == 2)
-                return call_held_restore(&held, mk_err(payload));
+                return call_held_restore(&held, payload);
             if (rc < 0)
                 call_held_push(&held, msg, seq);
             /* stale envelope discarded or message held; the deadline may
@@ -11591,8 +11653,7 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
      * the replier instead of travelling here to be discarded, and the death
      * sweep and free hook have nothing to fail. */
     open_call_close(corr, NULL);
-    return call_held_restore(&held,
-        mk_err_cstr("no reply (timeout or unhandled Call)"));
+    return call_held_restore(&held, call_err_result(typed, CALLERR_TIMEOUT, NULL));
 }
 
 /* The send half of a call: resolve [actor], open call [corr], mark
@@ -11603,8 +11664,8 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
  * tag, a handler index translated to the handler's global tag here; a typed
  * call's [call_msg] already carries its global tag.  On failure the message
  * and the reply-ref are released and the error text returned; NULL means
- * the message is on its way. */
-static const char *actor_call_send(void *actor, march_proc *caller,
+ * the message is on its way, else the CALLERR_* tag (or -1: no scheduler). */
+static int actor_call_send(void *actor, march_proc *caller,
                                    int64_t corr, void *reply_ref,
                                    void *call_msg, int untyped,
                                    int32_t msg_tag) {
@@ -11642,15 +11703,15 @@ static const char *actor_call_send(void *actor, march_proc *caller,
             march_reclaim_exit();
             march_decrc(call_msg);
             march_decrc(reply_ref);
-            return "actor not alive";
+            return CALLERR_NOT_ALIVE;
         }
         march_reclaim_exit();
-        return NULL;
+        return CALL_SENT;
     }
     march_reclaim_exit();
     march_decrc(call_msg);   /* march_decrc does not recurse */
     march_decrc(reply_ref);
-    return !gt ? "actor not found" : "actor_call: not in scheduler context";
+    return !gt ? CALLERR_NOT_FOUND : CALL_NO_SCHEDULER;
 }
 
 /* A fresh reply-ref for call [corr] made by [caller]: field 0 the caller's
@@ -11700,7 +11761,7 @@ static void *reply_ref_new(march_proc *caller, int64_t corr) {
 void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
     if (!actor_alive_load(actor)) {
         march_decrc(inner_msg);
-        return mk_err_cstr("actor not alive");
+        return call_err_result(0, CALLERR_NOT_ALIVE, NULL);
     }
 
     march_proc *caller = march_sched_current();
@@ -11739,10 +11800,12 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
         MARCH_FIELD(call_msg, 0) = (int64_t)(uintptr_t)reply_ref;
     }
 
-    const char *err = actor_call_send(actor, caller, corr, reply_ref,
-                                      call_msg, 1, msg_tag);
-    if (err) return mk_err_cstr(err);
-    return actor_call_wait(corr, timeout_ms);
+    int err = actor_call_send(actor, caller, corr, reply_ref,
+                              call_msg, 1, msg_tag);
+    if (err == CALL_NO_SCHEDULER)
+        return mk_err_cstr("actor_call: not in scheduler context");
+    if (err != CALL_SENT) return call_err_result(0, err, NULL);
+    return actor_call_wait(corr, timeout_ms, 0);
 }
 
 /*
@@ -11763,7 +11826,7 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
 void *march_actor_call_req(void *actor, void *msg, int64_t timeout_ms) {
     if (!actor_alive_load(actor)) {
         march_decrc(msg);
-        return mk_err_cstr("actor not alive");
+        return call_err_result(1, CALLERR_NOT_ALIVE, NULL);
     }
 #ifdef MARCH_RC_CHECKS
     /* A request is linear: the program holds no other reference to it. */
@@ -11775,8 +11838,12 @@ void *march_actor_call_req(void *actor, void *msg, int64_t timeout_ms) {
 #endif
     march_proc *caller = march_sched_current();
     if (!caller) {
+        /* A misuse, not an outcome a caller could handle: there is no green
+         * thread to park, so nothing to wait on. */
         march_decrc(msg);
-        return mk_err_cstr("actor_call: not in scheduler context");
+        static const char why[] = "Actor.call: not in scheduler context";
+        march_panic_owned(march_string_lit(why, (int64_t)sizeof why - 1));
+        return NULL;
     }
     int64_t corr = atomic_fetch_add_explicit(&g_next_call_corr, 1,
                                              memory_order_relaxed);
@@ -11784,9 +11851,9 @@ void *march_actor_call_req(void *actor, void *msg, int64_t timeout_ms) {
     MARCH_FIELD(msg, 0) = (int64_t)(uintptr_t)reply_ref;
     /* The message now owns the ref: on failure actor_call_send releases the
      * message, whose release does not recurse, and then the ref. */
-    const char *err = actor_call_send(actor, caller, corr, reply_ref, msg, 0, 0);
-    if (err) return mk_err_cstr(err);
-    return actor_call_wait(corr, timeout_ms);
+    int err = actor_call_send(actor, caller, corr, reply_ref, msg, 0, 0);
+    if (err != CALL_SENT) return call_err_result(1, err, NULL);
+    return actor_call_wait(corr, timeout_ms, 1);
 }
 
 
@@ -11873,16 +11940,11 @@ void march_actor_reply(void *ref_ptr, void *result) {
  * reply, a timeout, a second abandon) does nothing but release them. */
 void march_actor_abandon(void *ref_ptr, void *reason) {
     if (is_reply_ref(ref_ptr)) {
+        /* The envelope carries a String of its own: [reason] may be shared. */
         march_string *r = (march_string *)reason;
-        static const char prefix[] = "abandoned: ";
-        size_t plen = sizeof prefix - 1;
-        size_t rlen = IS_HEAP_PTR(reason) ? (size_t)r->len : 0;
-        char *buf = malloc(plen + rlen + 1);
-        if (!buf) { fputs("march: OOM (actor_abandon)\n", stderr); march_abort(__func__); }
-        memcpy(buf, prefix, plen);
-        if (rlen) memcpy(buf + plen, r->data, rlen);
-        open_call_fail_n(reply_ref_corr(ref_ptr), buf, plen + rlen);
-        free(buf);
+        void *own = IS_HEAP_PTR(reason) ? march_string_lit(r->data, r->len)
+                                        : march_string_lit("", 0);
+        open_call_fail_why(reply_ref_corr(ref_ptr), CALLERR_ABANDONED, own);
     }
     march_decrc(reason);
     march_decrc(ref_ptr);
@@ -12129,7 +12191,7 @@ void *march_actor_inspect(void *actor, int64_t timeout_ms) {
         return mk_err_cstr("dead");
     }
     if (rc != MARCH_SEND_OK) return mk_err_cstr("dropped");   /* disposed by the send */
-    void *r = actor_call_wait(corr, timeout_ms);
+    void *r = actor_call_wait(corr, timeout_ms, 0);
     /* actor_call_wait: Ok(answer) where answer is the answerer's Result, or
      * Err(no reply). */
     /* r's one field is ours either way; march_decrc(r) frees only r. */

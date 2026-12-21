@@ -84,7 +84,7 @@ mod Main do
           match Actor.call(l, Read, 5000) do
             Ok(ls) -> note(state.log, "flusher: call from on_stop answered, log had "
                            ++ int_to_string(List.length(ls)) ++ " lines")
-            Err(e) -> note(state.log, "flusher: call from on_stop failed: " ++ e)
+            Err(e) -> note(state.log, "flusher: call from on_stop failed: " ++ Actor.CallFailure.to_string(e))
           end
         None -> None
       end
@@ -94,7 +94,7 @@ mod Main do
   fn dump(log) do
     match Actor.call(log, Read, 5000) do
       Ok(ls) -> List.each(ls, fn l -> println("  log: " ++ l))
-      Err(e) -> Authority.ignore(println("  log error: " ++ e))
+      Err(e) -> Authority.ignore(println("  log error: " ++ Actor.CallFailure.to_string(e)))
     end
   end
 

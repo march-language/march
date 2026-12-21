@@ -100,6 +100,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
+  `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
+  `--target js` and in the REPL JIT (`Number(1.5)` instead of `1.5`). The same held for
+  `use Toml.*`, `use Yaml.*`, `use BigInt.*` (`negate`) and any import of a function named
+  like a builtin. The import now wins everywhere, as the typechecker has it; a later import
+  beats an earlier one. Interpolation (`"${x}"`) still calls the builtin.
+
 - **`derive Ord` on a variant type compares constructor payloads.** Values of different
   constructors order by declaration, and two values of the same constructor compare their
   payload fields left to right, the first difference deciding: `compare(B(1, 5), B(1, 6))`
@@ -349,6 +356,27 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
+  The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
+  so a match on why a call failed is checked; interpreted and compiled agree on every
+  value (they used to disagree on the timeout's text). `Actor.CallFailure.to_string(e)`
+  gives the old text exactly, and `println(e)` / `"${e}"` still print it. Code that
+  matched the strings or used the error as text gets `call_failure_string`, whose fixes
+  write the constructor (`Err("actor died")` becomes `Err(Actor.ActorDied)`) or
+  `Actor.CallFailure.to_string(e)`: run **`forge fix`** to migrate a project in one go.
+  `Actor.call_untyped` keeps its `String` error. Calling `Actor.call` outside the
+  scheduler now panics instead of returning an `Err`. The hot-reload runtime ABI is now
+  `march-hcr-v8`: a server running a v7 build refuses a patch from this compiler and
+  needs one restart on a v8 build.
+
+- **`forge fix` in a project runs another pass when it applied a step of the untyped-call
+  migration**, until a pass applies nothing (at most five), so a fix that uncovers the next
+  one (a call moved to the typed form, then its caller's use of the error) lands in one run.
+  Any other fix is still one compiler run. A fix in a file other
+  than the entry is now also checked in the program the entry loads, and is not applied
+  unasked if it would break that program; the fixes of all files are first tried there
+  together, so two that need each other still land.
+
 - **`RingBuf.make` has a fixed maximum capacity of 2^32 (4294967296) elements.** A larger
   capacity now stops with `ring_buf_make: capacity N exceeds the maximum 4294967296` before
   anything is allocated, in the interpreter, compiled code, the REPL/JIT and the in-browser
@@ -411,6 +439,21 @@ git log is authoritative for exact commits.
   handler, before it reached the call, or while it kept the reply channel in its state.
   Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
   handed to another actor, so a call kept that way still times out.
+
+### Deprecated
+
+- **The untyped call form: `Actor.call_untyped`, `Actor.reply_untyped` and the builtins
+  `actor_call_untyped` / `actor_reply_untyped`.** Each use is a `deprecated` warning; the
+  form goes in the next release. Run **`forge fix`** to move to typed calls: a handler
+  whose un-annotated channel is answered with `Actor.reply_untyped` gets
+  `reply_param_unannotated`, whose fix annotates it `Reply(T)` with the type it answers,
+  renames its replies to `Actor.reply` and rewrites its calls to
+  `Actor.call(pid, Handler, timeout_ms)`; the callers' use of the error as text follows
+  (`call_failure_string`). One run goes as far as it can, a pass at a time. A handler
+  stays untyped, with the warning saying why, when its answer's type cannot be inferred
+  (values of different types), when it does not answer exactly once on every path, or
+  when it keeps the channel with `actor_reply_retain`; so does a call whose rewrite would
+  hand a shared helper two error types. Delete the unused sentinel type by hand.
 
 ### Documentation
 

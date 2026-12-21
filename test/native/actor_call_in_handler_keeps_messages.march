@@ -37,7 +37,7 @@ mod ActorCallInHandlerKeepsMessages do
     on Work(slow : Pid(SlowState)) do
       match Actor.call(slow, Ask, 2000) do
         Ok(v)  -> println("call answered: " ++ int_to_string(v))
-        Err(e) -> println("call failed: " ++ e)
+        Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
       end
       state
     end
@@ -58,7 +58,7 @@ mod ActorCallInHandlerKeepsMessages do
     send(caller, Note(2))
     match Actor.call(caller, Caller.Count, 5000) do
       Ok(n)  -> println("notes seen: " ++ int_to_string(n))
-      Err(e) -> println("count failed: " ++ e)
+      Err(e) -> println("count failed: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

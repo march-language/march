@@ -6,18 +6,16 @@ mod Prober do
   needs IO.FileRead
   needs IO.Spawn
 
-  type ProbeReq = ProbeReq
-
   actor Worker do
     state { n : Int }
     init  { n: 0 }
-    on Probe(reply_to) do
+    on Probe(reply_to : Reply(String)) do
       let p = "/etc/" ++ "hosts"
       let v = match Authority.check("IO.FileRead", p) do
         Ok(_) -> "allowed " ++ p
         Err(e) -> Authority.describe(e)
       end
-      Actor.reply_untyped(reply_to, v)
+      Actor.reply(reply_to, v)
       state
     end
   end

@@ -1,0 +1,28 @@
+-- The handler answers on one branch only: a `Reply(Int)` would be left unanswered.
+mod Main do
+  needs IO.Console
+
+  type GetReq = GetReq
+
+  actor Gate do
+    state { open : Bool }
+    init  { open: true }
+
+    on Get(reply_to) do
+      if state.open do
+        Actor.reply_untyped(reply_to, 1)
+      else
+        ()
+      end
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Gate)
+    match Actor.call_untyped(pid, GetReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

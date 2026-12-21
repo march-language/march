@@ -1,0 +1,19 @@
+exit: 0
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_4.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+24 |     match Actor.call_untyped(pid, NameReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+24 -     match Actor.call_untyped(pid, NameReq, 1000) do
+24 +     match Actor.call(pid, Name, 1000) do
+
+    run `march --explain deprecated`
+
+
+
+after fix: exit 0

@@ -1,6 +1,6 @@
 -- A forwarded reply channel moves with its message: Back holds it, blocked
 -- in receive(), and is killed at 50 ms while Front stays alive. The call
--- fails with "actor died" at once instead of waiting out its timeout.
+-- fails with Actor.ActorDied at once instead of waiting out its timeout.
 -- Compiled only (the interpreter runs a handler to completion).
 mod Main do
   needs IO.Console

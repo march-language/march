@@ -727,6 +727,12 @@ let test_upgrade_refused_with_restart_advice () =
      List.iter (fun frag -> Alcotest.(check bool) (frag ^ " in: " ^ m) true (contains m frag))
        [ "march-hcr-v7"; "typed Actor.call"; "Restart the server once"; "nothing was deployed" ]
    | Ok () -> Alcotest.fail "a v7 patch was accepted by a v6 server");
+  let v8 = "march-hcr-v8;triple=aarch64-unknown-linux-gnu;ptr=8" in
+  (match Cmd_deploy_hot.check_identity ~manifest:(v2 ~abi:v8 ()) ~info:{ info with abi = v7 } with
+   | Error m ->
+     List.iter (fun frag -> Alcotest.(check bool) (frag ^ " in: " ^ m) true (contains m frag))
+       [ "march-hcr-v8"; "Actor.CallFailure"; "Restart the server once"; "nothing was deployed" ]
+   | Ok () -> Alcotest.fail "a v8 patch was accepted by a v7 server");
   (* End to end against a server that answers an older ABI. *)
   let dir = short_tmp () in
   let (pk, sk) = March_ed25519.Ed25519.keygen () in

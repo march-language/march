@@ -26,10 +26,10 @@ mod Main do
     end
   end
 
-  fn show(r : Result(Int, String)) needs IO.Console do
+  fn show(r : Result(Int, Actor.CallFailure)) needs IO.Console do
     match r do
       Ok(n)  -> println(int_to_string(n))
-      Err(e) -> println("error: " ++ e)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
   end
 

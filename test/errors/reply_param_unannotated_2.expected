@@ -1,0 +1,49 @@
+exit: 0
+-- WARNING: ACTOR -- errors/reply_param_unannotated_2.march
+
+`reply_to` has no type, so `Peek` is an untyped call handler, a deprecated form: annotate it `Reply(T)` by hand, with `T` the type of its answer, and answer with `Actor.reply`. `forge fix` cannot, because it answers with values of different types (`Int`, `String`). [reply_param_unannotated]
+
+11 |     on Peek(reply_to) do
+                 ^^^^^^^^
+
+
+    fix, with a placeholder to fill in:
+
+11 -     on Peek(reply_to) do
+11 +     on Peek(reply_to : Reply(_)) do
+13 -         Actor.reply_untyped(reply_to, state.n)
+13 +         Actor.reply(reply_to, state.n)
+15 -         Actor.reply_untyped(reply_to, "none")
+15 +         Actor.reply(reply_to, "none")
+
+    run `march --explain reply_param_unannotated`
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_2.march
+
+`Actor.reply_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can. [deprecated]
+
+13 |         Actor.reply_untyped(reply_to, state.n)
+             ^^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_2.march
+
+`Actor.reply_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can. [deprecated]
+
+15 |         Actor.reply_untyped(reply_to, "none")
+             ^^^^^^^^^^^^^^^^^^^
+
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_2.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+23 |     match Actor.call_untyped(pid, PeekReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+
+

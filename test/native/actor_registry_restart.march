@@ -83,7 +83,7 @@ mod Main do
       Some(p) ->
         match Actor.call(p, Fragile.Ping, 5000) do
           Ok(_)  -> println("reached by name after restart")
-          Err(e) -> println("call failed: " ++ e)
+          Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
         end
     end
 
@@ -96,7 +96,7 @@ mod Main do
         match Actor.call(p2, Fragile.Ping, 5000) do
           Ok(n)  -> println("second name reaches the same replacement: "
                             ++ bool_to_string(n == 1))
-          Err(e) -> println("second name call failed: " ++ e)
+          Err(e) -> println("second name call failed: " ++ Actor.CallFailure.to_string(e))
         end
     end
 
@@ -112,7 +112,7 @@ mod Main do
       Some(p2) ->
         match Actor.call(p2, Fragile.Ping, 5000) do
           Ok(_)  -> println("reached by name after second restart")
-          Err(e) -> println("call failed: " ++ e)
+          Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
         end
     end
   end

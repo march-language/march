@@ -136,8 +136,8 @@ until the reply or the deadline (it does not spin, so a thousand waiting callers
 the scheduler no effort), and replies are correlation-checked: a reply that arrives after
 its call already timed out is discarded, never delivered as the answer to a later call.
 That means the timeout you write is a real end-to-end bound you can build retry and
-fallback logic on. A call that will not be answered returns sooner: `Err("actor died")`
-when the actor holding the call dies, `Err("abandoned: …")` when it declines.
+fallback logic on. A call that will not be answered returns sooner: `Err(Actor.ActorDied)`
+when the actor holding the call dies, `Err(Actor.Abandoned(reason))` when it declines.
 
 ```march
 match Actor.call(pid, Fetch, 200) do     -- `on Fetch(reply_to : Reply(Value))`
