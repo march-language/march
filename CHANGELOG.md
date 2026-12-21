@@ -442,6 +442,15 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
+  longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
+  referenced functions' capabilities); the Hot code reload row describes the two deploy
+  gates as they work; the Actors and Refinement types rows gain run-time authority and
+  `Int` overflow; new rows cover closures' capture sets, `forge.toml` dependency grants
+  and `mock`. The "Per-role grants" note no longer says a role's body takes capability
+  parameters (retired in phase 7b), and the typestate example's `connect()` call matches
+  its signature. Two passages that still described retired `Cap(IO.X)` parameters are
+  corrected, and the chapter's prose is edited for a plainer, neutral style.
 - **Typed `Actor.call` in the language reference.** "Synchronous Request-Reply" is
   rewritten around call handlers and `Reply(T)`, with an "Older code" section on
   `call_untyped`. The linear-types chapter has a new "Reply Channels" section.
