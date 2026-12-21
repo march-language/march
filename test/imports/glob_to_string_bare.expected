@@ -1,0 +1,12 @@
+json bare = 1.5, interp = Number(2.5)
+json list = [1,true]
+toml bare = { x = 1 }
+yaml bare = a: 1
+two = { y = 2 } / 1
+bigint negate = -12
+named = Bytes("hi") / 3
+only = 4
+except = Number(4.) / 5
+single = 6 / 6
+plain = 7 / s / -8
+own 9, parsed = true

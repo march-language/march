@@ -92,6 +92,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
+  `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
+  `--target js` and in the REPL JIT (`Number(1.5)` instead of `1.5`). The same held for
+  `use Toml.*`, `use Yaml.*`, `use BigInt.*` (`negate`) and any import of a function named
+  like a builtin. The import now wins everywhere, as the typechecker has it; a later import
+  beats an earlier one. Interpolation (`"${x}"`) still calls the builtin.
+
 - **`derive Ord` on a variant type compares constructor payloads.** Values of different
   constructors order by declaration, and two values of the same constructor compare their
   payload fields left to right, the first difference deciding: `compare(B(1, 5), B(1, 6))`

@@ -1271,10 +1271,18 @@ let resolve_use_alias (env : env) (name : string) : string =
   | None ->
   let fn_origin = Hashtbl.find_opt !_current_module_fns name in
   if fn_origin = Some Defined_here then name
-  (* Preserve intrinsic names such as [to_string] against import aliases
-     like [Bytes.to_string]. When a name also has an ambient definition
-     ([head], for example), its lexical import still takes precedence. *)
-  else if fn_origin = None && Defun.StringSet.mem name Defun.builtin_names then name
+  (* A builtin's name ([to_string]) resolves through THIS module's own
+     imports only: [use Json.*] here binds it to [Json.to_string], as the
+     typechecker does, but another module's [import Bytes] in the
+     program-global table must not hijack it (the [Bytes.to_string] crash).
+     The lowering registers a builtin's name in the module's table only when
+     the import really binds it ([Lower.register_builtin_import]).  When a
+     name also has an ambient definition ([head], for example), it takes the
+     general path below, where its lexical import also takes precedence. *)
+  else if fn_origin = None && Defun.StringSet.mem name Defun.builtin_names then
+    (match find_module_import env.current_module_aliases name with
+     | Some qualified -> qualified
+     | None -> name)
   (* The current module's OWN imports take precedence over the program-global
      table, so [import Connection] in this module resolves [close] to
      Connection.close even if another module globally registered Db.close. *)
