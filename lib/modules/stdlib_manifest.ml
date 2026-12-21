@@ -147,6 +147,8 @@ let stdlib_file_list = [
   "rrb_vec.march";
   "parallel.march";
   "uri.march";
+  "http_compress.march";
+  "http_static.march";
   "forge_nb.march";
   "handle.march";
   (* CRDT primitives — loaded before distributed OTP modules that depend on them *)

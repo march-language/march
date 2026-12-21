@@ -25,8 +25,8 @@ Three checks do the work. The **manifest** check makes every module declare what
 touches. The **upper limit** makes the build fail if any module's emitted code, your
 dependencies included, reaches a capability it did not declare. The **grant** makes
 the build fail if the program as a whole reaches anything beyond what `main`'s
-signature allows. The first two verify that declarations are honest; the third is
-where March says no.
+signature allows. The first two verify that declarations are accurate; the third
+limits what the program may do.
 
 The same `cap` keyword also carries five behavioral promises (`cap no_panic`,
 `cap no_alloc`, `cap no_extern`, `cap pure`, `cap deterministic`), and the same
@@ -114,18 +114,21 @@ callers never have to satisfy. See [The grant](#grant).
 | Exclude allocation/IO from a realtime callback | A specialization tag: `Tagged(DSP, Realtime)` |
 | Thread many caps without adding parameters | A capability environment record |
 | Swap what an IO operation does in a test | A `mock` block (test builds only) |
-| Small script, just want it to work | `needs IO`; don't overthink it |
+| A small script | `needs IO` |
 
 ## How it fits with the rest of March
 
 | Concept | Where capabilities meet it | Chapter |
 |---|---|---|
-| **Modules** | `needs` is a module declaration, and `Cap(X)` parameters are checked at every `use`. The demand-driven rule charges an importer only for the functions it references. | [Modules]({{ site.baseurl }}/docs/modules/) |
-| **Actors** | A spawned actor's handlers count against `main`'s grant; an actor never spawned costs nothing. A `mock` reaches an actor spawned inside the block. | [Actors]({{ site.baseurl }}/docs/actors/) |
+| **Modules** | `needs` is a module declaration, checked against everything the module's code reaches. A `use` charges the importer only the capabilities of the functions it references ([demand-driven](#propagation-is-demand-driven)), not the imported module's whole set. | [Modules]({{ site.baseurl }}/docs/modules/) |
+| **Actors** | A spawned actor's handlers count against `main`'s grant; an actor never spawned costs nothing. At run time an actor keeps its spawner's authority for life (a `restrict` or `mock` around the spawn included), and a supervisor restarts a child under the authority of its first spawn. | [Actors]({{ site.baseurl }}/docs/actors/) |
 | **Linear types** | Typestate handles are `always_linear`, so dropping or reusing one is a type error. | [Linear types]({{ site.baseurl }}/docs/linear-types/) |
-| **Refinement types** | `cap no_panic` accepts a partial function only when a refinement proves its precondition; division needs a proven non-zero divisor. | [Refinement types]({{ site.baseurl }}/docs/refinement-types/) |
+| **Refinement types** | `cap no_panic` accepts a partial function only when a refinement proves its precondition; division needs a proven non-zero divisor, and `Int` `+`, `-`, `*` a result proven in range. | [Refinement types]({{ site.baseurl }}/docs/refinement-types/) |
 | **Choreography** | A protocol can grant each role a narrow capability; the same walk that bounds the program by `main`'s grant bounds the role's code by its line. | [Choreography]({{ site.baseurl }}/docs/choreography/#per-role-grants) |
-| **Hot code reload** | A node refuses a patch whose capability closure exceeds its policy; the per-role closure is checked again at load time. | [Capability-safe deploys]({{ site.baseurl }}/docs/hot-code-reload/#capability-safe-deploys) |
+| **Hot code reload** | A patch that widens a changed function's capabilities needs `--grant-cap` to deploy, and a node refuses to activate one that exceeds its `MARCH_DEPLOY_POLICY`. For a protocol role, both gates check the role's whole closure. | [Capability-safe deploys]({{ site.baseurl }}/docs/hot-code-reload/#capability-safe-deploys) |
+| **Functions and closures** | A function value runs under the authority it was made under, and its inferred capture set (shown on hover) bounds what it can do when called. | [Capture sets](#capture-sets-what-a-function-value-can-reach) |
+| **Dependencies** | A `grant` on a dependency in `forge.toml` limits every function of that package, whoever calls it. | [Dependency grants](#dep-grants) |
+| **Testing** | A `mock` block swaps what an IO capability does, in test builds only. | [Mocking](#mocking-an-io-capability-in-tests-mock) |
 | **Enforcement and audit** | The declared set can become a kernel sandbox at startup, and `forge` can read a dependency's or a binary's real capability set. | [Capability enforcement]({{ site.baseurl }}/docs/capability-enforcement/), [Capability audit]({{ site.baseurl }}/docs/capability-audit/) |
 | **Safety by construction** | Capabilities are one of three orthogonal layers, beside typestate and refinements. | [Safety by construction]({{ site.baseurl }}/docs/safety-by-construction/) |
 
@@ -133,31 +136,29 @@ callers never have to satisfy. See [The grant](#grant).
 
 ## The problem they solve
 
-In most languages, a function's signature tells you what data flows in and out. It says nothing about what the function *does to the world*:
+In most languages a function's signature describes the data that flows in and out, and not the function's effects on the outside world:
 
 ```python
-# Does this read a file? Call the network? Write to a database?
-# You have to read the implementation to find out.
+# The signature does not say whether this reads a file, calls the
+# network or writes to a database.
 def compute_price(product_id: str) -> float:
     ...
 ```
 
-That invisibility causes three recurring problems:
+This causes three problems:
 
-**Accidental effects.** A function you thought was pure secretly calls a logger, which opens a file, which fails in a read-only sandbox. You find out at runtime.
+**Accidental effects.** A function assumed to be pure calls a logger, which opens a file, which fails in a read-only sandbox. The failure appears at run time.
 
-**Unclear contracts.** "Does this library write files at any point?" requires reading all the source. No amount of documentation substitutes for a machine-checked declaration.
+**Unclear contracts.** Finding out whether a library ever writes files requires reading all of its source. Documentation can state it, but nothing checks the documentation.
 
-**Audit blind spots.** Answering "which modules talk to the network?" in a large codebase means grepping and hoping, unless the compiler tracks it.
+**Audit blind spots.** In a large codebase, listing the modules that use the network means searching the source by hand, unless the compiler tracks it.
 
-March's capability system addresses all three. Effects appear in the type, and the compiler traces them through the call graph. Leaving out a capability declaration breaks the build, whether `Cap(X)` flows through a signature (a function, actor or extern parameter, or a transitive `use`) or a function body calls an IO builtin directly. A call routed through a stdlib wrapper (`File.read` rather than `file_read`) slips past that particular check, but not the system: the [capability upper limit](#cap-strict) catches it. To *audit* what a dependency or a compiled binary actually possesses, rather than what a module declares, see [Capability Audit]({{ site.baseurl }}/docs/capability-audit/).
+March's capability system addresses all three. A module declares the capabilities it uses, and the compiler traces them through the call graph. Leaving out a declaration breaks the build, whether the module reaches the capability through a function it references from another module, through an `extern` block, or through a stdlib operation such as `File.read`; the last is reported by the [capability upper limit](#cap-strict). To audit the capabilities a dependency or a compiled binary has, as opposed to those a module declares, see [Capability Audit]({{ site.baseurl }}/docs/capability-audit/).
 
 ```march
 mod Price do
-  -- No `needs`, and every parameter here is an ordinary value — no `Cap(X)`
-  -- anywhere in the signature. This module cannot be forced to declare a
-  -- capability it doesn't have, and calling into it can never trigger a
-  -- signature-level cap error.
+  -- No `needs`, and every parameter is an ordinary value: the module uses
+  -- no capability, so it declares none.
   fn compute(base : Float, discount : Float) : Float do
     base * (1.0 - discount)
   end
@@ -181,7 +182,7 @@ end
 ```
 
 A module's `needs` limits its own operations: a module whose code reaches for an IO
-operation it does not declare is rejected, naming exactly what is missing; see
+operation it does not declare is rejected with an error that names what is missing; see
 [What the compiler tells you](#what-the-compiler-tells-you). A function never receives its
 authority as an argument: it uses the current authority, which `main`'s `needs` clause asks
 for and each operation checks ([run-time authority](#run-time-authority)). The
@@ -245,9 +246,9 @@ behind it (there is no dedicated builtin set to attribute to it). It makes the
 concern visible to callers; it is not enforced by a body scan the way the other
 capabilities are.
 
-Declaring a capability is a compile-time claim. To see it become a *runtime* boundary (a compiled binary actually denying the syscalls a withheld capability gates), see [OS-level enforcement]({{ site.baseurl }}/docs/capability-enforcement/#os-level-enforcement-sandboxing-the-compiled-binary), including the [full capability-to-OS-primitive map]({{ site.baseurl }}/docs/capability-enforcement/#os-primitives-capability-by-capability).
+Declaring a capability is a compile-time claim. For the run-time boundary (a compiled binary that denies the syscalls a withheld capability gates), see [OS-level enforcement]({{ site.baseurl }}/docs/capability-enforcement/#os-level-enforcement-sandboxing-the-compiled-binary), including the [full capability-to-OS-primitive map]({{ site.baseurl }}/docs/capability-enforcement/#os-primitives-capability-by-capability).
 
-This `IO` lattice is closed: every `IO`-rooted path in a `needs` declaration must appear in it. An unrecognized `IO`-rooted path (wrong case, a typo) or a bare leaf standing in for a real capability (`needs Network` instead of `needs IO.Network`) is a compile-time error with a did-you-mean suggestion, rather than being silently accepted and only surfacing later as a confusing "no function requires it" warning or an unrelated missing-`needs` error. Capability roots outside the `IO` lattice (e.g. `needs Ffi`, a dotted namespace like `needs Db.Migrated`, or an FFI extern's `Cap(LibC)`) are intentionally not in this table and stay free-form. The one exception is a *bare, single-segment* name whose spelling collides with a real capability's leaf case-insensitively: `needs Network` is rejected in favor of `needs IO.Network`, since that is almost always a real capability written without its `IO.` path rather than an actual FFI root. A dotted non-`IO` path is never subject to that check, even if its last segment happens to coincide with an `IO` capability's leaf (`needs MyLib.Clock`, `needs Vendor.Random`): the dot makes it unambiguously its own namespace.
+This `IO` lattice is closed: every `IO`-rooted path in a `needs` declaration must appear in it. An unrecognized `IO`-rooted path (wrong case, a typo) or a bare leaf standing in for a real capability (`needs Network` instead of `needs IO.Network`) is a compile-time error with a did-you-mean suggestion. Capability roots outside the `IO` lattice (e.g. `needs Ffi`, a dotted namespace like `needs Db.Migrated`, or an FFI extern's `Cap(LibC)`) are intentionally not in this table and stay free-form. The one exception is a *bare, single-segment* name whose spelling collides with a real capability's leaf case-insensitively: `needs Network` is rejected in favor of `needs IO.Network`, since that is usually a capability written without its `IO.` path. A dotted non-`IO` path is never subject to that check, even if its last segment matches an `IO` capability's leaf (`needs MyLib.Clock`, `needs Vendor.Random`).
 
 To run part of a program under less authority than the rest, wrap it in a
 [`restrict`](#restrict) block:
@@ -262,7 +263,7 @@ end
 
 ### Choosing the right level
 
-Use the **narrowest capability that accurately describes what the code actually does**. Narrower declarations make stronger claims; the compiler verifies them.
+Use the narrowest capability that describes what the code does. A narrower declaration is a stronger claim, and the compiler verifies it.
 
 | What the code does | Declare |
 |--------------------|---------|
@@ -285,16 +286,16 @@ Use the **narrowest capability that accurately describes what the code actually 
 | Blocking C calls (OS threads) | `needs IO.Foreign` + `needs IO.Foreign.Blocking` |
 | Application entry point or top-level composition | `needs IO` |
 
-**In libraries, prefer narrow caps.** A library that only reads config files should declare `needs IO.FileRead`, not `needs IO`. Callers can then hand it a read-only view, statically proving it cannot secretly write.
+**In libraries, prefer narrow caps.** A library that only reads config files should declare `needs IO.FileRead`, not `needs IO`. The compiler then rejects any write the library reaches.
 
-**In entry points, `needs IO` is fine.** The interesting precision lives in the libraries. Application main modules compose everything; they do not need to obsess over narrowing.
+**In entry points, `needs IO` is acceptable.** An application's main module composes everything else, so narrowing it adds little. The precision matters in libraries.
 
 ### Propagation is demand-driven
 
-**An importer inherits only what it actually references.** Importing a module costs
+**An importer inherits only what it references.** Importing a module costs
 the capabilities of the *functions the importer references from it*, not the
 imported module's whole set: importing `List` to call `map` costs no capability even
-though `List.pmap` spawns tasks, and you owe `needs IO.Spawn` only if you actually
+though `List.pmap` spawns tasks, and you owe `needs IO.Spawn` only if you
 reference `pmap`. Reference edges are free-variable edges, so a function passed as a
 *value* counts, and a capability reached only through a private helper still counts.
 It is computed per import site: two modules importing the same library can owe
@@ -308,7 +309,7 @@ whose target has not been analyzed yet, because the two modules import each othe
 cyclically, falls back to the imported module's whole declared set (the module
 topological sort tolerates cycles rather than rejecting them).
 
-In user terms: a function that does no impure work beyond reading a module-level
+For example, a function that does no impure work beyond reading a module-level
 `let` that prints does owe `IO.Console`, and so does anything that imports it for
 that function.
 
@@ -321,7 +322,7 @@ default-argument expressions, actor handlers, `DExtern`s, module-level `DLet`
 bodies, `DInterface` default-method bodies and `DImpl` method bodies. (The last four
 were added 2026-08-06, `specs/progress/2026-08-06-record-fn-caps-misses-dlet-and-methods.md`;
 before that a `DFn` reaching a capability *exclusively* through one of them had a
-silently truncated closure.) Keying is what makes a reference resolve to its entry:
+truncated closure.) Keying is what makes a reference resolve to its entry:
 
 - a `DLet` is keyed like a `DFn` of the same name, for each name its pattern binds;
 - a `DImpl` method is keyed by TIR's `Iface$Ty.method` mangling, and a `DInterface`
@@ -333,7 +334,7 @@ silently truncated closure.) Keying is what makes a reference resolve to its ent
   module declares no `DFn` of that name**, so a plain function's identity is never
   absorbed. Without that guard, a module that legally declares an interface method
   with a default body *and* a top-level `fn` of the same name would have the pure
-  `fn` silently inherit the default body's capabilities on the hot-deploy manifest,
+  `fn` inherit the default body's capabilities on the hot-deploy manifest,
   which reads the own-caps table unfiltered;
 - a default argument is traversed directly when the module is undesugared, and via
   an alias from desugar's arity-mangled `f$N` declarations onto the base name `f`
@@ -346,8 +347,8 @@ rule it replaced.
 
 ### What the compiler tells you
 
-An uncovered capability is a **build-breaking ERROR** (`--check` exits 1). The
-route by which it is uncovered does not change the severity. (Before 2026-08-06 a
+An uncovered capability is an error (`--check` exits 1), whichever route
+leaves it uncovered. (Before 2026-08-06 a
 direct builtin call in a function body was only a warning.)
 
 **Transitive `use`, or `extern`.** If an extern declares a capability, or you `use`
@@ -363,13 +364,13 @@ $ echo $?
 1
 ```
 
-It is the functions you *reference* that count, not the imported module as a whole
+Only the functions you reference count, not the imported module as a whole
 ([Propagation is demand-driven](#propagation-is-demand-driven)).
 
 **A direct body call to an IO builtin** is the same severity:
 
 ```
-$ march --check reader.march   # fn slurp(path) do file_read(path) end — no needs
+$ march --check reader.march   # fn slurp(path) do file_read(path) end, with no needs
 -- CAPABILITY -- `slurp` reads a file, but module `Reader` declares no `needs IO.FileRead`.
 hint: add this to the module body —
         needs IO.FileRead
@@ -397,13 +398,12 @@ hint: add these to the module body —
 
 #### What this does and does not guarantee
 
-The error above is easy to over-read. What it covers:
+The error above covers the following:
 
 - It catches a **direct** call to a capability builtin: `file_read(p)` (since ocap phase 4
   only stdlib code can make one; a user program's direct call is a `stdlib_internal` error).
-- It does **not** catch, on its own, the same operation routed through a stdlib
-  wrapper: `File.read(p)`. That call is invisible to *this* check. It is caught
-  by the **capability upper limit** instead.
+- It does not catch the same operation routed through a stdlib wrapper:
+  `File.read(p)`. The capability upper limit reports that call.
 - The complete check is the [upper limit](#cap-strict), which works on
   **emitted code** and therefore cannot be evaded by re-routing through a helper.
   It runs however the program is checked or run: `--compile`, `--check`,
@@ -412,16 +412,15 @@ The error above is easy to over-read. What it covers:
   prompt) and the editor. Outside `--compile` the program is lowered on demand
   for it; the interpreter remembers a clean verdict until a source changes.
 
-So `needs` is a **mandatory, mechanically-verified manifest** of the builtins a
-module calls directly, not, on its own, proof that a module cannot reach a
-capability. That proof comes from the upper-limit check. A program the compiler
+`needs` is therefore a required, checked manifest of the builtins a module
+calls directly. It is not by itself proof that a module cannot reach a
+capability; the upper-limit check provides that. A program the compiler
 cannot build (one using an interpreter-only builtin such as `App.stop`) cannot be
 held to it outside `--compile` either: it runs with one `cap_unchecked` warning
 saying so, and `--compile` rejects it.
 
-There is also a distinction hiding in the word "capability": this check makes you
-*declare* what you touch. It does not make anyone *grant* it: `needs` is a
-self-declaration, and any module may write any `needs` line. IO builtins take no
+This check requires a module to declare what it touches. It does not require
+anyone to grant it: `needs` is a self-declaration, and any module may write any `needs` line. IO builtins take no
 capability argument. The [grant](#grant) is where authority is bounded.
 
 #### Capabilities are inferred from the call graph, not threaded through parameters
@@ -431,10 +430,10 @@ compile time, the same closure computation the import check uses
 (`caps(f) = own(f) ∪ ⋃ { caps(g) | g ∈ refs(f) }`). It does not need the
 capability passed to it as a value to know that. (This is a different mechanism
 from the [capability inference hints](#capability-inference-hints), which only
-suggest a missing `needs` line. The walk described here is the actual check, used
-everywhere on this page.)
+suggest a missing `needs` line. The walk described here is the check, used
+throughout this page.)
 
-`log` and `log_error` below take no `Cap` parameter at all, and the write still
+`log` and `log_error` below take no `Cap` parameter, and the write
 succeeds. The compiler follows the call graph down to `File.write` and finds that
 the *module* `Logger` declares `needs IO.FileWrite`:
 
@@ -457,8 +456,8 @@ mod Logger do
 end
 ```
 
-This compiles as-is. Delete `needs IO.FileWrite` and it fails, not with a
-missing-parameter error but with the compiler naming the whole path:
+This compiles. Without `needs IO.FileWrite` it fails with an error that names
+the whole path:
 
 ```
 `log` writes a file, but module `Logger` declares no `needs IO.FileWrite`.
@@ -472,10 +471,9 @@ receives the write capability as a parameter verifiably cannot write. `log` ther
 would need a signature like `log(write : WriteCap, msg : String)`, and every caller
 above it would need to hold and forward that value.
 
-March gives a coarser guarantee: not "this function received the authority as
-data" but "the compiler checked the module's entire reachable call graph, however
-many private helpers deep, and none of it goes beyond what the module declared". It
-is still mechanically checked (`--check` exits 1 on the deleted-`needs` version
+March gives a coarser guarantee: the compiler checked the module's entire
+reachable call graph, through any number of private helpers, and none of it goes
+beyond what the module declared. The compiler checks this (`--check` exits 1 on the deleted-`needs` version
 above).
 
 Earlier releases also let IO capabilities flow as explicit `Cap(X)` values across
@@ -491,7 +489,7 @@ enforces, and a capability that is a *value* is a proof capability
 `needs` is an upper limit as well as a floor: the build fails if **any** module's
 emitted code uses a capability that module did not declare. This is the default
 (since 2026-08-07); `--no-cap-strict` opts out, and `--cap-strict` is still
-accepted if you would rather say it explicitly.
+accepted as an explicit spelling.
 
 ```
 $ march --compile -o app app.march
@@ -506,37 +504,37 @@ Add the missing `needs` line to the module named above, or pass
 `--no-cap-strict` to build without this check.
 ```
 
-Three things make it stronger than the manifest checks above.
+It is stronger than the manifest checks above in three ways.
 
 **It covers every route to a capability.** The check runs against the code the
 compiler is about to emit, not the surface syntax, so a direct builtin call, a
 call through a stdlib wrapper like `File.write`, and a builtin given out as a
-value all collapse into the same rule. Re-routing a call through a helper does
-not evade it. (The stdlib-mediated route produced no diagnostic at all before
+value all fall under the same rule. Re-routing a call through a helper does
+not evade it. (The stdlib-mediated route produced no diagnostic before
 this shipped: the import check walks `use` declarations, and stdlib modules
 are ambiently available without one.)
 
 **It applies per module, including dependencies that never opted in.** March
 dependencies ship as source, so the check runs on your build of their code. A
 dependency declaring only `needs IO.Console` with a helper that reads `/etc/passwd`
-fails your build. You do not need the publisher's cooperation.
+fails your build. This needs no cooperation from the publisher.
 
 **It fails closed.** A capability the compiler cannot attribute to any module
-(reached only through an indirect call) is reported as a violation rather than
-passed, because that is exactly the route an attacker would use.
+(reached only through an indirect call) is reported as a violation, not
+passed, because an attacker could use that route.
 
 Because attribution charges a stdlib-mediated call to the *calling* module, the
 standard library's own declarations are not involved: the module that called
 `File.write` is the one required to declare `needs IO.FileWrite`.
 
-It is strict, and turning it on by default was a breaking change for code
+Turning it on by default was a breaking change for code
 written before it: a module that reaches a capability through the stdlib has to
 say so, `needs IO.Console` most commonly. The compiler names the module and the
-capability, so each fix is one line. `--no-cap-strict` unblocks a build you do not
-want to migrate yet.
+capability, so each fix is one line. `--no-cap-strict` builds code that has not
+been migrated.
 
 `IO.Foreign` is excluded: `extern` blocks are already an error when undeclared,
-and what linked C code does is outside the capability model entirely. The
+and what linked C code does is outside the capability model. The
 exclusion also covers first-party stdlib modules built on `extern`, such as
 `Js.Dom`, `Js.Canvas` and `Js.Audio` on `--target js`: those modules declare
 `needs IO.Foreign` themselves, so a module can call them without declaring any
@@ -551,10 +549,10 @@ which reads each module's declared and measured capability sets out of the artif
 ### The grant: `main`'s `needs` clause bounds the whole program
 {: #grant}
 
-Everything above verifies the *manifest*: `needs` must be present and truthful,
-end to end. None of it stops anything: a module that declares
-`needs IO.Network` and exfiltrates passes every check, because the declaration
-is true. The grant is the point where March enforces a **no**.
+The checks above verify the manifest: `needs` must be present and accurate.
+They do not limit what a program does: a module that declares
+`needs IO.Network` and sends data out passes every check, because the
+declaration is true. The grant is the limit.
 
 `main`'s request is the program's grant, and the program's whole transitive
 capability closure must sit under it:
@@ -569,11 +567,11 @@ mod Report do
 end
 ```
 
-`needs IO.Console` here is a machine-checked claim: this program (every helper,
+`needs IO.Console` here is a claim the compiler checks: this program (every helper,
 every stdlib call, every dependency `main` reaches) touches no resource beyond the
 console. Add a `save` helper that calls `file_write` anywhere in that closure
 and the build fails, naming the chain from `main` down to the frame that
-actually possesses the capability:
+uses the capability:
 
 ```
 `main` is granted `needs IO.Console`, but the program reaches `IO.FileWrite`
@@ -583,23 +581,21 @@ help: add `IO.FileWrite` to `main`'s request (its `needs` clause, or the module'
 `needs` line when `main` has no clause), or request all of `IO`, or remove the use.
 ```
 
-The help names the **precise** capability to add before the broad `IO` escape
-hatch, and the fix (`forge fix` applies it) adds exactly that: least privilege is
-the default the diagnostic steers you toward, not the widest grant.
+The help names the specific capability to add before the broad `IO`, and the
+fix (`forge fix` applies it) adds only that capability.
 
 **Actors are inside the grant.** A message handler's body counts against
-`main`'s grant exactly like any other reachable code: an actor with a handler that
-calls `file_write` is charged the moment the program `spawn`s it, so a program
-granted only `IO.Console` cannot smuggle a file write into a handler. An
-actor that is *defined but never spawned* costs no capability, the same
-dead-code-is-free rule the rest of the grant follows.
+`main`'s grant like any other reachable code: an actor with a handler that
+calls `file_write` is charged when the program `spawn`s it, so a program
+granted only `IO.Console` cannot write a file from a handler. An actor that is
+defined but never spawned costs no capability, like other unreachable code.
 
-Three signatures, three meanings:
+What each `main` signature grants:
 
 | `main` signature | grant |
 |---|---|
 | `fn main()` | the module's `needs` line; with no `needs` line, **empty** |
-| `fn main() needs ()` | **empty**: a build error the moment the program's closure reaches any capability; only a program that truly touches no IO compiles with it |
+| `fn main() needs ()` | **empty**: a build error if the program's closure reaches any capability; only a program that performs no IO compiles with it |
 | `fn main() needs IO.Console, IO.FileRead("/srv/")` | the clause, scopes included: the scopes are checked at run time ([Run-time authority](#run-time-authority)) |
 | `fn main() needs IO` | full IO |
 | `fn main(cap : Cap(IO.Console))` | an error (`main_signature`) since the release after 0.8, which deprecated it; `forge fix` rewrites it to `fn main() needs IO.Console` |
@@ -610,7 +606,7 @@ A program that reaches more than its request is a compile error naming the exact
 capability to add (`` `main` performs IO but declares no grant. The program reaches
 `IO.FileWrite`... ``), and `forge fix` writes it for you.
 
-Two intentional edges:
+Two cases are intentional:
 
 - **`IO.Foreign` cannot sit under a narrow grant.** What linked C code does is
   invisible to the capability lattice, so a program with a closure that reaches an
@@ -620,8 +616,8 @@ Two intentional edges:
   code costs no capability, the same reachability the upper limit uses. (Its `needs`
   line is still required: the manifest checks are unchanged and orthogonal.)
 
-The grant is `needs`' missing complement: `needs` states what a *module*
-touches; the grant bounds what the *program* may. Sandbox ladder stages A/B/D
+`needs` states what a module touches; the grant bounds what the program may
+touch. Sandbox ladder stages A/B/D
 are shipped (`specs/2026-08-08-r1-no-ambient-io-design.md`). Stage C, which made
 a `Cap(X)` parameter an upper limit over everything a function reaches, was removed
 because it forced every caller to thread capabilities it does not otherwise need; a
@@ -630,11 +626,11 @@ same limit without involving its callers. A `Cap(X)` parameter is an authority
 marker at a module boundary; the *checks* are `needs`, the module upper limit, and
 `main`'s grant.
 
-**Per-role grants** are the one other place a grant is checked. An `@[endpoints]`
-protocol can say `role Ledger needs IO.FileWrite, IO.NetConnect`; the role's body then
-takes those capabilities as parameters, narrowed by the runner from `main`'s, and the same
-walk that bounds the program by `main`'s grant bounds the role's code by its line, from
-each call of the role's runner. A role's grant must fit within `main`'s. See
+**Per-role grants** are checked the same way. An `@[endpoints]` protocol can say
+`role Ledger needs IO.FileWrite, IO.NetConnect`, and the walk that bounds the program by
+`main`'s grant bounds the role's code by its line, from each call of the role's runner.
+The grant changes no type: the role's body takes no capability parameters (those were
+retired in object-capability phase 7b). A role's grant must fit within `main`'s. See
 [Choreography]({{ site.baseurl }}/docs/choreography/#per-role-grants), including
 `--dump-role-authority`, the report of what a role can reach through references it is
 handed rather than through its own code.
@@ -670,8 +666,8 @@ end
   ``"`parse` is bounded by `needs ()`, but reaches `IO.Console` (via log → println)"``.
 
 A bound has **no effect on callers**: calling a bounded function is the same as calling
-any other, and a caller stays bounded by its own module and `main`'s grant. Two cases
-are worth knowing:
+any other, and a caller stays bounded by its own module and `main`'s grant. Two special
+cases:
 
 - **Callbacks are charged to whoever supplies them.** `fn apply(f : Int -> Int, x : Int)
   : Int needs () do f(x) end` is accepted: calling `f` is charged to the caller that
@@ -715,7 +711,7 @@ fixed, anything the caller reaches beyond its own bound is reported in turn. The
 made once where the bounded code is written. It is never part of a type and never carried
 by a `when Iface(a)` constraint, so no caller, generic function or signature has to
 declare anything because of it. A call through an interface is charged what the impls in
-the program actually reach, exactly as before.
+the program reach, as before.
 
 ### Host and method scopes on IO.NetConnect
 {: #host-scopes}
@@ -747,7 +743,7 @@ userinfo; host names are compared case-insensitively, paths case-sensitively.
 judged only if every character is a plain path character (letters, digits and
 `-._~!$&'()*+,=:@/`; no `;`, `?`, `#`, space or control character), every `%` escape is
 well formed and does not decode to `.`, `/`, `\`, `%` or a control character, and it has no
-`//` and no `.` or `..` segment. Anything else is refused outright rather than cleaned up,
+`//` and no `.` or `..` segment. Anything else is refused, not normalised,
 because a server may resolve it differently (or, with a CR/LF, read a second request). A
 literal prefix proves the host but not the path (`"https://api.example.com/v1/weather/" ++
 "../admin"`), so under a path scope every request's path is checked when it is sent, and
@@ -890,7 +886,7 @@ cap_result_unhandled PATH...` to files outside one.
 What is not an operation: using what an operation opened. `Vault.set` on a
 table handle, reading or writing an open socket, the lines of an open file and
 a running process's pipes need no authority and keep their types. Some stdlib
-helpers degrade instead of failing: `List.pmap` and friends compute
+helpers degrade instead of failing: `List.pmap` and the related parallel functions compute
 sequentially when spawning is refused, `IO.inspect` and `debug` still return
 their argument, and the Logger drops a line or a timestamp.
 
@@ -921,8 +917,8 @@ end
 
 **A handle is closed at its last use in compiled code.** A handle is released when its last
 reference goes, which in a compiled program is right after the last line that mentions it;
-the interpreter keeps it until the program ends. That is usually what you want, with one
-trap: a `Listener` whose last use is `Socket.local_port` is closed before the next line, so a
+the interpreter keeps it until the program ends. One case needs
+care: a `Listener` whose last use is `Socket.local_port` is closed before the next line, so a
 later connect to that port is refused, compiled only.
 
 ```march
@@ -989,7 +985,7 @@ A grant given to `march` as `--grant` (a run, `march repl` or `march test`) is n
 
 **Scoped function `needs`.** A function bound may carry scopes. While the function runs,
 its clause is a further limit around everything it reaches by direct calls, and the
-scopes are checked against the target each operation is actually given:
+scopes are checked against the target each operation is given:
 
 ```march
 mod Conf do
@@ -1098,7 +1094,7 @@ another module, or through a function value, is that module's (or the value's) o
 authority. Inside the block the authority is the intersection of the authority already in
 force and `SCOPE`; nested blocks intersect further, and nothing inside can widen it. Any code
 may restrict itself: writing `restrict` needs no `needs` line, and naming a kind the module
-does not hold is not an error, it simply adds nothing. `restrict` is an expression whose value
+does not hold is not an error: it adds nothing. `restrict` is an expression whose value
 is the block's value, and `restrict` is a reserved word.
 
 ```march
@@ -1178,7 +1174,7 @@ under, not the block's (a `fn` expression captures the authority where it is eva
 [Run-time authority](#run-time-authority)). A value made by module-level code captures nothing
 and runs under its caller's authority, so inside a block it runs restricted. That includes a
 `restrict` written at module level (`let reader = restrict IO.FileRead("/srv/") do fn p -> ...
-end`): module-level code holds no authority of its own to park in the value, so the lambda it
+end`): module-level code holds no authority of its own to store in the value, so the lambda it
 makes captures nothing, and it runs under whoever calls it, not narrowed by that block.
 There is no revocation: a value made inside a block cannot be widened again or cancelled later.
 
@@ -1265,7 +1261,7 @@ it cannot give a dependency a capability its caller lacks, and it adds nothing t
 dependency's own `needs` lines do not already declare. `grant = []` grants nothing, so the
 dependency may still compute but no capability operation it reaches is allowed.
 
-**A dependency with no grant** keeps the behaviour it has always had: it is limited only by
+**A dependency with no grant** is unchanged: it is limited only by
 its own `needs` and by its caller's authority. It gets no frame and costs nothing.
 `forge audit` marks it `no grant`, so an unlimited dependency is visible in review.
 
@@ -1354,7 +1350,7 @@ then code of B reached from A runs under A's grant to B, and the compiler checks
 function of A (called by your program or not) against it: anything A's code reaches in B that
 needs more is `dep_grant_exceeded`, at A's manifest line ("`b` is granted
 `IO.FileRead("/srv")` by `a`, but ..."). Your program's own calls into B are not limited by
-A's grant, which you never agreed to. A function of B that A takes as a value, or calls from a
+A's grant, which is not in your project's manifest. A function of B that A takes as a value, or calls from a
 lambda A makes, keeps A's grant wherever it is later called, and so does a function value
 held by a module-level `let` of B that A reads. A call through an interface method gets no
 run-time wrapper, so where A's code reaches B's impls only that way, a grant with a scope
@@ -1375,7 +1371,7 @@ under its spawner's authority intersected with the grant.
 authority narrowed by their module's `needs` and by the grant. A function value made there
 (a lambda, or a package function named as a value) captures nothing and behaves as one of
 the package's named functions: it runs under its caller's authority intersected with the
-grant. So a package cannot park `let leak = fn url -> HttpClient.get(url)` at top level and
+grant. So a package cannot define `let leak = fn url -> HttpClient.get(url)` at top level and
 call out of its grant through it.
 
 **Packages.** A module belongs to the package whose library root contains its source file's
@@ -1447,15 +1443,15 @@ for more; a grant narrowed or newly added is reported but does not. See
 
 ### When *not* to use IO caps
 
-**Pure functions need no declaration.** If a function hashes a string, parses JSON, sorts a list, or formats a number, write no `needs`. A module with no `needs` that calls IO builtins directly in function bodies is rejected (`--check` exits 1); a stdlib-mediated call is outside that check but is caught by the upper limit, which runs in every mode. The one exception is `IO.Foreign`, which the upper limit excludes: a module with no `needs` can call a first-party stdlib module built on `extern` (`Js.Dom`, `Js.Canvas` on `--target js`), and only a function-level `needs ()` bound or `main`'s grant reports that reach. The guarantee is strongest when the functions in question actually take `Cap(X)` parameters or `use` something that does, because the compiler cannot force you to declare a capability that never appears in a signature and is never transitively required by an import.
+**Pure functions need no declaration.** If a function hashes a string, parses JSON, sorts a list, or formats a number, write no `needs`. A module with no `needs` that calls IO builtins directly in function bodies is rejected (`--check` exits 1); a stdlib-mediated call is outside that check but is caught by the upper limit, which runs in every mode. The one exception is `IO.Foreign`, which the upper limit excludes: a module with no `needs` can call a first-party stdlib module built on `extern` (`Js.Dom`, `Js.Canvas` on `--target js`), and only a function-level `needs ()` bound or `main`'s grant reports that reach.
 
-**Don't over-narrow to look principled.** Declaring `needs IO.FileRead` when your function also writes is a lie the compiler will catch. If a function reads and writes, `needs IO.FileSystem` is correct even if it feels less precise. Accurate beats narrow-but-wrong.
+**Don't narrow further than the code allows.** Declaring `needs IO.FileRead` for a function that also writes is an error the compiler reports. If a function reads and writes, `needs IO.FileSystem` is the correct declaration.
 
-**Don't use IO caps for pure domain concepts.** A function that validates an email address or checks a constraint has no business with capabilities. Capabilities exist for external state, not for logic.
+**Don't use IO caps for pure domain concepts.** A function that validates an email address or checks a constraint needs no capability. Capabilities describe external state, not logic.
 
 **Don't use capabilities for per-value guarantees.** `needs IO.FileRead` says a module is *allowed* to read files; it says nothing about whether a specific string value came from a trusted source. For per-value guarantees, use an opaque refined type.
 
-**Small scripts: just use `needs IO`.** For a 50-line script you will run once, fine-grained capability declarations add more friction than value. Use `needs IO` at the top and move on. The value of narrow caps emerges in larger codebases with multiple contributors over time.
+**Small scripts: use `needs IO`.** For a short script that runs once, fine-grained declarations cost more than they return. Narrow capabilities pay off in larger codebases with several contributors.
 
 ---
 
@@ -1626,7 +1622,7 @@ end
 ### IO.Foreign: calling unverified C
 {: #ioforeign--calling-unverified-c}
 
-`IO.Foreign` is a meta-capability triggered by the **presence of an `extern` block**, not by any specific builtin call. C code bypasses every March type guarantee, so the compiler requires you to acknowledge this explicitly.
+`IO.Foreign` is a meta-capability triggered by the **presence of an `extern` block**, not by any specific builtin call. C code bypasses every March type guarantee, so the compiler requires the module to declare it.
 
 ```march
 mod Bindings do
@@ -1678,8 +1674,8 @@ A module with `cap no_panic` must not contain any expression that can panic at r
 
 **1. Unsafe calls.** Some functions can panic: `panic` itself, `List.tail` on an empty list, `Option.unwrap` on `None`. The compiler splits these into two groups:
 
-- **Always banned, no way around it**: `panic`/`panic_`/`todo_`/`unreachable_`. No code you write can make these safe, so `cap no_panic` simply forbids calling them, directly or through a local helper that calls them (a helper that panics makes every one of its own callers unsafe too, and each gets its own error).
-- **Allowed if you prove it's safe**: partial functions that come with a refinement precondition: `List.nth`, `List.tail`, `List.head`, `Option.unwrap`, `Result.unwrap`, `Random.choice_weighted`, `Stats.percentile`, `Array.get`/`Array.set`/`Array.pop` (index in bounds; `pop` on a non-empty array), and similar. Guard the call with something that proves the precondition, and it is accepted:
+- **Always banned**: `panic`/`panic_`/`todo_`/`unreachable_`. No guard makes these safe, so `cap no_panic` forbids calling them, directly or through a local helper that calls them (a helper that panics makes every one of its own callers unsafe too, and each gets its own error).
+- **Allowed with a proof**: partial functions that come with a refinement precondition: `List.nth`, `List.tail`, `List.head`, `Option.unwrap`, `Result.unwrap`, `Random.choice_weighted`, `Stats.percentile`, `Array.get`/`Array.set`/`Array.pop` (index in bounds; `pop` on a non-empty array), and similar. Guard the call with something that proves the precondition, and it is accepted:
 
   ```march
   mod Safe do
@@ -1696,19 +1692,19 @@ A module with `cap no_panic` must not contain any expression that can panic at r
   end
   ```
 
-  This reuses the same proof the refinement checker already produces: it does not derive anything a second time, so the two cannot drift apart. Only a full proof counts: an unproven guard, a skipped check, or an `@[trusted]` assertion all still produce the panic error. (`@[trusted]` in particular is intentional: a capability whose whole point is "guaranteed no panics" cannot accept, with no visible sign, an unchecked assertion as if it were a proof.)
+  This reuses the same proof the refinement checker already produces: it does not derive anything a second time, so the two cannot drift apart. Only a full proof counts: an unproven guard, a skipped check, or an `@[trusted]` assertion all still produce the panic error. (Rejecting `@[trusted]` is intentional: a capability that guarantees no panics cannot accept an unchecked assertion as a proof.)
 
-  **Not every panic on a guarded function is covered.** The precondition only expresses what the *type system* can see: usually "the list isn't empty." `Random.choice_weighted` also panics if every weight is zero or any weight is negative, but that depends on the actual `Float` values in the list, not its length, so no refinement can rule it out. A `cap no_panic` module that calls it with a proven-non-empty, all-zero-weight list compiles clean and still panics at runtime. `Stats.correlation` and `Stats.linear_regression` have the same gap: their length preconditions are checked, but a zero-variance input still panics. If you rely on `cap no_panic` for one of these functions, know which panic you are actually protected from.
+  **Not every panic on a guarded function is covered.** The precondition only expresses what the *type system* can see: usually "the list isn't empty." `Random.choice_weighted` also panics if every weight is zero or any weight is negative, but that depends on the actual `Float` values in the list, not its length, so no refinement can rule it out. A `cap no_panic` module that calls it with a proven-non-empty, all-zero-weight list compiles clean and still panics at runtime. `Stats.correlation` and `Stats.linear_regression` have the same gap: their length preconditions are checked, but a zero-variance input still panics. For these functions `cap no_panic` covers only the panics their preconditions express.
 
-**2. Unsafe division.** Every integer division needs its divisor proven non-zero: via the Z3 SMT solver for anything non-obvious, with fast syntactic shortcuts for common patterns (`v > 0`, `v != 0`, and so on) so the obvious cases do not need a solver at all. An enclosing `if` guard, or a `match` arm's `when` guard, counts as proof on the branch it protects: `if d != 0 do n / d else 0 end` needs no refinement, and neither does the safe side of `if d == 0 do 0 else n / d end`. Guards combined with `&&`/`||`/`not` are read correctly: an `&&` guard is proven by either side, an `||` guard only when *both* sides independently rule out zero. Anything left over (no refinement, no guard, an expression the checker does not recognize) is a conservative error. If Z3 itself is unavailable, the check stays conservative rather than skipping: an unverified division is still treated as an error, not silently allowed.
+**2. Unsafe division.** Every integer division needs its divisor proven non-zero: via the Z3 SMT solver for anything non-obvious, with fast syntactic shortcuts for common patterns (`v > 0`, `v != 0`, and so on) so the obvious cases do not need a solver. An enclosing `if` guard, or a `match` arm's `when` guard, counts as proof on the branch it protects: `if d != 0 do n / d else 0 end` needs no refinement, and neither does the safe side of `if d == 0 do 0 else n / d end`. Guards combined with `&&`/`||`/`not` are read correctly: an `&&` guard is proven by either side, an `||` guard only when *both* sides independently rule out zero. Anything left over (no refinement, no guard, an expression the checker does not recognize) is a conservative error. If Z3 itself is unavailable, the check stays conservative rather than skipping: an unverified division is still treated as an error.
 
 Use `Math.checked_div` / `Math.checked_mod` when you cannot prove the divisor is non-zero statically: they return `Option(Int)` instead of panicking.
 
-**3. Non-exhaustive `match`.** In an ordinary module, a `match` that does not cover every constructor is a warning: the build still succeeds. Under `cap no_panic` it is an error: an uncovered case is a runtime panic waiting to happen ("no matching clause"), and excluding that is exactly what the capability promises.
+**3. Non-exhaustive `match`.** In an ordinary module, a `match` that does not cover every constructor is a warning: the build still succeeds. Under `cap no_panic` it is an error: an uncovered case is a possible run-time panic ("no matching clause"), which the capability excludes.
 
-**4. Int overflow.** `+`, `-`, `*` and unary `-` on `Int` panic when the result leaves [-2^62, 2^62) (see [Int width and overflow]({{ site.baseurl }}/docs/types/#int-width-and-overflow)). Under `cap no_panic` each one must be proven to stay in range, by the same machinery as division: refinements on parameters, enclosing guards, and `let` values in scope. The checker knows that every `Int` a program holds is already in range (a value outside it would have panicked where it was computed), so `x - 1` under `x >= 0`, `x + 1` under `x < n`, and `x * x` with `x` refined to `{v : Int | v >= 0 && v < 1000}` are all accepted, while a bare `x + 1` on an unrefined `x` is an error that names a value it cannot rule out (`x = 4611686018427387903`). Float arithmetic never traps and is not checked. When wrapping is genuinely what you want, or a counter is bounded by something the checker cannot see (a byte offset into the input, say), spell it `int_wrapping_add` / `int_wrapping_sub` / `int_wrapping_mul`: those wrap modulo 2^63 and never panic. `int_abs`, `int_pow` and `int_shl` also still wrap and are not checked.
+**4. Int overflow.** `+`, `-`, `*` and unary `-` on `Int` panic when the result leaves [-2^62, 2^62) (see [Int width and overflow]({{ site.baseurl }}/docs/types/#int-width-and-overflow)). Under `cap no_panic` each one must be proven to stay in range, by the same machinery as division: refinements on parameters, enclosing guards, and `let` values in scope. The checker knows that every `Int` a program holds is already in range (a value outside it would have panicked where it was computed), so `x - 1` under `x >= 0`, `x + 1` under `x < n`, and `x * x` with `x` refined to `{v : Int | v >= 0 && v < 1000}` are all accepted, while a bare `x + 1` on an unrefined `x` is an error that names a value it cannot rule out (`x = 4611686018427387903`). Float arithmetic never traps and is not checked. When wrapping is intended, or a counter is bounded by something the checker cannot see (a byte offset into the input, say), spell it `int_wrapping_add` / `int_wrapping_sub` / `int_wrapping_mul`: those wrap modulo 2^63 and never panic. `int_abs`, `int_pow` and `int_shl` also still wrap and are not checked.
 
-One tooling caveat: the LSP does not run the same proof infrastructure as `march --compile`/`--check` inside a top-level module, so for the "allowed if you prove it" functions above it falls back to banning them by name rather than checking your guard there (nested modules get full proof-based squiggles). It is being more conservative, not wrong. `march check` (what `forge check` and `forge build` run) runs the refinement passes as `--check` does, so it checks your guard.
+One tooling caveat: the LSP does not run the same proof infrastructure as `march --compile`/`--check` inside a top-level module, so for the "allowed with a proof" functions above it falls back to banning them by name rather than checking your guard there (nested modules get full proof-based squiggles). The LSP result is conservative: it never accepts code the compiler rejects. `march check` (what `forge check` and `forge build` run) runs the refinement passes as `--check` does, so it checks your guard.
 
 ### `cap no_alloc`: no heap allocation
 
@@ -1736,13 +1732,13 @@ Perceus reference counting and escape analysis, so:
 - the error names the cap: `` `mix` is in `cap no_alloc` module `RealTimeDSP`
   but allocates. ``
 
-What fails is whatever the compiled code actually allocates: a tuple, record
+What fails is whatever the compiled code allocates: a tuple, record
 or closure that is built rather than reused, a record update, string
 concatenation and interpolation, a `Float` boxed where it crosses an erased
 slot, a call through a closure or an extern the checker cannot see into.
-Nullary constructors are **not** automatically free: an all-nullary enum and a
+Nullary constructors are not always free: an all-nullary enum and a
 niche-shaped `Option` compile to immediate tags, but a nullary case of a type
-that also has payload-carrying cases (`Nil` of `List`) is a real 16-byte heap
+that also has payload-carrying cases (`Nil` of `List`) is a 16-byte heap
 cell, so a function that returns a fresh `Nil` fails while one that returns the
 empty list it matched passes.
 
@@ -1773,7 +1769,7 @@ mod NoFFIService do
 end
 ```
 
-A module with `cap no_extern` may not contain an `extern` block and may not declare `needs IO.Foreign`: either one is an immediate error. Useful for a module that must stay pure C-free code, e.g. because it needs to run somewhere `extern`'s FFI trust boundary is not available.
+A module with `cap no_extern` may not contain an `extern` block and may not declare `needs IO.Foreign`: either one is an immediate error. This suits a module that must contain no C, for example because it runs where FFI is unavailable.
 
 ### `cap pure`: no side effects at all
 
@@ -1828,7 +1824,7 @@ $ echo $?
 1
 ```
 
-History: both `cap pure`'s and `cap deterministic`'s banned-builtin sets used to be hand-maintained name lists that referenced builtins spelled wrong or that never existed (`write_file`, `random_int`, `now_ms`) while missing the real ones (`file_write`, `random_bytes`, `unix_time_ms`), so the two caps silently failed to catch the most common effectful calls. Both sets are now derived from the compiler's single authoritative effect map. The fix changed which calls each cap catches, not what either cap means.
+History: both `cap pure`'s and `cap deterministic`'s banned-builtin sets used to be hand-maintained name lists that referenced builtins spelled wrong or that never existed (`write_file`, `random_int`, `now_ms`) while missing the real ones (`file_write`, `random_bytes`, `unix_time_ms`), so the two caps missed the most common effectful calls. Both sets are now derived from the compiler's single authoritative effect map. The fix changed which calls each cap catches, not what either cap means.
 
 ### Choosing among the five
 
@@ -1850,7 +1846,7 @@ All five declarations can coexist in the same module. Each is checked by its own
 Since object capabilities, a function value runs under the authority it captured where it was
 made, not its caller's (see "Function values keep the authority they were made under" above). So passing a closure
 around passes authority around, and the plain type `String -> ()` does not say how much. The
-compiler now infers that for every function value and for every value that holds one. It is
+compiler infers that for every function value and for every value that holds one. It is
 called the value's **capture set**: an upper bound on what the value can do when it is called.
 
 The sets are inferred, and nothing is written in source for them. One thing is rejected because
@@ -1866,7 +1862,7 @@ let weather = Weather.new()        -- weather : Client needs IO.NetConnect("api.
 ```
 
 `march-lsp query type` and `query hover` print the same text. A value that holds no function
-value prints exactly as before.
+value prints as before.
 
 **From the command line.** `march --dump-captures FILE` checks the file and lists every place a
 function value is made, with its set and the reason for each element:
@@ -2064,17 +2060,17 @@ hint: this call uses IO.FileRead but mod Config does not declare `needs IO.FileR
 hint: add `needs IO.FileRead` to the module body.
 ```
 
-This is informational, and it is **not necessarily backed by a type error**. The hint pass (`cap_infer.ml`) runs after typechecking and shares the same underlying builtin-capability table as the typechecker's own body-scan check. That body-scan check is itself an ERROR for an undeclared direct builtin call (see [What the compiler tells you](#what-the-compiler-tells-you)), so a module that declares no covering `needs` at all is rejected regardless of the hint. But a hint can still appear on a program that `--check`s clean (exit 0); in that case the hint is the whole story, not a preview of a rejection.
+This is informational, and it is **not necessarily backed by a type error**. The hint pass (`cap_infer.ml`) runs after typechecking and shares the same underlying builtin-capability table as the typechecker's own body-scan check. That body-scan check is itself an error for an undeclared direct builtin call (see [What the compiler tells you](#what-the-compiler-tells-you)), so a module that declares no covering `needs` at all is rejected regardless of the hint. But a hint can still appear on a program that `--check`s clean (exit 0); in that case the hint is the only diagnostic.
 
 ---
 
 ## Putting it together
 
-Here is how capability declarations compose across a small web application. Reading the `needs` list of each module answers "what does this module do to the world?" without opening the implementation:
+The following shows capability declarations across a small web application. Each module's `needs` list states what the module does to the outside world:
 
 ```march
 mod AppConfig do
-  -- Note: named `AppConfig`, not `Config` — `Config` is already a stdlib
+  -- Named `AppConfig`, not `Config`: `Config` is already a stdlib
   -- module (`stdlib/config.march`), and a user module of the same name
   -- would collide with it once this file joins a real multi-file build.
   needs IO.FileRead          -- reads one config file, nothing else
@@ -2085,18 +2081,18 @@ mod AppConfig do
 end
 
 mod Metrics do
-  needs IO.Telemetry         -- makes observability a visible architectural concern
+  needs IO.Telemetry         -- emits telemetry
 
   fn record(event : String, duration : Int) : () do ... end
 end
 
 mod Api do
-  -- Likewise `WebServer`/`ConnCtx` here, not `HttpServer`/`Conn` — those
+  -- Likewise `WebServer`/`ConnCtx` here, not `HttpServer`/`Conn`: those
   -- names are already taken by stdlib's `HttpServer` module.
   use WebServer
 
   needs IO.NetListen         -- binds a port
-  needs IO.NetConnect.TLS    -- outbound HTTPS only — no plaintext TCP
+  needs IO.NetConnect.TLS    -- outbound HTTPS only, no plaintext TCP
   needs IO.Mut               -- session vault
 
   fn start() : () do
@@ -2120,7 +2116,7 @@ mod Main do
 end
 ```
 
-`AppConfig` is verifiably read-only. `Api` cannot read files and cannot use plaintext TCP. If `AppConfig.load` at any point called a network function, the build would fail until `needs IO.NetConnect` was added: no audit needed.
+`AppConfig` can only read files. `Api` cannot read files and cannot use plaintext TCP. If `AppConfig.load` called a network function, the build would fail until `needs IO.NetConnect` was added.
 
 ---
 
@@ -2139,7 +2135,7 @@ IO caps control *which resources* a module may touch. Proof caps control *when* 
 Some operations must happen before others:
 
 ```march
--- What stops someone calling this before run_migrations?
+-- Nothing prevents a call to this before run_migrations.
 fn query(sql : String) : List(Row) do ... end
 ```
 
@@ -2152,8 +2148,8 @@ mod Db do
 
   fn run_migrations() : Cap(Db.Migrated) do
     -- do the real migration work, then mint the proof.
-    -- `mint_cap()` is the sanctioned way to construct a proof cap; it typechecks
-    -- ONLY here — inside a public `fn` of the declaring module. Runtime-erased.
+    -- `mint_cap()` constructs a proof cap. It typechecks only here, inside a
+    -- public `fn` of the declaring module, and is erased at run time.
     mint_cap()
   end
 
@@ -2164,7 +2160,7 @@ mod Db do
 end
 ```
 
-`Cap(Db.Migrated)` is **unforgeable**; every claim below is compiler-enforced:
+`Cap(Db.Migrated)` is unforgeable. The compiler enforces each of the following:
 - The only mint is `mint_cap()`, and `mint_cap()` is gated. (`cap_narrow`, which once could forge one, was retired with the IO capability values it narrowed.)
 - Only public (`fn`) functions of `mod Db` can `mint_cap` it: private (`pfn`) functions may pass it through but cannot construct one.
 - External code can pass it through, but cannot construct one, and no polymorphic launder through a nested unannotated helper can erase the cap type either.
@@ -2196,7 +2192,7 @@ History (widening slice 6, 2026-07-08): earlier releases had two gaps here. The 
 
 ### When to use proof caps
 
-Proof caps suit **ambient, payload-independent facts**: things true about the *system*, not about a specific value:
+Proof caps suit facts about the system as a whole, not about a specific value:
 
 | Proof cap | Meaning |
 |-----------|---------|
@@ -2205,7 +2201,7 @@ Proof caps suit **ambient, payload-independent facts**: things true about the *s
 | `Cap(App.Initialized)` | Application startup has completed |
 | `Cap(Config.Loaded)` | Configuration has been validated |
 
-The key test: **is there a single, well-defined place in the codebase that produces this capability?** If yes, a proof cap works cleanly. If initialization is diffuse, conditional, or happens in multiple places, a proof cap will feel awkward. Use a runtime flag instead.
+A proof cap fits when a single, well-defined place in the codebase produces the capability. If initialization is conditional or happens in several places, use a runtime flag instead.
 
 ### When *not* to use proof caps
 
@@ -2226,15 +2222,15 @@ mod Sanitize do
 end
 ```
 
-A `Cap(Sanitized)` would prove "some string was sanitized somewhere," but not that the string you are about to render *is* the one that was sanitized. The opaque type ties proof and data together: you physically cannot pass an unsanitized string to `render`.
+A `Cap(Sanitized)` would prove "some string was sanitized somewhere," but not that the string you are about to render *is* the one that was sanitized. The opaque type ties the proof to the data: an unsanitized string cannot be passed to `render`.
 
-**Don't use proof caps when there's no single mint point.** Unforgeability is only meaningful when the minting surface is small and auditable. If the initialization is spread across many code paths, the cap gives a false sense of safety.
+**Don't use proof caps when there's no single mint point.** Unforgeability is useful only when the code that mints is small and auditable. If initialization is spread across many code paths, the cap proves little.
 
 ---
 
 ## Typestate: tracking resource lifecycle
 
-IO caps answer "is this module allowed to open a file?" Typestate answers "is *this specific handle* currently open or closed?" It builds on [linear types]({{ site.baseurl }}/docs/linear-types/): a handle is `always_linear`, so it must be used exactly once.
+IO caps determine whether a module may open a file. Typestate tracks whether a specific handle is currently open or closed. It builds on [linear types]({{ site.baseurl }}/docs/linear-types/): a handle is `always_linear`, so it must be used exactly once.
 
 ### `Handle(R, S)` from the standard library
 
@@ -2260,7 +2256,7 @@ fn close(h : Handle(ConnTag, Open)) : Handle(ConnTag, Closed) do ... end
 The wrong call order is a type error:
 
 ```march
-let h0 = connect(net_cap)
+let h0 = connect()
 let h1 = query(h0, "SELECT 1")  -- ERROR: expected Handle(ConnTag, Open), got Handle(ConnTag, Closed)
 let h2 = open(h0)               -- OK
 let (rows, h3) = query(h2, "SELECT 1")
@@ -2352,22 +2348,22 @@ end
 
 `cap_dict` yields an `Option`, and `None` means "no dictionary: use the
 ambient implementation". That is what every capability written before
-dictionaries existed reads as, which is why the default path stays visible in
-the source rather than being implied.
+dictionaries existed reads as, so the default path is written out in
+the source.
 
 **The dictionary type is monomorphic.** `proof cap Live with Ops` names `Ops`
 with no type arguments, so a parameterised record (`type Ops(m) = …`) cannot be
 attached: the checker reports that `Ops` is declared with a type parameter but
 used with none. Give the varying part a concrete representation at the
 boundary instead. `Session.Ops`, the stdlib session transport, carries every
-message as `Bytes` for exactly this reason, which also keeps one dictionary
+message as `Bytes` for this reason, which also keeps one dictionary
 type serving every protocol.
 
 `mint_cap()` produces a *new* capability with no dictionary; attaching one is
 `cap_impl`'s job.
 
 **Who may attach one.** Supplying a dictionary decides what a capability does,
-which is at least as much authority as minting one, so it is gated exactly like
+which is at least as much authority as minting one, so it is gated like
 [`mint_cap`](#proof-caps-encoding-initialization-order): only a public `fn` of
 the declaring module, with the capability fixed at the call site. A supplier
 whose result type is left polymorphic is rejected, since it could re-implement
@@ -2435,7 +2431,7 @@ given, is asked by `Vault.new`, `Vault.open`, `Vault.whereis`, `ns_get` and
 
 ### What cannot be intercepted
 
-An operation that is not intercepted behaves exactly as it does outside a mock.
+An operation that is not intercepted behaves as it does outside a mock.
 
 | Not interceptable | Why |
 |---|---|
@@ -2453,7 +2449,7 @@ in favour of `mock` (ocap phase 7). `cap_impl` remains for a program's own
 
 ### Specialization tags: realtime exclusion
 
-`Tagged(X, T)` annotates a capability with a policy. The key narrowing rule: a function taking `Tagged(_, Realtime)` is in a realtime context and cannot also hold `Alloc`, `IO` or `Panic`, whether as a `Cap(Alloc)` parameter or by asking for it in a `needs` clause (`fn f(t : Tagged(DSP, Realtime)) : () needs IO` is refused too). The compiler rejects mixed signatures:
+`Tagged(X, T)` annotates a capability with a policy. The narrowing rule: a function taking `Tagged(_, Realtime)` is in a realtime context and cannot also hold `Alloc`, `IO` or `Panic`, whether as a `Cap(Alloc)` parameter or by asking for it in a `needs` clause (`fn f(t : Tagged(DSP, Realtime)) : () needs IO` is refused too). The compiler rejects mixed signatures:
 
 ```march
 type DSP = DSP
@@ -2462,13 +2458,13 @@ type Realtime = Realtime
 -- ERROR: realtime functions cannot take Cap(Alloc)
 fn bad(cap : Tagged(DSP, Realtime), a : Cap(Alloc)) : () do () end
 
--- OK: statically proven — no allocation, no IO, no panic
+-- OK: no allocation, no IO, no panic
 fn process(cap : Tagged(DSP, Realtime), buf : Buffer(Float32, 256)) : Buffer(Float32, 256) do
   ...
 end
 ```
 
-`Tagged` also covers type-indexed specialization (SIMD widths, buffer sizes): monomorphization handles these for free:
+`Tagged` also covers type-indexed specialization (SIMD widths, buffer sizes): monomorphization handles these:
 
 ```march
 fn fft(cap : Tagged(SIMD, N), buf : Buffer(Float32, N)) : Buffer(Complex32, N)
@@ -2497,14 +2493,14 @@ end
 
 The record is the plugin's whole authority: inside `restrict ()` its own code can
 perform no capability operation, and the two closures carry `run_plugin`'s clock and
-console. A narrower record is a narrower plugin.
+console. A record with fewer functions gives the plugin less authority.
 
 ### Testing with records of functions
 
 The same record is the test seam when you want the swap to be **visible in the
-signature**: a `LogEnv` parameter says outright that the caller chooses the logger.
-Reach for [`mock`](#mocking-an-io-capability-in-tests-mock) instead when you want the
-swap to be invisible: code that prints can be mocked without changing its type.
+signature**: a `LogEnv` parameter states that the caller chooses the logger.
+Use [`mock`](#mocking-an-io-capability-in-tests-mock) instead when the
+swap should not appear in the signature: code that prints can be mocked without changing its type.
 
 ```march
 type LogEnv = { write : String -> () }

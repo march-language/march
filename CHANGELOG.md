@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
+  `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
+  for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
+  cache headers, and a precompressed `.br`/`.gz` sibling when the client accepts it.
+  `HttpCompress.wrap(plug)` compresses text, JSON, JavaScript and XML responses with zstd,
+  brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header` rewrite a response another plug sent.
+
 - **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
   reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
   plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
@@ -97,6 +105,13 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- A compiled program that declares a type named like a stdlib type the runtime builds
+  (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
+  the runtime hands it one of those values. The user type made the stdlib type renumber its
+  constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
+  stdlib type now keeps its tags; only the user's type is renumbered. A user type named
+  `CsvRow` can still crash a compiled `Csv` reader (open).
 
 - **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
   connection without an answer when a handler called `WebSocket.upgrade` on a request with no
@@ -461,6 +476,15 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
+  longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
+  referenced functions' capabilities); the Hot code reload row describes the two deploy
+  gates as they work; the Actors and Refinement types rows gain run-time authority and
+  `Int` overflow; new rows cover closures' capture sets, `forge.toml` dependency grants
+  and `mock`. The "Per-role grants" note no longer says a role's body takes capability
+  parameters (retired in phase 7b), and the typestate example's `connect()` call matches
+  its signature. Two passages that still described retired `Cap(IO.X)` parameters are
+  corrected, and the chapter's prose is edited for a plainer, neutral style.
 - **Typed `Actor.call` in the language reference.** "Synchronous Request-Reply" is
   rewritten around call handlers and `Reply(T)`, with an "Older code" section on
   `call_untyped`. The linear-types chapter has a new "Reply Channels" section.

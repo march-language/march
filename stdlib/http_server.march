@@ -346,6 +346,32 @@ mod HttpServer do
   end
 
   doc """
+  Remove every response header named `name` (compared without case). For a
+  plug that rewrites a response another plug sent, such as
+  `HttpCompress.response` replacing a strong ETag.
+  """
+  fn delete_resp_header(conn, name) do
+    let other = fn hdr -> match hdr do Header(n, _) -> not(header_name_eq(n, name)) end
+    match conn do
+    Conn(sock, m, p, pi, qs, rh, rb, s, rhs, rbody, h, a, u) ->
+      Conn(sock, m, p, pi, qs, rh, rb, s, List.filter(rhs, other), rbody, h, a, u)
+    end
+  end
+
+  doc """
+  Replace the response body, keeping the status, headers and halted flag.
+  For a plug that rewrites a response another plug sent, such as
+  `HttpCompress.response`; to answer a request use `send_resp`. The server
+  computes `Content-Length` from the body it finally sends.
+  """
+  fn put_resp_body(conn, body) do
+    match conn do
+    Conn(sock, m, p, pi, qs, rh, rb, s, rhs, _, h, a, u) ->
+      Conn(sock, m, p, pi, qs, rh, rb, s, rhs, body, h, a, u)
+    end
+  end
+
+  doc """
   Store a key/value pair in the conn's assigns (a per-request store plugs
   use to pass data along the pipeline). Later assignments to the same key
   shadow earlier ones for `get_assign`; all are kept in `assigns`.
