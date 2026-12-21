@@ -1,4 +1,4 @@
--- EXPECT-ERROR: expected `Level` but got `Main.Level`
+-- EXPECT-ERROR: expected `Logger.Level` but got `Main.Level`
 mod Main do
   needs IO.Console
   -- A user variant named like a stdlib variant (`Logger`'s `Level`) is its

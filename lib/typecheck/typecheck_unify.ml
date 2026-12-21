@@ -402,11 +402,43 @@ let report_cap_result_unhandled env ~span ?provided ~payload provided_ty require
     identities printed in full when the two would otherwise print alike: a
     top-level user type named like a built-in or stdlib type prints as its
     short name ([Typecheck_nominal.display]), and "expected `CancelToken` but
-    got `CancelToken`" says nothing. *)
+    got `CancelToken`" says nothing.  Also when they differ only in module
+    qualifiers: a stdlib type whose short name the stdlib declares twice
+    always prints qualified (`Logger.Level`), so beside a user `Level` the
+    message would read "expected `Logger.Level` but got `Level`" and name
+    only one module. *)
+let strip_module_qualifiers (s : string) : string =
+  let n = String.length s in
+  let buf = Buffer.create n in
+  let is_ident c =
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9') || c = '_' in
+  let i = ref 0 in
+  while !i < n do
+    if s.[!i] >= 'A' && s.[!i] <= 'Z'
+       && (!i = 0 || not (is_ident s.[!i - 1] || s.[!i - 1] = '.')) then begin
+      (* An identifier run `A.B.C`: keep only its last segment. *)
+      let j = ref !i in
+      while !j < n && (is_ident s.[!j] || (s.[!j] = '.' && !j + 1 < n
+                                            && is_ident s.[!j + 1])) do
+        incr j done;
+      let word = String.sub s !i (!j - !i) in
+      (match String.rindex_opt word '.' with
+       | Some k -> Buffer.add_string buf
+                     (String.sub word (k + 1) (String.length word - k - 1))
+       | None -> Buffer.add_string buf word);
+      i := !j
+    end else begin
+      Buffer.add_char buf s.[!i]; incr i
+    end
+  done;
+  Buffer.contents buf
+
 let qualify_if_alike a b (f : unit -> 'r) : 'r =
   if Typecheck_nominal.has_short_display ()
      && not !Typecheck_nominal.qualified_display
-     && pp_ty a = pp_ty b
+     && (let pa = pp_ty a and pb = pp_ty b in
+         pa = pb || strip_module_qualifiers pa = strip_module_qualifiers pb)
   then Typecheck_nominal.with_qualified_display f
   else f ()
 
