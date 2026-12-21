@@ -900,6 +900,15 @@ let test_repl_use_all_jit () =
   check_jit_session ~what:"use Foo.*"
     (foo_mod @ [ "use Foo.*"; "twice(6)"; "40 + 2" ]) [ "= 12"; "= 42" ]
 
+(* `use Json.*` at the prompt binds the bare `to_string` to `Json.to_string`,
+   as the typechecker and the interpreter do; the JIT kept calling the
+   builtin and printed `Number(1.5)`.  Interpolation still calls the builtin.
+   specs/progress/2026-12-20-glob-imported-to-string-bare-call-compiled-builtin.md *)
+let test_repl_use_all_builtin_name_jit () =
+  check_jit_session ~what:"use Json.* then to_string"
+    [ "use Json.*"; "to_string(Number(1.5))"; "\"${Number(2.0)}\"" ]
+    [ "= \"1.5\""; "= \"Number(2.)\"" ]
+
 (* A generic fn declared at the prompt had no compiled body: the JIT
    compiles a fragment's fns only at the types that fragment uses, and a
    declaration alone uses none. *)
@@ -2671,6 +2680,8 @@ let () =
         test_repl_eq_dispatch_containers_jit;
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
+        Alcotest.test_case "use Json.* binds bare to_string (JIT)" `Quick
+          test_repl_use_all_builtin_name_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
         Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
           test_repl_nested_local_fn_jit;

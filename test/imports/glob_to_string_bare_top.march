@@ -1,0 +1,23 @@
+-- The entry module's own top-level glob imports bind a builtin's name too
+-- (see glob_to_string_bare.march): the later import wins, as in the
+-- typechecker, and a nested module sees it.
+-- (specs/progress/2026-12-20-glob-imported-to-string-bare-call-compiled-builtin.md)
+mod GlobToStringBareTop do
+  use Json.*
+  use BigInt.*
+
+  mod Inner do
+    needs IO.Console
+    fn run() do
+      println("inner = " ++ to_string(from_int(7)))
+    end
+  end
+
+  needs IO.Console
+
+  fn main() do
+    println("top = " ++ to_string(negate(from_int(5))) ++ ", interp = ${Number(1.0)}")
+    println("json = " ++ Json.to_string(Number(2.0)))
+    Inner.run()
+  end
+end
