@@ -220,6 +220,57 @@ let rec add_expr_names names = function
   | Tir.ESeq (first, second) ->
     add_expr_names (add_expr_names names first) second
 
+(* ── Per-host instance numbers ([Tir_names.fn_local_counters]) ────────────
+   [gensym] above numbers every renamed binder of the program in one sequence
+   that lasts as long as the process, so an inline into one function
+   renumbers the instances in every function processed after it.  With the
+   switch on, the number comes from the HOST instead: the top-level function
+   the body is being copied into ([with_host]), counted from 1 in each host
+   and carried across this pass, [Single_use_inline] and the iterations of
+   [Opt.run] ([host_counters], cleared by [reset_host_counters] when a
+   module's optimisation starts).  A host's instance names then depend on
+   that host and on what is inlined into it, and on nothing else.
+
+   Uniqueness inside the host no longer follows from one global sequence, so
+   it is checked: a candidate is skipped while the host already uses that
+   spelling ([h_used]: every name of the host's own body and parameters, read
+   once when the first inline into it happens, plus every instance minted
+   since).  That covers a source name that happens to look like an instance
+   ([y_i1]), and an inlined body that already carries instances of its own
+   ([x_i3], renamed here to [x_i3_i<n>]). *)
+type host = {
+  h_name : string;
+  h_fn   : Tir.fn_def;
+  mutable h_used : SSet.t option;   (* [None] until the first inline *)
+}
+
+let host_counters : (string, int) Hashtbl.t = Hashtbl.create 64
+let reset_host_counters () = Hashtbl.reset host_counters
+let current_host : host option ref = ref None
+
+(** Run [f], which inlines into the top-level function [fd].  Without
+    [Tir_names.fn_local_counters] this is [f ()]. *)
+let with_host (fd : Tir.fn_def) (f : unit -> 'a) : 'a =
+  if not !Tir_names.fn_local_counters then f ()
+  else begin
+    let saved = !current_host in
+    current_host := Some { h_name = fd.Tir.fn_name; h_fn = fd; h_used = None };
+    Fun.protect ~finally:(fun () -> current_host := saved) f
+  end
+
+let host_used (h : host) : SSet.t =
+  match h.h_used with
+  | Some s -> s
+  | None ->
+    let s = List.fold_left add_var_name
+        (add_expr_names SSet.empty h.h_fn.Tir.fn_body) h.h_fn.Tir.fn_params in
+    h.h_used <- Some s; s
+
+let host_gensym (h : host) (prefix : string) : string =
+  let k = 1 + Option.value ~default:0 (Hashtbl.find_opt host_counters h.h_name) in
+  Hashtbl.replace host_counters h.h_name k;
+  Printf.sprintf "%s_i%d" prefix k
+
 let alpha_rename (params : Tir.var list) (body : Tir.expr)
     : (Tir.var list * Tir.expr) =
   let used_names =
@@ -227,10 +278,18 @@ let alpha_rename (params : Tir.var list) (body : Tir.expr)
       (List.fold_left add_var_name
          (add_expr_names SSet.empty body) params)
   in
+  let host = !current_host in
   let freshen_name env name =
     let rec choose () =
-      let candidate = gensym name in
-      if SSet.mem candidate !used_names then choose () else candidate
+      match host with
+      | None ->
+        let candidate = gensym name in
+        if SSet.mem candidate !used_names then choose () else candidate
+      | Some h ->
+        let candidate = host_gensym h name in
+        if SSet.mem candidate !used_names || SSet.mem candidate (host_used h)
+        then choose ()
+        else (h.h_used <- Some (SSet.add candidate (host_used h)); candidate)
     in
     let fresh = choose () in
     used_names := SSet.add fresh !used_names;
@@ -459,7 +518,7 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   SSet.iter (Hashtbl.remove fn_env) recursive;
   let free = Hashtbl.create (Hashtbl.length fn_env) in
   Hashtbl.iter (fun name fd -> Hashtbl.replace free name (free_names fd)) fn_env;
-  { m with Tir.tm_fns = List.map (fun fd ->
+  { m with Tir.tm_fns = List.map (fun fd -> with_host fd @@ fun () ->
       let bound =
         List.fold_left (fun s (v : Tir.var) -> SSet.add v.Tir.v_name s) SSet.empty fd.Tir.fn_params in
       { fd with Tir.fn_body = inline_expr ~changed ~bound fn_env free fd.Tir.fn_body }
