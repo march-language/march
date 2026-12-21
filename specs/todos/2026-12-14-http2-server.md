@@ -39,4 +39,13 @@ the peer's last frames unread, so the kernel reset it (now a lingering close).
 CI's `h2spec` job (`scripts/h2spec.sh`) now runs it on every change to HTTP
 code. Still open from step 5:
 `HttpServer.http2(server)` so the main listener can offer `h2` (it needs a new
-builtin to set `g_march_https.main_protos`). Then step 6.
+builtin to set `g_march_https.main_protos`).
+
+**Progress, 2026-12-20:** steps 6 and 7 are done
+(`specs/progress/2026-12-20-http2-streams-budget-timers.md`): several jobs per
+connection, with a parked job's unstarted requests taken back and run at once;
+the connection receive window as the body budget; a 4 MiB cap on queued output
+before a new job starts; and the HTTP/2 timers (preface and header block, each
+request body, stalled output, idle that PING does not reset). Still open from
+them: a March-level setting for the output cap. Next: step 8 (P4, P5, P8) and
+step 9, the hardening.
