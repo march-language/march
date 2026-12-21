@@ -351,17 +351,10 @@ mod HttpServer do
   `HttpCompress.response` replacing a strong ETag.
   """
   fn delete_resp_header(conn, name) do
-    fn keep(hs) do
-      match hs do
-      Nil -> Nil
-      Cons(Header(n, v), rest) ->
-        if header_name_eq(n, name) do keep(rest)
-        else Cons(Header(n, v), keep(rest)) end
-      end
-    end
+    let other = fn hdr -> match hdr do Header(n, _) -> not(header_name_eq(n, name)) end
     match conn do
     Conn(sock, m, p, pi, qs, rh, rb, s, rhs, rbody, h, a, u) ->
-      Conn(sock, m, p, pi, qs, rh, rb, s, keep(rhs), rbody, h, a, u)
+      Conn(sock, m, p, pi, qs, rh, rb, s, List.filter(rhs, other), rbody, h, a, u)
     end
   end
 
