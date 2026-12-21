@@ -1904,7 +1904,7 @@ let test_runtime_so_carries_vendored_blake3 () =
 
    [Llvm_repl.emit_fns_fragment] used to emit every function individually,
    never calling [Llvm_tco.find_mutual_tco_groups] /
-   [emit_mutual_tco_group] the way [Llvm_toplevel.emit_module] does.  A
+   [emit_mutual_tco_group] the way [Llvm_emit.emit_module] does.  A
    mutual tail-call cycle therefore compiled to real native recursion in a
    JIT fragment, burning one frame per iteration.  Fragments run on a green
    thread capped at MARCH_STACK_MAX (1 MiB, runtime/march_scheduler.h), so a

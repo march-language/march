@@ -9706,7 +9706,7 @@ let rec check_decl env (d : Ast.decl) : env =
        used to test [current_module = enclosing_package], which never held for
        user code: the stdlib baseline env leaves [enclosing_package] set to
        "StdlibBaseline", so the redeclaration slipped through and crashed
-       [Llvm_toplevel.emit_module].) *)
+       [Llvm_emit.emit_module].) *)
     if env.cap_qual_prefix = ""
        && (name.txt = "Down" || name.txt = "DownReason")
        && not is_canonical_dist_link_down_reason then begin

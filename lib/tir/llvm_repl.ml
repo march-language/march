@@ -594,7 +594,7 @@ let emit_fns_fragment
   Llvm_toplevel.build_ctor_info ctx pseudo_mod;
   (* A module's own `extern` C functions ([ffi_externs]: e.g. a library's
      BLAS binding, imported at the REPL) call straight into C, as they do in
-     [Llvm_toplevel.emit_module]; without this each was an unknown callee. *)
+     [Llvm_emit.emit_module]; without this each was an unknown callee. *)
   Llvm_toplevel.register_externs ctx ffi_externs;
   (* Register externals first so intra-fragment references resolve correctly. *)
   List.iter (fun f ->
@@ -611,7 +611,7 @@ let emit_fns_fragment
       Hashtbl.replace ctx.Llvm_ctx.top_fn_param_tys fn.Tir.fn_name
         (List.map (fun (p : Tir.var) -> p.Tir.v_ty) fn.Tir.fn_params);
       if fn.Tir.fn_params = [] then Hashtbl.replace ctx.Llvm_ctx.zero_arg_fns fn.Tir.fn_name true) fns;
-  (* Mutual-TCO groups, exactly as [Llvm_toplevel.emit_module] handles them.
+  (* Mutual-TCO groups, exactly as [Llvm_emit.emit_module] handles them.
      A group of mutually TAIL-recursive functions is emitted as one combined
      dispatch function plus thin wrappers, which turns the cycle into a loop;
      its members must therefore NOT also be emitted individually by [emit_fn].

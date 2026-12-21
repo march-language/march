@@ -478,7 +478,7 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
 
 (** The context one unit of a program is emitted through, over the facts of
     [facts] (a ctx the program prepass filled and emitted nothing through,
-    [Llvm_toplevel.prepass]).
+    [Llvm_prepass.prepass]).
 
     The fact tables are SHARED with [facts], not copied: constructor info, the
     kind table, top-level function signatures, externs, native-vector

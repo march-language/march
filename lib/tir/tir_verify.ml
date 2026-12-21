@@ -22,7 +22,7 @@
       [march_] runtime symbol, a local binding, or (for the REPL) a function a
       previous fragment compiled. The emitter's unqualified fallback (a bare
       [base64_encode] for [Crypto.base64_encode], see
-      [Llvm_toplevel.emit_module]) is honoured, with the same exclusion of
+      [Llvm_emit.emit_module]) is honoured, with the same exclusion of
       interface-mangled names. A bare interface-method name is also accepted
       at every stage: before mono it is legitimately unresolved, and after
       mono an unresolved one is a user error the emitter diagnoses;

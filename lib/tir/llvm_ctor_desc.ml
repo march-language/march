@@ -448,7 +448,7 @@ let ensure_globals ctx : string * string =
 
 (** Define the descriptor string [ensure_globals] named, if any site asked
     for it.  Every module finaliser calls this after the last function body
-    has been emitted ([Llvm_toplevel.emit_module] and the [Llvm_repl]
+    has been emitted ([Llvm_emit.emit_module] and the [Llvm_repl]
     fragment finalisers); LLVM IR lets a global be defined after its uses. *)
 let flush ctx (out : Buffer.t) : unit =
   match ctx.Llvm_ctx.ctor_desc_globals with

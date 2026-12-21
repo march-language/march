@@ -1,27 +1,32 @@
 (** Top-level LLVM emission: target configuration, function emission, the
-    constructor-tag table, and the module driver.
+    constructor-tag table, and the helpers the program emitter is built from.
 
     Interface for {!Llvm_toplevel}, added 2026-08-27 by the pass that gave the
     highest-churn compiler files one (see
     [specs/progress/2026-08-25-mli-interfaces-top-churn-files.md]).
 
-    21 values were exported before this file existed; 18 still are.
+    21 values were exported before this file existed; 18 were after it.
     [Llvm_toplevel] is not [include]d by anything, so hiding here is local and
     checkable.
 
     {2 What is hidden}
 
-    Three values, each with an internal caller and no external one:
-    [buffer_contains] (an idempotence guard used before appending to the
-    preamble), [native_triple] (the lazy host-triple probe behind
-    {!target_triple}), and [native_vec_param_idxs] (a vector-ABI helper used
-    by {!emit_fn}).
+    Two values, each with an internal caller and no external one:
+    [buffer_contains] (the text search behind {!atom_table_scan_hit}) and
+    [native_triple] (the lazy host-triple probe behind {!target_triple}).
 
     {2 What stays}
 
-    [emit_module] has 17 referencing files and [build_ctor_info] 15; the
-    [target_*] family is read by [bin/main.ml] and pinned in
-    [llvm_emit.mli]. *)
+    [build_ctor_info] has 15 referencing files; the [target_*] family is read
+    by [bin/main.ml] and pinned in [llvm_emit.mli].
+
+    {2 2026-12-21: the module driver moved out}
+
+    [emit_module] is no longer here: it is {!Llvm_prepass.prepass},
+    {!Llvm_unit.emit_unit} and {!Llvm_shared.emit_shared}, composed by
+    {!Llvm_emit.emit_module}.  The helpers those three need are exported at
+    the end of this file; [native_vec_param_idxs] is one of them, so only
+    [buffer_contains] and [native_triple] remain hidden. *)
 
 type arch = X86_64 | Arm64
 type target_config =
@@ -127,7 +132,7 @@ val build_ctor_info :
   Llvm_ctx.ctx -> Tir.tir_module -> unit
 
 (** TIR verifier check 4 (representation invariants), the pure parts that
-    [emit_module] runs on the decisions it committed to, under --verify-tir:
+    [Llvm_shared.emit_shared] runs on the decisions emission committed to, under --verify-tir:
     4a, a type's encodings do not mix families ({!Llvm_ctx.repr_audit_flagged});
     4b, every recorded encoding of a type in a collision group is Boxed
     ([(type, [(payload, family, site)])]); 4c, a collision group's constructor
@@ -144,18 +149,45 @@ val collision_tag_findings :
   ctors:(string -> string list option) -> tag_of:(string -> int option) ->
   (string * string) list
 
-val emit_module :
-  emit_expr:(Llvm_ctx.ctx -> Tir.expr -> string * string) ->
-  ?fast_math:bool ->
-  ?pmap_threshold:int ->
-  ?target:target_config ->
-  ?hot_reload:Hot_reload.config option ->
-  ?impl_hashes:(string, string) Hashtbl.t ->
-  ?remote_impl_hashes:(string, string) Hashtbl.t ->
-  ?remote_sig_hashes:(string, string) Hashtbl.t ->
-  ?hr_sig_hashes:(string, string) Hashtbl.t ->
-  ?emit_main:bool ->
-  ?cap_attrib:(String.t * string) list ->
-  ?cap_decls:(string * string) list ->
-  ?cap_manifest:string ->
-  ?k_table:Kind.table -> Tir.tir_module -> string
+(** {2 For the program emitter}
+
+    Whole-program emission lives in {!Llvm_prepass}, {!Llvm_unit} and
+    {!Llvm_shared} (composed by {!Llvm_emit.emit_module}); what follows is
+    what those three call here and nothing else does. *)
+
+(** Parameter indices [emit_fn] gives a native SIMD-vector TCO slot; the
+    prepass publishes them to call sites. *)
+val native_vec_param_idxs : Tir.fn_def -> int list
+
+(** Clear the [--debug-info] metadata tables (once per program). *)
+val dbg_reset : unit -> unit
+
+(** The [--debug-info] module-level metadata block for every function
+    [emit_fn] has emitted since {!dbg_reset}. *)
+val dbg_module_block : unit -> string
+
+(** The runtime symbols whose calls need the atom table. *)
+val atom_table_callers : string list
+
+(** Whether the atom table's call sites are found by searching the emitted
+    text ([jit], or a user [extern] bound to one of the callers) rather than
+    read from [Llvm_builtins.called_c_symbol]. *)
+val atom_table_scans : jit:bool -> (string, string) Hashtbl.t -> bool
+
+(** The text search: the ctx's emitted code calls one of the table's callers
+    and does not already define the table. *)
+val atom_table_scan_hit : jit:bool -> Llvm_ctx.ctx -> bool
+
+(** The atom table's IR for the given names, to which it adds the runtime's
+    own atoms ([:ok], [:error]). *)
+val atom_table_ir :
+  jit:bool -> shape_meta:bool -> (int64, string) Hashtbl.t -> string
+
+(** The function table's globals and end marker for the functions the given
+    IR text defines; the second argument maps an LLVM name back to its TIR
+    function. *)
+val fn_table_block : string -> (string -> string option) -> string
+
+(** The three checks above over what the emission just finished recorded
+    (the representation audit) and the ctx's constructor tags. *)
+val check4_findings : Llvm_ctx.ctx -> Tir.tir_module -> (string * string) list
