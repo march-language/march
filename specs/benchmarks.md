@@ -1569,7 +1569,8 @@ scripts/compile-time-bench.sh --opt 0 --corpus forgepm --forgepm-dir ~/code/forg
   a private `HOME`, offline, with a logging `march` first on `PATH` that times every
   compiler call forge makes. Scenarios: `cold`, `noop`, `edit_body`, `edit_sig`,
   `edit_type`; the edit sites are named in the script's header. Each forge command writes
-  a `total` row and one row per compiler call (`check`, `compile`), in the TSV columns
+  a `total` row, one row per compiler call (`check`, `compile`) and an `other` row for the
+  rest summed (`forge test`'s lemma-test and parity calls), in the TSV columns
   after `post_opt_ms`; the compile's row has the `--timings` stamps, the check's does not,
   because `march check` prints none (`specs/todos/2026-12-21-march-check-has-no-timings.md`).
 

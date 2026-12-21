@@ -83,7 +83,8 @@
 #
 # Rows for these corpora use the columns after post_opt_ms: `driver` (march,
 # forge-build, forge-test), `step` (compile or check for one compiler call,
-# total for the whole forge command), `rc`, `start_ms` (when the call began,
+# other for forge's remaining compiler calls summed, total for the whole forge
+# command), `rc`, `start_ms` (when the call began,
 # from the start of the forge command), `rss_kb` and `stamps` (the raw
 # cumulative `[timings]` stamps, `label=ms;...`).  The summary ends with one
 # line per corpus saying which of check and compile was longer.
@@ -519,6 +520,14 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
     def opt_of(argv):
         return argv[argv.index("--opt") + 1] if "--opt" in argv[:-1] else "default"
     out, counts, built = [], {}, True
+    # Every other compiler call forge made (`forge test` runs `march --check
+    # --lemma-test` and `--reflect-parity` per file) folds into one `other`
+    # row: their summed wall and cpu, and how many there were.
+    others = [r for r in recs if r["kind"] == "other"]
+    if others:
+        out.append([corpus, scen, run, "", "other", sum(r["t1"] - r["t0"] for r in others), "", "", "",
+                    sum(r["cpu_ms"] for r in others), "", driver, "other", max(r["rc"] for r in others),
+                    others[0]["t0"] - t0, max(r["rss_kb"] for r in others), f"calls={len(others)}"])
     for r in recs:
         if r["kind"] == "other": continue
         counts[r["kind"]] = counts.get(r["kind"], 0) + 1
@@ -529,7 +538,8 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
         else: status, fe, tir, be, post = buckets(t)
         if r["rc"] != 0: built = False
         stamps = ";".join(f"{k}={v}" for k, v in r["stamps"])
-        out.append([corpus, scen, run, opt_of(r["argv"]), status, r["t1"] - r["t0"], fe, tir, be,
+        opt = opt_of(r["argv"]) if r["kind"] == "compile" else ""   # a check has no level
+        out.append([corpus, scen, run, opt, status, r["t1"] - r["t0"], fe, tir, be,
                     r["cpu_ms"], post, driver, step, r["rc"], r["t0"] - t0, r["rss_kb"], stamps])
     # The whole command.  `forge test` also RUNS the tests: a failing test is
     # not a failed build, so it fails here only when a compiler call failed or
@@ -538,11 +548,11 @@ def rows(log, corpus, scen, run, driver, forge_rc, t0, t1, default_opt):
     if forge_rc == 0: status = "ok"
     elif driver == "forge-test" and built and compiled: status = "tests-fail"
     else: status = "fail"
-    opts = sorted(set(r[3] for r in out)) or [default_opt]
+    opts = sorted(set(r[3] for r in out if r[3])) or [default_opt]
     out.append([corpus, scen, run, "/".join(opts), status, t1 - t0, "", "", "", "", "", driver, "total", forge_rc, 0, "", ""])
     sys.stdout.write("".join("\t".join(str(c) for c in r) + "\n" for r in out))
     # A one-line digest for the progress output.
-    parts = [f"{r[12]} {r[5]} ms ({r[4]})" for r in out[:-1]]
+    parts = [f"{r[12]} {r[5]} ms ({r[4] if r[12] != 'other' else r[16]})" for r in out[:-1]]
     sys.stderr.write(f"  {corpus:<9} {scen:<9} run {run}  {driver:<11} {status:<10} total {t1 - t0:>6} ms   " + ", ".join(parts) + "\n")
 
 if __name__ == "__main__":
@@ -650,7 +660,7 @@ run_forge_corpus() {
     *) echo "FATAL: forge builds at --opt 0 (dev) or --opt 2 (--release), not --opt $OPT" >&2; exit 2 ;;
   esac
   echo "== $name  ($src, forge build + forge test, --opt $OPT, $RUNS runs, scenarios $scens)" >&2
-  if [ -d "$src/.git" ]; then
+  if [ -e "$src/.git" ]; then
     echo "   source: $(cd "$src" && git rev-parse --short HEAD 2>/dev/null)$(cd "$src" && [ -z "$(git status --porcelain 2>/dev/null | head -1)" ] || echo ' + uncommitted changes')" >&2
   fi
   has() { case ",$scens," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
@@ -810,7 +820,7 @@ def step_ms(run, kind):
 def forge_table(corpus):
     runs = forge_runs(corpus)
     print(f"{corpus}: forge commands and the compiler calls inside them (medians over runs, ms)")
-    print(f"{'scenario':<10} {'driver':<12} {'status':<10} {'n':>2} {'forge':>7} {'check':>7} {'compile':>7}  {'compile status':<14} {'front':>6} {'tir':>6} {'back':>6} {'chk rss MB':>10} {'cmp rss MB':>10}")
+    print(f"{'scenario':<10} {'driver':<12} {'status':<10} {'n':>2} {'forge':>7} {'check':>7} {'compile':>7} {'other':>7}  {'compile status':<14} {'front':>6} {'tir':>6} {'back':>6} {'chk rss MB':>10} {'cmp rss MB':>10}")
     seen = []
     for (s, d, _) in runs:
         if (s, d) not in seen: seen.append((s, d))
@@ -823,9 +833,12 @@ def forge_table(corpus):
             cst = "/".join(sorted(set(r["status"] for r in comp))) or "-"
             mb = lambda rs_: fmt(med([float(r["rss_kb"]) / 1024 for r in rs_ if r["rss_kb"]]))
             print(f"{s:<10} {d:<12} {st:<10} {len(g):>2} {fmt(med([v['total']['total_ms'] for v in g])):>7} "
-                  f"{fmt(med([step_ms(v, 'check') for v in g])):>7} {fmt(med([step_ms(v, 'compile') for v in g])):>7}  {cst:<14} "
+                  f"{fmt(med([step_ms(v, 'check') for v in g])):>7} {fmt(med([step_ms(v, 'compile') for v in g])):>7} "
+                  f"{fmt(med([v['other']['total_ms'] for v in g if 'other' in v])):>7}  {cst:<14} "
                   f"{fmt(med([r['front_ms'] for r in comp]))} {fmt(med([r['tir_ms'] for r in comp]))} {fmt(med([r['back_ms'] for r in comp]))} "
                   f"{mb(chk):>10} {mb(comp):>10}")
+    print("other = summed wall of forge's remaining compiler calls (lemma tests, reflect parity); forge - compile - other")
+    print("is forge itself and, for forge test, running the tests.")
     print()
 # One line per corpus: which of check and compile was longer.  For a forge
 # corpus the question is asked of `forge build` after an edit, where both run;

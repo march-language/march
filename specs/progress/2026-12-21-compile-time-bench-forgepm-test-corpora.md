@@ -50,12 +50,37 @@ body now reads `String.byte_size(name) + bench > 0 && ...`, which is always true
 Compiler and forge from `main` at `3d2ea5ac5`, `--opt 0`, load average 55–115.
 
 - `small`, `topology`, `test`: three runs each, exit 0.
-- **forgepm did not build**, so its recipes are unproven as programs. `forge build` of
-  `/Users/80197052/code/forgepm` (`87e9e2c` plus uncommitted changes) stops in the check with
-  five errors in dependencies: `cap_ceiling` in conduit `628913e` (three modules use
-  `IO.Random` without `needs`), `call_not_a_request` in bastion `dd6146e` and depot 0.4.2. The
-  script staged the project and its four dependencies, reported `forgepm/warm-up (forge
-  build)` and exited 1. All three recipes do apply to forgepm's text (seven files).
+- **forgepm**, first attempt: `/Users/80197052/code/forgepm` was a stale checkout (`87e9e2c`
+  plus uncommitted changes) whose dependencies `main` rejects; the script staged it, reported
+  `forgepm/warm-up (forge build)` and exited 1. That is the failure path working.
+- **forgepm at `e91544d`** (its `main`, a detached worktree; bastion `8be09b6`, conduit
+  `a15cea4`, depot 0.9.0, march_doc `6835539`, the beacon packages and silo from the registry
+  cache): all five scenarios under both drivers, one run, exit 0, `MARCH_ENV=test`, load
+  average 15–63 on 14 cores. `edit_body`, `edit_sig` and `edit_type` each compile and each
+  compile is a `miss`; `noop` is a `src-hit`. Not a baseline (one run per cell, loaded machine):
+
+  | scenario | driver | forge | check | compile | other | front / tir / back |
+  |---|---|---|---|---|---|---|
+  | cold | build | 48.3 s | 34.4 s | 47.9 s | | 21.7 / 8.2 / 17.0 |
+  | cold | test | 136.5 s | | 62.7 s | | 33.5 / 7.1 / 21.6 |
+  | edit_body | build | 38.7 s | 34.0 s | 38.2 s | | 18.2 / 8.3 / 11.1 |
+  | edit_body | test | 119.3 s | | 44.6 s | 37.6 s | 27.6 / 6.6 / 10.0 |
+  | edit_sig | build | 39.5 s | 35.1 s | 38.9 s | | 18.0 / 8.2 / 12.0 |
+  | edit_sig | test | 125.6 s | | 47.1 s | | 29.4 / 7.3 / 9.9 |
+  | edit_type | build | 52.5 s | 50.6 s | 51.3 s | | 24.4 / 10.4 / 15.4 |
+  | edit_type | test | 340.6 s | | 57.8 s | | 35.1 / 8.4 / 13.6 |
+  | noop | build | 0.8 s | | 0.27 s | | |
+  | noop | test | 115.2 s | | 0.20 s | 65.4 s | |
+
+  `forgepm: check vs compile: compile is longer than check by 3803 ms (check 35071 ms, compile
+  38874 ms; medians of 3 forge build runs after an edit)`. In the three `forge build` edit
+  compiles the front end is 46–48% of the stamped time, TIR 20–22%, the back end 30–32%.
+  Peak RSS: check about 0.9 GB, compile about 2.7 GB.
+- **`forge test` is mostly not the compile.** A no-change `forge test` took 115 s with a
+  0.2 s compile: two `march --check --lemma-test` calls took 65 s and running the 986 tests
+  most of the rest. After that run the script gained an `other` row per forge command (the
+  summed wall of forge's remaining compiler calls); the `other` figures above come from
+  replaying that run's logs.
 - The forge path itself ran end to end on a scratch stand-in: a `forge new` app with a path
   dependency and files shaped like the three edit sites. All five scenarios, both drivers.
 - Red checks: `--march /usr/bin/false`, an `add_test` recipe that inserts an unknown function,
@@ -66,4 +91,5 @@ Compiler and forge from `main` at `3d2ea5ac5`, `--opt 0`, load average 55–115.
 - `march check` prints no stamps (`specs/todos/2026-12-21-march-check-has-no-timings.md`), so
   the check has wall, CPU and RSS only.
 - The forge corpus's recipes are forgepm's; another project needs its own.
-- `forge test` wall time includes running the tests.
+- `forge test` wall time includes its lemma-test and parity compiler calls (the `other` row)
+  and running the tests, which need `MARCH_ENV=test` and forgepm's local Postgres database.
