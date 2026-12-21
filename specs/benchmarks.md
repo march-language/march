@@ -1555,6 +1555,27 @@ table prints `n/a` where no safe recipe exists. `topology_app` is staged as a wh
 and compiled the way `forge run` compiles it (`--topology .forge/topology.json`, the digest
 `forge topology check` writes), so `forge/bin/main.exe` must be built too.
 
+Two more corpora, added 2026-12-21 for the compiler-speed re-baseline:
+
+```
+scripts/compile-time-bench.sh --opt 0 --corpus test
+scripts/compile-time-bench.sh --opt 0 --corpus forgepm --forgepm-dir ~/code/forgepm
+```
+
+- `test` compiles `test/stdlib/test_dataframe.march` under `--compile --test` (what
+  `forge test` runs), with `rename_test` and `add_test` edits beside cold, warm and comment.
+- `forgepm` drives a forge application through `forge build` and `forge test`. The project
+  is copied with its dependencies (the directory you pass is never edited) and built under
+  a private `HOME`, offline, with a logging `march` first on `PATH` that times every
+  compiler call forge makes. Scenarios: `cold`, `noop`, `edit_body`, `edit_sig`,
+  `edit_type`; the edit sites are named in the script's header. Each forge command writes
+  a `total` row and one row per compiler call (`check`, `compile`), in the TSV columns
+  after `post_opt_ms`; the compile's row has the `--timings` stamps, the check's does not,
+  because `march check` prints none (`specs/todos/2026-12-21-march-check-has-no-timings.md`).
+
+The summary ends with one line per corpus saying which of check and compile was longer and
+by how much. The script exits 1, naming the scenario, when any scenario fails to build.
+
 Reading it: the plan's §3 gate asks whether, for the edit scenarios at `--opt 2`, the back-end
 bucket is more than ~60% of the compile and the `topology` total is over ~10 s. `back%` is the
 back end's share of the stamped buckets and `back%w` its share of wall time. Below that, the
