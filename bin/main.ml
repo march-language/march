@@ -342,6 +342,11 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
   let js_suffix = if for_js then "_js" else "" in
+  (* The E2 audit switch (MARCH_TC_DEP_ORDER) checks the stdlib's modules in
+     another order: its env is kept apart from the default one. *)
+  let js_suffix = match March_typecheck.Typecheck_reorder.dep_order_mode () with
+    | 0 -> js_suffix
+    | n -> Printf.sprintf "%s_deporder%d" js_suffix n in
   (* Keyed on the compiler build too — this is a Marshal of the typecheck env
      record, so a field added to it while stdlib source is unchanged would
      otherwise be read back at the wrong shape.  See the note on the AST
@@ -4064,6 +4069,10 @@ let source_cache_bypass () : string option =
        a run would answer the next normal check of the same source with
        "clean", so the run neither reads nor writes the source-level cache. *)
     "MARCH_CAPTURE_ESCAPE";
+    (* The E2 audit switch and its trace (lib/typecheck/typecheck_reorder.ml):
+       a result stored under one checking order must not answer a check
+       under the other, and a cache hit writes no trace. *)
+    "MARCH_TC_DEP_ORDER"; "MARCH_TC_ORDER_TRACE";
   ] in
   match List.find_opt snd flags with
   | Some (name, _) -> Some name
