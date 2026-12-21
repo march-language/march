@@ -18606,9 +18606,9 @@ let test_scrutinee_borrowed_cross_branch_no_double_dec () =
    Newtype analogue of `emit_case`'s existing TVar niche-recovery: when every
    branch's single Ctor-tag resolves unambiguously to a Newtype-repr type
    (same payload tagging), commit to the Newtype decode strategy instead of
-   Boxed. Preserves interpreter semantics exactly, including the separately-
-   documented payload-IGNORING behavior of derived Ord/Hash on variants (see
-   syntax_reference.md "Semantics notes"). *)
+   Boxed. Preserves interpreter semantics exactly. (Derived Ord on a variant
+   compares payloads since 2026-12-21; derived Hash still hashes the
+   constructor index only.) *)
 
 (** Discriminator: `==` (operator, always worked) vs `eq(a, b)` (named
     method, crashed pre-fix) on the SAME Newtype-repr value, back to back —
@@ -18634,8 +18634,8 @@ let test_newtype_derived_eq_operator_vs_named_parity () =
 (** Derived `compare` (Ord) and `hash` (Hash) by name on an Int-payload
     Newtype: pre-fix SIGSEGV (compare) — lldb showed EXC_BAD_ACCESS inside
     `Ord$Wrap.compare` loading a ctor tag at scrut+8 from a tagged-int
-    payload. Derived Ord/Hash on variants intentionally ignore ctor payload
-    (index-only) — both calls must return 0 (single ctor, index 0). *)
+    payload. Derived Ord compares the payload (-1 here); derived Hash on a
+    variant hashes the constructor index only (0, single ctor). *)
 let test_newtype_derived_ord_hash_named_compiled () =
   assert_compiled_interp_parity
     ~name:"march_newtype_ord_hash"
@@ -18648,7 +18648,7 @@ let test_newtype_derived_ord_hash_named_compiled () =
          \    println(int_to_string(hash(Wrap(7))))\n\
          \  end\n\
           end\n"
-    ~expected:"0\n0"
+    ~expected:"-1\n0"
     ()
 
 (** String-payload Newtype: pre-fix symptom was a NON-EXHAUSTIVE PANIC
@@ -18667,7 +18667,7 @@ let test_newtype_derived_ord_string_payload_compiled () =
          \    println(int_to_string(compare(WrapS(\"a\"), WrapS(\"b\"))))\n\
          \  end\n\
           end\n"
-    ~expected:"true\nfalse\n0"
+    ~expected:"true\nfalse\n-1"
     ()
 
 (** Negative control: a 2-field single-ctor type (`Pair(Int, Int)`) is
@@ -18685,7 +18685,7 @@ let test_boxed_pair_derived_methods_unaffected_compiled () =
          \    println(int_to_string(compare(Pair(1, 2), Pair(3, 4))))\n\
          \  end\n\
           end\n"
-    ~expected:"true\nfalse\n0"
+    ~expected:"true\nfalse\n-1"
     ()
 
 (** Negative control: a multi-ctor type (2 variants) is never Newtype —
@@ -20694,6 +20694,7 @@ declare void @march_http_server_bind_host(ptr %host)
 declare ptr  @march_http_server_tls_configure(i64 %kind, ptr %a, ptr %b, i64 %poll_secs, i64 %wait_for_cert)
 declare void @march_http_server_set_timeouts(i64 %handshake_secs, i64 %header_secs, i64 %progress_secs)
 declare void @march_http_server_set_max_request(i64 %n)
+declare void @march_http_server_set_main_protocols(i64 %protos)
 declare ptr  @march_http_server_reload_tls(i64 %kind, ptr %a, ptr %b)
 declare void @march_http_server_plain_listener(i64 %port, ptr %pipeline)
 declare void @march_http_server_add_listener(i64 %port, i64 %tls, i64 %protos, ptr %pipeline)

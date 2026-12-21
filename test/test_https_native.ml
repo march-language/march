@@ -1346,10 +1346,12 @@ let listeners_server_src = {|mod HttpsListeners do
       server
       |> HttpServer.idle_timeout(2)
       |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
+      |> HttpServer.http2()
       |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
       |> HttpServer.listener(clear_port, HttpServer.Cleartext, [HttpServer.Http2, HttpServer.Http1])
       |> HttpServer.listener(env_int("MARCH_TEST_PLAIN_PORT"), HttpServer.Cleartext, [HttpServer.Http2])
     "tls_no_cert" -> server |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http1])
+    "no_main_protocols" -> server |> HttpServer.protocols([])
     _ ->
       server
       |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
@@ -1471,6 +1473,7 @@ let test_listener_refusals () =
       [ ("dup_port", "is given to more than one listener");
         ("dup_main", "is given to more than one listener");
         ("no_protocols", "has no protocols");
+        ("no_main_protocols", "the server's own port has no protocols");
         ("tls_no_cert", "is Tls, but the server has no certificate") ]
 
 (* The thread-pool server serves one extra plain HTTP/1.1 listener at most,
@@ -1649,6 +1652,15 @@ let test_http2 () =
       let tls_url p path = Printf.sprintf "https://localhost:%d%s" p path in
       let clear_url p path = Printf.sprintf "http://127.0.0.1:%d%s" p path in
       let tls = [ "--cacert"; pki.ca; "--resolve"; Printf.sprintf "localhost:%d:127.0.0.1" tls2 ] in
+      (* The server's own port, with HttpServer.http2: h2 by ALPN, and
+         HTTP/1.1 for a client that asks for it. *)
+      let tls_main = [ "--cacert"; pki.ca; "--resolve"; Printf.sprintf "localhost:%d:127.0.0.1" ctx.port ] in
+      expect "h2 on the main port"
+        (curl ~ctx (tls_main @ [ "--http2"; "-w"; "\n" ^ fmt; tls_url ctx.port "/"; tls_url ctx.port "/" ]))
+        "router:https\n200 2 1|router:https\n200 2 0|";
+      expect "HTTP/1.1 on the main port"
+        (curl ~ctx (tls_main @ [ "--http1.1"; "-w"; "\n" ^ fmt; tls_url ctx.port "/" ]))
+        "router:https\n200 1.1 1|";
       (* Over TLS: ALPN picks h2, and three requests share the connection. *)
       expect "h2 over TLS"
         (curl ~ctx (tls @ [ "--http2"; "-w"; "\n" ^ fmt;

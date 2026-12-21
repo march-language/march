@@ -185,6 +185,11 @@ Authority.must(HttpServer.new(443)
   unfinished header block, and `progress_timeout` for each request body (the
   stream is reset) and for output that stops moving (the connection is
   closed).
+- **`protocols(server, ps)` / `http2(server)`**: what the server's own port
+  speaks, default `[Http1]`. `http2` is `[Http2, Http1]`: over TLS a browser
+  gets HTTP/2 by ALPN and an HTTP/1.1-only client (a WebSocket upgrade) still
+  gets HTTP/1.1; on a cleartext port it adds h2c with prior knowledge. Same
+  limits as an `Http2` listener (event-loop server, compiled build).
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
 - **Capabilities**: serving HTTPS and `reload_tls` need `IO.NetListen`;
   `HttpAcme.webroot` needs `IO.FileRead`. `HttpServer` declares no `needs` beyond

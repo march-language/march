@@ -55,6 +55,11 @@ git log is authoritative for exact commits.
   without `tls`. The thread-pool server and the interpreter refuse anything past one
   `plain_listener`.
 
+- **`HttpServer.http2(server)` serves HTTP/2 on the server's own port**, beside HTTP/1.1
+  (`HttpServer.protocols(server, ps)` sets the list in general). Over TLS, browsers get
+  HTTP/2 by ALPN and HTTP/1.1-only clients, WebSocket upgrades included, still work.
+  `listen` refuses an empty list.
+
 - **HTTP/2 on `HttpServer.listener`.** A listener that lists `Http2` serves it over TLS
   (ALPN `h2`) and in cleartext with prior knowledge (h2c), beside HTTP/1.1 on the same
   port when both are listed. Handlers are unchanged. Requests are validated (malformed
@@ -95,11 +100,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`derive Ord` on a variant type compares constructor payloads.** Values of different
+  constructors order by declaration, and two values of the same constructor compare their
+  payload fields left to right, the first difference deciding: `compare(B(1, 5), B(1, 6))`
+  is `-1`, not `0`, and `List.sort_by(xs, fn (a, b) -> a < b)` orders by payload too.
+  `compare` returns `-1`, `0` or `1`, never a constructor-index difference. Code that
+  relied on two values of one constructor comparing equal now sees them ordered.
 - On wasm32 (`--target wasm32-unknown-unknown`, `wasm32-wasi`), an `Int` outside
   `[-2^30, 2^30)` no longer loses its high bits when it passes through a list, an
   `Option`, a tuple, a generic field or a generic function: such an Int is boxed in the
   32-bit slot, and reads back whole. `string_to_int` there returns `Some` for every Int in
   range instead of `None` past 31 bits. Native targets are unchanged.
+- The `missing_impl` error no longer suggests `derive Hash for T` (or Eq, Ord, Show), and no
+  longer offers a fix inserting it, when `T` is an `always_linear` or `always_affine` type:
+  `derive` is refused there. It suggests `impl Hash(T) do ... end` instead.
+
 - A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
   inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
   `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds

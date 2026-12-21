@@ -10,12 +10,12 @@ Small < Large   true
 Large <= Small  false
 Ci(1) < Sq(1)   true
 Ci(1) >= Sq(1)  false
-Wrap(1) < Wrap(2)  false
+Wrap(1) < Wrap(2)  true
 Wrap(1) <= Wrap(2) true
 Rev(1) < Rev(2)  false
 Rev(1) > Rev(2)  true
-Pair(1,1) < Pair(1,2)  false
-Pair(1,1) >= Pair(1,2) true
+Pair(1,1) < Pair(1,2)  true
+Pair(1,1) >= Pair(1,2) false
 lt(Red, Green)  true
 lt(p, q)        true
 lt(Large, Small) false

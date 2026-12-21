@@ -210,6 +210,8 @@ native_default_args_nested: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_default_args_nested: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_default_method_args: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_default_method_args: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_derive_ord_payloads: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_derive_ord_payloads: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_derive_show_strings: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_derive_show_strings: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_diagnose_fixtures: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

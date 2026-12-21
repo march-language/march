@@ -1,0 +1,23 @@
+exit: 1
+-- INTERFACE --------------- errors/missing_impl_11.march
+
+`Token` does not implement interface `Show`. [missing_impl]
+The call to `show` needs it here.
+
+8 |     println(show(Token(1)))
+                ^^^^
+
+    Add `impl Show(Token) do ... end` to provide an implementation.
+
+
+-- LINEARITY --------------- errors/missing_impl_11.march
+
+`Token` is affine, but `show` is generic in a parameter of that type, so it may drop or duplicate the value. [linear_generic_param]
+Consume the value here instead, or, if `show` uses that parameter exactly once, mark it `linear` where `show` is defined (`linear x : a`).
+
+8 |     println(show(Token(1)))
+                ^^^^
+
+    run `march --explain linear_generic_param`
+
+

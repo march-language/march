@@ -1,0 +1,114 @@
+-- derive Ord on variant types: payloads are compared, lexicographically.
+-- specs/progress/2026-12-21-derive-ord-ignores-payloads.md
+mod TestDeriveOrd do
+  needs IO.Clock
+  needs IO.Process
+
+  type B = B(Int, Int)
+  derive Eq, Ord for B
+
+  type M = Zero | One(Int) | Two(String, B) | Top
+  derive Eq, Ord for M
+
+  fn sign(x : Int) : Int do
+    if x < 0 do -1 else if x > 0 do 1 else 0 end end
+  end
+
+  fn idx(m : M) : Int do
+    match m do
+      | Zero -> 0
+      | One(_) -> 1
+      | Two(_, _) -> 2
+      | Top -> 3
+    end
+  end
+
+  -- The reference: a hand-written lexicographic compare.
+  fn ref_b(x : B, y : B) : Int do
+    match (x, y) do
+      | (B(a1, a2), B(b1, b2)) ->
+        if a1 != b1 do sign(a1 - b1) else sign(a2 - b2) end
+    end
+  end
+
+  fn ref_m(x : M, y : M) : Int do
+    match (x, y) do
+      | (One(a), One(b)) -> sign(a - b)
+      | (Two(s, a), Two(t, b)) ->
+        if s != t do compare(s, t) else ref_b(a, b) end
+      | _ -> sign(idx(x) - idx(y))
+    end
+  end
+
+  fn gen_b() do
+    Gen.map(Gen.tuple2(Gen.int(-3, 3), Gen.int(-3, 3)), fn p ->
+      match p do
+        | (a, b) -> B(a, b)
+      end)
+  end
+
+  fn gen_m() do
+    Gen.one_of([
+      Gen.constant(Zero),
+      Gen.map(Gen.int(-3, 3), fn i -> One(i)),
+      Gen.map(Gen.tuple2(Gen.one_of([Gen.constant("a"), Gen.constant("b")]), gen_b()), fn p ->
+        match p do
+          | (s, b) -> Two(s, b)
+        end),
+      Gen.constant(Top)
+    ])
+  end
+
+  fn sorted(xs : List(M)) : Bool do
+    match xs do
+      | Cons(a, rest) ->
+        match rest do
+          | Cons(b, _) -> compare(a, b) <= 0 && sorted(rest)
+          | Nil -> true
+        end
+      | Nil -> true
+    end
+  end
+
+  describe "derive Ord on variants" do
+    test "same constructor compares payloads" do
+      assert (compare(B(2, 6), B(1, 5)) == 1)
+      assert (compare(B(1, 5), B(1, 6)) == -1)
+      assert (compare(B(1, 5), B(1, 5)) == 0)
+      assert (compare(One(3), One(7)) == -1)
+      assert (compare(Two("a", B(0, 1)), Two("a", B(0, 0))) == 1)
+    end
+
+    test "different constructors order by declaration, -1 / 1" do
+      assert (compare(Zero, Top) == -1)
+      assert (compare(Top, One(0)) == 1)
+      assert (compare(One(99), Two("a", B(0, 0))) == -1)
+    end
+
+    test "agrees with a hand-written lexicographic compare" do
+      Check.all(Gen.tuple2(gen_m(), gen_m()), fn p ->
+        match p do
+          | (x, y) -> compare(x, y) == ref_m(x, y)
+        end)
+    end
+
+    test "is antisymmetric" do
+      Check.all(Gen.tuple2(gen_m(), gen_m()), fn p ->
+        match p do
+          | (x, y) -> compare(x, y) == 0 - compare(y, x)
+        end)
+    end
+
+    test "is zero exactly on equal values" do
+      Check.all(Gen.tuple2(gen_m(), gen_m()), fn p ->
+        match p do
+          | (x, y) -> (compare(x, y) == 0) == (x == y)
+        end)
+    end
+
+    test "List.sort_by with < sorts" do
+      Check.all(Gen.list(gen_m()), fn xs -> sorted(List.sort_by(xs, fn (a, b) -> a < b)))
+    end
+  end
+
+end

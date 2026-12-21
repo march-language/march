@@ -864,6 +864,10 @@ let () =
       Alcotest.test_case "Duration module"
         `Quick (run_stdlib_test "test_duration.march" "TestDuration");
     ]);
+    ("derive_ord", [
+      Alcotest.test_case "derive Ord compares variant payloads"
+        `Quick (run_stdlib_test "test_derive_ord.march" "TestDeriveOrd");
+    ]);
     ("work_dispatch", [
       Alcotest.test_case "WorkDispatch module"
         `Quick (run_stdlib_test "test_work_dispatch.march" "TestWorkDispatch");

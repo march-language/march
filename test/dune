@@ -2734,6 +2734,40 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/adt_ord_operators.expected js_adt_ord_operators.out)))
 
+; `derive Ord` on a variant compares payloads lexicographically (different
+; constructors by declaration index), -1/0/1; it used to compare only the
+; constructor index. Same fixture on both backends.
+(rule
+ (targets native_derive_ord_payloads native_derive_ord_payloads.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/derive_ord_payloads.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_derive_ord_payloads native/derive_ord_payloads.march)
+   (with-stdout-to native_derive_ord_payloads.out (system "./native_derive_ord_payloads")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/derive_ord_payloads.expected native_derive_ord_payloads.out)))
+
+(rule
+ (targets js_derive_ord_payloads.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/derive_ord_payloads.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_derive_ord_payloads.mjs native/derive_ord_payloads.march)))
+
+(rule
+ (targets js_derive_ord_payloads.out)
+ (deps js_derive_ord_payloads.mjs march_runtime.mjs)
+ (action (with-stdout-to js_derive_ord_payloads.out (run node js_derive_ord_payloads.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/derive_ord_payloads.expected js_derive_ord_payloads.out)))
+
 ; An owned record handed to consumers only through dup'd uses (two calls, a
 ; closure capture, a store into another record) is still owned at the end of
 ; its scope and must be dropped there; each shape leaked the record before.

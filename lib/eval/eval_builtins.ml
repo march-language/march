@@ -4090,6 +4090,16 @@ let base_env : env =
   ; ("http_server_set_max_request", VBuiltin ("http_server_set_max_request", function
       | [VInt _] -> VUnit
       | _ -> eval_error "http_server_set_max_request(bytes)"))
+  (* The interpreter's dev server speaks HTTP/1.1 only: an HTTP/2 list is
+     refused, as for an Http2 listener.  Packing: 1 = Http1, 2 = Http2,
+     4 bits each (stdlib/http_server.march, pack_protocols). *)
+  ; ("http_server_set_main_protocols", VBuiltin ("http_server_set_main_protocols", function
+      | [VInt n] ->
+        let rec has_h2 n = n <> 0 && (n land 0xf = 2 || has_h2 (n lsr 4)) in
+        if has_h2 n then
+          eval_error "HttpServer: HTTP/2 needs a compiled build (march --compile / forge build)"
+        else VUnit
+      | _ -> eval_error "http_server_set_main_protocols(protocols)"))
   ; ("http_server_reload_tls", VBuiltin ("http_server_reload_tls", function
       | [VInt _; VString _; VString _] ->
         VCon ("Err", [VString "reload_tls: no TLS server is configured"])

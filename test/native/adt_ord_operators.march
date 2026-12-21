@@ -5,7 +5,8 @@
 -- `<` was false and every `<=` true), a single-field newtype compared its raw
 -- payload, an unboxed ADT failed the native build with an LLVM type error, and
 -- the JS backend compared the objects with the JS operator.
--- Derived Ord ignoring variant payloads is intentional (constructor order).
+-- Derived Ord on a variant orders by constructor, then by payload
+-- (test/native/derive_ord_payloads.march covers that in depth).
 mod Main do
   needs IO.Console
 
@@ -15,7 +16,7 @@ mod Main do
   type Point = { x : Int, y : Int }
   derive Eq, Ord for Point
 
-  -- Several constructors with payloads: constructor order decides.
+  -- Several constructors with payloads: constructor order decides first.
   type Shape = Ci(Int) | Sq(Int)
   derive Eq, Ord for Shape
 
@@ -34,8 +35,8 @@ mod Main do
     end
   end
 
-  -- A newtype has no heap cell natively; its derived Ord is constructor
-  -- order, so two values of the one constructor compare equal.
+  -- A newtype has no heap cell natively; its derived Ord compares the
+  -- payload.
   type Wrap = Wrap(Int)
   derive Eq, Ord for Wrap
 

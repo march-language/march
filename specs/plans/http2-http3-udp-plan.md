@@ -477,7 +477,11 @@ The names are a sketch; settle them in the first PR. Rules:
   plus a blank line is only 18. A cleartext listener with only `Http2` closes
   on a mismatch.
 - **`HttpServer.http2(server)`** is the short form for "the main listener also
-  offers `h2`". It panics at startup when the main listener has no TLS.
+  offers `h2`": `HttpServer.protocols(server, [Http2, Http1])`. (Built
+  2026-12-20 without the startup panic this sketch had for a cleartext main
+  listener: there it means h2c with prior knowledge beside HTTP/1.1, which is
+  harmless for browsers and what an h2c benchmark needs.) `listen` refuses an
+  empty `protocols` list.
 - **Bootstrap mode** (`tls_wait_for_cert`) applies to every TLS listener alike.
 - Every loop thread owns one `SO_REUSEPORT` socket per listener.
 - Each extra port is checked against `IO.NetListen`, as `plain_listener` is.
@@ -914,7 +918,7 @@ in parallel.
 | 2 | P9 JSONTestSuite; P13. ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); libFuzzer target still to add (no server change) | | Phase A validation green locally; Linux benchmark machine chosen |
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
 | 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server) | B2 options | |
-| 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` for the main listener not added yet | | Phase A2 if P10 allows |
+| 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` / `protocols` for the main listener: done (builtin `http_server_set_main_protocols`) | | Phase A2 if P10 allows |
 | 6 | ~~Several jobs per connection; taking unrun requests back from a parked job~~ (done: claim flags per request, `h2_take_back`; a parked handler holds up only its stream) | B3 WebSocket test | |
 | 7 | ~~Flow control, the body budget, the output cap, the HTTP/2 timers~~ (done: the connection window is the body budget, credited back as each stream is answered; 4 MiB output cap on starting jobs; the engine's timers, `march_h2_conn_deadline`/`_tick`, behind the loop's `PH_H2` phase). The output cap is not configurable from March yet | | h2load numbers on the Linux machine; `perf` pass |
 | 8 | ~~P4 compression plug; P5 static plug; P8~~ (done: `HttpCompress`, `HttpStatic`, and a binary echo over HTTP/1.1, h2c and h2) | B4; B5 | |
