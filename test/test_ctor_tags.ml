@@ -345,6 +345,41 @@ let test_runtime_built_type_keeps_tags_beside_collision () =
         (Llvm_toplevel.collision_tag_findings ~collision_set:cs ~ctors:ctor_names ~tag_of))
     Collision_set.runtime_built_types
 
+(* The typechecker still gives two STDLIB variants with one short name a
+   single identity (Typecheck_nominal counts user declarations only), so a
+   value of one is accepted where the other is expected, and codegen treats
+   the pair as colliding in every build.  Until that is fixed
+   (specs/todos/2026-12-20-same-short-name-types-unified.md), the stdlib must
+   not gain a new such pair: this is the list as it stands.  Some pairs are
+   relied on (HttpClient wraps HttpTransport's errors in its own
+   `TransportError`); shrink it as they are renamed, never grow it. *)
+let known_stdlib_variant_collisions = [
+  "Error", [ "Compress.Error"; "Config.Error" ];
+  "Event", [ "Js.Dom.Event"; "JsonStream.Event"; "SwimDriver.Event" ];
+  "HEntry", [ "Hamt.HEntry"; "HashMap.HEntry"; "Map.HEntry" ];
+  "Level", [ "Compress.Brotli.Level"; "Compress.Gzip.Level"; "Compress.Zstd.Level"; "Logger.Level" ];
+  "Seq", [ "File.Seq"; "Seq.Seq" ];
+  "T", [ "CRDT.GCounter.T"; "CRDT.LWWRegister.T"; "CRDT.ORSet.T"; "CRDT.PNCounter.T" ];
+  "TransportError", [ "HttpClient.TransportError"; "HttpTransport.TransportError" ];
+  "Value", [ "Config.Value"; "DataFrame.Value"; "Msgpack.Value" ];
+]
+
+let test_no_new_stdlib_variant_collisions () =
+  let decls = stdlib_type_decls () in
+  let by_short = Hashtbl.create 64 in
+  List.iter (fun (q, ctors) ->
+      if ctors <> None then begin
+        let s = Collision_set.short_name q in
+        let l = Option.value ~default:[] (Hashtbl.find_opt by_short s) in
+        if not (List.mem q l) then Hashtbl.replace by_short s (q :: l)
+      end) decls;
+  let found = Hashtbl.fold (fun s qs acc ->
+      if List.length qs >= 2 then (s, List.sort compare qs) :: acc else acc) by_short []
+              |> List.sort compare in
+  Alcotest.(check (list (pair string (list string))))
+    "stdlib variant types sharing a short name (see known_stdlib_variant_collisions)"
+    known_stdlib_variant_collisions found
+
 let suites = suites @ [
   ( "ctor_tags_runtime_built", [
       Alcotest.test_case "every runtime-facing stdlib variant is pinned" `Quick
@@ -353,5 +388,7 @@ let suites = suites @ [
         test_runtime_built_types_are_sound_to_pin;
       Alcotest.test_case "pinned types keep their tags beside a collision" `Quick
         test_runtime_built_type_keeps_tags_beside_collision;
+      Alcotest.test_case "no new same-short-name stdlib variant pair" `Quick
+        test_no_new_stdlib_variant_collisions;
     ] );
 ]
