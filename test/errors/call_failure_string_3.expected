@@ -13,6 +13,8 @@ exit: 1
 18 -       Err("abandoned") -> println("dropped")
 18 +       Err(Actor.Abandoned("")) -> println("dropped")
 
+    run `march --explain call_failure_string`
+
 
 
 after fix: exit 0

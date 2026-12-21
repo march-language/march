@@ -13,6 +13,8 @@ exit: 1
 18 -       Err("actor not alive") -> println("dead")
 18 +       Err(Actor.NotAlive) -> println("dead")
 
+    run `march --explain call_failure_string`
+
 
 
 after fix: exit 0

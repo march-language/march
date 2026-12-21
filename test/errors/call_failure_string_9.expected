@@ -13,6 +13,8 @@ exit: 1
 18 -       Err(e) -> println("no answer: " ++ e)
 18 +       Err(e) -> println("no answer: " ++ Actor.CallFailure.to_string(e))
 
+    run `march --explain call_failure_string`
+
 
 
 after fix: exit 0

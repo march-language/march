@@ -7,5 +7,6 @@ exit: 1
                ^^^^^^^^^
 
     No `CallFailure` is this string; match a constructor (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.NotFound`).
+    run `march --explain call_failure_string`
 
 

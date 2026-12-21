@@ -13,6 +13,8 @@ exit: 1
 18 -       Err("actor not found") -> println("unknown")
 18 +       Err(Actor.NotFound) -> println("unknown")
 
+    run `march --explain call_failure_string`
+
 
 
 after fix: exit 0
