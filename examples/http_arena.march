@@ -1,0 +1,126 @@
+-- examples/http_arena.march
+--
+-- The three HTTP Arena endpoints (https://http-arena.com/docs/) whose
+-- contracts are more than "answer the request", in plain March:
+--
+--   POST /json?k=K  Parse the body as JSON, reverse every array at every
+--                   depth and rotate it right by K, and write it back.
+--                   Malformed JSON gets a 400.
+--   GET  /ws        WebSocket echo: each text or binary message comes back
+--                   unchanged, a Ping gets a Pong, and a Close is answered
+--                   with Close(1000). A GET without a handshake gets a 400
+--                   (from the server, which cannot send a 101 without a
+--                   Sec-WebSocket-Key).
+--   GET  /delay/MS  Wait MS milliseconds, then answer MS as text/plain. The
+--                   wait parks the handler's green thread, so tens of
+--                   thousands can wait at once without holding a thread.
+--
+-- test/test_http_arena.sh runs Arena's checks for these against a compiled
+-- copy. PORT sets the port (default 8080).
+mod HttpArena do
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.WebSocket
+
+  -- Every array, at every depth: reversed, then its last (k mod n) items
+  -- moved to the front. Objects keep their keys; their values are
+  -- transformed.
+  fn transform(v, k) do
+    match v do
+    Json.Array(xs) -> Json.Array(rotate(List.reverse(List.map(xs, fn x -> transform(x, k))), k))
+    Json.Object(kvs) -> Json.Object(List.map(kvs, fn kv -> transform_member(kv, k)))
+    _ -> v
+    end
+  end
+
+  pfn transform_member(kv, k) do
+    match kv do
+    (key, x) -> (key, transform(x, k))
+    end
+  end
+
+  pfn rotate(items, k) do
+    let n = List.length(items)
+    let r = if n < 2 do 0 else k % n end
+    if r == 0 do items
+    else List.append(List.drop(items, n - r), List.take(items, n - r)) end
+  end
+
+  -- `k` from the query string; 0 when it is absent or not a whole number.
+  pfn query_k(conn) do
+    let is_k = fn p -> match p do (name, _) -> name == "k" end
+    match List.find(Uri.decode_query(HttpServer.query_string(conn)), is_k) do
+    Some((_, s)) ->
+      match string_to_int(s) do
+      Some(n) -> if n < 0 do 0 else n end
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  pfn json_route(conn) do
+    match Json.parse(HttpServer.req_body(conn)) do
+    Ok(v) -> HttpServer.json(conn, 200, Json.to_string(transform(v, query_k(conn))))
+    Err(e) -> HttpServer.text(conn, 400, "invalid JSON: " ++ e)
+    end
+  end
+
+  -- The longest wait /delay accepts: one minute.
+  pfn max_delay_ms() do 60000 end
+
+  pfn delay_route(conn, ms_text) do
+    match string_to_int(ms_text) do
+    Some(ms) ->
+      if ms < 0 || ms > max_delay_ms() do
+        HttpServer.text(conn, 400, "delay out of range")
+      else
+        if ms > 0 do sleep_ms(ms) else () end
+        HttpServer.text(conn, 200, int_to_string(ms))
+      end
+    None -> HttpServer.text(conn, 400, "delay must be a whole number")
+    end
+  end
+
+  pfn echo(socket) do
+    match WebSocket.recv(socket) do
+    TextFrame(s) ->
+      WebSocket.send_frame(socket, TextFrame(s))
+      echo(socket)
+    BinaryFrame(b) ->
+      WebSocket.send_frame(socket, BinaryFrame(b))
+      echo(socket)
+    Ping ->
+      WebSocket.send_frame(socket, Pong)
+      echo(socket)
+    Pong -> echo(socket)
+    Close(_, _) -> WebSocket.close(socket, 1000, "")
+    end
+  end
+
+  pfn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:post, Cons("json", Nil)) -> json_route(conn)
+    (:get, Cons("ws", Nil)) -> WebSocket.upgrade(conn, fn socket -> echo(socket))
+    (:get, Cons("delay", Cons(ms, Nil))) -> delay_route(conn, ms)
+    _ -> HttpServer.text(conn, 404, "not found")
+    end
+  end
+
+  pfn port() do
+    match Authority.must(Process.env("PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 8080
+      end
+    None -> 8080
+    end
+  end
+
+  fn main() do
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end

@@ -18,7 +18,11 @@ test first.
 - P4: no stdlib plug that applies `Compress.best_encoding` to a response.
 - P5: no stdlib static-file plug; the plan's decision is to move Bastion's down.
 - P12: listeners are IPv4-only.
-- P8–P10, P13: unverified or unmeasured: binary-safe bodies through March code, JSONTestSuite against `Json.parse`,
-  idle CPU and per-connection memory, and the `echo-ws` and `async` contracts.
+- Done 2026-12-21: P9 and P13. `Json.parse` rejects all 188 JSONTestSuite `n_` documents and
+  round-trips every in-contract `y_` one; `examples/http_arena.march` serves `json`, `echo-ws` and
+  `async`, checked by `test/test_http_arena.sh` (see
+  `specs/progress/2026-12-21-http-arena-json-ws-async.md`).
+- P8, P10: unverified or unmeasured: binary-safe bodies through March code, and idle CPU and
+  per-connection memory.
 
 Split an item into its own todo file when work on it starts.

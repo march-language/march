@@ -5748,8 +5748,13 @@ static void timer_service(int64_t now_ms) {
 
 /* See the header.  park_self_until may return early (a stray wake, a
  * delivery to this proc), so loop on the clock. */
+/* At least `ms` milliseconds, like POSIX sleep: march_now_ms truncates, so
+ * a call made 0.9 ms into a millisecond would, with a deadline of now + ms,
+ * wake after ms - 0.9.  One more tick on the deadline means the wait never
+ * ends early (it can run up to 1 ms long instead).  HTTP Arena's `async`
+ * check (GET /delay/MS answered no sooner than MS ms) caught it. */
 void march_sleep_ms(int64_t ms) {
-    int64_t until = march_now_ms() + (ms > 0 ? ms : 0);
+    int64_t until = march_now_ms() + (ms > 0 ? ms + 1 : 0);
     while (march_now_ms() < until) {
         march_sched_cancel_point();
         march_sched_park_self_until(until);
