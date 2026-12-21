@@ -391,25 +391,34 @@ let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
     if all_files = [] then Error (Printf.sprintf "no .march files found in %s" lib_dir)
     else begin
       let lib_path_env = Cmd_build.lib_path_env proj in
-      let items =
-        if contracts then
-          collect_all_fixes ~contracts ~opt_in:only
-            ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
-        else
-          collect_project_fixes ~opt_in:only ~lib_path_env
-            ~library:(proj.Project.project_type = Project.Lib)
-            (project_entry_first proj all_files) in
-      let items =
-        if only = [] then items
-        else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in
       let root = proj.Project.root in
+      (* As for [run_paths]: a fix can uncover the next one (a call moved to
+         the typed `Actor.call` makes its caller's use of the error as text
+         the next fix), so collect and apply until a pass applies nothing,
+         at most [max_passes].  The contracts run is one pass: it compiles. *)
+      let rec go pass files_acc fixes_acc =
+        let items =
+          if contracts then
+            collect_all_fixes ~contracts ~opt_in:only
+              ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
+          else
+            collect_project_fixes ~opt_in:only ~lib_path_env
+              ~library:(proj.Project.project_type = Project.Lib)
+              (project_entry_first proj all_files) in
+        let items =
+          if only = [] then items
+          else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in
         let owned = List.filter (fun fi ->
           let abs      = try Unix.realpath fi.fi_file with _ -> fi.fi_file in
           let abs_root = try Unix.realpath root       with _ -> root in
           let n = String.length abs_root in
           String.length abs >= n && String.sub abs 0 n = abs_root
         ) items in
-        let (total_files, total_fixes) = apply_items owned dry_run in
+        let (nf, nx) = apply_items owned dry_run in
+        let files_acc = files_acc + nf and fixes_acc = fixes_acc + nx in
+        if nx = 0 || dry_run || contracts || pass >= max_passes then (files_acc, fixes_acc)
+        else go (pass + 1) files_acc fixes_acc in
+        let (total_files, total_fixes) = go 1 0 0 in
         let total_files = ref total_files and total_fixes = ref total_fixes in
         if !total_fixes = 0 then
           Ok (if contracts then "no allocation contracts to add"

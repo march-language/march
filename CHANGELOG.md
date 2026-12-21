@@ -319,6 +319,13 @@ git log is authoritative for exact commits.
   `march-hcr-v8`: a server running a v7 build refuses a patch from this compiler and
   needs one restart on a v8 build.
 
+- **`forge fix` in a project repeats until a pass applies nothing**, at most five passes,
+  as `forge fix PATH` already did, so a fix that uncovers the next one (a call moved to the
+  typed form, then its caller's use of the error) lands in one run. A fix in a file other
+  than the entry is now also checked in the program the entry loads, and is not applied
+  unasked if it would break that program; the fixes of all files are first tried there
+  together, so two that need each other still land.
+
 - **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
   `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
   quoted the same way in an underived record or constructor and inside a list, option,
@@ -366,6 +373,21 @@ git log is authoritative for exact commits.
   handler, before it reached the call, or while it kept the reply channel in its state.
   Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
   handed to another actor, so a call kept that way still times out.
+
+### Deprecated
+
+- **The untyped call form: `Actor.call_untyped`, `Actor.reply_untyped` and the builtins
+  `actor_call_untyped` / `actor_reply_untyped`.** Each use is a `deprecated` warning; the
+  form goes in the next release. Run **`forge fix`** to move to typed calls: a handler
+  whose un-annotated channel is answered with `Actor.reply_untyped` gets
+  `reply_param_unannotated`, whose fix annotates it `Reply(T)` with the type it answers,
+  renames its replies to `Actor.reply` and rewrites its calls to
+  `Actor.call(pid, Handler, timeout_ms)`; the callers' use of the error as text follows
+  (`call_failure_string`). One run goes as far as it can, a pass at a time. A handler
+  stays untyped, with the warning saying why, when its answer's type cannot be inferred
+  (values of different types), when it does not answer exactly once on every path, or
+  when it keeps the channel with `actor_reply_retain`; so does a call whose rewrite would
+  hand a shared helper two error types. Delete the unused sentinel type by hand.
 
 ### Documentation
 

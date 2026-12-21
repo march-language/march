@@ -1,0 +1,36 @@
+exit: 0
+-- WARNING: ACTOR -- errors/reply_param_unannotated_3.march
+
+`reply_to` has no type, so `Get` is an untyped call handler, a deprecated form: annotate it `Reply(T)` by hand, with `T` the type of its answer, and answer with `Actor.reply`. `forge fix` cannot, because it does not answer exactly once on every path, as a `Reply` must. [reply_param_unannotated]
+
+11 |     on Get(reply_to) do
+                ^^^^^^^^
+
+
+    fix, with a placeholder to fill in:
+
+11 -     on Get(reply_to) do
+11 +     on Get(reply_to : Reply(Int)) do
+13 -         Actor.reply_untyped(reply_to, 1)
+13 +         Actor.reply(reply_to, 1)
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_3.march
+
+`Actor.reply_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can. [deprecated]
+
+13 |         Actor.reply_untyped(reply_to, 1)
+             ^^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_3.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+23 |     match Actor.call_untyped(pid, GetReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+
+

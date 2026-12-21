@@ -12,7 +12,9 @@ whose first parameter is `reply_to : Reply(T)`, and returns the handler's answer
 
 - **A plain value, the untyped call form.** Before calls were typed, `Actor.call` took a
   zero-argument sentinel value and routed it by its tag. That form is now
-  `Actor.call_untyped`, and the fix renames the call (`forge fix` applies it).
+  `Actor.call_untyped`, and the fix renames the call (`forge fix` applies it). The
+  untyped form is deprecated, so the same `forge fix` run then moves the call on to
+  the typed form where it can (see `reply_param_unannotated`).
 - **A message whose handler takes no reply channel.** Nothing would answer the call.
   Send it with `Actor.cast` (or `send`), or give the handler a `Reply(T)` first
   parameter.
@@ -47,7 +49,8 @@ end
 
 ## The fix
 
-Keep the untyped form under its new name (what `forge fix` does):
+Keep the untyped form under its new name (what `forge fix` does first; the untyped
+form is deprecated, and the next fixes move it on):
 
 ```march
 mod Main do
@@ -75,5 +78,6 @@ mod Main do
 end
 ```
 
-Or make it a typed call: annotate `reply_to : Reply(Int)`, reply with `Actor.reply`, and
-call `Actor.call(pid, Tally, 1000)`. The sentinel type is then no longer needed.
+Or make it a typed call, the form to write: annotate `reply_to : Reply(Int)`, reply with
+`Actor.reply`, and call `Actor.call(pid, Tally, 1000)`. The sentinel type is then no
+longer needed.

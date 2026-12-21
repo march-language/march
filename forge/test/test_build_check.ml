@@ -1658,11 +1658,20 @@ let test_run_interpreted_passes_ffi_sources () =
    constructor with a placeholder for the channel, a handler that replies on
    one branch only, and one that keeps the channel in a closure through
    actor_reply_retain.  One `forge fix` must migrate it with no hand edit:
-   only call_untyped / reply_untyped renames, a project that checks with no
-   diagnostic at all, a program that prints what it printed before (the
-   expected output is what the pre-typed compiler's build printed), and a
-   second run that changes nothing.  @MOD@ stands for the scaffold's module
-   name. *)
+   call_untyped / reply_untyped renames, a project that checks with no error,
+   a program that prints what it printed before (the expected output is what
+   the pre-typed compiler's build printed), and a second run that changes
+   nothing.  @MOD@ stands for the scaffold's module name.
+
+   The untyped form is deprecated now
+   (specs/progress/2026-12-18-actor-call-untyped-deprecation.md), so the same
+   run goes on towards the typed form where that keeps the project checking:
+   `Get` is typed (an untyped call of a typed handler still works).  Nothing
+   else moves: `Parity` answers on one branch only and `Later` keeps its
+   channel, so neither can be typed by machine, and the entry's `show` takes
+   their calls' results, which keep the String error, together with `Get`'s
+   and `bump`'s.  Typing those two would hand `show` both error types.  The
+   deprecation warnings stay to say what is left. *)
 let untyped_counter_before = {|mod Counter do
 
   type Req = GetReq | BumpReq | ParityReq | LaterReq
@@ -1718,8 +1727,8 @@ let untyped_counter_after = {|mod Counter do
     state { n : Int }
     init  { n: 1 }
 
-    on Get(reply_to) do
-      Actor.reply_untyped(reply_to, state.n)
+    on Get(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
       state
     end
 
@@ -1813,6 +1822,16 @@ let run_to_string cmd =
   (try Sys.remove tmp with Sys_error _ -> ());
   (rc, out)
 
+(* The codes `march --check` printed: each diagnostic's headline ends in
+   `[code]`. *)
+let diagnostic_codes out =
+  List.filter_map (fun l ->
+      let l = String.trim l in
+      match String.rindex_opt l '[' with
+      | Some i when String.ends_with ~suffix:"]" l && i > 0 && l.[i - 1] = ' ' ->
+        Some (String.sub l (i + 1) (String.length l - i - 2))
+      | _ -> None) (String.split_on_char '\n' out)
+
 let test_fix_migrates_untyped_actor_call () =
   setup_hermetic_march ();
   with_project ~project_type:Project.App (fun name root ->
@@ -1834,15 +1853,19 @@ let test_fix_migrates_untyped_actor_call () =
       (match capture_fd2 (fun () -> Cmd_fix.run ()) with
        | (Ok _, _) -> ()
        | (Error e, err) -> Alcotest.failf "forge fix failed: %s\n%s" e err);
-      Alcotest.(check string) "the actor's file: reply renames only"
+      Alcotest.(check string) "the actor's file: reply renames, and Get typed"
         untyped_counter_after (read_file_text counter);
       Alcotest.(check string) "the callers' file: call renames only"
         (with_mod_name mod_name untyped_entry_after) (read_file_text entry);
-      (* No error, warning or hint is left, the rename hint included. *)
+      (* No error is left, nor the rename hint: only the warnings that say
+         the untyped form is deprecated. *)
       let (rc, out) = run_to_string
           (Printf.sprintf "MARCH_LIB_PATH=%s march --check %s"
              (Filename.quote lib) (Filename.quote entry)) in
-      if rc <> 0 || String.trim out <> "" then
+      let codes = diagnostic_codes out in
+      if rc <> 0
+      || List.exists (fun c -> c <> "deprecated" && c <> "reply_param_unannotated") codes
+      || not (List.mem "deprecated" codes) then
         Alcotest.failf "march --check after the fix (rc=%d):\n%s" rc out;
       let bin =
         match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
@@ -1996,6 +2019,226 @@ let test_fix_migrates_call_failure () =
         (with_mod_name mod_name call_failure_entry_after) (read_file_text entry))
 
 
+(* The untyped call form is deprecated
+   (specs/progress/2026-12-18-actor-call-untyped-deprecation.md): a project
+   written against it (Actor.call_untyped / Actor.reply_untyped and their
+   builtins, a sentinel type, the actor's own constructor as a sentinel) is
+   moved to the typed form by one `forge fix`, with no hand edits: each
+   handler's channel annotated with the type it answers, its replies and
+   calls renamed, and the callers' use of the error as text moved to
+   `Actor.CallFailure.to_string`.  `Peek` answers values of two types, so its
+   `T` cannot be inferred: it stays untyped, with the warnings saying so.
+   Each call's result is matched where it is made: a helper taking the
+   results of several calls (`fn show(r)`) is the case the old test above
+   keeps, and its error type is not one the call_failure_string fix
+   rewrites. *)
+let deprecated_counter_before = {|mod Counter do
+
+  type Req = GetReq | BumpReq | NameReq | PeekReq
+
+  actor Tally do
+    state { n : Int }
+    init  { n: 1 }
+
+    on Get(reply_to) do
+      Actor.reply_untyped(reply_to, state.n)
+      state
+    end
+
+    on Bump(reply_to) do
+      let m = state.n + 5
+      actor_reply_untyped(reply_to, m)
+      { n: m }
+    end
+
+    on Name(reply_to) do
+      if state.n > 3 do
+        Actor.reply_untyped(reply_to, "big")
+      else
+        Actor.reply_untyped(reply_to, "small")
+      end
+      state
+    end
+
+    on Peek(reply_to) do
+      if state.n > 3 do
+        Actor.reply_untyped(reply_to, state.n)
+      else
+        Actor.reply_untyped(reply_to, "none")
+      end
+      state
+    end
+  end
+
+  fn start() do
+    spawn(Tally)
+  end
+
+  fn bump(pid) do
+    actor_call_untyped(pid, Bump(0), 1000)
+  end
+
+end
+|}
+
+let deprecated_counter_after = {|mod Counter do
+
+  type Req = GetReq | BumpReq | NameReq | PeekReq
+
+  actor Tally do
+    state { n : Int }
+    init  { n: 1 }
+
+    on Get(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+
+    on Bump(reply_to : Reply(Int)) do
+      let m = state.n + 5
+      actor_reply(reply_to, m)
+      { n: m }
+    end
+
+    on Name(reply_to : Reply(String)) do
+      if state.n > 3 do
+        Actor.reply(reply_to, "big")
+      else
+        Actor.reply(reply_to, "small")
+      end
+      state
+    end
+
+    on Peek(reply_to) do
+      if state.n > 3 do
+        Actor.reply_untyped(reply_to, state.n)
+      else
+        Actor.reply_untyped(reply_to, "none")
+      end
+      state
+    end
+  end
+
+  fn start() do
+    spawn(Tally)
+  end
+
+  fn bump(pid) do
+    actor_call(pid, Bump, 1000)
+  end
+
+end
+|}
+
+let deprecated_entry_before = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn main() needs IO.Console do
+    let pid = Counter.start()
+    match Actor.call_untyped(pid, Counter.GetReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+    match Counter.bump(pid) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+    match Actor.call_untyped(pid, Counter.NameReq, 1000) do
+      Ok(s)  -> println(s)
+      Err(e) -> println("error: " ++ e)
+    end
+    match Actor.call_untyped(pid, Counter.PeekReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+end
+|}
+
+let deprecated_entry_after = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn main() needs IO.Console do
+    let pid = Counter.start()
+    match Actor.call(pid, Counter.Get, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Counter.bump(pid) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Actor.call(pid, Counter.Name, 1000) do
+      Ok(s)  -> println(s)
+      Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
+    end
+    match Actor.call_untyped(pid, Counter.PeekReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+end
+|}
+
+let test_fix_migrates_deprecated_call_form () =
+  setup_hermetic_march ();
+  with_project ~project_type:Project.App (fun name root ->
+      let lib = Filename.concat root "lib" in
+      let entry = Filename.concat lib (name ^ ".march") in
+      let counter = Filename.concat lib "counter.march" in
+      let mod_name =
+        let first = List.hd (String.split_on_char '\n' (read_file_text entry)) in
+        match String.split_on_char ' ' first with
+        | "mod" :: m :: _ -> m
+        | _ -> Alcotest.failf "unexpected scaffolded entry: %s" first in
+      write_file counter deprecated_counter_before;
+      write_file entry (with_mod_name mod_name deprecated_entry_before);
+      (* What the untyped project printed: the baseline the typed one must
+         match. *)
+      let bin =
+        match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+        | (Ok o, _) -> o
+        | (Error m, err) -> Alcotest.failf "the untyped project did not build: %s\n%s" m err in
+      let (rc, before_out) = run_to_string (Filename.quote bin) in
+      Alcotest.(check int) "the untyped program exits 0" 0 rc;
+      Alcotest.(check string) "the untyped program's output" "1\n6\nbig\n6\n" before_out;
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, err) -> Alcotest.failf "forge fix failed: %s\n%s" e err);
+      Alcotest.(check string) "the actor's file" deprecated_counter_after (read_file_text counter);
+      Alcotest.(check string) "the callers' file"
+        (with_mod_name mod_name deprecated_entry_after) (read_file_text entry);
+      (* What is left is Peek's: the warning that its channel needs a type
+         by hand, and the deprecation of its replies and its call. *)
+      let (rc, out) = run_to_string
+          (Printf.sprintf "MARCH_LIB_PATH=%s march --check %s"
+             (Filename.quote lib) (Filename.quote entry)) in
+      Alcotest.(check int) "march --check after the fix exits 0" 0 rc;
+      Alcotest.(check (list string)) "the warnings left: Peek's"
+        [ "deprecated"; "deprecated"; "deprecated"; "reply_param_unannotated" ]
+        (List.sort compare (diagnostic_codes out));
+      if not (contains out "`Peek`" && contains out "different types") then
+        Alcotest.failf "the remaining warning does not name Peek's two types:\n%s" out;
+      let bin =
+        match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+        | (Ok o, _) -> o
+        | (Error m, err) -> Alcotest.failf "build after the fix failed: %s\n%s" m err in
+      let (rc, out) = run_to_string (Filename.quote bin) in
+      Alcotest.(check int) "the program exits 0" 0 rc;
+      Alcotest.(check string) "the output it had before the fix" before_out out;
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, _) -> Alcotest.failf "second forge fix failed: %s" e);
+      Alcotest.(check string) "second run: the actor's file is unchanged"
+        deprecated_counter_after (read_file_text counter);
+      Alcotest.(check string) "second run: the entry is unchanged"
+        (with_mod_name mod_name deprecated_entry_after) (read_file_text entry))
+
+
 let () =
   setup_hermetic_march ();
   (* CI's macOS job keeps the native builds and runs and the symlink cases; the
@@ -2099,6 +2342,8 @@ let () =
         test_fix_migrates_untyped_actor_call;
       Alcotest.test_case "migrates Actor.call's String error to CallFailure" `Quick
         test_fix_migrates_call_failure;
+      Alcotest.test_case "migrates the deprecated untyped call form to the typed one" `Quick
+        test_fix_migrates_deprecated_call_form;
     ];
     "forge fix --contracts", [
       Alcotest.test_case "inserts @[no_alloc] and is idempotent" `Quick

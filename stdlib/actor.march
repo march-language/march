@@ -257,13 +257,18 @@ mod Actor do
   reply channel. msg is a zero-arg sentinel whose tag selects the handler; the
   runtime injects the caller as that handler's first argument, which answers
   with `Actor.reply_untyped`. Nothing checks that the reply's type is the one
-  the caller expects. `forge fix` rewrites old `Actor.call` sites to this form.
+  the caller expects.
+
+  Deprecated: annotate the handler's channel `reply_to : Reply(T)` and call
+  it with `Actor.call(pid, Handler, timeout_ms)`. `forge fix` does both where
+  it can infer `T`.
 
       match Actor.call_untyped(pid, GetReq, 5000) do
         Ok(n)  -> println("count = " ++ int_to_string(n))
         Err(e) -> println("no answer: " ++ e)
       end
   """
+  @[deprecated("annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can")]
   fn call_untyped(pid, msg, timeout_ms) do
     actor_call_untyped(pid, msg, timeout_ms)
   end
@@ -272,11 +277,15 @@ mod Actor do
   Answer a call made with `Actor.call_untyped`. reply_to is the handler's
   first argument; result is the value the caller's call returns in `Ok`.
 
+  Deprecated: annotate the channel `reply_to : Reply(T)` and answer with
+  `Actor.reply`. `forge fix` does both where it can infer `T`.
+
       on GetCount(reply_to) do
         Actor.reply_untyped(reply_to, state.count)
         state
       end
   """
+  @[deprecated("annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can")]
   fn reply_untyped(reply_to, result) do
     actor_reply_untyped(reply_to, result)
   end

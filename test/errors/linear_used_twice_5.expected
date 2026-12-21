@@ -1,4 +1,14 @@
 exit: 1
+-- WARNING: PROGRAM ---- errors/linear_used_twice_5.march
+
+`actor_call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `actor_call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+23 |     match actor_call_untyped(w, RBJob(rb), 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
 -- LINEARITY ----------- errors/linear_used_twice_5.march
 
 The linear value `rb` is used more than once here. [linear_used_twice]

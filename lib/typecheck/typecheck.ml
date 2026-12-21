@@ -1578,6 +1578,62 @@ let consumed_var_ids ty =
     once the module is solved, drops it and makes the rename an error. *)
 let untyped_reply_handlers : (Ast.span * Err.diagnostic) list ref = ref []
 
+(* The deprecated untyped call form (specs/progress/2026-12-18-actor-call-untyped-deprecation.md):
+   what [check_untyped_call_form] needs once the module is solved.  Each
+   [check_module_core] saves the lists it finds, starts empty and restores
+   them on the way out, so a nested check does not see or clear its
+   caller's. *)
+
+(** An actor: its name, the module declaring it, its state type and its
+    handlers in declaration order (an untyped call routes by that order). *)
+type untyped_form_actor = {
+  ufa_name : string;
+  ufa_module : string;
+  ufa_state : ty;
+  ufa_handlers : Ast.actor_handler list;
+}
+
+let untyped_form_actors : untyped_form_actor list ref = ref []
+
+(** Each call of the untyped form: the callee as written, its pid and
+    sentinel arguments, and the module it is in. *)
+let untyped_form_calls : (Ast.name * Ast.expr * Ast.expr * string) list ref = ref []
+
+(** The constructors of each variant type in declaration order, by the type's
+    identity: an untyped call's sentinel picks the handler at its own index. *)
+let variant_ctor_order : (string, string list) Hashtbl.t = Hashtbl.create 64
+
+let untyped_call_callees = [ "Actor.call_untyped"; "actor_call_untyped" ]
+let untyped_reply_callees = [ "Actor.reply_untyped"; "actor_reply_untyped" ]
+
+let record_untyped_form_call env (name : Ast.name) (args : Ast.expr list) =
+  if List.mem name.Ast.txt untyped_call_callees
+  && not (Typecheck_builtins.span_may_name_internal name.Ast.span) then
+    match args with
+    | [ pid; sentinel; _ ] ->
+      untyped_form_calls := (name, pid, sentinel, env.current_module) :: !untyped_form_calls
+    | _ -> ()
+
+(** The bare builtins of the untyped form are as deprecated as their
+    [Actor] wrappers (which carry `@[deprecated]` in stdlib/actor.march). *)
+let warn_untyped_builtin env (name : Ast.name) =
+  let msg = match name.Ast.txt with
+    | "actor_call_untyped" ->
+      Some "annotate the handler's channel `reply_to : Reply(T)` and call it with \
+            `actor_call(pid, Handler, timeout_ms)`; `forge fix` does both where it can."
+    | "actor_reply_untyped" ->
+      Some "annotate the handler's channel `reply_to : Reply(T)` and answer with \
+            `actor_reply`; `forge fix` does both where it can."
+    | _ -> None in
+  match msg with
+  | Some msg when not (Typecheck_builtins.span_may_name_internal name.Ast.span)
+               && not (List.exists (fun (d : Err.diagnostic) ->
+                   d.Err.code = Err.Code.deprecated && d.Err.span = name.Ast.span)
+                   env.errors.Err.diagnostics) ->
+    Err.warning ~code:Err.Code.deprecated env.errors ~span:name.Ast.span
+      (Printf.sprintf "`%s` is deprecated: %s" name.Ast.txt msg)
+  | _ -> ()
+
 let span_within (inner : Ast.span) (outer : Ast.span) : bool =
   inner.Ast.file = outer.Ast.file
   && (inner.start_line, inner.start_col) >= (outer.start_line, outer.start_col)
@@ -3680,6 +3736,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
       (match lookup_var name.txt env with
        | Some sch ->
          warn_if_deprecated env name sch;
+         warn_untyped_builtin env name;
          (if StrMap.mem name.txt env.local_fns && !(env.current_decl) <> "" then
             env.refs := { callee = qualify_ref_name env.current_module name.txt;
                           caller = !(env.current_decl);
@@ -5002,7 +5059,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
          (match f with
           | Ast.EVar name ->
             suggest_argument_order env name args mark_args;
-            migrate_call_failure_compare env ~mark:mark_args name.txt args
+            migrate_call_failure_compare env ~mark:mark_args name.txt args;
+            record_untyped_form_call env name args
           | _ -> ());
          res)
 
@@ -9121,6 +9179,247 @@ let check_untyped_reply_param env (h : Ast.actor_handler)
      | None -> ())
   | _ -> ()
 
+(** The untyped call form is deprecated
+    (specs/progress/2026-12-18-actor-call-untyped-deprecation.md). Swept once
+    the module is solved, so a reply's type and a pid's are known:
+
+    - A call handler whose un-annotated first parameter is answered with
+      `Actor.reply_untyped` (or kept with `actor_reply_retain`) gets
+      [reply_param_unannotated] at the parameter.  Its fix annotates the
+      parameter `Reply(T)`, renames the handler's replies to `Actor.reply`
+      and rewrites the calls of that handler in the same file to the typed
+      form, so the file checks after it.  It is machine-applicable only when
+      every reply answers a value of one known type and the channel is
+      answered exactly once on every path (a `Reply` is linear); otherwise
+      the fix is a placeholder and the message says why.
+    - `Actor.call_untyped(pid, Sentinel, t)` whose target handler is already
+      typed gets, on its [deprecated] warning, the fix to
+      `Actor.call(pid, Handler, t)`.  The sentinel type is then unused, which
+      the unused-type warning reports. *)
+let check_untyped_call_form env =
+  let ty_at sp = Option.map repr (Hashtbl.find_opt env.type_map sp) in
+  let actors =
+    List.fold_left (fun acc a ->
+        if List.exists (fun b -> b.ufa_name = a.ufa_name && b.ufa_module = a.ufa_module) acc
+        then acc else a :: acc) [] !untyped_form_actors in
+  let typed_handler (h : Ast.actor_handler) =
+    match h.ah_params with
+    | { Ast.param_ty = Some (Ast.TyCon (n, _)); _ } :: _ ->
+      n.Ast.txt = "Reply" || n.Ast.txt = "Actor.Reply"
+    | _ -> false in
+  (* A callee respelled: the whole qualified name where the span covers it,
+     only the member where it covers just that. *)
+  let respell (n : Ast.name) ~qualified ~member ~bare =
+    let ns = n.Ast.span in
+    let whole = ns.Ast.start_line = ns.Ast.end_line
+                && ns.Ast.end_col - ns.Ast.start_col = String.length n.Ast.txt in
+    let text =
+      if not (String.contains n.Ast.txt '.') then bare
+      else if whole then qualified else member in
+    Err.FReplace { span = ns; text } in
+  let last_segment s = match split_qualified s with Some (_, m) -> m | None -> s in
+  (* The actor a pid is of: the one whose state type is the pid's. *)
+  let actor_of_pid pid =
+    match ty_at (span_of_expr pid) with
+    | Some (TCon ("Pid", [ st ])) ->
+      let key = pp_ty (repr st) in
+      (match List.filter (fun a -> pp_ty (repr a.ufa_state) = key) actors with
+       | [ a ] -> Some a
+       | _ -> None)
+    | _ -> None in
+  (* The handler a sentinel routes to, and the sentinel's qualifier as
+     written: a sentinel of an ordinary variant picks the handler at its own
+     index, one of the actor's own messages (`Bump(0)`) its namesake. *)
+  let target a (sentinel : Ast.expr) =
+    match sentinel with
+    | Ast.ECon (n, _, _) | Ast.EVar n ->
+      let qual, bare = match split_qualified n.Ast.txt with
+        | Some (q, b) -> Some q, b
+        | None -> None, n.Ast.txt in
+      let own_msg tn =
+        String.ends_with ~suffix:(actor_msg_type_name a.ufa_name) tn in
+      let by_name () =
+        List.find_opt (fun (h : Ast.actor_handler) -> h.ah_msg.Ast.txt = bare) a.ufa_handlers in
+      let h, ty_name = match ty_at (span_of_expr sentinel) with
+        | Some (TCon (tn, _)) when own_msg tn -> by_name (), Some tn
+        | Some (TCon ("Actor.Request", TCon (tn, _) :: _)) when own_msg tn -> by_name (), Some tn
+        | Some (TCon (tn, _)) ->
+          (match Hashtbl.find_opt variant_ctor_order tn with
+           | Some ctors ->
+             let rec idx i = function
+               | [] -> None
+               | c :: rest -> if c = bare then Some i else idx (i + 1) rest in
+             (match idx 0 ctors with
+              | Some i -> List.nth_opt a.ufa_handlers i, Some tn
+              | None -> None, None)
+           | None -> None, None)
+        | _ -> None, None in
+      (* `Req.GetReq` names the sentinel's type, not a module: drop it. *)
+      let qual = match qual, ty_name with
+        | Some q, Some tn when last_segment q = last_segment tn ->
+          Option.map fst (split_qualified q)
+        | q, _ -> q in
+      Option.map (fun h -> (h, qual)) h
+    | _ -> None in
+  (* The typed call a recorded untyped call becomes: its callee and its
+     sentinel rewritten.  None when the handler takes a payload (an untyped
+     sentinel carries none). *)
+  let call_rewrite a (h : Ast.actor_handler) qual
+      ((n : Ast.name), _, (sentinel : Ast.expr), cur_module) =
+    if List.length h.ah_params <> 1 then None
+    else
+      let prefix = match qual with
+        | Some q -> q ^ "."
+        | None ->
+          if a.ufa_module = "" || a.ufa_module = cur_module then ""
+          else last_segment a.ufa_module ^ "." in
+      Some [ respell n ~qualified:"Actor.call" ~member:"call" ~bare:"actor_call";
+             Err.FReplace { span = span_of_expr sentinel; text = prefix ^ h.ah_msg.Ast.txt } ] in
+  (* The actor whose own message a sentinel is (`Bump(0)`), for a pid
+     whose type the call does not pin (an unannotated parameter). *)
+  let actor_of_sentinel (sentinel : Ast.expr) =
+    let own tn a = String.ends_with ~suffix:("." ^ actor_msg_type_name a.ufa_name) tn
+                   || tn = actor_msg_type_name a.ufa_name in
+    match ty_at (span_of_expr sentinel) with
+    | Some (TCon ("Actor.Request", TCon (tn, _) :: _)) | Some (TCon (tn, _)) ->
+      (match List.filter (own tn) actors with [ a ] -> Some a | _ -> None)
+    | _ -> None in
+  let resolved =
+    List.filter_map (fun ((_, pid, sentinel, _) as c) ->
+        match (match actor_of_pid pid with
+            | Some a -> Some a
+            | None -> actor_of_sentinel sentinel) with
+        | Some a ->
+          (match target a sentinel with
+           | Some (h, qual) -> Some (c, a, h, qual)
+           | None -> None)
+        | None -> None)
+      (List.rev !untyped_form_calls) in
+  (* The handlers. *)
+  List.iter (fun a ->
+      List.iter (fun (h : Ast.actor_handler) ->
+          match h.ah_params with
+          | (p : Ast.param) :: _
+            when p.param_ty = None
+              && not (Typecheck_builtins.span_may_name_internal p.param_name.Ast.span) ->
+            let name = p.param_name.Ast.txt in
+            let calls = March_ast.Calls.calls_with_args [] h.ah_body in
+            let on_param = function Ast.EVar v :: _ -> v.Ast.txt = name | _ -> false in
+            let replies =
+              List.filter (fun (c, _, _, args) -> List.mem c untyped_reply_callees && on_param args)
+                calls in
+            let retained =
+              List.exists (fun (c, _, _, args) -> c = "actor_reply_retain" && on_param args) calls in
+            let typed_replies =
+              List.exists (fun (c, _, _, args) ->
+                  List.mem c [ "Actor.reply"; "actor_reply"; "Actor.ack" ] && on_param args) calls in
+            if (replies <> [] || retained) && not typed_replies then begin
+              let mentions e = List.mem name (free_vars_expr [] e) in
+              (* (fewest, most) answers on the channel over the paths through
+                 [e]; None where the channel is used other than as a reply's
+                 channel, or a reply sits where paths are not followed. *)
+              let rec answers (e : Ast.expr) =
+                let seq a b = match a, b with
+                  | Some (l1, h1), Some (l2, h2) -> Some (l1 + l2, h1 + h2)
+                  | _ -> None in
+                let alt a b = match a, b with
+                  | Some (l1, h1), Some (l2, h2) -> Some (min l1 l2, max h1 h2)
+                  | _ -> None in
+                let quiet e = if mentions e then None else Some (0, 0) in
+                match e with
+                | Ast.EApp (Ast.EVar f, [ Ast.EVar c; v ], _)
+                  when List.mem f.Ast.txt untyped_reply_callees && c.Ast.txt = name ->
+                  seq (Some (1, 1)) (quiet v)
+                | Ast.EBlock (es, _) ->
+                  List.fold_left (fun acc e -> seq acc (answers e)) (Some (0, 0)) es
+                | Ast.ELet (b, _) -> answers b.Ast.bind_expr
+                | Ast.EIf (c, t, f, _) -> seq (quiet c) (alt (answers t) (answers f))
+                | Ast.EMatch (s, arms, _) ->
+                  (match arms with
+                   | [] -> quiet s
+                   | first :: rest ->
+                     let arm (br : Ast.branch) =
+                       seq (match br.branch_guard with Some g -> quiet g | None -> Some (0, 0))
+                         (answers br.branch_body) in
+                     seq (quiet s) (List.fold_left (fun acc br -> alt acc (arm br)) (arm first) rest))
+                | e -> quiet e in
+              let value_tys =
+                List.map (fun (_, _, _, args) ->
+                    match args with
+                    | [ _; v ] -> ty_at (span_of_expr v)
+                    | _ -> None) replies in
+              let known = function
+                | Some t -> not (mentions_tvar t) && (match t with TError -> false | _ -> true)
+                | None -> false in
+              let shown = List.sort_uniq compare (List.filter_map (Option.map pp_ty) value_tys) in
+              let reply_ty =
+                if replies = [] then Error "the channel is kept with `actor_reply_retain` and answered elsewhere"
+                else if List.length shown > 1 then
+                  Error (Printf.sprintf "it answers with values of different types (%s)"
+                           (String.concat ", " (List.map (fun t -> "`" ^ t ^ "`") shown)))
+                else if not (List.for_all known value_tys) then
+                  Error "the type of the value it answers with is not known here"
+                else Ok (List.hd shown) in
+              let why_not =
+                match reply_ty with
+                | Error why -> Some why
+                | Ok _ ->
+                  if retained then Some "the channel is kept with `actor_reply_retain`"
+                  else match answers h.ah_body with
+                    | Some (1, 1) -> None
+                    | Some _ -> Some "it does not answer exactly once on every path, as a `Reply` must"
+                    | None -> Some "the channel is used other than as a reply's" in
+              let t_text = match reply_ty with Ok t -> t | Error _ -> "_" in
+              let renames =
+                List.map (fun (c, ns, _, _) ->
+                    respell { Ast.txt = c; span = ns } ~qualified:"Actor.reply" ~member:"reply"
+                      ~bare:"actor_reply") replies in
+              let calls_here =
+                if why_not <> None then []
+                else
+                  List.concat_map (fun (((n : Ast.name), _, _, _) as c, a', h', qual) ->
+                      if a' == a && h' == h && n.Ast.span.Ast.file = p.param_name.Ast.span.Ast.file
+                      then Option.value ~default:[] (call_rewrite a h qual c)
+                      else []) resolved in
+              let edits =
+                Err.FReplace { span = p.param_name.Ast.span;
+                               text = Printf.sprintf "%s : Reply(%s)" name t_text }
+                :: renames @ calls_here in
+              let quoted = "`" ^ name ^ "`" in
+              let message = match why_not with
+                | None ->
+                  Printf.sprintf
+                    "%s has no type, so `%s` is an untyped call handler, a deprecated form: \
+                     annotate it `Reply(%s)` and answer with `Actor.reply`."
+                    quoted h.ah_msg.Ast.txt t_text
+                | Some why ->
+                  Printf.sprintf
+                    "%s has no type, so `%s` is an untyped call handler, a deprecated form: \
+                     annotate it `Reply(T)` by hand, with `T` the type of its answer, and \
+                     answer with `Actor.reply`. `forge fix` cannot, because %s."
+                    quoted h.ah_msg.Ast.txt why in
+              Err.report env.errors
+                { severity = Err.Warning; span = p.param_name.Ast.span; message;
+                  labels = []; notes = [];
+                  code = Err.Code.reply_param_unannotated;
+                  fix = Some (Err.fix ~tier:(if why_not = None then Err.Machine_applicable
+                                             else Err.Has_placeholders)
+                                (Err.FMulti edits)) }
+            end
+          | _ -> ()) a.ufa_handlers) actors;
+  (* The calls of handlers already typed. *)
+  List.iter (fun (((n : Ast.name), _, _, _) as c, a, h, qual) ->
+      if typed_handler h then
+        match call_rewrite a h qual c with
+        | Some edits ->
+          env.errors.Err.diagnostics <-
+            List.map (fun (d : Err.diagnostic) ->
+                if d.Err.code = Err.Code.deprecated && d.Err.span = n.Ast.span && d.Err.fix = None
+                then { d with fix = Some (Err.fix (Err.FMulti edits)) }
+                else d) env.errors.Err.diagnostics
+        | None -> ())
+    resolved
+
 (** Register actor [name] as a zero-arg constructor (so `spawn(Name)`
     typechecks) and each `on Msg(...)` handler as a constructor of
     "<Name>_Msg", owned by module [ci_module], under every key
@@ -9408,6 +9707,8 @@ let rec check_decl env (d : Ast.decl) : env =
     (match typedef with
      | Ast.TDVariant variants ->
        let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
+       Hashtbl.replace variant_ctor_order (Typecheck_nominal.decl_identity name)
+         (List.map (fun (v : Ast.variant) -> v.var_name.txt) variants);
        (* Check for duplicate constructor names within this type.
           Track (name, span) pairs so we can point at both occurrences. *)
        let _ = List.fold_left (fun seen (v : Ast.variant) ->
@@ -9713,6 +10014,9 @@ let rec check_decl env (d : Ast.decl) : env =
         ignore (with_deferred_pending stop_env (fun () ->
             with_no_caller stop_env (fun () -> infer_expr stop_env h.ah_body))))
       actor.actor_on_stop;
+    untyped_form_actors :=
+      { ufa_name = name.txt; ufa_module = env.current_module; ufa_state = state_ty;
+        ufa_handlers = actor.actor_handlers } :: !untyped_form_actors;
     bind_var name.txt (Mono (TCon ("Pid", [state_ty]))) env_with_ctors
 
   | Ast.DMod (name, _vis, decls, sp) ->
@@ -14515,6 +14819,12 @@ let check_field_call_arities (errors : Err.ctx) =
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   untyped_reply_handlers := [];
+  (* This check's own untyped-form records ([check_untyped_call_form]); a
+     check nested in another's gets them back on the way out. *)
+  let outer_form_actors = !untyped_form_actors
+  and outer_form_calls = !untyped_form_calls in
+  untyped_form_actors := [];
+  untyped_form_calls := [];
   (* `from_json` return-type dispatch is recorded per call-site span by
      [check_json_cap_sites] at the end of this pass.  The table is
      process-global, so clear it here: a REPL fragment, an LSP re-check and a
@@ -14864,6 +15174,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   check_mint_cap_sites final_env;
   check_linear_instantiations final_env;
   untyped_reply_handlers := [];
+  check_untyped_call_form final_env;
+  untyped_form_actors := outer_form_actors;
+  untyped_form_calls := outer_form_calls;
   check_cap_dict_decls final_env;
   check_cap_impl_sites final_env;
   check_json_cap_sites final_env;

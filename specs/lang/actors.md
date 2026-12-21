@@ -624,13 +624,35 @@ Before typed calls, a call sent a zero-argument *sentinel* value, whose construc
 index picked the handler by position, and the handler's `reply_to` had no type. That
 form is still available as `Actor.call_untyped(pid, sentinel, timeout_ms)` and
 `Actor.reply_untyped(reply_to, value)`, with its old limits: the call handler takes
-only the channel, it must sit at the sentinel's index among the handlers, and nothing
-checks the reply's type. `forge fix` moves code written against the old names: a
-sentinel given to `Actor.call` is a compile error whose fix renames the call to
-`Actor.call_untyped`, and a handler whose `reply_to` has no annotation gets
-`reply_untyped_rename`, whose fix renames its replies. To move to the typed form
-instead, annotate the handler's channel (`reply_to : Reply(Int)`), call it with its own
-constructor, and delete the sentinel type.
+only the channel, it must sit at the sentinel's index among the handlers, nothing
+checks the reply's type, and a failed call's error is a `String`. It is
+**deprecated**: every use of `Actor.call_untyped`, `Actor.reply_untyped` and their
+builtins `actor_call_untyped` / `actor_reply_untyped` is a `deprecated` warning, and
+the form will be removed in the release after the deprecation.
+
+`forge fix` moves such code to the typed form where it can, in one run:
+
+- A handler whose un-annotated `reply_to` is answered with `Actor.reply_untyped` gets
+  [`reply_param_unannotated`]({{ site.baseurl }}/docs/errors/reply_param_unannotated/). Its fix annotates
+  the channel `Reply(T)`, with `T` the type of the values it answers, renames its
+  replies to `Actor.reply`, and rewrites its calls in the same file to
+  `Actor.call(pid, Handler, timeout_ms)`.
+- A call `Actor.call_untyped(pid, Sentinel, t)` whose handler is typed gets the same
+  rewrite on its `deprecated` warning, and a caller that used the error as text then
+  gets [`call_failure_string`]({{ site.baseurl }}/docs/errors/call_failure_string/).
+
+A handler stays untyped, with the warning saying why, when `T` cannot be inferred (it
+answers with values of different types, or of a type not known there), when it does not
+answer exactly once on every path (a `Reply(T)` is linear), or when it keeps the channel
+with `actor_reply_retain`. A rewrite that would break the program elsewhere is left
+alone too: a helper that takes the results of a typed call and of an untyped one would
+be handed two error types. Annotate those by hand. The sentinel type is unused once its
+calls are typed; nothing warns about an unused type, so delete it by hand.
+
+Code written before typed calls (a sentinel given to `Actor.call`, a handler whose
+un-annotated `reply_to` is answered with `Actor.reply`) is first renamed to the untyped
+form, by the fixes of `call_not_a_request` and `reply_untyped_rename`; the same
+`forge fix` run then moves it on as above.
 
 ### Request-reply by reply address
 
@@ -1400,7 +1422,7 @@ diverge or crash compiled (see [Interpreted vs compiled](#interpreted-vs-compile
 | `Actor.reply(reply_to, value)` | `→ ()` | both | Answer a call: `reply_to : Reply(a)`, `value : a` |
 | `Actor.ack(reply_to)` | `→ ()` | both | Answer a `Reply(Unit)` |
 | `Actor.abandon(reply_to, reason)` | `→ ()` | both | Decline a call: the caller's `Actor.call` returns `Err(Actor.Abandoned(reason))` at once; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
-| `Actor.call_untyped(pid, sentinel, timeout_ms)` / `Actor.reply_untyped(reply_to, value)` | `→ Result(c, String)` / `→ ()` | both | The untyped call form, routed by the sentinel's position; see [Older code](#older-code-actorcall_untyped) |
+| `Actor.call_untyped(pid, sentinel, timeout_ms)` / `Actor.reply_untyped(reply_to, value)` | `→ Result(c, String)` / `→ ()` | both | Deprecated. The untyped call form, routed by the sentinel's position; see [Older code](#older-code-actorcall_untyped) |
 | `Actor.cancel_timer(ref)` | `→ ()` | both | Cancel a pending `send_after` timer. Safe to call at any time, including after the timer already fired or was already cancelled (both are no-ops). |
 
 ---

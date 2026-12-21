@@ -1,0 +1,40 @@
+exit: 0
+-- WARNING: ACTOR -- errors/reply_param_unannotated_1.march
+
+`reply_to` has no type, so `Tally` is an untyped call handler, a deprecated form: annotate it `Reply(Int)` and answer with `Actor.reply`. [reply_param_unannotated]
+
+10 |     on Tally(reply_to) do
+                  ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+10 -     on Tally(reply_to) do
+10 +     on Tally(reply_to : Reply(Int)) do
+11 -       Actor.reply_untyped(reply_to, state.count)
+11 +       Actor.reply(reply_to, state.count)
+18 -     match Actor.call_untyped(pid, CountReq, 1000) do
+18 +     match Actor.call(pid, Tally, 1000) do
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_1.march
+
+`Actor.reply_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and answer with `Actor.reply`; `forge fix` does both where it can. [deprecated]
+
+11 |       Actor.reply_untyped(reply_to, state.count)
+           ^^^^^^^^^^^^^^^^^^^
+
+    run `march --explain deprecated`
+
+
+-- WARNING: PROGRAM -- errors/reply_param_unannotated_1.march
+
+`Actor.call_untyped` is deprecated: annotate the handler's channel `reply_to : Reply(T)` and call it with `Actor.call(pid, Handler, timeout_ms)`; `forge fix` does both where it can. [deprecated]
+
+18 |     match Actor.call_untyped(pid, CountReq, 1000) do
+               ^^^^^^^^^^^^^^^^^^
+
+
+
+
+after fix: exit 0
