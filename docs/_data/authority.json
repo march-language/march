@@ -25,17 +25,23 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "5b9de7f1c",
+    "commit": "2c1e7a64e",
     "date": "2026-12-21",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
       "inside": 20,
-      "none": 115,
+      "none": 117,
       "outside": 28
     },
     "list": [
+      {
+        "cls": "none",
+        "name": "Actor.CallFailure",
+        "needs": [],
+        "own": false
+      },
       {
         "cls": "none",
         "name": "Actor.Theory",
@@ -105,6 +111,12 @@
       {
         "cls": "none",
         "name": "CRDT.PNCounter",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
+        "name": "CallFailure",
         "needs": [],
         "own": false
       },
@@ -1209,7 +1221,7 @@
         "own": true
       }
     ],
-    "total": 163
+    "total": 165
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",
