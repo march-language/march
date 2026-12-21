@@ -2043,6 +2043,102 @@
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff imports/glob_to_string_interp.expected js_glob_to_string_interp.out)))
 
+;; ── Regression: a glob import binds a builtin's name on every backend ──
+; `use Json.*` then a bare `to_string(v)` called `Json.to_string` interpreted
+; but the generic builtin compiled and on JS (likewise `negate` under
+; `use BigInt.*`).  Interpreted, compiled and JS must print the same.
+(rule
+ (targets glob_to_string_bare.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_bare.march))
+ (action
+  (with-stdout-to glob_to_string_bare.interp.out
+   (run %{exe:../bin/main.exe} imports/glob_to_string_bare.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_bare.expected glob_to_string_bare.interp.out)))
+
+(rule
+ (targets glob_to_string_bare_bin glob_to_string_bare.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_bare.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o glob_to_string_bare_bin
+        imports/glob_to_string_bare.march)
+   (with-stdout-to glob_to_string_bare.compiled.out
+    (system "./glob_to_string_bare_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_bare.expected glob_to_string_bare.compiled.out)))
+
+(rule
+ (targets js_glob_to_string_bare.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file imports/glob_to_string_bare.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_glob_to_string_bare.mjs imports/glob_to_string_bare.march)))
+
+(rule
+ (targets js_glob_to_string_bare.out)
+ (deps js_glob_to_string_bare.mjs march_runtime.mjs)
+ (action (with-stdout-to js_glob_to_string_bare.out (run node js_glob_to_string_bare.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/glob_to_string_bare.expected js_glob_to_string_bare.out)))
+
+(rule
+ (targets glob_to_string_bare_top.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_bare_top.march))
+ (action
+  (with-stdout-to glob_to_string_bare_top.interp.out
+   (run %{exe:../bin/main.exe} imports/glob_to_string_bare_top.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_bare_top.expected glob_to_string_bare_top.interp.out)))
+
+(rule
+ (targets glob_to_string_bare_top_bin glob_to_string_bare_top.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_bare_top.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o glob_to_string_bare_top_bin
+        imports/glob_to_string_bare_top.march)
+   (with-stdout-to glob_to_string_bare_top.compiled.out
+    (system "./glob_to_string_bare_top_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_bare_top.expected glob_to_string_bare_top.compiled.out)))
+
+(rule
+ (targets js_glob_to_string_bare_top.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file imports/glob_to_string_bare_top.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_glob_to_string_bare_top.mjs imports/glob_to_string_bare_top.march)))
+
+(rule
+ (targets js_glob_to_string_bare_top.out)
+ (deps js_glob_to_string_bare_top.mjs march_runtime.mjs)
+ (action (with-stdout-to js_glob_to_string_bare_top.out (run node js_glob_to_string_bare_top.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/glob_to_string_bare_top.expected js_glob_to_string_bare_top.out)))
+
 ;; ── Regression: `use` of a submodule nested inside a stdlib file ──
 ; `use Compress.Gzip` / `use CRDT.PNCounter.*` reported "Module
 ; `Compress.Gzip` not found (looked for `compress/gzip.march`)": the resolver

@@ -1,0 +1,145 @@
+-- A glob or selective import of a module that exports a function named like
+-- a builtin (`to_string` from `use Json.*`, `negate` from `use BigInt.*`)
+-- binds the bare name to the import in the importing module, on every
+-- backend.  Compiled and JS code used to keep calling the builtin (the
+-- generic `to_string`, the Int `negate`), while the typechecker and the
+-- interpreter called the import.  Interpolation still calls the builtin.
+-- A module that does not import the name, imports the module without a
+-- selector, names other members only, or excludes the name keeps the
+-- builtin, even though other modules import it; a module's own fn wins.
+-- (specs/progress/2026-12-20-glob-imported-to-string-bare-call-compiled-builtin.md)
+mod GlobToStringBare do
+  mod J do
+    use Json.*
+    needs IO.Console
+
+    fn run() do
+      let s : String = to_string(Number(1.5))
+      println("json bare = " ++ s ++ ", interp = ${Number(2.5)}")
+      println("json list = " ++ to_string(Array([Number(1.0), Json.Bool(true)])))
+    end
+  end
+
+  mod T do
+    use Toml.*
+    needs IO.Console
+
+    fn run() do
+      match parse("x = 1") do
+        Ok(v) -> println("toml bare = " ++ to_string(v))
+        Err(_) -> println("toml parse failed")
+      end
+    end
+  end
+
+  mod Y do
+    import Yaml
+    needs IO.Console
+
+    fn run() do
+      match parse("a: 1") do
+        Ok(v) -> println("yaml bare = " ++ to_string(v))
+        Err(_) -> println("yaml parse failed")
+      end
+    end
+  end
+
+  -- Two glob imports binding the name: the later one wins.
+  mod Two do
+    use Json.*
+    use Toml.*
+    needs IO.Console
+
+    fn run() do
+      match Toml.parse("y = 2") do
+        Ok(v) -> println("two = " ++ to_string(v) ++ " / " ++ Json.to_string(Number(1.0)))
+        Err(_) -> println("toml parse failed")
+      end
+    end
+  end
+
+  mod B do
+    use BigInt.*
+    needs IO.Console
+
+    fn run() do
+      println("bigint negate = " ++ to_string(negate(from_int(12))))
+    end
+  end
+
+  -- `use Bytes.{from_string}` binds only `from_string`.
+  mod Named do
+    use Bytes.{from_string}
+    needs IO.Console
+
+    fn run() do
+      let b = from_string("hi")
+      println("named = " ++ to_string(b) ++ " / " ++ to_string(3))
+    end
+  end
+
+  mod Only do
+    import Json, only: [to_string]
+    needs IO.Console
+
+    fn run() do
+      println("only = " ++ to_string(Json.Number(4.0)))
+    end
+  end
+
+  mod Except do
+    import Json, except: [to_string]
+    needs IO.Console
+
+    fn run() do
+      println("except = " ++ to_string(Number(4.0)) ++ " / " ++ to_string(5))
+    end
+  end
+
+  -- No selector: `Json.to_string` is reachable only qualified.
+  mod Single do
+    use Json
+    needs IO.Console
+
+    fn run() do
+      println("single = " ++ to_string(6) ++ " / " ++ Json.to_string(Json.Number(6.0)))
+    end
+  end
+
+  -- Imports nothing: the builtin, whatever other modules import.
+  mod Plain do
+    needs IO.Console
+
+    fn run() do
+      println("plain = " ++ to_string(7) ++ " / " ++ to_string("s") ++ " / " ++ int_to_string(negate(8)))
+    end
+  end
+
+  -- The module's own fn outranks its import.
+  mod Own do
+    use Json.*
+    type P = P(Int)
+    fn to_string(p : P) : String do
+      match p do P(n) -> "own " ++ int_to_string(n) end
+    end
+    fn describe() : String do
+      to_string(P(9)) ++ ", parsed = " ++ bool_to_string(Result.is_ok(parse("1")))
+    end
+  end
+
+  needs IO.Console
+
+  fn main() do
+    J.run()
+    T.run()
+    Y.run()
+    Two.run()
+    B.run()
+    Named.run()
+    Only.run()
+    Except.run()
+    Single.run()
+    Plain.run()
+    println(Own.describe())
+  end
+end
