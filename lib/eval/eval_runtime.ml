@@ -708,11 +708,11 @@ type call_error =
 
 (** The [CallFailure] value a typed [actor_call] returns in [Err]. *)
 let call_error_value : call_error -> value = function
-  | Call_timeout -> VCon ("Timeout", [])
+  | Call_timeout -> VCon ("CallTimeout", [])
   | Call_abandoned r -> VCon ("Abandoned", [VString (Option.value r ~default:"")])
   | Call_actor_died -> VCon ("ActorDied", [])
   | Call_not_alive -> VCon ("NotAlive", [])
-  | Call_not_found -> VCon ("NotFound", [])
+  | Call_not_found -> VCon ("ActorNotFound", [])
 
 (** The text [actor_call_untyped] returns in [Err]: [CallFailure.to_string]. *)
 let call_error_text : call_error -> string = function

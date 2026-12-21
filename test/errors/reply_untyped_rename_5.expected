@@ -28,6 +28,8 @@ exit: 1
 11 -     on Later(reply_to) do
 11 +     on Later(reply_to : Reply(_)) do
 
+    run `march --explain reply_param_unannotated`
+
 
 -- WARNING: PROGRAM -- errors/reply_untyped_rename_5.march
 

@@ -307,7 +307,7 @@ git log is authoritative for exact commits.
 ### Changed
 
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
-  The error is a variant, `Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound`,
+  The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every
   value (they used to disagree on the timeout's text). `Actor.CallFailure.to_string(e)`
   gives the old text exactly, and `println(e)` / `"${e}"` still print it. Code that

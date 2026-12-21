@@ -16,6 +16,8 @@ exit: 0
 15 -         Actor.reply_untyped(reply_to, "none")
 15 +         Actor.reply(reply_to, "none")
 
+    run `march --explain reply_param_unannotated`
+
 
 -- WARNING: PROGRAM -- errors/reply_param_unannotated_2.march
 

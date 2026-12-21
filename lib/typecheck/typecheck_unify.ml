@@ -417,8 +417,9 @@ let qualify_if_alike a b (f : unit -> 'r) : 'r =
    [call_failure_string] error in place of its type mismatch, with the fix
    [forge fix] applies: a string the runtime produced becomes its
    constructor, and a use of the error as text goes through
-   [Actor.CallFailure.to_string].  Constructors are written qualified:
-   `Timeout` and `NotFound` are also other stdlib types' constructors. *)
+   [Actor.CallFailure.to_string].  Constructors are written qualified
+   (`Actor.CallTimeout`), so the fix names the type it means wherever the
+   expected type is not known. *)
 
 let is_call_failure_ty (t : ty) : bool =
   match repr t with
@@ -434,8 +435,8 @@ let call_failure_of_string (s : string) : string option =
   | "actor died" -> Some "Actor.ActorDied"
   | "abandoned" -> Some "Actor.Abandoned(\"\")"
   | "actor not alive" -> Some "Actor.NotAlive"
-  | "actor not found" -> Some "Actor.NotFound"
-  | "timeout" | "call timed out" | "no reply (timeout or unhandled Call)" -> Some "Actor.Timeout"
+  | "actor not found" -> Some "Actor.ActorNotFound"
+  | "timeout" | "call timed out" | "no reply (timeout or unhandled Call)" -> Some "Actor.CallTimeout"
   | _ when String.length s > lp && String.sub s 0 lp = pfx ->
     let r = String.sub s lp (String.length s - lp) in
     if String.exists (fun c -> c = '"' || c = '\\' || c = '$' || c = '\n') r then None

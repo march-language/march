@@ -3609,8 +3609,8 @@ let migrate_call_failure_arms env ~mark (scrut_ty : ty) (branches : Ast.branch l
            | None ->
              report_call_failure env ~span:lsp
                ~note:"No `CallFailure` is this string; match a constructor \
-                      (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, \
-                      `Actor.NotAlive`, `Actor.NotFound`)."
+                      (`Actor.CallTimeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, \
+                      `Actor.NotAlive`, `Actor.ActorNotFound`)."
                None)
         | Ast.PatCon (en, [ Ast.PatVar v ]) when is_err en ->
           (match br.Ast.branch_guard with

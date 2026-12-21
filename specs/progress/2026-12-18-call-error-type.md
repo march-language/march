@@ -78,8 +78,8 @@ String pattern, with a machine fix per arm:
 | `Err("abandoned")` | `Err(Abandoned(""))` |
 | `Err("abandoned: superseded")` (any literal suffix) | `Err(Abandoned("superseded"))` |
 | `Err("actor not alive")` | `Err(NotAlive)` |
-| `Err("actor not found")` | `Err(NotFound)` |
-| `Err("no reply (timeout or unhandled Call)")`, `Err("timeout")` | `Err(Timeout)` |
+| `Err("actor not found")` | `Err(NotFound)` (shipped as `ActorNotFound`) |
+| `Err("no reply (timeout or unhandled Call)")`, `Err("timeout")` | `Err(Timeout)` (shipped as `CallTimeout`) |
 | `Err(e) -> ... e ...` where `e` is used as a String | `Err(e) -> ... CallError.to_string(e) ...` |
 | `Err(e) when e == "actor died"` and similar guards | the constructor pattern, guard dropped |
 
@@ -155,8 +155,7 @@ As proposed, with the name `Actor.CallFailure`:
 - JS has no `actor_call`; the JIT links the same runtime.
 - Migration: `call_failure_string` (`lib/typecheck/typecheck_unify.ml`,
   `migrate_call_failure_*` in `typecheck.ml`) replaces the type mismatch with fixes that
-  write qualified constructors (`Actor.Timeout`, `Actor.NotFound` collide with other
-  stdlib constructors) or `Actor.CallFailure.to_string(e)`. A helper whose parameter is
+  write qualified constructors (`Actor.CallTimeout`, `Actor.ActorNotFound`) or `Actor.CallFailure.to_string(e)`. A helper whose parameter is
   unannotated infers `String` from its own body first, so it gets a plain type error at
   the call instead (`actor_handler_tail_field_projection` was migrated by hand). Goldens
   `test/errors/call_failure_string_{1..12}`, explain page
@@ -164,3 +163,18 @@ As proposed, with the name `Actor.CallFailure`:
   `forge/test/test_build_check.ml` `test_fix_migrates_call_failure`.
 - Callers: 26 `test/native` fixtures, `bench/`, `examples/gpu_spike`, the docs; the 68
   native/interp fixture outputs that reach a call are unchanged.
+
+## Renamed (2026-12-21)
+
+Decision 2026-12-21: `Timeout` -> `CallTimeout`, `NotFound` -> `ActorNotFound`;
+`Abandoned(String)`, `ActorDied` and `NotAlive` keep their names.
+
+As first shipped on the branch, `Timeout` and `NotFound` broke correct programs that
+never mention `Actor`. A bare constructor with no expected type resolves to one
+candidate, and the new nullary `Actor.NotFound` / `Actor.Timeout` won it:
+`Err(NotFound(h))` against a `Dns.DnsError` in an unannotated function, and
+`NotFound("x")` as a value, became "expects 0 argument(s)"; bare `Timeout` for a
+`WebSocket.SelectResult` became a `CallFailure` / `SelectResult` mismatch
+(`test/errors/cap_result_unhandled_5` changed message the same way). Arity could not
+have told the two `Timeout`s apart, both being nullary, so the constructors were renamed
+instead. No other stdlib type declares the new names.

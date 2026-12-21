@@ -14,6 +14,8 @@ exit: 0
 13 -         Actor.reply_untyped(reply_to, 1)
 13 +         Actor.reply(reply_to, 1)
 
+    run `march --explain reply_param_unannotated`
+
 
 -- WARNING: PROGRAM -- errors/reply_param_unannotated_3.march
 

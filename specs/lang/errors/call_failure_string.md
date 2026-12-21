@@ -10,17 +10,17 @@ permalink: /docs/errors/call_failure_string/
 and code told the reasons apart by matching the text. The error is now a variant:
 
 ```
-type CallFailure = Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound
+type CallFailure = CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound
 ```
 
 | Before | After |
 |---|---|
-| `"no reply (timeout or unhandled Call)"`, `"timeout"` | `Actor.Timeout` |
+| `"no reply (timeout or unhandled Call)"`, `"timeout"` | `Actor.CallTimeout` |
 | `"abandoned"` (the runtime gave up on the call) | `Actor.Abandoned("")` |
 | `"abandoned: <reason>"` (`Actor.abandon(reply_to, reason)`) | `Actor.Abandoned("<reason>")` |
 | `"actor died"` | `Actor.ActorDied` |
 | `"actor not alive"` | `Actor.NotAlive` |
-| `"actor not found"` | `Actor.NotFound` |
+| `"actor not found"` | `Actor.ActorNotFound` |
 
 This diagnostic reports code written for the old type, with a fix `forge fix` applies:
 
@@ -37,7 +37,7 @@ This diagnostic reports code written for the old type, with a fix `forge fix` ap
 A string no constructor stands for (one the runtime never produced, or a prefix test
 such as `String.starts_with(e, "abandoned")`) gets no fix: match a constructor by hand
 (`Err(Actor.Abandoned(reason))`). The constructors are written qualified because
-`Timeout` and `NotFound` are also constructors of other stdlib types.
+`CallTimeout` and `ActorNotFound` are also constructors of other stdlib types.
 
 Run `forge fix` in the project to apply every fix at once.
 

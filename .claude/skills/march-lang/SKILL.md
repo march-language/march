@@ -1079,7 +1079,7 @@ leaves it (`Escapes`). A handle never leaves its node: a message type holding on
 | `monitor(pid)` / `demonitor(ref)` | Monitor |
 | `mailbox_size(pid)` | Mailbox size |
 | `actor_cast(pid, msg)` | Async send |
-| `Actor.call(pid, Ctor(args), timeout)` | Sync call to `on Ctor(reply_to : Reply(T), args)`; `Result(T, Actor.CallFailure)` (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.NotFound`; `Actor.CallFailure.to_string(e)` for the text). Call by the handler's own constructor, channel omitted |
+| `Actor.call(pid, Ctor(args), timeout)` | Sync call to `on Ctor(reply_to : Reply(T), args)`; `Result(T, Actor.CallFailure)` (`Actor.CallTimeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.ActorNotFound`; `Actor.CallFailure.to_string(e)` for the text). Call by the handler's own constructor, channel omitted |
 | `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` / `Actor.abandon(reply_to, why)` | Answer a call; `Reply(T)` is linear: exactly once per path, or keep it in state (`Option`, `LinearMap` value) |
 | `Actor.call_untyped(pid, sentinel, t)` / `Actor.reply_untyped(r, v)` | Deprecated old untyped form (positional routing, no payload, `String` error); `forge fix` moves it to the typed form where it can infer the reply type (`reply_param_unannotated`) |
 

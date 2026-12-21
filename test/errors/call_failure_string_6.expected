@@ -6,12 +6,12 @@ exit: 1
 18 |       Err("actor not found") -> println("unknown")
                ^^^^^^^^^^^^^^^^^
 
-    Match the constructor: `Err(Actor.NotFound)`.
+    Match the constructor: `Err(Actor.ActorNotFound)`.
 
     fix (`forge fix` applies it):
 
 18 -       Err("actor not found") -> println("unknown")
-18 +       Err(Actor.NotFound) -> println("unknown")
+18 +       Err(Actor.ActorNotFound) -> println("unknown")
 
     run `march --explain call_failure_string`
 

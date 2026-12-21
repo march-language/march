@@ -6,7 +6,7 @@
 mod CallFailure do
   fn to_string(e : CallFailure) : String do
     match e do
-      Timeout -> "no reply (timeout or unhandled Call)"
+      CallTimeout -> "no reply (timeout or unhandled Call)"
       ...
     end
   end

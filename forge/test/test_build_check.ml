@@ -1962,7 +1962,7 @@ let call_failure_entry_after = {|mod @MOD@ do
     end
     match Actor.call(pid, Workers.Hold, 50) do
       Ok(n) -> println(int_to_string(n))
-      Err(Actor.Timeout) -> println("timed out")
+      Err(Actor.CallTimeout) -> println("timed out")
       Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
     end
     match Actor.call(pid, Workers.Get, 1000) do

@@ -6,7 +6,7 @@ exit: 1
 18 |       Err("crashed") -> println("?")
                ^^^^^^^^^
 
-    No `CallFailure` is this string; match a constructor (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.NotFound`).
+    No `CallFailure` is this string; match a constructor (`Actor.CallTimeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.ActorNotFound`).
     run `march --explain call_failure_string`
 
 

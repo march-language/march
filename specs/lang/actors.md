@@ -473,17 +473,16 @@ constructor with the channel left out (`Bump(5)` for `on Bump(reply_to, n)`, `To
 `on Total(reply_to)`): the runtime supplies the channel, the payload arrives as written,
 and the call routes by constructor, so handler order does not matter.
 `Actor.call` returns `Result(T, Actor.CallFailure)`: `Ok(value)`, or `Err(why)` when no
-answer comes (below), or none comes before `timeout_ms` (`Err(Actor.Timeout)`; a value
+answer comes (below), or none comes before `timeout_ms` (`Err(Actor.CallTimeout)`; a value
 `<= 0` waits indefinitely). `CallFailure` is a variant:
 
 ```march
-type CallFailure = Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound
+type CallFailure = CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound
 ```
 
 `Actor.CallFailure.to_string(e)` gives its text (`"actor died"`, `"abandoned: busy"`,
-...), and it has a `Show`, so `println(e)` and `"${e}"` print that text. Write its
-constructors qualified (`Actor.Timeout`, `Actor.NotFound`): `Timeout` and `NotFound` are
-also constructors of other stdlib types.
+...), and it has a `Show`, so `println(e)` and `"${e}"` print that text. Its constructors
+need no qualifier: no other stdlib type declares them.
 
 The typechecker checks both ends:
 
@@ -574,15 +573,15 @@ so a caller learns why it will get no reply instead of waiting out its timeout:
 | `Err(Abandoned(reason))` | the handler called `Actor.abandon(reply_to, reason)` | both |
 | `Err(ActorDied)` | the actor holding the reply channel died first: killed or crashed in the handler, before it reached the call, with the channel kept in its state, or after the channel was passed to it | both (a passed channel: compiled) |
 | `Err(Abandoned(""))` | the handler returned without replying, or the request was dropped by a full mailbox | compiled (the interpreter times out) |
-| `Err(NotAlive)` / `Err(NotFound)` | the target was dead or unknown when the call was made | both |
-| `Err(Timeout)` | no answer within `timeout_ms` (a later reply is discarded) | both |
+| `Err(NotAlive)` / `Err(ActorNotFound)` | the target was dead or unknown when the call was made | both |
+| `Err(CallTimeout)` | no answer within `timeout_ms` (a later reply is discarded) | both |
 
 ```march
 match Actor.call(pid, Total, 1000) do
   Ok(n) -> n
-  Err(Actor.Timeout) -> -1                       -- busy: try again later
-  Err(Actor.Abandoned(why)) -> -2                 -- declined, with a reason
-  Err(_) -> -3                                    -- the actor is gone
+  Err(CallTimeout) -> -1                  -- busy: try again later
+  Err(Abandoned(why)) -> -2               -- declined, with a reason
+  Err(_) -> -3                            -- the actor is gone
 end
 ```
 

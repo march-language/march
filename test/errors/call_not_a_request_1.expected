@@ -14,6 +14,8 @@ exit: 1
 11 -       Actor.reply_untyped(reply_to, state.count)
 11 +       Actor.reply(reply_to, state.count)
 
+    run `march --explain reply_param_unannotated`
+
 
 -- WARNING: PROGRAM --- errors/call_not_a_request_1.march
 

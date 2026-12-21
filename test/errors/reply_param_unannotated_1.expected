@@ -16,6 +16,8 @@ exit: 0
 18 -     match Actor.call_untyped(pid, CountReq, 1000) do
 18 +     match Actor.call(pid, Tally, 1000) do
 
+    run `march --explain reply_param_unannotated`
+
 
 -- WARNING: PROGRAM -- errors/reply_param_unannotated_1.march
 
