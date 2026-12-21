@@ -98,6 +98,10 @@ git log is authoritative for exact commits.
   `Option`, a tuple, a generic field or a generic function: such an Int is boxed in the
   32-bit slot, and reads back whole. `string_to_int` there returns `Some` for every Int in
   range instead of `None` past 31 bits. Native targets are unchanged.
+- The `missing_impl` error no longer suggests `derive Hash for T` (or Eq, Ord, Show), and no
+  longer offers a fix inserting it, when `T` is an `always_linear` or `always_affine` type:
+  `derive` is refused there. It suggests `impl Hash(T) do ... end` instead.
+
 - A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
   inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
   `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds

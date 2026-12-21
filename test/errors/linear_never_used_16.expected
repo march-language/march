@@ -28,12 +28,7 @@ The call to `LinearMap.put` needs it here.
 12 |     let (d, m2) = LinearMap.put(m, S1(1), 5)
                        ^^^^^^^^^^^^^
 
-    Add `derive Hash for S1` after the type to get the structural one, or write `impl Hash(S1) do ... end`.
-
-    possible fix (a guess: check it before applying it):
-
-8 |   always_linear type S1 = S1(Int)
-9 +   derive Hash for S1
+    Add `impl Hash(S1) do ... end` to provide an implementation.
 
 
 -- LINEARITY ---------- errors/linear_never_used_16.march
