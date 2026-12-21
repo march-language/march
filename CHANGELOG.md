@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
+  `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
+  for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
+  cache headers, and a precompressed `.br`/`.gz` sibling when the client accepts it.
+  `HttpCompress.wrap(plug)` compresses text, JSON, JavaScript and XML responses with zstd,
+  brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header` rewrite a response another plug sent.
+
 - **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
   endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
   creation, whether its binding is still visible, and whether it is an offer the topology
@@ -469,6 +477,15 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
+  longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
+  referenced functions' capabilities); the Hot code reload row describes the two deploy
+  gates as they work; the Actors and Refinement types rows gain run-time authority and
+  `Int` overflow; new rows cover closures' capture sets, `forge.toml` dependency grants
+  and `mock`. The "Per-role grants" note no longer says a role's body takes capability
+  parameters (retired in phase 7b), and the typestate example's `connect()` call matches
+  its signature. Two passages that still described retired `Cap(IO.X)` parameters are
+  corrected, and the chapter's prose is edited for a plainer, neutral style.
 - **Typed `Actor.call` in the language reference.** "Synchronous Request-Reply" is
   rewritten around call handlers and `Reply(T)`, with an "Older code" section on
   `call_untyped`. The linear-types chapter has a new "Reply Channels" section.

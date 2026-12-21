@@ -221,6 +221,36 @@ and the process-wide configuration). One HTTPS server per process.
 
 `examples/https_hello.march` is a complete server in this shape.
 
+### Static files and compression (`HttpStatic`, `HttpCompress`)
+
+Two plugs in modules of their own, so `HttpServer` keeps its single `needs
+IO.NetListen`:
+
+- **`HttpStatic.serve(root)`** / **`serve_with_prefix(root, prefix)`**
+  (`stdlib/http_static.march`, needs `IO.FileRead`): answers `GET` and `HEAD`
+  for a file under `root` and passes every other request on. It sends the
+  content type from the extension, a strong ETag from size and mtime (a
+  matching `If-None-Match` gets `304` without reading the file), a year-long
+  immutable `Cache-Control` for a fingerprinted name and an hour otherwise, and
+  a precompressed `<file>.br` or `<file>.gz` sibling, with `Content-Encoding`
+  and `Vary: Accept-Encoding`, to a client that accepts it. The path is
+  percent-decoded before the traversal check (`..` segments, backslash, NUL).
+  **`serve_indexed(root, prefix)`** lists the files once, when the plug is
+  built, and never touches the disk for any other path.
+- **`HttpCompress.wrap(plug)`** / **`response(conn)`**
+  (`stdlib/http_compress.march`): compresses a 2xx response (not 204 or 206)
+  of a compressible type (text, JSON, JavaScript, XML/SVG, wasm) and at least
+  256 bytes, with zstd, brotli or gzip by `Compress.best_encoding`. It adds
+  `Vary: Accept-Encoding` to every such response, makes a strong ETag weak on
+  a compressed copy, and leaves alone a response that already has a
+  `Content-Encoding`. Built on `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header`. A program using it links zlib, libzstd and
+  brotli.
+
+Both come from Bastion's `Static` and the HTTP Arena plan (P4, P5 in
+`specs/plans/http2-http3-udp-plan.md`): Arena requires compression and static
+files to come from the framework, not the entry.
+
 ### WebSocket Module (`stdlib/websocket.march`)
 
 WebSocket frame handling and multiplexed I/O.
@@ -592,6 +622,8 @@ Performance benchmarks under `bench/`:
 | `stdlib/http_transport.march` | Layer 2: TCP and HTTP exchange | 1-181 |
 | `stdlib/http_client.march` | Layer 3: Composable client pipeline | 1-441 |
 | `stdlib/http_server.march` | Server with Plug middleware | 1-234 |
+| `stdlib/http_static.march` | `HttpStatic`: the static-file plug | - |
+| `stdlib/http_compress.march` | `HttpCompress`: the response-compression plug | - |
 | `stdlib/websocket.march` | WebSocket frame types and API | 1-53 |
 | `stdlib/tls.march` | `Tls` module: `Tls.connect`, `Tls.https_get` | 1- |
 | `runtime/march_http.c` | TCP, request reception, fallback thread-per-conn loop, keep-alive detection | none |

@@ -1292,6 +1292,7 @@ let run_expired_startup ~mode ~evloop () =
 let listeners_server_src = {|mod HttpsListeners do
   needs IO.Process
   needs IO.NetListen
+  needs IO.FileRead
 
   fn env_str(name) do
     match Authority.must(Process.env(name)) do
@@ -1314,6 +1315,8 @@ let listeners_server_src = {|mod HttpsListeners do
       sleep_ms(1500)
       conn |> HttpServer.text(200, "slow")
     "/echo" -> conn |> HttpServer.text(200, "echo:" ++ HttpServer.req_body(conn))
+    "/json" ->
+      HttpCompress.response(conn |> HttpServer.json(200, String.repeat("{\"id\":1,\"name\":\"march\"},", 100)))
     "/hdr" ->
       let v = match HttpServer.get_req_header(conn, "x-probe") do
         Some(s) -> s
@@ -1358,9 +1361,18 @@ let listeners_server_src = {|mod HttpsListeners do
     end
   end
 
-  fn main() needs IO.NetListen, IO.Process do
+  -- MARCH_TEST_STATIC: a directory served under /static (unset: none).
+  fn statics(server) do
+    match env_str("MARCH_TEST_STATIC") do
+    "" -> server
+    root -> server |> HttpServer.plug(HttpStatic.serve_with_prefix(root, "/static"))
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.FileRead do
     Authority.must(HttpServer.new(env_int("MARCH_TEST_HTTP_PORT"))
     |> configure()
+    |> statics()
     |> HttpServer.plug(router)
     |> HttpServer.listen())
   end
@@ -1627,7 +1639,12 @@ let test_http2 () =
   let dir = fresh_dir "h2" in
   let pki = make_pki ~dir ~name:"a" () in
   let clear, tls2, h2only = listener_ports () in
-  let extra_env = listener_env ~pki ~clear ~tls2 ~plain:h2only ~case:"h2" in
+  let static_dir = Filename.concat dir "static" in
+  Unix.mkdir static_dir 0o755;
+  write_text (Filename.concat static_dir "app.css") "body { color: red }";
+  write_text (Filename.concat static_dir "app.css.br") "BROTLI-COPY";
+  let extra_env = Array.append (listener_env ~pki ~clear ~tls2 ~plain:h2only ~case:"h2")
+      [| "MARCH_TEST_STATIC=" ^ static_dir |] in
   Test_http_native.with_compiled_server ~extra_env ~variant:"http2, evloop"
     ~slug:"h2" ~evloop:true ~server_src:listeners_server_src (fun ctx ->
       let expect label got want =
@@ -1679,6 +1696,43 @@ let test_http2 () =
       expect "h2 large body both ways"
         (curl ~ctx (tls @ [ "--http2"; "--data-binary"; "@" ^ body_file; tls_url tls2 "/echo" ]))
         ("echo:" ^ big);
+      (* Binary bodies (every byte value, NULs included) come back byte for
+         byte over HTTP/2 with TLS, h2c, and HTTP/1.1. *)
+      let bin = String.init 65536 (fun i -> Char.chr ((i * 7919 + i / 256) land 255)) in
+      let bin_file = Filename.concat dir "bin.dat" in
+      write_text bin_file bin;
+      let out_file = Filename.concat dir "bin.out" in
+      let echo_binary label args =
+        ignore (curl ~ctx (args @ [ "--data-binary"; "@" ^ bin_file; "-o"; out_file ]));
+        let ic = open_in_bin out_file in
+        let got = really_input_string ic (in_channel_length ic) in
+        close_in ic;
+        if got <> "echo:" ^ bin then
+          ctx.bail (Printf.sprintf "%s: binary echo differs (%d bytes back, want %d)"
+                      label (String.length got) (String.length bin + 5)) in
+      echo_binary "binary over h2" (tls @ [ "--http2"; tls_url tls2 "/echo" ]);
+      echo_binary "binary over h2c" [ "--http2-prior-knowledge"; clear_url clear "/echo" ];
+      echo_binary "binary over HTTP/1.1" [ "--http1.1"; clear_url clear "/echo" ];
+      (* HttpStatic and HttpCompress over HTTP/2. *)
+      let headers_of out =
+        String.split_on_char '\n' out |> List.map String.trim
+        |> List.filter (fun l -> l <> "") in
+      let has_line out line = List.mem line (headers_of out) in
+      let css = curl ~ctx (tls @ [ "--http2"; "-i"; tls_url tls2 "/static/app.css" ]) in
+      if not (has_line css "content-type: text/css" && has_line css "body { color: red }"
+              && has_line css "vary: accept-encoding") then
+        ctx.bail ("h2 static file: " ^ css);
+      let css_br = curl ~ctx (tls @ [ "--http2"; "-i"; "-H"; "Accept-Encoding: br";
+                                       tls_url tls2 "/static/app.css" ]) in
+      if not (has_line css_br "content-encoding: br" && has_line css_br "BROTLI-COPY") then
+        ctx.bail ("h2 static brotli sibling: " ^ css_br);
+      let json_gz = curl ~ctx (tls @ [ "--http2"; "-sS"; "-D"; "-"; "-o"; "/dev/null";
+                                        "-H"; "Accept-Encoding: gzip"; tls_url tls2 "/json" ]) in
+      if not (has_line json_gz "content-encoding: gzip") then
+        ctx.bail ("h2 compressed JSON: " ^ json_gz);
+      let want_json = String.concat "" (List.init 100 (fun _ -> "{\"id\":1,\"name\":\"march\"},")) in
+      expect "h2 compressed JSON decodes"
+        (curl ~ctx (tls @ [ "--http2"; "--compressed"; tls_url tls2 "/json" ])) want_json;
       (* An HTTP/2-only cleartext port: h2c works, HTTP/1.1 is cut off. *)
       expect "h2-only port"
         (curl ~ctx [ "--http2-prior-knowledge"; clear_url h2only "/" ]) "router:http";

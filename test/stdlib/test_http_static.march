@@ -1,0 +1,264 @@
+-- test/stdlib/test_http_static.march
+-- Tests for HttpStatic: which requests it answers, the headers it sends,
+-- conditional GET, precompressed siblings, and the indexed variant.
+-- Each test builds its own directory under /tmp, named with the process id
+-- so concurrent runs do not share files. No TCP binding.
+-- Run with: dune exec march -- test test/stdlib/test_http_static.march
+
+mod TestHttpStatic do
+
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.NetListen
+
+pfn fresh_dir(name) do
+  let pid = match Process.pid() do
+    Ok(p) -> p
+    Err(_) -> 0
+  end
+  let dir = "/tmp/march_http_static_" ++ int_to_string(pid) ++ "_" ++ name
+  let _ = Authority.must(Dir.rm_rf(dir))
+  let _ = Authority.must(Dir.mkdir_p(dir ++ "/css"))
+  dir
+end
+
+pfn put(path, content) do
+  match Authority.must(File.write(path, content)) do
+  Ok(_) -> ()
+  Err(_) -> panic("write failed: " ++ path)
+  end
+end
+
+pfn cleanup(dir) do
+  let _ = Authority.must(Dir.rm_rf(dir))
+  ()
+end
+
+pfn get(plug, path, headers) do
+  plug(HttpServer.test_conn(:get, path, headers, ""))
+end
+
+pfn header(conn, name) do
+  Option.unwrap_or(HttpServer.get_resp_header(conn, name), "")
+end
+
+pfn passed_on(conn) do
+  not (HttpServer.halted(conn)) && HttpServer.status(conn) == 0
+end
+
+describe "HttpStatic.serve answers file requests" do
+  test "a file: body, content type, ETag, cache control" do
+    let dir = fresh_dir("basic")
+    put(dir ++ "/css/app.css", "body { color: red }")
+    let r = get(HttpStatic.serve(dir), "/css/app.css", [])
+    assert (HttpServer.status(r) == 200)
+    assert (HttpServer.resp_body(r) == "body { color: red }")
+    assert (header(r, "content-type") == "text/css")
+    assert (String.starts_with(header(r, "etag"), "\"19-"))
+    assert (header(r, "cache-control") == "public, max-age=3600")
+    assert (header(r, "vary") == "")
+    cleanup(dir)
+  end
+
+  test "a fingerprinted file is cached as immutable" do
+    let dir = fresh_dir("finger")
+    put(dir ++ "/app-a1b2c3d4.js", "x")
+    let r = get(HttpStatic.serve(dir), "/app-a1b2c3d4.js", [])
+    assert (header(r, "cache-control") == "public, max-age=31536000, immutable")
+    assert (header(r, "content-type") == "text/javascript")
+    cleanup(dir)
+  end
+
+  test "HEAD is answered like GET" do
+    let dir = fresh_dir("head")
+    put(dir ++ "/a.txt", "hello")
+    let plug = HttpStatic.serve(dir)
+    let r = plug(HttpServer.test_conn(:head, "/a.txt", [], ""))
+    assert (HttpServer.status(r) == 200)
+    cleanup(dir)
+  end
+
+  test "a binary file comes back byte for byte" do
+    let dir = fresh_dir("binary")
+    let data = Bytes.to_string(Bytes.from_list([0, 1, 255, 128, 0, 10, 13, 0]))
+    put(dir ++ "/blob.bin", data)
+    let r = get(HttpStatic.serve(dir), "/blob.bin", [])
+    assert (HttpServer.resp_body(r) == data)
+    assert (String.byte_size(HttpServer.resp_body(r)) == 8)
+    assert (header(r, "content-type") == "application/octet-stream")
+    cleanup(dir)
+  end
+end
+
+describe "HttpStatic.serve passes other requests on" do
+  test "a missing file, a directory and the root" do
+    let dir = fresh_dir("missing")
+    let plug = HttpStatic.serve(dir)
+    assert (passed_on(get(plug, "/nope.css", [])))
+    assert (passed_on(get(plug, "/css", [])))
+    assert (passed_on(get(plug, "/css/", [])))
+    assert (passed_on(get(plug, "/", [])))
+    cleanup(dir)
+  end
+
+  test "a POST" do
+    let dir = fresh_dir("post")
+    put(dir ++ "/a.txt", "hello")
+    let plug = HttpStatic.serve(dir)
+    assert (passed_on(plug(HttpServer.test_conn(:post, "/a.txt", [], "x"))))
+    cleanup(dir)
+  end
+
+  test "paths that try to leave the root" do
+    let dir = fresh_dir("traversal")
+    put(dir ++ "/a.txt", "hello")
+    let plug = HttpStatic.serve(dir ++ "/css")
+    assert (passed_on(get(plug, "/../a.txt", [])))
+    assert (passed_on(get(plug, "/%2e%2e/a.txt", [])))
+    assert (passed_on(get(plug, "/%2E%2E/a.txt", [])))
+    assert (passed_on(get(plug, "/..%5ca.txt", [])))
+    assert (passed_on(get(plug, "/a.txt%00.css", [])))
+    cleanup(dir)
+  end
+
+  test "with a prefix, only paths under it" do
+    let dir = fresh_dir("prefix")
+    put(dir ++ "/a.txt", "hello")
+    let plug = HttpStatic.serve_with_prefix(dir, "/static")
+    assert (HttpServer.resp_body(get(plug, "/static/a.txt", [])) == "hello")
+    assert (passed_on(get(plug, "/a.txt", [])))
+    assert (passed_on(get(plug, "/staticky/a.txt", [])))
+    cleanup(dir)
+  end
+end
+
+describe "HttpStatic conditional GET" do
+  test "a matching If-None-Match gets 304 with no body" do
+    let dir = fresh_dir("etag")
+    put(dir ++ "/a.txt", "hello")
+    let plug = HttpStatic.serve(dir)
+    let tag = header(get(plug, "/a.txt", []), "etag")
+    let r = get(plug, "/a.txt", [Header("if-none-match", "\"other\", " ++ tag)])
+    assert (HttpServer.status(r) == 304)
+    assert (HttpServer.resp_body(r) == "")
+    assert (header(r, "etag") == tag)
+    let w = get(plug, "/a.txt", [Header("if-none-match", "W/" ++ tag)])
+    assert (HttpServer.status(w) == 304)
+    cleanup(dir)
+  end
+
+  test "a different If-None-Match gets the file" do
+    let dir = fresh_dir("etag2")
+    put(dir ++ "/a.txt", "hello")
+    let r = get(HttpStatic.serve(dir), "/a.txt", [Header("if-none-match", "\"nope\"")])
+    assert (HttpServer.status(r) == 200)
+    assert (HttpServer.resp_body(r) == "hello")
+    cleanup(dir)
+  end
+end
+
+describe "HttpStatic precompressed siblings" do
+  test "brotli sibling for a client that accepts br" do
+    let dir = fresh_dir("br")
+    put(dir ++ "/app.js", "plain")
+    put(dir ++ "/app.js.br", "BROTLI")
+    put(dir ++ "/app.js.gz", "GZIP")
+    let plug = HttpStatic.serve(dir)
+    let r = get(plug, "/app.js", [Header("accept-encoding", "gzip, br")])
+    assert (HttpServer.resp_body(r) == "BROTLI")
+    assert (header(r, "content-encoding") == "br")
+    assert (header(r, "content-type") == "text/javascript")
+    assert (header(r, "vary") == "accept-encoding")
+    assert (String.ends_with(header(r, "etag"), "-br\""))
+    cleanup(dir)
+  end
+
+  test "gzip sibling when brotli is not accepted" do
+    let dir = fresh_dir("gz")
+    put(dir ++ "/app.js", "plain")
+    put(dir ++ "/app.js.br", "BROTLI")
+    put(dir ++ "/app.js.gz", "GZIP")
+    let r = get(HttpStatic.serve(dir), "/app.js", [Header("accept-encoding", "gzip")])
+    assert (HttpServer.resp_body(r) == "GZIP")
+    assert (header(r, "content-encoding") == "gzip")
+    cleanup(dir)
+  end
+
+  test "the plain file, with Vary, for a client that accepts neither" do
+    let dir = fresh_dir("plain")
+    put(dir ++ "/app.js", "plain")
+    put(dir ++ "/app.js.br", "BROTLI")
+    let r = get(HttpStatic.serve(dir), "/app.js", [Header("accept-encoding", "br;q=0, gzip")])
+    assert (HttpServer.resp_body(r) == "plain")
+    assert (header(r, "content-encoding") == "")
+    assert (header(r, "vary") == "accept-encoding")
+    cleanup(dir)
+  end
+
+  test "each copy has its own ETag" do
+    let dir = fresh_dir("tags")
+    put(dir ++ "/app.js", "plain")
+    put(dir ++ "/app.js.br", "BROTLI")
+    let plug = HttpStatic.serve(dir)
+    let plain_tag = header(get(plug, "/app.js", []), "etag")
+    let br_tag = header(get(plug, "/app.js", [Header("accept-encoding", "br")]), "etag")
+    assert (plain_tag != br_tag)
+    let r = get(plug, "/app.js", [Header("accept-encoding", "br"), Header("if-none-match", plain_tag)])
+    assert (HttpServer.status(r) == 200)
+    cleanup(dir)
+  end
+end
+
+describe "HttpStatic.serve_indexed" do
+  test "serves the files listed when it was built, and no later ones" do
+    let dir = fresh_dir("indexed")
+    put(dir ++ "/css/app.css", "early")
+    let plug = HttpStatic.serve_indexed(dir, "")
+    put(dir ++ "/late.css", "late")
+    assert (HttpServer.resp_body(get(plug, "/css/app.css", [])) == "early")
+    assert (passed_on(get(plug, "/late.css", [])))
+    cleanup(dir)
+  end
+
+  test "uses a sibling from the listing" do
+    let dir = fresh_dir("indexed_br")
+    put(dir ++ "/app.js", "plain")
+    put(dir ++ "/app.js.br", "BROTLI")
+    let plug = HttpStatic.serve_indexed(dir, "/assets")
+    let r = get(plug, "/assets/app.js", [Header("accept-encoding", "br")])
+    assert (HttpServer.resp_body(r) == "BROTLI")
+    assert (passed_on(get(plug, "/assets/", [])))
+    cleanup(dir)
+  end
+
+  test "a missing root serves nothing" do
+    let plug = HttpStatic.serve_indexed("/tmp/march_http_static_no_such_root", "")
+    assert (passed_on(get(plug, "/a.txt", [])))
+  end
+end
+
+describe "HttpStatic helpers" do
+  test "mime_type" do
+    assert (HttpStatic.mime_type("a/b.html") == "text/html; charset=utf-8")
+    assert (HttpStatic.mime_type("x.WASM") == "application/wasm")
+    assert (HttpStatic.mime_type("font.woff2") == "font/woff2")
+    assert (HttpStatic.mime_type("noext") == "application/octet-stream")
+  end
+
+  test "looks_fingerprinted" do
+    assert (HttpStatic.looks_fingerprinted("app-a1b2c3d4.css"))
+    assert (HttpStatic.looks_fingerprinted("my-app-12345678.js"))
+    assert (not (HttpStatic.looks_fingerprinted("app.css")))
+    assert (not (HttpStatic.looks_fingerprinted("march-islands.js")))
+  end
+
+  test "etag_matches" do
+    assert (HttpStatic.etag_matches("\"a\", W/\"b\"", "\"b\""))
+    assert (HttpStatic.etag_matches("*", "\"a\""))
+    assert (HttpStatic.etag_matches("\"a\"", "W/\"a\""))
+    assert (not (HttpStatic.etag_matches("\"a\"", "\"b\"")))
+  end
+end
+
+end

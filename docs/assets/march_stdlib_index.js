@@ -682,6 +682,19 @@ window.marchModuleIndex = {
     "Socket"
    ]
   },
+  "HttpCompress": {
+   "file": "http_compress.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "Compress",
+    "Compress.Brotli",
+    "Compress.Gzip",
+    "Compress.Zstd",
+    "HttpServer",
+    "String"
+   ]
+  },
   "HttpServer": {
    "file": "http_server.march",
    "unavailable": "it needs network sockets",
@@ -689,10 +702,27 @@ window.marchModuleIndex = {
     "Authority",
     "HttpAcme",
     "HttpClient",
+    "HttpCompress",
     "IO",
     "List",
     "Socket",
     "Vault"
+   ]
+  },
+  "HttpStatic": {
+   "file": "http_static.march",
+   "unavailable": null,
+   "uses": [
+    "Compress",
+    "Dir",
+    "File",
+    "HttpServer",
+    "IO",
+    "List",
+    "Map",
+    "Set",
+    "String",
+    "Uri"
    ]
   },
   "HttpTransport": {
