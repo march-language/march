@@ -14,6 +14,9 @@ when it starts. This file stays open until the target is met or dropped.
 
 ## Next actions, in order
 
+**Schedule (2026-12-21):** `specs/plans/2026-12-21-compiler-speed-parallel-plan.md` orders the
+work below into parallel lanes and work packages. It supersedes this list's order, not its content.
+
 1. **Phase 0, the cheap fixes** (already filed):
    - `specs/todos/2026-12-02-forge-check-cache-needs-zero-warnings.md`
    - `specs/todos/2026-12-02-forge-build-typechecks-twice.md`
