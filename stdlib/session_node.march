@@ -3358,6 +3358,32 @@ mod SessionNode do
     Vault.size(flags) + Vault.size(strs)
   end
 
+  -- Who held the endpoint name of the last offer of each (node, role index)
+  -- refused with `AlreadyOffered`, as `(endpoint name, holder)`: the
+  -- refusal itself carries only the role index (`RunError` is public and
+  -- keeps its shape), and a refused name whose holder is unknown is
+  -- undiagnosable (specs/todos/2026-12-16-flake-two-node-topology-rejoin-endpoint-held.md).
+  -- Process-wide and kept apart from `offer_keys`' tables; an offer that
+  -- opens drops its entry, so at most one entry per (node, role) remains.
+  pfn refusals_table() : Vault((String, GlobalPid.Pid)) do
+    Authority.must(Vault.reserved_open("__march.session_ap_refused"))
+  end
+
+  pfn refusal_key(node_id : String, role : Int) : String do node_id ++ "/" ++ int_to_string(role) end
+
+  doc """
+  The endpoint name and holder behind the last `AlreadyOffered(role)` an
+  offer of role index [role] got on [node]: `Some((name, holder))`, where
+  [holder] is the pid (with its node and creation) whose binding or pending
+  registration held the name. `None` once an offer of that role index has
+  opened on [node] since, or when none was refused. Keyed by role index
+  only, like the refusal: read it right after the refused call. A
+  diagnostic (Topology names the holder in its conflict report).
+  """
+  fn refused_by(node : Cap(ClusterNode.Live), role : Int) : Option((String, GlobalPid.Pid)) do
+    Vault.get(refusals_table(), refusal_key(ClusterNode.node_id(node), role))
+  end
+
   pfn open_offer(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
                  roles : List((String, Int)), compat : List((Int, List(String))), my_role : Int, capacity : Int,
                  start : String -> (Int -> Bool) -> Result(Session.Outcome, RunError)) : Result(Offer, RunError) do
@@ -3369,9 +3395,16 @@ mod SessionNode do
               start: start, worker: a }
     let key = ClusterNode.route_session(node, pid_to_int(a), fn d -> offer_frame(o, d))
     Vault.set(o.strs, "r" ++ o.id, key)
+    let rkey = refusal_key(ClusterNode.node_id(node), my_role)
     match ClusterNode.register(node, o.name, a) do
-      Ok(_) -> Ok(o)
-      Err(_) ->
+      Ok(_) ->
+        Vault.drop(refusals_table(), rkey)
+        Ok(o)
+      Err(why) ->
+        match why do
+          ClusterNode.Taken(holder) -> Vault.set(refusals_table(), rkey, (o.name, holder))
+          ClusterNode.Stopped -> Vault.drop(refusals_table(), rkey)
+        end
         -- Never registered, so nothing was invited: end the actor at once
         -- (Topology retries a held name every placement tick, and each try
         -- left one behind).

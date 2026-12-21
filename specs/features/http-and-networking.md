@@ -175,7 +175,16 @@ Authority.must(HttpServer.new(443)
   prior knowledge, told from HTTP/1.1 by the first bytes when both are listed.
   Up to 8 extra listeners (`plain_listener` included), event-loop server only
   past one plain HTTP/1.1 port, and for any `Http2`. HTTP/2 requests reach the
-  same `Conn -> Conn` handlers; the engine is `runtime/march_h2_conn.c`.
+  same `Conn -> Conn` handlers; the engine is `runtime/march_h2_conn.c`. One
+  HTTP/2 connection runs many handlers at once: a handler that waits (a
+  database call, `sleep_ms`) holds up only its own stream. Request bodies held
+  at once per connection are capped at `max_request_bytes` (the connection's
+  flow-control window), no new handler starts while 4 MiB of output is queued,
+  and the connection is timed by its own rules: `idle_timeout` only while no
+  stream is open (PING does not count), `header_timeout` for the preface and an
+  unfinished header block, and `progress_timeout` for each request body (the
+  stream is reset) and for output that stops moving (the connection is
+  closed).
 - **`protocols(server, ps)` / `http2(server)`**: what the server's own port
   speaks, default `[Http1]`. `http2` is `[Http2, Http1]`: over TLS a browser
   gets HTTP/2 by ALPN and an HTTP/1.1-only client (a WebSocket upgrade) still

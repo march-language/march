@@ -16679,6 +16679,22 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff session/topology_conflict.expected topology_conflict.out)))
 
+; ── Topology: a refused offer's report names the endpoint name's holder
+; ── (pid, node, creation, bound or not, whose offer).
+(rule
+ (targets topology_conflict_holder_bin topology_conflict_holder.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib) (source_tree ../runtime)
+       (file session/topology_conflict_holder.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o topology_conflict_holder_bin session/topology_conflict_holder.march)
+   (with-stdout-to topology_conflict_holder.out
+    (system "MARCH_PLACEMENT_TICK_MS=600000 MARCH_PLACEMENT_SETTLE_MS=600000 ./topology_conflict_holder_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff session/topology_conflict_holder.expected topology_conflict_holder.out)))
+
 ; ── A pushed topology leaves pinned roles alone (lab finding, 2026-10-05) ──
 ; Ctl.Control is placed by the generated main and a digest cannot name it;
 ; apply_desired used to place it nowhere on every re-read (no leader).

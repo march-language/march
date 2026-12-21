@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
+  endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
+  creation, whether its binding is still visible, and whether it is an offer the topology
+  opened. `SessionNode.refused_by(node, role)` returns the holder behind the last
+  `AlreadyOffered(role)` on a node.
+
 - A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
   `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
   such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
@@ -51,6 +57,15 @@ git log is authoritative for exact commits.
   port when both are listed. Handlers are unchanged. Requests are validated (malformed
   ones are reset), and a handler that fails answers 500 on its own stream only. It passes
   the h2spec conformance suite over TLS and h2c. Event-loop server only.
+
+- **HTTP/2 connections run their requests side by side.** A handler that waits (a
+  database call, `sleep_ms`) holds up only its own stream: the connection keeps reading
+  and starts the other requests at once. Each connection holds at most
+  `max_request_bytes` of request bodies at a time and stops starting handlers while
+  4 MiB of output is queued. `idle_timeout` applies only while no stream is open, and a
+  client's PINGs no longer keep an idle connection open; a request body that stops
+  arriving resets its stream after `progress_timeout`, and output a client stops
+  reading closes the connection after the same time.
 
 - `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
   backends. A program that should have settled every call can check it ends at 0.

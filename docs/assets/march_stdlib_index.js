@@ -1524,6 +1524,7 @@ window.marchModuleIndex = {
     "Crypto",
     "Env",
     "File",
+    "GlobalPid",
     "IO",
     "Json",
     "List",

@@ -716,6 +716,204 @@ static void t_garbage(void) {
     }
 }
 
+
+/* ── Steps 6–7: the body budget, queued output, timers ───────────────── */
+
+static int64_t g_now;
+static int64_t fake_now(void) { return g_now; }
+
+static void send_body(cli_t *k, uint32_t sid, size_t n, int end_stream) {
+    char *d = malloc(n);
+    memset(d, 'p', n);
+    send_data(k, sid, d, n, end_stream);
+    free(d);
+}
+
+static const char *const POST_UP[] = { ":method", "POST", ":scheme", "https", ":path", "/up", NULL };
+
+/* The connection receive window is the body budget: credit for a body
+ * comes back when its stream is answered, not as the bytes arrive. */
+static void t_body_budget(void) {
+    march_h2_config_t cfg;
+    march_h2_config_default(&cfg, 100000, 1);
+    CHECK(cfg.connection_window == 100000);
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    send_headers(&k, 1, POST_UP, 0);
+    send_body(&k, 1, 60000, 1);
+    drain(&k);
+    CHECK(find_frame(MARCH_H2_WINDOW_UPDATE, 0) == NULL);   /* held, not acked */
+    march_h2_request_t *r = march_h2_conn_next_request(k.c);
+    CHECK(r && r->body_len == 60000);
+    march_h2_request_free(r);                               /* the Conn has it now */
+    drain(&k);
+    CHECK(find_frame(MARCH_H2_WINDOW_UPDATE, 0) == NULL);
+    march_h2_conn_respond(k.c, 1, 200, NULL, 0, NULL, 0, 0);
+    drain(&k);
+    frame_t *w = find_frame(MARCH_H2_WINDOW_UPDATE, 0);
+    CHECK(w && w->inc == 60000);                            /* released: credit back */
+    /* Two bodies held at once may not pass the budget. */
+    send_headers(&k, 3, POST_UP, 0);
+    send_body(&k, 3, 60000, 1);
+    send_headers(&k, 5, POST_UP, 0);
+    send_body(&k, 5, 30000, 0);
+    CHECK(!march_h2_conn_done(k.c));
+    send_body(&k, 5, 20000, 1);                             /* 110,000 > 100,000 */
+    drain(&k);
+    frame_t *g = find_frame(MARCH_H2_GOAWAY, 0);
+    CHECK(g && g->code == MARCH_H2_FLOW_CONTROL_ERROR);
+    cli_close(&k);
+    /* A stream the server dropped gives its bytes back at once. */
+    cli_open(&k, &cfg, NULL, 0);
+    send_headers(&k, 1, POST_UP, 0);
+    march_hpack_buf_t b = { 0 };
+    march_h2_write_rst_stream(&b, 1, MARCH_H2_CANCEL);
+    feed(&k, &b);
+    march_hpack_buf_free(&b);
+    send_body(&k, 1, 60000, 0);                             /* in flight before the reset */
+    drain(&k);
+    w = find_frame(MARCH_H2_WINDOW_UPDATE, 0);
+    CHECK(w && w->inc == 60000);
+    still_serves(&k, 3);
+    cli_close(&k);
+}
+
+/* Output waiting on the socket or on a window is counted, and the cap
+ * says when to stop starting handlers. */
+static void t_output_queue(void) {
+    march_h2_config_t cfg = cfg_default();
+    cfg.max_output = 1500;
+    cli_t k;
+    march_h2_setting_t s[] = { { MARCH_H2_SETTINGS_INITIAL_WINDOW_SIZE, 0 } };
+    cli_open(&k, &cfg, s, 1);
+    CHECK(march_h2_conn_queued(k.c) == 0);
+    send_headers(&k, 1, GET_ROOT, 1);
+    send_headers(&k, 3, GET_ROOT, 1);
+    char body[1000];
+    memset(body, 'q', sizeof body);
+    march_h2_request_t *r = march_h2_conn_next_request(k.c);
+    march_h2_conn_respond(k.c, 1, 200, NULL, 0, (const uint8_t *)body, sizeof body, 0);
+    march_h2_request_free(r);
+    CHECK(march_h2_conn_queued(k.c) > 1000);                /* headers out + body waiting */
+    drain(&k);
+    CHECK(march_h2_conn_queued(k.c) == 1000);
+    CHECK(!march_h2_conn_output_full(k.c, 0));
+    r = march_h2_conn_next_request(k.c);
+    march_h2_conn_respond(k.c, 3, 200, NULL, 0, (const uint8_t *)body, sizeof body, 0);
+    march_h2_request_free(r);
+    drain(&k);
+    CHECK(march_h2_conn_queued(k.c) == 2000);
+    CHECK(march_h2_conn_output_full(k.c, 0));
+    march_hpack_buf_t b = { 0 };
+    march_h2_write_window_update(&b, 1, 1000);
+    feed(&k, &b);
+    CHECK(march_h2_conn_queued(k.c) > 1000);                /* moved to the socket buffer */
+    drain(&k);
+    CHECK(march_h2_conn_queued(k.c) == 1000);
+    CHECK(!march_h2_conn_output_full(k.c, 0));
+    march_h2_write_rst_stream(&b, 3, MARCH_H2_CANCEL);
+    feed(&k, &b);
+    CHECK(march_h2_conn_queued(k.c) == 0);                  /* a reset drops its body */
+    march_hpack_buf_free(&b);
+    cli_close(&k);
+}
+
+static march_h2_config_t cfg_timed(void) {
+    march_h2_config_t cfg = cfg_default();
+    cfg.now_ms = fake_now;
+    cfg.header_ms = 5000;
+    cfg.progress_ms = 10000;
+    cfg.idle_ms = 20000;
+    return cfg;
+}
+
+static void t_timers(void) {
+    march_h2_config_t cfg = cfg_timed();
+    cli_t k;
+    /* The preface and first SETTINGS: the header timeout. */
+    g_now = 1000;
+    march_h2_conn_t *c = march_h2_conn_new(&cfg);
+    CHECK(march_h2_conn_deadline(c) == 6000);
+    g_now = 5999;
+    CHECK(march_h2_conn_tick(c) == 0 && !march_h2_conn_done(c));
+    g_now = 6000;
+    CHECK(march_h2_conn_tick(c) == 0 && march_h2_conn_done(c));
+    march_h2_conn_free(c);
+
+    /* Idle: only while no stream is open; PING does not reset it. */
+    g_now = 0;
+    cli_open(&k, &cfg, NULL, 0);
+    CHECK(march_h2_conn_deadline(k.c) == 20000);
+    g_now = 15000;
+    march_hpack_buf_t b = { 0 };
+    march_h2_write_ping(&b, 0, (const uint8_t *)"12345678");
+    feed(&k, &b);
+    drain(&k);
+    CHECK(march_h2_conn_deadline(k.c) == 20000);
+    g_now = 20000;
+    march_h2_conn_tick(k.c);
+    drain(&k);
+    frame_t *g = find_frame(MARCH_H2_GOAWAY, 0);
+    CHECK(g && g->code == MARCH_H2_NO_ERROR && march_h2_conn_done(k.c));
+    cli_close(&k);
+
+    /* A request body: the progress timeout, per stream, reset by DATA;
+     * expiry resets that stream and nothing else. */
+    g_now = 0;
+    cli_open(&k, &cfg, NULL, 0);
+    send_headers(&k, 1, POST_UP, 0);
+    CHECK(march_h2_conn_deadline(k.c) == 10000);
+    g_now = 6000;
+    send_body(&k, 1, 10, 0);
+    drain(&k);
+    CHECK(march_h2_conn_deadline(k.c) == 16000);
+    g_now = 16000;
+    CHECK(march_h2_conn_tick(k.c) == 0);
+    drain(&k);
+    frame_t *rst = find_frame(MARCH_H2_RST_STREAM, 1);
+    CHECK(rst && rst->code == MARCH_H2_CANCEL);
+    CHECK(!march_h2_conn_done(k.c) && march_h2_conn_open_streams(k.c) == 0);
+    CHECK(march_h2_conn_deadline(k.c) == 36000);            /* idle again, from now */
+    /* A stream with its handler: untimed. */
+    send_headers(&k, 3, GET_ROOT, 1);
+    march_h2_request_t *r = march_h2_conn_next_request(k.c);
+    CHECK(march_h2_conn_deadline(k.c) == 0);
+    /* Its answer stuck behind a zero window: send progress. */
+    march_h2_setting_t s0[] = { { MARCH_H2_SETTINGS_INITIAL_WINDOW_SIZE, 0 } };
+    march_h2_write_settings(&b, s0, 1);
+    feed(&k, &b);
+    march_h2_conn_respond(k.c, 3, 200, NULL, 0, (const uint8_t *)"stuck", 5, 0);
+    march_h2_request_free(r);
+    g_now = 17000;
+    drain(&k);                                              /* bytes left: progress */
+    CHECK(march_h2_conn_deadline(k.c) == 27000);
+    g_now = 27000;
+    CHECK(march_h2_conn_tick(k.c) == 1);                    /* close now */
+    march_hpack_buf_free(&b);
+    cli_close(&k);
+
+    /* A header block left open: the header timeout ends the connection. */
+    g_now = 0;
+    cli_open(&k, &cfg, NULL, 0);
+    march_hpack_buf_t blk = { 0 };
+    block(&k, &blk, GET_ROOT);
+    march_hpack_buf_t f = { 0 };
+    march_h2_write_frame_header(&f, (uint32_t)blk.len, MARCH_H2_HEADERS,
+                                MARCH_H2_FLAG_END_STREAM, 1);   /* no END_HEADERS */
+    march_hpack_buf_reserve(&f, blk.len);
+    memcpy(f.data + f.len, blk.data, blk.len);
+    f.len += blk.len;
+    g_now = 100;
+    feed(&k, &f);
+    CHECK(march_h2_conn_deadline(k.c) == 5100);
+    g_now = 5100;
+    march_h2_conn_tick(k.c);
+    CHECK(march_h2_conn_done(k.c));
+    march_hpack_buf_free(&blk);
+    march_hpack_buf_free(&f);
+    cli_close(&k);
+}
+
 int main(void) {
     t_handshake();
     t_bad_preface();
@@ -733,6 +931,9 @@ int main(void) {
     t_bad_response_header();
     t_many_streams();
     t_garbage();
+    t_body_budget();
+    t_output_queue();
+    t_timers();
     if (g_failed) {
         fprintf(stderr, "%d of %d checks failed\n", g_failed, g_total);
         return 1;

@@ -1310,6 +1310,9 @@ let listeners_server_src = {|mod HttpsListeners do
   fn router(conn) do
     match HttpServer.path(conn) do
     "/boom" -> panic("boom")
+    "/slow" ->
+      sleep_ms(1500)
+      conn |> HttpServer.text(200, "slow")
     "/echo" -> conn |> HttpServer.text(200, "echo:" ++ HttpServer.req_body(conn))
     "/hdr" ->
       let v = match HttpServer.get_req_header(conn, "x-probe") do
@@ -1338,6 +1341,7 @@ let listeners_server_src = {|mod HttpsListeners do
       -- HTTP/2 three ways: over TLS by ALPN, cleartext by prior knowledge
       -- beside HTTP/1.1, and a cleartext port that speaks nothing else.
       server
+      |> HttpServer.idle_timeout(2)
       |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
       |> HttpServer.http2()
       |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
@@ -1530,6 +1534,93 @@ let h2_goaway_then_ping port =
     in
     drain ())
 
+(* Raw h2c: send [waves] of requests on one connection, each wave a list of
+   (stream id, path) written in one go after its delay, and return the
+   stream ids in the order their response HEADERS arrived, with the
+   seconds each took from the first write.  Header blocks are HPACK
+   literals (no indexing, no Huffman), so no encoder is needed. *)
+let h2_response_order port waves =
+  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> try Unix.close s with Unix.Unix_error _ -> ()) (fun () ->
+    Unix.setsockopt_float s Unix.SO_RCVTIMEO 10.;
+    Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+    let send str = ignore (Unix.write_substring s str 0 (String.length str)) in
+    let be n bytes = String.init bytes (fun i -> Char.chr ((n lsr (8 * (bytes - 1 - i))) land 0xff)) in
+    let lit name value =
+      "\000" ^ String.make 1 (Char.chr (String.length name)) ^ name
+      ^ String.make 1 (Char.chr (String.length value)) ^ value in
+    let headers sid path =
+      let blk = lit ":method" "GET" ^ lit ":scheme" "http" ^ lit ":path" path ^ lit ":authority" "t" in
+      be (String.length blk) 3 ^ "\001\005" ^ be sid 4 ^ blk in    (* END_STREAM|END_HEADERS *)
+    let t0 = Unix.gettimeofday () in
+    send ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" ^ "\000\000\000\004\000\000\000\000\000");
+    let want = List.fold_left (fun n (_, reqs) -> n + List.length reqs) 0 waves in
+    let pending = Buffer.create 4096 and got = ref [] in
+    let buf = Bytes.create 65536 in
+    let rec frames () =
+      let b = Buffer.contents pending in
+      if String.length b >= 9 then begin
+        let len = (Char.code b.[0] lsl 16) lor (Char.code b.[1] lsl 8) lor Char.code b.[2] in
+        if String.length b >= 9 + len then begin
+          let sid = (Char.code b.[5] land 0x7f) lsl 24 lor (Char.code b.[6] lsl 16)
+                    lor (Char.code b.[7] lsl 8) lor Char.code b.[8] in
+          if b.[3] = '\001' then got := (sid, Unix.gettimeofday () -. t0) :: !got;
+          Buffer.clear pending;
+          Buffer.add_string pending (String.sub b (9 + len) (String.length b - 9 - len));
+          frames ()
+        end
+      end in
+    let read_some () =
+      match Unix.read s buf 0 (Bytes.length buf) with
+      | 0 -> false
+      | n -> Buffer.add_subbytes pending buf 0 n; frames (); true
+      | exception Unix.Unix_error _ -> false in
+    let rec waves_go = function
+      | [] -> ()
+      | (delay, reqs) :: rest ->
+        Unix.sleepf delay;
+        send (String.concat "" (List.map (fun (sid, path) -> headers sid path) reqs));
+        waves_go rest in
+    waves_go waves;
+    let rec loop () = if List.length !got < want && read_some () then loop () in
+    loop ();
+    List.rev !got)
+
+(* Raw h2c: open a connection and send only PINGs, every 0.4 s.  The idle
+   timeout (2 s here) must still end it: PING does not count as activity.
+   Ok: the seconds until the server closed, after a GOAWAY. *)
+let h2_idle_with_pings port =
+  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> try Unix.close s with Unix.Unix_error _ -> ()) (fun () ->
+    Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+    let send str = try ignore (Unix.write_substring s str 0 (String.length str)) with Unix.Unix_error _ -> () in
+    let t0 = Unix.gettimeofday () in
+    send ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" ^ "\000\000\000\004\000\000\000\000\000");
+    let seen = Buffer.create 1024 and buf = Bytes.create 4096 in
+    let rec go () =
+      let t = Unix.gettimeofday () -. t0 in
+      if t > 8. then Error "still open after 8 s of PINGs"
+      else begin
+        send ("\000\000\008\006\000\000\000\000\000" ^ "keepme!!");
+        match Unix.select [ s ] [] [] 0.4 with
+        | [], _, _ -> go ()
+        | _ ->
+          (match Unix.read s buf 0 (Bytes.length buf) with
+           | 0 -> Ok (Unix.gettimeofday () -. t0, Buffer.contents seen)
+           | n -> Buffer.add_subbytes seen buf 0 n; go ()
+           | exception Unix.Unix_error (e, _, _) -> Error (Unix.error_message e))
+      end in
+    match go () with
+    | Error e -> Error e
+    | Ok (t, bytes) ->
+      (* Frames from the server: look for a GOAWAY (type 7). *)
+      let rec has_goaway off =
+        off + 9 <= String.length bytes
+        && (bytes.[off + 3] = '\007'
+            || has_goaway (off + 9 + ((Char.code bytes.[off] lsl 16) lor (Char.code bytes.[off + 1] lsl 8)
+                                      lor Char.code bytes.[off + 2]))) in
+      if has_goaway 0 then Ok t else Error (Printf.sprintf "closed after %.1fs without a GOAWAY" t))
+
 let test_http2 () =
   if not (curl_has_http2 ()) then
     Alcotest.fail "http2: this curl has no HTTP/2 support (curl -V lists no HTTP2)";
@@ -1601,6 +1692,49 @@ let test_http2 () =
       (match h2_goaway_then_ping h2only with
        | Ok () -> ()
        | Error e -> ctx.bail ("h2 GOAWAY then PING: " ^ e));
+      (* A handler that parks holds up only its own stream.  32 requests in
+         one write make one job: /slow first parks, and the other 31 are
+         taken back and answered at once.  Then, with /slow parked again, a
+         request sent later still gets its answer first. *)
+      let show got =
+        String.concat " " (List.map (fun (sid, t) -> Printf.sprintf "%d@%.2f" sid t) got) in
+      let check_order label got ~slow ~n =
+        if List.length got <> n then
+          ctx.bail (Printf.sprintf "%s: %d of %d answers: %s" label (List.length got) n (show got));
+        (match List.rev got with
+         | (last, _) :: _ when last = slow -> ()
+         | _ -> ctx.bail (Printf.sprintf "%s: /slow was not answered last: %s" label (show got)));
+        List.iter (fun (sid, t) ->
+            if sid <> slow && t > 1.0 then
+              ctx.bail (Printf.sprintf "%s: stream %d waited %.2fs behind /slow: %s" label sid t (show got)))
+          got in
+      let fast = List.init 31 (fun i -> (2 * i + 3, "/")) in
+      check_order "h2 take-back" (h2_response_order h2only [ (0., (1, "/slow") :: fast) ]) ~slow:1 ~n:32;
+      (match h2_idle_with_pings h2only with
+       | Ok t when t >= 1.5 && t < 5. -> ()
+       | Ok t -> ctx.bail (Printf.sprintf "h2 idle: closed after %.2fs, want about 2s" t)
+       | Error e -> ctx.bail ("h2 idle with PINGs: " ^ e));
+      check_order "h2 jobs side by side"
+        (h2_response_order h2only [ (0., [ (1, "/slow") ]); (0.3, [ (3, "/"); (5, "/echo") ]) ])
+        ~slow:1 ~n:3;
+      (* A client that leaves while its handlers are parked: the connection
+         closes once they are back, and the server goes on serving. *)
+      let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+      Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, h2only));
+      let lit name value =
+        "\000" ^ String.make 1 (Char.chr (String.length name)) ^ name
+        ^ String.make 1 (Char.chr (String.length value)) ^ value in
+      let blk = lit ":method" "GET" ^ lit ":scheme" "http" ^ lit ":path" "/slow" ^ lit ":authority" "t" in
+      let frame sid = "\000\000" ^ String.make 1 (Char.chr (String.length blk)) ^ "\001\005\000\000\000"
+                      ^ String.make 1 (Char.chr sid) ^ blk in
+      let msg = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\000\000\000\004\000\000\000\000\000"
+                ^ frame 1 ^ frame 3 ^ frame 5 in
+      ignore (Unix.write_substring s msg 0 (String.length msg));
+      Unix.sleepf 0.3;
+      Unix.close s;                             (* gone while /slow is parked *)
+      Unix.sleepf 2.0;                          (* the handlers come back to a closed client *)
+      expect "h2 after a client left mid-request"
+        (curl ~ctx [ "--http2-prior-knowledge"; clear_url h2only "/" ]) "router:http";
       assert_alive ctx "http2")
 
 let rotation_modes = [ ("evloop", true); ("pool", false) ]

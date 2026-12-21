@@ -38,9 +38,20 @@ typedef struct {
     size_t   max_header_block;         /* encoded block, HEADERS + CONTINUATIONs */
     uint32_t max_continuations;        /* CONTINUATION frames in one block */
     int      tls;                      /* the transport: :scheme must be https (1) or http (0) */
+    size_t   max_output;               /* queued output above which no new handler should start */
+    /* Timeouts in milliseconds; 0 turns one off.  header_ms: the preface and
+     * first SETTINGS, and a header block left open (CONTINUATION).
+     * progress_ms: each request body still arriving (expiry resets that
+     * stream), and queued output that stops shrinking (the connection is
+     * closed).  idle_ms: no stream open; only a new stream ends it. */
+    int64_t  header_ms, progress_ms, idle_ms;
+    int64_t (*now_ms)(void);           /* the clock (NULL: CLOCK_MONOTONIC) */
 } march_h2_config_t;
 
-/* The defaults above, for a request cap of [max_request_bytes]. */
+/* The defaults above, for a request cap of [max_request_bytes]: the
+ * connection receive window is that cap (the body budget: request bodies
+ * held at once, credited back as each stream is answered), max_output is
+ * 4 MiB, and no timeouts. */
 void march_h2_config_default(march_h2_config_t *cfg, size_t max_request_bytes, int tls);
 
 /* One header field of a request or response.  Not NUL-terminated. */
@@ -113,5 +124,22 @@ int march_h2_conn_done(const march_h2_conn_t *c);
 uint32_t march_h2_conn_open_streams(const march_h2_conn_t *c);
 /* The preface and the peer's first SETTINGS have arrived. */
 int march_h2_conn_started(const march_h2_conn_t *c);
+
+/* Output waiting to be sent: what march_h2_conn_output holds, plus response
+ * DATA waiting on a flow-control window.  Full: that and [extra] (bytes the
+ * caller still holds, such as TLS records) reach cfg.max_output; the caller
+ * starts no handler until it drains. */
+size_t march_h2_conn_queued(const march_h2_conn_t *c);
+int    march_h2_conn_output_full(const march_h2_conn_t *c, size_t extra);
+
+/* When the next timeout falls due (the clock's milliseconds), or 0 for
+ * none.  Call after every feed, respond or consume: it also notices output
+ * that has just started waiting. */
+int64_t march_h2_conn_deadline(march_h2_conn_t *c);
+/* Apply the timeouts that are due.  A stalled request body resets its
+ * stream (CANCEL); a stalled preface or header block, or an idle
+ * connection, queues a GOAWAY and finishes the connection.  Returns 1 when
+ * queued output has stopped moving: close now, nothing more can be sent. */
+int march_h2_conn_tick(march_h2_conn_t *c);
 
 #endif

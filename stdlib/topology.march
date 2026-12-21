@@ -635,9 +635,40 @@ mod Topology do
       let who = if List.is_empty(holders) do "another offer on this node"
                 else "role " ++ String.join(holders, ", ") end
       report(role_name ++ ": cannot be offered on " ++ label(node) ++ ": its endpoint name is held by " ++ who
+             ++ holder_note(node, st, idx)
              ++ " (two roles serving the same protocol role share one endpoint per node: place them on"
              ++ " different nodes or give each its own protocol); retrying when this node's offers change, with backoff")
     else () end
+  end
+
+  -- Who SessionNode says held the refused endpoint name (`refused_by`):
+  -- its pid, node and creation, and whether that pid is one of the offers
+  -- Topology opened (open or draining) on this node. Empty when SessionNode
+  -- recorded no holder.
+  pfn holder_note(node : Cap(ClusterNode.Live), st : TopoState, idx : Int) : String do
+    match SessionNode.refused_by(node, idx) do
+      None -> ""
+      Some((name, h)) ->
+        let mine = fn kv -> match kv do
+          (role, o) -> if h.node_id == ClusterNode.node_id(node) && o.ap.id == int_to_string(h.local_pid)
+                       do Some(role) else None end
+        end
+        let whose = match List.filter_map(Vault.all(st.offers), mine) do
+          Cons(role, _) -> "the open offer of role " ++ role
+          Nil -> match List.filter_map(Vault.all(st.draining), mine) do
+            Cons(key, _) -> "the draining offer " ++ key
+            Nil -> "no offer Topology opened here"
+          end
+        end
+        -- A binding still visible now, or not: a pending registration (a
+        -- claim the node actor has not processed yet) or one released since.
+        let bound = match ClusterNode.lookup(node, name) do
+          Some(b) -> if GlobalPid.eq(b, h) do "bound" else "not bound now" end
+          None -> "not bound now"
+        end
+        " [holder of " ++ name ++ ": pid " ++ int_to_string(h.local_pid) ++ " on " ++ h.node_id
+          ++ ", creation " ++ int_to_string(h.creation) ++ ", " ++ bound ++ ", " ++ whose ++ "]"
+    end
   end
 
   doc """

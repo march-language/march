@@ -919,8 +919,8 @@ in parallel.
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
 | 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server) | B2 options | |
 | 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` / `protocols` for the main listener: done (builtin `http_server_set_main_protocols`) | | Phase A2 if P10 allows |
-| 6 | Several jobs per connection; taking unrun requests back from a parked job | B3 WebSocket test | |
-| 7 | Flow control, the body budget, the output cap, the HTTP/2 timers | | h2load numbers on the Linux machine; `perf` pass |
+| 6 | ~~Several jobs per connection; taking unrun requests back from a parked job~~ (done: claim flags per request, `h2_take_back`; a parked handler holds up only its stream) | B3 WebSocket test | |
+| 7 | ~~Flow control, the body budget, the output cap, the HTTP/2 timers~~ (done: the connection window is the body budget, credited back as each stream is answered; 4 MiB output cap on starting jobs; the engine's timers, `march_h2_conn_deadline`/`_tick`, behind the loop's `PH_H2` phase). The output cap is not configurable from March yet | | h2load numbers on the Linux machine; `perf` pass |
 | 8 | P4 compression plug; P5 static plug; P8 | B4; B5 | |
 | 9 | Hardening: every security limit, flood and smuggling tests, 100% h2spec. Coalesced writes and encode-side HPACK tuning as profiling directs | B6–B9 | |
 | 10 | **March release** with HTTP/2 behind the flag | **Bastion release** | **Submit Phase B** |
