@@ -6856,16 +6856,17 @@ let base_env : env =
   ; ("ring_buf_make", VBuiltin ("ring_buf_make", function
         | [VInt cap] ->
           if cap <= 0 then eval_error "ring_buf_make: capacity must be > 0, got %d" cap;
-          (* The compiled store is 24 + cap * 8 bytes, refused when that does
-             not fit in a 64-bit size_t: cap > (2^64 - 1 - 24) / 8
-             (ring_buf_make, runtime/march_runtime.c).  Same caps, same
-             message here.  A smaller cap that still cannot be allocated
-             is "out of memory", as compiled, not an OCaml exception.
-             Compared as Int64: in the browser build (js_of_ocaml) an OCaml
-             int is 32 bits, where this constant wraps negative and the guard
-             refused every capacity. *)
-          if Int64.compare (Int64.of_int cap) 2305843009213693948L > 0 then
-            eval_error "ring_buf_make: capacity too large (allocation overflow), got %d" cap;
+          (* RingBuf's fixed maximum capacity, 2^32 elements, checked before
+             any allocation so a larger cap fails the same way in every mode
+             whatever the allocator would do (Array.make here, calloc compiled,
+             which can succeed lazily under overcommit).  Same bound and
+             message as ring_buf_make in runtime/march_runtime.c.  Compared as
+             Int64: in the browser build (js_of_ocaml) an OCaml int is 32 bits,
+             where 2^32 does not fit.  A cap at or below the maximum that still
+             cannot be allocated is "out of memory", as compiled, not an OCaml
+             exception. *)
+          if Int64.compare (Int64.of_int cap) 4294967296L > 0 then
+            eval_error "ring_buf_make: capacity %d exceeds the maximum 4294967296" cap;
           (match ring_create cap with
            | r -> VRingBuf r
            | exception (Invalid_argument _ | Out_of_memory) ->

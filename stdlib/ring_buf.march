@@ -13,6 +13,12 @@
 --   snapshot         O(n) — read the elements out, keep the buffer
 --   to_list / drop   O(n) — end the buffer
 --
+-- Maximum capacity: 2^32 (4294967296) elements. `make` refuses a larger
+-- capacity before allocating anything, with the same message in every mode
+-- (`ring_buf_make: capacity N exceeds the maximum 4294967296`). A capacity at
+-- or below the maximum can still fail with "out of memory" when the store
+-- (8 bytes per slot) cannot be allocated.
+--
 -- Index convention: 0 = oldest element (natural FIFO drain order).
 -- When the buffer is full, push overwrites the oldest element silently.
 --
@@ -66,7 +72,7 @@ mod RingBuf do
 
   doc """
   Create a new ring buffer with fixed [cap] capacity.
-  Panics if [cap] <= 0.
+  Panics if [cap] <= 0 or [cap] exceeds the maximum, 2^32 (4294967296).
 
   ## Examples
 
