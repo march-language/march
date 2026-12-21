@@ -583,8 +583,9 @@ mod File do
 
   -- Streaming: closed when callback returns OR panics (via try_finally).
 
-  -- The streaming readers hand their callback a `Seq.Seq`: a church-encoded
-  -- fold closure, single-pass.
+  -- The streaming readers hand their callback a `Seq` built with
+  -- `Seq.unfold` over the open handle: lazy and single-pass, because each
+  -- step reads from the handle.
 
   doc """
   Open `path`, pass the callback a single-pass `Seq(String)` of its lines
@@ -606,13 +607,11 @@ mod File do
     let performed = match open_raw(path) do
     Err(e) -> Err(e)
     Ok(h) -> do
-      fn do_lines(a, f) do
+      let seq = Seq.unfold((), fn _ ->
         match read_line(h) do
-        Ok(Some(line)) -> do_lines(f(a, line), f)
-        _ -> a
-        end
-      end
-      let seq = Seq.Seq(fn(acc, f) -> do_lines(acc, f))
+        Ok(Some(line)) -> Some((line, ()))
+        _ -> None
+        end)
       let result = try_finally(
         fn _ -> callback(seq),
         fn _ -> close(h)
@@ -638,13 +637,11 @@ mod File do
     let performed = match open_raw(path) do
     Err(e) -> Err(e)
     Ok(h) -> do
-      fn do_chunks(a, f) do
+      let seq = Seq.unfold((), fn _ ->
         match read_chunk(h, size) do
-        Ok(Some(chunk)) -> do_chunks(f(a, chunk), f)
-        _ -> a
-        end
-      end
-      let seq = Seq.Seq(fn(acc, f) -> do_chunks(acc, f))
+        Ok(Some(chunk)) -> Some((chunk, ()))
+        _ -> None
+        end)
       let result = try_finally(
         fn _ -> callback(seq),
         fn _ -> close(h)
