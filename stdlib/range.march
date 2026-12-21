@@ -272,6 +272,14 @@ mod Range do
   (start becomes the last element, step is negated). An empty range is returned unchanged.
   O(n): the elements are materialised to find the last one.
 
+  Panics when the reverse is not an `IntRange`: the reversed range's exclusive
+  stop lies just past its last element, which is this range's first. So a
+  non-empty ascending range that starts at `int_min_value()`, a non-empty
+  descending range that starts at `int_max_value()`, and a non-empty range whose
+  step is `int_min_value()` (its negation does not fit in an Int) cannot be
+  reversed. The panic names which of the three it is. Every other range
+  reverses, including ones whose far end reaches an Int limit.
+
   ## Examples
 
       march> Range.to_list(Range.reverse(Range.new(0, 4)))
@@ -282,14 +290,27 @@ mod Range do
       []
   """
   fn reverse(r : {v : IntRange | v.step != 0}) : {start: Int, stop: Int, step: Int} do
-    let lst = to_list(r)
-    match lst do
-    Nil -> r
-    _ ->
-      let first = List.head(lst)
+    if r.step == 0 do panic("Range.reverse: step must be non-zero")
+    else if past_stop(r, r.start) do r
+    else do
+      -- Checked before the walk, so the panic does not wait on an O(n) to_list.
+      let _ = if r.step == int_min_value() do
+        panic("Range.reverse: cannot reverse a range whose step is int_min_value(): the reversed step would be above the largest Int")
+      else if r.step > 0 && r.start == int_min_value() do
+        panic("Range.reverse: cannot reverse a range that starts at int_min_value(): the reversed range would need a stop below the smallest Int")
+      else if r.step < 0 && r.start == int_max_value() do
+        panic("Range.reverse: cannot reverse a range that starts at int_max_value(): the reversed range would need a stop above the largest Int")
+      else () end end end
+      let lst = to_list(r)
+      let first = r.start
       let last = List.last(lst)
-      {start: last, stop: first - r.step, step: 0 - r.step}
+      -- Any stop strictly between `first` and the step past it ends the
+      -- reversed walk after `first`; one past `first` is the one that fits
+      -- whenever `first` is not the limit checked above.
+      let stop = if r.step > 0 do first - 1 else first + 1 end
+      {start: last, stop: stop, step: 0 - r.step}
     end
+    end end
   end
 
   doc """

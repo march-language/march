@@ -276,6 +276,9 @@ int march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
  *   PH_HEADERS    request started, headers incomplete     header_secs, from the FIRST byte
  *   PH_BODY       headers in, body incomplete             progress_secs, reset by each read
  *   PH_WRITE      response waiting on a full socket       progress_secs, reset by each send
+ *   PH_H2         HTTP/2, not writing: the engine's timers (preface,
+ *                 header block, each request body, stalled output, idle);
+ *                 expiry asks the engine (march_h2_conn_tick), not a close
  *   PH_NONE       upgraded WebSocket: not timed here
  *
  * The deadlines live in a per-thread hashed timing wheel: TW_SLOTS lists of
@@ -288,7 +291,8 @@ int march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
  * passed are swept; the wait itself is bounded by the end of the next
  * non-empty slot's tick.
  */
-enum { PH_NONE = 0, PH_HANDSHAKE, PH_IDLE, PH_HEADERS, PH_BODY, PH_WRITE };
+enum { PH_NONE = 0, PH_HANDSHAKE, PH_IDLE, PH_HEADERS, PH_BODY, PH_WRITE,
+       PH_H2 };   /* HTTP/2: the engine's own deadline (march_h2_conn_deadline) */
 
 #define TW_TICK_MS 32
 #define TW_SLOTS   1024                      /* power of two: ~33 s a turn */
@@ -345,23 +349,31 @@ static int phase_secs(int phase) {
     }
 }
 
-/* Enter [phase] with a fresh deadline (also used to reset a progress
- * deadline). PH_NONE takes the connection off the wheel. */
-static void conn_set_phase(conn_state_t *c, int phase) {
+/* Time [phase] out at [deadline] (now_ms clock; a time already past fires
+ * at the next sweep). */
+static void conn_set_deadline(conn_state_t *c, int phase, int64_t deadline) {
     c->timed_phase = phase;
-    int secs = phase_secs(phase);
-    if (phase == PH_NONE || secs <= 0) { tw_unlink(c); return; }
     if (!tl_tw) {
         tl_tw = calloc(TW_SLOTS, sizeof *tl_tw);
         if (!tl_tw) return;                  /* untimed rather than crash */
     }
     int64_t now = now_ms();
     if (tl_tw_cursor < 0) tl_tw_cursor = now / TW_TICK_MS;
-    c->deadline_ms = now + (int64_t)secs * 1000;
+    if (deadline < now) deadline = now;      /* never a slot already swept */
+    c->deadline_ms = deadline;
     /* Same slot (a reset within the tick): only the deadline moves. */
     if (c->tw_slot && c->tw_slot - 1 == tw_slot_of(c->deadline_ms)) return;
     tw_unlink(c);
     tw_link(c);
+}
+
+/* Enter [phase] with a fresh deadline (also used to reset a progress
+ * deadline). PH_NONE takes the connection off the wheel. */
+static void conn_set_phase(conn_state_t *c, int phase) {
+    c->timed_phase = phase;
+    int secs = phase_secs(phase);
+    if (phase == PH_NONE || secs <= 0) { tw_unlink(c); return; }
+    conn_set_deadline(c, phase, now_ms() + (int64_t)secs * 1000);
 }
 
 /* Milliseconds until the next non-empty slot's tick ends, capped at
@@ -585,6 +597,24 @@ static void release_pending(conn_state_t *c) {
 
 static void close_conn(int evfd, conn_state_t *c) {
     tw_unlink(c);
+    c->timed_phase = PH_NONE;
+    if (c->h2_jobs > 0) {
+        /* HTTP/2 jobs still hold this connection's Conns: stop its events
+         * now, close when the last is back (h2_finish_job).  The fd stays
+         * open meanwhile, so its number cannot be reused under them. */
+        if (!c->close_pending) {
+            c->close_pending = 1;
+#if EVLOOP_USE_KQUEUE
+            struct kevent ev[2];
+            EV_SET(&ev[0], c->fd, EVFILT_READ,  EV_DELETE, 0, 0, NULL);
+            EV_SET(&ev[1], c->fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+            for (int i = 0; i < 2; i++) kevent(evfd, &ev[i], 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+            epoll_ctl(evfd, EPOLL_CTL_DEL, c->fd, NULL);
+#endif
+        }
+        return;
+    }
     if (c->ws_closure) { march_decrc(c->ws_closure); c->ws_closure = NULL; }
     free(c->ws_key);
     c->ws_key = NULL;
@@ -617,8 +647,11 @@ static void close_conn(int evfd, conn_state_t *c) {
 /* Close every connection whose phase deadline has passed: walk the slots
  * of the ticks since the last sweep, up to and including the current one
  * (whose not-yet-due entries stay, so it is walked again next time). */
+static void h2_on_timer(int evfd, conn_state_t *c);
+
 static void sweep_deadlines(int evfd) {
     if (tl_tw_cursor < 0) return;
+    conn_state_t *due = NULL;     /* HTTP/2 timers: run after the walk */
     int64_t now = now_ms(), now_tick = now / TW_TICK_MS;
     if (tl_tw_n == 0) { tl_tw_cursor = now_tick; return; }
     int64_t from = tl_tw_cursor;
@@ -628,11 +661,25 @@ static void sweep_deadlines(int evfd) {
         conn_state_t *c = tl_tw[s];
         while (c) {
             conn_state_t *next = c->tw_next;
-            if (c->deadline_ms <= now) close_conn(evfd, c);
+            if (c->deadline_ms <= now) {
+                if (c->timed_phase == PH_H2) {
+                    tw_unlink(c);             /* h2_on_timer may relink it */
+                    c->tw_next = due;
+                    due = c;
+                } else {
+                    close_conn(evfd, c);
+                }
+            }
             c = next;
         }
     }
     tl_tw_cursor = now_tick;
+    while (due) {
+        conn_state_t *c = due;
+        due = c->tw_next;
+        c->tw_next = NULL;
+        h2_on_timer(evfd, c);
+    }
 }
 
 /* After a read: which phase is the connection in now? Empty buffer: idle
@@ -892,6 +939,11 @@ typedef struct evloop_job {
     size_t             req_end[EVLOOP_PIPELINE_BATCH];  /* where request i ends in rbuf */
     int                h2;       /* an HTTP/2 job: requests from c->h2, by stream */
     uint32_t           sids[EVLOOP_PIPELINE_BATCH];     /* HTTP/2: request i's stream */
+    /* HTTP/2: who runs request i.  0 nobody yet; 1 the job's green thread
+     * (it claims each before running it); 2 the loop took it back from a
+     * parked job (h2_take_back).  A compare-and-swap from 0 decides, so a
+     * request runs exactly once. */
+    _Atomic unsigned char claim[EVLOOP_PIPELINE_BATCH];
 } evloop_job_t;
 
 /* A job's handoff between the loop and its green thread.  The loop moves
@@ -1568,15 +1620,29 @@ static void handle_write(int evfd, conn_state_t *c) {
  * control and validation and queues the complete requests.  The loop takes
  * up to EVLOOP_PIPELINE_BATCH of them at a time as one job, run like an
  * HTTP/1.1 batch (hosted green thread, or inline), and gives each result
- * back to the engine for its stream.  One job per connection is in flight;
- * a handler that fails, or returns a WebSocket upgrade (there is none over
- * HTTP/2 here), costs its stream a 500 or 501 and nothing else.  Output
- * leaves in one buffer: while a write waits for the socket the connection
- * reads nothing more (backpressure).
+ * back to the engine for its stream, as each job finishes, in any order.
+ *
+ * The connection is never `busy`: it keeps reading (a WINDOW_UPDATE, a
+ * reset or a new request can come at any time) and starting jobs while
+ * others are parked (c->h2_jobs counts them).  When a job parks, the loop
+ * takes back the requests it has not started and runs them as a new job
+ * (claim flags in evloop_job_t), so a slow handler holds up only its own
+ * stream.  No job starts while the connection's queued output is at the
+ * engine's cap (march_h2_conn_output_full); while a write waits for the
+ * socket nothing is read (backpressure).
+ *
+ * A handler that fails, or returns a WebSocket upgrade (there is none over
+ * HTTP/2 here), costs its stream a 500 or 501 and nothing else.  Timeouts
+ * are the engine's (PH_H2, h2_on_timer), except while a write waits on the
+ * socket (PH_WRITE, as HTTP/1.1).
  */
 
 static void evloop_h2_run_handlers(evloop_job_t *j) {
     for (int i = 0; i < j->n; i++) {
+        unsigned char nobody = 0;
+        if (!atomic_compare_exchange_strong_explicit(&j->claim[i], &nobody, 1,
+                memory_order_acq_rel, memory_order_acquire))
+            break;                           /* the loop took the rest back */
         march_incrc_local(j->pipeline);      /* the apply-fn consumes one */
         void *r = march_http_call_request(j->fn, j->pipeline, j->conns[i], NULL);
         j->conns[i]   = NULL;
@@ -1696,25 +1762,54 @@ static int h2_flush(int evfd, conn_state_t *c) {
     return 0;
 }
 
-/* Take the engine's next requests as one job and run it.  0: nothing to
- * run; 1: the job parked (the connection is busy until h2_finish_job);
- * 2: it ran, and its answers are with the engine. */
+/* A fresh HTTP/2 job for [c] (malloc'd: it may park), or NULL. */
+static evloop_job_t *h2_job_new(conn_state_t *c) {
+    evloop_job_t *j = malloc(sizeof *j);
+    if (!j) return NULL;
+    char *clo = (char *)c->pipeline;
+    j->next = NULL; j->ctx = tl_evctx; j->c = c;
+    j->pipeline = c->pipeline; j->fn = *(closure_fn_t *)(clo + 16);
+    j->n = 0; j->ran = 0; j->sent = 0; j->write_failed = 0; j->served = 0; j->h2 = 1;
+    atomic_init(&j->state, JOB_RUNNING);
+    for (int i = 0; i < EVLOOP_PIPELINE_BATCH; i++) atomic_init(&j->claim[i], 0);
+    return j;
+}
+
+/* [j] parked: move the requests its green thread has not started into a
+ * new job (NULL: none, or no memory, and [j] runs them itself). */
+static evloop_job_t *h2_take_back(conn_state_t *c, evloop_job_t *j) {
+    evloop_job_t *k = h2_job_new(c);
+    if (!k) return NULL;
+    int m = 0;
+    for (int i = 0; i < j->n; i++) {
+        unsigned char nobody = 0;
+        if (!atomic_compare_exchange_strong_explicit(&j->claim[i], &nobody, 2,
+                memory_order_acq_rel, memory_order_acquire))
+            continue;                        /* started (or done) on the green thread */
+        k->sids[m]      = j->sids[i];
+        k->head_only[m] = j->head_only[i];
+        k->conns[m]     = j->conns[i];
+        j->conns[i]     = NULL;
+        m++;
+    }
+    if (m == 0) { free(k); return NULL; }
+    k->n = m;
+    return k;
+}
+
+/* Take the engine's next requests as one job and run it; a job that parks
+ * gives its unstarted requests to a new job, run the same way, until one
+ * finishes or nothing is left.  0: nothing to run; 1: started. */
 static int h2_start_job(conn_state_t *c) {
     march_h2_request_t *r = march_h2_conn_next_request(c->h2);
     if (!r) return 0;
-    char *clo = (char *)c->pipeline;
-    evloop_job_t  local;
-    evloop_job_t *j = &local;
-    int green = tl_evctx && !evloop_inline_handlers();
-    if (green) {
-        j = malloc(sizeof *j);
-        if (!j) { j = &local; green = 0; }
-    }
-    j->next = NULL; j->ctx = tl_evctx; j->c = c;
-    j->pipeline = c->pipeline; j->fn = *(closure_fn_t *)(clo + 16);
-    j->ran = 0; j->sent = 0; j->write_failed = 0; j->served = 0; j->h2 = 1;
-    atomic_init(&j->state, JOB_RUNNING);
     if (!c->sock) c->sock = march_http_conn_sock(c->fd);
+    evloop_job_t *j = h2_job_new(c);
+    if (!j) {
+        march_h2_conn_reset(c->h2, r->stream_id, MARCH_H2_INTERNAL_ERROR);
+        march_h2_request_free(r);
+        return 1;
+    }
     int n = 0;
     while (r) {
         j->sids[n]      = r->stream_id;
@@ -1725,28 +1820,28 @@ static int h2_start_job(conn_state_t *c) {
         r = march_h2_conn_next_request(c->h2);
     }
     j->n = n;
-    if (green) {
-        if (march_sched_host_spawn(tl_evctx->host, evloop_job_main, j) == 0) {
+    int green = tl_evctx && !evloop_inline_handlers();
+    while (j) {
+        if (green && march_sched_host_spawn(tl_evctx->host, evloop_job_main, j) == 0) {
             int running = JOB_RUNNING;
             if (atomic_compare_exchange_strong_explicit(
                     &j->state, &running, JOB_ASYNC,
                     memory_order_acq_rel, memory_order_acquire)) {
+                /* Parked: h2_finish_job answers it.  The rest go on. */
                 tl_evctx->outstanding++;
-                c->busy = 1;
-                conn_set_phase(c, PH_NONE);
-                return 1;
+                c->h2_jobs++;
+                j = h2_take_back(c, j);
+                continue;
             }
+            /* JOB_DONE: finished in place (or, released, already). */
         } else {
             evloop_h2_run_handlers(j);
         }
-        local = *j;
+        h2_job_respond(c, j);
         free(j);
-        j = &local;
-    } else {
-        evloop_h2_run_handlers(j);
+        j = NULL;
     }
-    h2_job_respond(c, j);
-    return 2;
+    return 1;
 }
 
 /* A lingering close (h2_mode 3): read and discard until the peer closes
@@ -1776,25 +1871,43 @@ static void h2_linger(int evfd, conn_state_t *c) {
     h2_drain(evfd, c);                             /* bytes already here raise no edge */
 }
 
+/* Time the connection: while a write waits on the socket, PH_WRITE (set
+ * by h2_flush, progress-based); otherwise the engine's next deadline. */
+static void h2_arm_timer(conn_state_t *c) {
+    if (c->phase == CONN_PHASE_WRITING) return;
+    int64_t d = march_h2_conn_deadline(c->h2);
+    if (d <= 0) { c->timed_phase = PH_NONE; tw_unlink(c); return; }
+    conn_set_deadline(c, PH_H2, d);
+}
+
+/* Bytes the connection still holds outside the engine (TLS records). */
+static size_t h2_held_out(const conn_state_t *c) {
+    return c->tls && c->cout_len > c->cout_pos ? c->cout_len - c->cout_pos : 0;
+}
+
 /* Write what is queued, run what is ready, until neither moves; close a
  * connection the engine is finished with. */
 static void h2_pump(int evfd, conn_state_t *c) {
     for (;;) {
         int f = h2_flush(evfd, c);
-        if (f < 0) return;                         /* closed */
-        if (f == 0) return;                        /* h2_handle_write resumes */
-        if (march_h2_conn_done(c->h2)) { h2_linger(evfd, c); return; }
-        int s = h2_start_job(c);
-        if (s == 1) return;                        /* parked: h2_finish_job resumes */
-        if (s == 0) break;
+        if (f < 0) return;                         /* closed (or closing) */
+        if (f == 1 && march_h2_conn_done(c->h2)) { h2_linger(evfd, c); return; }
+        if (march_h2_conn_output_full(c->h2, h2_held_out(c))) break;
+        if (!h2_start_job(c)) break;
     }
-    /* Waiting on the client: idle with no stream open, else for the rest of
-     * a request (or a window update) to arrive. */
-    conn_set_phase(c, march_h2_conn_open_streams(c->h2) ? PH_BODY : PH_IDLE);
-    if (c->read_more) { c->read_more = 0; rearm_read(evfd, c); }
+    h2_arm_timer(c);
+    if (c->phase == CONN_PHASE_READING && c->read_more) { c->read_more = 0; rearm_read(evfd, c); }
+}
+
+/* A PH_H2 deadline passed: let the engine act on it. */
+static void h2_on_timer(int evfd, conn_state_t *c) {
+    if (c->h2_mode != 2 || !c->h2 || c->close_pending) { close_conn(evfd, c); return; }
+    if (march_h2_conn_tick(c->h2)) { close_conn(evfd, c); return; }   /* output stalled */
+    h2_pump(evfd, c);
 }
 
 static void h2_handle_read(int evfd, conn_state_t *c) {
+    if (c->close_pending) return;                  /* waiting on its jobs to close */
     if (c->h2_mode == 3) { h2_drain(evfd, c); return; }
     io_result_t r = march_recv_raw(c);
     if (r == IO_ERROR) { close_conn(evfd, c); return; }
@@ -1822,6 +1935,10 @@ static void h2_handle_read(int evfd, conn_state_t *c) {
     if (!c->h2) {
         march_h2_config_t cfg;
         march_h2_config_default(&cfg, march_http_max_request(), c->tls != NULL);
+        cfg.now_ms      = now_ms;
+        cfg.header_ms   = (int64_t)g_march_https.header_secs * 1000;
+        cfg.progress_ms = (int64_t)g_march_https.progress_secs * 1000;
+        cfg.idle_ms     = (int64_t)g_march_https.idle_secs * 1000;
         c->h2 = march_h2_conn_new(&cfg);
         if (!c->h2) { close_conn(evfd, c); return; }
     }
@@ -1835,6 +1952,7 @@ static void h2_handle_read(int evfd, conn_state_t *c) {
 }
 
 static void h2_handle_write(int evfd, conn_state_t *c) {
+    if (c->close_pending) return;
     if (c->h2_mode == 3) { h2_drain(evfd, c); return; }
     int s = h2_flush(evfd, c);
     if (s <= 0) return;
@@ -1848,26 +1966,23 @@ static void h2_handle_write(int evfd, conn_state_t *c) {
 /* A job that parked is done: answer its streams, then carry on. */
 static void h2_finish_job(int evfd, evloop_job_t *j) {
     conn_state_t *c = j->c;
-    c->busy = 0;
+    c->h2_jobs--;
     int stopping = j->ctx->stopping;
     if (c->close_pending) {
         h2_job_release(j);
         free(j);
-        close_conn(evfd, c);
+        if (c->h2_jobs == 0) close_conn(evfd, c);
         return;
     }
     h2_job_respond(c, j);
     free(j);
+    if (c->h2_mode == 3) return;                   /* lingering: the answers were dropped */
     if (stopping) {
         march_h2_conn_shutdown(c->h2, MARCH_H2_NO_ERROR);
-        if (h2_flush(evfd, c) >= 0) close_conn(evfd, c);
+        if (h2_flush(evfd, c) >= 0 && c->h2_jobs == 0) close_conn(evfd, c);
         return;
     }
-    if (c->read_pending || (c->tls && mts_has_input(c->tls))) {
-        c->read_pending = 0;
-        h2_handle_read(evfd, c);
-        return;
-    }
+    if (c->tls && mts_has_input(c->tls)) { h2_handle_read(evfd, c); return; }
     h2_pump(evfd, c);
 }
 

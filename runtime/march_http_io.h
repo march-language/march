@@ -170,6 +170,11 @@ struct conn_state {
     uint32_t      protos;
     int           h2_mode;
     struct march_h2_conn *h2;   /* freed by the event loop (close_conn) */
+    /* HTTP/2 jobs parked on green threads (the connection is never `busy`:
+     * it keeps reading and starting jobs).  A close while any is out only
+     * sets close_pending and stops the connection's events; the last job
+     * back closes it, since the jobs hold its Conns. */
+    int           h2_jobs;
 
     /* ── Free-list link ─────────────────────────────────────────────── */
     conn_state_t *next_free;

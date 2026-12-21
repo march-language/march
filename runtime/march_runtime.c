@@ -20103,9 +20103,14 @@ void *native_float_arr_filter_mask(void *arr, void *mask) {
  * write position; the logical index convention (0 = oldest) matches the March
  * API.  Occupancy is driven entirely by head/size, never by slot nullness. */
 typedef struct { int64_t cap; int64_t head; int64_t size; int64_t slots[]; } march_ring;
-_Static_assert(sizeof(march_ring) == 24,
-               "march_ring header must be 24 bytes: ring_buf_make's capacity guard in "
-               "lib/eval/eval_builtins.ml hard-codes cap > 2305843009213693948 = (2^64 - 1 - 24) / 8");
+/* RingBuf's fixed maximum capacity (elements); lib/eval/eval_builtins.ml and
+ * stdlib/ring_buf.march state the same number. */
+#define MARCH_RING_MAX_CAP 4294967296LL
+#if SIZE_MAX > 0xFFFFFFFFu
+_Static_assert(MARCH_RING_MAX_CAP <= (SIZE_MAX - sizeof(march_ring)) / 8,
+               "ring_buf_make's store size, sizeof(march_ring) + cap * 8, must fit in size_t "
+               "for every cap up to MARCH_RING_MAX_CAP");
+#endif
 
 static void march_ring_dtor(void *p) {
     march_ring *r = (march_ring *)p;
@@ -20132,13 +20137,21 @@ void *ring_buf_make(int64_t cap) {
                 (long long)cap);
         exit(1);
     }
-    /* The store is sizeof(march_ring) + cap * 8 bytes; refuse a cap whose size
-     * does not fit in size_t, or the product wraps and calloc hands back a tiny
-     * block that is then used as cap slots.  The interpreter's ring_buf_make
+    /* RingBuf's fixed maximum capacity, 2^32 elements, checked before any
+     * allocation: a larger cap fails the same way in every mode, whatever
+     * calloc would do (under overcommit it can succeed lazily for tens of GB).
+     * With a 64-bit size_t it also keeps sizeof(march_ring) + cap * 8 far
+     * inside size_t (static-asserted above).  The interpreter's ring_buf_make
      * (lib/eval/eval_builtins.ml) prints the same message for the same caps. */
+    if (cap > MARCH_RING_MAX_CAP) {
+        fprintf(stderr, "march: ring_buf_make: capacity %lld exceeds the maximum %lld\n",
+                (long long)cap, (long long)MARCH_RING_MAX_CAP);
+        exit(1);
+    }
+    /* A 32-bit size_t cannot hold every store up to the maximum: such a cap
+     * cannot be allocated, so it is out of memory rather than a wrapped size. */
     if ((uint64_t)cap > (SIZE_MAX - sizeof(march_ring)) / 8) {
-        fprintf(stderr, "march: ring_buf_make: capacity too large (allocation overflow), got %lld\n",
-                (long long)cap);
+        fprintf(stderr, "march: ring_buf_make: out of memory, capacity %lld\n", (long long)cap);
         exit(1);
     }
     march_ring *r = (march_ring *)calloc(1, sizeof(march_ring) + (size_t)cap * 8);

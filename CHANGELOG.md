@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
+  endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
+  creation, whether its binding is still visible, and whether it is an offer the topology
+  opened. `SessionNode.refused_by(node, role)` returns the holder behind the last
+  `AlreadyOffered(role)` on a node.
+
 - A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
   `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
   such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
@@ -46,6 +52,15 @@ git log is authoritative for exact commits.
   port when both are listed. Handlers are unchanged. Requests are validated (malformed
   ones are reset), and a handler that fails answers 500 on its own stream only. It passes
   the h2spec conformance suite over TLS and h2c. Event-loop server only.
+
+- **HTTP/2 connections run their requests side by side.** A handler that waits (a
+  database call, `sleep_ms`) holds up only its own stream: the connection keeps reading
+  and starts the other requests at once. Each connection holds at most
+  `max_request_bytes` of request bodies at a time and stops starting handlers while
+  4 MiB of output is queued. `idle_timeout` applies only while no stream is open, and a
+  client's PINGs no longer keep an idle connection open; a request body that stops
+  arriving resets its stream after `progress_timeout`, and output a client stops
+  reading closes the connection after the same time.
 
 - `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
   backends. A program that should have settled every call can check it ends at 0.
@@ -72,6 +87,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- On wasm32 (`--target wasm32-unknown-unknown`, `wasm32-wasi`), an `Int` outside
+  `[-2^30, 2^30)` no longer loses its high bits when it passes through a list, an
+  `Option`, a tuple, a generic field or a generic function: such an Int is boxed in the
+  32-bit slot, and reads back whole. `string_to_int` there returns `Some` for every Int in
+  range instead of `None` past 31 bits. Native targets are unchanged.
 - A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
   inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
   `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds
@@ -325,6 +345,21 @@ git log is authoritative for exact commits.
   than the entry is now also checked in the program the entry loads, and is not applied
   unasked if it would break that program; the fixes of all files are first tried there
   together, so two that need each other still land.
+
+- **`RingBuf.make` has a fixed maximum capacity of 2^32 (4294967296) elements.** A larger
+  capacity now stops with `ring_buf_make: capacity N exceeds the maximum 4294967296` before
+  anything is allocated, in the interpreter, compiled code, the REPL/JIT and the in-browser
+  interpreter alike. It used to depend on the allocator: a capacity past what memory holds
+  could fail with "out of memory" in one mode and succeed lazily in another under
+  overcommit, and capacities past 2^61 printed `capacity too large (allocation overflow)`.
+
+- **`Range.reverse` panics with the cause at an Int limit.** A non-empty ascending range
+  that starts at `int_min_value()`, a descending one that starts at `int_max_value()`, or one
+  whose step is `int_min_value()` has no reverse that is a range record (the reversed stop
+  would not fit in an Int). `Range.reverse` now says so in its panic message instead of
+  stopping with `attempt to subtract with overflow`. Ranges that start one or more steps off
+  the limit, such as `Range.new_step(int_min_value() + 1, 0, 3)`, used to overflow too and now
+  reverse. Interpreted and compiled agree.
 
 - **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
   `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
