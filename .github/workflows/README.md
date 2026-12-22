@@ -62,7 +62,11 @@ site's chrome under `docs/` (`_layouts/`, `_config.yml`, `Gemfile*`, `CNAME`,
 `pagefind/`, `.png`/`.webp` images), alone or with Markdown. The rest of `docs/`
 is read by `browser-repl` or `conformance` and is not ignored. Mix in any other
 file and it all runs. `doc-lint.yml` still runs on those changes, since its
-checks are the ones that read Markdown.
+checks are the ones that read Markdown. `main`'s branch rule requires
+`ci.yml`'s checks, which never report on such a change, so `doc-lint.yml`'s second job
+(`docs-only-checks`, `scripts/docs-only-checks.py`) posts them as passed after doc-lint
+succeeds, when every changed file is in that `paths-ignore` list. One other file and it
+posts nothing. It cannot do so on a pull request from a fork.
 
 **Draft pull requests run none of `ci.yml`.** Every job without a `needs` is
 guarded on `draft`, so a draft's run finishes in seconds with every job
