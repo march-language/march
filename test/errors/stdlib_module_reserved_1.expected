@@ -1,0 +1,13 @@
+exit: 1
+-- NAMING --------------------------- deps/app/list.march
+
+`deps/app/list.march` declares `mod List`, but the standard library's `List` (`stdlib/list.march`) cannot be replaced. [stdlib_module_reserved]
+
+1 | mod List do
+        ^^^^
+
+    the prelude, the standard library's own impls and generated code (`derive`, string interpolation) call this module by name, so a program cannot replace it
+    hint: rename your module
+    run `march --explain stdlib_module_reserved`
+
+

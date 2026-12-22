@@ -1,5 +1,14 @@
 -- types (0) --
--- fns (2) --
+-- fns (3) --
+## each
+fn each(n : Int, s : String, f : (Int) -> String) : Int =
+  f(n);
+let $p2 : String = let $t1 : Bool = >(n, 1) in
+case $t1 of
+  True() -> f(n)
+  _ -> s in
+string_length(s)
+
 ## run
 fn run(n : Int) : () =
   case n of

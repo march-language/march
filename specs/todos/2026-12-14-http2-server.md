@@ -56,7 +56,10 @@ step 9, the hardening.
 (`specs/progress/2026-12-21-http2-hardening.md`): every row of the security
 table is enforced and tested, by the engine's unit test and by attacks on a
 running server (`test/test_h2_floods.sh`); the libFuzzer target runs nightly.
-Still open before this closes: the `hpack-test-case` corpus, `reload_tls` with
-HTTP/2 connections open and a stop with parked HTTP/2 jobs as end-to-end tests,
-benchmark numbers from the Linux machine (`h2load`, and the write and HPACK
-tuning they direct), and a March-level setting for the output cap.
+
+**Progress, 2026-12-22:** `HttpServer.http_version(conn)`, and stopping and
+`reload_tls` with HTTP/2 connections open, are done and tested end to end
+(`specs/progress/2026-12-22-http2-stop-reload-http-version.md`).
+Still open before this closes: the `hpack-test-case` corpus, benchmark numbers
+from the Linux machine (`h2load`, and the write and HPACK tuning they direct),
+and a March-level setting for the output cap.

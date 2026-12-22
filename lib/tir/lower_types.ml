@@ -67,19 +67,35 @@ let is_handle_type_name (n : string) : bool = List.mem n handle_type_names
     program's `type Result = Won(Int) | Lost` and its `derive Show` are not
     taken for the builtin `Result(a, b)` and its `Show$Result` impl
     (specs/progress/2026-11-11-compiled-derive-on-user-type-named-like-prelude-type.md). *)
-let builtin_adt_names = [ "Option"; "Result"; "List" ]
+let builtin_adt_names = Collision_set.builtin_adt_names
 
 (** True iff the typecheck identity [id] is a user type shadowing a builtin
-    ADT: it is qualified and its short name is in [builtin_adt_names]. *)
-let shadows_builtin_adt (id : string) : bool =
-  let short = March_typecheck.Typecheck_nominal.short_of id in
-  short <> id && List.mem short builtin_adt_names
+    ADT, or a stdlib type whose layout the C runtime fixes (`Csv.CsvRow`):
+    see [Collision_set.shadows_builtin_adt]. *)
+let shadows_builtin_adt : string -> bool = Collision_set.shadows_builtin_adt
 
 (** The TIR name of the user type the name written or declared at [n] means,
     when that type shadows a builtin ADT ([shadows_builtin_adt]). *)
 let shadowing_tir_name (n : Ast.name) : string option =
   match March_typecheck.Typecheck_nominal.ref_identity n with
   | Some id when shadows_builtin_adt id -> Some id
+  | _ -> None
+
+(** The TIR name of a type the typechecker calls [name], which is not a user
+    type's qualified identity.  A bare `CsvRow` is the stdlib's: a user variant
+    of that name always has an identity, and a record is unfolded. *)
+let bare_tir_name (name : string) : string =
+  let bare = March_typecheck.Typecheck_nominal.bare name in
+  Option.value ~default:bare (Collision_set.declared_layout_type bare)
+
+(** Whether the type name written at [n] means the stdlib type of
+    [Collision_set.declared_layout_types] with its short name: written in the
+    stdlib, or by its qualified name. *)
+let written_declared_layout (n : Ast.name) : string option =
+  match Collision_set.declared_layout_type (Collision_set.short_name n.txt) with
+  | Some q when String.equal n.txt q
+             || (String.equal n.txt (Collision_set.short_name q)
+                 && March_typecheck.Typecheck_builtins.span_is_stdlib n.span) -> Some q
   | _ -> None
 
 (** The TIR name of a reply channel ([Actor.Reply(a)]): an opaque, counted
@@ -119,7 +135,8 @@ let rec lower_ty (t : Ast.ty) : Tir.ty =
      | _ -> lower_ty m)
   | Ast.TyCon (n, args) when shadowing_tir_name n <> None ->
     Tir.TCon (Option.get (shadowing_tir_name n), List.map lower_ty args)
-  | Ast.TyCon ({ txt = name; _ }, args)   ->
+  | Ast.TyCon (({ txt = name; _ } as n), args) ->
+    let name = Option.value ~default:name (written_declared_layout n) in
     Tir.TCon (name, List.map lower_ty args)
   | Ast.TyVar { txt = name; _ }          -> Tir.TVar name
   | Ast.TyArrow (a, b)                   -> Tir.TFn ([lower_ty a], lower_ty b)
@@ -168,7 +185,7 @@ let rec convert_ty (t : Typecheck.ty) : Tir.ty =
   | Typecheck.TCon (name, args)   ->
     (* A colliding variant's typecheck identity (`A.Note`) is the bare name
        to every backend (see [March_typecheck.Typecheck_nominal]). *)
-    Tir.TCon (March_typecheck.Typecheck_nominal.bare name, List.map convert_ty args)
+    Tir.TCon (bare_tir_name name, List.map convert_ty args)
   | Typecheck.TArrow _ as t ->
     let rec collect acc = function
       | Typecheck.TArrow (a, b) -> collect (convert_ty a :: acc) (Typecheck.repr b)

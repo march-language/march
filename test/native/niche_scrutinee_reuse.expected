@@ -1,0 +1,7 @@
+consumed = 3012, flat, keep1 keep2 keep3 keep4
+statement = 3012, flat, keep1 keep2 keep3 keep4
+ignored = 3012, flat, keep1 keep2 keep3 keep4
+kept = 800, flat, keep1 keep2 keep3 keep4
+string payload = 800, flat, keep1 keep2 keep3 keep4
+int payload = 1412, flat, keep1 keep2 keep3 keep4
+borrowed = 3824, flat, keep1 keep2 keep3 keep4

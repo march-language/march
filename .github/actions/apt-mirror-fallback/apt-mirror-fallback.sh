@@ -30,6 +30,14 @@
 #     takes the fallback path only if that TIMES OUT (curl exit 28): any other
 #     failure of the probe itself changes nothing.
 #
+# A mirror can also pass the probe and slow down afterwards (2026-12-22: ~20
+# kB/s, a whole 30-minute setup budget). So the packages the job is about to
+# install, named in APT_PREFETCH, are downloaded here first, under a time limit
+# (APT_PREFETCH_SECONDS, default 180; a healthy mirror takes well under a
+# minute). Running out of time counts as a slow mirror. Nothing is installed:
+# the job's own `apt-get install` finds the files in apt's cache. Any other
+# prefetch failure changes nothing.
+#
 # APT_MIRROR_FALLBACK_FORCE=1 takes the fallback path even when the default
 # mirror is fine (for testing the fallback itself). APT_MIRROR_PROBE_SECONDS
 # (default 15) is the probe's time limit.
@@ -102,13 +110,39 @@ trickles() {
   [ $? -eq 28 ]
 }
 
+# Download APT_PREFETCH's packages into apt's cache. Returns 1 only when the
+# time limit ran out.
+prefetch() {
+  local rc attempt limit=${APT_PREFETCH_SECONDS:-180} pkgs
+  read -r -a pkgs <<< "${APT_PREFETCH:-}"
+  [ "${#pkgs[@]}" -gt 0 ] || return 0
+  for attempt in 1 2; do
+    sudo timeout -k 10 "$limit" apt-get install -y --download-only "${pkgs[@]}"
+    rc=$?
+    case $rc in
+      0) return 0 ;;
+      124 | 137) return 1 ;;
+    esac
+    # The image's package lists may name versions the mirror has replaced.
+    [ "$attempt" = 1 ] || break
+    sudo timeout -k 10 "$limit" apt-get update
+    case $? in 124 | 137) return 1 ;; esac
+  done
+  echo "could not download the packages ahead of time (apt-get exit $rc); the install step will try again."
+  return 0
+}
+
 why="does not resolve"
 if [ "${APT_MIRROR_FALLBACK_FORCE:-0}" != 1 ] && resolves "$probe"; then
   if ! trickles; then
-    echo "apt mirror $probe resolves and answers; leaving apt as it is."
-    exit 0
+    if prefetch; then
+      echo "apt mirror $probe resolves and answers; leaving apt as it is."
+      exit 0
+    fi
+    why="is too slow (the job's packages took over ${APT_PREFETCH_SECONDS:-180} s to download)"
+  else
+    why="is too slow (a ~1.5 MB index took over ${APT_MIRROR_PROBE_SECONDS:-15} s)"
   fi
-  why="is too slow (a ~1.5 MB index took over ${APT_MIRROR_PROBE_SECONDS:-15} s)"
   echo "apt mirror $probe $why; trying the fallback mirrors."
 fi
 
@@ -151,10 +185,12 @@ for m in "${mirrors[@]}"; do
   curl -fsS -m 20 -o /dev/null "${m}dists/noble/InRelease" || continue
   point_apt_at "$m"
   if sudo timeout -k 10 240 "${refresh[@]}"; then
-    echo "::warning::apt is using the fallback mirror $m for this job (default mirror $probe $why)."
-    exit 0
+    if prefetch; then
+      echo "::warning::apt is using the fallback mirror $m for this job (default mirror $probe $why)."
+      exit 0
+    fi
   fi
-  echo "fallback mirror $m did not finish a package-list refresh; trying the next."
+  echo "fallback mirror $m did not finish a package-list refresh or the package downloads in time; trying the next."
 done
 
 [ -f "$backup/mirrors" ] && sudo cp "$backup/mirrors" "$mirror_file"

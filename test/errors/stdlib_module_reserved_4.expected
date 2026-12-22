@@ -1,0 +1,23 @@
+exit: 1
+-- WARNING: NAMING ------------------- deps/app/set.march
+
+`deps/app/set.march` declares `mod Set`, so `Set` is this module in the whole program and not the standard library's (`stdlib/set.march`). [stdlib_module_replaced]
+
+1 | mod Set do
+        ^^^
+
+    hint: rename the module to keep both
+    run `march --explain stdlib_module_replaced`
+
+
+-- NAMING ---------------------------- deps/app/set.march
+
+`deps/app/set.march` declares `mod Set`, which cannot take the place of the standard library's (`stdlib/set.march`) in this program: its `contains` does not have the type the standard library's `Enum.uniq_ord` calls it with. [stdlib_module_reserved]
+
+1 | mod Set do
+        ^^^
+
+    hint: rename your module; the standard library's then stays
+    run `march --explain stdlib_module_reserved`
+
+

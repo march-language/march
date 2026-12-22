@@ -6179,6 +6179,15 @@
                 {
                   "type": "STRING",
                   "value": "!"
+                },
+                {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_prefix_not"
+                  },
+                  "named": false,
+                  "value": "not"
                 }
               ]
             }
@@ -7887,6 +7896,10 @@
     {
       "type": "SYMBOL",
       "name": "_string_content"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_prefix_not"
     }
   ],
   "inline": [],

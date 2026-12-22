@@ -7,5 +7,7 @@ List(Int) == = 0, flat: true
 boxed ADT == = 1, flat: true
 erased == = 1, flat: true
 One(s) -> string_length(s) = 38894, flat: true
+to_string(Atom) = 228540, flat: true
+atom intact after the loop: keep("77")
 typed_array_get == = 10000, balanced: true
 element intact after the loop: 20202 (churn 4)

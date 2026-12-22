@@ -56,16 +56,15 @@ let module_name_to_filename name =
       from [Toolchain.find_stdlib_dir] (bin/) and the LSP's own finder;
       where only those find it, this silently falls back to the list and
       `use Yaml.*` is "not found" again.
-    - Names for which no user module is ever looked for ([user_provides] in
-      [resolve_imports] is false for them): an import of one of these names
-      never consulted the user's files, so a `math.march` declaring
-      `mod Math` beside the program, or a stray `mod List` anywhere under
-      its directory (test/native/entry_module_named_list.march under test/),
-      leaves `use Math` / `use List.*` on the stdlib exactly as before.  For
-      every other stdlib name the old code ran [find_file]'s full search,
-      and [user_provides] keeps doing so.  Whether a conventional
-      `math.march` should win is open:
-      specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md. *)
+    - Names whose user module is looked for only at its conventional path
+      ([user_provides] in [resolve_imports]): `use Config` takes the user's
+      `config.march` when a search directory holds one that declares
+      `mod Config`, and says so ([stdlib_module_replaced]).  The tree is never
+      scanned for them, as it is for the other stdlib names: a stray
+      `mod List` in some other file under the source directory
+      (test/native/entry_module_named_list.march under test/) must not
+      replace `List` for every program there
+      (specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md). *)
 let legacy_stdlib_module_names =
   [ "List"; "Map"; "Set"; "Array"; "Queue"; "String"; "Option"; "Result"
   ; "Math"; "Enum"; "BigInt"; "Decimal"; "DateTime"; "Duration"; "Bytes"; "Json"
@@ -77,6 +76,16 @@ let legacy_stdlib_module_names =
   ; "Config"; "Crypto"; "Env"; "Channel"; "PubSub"
   ; "ChannelServer"; "ChannelSocket"; "Presence"; "Tls"; "Uuid"
   ; "Tuple"; "Char"; "OrderedMap"; "SortedSet"; "Range" ]
+
+(** Stdlib modules no user module may replace: the prelude, the stdlib's own
+    impls and the code the compiler generates (`derive`, string interpolation,
+    endpoints) call them by name.  A user module of that name used to take the
+    stdlib's place on MARCH_LIB_PATH, and the program then failed inside code
+    the user never wrote ("`List(Int)` does not implement interface `Eq`").
+    Now it is refused ([stdlib_module_reserved]) and the stdlib's stays.  The
+    entry file's own `mod List` is not affected: its declarations are the
+    program's top level and never replace a module. *)
+let reserved_stdlib_modules = [ "List"; "Map"; "Option"; "Result"; "String" ]
 
 (* Memo of [is_stdlib_module], keyed by (stdlib dir, name): the answer reads
    the stdlib file, and the stdlib does not change under a running process. *)
@@ -617,6 +626,8 @@ let dep_module_conflict_tag = "<dep_module_conflict>"
 let dep_root_nested_prefix = "<dep_module_conflict:nested:"
 
 (* The manifest position a nested-root tag carries. *)
+let stdlib_module_reserved_tag = "<stdlib_module_reserved>"
+
 let nested_tag_at tag =
   let p = String.length dep_root_nested_prefix in
   if String.length tag > p && String.sub tag 0 p = dep_root_nested_prefix then
@@ -627,6 +638,7 @@ let nested_tag_at tag =
 let error_code ((tag, _, _) : string * March_ast.Ast.span * string) : string =
   if tag = dep_module_conflict_tag || nested_tag_at tag <> None then
     March_errors.Code.dep_module_conflict
+  else if tag = stdlib_module_reserved_tag then March_errors.Code.stdlib_module_reserved
   else March_errors.Code.import_unresolved
 
 (** The module a [resolve_imports] error says it could not find, if that is
@@ -647,6 +659,10 @@ let diagnostic_of_error ((tag, span, msg) as e) : March_errors.Errors.diagnostic
          with two definitions on different sides the build would keep one and \
          silently drop the other";
         "hint: rename one of the modules, or remove the copy that should not be built" ]
+    else if tag = stdlib_module_reserved_tag then
+      [ "the prelude, the standard library's own impls and generated code (`derive`, string \
+         interpolation) call this module by name, so a program cannot replace it";
+        "hint: rename your module" ]
     else match nested_tag_at tag with
       | Some at ->
         [ "granted at " ^ at;
@@ -669,6 +685,67 @@ let path_within ~root p =
   || (let pre = if root = "/" then "/" else root ^ "/" in
       String.length p > String.length pre
       && String.sub p 0 (String.length pre) = pre)
+
+(** The stdlib directory this process uses, canonical. *)
+let stdlib_root () = Option.map realpath_or (March_modules.Module_registry.find_stdlib_dir ())
+
+(** A stdlib file as `stdlib/<path>`, so a message does not depend on where
+    the compiler is installed; any other path unchanged. *)
+let stdlib_display p =
+  let real = realpath_or p in
+  match stdlib_root () with
+  | Some r when path_within ~root:r real && real <> r ->
+    "stdlib/" ^ String.sub real (String.length r + 1) (String.length real - String.length r - 1)
+  | _ -> p
+
+(** Whether [p] is a user file: not the stdlib's, nor a file of another copy of
+    it (an installed one).  An entry compiled from within stdlib/ must not load
+    a stdlib file as user code. *)
+let is_user_file p =
+  (match stdlib_root () with
+   | Some r -> not (path_within ~root:r (realpath_or p))
+   | None -> true)
+  && not (List.for_all (fun f -> Sys.file_exists (Filename.concat (Filename.dirname p) f))
+            [ "prelude.march"; "authority.march"; "list.march" ])
+
+type stdlib_replacement =
+  | Unrelated  (** no stdlib module has the name, or the file is a stdlib one *)
+  | Replaces of March_errors.Errors.diagnostic
+  (** the user module takes the stdlib's place; the warning to show *)
+  | Reserved of (string * March_ast.Ast.span * string)
+  (** refused ([reserved_stdlib_modules]); a [resolve_imports] error *)
+
+(** What loading the user module [name] from [file] does to the stdlib. *)
+let stdlib_replacement (name : March_ast.Ast.name) (file : string) : stdlib_replacement =
+  let mn = name.March_ast.Ast.txt in
+  match March_modules.Module_registry.find_stdlib_file mn with
+  | Some std when is_user_file file ->
+    let std = stdlib_display std in
+    if List.mem mn reserved_stdlib_modules then
+      Reserved
+        (stdlib_module_reserved_tag, name.March_ast.Ast.span,
+         Printf.sprintf
+           "`%s` declares `mod %s`, but the standard library's `%s` (`%s`) cannot be replaced."
+           file mn mn std)
+    else
+      Replaces
+        (March_errors.Errors.make ~severity:March_errors.Errors.Warning
+           ~code:March_errors.Code.stdlib_module_replaced
+           ~notes:[ "hint: rename the module to keep both" ]
+           ~span:name.March_ast.Ast.span
+           (Printf.sprintf
+              "`%s` declares `mod %s`, so `%s` is this module in the whole program and not \
+               the standard library's (`%s`)." file mn mn std))
+  | _ -> Unrelated
+
+(** [stdlib_decls] without the modules that [decls], a program's loaded user
+    modules, replace. *)
+let drop_replaced_stdlib ~(decls : March_ast.Ast.decl list) (stdlib_decls : March_ast.Ast.decl list) =
+  let names = List.filter_map (function
+      | March_ast.Ast.DMod (n, _, _, _) -> Some n.March_ast.Ast.txt | _ -> None) decls in
+  List.filter (function
+      | March_ast.Ast.DMod (n, _, _, _) -> not (List.mem n.March_ast.Ast.txt names)
+      | _ -> true) stdlib_decls
 
 (** Resolve cross-file imports and auto-discover project library files.
 
@@ -693,11 +770,15 @@ let path_within ~root p =
     describes. Type errors in a kept module were already fatal; this closes
     the parse-error half.
 
+    [on_warning] gets a [stdlib_module_replaced] warning for every loaded user
+    module that takes a stdlib module's place (a caller drops the stdlib copy).
+
     Returns (errors, extra_dmods_to_prepend, user_files) where [user_files]
     is every file loaded as user code (entry + imports + discovered libs) —
     callers use it to decide which typecheck diagnostics are fatal. *)
 let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     ?(strict_parse = false) ?session
+    ~(on_warning : March_errors.Errors.diagnostic -> unit)
     ~source_file (m : March_ast.Ast.module_) =
   (* Without a session (or with the cache off) the memos live for this call
      only, as they always did. *)
@@ -743,8 +824,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      a nested grant's package and elsewhere is the same conflict. *)
   let edges = March_caps.Dep_grants.edges () in
   let grants_on = grants <> [] || edges <> [] in
-  let stdlib_root =
-    lazy (Option.map realpath_or (March_modules.Module_registry.find_stdlib_dir ())) in
+  let stdlib_root = lazy (stdlib_root ()) in
   let side_of file =
     let real = realpath_or file in
     match Lazy.force stdlib_root with
@@ -766,15 +846,6 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
             in
             Side_pkg (Option.value ~default:r name)))
   in
-  (* A stdlib file as `stdlib/<path>`, so a message does not depend on where
-     the compiler is installed. *)
-  let stdlib_display p =
-    let real = realpath_or p in
-    match Lazy.force stdlib_root with
-    | Some r when path_within ~root:r real && real <> r ->
-      "stdlib/" ^ String.sub real (String.length r + 1) (String.length real - String.length r - 1)
-    | _ -> p
-  in
   let claims : (string, string * side) Hashtbl.t = Hashtbl.create 16 in
   let claim (name : March_ast.Ast.name) file =
     if grants_on then begin
@@ -794,6 +865,14 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                         and in `%s` (%s)."
                        mn f0 (describe_side s0) file (describe_side side)) :: !errors
     end
+  in
+  let may_replace_stdlib name file =
+    (* Under grants the stdlib is a side of its own: [claim] refuses. *)
+    if grants_on then true
+    else match stdlib_replacement name file with
+    | Unrelated -> true
+    | Replaces d -> on_warning d; true
+    | Reserved e -> errors := e :: !errors; false
   in
   (* Pre-mark the entry file so auto-discovery never re-loads it.
      Canonicalise the path so that relative and absolute references to the
@@ -905,10 +984,14 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      that genuinely is not there. *)
   let find_file_uncached mod_name =
     let fname = module_name_to_filename mod_name in
+    (* For a stdlib name, only a file that declares the module is the user's
+       ([user_provides]); for any other, a file that does not is reported. *)
+    let stdlib_name = is_stdlib_module mod_name in
     match
       List.find_map (fun dir ->
           let p = Filename.concat dir fname in
-          if Sys.file_exists p then Some p else None
+          if Sys.file_exists p && (not stdlib_name || file_declares p mod_name)
+          then Some p else None
         ) search_path
     with
     | Some p -> Some p
@@ -935,27 +1018,22 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      shares a newly recognised stdlib module's name (`Parser`, `Node`,
      `Task`, …) loads from the user's file wherever it was found before; it
      never silently binds to the stdlib module instead.
-     Always false for [legacy_stdlib_module_names] (see there): an import of
-     one of those never consulted the user's files, and still does not. *)
+     For [legacy_stdlib_module_names] (see there) only the conventional path
+     counts. *)
   let user_provides_memo = session.s_user_provides in
   let user_provides mod_name =
     let mod_name_key = (search_path_id, mod_name) in
     match Hashtbl.find_opt user_provides_memo mod_name_key with
     | Some b -> b
     | None ->
-    let user_declares p =
-      (match Lazy.force stdlib_root with
-       | Some r -> not (path_within ~root:r (realpath_or p))
-       | None -> true)
-      && file_declares p mod_name
-    in
+    let user_declares p = is_user_file p && file_declares p mod_name in
     let fname = module_name_to_filename mod_name in
     let b =
-      (not (List.mem mod_name legacy_stdlib_module_names))
-      && (List.exists (fun dir ->
-              let p = Filename.concat dir fname in
-              Sys.file_exists p && user_declares p) search_path
-          || List.exists (fun dir -> List.exists user_declares (lib_files dir))
+      List.exists (fun dir ->
+          let p = Filename.concat dir fname in
+          Sys.file_exists p && user_declares p) search_path
+      || (not (List.mem mod_name legacy_stdlib_module_names)
+          && List.exists (fun dir -> List.exists user_declares (lib_files dir))
                search_path)
     in
     Hashtbl.replace user_provides_memo mod_name_key b;
@@ -1011,6 +1089,8 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                   :: !loaded_srcs;
                 errors := (mod_name, from_span,
                            Printf.sprintf "%s:%d: %s" file_path line msg) :: !errors; []
+              | P_ok d when not (may_replace_stdlib d.d_ast.March_ast.Ast.mod_name file_path) ->
+                []
               | P_ok d ->
                 let ast = d.d_ast in
                 claim ast.March_ast.Ast.mod_name file_path;
@@ -1284,6 +1364,11 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
       List.concat_map (fun (_dir_idx, canon_fp, orig_path, ast, d) ->
           if Hashtbl.mem loaded_paths canon_fp then []
           else if not (keep ast d) then []
+          else if not (may_replace_stdlib ast.March_ast.Ast.mod_name orig_path) then begin
+            Hashtbl.add loaded_paths canon_fp ();
+            note_user_file orig_path canon_fp;
+            []
+          end
           else begin
             Hashtbl.add loaded_paths canon_fp ();
             note_user_file orig_path canon_fp;

@@ -1,0 +1,12 @@
+/x -> 200 A got GET /x HTTP/1.1 auth=secret cookie=c=1 host=own
+/x?y=1 -> 200 A got GET /x?y=1 HTTP/1.1 auth=secret cookie=c=1 host=own
+/x#top -> 200 A got GET /x HTTP/1.1 auth=secret cookie=c=1 host=own
+c -> 200 A got GET /a/c HTTP/1.1 auth=secret cookie=c=1 host=own
+//B/x -> 200 B got GET /x HTTP/1.1 auth=none cookie=none host=own
+http://B/x?y=1 -> 200 B got GET /x?y=1 HTTP/1.1 auth=none cookie=none host=own
+?page=2 -> Err TooManyRedirects(3)
+ftp://B/x -> Err HttpTransportError(Refused("redirect refused: not an http or https URL: ftp://h/x"))
+(empty) -> 302 
+/x with a Host -> 200 A got GET /x HTTP/1.1 auth=secret cookie=c=1 host=v.test
+//B/x with a Host -> 200 B got GET /x HTTP/1.1 auth=none cookie=none host=own
+/x with two -> 200 A got GET /x HTTP/1.1 auth=secret cookie=c=1 host=w.test
