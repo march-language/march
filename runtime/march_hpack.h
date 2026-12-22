@@ -56,6 +56,7 @@ typedef struct {
     uint8_t  *data;       /* name bytes then value bytes, one allocation */
     uint32_t  name_len;
     uint32_t  value_len;
+    uint32_t  name_tag;   /* a cheap digest of the name, for the encoder's search */
 } march_hpack_entry_t;
 
 typedef struct {
