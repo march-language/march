@@ -26,9 +26,8 @@ before the next module asks. So a memo keyed on a table generation saves nothing
 other option, an incremental solve, was taken, in demand-driven form. In both runs every solve was
 also wasted: the import's used-name set was empty, so no name was ever looked up.
 
-forgepm could not be measured here: its registry dependencies come from forgepm.org, which this
-session's network policy blocks (`forge deps` fails in `getaddrinfo`; curl through the proxy gets
-403). The git dependencies cloned fine.
+forgepm was measured after the merge, once the session was allowed to reach forgepm.org: see
+"forgepm" under Timings.
 
 ## What changed
 
@@ -79,8 +78,50 @@ Red checks, in a scratch worktree:
 
 ## Timings
 
-In-repo only (forgepm unreachable, see above). Every in-repo input makes 12 to 13 closure requests
-per run, all from the stdlib's own modules, and no lookups, so the saving is those solves.
+### forgepm
+
+The corpus E1 measured. The two invocations `forge build` makes, captured with an argv shim and run
+as recorded (same `MARCH_LIB_PATH` and `MARCH_DEP_GRANTS`):
+
+```
+march check <116 app files>
+march --compile -o <out> --hot-reload Forgepm --signing-pubkey <key> --ffi-c native/oidc_rs256.c lib/forgepm.march
+```
+
+- old = `ab380662` (main as merged into this branch), new = `3c6856c6` (the PR head); `git diff`
+  between them is exactly this change.
+- Each iteration changes one string literal in `lib/forgepm/web/pages.march`, so no cache can
+  answer (E1's method).
+- Old and new alternate which runs first; 5 iterations; warm private `HOME`; 4-core container.
+- z3 4.16.0 came from the `z3-solver` wheel; the dependencies' `cap verified` modules need it.
+- Every run exited 0.
+
+Wall time; CPU time matched within 0.1 s:
+
+| command | old (5 runs) | new (5 runs) | median old → new |
+|---|---|---|---|
+| `march check` | 33.9–36.5 s | 20.0–22.2 s | 35.3 → 21.8 s (−13.5 s, −38%) |
+| `march --compile` | 53.5–54.3 s | 40.0–43.4 s | 53.7 → 42.7 s (−11.0 s, −20%) |
+
+E1 expected 33% of the check's CPU and 27% of the compile's.
+
+On forgepm, the check's diagnostic output is identical old vs new. Under `MARCH_CAP_MEMO_VERIFY=1`:
+
+| run | views | lookups | fallbacks to the full solve |
+|---|---|---|---|
+| check | 96 (E1 counted 96 solves) | 2692 | 0 |
+| compile | 88 (E1: 87) | 2612 | 0 |
+
+No lookup disagreed with the full solve.
+
+At main `874e6958` (and its parent `53ece764`) forgepm no longer typechecks, with old and new
+binaries alike: `lib/forgepm/http/client.march:249`, `:255` and `:261`, "expected `String` but got
+`Option(String)`". A change on main after `ab380662` causes it, not this one.
+
+### In-repo
+
+Every in-repo input makes 12 to 13 closure requests per run, all from the stdlib's own modules,
+and no lookups, so the saving is those solves.
 
 CPU spent on closures, one process, measured with `Sys.time` in a scratch build that also ran the
 old full solve on every request (3 runs of the check, 1 of the arena check):
@@ -101,9 +142,7 @@ tree, private warm HOME, 4-core shared container. Medians:
 | `march --compile --opt 0` of http_arena, unique trailing comment per run (wall) | 6 | 2.63 s | 2.92 s |
 
 The whole-process differences are inside this machine's run-to-run noise (spread up to 1 s); the
-saving here is about 0.25 to 0.3 s of CPU per run. On forgepm E1 measured 96 solves of about
-0.11 s each in the check; with this change each becomes a snapshot copy plus the walk of what the
-module actually uses. That number still has to be measured where forgepm builds (M1).
+saving here is about 0.25 to 0.3 s of CPU per run.
 
 ## Risks
 
