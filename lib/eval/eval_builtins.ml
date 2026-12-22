@@ -3895,8 +3895,8 @@ let base_env : env =
              Buffer.add_char buf ' ';
              Buffer.add_string buf path;
              (match query with
-              | Some q when q <> "" -> Buffer.add_char buf '?'; Buffer.add_string buf q
-              | _ -> ());
+              | Some q -> Buffer.add_char buf '?'; Buffer.add_string buf q
+              | None -> ());
              Buffer.add_string buf " HTTP/1.1\r\n";
              Buffer.add_string buf "Host: ";
              Buffer.add_string buf host;

@@ -171,7 +171,10 @@ end
 
 pfn path_or_root(path, query) do
   let p = if String.byte_size(path) == 0 do "/" else path end
-  if String.byte_size(query) > 0 do p ++ "?" ++ query else p end
+  match query do
+  Some(q) -> p ++ "?" ++ q
+  None    -> p
+  end
 end
 
 fn request(method, url, headers, body) do

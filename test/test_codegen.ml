@@ -11451,6 +11451,8 @@ let http_inject_src = {|mod HttpInject do
     let accept = Cons(Header("Accept", "text/plain"), Nil)
     report("plain", http_serialize_request("GET", "example.com", "/a%20b/c%2Fd", Some("x=1&y=%2F&z=a+b"), accept, ""))
     report("body", http_serialize_request("POST", "example.com", "/api", None, accept, "hello"))
+    report("emptyq", http_serialize_request("GET", "h", "/p", Some(""), Nil, ""))
+    report("noq", http_serialize_request("GET", "h", "/p", None, Nil, ""))
     report("path", http_serialize_request("GET", "h", "/x HTTP/1.1\r\nHost: h\r\n\r\nDELETE /admin", None, Nil, ""))
     report("space", http_serialize_request("GET", "h", "/a b", None, Nil, ""))
     report("pct", http_serialize_request("GET", "h", "/100%", None, Nil, ""))
@@ -11486,6 +11488,9 @@ let test_http_serialize_injection_parity () =
       (contains "plain OK[GET /a%20b/c%2Fd?x=1&y=%2F&z=a+b HTTP/1.1\r\nHost: example.com\r\nAccept: text/plain\r\n\r\n]" out);
     Alcotest.(check bool) "body + Content-Length" true
       (contains "Accept: text/plain\r\nContent-Length: 5\r\n\r\nhello]" out);
+    (* An empty query is sent as written; an absent one adds nothing. *)
+    expect_line out "emptyq" "OK[GET /p? HTTP/1.1";
+    expect_line out "noq" "OK[GET /p HTTP/1.1";
     expect_line out "path" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "space" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "pct" "ERR http request rejected: path has a malformed %-escape at offset 4";

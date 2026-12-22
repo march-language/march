@@ -225,13 +225,21 @@ mod TestFuzzText do
         end, cfg(5))
     end
 
-    test "Uri.parse reads to_string back to the same value" do
-      -- "////" gave the path "//", printed without the empty authority's "//".
-      let part = Gen.element(["/", "/", ":", "a", "80", "?", "#", "[", "]", "@", ".", "..", "://", "h://", "%2F"])
-      let start = Gen.element(["", "/", "//", "///", "////", "//:80", "h://", "h:////"])
-      Check.all_with(Gen.tuple2(start, Gen.list(part)), fn p ->
-        let u = match p do (s, xs) -> Uri.parse(s ++ String.join(xs, "")) end
-        inspect(Uri.parse(Uri.to_string(u))) == inspect(u), cfg(10))
+    test "Uri.to_string and Uri.parse undo each other" do
+      -- "////" gave the path "//", printed without the empty authority's "//",
+      -- and an empty "?" or "#" was dropped. Nothing is normalised here: no
+      -- port has a leading zero, and "//" is always followed by an authority
+      -- or a path that needs it.
+      let part = Gen.element(["/", "/", ":", "a", "?", "#", "?#", "[", "]", "@", ".", "..", "://", "h://", "%2F"])
+      let start = Gen.element(["?", "a", "/a", "//h", "////", "//:80", "//:80/", "h://", "h:////", "h://h:80"])
+      let stop = Gen.element(["", "", "?", "#", "?#"])
+      Check.all_with(Gen.tuple3(start, Gen.list(part), stop), fn p ->
+        match p do
+        (a, xs, z) ->
+          let s = a ++ String.join(xs, "") ++ z
+          let u = Uri.parse(s)
+          Uri.to_string(u) == s && inspect(Uri.parse(Uri.to_string(u))) == inspect(u)
+        end, cfg(10))
     end
   end
 

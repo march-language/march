@@ -8540,7 +8540,7 @@ let test_uri_parse_query () =
     end
   end|} in
   Alcotest.(check string) "raw query" "q=foo&page=2"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_parse_fragment () =
   let env = eval_with_uri {|mod Test do
@@ -8550,7 +8550,7 @@ let test_uri_parse_fragment () =
     end
   end|} in
   Alcotest.(check string) "fragment" "section-1"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_to_string () =
   let env = eval_with_uri {|mod Test do

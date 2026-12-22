@@ -100,6 +100,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A request for `http://h/p?` sends `/p?`.** The `?` was dropped from the request line when
+  nothing followed it.
+- **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave
+  `file://x`, which makes `x` the host; it is now `file:///x`.
+
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
@@ -387,6 +392,27 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **Breaking: the query and fragment of a `URI` are `Option(String)`.** `None` means there is no
+  `?` or `#`, and `Some("")` one with nothing after it, so `http://h/p?` and `http://h/p` are
+  different values and both print as they were parsed. `Uri.query` and `Uri.fragment` return the
+  `Option`, like `Uri.port` and `Http.query`. Before:
+
+  ```march
+  let u = URI("https", "h", None, "/search", "q=1", "")
+  let pairs = Uri.decode_query(Uri.query(u))
+  ```
+
+  After:
+
+  ```march
+  let u = URI("https", "h", None, "/search", Some("q=1"), None)
+  let pairs = Uri.decode_query(Option.unwrap_or(Uri.query(u), ""))
+  ```
+
+  Old code is a type error at each place, except where `Uri.query(u)` is interpolated into a
+  string: that now prints `Some(...)`. In `Uri.merge`, a reference `?` now clears the base's
+  query, as RFC 3986 says.
 
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,

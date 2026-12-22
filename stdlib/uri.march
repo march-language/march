@@ -6,8 +6,9 @@
 --     host     -- e.g. "example.com"
 --     port     -- Some(443) or None
 --     path     -- e.g. "/api/users" (includes leading /)
---     query    -- raw query string e.g. "q=hello&page=2"
---     fragment -- fragment identifier e.g. "section-1"
+--     query    -- raw query string e.g. Some("q=hello&page=2"); Some("") for
+--                 a `?` with nothing after it, None when there is no `?`
+--     fragment -- fragment identifier e.g. Some("section-1"), like the query
 --
 -- Percent-encoding follows RFC 3986: unreserved chars (A-Z a-z 0-9 - _ . ~)
 -- are left as-is; all other bytes are encoded as %XX (uppercase hex).
@@ -36,7 +37,7 @@
 
 mod Uri do
 
-  type URI = URI(String, String, Option(Int), String, String, String)
+  type URI = URI(String, String, Option(Int), String, Option(String), Option(String))
 
   -- ── Private helpers ───────────────────────────────────────────────────────
 
@@ -149,6 +150,16 @@ mod Uri do
     end
   end
 
+  -- Does a URI with these parts have an authority? One after a scheme may be
+  -- empty (`file:///x`); without a scheme it shows only by its content.
+  pfn has_authority(scheme, host, port) do
+    let has_port = match port do
+      Some(_) -> true
+      None -> false
+      end
+    not (string_is_empty(scheme)) || not (string_is_empty(host)) || has_port
+  end
+
   -- RFC 3986 §5.2.2 reference resolution, shared by `merge` and
   -- `merge_strict`: (target URI, escaped). `escaped` is remove_dot_segments'
   -- flag for the target path.
@@ -159,18 +170,21 @@ mod Uri do
         -- Absolute reference: everything from the relative
         let (p, esc) = remove_dot_segments(rpath)
         (URI(rs, rh, rp, p, rq, rf), esc)
-      else if not (string_is_empty(rh)) do
+      else if has_authority(rs, rh, rp) do
         -- Network-path reference: base scheme, the rest from the relative
         let (p, esc) = remove_dot_segments(rpath)
         (URI(bs, rh, rp, p, rq, rf), esc)
       else if string_is_empty(rpath) do
         -- Same-document / query-only reference: base path, and the base
-        -- query unless the relative has one
-        let q = if string_is_empty(rq) do bq else rq end
+        -- query unless the relative has one, even an empty one
+        let q = match rq do
+          Some(_) -> rq
+          None -> bq
+          end
         (URI(bs, bh, bp, bpath, q, rf), false)
       else do
         let target = if string_starts_with(rpath, "/") do rpath
-                     else merge_paths(not (string_is_empty(bh)), bpath, rpath) end
+                     else merge_paths(has_authority(bs, bh, bp), bpath, rpath) end
         let (p, esc) = remove_dot_segments(target)
         (URI(bs, bh, bp, p, rq, rf), esc)
       end end end end
@@ -183,11 +197,17 @@ mod Uri do
   Parse a URI string into its components, per RFC 3986 §3 / §4.2.
 
       march> Uri.parse("https://example.com:8080/api/users?q=hello#top")
-      URI("https", "example.com", Some(8080), "/api/users", "q=hello", "top")
+      URI("https", "example.com", Some(8080), "/api/users", Some("q=hello"), Some("top"))
       march> Uri.parse("http://localhost/path")
-      URI("http", "localhost", None, "/path", "", "")
+      URI("http", "localhost", None, "/path", None, None)
       march> Uri.parse("/relative/path?foo=bar")
-      URI("", "", None, "/relative/path", "foo=bar", "")
+      URI("", "", None, "/relative/path", Some("foo=bar"), None)
+
+  The query and the fragment are `None` when absent. A `?` or `#` with
+  nothing after it is present and empty, which RFC 3986 tells apart:
+
+      march> Uri.parse("http://h/p?")
+      URI("http", "h", None, "/p", Some(""), None)
 
   Relative references (no scheme) are supported.  Only `//` introduces an
   authority: a network-path reference (`//host/path`) has a host and
@@ -196,13 +216,13 @@ mod Uri do
   and the whole string before any `?` or `#` is the path:
 
       march> Uri.parse("../d")
-      URI("", "", None, "../d", "", "")
+      URI("", "", None, "../d", None, None)
       march> Uri.parse("//other.com:81/x")
-      URI("", "other.com", Some(81), "/x", "", "")
+      URI("", "other.com", Some(81), "/x", None, None)
       march> Uri.parse("http://[::1]:8080/x")
-      URI("http", "[::1]", Some(8080), "/x", "", "")
+      URI("http", "[::1]", Some(8080), "/x", None, None)
       march> Uri.parse("a/b?q=1")
-      URI("", "", None, "a/b", "q=1", "")
+      URI("", "", None, "a/b", Some("q=1"), None)
 
   A scheme is recognised only before a `://` with no `/`, `?` or `#`
   ahead of it, so `/go?to=http://x` is a path with a query.
@@ -225,13 +245,13 @@ mod Uri do
       end
     -- Extract fragment (after "#")
     let (rest2, fragment) = match string_split_first(rest1, "#") do
-      Some((r, frag)) -> (r, frag)
-      None -> (rest1, "")
+      Some((r, frag)) -> (r, Some(frag))
+      None -> (rest1, None)
       end
     -- Extract query (after "?")
     let (rest3, raw_query) = match string_split_first(rest2, "?") do
-      Some((r, q)) -> (r, q)
-      None -> (rest2, "")
+      Some((r, q)) -> (r, Some(q))
+      None -> (rest2, None)
       end
     -- Extract authority (host:port) and path (split on first "/")
     let (authority, path) =
@@ -298,16 +318,19 @@ mod Uri do
   end
 
   doc """
-  Convert a URI back to its string representation. `parse` reads the
-  output of a parsed URI back to the same value; the string can differ from
-  the original in two ways. An empty `?` or `#` is dropped, as `URI` does
-  not tell an empty query or fragment from none, and a port loses its
-  leading zeros.
+  Convert a URI back to its string representation. A `?` or `#` is written
+  exactly when the query or fragment is `Some`, even `Some("")`. `parse`
+  reads the output of a parsed URI back to the same value. The string is the
+  one that was parsed, except that a port loses its leading zeros and a
+  scheme-less reference its empty authority where the path does not need it
+  (`///a` is `/a`).
 
-      march> Uri.to_string(URI("https", "example.com", None, "/path", "q=1", "top"))
+      march> Uri.to_string(URI("https", "example.com", None, "/path", Some("q=1"), Some("top")))
       "https://example.com/path?q=1#top"
-      march> Uri.to_string(URI("http", "localhost", Some(4000), "/", "", ""))
+      march> Uri.to_string(URI("http", "localhost", Some(4000), "/", None, None))
       "http://localhost:4000/"
+      march> Uri.to_string(Uri.parse("/p?#"))
+      "/p?#"
       march> Uri.to_string(Uri.parse("//other.com/x"))
       "//other.com/x"
   """
@@ -326,12 +349,14 @@ mod Uri do
         if not (string_is_empty(scheme)) do scheme ++ "://"
         else if not (string_is_empty(host ++ port_part)) || string_starts_with(path, "//") do "//"
         else "" end end
-      let query_part =
-        if string_is_empty(query) do ""
-        else "?" ++ query end
-      let frag_part =
-        if string_is_empty(fragment) do ""
-        else "#" ++ fragment end
+      let query_part = match query do
+        Some(q) -> "?" ++ q
+        None    -> ""
+        end
+      let frag_part = match fragment do
+        Some(f) -> "#" ++ f
+        None    -> ""
+        end
       scheme_part ++ host ++ port_part ++ path ++ query_part ++ frag_part
     end
   end
@@ -503,8 +528,8 @@ mod Uri do
   - If it has an authority (host), the base scheme is kept and the
     rest comes from the relative.
   - Empty relative path → keep the base path; the query comes from the
-    relative if it has one, else from the base; the fragment always
-    comes from the relative.
+    relative if it has one, even an empty one (`?`), else from the base;
+    the fragment always comes from the relative.
   - Absolute relative path (starts with `/`) → replace the base path.
   - Otherwise → merge with the base path's directory (§5.2.3).
 
@@ -544,9 +569,9 @@ mod Uri do
   allowed; a third `..` climbs above it and is rejected:
 
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d"))
-      Ok(URI("https", "example.com", None, "/a/d", "", ""))
+      Ok(URI("https", "example.com", None, "/a/d", None, None))
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../../etc/passwd"))
-      Ok(URI("https", "example.com", None, "/etc/passwd", "", ""))
+      Ok(URI("https", "example.com", None, "/etc/passwd", None, None))
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../../../etc/passwd"))
       Err("Uri.merge_strict: relative reference traverses above base")
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("/../etc/passwd"))
@@ -626,30 +651,36 @@ mod Uri do
 
   doc """
   Extract the raw (still percent-encoded) query string, without the `?`;
-  `""` when absent. Use `decode_query` to split it into pairs.
+  `None` when there is no `?`, and `Some("")` when nothing follows it.
+  Use `decode_query` to split it into pairs.
 
   ## Examples
 
       march> Uri.query(Uri.parse("/search?q=a%20b&page=2#top"))
-      "q=a%20b&page=2"
+      Some("q=a%20b&page=2")
       march> Uri.query(Uri.parse("/search"))
-      ""
+      None
+      march> Uri.query(Uri.parse("/search?"))
+      Some("")
+      march> Uri.decode_query(Option.unwrap_or(Uri.query(Uri.parse("/search?page=2")), ""))
+      [("page", "2")]
   """
-  fn query(uri) do
+  fn query(uri : URI) : Option(String) do
     match uri do URI(_, _, _, _, q, _) -> q end
   end
 
   doc """
-  Extract the fragment identifier, without the `#`; `""` when absent.
+  Extract the fragment identifier, without the `#`; `None` when there is no
+  `#`, and `Some("")` when nothing follows it.
 
   ## Examples
 
       march> Uri.fragment(Uri.parse("/doc?x=1#section-1"))
-      "section-1"
+      Some("section-1")
       march> Uri.fragment(Uri.parse("/doc"))
-      ""
+      None
   """
-  fn fragment(uri) do
+  fn fragment(uri : URI) : Option(String) do
     match uri do URI(_, _, _, _, _, f) -> f end
   end
 

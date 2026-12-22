@@ -5344,7 +5344,7 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
     REQ_APPEND_MS(method);
     REQ_APPEND_C(" ");
     REQ_APPEND_MS(path);
-    if (query && query->len > 0) { REQ_APPEND_C("?"); REQ_APPEND_MS(query); }
+    if (query) { REQ_APPEND_C("?"); REQ_APPEND_MS(query); }
     REQ_APPEND_C(" HTTP/1.1\r\nHost: ");
     REQ_APPEND_MS(host);
     REQ_APPEND_C("\r\n");
