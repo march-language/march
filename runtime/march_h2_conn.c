@@ -47,6 +47,32 @@ typedef struct { int64_t level, at; } bucket_t;
 #define H2_ID_BUCKETS 64u
 #define H2_ID_BUCKET(id) (((id) >> 1) & (H2_ID_BUCKETS - 1))
 
+/* How many request header blocks, and how many sets of response headers, a
+ * connection remembers, and the largest of each worth keeping. */
+#define H2_KEPT 4u
+#define H2_KEEP_BLOCK 4096u
+#define H2_KEEP_LIST  16384u
+
+/* A request header block and what it decoded to.  [key] is the block without
+ * its literal :path, which was at [cut] (H2_NO_CUT: it had none, and the
+ * head holds the path).  Good while the decoder's table is at [gen]. */
+#define H2_NO_CUT ((size_t)-1)
+typedef struct {
+    uint8_t *key;
+    size_t   key_len, cut;
+    uint64_t gen;
+    march_h2_head_t *head;     /* NULL: empty */
+} head_slot_t;
+
+/* Response headers ([key], built by resp_key) and the block they encode to
+ * while the encoder's table is at [gen]: indexes and plain literals only, so
+ * sending it again needs no encoding. */
+typedef struct {
+    uint8_t *mem;              /* key bytes, then block bytes; NULL: empty */
+    size_t   key_len, blk_len;
+    uint64_t gen;
+} resp_slot_t;
+
 struct march_h2_conn {
     march_h2_config_t cfg;
     march_hpack_decoder_t dec;
@@ -74,6 +100,9 @@ struct march_h2_conn {
     uint32_t hb_error_code;
     uint32_t hb_continuations;
     march_hpack_buf_t hb;
+    head_slot_t heads[H2_KEPT]; uint32_t head_next;      /* request blocks seen lately */
+    resp_slot_t resps[H2_KEPT]; uint32_t resp_next;      /* response headers sent lately */
+    march_hpack_buf_t key, blk;  /* scratch for one response */
     /* Ready requests, oldest first. */
     march_h2_request_t *ready_head, *ready_tail;
     /* Response DATA waiting on windows, over every stream. */
@@ -132,11 +161,103 @@ void march_h2_config_default(march_h2_config_t *cfg, size_t max_request_bytes, i
     cfg->max_control_queued = 1000;
 }
 
+/* ── Block reuse ─────────────────────────────────────────────────────── */
+
+/* Every request takes a stream and a request block and gives both back a
+ * moment later, so each thread keeps some freed ones.  Not under ASAN, where
+ * reuse would hide a use after free. */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define H2_NO_REUSE 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#  define H2_NO_REUSE 1
+#endif
+
+#define H2_POOL_MAX 512u
+
+typedef struct pooled { struct pooled *next; } pooled_t;
+typedef struct { pooled_t *head; uint32_t n; } pool_t;
+static _Thread_local pool_t tl_streams, tl_requests;
+
+static void *pool_take(pool_t *p, size_t size) {
+    pooled_t *b = p->head;
+    if (!b) return malloc(size);
+    p->head = b->next;
+    p->n--;
+    return b;
+}
+
+static void pool_give(pool_t *p, void *b) {
+#ifdef H2_NO_REUSE
+    (void)p;
+    free(b);
+#else
+    if (p->n >= H2_POOL_MAX) { free(b); return; }
+    ((pooled_t *)b)->next = p->head;
+    p->head = b;
+    p->n++;
+#endif
+}
+
+static void pool_drain(pool_t *p) {
+    while (p->head) {
+        pooled_t *b = p->head;
+        p->head = b->next;
+        free(b);
+    }
+    p->n = 0;
+}
+
+void march_h2_thread_done(void) {
+    pool_drain(&tl_streams);
+    pool_drain(&tl_requests);
+}
+
+/* ── Requests ────────────────────────────────────────────────────────── */
+
+/* A path up to this long shares a pooled block with its request. */
+#define H2_PATH_INLINE 192u
+
+static char *request_path_mem(march_h2_request_t *r) { return (char *)(r + 1); }
+
+/* An empty request with room for [path_cap] bytes of path. */
+static march_h2_request_t *request_new(size_t path_cap) {
+    march_h2_request_t *r;
+    if (path_cap <= H2_PATH_INLINE) {
+        path_cap = H2_PATH_INLINE;
+        r = pool_take(&tl_requests, sizeof *r + H2_PATH_INLINE);
+    } else {
+        r = malloc(sizeof *r + path_cap);
+    }
+    if (!r) return NULL;
+    memset(r, 0, sizeof *r);
+    r->path_cap = path_cap;
+    return r;
+}
+
+static void head_release(march_h2_head_t *h) {
+    if (!h || --h->refs > 0) return;
+    if (h->user_free) h->user_free(h->user);
+    free(h);
+}
+
 void march_h2_request_free(march_h2_request_t *r) {
     if (!r) return;
-    free(r->mem);
+    head_release(r->shared);
     free(r->body_mem);
-    free(r);
+    if (r->path_cap == H2_PATH_INLINE) pool_give(&tl_requests, r);
+    else free(r);
+}
+
+/* [r]'s header block said [h]: share it. */
+static void request_set_head(march_h2_request_t *r, march_h2_head_t *h) {
+    h->refs++;
+    r->shared = h;
+    r->method = h->method; r->method_len = h->method_len;
+    r->fields = h->fields; r->nfields = h->nfields;
+    r->head = h->head;
 }
 
 static h2_stream_t *find_stream(march_h2_conn_t *c, uint32_t id) {
@@ -165,6 +286,14 @@ static void stream_unlink(march_h2_conn_t *c, h2_stream_t *s) {
     c->nstreams--;
 }
 
+static void head_slot_clear(head_slot_t *t) {
+    if (!t->head) return;
+    t->head->kept = 0;
+    head_release(t->head);
+    free(t->key);
+    memset(t, 0, sizeof *t);
+}
+
 /* Drop [s]'s unsent response DATA. */
 static void drop_out(march_h2_conn_t *c, h2_stream_t *s) {
     c->stream_pending -= s->out_len - s->out_pos;
@@ -180,7 +309,7 @@ static void stream_remove(march_h2_conn_t *c, h2_stream_t *s) {
     size_t held = s->held;
     march_h2_request_free(s->req);
     march_hpack_buf_free(&s->body);
-    free(s);
+    pool_give(&tl_streams, s);
     if (c->nstreams == 0) c->idle_since = clock_now(c);
     give_back(c, held);
 }
@@ -323,6 +452,12 @@ void march_h2_conn_free(march_h2_conn_t *c) {
     march_hpack_buf_free(&c->out);
     march_hpack_buf_free(&c->in);
     march_hpack_buf_free(&c->hb);
+    march_hpack_buf_free(&c->key);
+    march_hpack_buf_free(&c->blk);
+    for (uint32_t i = 0; i < H2_KEPT; i++) {
+        head_slot_clear(&c->heads[i]);
+        free(c->resps[i].mem);
+    }
     free(c);
 }
 
@@ -494,23 +629,24 @@ static int build_request(const hb_ctx_t *x, uint32_t sid, march_h2_request_t **o
             add_host = 1;
         }
     }
-    /* One allocation: the field array, then the bytes. */
+    /* The head in one allocation: struct, field array, bytes. */
     size_t nfields = x->nf + (size_t)add_host - (x->ncookies > 1 ? x->ncookies - 1 : 0);
-    size_t bytes = ml + pl + (add_host ? 4 + x->ps_len[PS_AUTHORITY] : 0);
+    size_t bytes = ml + (add_host ? 4 + x->ps_len[PS_AUTHORITY] : 0);
     for (size_t i = 0; i < x->nf; i++) bytes += x->f[i].nl + x->f[i].vl;
     if (x->ncookies > 1) bytes += 2 * (x->ncookies - 1);
-    size_t hdr = nfields * sizeof(march_h2_field_t);
-    march_h2_request_t *r = calloc(1, sizeof *r);
-    char *mem = malloc(hdr + bytes + 1);
-    if (!r || !mem) { free(r); free(mem); return BUILD_NOMEM; }
-    r->mem = mem;
-    r->stream_id = sid;
-    r->fields = (march_h2_field_t *)(void *)mem;
-    char *w = mem + hdr;
+    size_t hdr = sizeof(march_h2_head_t) + nfields * sizeof(march_h2_field_t);
+    march_h2_request_t *rq = request_new(pl);
+    march_h2_head_t *r = malloc(hdr + bytes + 1);
+    if (!rq || !r) { march_h2_request_free(rq); free(r); return BUILD_NOMEM; }
+    memset(r, 0, sizeof *r);
+    r->fields = (march_h2_field_t *)(void *)(r + 1);
+    char *w = (char *)r + hdr;
 #define PUT(src, n) (memcpy(w, (src), (n)), w += (n), w - (n))
     r->method = PUT(m, ml); r->method_len = ml;
-    r->path = PUT(p, pl);   r->path_len = pl;
     r->head = eq(m, ml, "HEAD");
+    r->has_cl = x->has_cl;
+    r->content_length = x->cl;
+    r->list_bytes = x->list_bytes - pl;
     size_t k = 0;
     if (add_host) {
         march_h2_field_t *f = &r->fields[k++];
@@ -545,14 +681,101 @@ static int build_request(const hb_ctx_t *x, uint32_t sid, march_h2_request_t **o
 #undef PUT
 #undef PS
     r->nfields = k;
-    *out = r;
+    rq->stream_id = sid;
+    memcpy(request_path_mem(rq), B + x->ps_off[PS_PATH], pl);
+    rq->path = request_path_mem(rq);
+    rq->path_len = pl;
+    request_set_head(rq, r);
+    *out = rq;
     return BUILD_OK;
+}
+
+/* The kept head for the block in c->hb, or NULL.  [ps] is its :path. */
+static march_h2_head_t *head_find(march_h2_conn_t *c, const march_hpack_path_t *ps) {
+    const uint8_t *b = c->hb.data;
+    size_t tail = c->hb.len - ps->end, cut = ps->end ? ps->start : H2_NO_CUT;
+    size_t pre = ps->end ? ps->start : 0;
+    for (uint32_t i = 0; i < H2_KEPT; i++) {
+        const head_slot_t *t = &c->heads[i];
+        if (t->head && t->gen == c->dec.table.gen && t->cut == cut
+            && t->key_len == pre + tail && memcmp(t->key, b, pre) == 0
+            && memcmp(t->key + pre, b + ps->end, tail) == 0) return t->head;
+    }
+    return NULL;
+}
+
+/* The request for the block in c->hb when a kept head already says what the
+ * block means: only its path is decoded.  NULL for anything out of the
+ * ordinary, which then takes the full decode and gets its exact error. */
+static march_h2_request_t *request_from_kept(march_h2_conn_t *c, uint32_t sid,
+                                             const march_hpack_path_t *ps) {
+    if (c->dec.update_required) return NULL;
+    march_h2_head_t *h = head_find(c, ps);
+    if (!h) return NULL;
+    /* Huffman: the shortest code is 5 bits. */
+    size_t cap = !ps->end ? h->path_len : ps->huffman ? ps->str_len * 8 / 5 + 1 : ps->str_len;
+    march_h2_request_t *r = request_new(cap);
+    if (!r) return NULL;
+    char *p = request_path_mem(r);
+    size_t n;
+    if (!ps->end) {
+        n = h->path_len;
+        memcpy(p, h->path, n);
+    } else {
+        if (ps->huffman) {
+            long d = march_hpack_huffman_decode(ps->str, ps->str_len, (uint8_t *)p, r->path_cap);
+            if (d < 0) goto no;
+            n = (size_t)d;
+        } else {
+            n = ps->str_len;
+            memcpy(p, ps->str, n);
+        }
+        if (n == 0 || p[0] != '/') goto no;
+        for (size_t i = 0; i < n; i++)
+            if (p[i] <= ' ' || p[i] >= 0x7f) goto no;
+    }
+    if (h->list_bytes + n > c->cfg.max_header_list) goto no;
+    r->stream_id = sid;
+    r->path = p;
+    r->path_len = n;
+    request_set_head(r, h);
+    return r;
+no:
+    march_h2_request_free(r);
+    return NULL;
+}
+
+/* Keep [r]'s head for the next request with the block in c->hb. */
+static void head_keep(march_h2_conn_t *c, const march_hpack_path_t *ps, march_h2_request_t *r) {
+    march_h2_head_t *h = r->shared;
+    if (h->list_bytes + r->path_len > H2_KEEP_LIST) return;
+    size_t cut = ps->end ? ps->start : H2_NO_CUT, pre = ps->end ? ps->start : 0;
+    size_t tail = c->hb.len - ps->end, extra = ps->end ? 0 : r->path_len;
+    uint8_t *key = malloc(pre + tail + extra + 1);
+    if (!key) return;
+    memcpy(key, c->hb.data, pre);
+    memcpy(key + pre, c->hb.data + ps->end, tail);
+    head_slot_t *t = NULL;
+    for (uint32_t i = 0; i < H2_KEPT && !t; i++)       /* one that can no longer match */
+        if (!c->heads[i].head || c->heads[i].gen != c->dec.table.gen) t = &c->heads[i];
+    if (!t) t = &c->heads[c->head_next++ % H2_KEPT];
+    head_slot_clear(t);
+    if (extra) {
+        memcpy(key + pre + tail, r->path, extra);
+        h->path = (const char *)key + pre + tail;      /* read only while in the slot */
+        h->path_len = extra;
+    }
+    h->refs++;
+    h->kept = 1;
+    t->key = key; t->key_len = pre + tail; t->cut = cut;
+    t->gen = c->dec.table.gen;
+    t->head = h;
 }
 
 /* ── Responses ───────────────────────────────────────────────────────── */
 
 /* The Date field (RFC 9110 §6.6.1), refreshed once a second. */
-static size_t http_date(char out[64]) {
+static const char *http_date(size_t *len) {
     static _Thread_local time_t last;
     static _Thread_local char   cached[64];
     static _Thread_local size_t cached_len;
@@ -563,8 +786,8 @@ static size_t http_date(char out[64]) {
         cached_len = strftime(cached, sizeof cached, "%a, %d %b %Y %H:%M:%S GMT", &tm);
         last = now;
     }
-    memcpy(out, cached, cached_len);
-    return cached_len;
+    *len = cached_len;
+    return cached;
 }
 
 /* All of [s]'s response is out (END_STREAM sent): the stream is closed.  A
@@ -579,23 +802,31 @@ static void stream_sent_all(march_h2_conn_t *c, h2_stream_t *s) {
     stream_remove(c, s);
 }
 
-/* Send what the windows allow of [s]'s pending DATA. */
-static void flush_stream(march_h2_conn_t *c, h2_stream_t *s) {
-    while (s->out_pos < s->out_len) {
+/* Queue as DATA what the windows allow of the last [len] bytes of [s]'s
+ * response (END_STREAM on the last of them); returns how many went. */
+static size_t send_data(march_h2_conn_t *c, h2_stream_t *s, const uint8_t *p, size_t len) {
+    size_t pos = 0;
+    while (pos < len) {
         int64_t avail = c->send_window < s->send_window ? c->send_window : s->send_window;
         if (avail > (int64_t)c->peer_max_frame) avail = c->peer_max_frame;
-        if (avail <= 0) return;
-        size_t n = s->out_len - s->out_pos;
+        if (avail <= 0) break;
+        size_t n = len - pos;
         if ((int64_t)n > avail) n = (size_t)avail;
-        int end = s->out_pos + n == s->out_len;
-        if (march_h2_write_data(&c->out, s->id, s->out + s->out_pos, n, end,
-                                c->peer_max_frame) != 0) { oom(c); return; }
-        s->out_pos += n;
-        c->stream_pending -= n;
+        if (march_h2_write_data(&c->out, s->id, p + pos, n, pos + n == len,
+                                c->peer_max_frame) != 0) { oom(c); break; }
+        pos += n;
         c->send_window -= (int64_t)n;
         s->send_window -= (int64_t)n;
     }
-    stream_sent_all(c, s);
+    return pos;
+}
+
+/* Send what the windows allow of [s]'s pending DATA. */
+static void flush_stream(march_h2_conn_t *c, h2_stream_t *s) {
+    size_t n = send_data(c, s, s->out + s->out_pos, s->out_len - s->out_pos);
+    s->out_pos += n;
+    c->stream_pending -= n;
+    if (!c->failed && s->out_pos == s->out_len) stream_sent_all(c, s);
 }
 
 static void flush_all(march_h2_conn_t *c) {
@@ -615,77 +846,214 @@ static int any_bad(const march_h2_field_t *f, size_t n) {
     return 0;
 }
 
+/* What becomes of a response field. */
+enum {
+    RF_STABLE = 0,    /* the same from one response to the next: indexed, and remembered */
+    RF_DATE,          /* as RF_STABLE; and we add no Date of our own */
+    RF_VARIES,        /* differs per response: never put in the table, where it would
+                       * push out the fields that do repeat */
+    RF_SECRET,        /* never indexed (RFC 7541 §7.1.3) */
+    RF_DROP,          /* connection management, or replaced by ours */
+};
+
+/* [name] is [lower] in any case. */
+static int name_is(const char *name, const char *lower, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char ch = name[i];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        if (ch != lower[i]) return 0;
+    }
+    return 1;
+}
+
+static int resp_field_kind(const march_h2_field_t *f, int head_only) {
+    const char *n = f->name;
+#define IS(s) name_is(n, s, sizeof(s) - 1)
+    switch (f->name_len) {
+    case 3:  return IS("age") ? RF_VARIES : RF_STABLE;
+    case 4:  return IS("etag") ? RF_VARIES : IS("date") ? RF_DATE : RF_STABLE;
+    case 7:  return IS("upgrade") ? RF_DROP : RF_STABLE;
+    case 8:  return IS("location") ? RF_VARIES : RF_STABLE;
+    case 10: return IS("connection") || IS("keep-alive") ? RF_DROP
+                  : IS("set-cookie") ? RF_SECRET : RF_STABLE;
+    case 12: return IS("x-request-id") ? RF_VARIES : RF_STABLE;
+    case 13: return IS("authorization") ? RF_SECRET : IS("last-modified") ? RF_VARIES : RF_STABLE;
+    /* Ours replaces the handler's content-length, except on a HEAD answer,
+     * where it describes the GET the handler did not run. */
+    case 14: return !IS("content-length") ? RF_STABLE : head_only ? RF_VARIES : RF_DROP;
+    case 16: return IS("proxy-connection") ? RF_DROP : RF_STABLE;
+    case 17: return IS("transfer-encoding") ? RF_DROP : RF_STABLE;
+    default: return RF_STABLE;
+    }
+#undef IS
+}
+
+/* Encode [f], its name lowercased. */
+static int encode_resp_field(march_h2_conn_t *c, const march_h2_field_t *f, int how) {
+    char tmp[256];
+    size_t nl = f->name_len;
+    char *ln = nl <= sizeof tmp ? tmp : malloc(nl);
+    if (!ln) return -1;
+    for (size_t j = 0; j < nl; j++) {
+        char ch = f->name[j];
+        ln[j] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+    }
+    int rc = march_hpack_encode_field(&c->enc, &c->blk, (const uint8_t *)ln, nl,
+                                      (const uint8_t *)f->value, f->value_len, how);
+    if (ln != tmp) free(ln);
+    return rc;
+}
+
+static int encode_lit(march_h2_conn_t *c, const char *name, size_t nl,
+                      const char *value, size_t vl, int how) {
+    return march_hpack_encode_field(&c->enc, &c->blk, (const uint8_t *)name, nl,
+                                    (const uint8_t *)value, vl, how);
+}
+
+/* c->key: everything the repeating part of the header block depends on.
+ * Returns whether the handler set a Date itself, or -1 out of memory. */
+static int resp_key(march_h2_conn_t *c, int status, const march_h2_field_t *fields,
+                    size_t nfields, int head_only) {
+    int have_date = 0;
+    c->key.len = 0;
+    if (buf_append(&c->key, &status, sizeof status) != 0) return -1;
+    for (size_t i = 0; i < nfields; i++) {
+        const march_h2_field_t *f = &fields[i];
+        int kind = resp_field_kind(f, head_only);
+        if (kind != RF_STABLE && kind != RF_DATE) continue;
+        if (kind == RF_DATE) have_date = 1;
+        size_t lens[2] = { f->name_len, f->value_len };
+        if (buf_append(&c->key, lens, sizeof lens) != 0
+            || buf_append(&c->key, f->name, f->name_len) != 0
+            || buf_append(&c->key, f->value, f->value_len) != 0) return -1;
+    }
+    if (!have_date) {
+        size_t n, none[2] = { 0, 0 };                  /* no field has an empty name */
+        const char *d = http_date(&n);
+        if (buf_append(&c->key, none, sizeof none) != 0
+            || buf_append(&c->key, d, n) != 0) return -1;
+    }
+    return have_date;
+}
+
+static const resp_slot_t *resp_find(const march_h2_conn_t *c) {
+    if (c->enc.pending_update) return NULL;            /* this block must start with it */
+    for (uint32_t i = 0; i < H2_KEPT; i++) {
+        const resp_slot_t *t = &c->resps[i];
+        if (t->mem && t->gen == c->enc.table.gen && t->key_len == c->key.len
+            && memcmp(t->mem, c->key.data, t->key_len) == 0) return t;
+    }
+    return NULL;
+}
+
+/* c->blk is what c->key encodes to, and encoding it changed nothing. */
+static void resp_keep(march_h2_conn_t *c) {
+    if (c->cfg.no_reuse || c->key.len + c->blk.len > H2_KEEP_BLOCK) return;
+    uint8_t *mem = malloc(c->key.len + c->blk.len);
+    if (!mem) return;
+    memcpy(mem, c->key.data, c->key.len);
+    memcpy(mem + c->key.len, c->blk.data, c->blk.len);
+    resp_slot_t *t = NULL;
+    for (uint32_t i = 0; i < H2_KEPT && !t; i++)
+        if (!c->resps[i].mem || c->resps[i].gen != c->enc.table.gen) t = &c->resps[i];
+    if (!t) t = &c->resps[c->resp_next++ % H2_KEPT];
+    free(t->mem);
+    t->mem = mem;
+    t->key_len = c->key.len;
+    t->blk_len = c->blk.len;
+    t->gen = c->enc.table.gen;
+}
+
+/* Encode a response's header block into c->blk: the fields that repeat (from
+ * the kept block when there is one), then the ones that vary. */
+static int encode_response(march_h2_conn_t *c, int status, const march_h2_field_t *fields,
+                           size_t nfields, int have_date, const resp_slot_t *kept,
+                           int head_only, int bodiless, size_t body_len) {
+    c->blk.len = 0;
+    if (kept) {
+        if (buf_append(&c->blk, kept->mem + kept->key_len, kept->blk_len) != 0) return -1;
+    } else {
+        int update = c->enc.pending_update;
+        if (march_hpack_encode_begin(&c->enc, &c->blk) != 0) return -1;
+        uint64_t gen = c->enc.table.gen;
+        char st[4];
+        snprintf(st, sizeof st, "%03d", status);
+        if (encode_lit(c, ":status", 7, st, 3, MARCH_HPACK_INDEX) != 0) return -1;
+        for (size_t i = 0; i < nfields; i++) {
+            int kind = resp_field_kind(&fields[i], head_only);
+            if ((kind == RF_STABLE || kind == RF_DATE)
+                && encode_resp_field(c, &fields[i], MARCH_HPACK_INDEX) != 0) return -1;
+        }
+        if (!have_date) {
+            size_t n;
+            const char *d = http_date(&n);
+            /* The clock may have ticked since the key was built. */
+            if (n > c->key.len || memcmp(c->key.data + c->key.len - n, d, n) != 0) update = 1;
+            if (encode_lit(c, "date", 4, d, n, MARCH_HPACK_INDEX) != 0) return -1;
+        }
+        if (!update && gen == c->enc.table.gen) resp_keep(c);
+    }
+    for (size_t i = 0; i < nfields; i++) {
+        int kind = resp_field_kind(&fields[i], head_only);
+        if ((kind == RF_VARIES || kind == RF_SECRET)
+            && encode_resp_field(c, &fields[i], kind == RF_SECRET ? MARCH_HPACK_NEVER_INDEX
+                                                                  : MARCH_HPACK_NO_INDEX) != 0)
+            return -1;
+    }
+    if (!bodiless && !head_only) {
+        char cl[24];
+        int n = snprintf(cl, sizeof cl, "%zu", body_len);
+        if (encode_lit(c, "content-length", 14, cl, (size_t)n, MARCH_HPACK_NO_INDEX) != 0) return -1;
+    }
+    return 0;
+}
+
+/* Fields that need checking when the rest match a kept (so checked) set. */
+static int any_varying_bad(const march_h2_field_t *f, size_t n, int head_only) {
+    for (size_t i = 0; i < n; i++)
+        if (resp_field_kind(&f[i], head_only) > RF_DATE && any_bad(&f[i], 1)) return 1;
+    return 0;
+}
+
 static int send_response(march_h2_conn_t *c, h2_stream_t *s, int status,
                          const march_h2_field_t *fields, size_t nfields,
                          const uint8_t *body, size_t body_len, int head_only) {
     static const char ise[] = "Internal Server Error";
     if (status < 200 || status > 999) status = status == 0 ? 200 : 500;
-    if (any_bad(fields, nfields)) {
+    int have_date = resp_key(c, status, fields, nfields, head_only);
+    if (have_date < 0) goto nomem;
+    const resp_slot_t *kept = resp_find(c);
+    if (kept ? any_varying_bad(fields, nfields, head_only) : any_bad(fields, nfields)) {
         fprintf(stderr, "march: http2: a response header holds CR, LF or NUL; answered 500\n");
         status = 500; fields = NULL; nfields = 0;
         body = (const uint8_t *)ise; body_len = sizeof ise - 1;
+        have_date = resp_key(c, status, NULL, 0, head_only);
+        if (have_date < 0) goto nomem;
+        kept = resp_find(c);
     }
     int bodiless = status == 204 || status == 304;
     int send_body = !head_only && !bodiless && body_len > 0;
-
-    march_hpack_buf_t blk = { 0 };
-    char tmp[256];
-    int have_date = 0, rc = 0;
-    if (march_hpack_encode_begin(&c->enc, &blk) != 0) goto nomem;
-    {
-        char st[4];
-        snprintf(st, sizeof st, "%03d", status);
-        if (march_hpack_encode_field(&c->enc, &blk, (const uint8_t *)":status", 7,
-                                     (const uint8_t *)st, 3, MARCH_HPACK_INDEX) != 0) goto nomem;
-    }
-    for (size_t i = 0; i < nfields; i++) {
-        size_t nl = fields[i].name_len;
-        char *lname = nl <= sizeof tmp ? tmp : malloc(nl);
-        if (!lname) goto nomem;
-        for (size_t j = 0; j < nl; j++) {
-            char ch = fields[i].name[j];
-            lname[j] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
-        }
-        const uint8_t *ln = (const uint8_t *)lname;
-        /* Ours replaces the handler's content-length, except on a HEAD
-         * answer, where it describes the GET the handler did not run. */
-        int skip = connection_specific(ln, nl) || (!head_only && eq(ln, nl, "content-length"));
-        if (eq(ln, nl, "date")) have_date = 1;
-        int how = eq(ln, nl, "set-cookie") || eq(ln, nl, "authorization")
-                  ? MARCH_HPACK_NEVER_INDEX : MARCH_HPACK_INDEX;
-        int e = skip ? 0 : march_hpack_encode_field(&c->enc, &blk, ln, nl,
-                    (const uint8_t *)fields[i].value, fields[i].value_len, how);
-        if (lname != tmp) free(lname);
-        if (e != 0) goto nomem;
-    }
-    if (!bodiless && !head_only) {
-        char cl[24];
-        int n = snprintf(cl, sizeof cl, "%zu", body_len);
-        if (march_hpack_encode_field(&c->enc, &blk, (const uint8_t *)"content-length", 14,
-                                     (const uint8_t *)cl, (size_t)n, MARCH_HPACK_INDEX) != 0)
-            goto nomem;
-    }
-    if (!have_date) {
-        char d[64];
-        size_t n = http_date(d);
-        if (march_hpack_encode_field(&c->enc, &blk, (const uint8_t *)"date", 4,
-                                     (const uint8_t *)d, n, MARCH_HPACK_INDEX) != 0) goto nomem;
-    }
-    if (march_h2_write_headers(&c->out, s->id, blk.data, blk.len, !send_body,
+    if (encode_response(c, status, fields, nfields, have_date, kept, head_only, bodiless,
+                        body_len) != 0) goto nomem;
+    if (march_h2_write_headers(&c->out, s->id, c->blk.data, c->blk.len, !send_body,
                                c->peer_max_frame) != 0) goto nomem;
-    march_hpack_buf_free(&blk);
+    if (c->key.cap > 65536) march_hpack_buf_free(&c->key);   /* do not keep a peak-sized buffer */
+    if (c->blk.cap > 65536) march_hpack_buf_free(&c->blk);
     if (!send_body) { stream_sent_all(c, s); return 0; }
-    s->out = malloc(body_len);
-    if (!s->out) { oom(c); return -1; }
-    memcpy(s->out, body, body_len);
-    s->out_len = body_len;
+    /* Straight from the handler's body as far as the windows go; only what
+     * has to wait is copied. */
+    size_t sent = send_data(c, s, body, body_len);
+    if (c->failed) return -1;
+    if (sent == body_len) { stream_sent_all(c, s); return 0; }
+    s->out_len = body_len - sent;
     s->out_pos = 0;
-    c->stream_pending += body_len;
+    s->out = malloc(s->out_len);
+    if (!s->out) { s->out_len = 0; oom(c); return -1; }
+    memcpy(s->out, body + sent, s->out_len);
+    c->stream_pending += s->out_len;
     s->state = ST_SENDING;
-    flush_stream(c, s);
-    return rc;
+    return 0;
 nomem:
-    march_hpack_buf_free(&blk);
     oom(c);
     return -1;
 }
@@ -756,12 +1124,66 @@ static void complete_request(march_h2_conn_t *c, h2_stream_t *s) {
     c->ready_tail = r;
 }
 
+/* The new stream [sid], or NULL: refused, or out of memory. */
+static h2_stream_t *open_stream(march_h2_conn_t *c, uint32_t sid, int end_stream,
+                                uint32_t frame_error) {
+    c->last_stream_id = sid;
+    if (frame_error) { provoked_reset(c, sid, frame_error); return NULL; }
+    if (c->goaway_sent || c->goaway_recv || c->nstreams >= c->cfg.max_concurrent_streams) {
+        provoked_reset(c, sid, MARCH_H2_REFUSED_STREAM);
+        return NULL;
+    }
+    h2_stream_t *s = pool_take(&tl_streams, sizeof *s);
+    if (!s) { oom(c); return NULL; }
+    memset(s, 0, sizeof *s);
+    s->id = sid;
+    s->state = ST_OPEN;
+    s->send_window = c->peer_initial_window;
+    s->recv_window = c->cfg.initial_window;
+    s->progress_ms = clock_now(c);
+    stream_link(c, s);
+    earn(c, &c->priorities, 2);
+    s->end_stream_seen = end_stream;
+    return s;
+}
+
+/* [s]'s header block described [r]. */
+static void start_request(march_h2_conn_t *c, h2_stream_t *s, march_h2_request_t *r,
+                          int end_stream) {
+    const march_h2_head_t *h = r->shared;
+    s->req = r;
+    s->has_cl = h->has_cl;
+    s->content_length = h->content_length;
+    s->header_bytes = h->list_bytes + r->path_len;
+    if (s->header_bytes > c->cfg.max_request_bytes ||
+        (s->has_cl && s->content_length > c->cfg.max_request_bytes - s->header_bytes)) {
+        answer_early(c, s, 413);
+        return;
+    }
+    if (end_stream) complete_request(c, s);
+}
+
+static void open_request(march_h2_conn_t *c, uint32_t sid, int end_stream,
+                         uint32_t frame_error, march_h2_request_t *r) {
+    h2_stream_t *s = open_stream(c, sid, end_stream, frame_error);
+    if (s) start_request(c, s, r, end_stream);
+    else march_h2_request_free(r);
+}
+
 /* A whole header block for [sid] is in c->hb.  It is decoded whatever
  * becomes of the stream: HPACK state is shared by the whole connection. */
 static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_stream,
                                  uint32_t frame_error) {
     h2_stream_t *s = find_stream(c, sid);
     int is_new = sid > c->last_stream_id;
+    /* A block like an earlier one: nothing but its path to decode.  Whether
+     * the stream is then refused makes no difference to the HPACK state. */
+    march_hpack_path_t ps;
+    int stable = is_new && !c->cfg.no_reuse && c->hb.len <= H2_KEEP_BLOCK
+                 && march_hpack_block_stable(c->hb.data, c->hb.len, &ps);
+    march_h2_request_t *r = stable ? request_from_kept(c, sid, &ps) : NULL;
+    if (r) { open_request(c, sid, end_stream, frame_error, r); return; }
+
     hb_ctx_t x;
     memset(&x, 0, sizeof x);
     for (int k = 0; k < PS_N; k++) x.ps_off[k] = -1;
@@ -795,42 +1217,17 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
         return;
     }
 
-    c->last_stream_id = sid;
-    if (frame_error) { hb_ctx_free(&x); provoked_reset(c, sid, frame_error); return; }
-    if (c->goaway_sent || c->goaway_recv || c->nstreams >= c->cfg.max_concurrent_streams) {
-        hb_ctx_free(&x);
-        provoked_reset(c, sid, MARCH_H2_REFUSED_STREAM);
-        return;
-    }
-    s = calloc(1, sizeof *s);
-    if (!s) { hb_ctx_free(&x); oom(c); return; }
-    s->id = sid;
-    s->state = ST_OPEN;
-    s->send_window = c->peer_initial_window;
-    s->recv_window = c->cfg.initial_window;
-    s->progress_ms = clock_now(c);
-    stream_link(c, s);
-    earn(c, &c->priorities, 2);
-    s->end_stream_seen = end_stream;
-
+    s = open_stream(c, sid, end_stream, frame_error);
+    if (!s) { hb_ctx_free(&x); return; }
     if (x.malformed) { hb_ctx_free(&x); stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
     if (over) { hb_ctx_free(&x); answer_early(c, s, 431); return; }
-    march_h2_request_t *r = NULL;
     int b = build_request(&x, sid, &r);
-    s->has_cl = x.has_cl;
-    s->content_length = x.cl;
-    s->header_bytes = x.list_bytes;
     hb_ctx_free(&x);
     if (b == BUILD_NOMEM) { oom(c); return; }
     if (b == BUILD_MALFORMED) { stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
     if (b == BUILD_400) { answer_early(c, s, 400); return; }
-    s->req = r;
-    if (s->header_bytes > c->cfg.max_request_bytes ||
-        (s->has_cl && s->content_length > c->cfg.max_request_bytes - s->header_bytes)) {
-        answer_early(c, s, 413);
-        return;
-    }
-    if (end_stream) complete_request(c, s);
+    if (stable) head_keep(c, &ps, r);
+    start_request(c, s, r, end_stream);
 }
 
 /* The body budget: the connection receive window.  Credit comes back for

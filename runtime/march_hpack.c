@@ -203,6 +203,7 @@ static void table_evict_to(march_hpack_table_t *t, size_t limit) {
 }
 
 static void table_set_max(march_hpack_table_t *t, size_t max) {
+    t->gen++;
     t->max_size = max;
     table_evict_to(t, max);
 }
@@ -212,6 +213,7 @@ static void table_set_max(march_hpack_table_t *t, size_t max) {
 static int table_add(march_hpack_table_t *t, const uint8_t *name, size_t nlen,
                      const uint8_t *value, size_t vlen) {
     size_t sz = entry_size(nlen, vlen);
+    t->gen++;
     if (sz > t->max_size) { table_evict_to(t, 0); return 0; }
     table_evict_to(t, t->max_size - sz);
     /* Eviction above frees entries, so [name] and [value] must not point
@@ -403,6 +405,47 @@ int march_hpack_decode(march_hpack_decoder_t *d, const uint8_t *in, size_t len,
 out:
     free(name_copy);
     return rc;
+}
+
+/* Step over a string literal (§5.2): 0, or -1 if it runs past [end]. */
+static int skip_string(const uint8_t **pp, const uint8_t *end,
+                       const uint8_t **str, size_t *len, int *huffman) {
+    const uint8_t *p = *pp;
+    uint32_t n;
+    if (p >= end) return -1;
+    *huffman = (*p & 0x80) != 0;
+    if (march_hpack_decode_int(&p, end, 7, &n) < 0 || n > (size_t)(end - p)) return -1;
+    *str = p;
+    *len = n;
+    *pp = p + n;
+    return 0;
+}
+
+int march_hpack_block_stable(const uint8_t *in, size_t len, march_hpack_path_t *path) {
+    memset(path, 0, sizeof *path);
+    const uint8_t *p = in, *end = len ? in + len : in;
+    while (p < end) {
+        const uint8_t *start = p, *str;
+        size_t slen;
+        int huff;
+        uint32_t idx;
+        if (*p & 0x80) {                                   /* §6.1 indexed */
+            if (march_hpack_decode_int(&p, end, 7, &idx) < 0) return 0;
+            continue;
+        }
+        if (*p & 0x60) return 0;                           /* §6.2.1 insertion, §6.3 size update */
+        if (march_hpack_decode_int(&p, end, 4, &idx) < 0) return 0;
+        if (idx == 0 && skip_string(&p, end, &str, &slen, &huff) < 0) return 0;
+        if (skip_string(&p, end, &str, &slen, &huff) < 0) return 0;
+        if ((idx == 4 || idx == 5) && path->end == 0) {    /* :path in the static table */
+            path->start = (size_t)(start - in);
+            path->end = (size_t)(p - in);
+            path->str = str;
+            path->str_len = slen;
+            path->huffman = huff;
+        }
+    }
+    return 1;
 }
 
 /* ── Encoder ─────────────────────────────────────────────────────────── */
