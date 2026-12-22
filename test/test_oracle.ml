@@ -465,8 +465,11 @@ let run_oracle src_path =
       let src_dir  = Filename.basename (Filename.dirname src_path) in
       let src_base = Filename.basename (Filename.remove_extension src_path) in
       let out_bin  = Filename.concat bin_dir (src_dir ^ "_" ^ src_base) in
+      (* --release: a plain --compile is an -O0 dev build since 2026-12-13.
+         The oracle is what checks the -O2 backend against the interpreter,
+         so it keeps compiling at -O2. *)
       let compile_cmd =
-        Printf.sprintf "cd %s && %s --compile %s -o %s"
+        Printf.sprintf "cd %s && %s --compile --release %s -o %s"
           (q project_root) (q march_abs) (q src_path) (q out_bin)
       in
       (match run_shell_capture ~timeout_s:30.0 compile_cmd with
@@ -499,7 +502,7 @@ let run_oracle_cross ~arch src_path =
     (* --- reference: native compile + run --- *)
     let nat_bin = Filename.concat bin_dir ("native_" ^ src_base) in
     let nat_compile =
-      Printf.sprintf "cd %s && %s --compile %s -o %s"
+      Printf.sprintf "cd %s && %s --compile --release %s -o %s"
         (q project_root) (q march_abs) (q src_path) (q nat_bin) in
     match run_shell_capture ~timeout_s:60.0 nat_compile with
     | `Timeout    -> CompileTimeout
@@ -513,7 +516,7 @@ let run_oracle_cross ~arch src_path =
          let x_bin = Filename.concat bin_dir (arch ^ "_" ^ src_base) in
          let target = if arch = "arm64" then "linux/arm64" else "linux/amd64" in
          let x_compile =
-           Printf.sprintf "cd %s && %s --compile --target %s %s -o %s"
+           Printf.sprintf "cd %s && %s --compile --release --target %s %s -o %s"
              (q project_root) (q march_abs) target (q src_path) (q x_bin) in
          (match run_shell_capture ~timeout_s:60.0 x_compile with
           | `Timeout    -> CompileTimeout

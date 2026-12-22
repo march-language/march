@@ -10,7 +10,7 @@ permalink: /docs/simd/
 `NativeArray` is a flat, contiguous numeric array type. Unlike `Array` (a
 32-way persistent trie, optimized for structural sharing), `NativeArray` maps
 directly onto sequential memory. That makes it cache-friendly for scan
-patterns, and lets `march --compile` hand a handful of its operations
+patterns, and lets `march --compile --release` hand a handful of its operations
 straight to LLVM's auto-vectorizer, so they run as real SIMD instructions
 (NEON on arm64, SSE4.2+ on x86-64) instead of a scalar loop.
 
