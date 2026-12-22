@@ -18985,6 +18985,50 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/atom_payload_adt_render.expected js_atom_payload_adt_render.out)))
 
+; ── `==` on payload atoms compares a List / tuple / ADT field by structure
+; Compiled `:q([1, 2]) == :q([1, 2])` was false: the field was compared by
+; identity (2026-12-20). One program, one .expected, three backends.
+(rule
+ (targets interp_atom_payload_adt_eq.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/atom_payload_adt_eq.march))
+ (action (with-stdout-to interp_atom_payload_adt_eq.out
+          (run %{exe:../bin/main.exe} native/atom_payload_adt_eq.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/atom_payload_adt_eq.expected interp_atom_payload_adt_eq.out)))
+
+(rule
+ (targets native_atom_payload_adt_eq native_atom_payload_adt_eq.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/atom_payload_adt_eq.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_atom_payload_adt_eq native/atom_payload_adt_eq.march)
+   (with-stdout-to native_atom_payload_adt_eq.out (system "./native_atom_payload_adt_eq")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/atom_payload_adt_eq.expected native_atom_payload_adt_eq.out)))
+
+(rule
+ (targets js_atom_payload_adt_eq.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/atom_payload_adt_eq.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_atom_payload_adt_eq.mjs native/atom_payload_adt_eq.march)))
+
+(rule
+ (targets js_atom_payload_adt_eq.out)
+ (deps js_atom_payload_adt_eq.mjs march_runtime.mjs)
+ (action (with-stdout-to js_atom_payload_adt_eq.out (run node js_atom_payload_adt_eq.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/atom_payload_adt_eq.expected js_atom_payload_adt_eq.out)))
+
 ; ── `derive Show` quotes a String field
 ; A derived Show printed a String field bare (`D(a)`) where the structural
 ; printer prints `D("a")` (2026-12-16). One program, one .expected, three

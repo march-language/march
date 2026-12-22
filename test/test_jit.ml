@@ -2540,11 +2540,26 @@ let atom_session =
     "[:c, :d]";
     "(:e, 1)";
     "[Some(:f), None]";
-    "UUID.parse(\"not-a-uuid\")" ]
+    "UUID.parse(\"not-a-uuid\")";
+    (* Payload atoms, printed as a value and by the program.  The value
+       printer read the slots itself and could not name a tuple or a list
+       (`t(#<tag:0>)`); `println` could not name an atom of its own fragment
+       (`<atom>(42)`)
+       (specs/progress/2026-12-20-jit-repl-payload-atom-render.md). *)
+    ":t((1 + 1, \"s\"))";
+    "[:u([1 + 1])]";
+    "let p = :w(Some(2 + 3), [true], :k)";
+    "p";
+    "println(p)";
+    "println(:x(40 + 2))";
+    "to_string(:y(40 + 2))";
+    "p == :w(Some(5), [true], :k)" ]
 
 let atom_expected =
   [ "= Err(:invalid)"; "= Ok(:a)"; "= Some(:b)"; "= [:c, :d]"; "= (:e, 1)";
-    "= [Some(:f), None]" ]
+    "= [Some(:f), None]"; "= t((2, \"s\"))"; "= [u([2])]";
+    "= w(Some(5), [true], :k)"; "> w(Some(5), [true], :k)"; "x(42)";
+    "= \"y(42)\""; "= true" ]
 
 let test_repl_atoms_orc () =
   check_session "orc atom payloads" atom_session atom_expected

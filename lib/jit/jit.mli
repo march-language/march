@@ -48,3 +48,8 @@ val read_march_string : nativeint -> string
     (at [fptr]) to name the atom hash [h]: [Some ":name"], or [None] when no
     registered atom table knows it. *)
 val call_atom_name : nativeint -> int64 -> string option
+
+(** [call_atom_value fptr a] calls the runtime's [march_atom_value_cstr] (at
+    [fptr]) to render the Atom word [a] as `to_string` does: [":name"], or
+    ["name(p, ...)"] for a payload atom. *)
+val call_atom_value : nativeint -> nativeint -> string

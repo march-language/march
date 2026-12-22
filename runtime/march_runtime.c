@@ -2056,28 +2056,6 @@ int64_t march_poly_eq(void *a, void *b) {
     return 0;
 }
 
-/* Structural == on two Atom values (see march_runtime.h's payload-atom
- * block).  Two nullary atoms are equal iff their hashes are; a nullary atom
- * never equals a payload atom; two payload atoms are equal iff they have the
- * same name, the same payload count and pairwise-equal payloads.  Payloads go
- * through march_poly_eq (identical bits, strings by content, floats by value,
- * atom cells back through here). */
-int64_t march_atom_eq(void *ap, void *bp) {
-    int64_t a = (int64_t)(intptr_t)ap, b = (int64_t)(intptr_t)bp;
-    if (a == b) return 1;
-    if (!march_atom_is_cell(a) || !march_atom_is_cell(b)) return 0;
-    int64_t *fa = march_atom_cell_slots(a), *fb = march_atom_cell_slots(b);
-    if (fa[0] != fb[0]) return 0;
-    int64_t n = fa[1] & 0xFF;
-    if (n != (fb[1] & 0xFF)) return 0;
-    for (int64_t i = 0; i < n; i++) {
-        int64_t va = fa[2 + i], vb = fb[2 + i];
-        if (va == vb) continue;
-        if (!march_poly_eq((void *)(intptr_t)va, (void *)(intptr_t)vb)) return 0;
-    }
-    return 1;
-}
-
 /* Ordered generic compare for erased-slot operands (-1/0/1). See the header
  * doc. Nothing calls this yet — the fallback_cmp codegen wiring is stage 2. */
 int64_t march_poly_compare(void *a, void *b) {
