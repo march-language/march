@@ -319,8 +319,8 @@ March can build a **Linux** binary from any host (including macOS) the way Go's
 ELF without a Linux box, VM, or Docker build step:
 
 ```sh
-march --compile --target linux/amd64 app.march -o app   # x86-64 Linux
-march --compile --target linux/arm64 app.march -o app   # aarch64 Linux
+march --compile --release --target linux/amd64 app.march -o app   # x86-64 Linux
+march --compile --release --target linux/arm64 app.march -o app   # aarch64 Linux
 
 forge build --target linux/amd64                          # via forge
 forge build --target linux/arm64
@@ -388,7 +388,7 @@ does not load OpenSSL, and one that never uses `Compress` loads no compression l
 `--static` goes further and makes the binary self-contained:
 
 ```bash
-march --compile --static app.march -o app
+march --compile --release --static app.march -o app
 ```
 
 - **Linux:** a fully static executable with no shared-library dependencies, which runs in a

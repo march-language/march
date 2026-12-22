@@ -506,7 +506,11 @@ static void idle_cv_init(void) {
  * `busy` (seq_cst) and then reads g_sched_dozers (seq_cst), so one side
  * always sees the other. */
 #define SCHED_DOZE_AFTER   50              /* empty 1 ms waits in a row */
+/* test/test_scheduler_idle.c is built with a doze that never ends on its own,
+ * so a missing wake is a failure there, not a delay. */
+#ifndef SCHED_DOZE_MAX_NS
 #define SCHED_DOZE_MAX_NS  250000000L      /* 250 ms */
+#endif
 static _Atomic int g_sched_dozers = 0;
 static _Thread_local int tl_idle_streak = 0;
 static void pd_kick_if_dozing(void);   /* the preemption daemon's (below) */

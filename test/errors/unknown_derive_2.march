@@ -1,0 +1,22 @@
+-- EXPECT-ERROR: `S` is declared `always_linear`
+-- A `derive` on an always_linear or always_affine type is refused, and the
+-- message must say why: the type is declared right here, but it used to be
+-- reported as unknown (specs/todos/2026-12-20-derive-on-always-linear-types.md).
+-- `Open` is ordinary outside `Inner` and linear inside it: the nearest
+-- declaration decides, both ways.
+mod Main do
+  always_linear type S = S(Int)
+  derive Hash, Eq for S
+
+  always_affine type Token = Token(Int)
+  derive Show for Token
+
+  type Open = Open(Int)
+  mod Inner do
+    always_linear type Open = Open(Int)
+    derive Ord for Open
+  end
+  derive Ord for Open
+
+  fn main() : Int do 0 end
+end

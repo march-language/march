@@ -640,7 +640,7 @@ let verify_repl ?(repl_vars = []) stage tir =
       tir;
   tir
 
-let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases (m : March_ast.Ast.module_) =
+let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases ?(context_types : March_tir.Tir.type_def list = []) (m : March_ast.Ast.module_) =
   (* [~shadow_builtins:false] by default: fragments bind fns by bare name
      through closure slots, and [is_c_runtime_fn] already keeps a
      runtime-defined name out of a fragment; renaming here would desynchronise
@@ -697,7 +697,7 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
   let tir = verify_repl ~repl_vars "tir-lower" tir in
   let tir = verify_repl ~repl_vars "tir-trmc" (March_tir.Trmc.transform_module tir) in
   let iface_methods = March_tir.Lower.get_iface_methods () in
-  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods tir) in
+  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods ~context_types tir) in
   (* Policy audit — report any Tagged(_, P) violations before defun. *)
   let violations = March_tir.Policy_dce.audit tir in
   List.iter (fun (_fn_name, msg) ->
@@ -1390,7 +1390,8 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases m in
+      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types m in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in
@@ -1461,7 +1462,8 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
      `Eq` impl the precompiled prelude holds (`Eq$Decimal.eq`) only when it
      can see that the prelude compiled it. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls
+        ~context_types:ctx.loaded_tir_types ~launch:true
         ~shadow_builtins:true m) in
   (* Prune functions unreachable from `main`, exactly as the ahead-of-time
      pipeline does immediately before LLVM emit (see [Dce.prune_unreachable]'s
@@ -1575,6 +1577,9 @@ let with_poly_decls ctx (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
     List.filter_map (fun (n, d) -> if List.mem n own then None else Some d) ctx.poly_decls in
   if carried = [] then m else { m with mod_decls = carried @ m.mod_decls }
 
+(** A name bound at the prompt shadows an earlier `use` that brought it in. *)
+let unimport ctx name = Hashtbl.remove ctx.use_aliases name
+
 let run_expr ctx ~tc_env m =
   let m = with_poly_decls ctx m in
   (* Typecheck and lower BEFORE advancing the counter so a failure leaves no gap. *)
@@ -1591,7 +1596,8 @@ let run_expr ctx ~tc_env m =
     (fun () -> March_typecheck.Typecheck.check_module_with_env env m)) in
   let tir = time_phase "lower+mono+opt"
     (fun () -> with_prior_fns ctx (fun () ->
-         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m)) in
+         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m)) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   record_atom_lits tir.March_tir.Tir.tm_fns;
   let main_fn = match List.find_opt (fun (f : March_tir.Tir.fn_def) ->
@@ -1719,6 +1725,7 @@ let run_expr ctx ~tc_env m =
           pp_heap_value ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx) ty ptr
   in
   (* Update the "v" slot entry (type may change with each expression). *)
+  unimport ctx "v";
   ctx.var_slots <- ("v", v_slot, ret_ty) ::
     List.filter (fun (b, _, _) -> b <> "v") ctx.var_slots;
   Hashtbl.replace ctx.global_tir_tys "v" ret_ty;
@@ -1743,7 +1750,8 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
   (* [with_prior_fns]: the TIR verifier (when on) must see the functions
      earlier fragments compiled, exactly as the emitter does. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m) in
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_support_fns = List.filter (fun (f : March_tir.Tir.fn_def) ->
     f.fn_name <> "main") tir.March_tir.Tir.tm_fns in
@@ -1863,6 +1871,7 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
        fingerprint) intact so the user's retry recompiles cleanly, mirroring
        the mark_compiled_fns discipline. *)
     Hashtbl.replace ctx.fn_fingerprints bind_name fingerprint;
+    unimport ctx bind_name;
     let init_name = Printf.sprintf "repl_%d_init" pn in
     let fptr = lookup_sym ctx handle init_name in
     Jit.call_void_to_void fptr;
@@ -1907,36 +1916,21 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
     (* A panic leaves [bind_name] unbound, as the interpreter does. *)
     ignore (guarded_call `Void fptr);
     (* Register slot for future references to bind_name. *)
+    unimport ctx bind_name;
     ctx.var_slots <- (bind_name, slot, main_fn.fn_ret_ty) ::
       List.filter (fun (b, _, _) -> b <> bind_name) ctx.var_slots;
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
 
 (** Record a `use` typed at the prompt, as [Lower]'s [DUse] case records one
-    in a whole program, against the functions this session has compiled: a
-    later fragment then lowers `twice` as `Foo.twice`.  The typechecker has
-    already accepted the import; a name no compiled fn carries is skipped. *)
+    in a whole program: a later fragment then lowers `twice` as `Foo.twice`.
+    The typechecker has already accepted the import.  The modules it can name
+    are the stdlib's and the ones loaded or typed since
+    ([register_module_decl]). *)
 let register_use ctx (ud : March_ast.Ast.use_decl) =
-  let prefix =
-    String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) ud.use_path) ^ "." in
-  let plen = String.length prefix in
-  let under_prefix keep =
-    Hashtbl.iter (fun fn_name () ->
-        if String.length fn_name > plen && String.sub fn_name 0 plen = prefix then begin
-          let short = String.sub fn_name plen (String.length fn_name - plen) in
-          if keep short then Hashtbl.replace ctx.use_aliases short fn_name
-        end) ctx.compiled_fns
-  in
-  match ud.use_sel with
-  | March_ast.Ast.UseSingle -> ()
-  | March_ast.Ast.UseAll -> under_prefix (fun _ -> true)
-  | March_ast.Ast.UseNames names ->
-    List.iter (fun (n : March_ast.Ast.name) ->
-        let q = prefix ^ n.txt in
-        if Hashtbl.mem ctx.compiled_fns q then Hashtbl.replace ctx.use_aliases n.txt q) names
-  | March_ast.Ast.UseExcept excluded ->
-    let excl = List.map (fun (n : March_ast.Ast.name) -> n.txt) excluded in
-    under_prefix (fun short -> not (List.mem short excl))
+  let index = March_tir.Lower_imports.build_index ctx.stdlib_decls in
+  List.iter (fun (short, target) -> Hashtbl.replace ctx.use_aliases short target)
+    (March_tir.Lower_imports.imported index ud March_ast.Ast.dummy_span)
 
 (** Fix the session's collision set to the one the prelude's types give,
     which is the set the prelude .so was compiled with (see

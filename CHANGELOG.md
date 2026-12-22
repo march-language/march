@@ -142,6 +142,44 @@ git log is authoritative for exact commits.
 - **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave
   `file://x`, which makes `x` the host; it is now `file:///x`.
 
+- **When two imports bind one name, compiled code now calls the later import's function**, as
+  the typechecker and the interpreter do. `use Json.*` then `use Toml.*` made a bare `parse`
+  mean `Json.parse` in a compiled, JS or JIT program. Selectors (`.{f}`, `except:`), private
+  members and a nested module's own import over its parent's are honoured the same way
+  everywhere. A bare imported name inside an `impl` method no longer fails to compile, and a
+  function or `let` typed at the REPL replaces an imported name.
+
+- An `impl` inside a module can call a function of a module nested beside it, or of the module
+  around it, in compiled code. `impl Show(T)` calling `T.to_string(x)` looped forever, and a call
+  to the enclosing module's function did not compile.
+
+- A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
+  readers. The user's type changed the layout compiled code expected of the stdlib's.
+
+- The first `march --jit` run after installing a new compiler no longer mistakes a user type
+  named like a builtin (`type Option = ...`) for the builtin.
+
+- **REPL: a stdlib error type named in an annotation keeps working after a typed `mod`.**
+  `fn f(e : Config.Error)` matching `Config.KeyMissing` was refused with "expected `Error` but
+  got `Config.Error`" once a `mod` was typed, and in a session that rebuilt the stdlib cache.
+
+- **`derive` on an `always_linear` or `always_affine` type says why it is refused.** The error
+  claimed the type was unknown; it now names the declaration and points to a written `impl`.
+
+- **Editor grammar (tree-sitter): `not p(x)` parses as an operator**, as the compiler reads
+  it. It was a syntax error after `if`, and two statements at the start of a block.
+
+- **REPL: every impl in a `:load`ed module can be called.** In the native REPL's compiled
+  mode, an impl the module never called itself was reported as an ambiguous interface call.
+
+- **`march test`: a doctest from another file no longer sees the test file's helpers.** A
+  helper named like a prelude function (`pfn show`) replaced it inside the doctests of every
+  library module the test file loaded.
+
+- **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
+  nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
+  the native REPL's compiled mode, impls on record types (written or derived) are now found too.
+
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
@@ -195,8 +233,7 @@ git log is authoritative for exact commits.
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
   constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
-  stdlib type now keeps its tags; only the user's type is renumbered. A user type named
-  `CsvRow` can still crash a compiled `Csv` reader (open).
+  stdlib type now keeps its tags; only the user's type is renumbered.
 
 - **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
   connection without an answer when a handler called `WebSocket.upgrade` on a request with no
@@ -493,6 +530,19 @@ git log is authoritative for exact commits.
   is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
   has none.
 
+
+- **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
+  optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
+  which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
+  The C runtime (allocator, GC, scheduler, HTTP) is still compiled at `-O2`, once, and
+  cached, so dev programs keep a fast runtime. `--release` compiles your program at `-O2`
+  as before, and `--opt N` still sets the level for both program and runtime. Benchmark and
+  ship with `--release` (or `forge build --release`, which is unchanged).
+- **`forge build` and `forge test` dev builds now link the optimised runtime.** They were
+  already `-O0`, but they asked for it with `--opt 0`, which also compiled the runtime at
+  `-O0`, so dev programs ran on an unoptimised allocator, GC and scheduler. They now pass
+  no level and get the compiler's dev build above. With a compiler older than this
+  release, a dev build compiles at `-O2` instead: slower to build, same program.
 - **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
   and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
   short name, so one could be passed where the other was expected. Now that is a type error

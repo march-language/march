@@ -15,6 +15,9 @@ module.exports = grammar({
     // inside a string: the scanner runs before the lexer and claims the
     // text first (src/scanner.c).
     $._string_content,
+    // `not` with an operand after it on the same line (`not p(n)`), which
+    // the compiler's token filter reads as `!`.  Any other `not` is a name.
+    $._prefix_not,
   ],
 
   extras: $ => [
@@ -766,7 +769,7 @@ module.exports = grammar({
       field('right', $._expr),
     )),
     unary_expression: $ => prec.right(7, seq(
-      field('operator', choice('-', '!')),
+      field('operator', choice('-', '!', alias($._prefix_not, 'not'))),
       field('operand', $._expr),
     )),
 

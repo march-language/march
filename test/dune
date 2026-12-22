@@ -363,7 +363,9 @@
 
 ; ── C scheduler idle-doze test ───────────────────────────────────────────
 ; An idle process stops ticking every 1 ms, and timers, work stealing and
-; shutdown still happen on time (see "Dozing" in march_scheduler.c).
+; shutdown still happen on time (see "Dozing" in march_scheduler.c).  The doze
+; is 60 s here, not 250 ms: a doze only ends when something wakes it, so a
+; missing wake fails the test whatever the machine's load.
 (rule
  (targets test_scheduler_idle_runner)
  (deps    test_scheduler_idle.c
@@ -371,7 +373,7 @@
           ../runtime/march_scheduler.h
           ../runtime/march_deque.h)
  (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
-               -DMARCH_NUM_SCHEDULERS=4
+               -DMARCH_NUM_SCHEDULERS=4 -DSCHED_DOZE_MAX_NS=60000000000L
                -o %{targets}
                test_scheduler_idle.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
                -lpthread)))
@@ -1686,7 +1688,8 @@
  (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib)
        native/shadowed_negate_not.march native/shadowed_negate_not.expected
        native/shadowed_builtin_cross_module.march native/shadowed_builtin_cross_module.expected
-       native/user_eq_dispatch.march native/user_eq_dispatch.expected)
+       native/user_eq_dispatch.march native/user_eq_dispatch.expected
+       (glob_files_rec imports/later_import_wins/*.march) imports/later_import_wins.expected)
  (action (setenv HOME %{project_root}/_build/jit_home
           (setenv MARCH_BIN %{exe:../bin/main.exe} (run %{test})))))
 
@@ -19709,3 +19712,134 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff imports/typed_call_lib.expected typed_call_lib.interp.out)))
+
+;; ── Regression: the later of two imports binds a name on every backend ──
+; Lowering kept the first import's fn (`use Json.*` then `use Toml.*` made a
+; bare `parse` `Json.parse`), ignored selectors, member visibility and a
+; module's own import over an inherited one, and saw no import from an impl
+; body.  Interpreted, compiled and JS must print the same; test_jit runs the
+; same program under --jit.
+; specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md
+(rule
+ (targets later_import_wins.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/later_import_wins/*.march))
+ (action
+  (with-stdout-to later_import_wins.interp.out
+   (setenv MARCH_LIB_PATH imports/later_import_wins/lib
+    (run %{exe:../bin/main.exe} imports/later_import_wins/main.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/later_import_wins.expected later_import_wins.interp.out)))
+
+(rule
+ (targets later_import_wins_bin later_import_wins.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/later_import_wins/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/later_import_wins/lib
+    (run %{exe:../bin/main.exe} --compile -o later_import_wins_bin
+         imports/later_import_wins/main.march))
+   (with-stdout-to later_import_wins.compiled.out
+    (system "./later_import_wins_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/later_import_wins.expected later_import_wins.compiled.out)))
+
+(rule
+ (targets js_later_import_wins.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files_rec imports/later_import_wins/*.march) march_runtime.mjs)
+ (action
+  (setenv MARCH_LIB_PATH imports/later_import_wins/lib
+   (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+        -o js_later_import_wins.mjs imports/later_import_wins/main.march))))
+
+(rule
+ (targets js_later_import_wins.out)
+ (deps js_later_import_wins.mjs march_runtime.mjs)
+ (action (with-stdout-to js_later_import_wins.out (run node js_later_import_wins.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/later_import_wins.expected js_later_import_wins.out)))
+
+;; ── Regression: an impl calling a nested or enclosing module's fn ──
+; `CallFailure.to_string(e)` in `mod Actor`'s `impl Show(CallFailure)` was
+; lowered as the generic `to_string` and looped; compiled, interpreted and
+; JS must print the same.
+; specs/progress/2026-12-20-compiled-show-nested-to-string-loops.md
+(rule
+ (targets native_impl_calls_nested_module_fn native_impl_calls_nested_module_fn.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/impl_calls_nested_module_fn.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_impl_calls_nested_module_fn
+        native/impl_calls_nested_module_fn.march)
+   (with-stdout-to native_impl_calls_nested_module_fn.out
+    (system "./native_impl_calls_nested_module_fn")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected native_impl_calls_nested_module_fn.out)))
+
+(rule
+ (targets interp_impl_calls_nested_module_fn.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/impl_calls_nested_module_fn.march))
+ (action
+  (with-stdout-to interp_impl_calls_nested_module_fn.out
+   (run %{exe:../bin/main.exe} native/impl_calls_nested_module_fn.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected interp_impl_calls_nested_module_fn.out)))
+
+(rule
+ (targets js_impl_calls_nested_module_fn.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/impl_calls_nested_module_fn.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_impl_calls_nested_module_fn.mjs native/impl_calls_nested_module_fn.march)))
+
+(rule
+ (targets js_impl_calls_nested_module_fn.out)
+ (deps js_impl_calls_nested_module_fn.mjs march_runtime.mjs)
+ (action (with-stdout-to js_impl_calls_nested_module_fn.out
+          (run node js_impl_calls_nested_module_fn.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected js_impl_calls_nested_module_fn.out)))
+
+;; ── Regression: Csv readers beside user types named CsvRow ──
+; The runtime builds `Csv.CsvRow` as a niche; a user `CsvRow` forced it Boxed
+; and compiled readers crashed.  (No JS rule: the csv builtins are native only.)
+; specs/progress/2026-12-21-user-csvrow-breaks-csv-layout.md
+(rule
+ (targets native_user_csvrow_beside_csv native_user_csvrow_beside_csv.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/user_csvrow_beside_csv.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_user_csvrow_beside_csv
+        native/user_csvrow_beside_csv.march)
+   (with-stdout-to native_user_csvrow_beside_csv.out
+    (system "./native_user_csvrow_beside_csv")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_csvrow_beside_csv.expected native_user_csvrow_beside_csv.out)))

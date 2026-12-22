@@ -1060,6 +1060,14 @@ let set_module_import (tbl : (string, string) Hashtbl.t) (k : string) (v : strin
   end;
   Hashtbl.replace tbl k v
 
+(** Remove [k] from a module's own import table, as a logged write. *)
+let drop_module_import (tbl : (string, string) Hashtbl.t) (k : string) =
+  if !alias_history then begin
+    incr alias_clock;
+    Hashtbl.add module_import_log k (tbl, !alias_clock, Hashtbl.find_opt tbl k)
+  end;
+  Hashtbl.remove tbl k
+
 let find_module_import (tbl : (string, string) Hashtbl.t) (k : string) : string option =
   let cur = Hashtbl.find_opt tbl k in
   if !alias_view = max_int then cur
@@ -1127,6 +1135,24 @@ let with_module_fn_scope scope f =
   let saved = !_current_module_fns in
   _current_module_fns := scope;
   Fun.protect ~finally:(fun () -> _current_module_fns := saved) f
+
+(** The program's top-level bare names: the entry module's own fns and the
+    prelude's.  A nested module sees them unless something nearer (its own fn,
+    its import, an enclosing module's) has the name, so they outrank the
+    program-global [_use_aliases]: a nested module calling the prelude's
+    [identity], or an entry fn, must not get whatever some other module
+    imported under that name.  Only code in the entry file sees the entry's
+    names.  Set once per [Lower.lower_module]. *)
+let _top_level_fns : (string, module_fn_origin) Hashtbl.t ref = ref (Hashtbl.create 0)
+
+(** The declaration being lowered is written in the entry file. *)
+let _in_entry_file : bool ref = ref false
+
+let is_top_level_fn name =
+  match Hashtbl.find_opt !_top_level_fns name with
+  | Some Ambient -> true
+  | Some Defined_here -> !_in_entry_file
+  | None -> false
 
 let with_current_module_fns names f =
   with_module_fn_scope (module_fn_scope names) f
@@ -1196,9 +1222,13 @@ let with_builtin_shadows (tbl : (string, string) Hashtbl.t) (f : unit -> 'a) : '
     it is written in the entry file, none otherwise (stdlib, prelude, a
     module loaded from another file). *)
 let with_decl_builtin_shadows (sp : Ast.span) (f : unit -> 'a) : 'a =
-  if !_entry_file <> "" && sp.Ast.file = !_entry_file
+  let entry = !_entry_file in
+  let saved = !_in_entry_file in
+  _in_entry_file := entry = "" || entry = Ast.dummy_span.file || sp.Ast.file = entry;
+  Fun.protect ~finally:(fun () -> _in_entry_file := saved) (fun () ->
+  if entry <> "" && sp.Ast.file = entry
   then with_builtin_shadows !_entry_builtin_shadows f
-  else with_builtin_shadows (Hashtbl.create 0) f
+  else with_builtin_shadows (Hashtbl.create 0) f)
 
 (** Run [f], which lowers the body of a nested module defining [names], with
     those names removed from the builtin-shadow table: the module's own fn
@@ -1276,8 +1306,8 @@ let resolve_use_alias (env : env) (name : string) : string =
      imports only: [use Json.*] here binds it to [Json.to_string], as the
      typechecker does, but another module's [import Bytes] in the
      program-global table must not hijack it (the [Bytes.to_string] crash).
-     The lowering registers a builtin's name in the module's table only when
-     the import really binds it ([Lower.register_builtin_import]).  When a
+     The lowering registers a name in the module's table only when
+     the import really binds it ([Lower_imports.bind_use]).  When a
      name also has an ambient definition ([head], for example), it takes the
      general path below, where its lexical import also takes precedence. *)
   else if fn_origin = None && Defun.StringSet.mem name Defun.builtin_names then
@@ -1295,7 +1325,7 @@ let resolve_use_alias (env : env) (name : string) : string =
   if Hashtbl.mem !_enclosing_module_fns name then name else
   (* Ambient top-level functions are visible unless this module imported a
      same-named function itself. Imports elsewhere do not hide them. *)
-  if fn_origin = Some Ambient then name else
+  if fn_origin = Some Ambient || is_top_level_fn name then name else
   (* The GLOBAL [_use_aliases] table is populated program-wide by EVERY module's
      bulk imports (e.g. a `import Bastion` in one module registers the dotted
      short name `Logger.debug` -> `Bastion.Logger.debug`).  Consulting it for a

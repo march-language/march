@@ -1,0 +1,11 @@
+entry    Bb.pick entry.mine Aa.only_a Bb.pick!
+parse    toml
+named    Bb.pick Aa.only_a Aa.Sub.f
+later    Bb.pick Aa.only_a Bb.hid Bb.Sub.f
+reversed Aa.pick Bb.hid Aa.Sub.f
+except   Aa.pick Bb.hid
+bare     Aa.pick Bb.pick
+parent   Bb.pick Aa.pick Own.pick
+quiet    Bb.pick entry.mine 2
+loud     Aa.mine 300
+impls    Bb.pick entry.mine / Aa.pick Aa.mine

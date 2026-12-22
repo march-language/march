@@ -909,6 +909,21 @@ let test_repl_use_all_builtin_name_jit () =
     [ "use Json.*"; "to_string(Number(1.5))"; "\"${Number(2.0)}\"" ]
     [ "= \"1.5\""; "= \"Number(2.)\"" ]
 
+(* A name bound at the prompt after a `use` that brought it in is the new one:
+   the import kept winning, so `pick(0)` ran the module's fn and `other + 1`
+   added 1 to a function.  A module's own `use` beats the prompt's.
+   specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
+let test_repl_use_then_bind_jit () =
+  check_jit_session ~what:"use, then rebind the name"
+    [ "mod PromptA do"; "  fn pick(_x : Int) : Int do 11 end"; "end";
+      "mod PromptB do"; "  fn pick(_x : Int) : Int do 22 end";
+      "  fn other(_x : Int) : Int do 0 end"; "end";
+      "use PromptA.*"; "use PromptB.*"; "pick(0) + 100";
+      "mod PromptC do"; "  use PromptA.*"; "  fn r() : Int do pick(0) + 200 end"; "end"; "PromptC.r()";
+      "fn pick(_x : Int) : Int do 33 end"; "pick(0) + 300";
+      "let other = 5"; "other + 400" ]
+    [ "= 122"; "= 211"; "= 333"; "= 405" ]
+
 (* A generic fn declared at the prompt had no compiled body: the JIT
    compiles a fragment's fns only at the types that fragment uses, and a
    declaration alone uses none. *)
@@ -995,6 +1010,76 @@ let test_repl_prompt_impl_jit () =
       "show(Mine(2))" ]
     [ "= \"MINE\"" ]
 
+(* A `derive` line typed at the prompt was accepted and did nothing: only
+   [Desugar.desugar_module] expanded it, and the prompt desugars one
+   declaration at a time.
+   specs/progress/2026-12-21-repl-toplevel-derive-ignored.md *)
+let derive_session =
+  [ "type B = B(Int, Int)";
+    "derive Eq, Ord, Show, Hash, Json for B";
+    "\"cmp \" ++ int_to_string(compare(B(2, 6), B(1, 5)))";
+    "\"show \" ++ show(B(1, 2))";
+    "if hash(B(1, 2)) == hash(B(1, 2)) do \"hash same\" else \"hash differs\" end";
+    "if B(1, 2) == B(1, 3) do \"eq wrong\" else \"eq right\" end";
+    "Json.to_string(to_json(B(1, 2)))";
+    (* A generic type. *)
+    "type Opt(a) = No | Yes(a)";
+    "derive Show for Opt";
+    "\"opt \" ++ show(Yes(3))";
+    (* A record is structural in the fragment that passes it: the JIT found no
+       impl of the type an earlier line declared. *)
+    "type Rec = { a : Int, b : Int }";
+    "derive Ord, Show for Rec";
+    "\"rec cmp \" ++ int_to_string(compare({ a: 1, b: 2 }, { a: 1, b: 3 }))";
+    "\"rec \" ++ show({ a: 1, b: 2 })";
+    (* `satisfy` had the same gap. *)
+    "interface Hi(a) do fn hi : a -> String end";
+    "fn hi(_b : B) : String do \"satisfied\" end";
+    "satisfy Hi for B";
+    "hi(B(1, 2))" ]
+
+let derive_session_want =
+  [ "= \"cmp 1\""; "= \"show B(1, 2)\""; "= \"hash same\""; "= \"eq right\"";
+    "\\\"tag\\\":\\\"B\\\""; "= \"opt Yes(3)\"";
+    "= \"rec cmp -1\""; "= \"rec Rec { a = 1, b = 2 }\""; "= \"satisfied\"" ]
+
+let test_repl_prompt_derive_jit () =
+  check_jit_session ~what:"derive at the prompt" derive_session derive_session_want
+
+let test_repl_prompt_derive_interp () =
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1"
+      (derive_session @ [ "derive Show for Nope" ]) in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
+    ("Unknown type `Nope` in `derive`" :: derive_session_want)
+
+(* A `mod` typed at the prompt is checked again as part of a whole program (its
+   capabilities), and that check left the type identities it computed behind:
+   from then on `Config.Error` in an annotation was not the type of
+   `Config.KeyMissing`, and this function was refused. *)
+let stdlib_error_session =
+  [ "mod Zed do"; "  fn one() : Int do 1 end"; "end";
+    "fn describe(e : Config.Error) : String do";
+    "  match e do";
+    "    Config.KeyMissing(_) -> \"missing\"";
+    "    _ -> \"other\"";
+    "  end";
+    "end";
+    "describe(Config.KeyMissing(\"x\"))" ]
+
+let test_repl_stdlib_error_after_mod_jit () =
+  check_jit_session ~what:"Config.Error after a typed mod" stdlib_error_session
+    [ "= \"missing\"" ]
+
+let test_repl_stdlib_error_after_mod_interp () =
+  let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" stdlib_error_session in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  if not (contains ~needle:"= \"missing\"" out) then
+    Alcotest.failf "expected describe to answer \"missing\", got:\n%s" out
+
 (* An impl inside a `:load`ed module: the module was lowered with itself
    already in the lowering context, where its impl was registered without a
    body, so the module's own pass skipped it and `Hi$Mine.hi` was never
@@ -1035,6 +1120,64 @@ let test_repl_load_module_impl_jit () =
       if contains ~needle out then
         Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
     [ "Ambiguous_iface_call"; "registration failed"; "error" ]
+
+(* An impl of a `:load`ed module that the module itself never calls: its
+   method's parameter is unannotated, so the module's own fragment compiled no
+   specialisation of it, and a later fragment did not lower its body either.
+   specs/progress/2026-12-20-jit-repl-loaded-module-impl-uncalled.md *)
+let test_repl_load_module_uncalled_impl_jit () =
+  with_temp_dirs [ "march_repl_uncalled_impl" ] @@ fun dirs ->
+  let file = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out file in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  type Yours = Yours(Int)\n\
+    \  type Theirs = Theirs(Int)\n\
+    \  type Box(a) = Box(a)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn hi(_m) do \"mine\" end\n\
+    \  end\n\
+    \  impl Hi(Yours) do\n\
+    \    fn hi(y) do\n\
+    \      match y do\n\
+    \        Yours(n) -> \"yours \" ++ int_to_string(helper(n))\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  impl Hi(Theirs) do\n\
+    \  end\n\
+    \  impl Hi(Box(a)) when Hi(a) do\n\
+    \    fn hi(b) do\n\
+    \      match b do\n\
+    \        Box(x) -> \"box of \" ++ hi(x)\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  (* Each call twice where a second fragment could redefine the first's. *)
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ ":load " ^ file; "Same.hi(Same.Mine(2))"; "Same.hi(Same.Yours(1))";
+        "Same.hi(Same.Yours(2))"; "Same.hi(Same.Theirs(1))";
+        "Same.hi(Same.Box(Same.Yours(4)))" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"mine\""; "= \"yours 3\""; "= \"yours 6\""; "= \"default hi\"";
+      "= \"box of yours 12\"" ];
+  if contains ~needle:"error" out then
+    Alcotest.failf "unexpected error in the JIT session:\n%s" out
 
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
@@ -1226,10 +1369,11 @@ let test_repl_eq_dispatch_containers_jit () =
 
    Uses the same per-pid [session_home] as the REPL harnesses, so the
    stdlib prelude .so is precompiled at most once per test run. *)
-let run_jit_file ?home ?(lib_path = "") ?(extra_flags = "") ~env_prefix
+let run_jit_file ?home ?(lib_path = "") ?(extra_flags = "") ?in_dir ~env_prefix
     (src : string) : string * int =
   let home = match home with Some h -> h | None -> Lazy.force session_home in
-  let f = Filename.temp_file "march_jit_file" ".march" in
+  (* [in_dir]: where the program goes, for one with sibling modules. *)
+  let f = Filename.temp_file ?temp_dir:in_dir "march_jit_file" ".march" in
   let oc = open_out f in
   output_string oc src;
   close_out oc;
@@ -1327,6 +1471,65 @@ let test_jit_file_user_eq_dispatch () =
       Alcotest.(check int) ("user_eq_dispatch --jit exit code; " ^ out) 0 code;
       Alcotest.(check string) "user_eq_dispatch --jit output equals its golden" want out
     end
+  end
+
+(* The later of two imports binds a name under --jit too: the program of the
+   three later_import_wins rules in test/dune, in a temp directory with its two
+   modules beside it (with modules on MARCH_LIB_PATH, --jit runs interpreted).  A nested module's
+   `use Json.*` used to find no fn at all here ("`parse` is not a function in
+   scope"): the stdlib is precompiled, so none of it had been lowered.
+   specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
+let test_jit_file_later_import_wins () =
+  if not (clang_available ()) then ()
+  else begin
+    let imports = Filename.concat (Filename.dirname Sys.executable_name) "imports" in
+    let dir = Filename.concat imports "later_import_wins" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let want = read (Filename.concat imports "later_import_wins.expected") in
+    let tmp = Filename.temp_file "march_jit_imports" "" in
+    Sys.remove tmp; Unix.mkdir tmp 0o755;
+    let copy m =
+      let oc = open_out_bin (Filename.concat tmp m) in
+      output_string oc (read (Filename.concat (Filename.concat dir "lib") m));
+      close_out oc in
+    copy "aa.march"; copy "bb.march";
+    let (out, code) =
+      Fun.protect
+        ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote tmp)))
+        (fun () ->
+           run_jit_file ~in_dir:tmp ~env_prefix:"MARCH_JIT_BACKEND=clang"
+             (read (Filename.concat dir "main.march"))) in
+    Alcotest.(check int) ("later_import_wins --jit exit code; " ^ out) 0 code;
+    Alcotest.(check string) "later_import_wins --jit output equals its golden" want out
+  end
+
+(* The first --jit run after a rebuild, with no cached prelude.  Compiling the
+   prelude checks the stdlib between the program's check and its lowering,
+   which reset the identities of the program's own types: a user `Option` was
+   lowered as the builtin.  Fails on any type with a qualified identity. *)
+let test_jit_file_cold_user_type () =
+  if not (clang_available ()) then ()
+  else begin
+    let home = Filename.temp_file "march_jit_cold" "" in
+    Sys.remove home; Unix.mkdir home 0o755;
+    let src = {|mod ColdJit do
+  needs IO.Console
+  type Option = Some(Int) | None | Third(String)
+  derive Show, Eq for Option
+  fn main() do
+    println(to_string(Some(4)) ++ " " ++ to_string(Some(1) == Some(1)) ++ " " ++ to_string(Third("a") == None))
+  end
+end
+|} in
+    Fun.protect ~finally:(fun () ->
+        ignore (Sys.command ("rm -rf " ^ Filename.quote home)))
+      (fun () ->
+         check_jit_file ~label:"cold --jit, user type Option"
+           (run_jit_file ~home ~env_prefix:"MARCH_JIT_BACKEND=clang" src)
+           ["Some(4) true false"])
   end
 
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
@@ -2697,6 +2900,8 @@ let () =
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "use Json.* binds bare to_string (JIT)" `Quick
           test_repl_use_all_builtin_name_jit;
+        Alcotest.test_case "a prompt binding replaces an imported one (JIT)" `Quick
+          test_repl_use_then_bind_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
         Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
           test_repl_nested_local_fn_jit;
@@ -2707,8 +2912,17 @@ let () =
         Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
           test_repl_zero_arg_fn_jit;
         Alcotest.test_case "an impl typed at the prompt (JIT)" `Quick test_repl_prompt_impl_jit;
+        Alcotest.test_case "a derive typed at the prompt (JIT)" `Quick test_repl_prompt_derive_jit;
+        Alcotest.test_case "a derive typed at the prompt (interpreter)" `Quick
+          test_repl_prompt_derive_interp;
+        Alcotest.test_case "Config.Error after a typed mod (JIT)" `Quick
+          test_repl_stdlib_error_after_mod_jit;
+        Alcotest.test_case "Config.Error after a typed mod (interpreter)" `Quick
+          test_repl_stdlib_error_after_mod_interp;
         Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
           test_repl_load_module_impl_jit;
+        Alcotest.test_case "an impl a :load-ed module never calls (JIT)" `Quick
+          test_repl_load_module_uncalled_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick
@@ -2784,6 +2998,10 @@ let () =
         (test_jit_file_shadowed_builtin "shadowed_negate_not");
       Alcotest.test_case "entry fn named like a builtin (cross-module)" `Slow
         (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
+      Alcotest.test_case "the later of two imports wins under --jit" `Slow
+        test_jit_file_later_import_wins;
+      Alcotest.test_case "a user type keeps its identity on a cold cache under --jit" `Slow
+        test_jit_file_cold_user_type;
       Alcotest.test_case "`==` calls hand-written Eq impls, also in containers (ORC JIT)" `Slow
         test_jit_file_user_eq_dispatch;
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow

@@ -280,6 +280,7 @@ let signing_pubkey = ref ""  (* --signing-pubkey: base64 ed25519 public key (wit
    "" = the built-in baseline (-msse4.2 on x86, none on arm64). *)
 let target_cpu     = ref ""
 let opt_level      = ref (-1)   (* -1 = not set; 0..3 = explicit clang -ON *)
+let release        = ref false  (* --release: -O2 when --opt is not given (the default is -O0) *)
 let do_fmt         = ref false   (* --fmt: format source before compiling *)
 let target_str     = ref "native"  (* --target: native | wasm64-wasi | wasm32-wasi | wasm32-unknown-unknown *)
 let wasm_tracing_heap = ref false  (* --wasm-tracing-heap: opt in to the browser tracing heap *)
