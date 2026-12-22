@@ -3542,18 +3542,18 @@ mod GeneralLaws do
 
   @[lemma]
   @[symbolic]
-  fn channel_socket_shards(s : String, xs : List(Int))
-    : {Unit | ChannelSocket.config_shards(ChannelSocket.make_config_with_shards(s, Nil, fn a -> a, xs)) == xs} do () end
+  fn channel_socket_shards(s : String, xs : List(Int), connect : a)
+    : {Unit | ChannelSocket.config_shards(ChannelSocket.make_config_with_shards(s, Nil, connect, xs)) == xs} do () end
 
   @[lemma]
   @[symbolic]
-  fn channel_socket_path(s : String)
-    : {Unit | ChannelSocket.config_path(ChannelSocket.make_config(s, Nil, fn a -> a)) == s} do () end
+  fn channel_socket_path(s : String, connect : a)
+    : {Unit | ChannelSocket.config_path(ChannelSocket.make_config(s, Nil, connect)) == s} do () end
 
   @[lemma]
   @[symbolic]
-  fn channel_socket_routes(s : String, t : String, h : ChannelHandler)
-    : {Unit | match ChannelSocket.config_routes(ChannelSocket.make_config(s, [Channel.channel_route(s, t, h)], fn a -> a)) do
+  fn channel_socket_routes(s : String, t : String, h : ChannelHandler, connect : a)
+    : {Unit | match ChannelSocket.config_routes(ChannelSocket.make_config(s, [Channel.channel_route(s, t, h)], connect)) do
                  Cons(r, Nil) -> Channel.route_handler(r) == t
                  _ -> false
                end} do () end

@@ -93,7 +93,7 @@ mod ChannelSocket do
       let cfg = ChannelSocket.make_config("/socket", [Channel.channel_route("room:*", "RoomChannel", room)], connect_fn)
       ChannelSocket.config_shards(cfg)   -- []
   """
-  fn make_config(path, routes, connect_fn) do
+  fn make_config(path : String, routes : List(ChannelRoute), connect_fn : a) : SocketConfig(a) do
     SocketConfig(path, routes, connect_fn, Nil)
   end
 
@@ -103,7 +103,7 @@ mod ChannelSocket do
 
       let cfg = ChannelSocket.make_config_with_shards("/socket", routes, connect_fn, [shard1, shard2])
   """
-  fn make_config_with_shards(path, routes, connect_fn, shards) do
+  fn make_config_with_shards(path : String, routes : List(ChannelRoute), connect_fn : a, shards : List(Int)) : SocketConfig(a) do
     SocketConfig(path, routes, connect_fn, shards)
   end
 
@@ -112,17 +112,17 @@ mod ChannelSocket do
 
       ChannelSocket.config_path(ChannelSocket.make_config("/socket", [], connect_fn))   -- "/socket"
   """
-  fn config_path(cfg) do
+  fn config_path(cfg : SocketConfig(a)) : String do
     match cfg do | SocketConfig(p, _, _, _) -> p end
   end
 
   doc "The ChannelRoute list of a SocketConfig, in the order given."
-  fn config_routes(cfg) do
+  fn config_routes(cfg : SocketConfig(a)) : List(ChannelRoute) do
     match cfg do | SocketConfig(_, r, _, _) -> r end
   end
 
   doc "The PubSub shard pids of a SocketConfig (`[]` from `make_config`)."
-  fn config_shards(cfg) do
+  fn config_shards(cfg : SocketConfig(a)) : List(Int) do
     match cfg do | SocketConfig(_, _, _, s) -> s end
   end
 
