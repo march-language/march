@@ -283,9 +283,11 @@ let never_kept_args : (string * bool list) list = [
      from what they read; the actor lookup compares the address only.  The
      exception is a String, returned as is, which [never_kept] excludes. *)
   ("to_string",     [ true ]);
-  (* march_hash_atom: reads a payload atom's cell through atom_render and
-     answers an Int. *)
+  (* march_hash_atom, and march_atom_value_to_string behind the generated
+     @march_atom_to_string: read a payload atom's cell through atom_render and
+     answer an Int or a new String. *)
   ("march_hash_atom", [ true ]);
+  ("atom_to_string",  [ true ]);
   (* Emitted as inline compares, the generated __march_eq_* functions
      ([Llvm_eq]), march_atom_eq, march_poly_eq, march_poly_compare or
      march_compare_string: all read both sides and answer an Int. *)

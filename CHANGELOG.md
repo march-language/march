@@ -105,6 +105,8 @@ git log is authoritative for exact commits.
   value (`[x]`), one whose branches mix a call with a variable or literal, and a call of a
   function that returns a function. `let _ = f(x)` was never affected.
 
+- Compiled `to_string` and `println` of a payload atom (`:pay(n)`) no longer leak the atom.
+
 - **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
   structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
   `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
