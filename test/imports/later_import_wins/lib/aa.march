@@ -1,0 +1,13 @@
+mod Aa do
+  fn pick() : String do "Aa.pick" end
+  fn only_a() : String do "Aa.only_a" end
+  fn mine() : String do "Aa.mine" end
+  pfn hid() : String do "Aa.hid (private)" end
+  fn shown() : String do hid() end
+  -- The prelude has an `identity` too.
+  fn identity(_x : Int) : Int do 100 end
+  fn helper(_x : Int) : Int do 200 end
+  mod Sub do
+    fn f() : String do "Aa.Sub.f" end
+  end
+end

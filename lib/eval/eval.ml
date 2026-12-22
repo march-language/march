@@ -192,6 +192,57 @@ let defined_locally (short : string) : bool =
   | names :: _ -> List.mem short names
   | [] -> false
 
+(** Members a glob import does not bring in, as the typechecker decides it
+    ([import_blocked], and a private member is never exported): bare name ->
+    the module path it is declared under, its value, and, for an
+    `@[stdlib_internal]` one, where it is declared.  A module's private fns are in its
+    exported bindings too, since desugar qualifies a sibling call, so
+    `use A.*` followed by `use B.*` bound [B]'s private [f] over [A]'s public
+    one.  Compared by value as well as by path: two modules may share a path
+    relative to where the `use` stands.
+    specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
+let unimportable : (string, string * value * [ `Private | `Internal of span ]) Hashtbl.t =
+  Hashtbl.create 64
+
+(** Whether an import written at [at] may not name an `@[stdlib_internal]` fn
+    declared at [def].  Installed by the driver from the typechecker's rule,
+    which this library cannot name. *)
+let internal_import_blocked : (def:span -> at:span -> bool) ref =
+  ref (fun ~def:_ ~at:_ -> false)
+
+(** [note_unimportable path decls env]: record the ones [decls], the module at
+    [path] (with its trailing dot), declares. *)
+let note_unimportable (path : string) (decls : decl list) env : unit =
+  let note (n : name) why =
+    match List.assoc_opt n.txt env with
+    | Some v ->
+      let q = path ^ n.txt in
+      (* A module evaluated again (the REPL) replaces its entry. *)
+      let others = List.filter (fun (q', _, _) -> q' <> q) (Hashtbl.find_all unimportable n.txt) in
+      while Hashtbl.mem unimportable n.txt do Hashtbl.remove unimportable n.txt done;
+      List.iter (Hashtbl.add unimportable n.txt) ((q, v, why) :: others)
+    | None -> ()
+  in
+  List.iter (function
+      | DFn (d, _) when d.fn_vis = Private -> note d.fn_name `Private
+      | DFn (d, _) when List.mem "stdlib_internal" d.fn_attrs ->
+        note d.fn_name (`Internal d.fn_name.span)
+      | DLet (Private, { bind_pat = PatVar n; _ }, _) -> note n `Private
+      | _ -> ()) decls
+
+(** Whether a bulk import written at [sp] brings in [v], bound as [key]. *)
+let importable (sp : span) (key : string) (v : value) : bool =
+  let base = match String.rindex_opt key '.' with
+    | Some i -> String.sub key (i + 1) (String.length key - i - 1)
+    | None -> key in
+  not (List.exists (fun (q, v', why) ->
+      v' == v
+      && (String.equal q key || String.ends_with ~suffix:("." ^ key) q)
+      && (match why with
+          | `Private -> true
+          | `Internal def -> !internal_import_blocked ~def ~at:sp))
+      (Hashtbl.find_all unimportable base))
+
 (** Same-short-name type collision set — the interpreter's counterpart to
     [Collision_set] in lib/tir (native/TIR backend, Task 0 of
     specs/plans/2026-07-20-fqn-impl-dispatch-identity.md). The interpreter
@@ -4601,6 +4652,7 @@ let rec eval_decl (env : env) (d : decl) : env =
            | Some (_, r) -> r := mod_env
            | None -> ())
         | _ -> ()) decls;
+    note_unimportable (current_doc_prefix ()) decls mod_env;
     module_stack := List.tl !module_stack;
     (* Collect names actually defined by this module's declarations
        (DFn, DLet top bindings, nested DMod names).  We only expose
@@ -4977,7 +5029,8 @@ let rec eval_decl (env : env) (d : decl) : env =
        let additions = List.filter_map (fun (k, v) ->
            if String.length k > plen && String.sub k 0 plen = prefix then
              let short = String.sub k plen (String.length k - plen) in
-             if defined_locally short then None else Some (short, v)
+             if defined_locally short || not (importable sp k v) then None
+             else Some (short, v)
            else None) env in
        additions @ env
      | UseNames names ->
@@ -4991,7 +5044,8 @@ let rec eval_decl (env : env) (d : decl) : env =
        let additions = List.filter_map (fun (k, v) ->
            if String.length k > plen && String.sub k 0 plen = prefix then
              let short = String.sub k plen (String.length k - plen) in
-             if List.mem short excl_set || defined_locally short then None
+             if List.mem short excl_set || defined_locally short
+                || not (importable sp k v) then None
              else Some (short, v)
            else None) env in
        additions @ env)

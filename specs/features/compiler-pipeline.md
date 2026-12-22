@@ -382,7 +382,7 @@ Hashtbl mapping expression span → inferred type. Used by lowering to produce c
    - Tuples, records, field access
    - Constructors, atoms, actors (`spawn`, `send`)
 
-4. **Use import resolution** (lines 119-127): Rewrite unqualified names via `_use_aliases`
+4. **Use import resolution** (`lib/tir/lower_imports.ml`): a `use`/`alias` fills the module's own import table as the typechecker binds it; `Lower_state.resolve_use_alias` rewrites a name through it
 5. **Interface method resolution** (lines 130-160): Dispatch interface calls to impl functions
 6. **Type map threading** (lines 96-115): Lookup types by expression span
 
@@ -390,7 +390,7 @@ Hashtbl mapping expression span → inferred type. Used by lowering to produce c
 
 - `_fn_counter` / `_module_counter` (`lib/tir/lower_state.ml`): fresh names for temporaries, numbered per top-level function (`$t7`) or, outside any function body, per module (`$top_t7`)
 - `_type_map_ref` (line 101): Typecheck type_map option (set at module entry)
-- `_use_aliases` (line 121): Maps unqualified → qualified names
+- `current_module_aliases` (`Lower_state.env`): the module's own imports, unqualified → qualified names; `_use_aliases` is the program-global fallback
 - `_iface_methods` (line 133): Maps method names → (type, impl_fn) lists
 
 ### Main Entry Points

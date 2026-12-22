@@ -100,6 +100,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **When two imports bind one name, compiled code now calls the later import's function**, as
+  the typechecker and the interpreter do. `use Json.*` then `use Toml.*` made a bare `parse`
+  mean `Json.parse` in a compiled, JS or JIT program. Selectors (`.{f}`, `except:`), private
+  members and a nested module's own import over its parent's are honoured the same way
+  everywhere. A bare imported name inside an `impl` method no longer fails to compile, and a
+  function or `let` typed at the REPL replaces an imported name.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its

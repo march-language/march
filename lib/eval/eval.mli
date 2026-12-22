@@ -386,6 +386,11 @@ val letstar_repl_bind :
   March_ast.Ast.pattern ->
   March_ast.Ast.expr -> ((string * value) list, string) result
 
+(** Whether an import written at [at] may not name an `@[stdlib_internal]` fn
+    declared at [def]; the driver installs the typechecker's rule. *)
+val internal_import_blocked :
+  (def:March_ast.Ast.span -> at:March_ast.Ast.span -> bool) ref
+
 (** Actor message identity: the driver sets the constructor's checked type
     name at a span, and [typed_messages], before [run_module]; see the
     "Actor message identity" comment in eval.ml. *)

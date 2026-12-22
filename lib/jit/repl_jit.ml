@@ -1589,6 +1589,9 @@ let with_poly_decls ctx (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
     List.filter_map (fun (n, d) -> if List.mem n own then None else Some d) ctx.poly_decls in
   if carried = [] then m else { m with mod_decls = carried @ m.mod_decls }
 
+(** A name bound at the prompt shadows an earlier `use` that brought it in. *)
+let unimport ctx name = Hashtbl.remove ctx.use_aliases name
+
 let run_expr ctx ~tc_env m =
   let m = with_poly_decls ctx m in
   (* Typecheck and lower BEFORE advancing the counter so a failure leaves no gap. *)
@@ -1734,6 +1737,7 @@ let run_expr ctx ~tc_env m =
           pp_heap_value ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx) ty ptr
   in
   (* Update the "v" slot entry (type may change with each expression). *)
+  unimport ctx "v";
   ctx.var_slots <- ("v", v_slot, ret_ty) ::
     List.filter (fun (b, _, _) -> b <> "v") ctx.var_slots;
   Hashtbl.replace ctx.global_tir_tys "v" ret_ty;
@@ -1878,6 +1882,7 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
        fingerprint) intact so the user's retry recompiles cleanly, mirroring
        the mark_compiled_fns discipline. *)
     Hashtbl.replace ctx.fn_fingerprints bind_name fingerprint;
+    unimport ctx bind_name;
     let init_name = Printf.sprintf "repl_%d_init" pn in
     let fptr = lookup_sym ctx handle init_name in
     Jit.call_void_to_void fptr;
@@ -1922,36 +1927,21 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
     (* A panic leaves [bind_name] unbound, as the interpreter does. *)
     ignore (guarded_call `Void fptr);
     (* Register slot for future references to bind_name. *)
+    unimport ctx bind_name;
     ctx.var_slots <- (bind_name, slot, main_fn.fn_ret_ty) ::
       List.filter (fun (b, _, _) -> b <> bind_name) ctx.var_slots;
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
 
 (** Record a `use` typed at the prompt, as [Lower]'s [DUse] case records one
-    in a whole program, against the functions this session has compiled: a
-    later fragment then lowers `twice` as `Foo.twice`.  The typechecker has
-    already accepted the import; a name no compiled fn carries is skipped. *)
+    in a whole program: a later fragment then lowers `twice` as `Foo.twice`.
+    The typechecker has already accepted the import.  The modules it can name
+    are the stdlib's and the ones loaded or typed since
+    ([register_module_decl]). *)
 let register_use ctx (ud : March_ast.Ast.use_decl) =
-  let prefix =
-    String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) ud.use_path) ^ "." in
-  let plen = String.length prefix in
-  let under_prefix keep =
-    Hashtbl.iter (fun fn_name () ->
-        if String.length fn_name > plen && String.sub fn_name 0 plen = prefix then begin
-          let short = String.sub fn_name plen (String.length fn_name - plen) in
-          if keep short then Hashtbl.replace ctx.use_aliases short fn_name
-        end) ctx.compiled_fns
-  in
-  match ud.use_sel with
-  | March_ast.Ast.UseSingle -> ()
-  | March_ast.Ast.UseAll -> under_prefix (fun _ -> true)
-  | March_ast.Ast.UseNames names ->
-    List.iter (fun (n : March_ast.Ast.name) ->
-        let q = prefix ^ n.txt in
-        if Hashtbl.mem ctx.compiled_fns q then Hashtbl.replace ctx.use_aliases n.txt q) names
-  | March_ast.Ast.UseExcept excluded ->
-    let excl = List.map (fun (n : March_ast.Ast.name) -> n.txt) excluded in
-    under_prefix (fun short -> not (List.mem short excl))
+  let index = March_tir.Lower_imports.build_index ctx.stdlib_decls in
+  List.iter (fun (short, target) -> Hashtbl.replace ctx.use_aliases short target)
+    (March_tir.Lower_imports.imported index ud March_ast.Ast.dummy_span)
 
 (** Fix the session's collision set to the one the prelude's types give,
     which is the set the prelude .so was compiled with (see
