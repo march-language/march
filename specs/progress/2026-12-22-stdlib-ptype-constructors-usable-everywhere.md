@@ -62,3 +62,27 @@ Two steps, both the owner's call since the second rejects programs that compile 
 
 Naming a stdlib `ptype` in an annotation (`ConsistentHash.HashRing(String)`) should stay
 allowed; the stdlib, `test/` and `specs/lang/types/accept/t31`, `t34` rely on it.
+
+## Shipped (2026-12-22, owner-approved)
+
+- `File.FileError`, `File.FileKind`, `File.FileStat` and `Seq.Step` are plain `type`s. So is
+  `Csv.CsvError`, which the measurement missed (no tracked program matches on it):
+  `Csv.each_row` and the other readers return it in `Err`, and no public function reads it, so
+  hiding `Csv.FileError(m)` would have left a caller no way to tell the errors apart.
+- The parser marks a `ptype`'s constructors private (`lib/parser/parser.mly`), and a private
+  constructor in the module registry never enters another module's environment
+  (`Typecheck_env.load_module_into_env`). The registry still lists it, for the message.
+- New error `private_constructor` (`Typecheck_env.private_ctor_msg`), for a build and for a
+  pattern, in stdlib and user modules. It names up to three public functions of the module: ones
+  whose result is the type (through `Option` / `Result`) for a build, ones that take it for a
+  match.
+
+None of the 12 test files needed a change: every constructor they use is of one of the four types.
+Declaring-module code, nested modules, `derive`, doctests (not typechecked) and the browser REPL
+(which only evaluates) keep working.
+
+Not covered: a private constructor of a module nested in a stdlib module
+(`CRDT.GCounter.GCounter(...)`) is refused with the older "I don't know a constructor called ..."
+text, since the registry lists a file's top-level module only.
+
+Tests: `test/errors/private_constructor_1` (stdlib), `_2` (the program's own modules).

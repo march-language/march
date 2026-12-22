@@ -1023,7 +1023,8 @@ type_decl:
   | PTYPE; name = upper_name; tparams = option(type_params); EQUALS;
     variants = separated_nonempty_list(PIPE, variant)
     { let tps = plain_tparams tparams in
-      DType (Private, name, tps, TDVariant variants, mk_span ($loc)) }
+      let private_variants = List.map (fun v -> { v with var_vis = Private }) variants in
+      DType (Private, name, tps, TDVariant private_variants, mk_span ($loc)) }
   | PTYPE; name = upper_name; tparams = option(type_params); EQUALS;
     LBRACE; fields = separated_list(COMMA, field); RBRACE
     { let tps = plain_tparams tparams in

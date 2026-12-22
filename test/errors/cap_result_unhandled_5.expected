@@ -16,27 +16,5 @@ This capability operation returns `Result(Result(String, FileError), CapError)`,
     run `march --explain cap_result_unhandled`
 
 
--- TYPE MISMATCH ---- errors/cap_result_unhandled_5.march
 
-expected `FileError` but got `DnsError`. [type_mismatch]
-
-12 |     Err(NotFound(_)) -> ""
-         ^^^
-
-    I'm checking the pattern for constructor `Err`.
-    run `march --explain type_mismatch`
-
-
--- TYPE MISMATCH ---- errors/cap_result_unhandled_5.march
-
-expected `FileError` but got `DnsError`. [type_mismatch]
-
-12 |     Err(NotFound(_)) -> ""
-             ^^^^^^^^
-
-    I'm checking the pattern for constructor `NotFound`.
-
-
-
-after fix: exit 1
-expected `FileError` but got `DnsError`. [type_mismatch]
+after fix: exit 0

@@ -485,6 +485,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
+  own modules. Building or matching a value with one is the new error `private_constructor`, which
+  names the public functions to use; it also replaces "I don't know a constructor called ..." for
+  your own private constructors. Types affected include `Decimal`, `BigInt`, `Seq`, `Array.PVec`,
+  `Deque`, `Map`, `Set`, `Regex` and `ConsistentHash.HashRing`. `File.FileError`, `File.FileKind`,
+  `File.FileStat`, `Seq.Step` and `Csv.CsvError` are now plain `type`s, so matching
+  `File.NotFound(p)` or returning `Seq.Halt(x)` works as before.
+
+  ```march
+  Decimal.Decimal(3, 2)            -- before: built a value; now: private_constructor
+  Decimal.from_int_scaled(3, 2)    -- use the module's functions
+  ```
+
 - **Breaking: your module wins over a standard library module of the same name.** With a
   `config.march` declaring `mod Config` beside the program, `use Config` (also `import`, `alias`)
   now takes it, as it already did from `MARCH_LIB_PATH`; before, 58 long-standing names (`Config`,

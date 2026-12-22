@@ -38,7 +38,7 @@
 mod Seq do
 
   -- Step type for fold_while: Continue to keep folding, Halt to stop early.
-  ptype Step(a) = Continue(a) | Halt(a)
+  type Step(a) = Continue(a) | Halt(a)
 
   -- Seq wraps a closure. March's type syntax cannot express the rank-2 type,
   -- so we omit the type annotation — the constructor takes any value (the fold fn).

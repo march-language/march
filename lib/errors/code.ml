@@ -165,6 +165,7 @@ let predicate_eq_structural = "predicate_eq_structural"
 let predicate_vocabulary_shadowed = "predicate_vocabulary_shadowed"
 let prelude_collision = "prelude_collision"
 let proof_cap_foreign = "proof_cap_foreign"
+let private_constructor = "private_constructor"
 let proof_cap_mint_private = "proof_cap_mint_private"
 let proof_cap_return = "proof_cap_return"
 let property_failed = "property_failed"
@@ -423,6 +424,7 @@ let all = [
   predicate_vocabulary_shadowed;
   prelude_collision;
   proof_cap_foreign;
+  private_constructor;
   proof_cap_mint_private;
   proof_cap_return;
   property_failed;
@@ -557,7 +559,7 @@ let category_table : (string * string list) list = [
     template_unterminated; then_keyword ];
   "NAMING", [
     alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; import_unresolved; prelude_collision; reserved_type_name;
+    duplicate_field; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
     stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];

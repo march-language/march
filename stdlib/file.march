@@ -52,19 +52,19 @@ mod File do
   -- keep the order, and add new constructors at the end.
   -- `Escapes(rel)`: a path given to a `File.Dir` function would leave the
   -- directory (see `open_in`).
-  ptype FileError = NotFound(String) | Permission(String) | IsDirectory(String) | NotEmpty(String) | IoError(String) | Closed | Escapes(String)
+  type FileError = NotFound(String) | Permission(String) | IsDirectory(String) | NotEmpty(String) | IoError(String) | Closed | Escapes(String)
   derive Eq for FileError
 
   -- How `open_write` treats an existing file: `Truncate` empties it,
   -- `Append` writes after its end. Either way a missing file is created.
   type WriteMode = Truncate | Append
 
-  ptype FileKind = RegularFile | Directory | Symlink | OtherKind
+  type FileKind = RegularFile | Directory | Symlink | OtherKind
   derive Eq for FileKind
 
   -- FileStat uses a positional constructor
   -- Pattern match: FileStat(size, kind, modified, accessed)
-  ptype FileStat = FileStat(Int, FileKind, Int, Int)
+  type FileStat = FileStat(Int, FileKind, Int, Int)
 
   -- Read
 

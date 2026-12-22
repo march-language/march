@@ -201,20 +201,18 @@ from outside its module. A qualified reference to one is a compile error,
 ``Function `hash` is private to module `Passwords`.``, whether the module is nested in
 the same file or lives in another file.
 
-**What `ptype` hides depends on where the type is declared.**
+A `ptype`'s constructors belong to its module, in your code and in the standard library: any
+other module that builds or matches a value with one gets the error `private_constructor`, which
+names the public functions to use instead
+(`` `Decimal` is a private constructor of `Decimal.Decimal`: only module `Decimal` can build a
+value with it. Build one with `Decimal.from_int`, ... ``). Modules nested inside the declaring one
+can use them.
 
-- **In a module compiled from your source** (a nested `mod`, or a file found through
-  `MARCH_LIB_PATH`): other modules can neither name the type nor use its
-  constructors. Naming it in an annotation gives a misleading ``Unknown module `T`.``
-  rather than a message about privacy; using a constructor gives
-  ``I don't know a constructor called `T.Tok`.``
-- **In a stdlib module:** `ptype` hides nothing. `stdlib/bigint.march` declares
-  `ptype BigInt`, yet user code can write `BigInt.BigInt` in an annotation and build
-  one with `BigInt.BigInt(true, [1])`. `core-march-types.md` §2.5 calls this the
-  opaque-type imbalance.
-
-Use `opaque type` when the goal is to hide the constructors. No stdlib module declares
-an `opaque type` today.
+Its **name** is hidden too when the type is in a module compiled from your source: naming it in an
+annotation gives a misleading ``Unknown module `T`.`` rather than a message about privacy. A
+standard library `ptype`'s name can be written, `BigInt.BigInt` or
+`ConsistentHash.HashRing(String)` for example. `core-march-types.md` §2.5 calls this the
+opaque-type imbalance.
 
 For types that should expose the name but hide the constructors, use `opaque`:
 
