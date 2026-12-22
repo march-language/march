@@ -2116,10 +2116,13 @@ let public_fns_for ~(use : [ `Build | `Match ]) (m : string) (t : string) (env :
         let params, r = split [] ty in
         let ok = not (String.contains f '.') && match use with
           | `Build -> makes r && not (List.exists is_t params)
-          | `Match -> 
-            (match params with
-             | p :: rest -> is_t p && not (makes r) && not (List.exists is_t rest)
-             | [] -> false) in
+          | `Match ->
+            (* Lemmas and other Unit-returning functions give the caller
+               no value to read in place of a constructor pattern. *)
+            (match params, repr r with
+             | _, (TTuple [] | TCon ("Unit", [])) -> false
+             | p :: rest, _ -> is_t p && not (makes r) && not (List.exists is_t rest)
+             | [], _ -> false) in
         if ok then (rank f, k) :: acc else acc) env.vars []
   |> List.sort compare |> List.filteri (fun i _ -> i < 3) |> List.map snd
 
