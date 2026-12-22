@@ -220,6 +220,55 @@ let clo_struct_name ~(fn_name : string) ~(lam_uid : string) : string =
 let apply_fn_name ~(fn_name : string) ~(lam_uid : string) : string =
   Printf.sprintf "%s$apply$%s" fn_name lam_uid
 
+(** Are the fresh-name counters of the passes after lowering numbered per
+    function?  (specs/progress/2026-12-21-tir-counters-per-function.md)
+
+    Off (the default, and every release build): each of those passes numbers
+    its names in one sequence over the module, exactly as before the switch
+    existed, so a release build's IR is the bytes it always was.
+
+    On (the driver sets it for a non-release native build): Perceus's [$rc_],
+    Drop's [$d…]/[$c…], [Join_points]'s [$jp], NativeArray fusion's
+    [$nafuse_], the authority passes' [$hop_]/[$grant_] and the inliner's
+    [_i<n>] restart in every function, so editing one function's body does not
+    rename another function's temporaries: the precondition for caching a
+    unit's object under its IR text.
+
+    The driver sets it before the first pass runs and nothing else writes it,
+    so one module is never numbered half each way. *)
+let fn_local_counters : bool ref = ref false
+
+(** Run [f] as the body of one function, for the counter read by [get] and
+    written by [set].  With [fn_local_counters] off this is [f ()] and nothing
+    else.  With it on, the counter is 0 on entry and gets its previous value
+    back on exit, so scopes nest: a function generated in the middle of
+    another (Drop builds a child type's drop function while building its
+    parent's) neither sees nor consumes the enclosing function's numbers. *)
+let fn_counter_scope_gen ~(get : unit -> int) ~(set : int -> unit) (f : unit -> 'a) : 'a =
+  if not !fn_local_counters then f ()
+  else begin
+    let saved = get () in
+    set 0;
+    Fun.protect ~finally:(fun () -> set saved) f
+  end
+
+let fn_counter_scope (ctr : int ref) (f : unit -> 'a) : 'a =
+  fn_counter_scope_gen ~get:(fun () -> !ctr) ~set:(fun n -> ctr := n) f
+
+(** As [fn_counter_scope], for a pass that visits a function more than once
+    (a fixpoint over the module): the function named [fn_name] continues from
+    the count [tbl] holds for it (0 the first time), and [tbl] gets the new
+    count afterwards.  [f ()] and nothing else with the switch off. *)
+let fn_counter_resume (tbl : (string, int) Hashtbl.t) (ctr : int ref)
+    (fn_name : string) (f : unit -> 'a) : 'a =
+  if not !fn_local_counters then f ()
+  else begin
+    let saved = !ctr in
+    ctr := Option.value ~default:0 (Hashtbl.find_opt tbl fn_name);
+    Fun.protect
+      ~finally:(fun () -> Hashtbl.replace tbl fn_name !ctr; ctr := saved) f
+  end
+
 (** An order on variable names that does not move when a function's
     compiler-minted names are renumbered: a name is its stem and a trailing
     decimal counter, and names compare by stem ([String.compare]) and then

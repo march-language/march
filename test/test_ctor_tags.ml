@@ -300,8 +300,8 @@ let test_runtime_built_types_are_sound_to_pin () =
   Alcotest.(check (list string)) "no two runtime-built types share a short name"
     (List.sort_uniq compare shorts) (List.sort compare shorts);
   (* A runtime-built type must not collide inside the stdlib itself: then
-     every build would make it colliding (the case this guards in the
-     todo's `Actor.CallError` beside `RemoteCall.CallError`). *)
+     every build would make it colliding (as `Actor.CallError` beside
+     `RemoteCall.CallError` would have). *)
   List.iter (fun q ->
       let s = Collision_set.short_name q in
       let others = List.filter (fun (d, _) -> d <> q && Collision_set.short_name d = s) decls in
@@ -345,22 +345,20 @@ let test_runtime_built_type_keeps_tags_beside_collision () =
         (Llvm_toplevel.collision_tag_findings ~collision_set:cs ~ctors:ctor_names ~tag_of))
     Collision_set.runtime_built_types
 
-(* The typechecker still gives two STDLIB variants with one short name a
-   single identity (Typecheck_nominal counts user declarations only), so a
-   value of one is accepted where the other is expected, and codegen treats
-   the pair as colliding in every build.  Until that is fixed
-   (specs/todos/2026-12-20-same-short-name-types-unified.md), the stdlib must
-   not gain a new such pair: this is the list as it stands.  Some pairs are
-   relied on (HttpClient wraps HttpTransport's errors in its own
-   `TransportError`); shrink it as they are renamed, never grow it. *)
+(* Stdlib variant types that share a short name.  The typechecker keeps each
+   one a type of its own (`Config.Error` is not `Compress.Error`:
+   [Typecheck_nominal.compute] gives a stdlib variant its module-qualified
+   identity when another stdlib module declares the same short name), but
+   codegen still treats every such group as colliding in every build: Boxed,
+   with collision-range tags.  A new pair is a decision, not an accident:
+   add it here on purpose (and never for a type in
+   [Collision_set.runtime_built_types], which the test above forbids). *)
 let known_stdlib_variant_collisions = [
   "Error", [ "Compress.Error"; "Config.Error" ];
   "Event", [ "Js.Dom.Event"; "JsonStream.Event"; "SwimDriver.Event" ];
   "HEntry", [ "Hamt.HEntry"; "HashMap.HEntry"; "Map.HEntry" ];
   "Level", [ "Compress.Brotli.Level"; "Compress.Gzip.Level"; "Compress.Zstd.Level"; "Logger.Level" ];
-  "Seq", [ "File.Seq"; "Seq.Seq" ];
   "T", [ "CRDT.GCounter.T"; "CRDT.LWWRegister.T"; "CRDT.ORSet.T"; "CRDT.PNCounter.T" ];
-  "TransportError", [ "HttpClient.TransportError"; "HttpTransport.TransportError" ];
   "Value", [ "Config.Value"; "DataFrame.Value"; "Msgpack.Value" ];
 ]
 

@@ -117,6 +117,31 @@ git log is authoritative for exact commits.
   HTTP/1.1. Data still arriving for an upload the server refused no longer draws a reset per
   frame.
 
+- **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
+  `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
+  output of `to_string` now gives back the value that was parsed.
+
+- **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
+  `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
+  the indentation were kept as they were. In a `[...]` or `{...}` over several lines, `# ...` was
+  read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
+  line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
+
+- **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
+  everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
+  `a#b` work too.
+- **`Yaml.parse` reports broken block scalars where they break.** A tab in the indentation of a
+  `|` or `>` body, and anything but a comment after the header (`|1 2`, `>#c`, `>= 3`), are
+  errors at that place; some were accepted, others failed lines later. A line without a colon
+  inside a mapping is an error instead of a key that takes the next line as its value.
+
+- **`Toml.parse` rejects a table or array that is defined twice.** `[t]` a second time (also
+  inside one `[[array]]` element), a `[a.b]` or `[[a]]` header into a value written after `=`,
+  and a dotted key into a table that has its own header were accepted and merged; TOML forbids
+  them. So are `1._5` and `1e_5`: an underscore needs a digit on both sides. A date or a time now
+  fails with "dates and times are not supported". Documents with thousands of tables parse much
+  faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
@@ -386,6 +411,22 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
+  and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
+  short name, so one could be passed where the other was expected. Now that is a type error
+  naming both modules. A bare `Error`, `Event`, `HEntry`, `Level`, `T` or `Value` that no
+  enclosing declaration or `use` import pins down is the new `ambiguous_type` error; write
+  the qualified name (`Logger.Level`). Two stdlib types that relied on the old behaviour
+  moved:
+  - `HttpClient.TransportError` is removed; use `HttpTransport.TransportError`. The qualified
+    constructors `HttpClient.ConnectionRefused`, `ConnTimeout`, `SendError`, `RecvError`,
+    `ConnParseError`, `Closed`, `SchemeNotSupported` and `Refused` become `HttpTransport.*`;
+    bare constructor names still work.
+  - `File.Seq` (type and constructor) is removed; `File.with_lines`/`with_chunks` callbacks
+    get a `Seq.Seq`.
+  - A named `Vault` whose element type mentions one of these types records the qualified
+    name in its type stamp (`Config.Value`, was `Value`), so two such vaults no longer
+    match by accident.
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every

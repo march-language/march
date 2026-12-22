@@ -1,0 +1,12 @@
+mod Main do
+  needs IO.Console
+  fn describe(l : Level) : String do
+    match l do
+      Logger.Info -> "info"
+      _ -> "other"
+    end
+  end
+  fn main() needs IO.Console do
+    println(describe(Logger.Info))
+  end
+end

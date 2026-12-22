@@ -398,6 +398,368 @@ let test_release_order_ignores_numbering () =
          String.concat "," (List.concat_map (List.map snd) decs)) per_n))
     true (List.exists (List.exists straddles) per_n)
 
+(* ── The passes after lowering (2026-12-21) ─────────────────────────────
+   specs/progress/2026-12-21-tir-counters-per-function.md.  With
+   [Tir_names.fn_local_counters] on, Join_points' [$jp], Perceus's [$rc_],
+   Drop's [$d…] and the inliner's [_i<n>] restart in every function: editing
+   one function's body leaves every other function's TIR text alone at each
+   of those stages.  With it off (release builds) each pass numbers in one
+   sequence over the module, as it always did. *)
+
+let b2a_types = {|
+  type IntList = INil | ICons(Int, IntList)
+  type Box = Box(IntList, IntList)
+  type Pack = Pack(Box, Box)
+|}
+
+(* The edited function, in two versions of equal line count.  Both are live
+   (main calls it) and come first, so under module-wide numbering everything
+   they mint shifts the functions after them.  v2 mints more of each kind:
+   more RC temporaries, another shared leading let for Join_points, more
+   inlined calls, and it is the first to drop a [Pack]. *)
+let b2a_edit_v1 = {|
+  fn edited(xs : IntList, n : Int) : Int do
+    let k = n + 1
+    match xs do
+    INil ->
+      if n > 1 do
+        k
+      else
+        k + 1
+      end
+    ICons(h, _) ->
+      let j = h
+      j + k
+    end
+  end
+|}
+let b2a_edit_v2 = {|
+  fn edited(xs : IntList, n : Int) : Int do
+    let p = Pack(Box(xs, ICons(twice(n), xs)), Box(ICons(twice(n + 1), INil), xs))
+    match p do
+    Pack(Box(INil, ys), _) ->
+      if n > 1 do
+        let a = n * 3
+        twice(a) + total(ys)
+      else
+        let b = ICons(n * 3, ICons(twice(n), INil))
+        total(b)
+      end
+    Pack(Box(ICons(h, _), ys), Box(zs, _)) -> fresh_total(twice(n * 3) + h + total(ys) + total(append(zs, ys)))
+    end
+  end
+|}
+
+let b2a_rest = {|
+  fn twice(x : Int) : Int do x * 2 + 1 end
+
+  fn total(xs : IntList) : Int do
+    match xs do
+    INil -> 0
+    ICons(h, t) -> h + total(t)
+    end
+  end
+
+  fn append(xs : IntList, ys : IntList) : IntList do
+    match xs do
+    INil -> ys
+    ICons(h, t) -> ICons(h, append(t, ys))
+    end
+  end
+
+  fn shared(xs : IntList, k : Int) : Int do
+    let n = total(xs)
+    if n > k do
+      let a = k * 3
+      twice(a)
+    else
+      let b = k * 3
+      twice(b) + n
+    end
+  end
+
+  fn keep(b : Box, k : Int) : IntList do
+    match b do
+    Box(INil, ys) -> append(ys, ICons(twice(k), ys))
+    Box(ICons(h, t), ys) -> append(append(t, ys), ICons(twice(h) + shared(ys, k), t))
+    end
+  end
+
+  fn pack_sum(p : Pack, k : Int) : Int do
+    match p do
+    Pack(a, Box(zs, _)) -> total(keep(a, k)) + total(zs) + twice(k)
+    end
+  end
+
+  fn fresh_total(k : Int) : Int do
+    let ys = ICons(k, ICons(twice(k), INil))
+    total(ys)
+  end
+
+  fn main() : Int do
+    let xs = ICons(1, ICons(2, INil))
+    let p = Pack(Box(xs, xs), Box(xs, INil))
+    edited(xs, 3) + pack_sum(p, 4) + shared(xs, 5) + fresh_total(6)
+  end
+|}
+
+let b2a_program edit = program [ b2a_types; edit; b2a_rest ]
+
+(* Every stage the pipeline reports, by name, plus the final module. *)
+let b2a_stages ~fn_local src : (string * March_tir.Tir.tir_module) list =
+  let saved = !March_tir.Tir_names.fn_local_counters in
+  March_tir.Tir_names.fn_local_counters := fn_local;
+  Fun.protect ~finally:(fun () -> March_tir.Tir_names.fn_local_counters := saved)
+    (fun () ->
+       let tir = lower src in
+       let iface_methods = March_tir.Lower.get_iface_methods () in
+       let seen = ref [] in
+       let pipe = March_tir.Contract_pipeline.run ~iface_methods ~opt:true
+           ~snap:(fun name m -> seen := (name, m) :: !seen)
+           ~opt_snap:(fun name m -> seen := (name, m) :: !seen) tir in
+       ("final", pipe.March_tir.Contract_pipeline.final) :: !seen)
+
+let contains s sub =
+  let n = String.length sub and h = String.length s in
+  let rec go i = i + n <= h && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+(* A function the edit may legitimately change: the edited one, what is
+   lifted out of it, and [main], which calls it (and may inline it). *)
+let b2a_edit_reaches name =
+  contains name "edited" || name = "main" || contains name "main$"
+
+(* name -> text, for the functions the edit cannot reach. *)
+let b2a_others (m : March_tir.Tir.tir_module) : (string * string) list =
+  List.filter_map (fun (f : March_tir.Tir.fn_def) ->
+      if b2a_edit_reaches f.fn_name then None
+      else Some (f.fn_name, March_tir.Pp.string_of_fn_def f)) m.tm_fns
+  |> List.sort compare
+
+(* The stages this change touches, each with the spelling its pass mints. *)
+let b2a_checked_stages =
+  [ "tir-join-points-pre", "$jp"; "tir-perceus", "$rc_"; "tir-drop", "$dx";
+    "final", "_i" ]
+
+(* The identifiers of [text] that carry [spelling] followed by a digit
+   somewhere after it ([$rc_12], [$jp3_a], [$dx4], [h_i7]), in order. *)
+let b2a_minted spelling text : string =
+  let ident c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c = '_' || c = '$' in
+  let toks = ref [] and cur = Buffer.create 16 in
+  let flush () =
+    if Buffer.length cur > 0 then begin
+      toks := Buffer.contents cur :: !toks; Buffer.clear cur end in
+  String.iter (fun c -> if ident c then Buffer.add_char cur c else flush ()) text;
+  flush ();
+  let sl = String.length spelling in
+  let minted t =
+    let n = String.length t in
+    let rec at i =
+      i + sl < n
+      && ((String.sub t i sl = spelling && t.[i + sl] >= '0' && t.[i + sl] <= '9')
+          || at (i + 1)) in
+    at 0 in
+  String.concat " " (List.rev (List.filter minted !toks))
+
+(* The functions [a] and [b] both have whose text differs. *)
+let b2a_moved a b =
+  List.filter_map (fun (name, text) ->
+      match List.assoc_opt name b with
+      | Some text' when text' <> text -> Some name
+      | _ -> None) a
+
+let test_b2a_edit_leaves_other_fns_alone () =
+  let s1 = b2a_stages ~fn_local:true (b2a_program b2a_edit_v1)
+  and s2 = b2a_stages ~fn_local:true (b2a_program b2a_edit_v2) in
+  List.iter (fun (stage, spelling) ->
+      let a = b2a_others (List.assoc stage s1) and b = b2a_others (List.assoc stage s2) in
+      Alcotest.(check bool) (stage ^ ": other functions exist") true (List.length a >= 5);
+      (* Not vacuous: the functions compared do carry this pass's names. *)
+      Alcotest.(check bool)
+        (Printf.sprintf "%s: an unedited function binds a %s name" stage spelling) true
+        (List.exists (fun (_, text) -> b2a_minted spelling text <> "") a);
+      (* v2 is the first to drop a Pack, so it may add drop functions, never
+         lose or change one v1 already had. *)
+      List.iter (fun (name, _) ->
+          Alcotest.(check bool) (stage ^ ": still has " ^ name) true (List.mem_assoc name b)) a;
+      Alcotest.(check (list string))
+        (stage ^ ": functions whose text the edit changed") [] (b2a_moved a b))
+    b2a_checked_stages
+
+(* Release builds: the switch is off and each pass numbers in one sequence
+   over the module, as before.  The same edit therefore renames other
+   functions at every one of these stages (which also shows the test above
+   can fail), and Perceus's numbers are still one run 1..n with no repeats. *)
+let test_b2a_release_numbering_is_module_wide () =
+  Alcotest.(check bool) "the switch is off unless a driver sets it" false
+    !March_tir.Tir_names.fn_local_counters;
+  let s1 = b2a_stages ~fn_local:false (b2a_program b2a_edit_v1)
+  and s2 = b2a_stages ~fn_local:false (b2a_program b2a_edit_v2) in
+  List.iter (fun (stage, spelling) ->
+      let a = b2a_others (List.assoc stage s1) and b = b2a_others (List.assoc stage s2) in
+      (* Only this pass's own names: an earlier stage's renaming is still in
+         the text at a later one. *)
+      let own l = List.map (fun (name, text) -> (name, b2a_minted spelling text)) l in
+      Alcotest.(check bool)
+        (Printf.sprintf "%s: module-wide numbering renames another function's %s names"
+           stage spelling)
+        true (b2a_moved (own a) (own b) <> []))
+    b2a_checked_stages;
+  let rc_numbers (m : March_tir.Tir.tir_module) =
+    List.concat_map (fun (f : March_tir.Tir.fn_def) ->
+        List.filter_map (fun n ->
+            if starts_with "$rc_" n then int_of_string_opt (String.sub n 4 (String.length n - 4))
+            else None) (binders f)) m.tm_fns
+    |> List.sort compare in
+  let nums = rc_numbers (List.assoc "tir-perceus" s2) in
+  Alcotest.(check bool) "Perceus minted temporaries" true (List.length nums >= 2);
+  Alcotest.(check (list int)) "$rc_ numbers are 1..n over the module, none repeated"
+    (List.init (List.length nums) (fun i -> i + 1)) nums;
+  (* And per function they do repeat: the two schemes really differ here. *)
+  let local = rc_numbers (List.assoc "tir-perceus"
+                            (b2a_stages ~fn_local:true (b2a_program b2a_edit_v2))) in
+  Alcotest.(check bool) "per function, $rc_1 is minted more than once" true
+    (List.length (List.filter (( = ) 1) local) > 1)
+
+let rec b2a_dups = function
+  | a :: (b :: _ as rest) -> if a = b then a :: b2a_dups rest else b2a_dups rest
+  | _ -> []
+
+(* Per-function numbers must still be unique inside a function, after the
+   inliner has copied other functions' bodies in and Drop has added its own:
+   no numbered binder of a function in the final module is bound twice.
+   (A source name may repeat across sibling arms; that is ordinary scoping.) *)
+let test_b2a_binders_unique_after_inlining () =
+  List.iter (fun edit ->
+      let final = List.assoc "final" (b2a_stages ~fn_local:true (b2a_program edit)) in
+      List.iter (fun (fn : March_tir.Tir.fn_def) ->
+          let numbered n =
+            n <> "" && (n.[0] = '$' || contains n "_i")
+            && n.[String.length n - 1] >= '0' && n.[String.length n - 1] <= '9' in
+          let names = List.sort compare (List.filter numbered (binders fn)) in
+          Alcotest.(check (list string)) (fn.fn_name ^ ": no numbered binder bound twice")
+            [] (List.sort_uniq compare (b2a_dups names)))
+        final.tm_fns)
+    [ b2a_edit_v1; b2a_edit_v2 ]
+
+(* A host whose own names already look like inliner instances: the inliner
+   must not hand one of those spellings to a binder it copies in. *)
+let test_b2a_inliner_avoids_host_names () =
+  let src = {|mod Test do
+  fn small(x : Int) : Int do
+    let y = x * 2
+    y + 1
+  end
+  fn host(y_i1 : Int, x_i1 : Int) : Int do
+    let y_i2 = small(y_i1) + small(x_i1)
+    y_i2 + y_i1 + x_i1
+  end
+  fn main() : Int do host(3, 4) end
+end|} in
+  (* Straight after each inlining pass: Cprop and Dce erase the copied
+     parameter bindings a little later, and the evidence with them. *)
+  let inlined = List.filter (fun (stage, _) ->
+      starts_with "tir-opt-" stage && contains stage "inline")
+      (b2a_stages ~fn_local:true src) in
+  Alcotest.(check bool) "the inlining passes ran" true (List.length inlined >= 2);
+  Alcotest.(check bool) "small was inlined into host" true
+    (List.exists (fun (_, (m : March_tir.Tir.tir_module)) ->
+         List.exists (fun (f : March_tir.Tir.fn_def) ->
+             f.fn_name = "host"
+             && List.exists (fun n -> contains n "_i" && not (List.mem n [ "y_i1"; "x_i1"; "y_i2" ]))
+               (binders f)) m.tm_fns) inlined);
+  List.iter (fun (stage, (m : March_tir.Tir.tir_module)) ->
+      List.iter (fun (fn : March_tir.Tir.fn_def) ->
+          Alcotest.(check (list string))
+            (Printf.sprintf "%s, %s: no binder bound twice" stage fn.fn_name) []
+            (b2a_dups (List.sort compare (binders fn))))
+        m.tm_fns)
+    inlined
+
+(* The driver's half, and NativeArray fusion's [$nafuse_] (which needs the
+   stdlib, so it is checked through the compiler itself).  [other]'s composed
+   callback is lifted to [$nafuse_lam<n>$apply$0_other].  Below -O2 the
+   driver turns per-function numbering on and <n> does not move when
+   [edited] grows a link; at -O2 (release) the numbering is module-wide, as
+   it was, and <n> does move. *)
+let nafuse_src ~links =
+  let chain =
+    if links = 2 then
+      "NativeArray.map_int(NativeArray.map_int(a, fn x -> x * k), fn y -> y + 1)"
+    else
+      "NativeArray.map_int(NativeArray.map_int(NativeArray.map_int(a, fn x -> x * k), \
+       fn y -> y + 1), fn z -> z - k)" in
+  Printf.sprintf {|mod Main do
+  needs IO.Console
+
+  fn edited(a, k : Int) do
+    %s
+  end
+
+  fn other(a, k : Int) do
+    NativeArray.map_int(NativeArray.map_int(a, fn x -> x + k), fn y -> y * 3)
+  end
+
+  fn main() : () needs IO.Console do
+    let ia = NativeArray.from_list_int(Cons(1, Cons(2, Nil)))
+    let k = NativeArray.get_int(ia, 1)
+    println(int_to_string(NativeArray.get_int(edited(ia, k), 0) + NativeArray.get_int(other(ia, k), 1)))
+    ()
+  end
+end|} chain
+
+(* The fused callbacks lifted out of [other], as the symbols the IR names. *)
+let nafuse_symbols_of_other (ir : string) : string list =
+  let ident c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c = '_' || c = '$' in
+  let toks = ref [] and cur = Buffer.create 32 in
+  let flush () =
+    if Buffer.length cur > 0 then begin
+      toks := Buffer.contents cur :: !toks; Buffer.clear cur end in
+  String.iter (fun c -> if ident c then Buffer.add_char cur c else flush ()) ir;
+  flush ();
+  let ends_with suf s =
+    let n = String.length suf and h = String.length s in
+    h >= n && String.sub s (h - n) n = suf in
+  List.sort_uniq compare
+    (List.filter (fun t -> contains t "$nafuse_lam" && ends_with "_other" t) !toks)
+
+let test_b2a_driver_numbers_per_function_below_o2 () =
+  let main_exe = find_main_exe () in
+  let tmp = Filename.temp_file "march_fresh_names_b2a" "" in
+  Sys.remove tmp; Unix.mkdir tmp 0o755;
+  let emit_ll ~opt ~links =
+    let dir = Filename.concat tmp (Printf.sprintf "o%d_l%d" opt links) in
+    Unix.mkdir dir 0o755;
+    let oc = open_out (Filename.concat dir "prog.march") in
+    output_string oc (nafuse_src ~links); close_out oc;
+    (* MARCH_FN_LOCAL_COUNTERS forces the numbering either way; a caller's
+       setting must not decide this test. *)
+    let (rc, out) = run_capture (Printf.sprintf
+        "cd %s && env -u MARCH_FN_LOCAL_COUNTERS %s --opt %d --emit-llvm prog.march </dev/null"
+        (Filename.quote dir) (Filename.quote main_exe) opt) in
+    if rc <> 0 then begin
+      rm_rf_temp_dir tmp;
+      Alcotest.failf "--emit-llvm --opt %d failed (rc %d):\n%s" opt rc out
+    end;
+    read_file_contents (Filename.concat dir "prog.ll") in
+  let dev2 = emit_ll ~opt:0 ~links:2 and dev3 = emit_ll ~opt:0 ~links:3 in
+  let rel2 = emit_ll ~opt:2 ~links:2 and rel3 = emit_ll ~opt:2 ~links:3 in
+  rm_rf_temp_dir tmp;
+  let d2 = nafuse_symbols_of_other dev2 and d3 = nafuse_symbols_of_other dev3 in
+  let r2 = nafuse_symbols_of_other rel2 and r3 = nafuse_symbols_of_other rel3 in
+  Alcotest.(check bool) "other's chain fused (-O0)" true (d2 <> []);
+  Alcotest.(check bool) "other's chain fused (-O2)" true (r2 <> []);
+  Alcotest.(check (list string)) "-O0: other's fused callback keeps its name" d2 d3;
+  Alcotest.(check bool)
+    ("-O2: module-wide numbering, the name moves: " ^ String.concat "," r2
+     ^ " / " ^ String.concat "," r3)
+    true (r2 <> r3);
+  (* Release names are the module-wide ones: fusion counts the temporaries
+     of [edited] first, so [other]'s callback is past $nafuse_lam2. *)
+  Alcotest.(check bool) "-O2 differs from -O0 in other's name" true (r2 <> d2)
+
 let suites = [
   ("fresh-names", [
       Alcotest.test_case "lowered / TRMC'd TIR of a fn ignores a fn declared before it" `Quick
@@ -412,5 +774,15 @@ let suites = [
         test_compare_minted_order;
       Alcotest.test_case "cross-branch release order ignores the numbering" `Quick
         test_release_order_ignores_numbering;
+      Alcotest.test_case "per-function: an edit leaves other fns' TIR alone at each stage" `Quick
+        test_b2a_edit_leaves_other_fns_alone;
+      Alcotest.test_case "release: module-wide numbering, as before" `Quick
+        test_b2a_release_numbering_is_module_wide;
+      Alcotest.test_case "per-function: numbered binders stay unique after inlining" `Quick
+        test_b2a_binders_unique_after_inlining;
+      Alcotest.test_case "per-function: the inliner avoids names the host already has" `Quick
+        test_b2a_inliner_avoids_host_names;
+      Alcotest.test_case "driver: per-function below -O2, module-wide at -O2 ($nafuse_)" `Slow
+        test_b2a_driver_numbers_per_function_below_o2;
     ]);
 ]

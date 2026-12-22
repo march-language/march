@@ -292,17 +292,28 @@ mod Yaml do
 
   -- ── Collect to end of line ────────────────────────────────────────────────
 
-  -- Scan forward to the first '\n', '#', or end of input. Returns (index,
+  -- Does a comment start at byte `i` of a token that began at `start`? A `#`
+  -- opens one only after white space: `a#b` is text.
+  pfn comment_at(s, i, start) do
+    if string_byte_at(s, i) != 35 do false
+    else if i <= start do true
+    else
+      let p = string_byte_at(s, i - 1)
+      p == 32 || p == 9
+    end end
+  end
+
+  -- Scan forward to the first '\n', comment, or end of input. Returns (index,
   -- stop_code): 0 = end of input, 1 = newline (not yet consumed), 2 = '#'
   -- (not yet consumed).
-  pfn eol_scan_go(s, i) do
+  pfn eol_scan_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do (i, 0)
     else
       match c do
       10 -> (i, 1)
-      35 -> (i, 2)
-      _  -> eol_scan_go(s, i + 1)
+      35 -> if comment_at(s, i, start) do (i, 2) else eol_scan_go(s, i + 1, start) end
+      _  -> eol_scan_go(s, i + 1, start)
       end
     end
   end
@@ -310,7 +321,7 @@ mod Yaml do
   pfn collect_to_eol(st) do
     match st do
     (s, i, _, _) ->
-      match eol_scan_go(s, i) do
+      match eol_scan_go(s, i, i) do
       (j, code) ->
         let tok = string_trim(string_slice(s, i, j - i))
         let st_j = reposition(st, j)
@@ -319,6 +330,50 @@ mod Yaml do
         1 -> (tok, advance(st_j))
         _ -> (tok, skip_to_eol(st_j))
         end
+      end
+    end
+  end
+
+  -- ── Line folding ──────────────────────────────────────────────────────────
+  --
+  -- A quoted scalar, and a plain one in a flow collection, may span lines.
+  -- YAML 1.2.2 section 6.5: the line break, with the blanks before and after
+  -- it, becomes one space, and each empty line that follows a newline.
+
+  -- Is byte `i` a line break: LF, or the CR of a CRLF?
+  pfn at_break(s, i) do
+    match string_byte_at(s, i) do
+    10 -> true
+    13 -> string_byte_at(s, i + 1) == 10
+    _  -> false
+    end
+  end
+
+  -- The start of the line after the break at `i`.
+  pfn after_break(s, i) do
+    if string_byte_at(s, i) == 13 do i + 2 else i + 1 end
+  end
+
+  -- From the start of a line at `i`: (n, j) with `n` empty lines and `j` at
+  -- the first text after them, or (-1, i) at a `---` or `...` marker.
+  pfn fold_skip(s, i, n) do
+    if bs_marker(s, i) do (-1, i)
+    else
+      let j = skip_spaces_at(s, i)
+      if at_break(s, j) do fold_skip(s, after_break(s, j), n + 1) else (n, j) end
+    end
+  end
+
+  pfn fold_text(n) do if n == 0 do " " else string_repeat("\n", n) end end
+
+  -- `i` moved back over spaces and tabs, no further than `start`.
+  pfn strip_back(s, start, i) do
+    if i <= start do i
+    else
+      match string_byte_at(s, i - 1) do
+      32 -> strip_back(s, start, i - 1)
+      9  -> strip_back(s, start, i - 1)
+      _  -> i
       end
     end
   end
@@ -342,8 +397,8 @@ mod Yaml do
   end
 
   -- Double-quoted scalar body. `i` is the first content byte (right after
-  -- the opening quote). Raw newlines are permitted, matching the previous
-  -- parser. Returns Ok((value, index past closing quote)) or
+  -- the opening quote). Line breaks are folded; one after a backslash joins
+  -- the two lines and keeps the blanks before it. Returns Ok((value, index past closing quote)) or
   -- Err((message, failure_index)).
   pfn scan_dq_go(s, i, start, acc) do
     let c = string_byte_at(s, i)
@@ -354,12 +409,25 @@ mod Yaml do
       92 ->
         let e = string_byte_at(s, i + 1)
         if e < 0 do Err(("unterminated escape", i + 1))
+        else if at_break(s, i + 1) do
+          match fold_skip(s, after_break(s, i + 1), 0) do
+          (n, j) ->
+            if n < 0 do Err(("document marker in a quoted scalar", j))
+            else scan_dq_go(s, j, j, Cons(string_repeat("\n", n), push_seg(s, start, i, acc))) end
+          end
         else
           let esc = unescape_dq(s, i + 1, e)
           let w = utf8_width(e)
           scan_dq_go(s, i + 1 + w, i + 1 + w, Cons(esc, push_seg(s, start, i, acc)))
-        end
-      _ -> scan_dq_go(s, i + 1, start, acc)
+        end end
+      _ ->
+        if at_break(s, i) do
+          match fold_skip(s, after_break(s, i), 0) do
+          (n, j) ->
+            if n < 0 do Err(("document marker in a quoted scalar", j))
+            else scan_dq_go(s, j, j, Cons(fold_text(n), push_seg(s, start, strip_back(s, start, i), acc))) end
+          end
+        else scan_dq_go(s, i + 1, start, acc) end
       end
     end
   end
@@ -374,8 +442,8 @@ mod Yaml do
     end
   end
 
-  -- Single-quoted scalar body: `''` is an escaped literal `'`, anything else
-  -- passes through untouched (including raw newlines).
+  -- Single-quoted scalar body: `''` is an escaped literal `'`, line breaks
+  -- are folded, anything else passes through untouched.
   pfn scan_sq_go(s, i, start, acc) do
     let c = string_byte_at(s, i)
     if c < 0 do Err(("unterminated single-quoted string", i))
@@ -386,7 +454,14 @@ mod Yaml do
           scan_sq_go(s, i + 2, i + 2, Cons("'", push_seg(s, start, i, acc)))
         else Ok((finish_join(s, start, i, acc), i + 1))
         end
-      _ -> scan_sq_go(s, i + 1, start, acc)
+      _ ->
+        if at_break(s, i) do
+          match fold_skip(s, after_break(s, i), 0) do
+          (n, j) ->
+            if n < 0 do Err(("document marker in a quoted scalar", j))
+            else scan_sq_go(s, j, j, Cons(fold_text(n), push_seg(s, start, strip_back(s, start, i), acc))) end
+          end
+        else scan_sq_go(s, i + 1, start, acc) end
       end
     end
   end
@@ -506,25 +581,31 @@ mod Yaml do
 
   -- ── Flow parsers ──────────────────────────────────────────────────────────
 
-  pfn flow_plain_scan_go(s, i) do
-    let c = string_byte_at(s, i)
-    if c < 0 do i
-    else
-      match c do
-      44  -> i
-      125 -> i
-      93  -> i
-      58  -> i
-      _   -> flow_plain_scan_go(s, i + 1)
+  -- A byte that ends a plain scalar in a flow collection.
+  pfn flow_stop(c) do c < 0 || c == 44 || c == 125 || c == 93 || c == 58 end
+
+  -- A plain scalar in a flow collection: ends at an indicator or a comment,
+  -- and its line breaks are folded. Returns (text, index past it).
+  pfn flow_plain_go(s, i, start, acc) do
+    if flow_stop(string_byte_at(s, i)) || comment_at(s, i, start) do
+      (finish_join(s, start, strip_back(s, start, i), acc), i)
+    else if at_break(s, i) do
+      let e = strip_back(s, start, i)
+      match fold_skip(s, after_break(s, i), 0) do
+      (n, j) ->
+        let c = string_byte_at(s, j)
+        if n < 0 || flow_stop(c) || c == 35 do (finish_join(s, start, e, acc), i)
+        else flow_plain_go(s, j, j, Cons(fold_text(n), push_seg(s, start, e, acc))) end
       end
-    end
+    else flow_plain_go(s, i + 1, start, acc) end end
   end
 
   pfn collect_flow_plain(st) do
     match st do
     (s, i, _, _) ->
-      let j = flow_plain_scan_go(s, i)
-      (string_trim(string_slice(s, i, j - i)), reposition(st, j))
+      match flow_plain_go(s, i, i, Nil) do
+      (text, j) -> (string_trim(text), reposition(st, j))
+      end
     end
   end
 
@@ -562,7 +643,8 @@ mod Yaml do
   -- Flow collections nest, but the parser does not recurse into them: the
   -- ones still open are kept in a list (innermost first), and
   -- flow_value_go, flow_open_seq, flow_open_map and flow_close only
-  -- tail-call each other, so they compile to one loop.  Recursing once per
+  -- tail-call each other, so they compile to one loop.  Line breaks and
+  -- comments may stand between any two tokens.  Recursing once per
   -- level, a debug build (--opt 0, larger frames) ran out of a green
   -- thread's stack before reaching max_depth().
   ptype YamlOpen = YamlOpenSeq(List(YamlValue))
@@ -602,7 +684,7 @@ mod Yaml do
 
   -- Inside the flow sequence at the head of `stack`, before an item.
   pfn flow_open_seq(st, stack, d) do
-    let st1 = skip_ws(st)
+    let st1 = skip_trailing(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unterminated flow sequence")
     else
@@ -621,7 +703,7 @@ mod Yaml do
 
   -- Inside the flow mapping at the head of `stack`, before a key.
   pfn flow_open_map(st, stack, d) do
-    let st1 = skip_ws(st)
+    let st1 = skip_trailing(st)
     let b = cur_byte(st1)
     match stack do
     Cons(YamlOpenMap(acc, _), rest) ->
@@ -634,13 +716,13 @@ mod Yaml do
           match parse_flow_key(st1) do
           Err(e) -> Err(e)
           Ok((key, st2)) ->
-            let st3 = skip_inline_ws(st2)
+            let st3 = skip_trailing(st2)
             let b3 = cur_byte(st3)
             if b3 < 0 do err(st3, "expected ':' after key")
             else
               match b3 do
               58 ->
-                flow_value_go(skip_inline_ws(advance(st3)),
+                flow_value_go(skip_trailing(advance(st3)),
                   Cons(YamlOpenMap(acc, key), rest), d)
               _ -> err(st3, "expected ':' after key, got '" ++ char1_at(st3) ++ "'")
               end
@@ -658,7 +740,7 @@ mod Yaml do
     match stack do
     Nil -> Ok((v, st))
     Cons(YamlOpenSeq(acc), rest) ->
-      let st3 = skip_inline_ws(st)
+      let st3 = skip_trailing(st)
       let b2 = cur_byte(st3)
       if b2 < 0 do err(st3, "unterminated flow sequence")
       else
@@ -669,7 +751,7 @@ mod Yaml do
         end
       end
     Cons(YamlOpenMap(acc, key), rest) ->
-      let st6 = skip_inline_ws(st)
+      let st6 = skip_trailing(st)
       let b6 = cur_byte(st6)
       if b6 < 0 do err(st6, "unterminated flow mapping")
       else
@@ -765,21 +847,6 @@ mod Yaml do
   pfn block_header(s) do
     let c = string_byte_at(s, 0)
     if c == 124 || c == 62 do block_header_go(s, 1, 0, 0) else None end
-  end
-
-  -- Shape of a token that is meant as a header: `|` or `>` followed only by
-  -- indicator characters. Such a token that is not a valid header is an
-  -- error; anything else starting with `|` or `>` stays a plain scalar.
-  pfn header_like_go(s, i) do
-    let c = string_byte_at(s, i)
-    if c < 0 do true
-    else if c == 43 || c == 45 || (c >= 48 && c <= 57) do header_like_go(s, i + 1)
-    else false end end
-  end
-
-  pfn header_like(s) do
-    let c = string_byte_at(s, 0)
-    (c == 124 || c == 62) && header_like_go(s, 1)
   end
 
   -- Index of the line break ending the line at `i`, or the end of input.
@@ -921,7 +988,13 @@ mod Yaml do
           let m = if found >= 0 do found
                   else if widest > parent do widest else parent + 1 end end
           match bs_lines(s, i, m, Nil) do
-          (rev, j) -> Ok((YStr(bs_value(rev, literal, chomp)), reposition(st, j)))
+          (rev, j) ->
+            -- The line that ended the scalar is indented by less than `m`
+            -- spaces; a tab there is indentation, which YAML forbids.
+            let t = j + bs_spaces(s, j, 0)
+            if string_byte_at(s, t) == 9 do
+              err_at(st, t, "a tab cannot be used as indentation")
+            else Ok((YStr(bs_value(rev, literal, chomp)), reposition(st, j))) end
           end
         end
       end
@@ -935,7 +1008,10 @@ mod Yaml do
     match block_header(s) do
     Some(h) -> block_scalar(h, st2, parent)
     None ->
-      if header_like(s) do err(st, "invalid block scalar header")
+      -- `|` and `>` cannot start a plain scalar, so this was meant as a
+      -- header and has something after its indicators.
+      let c = string_byte_at(s, 0)
+      if c == 124 || c == 62 do err(st, "invalid block scalar header")
       else Ok((coerce_scalar(s), st2)) end
     end
   end
@@ -944,8 +1020,8 @@ mod Yaml do
 
   -- Scan a bare block-mapping key: stops at a ':' that is followed by
   -- whitespace/newline/end-of-input (a bare ':' not so followed is just part
-  -- of the key text), or at a raw '\n' or '#'.
-  pfn collect_key_go(s, i) do
+  -- of the key text), or at a raw '\n' or a comment.
+  pfn collect_key_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do i
     else
@@ -953,11 +1029,11 @@ mod Yaml do
       58 ->
         let n = string_byte_at(s, i + 1)
         if n == 32 || n == 9 || n == 10 || n == 13 || n < 0 do i
-        else collect_key_go(s, i + 1)
+        else collect_key_go(s, i + 1, start)
         end
       10 -> i
-      35 -> i
-      _  -> collect_key_go(s, i + 1)
+      35 -> if comment_at(s, i, start) do i else collect_key_go(s, i + 1, start) end
+      _  -> collect_key_go(s, i + 1, start)
       end
     end
   end
@@ -965,14 +1041,14 @@ mod Yaml do
   pfn collect_key(st) do
     match st do
     (s, i, _, _) ->
-      let j = collect_key_go(s, i)
+      let j = collect_key_go(s, i, i)
       (string_trim(string_slice(s, i, j - i)), reposition(st, j))
     end
   end
 
   -- ── Peek ahead for "key: " pattern ───────────────────────────────────────
 
-  pfn peek_key_colon_go(s, i) do
+  pfn peek_key_colon_go(s, i, start) do
     let c = string_byte_at(s, i)
     if c < 0 do false
     else
@@ -980,8 +1056,10 @@ mod Yaml do
       10 -> false
       58 ->
         let n = string_byte_at(s, i + 1)
-        n == 32 || n == 9 || n == 10 || n == 13 || n < 0
-      _ -> peek_key_colon_go(s, i + 1)
+        if n == 32 || n == 9 || n == 10 || n == 13 || n < 0 do true
+        else peek_key_colon_go(s, i + 1, start) end
+      35 -> if comment_at(s, i, start) do false else peek_key_colon_go(s, i + 1, start) end
+      _ -> peek_key_colon_go(s, i + 1, start)
       end
     end
   end
@@ -1030,7 +1108,9 @@ mod Yaml do
     (s, i, _, _) ->
       let q = string_byte_at(s, i)
       if q == 34 || q == 39 do quoted_key_colon_at(s, i)
-      else peek_key_colon_go(s, i) end
+      -- `{a: 1}` is a flow collection, not the key `{a`.
+      else if q == 123 || q == 91 do false
+      else peek_key_colon_go(s, i, i) end end
     end
   end
 
@@ -1080,6 +1160,8 @@ mod Yaml do
         match b do
         35 ->
           block_map(skip_to_eol(st1), map_col, acc, stack, d)
+        91 -> err(st1, "a flow collection cannot start a mapping line")
+        123 -> err(st1, "a flow collection cannot start a mapping line")
         45 ->
           -- Sequence item at same indent: end of mapping
           block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
@@ -1089,6 +1171,7 @@ mod Yaml do
           Ok((key, st2, quoted)) ->
             if key == "" && not(quoted) do
               block_map(skip_to_eol(st2), map_col, acc, stack, d)
+            else if cur_byte(st2) != 58 do err(st2, "expected ':' after key")
             else
               -- Consume ':'
               let st3 = advance(st2)
@@ -1115,7 +1198,7 @@ mod Yaml do
                   end
                 end
               end
-            end
+            end end
           end
         end
       end
@@ -1301,7 +1384,8 @@ mod Yaml do
   Block scalars are read as YAML 1.2 defines them: `|` keeps line breaks,
   `>` folds them into spaces, `-`/`+` strip or keep the final newlines,
   and a digit sets the content indent; the body is raw text and its value
-  is always a `YStr`. Duplicate keys are kept; lookups return the first. An
+  is always a `YStr`. A line break in a quoted string is read as a space,
+  and an empty line as a newline. Duplicate keys are kept; lookups return the first. An
   empty (or comment-only) document is an error. A sequence may sit at its
   key's own indent (`a:` then `- 1`). After the value only blank lines,
   comments and a `...` end marker may follow: other content and a second
