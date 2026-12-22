@@ -2073,8 +2073,10 @@ gives another module a `ptype`'s or an `opaque type`'s constructor. The first
 two bullets above describe the state before that. The error is
 `private_constructor`, for a build and for a pattern, and it names the module's
 public functions that make or read the type. Five stdlib types whose
-constructors are public API became `type`: `File.FileError`, `File.FileKind`,
-`File.FileStat`, `Seq.Step`, `Csv.CsvError`. The type-NAME half (last bullet) is unchanged.
+constructors are API stay usable from outside, qualified only (the parser's
+`ptype_with_api_ctors`): `File.FileError`, `File.FileKind`, `File.FileStat`,
+`Seq.Step`, `Csv.CsvError`. As plain `type`s their constructors would join the bare
+names and make `NotFound` ambiguous beside `Dns.NotFound`. The type-NAME half (last bullet) is unchanged.
 
 **The no-per-module-type-namespace design point (a design fact, not a
 bug).** Types are exported and resolved by their BARE name only: the `DMod`

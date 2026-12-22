@@ -47,7 +47,7 @@
 mod Csv do
   needs IO.FileRead
 
-  type CsvError = FileError(String) | CsvParseError(String)
+  ptype CsvError = FileError(String) | CsvParseError(String)
 
   -- Result of csv_next_row: either end-of-file or a parsed row.
   ptype CsvRow = CsvEof | Row(List(String))

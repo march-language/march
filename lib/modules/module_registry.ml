@@ -267,13 +267,15 @@ let extract_exports (mod_name : string) (decls : decl list) : module_exports =
          keeps invariants on, with argument types this bridge cannot even check
          (it carries only the arity).  That is how `Udp.UdpSocket(5)` forged a
          socket from an integer (ocap phase 2).  A `ptype`'s used to cross
-         (specs/progress/2026-12-22-stdlib-ptype-constructors-usable-everywhere.md). *)
+         (specs/progress/2026-12-22-stdlib-ptype-constructors-usable-everywhere.md).
+         Five stdlib `ptype`s still let theirs cross, qualified: the parser
+         leaves those variants Public ([ptype_with_api_ctors], parser.mly). *)
       let ctor_entries = match tdef with
         | TDVariant ctors ->
           List.map (fun (v : variant) ->
             { ex_name = v.var_name.txt;
               ex_kind = ExCtor (tname.txt, List.length v.var_args);
-              ex_public = vis = Public && v.var_vis = Public; ex_fn = None }) ctors
+              ex_public = v.var_vis = Public; ex_fn = None }) ctors
         | _ -> []
       in
       type_entry :: ctor_entries

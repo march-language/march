@@ -65,7 +65,8 @@ allowed; the stdlib, `test/` and `specs/lang/types/accept/t31`, `t34` rely on it
 
 ## Shipped (2026-12-22, owner-approved)
 
-- `File.FileError`, `File.FileKind`, `File.FileStat` and `Seq.Step` are plain `type`s. So is
+- The constructors of `File.FileError`, `File.FileKind`, `File.FileStat` and `Seq.Step` stay
+  usable from outside, qualified (`ptype_with_api_ctors`, `lib/parser/parser.mly`). So do those of
   `Csv.CsvError`, which the measurement missed (no tracked program matches on it):
   `Csv.each_row` and the other readers return it in `Err`, and no public function reads it, so
   hiding `Csv.FileError(m)` would have left a caller no way to tell the errors apart.
@@ -86,3 +87,12 @@ Not covered: a private constructor of a module nested in a stdlib module
 text, since the registry lists a file's top-level module only.
 
 Tests: `test/errors/private_constructor_1` (stdlib), `_2` (the program's own modules).
+
+## Why not plain `type`s
+
+The first version followed the recommendation and made the five types `type`. A public type's
+constructors also join the bare names, so `NotFound` meant both `Dns.NotFound` and
+`File.NotFound`: `test/stdlib/test_dns.march`, which says `use Dns.*`, stopped compiling
+(`ambiguous_constructor`), and so did an unannotated `Err(NotFound(h))` on a `DnsError`. The five
+are `ptype`s again, with the reach they had before: `File.NotFound(p)` works, a bare `NotFound` is
+never `File`'s. `test_dns.march` and `test/errors/cap_result_unhandled_5` pin it.

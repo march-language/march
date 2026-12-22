@@ -506,8 +506,9 @@ git log is authoritative for exact commits.
   own modules. Building or matching a value with one is the new error `private_constructor`, which
   names the public functions to use; it also replaces "I don't know a constructor called ..." for
   your own private constructors. Types affected include `Decimal`, `BigInt`, `Seq`, `Array.PVec`,
-  `Deque`, `Map`, `Set`, `Regex` and `ConsistentHash.HashRing`. `File.FileError`, `File.FileKind`,
-  `File.FileStat`, `Seq.Step` and `Csv.CsvError` are now plain `type`s, so matching
+  `Deque`, `Map`, `Set`, `Regex` and `ConsistentHash.HashRing`. The
+  constructors of `File.FileError`, `File.FileKind`, `File.FileStat`, `Seq.Step` and
+  `Csv.CsvError` are part of the API and stay usable with their module's name, so matching
   `File.NotFound(p)` or returning `Seq.Halt(x)` works as before.
 
   ```march
