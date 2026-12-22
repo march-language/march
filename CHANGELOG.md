@@ -593,6 +593,10 @@ git log is authoritative for exact commits.
   is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
   has none.
 
+- **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
+  instead of by walking a list, and a response header by name instead of by comparing the
+  whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
+
 - **`march check` (and so `forge check` / `forge build`) over many files is faster.** Import
   resolution ran once per listed file and redid its file reads, lookups and reachability work
   for each one; the calls of one check now share that work. On a 117-file project the
