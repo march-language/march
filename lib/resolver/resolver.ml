@@ -211,12 +211,18 @@ let referenced_name_tokens text =
 type ref_seed = {
   seed_tokens : (string, unit) Hashtbl.t;
   seed_own : (string, unit) Hashtbl.t;
+  seed_id : int;  (* unique in the process: keys a [session]'s verdict memo *)
 }
+
+let seed_counter = ref 0
+let make_seed ~tokens ~own =
+  incr seed_counter;
+  { seed_tokens = tokens; seed_own = own; seed_id = !seed_counter }
 
 let ref_seed ~(own_decls : March_ast.Ast.decl list) text =
   let own = Hashtbl.create 16 in
   List.iter (fun a -> Hashtbl.replace own a ()) (provided_anchor_names own_decls);
-  { seed_tokens = referenced_name_tokens text; seed_own = own }
+  make_seed ~tokens:(referenced_name_tokens text) ~own
 
 (** Does [seed] reach a module named [mod_name] whose type/constructor names
     are [anchors]?  Its module name always counts.  A type or constructor name
@@ -425,6 +431,8 @@ let file_cache : (string, cache_entry) Hashtbl.t = Hashtbl.create 256
 (** Counters for tests: entries (re)built, and parses (+ desugars) run. *)
 let cache_builds = ref 0
 let cache_parses = ref 0
+(* Library-file reads by path (the read that feeds the cache), for tests. *)
+let file_reads : (string, int) Hashtbl.t = Hashtbl.create 64
 
 let clear_cache () = Hashtbl.reset file_cache
 
@@ -528,10 +536,67 @@ let parsed_of ~env_key e =
                  let own = Hashtbl.create 16 in
                  List.iter (fun a -> Hashtbl.replace own a ())
                    (provided_anchor_names decls);
-                 { seed_tokens = Lazy.force e.ce_tokens; seed_own = own }) }
+                 make_seed ~tokens:(Lazy.force e.ce_tokens) ~own) }
     in
     e.ce_parsed <- Some p;
     p
+
+(* ── Check sessions: one check's [resolve_imports] calls share their memos ──
+
+   `march check` calls [resolve_imports] once per listed file (116 files on
+   forgepm), and every call walks the whole library search path.  The file
+   cache above already keeps each file's parse across calls, but each call
+   still read and digested every file again, took every file's real path,
+   re-ran every [find_file] lookup, and re-ran the reachability fixpoint
+   pair by pair: a third of `march check` (plan package A8).
+
+   A [session] holds that work for the calls of one check.  Every memo in it
+   is a pure function of the files on disk, which do not change during one
+   check, plus the inputs named in its key; every per-call decision (what is
+   loaded, reached, kept, sorted, emitted, which errors and notes are
+   reported) is still made per call.  So a call with a session returns
+   exactly what it returns without one.  A session must not outlive the
+   check it was made for: a later edit on disk would not be seen.
+
+   - [s_entries]: path -> its cache entry (read + digest), or the read error.
+   - [s_dirs]: library directory -> its [collect_lib_files] listing.
+   - [s_real]: path -> [Unix.realpath] (or the path, when that fails).
+   - [s_paths]: a search path (or library-path list plus desugar key) -> a
+     small number, so the memos below hash an int, not a long list.
+   - [s_find], [s_user_provides]: [find_file] and [user_provides], keyed by
+     the search path's number and the module name.
+   - [s_reach]: per library-path list and desugar key (which fix every
+     discovered file's index, module name and anchors), per seed, the
+     [seed_reaches] verdict for each file index: '\000' unknown, '\001'
+     reaches, '\002' does not. *)
+type session = {
+  s_cache : (string, cache_entry) Hashtbl.t;
+  s_entries : (string, (cache_entry, string) result) Hashtbl.t;
+  s_dirs : (string, string list) Hashtbl.t;
+  s_real : (string, string) Hashtbl.t;
+  s_paths : (string list, int) Hashtbl.t;
+  s_find : (int * string, string option) Hashtbl.t;
+  s_user_provides : (int * string, bool) Hashtbl.t;
+  s_reach : (int, (int, Bytes.t) Hashtbl.t) Hashtbl.t;
+}
+
+let session_path_id s key =
+  match Hashtbl.find_opt s.s_paths key with
+  | Some i -> i
+  | None -> let i = Hashtbl.length s.s_paths in Hashtbl.replace s.s_paths key i; i
+
+(** A fresh session.  Under [MARCH_NO_RESOLVER_CACHE] it reads through a
+    private file table, as a call without a session does. *)
+let new_session () = {
+  s_cache = (if cache_disabled () then Hashtbl.create 64 else file_cache);
+  s_entries = Hashtbl.create 256;
+  s_dirs = Hashtbl.create 8;
+  s_real = Hashtbl.create 256;
+  s_paths = Hashtbl.create 4;
+  s_find = Hashtbl.create 64;
+  s_user_provides = Hashtbl.create 16;
+  s_reach = Hashtbl.create 1;
+}
 
 (* ── Dependency grants: one module name, one side (ocap phase 6, Q2) ──────
 
@@ -632,8 +697,14 @@ let path_within ~root p =
     is every file loaded as user code (entry + imports + discovered libs) —
     callers use it to decide which typecheck diagnostics are fatal. *)
 let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
-    ?(strict_parse = false)
+    ?(strict_parse = false) ?session
     ~source_file (m : March_ast.Ast.module_) =
+  (* Without a session (or with the cache off) the memos live for this call
+     only, as they always did. *)
+  let session =
+    match session with
+    | Some s when not (cache_disabled ()) -> s
+    | _ -> new_session () in
   let source_dir = Filename.dirname source_file in
   let env_lib_paths =
     match Sys.getenv_opt "MARCH_LIB_PATH" with
@@ -779,24 +850,33 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
       grants
   end;
 
-  (* The file cache (see [file_cache]), and this call's reads: each file is
-     read, and each directory walked, at most once per call.  Not across
-     calls, so a changed or added file is always seen. *)
-  let cache = if cache_disabled () then Hashtbl.create 64 else file_cache in
+  (* The file cache (see [file_cache]), and the session's reads: each file is
+     read, and each directory walked, at most once per session.  Not across
+     sessions, so a changed or added file is always seen by the next one. *)
+  let cache = session.s_cache in
   let env_key = desugar_env_key () in
-  let read_memo : (string, (cache_entry, string) result) Hashtbl.t = Hashtbl.create 256 in
+  let read_memo = session.s_entries in
+  let realpath p =
+    match Hashtbl.find_opt session.s_real p with
+    | Some r -> r
+    | None ->
+      let r = try Unix.realpath p with Unix.Unix_error _ -> p in
+      Hashtbl.replace session.s_real p r; r
+  in
   let entry_of path =
     match Hashtbl.find_opt read_memo path with
     | Some r -> r
     | None ->
       let r =
+        Hashtbl.replace file_reads path
+          (1 + Option.value ~default:0 (Hashtbl.find_opt file_reads path));
         match read_file path with
         | src -> Ok (cache_entry_for cache path src)
         | exception Sys_error msg -> Error msg in
       Hashtbl.replace read_memo path r;
       r
   in
-  let dir_memo : (string, string list) Hashtbl.t = Hashtbl.create 8 in
+  let dir_memo = session.s_dirs in
   let lib_files dir =
     match Hashtbl.find_opt dir_memo dir with
     | Some fs -> fs
@@ -823,7 +903,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      Scanning only on a miss keeps the common path a single [Sys.file_exists]
      and preserves the precise "looked for <path>" diagnostic for a module
      that genuinely is not there. *)
-  let find_file mod_name =
+  let find_file_uncached mod_name =
     let fname = module_name_to_filename mod_name in
     match
       List.find_map (fun dir ->
@@ -838,6 +918,13 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
             (lib_files dir)
         ) search_path
   in
+  let search_path_id = session_path_id session search_path in
+  let find_file mod_name =
+    let k = (search_path_id, mod_name) in
+    match Hashtbl.find_opt session.s_find k with
+    | Some r -> r
+    | None -> let r = find_file_uncached mod_name in Hashtbl.replace session.s_find k r; r
+  in
   (* Does the user's own code provide [mod_name], although the stdlib also
      declares it?  Searched where an import of a non-stdlib name is searched
      ([find_file]): the conventional path in each search directory, then the
@@ -850,9 +937,10 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      never silently binds to the stdlib module instead.
      Always false for [legacy_stdlib_module_names] (see there): an import of
      one of those never consulted the user's files, and still does not. *)
-  let user_provides_memo : (string, bool) Hashtbl.t = Hashtbl.create 8 in
+  let user_provides_memo = session.s_user_provides in
   let user_provides mod_name =
-    match Hashtbl.find_opt user_provides_memo mod_name with
+    let mod_name_key = (search_path_id, mod_name) in
+    match Hashtbl.find_opt user_provides_memo mod_name_key with
     | Some b -> b
     | None ->
     let user_declares p =
@@ -870,7 +958,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
           || List.exists (fun dir -> List.exists user_declares (lib_files dir))
                search_path)
     in
-    Hashtbl.replace user_provides_memo mod_name b;
+    Hashtbl.replace user_provides_memo mod_name_key b;
     b
   in
 
@@ -896,8 +984,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                 mod_name (module_name_to_filename mod_name)) :: !errors;
           []
         | Some file_path ->
-          let canon_fp =
-            (try Unix.realpath file_path with Unix.Unix_error _ -> file_path) in
+          let canon_fp = realpath file_path in
           if Hashtbl.mem loaded_paths canon_fp then
             (* Already loaded (entry file or earlier import) — avoid duplication *)
             []
@@ -920,7 +1007,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
               | P_error (msg, line, _col) ->
                 (* [parse_march_file]'s message: path and line folded in. *)
                 loaded_srcs :=
-                  { seed_tokens = Lazy.force e.ce_tokens; seed_own = Hashtbl.create 1 }
+                  make_seed ~tokens:(Lazy.force e.ce_tokens) ~own:(Hashtbl.create 1)
                   :: !loaded_srcs;
                 errors := (mod_name, from_span,
                            Printf.sprintf "%s:%d: %s" file_path line msg) :: !errors; []
@@ -1036,12 +1123,17 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     else begin
       (* Phase 1: parse + desugar every un-loaded discovered file across ALL
          lib dirs, keeping its source text for reachability analysis. *)
+      (* [flat_idx] numbers every file of every library directory in search
+         order, whatever becomes of it, so a number names the same file in
+         every call of a session (the key of [s_reach]). *)
+      let flat_n = ref 0 in
       let all_parsed =
         List.concat_map (fun (dir_idx, lib_dir) ->
             let files = lib_files lib_dir in
             List.filter_map (fun file_path ->
-                let canon_fp =
-                  (try Unix.realpath file_path with Unix.Unix_error _ -> file_path) in
+                let flat_idx = !flat_n in
+                incr flat_n;
+                let canon_fp = realpath file_path in
                 if Hashtbl.mem loaded_paths canon_fp then None
                 else
                   match entry_of file_path with
@@ -1062,7 +1154,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                     | P_error (msg, line, _col) ->
                       Printf.eprintf "[lib] %s:%d: %s\n%!" file_path line msg; None
                     | P_ok d ->
-                      Some (dir_idx, canon_fp, file_path, d.d_ast, d)
+                      Some ((dir_idx, flat_idx), canon_fp, file_path, d.d_ast, d)
               ) files
           ) (List.mapi (fun i d -> (i, d)) all_lib_paths)
       in
@@ -1091,9 +1183,27 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
            that also keep it (see [seed_reaches]), and the seed of its own
            source (transitive spread). *)
         let discovered =
-          List.map (fun (_, _, _, ast, d) ->
-              (mod_name_of ast, Lazy.force d.d_anchors, Lazy.force d.d_seed))
+          List.map (fun ((_, flat_idx), _, _, ast, d) ->
+              (flat_idx, mod_name_of ast, Lazy.force d.d_anchors, Lazy.force d.d_seed))
             all_parsed
+        in
+        (* The session's verdicts for this search path and desugar key.  A
+           verdict is [seed_reaches] of a seed and a file, both fixed for the
+           session, so it is computed at most once per session. *)
+        let verdicts_by_seed =
+          (* The desugar key is a digest: as a list element it cannot be
+             mistaken for a directory. *)
+          let k = session_path_id session (env_key :: all_lib_paths) in
+          match Hashtbl.find_opt session.s_reach k with
+          | Some t -> t
+          | None -> let t = Hashtbl.create 256 in Hashtbl.replace session.s_reach k t; t
+        in
+        let verdicts seed =
+          match Hashtbl.find_opt verdicts_by_seed seed.seed_id with
+          | Some b when Bytes.length b = !flat_n -> b
+          | _ ->
+            let b = Bytes.make !flat_n '\000' in
+            Hashtbl.replace verdicts_by_seed seed.seed_id b; b
         in
         let queue : ref_seed Queue.t = Queue.create () in
         (* A module kept UNCONDITIONALLY below (via [has_global_effect_decl] —
@@ -1120,9 +1230,20 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
         List.iter (fun seed -> Queue.add seed queue) seeds;
         while not (Queue.is_empty queue) do
           let seed = Queue.take queue in
-          List.iter (fun (mn, anchors, own_seed) ->
-              if not (Hashtbl.mem reachable mn)
-                 && seed_reaches seed ~mod_name:mn ~anchors then begin
+          let v = verdicts seed in
+          let reaches flat_idx mn anchors =
+            match Bytes.get v flat_idx with
+            | '\001' -> true
+            | '\002' -> false
+            | _ ->
+              let r = seed_reaches seed ~mod_name:mn ~anchors in
+              Bytes.set v flat_idx (if r then '\001' else '\002');
+              r
+          in
+          List.iter (fun (flat_idx, mn, anchors, own_seed) ->
+              (* Both tests are pure, so the cheap verdict goes first. *)
+              if reaches flat_idx mn anchors
+                 && not (Hashtbl.mem reachable mn) then begin
                 Hashtbl.add reachable mn ();
                 Queue.add own_seed queue
               end)
@@ -1147,7 +1268,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
          have equal dot-counts, so "Test" sorted ahead of "Web" and the test
          modules were checked first, yielding a wall of `expected () but got
          Unit`.  Within one directory the dot-count rule still applies. *)
-      let sorted = List.sort (fun (ia, _, _, a, _) (ib, _, _, b, _) ->
+      let sorted = List.sort (fun ((ia, _), _, _, a, _) ((ib, _), _, _, b, _) ->
           if ia <> ib then compare ia ib
           else
             let da = dot_count (mod_name_of a) and db = dot_count (mod_name_of b) in
