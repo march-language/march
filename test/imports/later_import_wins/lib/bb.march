@@ -1,0 +1,9 @@
+mod Bb do
+  fn pick() : String do "Bb.pick" end
+  pfn only_a() : String do "Bb.only_a (private)" end
+  fn hid() : String do "Bb.hid" end
+  fn shown_b() : String do only_a() end
+  mod Sub do
+    fn f() : String do "Bb.Sub.f" end
+  end
+end

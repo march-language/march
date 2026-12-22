@@ -1,5 +1,19 @@
 # Compiled `impl Show` calling a nested `to_string` loops forever
 
+**Fixed (2026-12-22).** An impl body in a module was lowered with only that module's own bare
+names qualified (`Lower.collect_iface_impls`, Pass 1). `CallFailure.to_string(e)`, a fn of a
+module nested beside the impl, stayed as written and named no fn; mono took it for the generic
+`to_string`, which calls the impl's `show`. The same body shape in an entry module worked
+because its nested modules need no prefix. Impl bodies now use the scopes ordinary module fns
+use (`Lower_decls.rename_scoped_vars`): the module's fns, its submodules' fns, and every
+enclosing module's. The last also fixes an impl calling a fn of the module around it, which did
+not compile. `stdlib/actor.march`'s `show` calls `CallFailure.to_string` again.
+
+Test: `test/native/impl_calls_nested_module_fn.march`, compiled, interpreted and on the JS
+target; also checked under `--jit`.
+
+---
+
 `[P3]` In `stdlib/actor.march`, beside `type CallFailure`:
 
 ```march

@@ -394,6 +394,8 @@ native_iface_method_as_value: coverage audit (user + stdlib): 415 enforced, 0 in
 native_iface_method_as_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_impl_calls_nested_module_fn: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_impl_calls_nested_module_fn: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_interpreter_only_builtins_lowered: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1052,6 +1054,8 @@ native_unused_owned_param_direct_call_leak_probe: coverage audit (user + stdlib)
 native_unused_owned_param_direct_call_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_user_csvrow_beside_csv: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_user_csvrow_beside_csv: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_eq_dispatch: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_eq_dispatch: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_like_builtin: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

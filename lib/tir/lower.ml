@@ -90,7 +90,6 @@ let fn_grant_tbl = Lower_state.fn_grant_tbl
 let _default_dispatch = Lower_state._default_dispatch
 let _alias_candidates = Lower_state._alias_candidates
 let _alias_reported = Lower_state._alias_reported
-let note_alias_candidate = Lower_state.note_alias_candidate
 let lower_type_def = Lower_decls.lower_type_def
 let lower_fn_def = Lower_decls.lower_fn_def
 let rename_tir_vars = Lower_decls.rename_tir_vars
@@ -447,13 +446,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   Hashtbl.reset Mono.stdlib_impl_syms;
   Hashtbl.reset Mono.derived_impl_syms;
   _use_aliases := Hashtbl.copy !Lower_state.repl_use_seed;
-  (* An import typed at the REPL prompt is lexical for every later fragment:
-     a builtin's name it binds ([to_string] from `use Json.*`) resolves
-     through the module's own table only (see [Lower_state.resolve_use_alias]). *)
-  Hashtbl.iter (fun short q ->
-      if Defun.StringSet.mem short Defun.builtin_names then
-        Hashtbl.replace env.current_module_aliases short q)
-    !Lower_state.repl_use_seed;
+  (* An import typed at the REPL prompt is lexical for every later fragment. *)
+  Hashtbl.iter (Hashtbl.replace env.current_module_aliases) !Lower_state.repl_use_seed;
   _module_aliases := Hashtbl.create 16;
   _module_alias_snapshots := Hashtbl.create 16;
   Hashtbl.reset _alias_candidates;
@@ -834,29 +828,52 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      local here purely so the rest of this Pass-1 closure (written before
      that move) keeps referencing the short name [collision_set] unchanged. *)
   let collision_set = env.collision_set in
+  (* The combined AST also holds the prelude's bare functions. Keep them in
+     scope but let the entry's own imports shadow them. A synthetic module
+     without a source file keeps all its top-level declarations together. *)
+  let entry_file = !Lower_state._entry_file in
+  let entry_decls, ambient_decls =
+    List.partition (fun d ->
+        entry_file = "" || entry_file = Ast.dummy_span.file
+        || (Lower_decls.decl_span d).Ast.file = entry_file)
+      m.mod_decls
+  in
+  let fn_names =
+    List.filter_map (function
+      | Ast.DFn (def, _) -> Some def.fn_name.txt
+      | _ -> None)
+  in
+  let top_level_fns =
+    Lower_state.module_fn_scope
+      ~ambient:(fn_names stdlib_context @ fn_names ambient_decls) (fn_names entry_decls) in
+  _current_module_fns := top_level_fns;
+  Lower_state._top_level_fns := top_level_fns;
+  let import_index = lazy (Lower_imports.build_index (stdlib_context @ m.mod_decls)) in
   (* Pass 1: Collect interface/impl declarations first so that interface
      method resolution is available when lowering function bodies.
      Recursively processes DMod contents so that impls declared inside
      imported modules (which are wrapped in DMod by resolve_imports) are
      also registered. *)
   let rec collect_iface_impls ~lower_bodies ?(lower_generic = false) ?(in_stdlib = false)
-      ?(mod_prefix = "") decls =
-    (* Collect direct function/let names at this module level so that
-       rename_tir_vars can qualify references inside impl method bodies.
+      ?(enclosing = []) ~(level : Lower_imports.level) decls =
+    let env = level.env and mod_prefix = level.prefix in
+    (* Collect the function/let names in scope at this module level so that
+       rename_scoped_vars can qualify references inside impl method bodies.
        For example, inside `mod BigInt do impl Eq(BigInt) do fn eq(a,b) do
        bigint_eq_impl(a,b) end end end`, the impl method body calls
        `bigint_eq_impl` (unqualified), but Pass 2 emits the function as
-       `BigInt.bigint_eq_impl`.  Applying rename_tir_vars here fixes the
+       `BigInt.bigint_eq_impl`.  Renaming here fixes the
        mismatch so mono can find the callee in fn_table. *)
-    let direct_fn_names =
-      if (lower_bodies || lower_generic) && mod_prefix <> "" then
-        List.filter_map (function
-          | Ast.DFn (def, _)     -> Some def.fn_name.txt
-          | Ast.DLet (_, b, _) ->
-            (match b.bind_pat with Ast.PatVar n -> Some n.txt | _ -> None)
-          | _ -> None) decls
-      else []
-    in
+    (* As in Pass 2 ([Lower_decls.rename_scoped_vars]): the submodules' fns by
+       relative name, and every enclosing module's level.  Without them
+       `CallFailure.to_string(e)` in `mod Actor`'s `impl Show(CallFailure)`
+       named no fn, mono took it for the generic `to_string`, and that calls
+       the impl's `show` again, forever.
+       specs/progress/2026-12-20-compiled-show-nested-to-string-loops.md *)
+    let scopes =
+      if mod_prefix = "" then []
+      else (mod_prefix, Lower_decls.direct_def_names decls
+                        @ Lower_decls.nested_qualified_fn_names decls) :: enclosing in
     List.iter (fun d ->
         match d with
         | Ast.DInterface (idef, _) ->
@@ -915,7 +932,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
              list of a hand-written-Eq type compared structurally under --jit
              (specs/progress/2026-12-18-jit-eq-dispatch-structural-for-containers.md).
              Its calls to module-local helpers are qualified by
-             [direct_fn_names]/[rename_tir_vars] below and bind to the
+             [scopes]/[rename_scoped_vars] below and bind to the
              prelude's compiled copies; a generic helper would have no
              specialisation there, and none of these impls calls one. *)
           let is_generic_impl =
@@ -983,14 +1000,23 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                      the SAME [mod_prefix] value already used for [mangled]
                      a few lines above — no new prefix computation. *)
                   let mod_env = { env with mod_prefix } in
+                  (* A body written in this impl sees the imports in scope
+                     where it stands.  One it inherits (an interface's
+                     default) or `derive` wrote was not written here. *)
+                  let written_here =
+                    let n = mname.Ast.span in
+                    String.equal n.file impl_sp.Ast.file
+                    && n.start_line >= impl_sp.start_line
+                    && n.end_line <= impl_sp.end_line in
+                  let mod_env =
+                    if written_here then mod_env
+                    else { mod_env with current_module_aliases = Hashtbl.create 1 } in
                   let fn = Lower_decls.lower_fn_def mod_env mdef in
                   (* If this impl is inside a module, qualify any references to
                      module-local functions (e.g. bigint_eq_impl → BigInt.bigint_eq_impl)
                      so that mono can find them in fn_table (which uses the
                      prefixed names from lower_stdlib_mod_decls). *)
-                  let fn = if mod_prefix <> "" && direct_fn_names <> [] then
-                    Lower_decls.rename_tir_vars mod_prefix direct_fn_names fn
-                  else fn in
+                  let fn = Lower_decls.rename_scoped_vars scopes fn in
                   let fn = if iface_self_call_names <> [] then
                     Lower_decls.rename_tir_vars (idef.impl_iface.txt ^ ".")
                       iface_self_call_names fn
@@ -1048,28 +1074,48 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         | Ast.DMod (sub_name, _, inner_decls, _) ->
           (* Recurse, tracking the module prefix so that impl method bodies
              that call module-private functions are renamed correctly. *)
-          Lower_state.hiding_builtin_shadows (Lower_decls.direct_def_names inner_decls)
-            (fun () ->
-               collect_iface_impls ~lower_bodies ~lower_generic
+          Lower_imports.declare_submodule level sub_name.txt;
+          let own = Lower_decls.direct_def_names inner_decls in
+          let level = Lower_imports.nested_level ~global:false env
+              ~prefix:(mod_prefix ^ sub_name.txt ^ ".") ~own in
+          Lower_state.with_current_module_fns own (fun () ->
+          Lower_state.with_enclosing_module_fns (Lower_decls.scoped_names scopes) (fun () ->
+          Lower_state.hiding_builtin_shadows own (fun () ->
+               collect_iface_impls ~lower_bodies ~lower_generic ~enclosing:scopes
                  ~in_stdlib:(in_stdlib
                              || March_typecheck.Typecheck_builtins.span_is_stdlib sub_name.span)
-                 ~mod_prefix:(mod_prefix ^ sub_name.txt ^ ".")
-                 inner_decls)
+                 ~level inner_decls)))
+        | Ast.DUse (ud, sp) when lower_bodies || lower_generic ->
+          Lower_imports.bind_use (Lazy.force import_index) level ud sp
+        | Ast.DAlias (ad, _) when lower_bodies || lower_generic ->
+          Lower_imports.bind_alias (Lazy.force import_index) level ad
         | _ -> ()
       ) decls
   in
+  (* The entry level's imports as Pass 1 meets them, on a table of its own:
+     Pass 2 walks the same declarations again and fills [env]'s. *)
+  let entry_level_of ~global env : Lower_imports.level =
+    { env; prefix = ""; own = fn_names entry_decls; global; submodules = [] } in
+  let entry_level = entry_level_of ~global:true env in
+  (* The prelude's and the stdlib's code sees no import the program makes
+     (at the REPL, [env] starts with the prompt's). *)
+  let no_imports env = { env with current_module_aliases = Hashtbl.create 4 } in
+  let impl_level () = entry_level_of ~global:false
+      { env with current_module_aliases = Hashtbl.copy env.current_module_aliases } in
   (* Stdlib context: only register dispatch table entries, don't lower bodies
      (they're already in the precompiled .so) *)
   if stdlib_context <> [] then
-    collect_iface_impls ~lower_bodies:false ~lower_generic:true ~in_stdlib:true stdlib_context;
+    collect_iface_impls ~lower_bodies:false ~lower_generic:true ~in_stdlib:true
+      ~level:(entry_level_of ~global:false (no_imports env)) stdlib_context;
   (* One top-level decl at a time, so each is lowered in its own file's
      builtin-shadow scope (the entry file's impls see the entry's fns named
      like builtins; the stdlib's do not).  Equivalent to one call over the
-     whole list: at the top level ([mod_prefix = ""]) collect_iface_impls
-     keeps no state across decls. *)
+     whole list: at the top level collect_iface_impls keeps no state across
+     decls but the imports, in [pass1_level]. *)
+  let pass1_level = impl_level () in
   List.iter (fun d ->
       Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) (fun () ->
-          collect_iface_impls ~lower_bodies:true [d]))
+          collect_iface_impls ~lower_bodies:true ~level:pass1_level [d]))
     m.mod_decls;
   let all_context_decls = stdlib_context @ m.mod_decls in
   (* Build default-arg dispatch table from mangled DFn names (foo$N pattern).
@@ -1115,12 +1161,13 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      _ensure_module_lowered mechanism, which only fires for qualified names.
      DMod / DImpl entries from stdlib_context are handled lazily (DMod) or
      via collect_iface_impls (DImpl) and must NOT be re-lowered here. *)
+  let prelude_env = no_imports env in
   if stdlib_context <> [] then
     List.iter (fun d ->
       match d with
       | Ast.DFn (def, _) ->
         if not (Hashtbl.mem !_default_dispatch def.fn_name.txt) then begin
-          let fn = Lower_decls.lower_fn_def env def in   (* evaluate before reading !fns *)
+          let fn = Lower_decls.lower_fn_def prelude_env def in   (* evaluate before reading !fns *)
           Lower_state.note_fn_needs ~final:fn.fn_name ~display:def.fn_name.txt def;
           Lower_state.note_fn_grant ~final:fn.fn_name ~key:(Some def.fn_name.txt)
             ~file:def.fn_name.span.file;
@@ -1128,56 +1175,6 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         end
       | _ -> ()
     ) stdlib_context;
-  (* The combined AST also holds the prelude's bare functions. Keep them in
-     scope but let the entry's own imports shadow them. A synthetic module
-     without a source file keeps all its top-level declarations together. *)
-  let entry_file = !Lower_state._entry_file in
-  let entry_decls, ambient_decls =
-    List.partition (fun d ->
-        entry_file = "" || entry_file = Ast.dummy_span.file
-        || (Lower_decls.decl_span d).Ast.file = entry_file)
-      m.mod_decls
-  in
-  let fn_names =
-    List.filter_map (function
-      | Ast.DFn (def, _) -> Some def.fn_name.txt
-      | _ -> None)
-  in
-  let top_level_fns =
-    Lower_state.module_fn_scope ~ambient:(fn_names ambient_decls) (fn_names entry_decls) in
-  _current_module_fns := top_level_fns;
-  let import_visibility = Hashtbl.create 16 in
-  let note_import_visibility short qualified visibility =
-    if Hashtbl.find_opt top_level_fns short = Some Lower_state.Ambient
-       || Defun.StringSet.mem short Defun.builtin_names then
-      Hashtbl.replace import_visibility qualified visibility
-  in
-  (* Whether an import written at [sp] can see [qualified]: a private member
-     never, a [stdlib_internal] one only from the stdlib. *)
-  let import_can_see qualified (sp : Ast.span) =
-    match Hashtbl.find_opt import_visibility qualified with
-    | Some `Private -> false
-    | Some `Stdlib_only -> March_typecheck.Typecheck_builtins.span_may_name_internal sp
-    | Some `Public | None -> true
-  in
-  (* A glob or selective import that binds a builtin's name ([to_string] from
-     [use Json.*]) shadows the builtin in the importing module, as the
-     typechecker binds it.  [Lower_state.resolve_use_alias] consults only the
-     module's OWN import table for such a name, so the entry goes there, and
-     only when the import really binds the name: its selector names it and it
-     is visible.  A later import wins, as in the typechecker.
-     specs/progress/2026-12-20-glob-imported-to-string-bare-call-compiled-builtin.md *)
-  let import_binds (sel : Ast.use_selector) short =
-    match sel with
-    | Ast.UseAll -> true
-    | Ast.UseNames ns -> List.exists (fun (n : Ast.name) -> n.txt = short) ns
-    | Ast.UseExcept ns -> not (List.exists (fun (n : Ast.name) -> n.txt = short) ns)
-    | Ast.UseSingle -> false
-  in
-  let register_builtin_import tbl sel sp short qualified =
-    if import_binds sel short && import_can_see qualified sp then
-      Lower_state.set_module_import tbl short qualified
-  in
   (* Pass 2: Lower all other declarations, each in its own file's
      builtin-shadow scope (see [Lower_state.with_decl_builtin_shadows]). *)
   List.iter (fun d ->
@@ -1253,31 +1250,21 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         Hashtbl.replace !_lowered_modules mod_name.txt ();
         let mod_is_stdlib =
           March_typecheck.Typecheck_builtins.span_is_stdlib mod_name.span in
+        Lower_imports.declare_submodule entry_level mod_name.txt;
         let rec lower_mod_decls ?(enclosing = []) (env : env) prefix decls =
           let direct_fn_names = List.filter_map (function
               | Ast.DFn (def, _) -> Some def.fn_name.txt
               | Ast.DLet (_, b, _) ->
                 (match b.bind_pat with Ast.PatVar n -> Some n.txt | _ -> None)
               | _ -> None) decls in
-          (* Scope the per-module import-alias table: inherit the enclosing
-             module's aliases (via a fresh copy in [mod_env]) so this
-             module's own imports (registered into [mod_env.current_module_aliases]
-             below) do not leak into the CALLER's [env] value once this
-             function returns — [env] itself is never mutated, so "restore"
-             is automatic (the caller's own binding is untouched), the exact
-             behavior the old code's [Fun.protect]-guarded [:=]/restore dance
-             produced.
-
-             [mod_prefix] is set to THIS module's own accumulated [prefix]
-             (e.g. "DcA." at the first level, "A.B." if doubly-nested) —
-             the same value [prefix] already carries for the
-             [rename_tir_vars]/qualified-fn-name uses below, now also
-             reachable from [ECon] lowering deep inside [lower_fn_def]'s
-             call into [lower_expr] (Task 3 of
-             docs/superpowers/plans/2026-07-21-ctor-module-identity.md). *)
-          let mod_env = { env with
-            current_module_aliases = Hashtbl.copy env.current_module_aliases;
-            mod_prefix = prefix } in
+          (* The module's own import table and [mod_prefix] live in a fresh
+             env, so nothing it imports leaks into the CALLER's: see
+             [Lower_imports.nested_level].  [mod_prefix] also reaches [ECon]
+             lowering deep inside [lower_fn_def]'s call into [lower_expr]
+             (docs/superpowers/plans/2026-07-21-ctor-module-identity.md). *)
+          let level =
+            Lower_imports.nested_level ~global:true env ~prefix ~own:direct_fn_names in
+          let mod_env = level.env in
           (* [enclosing]: the lexically enclosing modules' levels,
              innermost-first.  A bare call to an enclosing module's fn resolves
              to it (via [with_enclosing_module_fns]) and is qualified with that
@@ -1387,14 +1374,6 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                   end
                 in
                 let qname = fn.fn_name in
-                let visibility =
-                  if def.fn_vis = Ast.Private then `Private
-                  else if List.mem "stdlib_internal" def.fn_attrs
-                          && March_typecheck.Typecheck_builtins.span_is_stdlib def.fn_name.span
-                  then `Stdlib_only
-                  else `Public
-                in
-                note_import_visibility def.fn_name.txt qname visibility;
                 note_migrate_msg ~prefix def fn;
                 Lower_state.note_fn_needs ~final:qname ~display:(prefix ^ def.fn_name.txt) def;
                 Lower_state.note_fn_grant ~final:qname ~key:(Some (prefix ^ def.fn_name.txt))
@@ -1413,7 +1392,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                  | None -> ())
               | Ast.DMod (sub_name, _, sub_decls, _) ->
                 lower_mod_decls ~enclosing:scopes mod_env (prefix ^ sub_name.txt ^ ".") sub_decls
-              | Ast.DLet (vis, b, let_sp) ->
+              | Ast.DLet (_, b, let_sp) ->
                 (* Module-level let bindings are compiled as zero-arg functions
                    so they can be referenced by qualified name after
                    rename_tir_vars renames the short name to prefix^name. *)
@@ -1432,8 +1411,6 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    } in
                    (* As a DFn's: qualify bare references to the module's fns. *)
                    let fn = Lower_decls.rename_scoped_vars scopes fn in
-                   note_import_visibility n.txt fn.fn_name
-                     (if vis = Ast.Private then `Private else `Public);
                    Lower_state.note_module_let fn;
                    Lower_state.note_fn_grant ~final:fn.fn_name ~key:(Some fn.fn_name)
                      ~file:let_sp.Ast.file;
@@ -1441,87 +1418,9 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    fns := fn :: !fns
                  | _ -> ())
               | Ast.DUse (ud, use_sp) ->
-                (* Handle [import X] inside a module body.  Functions from
-                   imported modules are stored under the current context prefix
-                   (e.g. "import Query" inside "mod Migration do" → fns are
-                   named "Migration.Query.*").  Build aliases mapping the short
-                   name (e.g. "simple_query") to the context-qualified name
-                   (e.g. "Migration.Query.simple_query") so that calls to the
-                   unqualified name are resolved correctly.
-
-                   IMPORTANT: a sibling fn in the current module shadows an
-                   imported name of the same kind.  Without this guard, a
-                   module like [Controller] with [import ErrorView] followed
-                   by [fn render] would have its own [render] calls rewritten
-                   to [Controller.ErrorView.render].  [direct_fn_names] is
-                   the list of sibling fn short-names collected upfront. *)
-                let import_prefix =
-                  String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) ^ "."
-                in
-                let ctx_prefix = prefix ^ import_prefix in
-                let all_fn_names =
-                  List.map (fun (fn : Tir.fn_def) -> fn.fn_name) !fns
-                in
-                let builtin_bound = Hashtbl.create 4 in
-                let register_aliases p =
-                  List.iter (fun fn_name ->
-                    let plen = String.length p in
-                    if String.length fn_name > plen
-                       && String.sub fn_name 0 plen = p
-                    then begin
-                      let short = String.sub fn_name plen
-                                    (String.length fn_name - plen) in
-                      (* Skip if a sibling fn in the current module has the
-                         same short name — sibling fns shadow imports. *)
-                      if not (List.mem short direct_fn_names) then begin
-                        note_alias_candidate short fn_name;
-                        if not (Hashtbl.mem !_use_aliases short) then
-                          Lower_state.set_use_alias short fn_name;
-                        (* Also record in the CURRENT module's own alias table so
-                           this import wins over a global alias another module
-                           registered for the same short name.  First local
-                           registration wins (mirrors the global first-wins).
-                           A builtin's name goes there only if this import
-                           binds it ([register_builtin_import]); the context-
-                           qualified pass, which runs first, wins. *)
-                        if Defun.StringSet.mem short Defun.builtin_names then begin
-                          if not (Hashtbl.mem builtin_bound short) then begin
-                            Hashtbl.replace builtin_bound short ();
-                            register_builtin_import mod_env.current_module_aliases
-                              ud.use_sel use_sp short fn_name
-                          end
-                        end
-                        else if not (Hashtbl.mem mod_env.current_module_aliases short) then
-                          Lower_state.set_module_import mod_env.current_module_aliases short fn_name
-                      end
-                    end
-                  ) all_fn_names
-                in
-                (* Prefer context-qualified name (e.g. "Migration.Query.f");
-                   fall back to bare module name (e.g. "Query.f") for
-                   imports of top-level non-prefixed modules. *)
-                register_aliases ctx_prefix;
-                register_aliases import_prefix;
-                (* A dotted `use A.B` also makes `B.member` mean `A.B.member`,
-                   as the typechecker binds it (its [UseSingle] re-export):
-                   the same lexical prefix mapping `alias A.B as B` gets. *)
-                (match ud.use_sel, List.rev ud.use_path with
-                 | Ast.UseSingle, last :: _ :: _ ->
-                   let full_path =
-                     String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) in
-                   Lower_state.set_lexical_module_alias mod_env last.Ast.txt full_path;
-                   if not (Hashtbl.mem !_module_aliases last.Ast.txt) then
-                     Lower_state.set_module_alias last.Ast.txt full_path
-                 | _ -> ())
+                Lower_imports.bind_use (Lazy.force import_index) level ud use_sp
               | Ast.DAlias (ad, _) ->
-                (* The lexical prefix maps [Short.member] to [Long.Path.member]
-                   even if the target module is lowered later. *)
-                let full_path =
-                  String.concat "." (List.map (fun n -> n.Ast.txt) ad.alias_path) in
-                let short = ad.alias_name.Ast.txt in
-                Lower_state.set_lexical_module_alias mod_env short full_path;
-                if not (Hashtbl.mem !_module_aliases short) then
-                  Lower_state.set_module_alias short full_path
+                Lower_imports.bind_alias (Lazy.force import_index) level ad
               | Ast.DActor (_, name, actor_def, span) ->
                 (* Actors defined inside a module block need the same spawn/handler
                    glue as top-level actors.  The spawn symbol uses the actor's
@@ -1573,7 +1472,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           Hashtbl.replace !_module_alias_snapshots prefix
             (Hashtbl.copy mod_env.current_module_aliases)
         in
-        lower_mod_decls env (mod_name.txt ^ ".") inner_decls
+        lower_mod_decls (if mod_is_stdlib then no_imports env else env)
+          (mod_name.txt ^ ".") inner_decls
       | Ast.DExtern (edef, _) ->
         (* Verified byte-identical to the nested [lower_mod_decls] DExtern
            arm above (module leading whitespace) — dedup per Task 9's
@@ -1585,107 +1485,9 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       | Ast.DTest _ | Ast.DSetup _ | Ast.DSetupAll _ -> ()
       | Ast.DTransitions _ -> ()
       | Ast.DUse (ud, sp) ->
-        (* Build use-import aliases: map unqualified names to qualified names.
-           The qualified fn_defs are already in [fns] from DMod processing above.
-
-           Each alias is registered into BOTH the program-global [_use_aliases]
-           table AND this (entry) module's own [env.current_module_aliases] —
-           mirroring the nested-module DUse handler (register_aliases above).
-           The per-module table is what [resolve_use_alias] consults for
-           MODULE-QUALIFIED (dotted) references: after the global fallback was
-           restricted to unqualified names (to stop one module's bulk import
-           hijacking another's qualified call), a bulk `import Foo` at the entry
-           file's top level followed by the partial-qualified `Sub.fn(...)` form
-           must still resolve to `Foo.Sub.fn` via THIS module's own table, or it
-           would emit an undefined `_Sub.fn` symbol. *)
-        let prefix = String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) ^ "." in
-        let all_fn_names = List.map (fun (fn : Tir.fn_def) -> fn.fn_name) !fns in
-        let register short fn_name =
-          note_alias_candidate short fn_name;
-          Lower_state.set_use_alias short fn_name;
-          (* The legacy aliases are built from lowered symbols, including
-             private members. An alias can shadow a prelude binding only
-             when the import can see it. Later visible imports take priority
-             here, matching the typechecker's lexical bindings. *)
-          let lexical =
-            match Hashtbl.find_opt top_level_fns short with
-            | Some Lower_state.Ambient -> import_can_see fn_name sp
-            (* A builtin's name, like an ambient one: see [register_builtin_import]. *)
-            | _ when Defun.StringSet.mem short Defun.builtin_names ->
-              import_can_see fn_name sp
-            | _ -> not (Hashtbl.mem env.current_module_aliases short)
-          in
-          if lexical then
-            Lower_state.set_module_import env.current_module_aliases short fn_name
-        in
-        (match ud.use_sel with
-         | Ast.UseSingle ->
-           (* A dotted `use A.B` makes `B.member` mean `A.B.member`, as the
-              typechecker binds it (its [UseSingle] re-export): the lexical
-              prefix mapping `alias A.B as B` registers below.  Without it a
-              compiled `B.f()` was "not a function in scope" while the
-              interpreter ran it.  A single-segment `use A` needs nothing. *)
-           (match List.rev ud.use_path with
-            | last :: _ :: _ ->
-              let full_path =
-                String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) in
-              Lower_state.set_lexical_module_alias env last.Ast.txt full_path;
-              if not (Hashtbl.mem !_module_aliases last.Ast.txt) then
-                Lower_state.set_module_alias last.Ast.txt full_path
-            | _ -> ())
-         | Ast.UseAll ->
-           (* Find all functions with the matching prefix *)
-           List.iter (fun fn_name ->
-               let plen = String.length prefix in
-               if String.length fn_name > plen
-                  && String.sub fn_name 0 plen = prefix
-               then begin
-                 let short = String.sub fn_name plen (String.length fn_name - plen) in
-                 register short fn_name
-               end
-             ) all_fn_names
-         | Ast.UseNames names ->
-           List.iter (fun (n : Ast.name) ->
-               let qualified = prefix ^ n.txt in
-               if List.mem qualified all_fn_names then
-                 register n.txt qualified
-             ) names
-         | Ast.UseExcept excluded ->
-           let excl_set = List.map (fun (n : Ast.name) -> n.txt) excluded in
-           List.iter (fun fn_name ->
-               let plen = String.length prefix in
-               if String.length fn_name > plen
-                  && String.sub fn_name 0 plen = prefix
-               then begin
-                 let short = String.sub fn_name plen (String.length fn_name - plen) in
-                 if not (List.mem short excl_set) then
-                   register short fn_name
-               end
-             ) all_fn_names)
+        Lower_imports.bind_use (Lazy.force import_index) entry_level ud sp
       | Ast.DAlias (ad, _) ->
-        (* alias Long.Name, as: Short — map Short.f → Long.Name.f *)
-        let orig_prefix = String.concat "." (List.map (fun n -> n.Ast.txt) ad.alias_path) ^ "." in
-        let short_name = ad.alias_name.Ast.txt in
-        let short_prefix = short_name ^ "." in
-        let all_fn_names = List.map (fun (fn : Tir.fn_def) -> fn.fn_name) !fns in
-        List.iter (fun fn_name ->
-            let plen = String.length orig_prefix in
-            if String.length fn_name > plen
-               && String.sub fn_name 0 plen = orig_prefix
-            then begin
-              let rest = String.sub fn_name plen (String.length fn_name - plen) in
-              Lower_state.set_use_alias (short_prefix ^ rest) fn_name
-            end
-          ) all_fn_names;
-        (* Also register the order-independent prefix mapping so a reference
-           whose target fn was not yet in [!fns] when this ran still resolves
-           (see [resolve_use_alias]'s [_module_aliases] fallback).  The exact
-           entries above still win when present; this only backstops. *)
-        (let full_path =
-           String.concat "." (List.map (fun n -> n.Ast.txt) ad.alias_path) in
-         Lower_state.set_lexical_module_alias env short_name full_path;
-         if not (Hashtbl.mem !_module_aliases short_name) then
-           Lower_state.set_module_alias short_name full_path)
+        Lower_imports.bind_alias (Lazy.force import_index) entry_level ad
       | Ast.DDescribe _ | Ast.DOpts _ -> ())
     ) m.mod_decls;
   (* --- Test mode: collect DTest/DSetup/DSetupAll/DDescribe blocks and lower

@@ -8570,6 +8570,12 @@ let () =
      will actually compile (see [runtime_dir]). *)
   ignore (Lazy.force runtime_dir)
 
+(* The interpreter's `use` follows the typechecker's import rule. *)
+let () =
+  March_eval.Eval.internal_import_blocked := (fun ~def ~at ->
+      March_typecheck.Typecheck_builtins.(
+        span_is_stdlib def && not (span_may_name_internal at)))
+
 let () =
   (* Handle subcommands before Arg.parse *)
   let argv = Sys.argv in

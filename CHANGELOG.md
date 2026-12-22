@@ -129,6 +129,23 @@ git log is authoritative for exact commits.
 - **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave
   `file://x`, which makes `x` the host; it is now `file:///x`.
 
+- **When two imports bind one name, compiled code now calls the later import's function**, as
+  the typechecker and the interpreter do. `use Json.*` then `use Toml.*` made a bare `parse`
+  mean `Json.parse` in a compiled, JS or JIT program. Selectors (`.{f}`, `except:`), private
+  members and a nested module's own import over its parent's are honoured the same way
+  everywhere. A bare imported name inside an `impl` method no longer fails to compile, and a
+  function or `let` typed at the REPL replaces an imported name.
+
+- An `impl` inside a module can call a function of a module nested beside it, or of the module
+  around it, in compiled code. `impl Show(T)` calling `T.to_string(x)` looped forever, and a call
+  to the enclosing module's function did not compile.
+
+- A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
+  readers. The user's type changed the layout compiled code expected of the stdlib's.
+
+- The first `march --jit` run after installing a new compiler no longer mistakes a user type
+  named like a builtin (`type Option = ...`) for the builtin.
+
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
@@ -183,8 +200,7 @@ git log is authoritative for exact commits.
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
   constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
-  stdlib type now keeps its tags; only the user's type is renumbered. A user type named
-  `CsvRow` can still crash a compiled `Csv` reader (open).
+  stdlib type now keeps its tags; only the user's type is renumbered.
 
 - **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
   connection without an answer when a handler called `WebSocket.upgrade` on a request with no

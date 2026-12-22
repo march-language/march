@@ -175,6 +175,21 @@ let reset () =
   Hashtbl.reset used_use_spans;
   Hashtbl.reset display_short
 
+(** Run [f], which may check another module, and put this check's identities
+    back afterwards: a cold `--jit` compiles the stdlib prelude, checking it on
+    the way, between the program's check and its lowering. *)
+let preserving (f : unit -> 'a) : 'a =
+  let keep tbl =
+    let saved = Hashtbl.copy tbl in
+    fun () -> Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
+  let entry = !current_entry in
+  let restore =
+    [ keep refs; keep ambiguous_refs; keep record_refs; keep record_short;
+      keep base_shadow_tbl; keep user_reserved_refs; keep arity_tbl;
+      keep std_identity_tbl; keep std_ref_tbl; keep used_use_spans;
+      keep display_short; keep short_tbl; (fun () -> current_entry := entry) ] in
+  Fun.protect ~finally:(fun () -> List.iter (fun put -> put ()) restore) f
+
 (** How the type-constructor name [s] is printed in a message. *)
 let display (s : string) : string =
   match s with

@@ -368,8 +368,10 @@ let maybe_precompile_stdlib jit_ctx ~stdlib_decls
   | None -> ()
   | Some jit ->
     let content_hash = stdlib_content_hash stdlib_decls in
-    March_jit.Repl_jit.precompile_stdlib jit
-      ~content_hash ~stdlib_decls ~type_map
+    (* A cold cache checks the stdlib here, after the program's own check. *)
+    March_typecheck.Typecheck_nominal.preserving (fun () ->
+        March_jit.Repl_jit.precompile_stdlib jit
+          ~content_hash ~stdlib_decls ~type_map)
 
 (** Wrap a REPL expression in a synthetic module for TIR lowering.
     The expression becomes the body of fn main() -> expr.
