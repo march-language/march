@@ -90,36 +90,30 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
     List.rev !out
   end
 
-(* ── E2 audit scratch switch: MARCH_TC_DEP_ORDER ────────────────────────────
-   specs/plans/audits/2026-12-21-typecheck-order-audit.md.  Off by default and
-   not meant to ship as a default.
+(* ── Dependency-ordered checking of sibling modules ──────────────────────────
+   specs/plans/audits/2026-12-21-typecheck-order-audit.md (E2) and
+   specs/progress/2026-12-22-typecheck-dependency-order-default.md (A9).
 
-   MARCH_TC_DEP_ORDER=1  sibling modules are checked one strongly connected
-                         group at a time, groups in dependency order, over a
-                         COMPLETE reference graph (built at the end of
-                         [dependency_order_dmod_run]); at each group's
-                         boundary the exported schemes of its modules are
-                         closed ([Typecheck.close_dep_group]).
-   MARCH_TC_DEP_ORDER=2  as 1, and at the boundary every pass-1 placeholder a
-                         group member consumed is unified with one instance of
-                         the scheme its definition was given (the group is a
-                         monomorphic binding group, as in Hindley-Milner).
+   Sibling modules are checked one strongly connected group at a time, groups
+   in dependency order, over the COMPLETE reference graph (built at the end of
+   [dependency_order_dmod_run]).  Pass 1 pre-binds every unannotated public fn
+   to a level-0 placeholder, so a caller checked before the definition cannot
+   generalise over it; at each group's boundary every placeholder of the group
+   is unified with one instance of the scheme its definition was given (the
+   group is a monomorphic binding group, as in Hindley-Milner), the group's
+   exported schemes are closed, and stale qualified placeholder keys are
+   dropped ([Typecheck.close_dep_group]).
+
    MARCH_TC_ORDER_TRACE=FILE  append one tab-separated line per event to FILE
                          (prebinds, the order chosen, groups of more than one
                          module, placeholders linked before their definition,
-                         schemes closed).  Works in every mode, the default
-                         included: it is how the audit counts today's
-                         behaviour. *)
-let dep_order_mode () =
-  match Sys.getenv_opt "MARCH_TC_DEP_ORDER" with
-  | Some "1" -> 1 | Some "2" -> 2 | _ -> 0
-
+                         reconciliations, schemes closed, stale keys dropped,
+                         and every public fn's final scheme).  A diagnostic
+                         aid; it changes nothing that is checked. *)
 let order_trace_file () =
   match Sys.getenv_opt "MARCH_TC_ORDER_TRACE" with
   | Some "" | None -> None
   | Some f -> Some f
-
-let order_audit_on () = dep_order_mode () <> 0 || order_trace_file () <> None
 
 (* The unit being checked (the entry module's name), so trace lines of the
    stdlib's own check and of the user program can be told apart. *)
@@ -146,7 +140,12 @@ type order_placeholder = {
   mutable ph_fixed_by : string option;
 }
 
+(* Every placeholder of the unit, newest first. *)
 let order_placeholders : order_placeholder list ref = ref []
+(* Placeholders by the bare fn name (last segment of the qualified name), to
+   find a stale key's placeholder without scanning them all. *)
+let order_ph_by_short : (string, order_placeholder list) Hashtbl.t = Hashtbl.create 64
+(* Placeholders not yet seen linked; only kept while tracing. *)
 let order_active : order_placeholder list ref = ref []
 (* Every pre-bound public fn's qualified name, annotated ones included; only
    filled while tracing. *)
@@ -155,16 +154,25 @@ let order_prebound : string list ref = ref []
 let reset_order_audit ~unit_name =
   order_trace_unit := unit_name;
   order_placeholders := [];
+  Hashtbl.reset order_ph_by_short;
   order_active := [];
   order_prebound := []
 
+let short_of_qname q =
+  match String.rindex_opt q '.' with
+  | Some i -> String.sub q (i + 1) (String.length q - i - 1)
+  | None -> q
+
 let register_order_placeholder ~qname ~owner ~span (tv : ty) =
-  if order_audit_on () then begin
-    let p = { ph_qname = qname; ph_owner = owner; ph_var = tv; ph_span = span;
-              ph_fixed_by = None } in
-    order_placeholders := p :: !order_placeholders;
+  let p = { ph_qname = qname; ph_owner = owner; ph_var = tv; ph_span = span;
+            ph_fixed_by = None } in
+  order_placeholders := p :: !order_placeholders;
+  let short = short_of_qname qname in
+  Hashtbl.replace order_ph_by_short short
+    (p :: Option.value ~default:[] (Hashtbl.find_opt order_ph_by_short short));
+  if order_trace_file () <> None then begin
     order_active := p :: !order_active;
-    if order_trace_file () <> None then order_prebound := qname :: !order_prebound;
+    order_prebound := qname :: !order_prebound;
     order_trace [ "prebind"; qname; owner; "placeholder" ]
   end
 
@@ -698,11 +706,22 @@ let dependency_order_dmod_run (run : Ast.decl list) : Ast.decl list =
         (List.length final)
         (String.concat ","
            (List.filter_map (function Ast.DMod (n, _, _, _) -> Some n.Ast.txt | _ -> None) final));
-    if not (order_audit_on ()) then final
-    else begin
-      (* The complete graph: today's edges, EVERY import edge (cyclic ones
-         included), and the qualified references of every declaration form
-         and of nested modules, with aliases expanded. *)
+    (* [final] (the reference DFS, corrected by Kahn over the bare-name edges
+       when it violates one) is not the checking order: it is the tie-break
+       below, and the order of the modules inside one group, where it puts a
+       module that bare-names another's type or constructor after it whenever
+       the group allows that.
+
+       The checking order: the complete graph (the edges above, EVERY import
+       edge, cyclic ones included, and the qualified references of every
+       declaration form and of nested modules, with aliases expanded), its
+       strongly connected groups, groups in dependency order.  The edges the
+       DFS reads miss references inside impls, actor handlers, nested
+       modules, tests and through aliases, and the Kahn fallback put a cycle
+       of bare-name users after the modules that call them; either left a
+       caller checked against a callee's pass-1 placeholder (E2 audit, root
+       causes 1 and 3). *)
+    begin
       let full : (string, StringSet.t) Hashtbl.t = Hashtbl.create 16 in
       List.iter (fun (modname, (decls, _)) ->
           let deep = module_refs_in_decls ~within:name_set ~deep:true decls in
@@ -798,20 +817,20 @@ let dependency_order_dmod_run (run : Ast.decl list) : Ast.decl list =
             order_trace [ "group"; string_of_int id; String.concat "," members ])
         ordered;
       if final_names <> dep_names then begin
-        order_trace [ "order-today"; String.concat "," final_names ];
+        order_trace [ "order-dfs"; String.concat "," final_names ];
         order_trace [ "order-dep"; String.concat "," dep_names ]
       end;
-      if dep_order_mode () = 0 then final
-      else begin
-        let base = List.length !last_dep_groups in
-        List.iter (fun (id, members) ->
-            let last = List.nth members (List.length members - 1) in
-            List.iter (fun m ->
-                last_dep_groups := (m, base + id, m = last, members) :: !last_dep_groups)
-              members)
-          ordered;
-        List.map (fun n -> snd (Hashtbl.find by_name n)) dep_names
-      end
+      if dbg then
+        Printf.eprintf "[order] dependency order (%d mods): %s\n%!"
+          (List.length dep_names) (String.concat "," dep_names);
+      let base = List.length !last_dep_groups in
+      List.iter (fun (id, members) ->
+          let last = List.nth members (List.length members - 1) in
+          List.iter (fun m ->
+              last_dep_groups := (m, base + id, m = last, members) :: !last_dep_groups)
+            members)
+        ordered;
+      List.map (fun n -> snd (Hashtbl.find by_name n)) dep_names
     end
   end
 

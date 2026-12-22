@@ -1,6 +1,6 @@
 -- Root cause 3: the only reference to `Zed` is inside a test block.  Test
--- modules therefore record no dependency on the code they test, which is why
--- `forge test` depends on lib/ sorting ahead of test/ on the search path
+-- modules therefore recorded no dependency on the code they test, which is why
+-- `forge test` relied on lib/ sorting ahead of test/ on the search path
 -- (lib/resolver/resolver.ml, the sort in step 2 of resolve_imports).
 mod ATest do
   describe "zed" do

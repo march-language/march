@@ -1,5 +1,5 @@
--- `Right` is checked first.  `Left.inc` is still its pass-1 placeholder, so
--- the String argument is accepted, and `wrong` is generalised to `forall a. a`.
+-- `Right` is checked first.  `Left.inc` is still its pass-1 placeholder, and
+-- the group boundary unifies it with `inc`'s type: String is rejected there.
 mod Right do
   fn len(s) do string_length(s) end
 
