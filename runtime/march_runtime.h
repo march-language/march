@@ -70,7 +70,7 @@ static inline int32_t march_hdr_type_id(const void *p) {
     int32_t pad = ((const march_hdr *)p)->pad;
     return pad < 0 ? pad : 0;
 }
-/* The id the compiler stamps for a type named [name] (march_extras.c). */
+/* The id the compiler stamps for a type named [name] (march_ctor_desc.h). */
 int32_t march_type_id_of_name(const char *name);
 /* Lazily memoised march_type_id_of_name for a `static int32_t` slot (0 = not
  * yet computed).  Every scheduler thread may fill the slot at once; they all
@@ -300,21 +300,25 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
  * Atom or any heap value is stored raw.  The cell owns one reference to each
  * payload slot, released by its destructor (march_run_resource_dtor_slow).
  * A field of kind MARCH_ATOM_FIELD_DESC (an ADT, record or tuple) is read by
- * its token in a descriptor row (march_extras.c, march_ctor_table_ensure):
+ * its token in a descriptor row (march_ctor_desc.h, march_ctor_table_ensure):
  * a cell with such a field has one more slot after the payload holding that
- * row's table index (a tuple-instance type), which nothing but the renderer
- * reads. */
+ * row's table index (a tuple-instance type), read by the renderer and by
+ * march_atom_eq. */
 #define MARCH_ATOM_TAG ((int32_t)-11)
 #define MARCH_ATOM_FIELD_ANY  0
 #define MARCH_ATOM_FIELD_INT  1
 #define MARCH_ATOM_FIELD_BOOL 2
 #define MARCH_ATOM_FIELD_ATOM 3
 #define MARCH_ATOM_FIELD_DESC 4
-/* Structural equality of two Atom values (== on Atom, compiled). */
+#define MARCH_ATOM_FIELD_UNIT 5
+#define MARCH_ATOM_FIELD_STR  6
+/* Structural equality of two Atom values (== on Atom, compiled);
+ * march_ctor_desc.h, beside the renderer that reads the same descriptors. */
 int64_t march_atom_eq(void *a, void *b);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"
  * for a payload atom, as the interpreter prints them. */
 void   *march_atom_value_to_string(void *a);
+int64_t march_atom_value_cstr(void *a, char *buf, int64_t cap);
 int64_t march_hash_int(int64_t x);
 int64_t march_hash_atom(void *a);
 void   *march_logger_remove_appender(void *name);
@@ -1493,6 +1497,11 @@ void   *march_diag_context_set(void *ctx);
 void    march_diag_proc_exit(void *ctx);
 void   *march_panic_site(void *file, int64_t line, int64_t col, int64_t end_col);
 void    march_fn_table_register(const void *table, const int64_t *len, void *text_end);
+/* The registered function-table entry whose function contains [pc]: 1 and
+ * the entry's fields through the non-NULL out pointers, else 0.  What a crash
+ * report asks per frame; exported for test/test_fn_table.c. */
+int     march_fn_table_resolve(const void *pc, const char **name,
+                               const char **file, int64_t *line);
 
 /* Test harness — used by --test compiled binaries. */
 extern jmp_buf  march_test_jmp_buf;

@@ -1,0 +1,42 @@
+-- The server test/test_h2_floods.sh attacks: an HTTP/2-only cleartext main
+-- port (h2c by prior knowledge), small limits and short timeouts so each
+-- attack is decided in seconds.
+mod H2FloodsServer do
+  needs IO.Process
+  needs IO.NetListen
+
+  fn port() do
+    match Authority.must(Process.env("PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn slow(conn) do
+    sleep_ms(300)
+    conn |> HttpServer.text(200, "slow")
+  end
+
+  fn router(conn) do
+    match HttpServer.path_info(conn) do
+    Cons("slow", Nil) -> slow(conn)
+    Cons("big", Nil) -> conn |> HttpServer.text(200, String.repeat("0123456789abcdef", 16384))
+    Cons("len", Nil) -> conn |> HttpServer.text(200, int_to_string(string_byte_length(HttpServer.req_body(conn))))
+    _ -> conn |> HttpServer.text(200, "ok")
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.protocols([HttpServer.Http2])
+    |> HttpServer.max_request_bytes(4194304)
+    |> HttpServer.header_timeout(2)
+    |> HttpServer.progress_timeout(2)
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end

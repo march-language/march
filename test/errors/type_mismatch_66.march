@@ -1,0 +1,18 @@
+-- Two stdlib modules declare a variant type with the same short name
+-- (`Config.Error`, `Compress.Error`). They are different types: a value of
+-- one is not accepted where the other is expected, and the message names
+-- both modules. They used to be one type, so this program ran and printed
+-- "other". (specs/progress/2026-12-20-same-short-name-types-unified.md)
+-- EXPECT-ERROR: expected `Config.Error` but got `Compress.Error`
+mod Main do
+  needs IO.Console
+  fn describe(e : Config.Error) : String do
+    match e do
+      Config.KeyMissing(_) -> "missing"
+      _ -> "other"
+    end
+  end
+  fn main() needs IO.Console do
+    println(describe(Compress.InvalidInput("x")))
+  end
+end

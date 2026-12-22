@@ -1,0 +1,137 @@
+-- Cleanup pads (lib/tir/unwind.ml, MARCH_UNWIND=all): a handler killed while
+-- parked in `receive()`, and a panic caught by `__try_call_val`, release what
+-- the skipped frames held. Each handler parks with a different shape in its
+-- frames: nested calls holding trees and lists, a closure under List.map, a cell
+-- being rebuilt in place, and a record, tuple and Option. Without the pads each
+-- round leaves about 100 objects live.
+mod HandlerUnwind do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type Tree = Leaf | Node(Tree, String, Tree)
+  type Go = Go
+
+  fn build(d : Int, tag : String) : Tree do
+    if d == 0 do Leaf else Node(build(d - 1, tag ++ "l"), tag ++ int_to_string(d), build(d - 1, tag ++ "r")) end
+  end
+
+  fn size(t : Tree) : Int do
+    match t do
+      Leaf -> 0
+      Node(l, s, r) -> size(l) + String.byte_size(s) + size(r)
+    end
+  end
+
+  -- holds t's left subtree and its own list across the park
+  fn deep(t : Tree, n : Int, names : List(String)) : Int do
+    if n == 0 do
+      let _ = receive()
+      size(t) + List.length(names)
+    else
+      match t do
+        Leaf -> deep(build(2, "x"), n - 1, Cons("leaf" ++ int_to_string(n), names))
+        Node(l, s, r) ->
+          let got = deep(r, n - 1, Cons(s ++ "!", names))
+          got + size(l) + String.byte_size(s)
+      end
+    end
+  end
+
+  fn relabel(t : Tree) : Tree do
+    match t do
+      Leaf ->
+        let _ = receive()
+        Leaf
+      Node(l, s, r) -> Node(relabel(l), s ++ "?", r)
+    end
+  end
+
+  actor Worker do
+    state { log : List(String), t : Tree }
+    init { log: Cons("start" ++ int_to_string(1), Nil), t: build(3, "st") }
+
+    on Deep(n : Int, t : Tree) do
+      let extra = build(2, "extra")
+      let r = deep(t, n, state.log)
+      { state with log: Cons(int_to_string(r + size(extra)), state.log) }
+    end
+
+    on Clo(names : List(String)) do
+      let pre = "p" ++ int_to_string(List.length(names))
+      let out = List.map(names, fn s ->
+        let _ = receive()
+        pre ++ s)
+      { state with log: out }
+    end
+
+    on Reuse() do
+      { state with t: relabel(state.t) }
+    end
+
+    on Rec(a : String) do
+      let r = { x: a ++ "1", y: (a ++ "2", Some(a ++ "3")) }
+      let o = Some(a ++ "4")
+      let _ = receive()
+      match o do
+        Some(s) -> { state with log: Cons(s ++ r.x, state.log) }
+        None -> state
+      end
+    end
+  end
+
+  fn boom(t : Tree, n : Int) : Int do
+    let s = "b" ++ int_to_string(n)
+    if n == 0 do panic("boom" ++ s)
+    else
+      let r = boom(build(1, s), n - 1)
+      r + size(t) + String.byte_size(s)
+    end
+  end
+
+  fn tries(i : Int) : Unit needs IO.Console do
+    if i == 0 do () else
+      let t = build(3, "try")
+      match __try_call_val(fn _ -> boom(t, i)) do
+        Ok(n) -> println(int_to_string(n))
+        Err(e) -> println(e)
+      end
+      tries(i - 1)
+    end
+  end
+
+  fn round(i : Int) : Unit needs IO.Console, IO.Clock, IO.Spawn do
+    let a = spawn(Worker)
+    send(a, Deep(2, build(3, "m" ++ int_to_string(i))))
+    let b = spawn(Worker)
+    send(b, Clo(["a" ++ int_to_string(i), "b" ++ int_to_string(i)]))
+    let c = spawn(Worker)
+    send(c, Reuse())
+    let d = spawn(Worker)
+    send(d, Rec("r" ++ int_to_string(i)))
+    sleep_ms(30)
+    kill(a)
+    kill(b)
+    kill(c)
+    kill(d)
+    sleep_ms(30)
+    ()
+  end
+
+  fn rounds(i : Int) : Unit needs IO.Console, IO.Clock, IO.Spawn do
+    if i == 0 do () else
+      round(i)
+      rounds(i - 1)
+    end
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    tries(1)
+    rounds(1)
+    let before = live_allocs()
+    tries(3)
+    rounds(5)
+    let left = live_allocs() - before
+    println(if left < 20 do "released" else "leaked " ++ int_to_string(left) end)
+  end
+end

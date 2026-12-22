@@ -416,7 +416,7 @@ let task10_raw_builtins = [
     "tls_read_timeout"; "tls_write"; "tls_close"; "tls_ctx_free"; "tls_negotiated_alpn";
     "tls_peer_cn"; "tls_ctx_set_groups"; "tls_negotiated_group"; "tls_pq_available";
     "ws_recv"; "ws_send"; "ws_send_queued"; "ws_abort"; "ws_select"; "http_server_spawn_n"; "http_server_wait";
-    "http_server_plain_listener"; "http_server_add_listener"; "http_conn_is_tls"; "http_send_early_hints"; "process_spawn_async";
+    "http_server_plain_listener"; "http_server_add_listener"; "http_conn_is_tls"; "http_conn_is_h2"; "http_send_early_hints"; "process_spawn_async";
     "process_read_line"; "process_write"; "process_kill_proc"; "process_wait_proc" ]
 
 (* ocap phase 4 (Task 9): the HttpServer opens that became checked
@@ -726,7 +726,7 @@ end|} call) in
       "tls_negotiated_group"; "tls_pq_available";
       "ws_recv"; "ws_send"; "ws_send_queued"; "ws_abort"; "ws_select";
       "http_server_spawn_n"; "http_server_wait"; "http_server_plain_listener"; "http_server_add_listener";
-      "http_server_listen"; "http_server_bind_host"; "http_conn_is_tls"; "http_send_early_hints";
+      "http_server_listen"; "http_server_bind_host"; "http_conn_is_tls"; "http_conn_is_h2"; "http_send_early_hints";
       "process_spawn_async"; "process_read_line"; "process_write";
       "process_kill_proc"; "process_wait_proc" ]
 
@@ -1271,7 +1271,7 @@ let test_cluster_records_unforgeable () =
       Alcotest.(check bool) "its fd fields want PeerRegistry.Fd, not Int" true
         (contains ~needle:"expected `Fd`" out);
       Alcotest.(check bool) "and Fd's constructor is private" true
-        (contains ~needle:"I don't know a constructor called `PeerRegistry.Fd`" out);
+        (contains ~needle:"`Fd` is a private constructor of `PeerRegistry.Fd`" out);
       let file = Filename.concat dir "forged_link.march" in
       write_file file forged_link_src;
       let (rc, out) = run_compiler [ "--check"; file ] in

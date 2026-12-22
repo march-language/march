@@ -303,7 +303,10 @@ let hop_tail_calls ~layer_ty ~(framed_names : (string, unit) Hashtbl.t) (fns : T
           && Hashtbl.mem framed_names (String.sub n 0 (ls - lx))
           && not (granted (String.sub n 0 (ls - lx))) then
          let owner = String.sub n 0 (ls - lx) in
-         let body' = tail ~self:owner f.Tir.fn_body in
+         (* [$hop_l<n>] / [$hop_in<n>] are locals of [f]: numbered per function
+            under [Tir_names.fn_local_counters]. *)
+         let body' =
+           Tir_names.fn_counter_scope counter (fun () -> tail ~self:owner f.Tir.fn_body) in
          if body' = f.Tir.fn_body then f else { f with Tir.fn_body = body' }
        else f)
     fns
@@ -1119,7 +1122,12 @@ let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t
              | None -> [ f ]
              | Some g ->
                let body =
-                 if Hashtbl.mem prologued name then prologue g f.Tir.fn_body else f.Tir.fn_body in
+                 if Hashtbl.mem prologued name then
+                   (* [$grant_l<n>] … are locals of the module-initialiser
+                      lambdas inside [f]: numbered per function under
+                      [Tir_names.fn_local_counters]. *)
+                   Tir_names.fn_counter_scope counter (fun () -> prologue g f.Tir.fn_body)
+                 else f.Tir.fn_body in
                if Hashtbl.mem wrapped name then begin
                  let body_name = name ^ Tir_names.grant_body_suffix in
                  let body_fn =

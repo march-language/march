@@ -1,5 +1,37 @@
 # March Benchmarks
 
+## Compile time: the small-program target (set 2026-12-14)
+
+**Target: a body-only edit to a small program rebuilds in at most 1 s of CPU** with the
+default build (a plain `march --compile`, or a dev `forge build`: the program at clang
+`-O0`, the cached runtime at `-O2`), warm caches. "Small program" is
+`bench/compile_time_probe.march` (51 lines); the number is the median compiler-plus-clang
+CPU time of its leaf edit. CPU, not wall, because wall time on a shared box measures the
+box.
+
+```bash
+scripts/compile-time-bench.sh --opt default --corpus small --check-target   # exit 1 on a miss
+```
+
+**Status on 2026-12-14: missed, 1.5 s CPU.** The machine was loaded (load average 140–290),
+but the quietest run still spent 1.47 s of CPU, so the miss is real. The back end is no
+longer the problem: clang `-O0` plus emission is about 0.24 s. The front end is about
+0.9 s on a quiet run. One `--timings` run under load split it as type inference 1.1 s,
+refinement checking 0.6 s and stdlib load 0.5 s, against 0.2 s of clang, so
+`specs/todos/2026-12-02-refinement-fixed-cost-per-compile.md` and inference are the next
+levers. The
+sub-second target for large apps is separate:
+`specs/todos/2026-12-02-incremental-compiler-sub-second-edits.md`.
+
+**What CI checks instead of the time** (`test/test_bench_gate.ml`, group `compile-budget`,
+in the `bench-gate` job): a time cannot gate shared runners, so the gate pins what the time
+is made of. A plain `--compile` must run clang at `-O0` and `--release` at `-O2`, and six
+small benchmarks have an LLVM IR budget (functions and bytes, measured plus 25%). That
+catches the two ways small-program compiles have actually got slower: optimising by
+default, and a small program reaching more of the stdlib. `dataframe_bench` (197 lines)
+emits 4.8 MB of IR in 673 functions, nearly all of it DataFrame, List and Hamt code.
+
+
 ## HTTP benchmark: Run 5 (2026-08-01) — LINUX, quiet box. The macOS numbers were a platform artifact.
 
 Every HTTP figure before this section was measured on macOS/arm64 on a shared,

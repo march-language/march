@@ -1014,75 +1014,185 @@ void *march_tcp_recv_exact(int64_t fd, int64_t n) {
     return make_ok(b);
 }
 
+/* ── Reading a streamed response ─────────────────────────────────────────
+ * tcp_recv_http_headers, tcp_recv_chunked_frame and tcp_recv_chunk read one
+ * response in turn from the same descriptor and keep nothing between calls,
+ * so each consumes exactly its own bytes: lines are read a byte at a time.
+ * lib/eval/http_response_read.ml is the interpreter's twin; the two return the
+ * same results and word every error the same. */
+#define MARCH_HTTP_MAX_HEAD  65536
+#define MARCH_HTTP_MAX_LINE  8192
+#define MARCH_HTTP_MAX_FRAME (64 * 1024 * 1024)
+
+/* One recv of up to [n] bytes that parks the green thread instead of holding
+ * the scheduler thread (see march_tcp_recv_chunk).  Bytes read, 0 at EOF, -1
+ * on an error, -2 when the descriptor's receive timeout passed. */
+static ssize_t recv_parked(int fd, void *buf, size_t n, int64_t deadline) {
+    for (int first = 1;; first = 0) {
+        if (!first) {
+            int ready = march_sched_wait_fd_unready(fd, 0, deadline);
+            if (ready == MARCH_FDWAIT_TIMEOUT) return -2;
+            if (ready < 0) return -1;
+        }
+        ssize_t r = recv(fd, buf, n, MSG_DONTWAIT);
+        if (r >= 0) return r;
+        /* Not a direct `errno`: the wait may have moved this green thread to
+         * another scheduler thread (march_scheduler.h). */
+        int e = march_errno_now();
+        if (e != EINTR && e != EAGAIN && e != EWOULDBLOCK) return -1;
+    }
+}
+
+static const char *recv_parked_error(ssize_t r, const char *at_eof) {
+    return r == 0 ? at_eof : r == -2 ? MARCH_RECV_TIMEOUT_MSG : "recv failed";
+}
+
+/* Read one line into [buf] without its LF or CRLF: its length, 0 or more, or
+ * -1 with *err set. */
+static ssize_t recv_line(int fd, char *buf, size_t cap, int64_t deadline,
+                         const char *at_eof, const char **err) {
+    size_t n = 0;
+    for (;;) {
+        char c;
+        ssize_t r = recv_parked(fd, &c, 1, deadline);
+        if (r <= 0) { *err = recv_parked_error(r, at_eof); return -1; }
+        if (c == '\n') return (ssize_t)(n > 0 && buf[n - 1] == '\r' ? n - 1 : n);
+        if (n == cap) { *err = "http response: line too long"; return -1; }
+        buf[n++] = c;
+    }
+}
+
+static int is_ows(char c) { return c == ' ' || c == '\t'; }
+
+static int http_field_name_is(const char *b, const char *colon, const char *name) {
+    size_t n = strlen(name);
+    return (size_t)(colon - b) == n && istrncmp(b, name, n) == 0;
+}
+
 /* tcp_recv_chunked_frame(fd) → Result(String, String)
- * Reads one HTTP chunked transfer-encoding frame.
- * Returns Ok("") when the terminal 0-size chunk is reached.
- * Format: "<hex_len>\r\n<data>\r\n" per chunk. */
+ * Reads one chunk of a chunked body (RFC 9112 section 7.1) and returns its
+ * data; Ok("") after the last chunk and its trailer fields. */
 void *march_tcp_recv_chunked_frame(int64_t fd_arg) {
     int fd = (int)fd_arg;
-    /* Read the chunk-size line (hex digits followed by \r\n). */
-    char size_buf[32];
-    size_t si = 0;
-    while (si < sizeof(size_buf) - 1) {
-        char c;
-        ssize_t n = recv(fd, &c, 1, 0);
-        if (n <= 0) return make_err("tcp_recv_chunked_frame: connection closed reading size");
-        if (c == '\r') {
-            /* Consume the \n */
-            recv(fd, &c, 1, 0);
-            break;
+    if (march_sched_fdwait_cancelled(fd)) return make_err("recv failed");
+    int64_t deadline = fd_rcvtimeo_deadline(fd);
+    const char *err = NULL;
+    char line[MARCH_HTTP_MAX_LINE];
+    ssize_t len = recv_line(fd, line, sizeof line, deadline,
+                            "http response: connection closed inside the body", &err);
+    if (len < 0) return make_err(err);
+    size_t size = 0;
+    ssize_t i = 0;
+    for (; i < len; i++) {
+        char c = line[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+              : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) break;
+        size = size * 16 + (size_t)d;
+        if (size > MARCH_HTTP_MAX_FRAME) return make_err("http response: chunk larger than 64 MiB");
+    }
+    /* Digits, then the end or an extension. */
+    if (i == 0 || (i < len && line[i] != ';' && !is_ows(line[i])))
+        return make_err("http response: invalid chunk size");
+    if (size == 0) {
+        /* Trailer fields up to an empty line.  A server that closes right after
+         * the last chunk has still sent the whole body. */
+        for (size_t total = 0;;) {
+            len = recv_line(fd, line, sizeof line, deadline, "", &err);
+            if (len < 0 && *err) return make_err(err);
+            if (len <= 0) return make_ok(march_string_lit("", 0));
+            total += (size_t)len;
+            if (total > MARCH_HTTP_MAX_HEAD) return make_err("http response: trailers too long");
         }
-        size_buf[si++] = c;
     }
-    size_buf[si] = '\0';
-    long chunk_size = strtol(size_buf, NULL, 16);
-    if (chunk_size < 0) return make_err("tcp_recv_chunked_frame: invalid chunk size");
-    if (chunk_size == 0) {
-        /* Terminal chunk — consume trailing \r\n */
-        char tmp[2];
-        recv(fd, tmp, 2, MSG_WAITALL);
-        void *empty = march_string_lit("", 0);
-        return make_ok(empty);
+    /* Straight into the String that is returned: no second copy. */
+    march_string *s = march_string_alloc((int64_t)size);
+    size_t got = 0;
+    while (got < size) {
+        ssize_t r = recv_parked(fd, s->data + got, size - got, deadline);
+        if (r <= 0) {
+            march_decrc(s);
+            return make_err(recv_parked_error(r, "http response: connection closed inside the body"));
+        }
+        got += (size_t)r;
     }
-    /* Read exactly chunk_size bytes of data. */
-    char *buf = malloc((size_t)chunk_size);
-    if (!buf) return make_err("tcp_recv_chunked_frame: OOM");
-    size_t received = 0;
-    while ((ssize_t)received < chunk_size) {
-        ssize_t n = recv(fd, buf + received, (size_t)(chunk_size - (ssize_t)received), 0);
-        if (n <= 0) { free(buf); return make_err("tcp_recv_chunked_frame: connection closed reading data"); }
-        received += (size_t)n;
+    len = recv_line(fd, line, 2, deadline, "http response: connection closed inside the body", &err);
+    if (len != 0) {
+        march_decrc(s);
+        return make_err(len > 0 || strcmp(err, "http response: line too long") == 0
+                        ? "http response: chunk longer than its size" : err);
     }
-    /* Consume trailing \r\n after the chunk data. */
-    char trailing[2];
-    recv(fd, trailing, 2, MSG_WAITALL);
-    void *s = march_string_lit(buf, (int64_t)chunk_size);
-    free(buf);
     return make_ok(s);
 }
 
-/* tcp_recv_http_headers(fd) → Result(String, String)
- * Reads until \r\n\r\n (end of HTTP headers). */
+/* tcp_recv_http_headers(fd) → Result((String, Int, Bool), String)
+ * Reads a response head up to and including its empty line, and no further:
+ * (the head, its Content-Length or -1, whether the body is chunked). */
 void *march_tcp_recv_http_headers(int64_t fd_arg) {
     int fd = (int)fd_arg;
-    int64_t max_bytes = 65536;
-    char *accum = NULL;
-    size_t total = 0;
-    char c;
-    while ((int64_t)total < max_bytes) {
-        ssize_t n = recv(fd, &c, 1, 0);
-        if (n <= 0) break;
-        char *tmp = realloc(accum, total + 1);
-        if (!tmp) { free(accum); return make_err("OOM"); }
-        accum = tmp;
-        accum[total++] = c;
-        if (total >= 4 &&
-            accum[total-4] == '\r' && accum[total-3] == '\n' &&
-            accum[total-2] == '\r' && accum[total-1] == '\n') break;
+    if (march_sched_fdwait_cancelled(fd)) return make_err("recv failed");
+    int64_t deadline = fd_rcvtimeo_deadline(fd);
+    size_t cap = 1024, total = 0;
+    char *head = malloc(cap);
+    if (!head) return make_err("OOM");
+    while (total < 4 || memcmp(head + total - 4, "\r\n\r\n", 4) != 0) {
+        if (total == MARCH_HTTP_MAX_HEAD) {
+            free(head);
+            return make_err("http response: headers longer than 65536 bytes");
+        }
+        if (total == cap) {
+            char *grown = realloc(head, cap *= 2);
+            if (!grown) { free(head); return make_err("OOM"); }
+            head = grown;
+        }
+        ssize_t r = recv_parked(fd, head + total, 1, deadline);
+        if (r <= 0) {
+            free(head);
+            return make_err(recv_parked_error(r, "http response: connection closed before the end of the headers"));
+        }
+        total++;
     }
-    void *s = march_string_lit(accum ? accum : "", (int64_t)total);
-    free(accum);
-    return make_ok(s);
+
+    int64_t content_length = -1;
+    int chunked = 0, bad_length = 0;
+    const char *end = head + total;
+    const char *line = memchr(head, '\n', total);      /* the status line's end */
+    for (line++; line < end; ) {
+        const char *le = memchr(line, '\n', (size_t)(end - line));
+        const char *b = line, *e = le;
+        line = le + 1;
+        const char *colon = memchr(b, ':', (size_t)(e - b));
+        if (!colon) continue;
+        const char *v = colon + 1;
+        if (e > v && e[-1] == '\r') e--;
+        while (v < e && is_ows(*v)) v++;
+        while (e > v && is_ows(e[-1])) e--;
+        if (http_field_name_is(b, colon, "content-length")) {
+            int64_t n = 0;
+            const char *q = v;
+            for (; q < e && *q >= '0' && *q <= '9' && n < INT64_MAX / 100; q++) n = n * 10 + (*q - '0');
+            if (v == e || q < e || (content_length >= 0 && content_length != n)) bad_length = 1;
+            content_length = n;
+        } else if (http_field_name_is(b, colon, "transfer-encoding")) {
+            /* `chunked` is always the last coding (RFC 9112 section 6.1). */
+            const char *last = e;
+            while (last > v && last[-1] != ',') last--;
+            while (last < e && is_ows(*last)) last++;
+            chunked = e - last == 7 && istrncmp(last, "chunked", 7) == 0;
+        }
+    }
+    void *head_str = march_string_lit(head, (int64_t)total);
+    free(head);
+    /* Transfer-Encoding overrides Content-Length (RFC 9112 section 6.3). */
+    if (bad_length && !chunked) {
+        march_decrc(head_str);
+        return make_err("http response: invalid Content-Length");
+    }
+    void *t = march_alloc(16 + 3 * 8);   /* tuple, tag 0; its scalars are tagged */
+    *(void **)((char *)t + 16)   = head_str;
+    *(int64_t *)((char *)t + 24) = content_length * 2 + 1;
+    *(int64_t *)((char *)t + 32) = (chunked ? 1 : 0) * 2 + 1;
+    return make_ok(t);
 }
 
 /* Connect to host:port as a TCP client.
@@ -2361,7 +2471,13 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
     if (upgrade_tag == 1) {
         void *ws_closure = *(void **)((char *)upgrade_val + 16);
         void *ws_key     = find_ws_key_header(*(void **)(rc + 56));
-        if (ws_key) {
+        if (!ws_key) {
+            /* Not a WebSocket handshake: 400 and close (RFC 6455 4.2.1). */
+            size_t      len  = 0;
+            const char *resp = march_http_reject_response(MARCH_HTTP_PARSE_BAD, &len);
+            (void)send(fd, resp, len, 0);
+            shutdown(fd, SHUT_WR);
+        } else {
             march_ws_handshake((int64_t)fd, ws_key);
             void *ws_box;
             void *ws_sock = march_ws_sock_new((int64_t)fd, &ws_box);
@@ -2824,7 +2940,15 @@ static void *connection_thread(void *arg) {
                             *(void **)((char *)upgrade_val + 16);
                         void *ws_key =
                             find_ws_key_header(*(void **)(rc_p + 56));
-                        if (ws_key && !march_ws_os_threads()) {
+                        if (ws_key) {
+                            march_string *wk = (march_string *)ws_key;
+                            if (wk->len <= 0 || wk->len > 256) ws_key = NULL;
+                        }
+                        if (!ws_key) {
+                            /* Not a WebSocket handshake (a plain GET to the
+                             * socket's route): 400 and close, RFC 6455 4.2.1. */
+                            pconn_send_reject(&pc, MARCH_HTTP_PARSE_BAD);
+                        } else if (!march_ws_os_threads()) {
                             /* Hand the connection to a green-thread handler
                              * (march_ws_spawn_handler) and give this worker
                              * back to the pool: the handler owns the fd (kept
@@ -2848,7 +2972,7 @@ static void *connection_thread(void *arg) {
                                     if (pc.tls) ws_handed = 1;   /* torn down below */
                                 }
                             }
-                        } else if (ws_key) {
+                        } else {
                             /* MARCH_WS_OS_THREADS=1: the handler runs right
                                here, on this worker.  Cleared to blocking here,
                                but march_ws_sock_new (ws_sendq_new) makes the
@@ -3736,6 +3860,7 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
 
 typedef struct ws_sendq ws_sendq_t;
 static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s);
+static void ws_sendq_close_box(ws_sendq_t *q, void *box);
 static void ws_sendq_teardown(ws_sendq_t *q);
 static void ws_sendq_unref(ws_sendq_t *q);
 
@@ -3883,11 +4008,12 @@ void *march_ws_sock_new(int64_t v, void **box_out) {
 }
 
 void march_ws_sock_done(void *box) {
+    ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (q) ws_sendq_close_box(q, box);   /* before the drain's shutdown: see there */
     /* The caller closes (or tears down) the fd next: drain, as for a Conn.
      * The drain wakes a flusher parked on the socket (shutdown + fd-wait
      * cancel); it fails the queue and leaves. */
     int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
-    ws_sendq_t *q = WS_BOX_SENDQ(box);
     if (q) {
         /* Drained: nothing is in flight, so the box's reference goes now.
          * Not drained: a stranded use may still reach the queue through the
@@ -4186,7 +4312,6 @@ struct ws_sendq {
     size_t          queued_bytes;  /* unwritten bytes of every queued frame */
     int             flushing;      /* someone owns the write side */
     int             closed;        /* torn down or failed: queue nothing more */
-    int             torn_down;     /* ws_sendq_teardown ran: the server may close fd */
     int             tls;           /* a wss:// queue */
     int             tls_dirty;     /* wss://: records were dropped or cut */
     march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
@@ -4544,16 +4669,25 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
     mts_ws_mute(s);                 /* locks internally: after mts_unlock */
 }
 
+/* march_ws_sock_done, before the box's drain: close the box under the queue
+ * mutex. The drain shuts the socket down when a use is in flight, and
+ * march_ws_abort is one while it writes its Close frame; it closes the box
+ * under this mutex and holds it until the frame is out. So the two are
+ * ordered: abort closed first and its frame is written by the time we get the
+ * mutex, or we did and abort does nothing. Holders only make non-blocking
+ * writes, so this never waits for the peer. */
+static void ws_sendq_close_box(ws_sendq_t *q, void *box) {
+    pthread_mutex_lock(&q->mu);
+    if (march_handle_close_hold(box)) march_handle_close_release(box);
+    pthread_mutex_unlock(&q->mu);
+}
+
 /* march_ws_sock_done, after the box's drain: drop what is still queued.
  * The box's reference is not dropped here (march_ws_sock_done drops it, or
  * the box's destructor does when a use was stranded in flight). */
 static void ws_sendq_teardown(ws_sendq_t *q) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
-    /* Every caller closes the fd after this returns, so from here on the
-     * number may belong to another connection: march_ws_abort checks this
-     * under q->mu before it shuts the fd down or cancels its waits. */
-    q->torn_down = 1;
     /* wss://: the session reference goes now, drained or not (nothing
      * encrypts on a closed queue). If records were dropped or cut, burn the
      * close_notify here (encrypted, then discarded with any other pending
@@ -5020,17 +5154,31 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
     return ok;
 }
 
+/* Test seam (test/native/ws_abort_race.c): when non-NULL, march_ws_abort calls
+ * it with 0 after it entered the box, before the queue mutex, and with 1 once
+ * it has closed the box, before the Close frame is written.  Lets a test run
+ * the server's teardown in either window.  Never set in programs. */
+void (*march_ws_abort_test_hook)(int stage) = NULL;
+
 /* WebSocket.abort: end the connection now, from any task (a broadcaster
  * evicting a peer that stopped reading, typically).  1 when this call closed
  * the socket, 0 when it was closed already (an earlier abort, or the
  * server's teardown), in which case nothing happens.
  *
- *   1. march_handle_close_hold: CLOSED is set and we hold an in-flight use,
- *      so the server's teardown (march_ws_sock_done -> close_drain) waits
- *      for us before the descriptor or the queue can go, and every later
- *      enter fails: recv/select/send_* on the socket return at once
- *      (Close(1001), Timeout, nothing sent, false).
- *   2. Under the queue mutex (so no writer is mid-sendmsg) the queued
+ *   1. Enter the box like any use, so the server's teardown
+ *      (march_ws_sock_done -> close_drain) waits for us before the
+ *      descriptor or the queue can go. Then take the queue mutex (so no
+ *      writer is mid-sendmsg), and only then set CLOSED: every later enter
+ *      fails, so recv/select/send_* on the socket return at once
+ *      (Close(1001), Timeout, nothing sent, false). The order matters. A
+ *      handler that sees CLOSED returns, and the drain that follows shuts
+ *      the socket down to wake the uses in flight, ours included: with
+ *      CLOSED set before the mutex was held, that shutdown could come before
+ *      our write, and the peer got a bare EOF instead of the Close frame.
+ *      march_ws_sock_done closes the box under this mutex too, before it
+ *      drains, so whichever closes first is done with the socket (us) or
+ *      makes the other do nothing (the teardown).
+ *   2. Still under the queue mutex, the queued
  *      frames are dropped (send_frame waiters wake with "not sent") and the
  *      queue refuses more.  Then ONE non-blocking write of Close(code,
  *      reason): on ws:// unless the head frame was partly written (a Close
@@ -5039,22 +5187,33 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      after which the peer could not decrypt the Close), encrypted under
  *      the queue mutex like any queued frame.  It is a best effort; a peer
  *      whose receive window is full does not get it.
- *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex
- *      and only if the queue was not torn down yet: a task parked in recv,
- *      select, or a flusher parked on writability wakes now (the same
- *      wake-up the drain uses).  The cancel is forgotten by the teardown's
- *      drain.  Torn down means the server's drain gave up waiting for this
- *      call and the fd may be closed and its number reused: then nothing
- *      is shut down or cancelled.
+ *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex:
+ *      a task parked in recv, select, or a flusher parked on writability
+ *      wakes now (the same wake-up the drain uses).  The cancel is forgotten
+ *      by the teardown's drain.  The fd is still this connection's: we
+ *      closed the box, so the teardown has not had the mutex yet and cannot
+ *      have let the server close it.  A teardown whose drain gave up on us
+ *      while we stalled before the mutex closed the box first, and then we
+ *      touch nothing.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
 int64_t march_ws_abort(void *box, int64_t code, void *reason) {
-    if (!box || !march_handle_close_hold(box)) return 0;
-    int64_t v = MARCH_HANDLE_RAW(box);
+    if (!box) return 0;
+    int64_t v = march_handle_enter(box, MARCH_HANDLE_TCP);   /* takes a borrowed one too */
+    if (v == -1) return 0;
     int fd = WS_FD(v);
+    /* Read only after the enter: a teardown whose drain finished drops the
+     * box's queue, and none can finish while we are in flight. */
     ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (march_ws_abort_test_hook) march_ws_abort_test_hook(0);
+    if (q) pthread_mutex_lock(&q->mu);
+    if (!march_handle_close_hold(box)) {       /* closed meanwhile: not by us */
+        if (q) pthread_mutex_unlock(&q->mu);
+        march_handle_leave(box);
+        return 0;
+    }
+    if (march_ws_abort_test_hook) march_ws_abort_test_hook(1);
     if (q) {
-        pthread_mutex_lock(&q->mu);
         int was_closed = q->closed;
         int partial = q->head && q->head->off > 0;
         int empty = q->head == NULL;
@@ -5096,24 +5255,19 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
             if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
             free(ct);
         }
-        /* Still under q->mu, and only before the teardown: our held use
-         * normally keeps the descriptor open, but a drain that timed out on
-         * us (abort stalled past MARCH_BORROWED_DRAIN_MS) lets the server
-         * close it, and accept() may already have handed the number to an
-         * unrelated client. The teardown takes q->mu before that close, so
-         * here !torn_down means the fd is still this connection's. */
-        if (!q->torn_down && fd >= 0) {
+        if (fd >= 0) {
             (void)shutdown(fd, SHUT_RDWR);
             march_handle_cancel_fd_waits(fd);
         }
         pthread_mutex_unlock(&q->mu);
     } else if (fd >= 0) {
-        /* No queue (its allocation failed): nothing records the teardown,
-         * so this relies on the held use alone, as before. */
+        /* No queue (its allocation failed), so no Close frame to lose: the
+         * use in flight alone keeps the descriptor open here. */
         (void)shutdown(fd, SHUT_RDWR);
         march_handle_cancel_fd_waits(fd);
     }
     march_handle_close_release(box);
+    march_handle_leave(box);
     return 1;
 }
 
@@ -5298,6 +5452,10 @@ static void *http_check_target(const char *field, const march_string *s) {
     return NULL;
 }
 
+static int http_is_host_header(const march_string *n) {
+    return n->len == 4 && strncasecmp(n->data, "host", 4) == 0;
+}
+
 /* Serialize an HTTP request.
  * http_serialize_request(method, host, path, query, headers, body)
  *   -> Result(String, String)
@@ -5305,7 +5463,9 @@ static void *http_check_target(const char *field, const march_string *s) {
  * None).  headers is a March List(Header), the layout
  * march_http_serialize_response reads.  Err(reason) when a field fails the
  * checks above; nothing is built in that case.  The output matches the
- * interpreter's (lib/eval/eval_builtins.ml): the user's headers in order,
+ * interpreter's (lib/eval/eval_builtins.ml): one Host line, from the user's
+ * first Host header or else [host] (two are an invalid request, RFC 9112
+ * section 3.2), then the user's other headers in order,
  * and Content-Length only for a non-empty body. */
 void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_ptr,
                                     void *query_ptr, void *headers_ptr, void *body_ptr) {
@@ -5344,8 +5504,16 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
     REQ_APPEND_MS(method);
     REQ_APPEND_C(" ");
     REQ_APPEND_MS(path);
-    if (query && query->len > 0) { REQ_APPEND_C("?"); REQ_APPEND_MS(query); }
+    if (query) { REQ_APPEND_C("?"); REQ_APPEND_MS(query); }
     REQ_APPEND_C(" HTTP/1.1\r\nHost: ");
+    for (void *cur = headers_ptr; cur && *(int32_t *)((char *)cur + 8) != 0;
+         cur = *(void **)((char *)cur + 24)) {
+        void *hdr = *(void **)((char *)cur + 16);
+        if (http_is_host_header(*(march_string **)((char *)hdr + 16))) {
+            host = *(march_string **)((char *)hdr + 24);
+            break;
+        }
+    }
     REQ_APPEND_MS(host);
     REQ_APPEND_C("\r\n");
     for (void *cur = headers_ptr; cur && *(int32_t *)((char *)cur + 8) != 0;
@@ -5353,6 +5521,7 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
         void *hdr = *(void **)((char *)cur + 16);
         march_string *hn = *(march_string **)((char *)hdr + 16);
         march_string *hv = *(march_string **)((char *)hdr + 24);
+        if (http_is_host_header(hn)) continue;
         /* An outgoing request gets the same rule: a header that would
          * break its line is dropped, not sent. */
         if (!march_http_field_ok(hn->data, (size_t)hn->len, hv->data, (size_t)hv->len))

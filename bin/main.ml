@@ -342,6 +342,11 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
   let js_suffix = if for_js then "_js" else "" in
+  (* The E2 audit switch (MARCH_TC_DEP_ORDER) checks the stdlib's modules in
+     another order: its env is kept apart from the default one. *)
+  let js_suffix = match March_typecheck.Typecheck_reorder.dep_order_mode () with
+    | 0 -> js_suffix
+    | n -> Printf.sprintf "%s_deporder%d" js_suffix n in
   (* Keyed on the compiler build too — this is a Marshal of the typecheck env
      record, so a field added to it while stdlib source is unchanged would
      otherwise be read back at the wrong shape.  See the note on the AST
@@ -403,6 +408,12 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         let (cached_counter : int) = next () in
         let (cached_record_names : (string * string option) list) =
           next () in
+        (* The stdlib's own type identities and what the type names in its
+           files resolved to (Typecheck_nominal): a warm run never walks the
+           stdlib, so it gets them from here, exactly as the cold run's check
+           of the stdlib left them. *)
+        let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
+        March_typecheck.Typecheck.stdlib_seed := cached_seed;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -435,7 +446,15 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
     let errors = March_errors.Errors.create () in
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
-    (* Encode the four pieces ONCE, up front.  The cold path hands the typechecker
+    (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
+       prints its errors (test_compiler's "the stdlib has no type errors"). *)
+    (if Sys.getenv_opt "MARCH_DEBUG_STDLIB_ERRORS" = Some "1" then
+       List.iter (fun (d : March_errors.Errors.diagnostic) ->
+           if d.severity = March_errors.Errors.Error then
+             Printf.eprintf "STDLIBERR %s:%d: %s\n" d.span.March_ast.Ast.file
+               d.span.March_ast.Ast.start_line d.message)
+         (March_errors.Errors.sorted errors));
+    (* Encode the five pieces ONCE, up front.  The cold path hands the typechecker
        the DECODED copy of these exact bytes, never [final_env] itself: a live
        env and its type_map share mutable tvar cells, so the user module's
        pass 2 could link a stdlib fn's generic [Pid('a)] annotation to one
@@ -452,7 +471,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       [ Marshal.to_string (March_repl.Repl.marshalable_tc_env final_env) [];
         Marshal.to_string tm_list [];
         Marshal.to_string !March_typecheck.Typecheck._counter [];
-        Marshal.to_string record_names_list [] ] in
+        Marshal.to_string record_names_list [];
+        Marshal.to_string !March_typecheck.Typecheck.stdlib_seed [] ] in
     (try
       mkdir_p cache_dir;
       let tmp = Printf.sprintf "%s.%d.tmp" cache_path (Unix.getpid ()) in
@@ -2659,6 +2679,8 @@ let codegen_cas_tags () =
   (* --disable-pass changes the emitted program; the bisector depends on a
      probe never being satisfied by a build with the pass still on. *)
   @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> [])
+  (* MARCH_UNWIND adds cleanup pads to the emitted code (lib/tir/unwind.ml). *)
+  @ (match March_tir.Unwind.cas_tag () with Some t -> [t] | None -> [])
   (* --test changes the emitted program: [lower_module ~test_mode] builds a
      test-runner entry point instead of the ordinary one, and the
      capability-passing elaboration runs only in a test build.  Without this
@@ -2745,11 +2767,51 @@ let host_is_arm64 =
     with _ -> false) in
   fun () -> Lazy.force v
 
-(** The clang -O level actually used: [!opt_level] when explicitly set in
-    range, 2 otherwise.  Shared by [build_cas_key] and the clang invocation so
-    the cached-under level and the compiled-at level cannot drift apart. *)
+(** The clang -O level the program's IR is compiled at: [!opt_level] when
+    explicitly set in range; otherwise 2 under [--release] and 0 without it.
+    A plain [--compile] is a dev build: on a 200-line program clang -O0 takes
+    0.56 s where -O2 takes 2.3 s, and forge's own dev builds were already -O0.
+    Shared by [build_cas_key] and the clang invocation so the cached-under
+    level and the compiled-at level cannot drift apart. *)
+let explicit_opt () = !opt_level >= 0 && !opt_level <= 3
+
 let effective_opt () =
-  if !opt_level >= 0 && !opt_level <= 3 then !opt_level else 2
+  if explicit_opt () then !opt_level else if !release then 2 else 0
+
+(** The -O level of the cached runtime objects (GC, scheduler, allocator,
+    HTTP, ...).  They are compiled once and reused across builds, so a dev
+    build gains nothing from an -O0 runtime and its programs would run with an
+    unoptimised allocator.  An explicit [--opt N] still applies to the runtime
+    too, as it always has (an -O0 runtime is what you want under a debugger). *)
+let runtime_opt () =
+  if explicit_opt () then !opt_level else max 2 (effective_opt ())
+
+(** The CAS key's opt component.  "O<n>" when program and runtime share a
+    level, which is every explicit [--opt] build and every [--release] build,
+    so those keys are unchanged; a default dev build is "O0-rtO2", distinct
+    from an explicit [--opt 0] (whose runtime is -O0 too). *)
+let opt_cas_tag () =
+  let p = effective_opt () and r = runtime_opt () in
+  if p = r then Printf.sprintf "O%d" p else Printf.sprintf "O%d-rtO%d" p r
+
+(** Should the TIR passes number their fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
+    [-O2]: the builds whose objects are worth caching per unit, where an edit
+    to one function must not rename another's temporaries.  No for a release
+    build ([-O2] and up), whose IR must stay the bytes it was before the
+    switch existed; and no for the builds that never take the per-unit path
+    (hot reload, [--compile-so], the JS target), which keep the numbering
+    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
+    forces it either way, for A/B comparison of the two numberings; the
+    setting is part of the CAS key ([fnlocal]). *)
+let fn_local_counters_requested () =
+  match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
+  | Some "1" -> true
+  | Some "0" -> false
+  | _ ->
+    effective_opt () < 2
+    && !hot_reload_prefix = None && not !compile_so
+    && parse_target !target_str <> March_tir.Llvm_emit.Js
 
 (** Stable string name for a target, used as the CAS key's [~target] component.
 
@@ -2912,7 +2974,7 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
        | None -> [])
   in
   let cas_flags =
-    (if !opt_enabled then Printf.sprintf "O%d" (effective_opt ()) else "no-opt")
+    (if !opt_enabled then opt_cas_tag () else "no-opt-" ^ opt_cas_tag ())
     :: Printf.sprintf "pmt%d" !pmap_threshold
     :: (hr_cas_tag () @ ffi_cas_tag () @ codegen_cas_tags ()
         @ sanitize_cc_tag target
@@ -2927,6 +2989,10 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
         (* --cap-sandbox changes the emitted binary (a -D define), so a
            non-sandboxed cached artifact must never satisfy it. *)
         @ (if !cap_sandbox then ["capsandbox"] else [])
+        (* Per-function fresh-name numbering changes the emitted names.  It
+           follows the -O level unless MARCH_FN_LOCAL_COUNTERS forces it, so
+           the level alone does not identify it. *)
+        @ (if !March_tir.Tir_names.fn_local_counters then ["fnlocal"] else [])
         (* --static links different archives and checks the result. *)
         @ (if !static_build then ["static"] else [])
         @ (if !cap_strict then ["capstrict"] else [])
@@ -3118,10 +3184,11 @@ let set_library_lint files =
             Hashtbl.replace memo f b;
             b)
 
-let resolve_imports ~source_file m =
+let resolve_imports ?session ~on_warning ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
-  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~source_file m
+  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ?session ~on_warning
+    ~source_file m
 
 (** Format [filename]: [Some (changed, formatted)], or [None] when the
     formatter's output does not parse back to the same program (a formatter
@@ -3402,7 +3469,10 @@ let run_test_cmd args =
         ) (March_errors.Errors.sorted desugar_errors);
       exit 1
     end;
-    let (resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (resolve_errors, extra_decls, user_files) =
+      resolve_imports ~source_file:filename desugared
+        ~on_warning:(fun d ->
+            Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d)) in
     if resolve_errors <> [] then begin
       List.iter (fun e ->
           Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file
@@ -3415,12 +3485,14 @@ let run_test_cmd args =
         March_ast.Ast.mod_decls =
           March_desugar.Desugar.link_program (extra_decls @ desugared.March_ast.Ast.mod_decls) }
     in
-    let stdlib_decls = load_stdlib () in
+    let stdlib_decls =
+      March_resolver.Resolver.drop_replaced_stdlib ~decls:extra_decls (load_stdlib ()) in
     if not (is_shipped_stdlib_file filename) then
       check_no_prelude_collision ~stdlib_decls desugared;
+    let user_decls = desugared.March_ast.Ast.mod_decls in
     let desugared =
       { desugared with
-        March_ast.Ast.mod_decls = stdlib_decls @ desugared.March_ast.Ast.mod_decls }
+        March_ast.Ast.mod_decls = stdlib_decls @ user_decls }
     in
     (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
        syntactic ban must leave the contracted names to it.  Set BEFORE
@@ -3433,6 +3505,7 @@ let run_test_cmd args =
     March_typecheck.Typecheck.cap_strict_ceiling := !cap_strict;
     let (errors, type_map, test_tc_env) =
       March_typecheck.Typecheck.check_module_full desugared in
+    March_driver.Stdlib_replace.report ~errors ~stdlib_decls ~user_decls;
     (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
     (* NOTE: --refine-audit cannot actually reach this pipeline from the CLI
        today. `march test` is dispatched to [run_test_cmd], whose own
@@ -4064,6 +4137,10 @@ let source_cache_bypass () : string option =
        a run would answer the next normal check of the same source with
        "clean", so the run neither reads nor writes the source-level cache. *)
     "MARCH_CAPTURE_ESCAPE";
+    (* The E2 audit switch and its trace (lib/typecheck/typecheck_reorder.ml):
+       a result stored under one checking order must not answer a check
+       under the other, and a cache hit writes no trace. *)
+    "MARCH_TC_DEP_ORDER"; "MARCH_TC_ORDER_TRACE";
   ] in
   match List.find_opt snd flags with
   | Some (name, _) -> Some name
@@ -4512,7 +4589,13 @@ let compile filename =
      hr_entry_top_level := true
    | _ -> ());
   (* Resolve cross-file imports: find imported .march files, parse and inject *)
-  let (resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+  let resolve_warnings = ref [] in
+  let (resolve_errors, extra_decls, user_files) =
+    resolve_imports ~source_file:filename desugared
+      ~on_warning:(fun d -> resolve_warnings := !resolve_warnings @ [ d ]) in
+  List.iter (fun d ->
+      emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
+    ) !resolve_warnings;
   List.iter (fun e ->
       emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file
         (March_resolver.Resolver.diagnostic_of_error e)))
@@ -4742,6 +4825,8 @@ let compile filename =
     else
       March_typecheck.Typecheck.check_module_full desugared
   in
+  March_driver.Stdlib_replace.report ~errors ~stdlib_decls
+    ~user_decls:user_only_desugared.March_ast.Ast.mod_decls;
   (* Whether the program parses and typechecks — what --refine-infer needs.
      Taken BEFORE the refinement passes, whose own findings (an unproven
      obligation under `cap verified`, a violation) are exactly what inference
@@ -5086,7 +5171,9 @@ let compile filename =
       end in
     (* The resolver's errors (an unresolved import, a dependency-grants
        module conflict) were printed to stderr above; tooling sees them too. *)
-    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let resolve_diags =
+      !resolve_warnings
+      @ List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
     let contract = if frontend_rejected then [] else Lazy.force contract_diags in
     let all = resolve_diags @ diags @ contract @ cap in
     let shown = match !check_json_files with
@@ -5711,6 +5798,10 @@ let compile filename =
           tir.March_tir.Tir.tm_fns
     in
     let why_copies_tir = ref None and why_copies_pre = ref None in
+    (match parse_target !target_str with
+     | March_tir.Llvm_emit.(Wasm64Wasi | Wasm32Wasi | Wasm32Unknown | Js) ->
+       March_tir.Unwind.supported := false
+     | _ -> ());
     let pipe =
       try
       March_tir.Contract_pipeline.run
@@ -7211,6 +7302,16 @@ let compile filename =
                  and the monolithic link command, which is exactly where the
                  allocator selection has to be identical. *)
               ^ alloc_flags in
+            (* Cleanup pads (lib/tir/unwind.ml): only a program that has some
+               gets the runtime half, and with it a reference to the unwinder.
+               clang finds that in libgcc (libgcc_eh under -static) or
+               libSystem; zig links its libunwind only when asked. *)
+            let unwind_define =
+              if !March_tir.Unwind.active then " -DMARCH_UNWIND_PADS=1" else "" in
+            let unwind_libs =
+              if !March_tir.Unwind.active
+                 && March_tir.Llvm_emit.zig_target (parse_target !target_str) <> None
+              then " -lunwind" else "" in
             let signing_define =
               if !hot_reload_prefix <> None && not !compile_so && !signing_pubkey <> "" then
                 match b64_decode_pubkey !signing_pubkey with
@@ -7388,8 +7489,8 @@ let compile filename =
                      including it also invalidates objects built without it. *)
                   Printf.sprintf
                     "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
-                    opt_flag dbg_flag san_flag arch_cflags section_cflags
-                    openssl_flags2 compress_flags2 blake3_flags2 cap_sandbox_define in
+                    (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
+                    openssl_flags2 compress_flags2 blake3_flags2 (cap_sandbox_define ^ unwind_define) in
                 match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags ~sources:srcs with
                 | Ok objs ->
                   (* Each per-build source back where it sat, between the
@@ -7507,8 +7608,8 @@ let compile filename =
               then " -fuse-ld=lld" else "" in
             let cmd = Printf.sprintf
               "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s%s"
-              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define cap_sandbox_define hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
-              (Filename.quote ll_tmp) post_ll_libs ffi_link (Filename.quote out_bin)
+              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define (cap_sandbox_define ^ unwind_define) hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
+              (Filename.quote ll_tmp) (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
               math_flag ucontext_flag reload_ldl strip_flag lld_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
@@ -8049,9 +8150,14 @@ let run_check_cmd ?(emit_caps = false) files =
      [resolve_imports] call.  Fatal, as in `march --check` and a build;
      before 2026-12-13 they were dropped and the first module silently won. *)
   let resolve_errors = ref [] in
+  let resolve_warnings = ref [] in
   (* Each listed file's declarations before desugaring, for the refinement
      audit's view of what desugaring dropped ([run_refine_passes]). *)
   let pre_desugar = ref [] in
+  (* One resolver session for the whole check: the per-file calls below share
+     their file reads, lookups and reachability verdicts instead of redoing
+     them for every listed file (Resolver's [session] doc). *)
+  let resolve_session = March_resolver.Resolver.new_session () in
   (* Parse and desugar each file; collect all declarations *)
   let all_decls = List.concat_map (fun filename ->
     let src =
@@ -8087,7 +8193,11 @@ let run_check_cmd ?(emit_caps = false) files =
      in
      walk "" desugared.March_ast.Ast.mod_decls;
      Hashtbl.replace file_modules filename !names);
-    let (file_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (file_resolve_errors, extra_decls, user_files) =
+      resolve_imports ~session:resolve_session ~source_file:filename desugared
+        ~on_warning:(fun d ->
+            if not (List.mem d !resolve_warnings) then
+              resolve_warnings := !resolve_warnings @ [ d ]) in
     resolve_errors := !resolve_errors @ file_resolve_errors;
     import_user_files := user_files @ !import_user_files;
     (* [extra_decls] (this file's auto-discovered/imported modules) must stay
@@ -8101,6 +8211,19 @@ let run_check_cmd ?(emit_caps = false) files =
        are scoped to that one call), so two files that both see the same
        shared dependency each produce their own copy of it — only visible
        to dedup if both copies land as top-level siblings here. *)
+    (* One of several checked files is a module to the others, as an import of
+       it is (a program checked alone is an entry, whose name replaces
+       nothing). *)
+    if List.length files > 1 then begin
+      match March_resolver.Resolver.stdlib_replacement
+              desugared.March_ast.Ast.mod_name filename with
+      | March_resolver.Resolver.Unrelated -> ()
+      | March_resolver.Resolver.Reserved e ->
+        if not (List.mem e !resolve_errors) then resolve_errors := !resolve_errors @ [ e ]
+      | March_resolver.Resolver.Replaces d ->
+        if not (List.mem d !resolve_warnings) then
+          resolve_warnings := !resolve_warnings @ [ d ]
+    end;
     [March_ast.Ast.DMod (desugared.March_ast.Ast.mod_name,
                          March_ast.Ast.Public,
                          desugared.March_ast.Ast.mod_decls,
@@ -8206,6 +8329,7 @@ let run_check_cmd ?(emit_caps = false) files =
       (errs, tm)
     end
   in
+  March_driver.Stdlib_replace.report ~errors ~stdlib_decls ~user_decls:all_decls;
   let diags = March_errors.Errors.sorted errors in
   let lib_files =
     List.sort_uniq String.compare (files @ !import_user_files) in
@@ -8250,6 +8374,7 @@ let run_check_cmd ?(emit_caps = false) files =
     List.map March_resolver.Resolver.diagnostic_of_error
       (List.sort_uniq compare resolve_errors) in
   let user_errors = resolve_diags @ user_errors in
+  let user_warnings = !resolve_warnings @ user_warnings in
   (* The refinement passes, as `march --check` runs them, once the combined
      program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
      checks).  `march caps` reports capabilities, not verdicts: none. *)
@@ -8511,6 +8636,12 @@ let () =
      will actually compile (see [runtime_dir]). *)
   ignore (Lazy.force runtime_dir)
 
+(* The interpreter's `use` follows the typechecker's import rule. *)
+let () =
+  March_eval.Eval.internal_import_blocked := (fun ~def ~at ->
+      March_typecheck.Typecheck_builtins.(
+        span_is_stdlib def && not (span_may_name_internal at)))
+
 let () =
   (* Handle subcommands before Arg.parse *)
   let argv = Sys.argv in
@@ -8530,11 +8661,14 @@ let () =
     let check ~filename parsed =
       let errors = March_errors.Errors.create () in
       let desugared = March_desugar.Desugar.desugar_module ~errors parsed in
-      let resolve_errors, imports, _ = resolve_imports ~source_file:filename desugared in
+      let resolve_errors, imports, _ =
+        resolve_imports ~source_file:filename desugared
+          ~on_warning:(March_errors.Errors.report errors) in
       List.iter (fun e ->
         March_errors.Errors.report errors (March_resolver.Resolver.diagnostic_of_error e))
         resolve_errors;
-      let stdlib_decls = load_stdlib () in
+      let stdlib_decls =
+        March_resolver.Resolver.drop_replaced_stdlib ~decls:imports (load_stdlib ()) in
       March_typecheck.Typecheck.stdlib_source_files := stdlib_span_files stdlib_decls;
       let desugared = { desugared with March_ast.Ast.mod_decls =
         stdlib_decls @ March_desugar.Desugar.link_program (imports @ desugared.mod_decls) } in
@@ -8772,23 +8906,27 @@ let () =
       let desugared = March_desugar.Desugar.desugar_module module_ast in
       (* The modules beside the program and on MARCH_LIB_PATH, as a run
          loads them: a dependency's code is on the debugged program's path. *)
-      let desugared =
+      let desugared, extra_decls =
         let (resolve_errors, extra_decls, _user_files) =
-          resolve_imports ~source_file:path desugared in
+          resolve_imports ~source_file:path desugared
+            ~on_warning:(fun d ->
+                prerr_endline (March_errors.Errors.headline_with_code d)) in
         (match resolve_errors with
          | [] -> ()
          | e :: _ ->
            failwith
              (March_errors.Errors.headline_with_code
                 (March_resolver.Resolver.diagnostic_of_error e)));
-        if extra_decls = [] then desugared
-        else
-          { desugared with
-            March_ast.Ast.mod_decls =
-              March_desugar.Desugar.link_program
-                (extra_decls @ desugared.March_ast.Ast.mod_decls) }
+        (if extra_decls = [] then desugared
+         else
+           { desugared with
+             March_ast.Ast.mod_decls =
+               March_desugar.Desugar.link_program
+                 (extra_decls @ desugared.March_ast.Ast.mod_decls) }),
+        extra_decls
       in
-      let stdlib_decls = load_stdlib () in
+      let stdlib_decls =
+        March_resolver.Resolver.drop_replaced_stdlib ~decls:extra_decls (load_stdlib ()) in
       (* No typecheck here, so erase straight after desugaring (§4.5). *)
       let desugared =
         erase_lemmas_in
@@ -9037,7 +9175,8 @@ let () =
      \      what MARCH_PIN_MAIN=1 does at run time, so a double-clickable app\n\
      \      does not depend on the environment");
     ("--pmap-threshold", Arg.Set_int pmap_threshold, "<N>  List.pmap/pfilter/preduce fall back to sequential below N elements (default 1024)");
-    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3)");
+    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3); default 0, or 2 with --release");
+    ("--release",    Arg.Set release,       " Optimised build: clang -O2 (a plain --compile is a fast-compiling -O0 dev build; --opt N overrides both)");
     ("--debug",     Arg.Set debug_mode,     " Enable time-travel debugger (simple mode)");
     ("--debug-tui", Arg.Set debug_tui_mode, " Enable time-travel debugger (TUI mode)");
     ("--fmt",       Arg.Set do_fmt,         " Format source file in-place before compiling");
@@ -9096,6 +9235,8 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (* Once, before any pass runs: a module is never numbered half each way. *)
+  March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

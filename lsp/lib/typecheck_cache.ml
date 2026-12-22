@@ -127,6 +127,15 @@ let deps_env ?key (base : Tc.env) ~(deps : Ast.decl list) : Tc.env =
     | Some env -> env
     | None ->
       let scratch = derive base in
+      (* A dependency's module that takes a stdlib module's place: the stdlib
+         one leaves the env, as a build drops it. *)
+      let scratch =
+        List.fold_left (fun env d ->
+            match d with
+            | Ast.DMod (n, _, _, _)
+              when March_modules.Module_registry.find_stdlib_file n.Ast.txt <> None ->
+              Tc.forget_module n.Ast.txt env
+            | _ -> env) scratch deps in
       let (_e, _tm, env) = Tc.check_module_with_env_full scratch (wrap_module deps) in
       Hashtbl.replace deps_cache k env;
       env

@@ -1,0 +1,52 @@
+exit: 1
+-- NAMING ------------ errors/private_constructor_2.march
+
+`Wrap` is a private constructor of `Counter.T`: only module `Counter` can build a value with it. [private_constructor]
+Build one with `Counter.new`.
+
+25 |     println(to_string(Counter.value(Wrap(1))))
+                                         ^^^^^^^
+
+    run `march --explain private_constructor`
+
+
+-- NAMING ------------ errors/private_constructor_2.march
+
+`Wrap` is a private constructor of `Counter.T`: only module `Counter` can build a value with it. [private_constructor]
+Build one with `Counter.new`.
+
+26 |     println(to_string(Counter.value(Counter.Wrap(2))))
+                                         ^^^^^^^^^^^^
+
+
+
+-- NAMING ------------ errors/private_constructor_2.march
+
+`Wrap` is a private constructor of `Counter.T`: only module `Counter` can build a value with it. [private_constructor]
+Build one with `Counter.new`.
+
+27 |     println(to_string(Counter.value(Counter.T.Wrap(3))))
+                                         ^^^^^^^^^^^^^^
+
+
+
+-- NAMING ------------ errors/private_constructor_2.march
+
+`Label` is a private constructor of `Counter.Label`: only module `Counter` can build a value with it. [private_constructor]
+Use the public functions of `Counter` instead.
+
+28 |     let _label = Counter.Label("x")
+                      ^^^^^^^^^^^^^
+
+
+
+-- NAMING ------------ errors/private_constructor_2.march
+
+`Wrap` is a private constructor of `Counter.T`: only module `Counter` can match on it. [private_constructor]
+Read one with `Counter.value`.
+
+30 |       Counter.Wrap(n) -> println(to_string(n))
+           ^^^^^^^^^^^^
+
+
+

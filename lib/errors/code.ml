@@ -24,6 +24,7 @@ let actor_init_arity = "actor_init_arity"
 let alias_kind_mismatch = "alias_kind_mismatch"
 let alias_shadows_module = "alias_shadows_module"
 let ambiguous_constructor = "ambiguous_constructor"
+let ambiguous_type = "ambiguous_type"
 let annotated_tyvar_fixed = "annotated_tyvar_fixed"
 let arity_mismatch = "arity_mismatch"
 let assert_failed = "assert_failed"
@@ -164,6 +165,7 @@ let predicate_eq_structural = "predicate_eq_structural"
 let predicate_vocabulary_shadowed = "predicate_vocabulary_shadowed"
 let prelude_collision = "prelude_collision"
 let proof_cap_foreign = "proof_cap_foreign"
+let private_constructor = "private_constructor"
 let proof_cap_mint_private = "proof_cap_mint_private"
 let proof_cap_return = "proof_cap_return"
 let property_failed = "property_failed"
@@ -223,6 +225,8 @@ let solver_version_mismatch = "solver_version_mismatch"
 let spawn_computed_actor = "spawn_computed_actor"
 let spawn_not_actor = "spawn_not_actor"
 let stdlib_internal = "stdlib_internal"
+let stdlib_module_replaced = "stdlib_module_replaced"
+let stdlib_module_reserved = "stdlib_module_reserved"
 let supervise_field_missing = "supervise_field_missing"
 let syntax_error = "syntax_error"
 let template_fragment_position = "template_fragment_position"
@@ -277,6 +281,7 @@ let all = [
   alias_kind_mismatch;
   alias_shadows_module;
   ambiguous_constructor;
+  ambiguous_type;
   annotated_tyvar_fixed;
   arity_mismatch;
   assert_failed;
@@ -419,6 +424,7 @@ let all = [
   predicate_vocabulary_shadowed;
   prelude_collision;
   proof_cap_foreign;
+  private_constructor;
   proof_cap_mint_private;
   proof_cap_return;
   property_failed;
@@ -478,6 +484,8 @@ let all = [
   spawn_computed_actor;
   spawn_not_actor;
   stdlib_internal;
+  stdlib_module_replaced;
+  stdlib_module_reserved;
   supervise_field_missing;
   syntax_error;
   template_fragment_position;
@@ -550,8 +558,9 @@ let category_table : (string * string list) list = [
     template_fragment_position; template_unsafe_interpolation;
     template_unterminated; then_keyword ];
   "NAMING", [
-    alias_shadows_module; ambiguous_constructor; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; import_unresolved; prelude_collision; reserved_type_name; unbound_variable;
+    alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
+    duplicate_field; import_unresolved; private_constructor; prelude_collision; reserved_type_name;
+    stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];
   "TYPE MISMATCH", [

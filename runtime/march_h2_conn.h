@@ -39,6 +39,18 @@ typedef struct {
     uint32_t max_continuations;        /* CONTINUATION frames in one block */
     int      tls;                      /* the transport: :scheme must be https (1) or http (0) */
     size_t   max_output;               /* queued output above which no new handler should start */
+    /* Floods.  Each max_* is how many of that event a connection may make in
+     * a burst; the allowance refills at max_* per flood_window_ms.  One more
+     * is GOAWAY(ENHANCE_YOUR_CALM), and the connection is finished. */
+    int64_t  flood_window_ms;
+    uint32_t max_resets;               /* RST_STREAMs, by either side (CVE-2023-44487, CVE-2025-8671) */
+    uint32_t max_priority;             /* PRIORITY; a new stream earns two back (CVE-2019-9513) */
+    uint32_t max_settings;             /* SETTINGS, not acks (CVE-2019-9515) */
+    uint32_t max_empty;                /* frames that carry nothing and end nothing (CVE-2019-9518) */
+    uint32_t max_tiny_updates;         /* WINDOW_UPDATEs under 128 bytes; an answer earns two back (CVE-2019-9511) */
+    /* Replies the peer can provoke (acks, RST_STREAM, WINDOW_UPDATE, our own
+     * 4xx answers) waiting unsent at once (CVE-2019-9512, 9514, 9515). */
+    uint32_t max_control_queued;
     /* Timeouts in milliseconds; 0 turns one off.  header_ms: the preface and
      * first SETTINGS, and a header block left open (CONTINUATION).
      * progress_ms: each request body still arriving (expiry resets that

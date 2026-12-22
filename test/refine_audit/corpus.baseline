@@ -94,6 +94,8 @@ native_as_pattern: coverage audit (user + stdlib): 415 enforced, 0 inert (warned
 native_as_pattern: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_atom_ctor_field: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_eq: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_atom_payload_adt_eq: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_atom_payload_adt_render: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_atom_payload_adt_render: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_bare_none_print: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -222,6 +224,8 @@ native_diagnostics_crash_observers: coverage audit (user + stdlib): 415 enforced
 native_diagnostics_crash_observers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_diagnostics_reraise_concurrent: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_diagnostics_reraise_concurrent: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_discarded_result_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_discarded_result_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dist_monitor_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_dist_monitor_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dns_resolve_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -352,6 +356,8 @@ native_h_tag_hardening: coverage audit (user + stdlib): 415 enforced, 0 inert (w
 native_h_tag_hardening: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_trusted_context: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_h_trusted_context: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_handler_unwind: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_handler_unwind: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers_values: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -378,6 +384,8 @@ native_http_keepalive_retry_count: coverage audit (user + stdlib): 415 enforced,
 native_http_keepalive_retry_count: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_http_redirect_keeps_method: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_http_redirect_keeps_method: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_http_redirect_resolves_location: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_http_redirect_resolves_location: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_idle_worker_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -390,6 +398,8 @@ native_iface_method_as_value: coverage audit (user + stdlib): 415 enforced, 0 in
 native_iface_method_as_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_iface_method_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_impl_calls_nested_module_fn: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_impl_calls_nested_module_fn: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_inline_capture_toplevel_name: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_interpreter_only_builtins_lowered: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -462,6 +472,10 @@ native_json_encode_value: coverage audit (user + stdlib): 415 enforced, 0 inert 
 native_json_encode_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_json_number_shortest: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_json_number_shortest: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_kill_replies: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_kill_replies: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_kill_shapes: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_kill_shapes: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_lazy_lower_fn_needs: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -622,6 +636,8 @@ native_niche_nested_option: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_niche_nested_option: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_niche_reuse_closure: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_niche_reuse_closure: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_niche_scrutinee_reuse: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_niche_scrutinee_reuse: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_call_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_node_call_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_discovery: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1048,6 +1064,8 @@ native_unused_owned_param_direct_call_leak_probe: coverage audit (user + stdlib)
 native_unused_owned_param_direct_call_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_user_csvrow_beside_csv: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_user_csvrow_beside_csv: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_eq_dispatch: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_eq_dispatch: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_like_builtin: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1076,6 +1094,8 @@ native_wildcard_binder_drop: coverage audit (user + stdlib): 415 enforced, 0 ine
 native_wildcard_binder_drop: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_abort: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ws_abort: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ws_abort_race: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ws_abort_race: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_keepalive: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1200,8 +1220,12 @@ stdlib_http_acme: coverage audit (user + stdlib): 415 enforced, 0 inert (warned)
 stdlib_http_acme: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_client: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_client: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+stdlib_http_compress: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+stdlib_http_compress: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_server: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_server: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+stdlib_http_static: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+stdlib_http_static: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_transport: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 stdlib_http_transport: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_io: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

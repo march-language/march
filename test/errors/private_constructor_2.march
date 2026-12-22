@@ -1,0 +1,34 @@
+-- EXPECT-ERROR: `Wrap` is a private constructor of `Counter.T`
+-- The same for the program's own modules, through every spelling, `opaque
+-- type` included. A module nested in the declaring one may use them.
+mod Main do
+  needs IO.Console
+
+  mod Counter do
+    ptype T = Wrap(Int)
+    opaque type Label = Label(String)
+
+    fn new() : T do Wrap(0) end
+    fn value(t : T) : Int do
+      match t do Wrap(n) -> n end
+    end
+
+    mod Debug do
+      fn peek(t) : Int do
+        match t do Wrap(n) -> n end
+      end
+    end
+  end
+
+  fn main() do
+    println(to_string(Counter.Debug.peek(Counter.new())))
+    println(to_string(Counter.value(Wrap(1))))
+    println(to_string(Counter.value(Counter.Wrap(2))))
+    println(to_string(Counter.value(Counter.T.Wrap(3))))
+    let _label = Counter.Label("x")
+    match Counter.new() do
+      Counter.Wrap(n) -> println(to_string(n))
+      _ -> println("other")
+    end
+  end
+end

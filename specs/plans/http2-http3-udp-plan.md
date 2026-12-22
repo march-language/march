@@ -566,7 +566,8 @@ The names are a sketch; settle them in the first PR. Rules:
    line break in it that reached a handler, a log or a proxied request would be
    a request-smuggling hole.
 5. **Protocol and request identity.**
-   - `HttpServer.protocol(conn)` looks the connection up by fd, as `scheme`
+   - (Done. Not named `protocol`, which is a March keyword.)
+     `HttpServer.http_version(conn)` looks the connection up by fd, as `scheme`
      does. It returns `"HTTP/1.1"` for a conn with no live socket and under the
      interpreter.
    - **No request id is added to `Conn`.** Inside the runtime a job pairs each
@@ -642,7 +643,7 @@ the time goes is not a reason to change the design.
 
 #### What handlers see
 
-- `HttpServer.protocol(conn)` returns `"HTTP/1.1"` or `"HTTP/2"`.
+- `HttpServer.http_version(conn)` returns `"HTTP/1.1"` or `"HTTP/2"`.
 - `HttpServer.scheme(conn)` and `HttpServer.peer_addr(conn)` work unchanged.
 - The host arrives as the `host` request header on both protocols.
 - `Conn` itself is unchanged, so `test_conn` and code that matches `Conn`
@@ -674,7 +675,7 @@ container capped at 4 GiB and 2 CPUs.
 | HPACK parsing | An integer that would overflow; a Huffman string with more than 7 padding bits, padding that isn't all ones, or an EOS symbol; a dynamic-table size update above the advertised limit or after the first header: `COMPRESSION_ERROR`. |
 | Header smuggling into the HTTP/1.1-shaped `Conn` | The request validation in "Building the request". |
 | Request size | `max_request_bytes` applies to one request's headers plus `DATA`, exactly as on HTTP/1.1. |
-| Weak TLS under `h2` | `INADEQUATE_SECURITY`; see "Listeners". |
+| Weak TLS under `h2` | `h2` is not agreed in ALPN on a prohibited cipher: the client gets HTTP/1.1, or a refused handshake on an HTTP/2-only listener (built this way 2026-12-21 instead of `INADEQUATE_SECURITY` after the fact). |
 | h2c preface sniffing | A connection that stalls partway through the preface is closed by the header timeout, like a stalled HTTP/1.1 request line. |
 
 #### Tests
@@ -737,7 +738,7 @@ by reading Bastion's `lib/` on 2026-12-14:
 | B5 | **Static files.** `Bastion.Static` reads the whole file on each request and has ETag support. Add: serving `.br`/`.gz` siblings when the client accepts them, and `Vary: Accept-Encoding`. | `lib/assets/static.march` | Arena's static profiles send `Accept-Encoding: br;q=1, gzip;q=0.8` and ship pre-compressed siblings for the text files. Reading from disk each time already satisfies Arena's "must follow the disk" rule. |
 | B6 | **Header hygiene.** Check that no middleware sets `Connection`, `Keep-Alive` or `Transfer-Encoding`, and that the island socket's origin check still finds `host` on HTTP/2. | `lib/security/security_headers.march`, `lib/http/response.march`, `lib/islands/island_socket.march` | The server strips the first three on HTTP/2 anyway; this keeps Bastion's own tests honest. |
 | B7 | **Rate limiting.** No change: it keys on `peer_addr`, which is per client either way. Document that one HTTP/2 connection can carry 100+ concurrent requests, so limits should be sized per request, not per connection. | `lib/security/rate_limit.march` | |
-| B8 | **`Bastion.Conn.protocol`** and a protocol field in the request log and telemetry. | `lib/http/conn.march`, `lib/observability/` | Operators need to see which protocol a request used. |
+| B8 | **`Bastion.Conn.http_version`** (over `HttpServer.http_version`, done; `protocol` is a March keyword) and a protocol field in the request log and telemetry. | `lib/http/conn.march`, `lib/observability/` | Operators need to see which protocol a request used. |
 | B9 | **Docs.** Deployment guide: turning HTTP/2 on, and that asset bundling matters less with multiplexing. | `docs/` | |
 
 **B1 in detail.** The middleware stores the request's pool and its checked-out
@@ -821,16 +822,16 @@ failing test first.
 | P1 | **Done.** `9c919ff29` decodes chunked request bodies and refuses ambiguous framing (`test/test_http1_rfc9112.ml`). Original text: **Chunked request bodies.** Only `Content-Length` frames a request in the compiled server, so a chunked body's bytes are parsed as the next pipelined request. That is a request desync, not only a missing feature. The fix must also settle the smuggling rules: a request with both `Transfer-Encoding` and `Content-Length`, or with two different `Content-Length`s, is refused with `400` and the connection closed. The interpreter's server already decodes chunked bodies. | Confirmed by reading: `runtime/march_http_parse_simd.c` | `baseline` and `limited-conn` (the load itself sends chunked POSTs), `8gbit` validation |
 | P2 | **Four listeners in one process.** Ports 8080 and 8081 work today with `tls` plus `plain_listener`. | "Listeners" in 2A | Phase B onwards (8082 and 8443); `tls_check` (9000) |
 | P3 | **Done.** `7ec0799dc` sizes the loops with `march_sched_usable_cpus()`. Original text: **Loop-thread count ignores CPU pinning.** `march_evloop_server_listen` uses `sysconf(_SC_NPROCESSORS_ONLN)`; the scheduler already uses `sched_getaffinity` (`runtime/march_scheduler.c`). With glibc that is 128 loop threads on Arena's 64 pinned CPUs. | Confirmed by reading | Performance on every profile; also wrong in any container with a CPU limit |
-| P4 | **A compression plug in the stdlib.** `Compress.accept_encoding` and `Compress.best_encoding` already negotiate; what's missing is the plug that applies the result to a response and sets `Content-Encoding` and `Vary`. | `stdlib/compress.march` | `json-comp`. Its score rewards smaller bodies quadratically, so brotli matters. |
-| P5 | **A static-file plug in the stdlib**, with content types, ETag and conditional GET, and `.br`/`.gz` sibling support. **Decision: move Bastion's `Static` down into the stdlib** and have Bastion wrap it, because `static-h2` is a scored HTTP/2 profile and an entry without it scores zero there. | No static handler in `stdlib/` | `static-h2`, `static-tls` |
+| P4 | **Done.** `HttpCompress.wrap` / `response` (`stdlib/http_compress.march`): zstd, brotli or gzip, `Vary`, a weak ETag on a compressed copy. Original text: **A compression plug in the stdlib.** `Compress.accept_encoding` and `Compress.best_encoding` already negotiate; what's missing is the plug that applies the result to a response and sets `Content-Encoding` and `Vary`. | `stdlib/compress.march` | `json-comp`. Its score rewards smaller bodies quadratically, so brotli matters. |
+| P5 | **Done** in the stdlib: `HttpStatic.serve` / `serve_with_prefix` / `serve_indexed` (`stdlib/http_static.march`), from Bastion's `Static`, with a stat-based ETag, `304` without reading the file, and `.br`/`.gz` siblings. Bastion wrapping it is B5. Original text: **A static-file plug in the stdlib**, with content types, ETag and conditional GET, and `.br`/`.gz` sibling support. **Decision: move Bastion's `Static` down into the stdlib** and have Bastion wrap it, because `static-h2` is a scored HTTP/2 profile and an entry without it scores zero there. | No static handler in `stdlib/` | `static-h2`, `static-tls` |
 | P6 | **Done.** Both listeners pass `MARCH_HTTP_LISTEN_BACKLOG` (65535; the kernel clamps it to `somaxconn`). Not yet measured on Linux. Original text: **Listen backlog is 1024.** Arena opens up to 64,000 connections at once and sets `somaxconn` to 65535. Pass the system maximum. | Confirmed by reading: `listen(fd, 1024)` in `march_http_evloop.c` | `limited-conn`, `async`, every profile's ramp-up |
 | P7 | **Covered** by Arena's validator passing on the `bastion-httparena` entry; a local test is still worth adding. Original text: **Request fragmentation.** Arena splits each of nine request shapes at every byte offset. | By reading, every partial prefix returns "incomplete"; not run | `baseline` validation. Add the same test locally. |
-| P8 | **Binary-safe bodies.** `8gbit` echoes random bytes. | By reading, bodies carry their length in and out of the C layer; not run through March code | `8gbit` |
-| P9 | **The `json` profile.** `POST /json?k=`: parse any JSON document, reverse and rotate every array, and serialize it again. Arena checks answers during the run and validates against JSONTestSuite (188 documents that must be rejected, 73 that must round-trip). Integers to ±(2⁵³−1), non-integers keep a fraction, 32 levels of nesting, 1 MiB bodies. | Not checked against `stdlib/json.march` | `json`. Run JSONTestSuite against `Json.parse` first. |
+| P8 | **Done.** 64 KiB of every byte value echoes back exactly through a March handler over HTTP/1.1, h2c and h2 (`test_http2` in `test/test_https_native.ml`). Original text: **Binary-safe bodies.** `8gbit` echoes random bytes. | By reading, bodies carry their length in and out of the C layer; not run through March code | `8gbit` |
+| P9 | **Done.** `Json.parse` rejects all 188 JSONTestSuite `n_` documents and round-trips all 75 in-contract `y_` ones through the reverse-and-rotate (`k=1` and a 9-digit `k`); `examples/http_arena.march` serves `POST /json?k=`, checked by `test/test_http_arena.sh` (1 MiB and 32-level bodies, keep-alive, 32 at once, a 4xx for malformed bodies). Original text: **The `json` profile.** `POST /json?k=`: parse any JSON document, reverse and rotate every array, and serialize it again. Arena checks answers during the run and validates against JSONTestSuite (188 documents that must be rejected, 73 that must round-trip). Integers to ±(2⁵³−1), non-integers keep a fraction, 32 levels of nesting, 1 MiB bodies. | Not checked against `stdlib/json.march` | `json`. Run JSONTestSuite against `Json.parse` first. |
 | P10 | **Idle CPU and per-connection memory.** `latency-1m` charges CPU per request, including busy-waiting. `connections-1m` holds a million connections in 96 GiB. | Not measured | Those profiles. They are scored, so skipping them costs composite points. |
 | P11 | **Done.** `d329a3396` answers a refused request with `400` and closes. Original text: **A malformed request never gets a `400`.** The pipeline parser treats a parse error like an incomplete request, so the connection waits for the header timeout. | Confirmed by reading: `march_http_parse_pipelined` in `runtime/march_http_parse_simd.c` | JSONTestSuite-style and smuggling tests; a plain conformance gap |
 | P12 | **Listeners are IPv4-only**, and Arena's generators connect to `localhost`. | By reading; behaviour when `localhost` resolves to `::1` first not tested | Possibly everything; check first on the benchmark machine |
-| P13 | **Profile-specific contracts:** `echo-ws` needs a 4xx for a non-upgrade `GET /ws` and the close code echoed; `async` (`GET /delay/{ms}`) holds 32,000 parked timers. | Not checked | `echo-ws`, `async` |
+| P13 | **Done.** A `GET /ws` without a handshake now gets a `400` from the compiled servers (it was closed with no answer; the interpreter already answered `400`); the echo and `Close(1000)` are the handler's, as in `examples/http_arena.march`; `sleep_ms` no longer ends up to 1 ms early, so `/delay/MS` never answers before MS ms; 1000 delays parked at once in CI, and 8000 locally. Original text: **Profile-specific contracts:** `echo-ws` needs a 4xx for a non-upgrade `GET /ws` and the close code echoed; `async` (`GET /delay/{ms}`) holds 32,000 parked timers. | Not checked | `echo-ws`, `async` |
 
 #### Profiles by phase
 
@@ -915,14 +916,14 @@ in parallel.
 | Step | March (2A and prerequisites) | Bastion (2B) | Arena (2C) |
 |---|---|---|---|
 | 1 | ~~P1, P11, P3~~ (done on main); P6 backlog; P7 fragmentation test; P12 checked on the benchmark machine | B1, now (it depends on nothing here) | Clone Arena, write the `march` entry for 8080 and 8081, find out what `validate.sh` rejects |
-| 2 | P9 JSONTestSuite; P13. ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); libFuzzer target still to add (no server change) | | Phase A validation green locally; Linux benchmark machine chosen |
+| 2 | ~~P9 JSONTestSuite; P13~~ (done: `examples/http_arena.march`, `test/test_http_arena.sh`). ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); ~~libFuzzer target~~ (done: `scripts/fuzz-h2.sh`) | | Phase A validation green locally; Linux benchmark machine chosen |
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
 | 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server) | B2 options | |
 | 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` / `protocols` for the main listener: done (builtin `http_server_set_main_protocols`) | | Phase A2 if P10 allows |
 | 6 | ~~Several jobs per connection; taking unrun requests back from a parked job~~ (done: claim flags per request, `h2_take_back`; a parked handler holds up only its stream) | B3 WebSocket test | |
 | 7 | ~~Flow control, the body budget, the output cap, the HTTP/2 timers~~ (done: the connection window is the body budget, credited back as each stream is answered; 4 MiB output cap on starting jobs; the engine's timers, `march_h2_conn_deadline`/`_tick`, behind the loop's `PH_H2` phase). The output cap is not configurable from March yet | | h2load numbers on the Linux machine; `perf` pass |
-| 8 | P4 compression plug; P5 static plug; P8 | B4; B5 | |
-| 9 | Hardening: every security limit, flood and smuggling tests, 100% h2spec. Coalesced writes and encode-side HPACK tuning as profiling directs | B6–B9 | |
+| 8 | ~~P4 compression plug; P5 static plug; P8~~ (done: `HttpCompress`, `HttpStatic`, and a binary echo over HTTP/1.1, h2c and h2) | B4; B5 | |
+| 9 | ~~Hardening: every security limit, flood and smuggling tests, 100% h2spec~~ (done 2026-12-21: `specs/progress/2026-12-21-http2-hardening.md`). Coalesced writes and encode-side HPACK tuning wait for a profile on the Linux benchmark machine | B6–B9 | |
 | 10 | **March release** with HTTP/2 behind the flag | **Bastion release** | **Submit Phase B** |
 | 11 | HTTP/2 on forgepm.org; the decode-side header cache if profiling asks for it | Bastion end-to-end suite over HTTP/2 | **Submit Phase C** (`bastion` entry) |
 | 12 | Client HTTP/2; default-on for TLS listeners | | Phase D flags |

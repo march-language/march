@@ -242,6 +242,13 @@ type ctx = {
      recursive call inside `Cons(x, f(t))`) must emit an ordinary call so the
      surrounding construction is not discarded.  Cleared by emit_expr around
      non-tail sub-expressions and restored afterwards. *)
+  mutable unwind_pad : (unit -> unit) option;
+      (** Set while emitting a call that can be jumped over by a kill or a
+          caught panic while this frame holds references: emits their releases
+          (see {!Unwind} and [emit]).  Always [None] unless MARCH_UNWIND. *)
+  mutable cur_block : string;
+      (** The label last opened, for a phi after a call that [emit] may have
+          split. *)
   mutable tco_in_tail   : bool;
   (* True while the expression being emitted is the function body's tail
      (its value goes straight to `ret`): a tail-position atom is loaded
@@ -448,6 +455,8 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   tco_loop_label = "";
   tco_param_info = [];
   tco_in_tail    = true;
+  unwind_pad = None;
+  cur_block = "entry";
   norm_ret_pos   = false;
   tco_stack_save = "";
   tco_dup_bound  = [];
@@ -476,6 +485,51 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   atom_names = Hashtbl.create 16;
 }
 
+(** The context one unit of a program is emitted through, over the facts of
+    [facts] (a ctx the program prepass filled and emitted nothing through,
+    [Llvm_prepass.prepass]).
+
+    The fact tables are SHARED with [facts], not copied: constructor info, the
+    kind table, top-level function signatures, externs, native-vector
+    parameters, the hot-reload name table and hashes.  A unit reads them and
+    must not write them.  Everything emission accumulates is fresh here: the
+    three text buffers, the name counters, the on-demand helper sets, string
+    and shape globals, the constructor descriptor, atom names, and the
+    per-function scratch tables.  [facts]' own preamble (the unboxed
+    aggregates' type declarations [make_ctx] wrote) is not carried over; the
+    program finaliser emits it once. *)
+let unit_ctx (facts : ctx) : ctx =
+  if Buffer.length facts.buf <> 0 || Buffer.length facts.extra_fns <> 0
+     || facts.ctr <> 0 || facts.blk <> 0 || facts.str_ctr <> 0 then
+    invalid_arg "Llvm_ctx.unit_ctx: the prepass context has emitted code";
+  { facts with
+    buf = Buffer.create 4096;
+    preamble = Buffer.create 1024;
+    call_tag_globals = Hashtbl.create 8;
+    ctr = 0; blk = 0; str_ctr = 0;
+    unwind_pad = None;
+    cur_block = "entry";
+    var_slot = Hashtbl.create 32;
+    local_names = Hashtbl.create 32;
+    emitted_wraps = Hashtbl.create 8;
+    static_clos = Hashtbl.create 16;
+    extra_fns = Buffer.create 1024;
+    emitted_eq_fns = Hashtbl.create 16;
+    emitted_dispatch_fns = Hashtbl.create 8;
+    unknown_decls = Hashtbl.create 8;
+    hr_so_slots = Hashtbl.create 16;
+    var_llvm_ty = Hashtbl.create 32;
+    reuse_orphan_boxes = Hashtbl.create 4;
+    let_alias = Hashtbl.create 16;
+    atom_table_defined = false;
+    rec_shape_globals = Hashtbl.create 16;
+    ctor_desc_globals = None;
+    ctor_desc_ids = Hashtbl.create 64;
+    ctor_desc_insts = Hashtbl.create 16;
+    ctor_desc_inst_rows = Buffer.create 256;
+    atom_names = Hashtbl.create 16;
+  }
+
 (* Shared with the inliner; single source of truth in Hot_reload. *)
 let module_of_name = Hot_reload.module_of_name
 
@@ -489,16 +543,72 @@ let fresh_block ctx pfx =
   ctx.blk <- ctx.blk + 1;
   Printf.sprintf "%s%d" pfx ctx.blk
 
-let emit ctx line =
+let emit_raw ctx line =
   Buffer.add_string ctx.buf "  ";
   Buffer.add_string ctx.buf line;
   Buffer.add_char   ctx.buf '\n'
 
+(* Callees that never park or panic, so a call to one needs no unwind edge. *)
+let never_unwinds sym =
+  List.exists (fun prefix -> String.starts_with ~prefix sym)
+    [ "llvm."; "march_incrc"; "march_decrc"; "march_free"; "march_alloc";
+      "march_clo_"; "march_string_lit"; "march_unbox_"; "march_make_float";
+      "march_tco_defer_"; "march_dispatch_"; "march_frame_"; "__drop" ]
+
+(* [Some (dst, rest)] when [line] is a call that can be jumped over: [dst] is
+   "%r = " or empty, [rest] what follows the word [call]. *)
+let unwinding_call line : (string * string) option =
+  let after i = String.sub line i (String.length line - i) in
+  let split =
+    if String.starts_with ~prefix:"call " line then Some ("", after 5)
+    else match String.index_opt line '=' with
+      | Some i when String.length line > i + 7 && String.sub line i 7 = "= call " ->
+        Some (String.sub line 0 (i + 2), after (i + 7))
+      | _ -> None in
+  match split with
+  | None -> None
+  | Some (_, rest) as r ->
+    (match String.index_opt rest '@', String.index_opt rest '(' with
+     | Some a, Some p when a < p
+         && never_unwinds (String.sub rest (a + 1) (p - a - 1)) -> None
+     | _ -> r)
+
+(** Emit one instruction.  Inside a call node with an unwind pad
+    ([ctx.unwind_pad], set by [Llvm_emit.emit_expr] from {!Unwind}'s table), a
+    call that can be jumped over becomes an [invoke]: the pad runs the
+    releases and resumes, and emission continues in a new block. *)
+let emit ctx line =
+  match ctx.unwind_pad with
+  | None -> emit_raw ctx line
+  | Some releases ->
+    match unwinding_call line with
+    | None -> emit_raw ctx line
+    | Some (dst, rest) ->
+      let cont = fresh_block ctx "uw_ok" and pad = fresh_block ctx "uw_pad" in
+      emit_raw ctx (Printf.sprintf "%sinvoke %s to label %%%s unwind label %%%s"
+                      dst rest cont pad);
+      let label l = Buffer.add_string ctx.buf l; Buffer.add_string ctx.buf ":\n" in
+      label pad;
+      let exc = fresh ctx "uwx" in
+      emit_raw ctx (Printf.sprintf "%s = landingpad { ptr, i32 } cleanup" exc);
+      ctx.unwind_pad <- None;
+      releases ();
+      emit_raw ctx (Printf.sprintf "resume { ptr, i32 } %s" exc);
+      label cont;
+      ctx.cur_block <- cont;
+      ctx.unwind_pad <- Some releases
+
 let emit_label ctx label =
+  ctx.cur_block <- label;
   Buffer.add_string ctx.buf label;
   Buffer.add_string ctx.buf ":\n"
 
 let emit_term ctx line = emit ctx line
+
+(** The define-line attribute a function whose body has pads needs. *)
+let personality_suffix (fn_names : string list) =
+  if List.exists Unwind.fn_has_pads fn_names
+  then " personality ptr @__gcc_personality_v0" else ""
 
 (** Sanitize a variable name for use as a bare LLVM identifier.
     Replaces any char not in [a-zA-Z0-9_.$] with '_'. *)
@@ -562,6 +672,16 @@ let atom_hash (name : string) : int64 =
        (Int64.logand h 0x7FFFFFFFFFFFFFFFL)   (* clear bit63 *)
        (Int64.shift_left bit62 63))           (* set bit63 := bit62 *)
     1L                                       (* set bit0: always odd *)
+
+(** The bits of nullary atom [name] as compiled code sees them after
+    [ptrtoint]: [atom_hash], or on wasm32, whose pointers hold 32 bits, its
+    low half, zero-extended.  Every compare against an atom's bits must use
+    this; comparing with the full hash never matched there.  Two atoms of one
+    program with the same low half are a compile error
+    ([Llvm_toplevel.check_wasm32_atoms]).  A payload-atom cell's name slot is
+    an i64 and keeps the full hash on every target. *)
+let atom_word ~(wasm32 : bool) (h : int64) : int64 =
+  if wasm32 then Int64.logand h 0xFFFFFFFFL else h
 
 (* ── Type mapping ─────────────────────────────────────────────────────── *)
 
@@ -665,7 +785,7 @@ let alloc_size n = 16 + n * 8
    compile-time constant -- the stamp costs no load, and folds into the
    adjacent tag store -- and (2) identical across compilation units: a REPL
    fragment, a hot-reload patch and the host binary all agree on what an
-   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_extras.c
+   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_ctor_desc.h
    is the same function; test_codegen pins a vector of each.  Negative so it
    can never collide with the pad word's positive users (record shape ids,
    closure flags, SIMD kinds).

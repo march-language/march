@@ -30,7 +30,7 @@ earlier versions, each with a silent case):
   user's `99.`), a `list.march` beside it leaves `use List.*` working, and
   `test/native/entry_module_named_list.march` does not replace `List` under `test/`. Whether a
   conventional legacy-named file should win is filed:
-  `specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
+  `specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
 - User-file candidates are tried for every dotted prefix first. Only when none has a file and
   the whole path is a stdlib module (`use Js.Dom`) is the import left to the stdlib, so a user
   `js.march` with `mod Js do mod Dom` and a user `Parser.Extra` nested in `my_parser.march`
@@ -47,7 +47,7 @@ compiled against their `.expected`.
 
 Not fixed here, filed: `specs/todos/2026-12-19-use-nested-stdlib-submodule-not-found.md`
 (`use Compress.Gzip`), `specs/todos/2026-12-19-glob-import-to-string-breaks-interpolation.md`,
-`specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
+`specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
 
 ---
 

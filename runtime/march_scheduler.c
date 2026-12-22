@@ -506,7 +506,11 @@ static void idle_cv_init(void) {
  * `busy` (seq_cst) and then reads g_sched_dozers (seq_cst), so one side
  * always sees the other. */
 #define SCHED_DOZE_AFTER   50              /* empty 1 ms waits in a row */
+/* test/test_scheduler_idle.c is built with a doze that never ends on its own,
+ * so a missing wake is a failure there, not a delay. */
+#ifndef SCHED_DOZE_MAX_NS
 #define SCHED_DOZE_MAX_NS  250000000L      /* 250 ms */
+#endif
 static _Atomic int g_sched_dozers = 0;
 static _Thread_local int tl_idle_streak = 0;
 static void pd_kick_if_dozing(void);   /* the preemption daemon's (below) */
@@ -5748,8 +5752,13 @@ static void timer_service(int64_t now_ms) {
 
 /* See the header.  park_self_until may return early (a stray wake, a
  * delivery to this proc), so loop on the clock. */
+/* At least `ms` milliseconds, like POSIX sleep: march_now_ms truncates, so
+ * a call made 0.9 ms into a millisecond would, with a deadline of now + ms,
+ * wake after ms - 0.9.  One more tick on the deadline means the wait never
+ * ends early (it can run up to 1 ms long instead).  HTTP Arena's `async`
+ * check (GET /delay/MS answered no sooner than MS ms) caught it. */
 void march_sleep_ms(int64_t ms) {
-    int64_t until = march_now_ms() + (ms > 0 ? ms : 0);
+    int64_t until = march_now_ms() + (ms > 0 ? ms + 1 : 0);
     while (march_now_ms() < until) {
         march_sched_cancel_point();
         march_sched_park_self_until(until);

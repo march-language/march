@@ -1,0 +1,11 @@
+-- The project's config.march declares `mod Config`, a standard library
+-- module's name: the project's module is used, and the warning names both files.
+-- DEP: app deps/stdlib_module_replaced_1/app none
+mod Main do
+  use Config
+  needs IO.Console
+
+  fn main() do
+    println(to_string(Config.port()))
+  end
+end

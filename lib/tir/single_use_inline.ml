@@ -383,7 +383,7 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
   { module_ with
     Tir.tm_fns =
       List.map
-        (fun fn ->
+        (fun fn -> Inline.with_host fn @@ fun () ->
           let bound =
             SSet.of_list
               (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)

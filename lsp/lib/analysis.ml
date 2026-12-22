@@ -2605,9 +2605,11 @@ let analyse ~filename ~src : t =
       | None      -> []
       | Some root -> Forge_config.project_lib_paths root
     in
+    let resolve_warnings = ref [] in
     let (resolve_errors, extra_decls, _user_files) =
       March_resolver.Resolver.resolve_imports
         ~extra_lib_paths:forge_lib_paths
+        ~on_warning:(fun d -> resolve_warnings := !resolve_warnings @ [ d ])
         ~source_file:filename
         desugared
     in
@@ -2672,8 +2674,7 @@ let analyse ~filename ~src : t =
        One whose span is in another file (a dependency's copy of a module)
        is anchored on this file's module name, with its own place as a
        note, or the user-file filter would hide it. *)
-    List.iter (fun e ->
-        let d = March_resolver.Resolver.diagnostic_of_error e in
+    List.iter (fun d ->
         let d =
           if d.Err.span.Ast.file = filename then d
           else
@@ -2685,7 +2686,8 @@ let analyse ~filename ~src : t =
                 :: d.Err.notes }
         in
         Err.report errors d)
-      resolve_errors;
+      (!resolve_warnings
+       @ List.map March_resolver.Resolver.diagnostic_of_error resolve_errors);
     (* Parity with the compiler's own prelude-collision check (bin/main.ml /
        lib/modules/prelude_collision.ml) — otherwise the editor shows no
        diagnostic at all for a top-level fn the compiler now hard-rejects.

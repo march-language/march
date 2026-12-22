@@ -218,6 +218,12 @@ if [ ${#missing[@]} -ne 0 ]; then
   exit 2
 fi
 
+unwind_files=()
+for b in handler_unwind kill_shapes kill_replies; do
+  unwind_files+=("$root/test/native/$b.march")
+  [ -f "$root/test/native/$b.march" ] || { echo "ERROR: test/native/$b.march is gone; update $0" >&2; exit 2; }
+done
+
 # ── Curated test/cap_conformance subset: caught panics under a frame ──────
 # A panic caught inside scoped functions is the one place the authority
 # slot's counts are adjusted by the runtime alone (march_cap_unwind): the
@@ -289,15 +295,18 @@ sweep() {
 # fixture's own script does, with MARCH_SANITIZE=1 for the base and every
 # patch. Its stdout must still match the plain test/dune rule's expected file.
 # specs/progress/2026-10-13-hcr-reclaimed-patch-unmaps-live-closure-code.md
-hcr_closure_pin_leg() {
-  local d="$root/test/hcr_closure_pin" o="$work/hcr_closure_pin"
-  if MARCH_SANITIZE=1 bash "$d/run.sh" "$bin" "$o" >"$work/hcr_closure_pin.log" 2>&1 \
-     && diff -q "$work/hcr_closure_pin.log" "$d/expected" >/dev/null \
-     && ! grep -qiE "AddressSanitizer|runtime error:|LeakSanitizer" "$work/hcr_closure_pin.log" "$o/run.err"; then
-    echo "  [hcr/hcr_closure_pin] CLEAN"; total_pass=$((total_pass+1))
+# test/hcr_kill_parked is the same kind of fixture: handlers killed while
+# parked in a patch's code, with cleanup pads in the base, the patch, both and
+# neither.
+hcr_leg() {
+  local n="$1" d="$root/test/$1" o="$work/$1"
+  if MARCH_SANITIZE=1 bash "$d/run.sh" "$bin" "$o" >"$work/$n.log" 2>&1 \
+     && diff -q "$work/$n.log" "$d/expected" >/dev/null \
+     && ! grep -qiE "AddressSanitizer|runtime error:|LeakSanitizer" "$work/$n.log" "$o/run.err"; then
+    echo "  [hcr/$n] CLEAN"; total_pass=$((total_pass+1))
   else
-    echo "  [hcr/hcr_closure_pin] SANITIZER FAIL"; sed 's/^/    /' "$work/hcr_closure_pin.log"
-    keep "$work/hcr_closure_pin.log" "$o"
+    echo "  [hcr/$n] SANITIZER FAIL"; sed 's/^/    /' "$work/$n.log"
+    keep "$work/$n.log" "$o"
     total_fail=$((total_fail+1))
   fi
   total_ran=$((total_ran+1))
@@ -315,7 +324,16 @@ else
   echo
   sweep cap 25 "${cap_files[@]}"
   echo
-  hcr_closure_pin_leg
+  # Handlers killed while parked, and caught panics: what the cleanup pads
+  # release (lib/tir/unwind.ml). A pad that releases a reference its frame no
+  # longer holds is a use-after-free that the plain runs can miss: the bundled
+  # allocator hid one. Both modes that emit pads; kill_replies kills 4000
+  # actors, hence the longer limit.
+  MARCH_UNWIND=stop sweep unwind-stop 120 "${unwind_files[@]}"
+  MARCH_UNWIND=all sweep unwind-all 120 "${unwind_files[@]}"
+  echo
+  hcr_leg hcr_closure_pin
+  hcr_leg hcr_kill_parked
 fi
 
 # ── Corpus 3: the two-node scenarios ──────────────────────────────────────

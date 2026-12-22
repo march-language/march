@@ -1107,6 +1107,19 @@ jobs:
           bash test/test_ws_frame_limits.sh
           WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
+      # HTTP Arena's json, echo-ws and async checks against
+      # examples/http_arena.march, in all four server modes: arrays reversed
+      # and rotated with every value kept, 1 MiB and 32-level bodies, a 4xx
+      # for malformed JSON and for a GET /ws without a handshake, the
+      # WebSocket echo and Close(1000), and /delay never answering early,
+      # with 1000 delays parked at once.
+      - name: HTTP Arena endpoints (test/test_http_arena.sh)
+        timeout-minutes: 10
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          bash test/test_http_arena.sh
+
       # ChannelSocket.plug_for on a compiled server: no client frame (a
       # heartbeat, a join, an event or a disconnect after a join) takes the
       # server down, and each gets its reply. Fixed port 9898.
@@ -2053,6 +2066,7 @@ jobs:
   # the gate reads the PR's file list (on a push to main, the pushed range)
   # and the h2spec job runs only if it touched the HTTP server, HTTP/2, TLS,
   # the h2spec server program or the script.  A manual run always runs it.
+  # The same job attacks a server with the HTTP/2 floods (test/test_h2_floods.sh).
   h2spec-gate:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
@@ -2078,7 +2092,7 @@ jobs:
               echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           changed=$(printf '%s\n' "$files" \
-            | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|scripts/h2spec\.sh)' || true)
+            | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|test/(test_)?h2_floods|scripts/h2spec\.sh)' || true)
           if [ -n "$changed" ]; then
             echo "HTTP files changed:"; echo "$changed"
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -2110,6 +2124,10 @@ jobs:
         env:
           H2SPEC_OUT: ${{ runner.temp }}/h2spec
         run: scripts/h2spec.sh
+
+      - name: HTTP/2 floods (test/test_h2_floods.sh)
+        timeout-minutes: 5
+        run: bash test/test_h2_floods.sh
 
       - uses: actions/upload-artifact@v7
         if: failure()

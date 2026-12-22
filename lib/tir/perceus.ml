@@ -872,6 +872,14 @@ let insert_dead_apply_param_drops (env : env) (borrowed : StringSet.t)
     env — it only sees the returned [fn_def]. *)
 let insert_rc ~(module_env : env) ?(repl = false) ?(borrowed = StringSet.empty)
     (fn : Tir.fn_def) : Tir.fn_def =
+  (* Every [$rc_] name is minted below, inside this one function's RC
+     insertion, so this is the whole of the per-function numbering: with
+     [Tir_names.fn_local_counters] on the counter starts at 0 here and a
+     function's [$rc_] names depend on that function alone.  Off, this is a
+     plain call and the numbering runs on over the module as before.  A clone
+     ([f$own…]) is its own function with its own scope; the inliner renames
+     every binder it copies, so two functions' [$rc_1] never share a body. *)
+  Tir_names.fn_counter_scope _rc_fresh_ctr @@ fun () ->
   (* Rename ELet/ECase-bound variables that shadow borrowed parameters before
      RC insertion.  See [rename_borrowed_shadows] for the full rationale. *)
   let body_renamed = rename_borrowed_shadows borrowed fn.Tir.fn_body in

@@ -1,0 +1,7 @@
+mod Entry do
+  fn main() do
+    let _ = Left.size()
+    let _ = Right.wrong()
+    ()
+  end
+end

@@ -3515,6 +3515,93 @@ let test_escape_through_retaining_callee_not_promoted () =
     "a callee that stores the pointer blocks promotion"
     false (has_stack_alloc body)
 
+let test_escape_through_reading_builtin_promoted () =
+  (* The March callee hands the value on to a builtin that only reads it
+     ([Escape.never_kept_args]). *)
+  let src call = Printf.sprintf {|mod Test do
+    type Big = Big(Int, Int, Int, Int, Int)
+    pfn shown(b : Big) : String do to_string(b) end
+    pfn same(b : Big, c : Big) : Bool do b == c end
+    fn use_it(i : Int) : Int do
+      let j = i + 1
+      let v = Big(i, j, j, j, j)
+      %s
+    end
+  end|} call in
+  let promoted call = has_stack_alloc (escape_use_it (src call)) in
+  Alcotest.(check bool) "to_string in a callee" true
+    (promoted "string_length(shown(v))");
+  Alcotest.(check bool) "== in a callee" true
+    (promoted "if same(v, v) do 1 else 0 end");
+  Alcotest.(check bool) "a builtin called directly still blocks promotion" false
+    (promoted "string_length(to_string(v))")
+
+let test_escape_never_kept_table () =
+  let open March_tir in
+  let big = Tir.TCon ("Big", []) in
+  (* An owned position transfers the reference, which the C side then
+     releases: never right for a stack cell. *)
+  List.iter (fun (f, positions) ->
+      List.iteri (fun i kept_out ->
+          if kept_out then
+            Alcotest.(check bool)
+              (Printf.sprintf "%s argument %d is borrowed too" f i) true
+              (Borrow.is_borrowed Borrow.empty f i)) positions)
+    Escape.never_kept_args;
+  (* Borrowed, but the C side takes its own reference and keeps the pointer. *)
+  List.iter (fun (f, i) ->
+      Alcotest.(check bool) (f ^ " keeps its argument") false
+        (Escape.never_kept f i big))
+    [ ("vault_set", 2); ("vault_set_ttl", 2); ("vault_put_new", 2);
+      ("vault_push_capped", 2); ("vault_ns_set", 2); ("actor_register", 0);
+      ("actor_register", 1); ("monitor", 1); ("ws_send", 2); ("send", 0) ];
+  (* Emitted as the identity on a String-typed argument: the pointer comes
+     back as the result. *)
+  Alcotest.(check bool) "to_string of a String returns its argument" false
+    (Escape.never_kept "to_string" 0 Tir.TString);
+  Alcotest.(check bool) "to_string of a constructor does not" true
+    (Escape.never_kept "to_string" 0 big);
+  Alcotest.(check bool) "an index past the entry is not cleared" false
+    (Escape.never_kept "to_string" 1 big)
+
+let test_escape_past_arity_not_promoted () =
+  (* `outer` hands its parameter to `reader` at an index past [reader]'s
+     parameters.  Calls are saturated, so no source program does this; the
+     retention table must still not clear an argument it knows nothing about.
+     Hand-built TIR, with the saturated call as the control. *)
+  let open March_tir.Tir in
+  let big = TCon ("Big", []) in
+  let var name ty = { v_name = name; v_ty = ty; v_lin = Unr } in
+  let int n = ALit (March_ast.Ast.LitInt n) in
+  let fn name params body =
+    { fn_name = name; fn_params = params; fn_ret_ty = TInt; fn_body = body;
+      fn_kind = FnNormal } in
+  let promoted ~extra =
+    let p = var "p" big in
+    let args = if extra then [ int 0; AVar p ] else [ AVar p ] in
+    let v = var "v" big in
+    let call f args = EApp (var f (TFn ([], TInt)), args) in
+    let m =
+      { tm_name = "t"; tm_externs = []; tm_exports = []; tm_tests = []; tm_io_fns = [];
+        tm_types = [ TDVariant ("Big", [ ("Big", [ TInt; TString ]) ]) ];
+        tm_fns =
+          [ fn "reader" [ var "x" big ] (EAtom (int 0));
+            fn "outer" [ p ] (call "reader" args);
+            fn "use_it" []
+              (ELet (v, EAlloc (TCon ("Big.Big", []),
+                                [ int 1; ALit (March_ast.Ast.LitString "s") ]),
+                     call "outer" [ AVar v ])) ] } in
+    let k_table =
+      March_tir.Kind.build ~externs:[]
+        ~collision_set:(March_tir.Collision_set.compute m.tm_types) m.tm_types in
+    let m = March_tir.Escape.escape_analysis ~k_table m in
+    has_stack_alloc
+      (List.find (fun f -> f.fn_name = "use_it") m.tm_fns).fn_body in
+  Alcotest.(check bool) "control: a saturated reading call promotes" true
+    (promoted ~extra:false);
+  Alcotest.(check bool) "an argument past the callee's arity blocks promotion" false
+    (promoted ~extra:true)
+
 let test_escape_through_extern_not_promoted () =
   (* Restriction 2: a C extern's borrow entry is a DECLARATION about code this
      pass cannot read, and a stack cell's header says rc = 0. *)
@@ -5862,6 +5949,62 @@ let test_march_test_stdlib_test_keeps_stdlib_doctests () =
   if code <> 0 || not (Test_helpers.contains "doctest List.singleton (1)" text) then
     Alcotest.failf "a stdlib test file must still run the stdlib's doctests (exit %d):\n%s" code text
 
+(* A doctest of a function from another file resolves names in that file's
+   scope, never through the test file's helpers: a `pfn show` in
+   test/stdlib/test_datetime.march replaced the prelude's `show` in
+   `doctest Scope.build`.  The test file's own doctests still see the helper
+   and the file's impls, after the library ones ran in their own env.
+   specs/progress/2026-12-19-doctests-see-test-module-helpers.md *)
+let test_march_test_doctest_scope () =
+  let dir = Filename.temp_dir "march_test_doctest_scope" "" in
+  let write name text =
+    Out_channel.with_open_bin (Filename.concat dir name) (fun oc -> output_string oc text) in
+  write "dt_lib.march"
+    {|mod DtLib do
+  doc """
+  Shown with the prelude's show.
+
+      march> show(DtLib.twice(2))
+      "4"
+  """
+  fn twice(n : Int) : Int do n * 2 end
+end
+|};
+  write "test_scope.march"
+    {|mod TScope do
+  import DtLib
+  type Mine = Mine(Int)
+  impl Show(Mine) do
+    fn show(_m) do "mine" end
+  end
+  pfn show(_x) : String do "helper" end
+  doc """
+  The file's own doctest sees its helper and its impl.
+
+      march> own(1) ++ to_string(Mine(3))
+      "helpermine"
+  """
+  fn own(x : Int) : String do show(x) end
+  describe "t" do
+    test "one" do
+      assert (twice(2) == 4)
+    end
+  end
+end
+|};
+  let out = Filename.concat dir "out.txt" in
+  let code =
+    Test_helpers.Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s test --verbose test_scope.march > %s 2>&1"
+         (Filename.quote dir) (Filename.quote dir) (Filename.quote (Test_helpers.find_main_exe ()))
+         (Filename.quote out))
+  in
+  let text = In_channel.with_open_bin out In_channel.input_all in
+  if code <> 0
+  || not (Test_helpers.contains "doctest DtLib.twice (1)" text)
+  || not (Test_helpers.contains "doctest own (1)" text) then
+    Alcotest.failf "the library's and the file's own doctest must both pass (exit %d):\n%s" code text
+
 (* ocap: a doctest runs under the authority its module declares (its
    `needs` line), narrowed by its function's `needs` clause, not under the
    full authority.  Every doctest in the fixture expects a refusal (a read
@@ -6305,6 +6448,7 @@ let eval_suites =
           Alcotest.test_case "fresh runtime per test file" `Quick test_march_test_fresh_runtime_per_file;
           Alcotest.test_case "project test file skips stdlib doctests" `Quick test_march_test_skips_stdlib_doctests;
           Alcotest.test_case "stdlib test file keeps stdlib doctests" `Quick test_march_test_stdlib_test_keeps_stdlib_doctests;
+          Alcotest.test_case "a doctest does not see the test file's helpers" `Quick test_march_test_doctest_scope;
           Alcotest.test_case "doctests run under their module's needs" `Quick test_doctests_run_under_module_needs;
           Alcotest.test_case "default method of an impl in another file" `Quick test_default_method_across_files ] );
       ( "env_lookup", [
@@ -6675,6 +6819,9 @@ let eval_suites =
           Alcotest.test_case "match field read promoted"     `Quick test_escape_match_field_promoted;
           Alcotest.test_case "promoted through a reading callee" `Quick test_escape_through_reading_callee_promoted;
           Alcotest.test_case "retaining callee blocks promotion" `Quick test_escape_through_retaining_callee_not_promoted;
+          Alcotest.test_case "promoted through a reading builtin" `Quick test_escape_through_reading_builtin_promoted;
+          Alcotest.test_case "never-kept builtin table"          `Quick test_escape_never_kept_table;
+          Alcotest.test_case "argument past the callee's arity blocks promotion" `Quick test_escape_past_arity_not_promoted;
           Alcotest.test_case "extern callee blocks promotion"    `Quick test_escape_through_extern_not_promoted;
           Alcotest.test_case "closure through its apply fn blocked" `Quick test_escape_closure_through_call_not_promoted;
           Alcotest.test_case "decrc eliminated on promote"   `Quick test_escape_decrc_eliminated_after_promotion;

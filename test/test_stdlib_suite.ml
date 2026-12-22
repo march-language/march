@@ -8520,7 +8520,7 @@ let test_uri_parse_host () =
     end
   end|} in
   Alcotest.(check string) "host" "example.com"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_parse_path () =
   let env = eval_with_uri {|mod Test do
@@ -8540,7 +8540,7 @@ let test_uri_parse_query () =
     end
   end|} in
   Alcotest.(check string) "raw query" "q=foo&page=2"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_parse_fragment () =
   let env = eval_with_uri {|mod Test do
@@ -8550,7 +8550,7 @@ let test_uri_parse_fragment () =
     end
   end|} in
   Alcotest.(check string) "fragment" "section-1"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_to_string () =
   let env = eval_with_uri {|mod Test do
@@ -10956,6 +10956,124 @@ let test_compiled_file_open_err_is_real_fileerror () =
     Alcotest.(check string)
       "compiled output matches the interpreter's FileError rendering"
       interp_out compiled_out
+
+(* Regression (todo 2026-12-20-same-short-name-types-unified): a user type
+   named like a stdlib type the C runtime builds (File.FileError,
+   Csv.CsvError) made the stdlib type "colliding", which renumbered its
+   constructors into the global collision range (0x02000000..).  The runtime
+   still builds NotFound with tag 0, so the compiled match compared the
+   renumbered tag with 0 and crashed (SIGSEGV).  Runtime-built stdlib types
+   now keep their declaration-index tags
+   ([Collision_set.runtime_built_types]); the user's types still take
+   collision-range tags, and the two stay apart. *)
+let test_compiled_runtime_built_type_keeps_tags_beside_same_short_name () =
+  let main_exe = find_main_exe () in
+  let tmp = Filename.temp_file "march_pinnedtags" "" in
+  Sys.remove tmp; Unix.mkdir tmp 0o755;
+  let src = Filename.concat tmp "pinnedtags.march" in
+  let missing = "/nonexistent/march_pinnedtags_test_xyz/missing.csv" in
+  let oc = open_out src in
+  output_string oc (Printf.sprintf
+    "mod Main do\n\
+    \  needs IO.Console\n\
+    \  needs IO.FileRead\n\
+    \  mod Mine do\n\
+    \    type FileError = Boom | Bang(Int)\n\
+    \    type CsvError = Odd | Even(Int)\n\
+    \  end\n\
+    \  fn file_msg(r : Result(String, File.FileError)) : String do\n\
+    \    match r do\n\
+    \      Ok(_) -> \"ok\"\n\
+    \      Err(File.NotFound(_)) -> \"notfound\"\n\
+    \      Err(File.Permission(_)) -> \"permission\"\n\
+    \      Err(_) -> \"other\"\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() needs IO.Console, IO.FileRead do\n\
+    \    let mine = match Mine.Bang(3) do\n\
+    \      Mine.Boom -> \"boom\"\n\
+    \      Mine.Bang(n) -> \"bang \" ++ int_to_string(n)\n\
+    \    end\n\
+    \    println(mine)\n\
+    \    let csv_mine = match Mine.Even(4) do\n\
+    \      Mine.Odd -> \"odd\"\n\
+    \      Mine.Even(n) -> \"even \" ++ int_to_string(n)\n\
+    \    end\n\
+    \    println(csv_mine)\n\
+    \    match File.read(\"%s\") do\n\
+    \      Ok(r) -> println(file_msg(r))\n\
+    \      Err(_) -> println(\"caperr\")\n\
+    \    end\n\
+    \    match Csv.read_all(\"%s\", \",\", :simple) do\n\
+    \      Ok(Ok(_)) -> println(\"rows\")\n\
+    \      Ok(Err(Csv.FileError(_))) -> println(\"csv fileerror\")\n\
+    \      Ok(Err(Csv.CsvParseError(_))) -> println(\"csv parse\")\n\
+    \      Err(_) -> println(\"caperr\")\n\
+    \    end\n\
+    \  end\n\
+     end\n" missing missing);
+  close_out oc;
+  let expected = "bang 3\neven 4\nnotfound\ncsv fileerror" in
+  let (interp_rc, interp_out) =
+    run_capture_rc (Printf.sprintf "%s %s" (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check int) "interpreter exits 0" 0 interp_rc;
+  Alcotest.(check string) "interpreter output" expected interp_out;
+  let bin = Filename.concat tmp "pinnedtagsbin" in
+  match compile_march_or_skip ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    let (run_rc, compiled_out) = run_capture_rc (Filename.quote bin) in
+    Alcotest.(check int) "compiled exits 0 (no SIGSEGV on a runtime-built cell)" 0 run_rc;
+    Alcotest.(check string) "compiled output matches the interpreter" expected compiled_out
+
+(* Regression (todo 2026-12-21-user-csvrow-breaks-csv-layout): a user type
+   named like `Csv.CsvRow` forced the stdlib type Boxed while the runtime
+   builds it in its declared niche layout, so a compiled Csv reader crashed
+   (SIGSEGV on the raw NULL of `CsvEof`).  The stdlib type now has its own TIR
+   name and never collides ([Collision_set.declared_layout_types]).  The
+   program is test/native/user_csvrow_beside_csv.march, which test/dune also
+   runs against its golden. *)
+let test_compiled_csv_layout_beside_user_csvrow () =
+  let main_exe = find_main_exe () in
+  let tmp = Filename.temp_file "march_usercsvrow" "" in
+  Sys.remove tmp; Unix.mkdir tmp 0o755;
+  let csv = Filename.concat tmp "rows.csv" in
+  let oc = open_out csv in output_string oc "a,b\n1,2\n"; close_out oc;
+  let src = Filename.concat tmp "usercsvrow.march" in
+  let oc = open_out src in
+  output_string oc (Printf.sprintf
+    "mod Main do\n\
+    \  needs IO.Console\n\
+    \  needs IO.FileRead\n\
+    \  type CsvRow = Mine(Int) | Other\n\
+    \  fn name(r : CsvRow) : String do\n\
+    \    match r do\n\
+    \      Mine(n) -> \"mine ${n}\"\n\
+    \      Other -> \"other\"\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() needs IO.Console, IO.FileRead do\n\
+    \    match Csv.read_all(\"%s\", \",\", :rfc4180) do\n\
+    \      Ok(Ok(rows)) -> println(to_string(rows))\n\
+    \      Ok(Err(_)) -> println(\"csv error\")\n\
+    \      Err(_) -> println(\"cap error\")\n\
+    \    end\n\
+    \    println(name(Mine(3)) ++ \" \" ++ name(Other))\n\
+    \  end\n\
+     end\n" csv);
+  close_out oc;
+  let expected = "[[\"a\", \"b\"], [\"1\", \"2\"]]\nmine 3 other" in
+  let (interp_rc, interp_out) =
+    run_capture_rc (Printf.sprintf "%s %s" (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check int) "interpreter exits 0" 0 interp_rc;
+  Alcotest.(check string) "interpreter output" expected interp_out;
+  let bin = Filename.concat tmp "usercsvrowbin" in
+  match compile_march_or_skip ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    let (run_rc, compiled_out) = run_capture_rc (Filename.quote bin) in
+    Alcotest.(check int) "compiled exits 0" 0 run_rc;
+    Alcotest.(check string) "compiled output matches the interpreter" expected compiled_out
 
 (* Regression (todo 2026-11-11-csv-open-error-shape-compiled): march_csv_open's
    Err path returned mk_err_errno(), i.e. Err(<bare strerror string>), while
@@ -16046,6 +16164,10 @@ let stdlib_suites =
           test_compiled_dual_position_owned_borrowed;
         Alcotest.test_case "file_open on missing path: Err carries a real FileError NotFound ctor cell (compiled)" `Slow
           test_compiled_file_open_err_is_real_fileerror;
+        Alcotest.test_case "runtime-built FileError/CsvError keep their tags beside a same-short-name user type (compiled)" `Slow
+          test_compiled_runtime_built_type_keeps_tags_beside_same_short_name;
+        Alcotest.test_case "Csv readers work beside a user type CsvRow (compiled)" `Slow
+          test_compiled_csv_layout_beside_user_csvrow;
         Alcotest.test_case "Csv open on missing path: Err(FileError(path: reason)), parity (compiled)" `Slow
           test_compiled_csv_open_err_is_fileerror;
         Alcotest.test_case "file_*/dir_* Err payloads are real FileError cells with the right tag, parity (compiled)" `Slow

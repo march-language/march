@@ -192,6 +192,57 @@ let defined_locally (short : string) : bool =
   | names :: _ -> List.mem short names
   | [] -> false
 
+(** Members a glob import does not bring in, as the typechecker decides it
+    ([import_blocked], and a private member is never exported): bare name ->
+    the module path it is declared under, its value, and, for an
+    `@[stdlib_internal]` one, where it is declared.  A module's private fns are in its
+    exported bindings too, since desugar qualifies a sibling call, so
+    `use A.*` followed by `use B.*` bound [B]'s private [f] over [A]'s public
+    one.  Compared by value as well as by path: two modules may share a path
+    relative to where the `use` stands.
+    specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
+let unimportable : (string, string * value * [ `Private | `Internal of span ]) Hashtbl.t =
+  Hashtbl.create 64
+
+(** Whether an import written at [at] may not name an `@[stdlib_internal]` fn
+    declared at [def].  Installed by the driver from the typechecker's rule,
+    which this library cannot name. *)
+let internal_import_blocked : (def:span -> at:span -> bool) ref =
+  ref (fun ~def:_ ~at:_ -> false)
+
+(** [note_unimportable path decls env]: record the ones [decls], the module at
+    [path] (with its trailing dot), declares. *)
+let note_unimportable (path : string) (decls : decl list) env : unit =
+  let note (n : name) why =
+    match List.assoc_opt n.txt env with
+    | Some v ->
+      let q = path ^ n.txt in
+      (* A module evaluated again (the REPL) replaces its entry. *)
+      let others = List.filter (fun (q', _, _) -> q' <> q) (Hashtbl.find_all unimportable n.txt) in
+      while Hashtbl.mem unimportable n.txt do Hashtbl.remove unimportable n.txt done;
+      List.iter (Hashtbl.add unimportable n.txt) ((q, v, why) :: others)
+    | None -> ()
+  in
+  List.iter (function
+      | DFn (d, _) when d.fn_vis = Private -> note d.fn_name `Private
+      | DFn (d, _) when List.mem "stdlib_internal" d.fn_attrs ->
+        note d.fn_name (`Internal d.fn_name.span)
+      | DLet (Private, { bind_pat = PatVar n; _ }, _) -> note n `Private
+      | _ -> ()) decls
+
+(** Whether a bulk import written at [sp] brings in [v], bound as [key]. *)
+let importable (sp : span) (key : string) (v : value) : bool =
+  let base = match String.rindex_opt key '.' with
+    | Some i -> String.sub key (i + 1) (String.length key - i - 1)
+    | None -> key in
+  not (List.exists (fun (q, v', why) ->
+      v' == v
+      && (String.equal q key || String.ends_with ~suffix:("." ^ key) q)
+      && (match why with
+          | `Private -> true
+          | `Internal def -> !internal_import_blocked ~def ~at:sp))
+      (Hashtbl.find_all unimportable base))
+
 (** Same-short-name type collision set — the interpreter's counterpart to
     [Collision_set] in lib/tir (native/TIR backend, Task 0 of
     specs/plans/2026-07-20-fqn-impl-dispatch-identity.md). The interpreter
@@ -269,7 +320,9 @@ let entry_shadow_identity (short : string) (file : string) : string option =
     a textbook "double collision" by this table's naive definition — but
     this is a DELIBERATE structural-interop pattern (file.march's own
     comment: redeclaring the shape "avoids dependency" on seq.march), and
-    `File.with_lines`'s callback constructs a `File.Seq` value that the
+    (History: file.march no longer declares its own Seq, it builds a
+    `Seq.Seq`; the ptype rule below still covers the same pattern in user
+    code.) `File.with_lines`'s callback constructed a `File.Seq` value that the
     CALLER then feeds through `Seq.map`/`Seq.to_list` (a DIFFERENT
     module's functions) on purpose — qualifying either side's tag broke
     this cross-module hand-off (`Seq.map`'s own `Seq(...)` pattern no
@@ -4601,6 +4654,7 @@ let rec eval_decl (env : env) (d : decl) : env =
            | Some (_, r) -> r := mod_env
            | None -> ())
         | _ -> ()) decls;
+    note_unimportable (current_doc_prefix ()) decls mod_env;
     module_stack := List.tl !module_stack;
     (* Collect names actually defined by this module's declarations
        (DFn, DLet top bindings, nested DMod names).  We only expose
@@ -4977,7 +5031,8 @@ let rec eval_decl (env : env) (d : decl) : env =
        let additions = List.filter_map (fun (k, v) ->
            if String.length k > plen && String.sub k 0 plen = prefix then
              let short = String.sub k plen (String.length k - plen) in
-             if defined_locally short then None else Some (short, v)
+             if defined_locally short || not (importable sp k v) then None
+             else Some (short, v)
            else None) env in
        additions @ env
      | UseNames names ->
@@ -4991,7 +5046,8 @@ let rec eval_decl (env : env) (d : decl) : env =
        let additions = List.filter_map (fun (k, v) ->
            if String.length k > plen && String.sub k 0 plen = prefix then
              let short = String.sub k plen (String.length k - plen) in
-             if List.mem short excl_set || defined_locally short then None
+             if List.mem short excl_set || defined_locally short
+                || not (importable sp k v) then None
              else Some (short, v)
            else None) env in
        additions @ env)
@@ -5017,6 +5073,21 @@ let rec eval_decl (env : env) (d : decl) : env =
     List.iter (fun (k, v) -> Hashtbl.replace module_registry k v) reg_additions;
     (env_additions @ reg_additions) @ env
 
+(** The source file of a top-level declaration, [None] for one with no real
+    file (a stdlib [DMod]'s dummy span, a string-parsed fixture's [""]). *)
+let top_level_decl_file (d : decl) : string option =
+  let decl_span = function
+    | DFn (_, sp) | DLet (_, _, sp) | DType (_, _, _, _, sp) | DActor (_, _, _, sp)
+    | DProtocol (_, _, sp) | DMod (_, _, _, sp) | DSig (_, _, sp)
+    | DInterface (_, sp) | DImpl (_, sp) | DExtern (_, sp) | DUse (_, sp)
+    | DAlias (_, sp) | DNeeds (_, sp) | DProofCap (_, _, sp) | DOpts (_, sp)
+    | DAlwaysLinearType (_, _, _, _, _, sp) | DTransitions (_, _, sp) | DApp (_, sp)
+    | DDeriving (_, _, sp) | DSatisfy (_, _, sp) | DTest (_, sp)
+    | DDescribe (_, _, sp) | DSetup (_, sp) | DSetupAll (_, sp) -> sp
+  in
+  let f = (decl_span d).file in
+  if f = "" || f = March_ast.Ast.dummy_span.file then None else Some f
+
 (** Split a top-level declaration list into maximal runs of consecutive
     declarations from the same source file.
 
@@ -5034,19 +5105,7 @@ let rec eval_decl (env : env) (d : decl) : env =
     string-parsed fixture's [""]) joins the current run, so a single-file
     module is exactly one run and behaves as before. *)
 let top_level_file_runs (decls : decl list) : decl list list =
-  let decl_span = function
-    | DFn (_, sp) | DLet (_, _, sp) | DType (_, _, _, _, sp) | DActor (_, _, _, sp)
-    | DProtocol (_, _, sp) | DMod (_, _, _, sp) | DSig (_, _, sp)
-    | DInterface (_, sp) | DImpl (_, sp) | DExtern (_, sp) | DUse (_, sp)
-    | DAlias (_, sp) | DNeeds (_, sp) | DProofCap (_, _, sp) | DOpts (_, sp)
-    | DAlwaysLinearType (_, _, _, _, _, sp) | DTransitions (_, _, sp) | DApp (_, sp)
-    | DDeriving (_, _, sp) | DSatisfy (_, _, sp) | DTest (_, sp)
-    | DDescribe (_, _, sp) | DSetup (_, sp) | DSetupAll (_, sp) -> sp
-  in
-  let file_of d =
-    let f = (decl_span d).file in
-    if f = "" || f = March_ast.Ast.dummy_span.file then None else Some f
-  in
+  let file_of = top_level_decl_file in
   let flush cur runs = if cur = [] then runs else List.rev cur :: runs in
   let rec go cur cur_file runs = function
     | [] -> List.rev (flush cur runs)
@@ -5764,9 +5823,8 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
     ?(keep_file : string -> bool = fun _ -> true)
     ~(parse_expr : string -> expr)
     (m : module_) : int * int * (string * string) list =
-  (* Build the module environment.  Doctests belong to every documented
-     function in the merged module whose source file [keep_file] accepts, not
-     only to the test file.  The driver passes a [keep_file] that drops the
+  (* Doctests belong to every documented function in the merged module whose
+     source file [keep_file] accepts, not only to the test file.  The driver passes a [keep_file] that drops the
      stdlib's functions for a project's test file: a project's test run is
      about the project, and a stdlib doctest evaluated beside a test file's
      own `fn identity(a, b, c)` fails for no fault of either.  One launch, as the REPL's: the full authority, narrowed by
@@ -5774,22 +5832,32 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
      test file's own authority, which [run_tests] set in this process.  Each
      function's doctests then run under the authority its own module
      declares (below), not under that launch. *)
-  let env = eval_module_env ~launch:("IO", false) m in
-  (* The env a NESTED module's doctests run in (the stdlib's, a library's):
-     the same module evaluated without the entry module's top-level
-     `import`/`alias` lines.  An `import Json` at the top of a test file adds
-     bare `to_string`, `parse`, ... ahead of the prelude's; a Simd doctest
-     calling `to_string` then reached `Json.to_string` and overflowed the
-     stack.  A doctest documents its own module, so the test file's imports
-     must not change what its names mean.  Built only when there is such a
-     line; the entry module's own doctests keep [env]. *)
+  let eval_env decls = eval_module_env ~launch:("IO", false) { m with mod_decls = decls } in
+  let entry_file = m.mod_name.span.file in
+  let is_entry_file f = f = entry_file in
+  (* A doctest documents its own module, so its names mean what they mean
+     there.  Three envs:
+     - [`Entry]: the test file's own top-level functions see the whole module.
+     - [`Entry_nested]: a module nested in the test file does not see the
+       file's top-level `import`/`alias` lines.  An `import Json` adds bare
+       `to_string`, `parse`, ... ahead of the prelude's; a Simd doctest
+       calling `to_string` then reached `Json.to_string` and overflowed the
+       stack.
+     - [`Library]: a function from another file (the prelude, a stdlib or
+       project module) sees none of the test file's declarations: a test
+       helper `pfn show` replaced the prelude's `show` in the stdlib's
+       doctests. *)
   let is_top_use = function DUse _ | DAlias _ -> true | _ -> false in
-  let nested_env =
-    if List.exists is_top_use m.mod_decls then
-      lazy (eval_module_env ~launch:("IO", false)
-              { m with mod_decls = List.filter (fun d -> not (is_top_use d)) m.mod_decls })
-    else lazy env
-  in
+  let library_decls =
+    List.filter (fun d ->
+        match top_level_decl_file d, d with
+        | Some f, _ -> not (is_entry_file f)
+        | None, DMod (name, _, _, _) -> not (is_entry_file name.span.file)
+        | None, _ -> true) m.mod_decls in
+  let eval_scope = function
+    | `Entry -> eval_env m.mod_decls
+    | `Entry_nested -> eval_env (List.filter (fun d -> not (is_top_use d)) m.mod_decls)
+    | `Library -> eval_env library_decls in
   (* The layers a doctest of a function runs inside: its module's `needs`
      line, a [ByModNeeds] layer (a module with no `needs` line requests
      nothing), then the function's own `needs` clause, the frame a call of
@@ -5798,11 +5866,10 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
      static check that enforces those on the module's code never sees a
      doctest.  [None] with no [Authority] loaded (no stdlib), which has
      nothing to enforce with. *)
-  let frame_layer = List.assoc_opt "Authority.frame_layer" env in
   let mod_layers : (string, value) Hashtbl.t = Hashtbl.create 16 in
-  let layers_of mod_name mod_needs qname (def : fn_def) : unit -> value list =
-    fun () ->
-      match frame_layer with
+  let layers_of mod_name mod_needs qname (def : fn_def) : env -> value list =
+    fun env ->
+      match List.assoc_opt "Authority.frame_layer" env with
       | None -> []
       | Some fl ->
         let mod_layer =
@@ -5838,7 +5905,10 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
          | Some doc ->
            let qname = if prefix = "" then def.fn_name.txt
                        else prefix ^ "." ^ def.fn_name.txt in
-           [(qname, doc, layers_of mod_name mod_needs qname def, prefix <> "")])
+           let scope =
+             if not (is_entry_file def.fn_name.span.file) then `Library
+             else if prefix = "" then `Entry else `Entry_nested in
+           [(qname, doc, layers_of mod_name mod_needs qname def, scope)])
       | DMod (mname, _, inner, _) ->
         let new_prefix = if prefix = "" then mname.txt
                          else prefix ^ "." ^ mname.txt in
@@ -5848,19 +5918,19 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
   in
   let fn_docs = collect_docs "" m.mod_name.txt m.mod_decls in
   (* Expand docs into (test_name, example, layers) list *)
-  let tests : (string * March_doctest.Doctest.example * ((unit -> value list) * bool)) list =
-    List.concat_map (fun (fname, doc, layers, nested) ->
+  let tests =
+    List.concat_map (fun (fname, doc, layers, scope) ->
       let examples = March_doctest.Doctest.extract doc in
       List.mapi (fun i ex ->
         let name = Printf.sprintf "doctest %s (%d)" fname (i + 1) in
-        (name, ex, (layers, nested))
+        (name, ex, (layers, scope))
       ) examples
     ) fn_docs
   in
   (* Run [k] inside [layers] (entered with Authority.enter_fn, as a frame
      is), the slot restored on leaving even when [k] raises. *)
-  let under layers k =
-    match layers () with
+  let under env layers k =
+    match layers env with
     | [] -> k ()
     | ls ->
       let enter = lookup "Authority.enter_fn" env in
@@ -5884,13 +5954,20 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
   in
   let total    = List.length tests in
   let failures = ref [] in
-  List.iter (fun (name, ex, (layers, nested)) ->
-    let env = if nested then Lazy.force nested_env else env in
+  (* [eval_module_env] resets the interpreter's global tables (impls,
+     constructors, actors), so each scope is evaluated right before its own
+     doctests, and they run grouped by scope. *)
+  List.iter (fun scope ->
+  match List.filter (fun (_, _, (_, s)) -> s = scope) tests with
+  | [] -> ()
+  | tests ->
+  let env = eval_scope scope in
+  List.iter (fun (name, ex, (layers, _)) ->
     clear_march_stack ();
     let result =
       (try
          let expr   = parse_expr ex.March_doctest.Doctest.ex_source in
-         let v      = under layers (fun () -> eval_expr env expr) in
+         let v      = under env layers (fun () -> eval_expr env expr) in
          let actual = value_to_string v in
          (match ex.March_doctest.Doctest.ex_expected with
           | March_doctest.Doctest.ExpectOutput expected ->
@@ -5946,7 +6023,7 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
         Printf.printf "\027[31mE\027[0m%!";
         failures := (name, "error: " ^ msg) :: !failures
     end
-  ) tests;
+  ) tests) [ `Library; `Entry_nested; `Entry ];
   let n_failed = List.length !failures in
   if not quiet then begin
     if not verbose then Printf.printf "\n%!";

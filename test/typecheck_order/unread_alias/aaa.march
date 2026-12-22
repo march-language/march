@@ -1,0 +1,3 @@
+mod Aaa do
+  fn go() do Mid.bad() end
+end

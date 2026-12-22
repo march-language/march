@@ -1,0 +1,63 @@
+-- User types named like the stdlib's `Csv.CsvRow`, whose values the C runtime
+-- builds in the type's declared niche layout (raw NULL for `CsvEof`).  A user
+-- `CsvRow` made the short name colliding, which forced the stdlib type Boxed,
+-- so every compiled `Csv` reader read a tag out of that NULL and crashed.
+-- (specs/progress/2026-12-21-user-csvrow-breaks-csv-layout.md)
+mod UserCsvRow do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  -- The stdlib type's own constructor names, in another order.
+  type CsvRow = Row(Int) | CsvEof | Third(String)
+  derive Show, Eq for CsvRow
+
+  fn describe(r : CsvRow) : String do
+    match r do
+      Row(n) -> "row ${n}"
+      CsvEof -> "eof"
+      Third(s) -> s
+    end
+  end
+
+  -- The stdlib type's own shape.
+  mod Same do
+    type CsvRow = Zip | Zap(List(String))
+    derive Show for CsvRow
+
+    fn describe(r : CsvRow) : String do
+      match r do
+        Zap(xs) -> "zap " ++ to_string(xs)
+        Zip -> "zip"
+      end
+    end
+  end
+
+  mod Rec do
+    type CsvRow = { n : Int, s : String }
+    fn make() : CsvRow do { n: 1, s: "x" } end
+    fn describe(r : CsvRow) : String do r.s ++ int_to_string(r.n) end
+  end
+
+  mod Generic do
+    type CsvRow(a) = Pair(a, Int)
+    fn first(r : CsvRow(a)) : a do match r do Pair(x, _) -> x end end
+  end
+
+  fn main() needs IO.Console, IO.FileRead, IO.FileWrite do
+    let path = "/tmp/march_native_user_csvrow_beside_csv.csv"
+    match File.write(path, "a,b\n1,2\n") do _ -> () end
+    match Csv.read_all(path, ",", :rfc4180) do
+      Ok(Ok(rows)) -> println("rows " ++ to_string(rows))
+      Ok(Err(_)) -> println("csv error")
+      Err(_) -> println("cap error")
+    end
+    match File.delete(path) do _ -> () end
+    println(describe(Row(3)) ++ " " ++ describe(CsvEof) ++ " " ++ describe(Third("third")))
+    println(to_string(Row(4)) ++ " " ++ to_string(Some(CsvEof)))
+    println(to_string(Row(1) == Row(1)) ++ " " ++ to_string(Third("a") == CsvEof))
+    println(Same.describe(Same.Zap(["q"])) ++ " " ++ Same.describe(Same.Zip) ++ " " ++ to_string(Same.Zap(["z"])))
+    println(Rec.describe(Rec.make()))
+    println(Generic.first(Generic.Pair("first", 2)) ++ " " ++ to_string(Generic.first(Generic.Pair(1.5, 2))))
+  end
+end

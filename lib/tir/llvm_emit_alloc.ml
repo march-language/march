@@ -95,9 +95,10 @@ let atom_cell_tag = -11
 
 (** A payload field's static kind, as recorded in a payload-atom cell's
     metadata slot for the runtime's show/== (MARCH_ATOM_FIELD_* in
-    march_runtime.h): the payload itself is stored uniform, where an Int and a
-    Bool look like the same tagged immediate, and an Atom (a ptr, stored raw)
-    like an Int whenever it is a nullary atom's odd hash. *)
+    march_runtime.h): the payload itself is stored uniform, where an Int, a
+    Bool and a Unit look like the same tagged immediate, and an Atom (a ptr,
+    stored raw) like an Int whenever it is a nullary atom's odd hash.  A String
+    names itself by its header natively, but not in the WASM runtime. *)
 let atom_payload_ty (a : Tir.atom) : Tir.ty =
   match a with
   | Tir.AVar v -> v.Tir.v_ty
@@ -113,6 +114,9 @@ let atom_cell_field_kind (a : Tir.atom) : int64 =
   | Tir.TInt -> 1L
   | Tir.TBool -> 2L
   | Tir.TCon ("Atom", []) -> 3L
+  (* 4 is [atom_field_desc]. *)
+  | Tir.TUnit | Tir.TTuple [] | Tir.TCon ("Unit", []) -> 5L
+  | Tir.TString -> 6L
   | _ -> 0L
 
 (** MARCH_ATOM_FIELD_DESC: the field is read by the token the cell's
@@ -122,30 +126,27 @@ let atom_field_desc = 4L
 (** The descriptor for a payload atom whose fields include an ADT, record or
     tuple: a tuple-instance row ([Llvm_ctor_desc.tuple_instance_id]) over the
     payload's types, read with the uniform-slot tokens.  [None] when no field
-    needs it, or on WASM ([shape_meta] off: its runtime has no table).  The
-    erased renderer could not name a List, a tuple or a niche Option in a
+    needs it.  Emitted on WASM too: its runtime shares this table's code
+    (march_ctor_desc.h), though nothing else there uses it.  The erased renderer could not name a List, a tuple or a niche Option in a
     payload slot, so `:q([1, 2])` printed `q(#<tag:1>)` and hashed (its
     hash is its rendering's) the same as `:q([3, 4])`.
     specs/progress/2026-12-18-compiled-payload-atom-adt-field-render.md *)
 let atom_cell_desc ctx (payload : Tir.atom list) : (int * bool list) option =
-  if not ctx.shape_meta then None
-  else begin
-    let tys = List.map atom_payload_ty payload in
-    let described ty =
-      match ty with
-      | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
-      | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
-        let tok = Llvm_ctor_desc.erased_token ctx ty in
-        String.length tok > 0 && tok.[0] = 'A'
-      | _ -> false
-    in
-    Llvm_ctor_desc.assign_ids ctx;
-    let flags = List.mapi (fun i ty -> i < 14 && described ty) tys in
-    if not (List.exists Fun.id flags) then None
-    else match Llvm_ctor_desc.tuple_instance_id ctx tys with
-      | Some id -> Some (id, flags)
-      | None -> None
-  end
+  let tys = List.map atom_payload_ty payload in
+  let described ty =
+    match ty with
+    | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
+    | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
+      let tok = Llvm_ctor_desc.erased_token ctx ty in
+      String.length tok > 0 && tok.[0] = 'A'
+    | _ -> false
+  in
+  Llvm_ctor_desc.assign_ids ctx;
+  let flags = List.mapi (fun i ty -> i < 14 && described ty) tys in
+  if not (List.exists Fun.id flags) then None
+  else match Llvm_ctor_desc.tuple_instance_id ctx tys with
+    | Some id -> Some (id, flags)
+    | None -> None
 
 (** A payload atom ([:ok(7)]): see [Tir_names.atom_cell_ctor] for the layout.
     [args] are the TIR arguments, [name :: count :: payload]; the count
@@ -162,8 +163,8 @@ let emit_atom_cell ~emit_atom ctx ~(stack : bool) (args : Tir.atom list)
         "LLVM emit: a payload atom carries %d values; at most 255 are supported" n);
     let desc = atom_cell_desc ctx payload in
     (* A described cell has one more slot, after the payload: its descriptor
-       row's table index.  The destructor and [march_atom_eq] stop at the
-       payload count, so they never read it. *)
+       row's table index, for the runtime's render and [march_atom_eq].  The
+       destructor stops at the payload count, so it never reads it. *)
     let slots = if desc = None then n + 2 else n + 3 in
     let ptr =
       if stack then begin

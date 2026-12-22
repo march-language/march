@@ -165,7 +165,7 @@ before merging to main.
 
 After implementing or completing a feature, `git mv` its file from `specs/todos/` to `specs/progress/` (or file a new dated entry in `specs/progress/`) to keep them current.
 
-After changing a feature, run the benchmark(s) that exercise it to catch regressions; see `specs/benchmarks.md` for the mapping. Quick reference: Perceus/FBIP changes → `bench/tree_transform.march`; closure/HOF changes → `bench/list_ops.march`; allocation/GC changes → `bench/binary_trees.march`. **Always run benchmarks compiled** (`march --compile --opt 2 bench/<name>.march -o /tmp/<name> && /tmp/<name>`); interpreted (`dune exec march --`) can take hours on `fib`-shaped benchmarks.
+After changing a feature, run the benchmark(s) that exercise it to catch regressions; see `specs/benchmarks.md` for the mapping. Quick reference: Perceus/FBIP changes → `bench/tree_transform.march`; closure/HOF changes → `bench/list_ops.march`; allocation/GC changes → `bench/binary_trees.march`. **Always run benchmarks compiled** (`march --compile --opt 2 bench/<name>.march -o /tmp/<name> && /tmp/<name>`), and always with `--opt 2` or `--release`: a plain `--compile` is a dev build, the program at clang `-O0`; interpreted (`dune exec march --`) can take hours on `fib`-shaped benchmarks.
 
 **A new `bench/*.march` must be registered in `test/test_bench_gate.ml`** (gated with its expected output, or skip-listed with a reason), or the `bench-gate` CI job goes red for everyone.
 
@@ -362,6 +362,7 @@ lib/tir/                    typed IR: lower (+lower_state/types/match/decls/expr
                              perceus (+perceus_core/liveness/elide/fbip/scrut), borrow, fusion,
                              provenance (fn_name -> origin side table; --debug-info / !march.provenance),
                              llvm_emit (+llvm_ctx/builtins/eq/data/case/calls/tco/toplevel/repl,
+                             the program emitter llvm_{prepass,unit,shared} that emit_module composes,
                              and the per-arm bodies in llvm_emit_{arith,alloc,call,data,html,task,tcoarm,simd,nmap}),
                              builtin_name (closed variant for builtin dispatch),
                              tir_names (cross-pass name contracts), kind (per-type table: needs_rc_of/borrowable_of, repr)
@@ -376,7 +377,7 @@ lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,uti
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in
                              test_lsp_{harness,analysis,actions,perf,features,refactor,html,depot}
-stdlib/                     142 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
+stdlib/                     144 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)

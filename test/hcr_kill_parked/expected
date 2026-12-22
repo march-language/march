@@ -1,0 +1,48 @@
+== pads in the base: stop, in the patch: stop
+v1
+before, in the base: released
+before, in Handler: released
+before, in a closure Handler calls: released
+deployed true
+v1
+after, in the base: released
+after, in Handler: released
+after, in a closure Handler calls: released
+shared: shared3,shared2,shared1
+exit=0
+== pads in the base: stop, in the patch: off
+v1
+before, in the base: released
+before, in Handler: released
+before, in a closure Handler calls: released
+deployed true
+v1
+after, in the base: released
+after, in Handler: leaked
+after, in a closure Handler calls: leaked
+shared: shared3,shared2,shared1
+exit=0
+== pads in the base: off, in the patch: stop
+v1
+before, in the base: leaked
+before, in Handler: leaked
+before, in a closure Handler calls: leaked
+deployed true
+v1
+after, in the base: leaked
+after, in Handler: leaked
+after, in a closure Handler calls: leaked
+shared: shared3,shared2,shared1
+exit=0
+== pads in the base: off, in the patch: off
+v1
+before, in the base: leaked
+before, in Handler: leaked
+before, in a closure Handler calls: leaked
+deployed true
+v1
+after, in the base: leaked
+after, in Handler: leaked
+after, in a closure Handler calls: leaked
+shared: shared3,shared2,shared1
+exit=0

@@ -446,10 +446,24 @@ val register_impl_shape :
   ?decl_module:string -> ?own_types:string list -> env -> Ast.impl_def -> env
 val render_cap_chain : string list -> string
 val last_nonexhaustive_match_spans : Ast.span list ref
+
+(** The stdlib's type identities and the identities of type names written
+    in stdlib files, as the last unseeded check left them; a seeded
+    [check_module_core] uses them.  Set it when loading a cached stdlib env. *)
+type stdlib_seed = {
+  seed_ids : (string * int) list;
+  seed_refs : (Ast.span * string) list;
+}
+val stdlib_seed : stdlib_seed ref
 val check_module_core :
   ?errors:Err.ctx ->
   ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val test_build : bool ref
+
+val forget_module : string -> env -> env
+(** The env without a module's qualified names and exported constructors: a
+    session (the REPL, the editor) where a user module takes a stdlib module's
+    place. *)
 
 val check_module :
   ?errors:Err.ctx -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t

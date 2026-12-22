@@ -184,13 +184,23 @@ Authority.must(HttpServer.new(443)
   stream is open (PING does not count), `header_timeout` for the preface and an
   unfinished header block, and `progress_timeout` for each request body (the
   stream is reset) and for output that stops moving (the connection is
-  closed).
+  closed). Floods end the connection with `GOAWAY(ENHANCE_YOUR_CALM)`: per 30
+  seconds, 1,000 stream resets by either side, 1,000 `PRIORITY`, 1,000 empty
+  frames, 1,000 tiny `WINDOW_UPDATE`s or 100 `SETTINGS`; or 1,000 replies
+  waiting unread. Over TLS 1.2, `h2` is agreed only with an ephemeral key
+  exchange and an AEAD cipher. A request without exactly one plain host is
+  answered 400, as on HTTP/1.1.
 - **`protocols(server, ps)` / `http2(server)`**: what the server's own port
   speaks, default `[Http1]`. `http2` is `[Http2, Http1]`: over TLS a browser
   gets HTTP/2 by ALPN and an HTTP/1.1-only client (a WebSocket upgrade) still
   gets HTTP/1.1; on a cleartext port it adds h2c with prior knowledge. Same
   limits as an `Http2` listener (event-loop server, compiled build).
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
+- **`http_version(conn)`**: `"HTTP/2"` or `"HTTP/1.1"`.
+- **Stopping** (SIGTERM, SIGINT) with HTTP/2 connections open: each client gets a
+  `GOAWAY`, the answers already owed are sent in full, and later requests are
+  refused. Once the last handler is back, clients have `progress_timeout` to take
+  their answers.
 - **Capabilities**: serving HTTPS and `reload_tls` need `IO.NetListen`;
   `HttpAcme.webroot` needs `IO.FileRead`. `HttpServer` declares no `needs` beyond
   `IO.NetListen`, so modules that import it declare nothing new.
@@ -220,6 +230,36 @@ and the process-wide configuration). One HTTPS server per process.
    does not serve HTTPS.
 
 `examples/https_hello.march` is a complete server in this shape.
+
+### Static files and compression (`HttpStatic`, `HttpCompress`)
+
+Two plugs in modules of their own, so `HttpServer` keeps its single `needs
+IO.NetListen`:
+
+- **`HttpStatic.serve(root)`** / **`serve_with_prefix(root, prefix)`**
+  (`stdlib/http_static.march`, needs `IO.FileRead`): answers `GET` and `HEAD`
+  for a file under `root` and passes every other request on. It sends the
+  content type from the extension, a strong ETag from size and mtime (a
+  matching `If-None-Match` gets `304` without reading the file), a year-long
+  immutable `Cache-Control` for a fingerprinted name and an hour otherwise, and
+  a precompressed `<file>.br` or `<file>.gz` sibling, with `Content-Encoding`
+  and `Vary: Accept-Encoding`, to a client that accepts it. The path is
+  percent-decoded before the traversal check (`..` segments, backslash, NUL).
+  **`serve_indexed(root, prefix)`** lists the files once, when the plug is
+  built, and never touches the disk for any other path.
+- **`HttpCompress.wrap(plug)`** / **`response(conn)`**
+  (`stdlib/http_compress.march`): compresses a 2xx response (not 204 or 206)
+  of a compressible type (text, JSON, JavaScript, XML/SVG, wasm) and at least
+  256 bytes, with zstd, brotli or gzip by `Compress.best_encoding`. It adds
+  `Vary: Accept-Encoding` to every such response, makes a strong ETag weak on
+  a compressed copy, and leaves alone a response that already has a
+  `Content-Encoding`. Built on `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header`. A program using it links zlib, libzstd and
+  brotli.
+
+Both come from Bastion's `Static` and the HTTP Arena plan (P4, P5 in
+`specs/plans/http2-http3-udp-plan.md`): Arena requires compression and static
+files to come from the framework, not the entry.
 
 ### WebSocket Module (`stdlib/websocket.march`)
 
@@ -572,7 +612,7 @@ Performance benchmarks under `bench/`:
 
 ## Known Limitations
 
-1. **No HTTP/2**: No multiplexing
+1. **HTTP/2 is server-only**: the client speaks HTTP/1.1, and the server offers HTTP/2 only when asked (`HttpServer.http2`), on the event-loop server
 2. **WebSocket Frame Size**: Limited to 16MB per frame
 3. **No Trailers**: HTTP/1.1 trailers not supported
 4. **No Proxy Support**: No CONNECT method or proxy-related handling
@@ -580,7 +620,7 @@ Performance benchmarks under `bench/`:
 
 ## Future Enhancements
 
-- HTTP/2 multiplexing
+- HTTP/2 in the client
 - WebSocket compression (HTTP compression via `march_compress.c` already exists)
 - Request body streaming in server
 
@@ -592,6 +632,8 @@ Performance benchmarks under `bench/`:
 | `stdlib/http_transport.march` | Layer 2: TCP and HTTP exchange | 1-181 |
 | `stdlib/http_client.march` | Layer 3: Composable client pipeline | 1-441 |
 | `stdlib/http_server.march` | Server with Plug middleware | 1-234 |
+| `stdlib/http_static.march` | `HttpStatic`: the static-file plug | - |
+| `stdlib/http_compress.march` | `HttpCompress`: the response-compression plug | - |
 | `stdlib/websocket.march` | WebSocket frame types and API | 1-53 |
 | `stdlib/tls.march` | `Tls` module: `Tls.connect`, `Tls.https_get` | 1- |
 | `runtime/march_http.c` | TCP, request reception, fallback thread-per-conn loop, keep-alive detection | none |

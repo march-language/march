@@ -319,8 +319,8 @@ March can build a **Linux** binary from any host (including macOS) the way Go's
 ELF without a Linux box, VM, or Docker build step:
 
 ```sh
-march --compile --target linux/amd64 app.march -o app   # x86-64 Linux
-march --compile --target linux/arm64 app.march -o app   # aarch64 Linux
+march --compile --release --target linux/amd64 app.march -o app   # x86-64 Linux
+march --compile --release --target linux/arm64 app.march -o app   # aarch64 Linux
 
 forge build --target linux/amd64                          # via forge
 forge build --target linux/arm64
@@ -349,6 +349,12 @@ clobber your host binary:
 .march/build/linux-amd64/debug/<name>
 .march/build/linux-arm64/release/<name>
 ```
+
+A natively built Linux program in which an actor or task calls `receive()` also needs
+`libgcc_s.so.1`, the unwinder that releases what a killed handler held. The Debian and Ubuntu
+images have it; `distroless/base` does not, `distroless/cc` does. A cross build carries its own.
+Building with `MARCH_UNWIND=off` removes the dependency, and a handler killed while parked then
+leaks what it held.
 
 **What you get.** A **dynamically-linked glibc** binary (minimum glibc 2.31,
 Ubuntu 20.04 / Debian 11 and newer). It runs on mainstream distributions and in
@@ -388,7 +394,7 @@ does not load OpenSSL, and one that never uses `Compress` loads no compression l
 `--static` goes further and makes the binary self-contained:
 
 ```bash
-march --compile --static app.march -o app
+march --compile --release --static app.march -o app
 ```
 
 - **Linux:** a fully static executable with no shared-library dependencies, which runs in a

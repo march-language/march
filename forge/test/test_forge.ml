@@ -2560,10 +2560,10 @@ let test_compile_command_pin_main () =
   Alcotest.(check bool) "no pin_main -> no --pin-main" false
     (contains (cmd false) "--pin-main");
   Alcotest.(check string) "unpinned command shape unchanged"
-    "MARCH_LIB_PATH=/p/lib march --compile -o '/p/out' --opt 0 '/p/lib/app.march'"
+    "MARCH_LIB_PATH=/p/lib march --compile -o '/p/out' '/p/lib/app.march'"
     (cmd false);
   Alcotest.(check string) "pinned command shape"
-    "MARCH_LIB_PATH=/p/lib march --compile -o '/p/out' --opt 0 --pin-main '/p/lib/app.march'"
+    "MARCH_LIB_PATH=/p/lib march --compile -o '/p/out' --pin-main '/p/lib/app.march'"
     (cmd true)
 
 (* `forge query`: pass the query's own arguments to `march query`, and add what

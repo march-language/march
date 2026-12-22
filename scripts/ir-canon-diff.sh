@@ -65,10 +65,15 @@ if cur:
 # Lowering's temporaries ($t $p $f $f_<field> $guard $jp_clo $spawned
 # $mbox_set, and $top_<any of those> outside a function body), TRMC's $trmc,
 # the authority passes' $auth_<kind>, the module-let call temporary $mlet,
-# Fusion's $nafuse_<kind>, Perceus's $rc_ and Drop's $d*/$c*.
+# Fusion's $nafuse_<kind>, Perceus's $rc_, Drop's $d*/$c* and the authority
+# passes' $hop_l/$hop_in/$grant_<kind>.
 GEN = (r"nafuse_lam|nafuse_[a-z]+?|lam|jp_clo|jp|trmc|t|rc_|f_[A-Za-z_]\w*?|f|p|guard|"
-       r"spawned|mbox_set|mlet|auth_[a-z_]+?|dx|df|dfree|dlast|dp|db|cres|cfree")
+       r"spawned|mbox_set|mlet|auth_[a-z_]+?|dx|df|dfree|dlast|dp|db|dnest|ddepth|"
+       r"cres|cfree|cub|hop_l|hop_in|grant_[a-z]+?")
 mask = [
+    # A composed NativeArray callback carries its host when numbered per
+    # function ($nafuse_lam2_Main_f against $nafuse_lam12): same name here.
+    (re.compile(r"\$nafuse_lam\d+(?:_\w+)?"), "$nafuse_lamN"),
     (re.compile(r"\$((?:top_)?(?:" + GEN + r"))\d+"), r"$\1N"),   # $nafuse_lam12, $lam3, $t7
     (re.compile(r"%\d+\b"), "%N"),                 # numbered locals
     (re.compile(r"!\d+\b"), "!N"),                 # numbered metadata

@@ -929,7 +929,7 @@ export function march_hash_string(s) {
 
 export function march_hash_bool(b) { return b ? 1 : 0; }
 
-/* `hash` of an Atom, as march_hash_atom (march_extras.c): a nullary atom
+/* `hash` of an Atom, as march_hash_atom (march_ctor_desc.h): a nullary atom
  * (the JS string ":name") is the native interned value, the FNV-1a 64 of the
  * bare name with bit 0 forced on and bit 63 := bit 62, mixed like an Int and
  * folded.  A payload atom hashes its rendering with the string hash. */

@@ -1,0 +1,417 @@
+-- HttpStatic: serving files from a directory.
+--
+-- `serve(root)` is a plug that answers `GET` and `HEAD` for a file under
+-- `root` and passes every other request on, so put it before the router.
+-- A module of its own, like HttpAcme, because it reads files: HttpServer
+-- declares only `needs IO.NetListen`.
+--
+-- For each file it sends:
+--   - `Content-Type` from the extension (`mime_type`);
+--   - a strong ETag from the file's size and modification time, and a `304`
+--     for an `If-None-Match` that matches it, without reading the file;
+--   - `Cache-Control: public, max-age=31536000, immutable` for a
+--     fingerprinted name (`app-a1b2c3d4.css`, `looks_fingerprinted`),
+--     `public, max-age=3600` otherwise;
+--   - a precompressed sibling instead of the file when one exists and the
+--     client accepts it: `app.css.br` for brotli, then `app.css.gz` for gzip,
+--     with `Content-Encoding` and `Vary: Accept-Encoding`.
+--
+-- The request path is percent-decoded before any check; a path with a `..`
+-- segment, a backslash or a NUL, a directory, or a missing file passes on.
+-- `serve` looks each request up on disk, so new files show up at once;
+-- `serve_indexed` lists the files under the root once, when the plug is
+-- built, and never touches the disk for a path outside that list.
+--
+-- Serve a stylesheet from a scratch directory.
+--
+-- ```march native
+-- mod ExampleHttpStatic do
+--   needs IO
+--
+--   fn main() do
+--     let dir = "static-example"
+--     let? _ = Authority.must(Dir.mkdir_p(dir))
+--     let? _ = Authority.must(File.write(dir ++ "/app.css", "body { color: red }"))
+--     let serve = HttpStatic.serve_with_prefix(dir, "/static")
+--     let response = serve(HttpServer.test_conn(:get, "/static/app.css", [], ""))
+--     let? _ = Authority.must(File.delete(dir ++ "/app.css"))
+--     let? _ = Authority.must(Dir.rmdir(dir))
+--     println(int_to_string(HttpServer.status(response)))
+--     println(Option.unwrap_or(HttpServer.get_resp_header(response, "content-type"), ""))
+--     println(HttpServer.resp_body(response))
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 200
+-- text/css
+-- body { color: red }
+-- ```
+
+mod HttpStatic do
+  needs IO.FileRead
+
+  -- Directories nest at most this deep in `serve_indexed`'s listing, which
+  -- also stops a symlink loop.
+  let max_index_depth = 32
+
+  doc """
+  A plug serving the files under `root` for any request path:
+  `GET /css/app.css` reads `<root>/css/app.css`. Needs `IO.FileRead`.
+
+  ## Examples
+
+      HttpServer.new(8080)
+      |> HttpServer.plug(HttpStatic.serve("public"))
+      |> HttpServer.plug(router)
+  """
+  fn serve(root : String) do
+    fn conn -> handle(root, "", None, conn)
+  end
+
+  doc """
+  A plug serving the files under `root` for request paths under `prefix`:
+  with prefix `/static`, `GET /static/app.css` reads `<root>/app.css` and
+  `/other` passes on. Needs `IO.FileRead`.
+  """
+  fn serve_with_prefix(root : String, prefix : String) do
+    fn conn -> handle(root, prefix, None, conn)
+  end
+
+  doc """
+  Like `serve_with_prefix` (an empty `prefix` serves every path), but lists
+  the files under `root` once, now, and answers a request for any other
+  path without touching the disk. Files added later are not served until
+  the plug is built again (a restart). For production.
+  """
+  fn serve_indexed(root : String, prefix : String) do
+    let index = build_index(root)
+    fn conn -> handle(root, prefix, Some(index), conn)
+  end
+
+  doc """
+  The MIME type for a path, from its extension; `application/octet-stream`
+  when it is not known.
+
+  ## Examples
+
+      march> HttpStatic.mime_type("public/app.css")
+      "text/css"
+      march> HttpStatic.mime_type("logo.png")
+      "image/png"
+      march> HttpStatic.mime_type("data.bin")
+      "application/octet-stream"
+  """
+  fn mime_type(path : String) : String do
+    mime_lookup(String.to_lowercase(path), mime_table())
+  end
+
+  doc """
+  True if `filename` ends in an 8-character content-hash suffix before its
+  extension, as Forge's asset fingerprinting writes (`app-a1b2c3d4.css`).
+
+  ## Examples
+
+      march> HttpStatic.looks_fingerprinted("app-a1b2c3d4.css")
+      true
+      march> HttpStatic.looks_fingerprinted("app.css")
+      false
+      march> HttpStatic.looks_fingerprinted("march-islands.js")
+      false
+  """
+  fn looks_fingerprinted(filename : String) : Bool do
+    match String.split(filename, "-") do
+    Cons(_, Cons(_, _)) ->
+      match String.split_first(last_segment(String.split(filename, "-")), ".") do
+      None -> false
+      Some((hash_part, _)) -> String.byte_size(hash_part) == 8
+      end
+    _ -> false
+    end
+  end
+
+  doc """
+  Whether an `If-None-Match` header value matches `etag`: `*`, or any
+  listed tag equal to it once a `W/` prefix is dropped from either (the
+  weak comparison RFC 9110 uses for `If-None-Match`).
+
+  ## Examples
+
+      march> HttpStatic.etag_matches("\"a\", W/\"b\"", "\"b\"")
+      true
+      march> HttpStatic.etag_matches("*", "\"a\"")
+      true
+      march> HttpStatic.etag_matches("\"a\"", "\"b\"")
+      false
+  """
+  fn etag_matches(header : String, etag : String) : Bool do
+    let want = strip_weak(etag)
+    fn any(xs) do
+      match xs do
+      Nil -> false
+      Cons(t, rest) -> do
+        let tag = String.trim(t)
+        if tag == "*" || strip_weak(tag) == want do true else any(rest) end
+      end
+      end
+    end
+    any(String.split(header, ","))
+  end
+
+  -- ── Request handling ─────────────────────────────────────────────────
+
+  pfn handle(root : String, prefix : String, index : Option(Set(String)), conn) do
+    let m = HttpServer.method(conn)
+    if m != :get && m != :head do conn
+    else
+      match request_rel_path(HttpServer.path(conn), prefix) do
+      None -> conn
+      Some(rel) ->
+        if is_unsafe_path(rel) || not(indexed(index, rel)) do conn
+        else serve_file(conn, root, rel, index)
+        end
+      end
+    end
+  end
+
+  pfn indexed(index : Option(Set(String)), rel : String) : Bool do
+    match index do
+    None -> true
+    Some(set) -> Set.contains(set, rel, Map.str_cmp)
+    end
+  end
+
+  -- A regular file's (size, mtime), or None for anything else.
+  pfn file_info(path : String) : Option((Int, Int)) do
+    match File.stat(path) do
+    Ok(Ok(File.FileStat(size, kind, mtime, _))) ->
+      if kind == File.RegularFile do Some((size, mtime)) else None end
+    _ -> None
+    end
+  end
+
+  -- The representation to send: (path on disk, its info, Content-Encoding,
+  -- ETag suffix). A sibling is used only when the client accepts its coding.
+  pfn representation(conn, full : String, rel : String, index : Option(Set(String)), info : (Int, Int)) do
+    let accepted = match HttpServer.get_req_header(conn, "accept-encoding") do
+      Some(v) -> List.map(Compress.accept_encoding(v), fn t -> String.to_lowercase(t))
+      None -> Nil
+    end
+    let try_sibling = fn (coding, ext) ->
+      if not(List.any(accepted, fn t -> t == coding)) || not(indexed(index, rel ++ ext)) do None
+      else match file_info(full ++ ext) do
+        Some(sinfo) -> Some((full ++ ext, sinfo, Some(coding), "-" ++ coding))
+        None -> None
+        end
+      end
+    match try_sibling("br", ".br") do
+    Some(r) -> r
+    None ->
+      match try_sibling("gzip", ".gz") do
+      Some(r) -> r
+      None -> (full, info, None, "")
+      end
+    end
+  end
+
+  -- Whether a precompressed sibling of `full` exists, so the identity copy
+  -- also needs `Vary: Accept-Encoding`.
+  pfn has_sibling(full : String, rel : String, index : Option(Set(String))) : Bool do
+    match index do
+    Some(set) -> Set.contains(set, rel ++ ".br", Map.str_cmp) || Set.contains(set, rel ++ ".gz", Map.str_cmp)
+    None -> is_some(file_info(full ++ ".br")) || is_some(file_info(full ++ ".gz"))
+    end
+  end
+
+  pfn is_some(o) : Bool do
+    match o do
+    Some(_) -> true
+    None -> false
+    end
+  end
+
+  pfn serve_file(conn, root : String, rel : String, index : Option(Set(String))) do
+    let full = root ++ "/" ++ rel
+    match file_info(full) do
+    None -> conn
+    Some(info) -> do
+      let (path, (size, mtime), coding, suffix) = representation(conn, full, rel, index, info)
+      let etag = "\"" ++ String.from_int(size) ++ "-" ++ String.from_int(mtime) ++ suffix ++ "\""
+      let vary = is_some(coding) || has_sibling(full, rel, index)
+      let base = conn
+        |> HttpServer.put_resp_header("etag", etag)
+        |> HttpServer.put_resp_header("cache-control", cache_control_for(rel))
+      let base2 = if vary do HttpServer.put_resp_header(base, "vary", "accept-encoding") else base end
+      let not_modified = match HttpServer.get_req_header(conn, "if-none-match") do
+        Some(h) -> etag_matches(h, etag)
+        None -> false
+      end
+      if not_modified do HttpServer.send_resp(base2, 304, "")
+      else
+        match File.read(path) do
+        Ok(Ok(body)) -> do
+          let typed = HttpServer.put_resp_header(base2, "content-type", mime_type(rel))
+          let encoded = match coding do
+            Some(c) -> HttpServer.put_resp_header(typed, "content-encoding", c)
+            None -> typed
+          end
+          HttpServer.send_resp(encoded, 200, body)
+        end
+        _ -> conn
+        end
+      end
+    end
+    end
+  end
+
+  pfn cache_control_for(rel : String) : String do
+    if looks_fingerprinted(last_segment(String.split(rel, "/"))) do
+      "public, max-age=31536000, immutable"
+    else "public, max-age=3600" end
+  end
+
+  pfn strip_weak(tag : String) : String do
+    if String.starts_with(tag, "W/") do String.slice_bytes(tag, 2, String.byte_size(tag) - 2)
+    else tag end
+  end
+
+  pfn last_segment(segments) do
+    match segments do
+    Nil -> ""
+    Cons(s, Nil) -> s
+    Cons(_, rest) -> last_segment(rest)
+    end
+  end
+
+  -- ── Paths ────────────────────────────────────────────────────────────
+
+  -- The request path relative to the root, or None when it cannot name a
+  -- file under it. Percent-decoded BEFORE the caller's traversal check, and
+  -- never transformed after it, so "%2e%2e" cannot slip past. "/" and paths
+  -- ending in "/" name a directory and give None.
+  pfn request_rel_path(req_path : String, prefix : String) : Option(String) do
+    if not(in_prefix(req_path, prefix)) do None
+    else do
+      let unprefixed = String.slice_bytes(req_path, String.byte_size(prefix), String.byte_size(req_path) - String.byte_size(prefix))
+      let raw = if String.starts_with(unprefixed, "/") do
+        String.slice_bytes(unprefixed, 1, String.byte_size(unprefixed) - 1)
+      else unprefixed end
+      let rel = if String.contains(raw, "%") do Uri.decode(raw) else raw end
+      if rel == "" || String.ends_with(rel, "/") do None else Some(rel) end
+    end
+    end
+  end
+
+  -- With no prefix every path is a candidate; with one, only the prefix and
+  -- paths below it ("/static" matches "/static/app.css", not "/staticky").
+  pfn in_prefix(req_path : String, prefix : String) : Bool do
+    if prefix == "" do true
+    else if not(String.starts_with(req_path, prefix)) do false
+    else do
+      let n = String.byte_size(prefix)
+      String.ends_with(prefix, "/")
+        || String.byte_size(req_path) == n
+        || String.slice_bytes(req_path, n, 1) == "/"
+    end
+    end end
+  end
+
+  -- A ".." segment, a backslash (a Windows separator) or a NUL (which
+  -- truncates a path in C) can only be hostile.
+  pfn is_unsafe_path(path : String) : Bool do
+    String.contains(path, "\\")
+      || String.contains(path, char_from_int(0))
+      || List.any(String.split(path, "/"), fn s -> s == "..")
+  end
+
+  -- ── File index (serve_indexed) ───────────────────────────────────────
+
+  -- Every file under root, relative to it ("css/app.css"). A missing or
+  -- unreadable root gives an empty index, so nothing is served.
+  pfn build_index(root : String) : Set(String) do
+    index_walk(Cons((root, "", 0), Nil), Set.empty())
+  end
+
+  pfn index_walk(stack : List((String, String, Int)), acc : Set(String)) : Set(String) do
+    match stack do
+    Nil -> acc
+    Cons((dir, rel_prefix, depth), rest) ->
+      if depth > max_index_depth do index_walk(rest, acc)
+      else
+        match Dir.list(dir) do
+        Ok(Ok(names)) -> index_names(names, dir, rel_prefix, depth, rest, acc)
+        _ -> index_walk(rest, acc)
+        end
+      end
+    end
+  end
+
+  pfn index_names(names : List(String), dir : String, rel_prefix : String, depth : Int, stack : List((String, String, Int)), acc : Set(String)) : Set(String) do
+    match names do
+    Nil -> index_walk(stack, acc)
+    Cons(name, more) ->
+      if name == "." || name == ".." do index_names(more, dir, rel_prefix, depth, stack, acc)
+      else do
+        let full = dir ++ "/" ++ name
+        let rel = rel_prefix ++ name
+        match File.stat(full) do
+        Ok(Ok(File.FileStat(_, kind, _, _))) ->
+          if kind == File.Directory do
+            index_names(more, dir, rel_prefix, depth, Cons((full, rel ++ "/", depth + 1), stack), acc)
+          else if kind == File.RegularFile do
+            index_names(more, dir, rel_prefix, depth, stack, Set.insert(acc, rel, Map.str_cmp))
+          else index_names(more, dir, rel_prefix, depth, stack, acc)
+          end end
+        _ -> index_names(more, dir, rel_prefix, depth, stack, acc)
+        end
+      end
+      end
+    end
+  end
+
+  -- ── MIME types ───────────────────────────────────────────────────────
+
+  pfn mime_table() : List((String, String)) do
+    [
+      (".html",  "text/html; charset=utf-8"),
+      (".htm",   "text/html; charset=utf-8"),
+      (".css",   "text/css"),
+      (".js",    "text/javascript"),
+      (".mjs",   "text/javascript"),
+      (".json",  "application/json"),
+      (".map",   "application/json"),
+      (".txt",   "text/plain; charset=utf-8"),
+      (".csv",   "text/csv"),
+      (".xml",   "application/xml"),
+      (".svg",   "image/svg+xml"),
+      (".png",   "image/png"),
+      (".jpg",   "image/jpeg"),
+      (".jpeg",  "image/jpeg"),
+      (".gif",   "image/gif"),
+      (".webp",  "image/webp"),
+      (".avif",  "image/avif"),
+      (".ico",   "image/x-icon"),
+      (".woff",  "font/woff"),
+      (".woff2", "font/woff2"),
+      (".ttf",   "font/ttf"),
+      (".otf",   "font/otf"),
+      (".wasm",  "application/wasm"),
+      (".pdf",   "application/pdf"),
+      (".mp4",   "video/mp4"),
+      (".webm",  "video/webm"),
+      (".mp3",   "audio/mpeg"),
+      (".zip",   "application/zip")
+    ]
+  end
+
+  pfn mime_lookup(path : String, table : List((String, String))) : String do
+    match table do
+    Nil -> "application/octet-stream"
+    Cons((ext, mime), rest) ->
+      if String.ends_with(path, ext) do mime else mime_lookup(path, rest) end
+    end
+  end
+
+end

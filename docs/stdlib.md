@@ -9,7 +9,7 @@ permalink: /docs/stdlib-guide/
 
 The standard library is the set of modules every March program can use with no
 dependency to add and no import to write: collections, strings, files, HTTP, JSON,
-cryptography, clustering and more, 142 modules in all. You call a function by its
+cryptography, clustering and more, 144 modules in all. You call a function by its
 qualified name, `List.map` or `String.trim`, or bring names into scope with `import` or
 `use`. A few names, such as `panic`, `unwrap` and `head`, come from `Prelude` and are
 always in scope.
@@ -579,11 +579,12 @@ serializers.
 ```march
 let u = Uri.parse("https://example.com/path?k=v")
 -- URI(scheme, host, port, path, query, fragment) — a plain ADT value, not a Result
+-- host, port, query and fragment are Options
 
 Uri.scheme(u)                 -- "https"
-Uri.host(u)                   -- "example.com"
+Uri.host(u)                   -- Some("example.com"); None for `mailto:a@b`, Some("") for `file:///x`
 Uri.path(u)                   -- "/path"
-Uri.query(u)                  -- "k=v"
+Uri.query(u)                  -- Some("k=v"); None without a `?`, Some("") for `/path?`
 Uri.encode("hello world")     -- "hello%20world"
 Uri.decode("hello%20world")   -- "hello world"
 Uri.decode_query("k=v&a=b")   -- [("k", "v"), ("a", "b")]

@@ -13,6 +13,32 @@ mod TestForgeRegistry do
   import ForgeRegistry
   import Test
 
+describe "ForgeRegistry.host_value" do
+
+  test "names the port only when it is not the scheme's default" do
+    Test.assert_eq_str(ForgeRegistry.host_value("forgepm.org", 443, 443), "forgepm.org", "https default")
+    Test.assert_eq_str(ForgeRegistry.host_value("127.0.0.1", 8080, 80), "127.0.0.1:8080", "http on 8080")
+    Test.assert_eq_str(ForgeRegistry.host_value("h", 80, 443), "h:80", "https on 80")
+  end
+
+end
+
+describe "ForgeRegistry.request" do
+
+  test "refuses a URL that names no host, before connecting" do
+    let refused = fn url -> match ForgeRegistry.request("GET", url, Nil, "") do
+      Err(why) -> why
+      Ok(_) -> "sent"
+    end
+    Test.assert_eq_str(refused("https:///x"), "the URL has no host: https:///x", "empty host")
+    Test.assert_eq_str(refused("https:x"), "the URL has no host: https:x", "no authority")
+    Test.assert_eq_str(refused("http://:80/x"), "the URL has no host: http://:80/x", "only a port")
+    Test.assert_eq_str(refused("localhost:8080/x"), "not an http or https URL: localhost:8080/x", "a name and a port")
+    Test.assert_eq_str(refused("/x"), "not an http or https URL: /x", "a path")
+  end
+
+end
+
 describe "ForgeRegistry.publish_url / retire_url" do
 
   test "publish_url builds the exact releases path" do

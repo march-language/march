@@ -95,6 +95,15 @@
 #   scripts/compile-time-bench.sh                       # all corpora, --opt 2, 3 runs
 #   scripts/compile-time-bench.sh --opt 0 --corpus small
 #   scripts/compile-time-bench.sh --runs 5 --out /tmp/ct.tsv
+#   scripts/compile-time-bench.sh --opt default --corpus small --check-target
+#
+# `--opt default` passes no level: the build a plain `march --compile` (and a
+# dev `forge build`) makes, the program at -O0 and the cached runtime at -O2.
+# `--check-target` compares that build against the small-program compile-time
+# target (specs/benchmarks.md, "Compile time"): it needs `--opt default` and a
+# corpus with the small program, and exits 1 when the leaf-edit median misses
+# it.  The target is CPU time on an idle machine; a loaded one inflates it, so
+# a miss under load is not yet a regression (the check prints `uptime`).
 #
 # cpu_ms is user+sys of the compiler and the clang it waits for (/usr/bin/time
 # -p).  The pipeline is sequential, so on a quiet machine wall ~= cpu; on a
@@ -124,6 +133,10 @@ CORPUS=all
 RUNS=3
 OUT=""
 KEEP=0
+CHECK_TARGET=0
+# The small-program target: a body-only edit to bench/compile_time_probe.march
+# (51 lines), warm caches, default dev build, median compiler+clang CPU time.
+TARGET_LEAF_CPU_MS="${MARCH_COMPILE_TARGET_MS:-1000}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --opt)    OPT="$2"; shift 2 ;;
@@ -135,6 +148,7 @@ while [ $# -gt 0 ]; do
     --out)    OUT="$2"; shift 2 ;;
     --march)  EXE="$2"; shift 2 ;;
     --keep)   KEEP=1; shift ;;
+    --check-target) CHECK_TARGET=1; shift ;;
     -h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0 ;;
     *) echo "unknown arg: $1 (try --help)" >&2; exit 2 ;;
   esac
@@ -143,6 +157,16 @@ done
 [ -x "$EXE" ] || { echo "FATAL: $EXE not built. Run: dune build --root . bin/main.exe" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "FATAL: python3 is required (timestamps, medians)" >&2; exit 2; }
 case "$CORPUS" in small|bench|topology|test|forgepm|all) ;; *) echo "FATAL: --corpus must be small|bench|topology|test|forgepm|all" >&2; exit 2 ;; esac
+# OPT_ARGS is what every compile passes: nothing for `--opt default`.
+case "$OPT" in
+  default) OPT_ARGS=() ;;
+  [0-3])   OPT_ARGS=(--opt "$OPT") ;;
+  *) echo "FATAL: --opt must be 0-3 or default" >&2; exit 2 ;;
+esac
+if [ "$CHECK_TARGET" = 1 ]; then
+  [ "$OPT" = default ] || { echo "FATAL: --check-target measures the default build; pass --opt default" >&2; exit 2; }
+  case "$CORPUS" in small|all) ;; *) echo "FATAL: --check-target needs --corpus small (or all)" >&2; exit 2 ;; esac
+fi
 
 ARCH="$(uname -m)"; DATE="$(date +%Y-%m-%d)"
 if [ -z "$OUT" ]; then mkdir -p "$ROOT/bench/results"; OUT="$ROOT/bench/results/$DATE-compile-time-$ARCH.tsv"; fi
@@ -193,7 +217,7 @@ compile_once() {
   rm -f "$out"
   local t0 t1 rc
   t0=$(ms_now)
-  ( cd "$proj" && HOME="$home" /usr/bin/time -p "$EXE" --compile --opt "$OPT" --timings ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$src" -o "$out" ) \
+  ( cd "$proj" && HOME="$home" /usr/bin/time -p "$EXE" --compile ${OPT_ARGS[@]+"${OPT_ARGS[@]}"} --timings ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$src" -o "$out" ) \
     >/dev/null 2>"$err"
   rc=$?
   t1=$(ms_now)
@@ -317,10 +341,10 @@ run_corpus() {
   # an artifact no steady-state compile can ever hit.
   local h="$base/home" p="$base/proj" wp="$base/home-warmup-proj"
   mkdir -p "$h" "$p" "$wp"; cp -R "$srcdir"/. "$p"/; cp -R "$srcdir"/. "$wp"/
-  ( cd "$wp" && HOME="$h" "$EXE" --compile --opt "$OPT" ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$wp/$entry" -o "$wp/out.bin" ) \
+  ( cd "$wp" && HOME="$h" "$EXE" --compile ${OPT_ARGS[@]+"${OPT_ARGS[@]}"} ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$wp/$entry" -o "$wp/out.bin" ) \
     >/dev/null 2>"$TMP/$name.warmup.err" || { echo "  FAIL: HOME warm-up compile for $name, see $TMP/$name.warmup.err" >&2; return; }
   [ "$KEEP" = 1 ] || rm -rf "$wp"
-  ( cd "$p" && HOME="$h" "$EXE" --compile --opt "$OPT" ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$p/$entry" -o "$p/out.bin" ) \
+  ( cd "$p" && HOME="$h" "$EXE" --compile ${OPT_ARGS[@]+"${OPT_ARGS[@]}"} ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} "$p/$entry" -o "$p/out.bin" ) \
     >/dev/null 2>"$TMP/$name.prime.err" || { echo "  FAIL: priming compile for $name, see $TMP/$name.prime.err" >&2; return; }
   cp "$p/$entry" "$base/pristine.march"
 
@@ -872,3 +896,23 @@ print("gate (plan §3, criterion 1): for leaf/sig/field misses at --opt 2, is ba
 print("the topology total over ~10 s?  Below that, B3-B5 are not where the time goes.")
 print(f"rows: {sys.argv[1]}")
 PY
+
+# ── small-program target ────────────────────────────────────────────────────
+if [ "$CHECK_TARGET" = 1 ]; then
+  echo "load: $(uptime | sed 's/.*load averages*: //')"
+  python3 - "$OUT" "$TARGET_LEAF_CPU_MS" <<'PY'
+import csv, sys, statistics
+rows = [r for r in csv.DictReader(open(sys.argv[1]), delimiter="\t")
+        if r["corpus"] == "small" and r["scenario"] == "leaf" and r["status"] == "miss" and r["cpu_ms"]]
+target = int(sys.argv[2])
+if not rows:
+    print("target: no successful small/leaf compile to judge"); sys.exit(1)
+cpu = statistics.median(int(r["cpu_ms"]) for r in rows)
+wall = statistics.median(int(r["total_ms"]) for r in rows)
+ok = cpu <= target
+print(f"target: small-program leaf edit, default build: median cpu {cpu:.0f} ms (wall {wall:.0f} ms) "
+      f"vs target {target} ms: {'MET' if ok else 'MISSED'}")
+sys.exit(0 if ok else 1)
+PY
+  exit $?
+fi

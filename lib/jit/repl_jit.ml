@@ -43,6 +43,9 @@ type t = {
   mutable var_slots : (string * int * March_tir.Tir.ty) list;
   mutable next_slot : int;
   mutable handles : Jit.dl_handle list;      (* open dl handles *)
+  (* Per fragment with atoms: the function that takes its name table out of
+     the runtime's registry ([compile_fragment]). *)
+  mutable atom_drops : nativeint list;
   compiled_fns : (string, unit) Hashtbl.t;  (* fns already compiled in prior fragments *)
   (* Imports typed at the prompt (`use Foo.{f}`, `use Foo.*`): short name ->
      qualified fn, seeded into each later fragment's lowering
@@ -155,6 +158,7 @@ let get_orc ctx =
 (* The REPL printer's atom-name tables; see [atom_name]. *)
 let atom_lits : (int64, string) Hashtbl.t = Hashtbl.create 64
 let atom_name_fn : nativeint ref = ref Nativeint.zero
+let atom_value_fn : nativeint ref = ref Nativeint.zero
 
 (** A REPL input's entry point panicked; carries the runtime's
     "panic: <msg>".  Raised instead of letting the runtime print its report
@@ -253,7 +257,8 @@ let create ~runtime_so ?(clang="clang") ?(extra_libs = []) () =
     extra_libs;
   (* The printer's runtime atom-name source (see [atom_lits]).  A runtime
      too old to export it just leaves the printer on its own table. *)
-  (try atom_name_fn := Jit.dlsym rt_handle "march_atom_name_cstr"
+  (try atom_name_fn := Jit.dlsym rt_handle "march_atom_name_cstr";
+       atom_value_fn := Jit.dlsym rt_handle "march_atom_value_cstr"
    with Failure _ -> ());
   (* The panic guard [guarded_call] runs REPL inputs under; [None] with a
      runtime too old to export it (inputs then run unguarded, as before). *)
@@ -273,7 +278,7 @@ let create ~runtime_so ?(clang="clang") ?(extra_libs = []) () =
   let rt_link = if is_macos () then " " ^ Filename.quote runtime_so else "" in
   let t = { runtime_so; clang; tmp_dir; undef_flag; rt_link;
     counter = 0; var_slots = []; next_slot = 0;
-    handles = [rt_handle];
+    handles = [rt_handle]; atom_drops = [];
     compiled_fns = Hashtbl.create 256; use_aliases = Hashtbl.create 8; poly_decls = [];
     wrap_defined = Hashtbl.create 64;
     fn_fingerprints = Hashtbl.create 64;
@@ -406,11 +411,25 @@ let compile_fragment_clang ctx (ir : string) : Jit.dl_handle =
   ctx.handles <- handle :: ctx.handles;
   handle
 
+(** Substring test (no Str dependency in this library).  Iterative on purpose:
+    the haystack is a whole IR fragment (hundreds of KB), so a recursive
+    scan would be a stack-depth hazard. *)
+let contains_sub (hay : string) (needle : string) : bool =
+  let n = String.length needle and h = String.length hay in
+  if n = 0 then true
+  else begin
+    let found = ref false and i = ref 0 in
+    while (not !found) && !i + n <= h do
+      if hay.[!i] = needle.[0] && String.sub hay !i n = needle then found := true else incr i
+    done;
+    !found
+  end
+
 (* Backend dispatcher. In ORC mode we parse the IR straight into the session's
    LLJIT — no shared object, no dlopen, no per-fragment handle. The counter
    is assumed to already have been advanced (next_id called) by the caller,
    matching the clang path's invariant. *)
-let compile_fragment ctx (ir : string) : fragment_handle =
+let compile_fragment_backend ctx (ir : string) : fragment_handle =
   if backend_is_orc () then begin
     let n = ctx.counter - 1 in
     let name = Printf.sprintf "repl_%d" n in
@@ -422,6 +441,31 @@ let compile_fragment ctx (ir : string) : fragment_handle =
     HOrc
   end else
     HClang (compile_fragment_clang ctx ir)
+
+(* Compile a fragment and register its atom names with the runtime, so
+   anything the runtime renders (`println(:x(1))`, a hash, the value printer's
+   [pp_atom]) can name them.  The table's own constructor does that when the
+   clang backend dlopens the fragment, but ORC runs no @llvm.global_ctors.
+   The register function is internal to its module, so the fragment gets an
+   exported pair that calls it; [cleanup] unregisters before the code is
+   freed.  Registration is idempotent, so the clang backend's double call is
+   harmless. *)
+let compile_fragment ctx (ir : string) : fragment_handle =
+  if not (contains_sub ir "define internal void @march_atom_namer_register()")
+  then compile_fragment_backend ctx ir
+  else begin
+    let n = ctx.counter - 1 in
+    let sym what = Printf.sprintf "march_jit_atoms_%s_%d" what n in
+    let thunk what fn =
+      Printf.sprintf "\ndefine void @%s() {\nentry:\n  call void @%s()\n  ret void\n}\n"
+        (sym what) fn in
+    let handle = compile_fragment_backend ctx
+        (ir ^ thunk "add" "march_atom_namer_register"
+         ^ thunk "drop" "march_atom_namer_unregister") in
+    Jit.call_void_to_void (lookup_sym ctx handle (sym "add"));
+    ctx.atom_drops <- lookup_sym ctx handle (sym "drop") :: ctx.atom_drops;
+    handle
+  end
 
 (** True if a TIR function name resolves to a C runtime symbol (i.e. mangle
     changes its name). Such functions are already in the runtime .so and must
@@ -596,7 +640,7 @@ let verify_repl ?(repl_vars = []) stage tir =
       tir;
   tir
 
-let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases (m : March_ast.Ast.module_) =
+let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases ?(context_types : March_tir.Tir.type_def list = []) (m : March_ast.Ast.module_) =
   (* [~shadow_builtins:false] by default: fragments bind fns by bare name
      through closure slots, and [is_c_runtime_fn] already keeps a
      runtime-defined name out of a fragment; renaming here would desynchronise
@@ -653,7 +697,7 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
   let tir = verify_repl ~repl_vars "tir-lower" tir in
   let tir = verify_repl ~repl_vars "tir-trmc" (March_tir.Trmc.transform_module tir) in
   let iface_methods = March_tir.Lower.get_iface_methods () in
-  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods tir) in
+  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods ~context_types tir) in
   (* Policy audit — report any Tagged(_, P) violations before defun. *)
   let violations = March_tir.Policy_dce.audit tir in
   List.iter (fun (_fn_name, msg) ->
@@ -977,6 +1021,18 @@ let atom_name (h : int64) : string =
       else Jit.call_atom_name !atom_name_fn h in
     Option.value from_runtime ~default:":<atom>"
 
+(** An Atom word: a nullary atom (odd, its name hash) prints `:name`; a
+    payload atom (an even cell, [Tir_names.atom_cell_ctor]) is rendered by the
+    runtime, which reads each payload slot through the descriptor the cell
+    carries, so it prints as `to_string` and the interpreter have it.  Its
+    names come from the runtime's registry, which [compile_fragment] gives
+    every fragment's atoms. *)
+let pp_atom (w : nativeint) : string =
+  if Nativeint.logand w 1n = 1n || w = Nativeint.zero then
+    atom_name (Int64.of_nativeint w)
+  else if !atom_value_fn = Nativeint.zero then "#<atom>"
+  else Jit.call_atom_value !atom_value_fn w
+
 (** A String value as the REPL prints it: the interpreter REPL's spelling
     ([Eval_runtime.value_to_string]), which is the test report's: quotes,
     a backslash and control characters escaped, UTF-8 left as it is.  OCaml's
@@ -997,7 +1053,7 @@ let rec pp_heap_value ?(depth=0) ~type_defs ~ctor_tags (ty : March_tir.Tir.ty) (
   let ty = qualify_ty ~type_defs ty in
   match ty with
   (* An atom is a raw word: a nullary atom's hash, or a payload-atom cell. *)
-  | TCon ("Atom", []) -> pp_atom ~depth ~type_defs ~ctor_tags ptr
+  | TCon ("Atom", []) -> pp_atom ptr
   (* Niche / newtype types are NOT heap cells: [ptr] is the raw payload word
      (or 0 for a niche's nullary ctor), so these must be decoded before the
      null guard and before any tag read. *)
@@ -1153,7 +1209,7 @@ and pp_word ?(depth=0) ~type_defs ~ctor_tags ~tagged (ty : March_tir.Tir.ty) (w 
   | TCon ("Atom", []) ->
     (* An atom is a ptr-typed word stored raw in every slot, erased or not
        (Kind): a nullary atom's odd hash or a payload atom's cell. *)
-    pp_atom ~depth ~type_defs ~ctor_tags w
+    pp_atom w
   | TVar _ ->
     (* Erased slot: a scalar is low-bit tagged, a heap value is an aligned
        pointer.  Decide from the word itself — dereferencing a tagged scalar
@@ -1170,53 +1226,6 @@ and pp_word ?(depth=0) ~type_defs ~ctor_tags ~tagged (ty : March_tir.Tir.ty) (w 
     (match pp_heap_value ~depth:(depth + 1) ~type_defs ~ctor_tags ty w with
      | "#<null>" -> "null"
      | s -> s)
-
-(** An Atom word: a nullary atom (odd, its name hash) prints `:name`; a
-    payload atom (an even cell, [Tir_names.atom_cell_ctor]) prints
-    `name(p, ...)` as the interpreter does, each payload slot read by the kind
-    the cell's metadata word records (MARCH_ATOM_FIELD_* in march_runtime.h). *)
-and pp_atom ?(depth=0) ~type_defs ~ctor_tags (w : nativeint) : string =
-  if Nativeint.logand w 1n = 1n || w = Nativeint.zero then
-    atom_name (Int64.of_nativeint w)
-  else if depth > 64 then "#<...>"
-  else begin
-    let name =
-      let s = atom_name (Jit.read_i64_at w 16) in
-      if String.length s > 1 && s.[0] = ':' then String.sub s 1 (String.length s - 1)
-      else s in
-    let meta = Jit.read_i64_at w 24 in
-    let n = Int64.to_int (Int64.logand meta 0xFFL) in
-    let field i =
-      let raw = Jit.read_ptr_at w (32 + i * 8) in
-      let kind =
-        if i < 14 then Int64.to_int (Int64.logand (Int64.shift_right_logical meta (8 + 4 * i)) 0xFL)
-        else 0 in
-      let open March_tir.Tir in
-      match kind with
-      | 1 -> pp_word ~depth:(depth + 1) ~type_defs ~ctor_tags ~tagged:true TInt raw
-      | 2 -> pp_word ~depth:(depth + 1) ~type_defs ~ctor_tags ~tagged:true TBool raw
-      | 3 -> pp_atom ~depth:(depth + 1) ~type_defs ~ctor_tags raw
-      | _ ->
-        (* No static kind: classify the word the way the runtime's renderer
-           does.  An inline string (bit 63 set, bit 0 clear) packs its length
-           in bits 59..62 and its bytes from bit 3 up; a heap string or a
-           nested payload atom names itself by its header tag. *)
-        let even = Nativeint.logand raw 1n = 0n in
-        if even && Nativeint.compare raw 0n < 0 then begin
-          let bits = Int64.of_nativeint raw in
-          let len = Int64.to_int (Int64.logand (Int64.shift_right_logical bits 59) 0xFL) in
-          let body = Int64.shift_right_logical bits 3 in
-          let s = String.init len (fun i ->
-              Char.chr (Int64.to_int (Int64.logand (Int64.shift_right_logical body (8 * i)) 0xFFL))) in
-          quote_string s
-        end else if even && Nativeint.compare raw 4096n >= 0 && heap_tag raw = -1 then
-          quote_string (Jit.read_march_string raw)
-        else if even && Nativeint.compare raw 4096n >= 0 && heap_tag raw = -11 then
-          pp_atom ~depth:(depth + 1) ~type_defs ~ctor_tags raw
-        else pp_word ~depth:(depth + 1) ~type_defs ~ctor_tags ~tagged:true (TVar "_") raw
-    in
-    name ^ "(" ^ String.concat ", " (List.init n field) ^ ")"
-  end
 
 (** True when a value of [ty] is NOT a heap pointer but the raw payload word
     of a niche/newtype representation — the two cases where the "small word =
@@ -1381,7 +1390,8 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases m in
+      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types m in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in
@@ -1411,20 +1421,6 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
   | _ -> ()
 
 (* ── Whole-program JIT (`march --jit file.march`) ───────────────────────── *)
-
-(** Substring test (no Str dependency in this library).  Iterative on purpose:
-    the haystack is a whole IR fragment (hundreds of KB), so a recursive
-    scan would be a stack-depth hazard. *)
-let contains_sub (hay : string) (needle : string) : bool =
-  let n = String.length needle and h = String.length hay in
-  if n = 0 then true
-  else begin
-    let found = ref false and i = ref 0 in
-    while (not !found) && !i + n <= h do
-      if String.sub hay !i n = needle then found := true else incr i
-    done;
-    !found
-  end
 
 (** LLVM rejects a duplicate `declare` of a symbol, and the REPL preamble
     declares [march_run_scheduler] / [march_remote_init] only CONDITIONALLY
@@ -1466,7 +1462,8 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
      `Eq` impl the precompiled prelude holds (`Eq$Decimal.eq`) only when it
      can see that the prelude compiled it. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls
+        ~context_types:ctx.loaded_tir_types ~launch:true
         ~shadow_builtins:true m) in
   (* Prune functions unreachable from `main`, exactly as the ahead-of-time
      pipeline does immediately before LLVM emit (see [Dce.prune_unreachable]'s
@@ -1490,7 +1487,7 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
   let tir = March_tir.Dce.prune_unreachable tir in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_types = ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types in
-  (* Same entry-point rule as [Llvm_toplevel.emit_module]: a bare `main` or a
+  (* Same entry-point rule as [Llvm_emit.emit_module]: a bare `main` or a
      module-qualified `Mod.main`. *)
   let main_fn =
     match March_tir.Tir_names.entry_main_of_names
@@ -1503,7 +1500,7 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
   match main_fn with
   | None ->
     (* A library module with no entry point: there is nothing to run.  Mirrors
-       BOTH [Llvm_toplevel.emit_module]'s `| None ->` branch (which no-ops into
+       BOTH [Llvm_emit.emit_module]'s `| None ->` branch (which no-ops into
        a stub `@main` returning 0) and, decisively, the tree-walking
        interpreter, which prints nothing and exits 0 for such a file — a --jit
        run must not differ.  Deliberately detected HERE, before any IR
@@ -1547,15 +1544,6 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
          main_fn.March_tir.Tir.fn_params) in
   let thunk = Printf.sprintf "march_jit_main_thunk_%d" n in
   let entry = Printf.sprintf "march_jit_program_%d" n in
-  (* Register this fragment's atom-name table before main runs.  The ORC
-     backend runs no @llvm.global_ctors, so the constructor that registers it
-     (Llvm_toplevel.emit_atom_show_table) only fires under the clang/dlopen
-     backend; without the registration the prelude's Show$Atom.show cannot
-     name the program's own atoms and prints ":<atom>".  Registration is
-     idempotent, so the clang backend's double call is harmless. *)
-  let register_atoms =
-    if contains_sub ir "define internal void @march_atom_namer_register()"
-    then "  call void @march_atom_namer_register()\n" else "" in
   let ir =
     ir
     ^ "\n" ^ declare_if_absent ir "declare void @march_remote_init()"
@@ -1567,11 +1555,11 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
         (if ret_ty = "void" then "" else "%_r = ")
         ret_ty mangled erased_args
     ^ Printf.sprintf
-        "\ndefine void @%s() {\nentry:\n%s\
+        "\ndefine void @%s() {\nentry:\n\
         \  call void @march_remote_init()\n\
         \  call void @march_spawn_main(ptr @%s)\n\
         \  call void @march_run_scheduler()\n\
-        \  ret void\n}\n" entry register_atoms thunk in
+        \  ret void\n}\n" entry thunk in
   let handle = compile_fragment ctx ir in
   mark_compiled_fns ctx new_fns;
   commit_wraps ctx sw;
@@ -1589,6 +1577,9 @@ let with_poly_decls ctx (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
     List.filter_map (fun (n, d) -> if List.mem n own then None else Some d) ctx.poly_decls in
   if carried = [] then m else { m with mod_decls = carried @ m.mod_decls }
 
+(** A name bound at the prompt shadows an earlier `use` that brought it in. *)
+let unimport ctx name = Hashtbl.remove ctx.use_aliases name
+
 let run_expr ctx ~tc_env m =
   let m = with_poly_decls ctx m in
   (* Typecheck and lower BEFORE advancing the counter so a failure leaves no gap. *)
@@ -1605,7 +1596,8 @@ let run_expr ctx ~tc_env m =
     (fun () -> March_typecheck.Typecheck.check_module_with_env env m)) in
   let tir = time_phase "lower+mono+opt"
     (fun () -> with_prior_fns ctx (fun () ->
-         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m)) in
+         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m)) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   record_atom_lits tir.March_tir.Tir.tm_fns;
   let main_fn = match List.find_opt (fun (f : March_tir.Tir.fn_def) ->
@@ -1670,8 +1662,7 @@ let run_expr ctx ~tc_env m =
       ignore (Int64.to_nativeint (guarded_call `Word fptr));
       "()"
     | March_tir.Tir.TCon ("Atom", []) ->
-      pp_atom ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx)
-        (Int64.to_nativeint (guarded_call `Word fptr))
+      pp_atom (Int64.to_nativeint (guarded_call `Word fptr))
     | March_tir.Tir.TVar _ ->
       (* Unresolved type var — try to recover the actual type.  Walk the fn body
          into the tail position, recursing through ELet, ESeq, and ECase branches.
@@ -1734,6 +1725,7 @@ let run_expr ctx ~tc_env m =
           pp_heap_value ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx) ty ptr
   in
   (* Update the "v" slot entry (type may change with each expression). *)
+  unimport ctx "v";
   ctx.var_slots <- ("v", v_slot, ret_ty) ::
     List.filter (fun (b, _, _) -> b <> "v") ctx.var_slots;
   Hashtbl.replace ctx.global_tir_tys "v" ret_ty;
@@ -1758,7 +1750,8 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
   (* [with_prior_fns]: the TIR verifier (when on) must see the functions
      earlier fragments compiled, exactly as the emitter does. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m) in
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_support_fns = List.filter (fun (f : March_tir.Tir.fn_def) ->
     f.fn_name <> "main") tir.March_tir.Tir.tm_fns in
@@ -1878,6 +1871,7 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
        fingerprint) intact so the user's retry recompiles cleanly, mirroring
        the mark_compiled_fns discipline. *)
     Hashtbl.replace ctx.fn_fingerprints bind_name fingerprint;
+    unimport ctx bind_name;
     let init_name = Printf.sprintf "repl_%d_init" pn in
     let fptr = lookup_sym ctx handle init_name in
     Jit.call_void_to_void fptr;
@@ -1922,36 +1916,21 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
     (* A panic leaves [bind_name] unbound, as the interpreter does. *)
     ignore (guarded_call `Void fptr);
     (* Register slot for future references to bind_name. *)
+    unimport ctx bind_name;
     ctx.var_slots <- (bind_name, slot, main_fn.fn_ret_ty) ::
       List.filter (fun (b, _, _) -> b <> bind_name) ctx.var_slots;
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
 
 (** Record a `use` typed at the prompt, as [Lower]'s [DUse] case records one
-    in a whole program, against the functions this session has compiled: a
-    later fragment then lowers `twice` as `Foo.twice`.  The typechecker has
-    already accepted the import; a name no compiled fn carries is skipped. *)
+    in a whole program: a later fragment then lowers `twice` as `Foo.twice`.
+    The typechecker has already accepted the import.  The modules it can name
+    are the stdlib's and the ones loaded or typed since
+    ([register_module_decl]). *)
 let register_use ctx (ud : March_ast.Ast.use_decl) =
-  let prefix =
-    String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) ud.use_path) ^ "." in
-  let plen = String.length prefix in
-  let under_prefix keep =
-    Hashtbl.iter (fun fn_name () ->
-        if String.length fn_name > plen && String.sub fn_name 0 plen = prefix then begin
-          let short = String.sub fn_name plen (String.length fn_name - plen) in
-          if keep short then Hashtbl.replace ctx.use_aliases short fn_name
-        end) ctx.compiled_fns
-  in
-  match ud.use_sel with
-  | March_ast.Ast.UseSingle -> ()
-  | March_ast.Ast.UseAll -> under_prefix (fun _ -> true)
-  | March_ast.Ast.UseNames names ->
-    List.iter (fun (n : March_ast.Ast.name) ->
-        let q = prefix ^ n.txt in
-        if Hashtbl.mem ctx.compiled_fns q then Hashtbl.replace ctx.use_aliases n.txt q) names
-  | March_ast.Ast.UseExcept excluded ->
-    let excl = List.map (fun (n : March_ast.Ast.name) -> n.txt) excluded in
-    under_prefix (fun short -> not (List.mem short excl))
+  let index = March_tir.Lower_imports.build_index ctx.stdlib_decls in
+  List.iter (fun (short, target) -> Hashtbl.replace ctx.use_aliases short target)
+    (March_tir.Lower_imports.imported index ud March_ast.Ast.dummy_span)
 
 (** Fix the session's collision set to the one the prelude's types give,
     which is the set the prelude .so was compiled with (see
@@ -2318,6 +2297,8 @@ let cleanup ctx =
      Fun.protect finallys, test/test_codegen.ml's protect-and-reraise pairs,
      test/test_helpers.ml), so the disposed handle can never be reused; clear
      it anyway to make a double [cleanup] a no-op rather than a double free. *)
+  List.iter (fun f -> try Jit.call_void_to_void f with _ -> ()) ctx.atom_drops;
+  ctx.atom_drops <- [];
   (match ctx.orc with
    | Some j -> (try Jit_orc.dispose j with _ -> ())
    | None -> ());
@@ -2361,7 +2342,7 @@ let create_shell ?(clang = "clang") () =
       ("march_shell." ^ string_of_int (Unix.getpid ())) in
   (try Unix.mkdir tmp_dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
   { runtime_so = ""; clang; tmp_dir; undef_flag = ""; rt_link = "";
-    counter = 0; var_slots = []; next_slot = 0; handles = [];
+    counter = 0; var_slots = []; next_slot = 0; handles = []; atom_drops = [];
     compiled_fns = Hashtbl.create 1; use_aliases = Hashtbl.create 1; poly_decls = []; wrap_defined = Hashtbl.create 1;
     fn_fingerprints = Hashtbl.create 1; global_tir_tys = Hashtbl.create 16;
     global_type_defs = Hashtbl.create 16; stdlib_decls = [];

@@ -464,6 +464,20 @@ let hash_mask48 = 0xFFFFFFFFFFFFL
 let hash_mix (acc : int64) (h : int64) : int64 =
   Int64.(add (mul (logand acc hash_mask48) 31L) (logand h hash_mask48))
 
+(* A payload atom's rendering without the '-' of a float zero ("-0." with no
+   digit after it): 0.0 == -0.0, so `:x(0.0)` and `:x(-0.0)` are equal atoms
+   and must hash alike.  march_hash_atom (runtime/march_ctor_desc.h) skips the
+   same bytes; JS renders both zeros as "0". *)
+let drop_zero_signs (s : string) : string =
+  let n = String.length s in
+  let at i c = i < n && s.[i] = c in
+  let digit i = i < n && s.[i] >= '0' && s.[i] <= '9' in
+  let b = Buffer.create n in
+  String.iteri (fun i c ->
+      if not (c = '-' && at (i + 1) '0' && at (i + 2) '.' && not (digit (i + 3)))
+      then Buffer.add_char b c) s;
+  Buffer.contents b
+
 let rec hash_value (v : value) : int64 =
   match v with
   | VInt n    -> march_hash_int64 (Int64.of_int n)
@@ -476,7 +490,7 @@ let rec hash_value (v : value) : int64 =
   | VAtom a   ->
     (* The compiled atom value (Llvm_ctx.atom_hash): FNV-1a 64 of the name,
        bit 0 forced on, bit 63 := bit 62; then mixed like an Int, as
-       march_hash_atom (runtime/march_extras.c) does. *)
+       march_hash_atom (runtime/march_ctor_desc.h) does. *)
     let open Int64 in
     let h = ref 0xcbf29ce484222325L in
     String.iter (fun c -> h := mul (logxor !h (of_int (Char.code c))) 0x100000001b3L) a;
@@ -486,9 +500,9 @@ let rec hash_value (v : value) : int64 =
     march_hash_int64 v
   (* A payload atom (`:foo(1)`, a [VCon] with a lower-case tag): the string
      hash of its rendering, `foo(1)`, as march_hash_atom hashes a payload cell
-     (runtime/march_extras.c) and march_hash_atom in march_runtime.mjs. *)
+     (runtime/march_ctor_desc.h) and march_hash_atom in march_runtime.mjs. *)
   | VCon (tag, _ :: _) when tag <> "" && tag.[0] >= 'a' && tag.[0] <= 'z' ->
-    march_hash_string64 (value_to_string v)
+    march_hash_string64 (drop_zero_signs (value_to_string v))
   | VTuple (x :: (_ :: _ as rest)) ->
     List.fold_left (fun acc y -> hash_mix acc (hash_value y)) (hash_value x) rest
   | _ ->
@@ -3684,48 +3698,11 @@ let base_env : env =
         | _ -> eval_error "tcp_recv_http(fd, max_bytes)"))
   ; ("tcp_recv_http_headers", VBuiltin ("tcp_recv_http_headers", function
         | [VInt fd] ->
-          (* Read HTTP response headers up to \r\n\r\n.
-             Returns Ok((headers_string, content_length, is_chunked)).
-             content_length = -1 if not present. *)
-          let sock = (Obj.magic fd : Unix.file_descr) in
-          let hdr_buf = Buffer.create 1024 in
-          let one = Bytes.create 1 in
-          let found_end = ref false in
-          (try
-            while not !found_end do
-              let n = Unix.recv sock one 0 1 [] in
-              if n = 0 then (found_end := true)
-              else begin
-                Buffer.add_subbytes hdr_buf one 0 1;
-                let len = Buffer.length hdr_buf in
-                if len >= 4 then begin
-                  let s = Buffer.contents hdr_buf in
-                  if s.[len-4] = '\r' && s.[len-3] = '\n'
-                     && s.[len-2] = '\r' && s.[len-1] = '\n' then
-                    found_end := true
-                end
-              end
-            done
-          with Unix.Unix_error _ -> ());
-          let headers_str = Buffer.contents hdr_buf in
-          let content_length = ref (-1) in
-          let chunked = ref false in
-          List.iter (fun line ->
-            let t = String.trim (String.lowercase_ascii line) in
-            if String.length t > 16
-               && String.sub t 0 16 = "content-length: " then
-              (try content_length :=
-                 int_of_string (String.trim (String.sub t 16
-                   (String.length t - 16)))
-               with _ -> ())
-            else if String.length t > 19
-               && String.sub t 0 19 = "transfer-encoding: " then
-              let v = String.trim (String.sub t 19 (String.length t - 19)) in
-              if v = "chunked" then chunked := true
-          ) (String.split_on_char '\n' headers_str);
-          VCon ("Ok", [VTuple [VString headers_str;
-                               VInt !content_length;
-                               VBool !chunked]])
+          (match Http_response_read.headers ~timeout_msg:recv_timeout_msg
+                   (Obj.magic fd : Unix.file_descr) with
+           | Ok (head, length, chunked) ->
+             VCon ("Ok", [VTuple [VString head; VInt length; VBool chunked]])
+           | Error m -> VCon ("Err", [VString m]))
         | _ -> eval_error "tcp_recv_http_headers(fd)"))
   ; ("tcp_recv_chunk", VBuiltin ("tcp_recv_chunk", function
         | [VInt fd; VInt max_bytes] ->
@@ -3804,55 +3781,10 @@ let base_env : env =
         | _ -> eval_error "tcp_recv_timeout(fd, max_bytes, timeout_ms)"))
   ; ("tcp_recv_chunked_frame", VBuiltin ("tcp_recv_chunked_frame", function
         | [VInt fd] ->
-          (* Read one HTTP chunked transfer frame: size\r\n data\r\n.
-             Returns Ok(string) for the data, Ok("") for the terminal 0-chunk. *)
-          let sock = (Obj.magic fd : Unix.file_descr) in
-          let one = Bytes.create 1 in
-          (* Read the chunk-size line *)
-          let line_buf = Buffer.create 32 in
-          let stop = ref false in
-          (try while not !stop do
-            let n = Unix.recv sock one 0 1 [] in
-            if n = 0 then stop := true
-            else begin
-              Buffer.add_char line_buf (Bytes.get one 0);
-              let lb = Buffer.length line_buf in
-              if lb >= 2 then begin
-                let s = Buffer.contents line_buf in
-                if s.[lb-2] = '\r' && s.[lb-1] = '\n' then
-                  stop := true
-              end
-            end
-          done with _ -> ());
-          let size_str = Buffer.contents line_buf in
-          let size_str = if String.length size_str >= 2
-            then String.sub size_str 0 (String.length size_str - 2)
-            else size_str in
-          let chunk_size =
-            try int_of_string ("0x" ^ String.trim size_str)
-            with _ -> 0 in
-          if chunk_size = 0 then
-            VCon ("Ok", [VString ""])
-          else begin
-            let data_buf = Buffer.create chunk_size in
-            let remaining = ref chunk_size in
-            let tmp = Bytes.create (min chunk_size 8192) in
-            (try while !remaining > 0 do
-              let to_read = min (Bytes.length tmp) !remaining in
-              let n = Unix.recv sock tmp 0 to_read [] in
-              if n = 0 then remaining := 0
-              else begin
-                Buffer.add_subbytes data_buf tmp 0 n;
-                remaining := !remaining - n
-              end
-            done with _ -> ());
-            (* consume trailing \r\n *)
-            (try
-              ignore (Unix.recv sock one 0 1 []);
-              ignore (Unix.recv sock one 0 1 [])
-            with _ -> ());
-            VCon ("Ok", [VString (Buffer.contents data_buf)])
-          end
+          (match Http_response_read.chunked_frame ~timeout_msg:recv_timeout_msg
+                   (Obj.magic fd : Unix.file_descr) with
+           | Ok data -> VCon ("Ok", [VString data])
+           | Error m -> VCon ("Err", [VString m]))
         | _ -> eval_error "tcp_recv_chunked_frame(fd)"))
     (* ---- HTTP serialization builtins ---- *)
   ; ("http_serialize_request", VBuiltin ("http_serialize_request", function
@@ -3895,18 +3827,22 @@ let base_env : env =
              Buffer.add_char buf ' ';
              Buffer.add_string buf path;
              (match query with
-              | Some q when q <> "" -> Buffer.add_char buf '?'; Buffer.add_string buf q
-              | _ -> ());
+              | Some q -> Buffer.add_char buf '?'; Buffer.add_string buf q
+              | None -> ());
              Buffer.add_string buf " HTTP/1.1\r\n";
+             (* The caller's own Host (its first) replaces [host]; two Host
+                lines are an invalid request (RFC 9112 section 3.2). *)
+             let is_host (n, _) = String.lowercase_ascii n = "host" in
              Buffer.add_string buf "Host: ";
-             Buffer.add_string buf host;
+             Buffer.add_string buf
+               (match List.find_opt is_host headers with Some (_, v) -> v | None -> host);
              Buffer.add_string buf "\r\n";
              List.iter (fun (n, v) ->
                  Buffer.add_string buf n;
                  Buffer.add_string buf ": ";
                  Buffer.add_string buf v;
                  Buffer.add_string buf "\r\n")
-               headers;
+               (List.filter (fun h -> not (is_host h)) headers);
              if body <> "" then begin
                Buffer.add_string buf "Content-Length: ";
                Buffer.add_string buf (string_of_int (String.length body));
@@ -4110,6 +4046,9 @@ let base_env : env =
   ; ("http_conn_is_tls", VBuiltin ("http_conn_is_tls", function
       | [VInt _] -> VBool false
       | _ -> eval_error "http_conn_is_tls(fd)"))
+  ; ("http_conn_is_h2", VBuiltin ("http_conn_is_h2", function
+      | [VInt _] -> VBool false    (* the interpreter's server speaks HTTP/1.1 only *)
+      | _ -> eval_error "http_conn_is_h2(fd)"))
   ; ("http_send_early_hints", VBuiltin ("http_send_early_hints", function
       | [sock; headers] -> http_send_early_hints sock headers; VUnit
       | _ -> eval_error "http_send_early_hints(socket, headers)"))

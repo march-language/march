@@ -92,7 +92,10 @@
       ([emit_stack_alloc] zeroes it), so a single stray [march_incrc] /
       [march_decrc] pair inside the C function would free a stack address.
       The fixpoint's verdict about a March function is derived from its body
-      and carries no such risk.
+      and carries no such risk.  A March callee that passes the value on to a
+      builtin is cleared only if that builtin is in [never_kept_args], a
+      separate list whose entries were each checked against the C source; a
+      builtin called with the value DIRECTLY still makes it escape.
     ([borrow_map] is still accepted by the entry points and no longer
     consulted: unused since 2026-12-19.) *)
 
@@ -251,6 +254,84 @@ let rec collect_alloc_candidates (k_table : Kind.table) (e : Tir.expr) : StringS
       (collect_alloc_candidates k_table e2)
   | _ -> StringSet.empty
 
+(* ── Builtins that never keep an argument ─────────────────────────────────── *)
+
+(** Argument positions of runtime builtins whose C code (or emitted IR) only
+    READS the cell it is handed: it does not store the pointer, return it,
+    queue it, or touch its refcount, on any path.  A stack cell (rc = 0) may go
+    there.
+
+    This is not [Borrow.extern_borrow_table].  "Borrowed" there says who
+    releases the caller's reference, and is also true of a function that takes
+    a reference of its own and keeps it ([vault_set], [actor_register],
+    [monitor], [ws_send]); clearing a stack cell through [vault_set] freed a
+    stack address
+    (specs/progress/2026-12-19-escape-stack-value-stored-in-vault.md).
+
+    To add an entry, read the C function and everything it passes the pointer
+    to, and note here what it does with it.  When in doubt leave it off: the
+    cost is one heap cell.  Only a constructor cell is ever a candidate, so a
+    builtin that takes nothing but Strings gains little. *)
+let never_kept_args : (string * bool list) list = [
+  (* march_print / march_println / march_print_stderr: write the String's bytes
+     (or copy them into the capture or log buffer). *)
+  ("print",         [ true ]);
+  ("println",       [ true ]);
+  ("print_stderr",  [ true ]);
+  (* march_value_to_string(_typed) and the renderers they reach (ctor_render,
+     atom_render, march_render_dyn_hook in march_ctor_desc.h): build a new String
+     from what they read; the actor lookup compares the address only.  The
+     exception is a String, returned as is, which [never_kept] excludes. *)
+  ("to_string",     [ true ]);
+  (* march_hash_atom, and march_atom_value_to_string behind the generated
+     @march_atom_to_string: read a payload atom's cell through atom_render and
+     answer an Int or a new String. *)
+  ("march_hash_atom", [ true ]);
+  ("atom_to_string",  [ true ]);
+  (* Emitted as inline compares, the generated __march_eq_* functions
+     ([Llvm_eq]), march_atom_eq, march_poly_eq, march_poly_compare or
+     march_compare_string: all read both sides and answer an Int. *)
+  ("==", [ true; true ]);
+  ("!=", [ true; true ]);
+  ("<",  [ true; true ]);
+  ("<=", [ true; true ]);
+  (">",  [ true; true ]);
+  (">=", [ true; true ]);
+  (* march_string_byte_length: one load. *)
+  ("string_length",      [ true ]);
+  ("string_byte_length", [ true ]);
+  (* These walk a List's spine and copy each element's bytes or number into a
+     fresh object: march_string_join, march_string_from_chars,
+     march_bytes_from_list, native_*_arr_from_list. *)
+  ("string_join",                [ true; true ]);
+  ("string_from_chars",          [ true ]);
+  ("bytes_from_list",            [ true ]);
+  ("native_int_arr_from_list",   [ true ]);
+  ("native_float_arr_from_list", [ true ]);
+  ("native_f32_arr_from_list",   [ true ]);
+  ("native_i32_arr_from_list",   [ true ]);
+  ("native_u8_arr_from_list",    [ true ]);
+]
+
+let never_kept_tbl : (string, bool array) Hashtbl.t =
+  let t = Hashtbl.create 32 in
+  List.iter (fun (f, a) -> Hashtbl.replace t f (Array.of_list a)) never_kept_args;
+  t
+
+(** Does the builtin [f] leave its argument [i], of static type [ty], where it
+    found it?  A [to_string] whose argument is typed String is emitted as the
+    identity, whatever the word really is (Mono types a dangling variable
+    String), so that one returns the pointer. *)
+let never_kept (f : string) (i : int) (ty : Tir.ty) : bool =
+  match Hashtbl.find_opt never_kept_tbl f with
+  | None -> false
+  | Some a ->
+    i < Array.length a && a.(i)
+    && (f <> "to_string"
+        || (match ty with
+            | Tir.TString | Tir.TCon ("String", _) -> false
+            | _ -> true))
+
 (* ── Callee retention analysis ───────────────────────────────────────────── *)
 
 (** Does parameter [i] of local function [f] put the POINTER it receives
@@ -269,7 +350,8 @@ let rec collect_alloc_candidates (k_table : Kind.table) (e : Tir.expr) : StringS
     - [ECallPtr] in either position — an unknown callee;
     - [EApp] to anything NOT defined in this module (an extern, a runtime
       builtin such as [send], [task_spawn] or a [Vault] operation) — this pass
-      cannot read that code;
+      cannot read that code — unless it is a builtin audited in
+      [never_kept_args];
     - [EApp] to a local function at a parameter this analysis already marks
       retaining;
     - [EIncRC] / [EAtomicIncRC] — someone is taking a longer-lived reference;
@@ -292,12 +374,18 @@ let may_retain_table (m : Tir.tir_module) : (string, bool array) Hashtbl.t =
       Hashtbl.replace tbl fd.Tir.fn_name
         (Array.make (List.length fd.Tir.fn_params) false))
     m.Tir.tm_fns;
-  let retains_param f i =
+  (* A user extern may be declared under a builtin's name. *)
+  let is_extern f =
+    List.exists (fun (ed : Tir.extern_decl) -> String.equal ed.Tir.ed_march_name f)
+      m.Tir.tm_externs in
+  let retains_param f i ty =
     match Hashtbl.find_opt tbl f with
-    | Some a -> i < Array.length a && a.(i)
+    (* An index past the parameters means the call and the definition
+       disagree: nothing is known about that argument, so it is retained. *)
+    | Some a -> i >= Array.length a || a.(i)
     (* Not defined here: an extern or a runtime builtin.  Conservatively
-       retaining — see the module doc's first restriction. *)
-    | None -> true
+       retaining — see the module doc's second restriction — unless audited. *)
+    | None -> is_extern f || not (never_kept f i ty)
   in
   (* [names]: the tracked variable and every pure alias of it in scope. *)
   let rec retained (names : StringSet.t) (e : Tir.expr) : bool =
@@ -317,7 +405,9 @@ let may_retain_table (m : Tir.tir_module) : (string, bool array) Hashtbl.t =
     | Tir.EApp (f, args) ->
       let fname = f.Tir.v_name in
       StringSet.mem fname names
-      || list_any_idx (fun i a -> hits a && retains_param fname i) args
+      || list_any_idx (fun i a -> match a with
+          | Tir.AVar v -> hits a && retains_param fname i v.Tir.v_ty
+          | _ -> false) args
     | Tir.EIncRC a | Tir.EAtomicIncRC a
     | Tir.EDecRC a | Tir.EAtomicDecRC a | Tir.EFree a -> hits a
     | Tir.EField (a, _) -> ignore a; false

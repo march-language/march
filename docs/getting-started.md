@@ -99,6 +99,13 @@ march --compile -o greet greet.march
 
 The compiler runs LLVM, links the C runtime, and produces a native executable.
 
+That is a dev build: it skips clang's optimiser so it compiles quickly. For a binary you
+benchmark or ship, add `--release`:
+
+```sh
+march --compile --release -o greet greet.march
+```
+
 ---
 
 ## The REPL

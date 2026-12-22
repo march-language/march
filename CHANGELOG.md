@@ -26,6 +26,29 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **HTTP/2 flood protection.** A connection that floods the server is ended with
+  `GOAWAY(ENHANCE_YOUR_CALM)`: rapid reset (CVE-2023-44487) and resets provoked from the
+  server (CVE-2025-8671), `PING`, `SETTINGS`, `PRIORITY`, empty-frame and tiny
+  `WINDOW_UPDATE` floods. Over TLS 1.2, HTTP/2 is agreed only on a cipher RFC 9113 allows;
+  other clients get HTTP/1.1.
+
+- **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
+  `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
+  for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
+  cache headers, and a precompressed `.br`/`.gz` sibling when the client accepts it.
+  `HttpCompress.wrap(plug)` compresses text, JSON, JavaScript and XML responses with zstd,
+  brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
+  `HttpServer.delete_resp_header` rewrite a response another plug sent.
+
+- **`HttpServer.http_version(conn)`** says which protocol a request came over, `"HTTP/2"` or
+  `"HTTP/1.1"`, for a request log or a metric.
+
+- **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
+  reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
+  plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
+  server modes (CI). `Json.parse` passes JSONTestSuite as Arena uses it: all 188 must-reject
+  documents refused, every in-contract one round-tripped.
+
 - **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
   endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
   creation, whether its binding is still visible, and whether it is an offer the topology
@@ -91,6 +114,163 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **Killing a parked actor no longer leaks what its handler held (compiled).** An actor killed
+  while its handler waited in `receive()` left everything that turn held in memory: its state's
+  fields, its bindings, an unanswered reply channel. They are now released. Programs whose
+  handlers never call `receive()` compile to the same code as before. On Linux with glibc, a
+  program that does gains a run-time dependency on `libgcc_s.so.1`, which a minimal container
+  image may lack. Build with `MARCH_UNWIND=off` for the old behaviour. `MARCH_UNWIND=all`
+  extends this to caught panics and supervised crashes, for about 10 to 20 percent more code.
+- **`WebSocket.abort` no longer loses its Close frame when the handler returns at the same
+  moment.** The server's own close could get in before the frame was written, and the client
+  saw the connection end without the close code and reason. `abort` now returns `true` only
+  if its Close frame went first.
+
+- **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
+  your own with one constructor without fields and one with a single field
+  (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a
+  one-field value could build it in memory that was already freed: an abort (`RC underflow`),
+  a crash or a wrong value. Generic types such as `Option(a)` were not affected.
+
+- **A compiled statement releases the value it throws away.** Calling a function parameter on a
+  line of its own (`f(x)`) leaked its result once per call. So did a statement that builds a
+  value (`[x]`), one whose branches mix a call with a variable or literal, and a call of a
+  function that returns a function. `let _ = f(x)` was never affected.
+
+- Compiled `to_string` and `println` of a payload atom (`:pay(n)`) no longer leak the atom.
+
+- **`HttpClient` sends the port in the `Host` header** when it is not the scheme's default:
+  `Host: 127.0.0.1:8080`, was `Host: 127.0.0.1`. This holds for `HttpTransport`,
+  `Tls.https_get` and `forge`'s registry client too, and `Http.host_header(req)` gives the
+  value. A `Host` header set on a request is now sent in place of the default one, not as a second
+  line, and is dropped on a redirect to another origin.
+
+- **`HttpClient` resolves a redirect's `Location` against the request's URL.** A relative one
+  was put in the request line as it was and kept the old query: after `/a/b?page=2`,
+  `Location: /x?y=1` asked for `/x?y=1?page=2` and `//other.com/x` stayed on the first host. Now
+  it follows RFC 9110, and a location in any form that leads to another host, port or scheme
+  drops `Authorization`, `Cookie` and `Proxy-Authorization` and is what a module's host scope is
+  checked against. A location that is not `http` or `https`, or names no host, is refused with
+  `HttpTransportError(Refused(reason))`.
+- **`HttpClient` follows only 300, 301, 302, 303, 307 and 308.** A 304 or 305 with a `Location` is
+  returned. HEAD stays HEAD after a redirect, and headers that describe a body are dropped with it.
+- **`Http.parse_url` reads IPv6 literals**: `http://[::1]:8080/x` has host `[::1]` and port 8080.
+  Connecting is still IPv4 only.
+
+- **A request for `http://h/p?` sends `/p?`.** The `?` was dropped from the request line when
+  nothing followed it.
+- **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave
+  `file://x`, which makes `x` the host; it is now `file:///x`.
+
+- **When two imports bind one name, compiled code now calls the later import's function**, as
+  the typechecker and the interpreter do. `use Json.*` then `use Toml.*` made a bare `parse`
+  mean `Json.parse` in a compiled, JS or JIT program. Selectors (`.{f}`, `except:`), private
+  members and a nested module's own import over its parent's are honoured the same way
+  everywhere. A bare imported name inside an `impl` method no longer fails to compile, and a
+  function or `let` typed at the REPL replaces an imported name.
+
+- An `impl` inside a module can call a function of a module nested beside it, or of the module
+  around it, in compiled code. `impl Show(T)` calling `T.to_string(x)` looped forever, and a call
+  to the enclosing module's function did not compile.
+
+- A compiled program that declares its own type named `CsvRow` no longer crashes in `Csv`'s
+  readers. The user's type changed the layout compiled code expected of the stdlib's.
+
+- The first `march --jit` run after installing a new compiler no longer mistakes a user type
+  named like a builtin (`type Option = ...`) for the builtin.
+
+- **REPL: a stdlib error type named in an annotation keeps working after a typed `mod`.**
+  `fn f(e : Config.Error)` matching `Config.KeyMissing` was refused with "expected `Error` but
+  got `Config.Error`" once a `mod` was typed, and in a session that rebuilt the stdlib cache.
+
+- **`derive` on an `always_linear` or `always_affine` type says why it is refused.** The error
+  claimed the type was unknown; it now names the declaration and points to a written `impl`.
+
+- **Editor grammar (tree-sitter): `not p(x)` parses as an operator**, as the compiler reads
+  it. It was a syntax error after `if`, and two statements at the start of a block.
+
+- **REPL: every impl in a `:load`ed module can be called.** In the native REPL's compiled
+  mode, an impl the module never called itself was reported as an ambiguous interface call.
+
+- **`march test`: a doctest from another file no longer sees the test file's helpers.** A
+  helper named like a prelude function (`pfn show`) replaced it inside the doctests of every
+  library module the test file loaded.
+
+- **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
+  nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
+  the native REPL's compiled mode, impls on record types (written or derived) are now found too.
+
+- **An HTTP/2 request must name exactly one host.** One with no host, several `host` fields,
+  or a host holding spaces, `/` or `user@` reached the handler; it is now answered 400, as on
+  HTTP/1.1. Data still arriving for an upload the server refused no longer draws a reset per
+  frame.
+
+- **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
+  `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
+  output of `to_string` now gives back the value that was parsed.
+
+- **Stopping a server no longer cuts HTTP/2 answers short.** On SIGTERM each HTTP/2 client is
+  told `GOAWAY` at once, and answers in progress are sent in full, within `progress_timeout`
+  once the handlers are done. An answer larger than the client's window was cut at 64 KiB, and
+  idle clients were dropped without notice.
+
+- **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
+  `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
+  the indentation were kept as they were. In a `[...]` or `{...}` over several lines, `# ...` was
+  read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
+  line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
+
+- **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
+  everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
+  `a#b` work too.
+- **`Yaml.parse` reports broken block scalars where they break.** A tab in the indentation of a
+  `|` or `>` body, and anything but a comment after the header (`|1 2`, `>#c`, `>= 3`), are
+  errors at that place; some were accepted, others failed lines later. A line without a colon
+  inside a mapping is an error instead of a key that takes the next line as its value.
+
+- **`Toml.parse` rejects a table or array that is defined twice.** `[t]` a second time (also
+  inside one `[[array]]` element), a `[a.b]` or `[[a]]` header into a value written after `=`,
+  and a dotted key into a table that has its own header were accepted and merged; TOML forbids
+  them. So are `1._5` and `1e_5`: an underscore needs a digit on both sides. A date or a time now
+  fails with "dates and times are not supported". Documents with thousands of tables parse much
+  faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
+
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
+- **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
+  `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
+  interpreter.
+
+- **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
+  always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
+  payload atoms compared unequal, whatever they carried. All now behave as natively, and
+  `hash` of an Int, Float, String or Atom gives the native value on WASM. A wasm32 program
+  that uses two atoms with the same 32-bit value is a compile error.
+
+- **`HttpTransport.stream_request_on` and `HttpClient.stream_get` work in compiled programs.**
+  Every compiled call panicked after sending the request. Both backends now also read a body that
+  ends when the server closes, expect no body after HEAD, 204 and 304, and report a malformed
+  response. A connection that closes before the whole body arrived is a `RecvError`; a
+  `Content-Length` body cut short used to be `Ok`.
+- Compiled HTTP and TLS clients no longer leak the host, path, headers and raw response of each
+  request.
+
+- A compiled program that declares a type named like a stdlib type the runtime builds
+  (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
+  the runtime hands it one of those values. The user type made the stdlib type renumber its
+  constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
+  stdlib type now keeps its tags; only the user's type is renumbered.
+
+- **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
+  connection without an answer when a handler called `WebSocket.upgrade` on a request with no
+  `Sec-WebSocket-Key`; it now answers `400 Bad Request`, as the interpreter already did.
+- **`sleep_ms(n)` waits at least `n` ms.** It read the clock in whole milliseconds, so a
+  sleep could end up to 1 ms early; it now ends up to 1 ms late instead.
 
 - **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
   `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
@@ -348,6 +528,104 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
+  own modules. Building or matching a value with one is the new error `private_constructor`, which
+  names the public functions to use; it also replaces "I don't know a constructor called ..." for
+  your own private constructors. Types affected include `Decimal`, `BigInt`, `Seq`, `Array.PVec`,
+  `Deque`, `Map`, `Set`, `Regex` and `ConsistentHash.HashRing`. The
+  constructors of `File.FileError`, `File.FileKind`, `File.FileStat`, `Seq.Step` and
+  `Csv.CsvError` are part of the API and stay usable with their module's name, so matching
+  `File.NotFound(p)` or returning `Seq.Halt(x)` works as before.
+
+  ```march
+  Decimal.Decimal(3, 2)            -- before: built a value; now: private_constructor
+  Decimal.from_int_scaled(3, 2)    -- use the module's functions
+  ```
+
+- **Breaking: your module wins over a standard library module of the same name.** With a
+  `config.march` declaring `mod Config` beside the program, `use Config` (also `import`, `alias`)
+  now takes it, as it already did from `MARCH_LIB_PATH`; before, 58 long-standing names (`Config`,
+  `Math`, `Json`, ...) silently meant the standard library's. The compiler warns and names both
+  files. `List`, `Map`, `Option`, `Result` and `String` cannot be replaced, nor can a module that
+  generated code or a standard library function in the program needs: that is the new error
+  `stdlib_module_reserved`, also for a module on `MARCH_LIB_PATH`, which used to fail inside
+  generated code. The interpreter, compiled and JS builds, `march test`, `march check` and the
+  REPL agree.
+
+  ```march
+  -- math.march: mod Math do fn abs(_x : Float) : Float do 99.0 end end
+  use Math
+  Math.abs(-1.5)      -- before: 1.5 (the stdlib's); now: 99.0, with a warning
+  ```
+
+  To keep the standard library's, rename your module or drop the import.
+
+- **Breaking: the host, query and fragment of a `URI` are `Option(String)`.** `None` means the
+  part is not there, and `Some("")` that it is there and empty: `http://h/p?` and `http://h/p` are
+  different values, and so are `file:///x` and `file:/x`. Every parsed URI prints as it was
+  written, except for a port's leading zeros. `Uri.host`, `Uri.query` and `Uri.fragment` return
+  the `Option`, like `Uri.port`. Before:
+
+  ```march
+  let u = URI("https", "h", None, "/search", "q=1", "")
+  let pairs = Uri.decode_query(Uri.query(u))
+  connect(Uri.host(u))
+  ```
+
+  After:
+
+  ```march
+  let u = URI("https", Some("h"), None, "/search", Some("q=1"), None)
+  let pairs = Uri.decode_query(Option.unwrap_or(Uri.query(u), ""))
+  match Uri.host(u) do
+  Some(h) when h != "" -> connect(h)
+  _ -> Err("no host")
+  end
+  ```
+
+  Old code is a type error at each place, except where one of the three is interpolated into a
+  string: that now prints `Some(...)`. In `Uri.merge`, a reference `?` now clears the base's
+  query, as RFC 3986 says.
+
+  `Uri.parse` also reads a scheme with no `//` after it: `mailto:a@b`, `urn:isbn:1` and
+  `g:h` have a scheme and a path; they were relative paths. So does `localhost:8080/x`, with the
+  scheme `localhost`: write `//localhost:8080/x` or `http://localhost:8080/x` for a host. A scheme
+  is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
+  has none.
+
+- **`march check` (and so `forge check` / `forge build`) over many files is faster.** Import
+  resolution ran once per listed file and redid its file reads, lookups and reachability work
+  for each one; the calls of one check now share that work. On a 117-file project the
+  resolver's share fell from about 11 s to 2 s. Output and exit codes are unchanged.
+
+- **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
+  optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
+  which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
+  The C runtime (allocator, GC, scheduler, HTTP) is still compiled at `-O2`, once, and
+  cached, so dev programs keep a fast runtime. `--release` compiles your program at `-O2`
+  as before, and `--opt N` still sets the level for both program and runtime. Benchmark and
+  ship with `--release` (or `forge build --release`, which is unchanged).
+- **`forge build` and `forge test` dev builds now link the optimised runtime.** They were
+  already `-O0`, but they asked for it with `--opt 0`, which also compiled the runtime at
+  `-O0`, so dev programs ran on an unoptimised allocator, GC and scheduler. They now pass
+  no level and get the compiler's dev build above. With a compiler older than this
+  release, a dev build compiles at `-O2` instead: slower to build, same program.
+- **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
+  and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
+  short name, so one could be passed where the other was expected. Now that is a type error
+  naming both modules. A bare `Error`, `Event`, `HEntry`, `Level`, `T` or `Value` that no
+  enclosing declaration or `use` import pins down is the new `ambiguous_type` error; write
+  the qualified name (`Logger.Level`). Two stdlib types that relied on the old behaviour
+  moved:
+  - `HttpClient.TransportError` is removed; use `HttpTransport.TransportError`. The qualified
+    constructors `HttpClient.ConnectionRefused`, `ConnTimeout`, `SendError`, `RecvError`,
+    `ConnParseError`, `Closed`, `SchemeNotSupported` and `Refused` become `HttpTransport.*`;
+    bare constructor names still work.
+  - `File.Seq` (type and constructor) is removed; `File.with_lines`/`with_chunks` callbacks
+    get a `Seq.Seq`.
+  - A named `Vault` whose element type mentions one of these types records the qualified
+    name in its type stamp (`Config.Value`, was `Value`), so two such vaults no longer
+    match by accident.
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every

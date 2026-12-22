@@ -178,14 +178,12 @@ let of_module ?(unboxing = true) (m : Tir.tir_module) : table =
 
    The exception is a type whose values the C runtime builds in their
    DECLARED layout, where the declaration, not the construction site, fixes
-   the representation.  Each entry names the C function that commits to it:
-   - [CsvRow] ([CsvEof | Row(List(String))], a niche): [march_csv_next_row]
-     returns raw NULL for [CsvEof] and the bare payload for [Row]
-     (test/native/csv_niche_row.march).
+   the representation.  They are
+   [Collision_set.declared_layout_types].
    [Bytes] and [Process.LiveProcess] also cross the C boundary and are
    deliberately NOT listed: the runtime builds both as boxed heap cells,
    which is exactly the short-name answer. *)
-let declared_layout_types = [ "CsvRow" ]
+let is_declared_layout_short s = Collision_set.declared_layout_type s <> None
 
 (* Milestone-3 unboxed aggregates are the second resolution to the
    declaration (specs/todos/2026-10-07-module-type-layouts.md, first slice):
@@ -203,8 +201,9 @@ let canonical_name (t : table) (name : string) : string =
   (* `Main.Option` is the user's own type: folding it to `Option` named the
      builtin, so allocation chose the builtin's niche layout while [repr_of]
      (which sees the qualified name, a colliding one) chose Boxed. *)
-  if Collision_set.shadows_builtin_adt name then name
-  else if List.mem s declared_layout_types then
+  if Collision_set.shadows_builtin_adt name
+  || List.mem name Collision_set.declared_layout_types then name
+  else if is_declared_layout_short s then
     match List.filter_map (function
         | Tir.TDVariant (q, _) when String.equal (Collision_set.short_name q) s -> Some q
         | _ -> None) t.k_type_defs with
@@ -877,7 +876,7 @@ let llvm_ty_of (t : table) : Tir.ty -> string = fun ty ->
   (* Milestone 3: a small scalar-only single-ctor variant is an LLVM struct
      VALUE — [{ double, double, double }] for [Vec3(Float, Float, Float)] —
      passed and returned in registers, never a cell.  The identified struct
-     type is declared once per module by [Llvm_toplevel.emit_module] from
+     type is declared once per module by [Llvm_emit.emit_module] from
      [unboxed_types]; this mapping, the construction, the destructuring and
      the RC treatment all read the SAME table so they can never disagree. *)
   | Tir.TCon (name, _) when Hashtbl.mem t.k_unboxed name -> unboxed_llvm_name name

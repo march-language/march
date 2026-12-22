@@ -26,7 +26,8 @@ If the RC-adjacent bug instead lives in code generation or lowering (wrong regis
   - `lib/tir/llvm_case.ml` — `emit_case` (niche/newtype/boxed-ADT match dispatch + FBIP-aware RC bookkeeping on scrutinees — a common RC-bug site)
   - `lib/tir/llvm_calls.ml` — EApp/ECallPtr helpers, closure-wrapper dispatch
   - `lib/tir/llvm_tco.ml` — self/mutual TCO analysis + `emit_mutual_tco_group` (loop back-edges that skip RC ops if mis-scoped)
-  - `lib/tir/llvm_toplevel.ml` — `emit_fn`, `emit_module` internals, entry/main emission
+  - `lib/tir/llvm_toplevel.ml` — `emit_fn`, constructor tags, the helpers program emission is built from
+  - `lib/tir/llvm_prepass.ml`, `lib/tir/llvm_unit.ml`, `lib/tir/llvm_shared.ml` — `emit_module`'s three parts: whole-program facts, one unit's functions (`unit_ir`), entry/main emission and registrations
   - `lib/tir/llvm_repl.ml` — REPL/fragment emitters
 - **`lib/tir/lower.ml`** (orchestrator: `lower_expr`/`lower_module`) and its siblings:
   - `lib/tir/lower_state.ml` — the threaded `env` record + module-level lowering state

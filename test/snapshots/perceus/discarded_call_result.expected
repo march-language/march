@@ -1,5 +1,21 @@
 -- types (0) --
--- fns (2) --
+-- fns (3) --
+## each
+fn each(n : Int, s : String, f : (Int) -> String) : Int =
+  let $rc_2 : String = inc_rc f;
+call_ptr f(n) in
+dec_rc $rc_2;
+let $p2 : String = let $t1 : Bool = >(n, 1) in
+case $t1 of
+  True() -> call_ptr f(n)
+  _ -> dec_rc f;
+inc_rc s;
+s in
+dec_rc $p2;
+let $rc_3 : Int = string_length(s) in
+dec_rc s;
+$rc_3
+
 ## run
 fn run(n : Int) : () =
   let $rc_1 : Result(Int, String) = case n of

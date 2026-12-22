@@ -27,6 +27,14 @@ val desugar_expr : March_ast.Ast.expr -> March_ast.Ast.expr
 val desugar_ty : March_ast.Ast.ty -> March_ast.Ast.ty
 val desugar_decl : March_ast.Ast.decl -> March_ast.Ast.decl
 
+(** [desugar_decl] for a declaration typed at a REPL prompt: a `derive` or
+    `satisfy` line is the impls it expands to.  [session] is what the prompt
+    accepted before it, newest first and not desugared.  Expansion errors go
+    to [errors]. *)
+val desugar_prompt_decl :
+  errors:March_errors.Errors.ctx ->
+  session:March_ast.Ast.decl list -> March_ast.Ast.decl -> March_ast.Ast.decl list
+
 (** Strip a leading [mod_name ^ "."] from references naming one of that
     module's own members ([Foo.bar] -> [bar]), as the entry module's desugar
     does.  [members_of] (default: [decls]) says whose members count: the

@@ -308,6 +308,15 @@ let scrutinee_shares_payload_storage (env : env) (ty : Tir.ty) : bool =
        when args <> []
             && List.exists (function Tir.TVar _ -> true | _ -> false) args
             && Kind.is_niche_shaped env.k_table name -> true
+     (* The other half of [effective_repr]: a NON-GENERIC Option-shaped type
+        ([type Row = Eof | Row(List(String))]).  [repr_of] answers Boxed for
+        it (no type argument to read the payload from), but every encode and
+        decode site asks [niche_repr_of_concrete] and makes it a niche.
+        Without this arm the match got a scrutinee release that codegen drops
+        only at the arm's head, and FBIP sank it past the payload's last use:
+        [Row(xs) -> let _ = eat(xs) in Ok("done")] reused the list cell [eat]
+        had just freed. *)
+     | Tir.TCon (name, []) -> Kind.niche_repr_of_concrete env.k_table name <> None
      | _ -> false)
 
 (** Collect the names of variables loaded directly from the closure parameter
@@ -521,6 +530,35 @@ let builtin_op_result_ty (name : string) (args : Tir.atom list) : Tir.ty option 
   | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "not" -> Some Tir.TBool
   | _ -> None
 
+(** The type of the value a call of the known function [f] returns, or [None]
+    when it is not known.
+
+    A function that returns a closure carries an UNCURRIED type:
+    [fn mk(c : R) : Int -> Int] is [TFn ([R; Int], Int)] and is called with one
+    argument.  The result of that call is the remaining [TFn ([Int], Int)], not
+    [Int]: typing a temp [Int] made codegen treat the closure pointer as a
+    scalar (SIGSEGV on the first call through it).  So ask the callee's
+    definition for its return type.  Counting the call's arguments against the
+    type's parameters does not work: a function with ghost parameters keeps
+    them in its type and is called without them.
+
+    A closure call that known-call or HOF specialisation made direct names the
+    lambda's apply function with an untyped (TPtr) variable; its definition
+    types the result. *)
+let known_call_ret_ty (f : Tir.var) : Tir.ty option =
+  match f.Tir.v_ty, Hashtbl.find_opt fn_ret_tys f.Tir.v_name with
+  | Tir.TFn (ps, r), Some (Tir.TFn (ps', r') as clo)
+    (* Only the uncurried shape: the definition returns a function whose
+       parameters are the tail of [ps] and whose result is [r].  Anything else
+       (a local that shadows the name) keeps [r]. *)
+    when r' = r
+         && List.length ps' < List.length ps
+         && List.filteri (fun i _ -> i >= List.length ps - List.length ps') ps = ps' ->
+    Some clo
+  | Tir.TFn (_, r), _ -> Some r
+  | Tir.TPtr _, (Some _ as ret) when Tir_names.is_apply_fn f.Tir.v_name -> ret
+  | _ -> None
+
 (** Best-effort type of a TIR expression's value.  [None] means "could not
     determine", and every caller must treat that as a refusal to transform
     rather than a guess: the only consumer is the aggregate scope-end drop,
@@ -536,14 +574,32 @@ let atom_ty (a : Tir.atom) : Tir.ty option =
   | Tir.ALit (March_ast.Ast.LitString _) -> Some Tir.TString
   | _ -> None
 
+(** The type of a closure call's result, from the callee variable's function
+    type and the argument count; [None] where they do not say.  The cases are
+    [Llvm_emit_call]'s: a callee type can be flat or curried, a call of a
+    [() -> R] value passes no argument, and fewer arguments than parameters
+    yield a closure of the rest. *)
+let rec call_ptr_result_ty (callee : Tir.ty) (nargs : int) : Tir.ty option =
+  match callee with
+  | Tir.TFn ([ (Tir.TUnit | Tir.TTuple []) ], r) when nargs = 0 -> Some r
+  | Tir.TFn (ps, r) ->
+    let n = List.length ps in
+    if nargs = n then Some r
+    else if nargs > n then call_ptr_result_ty r (nargs - n)
+    else if nargs >= 1 then Some (Tir.TFn (List.filteri (fun i _ -> i >= nargs) ps, r))
+    else None
+  | _ -> None
+
 let rec tir_expr_ty (e : Tir.expr) : Tir.ty option =
   match e with
   | Tir.EAtom a -> atom_ty a
   | Tir.ELet (_, _, body) | Tir.ESeq (_, body) -> tir_expr_ty body
   | Tir.EApp (f, args) ->
-    (match f.Tir.v_ty with
-     | Tir.TFn (_, r) -> Some r
-     | _ -> builtin_op_result_ty f.Tir.v_name args)
+    (match known_call_ret_ty f with
+     | Some _ as r -> r
+     | None -> builtin_op_result_ty f.Tir.v_name args)
+  | Tir.ECallPtr (Tir.AVar f, args) ->
+    call_ptr_result_ty f.Tir.v_ty (List.length args)
   (* The arms of a case agree on their type, so any one that can be typed
      types the whole thing.  A scope whose value is a [match]/[if] (the usual
      way a function ends) was otherwise "type unknown", and the scope-end drop
@@ -590,10 +646,12 @@ let rec tir_expr_ty (e : Tir.expr) : Tir.ty option =
   | Tir.EUpdate (Tir.AVar src, _) -> Some src.Tir.v_ty
   | _ -> None
 
-(** [Some ty] when [e]'s value is the owned result of a call (an [EApp] at
-    the end of its [ELet]/[ESeq] chain) of a type that needs RC, so that
-    discarding [e] as a statement would leak it; [None] otherwise, including
-    whenever the type cannot be determined.  See [insert_rc_expr]'s [ESeq]
+(** [Some ty] when [e]'s value is the owned result of a call (an [EApp],
+    or an [ECallPtr] of a closure, at the end of its [ELet]/[ESeq] chain) of a
+    type that needs RC, so that discarding [e] as a statement would leak it;
+    [None] otherwise, including whenever the type cannot be determined.  A
+    closure call's result is owned like a known call's: an apply fn returns an
+    owned value, and a [$clo_wrap] forwards its target's.  See [insert_rc_expr]'s [ESeq]
     case. *)
 let discarded_call_result_ty (env : env) (e : Tir.expr) : Tir.ty option =
   let rec tail = function
@@ -604,10 +662,12 @@ let discarded_call_result_ty (env : env) (e : Tir.expr) : Tir.ty option =
      ([match n do 2 -> println("two") _ -> println("other") end]) discards
      an owned result on every path just like a bare call does.  Only arms
      that all end in a call qualify: an arm ending in an atom or a field
-     read may hand back a borrowed value that is not ours to release. *)
+     read may hand back a borrowed value that is not ours to release.
+     ([Lower_expr] binds a statement with such mixed arms to a [let], so it
+     does not reach here.) *)
   let rec ends_in_call x =
     match tail x with
-    | Tir.EApp _ -> true
+    | Tir.EApp _ | Tir.ECallPtr _ -> true
     | Tir.ECase (_, brs, def) ->
       brs <> []
       && List.for_all (fun (br : Tir.branch) -> ends_in_call br.Tir.br_body) brs
@@ -615,7 +675,7 @@ let discarded_call_result_ty (env : env) (e : Tir.expr) : Tir.ty option =
     | _ -> false
   in
   match tail e with
-  | (Tir.EApp _ | Tir.ECase _) when ends_in_call e ->
+  | (Tir.EApp _ | Tir.ECallPtr _ | Tir.ECase _) when ends_in_call e ->
     (match tir_expr_ty e with
      (* Unit is sometimes typed as the empty tuple, which [needs_rc] counts as
         an aggregate; a unit-returning statement ([println(s)]) has nothing to
@@ -1428,29 +1488,9 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
           Tir.ESeq (acc, decrc_for env v (Tir.AVar v))
         ) e' post_dec_vars
       | _ ->
-        (* A function that returns a closure carries an UNCURRIED type:
-           [fn mk(c : R) : Int -> Int] is [TFn ([R; Int], Int)] and is called
-           with one argument.  The result of that call is the remaining
-           [TFn ([Int], Int)], not [Int]: typing the temp [Int] made codegen
-           treat the closure pointer as a scalar (SIGSEGV on the first
-           call through it).  So ask the callee's definition for its return
-           type.  Counting the call's arguments against the type's parameters
-           does not work: a function with ghost parameters keeps them in its
-           type and is called without them. *)
         let call_ret_ty =
           match f.Tir.v_ty with
-          | Tir.TFn (ps, r) ->
-            (* Only the uncurried shape: the definition returns a function
-               whose parameters are the tail of [ps] and whose result is [r].
-               Anything else (a local that shadows the name) keeps [r]. *)
-            (match Hashtbl.find_opt fn_ret_tys f.Tir.v_name with
-             | Some (Tir.TFn (ps', r') as clo)
-               when r' = r
-                    && List.length ps' < List.length ps
-                    && List.filteri
-                         (fun i _ -> i >= List.length ps - List.length ps') ps
-                       = ps' -> clo
-             | _ -> r)
+          | Tir.TFn _ -> Option.value (known_call_ret_ty f) ~default:(Tir.TVar "_")
           | _ -> Tir.TVar "_"
         in
         (match call_ret_ty with

@@ -979,8 +979,11 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
            let _, resolved = resolve_qualified_ctor name.txt env in
            resolved
      in
-     match ci_opt with
-     | None ->
+     match ci_opt, (if ci_opt = None then private_ctor_msg ~use:`Match name.txt env else None) with
+     | None, Some msg ->
+       Err.error ~code:Err.Code.private_constructor env.errors ~span:name.span msg;
+       List.concat_map fst (List.map (infer_pattern env) ps), TError
+     | None, None ->
        let need = Option.map (fun t -> NeedType t) expected in
        let hint = unknown_ctor_hint ?need name.txt env in
        let msg = Printf.sprintf "I don't know a constructor called `%s`.%s" name.txt hint in
@@ -991,7 +994,7 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
         | None -> Err.error ~code:Err.Code.unknown_constructor env.errors ~span:name.span msg);
        let bindings = List.concat_map fst (List.map (infer_pattern env) ps) in
        bindings, TError
-     | Some ci ->
+     | Some ci, _ ->
        (* A bare, unqualified reference whose candidates span more than one
           DECLARING MODULE (not just more than one bare type name — two
           candidates from the SAME module sharing a ctor name across
@@ -5142,8 +5145,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
                         ref_file = sp.Ast.file;
                         ref_line = sp.Ast.start_line } :: !(env.refs)
         | Some _ | None -> ());
-       match ci_opt with
-       | None ->
+       match ci_opt, (if ci_opt = None then private_ctor_msg ~use:`Build name.txt env else None) with
+       | None, Some msg ->
+         Err.error ~code:Err.Code.private_constructor env.errors ~span:name.span msg;
+         List.iter (fun a -> ignore (infer_expr env a)) args;
+         TError
+       | None, None ->
          let need = suggest_need_at sp in
          let hint = unknown_ctor_hint ?need name.txt env in
          let msg = Printf.sprintf "I don't know a constructor called `%s`.%s" name.txt hint in
@@ -5154,7 +5161,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
           | None -> Err.error ~code:Err.Code.unknown_constructor env.errors ~span:name.span msg);
          List.iter (fun a -> ignore (infer_expr env a)) args;
          TError
-       | Some ci ->
+       | Some ci, _ ->
          (* A bare, unqualified reference whose candidates span more than one
             DECLARING MODULE (not just more than one bare type name — two
             candidates from the SAME module sharing a ctor name across
@@ -8379,8 +8386,7 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
   in
   let name = Option.value tname ~default:(pp_ty ty) in
   (* `derive` is refused on an `always_linear` / `always_affine` type
-     ([unknown_derive]): it never reaches [Desugar_derive]'s type table.
-     Suggesting it there sends the user straight into a second error; an
+     ([unknown_derive], [Desugar_derive.expand_derive]).  Suggesting it there sends the user straight into a second error; an
      `impl` is accepted, so that is the only suggestion
      (specs/todos/2026-12-20-derive-on-always-linear-types.md). *)
   let derivable = List.mem iface derivable_ifaces
@@ -8702,6 +8708,97 @@ include Typecheck_session
    (Tc., TC., T.) that no grep can see.
    ================================================================= *)
 include Typecheck_reorder
+
+(* ── E2 audit scratch switch, the typechecker side (see [Typecheck_reorder]) ── *)
+
+let order_decl_label (d : Ast.decl) : string =
+  match d with
+  | Ast.DFn (def, _) -> def.Ast.fn_name.Ast.txt
+  | Ast.DMod (n, _, _, _) -> "mod " ^ n.Ast.txt
+  | Ast.DActor (_, n, _, _) -> "actor " ^ n.Ast.txt
+  | Ast.DLet _ -> "let"
+  | Ast.DImpl _ -> "impl"
+  | Ast.DTest _ | Ast.DDescribe _ -> "test"
+  | _ -> "decl"
+
+(** The boundary of a strongly connected group of sibling modules, reached
+    once its last member is checked (MARCH_TC_DEP_ORDER, top level only).
+
+    Mode 2 first unifies every placeholder of the group that a use site
+    linked before its definition was checked with one instance of the scheme
+    the definition was given, so the group behaves as one monomorphic binding
+    group; today that placeholder is dropped unreconciled (the qualified key
+    is simply rebound, see [reconcile_qkey]).
+
+    Both modes then close the group's exported schemes: an [Unbound] variable
+    left free in one (a [Mono] a later module could still fix, or a free
+    variable beside a [Poly]'s quantified ones) is quantified, and the event
+    traced.  No variable of the group is then reachable from a later module
+    through its interface. *)
+let close_dep_group (env : env) ~(siblings : string list) (members : string list) : env =
+  (* A key belongs to the sibling whose name is its LONGEST dotted prefix:
+     `Actor.Theory.f` is `Actor.Theory`'s, not `Actor`'s. *)
+  let owner_of k =
+    List.fold_left (fun best m ->
+        let n = String.length m in
+        if String.length k > n && String.sub k 0 n = m && k.[n] = '.'
+           && (match best with Some b -> n > String.length b | None -> true)
+        then Some m else best) None siblings in
+  let owned k =
+    match owner_of k with Some m -> List.mem m members | None -> false in
+  if dep_order_mode () = 2 then
+    List.iter (fun p ->
+        if owned p.ph_qname then
+          match StrMap.find_opt p.ph_qname env.vars with
+          | Some (Mono t) when t == p.ph_var -> ()   (* never defined under this key *)
+          | Some sch ->
+            let linked = match p.ph_var with
+              | TVar { contents = Link _ } -> true | _ -> false in
+            let used = if linked then pp_ty (repr p.ph_var) else "" in
+            let inst = instantiate env.level env sch in
+            if linked then
+              order_trace [ "reconcile"; p.ph_qname; used; pp_ty (repr inst) ];
+            (* An unlinked placeholder is unified too: a use that only
+               aliased another variable to it left it [Unbound]. *)
+            unify env ~span:p.ph_span ~reason:None p.ph_var inst
+          | None -> ())
+      (List.rev !order_placeholders);
+  (* The reconciliation above links every placeholder of the group; they are
+     not "fixed by a use site" for the trace. *)
+  if dep_order_mode () = 2 then
+    order_active := List.filter (fun p -> not (owned p.ph_qname)) !order_active;
+  let free_outside ids t =
+    let found = ref false in
+    let rec go t = match repr t with
+      | TVar { contents = Unbound (id, _) } -> if not (List.mem id ids) then found := true
+      | TVar _ -> ()
+      | TCon (_, args) -> List.iter go args
+      | TArrow (a, b) | TNatOp (_, a, b) -> go a; go b
+      | TTuple ts -> List.iter go ts
+      | TRecord flds -> List.iter (fun (_, t) -> go t) flds
+      | TLin (_, t) -> go t
+      | TRefine (b, _, _) -> go b
+      | TChan _ | TNat _ | TError -> ()
+    in
+    go t; !found in
+  let vars = StrMap.mapi (fun k sch ->
+      if not (owned k) then sch
+      else match sch with
+        | Mono t when List.exists (fun p -> p.ph_var == t) !order_placeholders ->
+          (* A key still bound to a pass-1 placeholder itself: a function
+             that was never defined under this key (a public type named like
+             a sibling module re-exports that sibling's placeholders, as
+             `Channel.ChannelSocket.*`).  Not a scheme; left alone. *)
+          order_trace [ "stale-placeholder"; k ];
+          sch
+        | Mono t when free_outside [] t ->
+          order_trace [ "close"; k; pp_ty (repr t) ];
+          generalize (-1) t
+        | Poly (ids, cs, t) when free_outside ids t ->
+          order_trace [ (if cs = [] then "close-poly" else "close-poly-skipped"); k; pp_ty (repr t) ];
+          if cs = [] then generalize (-1) t else sch
+        | _ -> sch) env.vars in
+  { env with vars }
 
 (* =================================================================
    The module-level capability checkers and the panic-surface tables —
@@ -9706,7 +9803,7 @@ let rec check_decl env (d : Ast.decl) : env =
        used to test [current_module = enclosing_package], which never held for
        user code: the stdlib baseline env leaves [enclosing_package] set to
        "StdlibBaseline", so the redeclaration slipped through and crashed
-       [Llvm_toplevel.emit_module].) *)
+       [Llvm_emit.emit_module].) *)
     if env.cap_qual_prefix = ""
        && (name.txt = "Down" || name.txt = "DownReason")
        && not is_canonical_dist_link_down_reason then begin
@@ -11343,15 +11440,36 @@ and check_decls_with_callarity env decls =
       { env with param_call_arities =
           List.fold_left (fun m (n, e) -> StrMap.add n e m)
             env.param_call_arities entries } in
+  let ordered = reorder_decls decls in
+  (* E2 audit scratch switch (MARCH_TC_DEP_ORDER, MARCH_TC_ORDER_TRACE; see
+     [Typecheck_reorder]).  [groups] is empty with the switch off. *)
+  let groups = !last_dep_groups in
+  let audit = order_audit_on () in
+  let top_level = env.cap_qual_prefix = "" in
   List.fold_left (fun env d ->
       let env = check_decl env d in
-      match d with Ast.DMod _ -> refresh env | _ -> env)
-    (refresh env) (reorder_decls decls)
+      if audit then
+        scan_order_placeholders
+          ~by:((if env.cap_qual_prefix <> "" then env.cap_qual_prefix
+                else env.current_module) ^ ":" ^ order_decl_label d);
+      match d with
+      | Ast.DMod (n, _, _, _) ->
+        let env =
+          if not top_level then env
+          else match List.find_opt (fun (m, _, _, _) -> m = n.Ast.txt) groups with
+            | Some (_, _, true, members) ->
+              close_dep_group env
+                ~siblings:(List.map (fun (m, _, _, _) -> m) groups) members
+            | _ -> env in
+        refresh env
+      | _ -> env)
+    (refresh env) ordered
 
 (** Emit warnings for any imports or aliases that were never referenced. *)
 let warn_unused_imports env =
   List.iter (fun ie ->
-    if not !(ie.ie_used) then
+    if not !(ie.ie_used)
+       && not (Hashtbl.mem Typecheck_nominal.used_use_spans ie.ie_span) then
       Err.warning_with_code ~code:Err.Code.unused_import env.errors ~span:ie.ie_span ie.ie_desc
   ) !(env.import_tracker)
 
@@ -14829,6 +14947,35 @@ let check_field_call_arities (errors : Err.ctx) =
       | _ -> ())
     (List.rev !field_fn_values)
 
+(** The identities a stdlib env gave its colliding variants: every
+    module-qualified [ci_type] whose short name two or more such types share
+    ([Typecheck_nominal.compute] gives a type an identity only then), with
+    its arity. *)
+let stdlib_identities_of_ctors (ctors : ctor_info list StrMap.t) : (string * int) list =
+  let by_short : (string, (string * int) list) Hashtbl.t = Hashtbl.create 16 in
+  StrMap.iter (fun _ cis ->
+      List.iter (fun (ci : ctor_info) ->
+          if String.contains ci.ci_type '.' && not ci.ci_is_actor_msg then begin
+            let short = Typecheck_nominal.short_of ci.ci_type in
+            let l = Option.value ~default:[] (Hashtbl.find_opt by_short short) in
+            if not (List.mem_assoc ci.ci_type l) then
+              Hashtbl.replace by_short short ((ci.ci_type, List.length ci.ci_params) :: l)
+          end) cis) ctors;
+  Hashtbl.fold (fun _ l acc -> if List.length l >= 2 then l @ acc else acc) by_short []
+  |> List.sort compare
+
+(** The stdlib's own type identities and the answers for type names written
+    in stdlib files ([Typecheck_nominal.stdlib_identities], [stdlib_refs]),
+    as the last check WITHOUT a seed env left them.  A seeded check never
+    walks the stdlib, so it takes them from here.  Every check of the stdlib
+    sets this; a loader of a Marshal-cached stdlib env sets it from the
+    cache, stored beside the env. *)
+type stdlib_seed = {
+  seed_ids : (string * int) list;
+  seed_refs : (Ast.span * string) list;
+}
+let stdlib_seed : stdlib_seed ref = ref { seed_ids = []; seed_refs = [] }
+
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   untyped_reply_handlers := [];
@@ -14850,6 +14997,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
   Hashtbl.reset stdlib_only_call_spans;
+  Hashtbl.reset program_private_ctors;
+  note_private_ctors m.Ast.mod_decls;
   Hashtbl.reset field_access_keys;
   Hashtbl.reset field_call_arities;
   field_fn_values := [];
@@ -14873,11 +15022,31 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                 if not (String.contains ci.ci_type '.') then
                   Hashtbl.replace seeded ci.ci_type ()) cis) se.ctors
       | None -> ());
-     fun short ->
-       Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short in
+     (* The seed's own identities: a variant two stdlib modules declare has
+        its module-qualified name as [ci_type] (`Config.Error`).  Its short
+        name is still a base name for a user declaration. *)
+     let stdlib_identities = match seed_env with
+       | Some (se : env) ->
+         let from_ctors = stdlib_identities_of_ctors se.ctors in
+         let seeded_ids = !stdlib_seed.seed_ids in
+         List.sort_uniq compare
+           (seeded_ids
+            @ List.filter (fun (id, _) ->
+                not (List.mem_assoc id seeded_ids)) from_ctors)
+       | None -> [] in
+     List.iter (fun (id, _) ->
+         Hashtbl.replace seeded (Typecheck_nominal.short_of id) ()) stdlib_identities;
+     (fun short ->
+        Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short),
+     stdlib_identities in
+   let (base, stdlib_identities) = base in
    Hashtbl.reset record_home_defs;
+   let stdlib_refs = if seed_env = None then [] else !stdlib_seed.seed_refs in
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
-     ~user_only:(seed_env <> None) m);
+     ~user_only:(seed_env <> None) ~stdlib_identities ~stdlib_refs m;
+   if seed_env = None then
+     stdlib_seed := { seed_ids = Typecheck_nominal.stdlib_identities ();
+                      seed_refs = Typecheck_nominal.stdlib_refs () });
   (* Type-variable letters in messages are assigned on first print from a
      process-wide table.  A cold run typechecks the stdlib first and can
      print one of its variables, so the user's first variable came out `b`
@@ -14904,6 +15073,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     | Some (se : env) -> se.type_map
     | None -> Hashtbl.create 256
   in
+  (* E2 audit (MARCH_TC_DEP_ORDER / MARCH_TC_ORDER_TRACE): a fresh placeholder
+     registry per check. *)
+  reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   (* Helper: recursively collect qualified "Mod.fn" names from nested DMod
      declarations so that cross-module forward references are pre-bound in
      pass 1. This mirrors the eval.ml global module_registry approach.
@@ -14929,8 +15101,24 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
           if StrMap.mem qname e.vars then e
           else
             let sch = match prebind_fn_scheme def with
-              | Some s -> s
-              | None -> Mono (fresh_var 1)
+              | Some s ->
+                (* E2 audit trace only; a no-op unless MARCH_TC_ORDER_TRACE. *)
+                if order_trace_file () <> None then begin
+                  order_prebound := qname :: !order_prebound;
+                  order_trace [ "prebind"; qname; prefix; "annotated" ]
+                end;
+                s
+              | None ->
+                (* Level 1 today: a caller checked before the definition
+                   generalises over whatever it took from the placeholder
+                   (`fn h() do A.f("x") end` gets `forall a. a`).  Mode 2 of
+                   the audit switch pre-binds at level 0 instead, so such a
+                   caller stays monomorphic in it until the group boundary
+                   reconciles the placeholder ([close_dep_group]). *)
+                let tv = fresh_var (if dep_order_mode () = 2 then 0 else 1) in
+                register_order_placeholder ~qname ~owner:prefix
+                  ~span:def.fn_name.span tv;
+                Mono tv
             in
             bind_var qname sch e
         | Ast.DType (vis, name, params, typedef, _)
@@ -15181,6 +15369,24 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
          else pre_env.enclosing_package) } in
   let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
+  (* E2 audit trace: the scheme every pre-bound public fn ended with, one
+     line each, variables lettered afresh per line so two runs compare. *)
+  if order_trace_file () <> None then begin
+    List.iter (fun qname ->
+        match StrMap.find_opt qname final_env.vars with
+        | None -> ()
+        | Some sch ->
+          reset_tvar_display_names ();
+          let text = match sch with
+            | Mono t -> pp_ty (repr t)
+            | Poly (ids, cs, t) ->
+              Printf.sprintf "forall %d%s. %s" (List.length ids)
+                (if cs = [] then "" else Printf.sprintf " (%d constraints)" (List.length cs))
+                (pp_ty (repr t)) in
+          order_trace [ "scheme"; qname; text ])
+      (List.rev !order_prebound);
+    reset_tvar_display_names ()
+  end;
   (* Enforce the mint_cap gate on every recorded site (result now pinned;
      enclosing fn/module context captured at record time). Shared ref → one sweep
      at the entry module covers every nested module's sites. *)
