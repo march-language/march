@@ -528,6 +528,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The typechecker no longer re-solves every function's capabilities once per module.**
+  The capability check for a module's imports used to compute the transitive capability
+  set of every function in the program, from scratch, for each module with such an import.
+  It now computes only the functions the module actually uses. Diagnostics are unchanged.
+  The in-repo saving is about 0.25 s of CPU per check; on large multi-module apps the
+  audit that found it measured the old solve at most of the typecheck.
 - **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
   own modules. Building or matching a value with one is the new error `private_constructor`, which
   names the public functions to use; it also replaces "I don't know a constructor called ..." for
