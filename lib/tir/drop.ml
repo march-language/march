@@ -214,6 +214,17 @@ type env = {
 
 let fresh env pfx = env.ctr <- env.ctr + 1; Printf.sprintf "$%s%d" pfx env.ctr
 
+(* One function's worth of [fresh] names.  With
+   [Tir_names.fn_local_counters] off this is [f ()]: one sequence over the
+   whole pass, as always.  On, every function this pass rewrites or builds
+   (a user function, a [__drop$T] with its depth-taking twin, a [$clodrop$],
+   an [$actordrop$]) numbers from 1, and the enclosing function's count comes
+   back afterwards: [drop_fn_for] builds a child type's drop in the middle of
+   its parent's, and a user function's rewrite builds the drops it calls. *)
+let fn_scope (env : env) (f : unit -> 'a) : 'a =
+  Tir_names.fn_counter_scope_gen
+    ~get:(fun () -> env.ctr) ~set:(fun n -> env.ctr <- n) f
+
 (* The variant's constructors, with type arguments substituted in, when [ty] is
    a type this pass may synthesize a drop for.  See the "What is deliberately
    NOT dropped" section of the module doc for each exclusion. *)
@@ -831,9 +842,10 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
       end else begin
         let fname = Tir_names.drop_fn_prefix ^ key in
         Hashtbl.replace env.names key fname;
-        let depth = depth_param env ty in
-        let fns = build_aggregate_drop_fn env fname ty depth fields in
-        env.fns <- fns @ env.fns;
+        fn_scope env (fun () ->
+            let depth = depth_param env ty in
+            let fns = build_aggregate_drop_fn env fname ty depth fields in
+            env.fns <- fns @ env.fns);
         Some fname
       end
     | None ->
@@ -848,14 +860,15 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
          function so [rewrite_dec] can route the release through it. *)
       let fname = Tir_names.drop_fn_prefix ^ key in
       Hashtbl.replace env.names key fname;
-      let depth = depth_param env ty in
-      let x = { Tir.v_name = fresh env "dx"; v_ty = ty; v_lin = Tir.Unr } in
-      let body =
-        match nest_ops env ty depth [drop_op env x] with
-        | [b] -> b
-        | _ -> assert false in
-      let fns = finish_drop_fn env fname ty x depth body in
-      env.fns <- fns @ env.fns;
+      fn_scope env (fun () ->
+          let depth = depth_param env ty in
+          let x = { Tir.v_name = fresh env "dx"; v_ty = ty; v_lin = Tir.Unr } in
+          let body =
+            match nest_ops env ty depth [drop_op env x] with
+            | [b] -> b
+            | _ -> assert false in
+          let fns = finish_drop_fn env fname ty x depth body in
+          env.fns <- fns @ env.fns);
       Some fname
     | None ->
     match droppable_ctors env ty with
@@ -874,7 +887,6 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
         (* Register before building the body: Cons's tail field is this very
            type, and its drop call must resolve to this name. *)
         Hashtbl.replace env.names key fname;
-        let depth = depth_param env ty in
         (* Bind the result FIRST.  [build_drop_fn] recurses into field types
            and appends THEIR drop functions to [env.fns]; writing
            [env.fns <- build_drop_fn … :: env.fns] would read [env.fns]
@@ -883,8 +895,10 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
            nested drop function — emitting calls to definitions that were
            never kept, which the linker catches as an undefined
            [___drop$Inner]. *)
-        let fns = build_drop_fn env fname ty depth ctors in
-        env.fns <- fns @ env.fns;
+        fn_scope env (fun () ->
+            let depth = depth_param env ty in
+            let fns = build_drop_fn env fname ty depth ctors in
+            env.fns <- fns @ env.fns);
         Some fname
       end
 
@@ -2031,7 +2045,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
     Option.value ~default:[] (Hashtbl.find_opt clo_boxes apply) in
   let module_fns = Hashtbl.create 256 in
   List.iter (fun f -> Hashtbl.replace module_fns f.Tir.fn_name ()) m.Tir.tm_fns;
-  let fns = List.map (fun f ->
+  let fns = List.map (fun f -> fn_scope env @@ fun () ->
       (* The apply-function rewrite runs FIRST: it matches the raw
          [dec_rc $clo] / [dec_rc <self alias>] shapes Perceus spliced in, which
          the generic rewrite below would already have turned into calls.  The
@@ -2078,6 +2092,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
         | Tir.TDClosure (clo, _ :: cap_tys) ->
           (match apply_name_of_clo clo with
            | Some apply when Hashtbl.mem owning apply || boxes_of apply <> [] ->
+             fn_scope env @@ fun () ->
              let clo_var =
                { Tir.v_name = Tir_names.clo_param_name; v_ty = Tir.TPtr Tir.TUnit; v_lin = Tir.Unr } in
              let heap = Hashtbl.mem owning apply in
@@ -2129,6 +2144,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
         | Tir.TDRecord (name, fields)
           when Tir_names.is_actor_struct_name name
             && not (List.mem_assoc Tir_names.actor_state_field fields) ->
+          fn_scope env @@ fun () ->
           let a = { Tir.v_name = "$a"; v_ty = Tir.TCon (name, []); v_lin = Tir.Unr } in
           let owned = List.filter_map Fun.id (List.mapi (fun i (f, ty) ->
               if i >= 2 && Kind.needs_rc_of env.k_table ty then

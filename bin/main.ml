@@ -2766,6 +2766,25 @@ let host_is_arm64 =
 let effective_opt () =
   if !opt_level >= 0 && !opt_level <= 3 then !opt_level else 2
 
+(** Should the TIR passes number their fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
+    [-O2]: the builds whose objects are worth caching per unit, where an edit
+    to one function must not rename another's temporaries.  No for a release
+    build ([-O2] and up), whose IR must stay the bytes it was before the
+    switch existed; and no for the builds that never take the per-unit path
+    (hot reload, [--compile-so], the JS target), which keep the numbering
+    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
+    forces it either way, for A/B comparison of the two numberings; the
+    setting is part of the CAS key ([fnlocal]). *)
+let fn_local_counters_requested () =
+  match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
+  | Some "1" -> true
+  | Some "0" -> false
+  | _ ->
+    effective_opt () < 2
+    && !hot_reload_prefix = None && not !compile_so
+    && parse_target !target_str <> March_tir.Llvm_emit.Js
+
 (** Stable string name for a target, used as the CAS key's [~target] component.
 
     Distinct from [!target_str]: the glibc floor is folded in here, so bumping
@@ -2942,6 +2961,10 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
         (* --cap-sandbox changes the emitted binary (a -D define), so a
            non-sandboxed cached artifact must never satisfy it. *)
         @ (if !cap_sandbox then ["capsandbox"] else [])
+        (* Per-function fresh-name numbering changes the emitted names.  It
+           follows the -O level unless MARCH_FN_LOCAL_COUNTERS forces it, so
+           the level alone does not identify it. *)
+        @ (if !March_tir.Tir_names.fn_local_counters then ["fnlocal"] else [])
         (* --static links different archives and checks the result. *)
         @ (if !static_build then ["static"] else [])
         @ (if !cap_strict then ["capstrict"] else [])
@@ -9111,6 +9134,8 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (* Once, before any pass runs: a module is never numbered half each way. *)
+  March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

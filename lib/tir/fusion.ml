@@ -826,9 +826,20 @@ let run_struct ~(changed : bool ref) (m : Tir.tir_module) : Tir.tir_module =
 module NaSet = Inline.SSet
 
 let na_ctr = ref 0
+(* ["lam"] names a FUNCTION (a composed callback, lifted by Defun).  With
+   [Tir_names.fn_local_counters] the count restarts in every host, so the
+   name carries its host, as lowering's [$lam3_Host] and [gensym]'s
+   [$fused_mf_Host_0] do: nothing keyed by a function's name (the provenance
+   table) then sees two hosts' first callback as one.  The other kinds are
+   locals of the host. *)
 let na_fresh prefix =
   incr na_ctr;
-  Printf.sprintf "$nafuse_%s%d" prefix !na_ctr
+  if prefix = "lam" && !Tir_names.fn_local_counters then
+    let host = match !Provenance.current_host with
+      | Some h -> Tir_names.structural_tag h
+      | None -> "top" in
+    Printf.sprintf "$nafuse_lam%d_%s" !na_ctr host
+  else Printf.sprintf "$nafuse_%s%d" prefix !na_ctr
 
 (** Most original map links one composed callback may stand for. *)
 let na_max_depth = 8
@@ -1234,7 +1245,10 @@ let rec na_wrapper_calls wrappers (e : Tir.expr) : int =
   | _ -> 0
 
 (** Module-level NativeArray map/map2 fusion.  Resets its own fresh-name
-    counter, so the output depends only on the input module. *)
+    counter, so the output depends only on the input module; with
+    [Tir_names.fn_local_counters] the counter also restarts in every function
+    it rewrites, and a composed callback's name carries its host
+    ([na_fresh]). *)
 let run_nativearr (m : Tir.tir_module) : Tir.tir_module =
   na_ctr := 0;
   let wrappers = na_wrapper_table m in
@@ -1245,7 +1259,8 @@ let run_nativearr (m : Tir.tir_module) : Tir.tir_module =
     { m with Tir.tm_fns = List.map (fun (fd : Tir.fn_def) ->
           if Hashtbl.mem wrappers fd.Tir.fn_name
           || na_wrapper_calls wrappers fd.Tir.fn_body < 2 then fd
-          else Provenance.with_host fd.Tir.fn_name (fun () ->
+          else Tir_names.fn_counter_scope na_ctr @@ fun () ->
+            Provenance.with_host fd.Tir.fn_name (fun () ->
               { fd with Tir.fn_body = na_rw ctx fd.Tir.fn_body }))
           m.Tir.tm_fns }
   end
