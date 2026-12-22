@@ -716,6 +716,47 @@ static void t_many_streams(void) {
     cli_close(&k);
 }
 
+/* Streams come and go in any order, with ids that share an index bucket
+ * (64 buckets of odd ids: 128 apart), and each answer reaches its own. */
+static void t_stream_index(void) {
+    enum { MAXS = 100 };
+    march_h2_config_t cfg = cfg_default();
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    uint32_t live[MAXS], sid = 1, seed = 7;
+    int n = 0, wrong = 0, answered = 0;
+    for (int round = 0; round < 4000; round++) {
+        seed = seed * 1103515245u + 12345u;
+        uint32_t r = seed >> 16;
+        if (n < MAXS && (n == 0 || r % 5 < 3)) {
+            send_headers(&k, sid, GET_ROOT, 1);
+            march_h2_request_t *q = march_h2_conn_next_request(k.c);
+            if (!q || q->stream_id != sid) wrong++;
+            march_h2_request_free(q);
+            live[n++] = sid;
+            sid += r % 7 == 0 ? 128 : 2;
+        } else {
+            int i = (int)(r % (uint32_t)n);
+            uint32_t id = live[i];
+            live[i] = live[--n];
+            char body[16];
+            int len = snprintf(body, sizeof body, "s%u", id);
+            drain(&k);
+            march_h2_conn_respond(k.c, id, 200, NULL, 0, (const uint8_t *)body, (size_t)len, 0);
+            /* A second answer finds nothing. */
+            march_h2_conn_respond(k.c, id, 500, NULL, 0, NULL, 0, 0);
+            drain(&k);
+            frame_t *d = find_frame(MARCH_H2_DATA, id);
+            if (!d || d->len != (size_t)len || memcmp(d->payload, body, (size_t)len) != 0) wrong++;
+            answered++;
+        }
+        if (march_h2_conn_open_streams(k.c) != (uint32_t)n) wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(answered > 1000);
+    cli_close(&k);
+}
+
 /* Random bytes after the preface never crash the engine, and every failure
  * ends with a GOAWAY. */
 static void t_garbage(void) {
@@ -1118,6 +1159,7 @@ int main(void) {
     t_ping_goaway();
     t_bad_response_header();
     t_many_streams();
+    t_stream_index();
     t_garbage();
     t_body_budget();
     t_output_queue();

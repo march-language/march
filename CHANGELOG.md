@@ -591,6 +591,10 @@ git log is authoritative for exact commits.
   for each one; the calls of one check now share that work. On a 117-file project the
   resolver's share fell from about 11 s to 2 s. Output and exit codes are unchanged.
 
+- **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
+  instead of by walking a list, and a response header by name instead of by comparing the
+  whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
+
 - **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
   optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
   which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
