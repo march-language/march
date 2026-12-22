@@ -185,8 +185,13 @@ let () =
     print_endline "skipped: needs python3 and openssl"
   else begin
     Unix.putenv "HOME" tmp;
+    (* dune's %{bin:march} is bin/main.exe, so its directory has no [march]:
+       link it under that name, or PATH finds an installed compiler or none. *)
     Option.iter (fun m ->
-        Unix.putenv "PATH" (Unix.realpath (Filename.dirname m) ^ ":" ^ Sys.getenv "PATH"))
+        let bin = at "bin" in
+        Unix.mkdir bin 0o755;
+        Unix.symlink (Unix.realpath m) (Filename.concat bin "march");
+        Unix.putenv "PATH" (bin ^ ":" ^ Sys.getenv "PATH"))
       (Sys.getenv_opt "MARCH_TEST_BIN");
     List.iter (fun (var, given) ->
         Option.iter (fun d -> Unix.putenv var (Unix.realpath d)) (Sys.getenv_opt given))
