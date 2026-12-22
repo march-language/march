@@ -3515,6 +3515,55 @@ let test_escape_through_retaining_callee_not_promoted () =
     "a callee that stores the pointer blocks promotion"
     false (has_stack_alloc body)
 
+let test_escape_through_reading_builtin_promoted () =
+  (* The March callee hands the value on to a builtin that only reads it
+     ([Escape.never_kept_args]). *)
+  let src call = Printf.sprintf {|mod Test do
+    type Big = Big(Int, Int, Int, Int, Int)
+    pfn shown(b : Big) : String do to_string(b) end
+    pfn same(b : Big, c : Big) : Bool do b == c end
+    fn use_it(i : Int) : Int do
+      let j = i + 1
+      let v = Big(i, j, j, j, j)
+      %s
+    end
+  end|} call in
+  let promoted call = has_stack_alloc (escape_use_it (src call)) in
+  Alcotest.(check bool) "to_string in a callee" true
+    (promoted "string_length(shown(v))");
+  Alcotest.(check bool) "== in a callee" true
+    (promoted "if same(v, v) do 1 else 0 end");
+  Alcotest.(check bool) "a builtin called directly still blocks promotion" false
+    (promoted "string_length(to_string(v))")
+
+let test_escape_never_kept_table () =
+  let open March_tir in
+  let big = Tir.TCon ("Big", []) in
+  (* An owned position transfers the reference, which the C side then
+     releases: never right for a stack cell. *)
+  List.iter (fun (f, positions) ->
+      List.iteri (fun i kept_out ->
+          if kept_out then
+            Alcotest.(check bool)
+              (Printf.sprintf "%s argument %d is borrowed too" f i) true
+              (Borrow.is_borrowed Borrow.empty f i)) positions)
+    Escape.never_kept_args;
+  (* Borrowed, but the C side takes its own reference and keeps the pointer. *)
+  List.iter (fun (f, i) ->
+      Alcotest.(check bool) (f ^ " keeps its argument") false
+        (Escape.never_kept f i big))
+    [ ("vault_set", 2); ("vault_set_ttl", 2); ("vault_put_new", 2);
+      ("vault_push_capped", 2); ("vault_ns_set", 2); ("actor_register", 0);
+      ("actor_register", 1); ("monitor", 1); ("ws_send", 2); ("send", 0) ];
+  (* Emitted as the identity on a String-typed argument: the pointer comes
+     back as the result. *)
+  Alcotest.(check bool) "to_string of a String returns its argument" false
+    (Escape.never_kept "to_string" 0 Tir.TString);
+  Alcotest.(check bool) "to_string of a constructor does not" true
+    (Escape.never_kept "to_string" 0 big);
+  Alcotest.(check bool) "an index past the entry is not cleared" false
+    (Escape.never_kept "to_string" 1 big)
+
 let test_escape_past_arity_not_promoted () =
   (* `outer` hands its parameter to `reader` at an index past [reader]'s
      parameters.  Calls are saturated, so no source program does this; the
@@ -6713,6 +6762,8 @@ let eval_suites =
           Alcotest.test_case "match field read promoted"     `Quick test_escape_match_field_promoted;
           Alcotest.test_case "promoted through a reading callee" `Quick test_escape_through_reading_callee_promoted;
           Alcotest.test_case "retaining callee blocks promotion" `Quick test_escape_through_retaining_callee_not_promoted;
+          Alcotest.test_case "promoted through a reading builtin" `Quick test_escape_through_reading_builtin_promoted;
+          Alcotest.test_case "never-kept builtin table"          `Quick test_escape_never_kept_table;
           Alcotest.test_case "argument past the callee's arity blocks promotion" `Quick test_escape_past_arity_not_promoted;
           Alcotest.test_case "extern callee blocks promotion"    `Quick test_escape_through_extern_not_promoted;
           Alcotest.test_case "closure through its apply fn blocked" `Quick test_escape_closure_through_call_not_promoted;
