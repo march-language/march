@@ -19950,3 +19950,59 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff typecheck_order/expected.txt typecheck_order.out)))
+
+; ── Handlers killed while parked, holding one of every kind of value: released,
+; and nothing main shares with them released twice (lib/tir/unwind.ml).
+(rule
+ (targets native_kill_shapes native_kill_shapes.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/kill_shapes.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_kill_shapes
+        native/kill_shapes.march)
+   (with-stdout-to native_kill_shapes.out
+        (system "./native_kill_shapes")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/kill_shapes.expected native_kill_shapes.out)))
+
+; ── Kills of handlers that hold a reply channel, and 4000 kills of supervised
+; children: live objects stay flat (lib/tir/unwind.ml).
+(rule
+ (targets native_kill_replies native_kill_replies.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/kill_replies.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_kill_replies
+        native/kill_replies.march)
+   (with-stdout-to native_kill_replies.out
+        (system "./native_kill_replies")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/kill_replies.expected native_kill_replies.out)))
+
+; ── Hot reload and killed handlers: cleanup pads in the base, in the patch, in
+; both and in neither (test/hcr_kill_parked/app.march.in).  A frame without
+; pads leaks what it held; none may crash.
+(rule
+ (targets hcr_kill_parked.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (source_tree hcr_closure_pin)
+       (source_tree hcr_kill_parked))
+ (action
+  (with-stdout-to hcr_kill_parked.out
+   (system "rm -rf hcr_kill_parked.work; bash hcr_kill_parked/run.sh %{exe:../bin/main.exe} hcr_kill_parked.work; rm -rf hcr_kill_parked.work"))))
+
+(rule
+ (alias runtest)
+ (action (diff hcr_kill_parked/expected hcr_kill_parked.out)))

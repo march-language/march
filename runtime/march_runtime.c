@@ -28,6 +28,16 @@ static void migrate_msg_free(void *mm);
 #include <setjmp.h>
 #ifdef MARCH_UNWIND_PADS
 #include <unwind.h>
+#if defined(__SANITIZE_ADDRESS__)
+#define MARCH_UNWIND_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MARCH_UNWIND_ASAN 1
+#endif
+#endif
+#ifdef MARCH_UNWIND_ASAN
+void __asan_handle_no_return(void);
+#endif
 #endif
 #include <sys/uio.h>
 #include <poll.h>
@@ -2804,6 +2814,12 @@ static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
 
 __attribute__((noreturn, noinline))
 static void march_unwind_jump(jmp_buf *jb) {
+#ifdef MARCH_UNWIND_ASAN
+    /* The frames jumped over leave their stack redzones poisoned, and the pads
+     * run on that stack.  ASan clears them for a throw or a longjmp, not for a
+     * forced unwind. */
+    __asan_handle_no_return();
+#endif
     march_unwind_state *st = calloc(1, sizeof *st);
     if (st) {
         st->jb = jb;

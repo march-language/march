@@ -1,0 +1,319 @@
+-- Killed while parked in `receive()`, with something of every kind held by the
+-- frames that the stop jumps over (lib/tir/unwind.ml). Each line spawns, parks
+-- and kills 200 actors and says whether that left what they held live. The values
+-- named `shared` belong to main as well: main reads them again at the end, so a
+-- pad that released one reference too many shows as a wrong sum, a refcount
+-- abort, or an AddressSanitizer report.
+mod KillShapes do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type Tree = Leaf | Node(Tree, String, Tree)
+  type Pt = Pt(Float, Float)
+  type Row = Eof | Row(List(String))
+  always_linear type Tok = Tok(String)
+
+  fn build(d : Int, tag : String) : Tree do
+    if d == 0 do Leaf else Node(build(d - 1, tag ++ "l"), tag ++ int_to_string(d), build(d - 1, tag ++ "r")) end
+  end
+
+  fn size(t : Tree) : Int do
+    match t do
+      Leaf -> 0
+      Node(l, s, r) -> size(l) + String.byte_size(s) + size(r)
+    end
+  end
+
+  fn park() : Int do
+    let _ = receive()
+    1
+  end
+
+  fn words(n : Int, s : String) : List(String) do
+    if n == 0 do Nil else Cons(s ++ int_to_string(n), words(n - 1, s)) end
+  end
+
+  fn total(xs : List(String)) : Int do
+    match xs do
+      Nil -> 0
+      Cons(x, rest) -> String.byte_size(x) + total(rest)
+    end
+  end
+
+  -- Several depths, each frame with a subtree, a string and a growing list.
+  fn deep(t : Tree, n : Int, names : List(String)) : Int do
+    if n == 0 do park() + size(t) + total(names)
+    else
+      match t do
+        Leaf -> deep(build(2, "x"), n - 1, Cons("leaf" ++ int_to_string(n), names))
+        Node(l, s, r) ->
+          let got = deep(r, n - 1, Cons(s ++ "!", names))
+          got + size(l) + String.byte_size(s)
+      end
+    end
+  end
+
+  -- The cell of [t] is a reuse token across the park.
+  fn relabel(t : Tree) : Tree do
+    match t do
+      Leaf ->
+        let _ = receive()
+        Leaf
+      Node(l, s, r) -> Node(relabel(l), s ++ "?", r)
+    end
+  end
+
+  fn nested(p : (Option(List(String)), Result(Tree, String))) : Int do
+    match p do
+      (Some(xs), Ok(t)) ->
+        match xs do
+          Cons(a, Cons(b, _)) ->
+            match t do
+              Node(_, s, _) -> park() + String.byte_size(a ++ b ++ s)
+              Leaf -> park()
+            end
+          _ -> park()
+        end
+      (_, Err(e)) -> park() + String.byte_size(e)
+      _ -> 0
+    end
+  end
+
+  -- Only reads [xs] after the park, through a builtin that never keeps it, so
+  -- the caller's cells may live in its own frame.
+  fn read_late(xs : List(String)) : String do
+    let _ = receive()
+    String.join(xs, ",")
+  end
+
+  fn same_late(a : Option(String), b : Option(String)) : Bool do
+    let _ = receive()
+    a == b
+  end
+
+  -- A self tail loop, parked on its last turn.
+  fn spin(n : Int, acc : List(String), t : Tree) : Int do
+    if n == 0 do park() + total(acc) + size(t)
+    else spin(n - 1, Cons("s" ++ int_to_string(n), acc), t) end
+  end
+
+  -- A loop whose turns each end by releasing the value they were handed.
+  fn walk(t : Tree, n : Int) : Int do
+    let next = build(1, "w" ++ int_to_string(n))
+    if n == 0 do park() + size(t) + size(next)
+    else
+      let k = size(t)
+      if k < 0 do 0 else walk(next, n - 1) end
+    end
+  end
+
+  fn ping(n : Int, a : List(String), b : String) : Int do
+    if n == 0 do park() + total(a) + String.byte_size(b)
+    else pong(n - 1, Cons(b, a), b ++ "p") end
+  end
+
+  fn pong(n : Int, a : List(String), b : String) : Int do
+    if n == 0 do park() + total(a) + String.byte_size(b)
+    else ping(n - 1, Cons(b ++ "o", a), b) end
+  end
+
+  -- Builds the list from the front (TRMC): the tail is a hole while parked.
+  fn slow_copy(xs : List(String)) : List(String) do
+    match xs do
+      Nil -> Nil
+      Cons(x, rest) ->
+        let y = if String.starts_with(x, "stop") do
+          let _ = receive()
+          x
+        else x ++ "c" end
+        Cons(y, slow_copy(rest))
+    end
+  end
+
+  fn spend(t : Tok) : Int do
+    match t do Tok(s) -> String.byte_size(s) end
+  end
+
+  actor W do
+    state { log : List(String), t : Tree, best : Option(String), pts : List(Float) }
+    init { log: words(2, "st"), t: build(2, "st"), best: Some("b" ++ int_to_string(7)), pts: [1.5, 2.5] }
+
+    on Deep(n : Int, t : Tree) do
+      let extra = build(1, "extra")
+      let r = deep(t, n, state.log)
+      { state with log: Cons(int_to_string(r + size(extra)), state.log) }
+    end
+
+    on Clo(names : List(String)) do
+      let pre = "p" ++ int_to_string(List.length(names))
+      let suf = words(2, "suf")
+      let out = List.map(names, fn s ->
+        let _ = receive()
+        pre ++ s ++ int_to_string(total(suf)))
+      { state with log: out }
+    end
+
+    on Reuse() do
+      { state with t: relabel(state.t) }
+    end
+
+    on Shapes(a : String) do
+      let r = { x: a ++ "1", y: (a ++ "2", Some(a ++ "3")) }
+      let o = Some(a ++ "4")
+      let at = :tag(a ++ "5", [a ++ "6"])
+      let k = park()
+      match o do
+        Some(s) ->
+          let named = match at do
+            :tag(x, ys) -> Cons(x, ys)
+            _ -> Nil
+          end
+          { state with log: Cons(s ++ r.x ++ int_to_string(k + total(named)), state.log) }
+        None -> state
+      end
+    end
+
+    on Floats(f : Float) do
+      let xs = [f, f +. 1.0, f *. 2.0]
+      let o = Some(f +. 3.0)
+      let p = Pt(f, f +. 4.0)
+      let tup = (f +. 5.0, "f" ++ float_to_string(f))
+      let add = fn y -> y +. f
+      let k = park()
+      let px = match p do Pt(q, _) -> q end
+      let (tf, ts) = tup
+      let s = List.fold_left(xs, add(px) +. tf, fn (a, b) -> a +. b)
+      let e = Option.unwrap_or(o, 0.0)
+      { state with pts: Cons(s +. e, state.pts), log: Cons(ts ++ int_to_string(k), state.log) }
+    end
+
+    on Nested(xs : List(String), t : Tree) do
+      let n = nested((Some(xs), Ok(t)))
+      let m = nested((None, Err("e" ++ int_to_string(n))))
+      { state with log: Cons(int_to_string(m), state.log) }
+    end
+
+    on Stack(a : String) do
+      let s = read_late([a ++ "1", a ++ "2"])
+      let b = same_late(Some(a ++ "3"), Some(s))
+      { state with log: Cons(if b do s else a end, state.log) }
+    end
+
+    on Stack2(a : String) do
+      let b = same_late(Some(a ++ "3"), Some(a ++ "4"))
+      { state with log: Cons(if b do "y" else a end, state.log) }
+    end
+
+    on Loops(which : Int, t : Tree) do
+      let mine = "m" ++ int_to_string(which)
+      let n = if which == 0 do spin(4, Nil, t)
+        else if which == 1 do walk(t, 5)
+        else if which == 2 do ping(5, Nil, mine)
+        else ping(4, state.log, mine) end end end
+      { state with log: Cons(mine ++ int_to_string(n), state.log) }
+    end
+
+    on Trmc(xs : List(String)) do
+      { state with log: slow_copy(xs) }
+    end
+
+    on Niche(xs : List(String)) do
+      let row = if List.length(xs) > 100 do Eof else Row(xs) end
+      let k = park()
+      match row do
+        Row(ys) -> { state with log: Cons(int_to_string(k), ys) }
+        Eof -> state
+      end
+    end
+
+    on Lin(a : String) do
+      let tok = Tok(a ++ "tok")
+      let keep = a ++ "keep"
+      let k = park()
+      { state with log: Cons(keep ++ int_to_string(spend(tok) + k), state.log) }
+    end
+
+    -- C frames between March frames: the thunk runs under __try_call_val, the
+    -- mapper under the runtime's array map.
+    on ThroughC(a : String) do
+      let keep = a ++ "k"
+      let r = __try_call_val(fn _ ->
+        let inner = keep ++ "i"
+        park() + String.byte_size(inner))
+      match r do
+        Ok(n) -> { state with log: Cons(keep ++ int_to_string(n), state.log) }
+        Err(_) -> state
+      end
+    end
+  end
+
+  fn times(n : Int, f : Int -> Unit) : Unit do
+    if n == 0 do () else
+      f(n)
+      times(n - 1, f)
+    end
+  end
+
+  fn fifty(pids : List(Pid({ log : List(String), t : Tree, best : Option(String), pts : List(Float) }))) : Unit do
+    match pids do
+      Nil -> ()
+      Cons(p, rest) ->
+        kill(p)
+        fifty(rest)
+    end
+  end
+
+  fn spawn_all(n : Int, go) needs IO.Spawn do
+    if n == 0 do Nil else
+      let p = spawn(W)
+      go(p)
+      Cons(p, spawn_all(n - 1, go))
+    end
+  end
+
+  fn round(go) needs IO.Clock, IO.Spawn do
+    let ps = spawn_all(50, go)
+    sleep_ms(20)
+    fifty(ps)
+    sleep_ms(20)
+  end
+
+  fn check(label : String, limit : Int, go) needs IO.Console, IO.Clock, IO.Spawn do
+    round(go)
+    let before = live_allocs()
+    round(go)
+    round(go)
+    round(go)
+    round(go)
+    let left = live_allocs() - before
+    println(label ++ ": " ++ (if left < limit do "released" else "LEAKED " ++ int_to_string(left) end))
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    let t = build(3, "shared")
+    let xs = Cons("stopa" ++ int_to_string(1), words(3, "shared"))
+    let s = "s" ++ int_to_string(5)
+    check("nested calls", 20, fn p -> send(p, Deep(3, t)))
+    check("nested calls, own tree", 20, fn p -> send(p, Deep(2, build(3, "own"))))
+    check("closure under map", 20, fn p -> send(p, Clo(xs)))
+    check("rebuild in place", 20, fn p -> send(p, Reuse()))
+    -- 1 per kill: releasing a payload atom does not release its payload, here
+    -- or anywhere (specs/todos/2026-12-22-payload-atom-release-leaks-payload.md).
+    check("record, tuple, option, atom", 300, fn p -> send(p, Shapes(s)))
+    check("floats", 20, fn p -> send(p, Floats(2.25)))
+    check("nested matches", 20, fn p -> send(p, Nested(xs, t)))
+    check("frame cells", 20, fn p -> send(p, Stack(s)))
+    check("frame cells, options", 20, fn p -> send(p, Stack2(s)))
+    check("self loop", 20, fn p -> send(p, Loops(0, t)))
+    check("self loop, releasing", 20, fn p -> send(p, Loops(1, t)))
+    check("mutual loop", 20, fn p -> send(p, Loops(2, t)))
+    check("mutual loop, other end", 20, fn p -> send(p, Loops(3, t)))
+    -- 1 per kill: the elements of a half-built list stay behind.
+    check("tail modulo cons", 300, fn p -> send(p, Trmc(Cons("a", xs))))
+    check("niche scrutinee", 20, fn p -> send(p, Niche(xs)))
+    check("linear value", 20, fn p -> send(p, Lin(s)))
+    check("under a C frame", 20, fn p -> send(p, ThroughC(s)))
+    println("shared: " ++ int_to_string(size(t)) ++ " " ++ int_to_string(total(xs)) ++ " " ++ s)
+  end
+end
