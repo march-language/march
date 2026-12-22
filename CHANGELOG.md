@@ -106,6 +106,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`WebSocket.abort` no longer loses its Close frame when the handler returns at the same
+  moment.** The server's own close could get in before the frame was written, and the client
+  saw the connection end without the close code and reason. `abort` now returns `true` only
+  if its Close frame went first.
+
 - **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
   your own with one constructor without fields and one with a single field
   (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a

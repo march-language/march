@@ -9490,6 +9490,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/ffi_native_f32.expected native_ffi_native_f32.out)))
 
+; WebSocket.abort against the server's teardown of the same socket: the peer
+; lost the Close frame when the handler returned while abort was writing it.
+; ws_abort_race.c holds each window open through march_ws_abort_test_hook; it
+; is an FFI program because that links march_http.c with the whole runtime.
+(rule
+ (targets native_ws_abort_race native_ws_abort_race.out)
+ (deps (source_tree ../runtime) (source_tree ../stdlib)
+       native/ws_abort_race.march native/ws_abort_race.c)
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_ws_abort_race
+        --ffi-c native/ws_abort_race.c native/ws_abort_race.march)
+   (with-stdout-to native_ws_abort_race.out (system "./native_ws_abort_race")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/ws_abort_race.expected native_ws_abort_race.out)))
+
 (rule
  (targets gpu_cpu gpu_cpu.out)
  (deps (source_tree ../runtime) (source_tree ../stdlib) native/gpu_cpu.march)

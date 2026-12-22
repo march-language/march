@@ -1088,6 +1088,8 @@ native_wildcard_binder_drop: coverage audit (user + stdlib): 415 enforced, 0 ine
 native_wildcard_binder_drop: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_abort: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ws_abort: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ws_abort_race: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ws_abort_race: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_keepalive: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
