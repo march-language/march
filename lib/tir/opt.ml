@@ -59,6 +59,10 @@ let run ?(snap = fun _label _m -> ()) ?(hot_reload = None)
      so their call sites survive to codegen as dispatch-table edges.
      Fun.protect ensures the global is reset even if a pass raises. *)
   Inline.boundary_config := hot_reload;
+  (* Per-host instance numbers start over with each module: see
+     [Inline.with_host].  Unused (and empty) without
+     [Tir_names.fn_local_counters]. *)
+  Inline.reset_host_counters ();
   Fun.protect ~finally:(fun () -> Inline.boundary_config := None) (fun () ->
     let changed = ref false in
     let apply iter p =

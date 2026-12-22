@@ -3,14 +3,14 @@ exit: 0
 
 Non-exhaustive pattern match — missing case: SchemeNotSupported(""). [non_exhaustive_match]
 
-10 |     match e do
+11 |     match e do
          ^^^^^^^^^^
 
     Add a branch for this case, or use `_ -> ...` as a catch-all.
 
     fix, with a placeholder to fill in:
 
-17 |       HttpClient.Refused(m) -> "Refused " ++ m
-18 +       SchemeNotSupported("") -> todo("handle SchemeNotSupported(\"\")")
+18 |       HttpTransport.Refused(m) -> "Refused " ++ m
+19 +       SchemeNotSupported("") -> todo("handle SchemeNotSupported(\"\")")
 
 

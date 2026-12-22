@@ -1,0 +1,17 @@
+-- EXPECT-ERROR: expected `Config.Error` but got `Compress.Error`
+mod Main do
+  needs IO.Console
+  -- Two stdlib modules declare a variant named `Error` (`Config.Error`,
+  -- `Compress.Error`): different types, and the message names both modules.
+  -- They used to be one type, so this program printed "other"
+  -- (specs/progress/2026-12-20-same-short-name-types-unified.md).
+  fn describe(e : Config.Error) : String do
+    match e do
+      Config.KeyMissing(_) -> "missing"
+      _ -> "other"
+    end
+  end
+  fn main() needs IO.Console do
+    println(describe(Compress.InvalidInput("x")))
+  end
+end

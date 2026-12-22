@@ -39,22 +39,8 @@
 
 mod HttpClient do
 
-  -- TransportError mirrors HttpTransport.TransportError (no imports in March).
-  -- Keep the two constructor lists identical: HttpTransport's errors reach
-  -- callers through HttpTransportError, so a constructor missing here makes
-  -- a match the checker calls total panic at run time.
-  type TransportError =
-    ConnectionRefused(String)
-    | ConnTimeout(String)
-    | SendError(String)
-    | RecvError(String)
-    | ConnParseError(String)
-    | Closed
-    | SchemeNotSupported(String)
-    | Refused(String)
-
   type HttpError =
-    HttpTransportError(TransportError)
+    HttpTransportError(HttpTransport.TransportError)
     | StepError(String, String)
     | TooManyRedirects(Int)
     | OutOfScope(String)
@@ -403,7 +389,7 @@ mod HttpClient do
         backoff_sleep(backoff_ms)
         reconnect_backoff(req, retries_left - 1, backoff_ms)
       else
-        Err(Closed)
+        Err(HttpTransport.Closed)
       end
     end
     end

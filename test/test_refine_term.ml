@@ -1896,9 +1896,7 @@ let error_names code r =
    that stops being class E (delete it). *)
 let stdlib_e_allowed = [
   ("control.march", "await_state", "time-bounded poll: `left_ms` falls by `poll_ms` each round");
-  ("file.march", "with_lines/do_lines", "reads to EOF in a local fn (no attribute syntax); the enclosing function hands the lazy Seq on");
-  ("file.march", "with_chunks/do_chunks", "as with_lines/do_lines");
-  ("seq.march", "from_file_lines/do_lines", "as File.with_lines/do_lines; from_file_lines returns the Seq unrun");
+  ("seq.march", "from_file_lines/do_lines", "reads to EOF in a local fn (no attribute syntax); from_file_lines returns the Seq unrun");
   ("seq.march", "from_file_chunks/do_chunks", "as from_file_lines/do_lines");
   ("http_client.march", "reconnect_backoff", "bounded retry: `retries_left` falls every round trip");
   ("http_client.march", "keepalive_backoff", "the other half of reconnect_backoff's cycle");

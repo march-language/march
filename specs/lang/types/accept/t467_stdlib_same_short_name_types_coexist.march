@@ -1,0 +1,33 @@
+mod Main do
+  needs IO.Console
+  -- Stdlib types that share a short name are separate types (2026-12-21,
+  -- specs/progress/2026-12-20-same-short-name-types-unified.md), and each
+  -- still works through its own module: a constructor whose field names the
+  -- shared short name (`Msgpack.Array(List(Value))`) means its own module's
+  -- type, whether the stdlib env came from the cache or was just checked;
+  -- `use Logger.*` makes the bare `Level` Logger's.
+  use Logger.*
+  fn msg_len(v : Msgpack.Value) : Int do
+    match v do
+      Msgpack.Array(xs) -> List.length(xs)
+      _ -> 0
+    end
+  end
+  fn cfg(e : Config.Error) : String do
+    match e do
+      Config.KeyMissing(k) -> "missing " ++ k
+      _ -> "other"
+    end
+  end
+  fn lvl(l : Level) : Bool do
+    match l do
+      Info -> true
+      _ -> false
+    end
+  end
+  fn main() needs IO.Console do
+    println(int_to_string(msg_len(Msgpack.Array([Msgpack.Null, Msgpack.Int(1)]))))
+    println(cfg(Config.KeyMissing("port")))
+    println(if lvl(Logger.Info) do "info" else "no" end)
+  end
+end

@@ -24,6 +24,7 @@ let actor_init_arity = "actor_init_arity"
 let alias_kind_mismatch = "alias_kind_mismatch"
 let alias_shadows_module = "alias_shadows_module"
 let ambiguous_constructor = "ambiguous_constructor"
+let ambiguous_type = "ambiguous_type"
 let annotated_tyvar_fixed = "annotated_tyvar_fixed"
 let arity_mismatch = "arity_mismatch"
 let assert_failed = "assert_failed"
@@ -277,6 +278,7 @@ let all = [
   alias_kind_mismatch;
   alias_shadows_module;
   ambiguous_constructor;
+  ambiguous_type;
   annotated_tyvar_fixed;
   arity_mismatch;
   assert_failed;
@@ -550,7 +552,7 @@ let category_table : (string * string list) list = [
     template_fragment_position; template_unsafe_interpolation;
     template_unterminated; then_keyword ];
   "NAMING", [
-    alias_shadows_module; ambiguous_constructor; dep_module_conflict; duplicate_binder; duplicate_constructor;
+    alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
     duplicate_field; import_unresolved; prelude_collision; reserved_type_name; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];

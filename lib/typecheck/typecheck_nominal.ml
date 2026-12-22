@@ -82,6 +82,34 @@ let arity_tbl : (string, int) Hashtbl.t = Hashtbl.create 16
     process), and an identity always maps to the same short name. *)
 let short_tbl : (string, string) Hashtbl.t = Hashtbl.create 16
 
+(** identity -> arity of every stdlib variant the last [compute] gave an
+    identity (its short name is declared by two or more stdlib modules).
+    The stdlib env cache stores this list ([stdlib_identities]) so a warm
+    run, which never sees the stdlib declarations, registers the same
+    identities as a cold one: a private [ptype] (`Map.HEntry`) has no
+    constructors in the env to recover it from. *)
+let std_identity_tbl : (string, int) Hashtbl.t = Hashtbl.create 16
+
+let stdlib_identities () : (string * int) list =
+  Hashtbl.fold (fun id a acc -> (id, a) :: acc) std_identity_tbl []
+  |> List.sort compare
+
+(** span -> identity of every type name written in a stdlib file that the
+    last [compute] resolved to a stdlib identity.  A seeded check never walks
+    the stdlib, but it still converts the stdlib's surface types (a
+    constructor's field types, `Msgpack.Array(List(Value))`), so it needs
+    these answers: [compute ~stdlib_refs] puts them back. *)
+let std_ref_tbl : (A.span, string) Hashtbl.t = Hashtbl.create 64
+
+(** Spans of the `use` declarations that resolved a type name here (a bare
+    `Level` under `use Logger.*`): such an import is used even when no term
+    names anything from it ([Typecheck.warn_unused_imports]). *)
+let used_use_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 8
+
+let stdlib_refs () : (A.span * string) list =
+  Hashtbl.fold (fun sp id acc -> (sp, id) :: acc) std_ref_tbl []
+  |> List.sort compare
+
 (** identity -> the short name it prints as: the entry-qualified identity of
     a top-level user variant named like a base type ([Main.Color] prints
     `Color`).  For the current check only.  A reserved handle name is not
@@ -120,14 +148,31 @@ let record_ref (n : A.name) : string option =
 
 let is_record_identity (s : string) : bool = Hashtbl.mem record_short s
 
+(** Bare written references to a short name two or more stdlib modules
+    declare a variant of (`Level`: `Logger.Level`, `Compress.Gzip.Level`, ...)
+    that no enclosing module of the reference declares: they name no one type.
+    Keyed by span, with the candidate identities, sorted.  For the current
+    check only. *)
+let ambiguous_refs : (A.span, string list) Hashtbl.t = Hashtbl.create 8
+
+(** The candidates the bare type name written at [n] could mean, when it is
+    ambiguous ([ambiguous_refs]). *)
+let ambiguous_ref (n : A.name) : string list option =
+  if Hashtbl.length ambiguous_refs = 0 then None
+  else Hashtbl.find_opt ambiguous_refs n.A.span
+
 let reset () =
   Hashtbl.reset refs;
+  Hashtbl.reset ambiguous_refs;
   Hashtbl.reset record_refs;
   Hashtbl.reset record_short;
   Hashtbl.reset base_shadow_tbl;
   Hashtbl.reset user_reserved_refs;
   current_entry := "";
   Hashtbl.reset arity_tbl;
+  Hashtbl.reset std_identity_tbl;
+  Hashtbl.reset std_ref_tbl;
+  Hashtbl.reset used_use_spans;
   Hashtbl.reset display_short
 
 (** How the type-constructor name [s] is printed in a message. *)
@@ -264,8 +309,12 @@ let path_name_of_identity (id : string) : string =
     the browser build) must leave them bare.  A top-level declaration is
     never the stdlib's. *)
 let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
-    ?(user_only = false) (m : A.module_) : unit =
+    ?(user_only = false) ?(stdlib_identities : (string * int) list = [])
+    ?(stdlib_refs : (A.span * string) list = [])
+    (m : A.module_) : unit =
   reset ();
+  List.iter (fun (sp, id) ->
+      Hashtbl.replace refs sp id; Hashtbl.replace std_ref_tbl sp id) stdlib_refs;
   let stdlib_variants : (string, unit) Hashtbl.t = Hashtbl.create 64 in
   let saw_stdlib = ref false in
   let rec collect_stdlib (ds : A.decl list) =
@@ -288,9 +337,16 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
   let nested_ok = user_only || !saw_stdlib in
   let forced_at path short =
     is_reserved short || (forced short && (path = "" || nested_ok)) in
-  (* Pass 1: every type declaration, per path. *)
-  let decls_at : (string * string, [ `Variant of A.name * int | `Other ]) Hashtbl.t =
+  (* Pass 1: every type declaration, per path.  A stdlib variant is
+     [`StdVariant]: it counts as a variant only when its short name is
+     declared by two or more stdlib modules ([std_colliding]), and as
+     [`Other] otherwise, as before.  Its declaration is [None] when it comes
+     from the cached stdlib env ([stdlib_identities]) rather than from [m]. *)
+  let decls_at : (string * string,
+                  [ `Variant of A.name * int | `StdVariant of A.name option * int | `Other ])
+      Hashtbl.t =
     Hashtbl.create 64 in
+  let std_paths : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   let variant_paths : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   (* A reserved builtin name counts even in a stdlib-owned file: the stdlib
      declares none, so the only such file is an entry checked with
@@ -307,6 +363,14 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
             let prev = Option.value ~default:[] (Hashtbl.find_opt variant_paths n.A.txt) in
             Hashtbl.replace variant_paths n.A.txt (path :: prev)
           end
+        | A.DType (_, n, ps, A.TDVariant _, _)
+        | A.DAlwaysLinearType (_, _, n, ps, A.TDVariant _, _)
+          when n.A.span <> A.dummy_span && is_stdlib n.A.span ->
+          if not (Hashtbl.mem decls_at (path, n.A.txt)) then begin
+            Hashtbl.replace decls_at (path, n.A.txt) (`StdVariant (Some n, List.length ps));
+            let prev = Option.value ~default:[] (Hashtbl.find_opt std_paths n.A.txt) in
+            Hashtbl.replace std_paths n.A.txt (path :: prev)
+          end
         | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, _, n, _, td, _) ->
           if not (Hashtbl.mem decls_at (path, n.A.txt)) then begin
             Hashtbl.replace decls_at (path, n.A.txt) `Other;
@@ -319,7 +383,45 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         | _ -> ()) ds
   in
   collect "" m.A.mod_decls;
+  (* The stdlib's own colliding variants a cached stdlib env already gave
+     identities ([stdlib_identities], `Config.Error`): a user check that does
+     not carry their declarations still resolves `Config.Error` to them. *)
+  List.iter (fun (id, arity) ->
+      let short = short_of id in
+      let path = String.sub id 0 (max 0 (String.length id - String.length short - 1)) in
+      if path <> "" && not (Hashtbl.mem decls_at (path, short)) then begin
+        Hashtbl.replace decls_at (path, short) (`StdVariant (None, arity));
+        let prev = Option.value ~default:[] (Hashtbl.find_opt std_paths short) in
+        Hashtbl.replace std_paths short (path :: prev)
+      end) stdlib_identities;
+  (* Short names two or more stdlib modules declare a variant of: each such
+     stdlib type gets its module-qualified identity (`Config.Error`,
+     `Compress.Error`), so the two never unify. *)
+  let std_colliding = Hashtbl.create 8 in
+  Hashtbl.iter (fun short paths ->
+      if List.length paths >= 2 then Hashtbl.replace std_colliding short ()) std_paths;
+  (* A [`StdVariant] whose short name no other stdlib module declares is an
+     ordinary declaration of the cached namespace, as before. *)
+  let kind_at key =
+    match Hashtbl.find_opt decls_at key with
+    | Some (`StdVariant _) when not (Hashtbl.mem std_colliding (snd key)) -> Some `Other
+    | k -> k in
   let colliding = Hashtbl.create 16 in
+  Hashtbl.iter (fun short () -> Hashtbl.replace colliding short ()) std_colliding;
+  (* path -> the modules its [use] declarations import, with the selector. *)
+  let imports_at : (string, (string * A.use_selector * A.span) list) Hashtbl.t =
+    Hashtbl.create 16 in
+  let rec collect_uses path (ds : A.decl list) =
+    List.iter (function
+        | A.DUse (u, sp) ->
+          let mpath = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) u.A.use_path) in
+          let prev = Option.value ~default:[] (Hashtbl.find_opt imports_at path) in
+          Hashtbl.replace imports_at path ((mpath, u.A.use_sel, sp) :: prev)
+        | A.DMod (n, _, inner, _) -> collect_uses (join path n.A.txt) inner
+        | A.DDescribe (_, inner, _) -> collect_uses path inner
+        | _ -> ()) ds
+  in
+  if Hashtbl.length std_colliding > 0 then collect_uses "" m.A.mod_decls;
   Hashtbl.iter (fun short paths ->
       if List.length paths >= 2 then Hashtbl.replace colliding short ()) variant_paths;
   (* Any declaration of a reserved name, of any kind (the stdlib declares
@@ -366,23 +468,35 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
             Hashtbl.replace base_shadow_tbl id ();
           if path = "" && id <> short && not (is_reserved short) then
             Hashtbl.replace display_short id short
+        | `StdVariant (n, arity) when Hashtbl.mem std_colliding short ->
+          let id = join path short in
+          Option.iter (fun (n : A.name) ->
+              Hashtbl.replace refs n.A.span id;
+              Hashtbl.replace std_ref_tbl n.A.span id) n;
+          Hashtbl.replace arity_tbl id arity;
+          Hashtbl.replace short_tbl id short;
+          Hashtbl.replace std_identity_tbl id arity
         | _ -> ()) decls_at;
-    let identity_at path short =
-      match Hashtbl.find_opt decls_at (path, short) with
-      | Some (`Variant _) -> Some (ident path short)
+    (* [~std]: a reference written in a stdlib file, which means a stdlib
+       declaration only. *)
+    let identity_at ~std path short =
+      match kind_at (path, short) with
+      | Some (`Variant _) when not std -> Some (ident path short)
+      | Some (`StdVariant _) -> Some (join path short)
       | Some `Other -> None
-      | None -> raise Not_found
+      | Some (`Variant _) | None -> raise Not_found
     in
     (* [scopes]: enclosing paths, innermost first, ending with "". *)
-    let resolve scopes (txt : string) : string option =
+    let resolve ?(std = false) scopes (txt : string) : string option =
       let short = short_of txt in
       if not (Hashtbl.mem colliding short) then None
+      else if std && not (Hashtbl.mem std_colliding short) then None
       else if not (String.contains txt '.') then
         (* A bare name: the innermost enclosing module that declares a type
            of that name (a record or alias there shadows: no identity). *)
         let rec go = function
           | [] -> None
-          | p :: rest -> (try identity_at p short with Not_found -> go rest)
+          | p :: rest -> (try identity_at ~std p short with Not_found -> go rest)
         in
         go scopes
       else
@@ -402,8 +516,9 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
             let found =
               List.find_map (fun pre ->
                   let cand = if pre = "" then "" else join p pre in
-                  match Hashtbl.find_opt decls_at (cand, short) with
-                  | Some (`Variant _) -> Some (ident cand short)
+                  match kind_at (cand, short) with
+                  | Some (`Variant _) when not std -> Some (ident cand short)
+                  | Some (`StdVariant _) -> Some (join cand short)
                   | _ -> None) prefixes
             in
             (match found with Some _ -> found | None -> go rest)
@@ -456,9 +571,9 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         let rec go = function
           | [] -> false
           | p :: rest ->
-            (match Hashtbl.find_opt decls_at (p, short) with
+            (match kind_at (p, short) with
              | Some `Other -> true
-             | Some (`Variant _) -> false
+             | Some (`Variant _ | `StdVariant _) -> false
              | None -> go rest)
         in
         go scopes
@@ -476,8 +591,55 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         List.exists (fun p ->
             List.exists (fun pre ->
                 let cand = if pre = "" then "" else join p pre in
-                Hashtbl.find_opt decls_at (cand, short) = Some `Other) prefixes)
+                kind_at (cand, short) = Some `Other) prefixes)
           scopes
+    in
+    (* A bare [txt] naming a stdlib-colliding variant that no enclosing scope
+       declares a type of: the stdlib identities it could mean. *)
+    let ambiguous scopes (txt : string) : string list option =
+      let short = short_of txt in
+      if String.contains txt '.' || not (Hashtbl.mem std_colliding short) then None
+      else if List.exists (fun p -> Hashtbl.mem decls_at (p, short)) scopes then None
+      else
+        Some (List.sort compare
+                (List.map (fun p -> join p short)
+                   (Option.value ~default:[] (Hashtbl.find_opt std_paths short))))
+    in
+    (* A bare [txt] naming a stdlib-colliding variant that an enclosing
+       module imports (`use Logger.*`, `use Logger.{Level}`): that module's
+       type, when no enclosing module declares one of the name. *)
+    let imported scopes (txt : string) : string option =
+      let short = short_of txt in
+      if String.contains txt '.' || not (Hashtbl.mem std_colliding short) then None
+      else if List.exists (fun p -> Hashtbl.mem decls_at (p, short)) scopes then None
+      else
+        let admits = function
+          | A.UseAll -> true
+          | A.UseNames ns -> List.exists (fun (n : A.name) -> n.A.txt = short) ns
+          | A.UseExcept ns -> not (List.exists (fun (n : A.name) -> n.A.txt = short) ns)
+          | A.UseSingle -> false in
+        let found =
+          List.concat_map (fun p ->
+              List.filter_map (fun (mpath, sel, sp) ->
+                  if not (admits sel) then None
+                  else match kind_at (mpath, short) with
+                    | Some (`StdVariant _) -> Some (join mpath short, sp)
+                    | _ -> None)
+                (Option.value ~default:[] (Hashtbl.find_opt imports_at p)))
+            scopes in
+        match List.sort_uniq compare (List.map fst found) with
+        | [ id ] ->
+          List.iter (fun (_, sp) -> Hashtbl.replace used_use_spans sp ()) found;
+          Some id
+        | _ -> None
+    in
+    let note_ambiguous scopes (n : A.name) =
+      match imported scopes n.A.txt with
+      | Some id -> Hashtbl.replace refs n.A.span id
+      | None ->
+        match ambiguous scopes n.A.txt with
+        | Some ids -> Hashtbl.replace ambiguous_refs n.A.span ids
+        | None -> ()
     in
     let record scopes (n : A.name) =
       (* A stdlib file's own references mean the stdlib's types, never a user
@@ -485,14 +647,24 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
          them under the user's top level).  The reserved names keep the old
          rule: the stdlib declares none, so a stdlib-owned file naming one is
          an entry checked with `--stdlib-source`. *)
-      if n.A.span <> A.dummy_span
-         && (not (is_stdlib n.A.span) || is_reserved (short_of n.A.txt)) then
+      if n.A.span <> A.dummy_span && is_stdlib n.A.span
+         && not (is_reserved (short_of n.A.txt)) then begin
+        (* ...except a type two stdlib modules declare: a stdlib file's
+           reference to it means the stdlib declaration in its own scope. *)
+        match resolve ~std:true scopes n.A.txt with
+        | Some id ->
+          Hashtbl.replace refs n.A.span id;
+          Hashtbl.replace std_ref_tbl n.A.span id
+        | None -> note_ambiguous scopes n
+      end
+      else if n.A.span <> A.dummy_span then
         match resolve scopes n.A.txt with
         | Some id ->
           (match Hashtbl.find_opt refs n.A.span with
            | Some id' when id' <> id -> ()   (* a span claimed twice: keep the first *)
            | _ -> Hashtbl.replace refs n.A.span id)
         | None ->
+          note_ambiguous scopes n;
           if (is_reserved (short_of n.A.txt) || is_handle_wrapper (short_of n.A.txt))
              && resolves_to_other scopes n.A.txt then
             Hashtbl.replace user_reserved_refs n.A.span ();

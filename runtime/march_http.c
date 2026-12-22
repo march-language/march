@@ -2361,7 +2361,13 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
     if (upgrade_tag == 1) {
         void *ws_closure = *(void **)((char *)upgrade_val + 16);
         void *ws_key     = find_ws_key_header(*(void **)(rc + 56));
-        if (ws_key) {
+        if (!ws_key) {
+            /* Not a WebSocket handshake: 400 and close (RFC 6455 4.2.1). */
+            size_t      len  = 0;
+            const char *resp = march_http_reject_response(MARCH_HTTP_PARSE_BAD, &len);
+            (void)send(fd, resp, len, 0);
+            shutdown(fd, SHUT_WR);
+        } else {
             march_ws_handshake((int64_t)fd, ws_key);
             void *ws_box;
             void *ws_sock = march_ws_sock_new((int64_t)fd, &ws_box);
@@ -2824,7 +2830,15 @@ static void *connection_thread(void *arg) {
                             *(void **)((char *)upgrade_val + 16);
                         void *ws_key =
                             find_ws_key_header(*(void **)(rc_p + 56));
-                        if (ws_key && !march_ws_os_threads()) {
+                        if (ws_key) {
+                            march_string *wk = (march_string *)ws_key;
+                            if (wk->len <= 0 || wk->len > 256) ws_key = NULL;
+                        }
+                        if (!ws_key) {
+                            /* Not a WebSocket handshake (a plain GET to the
+                             * socket's route): 400 and close, RFC 6455 4.2.1. */
+                            pconn_send_reject(&pc, MARCH_HTTP_PARSE_BAD);
+                        } else if (!march_ws_os_threads()) {
                             /* Hand the connection to a green-thread handler
                              * (march_ws_spawn_handler) and give this worker
                              * back to the pool: the handler owns the fd (kept
@@ -2848,7 +2862,7 @@ static void *connection_thread(void *arg) {
                                     if (pc.tls) ws_handed = 1;   /* torn down below */
                                 }
                             }
-                        } else if (ws_key) {
+                        } else {
                             /* MARCH_WS_OS_THREADS=1: the handler runs right
                                here, on this worker.  Cleared to blocking here,
                                but march_ws_sock_new (ws_sendq_new) makes the
