@@ -127,6 +127,19 @@ git log is authoritative for exact commits.
   saw the connection end without the close code and reason. `abort` now returns `true` only
   if its Close frame went first.
 
+- **Many concurrent `Actor.call`s no longer slow each other down.** Every green thread that
+  ended scanned the table of all open calls, so a server whose requests each call an actor
+  paid for every other request's call too; a thread with no open call now skips it. Stacks of
+  finished threads are kept ready for reuse up to 8 MiB rather than up to 32 stacks. A route
+  that makes one call per request served 3 times the requests on one core at 100 concurrent
+  streams, and 4.7 times on four cores.
+
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
 - **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
   your own with one constructor without fields and one with a single field
   (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a

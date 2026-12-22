@@ -134,6 +134,8 @@ native_call_died_in_pass: coverage audit (user + stdlib): 415 enforced, 0 inert 
 native_call_died_in_pass: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_killed: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_died_killed: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_many_callers: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_many_callers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_queued: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_died_queued: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_supervised_panic: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
