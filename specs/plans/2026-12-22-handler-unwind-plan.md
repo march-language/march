@@ -100,8 +100,8 @@ Three notes.
   site, so no table describes what is held there.
 - `march_sched_exit` skips frames without a jump. It needs a landing first.
 - The todo names `Actor.call` and `sleep_ms` as further shapes of the same leak. In an actor
-  neither one jumps: a killed actor's `Actor.call` returns `Err`, `sleep_ms` returns, and the
-  handler runs to its end. They still get tests.
+  neither one jumps: the killed actor's handler runs to its end and releases everything
+  (checked with `--rc-trace`). They still get tests.
 
 ## Which calls get a pad
 

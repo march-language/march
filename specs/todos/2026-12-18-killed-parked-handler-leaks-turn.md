@@ -75,5 +75,5 @@ program's own code by 10 to 21 percent, past the 5 percent limit set for this wo
 gaps and the recommendation (`stop` on by default) are in
 `specs/plans/2026-12-22-handler-unwind-plan.md`, "Prototype results".
 
-Correction: a handler parked in `Actor.call` or `sleep_ms` does not have this shape. A kill makes
-those return, and the handler runs to its end.
+Correction: a handler parked in `Actor.call` or `sleep_ms` does not have this shape. Killed there,
+it runs to its end. Checked without pads: only the baseline object is live after both.
