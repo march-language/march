@@ -1,0 +1,8 @@
+-- Root cause 2 (a cycle of modules shares unreconciled placeholders).
+-- `Left` and `Right` call each other, so one of them is checked first
+-- whatever the order.
+mod Left do
+  fn inc(x) do x + 1 end
+
+  fn size() do Right.len("abc") end
+end

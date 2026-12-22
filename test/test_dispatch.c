@@ -255,6 +255,15 @@ static void test_startup_publish_enter_race(void) {
             march_dispatch_publish(id, g_race_expected[id], h, NULL, MARCH_NATIVE);
         }
 
+        /* On a loaded or single-core machine no worker may have run since the
+           first publish, and stopping here would leave the test with no pin to
+           check.  Every slot is live now, so a worker that runs must pin one:
+           wait for the first pin, but not forever, so an enter() that stopped
+           returning published versions still fails the check below. */
+        for (int ms = 0; ms < 10000 &&
+                         atomic_load_explicit(&g_race_ok, memory_order_relaxed) == 0; ms++)
+            usleep(1000);
+
         atomic_store_explicit(&g_race_stop, 1, memory_order_release);
         for (int i = 0; i < RACE_WORKERS; i++)
             pthread_join(th[i], NULL);

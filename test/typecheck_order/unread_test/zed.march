@@ -1,0 +1,3 @@
+mod Zed do
+  fn len(s) do string_length(s) end
+end

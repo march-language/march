@@ -40,6 +40,10 @@ expect checks "scripts/h2spec.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/h2spec.sh" -- runtime/march_tls_session.c
 expect checks "scripts/h2spec.sh" -- scripts/h2spec.sh
 expect checks "scripts/h2spec.sh" -- test/h2spec/server.march
+expect checks "test/test_h2_floods.sh" -- runtime/march_h2_conn.c
+expect checks "test/test_h2_floods.sh" -- runtime/march_http_evloop.c
+expect checks "test/test_h2_floods.sh" -- test/h2_floods_client.py
+expect dune "@test/runtest-h2-fuzz" -- runtime/march_hpack.c test/fuzz_h2.c scripts/fuzz-h2.sh
 expect suites "stdlib" -- runtime/march_http.c
 expect checks "!scripts/h2spec.sh" -- runtime/march_runtime.c
 expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_conn.h test/hpack_rfc7541_vectors.h test/test_h2_conn.c
