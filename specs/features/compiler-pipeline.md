@@ -389,6 +389,7 @@ Hashtbl mapping expression span → inferred type. Used by lowering to produce c
 ### Data Structures
 
 - `_fn_counter` / `_module_counter` (`lib/tir/lower_state.ml`): fresh names for temporaries, numbered per top-level function (`$t7`) or, outside any function body, per module (`$top_t7`)
+- `Tir_names.fn_local_counters` (`lib/tir/tir_names.ml`): whether the passes after lowering (Perceus `$rc_`, Drop `$d…`/`$c…`, `Join_points` `$jp`, NativeArray fusion `$nafuse_`, the authority passes' `$hop_`/`$grant_`, the inliner's `_i<n>`) number per function. The driver turns it on for native builds below `-O2`; release builds keep one sequence per module
 - `_type_map_ref` (line 101): Typecheck type_map option (set at module entry)
 - `_use_aliases` (line 121): Maps unqualified → qualified names
 - `_iface_methods` (line 133): Maps method names → (type, impl_fn) lists
@@ -986,7 +987,11 @@ Sizes now live only in `specs/2026-08-25-file-decomposition-analysis.md`.
    - `--emit-llvm`: Print LLVM IR
    - `--emit-core-ast`: Print the typechecked core AST as JSON
    - `-o file`: Output file
-   - `--opt <N>`: Optimization level passed to clang (0-3)
+   - `--opt <N>`: Optimization level passed to clang (0-3), for the program and the
+     runtime objects alike
+   - `--release`: compile the program at clang `-O2`. Without it (and without `--opt`)
+     `--compile` is a dev build: the program at `-O0`, the cached runtime objects at `-O2`
+     (`effective_opt` / `runtime_opt` in `bin/main.ml`)
    - `--fast-math`: Enable unsafe math optimizations
    - `--debug`: Enable debugging
    - `--debug-tui`: TUI debugger (REPL-based)

@@ -14,10 +14,11 @@ annotation, or a `cap total` error that could be avoided.
   ratchet's allow list as a time-bounded poll. A `poll_ms : {Int | _ > 0}` precondition
   plus a runtime guard (the D5 pattern) would end it, and would let the metric `left_ms`
   prove. A behaviour change, so its own PR.
-- **A local `fn` takes no attribute.** Four stdlib event loops are local functions
-  (`File.with_lines/do_lines`, `File.with_chunks/do_chunks`, `Seq.from_file_lines/do_lines`,
-  `Seq.from_file_chunks/do_chunks`). Their enclosing functions terminate (they hand a lazy
-  `Seq` on), so marking those would be false; the four are on the allow list instead.
+- **A local `fn` takes no attribute.** Two stdlib event loops are local functions
+  (`Seq.from_file_lines/do_lines`, `Seq.from_file_chunks/do_chunks`; File's two went away
+  when `File.with_lines`/`with_chunks` moved to `Seq.unfold`, 2026-12-21). Their enclosing
+  functions terminate (they hand a lazy `Seq` on), so marking those would be false; the two
+  are on the allow list instead.
   Attribute syntax on a block `fn` (`ELetFn`) would close it; it is a parser and AST
   change (tree-sitter rule, types-oracle).
 - **The event-builtin list is hand-written.** `Refine_term.event_builtins` names the

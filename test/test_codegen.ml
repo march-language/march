@@ -2036,6 +2036,39 @@ let test_llvm_linear_send_lowers_to_march_send () =
       Alcotest.(check bool) (sym ^ " is not declared") false (ir_contains ir sym))
     [ "@march_msg_copy"; "@march_msg_move"; "@march_process_alloc" ]
 
+(* The compiled [vault_ns_get] arm.  No source program reaches it: the builtin
+   is stdlib-only and [Vault.ns_get] goes through [vault_acquire_typed] and
+   [vault_get].  It shares [emit_vault_read] with [vault_get], pinned here on
+   hand-built TIR: an answer the call site decodes as a boxed Option asks the
+   runtime for presence (a stored null is not an absent key), a niche one takes
+   the reader's word unchanged.  The runtime half is checked in
+   test/test_vault_concurrency.c
+   (specs/progress/2026-12-19-vault-ns-get-builtin-untested.md). *)
+let test_llvm_vault_ns_get_reader () =
+  let open March_tir.Tir in
+  let option_def =
+    TDVariant ("Option", [ ("None", []); ("Some", [ TVar "a" ]) ]) in
+  let ir_for elt =
+    let ret = TCon ("Option", [ elt ]) in
+    let ns = mk_var "ns" TString and k = mk_var "k" TString in
+    let get = mk_var "vault_ns_get" (TFn ([ TString; TString ], ret)) in
+    let fd = { fn_name = "read_ns"; fn_params = [ ns; k ]; fn_ret_ty = ret;
+               fn_body = EApp (get, [ AVar ns; AVar k ]); fn_kind = FnNormal } in
+    March_tir.Llvm_emit.emit_module
+      { (mk_module [ fd ]) with tm_types = [ option_def ] } in
+  let plain = "call ptr @march_vault_ns_get(" in
+  let found = "call ptr @march_vault_ns_get_found(" in
+  let boxed = ir_for (TCon ("Option", [ TInt ])) in
+  Alcotest.(check bool) "Option(Option(Int)) asks for presence" true
+    (ir_contains boxed found);
+  Alcotest.(check bool) "and does not call the plain reader" false
+    (ir_contains boxed plain);
+  let niche = ir_for TString in
+  Alcotest.(check bool) "Option(String) takes the reader's word" true
+    (ir_contains niche plain);
+  Alcotest.(check bool) "and does not ask for presence" false
+    (ir_contains niche found)
+
 let test_llvm_no_call_to_double_underscore () =
   let src = {|mod Test do
     fn and_op(a : Bool, b : Bool) : Bool do a && b end
@@ -8104,7 +8137,7 @@ end
    deliberate stdlib structural-interop pattern: stdlib/seq.march and
    stdlib/file.march EACH independently declare `ptype Seq(a) = Seq(a)` — same
    short name, same sole ctor — on purpose. `File.with_lines`'s callback
-   constructs a `File.Seq` value that the CALLER then feeds through
+   constructed a `File.Seq` value (file.march now builds `Seq.Seq` itself) that the CALLER then feeds through
    `Seq.map`/`Seq.to_list` (a DIFFERENT module's functions), relying on
    STRUCTURAL shape, not nominal identity. Tasks 3/4's lexical qualification
    split the hand-off: construction qualified to "File.Seq.Seq", the consuming
@@ -21632,6 +21665,42 @@ let test_unreadable_sibling_dir_does_not_crash_check () =
         true
         (ir_contains out "EXIT:0"))
 
+(* Cleanup pads (MARCH_UNWIND) are off by default, and then no binary may need
+   an unwinder: zig and static links do not all provide one, so a stray
+   reference in march_runtime.c broke every cross build.  With them on, the
+   runtime half must be there, or the pads never run. *)
+let test_unwinder_linked_only_with_pads () =
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"march_unwind_syms"
+      "mod UwSyms do\n\
+      \  needs IO.Console\n\
+      \  fn f(s : String, n : Int) : Int do\n\
+      \    if n == 0 do panic(\"x\" ++ s) else f(s ++ \"y\", n - 1) + String.byte_size(s) end\n\
+      \  end\n\
+      \  fn main() needs IO.Console do\n\
+      \    match __try_call_val(fn _ -> f(\"a\" ++ int_to_string(1), 2)) do\n\
+      \      Ok(n) -> println(int_to_string(n))\n\
+      \      Err(e) -> println(e)\n\
+      \    end\n\
+      \  end\n\
+       end\n" in
+  let build mode =
+    let bin = Filename.concat tmp ("uw_" ^ mode) in
+    let out = read_cmd_output (Printf.sprintf
+      "cd %s && MARCH_UNWIND=%s %s --compile -o %s %s 2>&1 && %s && nm %s"
+      (Filename.quote project_root) mode (Filename.quote main_exe)
+      (Filename.quote bin) (Filename.quote src) (Filename.quote bin) (Filename.quote bin)) in
+    Alcotest.(check bool)
+      (Printf.sprintf "MARCH_UNWIND=%s: catches the panic; got:\n%s" mode
+         (String.sub out 0 (min 2000 (String.length out))))
+      true (ir_contains out "panic: xa1yy");
+    out in
+  let off = build "off" and on = build "all" in
+  List.iter (fun sym ->
+      Alcotest.(check bool) (sym ^ " absent with pads off") false (ir_contains off sym);
+      Alcotest.(check bool) (sym ^ " present with pads on") true (ir_contains on sym))
+    [ "_Unwind_ForcedUnwind"; "gcc_personality_v0" ]
+
 (* ── Cross-compile: TLS (OpenSSL) + gzip (zlib) for linux/amd64 (P3) ────────
    Cross-compile a program that references BOTH the TLS runtime
    (march_tls_write / march_tls_close) AND the gzip runtime (march_gzip_encode /
@@ -23597,6 +23666,8 @@ let codegen_suites =
             test_vectorize_misuse_ignores_warn;
         ] );
       ( "cross_compile", [
+          Alcotest.test_case "an unwinder is linked only for a program with cleanup pads" `Quick
+            test_unwinder_linked_only_with_pads;
           Alcotest.test_case
             "linux/amd64 TLS+gzip links to valid ELF w/ libssl/libcrypto/libz NEEDED (P3)"
             `Quick test_cross_tls_gzip_linux_amd64_elf;
@@ -24126,6 +24197,8 @@ let codegen_suites =
           test_llvm_no_call_to_double_underscore;
         Alcotest.test_case "linear send lowers to @march_send" `Quick
           test_llvm_linear_send_lowers_to_march_send;
+        Alcotest.test_case "vault_ns_get reader" `Quick
+          test_llvm_vault_ns_get_reader;
         Alcotest.test_case "closure call ending inside a mixed TFn chain link" `Quick
           test_llvm_callptr_mixed_chain_partial_return;
       ]);

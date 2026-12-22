@@ -1,0 +1,113 @@
+-- `==` on payload atoms compares a List, tuple, Option, record or user
+-- constructor field by structure, as the interpreter does, and equal atoms
+-- hash equal.  Compiled used to compare such a field by identity, so
+-- `:q([1, 2]) == :q([1, 2])` was false
+-- (specs/progress/2026-12-20-compiled-payload-atom-eq-adt-field.md).
+--
+-- One program, three backends: test/dune runs it interpreted, compiled and
+-- under `--target js`, and diffs all three against the same .expected.
+mod AtomPayloadAdtEq do
+  needs IO.Console
+
+  type Shape = Circle(Int) | Rect(Int, Int) | Dot
+  type Box(a) = Box(a)
+  type Meters = Meters(Float)
+  type Tree = Leaf | Node(Tree, Int, Tree)
+
+  fn bool_s(b : Bool) : String do if b do "true" else "false" end end
+
+  -- Equal atoms must also hash equal; "HASH" flags a pair that does not.
+  fn check(name : String, a : Atom, b : Atom) needs IO.Console do
+    let eq = a == b
+    let sym = eq == (b == a)
+    let hash_ok = if eq do hash(a) == hash(b) else true end
+    println(name ++ ": " ++ bool_s(eq)
+            ++ (if sym do "" else " ASYMMETRIC" end)
+            ++ (if hash_ok do "" else " HASH" end))
+  end
+
+  fn tree(n : Int) : Tree do
+    if n == 0 do Leaf else Node(tree(n - 1), n, tree(n - 1)) end
+  end
+
+  fn range(n : Int, acc : List(Int)) : List(Int) do
+    if n == 0 do acc else range(n - 1, Cons(n, acc)) end
+  end
+
+  fn main() needs IO.Console do
+    println("literal: " ++ bool_s(:q([1, 2]) == :q([1, 2])))
+    println("literal !=: " ++ bool_s(:q([1, 2]) != :q([1, 2])))
+    check("list", :q([1, 2]), :q([1, 2]))
+    check("list value", :q([1, 2]), :q([1, 3]))
+    check("list shorter", :q([1, 2]), :q([1]))
+    check("list empty", :q([]), :q([1]))
+    check("empty lists", :q([]), :q([]))
+    let none_i : List(Int) = List.filter([1], fn x -> x > 1)
+    check("empty list, built", :q([]), :q(none_i))
+    check("strings", :q(["a", "b"]), :q(["a", String.slice_bytes("abc", 1, 1)]))
+    check("strings value", :q(["a", "b"]), :q(["a", "c"]))
+    check("names", :q([1]), :r([1]))
+    check("tuple", :t((1, "x")), :t((1, "x")))
+    check("tuple value", :t((1, "x")), :t((1, "y")))
+    let none : Option(Int) = None
+    check("some", :o(Some(1)), :o(Some(1)))
+    check("some value", :o(Some(1)), :o(Some(2)))
+    check("none", :o(none), :o(none))
+    check("some none", :o(Some(1)), :o(none))
+    let nf : Option(Float) = None
+    check("some float", :o(Some(1.5)), :o(Some(1.5)))
+    check("none float", :o(nf), :o(nf))
+    check("none, two types", :o(none), :o(nf))
+    check("none, untyped", :o(None), :o(none))
+    check("none in list, untyped", :o([None]), :o([none]))
+    check("units", :u((), [()]), :u((), [()]))
+    check("unit, zero", :u(()), :u(0))
+    check("ctor", :s(Circle(3)), :s(Circle(3)))
+    check("ctor value", :s(Circle(3)), :s(Circle(4)))
+    check("ctor name", :s(Rect(1, 2)), :s(Circle(1)))
+    check("ctor nullary", :s(Dot), :s(Dot))
+    check("newtype", :b(Box("x")), :b(Box("x")))
+    check("newtype value", :b(Box("x")), :b(Box("y")))
+    check("newtype float", :b(Meters(1.5)), :b(Meters(1.5)))
+    check("tree", :t(tree(4)), :t(tree(4)))
+    check("tree value", :t(tree(4)), :t(tree(3)))
+    check("record", :rec({ a: 1, b: "z" }), :rec({ a: 1, b: "z" }))
+    check("record value", :rec({ a: 1, b: "z" }), :rec({ a: 2, b: "z" }))
+    check("record float", :rec({ a: 1.5 }), :rec({ a: 1.5 }))
+    check("bools", :m(1, [true], ("x", 2.5)), :m(1, [true], ("x", 2.5)))
+    check("bools value", :m(1, [true], ("x", 2.5)), :m(1, [false], ("x", 2.5)))
+    check("nested atom", :n([:i([1])]), :n([:i([1])]))
+    check("nested atom value", :n([:i([1])]), :n([:i([2])]))
+    check("result", :res(Ok([1])), :res(Ok([1])))
+
+    -- Payloads of different types are unequal, whatever their bits.
+    check("list, string", :q([1]), :q("a"))
+    check("int, bool", :q([1]), :q([true]))
+    check("tuple, list", :q((1, 2)), :q([1, 2]))
+    check("tuple, ctor", :q((1, 2)), :q(Rect(1, 2)))
+    check("tuple sizes", :q((1, 2)), :q((1, 2, 3)))
+    check("records", :q({ a: 1 }), :q({ b: 1 }))
+    check("count", :q([1]), :q([1], 2))
+    check("nullary", :q([1]), :q)
+
+    -- Float payloads compare by value: 0.0 is -0.0 (so the two hash alike)
+    -- and NaN is not itself.
+    let neg = 0.0 *. -1.0
+    let inf = 1.0e308 *. 10.0
+    let nan = inf -. inf
+    check("zeros", :f([0.0]), :f([neg]))
+    check("zeros, field", :f(0.0), :f(neg))
+    check("zeros, record", :f({ z: 0.0 }), :f({ z: neg }))
+    check("zeros, newtype", :f(Meters(0.0)), :f(Meters(neg)))
+    check("nan", :f([nan]), :f([nan]))
+    check("nan, record", :f({ z: nan }), :f({ z: nan }))
+
+    -- The spine is walked in a loop.
+    check("long", :l(range(20000, [])), :l(range(20000, [])))
+
+    -- The atom inside another value, and as an erased element.
+    println("in tuple: " ++ bool_s((1, :q([1])) == (1, :q([1]))))
+    println("in list: " ++ bool_s([:q([1])] == [:q([1])]))
+    println("member: " ++ bool_s(List.member([:q([2]), :q([1])], :q([1]))))
+  end
+end

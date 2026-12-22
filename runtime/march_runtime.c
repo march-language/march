@@ -26,6 +26,9 @@ static void migrate_msg_free(void *mm);
 #include <unistd.h>
 #include <fcntl.h>
 #include <setjmp.h>
+#ifdef MARCH_UNWIND_PADS
+#include <unwind.h>
+#endif
 #include <sys/uio.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -2056,28 +2059,6 @@ int64_t march_poly_eq(void *a, void *b) {
     return 0;
 }
 
-/* Structural == on two Atom values (see march_runtime.h's payload-atom
- * block).  Two nullary atoms are equal iff their hashes are; a nullary atom
- * never equals a payload atom; two payload atoms are equal iff they have the
- * same name, the same payload count and pairwise-equal payloads.  Payloads go
- * through march_poly_eq (identical bits, strings by content, floats by value,
- * atom cells back through here). */
-int64_t march_atom_eq(void *ap, void *bp) {
-    int64_t a = (int64_t)(intptr_t)ap, b = (int64_t)(intptr_t)bp;
-    if (a == b) return 1;
-    if (!march_atom_is_cell(a) || !march_atom_is_cell(b)) return 0;
-    int64_t *fa = march_atom_cell_slots(a), *fb = march_atom_cell_slots(b);
-    if (fa[0] != fb[0]) return 0;
-    int64_t n = fa[1] & 0xFF;
-    if (n != (fb[1] & 0xFF)) return 0;
-    for (int64_t i = 0; i < n; i++) {
-        int64_t va = fa[2 + i], vb = fb[2 + i];
-        if (va == vb) continue;
-        if (!march_poly_eq((void *)(intptr_t)va, (void *)(intptr_t)vb)) return 0;
-    }
-    return 1;
-}
-
 /* Ordered generic compare for erased-slot operands (-1/0/1). See the header
  * doc. Nothing calls this yet — the fallback_cmp codegen wiring is stage 2. */
 int64_t march_poly_compare(void *a, void *b) {
@@ -2776,6 +2757,64 @@ void *march_unreachable_ext(void) {
     return NULL;
 }
 
+/* Leaving March frames by a jump, with their pending releases run.
+ *
+ * The driver defines MARCH_UNWIND_PADS for a program that has cleanup pads
+ * (lib/tir/unwind.ml).  Its frames are walked with a forced unwind: each
+ * frame's pad releases what the frame held, and the stop function ends the
+ * walk at the frame that owns [jb] with the plain _longjmp every other program
+ * does at once.  Without the define this file must name no unwinder symbol:
+ * zig and static links do not all provide one.  The walk also ends, the same way, at a frame with no
+ * unwind table; what the frames above it held then leaks, as without pads.
+ *
+ * [jb] must be a local of the trap's own function: its address says where the
+ * walk ends.  The unwind state is malloc'd because a pad runs with the stack
+ * cut back to its own frame, over anything the raising frame kept. */
+/* The pid of the actor whose death is releasing values on this OS thread, or
+ * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
+
+#ifdef MARCH_UNWIND_PADS
+enum { march_unwind_pads = 1 };
+
+typedef struct {
+    struct _Unwind_Exception exc;
+    jmp_buf                 *jb;
+} march_unwind_state;
+
+static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
+                                       _Unwind_Exception_Class cls,
+                                       struct _Unwind_Exception *exc,
+                                       struct _Unwind_Context *ctx, void *arg) {
+    (void)version; (void)cls; (void)exc;
+    march_unwind_state *st = (march_unwind_state *)arg;
+    /* The CFA reported for a frame is its own stack pointer, so the trap's
+     * frame still reads below [jb]; it is C and has no cleanup.  Its caller is
+     * the first at or above. */
+    if ((actions & _UA_END_OF_STACK)
+            || (uintptr_t)_Unwind_GetCFA(ctx) > (uintptr_t)st->jb) {
+        jmp_buf *jb = st->jb;
+        free(st);
+        _longjmp(*jb, 1);
+    }
+    return _URC_NO_REASON;
+}
+
+__attribute__((noreturn, noinline))
+static void march_unwind_jump(jmp_buf *jb) {
+    march_unwind_state *st = calloc(1, sizeof *st);
+    if (st) {
+        st->jb = jb;
+        _Unwind_ForcedUnwind(&st->exc, unwind_stop, st);
+        free(st);   /* returned: no unwind information at all */
+    }
+    _longjmp(*jb, 1);
+}
+#else
+enum { march_unwind_pads = 0 };
+#define march_unwind_jump(jb) _longjmp(*(jb), 1)
+#endif
+
 /* ── Catching a panic ─────────────────────────────────────────────────
  * __try_call, __try_call_val, try_finally and the REPL guard each push a
  * march_catch on their own C stack and pop it when they return.  The chain
@@ -3091,12 +3130,21 @@ static void *diag_frame_cell(const char *fn_name, size_t len) {
     return cell;
 }
 
-/* The function table a compiled program's main registers
- * (lib/tir/llvm_toplevel.ml's fn_table_block): every function the module
- * defines, with its source name, file and definition line (NULL / 0 for
- * compiler glue), in definition order, bounded above by march_text_end.
- * Sorted by address on first use, not at startup: only a crash report reads
- * it. */
+/* The function tables a compiled program registers
+ * (lib/tir/llvm_toplevel.ml's fn_table_block), one per LLVM unit: every
+ * function the unit defines, with its source name, file and definition line
+ * (NULL / 0 for compiler glue), in definition order, bounded above by the
+ * unit's end marker (march_text_end).  A program emitted as one unit
+ * registers one.
+ *
+ * Each registration is its own march_fn_unit, with its own text bounds and
+ * its own index sorted by address.  A unit is indexed on the first lookup
+ * that reaches it, not at startup: only a crash report reads it.  Units are
+ * prepended to g_fn_units and never removed or changed once published, so a
+ * lookup walks the list without a lock and a unit registered after the first
+ * lookup is simply indexed by the next one.  g_fn_units_mu serialises
+ * registration and indexing; [state] is the per-unit once flag.  Lookups come
+ * from panic paths on any thread, never from a signal handler. */
 typedef struct {
     const char *name;
     const char *file;
@@ -3104,16 +3152,41 @@ typedef struct {
     void       *fn;     /* last: see fn_table_block */
 } march_fn_info;
 
-static const march_fn_info *g_fn_table      = NULL;
-static int64_t              g_fn_table_len  = 0;
-static uintptr_t            g_fn_text_end   = 0;
-static march_fn_info       *g_fn_sorted     = NULL;   /* NULL: unusable */
-static pthread_once_t       g_fn_sort_once  = PTHREAD_ONCE_INIT;
+enum { FN_UNIT_NEW = 0, FN_UNIT_USABLE = 1, FN_UNIT_UNUSABLE = 2 };
+
+typedef struct march_fn_unit {
+    const march_fn_info  *table;     /* as registered, definition order */
+    int64_t               len;       /* > 0 */
+    uintptr_t             text_end;  /* exclusive upper bound */
+    march_fn_info        *sorted;    /* by address; set before state leaves NEW */
+    _Atomic int           state;     /* FN_UNIT_* */
+    struct march_fn_unit *next;      /* fixed before the unit is published */
+} march_fn_unit;
+
+static _Atomic(march_fn_unit *) g_fn_units    = NULL;
+static pthread_mutex_t          g_fn_units_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void march_fn_table_register(const void *table, const int64_t *len, void *text_end) {
-    g_fn_table     = (const march_fn_info *)table;
-    g_fn_table_len = len ? *len : 0;
-    g_fn_text_end  = (uintptr_t)text_end;
+    int64_t n = len ? *len : 0;
+    if (!table || n <= 0) return;             /* nothing a lookup could find */
+    pthread_mutex_lock(&g_fn_units_mu);
+    march_fn_unit *head = atomic_load_explicit(&g_fn_units, memory_order_relaxed);
+    for (march_fn_unit *u = head; u; u = u->next)
+        if (u->table == (const march_fn_info *)table) {   /* already registered */
+            pthread_mutex_unlock(&g_fn_units_mu);
+            return;
+        }
+    march_fn_unit *u = (march_fn_unit *)malloc(sizeof *u);
+    if (u) {
+        u->table    = (const march_fn_info *)table;
+        u->len      = n;
+        u->text_end = (uintptr_t)text_end;
+        u->sorted   = NULL;
+        atomic_init(&u->state, FN_UNIT_NEW);
+        u->next     = head;
+        atomic_store_explicit(&g_fn_units, u, memory_order_release);
+    }
+    pthread_mutex_unlock(&g_fn_units_mu);
 }
 
 static int fn_info_cmp(const void *a, const void *b) {
@@ -3122,35 +3195,65 @@ static int fn_info_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-static void fn_table_sort(void) {
-    if (!g_fn_table || g_fn_table_len <= 0) return;
-    march_fn_info *s = (march_fn_info *)malloc((size_t)g_fn_table_len * sizeof *s);
-    if (!s) return;
-    memcpy(s, g_fn_table, (size_t)g_fn_table_len * sizeof *s);
-    qsort(s, (size_t)g_fn_table_len, sizeof *s, fn_info_cmp);
-    /* The end marker must lie above every function, or the module was not
-     * laid out in one piece and the bound means nothing: do without. */
-    if (g_fn_text_end <= (uintptr_t)s[g_fn_table_len - 1].fn) { free(s); return; }
-    g_fn_sorted = s;
-}
-
-/* The entry whose function contains [pc]; NULL outside the module (runtime
- * code, libc, a hot-reload patch) or with no usable table. */
-static const march_fn_info *fn_table_lookup(uintptr_t pc) {
-    pthread_once(&g_fn_sort_once, fn_table_sort);
-    if (!g_fn_sorted) return NULL;
-    if (pc < (uintptr_t)g_fn_sorted[0].fn || pc >= g_fn_text_end) return NULL;
-    int64_t lo = 0, hi = g_fn_table_len - 1;
-    while (lo < hi) {                     /* the last entry at or below pc */
-        int64_t mid = lo + (hi - lo + 1) / 2;
-        if ((uintptr_t)g_fn_sorted[mid].fn <= pc) lo = mid; else hi = mid - 1;
+/* Sort [u]'s index if no lookup has yet; whether the unit is usable. */
+static int fn_unit_index(march_fn_unit *u) {
+    int st = atomic_load_explicit(&u->state, memory_order_acquire);
+    if (st != FN_UNIT_NEW) return st == FN_UNIT_USABLE;
+    pthread_mutex_lock(&g_fn_units_mu);
+    st = atomic_load_explicit(&u->state, memory_order_relaxed);
+    if (st == FN_UNIT_NEW) {
+        st = FN_UNIT_UNUSABLE;
+        march_fn_info *s = (march_fn_info *)malloc((size_t)u->len * sizeof *s);
+        if (s) {
+            memcpy(s, u->table, (size_t)u->len * sizeof *s);
+            qsort(s, (size_t)u->len, sizeof *s, fn_info_cmp);
+            /* The end marker must lie above every function, or the unit was
+             * not laid out in one piece and the bound means nothing: do
+             * without it. */
+            if (u->text_end <= (uintptr_t)s[u->len - 1].fn) free(s);
+            else { u->sorted = s; st = FN_UNIT_USABLE; }
+        }
+        atomic_store_explicit(&u->state, st, memory_order_release);
     }
-    return &g_fn_sorted[lo];
+    pthread_mutex_unlock(&g_fn_units_mu);
+    return st == FN_UNIT_USABLE;
 }
 
+/* The entry whose function contains [pc]; NULL outside every registered unit
+ * (runtime code, libc, a hot-reload patch, the gap between two units) or with
+ * no usable table. */
+static const march_fn_info *fn_table_lookup(uintptr_t pc) {
+    for (march_fn_unit *u = atomic_load_explicit(&g_fn_units, memory_order_acquire);
+         u; u = u->next) {
+        if (!fn_unit_index(u)) continue;
+        if (pc < (uintptr_t)u->sorted[0].fn || pc >= u->text_end) continue;
+        int64_t lo = 0, hi = u->len - 1;
+        while (lo < hi) {                 /* the last entry at or below pc */
+            int64_t mid = lo + (hi - lo + 1) / 2;
+            if ((uintptr_t)u->sorted[mid].fn <= pc) lo = mid; else hi = mid - 1;
+        }
+        return &u->sorted[lo];
+    }
+    return NULL;
+}
+
+/* Whether any registered unit has a usable table. */
 static int fn_table_usable(void) {
-    pthread_once(&g_fn_sort_once, fn_table_sort);
-    return g_fn_sorted != NULL;
+    int usable = 0;
+    for (march_fn_unit *u = atomic_load_explicit(&g_fn_units, memory_order_acquire);
+         u; u = u->next)
+        if (fn_unit_index(u)) usable = 1;
+    return usable;
+}
+
+int march_fn_table_resolve(const void *pc, const char **name,
+                           const char **file, int64_t *line) {
+    const march_fn_info *e = fn_table_lookup((uintptr_t)pc);
+    if (!e) return 0;
+    if (name) *name = e->name;
+    if (file) *file = e->file;
+    if (line) *line = e->line;
+    return 1;
 }
 
 /* The March frames of [pcs], from the function table: every pc inside a
@@ -3526,7 +3629,7 @@ void march_panic(void *s) {
             /* An owned message moves to the catcher, which releases it
              * (march_caught_panic_message); a borrowed one is copied. */
             k->msg = msg_owned ? (void *)ms : march_string_lit(ms->data, ms->len);
-            _longjmp(k->jb, 1);
+            march_unwind_jump(&k->jb);
         }
     }
     /* In test mode, capture the message and longjmp back to the test runner
@@ -3562,7 +3665,9 @@ void march_panic(void *s) {
         cur_proc->crash_message_len = len;
         /* The crash reason is the copy; an owned message is done with. */
         if (msg_owned) march_decrc(ms);
-        _longjmp(*cur_proc->crash_jmp, 1);
+        if (march_unwind_pads && cur_proc->crash_jmp == cur_proc->death_jmp)
+            tl_dying_actor_pid = cur_proc->pid;   /* reset where it lands */
+        march_unwind_jump(cur_proc->crash_jmp);
     }
     /* Uncaught: the log lines written before it come out before its report. */
     march_logbuf_flush_all();
@@ -6792,7 +6897,6 @@ static void call_msg_received(void *msg);
  * `stopped:` teardown) on this thread, else -1.  A reply-ref that actor
  * held, freed now, is freed because the actor died: "actor died", not
  * "abandoned". */
-static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 typedef struct hcr_deferred {
     void                *msg;
@@ -7731,6 +7835,7 @@ static void actor_green_thread(void *arg) {
     if (self) self->stop_jmp = &stop_jmp;
     if (self && _setjmp(stop_jmp) != 0) {
         stopped_in_handler = 1;
+        tl_dying_actor_pid = -1;   /* set for the unwind by march_actor_recv */
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
         goto stopped;
@@ -7739,6 +7844,7 @@ static void actor_green_thread(void *arg) {
         /* Only a supervised child gets crash-isolated — an unsupervised
          * actor's panic keeps today's exit(1) behavior (see march_panic). */
         self->crash_jmp = &crash_jmp;
+        self->death_jmp = &crash_jmp;
     }
     if (has_supervisor && self && _setjmp(crash_jmp) != 0) {
         /* march_panic longjmp'd here instead of exit(1)-ing the process.
@@ -7746,7 +7852,9 @@ static void actor_green_thread(void *arg) {
          * (since this actor has a supervisor) triggers a restart — kill/
          * crash-notify parity with the interpreter's kill = crash_actor. */
         self->crash_jmp = saved_jmp;
+        self->death_jmp = NULL;
         self->stop_jmp = saved_stop;
+        tl_dying_actor_pid = -1;   /* set for the unwind by march_panic */
         /* A reply channel this actor held, released by the unwind, its death
          * or the restart it triggers, reports "actor died" (Open calls). */
         int64_t saved_dying = tl_dying_actor_pid;
@@ -8103,7 +8211,7 @@ static void actor_green_thread(void *arg) {
      * march_kill / march_send observe NULL instead of waking or enqueueing
      * on a freed proc (use-after-free). */
 stopped:
-    if (self) { self->crash_jmp = saved_jmp; self->stop_jmp = saved_stop; }
+    if (self) { self->death_jmp = NULL; self->crash_jmp = saved_jmp; self->stop_jmp = saved_stop; }
     do_actor_death(actor, MARCH_DEATH_NORMAL, NULL, 0);
     /* Same as the crash-trap exit above. */
     atomic_store_explicit(&meta->green_thread, MARCH_GT_EXITED,
@@ -8168,7 +8276,11 @@ void *march_actor_recv(void) {
         return msg;
     }
     march_proc *p = march_sched_current();
-    if (p && p->stop_jmp) _longjmp(*p->stop_jmp, 1);
+    if (p && p->stop_jmp) {
+        /* A reply channel a pad releases reports "actor died". */
+        if (march_unwind_pads) tl_dying_actor_pid = p->pid;
+        march_unwind_jump(p->stop_jmp);
+    }
     /* A task stopped by a hard drain deadline completes its Task handle as
      * cancelled rather than just ending its green thread (follow-up 4). */
     march_sched_cancel_point();

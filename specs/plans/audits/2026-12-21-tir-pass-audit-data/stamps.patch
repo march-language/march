@@ -1,0 +1,338 @@
+diff --git a/bin/main.ml b/bin/main.ml
+index ffe075517..c00a83e6b 100644
+--- a/bin/main.ml
++++ b/bin/main.ml
+@@ -4359,7 +4359,14 @@ let compile filename =
+   let t_compile_start = Unix.gettimeofday () in
+   let stamp label =
+     if !do_timings then
+-      Printf.eprintf "[timings] %6.3fs  %s\n%!" (Unix.gettimeofday () -. t_compile_start) label
++      (if Sys.getenv_opt "MARCH_AUDIT" <> None then
++         let g = Gc.quick_stat () in
++         Printf.eprintf "[audit] %.4f %.4f %.0f %d %s\n%!"
++           (Unix.gettimeofday () -. t_compile_start) (Sys.time ())
++           (g.Gc.minor_words +. g.Gc.major_words -. g.Gc.promoted_words)
++           g.Gc.major_collections label
++       else
++       Printf.eprintf "[timings] %6.3fs  %s\n%!" (Unix.gettimeofday () -. t_compile_start) label)
+   in
+   (* Parse *)
+   (* A hard parse failure (unlike a desugar/typecheck error) produces no
+@@ -5333,6 +5340,7 @@ let compile filename =
+         Printf.eprintf "march: internal error while lowering to TIR: %s\n%!" msg;
+         exit 1
+     in
++    stamp "a:lower-module";
+     (* Host scopes on IO.NetConnect (lib/tir/net_scope.ml;
+        specs/2026-11-09-host-scoped-network-capabilities-design.md).  Here,
+        straight after lowering, because function names are still source names
+@@ -5853,6 +5861,7 @@ let compile filename =
+        each hash a pure function of the function's normalized body + its callees'
+        stable names, so a non-trivial body (one that calls stdlib functions)
+        matches across binaries just like a trivial leaf does. *)
++    stamp "a:pre-rpc-hash";
+     let rpc_impl_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
+     let rpc_sig_hashes  : (string, string) Hashtbl.t = Hashtbl.create 16 in
+     List.iter (fun (fn : March_tir.Tir.fn_def) ->
+@@ -5860,6 +5869,7 @@ let compile filename =
+       Hashtbl.replace rpc_impl_hashes fn.March_tir.Tir.fn_name h.March_cas.Hash.impl_hash;
+       Hashtbl.replace rpc_sig_hashes  fn.March_tir.Tir.fn_name h.March_cas.Hash.sig_hash
+     ) pre_opt_tir.March_tir.Tir.tm_fns;
++    stamp "a:rpc-preopt-hash";
+     (* Write all collected phases to march-phases/phases.json *)
+     (if !dump_phases then
+        March_dump.Dump.write_phases ~source_file:filename (List.rev !phases));
+@@ -6465,6 +6475,7 @@ let compile filename =
+         (* CAS: check for a cached binary before running clang *)
+         let target_label = cas_target_label target in
+         let store = March_cas.Cas.create ~project_root:(Sys.getcwd ()) () in
++        stamp "a:pre-cas-hash";
+         let h_sccs = March_cas.Pipeline.hash_module tir in
+         (* Its own stamp so --timings does not fold the SCC build + Merkle
+            hashing into the next stamp (llvm-emit, or nothing on a cache hit). *)
+@@ -6549,6 +6560,7 @@ let compile filename =
+           | March_cas.Pipeline.HSingle { hs_hdef } -> add_hdef hs_hdef
+           | March_cas.Pipeline.HGroup { hg_hdefs; _ } -> List.iter add_hdef hg_hdefs)
+           h_sccs;
++        stamp "a:hr-hash-walk";
+         (* For __rpc_stub base functions inlined by opt (no post-opt entry),
+            fall back to pre-opt hashes so stub_setup can emit register calls. *)
+         let () =
+@@ -6583,17 +6595,23 @@ let compile filename =
+             end
+           ) pre_fns
+         in
++        stamp "a:hr-preopt-fallback";
+         (match hr_config () with
+          | None -> ()
+          | Some cfg ->
+            hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes;
+-           hr_store_sources ~cfg ~store ~decls:desugared.March_ast.Ast.mod_decls hr_impl_hashes);
++           stamp "a:hr-slot-hashes";
++           hr_store_sources ~cfg ~store ~decls:desugared.March_ast.Ast.mod_decls hr_impl_hashes;
++           stamp "a:hr-store-sources");
+         let hr_type_sigs = hr_canon_type_sigs ~pre_opt:pre_opt_tir tir remote_sig_hashes in
++        stamp "a:hr-canon-type-sigs";
+         let hr_abi = hr_abi_sigs ~tir ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map
+             hr_type_sigs in
++        stamp "a:hr-abi-sigs";
+         hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes;
+         let hr_sig_hashes = hr_sig_table hr_abi in
+         let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
++        stamp "a:hr-tables";
+         let mod_hash = if !hot_reload_prefix = None then mod_hash else
+           mod_hash ^ "|hcr-metadata:" ^ hcr_schemas ^ hcr_manifest "" in
+         (* Post-TIR cache: same key construction as the source-level early
+@@ -6657,6 +6675,7 @@ let compile filename =
+              only this assignment in the else branch and run emission +
+              clang on every cache hit too. *)
+           let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
++          stamp "a:pre-emit";
+           let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+             ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+           let ir = embed_hcr_metadata (hcr_manifest ch) ir in
+@@ -7595,6 +7614,7 @@ let compile filename =
+            when --hot-reload is active). *)
+         let hr_impl_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
+         let remote_sig_hashes2 : (string, string) Hashtbl.t = Hashtbl.create 16 in
++        stamp "a:pre-cas-hash";
+         let h_sccs = March_cas.Pipeline.hash_module tir in
+         if !dump_impl_hashes then write_impl_hashes basename h_sccs;
+         (* Non-transitive reload-identity hash — see the compile path above for
+@@ -7642,6 +7662,7 @@ let compile filename =
+             end
+           ) pre_fns
+         in
++        stamp "a:hr-preopt-fallback";
+         (match hr_config () with
+          | None -> ()
+          | Some cfg -> hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes);
+@@ -7651,6 +7672,7 @@ let compile filename =
+         hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes2;
+         let hr_sig_hashes = hr_sig_table hr_abi in
+         let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
++        stamp "a:hr-tables";
+         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
+         let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+             ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+diff --git a/lib/tir/contract_pipeline.ml b/lib/tir/contract_pipeline.ml
+index 71d09a98e..455d79811 100644
+--- a/lib/tir/contract_pipeline.ml
++++ b/lib/tir/contract_pipeline.ml
+@@ -66,6 +66,18 @@ let owned_calls_env_disabled : bool Lazy.t =
+       | Some ("1" | "true" | "yes") -> true
+       | _ -> false)
+ 
++let audit_nodes (m : Tir.tir_module) : int =
++  let n = ref 0 in
++  let rec expr (e : Tir.expr) =
++    incr n;
++    match e with
++    | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> expr a; expr b
++    | Tir.ELetRec (fs, body) -> List.iter (fun (f : Tir.fn_def) -> expr f.Tir.fn_body) fs; expr body
++    | Tir.ECase (_, brs, def) ->
++      List.iter (fun (b : Tir.branch) -> expr b.Tir.br_body) brs; Option.iter expr def
++    | _ -> () in
++  List.iter (fun (f : Tir.fn_def) -> expr f.Tir.fn_body) m.Tir.tm_fns; !n
++
+ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+     ?(after_fusion = fun _ -> ()) ?(before_perceus = fun ~k_table:_ _ -> ())
+     ?(after_perceus = fun _ -> ())
+@@ -77,8 +89,9 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   (* A6: with [stamp_metrics] (the driver passes it under --timings) each
+      stamp also carries the module's Tir_metrics counts at that point. *)
+   let stamp_tir name (m : Tir.tir_module) =
+-    if stamp_metrics then
+-      stamp (name ^ "  " ^ Tir_metrics.to_string (Tir_metrics.of_module m))
++    if stamp_metrics && Sys.getenv_opt "MARCH_AUDIT_NO_METRICS" = None then
++      stamp (name ^ "  " ^ Tir_metrics.to_string (Tir_metrics.of_module m)
++             ^ Printf.sprintf " nodes=%d" (audit_nodes m))
+     else stamp name
+   in
+   (* Provenance completeness: after every pass, any top-level fn still
+@@ -100,6 +113,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   let snap name tir =
+     Provenance.sweep ~pass:name tir; verify_stage name tir; snap name tir in
+   let decls = Alloc_contract.resolve_names decls tir in
++  stamp "a:pipeline-entry";
+   (* TRMC eligibility analysis (gated on MARCH_TRMC_REPORT).  Must run here:
+      by tir-perceus the stdlib's nested `go` helpers are closures invoked via
+      ECallPtr, so self-recursion is no longer syntactically visible. *)
+@@ -116,6 +130,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   in
+   let tir = Trmc.transform_module tir in
+   snap "tir-trmc" tir;
++  stamp_tir "a:trmc" tir;
+   (* For WASM island targets, mark render/update/init as exported.
+      Set exports BEFORE monomorphization so the functions get mono'd. *)
+   let tir =
+@@ -195,6 +210,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   let tir =
+     if opt && (not is_js) && Pass_switch.on "html-dps" then Html_dps.run tir else tir in
+   snap "tir-html-dps" tir;
++  stamp_tir "a:html-dps" tir;
+   let tir = if opt && Pass_switch.on "fusion" then Fusion.run ~changed:(ref false) tir else tir in
+   (* NativeArray map/map2 chain fusion (body substitution).  Native/wasm only:
+      JS has no NativeArray codegen, so there is nothing to win there. *)
+@@ -205,6 +221,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   snap "tir-fusion" tir;
+   stamp_tir "fusion" tir;
+   after_fusion tir;
++  stamp "a:after-fusion-hook";
+   let tir = Defun.defunctionalize tir in
+   snap "tir-defun" tir;
+   stamp_tir "defun" tir;
+@@ -242,6 +259,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+       { pruned with Tir.tm_exports = tir.Tir.tm_exports }
+     end
+   in
++  stamp_tir "a:dce-early" tir;
+   (* The per-type table is decided here — after Mono (which instantiates
+      generic variants) and Defun (which adds the closure structs), so the
+      decision is made on the type list the remaining passes see, and BEFORE
+@@ -256,6 +274,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+       ~collision_set tir.Tir.tm_types
+   in
+   verify_k := Some k0;
++  stamp "a:kind-build";
+   (* Portable closures (specs/2026-10-07-portable-closures-design.md): a
+      closure handed to a many-call parallel combinator must not capture a
+      native resource handle.  Here, right after Defun and the table build,
+@@ -264,6 +283,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+      has no threads. *)
+   let portable_diags =
+     if is_js then [] else Portable.check ~k_table:k0 ~decls tir in
++  stamp "a:portable";
+   (* Known-call pass: run before Perceus so apply functions are still pure
+      and eligible for inlining in the subsequent Opt fixed-point loop.  See
+      the [is_apply_fn] guard in [Perceus]'s EApp post_dec_vars for why the
+@@ -279,25 +299,32 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+     && Pass_switch.on "hof-spec" in
+   let tir = if hof_spec_on then Hof_spec.specialize tir else tir in
+   snap "tir-hof-spec" tir;
++  stamp_tir "a:hof-spec" tir;
+   let tir = if opt && Pass_switch.on "known-call-pre" then Known_call.run ~changed:(ref false) tir else tir in
+   snap "tir-known-call" tir;
++  stamp_tir "a:known-call" tir;
+   (* Beta-ADT: reduce case-of-known-constructor before Perceus so that the
+      EAlloc is DCE'd before RC insertion. *)
+   let tir = if opt && Pass_switch.on "beta-adt-pre" then Beta_adt.run ~changed:(ref false) tir else tir in
+   snap "tir-beta-adt-pre" tir;
++  stamp_tir "a:beta-adt-pre" tir;
+   (* P1 Layer 1: alpha-merge let-floating on RC-free TIR.  Must run BEFORE
+      Perceus so RC is inserted once for the hoisted binding. *)
+   let tir = if opt && Pass_switch.on "join-points-pre" then Join_points.run_pre ~changed:(ref false) tir else tir in
+   snap "tir-join-points-pre" tir;
++  stamp_tir "a:join-points-pre" tir;
+   (* Pre-Perceus simplify: folds that are only sound before RC insertion. *)
+   let tir = if opt && Pass_switch.on "simplify-pre" then Simplify.run ~pre_perceus:true ~changed:(ref false) tir else tir in
+   snap "tir-simplify-pre" tir;
++  stamp_tir "a:simplify-pre" tir;
+   before_perceus ~k_table:k0 tir;
+   (* Computed ONCE here and shared: [Perceus] places its RC ops against this
+      answer, and [Escape]'s promotion-through-a-borrowed-callee verdict has to
+      be taken against the SAME one — re-deriving it after RC insertion could
+      disagree.  See [Escape]'s module doc. *)
++  stamp "a:before-perceus-hook";
+   let borrow_map = Borrow.infer_module ~k_table:k0 tir in
++  stamp "a:borrow";
+   (* Owned-call drop fusion: a call whose dying argument sits at a borrowed
+      position goes to an owned clone of the callee instead of being followed
+      by a deep drop (see [Perceus_core.owned_calls]).  The map handed on is
+@@ -329,6 +356,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   stamp_tir "escape" tir;
+   let pre_opt = tir in
+   before_opt pre_opt;
++  stamp "a:before-opt-hook";
+   (* Extra DCE roots, given by pre-Mono name: expand to every clone whose
+      specialization-stripped name matches, then pin them via tm_exports so
+      the DCE inside [Opt.run] cannot prune them.  A rooted function's BODY is
+@@ -362,11 +390,14 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+   let opt_snap = match opt_snap with
+     | Some f -> (fun name m -> verify_stage name m; f name m)
+     | None -> snap in
++  let opt_snap name m = opt_snap name m; stamp_tir ("a:" ^ name) m in
+   let tir = if opt && Pass_switch.on "opt" then Opt.run ~snap:opt_snap ~hot_reload tir else tir in
+   (* Prune functions unreachable from the entry points BEFORE LLVM emit, even
+      when the optimizer is disabled: a linkability requirement, not an
+      optimization (see the comment at this call's original site). *)
++  stamp "a:opt-run-end";
+   let tir = Dce.prune_unreachable tir in
++  stamp_tir "a:dce-final" tir;
+   (* @[vectorize]/@[vectorize(warn)]: verify against the SAME pre-rewrite TIR
+      shape Native_map_inline.run is about to consume.  [check]'s return value
+      MUST be used going forward — it has every Vectorize_mark sentinel
+@@ -378,17 +409,20 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+       let tir' = Vectorize_check.check ctx tir in
+       (tir', March_errors.Errors.sorted ctx)
+   in
++  stamp "a:vectorize-check";
+   (* P10 Phase 2: inline non-capturing NativeArray.map closures.  Native/wasm
+      only — Js_emit has no codegen arm for the synthetic call. *)
+   let tir =
+     if is_js then tir
+     else Native_map_inline.run ~sum_map:(not (Lazy.force nativearr_fusion_env_disabled)) tir in
+   snap "tir-native-map-inline" tir;
++  stamp "a:native-map-inline";
+   (* Hof_spec.redirect_unboxed: a direct call to a Float/Int-signature apply fn
+      goes to a clone emitted with native double/i64 parameters, so nothing is
+      boxed.  After Perceus on purpose: the clone copies an RC-annotated body. *)
+   let tir = if hof_spec_on then Hof_spec.redirect_unboxed tir else tir in
+   snap "tir-hof-unboxed" tir;
++  stamp "a:hof-unboxed";
+   (* When opt is disabled there are no per-pass snaps; still emit one overall. *)
+   if not opt then snap "tir-opt" tir;
+   stamp_tir "opt" tir;
+@@ -398,6 +432,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
+      reasoned against, re-keyed to the final type list ([Kind.rebind]). *)
+   Provenance.sweep ~pass:"pipeline-end" tir;
+   let k_table = Kind.rebind k0 tir.Tir.tm_types in
++  stamp "a:kind-rebind";
+   (* Lazy: read only by [Alloc_contract.check] for a declared obligation or a
+      NoAlloc-policy function, and by --report-contracts and the LSP's
+      contract lens.  0.2-0.6 s per compile otherwise spent for nothing. *)
+diff --git a/lib/tir/opt.ml b/lib/tir/opt.ml
+index 471fa5803..b218dc0c2 100644
+--- a/lib/tir/opt.ml
++++ b/lib/tir/opt.ml
+@@ -65,7 +65,17 @@ let run ?(snap = fun _label _m -> ()) ?(hot_reload = None)
+       changed := false;
+       List.fold_left (fun acc (label, pass) ->
+         if not (Pass_switch.on ("opt." ^ label)) then acc else
++        let before = !changed in
++        changed := false;
+         let acc' = pass ~changed acc in
++        let set = !changed in
++        changed := before || set;
++        if Sys.getenv_opt "MARCH_AUDIT_OPT" <> None then
++          Printf.eprintf "[audit-opt] iter=%d pass=%s set_changed=%b struct_eq=%b\n%!" iter label
++            set
++            (acc'.Tir.tm_fns == acc.Tir.tm_fns
++             || (try List.for_all2 (fun a b -> a == b || a = b) acc'.Tir.tm_fns acc.Tir.tm_fns
++                 with Invalid_argument _ -> false));
+         snap (Printf.sprintf "tir-opt-%d-%s" iter label) acc';
+         acc'
+       ) p named_passes
+@@ -76,6 +86,22 @@ let run ?(snap = fun _label _m -> ()) ?(hot_reload = None)
+         let iter = 6 - n in
+         last_iterations := iter;
+         let p' = apply iter p in
++        if Sys.getenv_opt "MARCH_AUDIT_OPT" <> None then begin
++          let tbl = Hashtbl.create 1024 in
++          List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace tbl f.Tir.fn_name f) p.Tir.tm_fns;
++          let diff = List.filter (fun (f : Tir.fn_def) ->
++              match Hashtbl.find_opt tbl f.Tir.fn_name with
++              | Some g -> not (g == f || (try g = f with _ -> false))
++              | None -> true) p'.Tir.tm_fns in
++          Printf.eprintf "[audit-opt] iter=%d END fns_before=%d fns_after=%d fns_differing=%d\n%!"
++            iter (List.length p.Tir.tm_fns) (List.length p'.Tir.tm_fns) (List.length diff);
++          if iter >= 4 then
++            List.iteri (fun i (f : Tir.fn_def) -> if i < 3 then begin
++                Printf.eprintf "[audit-opt-diff] iter=%d AFTER\n%s\n" iter (Pp.string_of_fn_def f);
++                (match Hashtbl.find_opt tbl f.Tir.fn_name with
++                 | Some g -> Printf.eprintf "[audit-opt-diff] iter=%d BEFORE\n%s\n%!" iter (Pp.string_of_fn_def g)
++                 | None -> ()) end) diff
++        end;
+         if not !changed then (last_converged := true; p')
+         else loop p' (n - 1)
+     in

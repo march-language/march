@@ -484,6 +484,11 @@ typedef struct march_proc {
      * thread-local would read the wrong (or another proc's) value after
      * such a migration. This field migrates with the proc itself. */
     jmp_buf                   *crash_jmp;
+    /* The crash trap of the actor's own loop, when armed: a panic landing
+     * there kills the actor, so what its frames release on the way
+     * (march_unwind_jump) reports "actor died".  A borrowed crash_jmp
+     * (on_stop, an inspector's render) does not. */
+    jmp_buf                   *death_jmp;
     char                      *crash_message; /* Panic text copied before crash_jmp fires;
                                                 consumed by actor_green_thread. */
     size_t                     crash_message_len; /* Byte length; embedded NUL-safe. */

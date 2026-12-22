@@ -1214,7 +1214,13 @@ type hcr_build = { prefix : string; public_key : string }
     [compile_command] and [forge query] ({!Cmd_query}), so a query describes
     the build [forge build] would run. *)
 let compile_flags ~ffi_flags ~release ~dump_phases ?target ?hcr ~pin_main () =
-  let opt_flag    = if release then " --opt 2" else " --opt 0" in
+  (* A dev build passes no level: since 2026-12-13 the compiler's default is
+     the dev build itself, the program at -O0 and the cached runtime objects at
+     -O2.  An explicit --opt 0 would compile the runtime at -O0 too, so dev
+     programs would run on an unoptimised allocator and scheduler.  A compiler
+     older than that default builds at -O2 instead: slower to compile, same
+     program.  Release keeps --opt 2, which every compiler understands. *)
+  let opt_flag    = if release then " --opt 2" else "" in
   let dump_flag   = if dump_phases then " --dump-phases" else "" in
   let target_flag = match target with Some t -> " --target " ^ t | None -> "" in
   let hcr_flags = match hcr with

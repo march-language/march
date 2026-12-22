@@ -1,0 +1,7 @@
+mod Entry do
+  fn main() do
+    let _ = AImpl.Box(1)
+    let _ = Zed.len("a")
+    ()
+  end
+end
