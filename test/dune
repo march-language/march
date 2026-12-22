@@ -11274,6 +11274,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/http_redirect_keeps_method.expected native_http_redirect_keeps_method.out)))
 
+; ── HttpClient resolves a relative Location against the request URL, and
+; drops credentials when it names another origin ──
+(rule
+ (targets native_http_redirect_resolves_location native_http_redirect_resolves_location.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/http_redirect_resolves_location.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_http_redirect_resolves_location
+        native/http_redirect_resolves_location.march)
+   (with-stdout-to native_http_redirect_resolves_location.out
+        (system "./native_http_redirect_resolves_location")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/http_redirect_resolves_location.expected native_http_redirect_resolves_location.out)))
+
 ; ── tcp_connect resolves a hostname from green threads; the resolver helper
 ; thread is created on the scheduler's native stack, not the green one ──
 (rule

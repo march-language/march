@@ -271,6 +271,142 @@ describe "HttpClient redirect cross-origin auth stripping" do
   end
 end
 
+-- What `hc_redirect_request` sends next: "METHOD URL [headers] body", or the error.
+pfn next_of(req, code, location) do
+  match HttpClient.hc_redirect_request(req, code, location) do
+  Err(HttpTransportError(Refused(why))) -> why
+  Err(_) -> "another error"
+  Ok(r) ->
+    let sch = match Http.scheme(r) do
+      SchemeHttps -> "https"
+      SchemeHttp -> "http"
+      end
+    let port = match Http.port(r) do
+      Some(p) -> ":" ++ int_to_string(p)
+      None -> ""
+      end
+    let query = match Http.query(r) do
+      Some(q) -> "?" ++ q
+      None -> ""
+      end
+    let names = List.map(Http.headers(r), fn h -> match h do Header(n, _) -> n end)
+    Http.method_to_string(Http.method(r)) ++ " " ++ sch ++ "://" ++ Http.host(r) ++ port ++ Http.path(r) ++ query
+      ++ " [" ++ string_join(names, ",") ++ "] " ++ Http.body(r)
+  end
+end
+
+pfn creds() do
+  [Header("Authorization", "Bearer x"), Header("cookie", "s=1"), Header("Proxy-Authorization", "p"), Header("Accept", "*/*")]
+end
+
+pfn from_https() do Request(Get, SchemeHttps, "a.test", None, "/a/b", Some("page=2"), creds(), "") end
+
+pfn next_get(location) do next_of(from_https(), 302, location) end
+
+describe "HttpClient redirect target" do
+  test "a relative Location is resolved against the request's URL" do
+    let all = " [Authorization,cookie,Proxy-Authorization,Accept] "
+    assert (next_get("/x") == "GET https://a.test/x" ++ all)
+    assert (next_get("/x?y=1") == "GET https://a.test/x?y=1" ++ all)
+    assert (next_get("/x?") == "GET https://a.test/x?" ++ all)
+    assert (next_get("/x#top") == "GET https://a.test/x" ++ all)
+    assert (next_get("c") == "GET https://a.test/a/c" ++ all)
+    assert (next_get("../../../z/./w") == "GET https://a.test/z/w" ++ all)
+    assert (next_get("?y=2") == "GET https://a.test/a/b?y=2" ++ all)
+    assert (next_get("#top") == "GET https://a.test/a/b?page=2" ++ all)
+    assert (next_get("/t:1") == "GET https://a.test/t:1" ++ all)
+    -- An empty path in the first request is the root.
+    let bare = Request(Get, SchemeHttp, "a.test", Some(8080), "", None, Nil, "")
+    assert (next_of(bare, 302, "c") == "GET http://a.test:8080/c [] ")
+  end
+
+  test "the same origin written as an absolute or network-path URL keeps credentials" do
+    let all = " [Authorization,cookie,Proxy-Authorization,Accept] "
+    assert (next_get("https://a.test/x#f") == "GET https://a.test/x" ++ all)
+    assert (next_get("https://a.test") == "GET https://a.test/" ++ all)
+    assert (next_get("HTTPS://A.test:443/d/../x") == "GET https://A.test:443/x" ++ all)
+    assert (next_get("//a.test/x") == "GET https://a.test/x" ++ all)
+  end
+
+  test "another host, port or scheme drops credentials, however it is written" do
+    assert (next_get("//other.com/x") == "GET https://other.com/x [Accept] ")
+    assert (next_get("https://other.com/x?q") == "GET https://other.com/x?q [Accept] ")
+    assert (next_get("//a.test:8443/x") == "GET https://a.test:8443/x [Accept] ")
+    assert (next_get("http://a.test/x") == "GET http://a.test/x [Accept] ")
+    assert (next_get("HTTP://a.test/x") == "GET http://a.test/x [Accept] ")
+    assert (next_get("//sub.a.test/x") == "GET https://sub.a.test/x [Accept] ")
+    assert (next_get("//[::1]:81/x") == "GET https://[::1]:81/x [Accept] ")
+    -- Also when the method and body are kept.
+    let post = Http.set_body(Http.set_method(from_https(), Post), "pw")
+    assert (next_of(post, 307, "//other.com/x") == "POST https://other.com/x [Accept] pw")
+    assert (next_of(post, 308, "http://a.test/x") == "POST http://a.test/x [Accept] pw")
+  end
+
+  test "a Location that is not an http or https URL is refused" do
+    assert (next_get("ftp://a.test/x") == "redirect refused: not an http or https URL: ftp://a.test/x")
+    assert (next_get("mailto:a@b") == "redirect refused: not an http or https URL: mailto:a@b")
+    assert (next_get("javascript:alert(1)") == "redirect refused: not an http or https URL: javascript:alert(1)")
+    assert (next_get("file:///etc/passwd") == "redirect refused: not an http or https URL: file:///etc/passwd")
+    assert (next_get("https:x") == "redirect refused: malformed URL: https:x")
+    assert (next_get("https://") == "redirect refused: malformed URL: https://")
+    assert (next_get("https:///x") == "redirect refused: malformed URL: https:///x")
+    assert (next_get("https://h:9x/") == "redirect refused: malformed URL: https://h:9x/")
+    assert (next_get("//u:p@h/x") == "redirect refused: malformed URL: //u:p@h/x")
+    assert (next_get("//[::1/x") == "redirect refused: malformed URL: //[::1/x")
+  end
+
+  test "method, body and body headers by status code" do
+    let hs = [Header("Content-Type", "t"), Header("content-length", "2"), Header("Transfer-Encoding", "x"), Header("Accept", "*/*")]
+    let req = fn mt -> Request(mt, SchemeHttp, "a.test", None, "/", None, hs, "hi")
+    let kept = " http://a.test/x [Content-Type,content-length,Transfer-Encoding,Accept] hi"
+    assert List.all([300, 301, 302, 303], fn c ->
+      next_of(req(Post), c, "/x") == "GET http://a.test/x [Accept] "
+        && next_of(req(Put), c, "/x") == "GET http://a.test/x [Accept] "
+        && next_of(req(Head), c, "/x") == "HEAD http://a.test/x [Accept] ")
+    assert List.all([307, 308], fn c ->
+      next_of(req(Post), c, "/x") == "POST" ++ kept && next_of(req(Delete), c, "/x") == "DELETE" ++ kept)
+  end
+
+  test "what is not followed is returned" do
+    let resp = fn (code, hs) -> Response(Status(code), hs, "")
+    let status = fn r -> match HttpClient.handle_redirects(from_https(), r, 2, 0) do
+      Ok(x) -> Http.response_status_code(x)
+      Err(_) -> -1
+      end
+    assert (status(resp(304, [Header("Location", "/x")])) == 304)
+    assert (status(resp(305, [Header("Location", "http://proxy.test/")])) == 305)
+    assert (status(resp(302, Nil)) == 302)
+    assert (status(resp(302, [Header("Location", " ")])) == 302)
+    match HttpClient.handle_redirects(from_https(), resp(302, [Header("Location", "/x")]), 2, 2) do
+    Err(TooManyRedirects(n)) -> assert (n == 2)
+    _ -> assert false
+    end
+  end
+
+  test "the scope check sees the resolved target" do
+    let guard = fn (spec, location) ->
+      match HttpClient.hc_redirect_request(from_https(), 302, location) do
+      Err(_) -> "no request"
+      Ok(next) ->
+        match HttpClient.hc_redirect_target(spec, from_https(), next) do
+        Ok(_) -> "ok"
+        Err(OutOfScope(h)) -> "out of scope: " ++ h
+        Err(PathRefused(x)) -> "path: " ++ x
+        Err(MethodRefused(x)) -> "method: " ++ x
+        Err(RedirectRefused(h)) -> "redirect: " ++ h
+        Err(_) -> "another error"
+        end
+      end
+    assert (guard("a.test/a/", "c?y=1") == "ok")
+    assert (guard("a.test/a/", "../admin") == "path: a.test/admin")
+    assert (guard("a.test", "//other.com/x") == "out of scope: other.com")
+    assert (guard("a.test", "//a.test.other.com/a/c") == "out of scope: a.test.other.com")
+    assert (guard("a.test:443", "http://a.test/x") == "out of scope: a.test")
+    assert (guard("a.test@post", "/x") == "method: GET a.test")
+    assert (guard("!a.test", "c") == "redirect: a.test")
+  end
+end
+
 describe "HttpClient host scope guard" do
   -- The run-time half of host scopes
   -- (specs/2026-11-09-host-scoped-network-capabilities-design.md): a scope

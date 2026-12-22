@@ -340,6 +340,20 @@ describe "Http URL parsing" do
     assert (Http.query(req) == Some("x=1"))
   end
 
+  test "parse_url keeps an IPv6 literal's brackets and colons" do
+    let parts = fn url -> match Http.parse_url(url) do
+      Ok(r) -> (Http.host(r), Http.port(r), Http.path(r))
+      Err(_) -> ("error", None, "")
+      end
+    assert (parts("http://[::1]:8080/x") == ("[::1]", Some(8080), "/x"))
+    assert (parts("http://[2001:db8::7]?q") == ("[2001:db8::7]", None, "/"))
+    assert (parts("http://[::1]") == ("[::1]", None, "/"))
+    assert (parts("http://[::1/") == ("error", None, ""))
+    assert (parts("http://[::1]8080/") == ("error", None, ""))
+    assert (parts("http://[::1]x80/") == ("error", None, ""))
+    assert (parts("http://[::1]:x/") == ("error", None, ""))
+  end
+
   test "invalid scheme returns Err" do
     match Http.parse_url("ftp://example.com") do
     Err(_) -> ()

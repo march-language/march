@@ -106,6 +106,18 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpClient` resolves a redirect's `Location` against the request's URL.** A relative one
+  was put in the request line as it was and kept the old query: after `/a/b?page=2`,
+  `Location: /x?y=1` asked for `/x?y=1?page=2` and `//other.com/x` stayed on the first host. Now
+  it follows RFC 9110, and a location in any form that leads to another host, port or scheme
+  drops `Authorization`, `Cookie` and `Proxy-Authorization` and is what a module's host scope is
+  checked against. A location that is not `http` or `https` is refused with
+  `HttpTransportError(Refused(reason))`.
+- **`HttpClient` follows only 300, 301, 302, 303, 307 and 308.** A 304 or 305 with a `Location` is
+  returned. HEAD stays HEAD after a redirect, and headers that describe a body are dropped with it.
+- **`Http.parse_url` reads IPv6 literals**: `http://[::1]:8080/x` has host `[::1]` and port 8080.
+  Connecting is still IPv4 only.
+
 - **A request for `http://h/p?` sends `/p?`.** The `?` was dropped from the request line when
   nothing followed it.
 - **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave

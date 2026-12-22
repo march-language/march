@@ -1610,7 +1610,8 @@ let eval_with_http_client src =
   let http_decl = load_stdlib_file_for_test "http.march" in
   let transport_decl = load_stdlib_file_for_test "http_transport.march" in
   let client_decl = load_stdlib_file_for_test "http_client.march" in
-  eval_with_stdlib [string_decl; http_decl; transport_decl; client_decl] src
+  let uri_decl = load_stdlib_file_for_test "uri.march" in
+  eval_with_stdlib [string_decl; uri_decl; http_decl; transport_decl; client_decl] src
 
 let sort_decl     = lazy (load_stdlib_file_for_test "sort.march")
 let hash_map_decl = lazy (load_stdlib_file_for_test "hash_map.march")
