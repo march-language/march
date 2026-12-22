@@ -4480,6 +4480,8 @@ static march_ctor_field atom_cell_field(const int64_t *f, int64_t i,
         case MARCH_ATOM_FIELD_INT:  fld.kind = 'I'; break;
         case MARCH_ATOM_FIELD_BOOL: fld.kind = 'B'; break;
         case MARCH_ATOM_FIELD_ATOM: fld.kind = 'a'; break;   /* stored raw */
+        case MARCH_ATOM_FIELD_UNIT: fld.kind = 'u'; break;
+        case MARCH_ATOM_FIELD_STR:  fld.kind = 's'; break;
         case MARCH_ATOM_FIELD_DESC: if (desc) fld = desc->fields[i]; break;
         default: break;
     }

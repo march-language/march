@@ -310,6 +310,8 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
 #define MARCH_ATOM_FIELD_BOOL 2
 #define MARCH_ATOM_FIELD_ATOM 3
 #define MARCH_ATOM_FIELD_DESC 4
+#define MARCH_ATOM_FIELD_UNIT 5
+#define MARCH_ATOM_FIELD_STR  6
 /* Structural equality of two Atom values (== on Atom, compiled);
  * march_extras.c, beside the renderer that reads the same descriptors. */
 int64_t march_atom_eq(void *a, void *b);

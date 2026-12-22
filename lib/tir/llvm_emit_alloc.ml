@@ -95,9 +95,10 @@ let atom_cell_tag = -11
 
 (** A payload field's static kind, as recorded in a payload-atom cell's
     metadata slot for the runtime's show/== (MARCH_ATOM_FIELD_* in
-    march_runtime.h): the payload itself is stored uniform, where an Int and a
-    Bool look like the same tagged immediate, and an Atom (a ptr, stored raw)
-    like an Int whenever it is a nullary atom's odd hash. *)
+    march_runtime.h): the payload itself is stored uniform, where an Int, a
+    Bool and a Unit look like the same tagged immediate, and an Atom (a ptr,
+    stored raw) like an Int whenever it is a nullary atom's odd hash.  A String
+    names itself by its header natively, but not in the WASM runtime. *)
 let atom_payload_ty (a : Tir.atom) : Tir.ty =
   match a with
   | Tir.AVar v -> v.Tir.v_ty
@@ -113,6 +114,9 @@ let atom_cell_field_kind (a : Tir.atom) : int64 =
   | Tir.TInt -> 1L
   | Tir.TBool -> 2L
   | Tir.TCon ("Atom", []) -> 3L
+  (* 4 is [atom_field_desc]. *)
+  | Tir.TUnit | Tir.TTuple [] | Tir.TCon ("Unit", []) -> 5L
+  | Tir.TString -> 6L
   | _ -> 0L
 
 (** MARCH_ATOM_FIELD_DESC: the field is read by the token the cell's
@@ -133,9 +137,7 @@ let atom_cell_desc ctx (payload : Tir.atom list) : (int * bool list) option =
     let tys = List.map atom_payload_ty payload in
     let described ty =
       match ty with
-      (* Unit is stored as a tagged 0, which only its token tells from Int 0. *)
-      | Tir.TUnit | Tir.TTuple [] | Tir.TCon ("Unit", []) -> true
-      | Tir.TCon (("Int" | "Float" | "Bool" | "String" | "Atom"), []) -> false
+      | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
       | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
         let tok = Llvm_ctor_desc.erased_token ctx ty in
         String.length tok > 0 && tok.[0] = 'A'

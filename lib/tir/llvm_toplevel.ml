@@ -821,7 +821,7 @@ let atom_table_scan_hit ~jit ctx : bool =
 
 (* The table's IR for [atom_names], to which the runtime's own atoms are
    added. *)
-let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : string =
+let atom_table_ir ~jit ~shape_meta ~wasm32 (atom_names : (int64, string) Hashtbl.t) : string =
   (* Pre-seed the atoms the RUNTIME itself produces (the capability plane's
      :ok/:error from march_send_checked/march_revoke_cap) so they render as
      ":ok"/":error" even when the program never writes those literals —
@@ -854,7 +854,11 @@ let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : st
   Buffer.add_string b "define internal ptr @march_atom_name_or_null(i64 %h) {\nentry:\n";
   Buffer.add_string b "  switch i64 %h, label %atom_unknown [\n";
   List.iteri (fun i (h, _) ->
-      Printf.bprintf b "    i64 %Ld, label %%atom_%d\n" h i
+      Printf.bprintf b "    i64 %Ld, label %%atom_%d\n" h i;
+      (* wasm32: a nullary atom's word is the low half of the hash; a payload
+         atom's name slot still holds all of it. *)
+      let w = Llvm_ctx.atom_word ~wasm32 h in
+      if w <> h then Printf.bprintf b "    i64 %Ld, label %%atom_%d\n" w i
     ) atoms;
   Buffer.add_string b "  ]\n";
   List.iteri (fun i (_, name) ->
@@ -902,10 +906,11 @@ let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : st
       \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
       \  ret ptr %u\n\
        }\n"
-  else if shape_meta then
-    (* Native: an even value is a payload-atom cell
+  else
+    (* An even value is a payload-atom cell
        (Tir_names.atom_cell_ctor), rendered by the runtime through the
-       registered name tables, this module's included (registered below). *)
+       registered name tables, this module's included (registered below; on WASM, exported
+       below). *)
     Buffer.add_string b
       "declare ptr @march_atom_value_to_string(ptr)\n\
        define internal ptr @march_atom_to_string(ptr %hp) {\n\
@@ -926,28 +931,22 @@ let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : st
        atom_unknown:\n\
       \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
       \  ret ptr %u\n\
-       }\n"
-  else
-  Buffer.add_string b
-    "define internal ptr @march_atom_to_string(ptr %hp) {\n\
-     entry:\n\
-    \  %h = ptrtoint ptr %hp to i64\n\
-    \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
-    \  %known = icmp ne ptr %s, null\n\
-    \  br i1 %known, label %atom_known, label %atom_unknown\n\
-     atom_known:\n\
-    \  ret ptr %s\n\
-     atom_unknown:\n\
-    \  %u = call ptr @march_string_lit(ptr @.atomname_unknown, i64 7)\n\
-    \  ret ptr %u\n\
-     }\n";
+       }\n";
   (* Register the lookup with the native runtime so Logger can name LAtom
      fields (march_set_atom_namer, march_runtime.c), and unregister it when
      the module is unloaded (a REPL fragment or hot patch being
      dlclose'd), so the runtime never keeps a pointer into unmapped code.
-     The WASM runtime has no logger and no such entry points; [shape_meta]
-     is the "native runtime present" switch. *)
-  if shape_meta then
+     The WASM runtime has no registry ([shape_meta] is the "native runtime
+     present" switch): one program is one module, so the lookup is defined
+     over the runtime's weak default (march_runtime_wasm.c). *)
+  if not shape_meta then
+    Buffer.add_string b
+      "define ptr @march_wasm_atom_name(i64 %h) {\n\
+       entry:\n\
+      \  %s = call ptr @march_atom_name_or_null(i64 %h)\n\
+      \  ret ptr %s\n\
+       }\n"
+  else
     Buffer.add_string b
       "declare void @march_set_atom_namer(ptr)\n\
        declare void @march_unset_atom_namer(ptr)\n\
@@ -967,6 +966,21 @@ let atom_table_ir ~jit ~shape_meta (atom_names : (int64, string) Hashtbl.t) : st
        [{ i32, ptr, ptr } { i32 65535, ptr @march_atom_namer_unregister, ptr null }]\n";
   Buffer.contents b
 
+(** wasm32: refuse a program two of whose atoms share an [atom_word], which
+    `==`, a match and `show` could not tell apart. *)
+let check_wasm32_atoms (atom_names : (int64, string) Hashtbl.t) : unit =
+  let words = Hashtbl.create 64 in
+  Hashtbl.iter (fun h name ->
+      let w = Llvm_ctx.atom_word ~wasm32:true h in
+      match Hashtbl.find_opt words w with
+      | Some other when other <> name ->
+        let a, b = if other < name then other, name else name, other in
+        failwith (Printf.sprintf
+          "LLVM emit: the atoms :%s and :%s have the same 32-bit value, so a \
+           wasm32 program cannot use both; rename one" a b)
+      | _ -> Hashtbl.replace words w name)
+    atom_names
+
 let emit_atom_show_table ?(jit = false) ctx =
   let wanted =
     if atom_table_scans ~jit ctx.Llvm_ctx.extern_map
@@ -977,7 +991,7 @@ let emit_atom_show_table ?(jit = false) ctx =
     ctx.Llvm_ctx.atom_table_defined <- true;
     Buffer.add_string ctx.Llvm_ctx.extra_fns
       (atom_table_ir ~jit ~shape_meta:ctx.Llvm_ctx.shape_meta
-         ctx.Llvm_ctx.atom_names)
+         ~wasm32:ctx.Llvm_ctx.wasm32 ctx.Llvm_ctx.atom_names)
   end
 
 (** Every (registry key, release function) pair [m]'s closure and actor

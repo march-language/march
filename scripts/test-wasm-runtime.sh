@@ -668,3 +668,104 @@ if grep -q '^0$' ints_native.values; then
     exit 1
 fi
 echo "a compiled program with Ints past 31 bits in pointer slots gives the same result natively and on wasm32"
+
+# ── Atoms and hashes: the same answer natively and on wasm32 ───────────────
+# A nullary atom is its 64-bit name hash cut to a 32-bit pointer on wasm32: a
+# match compared the cut word with the full hash and always took its default
+# arm, `show` printed ":<atom>" and `hash` used the cut word. Every primitive's
+# `hash` differed from the native one too.
+cat > atoms.march <<'MARCH'
+mod WasmAtoms do
+  needs Ffi
+  needs IO.Foreign
+
+  extern "bridge" : Cap(Ffi) do
+    fn record(x : Int) : Unit = "wasm_strings_record"
+  end
+
+  pfn bit(b : Bool) : Int do if b do 1 else 0 end end
+  pfn pick(n : Int) : Atom do if n == 0 do :ok else :other end end
+  pfn arm(a : Atom) : Int do
+    match a do
+      :ok -> 1
+      :other -> 2
+      :pay(n) -> n + 10
+      :xs(ys) -> List.length(ys)
+      _ -> 3
+    end
+  end
+  pfn nullary_arm(a : Atom) : Int do
+    match a do
+      :other -> 1
+      :ok -> 2
+      _ -> 3
+    end
+  end
+  -- Shown the same, and hashed as shown.
+  pfn shows(a : Atom, s : String) : Unit do
+    record(bit(to_string(a) == s))
+    record(hash(a))
+  end
+
+  fn main() : Unit do
+    record(hash(5))
+    record(hash(0 - 7))
+    record(hash(5000000000))
+    record(hash("abc"))
+    record(hash(""))
+    record(hash(1.5))
+    record(hash(true))
+    record(hash([1, 2]))
+    record(hash((:ok, 1)))
+    record(hash([:ok, :other]))
+    record(arm(pick(0)))
+    record(arm(pick(1)))
+    record(arm(:unlisted))
+    record(arm(:pay(4)))
+    record(arm(:xs([1, 2])))
+    record(nullary_arm(pick(0)))
+    record(nullary_arm(pick(1)))
+    record(nullary_arm(:pay(4)))
+    shows(pick(0), ":ok")
+    shows(pick(1), ":other")
+    shows(:pay(1), "pay(1)")
+    shows(:pay(5000000000, 0 - 3), "pay(5000000000, -3)")
+    shows(:pay(true, "a\n\"b", ()), "pay(true, \"a\\n\\\"b\", ())")
+    shows(:pay(1.5, :ok, :inner(2)), "pay(1.5, :ok, inner(2))")
+    let zero = 0.0 *. -1.0
+    record(bit(hash(:z(0.0)) == hash(:z(zero))))
+    record(bit(pick(0) == :ok))
+    record(bit(pick(0) != :other))
+    record(bit(:pay(1) == :pay(1)))
+    record(bit(:pay(5000000000) == :pay(5000000000)))
+    record(bit(:pay("a", 1.5, :in(true)) == :pay("a", 1.5, :in(true))))
+    record(bit(:z(0.0) == :z(zero)))
+    record(bit(:pay(1) != :pay(2)))
+    record(bit(:pay("a") != :pay("b")))
+    record(bit(:pay(1) != :pay(true)))
+    record(bit(:pay(1) != :xs(1)))
+    record(bit((1, :pay(1)) == (1, :pay(1))))
+  end
+end
+MARCH
+"$march" --compile --ffi-c bridge.c atoms.march -o atoms_native > compile.log 2>&1 \
+    || { cat compile.log; exit 1; }
+"$march" --compile --target wasm32-unknown-unknown --opt 2 --ffi-c bridge.c atoms.march \
+    -o atoms.wasm > compile.log 2>&1 || { cat compile.log; exit 1; }
+./atoms_native | sed 's/ -> .*//' > atoms_native.values
+node -e '
+const fs = require("node:fs");
+const { exports } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("atoms.wasm")));
+exports._start();
+for (let i = 0; i < exports.recorded_count(); i++) console.log(String(exports.recorded(i)));' > atoms_wasm.out
+if [ ! -s atoms_native.values ] || ! cmp -s atoms_native.values atoms_wasm.out; then
+    echo "an atom program records different values natively (left) and on wasm32 (right):" >&2
+    paste atoms_native.values atoms_wasm.out >&2
+    exit 1
+fi
+if grep -q '^0$' atoms_native.values; then
+    echo "an equality or Show case of the atom program is false natively:" >&2
+    cat atoms_native.values >&2
+    exit 1
+fi
+echo "a compiled atom program matches, shows, compares and hashes the same natively and on wasm32"
