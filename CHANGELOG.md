@@ -100,6 +100,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
+  `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
+  the indentation were kept as they were. In a `[...]` or `{...}` over several lines, `# ...` was
+  read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
+  line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
+
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.
