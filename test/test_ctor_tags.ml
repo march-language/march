@@ -257,7 +257,15 @@ let not_tag_pinned = [
   (* Never collides, so nothing moves its tags or its niche layout
      ([Collision_set.declared_layout_types]). *)
   "Csv.CsvRow", "declared niche layout; exempt from collisions";
-];
+]
+
+let test_runtime_facing_types_are_pinned () =
+  let decls = stdlib_type_decls () in
+  let facing = runtime_facing_variants decls in
+  (* Sanity: the derivation sees the types this fix was written for. *)
+  List.iter (fun q ->
+      Alcotest.(check bool) ("derivation finds " ^ q) true (List.mem q facing))
+    [ "File.FileError"; "Actor.CallFailure"; "Json.JsonValue"; "File.FileKind" ];
   let missing = List.filter (fun q ->
       not (Collision_set.keeps_declared_tags q) && not (List.mem_assoc q not_tag_pinned))
       facing in
