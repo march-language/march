@@ -171,6 +171,14 @@ git log is authoritative for exact commits.
   a payload atom still compares by identity and prints by tag there.) A wasm32 program that
   uses two atoms with the same 32-bit value is a compile error.
 
+- **`HttpTransport.stream_request_on` and `HttpClient.stream_get` work in compiled programs.**
+  Every compiled call panicked after sending the request. Both backends now also read a body that
+  ends when the server closes, expect no body after HEAD, 204 and 304, and report a malformed
+  response. A connection that closes before the whole body arrived is a `RecvError`; a
+  `Content-Length` body cut short used to be `Ok`.
+- Compiled HTTP and TLS clients no longer leak the host, path, headers and raw response of each
+  request.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
