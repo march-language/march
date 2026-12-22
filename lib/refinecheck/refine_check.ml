@@ -11491,7 +11491,13 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
           | Some params when List.for_all Witness.witness_safe_param params -> (
             match Witness.decode_model ~params ~model with
             | Some args when Witness.admissible ~params args -> (
-              match Witness.eval_classified ~bindings:args p with
+              let scope =
+                List.find_map (fun (q, def) ->
+                  if def != fd then None
+                  else Option.map (fun i -> String.sub q 0 (i + 1)) (String.rindex_opt q '.'))
+                  lemmas_q
+              in
+              match Witness.eval_classified ?scope ~bindings:args p with
               | Witness.C_ret (March_eval.Eval_types.VBool false) ->
                 Some
                   (String.concat ", "

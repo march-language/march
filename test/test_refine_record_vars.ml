@@ -249,8 +249,8 @@ end
         let out =
           run (prog "  @[lemma]\n  fn l_lit2(n : Int) : {Unit | px({ x: n, y: 1 }) == n} do () end\n")
         in
-        if contains out "<predicate>" then Alcotest.failf "a record literal printed as <predicate>:\n%s" out;
-        if not (contains out "{ x: n, y: 1 }") then Alcotest.failf "the literal is not rendered:\n%s" out) ]
+        if not (contains out "\tpostcondition\tl_lit2\tpx({ x: n, y: 1 }) == n") then
+          Alcotest.failf "the record literal is missing from the lemma's report row:\n%s" out) ]
 
 (* A record with type parameters (todo 2026-10-31-reflection-encoder-gaps,
    "Parametric records"): a parameter `p : Pr(Int)` is declared at the

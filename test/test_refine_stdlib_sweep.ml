@@ -512,7 +512,10 @@ let s3 =
         in
         expect out ~line:3 ~callee:"need12" "proved";
         expect out ~line:4 ~callee:"need12" "violated";
-        if contains out "<predicate>" then Alcotest.failf "a tuple literal printed as <predicate>:\n%s" out);
+        List.iter (fun line ->
+          if U.rows out ~line ~callee:"need12" ~pred:"\tneed12\t_ == (1, 2)" = [] then
+            Alcotest.failf "the tuple literal is missing from the need12 row at line %d:\n%s" line out)
+          [3; 4]);
     gated "tuple lemmas over a tuple parameter prove, and a false one does not" (fun () ->
         let out =
           run

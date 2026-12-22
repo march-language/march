@@ -826,13 +826,8 @@ and pred_str_prec context (e : A.expr) : string =
   | A.ELit (A.LitFloat f, _) ->
     let s = Printf.sprintf "%.12g" f in
     if String.exists (fun c -> c = '.' || c = 'e' || c = 'E') s then s else s ^ ".0"
-  (* A string literal, quoted as March source spells it (best-effort: no
-     escaping of embedded quotes, matching every other arm's "best-effort"
-     stance). Needed so a genuine [Unreflectable_predicate] whose failing leaf
-     IS a string literal (no [resolve_str_lit] in scope, e.g. a postcondition)
-     names the literal instead of falling through to the [<predicate>]
-     placeholder below. *)
-  | A.ELit (A.LitString s, _) -> "\"" ^ s ^ "\""
+  (* Embedded tabs and newlines must not split a site report row. *)
+  | A.ELit (A.LitString s, _) -> March_format.Format.quote_string s
   (* Rendering keeps the name AS WRITTEN — an aliased `List.length(_)` reads
      back as `List.length(_)`, not as the `len` it was normalized to. *)
   | A.EApp (A.EVar { A.txt = m; _ }, [ a ], _) when is_measure_app m || ctor_of_tester m <> None ->
