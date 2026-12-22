@@ -375,6 +375,22 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
+  and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
+  short name, so one could be passed where the other was expected. Now that is a type error
+  naming both modules. A bare `Error`, `Event`, `HEntry`, `Level`, `T` or `Value` that no
+  enclosing declaration or `use` import pins down is the new `ambiguous_type` error; write
+  the qualified name (`Logger.Level`). Two stdlib types that relied on the old behaviour
+  moved:
+  - `HttpClient.TransportError` is removed; use `HttpTransport.TransportError`. The qualified
+    constructors `HttpClient.ConnectionRefused`, `ConnTimeout`, `SendError`, `RecvError`,
+    `ConnParseError`, `Closed`, `SchemeNotSupported` and `Refused` become `HttpTransport.*`;
+    bare constructor names still work.
+  - `File.Seq` (type and constructor) is removed; `File.with_lines`/`with_chunks` callbacks
+    get a `Seq.Seq`.
+  - A named `Vault` whose element type mentions one of these types records the qualified
+    name in its type stamp (`Config.Value`, was `Value`), so two such vaults no longer
+    match by accident.
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every

@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_66.march
+
+expected `Config.Error` but got `Compress.Error`. [type_mismatch]
+
+16 |     println(describe(Compress.InvalidInput("x")))
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    This is argument #1 of `describe`, its parameter `e`.
+
+    the expected type comes from here:
+
+16 |     println(describe(Compress.InvalidInput("x")))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+
