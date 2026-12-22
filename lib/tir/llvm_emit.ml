@@ -3034,12 +3034,7 @@ let emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
       ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
       ?cap_manifest ?k_table m in
   let ir = Llvm_shared.emit_shared p [ Llvm_unit.emit_unit ~emit_expr p m.Tir.tm_fns ] in
-  (* [march_unwind_pads] overrides the runtime's weak 0: jumps out of March
-     frames now have pads to run (march_unwind_jump). *)
-  if !Unwind.active then
-    ir ^ "\ndeclare i32 @__gcc_personality_v0(...)\n\
-          @march_unwind_pads = hidden constant i32 1\n"
-  else ir
+  if !Unwind.active then ir ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else ir
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {

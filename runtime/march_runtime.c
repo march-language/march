@@ -26,7 +26,9 @@ static void migrate_msg_free(void *mm);
 #include <unistd.h>
 #include <fcntl.h>
 #include <setjmp.h>
+#ifdef MARCH_UNWIND_PADS
 #include <unwind.h>
+#endif
 #include <sys/uio.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -2779,21 +2781,23 @@ void *march_unreachable_ext(void) {
 
 /* Leaving March frames by a jump, with their pending releases run.
  *
- * A program compiled with cleanup pads (lib/tir/unwind.ml) defines
- * march_unwind_pads as 1.  Its frames are then walked with a forced unwind:
- * each frame's pad releases what the frame held, and the stop function ends
- * the walk at the frame that owns [jb] with the plain _longjmp every other
- * program does at once.  The walk also ends, the same way, at a frame with no
+ * The driver defines MARCH_UNWIND_PADS for a program that has cleanup pads
+ * (lib/tir/unwind.ml).  Its frames are walked with a forced unwind: each
+ * frame's pad releases what the frame held, and the stop function ends the
+ * walk at the frame that owns [jb] with the plain _longjmp every other program
+ * does at once.  Without the define this file must name no unwinder symbol:
+ * zig and static links do not all provide one.  The walk also ends, the same way, at a frame with no
  * unwind table; what the frames above it held then leaks, as without pads.
  *
  * [jb] must be a local of the trap's own function: its address says where the
  * walk ends.  The unwind state is malloc'd because a pad runs with the stack
  * cut back to its own frame, over anything the raising frame kept. */
-__attribute__((weak)) const int march_unwind_pads = 0;
-
 /* The pid of the actor whose death is releasing values on this OS thread, or
  * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
 static _Thread_local int64_t tl_dying_actor_pid = -1;
+
+#ifdef MARCH_UNWIND_PADS
+enum { march_unwind_pads = 1 };
 
 typedef struct {
     struct _Unwind_Exception exc;
@@ -2820,16 +2824,18 @@ static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
 
 __attribute__((noreturn, noinline))
 static void march_unwind_jump(jmp_buf *jb) {
-    if (march_unwind_pads) {
-        march_unwind_state *st = calloc(1, sizeof *st);
-        if (st) {
-            st->jb = jb;
-            _Unwind_ForcedUnwind(&st->exc, unwind_stop, st);
-            free(st);   /* returned: no unwind information at all */
-        }
+    march_unwind_state *st = calloc(1, sizeof *st);
+    if (st) {
+        st->jb = jb;
+        _Unwind_ForcedUnwind(&st->exc, unwind_stop, st);
+        free(st);   /* returned: no unwind information at all */
     }
     _longjmp(*jb, 1);
 }
+#else
+enum { march_unwind_pads = 0 };
+#define march_unwind_jump(jb) _longjmp(*(jb), 1)
+#endif
 
 /* ── Catching a panic ─────────────────────────────────────────────────
  * __try_call, __try_call_val, try_finally and the REPL guard each push a

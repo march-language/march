@@ -34,6 +34,9 @@ let mode : mode Lazy.t =
           Printf.eprintf "march: MARCH_UNWIND=%s: expected off, stop or all\n" s;
           exit 1)
 
+(** Cleared by the driver for a target with no unwinder (WASM). *)
+let supported = ref true
+
 (** The CAS-key tag of the active mode: it changes the emitted code. *)
 let cas_tag () =
   match Lazy.force mode with
@@ -353,7 +356,7 @@ let plan ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
     (m : Tir.tir_module) : Tir.tir_module =
   reset ();
   let mode = Lazy.force mode in
-  if mode = Off || not (has_trap m) then m
+  if mode = Off || not !supported || not (has_trap m) then m
   else begin
     let jumps = jumping_calls mode m in
     let penv = { Perceus_core.empty_env with

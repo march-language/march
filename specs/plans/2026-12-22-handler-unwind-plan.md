@@ -32,7 +32,9 @@ the green thread, and unlinks it on return. The trap walks the nodes.
 | Compile time | More blocks for LLVM. Limiting which calls become `invoke` limits it | More instructions in every function, also in hot code |
 | amd64, arm64 | Same IR. Both ABIs define the unwinder | Portable |
 | macOS | Same API in libSystem. arm64 uses compact unwind with a DWARF fallback | Portable |
-| musl | `_Unwind_*` comes from `libgcc_eh` or `libunwind`, which clang links by default. A `--static` build must add it | Portable |
+| musl | `_Unwind_*` comes from `libgcc_eh`, which clang links by default, `-static` included | Portable |
+| Cross builds (`zig cc`) | zig links no unwinder for C unless given `-lunwind`; it then links its own, statically | Portable |
+| Link requirement | An unwinder in every program that has pads. On native glibc that is a new run-time dependency, `libgcc_s.so.1`. None in a program without pads | None |
 | WASM | Not available. No green threads and no jump-based trap there, so nothing to release | Works, no use |
 | REPL JIT | The clang path loads a `.so`, whose tables are found by the loader. ORC must register `.eh_frame`. Until it does, a JIT frame has no table: the walk ends there and the rest leaks as today | Works |
 | Hot-reloaded code | A patch `.so` carries its own tables, found through `dl_iterate_phdr`. No new symbol, no change to calls or layouts, so **no ABI version change**. Old and new patches mix: one without pads leaks | The chain slot and node layout become ABI between base and patch |
@@ -171,6 +173,25 @@ differed by up to 6% in the whole-compile column, which is the noise of that col
 **Recommendation.** Turn `stop` on by default and close the todo with it. Keep `all` behind the
 switch, and cut its cost before deciding on it: one pad per held set and function instead of one
 per call, and fewer builtins counted as able to panic.
+
+### Link requirement
+
+The runtime's half is compiled only for a program that has pads (`-DMARCH_UNWIND_PADS=1`, part of
+the cached runtime object's key). A program without pads names no unwinder symbol. The first
+version referenced the unwinder in every program and broke CI's cross build;
+`test_unwinder_linked_only_with_pads` now guards it. For a program with pads:
+
+| Target | What it needs | File size, leak fixture, `all` against off | Checked |
+|---|---|---|---|
+| Native Linux, glibc | Nothing on the link line. The binary gains a dependency on `libgcc_s.so.1`, so a minimal deploy image must have it | 523,640 to 534,400 bytes (+2.1%) | built and run |
+| `linux/amd64`, `zig cc` | `-lunwind`, added by the driver. No new shared library | 4,043,640 to 4,204,280 bytes (+4.0%) | built and run, against this machine's OpenSSL and zlib |
+| `linux/arm64`, `zig cc` | `-lunwind`, added by the driver | | a C program with the same calls links |
+| Static musl | clang: `libgcc_eh`, its default under `-static` | | the C program, as static glibc with clang and as static musl with zig `-lunwind`. Not a March `--static` build |
+| macOS | Nothing, libSystem has it | | the C program links with `zig cc` for arm64 |
+| WASM | Pads are turned off for it | | not run |
+
+With `stop` on by default, these costs fall only on programs whose code reaches `receive()`
+inside a handler or task.
 
 ### Not covered or not checked
 
