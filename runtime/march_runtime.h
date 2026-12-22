@@ -302,19 +302,23 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
  * A field of kind MARCH_ATOM_FIELD_DESC (an ADT, record or tuple) is read by
  * its token in a descriptor row (march_extras.c, march_ctor_table_ensure):
  * a cell with such a field has one more slot after the payload holding that
- * row's table index (a tuple-instance type), which nothing but the renderer
- * reads. */
+ * row's table index (a tuple-instance type), read by the renderer and by
+ * march_atom_eq. */
 #define MARCH_ATOM_TAG ((int32_t)-11)
 #define MARCH_ATOM_FIELD_ANY  0
 #define MARCH_ATOM_FIELD_INT  1
 #define MARCH_ATOM_FIELD_BOOL 2
 #define MARCH_ATOM_FIELD_ATOM 3
 #define MARCH_ATOM_FIELD_DESC 4
-/* Structural equality of two Atom values (== on Atom, compiled). */
+#define MARCH_ATOM_FIELD_UNIT 5
+#define MARCH_ATOM_FIELD_STR  6
+/* Structural equality of two Atom values (== on Atom, compiled);
+ * march_extras.c, beside the renderer that reads the same descriptors. */
 int64_t march_atom_eq(void *a, void *b);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"
  * for a payload atom, as the interpreter prints them. */
 void   *march_atom_value_to_string(void *a);
+int64_t march_atom_value_cstr(void *a, char *buf, int64_t cap);
 int64_t march_hash_int(int64_t x);
 int64_t march_hash_atom(void *a);
 void   *march_logger_remove_appender(void *name);

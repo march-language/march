@@ -32,7 +32,9 @@ the green thread, and unlinks it on return. The trap walks the nodes.
 | Compile time | More blocks for LLVM. Limiting which calls become `invoke` limits it | More instructions in every function, also in hot code |
 | amd64, arm64 | Same IR. Both ABIs define the unwinder | Portable |
 | macOS | Same API in libSystem. arm64 uses compact unwind with a DWARF fallback | Portable |
-| musl | `_Unwind_*` comes from `libgcc_eh` or `libunwind`, which clang links by default. A `--static` build must add it | Portable |
+| musl | `_Unwind_*` comes from `libgcc_eh`, which clang links by default, `-static` included | Portable |
+| Cross builds (`zig cc`) | zig links no unwinder for C unless given `-lunwind`; it then links its own, statically | Portable |
+| Link requirement | An unwinder in every program that has pads. On native glibc that is a new run-time dependency, `libgcc_s.so.1`. None in a program without pads | None |
 | WASM | Not available. No green threads and no jump-based trap there, so nothing to release | Works, no use |
 | REPL JIT | The clang path loads a `.so`, whose tables are found by the loader. ORC must register `.eh_frame`. Until it does, a JIT frame has no table: the walk ends there and the rest leaks as today | Works |
 | Hot-reloaded code | A patch `.so` carries its own tables, found through `dl_iterate_phdr`. No new symbol, no change to calls or layouts, so **no ABI version change**. Old and new patches mix: one without pads leaks | The chain slot and node layout become ABI between base and patch |
@@ -100,15 +102,16 @@ Three notes.
   site, so no table describes what is held there.
 - `march_sched_exit` skips frames without a jump. It needs a landing first.
 - The todo names `Actor.call` and `sleep_ms` as further shapes of the same leak. In an actor
-  neither one jumps: a killed actor's `Actor.call` returns `Err`, `sleep_ms` returns, and the
-  handler runs to its end. They still get tests.
+  neither one jumps: the killed actor's handler runs to its end and releases everything
+  (checked with `--rc-trace`). They still get tests.
 
 ## Which calls get a pad
 
 Two sets, chosen by switch so that each can be measured.
 
-- **stop**: calls that can reach a park point: `receive`, `sleep_ms`, a yield, or any call
-  through a closure. Enough for `kill`.
+- **stop**: calls that can reach `receive()`, the only park point whose stop jumps out of an
+  actor's handler. A call through a closure counts only if some closure in the program reaches
+  it. Enough for `kill`.
 - **all**: calls that can also reach a panic. Division, bounds checks and user `panic`s make
   that most calls that are not leaves. Needed for `__try_call_val`, a supervised crash and a
   failed assert.
@@ -124,3 +127,78 @@ Two sets, chosen by switch so that each can be measured.
    `Actor.call` and `sleep_ms`; nested calls and closures holding references; a reply-ref handed
    to a task; `actor_reply_retain`; a panic caught by `__try_call_val`; a supervised crash. Each
    shows no leak and no double free under `MARCH_SANITIZE=1`.
+
+## Prototype results (2026-12-22)
+
+`lib/tir/unwind.ml` computes the pending drops, `Llvm_ctx.emit` turns the calls into `invoke`s,
+and `march_unwind_jump` (`runtime/march_runtime.c`) walks the frames. `MARCH_UNWIND=stop|all`
+turns it on. It is off by default.
+
+**It works.** `call_died_killed` under `--rc-trace` ends with one live object, the baseline, in
+both modes; it was three. `test/native/handler_unwind.march` kills handlers parked under nested
+calls, a closure, an in-place rebuild and a record, and catches panics. It leaves 569 objects
+live without pads, 54 with `stop` (the caught panics) and none with `all`. An earlier form of the
+same program ran under valgrind in all three modes with no invalid access.
+
+**Checkpoint hit by `all`, not by `stop`.** Linux amd64, `--opt 2`. March text is the program's
+own object code, binary text includes the C runtime. Compile time is CPU, minimum of 8 (march)
+and 12 (clang) interleaved runs, on a loaded machine.
+
+| Program | Mode | Pads | March text | Binary text | clang | Whole compile |
+|---|---|---|---|---|---|---|
+| `bench/actors/call_storm` | stop | 0 | 0 | 0 | | |
+| | all | 35 | +10.4% | +0.8% | +14% | +2.1% |
+| `bench/actors/crash_loop` | stop | 0 | 0 | 0 | | |
+| | all | 26 | +13.0% | +0.8% | | |
+| `examples/supervision_strategies` | stop | 0 | 0 | 0 | | |
+| | all | 137 | +20.9% | +2.2% | +65% | +10.9% |
+| `call_died_killed` | stop | 1 | +1.5% | +0.1% | | |
+| | all | 21 | +14.0% | +0.7% | | |
+| the leak fixture, first form | stop | 13 | +7.3% | +0.7% | +7% | +0.3% |
+| | all | 87 | +22.5% | +1.9% | +31% | +4.7% |
+
+A mode with no pads emits the same IR as off, so its compile time is left blank. Such rows
+differed by up to 6% in the whole-compile column, which is the noise of that column.
+
+- **Release IR, switch off:** `scripts/oracle-base.sh ir` against `93fa4185f`: 644 programs
+  identical. The new fixture is the only difference.
+- **`list_ops`, `tree_transform`, `binary_trees`:** the same IR in all three modes, so no change
+  in speed. They spawn nothing and catch nothing.
+- **Hot-reload ABI version:** unchanged.
+- **Behaviour:** 61 fixtures that kill, crash, stop or catch a panic were compared off against
+  `all`. Output and exit codes match. Two first differed: a crash's pads freed a reply channel
+  before the runtime had marked the actor as dying, so the caller read "abandoned" instead of
+  "actor died". Fixed.
+
+**Recommendation.** Turn `stop` on by default and close the todo with it. Keep `all` behind the
+switch, and cut its cost before deciding on it: one pad per held set and function instead of one
+per call, and fewer builtins counted as able to panic.
+
+### Link requirement
+
+The runtime's half is compiled only for a program that has pads (`-DMARCH_UNWIND_PADS=1`, part of
+the cached runtime object's key). A program without pads names no unwinder symbol. The first
+version referenced the unwinder in every program and broke CI's cross build;
+`test_unwinder_linked_only_with_pads` now guards it. For a program with pads:
+
+| Target | What it needs | File size, leak fixture, `all` against off | Checked |
+|---|---|---|---|
+| Native Linux, glibc | Nothing on the link line. The binary gains a dependency on `libgcc_s.so.1`, so a minimal deploy image must have it | 523,640 to 534,400 bytes (+2.1%) | built and run |
+| `linux/amd64`, `zig cc` | `-lunwind`, added by the driver. No new shared library | 4,043,640 to 4,204,280 bytes (+4.0%) | built and run, against this machine's OpenSSL and zlib |
+| `linux/arm64`, `zig cc` | `-lunwind`, added by the driver | | a C program with the same calls links |
+| Static musl | clang: `libgcc_eh`, its default under `-static` | | the C program, as static glibc with clang and as static musl with zig `-lunwind`. Not a March `--static` build |
+| macOS | Nothing, libSystem has it | | the C program links with `zig cc` for arm64 |
+| WASM | Pads are turned off for it | | not run |
+
+With `stop` on by default, these costs fall only on programs whose code reaches `receive()`
+inside a handler or task.
+
+### Not covered or not checked
+
+- The `has_trap` gate sees actors, tasks and catchers. It misses the HTTP server, whose C code
+  arms a trap itself, so its handlers get no pads in `all`.
+- The trampoline that lets a named function be called through a closure has no pad. What it
+  releases after the call leaks if the call is jumped over. So do float boxes made for one call.
+- `task_jmp`, `diag_jmp`, the test harness and `march_sched_exit` still use the plain jump.
+- No run on macOS, arm64 or musl, with `--static`, under hot reload or in the REPL JIT. No ASAN
+  runtime on the machine used; CI's sanitizer jobs do not set `MARCH_UNWIND`.

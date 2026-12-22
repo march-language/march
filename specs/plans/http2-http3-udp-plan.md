@@ -674,7 +674,7 @@ container capped at 4 GiB and 2 CPUs.
 | HPACK parsing | An integer that would overflow; a Huffman string with more than 7 padding bits, padding that isn't all ones, or an EOS symbol; a dynamic-table size update above the advertised limit or after the first header: `COMPRESSION_ERROR`. |
 | Header smuggling into the HTTP/1.1-shaped `Conn` | The request validation in "Building the request". |
 | Request size | `max_request_bytes` applies to one request's headers plus `DATA`, exactly as on HTTP/1.1. |
-| Weak TLS under `h2` | `INADEQUATE_SECURITY`; see "Listeners". |
+| Weak TLS under `h2` | `h2` is not agreed in ALPN on a prohibited cipher: the client gets HTTP/1.1, or a refused handshake on an HTTP/2-only listener (built this way 2026-12-21 instead of `INADEQUATE_SECURITY` after the fact). |
 | h2c preface sniffing | A connection that stalls partway through the preface is closed by the header timeout, like a stalled HTTP/1.1 request line. |
 
 #### Tests
@@ -915,14 +915,14 @@ in parallel.
 | Step | March (2A and prerequisites) | Bastion (2B) | Arena (2C) |
 |---|---|---|---|
 | 1 | ~~P1, P11, P3~~ (done on main); P6 backlog; P7 fragmentation test; P12 checked on the benchmark machine | B1, now (it depends on nothing here) | Clone Arena, write the `march` entry for 8080 and 8081, find out what `validate.sh` rejects |
-| 2 | ~~P9 JSONTestSuite; P13~~ (done: `examples/http_arena.march`, `test/test_http_arena.sh`). ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); libFuzzer target still to add (no server change) | | Phase A validation green locally; Linux benchmark machine chosen |
+| 2 | ~~P9 JSONTestSuite; P13~~ (done: `examples/http_arena.march`, `test/test_http_arena.sh`). ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); ~~libFuzzer target~~ (done: `scripts/fuzz-h2.sh`) | | Phase A validation green locally; Linux benchmark machine chosen |
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
 | 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server) | B2 options | |
 | 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` / `protocols` for the main listener: done (builtin `http_server_set_main_protocols`) | | Phase A2 if P10 allows |
 | 6 | ~~Several jobs per connection; taking unrun requests back from a parked job~~ (done: claim flags per request, `h2_take_back`; a parked handler holds up only its stream) | B3 WebSocket test | |
 | 7 | ~~Flow control, the body budget, the output cap, the HTTP/2 timers~~ (done: the connection window is the body budget, credited back as each stream is answered; 4 MiB output cap on starting jobs; the engine's timers, `march_h2_conn_deadline`/`_tick`, behind the loop's `PH_H2` phase). The output cap is not configurable from March yet | | h2load numbers on the Linux machine; `perf` pass |
 | 8 | ~~P4 compression plug; P5 static plug; P8~~ (done: `HttpCompress`, `HttpStatic`, and a binary echo over HTTP/1.1, h2c and h2) | B4; B5 | |
-| 9 | Hardening: every security limit, flood and smuggling tests, 100% h2spec. Coalesced writes and encode-side HPACK tuning as profiling directs | B6–B9 | |
+| 9 | ~~Hardening: every security limit, flood and smuggling tests, 100% h2spec~~ (done 2026-12-21: `specs/progress/2026-12-21-http2-hardening.md`). Coalesced writes and encode-side HPACK tuning wait for a profile on the Linux benchmark machine | B6–B9 | |
 | 10 | **March release** with HTTP/2 behind the flag | **Bastion release** | **Submit Phase B** |
 | 11 | HTTP/2 on forgepm.org; the decode-side header cache if profiling asks for it | Bastion end-to-end suite over HTTP/2 | **Submit Phase C** (`bastion` entry) |
 | 12 | Client HTTP/2; default-on for TLS listeners | | Phase D flags |

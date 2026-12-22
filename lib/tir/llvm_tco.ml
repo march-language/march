@@ -544,8 +544,9 @@ let emit_mutual_tco_group ~emit_expr ctx (group : Tir.fn_def list) =
   in
   let mutco_vis = if ctx.Llvm_ctx.compile_so then "hidden " else "" in
   Buffer.add_string ctx.Llvm_ctx.buf
-    (Printf.sprintf "\ndefine %s%s @%s(%s%s) {\nentry:\n"
-       mutco_vis ret_ty (Llvm_ctx.llvm_name combined) tag_param_str rest_params_str);
+    (Printf.sprintf "\ndefine %s%s @%s(%s%s)%s {\nentry:\n"
+       mutco_vis ret_ty (Llvm_ctx.llvm_name combined) tag_param_str rest_params_str
+       (Llvm_ctx.personality_suffix (List.map (fun f -> f.Tir.fn_name) group)));
 
   (* Alloca the dispatch tag slot. *)
   let tag_slot = "mutco_tag" in

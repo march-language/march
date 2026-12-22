@@ -1,0 +1,59 @@
+literal: true
+literal !=: false
+list: true
+list value: false
+list shorter: false
+list empty: false
+empty lists: true
+empty list, built: true
+strings: true
+strings value: false
+names: false
+tuple: true
+tuple value: false
+some: true
+some value: false
+none: true
+some none: false
+some float: true
+none float: true
+none, two types: true
+none, untyped: true
+none in list, untyped: true
+units: true
+unit, zero: false
+ctor: true
+ctor value: false
+ctor name: false
+ctor nullary: true
+newtype: true
+newtype value: false
+newtype float: true
+tree: true
+tree value: false
+record: true
+record value: false
+record float: true
+bools: true
+bools value: false
+nested atom: true
+nested atom value: false
+result: true
+list, string: false
+int, bool: false
+tuple, list: false
+tuple, ctor: false
+tuple sizes: false
+records: false
+count: false
+nullary: false
+zeros: true
+zeros, field: true
+zeros, record: true
+zeros, newtype: true
+nan: false
+nan, record: false
+long: true
+in tuple: true
+in list: true
+member: true

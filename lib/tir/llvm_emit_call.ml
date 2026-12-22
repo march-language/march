@@ -491,6 +491,7 @@ let emit_generic_app ~emit_atom ctx (f : Tir.var) (args : Tir.atom list)
           Some r
         end
       in
+      let blk_direct = ctx.cur_block in
       if not work_entry then emit ctx (Printf.sprintf "br label %%%s" blk_cont);
       (* Dispatched path — pinned to a published version; must leave after. *)
       emit_label ctx blk_disp;
@@ -504,6 +505,7 @@ let emit_generic_app ~emit_atom ctx (f : Tir.var) (args : Tir.atom list)
           Some r
         end
       in
+      let blk_disp = ctx.cur_block in
       let v = fresh ctx "hrv" in
       emit ctx (Printf.sprintf "%s = load i32, ptr %s" v vslot);
       emit ctx (Printf.sprintf

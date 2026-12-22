@@ -154,7 +154,34 @@ let test_spec_clone_resolves_to_decl () =
   let set = AC.allocating_fns ~decls:[decl ~form:AC.Assume "wrap"] m in
   Alcotest.(check bool) "clone inherits assume" false (Hashtbl.mem set "wrap$Int")
 
+(* Two declarations can share a base name.  The lookup used to be
+   [List.find_opt] over the list, so the FIRST one decided; the index that
+   replaced it (C3c) must keep that rule, at the lookup and in both places
+   that read it: [check]'s verdict and the fixpoints' [is_assume]. *)
+let test_duplicate_base_first_decl_wins () =
+  let first = decl ~form:AC.Hard "f" and second = decl "f" in
+  (match AC.decl_of (AC.index_decls [first; second]) "f$Int" with
+   | Some d -> Alcotest.(check bool) "lookup: first decl" true (d == first)
+   | None -> Alcotest.fail "lookup: f$Int must find a decl");
+  (match AC.decl_of (AC.index_decls [second; first]) "f" with
+   | Some d -> Alcotest.(check bool) "lookup, swapped: first decl" true (d == second)
+   | None -> Alcotest.fail "lookup, swapped: f must find a decl");
+  let m = modl [ fn "f$Int" (T.EAlloc (T.TCon ("Box", []), [lit 1])) ] in
+  let diags decls =
+    let allocating = AC.allocating_fns ~decls m in
+    AC.check ~decls ~allocating:(Lazy.from_val allocating) ~opt:true m in
+  Alcotest.(check int) "check: Hard first is judged" 1
+    (List.length (diags [first; second]));
+  Alcotest.(check int) "check: no form first is not" 0
+    (List.length (diags [second; first]));
+  let assume = decl ~form:AC.Assume "f" in
+  Alcotest.(check bool) "fixpoint: Assume first exempts" false
+    (Hashtbl.mem (AC.allocating_fns ~decls:[assume; second] m) "f$Int");
+  Alcotest.(check bool) "fixpoint: Assume second does not" true
+    (Hashtbl.mem (AC.allocating_fns ~decls:[second; assume] m) "f$Int")
+
 let tests = tests @ [
+  Alcotest.test_case "duplicate base name: first decl wins"  `Quick test_duplicate_base_first_decl_wins;
   Alcotest.test_case "builtin table total and conservative" `Quick test_builtin_table_total_and_conservative;
   Alcotest.test_case "fixpoint is transitive"                `Quick test_fixpoint_transitive;
   Alcotest.test_case "assume removes and unseeds"            `Quick test_assume_removes_and_unseeds;

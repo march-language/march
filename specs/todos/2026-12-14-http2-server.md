@@ -51,3 +51,12 @@ before a new job starts; and the HTTP/2 timers (preface and header block, each
 request body, stalled output, idle that PING does not reset). Still open from
 them: a March-level setting for the output cap. Next: step 8 (P4, P5, P8) and
 step 9, the hardening.
+
+**Progress, 2026-12-21:** step 8 (P4, P5, P8) and step 9 are done
+(`specs/progress/2026-12-21-http2-hardening.md`): every row of the security
+table is enforced and tested, by the engine's unit test and by attacks on a
+running server (`test/test_h2_floods.sh`); the libFuzzer target runs nightly.
+Still open before this closes: the `hpack-test-case` corpus, `reload_tls` with
+HTTP/2 connections open and a stop with parked HTTP/2 jobs as end-to-end tests,
+benchmark numbers from the Linux machine (`h2load`, and the write and HPACK
+tuning they direct), and a March-level setting for the output cap.
