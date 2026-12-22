@@ -3898,15 +3898,19 @@ let base_env : env =
               | Some q -> Buffer.add_char buf '?'; Buffer.add_string buf q
               | None -> ());
              Buffer.add_string buf " HTTP/1.1\r\n";
+             (* The caller's own Host (its first) replaces [host]; two Host
+                lines are an invalid request (RFC 9112 section 3.2). *)
+             let is_host (n, _) = String.lowercase_ascii n = "host" in
              Buffer.add_string buf "Host: ";
-             Buffer.add_string buf host;
+             Buffer.add_string buf
+               (match List.find_opt is_host headers with Some (_, v) -> v | None -> host);
              Buffer.add_string buf "\r\n";
              List.iter (fun (n, v) ->
                  Buffer.add_string buf n;
                  Buffer.add_string buf ": ";
                  Buffer.add_string buf v;
                  Buffer.add_string buf "\r\n")
-               headers;
+               (List.filter (fun h -> not (is_host h)) headers);
              if body <> "" then begin
                Buffer.add_string buf "Content-Length: ";
                Buffer.add_string buf (string_of_int (String.length body));

@@ -106,6 +106,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpClient` sends the port in the `Host` header** when it is not the scheme's default:
+  `Host: 127.0.0.1:8080`, was `Host: 127.0.0.1`. This holds for `HttpTransport`,
+  `Tls.https_get` and `forge`'s registry client too, and `Http.host_header(req)` gives the
+  value. A `Host` header set on a request is now sent in place of the default one, not as a second
+  line, and is dropped on a redirect to another origin.
+
 - **`HttpClient` resolves a redirect's `Location` against the request's URL.** A relative one
   was put in the request line as it was and kept the old query: after `/a/b?page=2`,
   `Location: /x?y=1` asked for `/x?y=1?page=2` and `//other.com/x` stayed on the first host. Now

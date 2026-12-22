@@ -354,6 +354,30 @@ mod Http do
   end
 
   doc """
+  The value of the `Host` header for a request: the host, and `:port` when
+  the request names a port other than its scheme's default (RFC 9110
+  section 7.2). An IPv6 literal keeps its brackets. `HttpTransport` sends it
+  unless the request has a `Host` header of its own.
+
+  ## Examples
+
+      march> Http.host_header(Result.unwrap(Http.get("http://127.0.0.1:8080/x")))
+      "127.0.0.1:8080"
+      march> Http.host_header(Result.unwrap(Http.get("https://example.com:443/x")))
+      "example.com"
+  """
+  fn host_header(req : Request(b)) : String do
+    let default_port = match scheme(req) do
+      SchemeHttps -> 443
+      SchemeHttp -> 80
+      end
+    match port(req) do
+    Some(p) -> if p == default_port do host(req) else host(req) ++ ":" ++ int_to_string(p) end
+    None -> host(req)
+    end
+  end
+
+  doc """
   The explicit port, or `None` when the URL named none (the scheme default, 80 or 443, applies).
 
   ## Examples

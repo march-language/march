@@ -13,6 +13,16 @@ mod TestForgeRegistry do
   import ForgeRegistry
   import Test
 
+describe "ForgeRegistry.host_value" do
+
+  test "names the port only when it is not the scheme's default" do
+    Test.assert_eq_str(ForgeRegistry.host_value("forgepm.org", 443, 443), "forgepm.org", "https default")
+    Test.assert_eq_str(ForgeRegistry.host_value("127.0.0.1", 8080, 80), "127.0.0.1:8080", "http on 8080")
+    Test.assert_eq_str(ForgeRegistry.host_value("h", 80, 443), "h:80", "https on 80")
+  end
+
+end
+
 describe "ForgeRegistry.publish_url / retire_url" do
 
   test "publish_url builds the exact releases path" do

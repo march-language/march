@@ -637,6 +637,11 @@ mod HttpClient do
     end
   end
 
+  -- A `Host` header the caller set names the origin it was set for.
+  pfn hc_strip_host_header(headers) do
+    List.filter(headers, fn h -> match h do Header(n, _) -> string_to_lowercase(n) != "host" end)
+  end
+
   -- Headers that describe a body, dropped with it (RFC 9110 15.4).
   pfn hc_strip_body_headers(headers) do
     List.filter(headers, fn h ->
@@ -656,7 +661,8 @@ mod HttpClient do
   a relative one replaces the query too, and `//host/x` names another host.
   A `#fragment` is dropped. When the target's scheme, host or port differs
   from `req`'s, however the location was written, the credential headers
-  (`hc_is_sensitive_header_name`) are dropped.
+  (`hc_is_sensitive_header_name`) are dropped, and so is a `Host` header the
+  caller set: the new origin gets its own.
 
   A 307 or 308 keeps the method and body (RFC 9110). Any other code gives a
   body-less GET, or HEAD after a HEAD, without the headers that describe a
@@ -678,7 +684,7 @@ mod HttpClient do
       Ok(target) -> do
         let origin_headers =
           if hc_same_origin(req, target) do Http.headers(req)
-          else hc_strip_sensitive_headers(Http.headers(req)) end
+          else hc_strip_host_header(hc_strip_sensitive_headers(Http.headers(req))) end
         let keep = code == 307 || code == 308
         let next_method =
           if keep do Http.method(req)

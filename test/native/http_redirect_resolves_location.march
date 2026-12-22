@@ -4,10 +4,17 @@
 -- `/x?y=1?page=2`, and `//other/x` stayed on the first server, credentials
 -- and all.
 --
+-- Each request also carries the right `Host`: the origin it is sent to, port
+-- included (RFC 9110 7.2), or the one the caller set, as long as the origin
+-- stays the same. It used to leave the port out and send a caller's `Host` as a
+-- second one.
+--
 -- Two servers: A redirects `/a/b?page=2` to whatever the client's `X-To`
 -- header says; any other request, on A or B, is answered with the request line
--- and the credential headers it carried.
--- (specs/progress/2026-12-22-http-client-relative-redirect.md)
+-- and the credential and `Host` headers it carried (`own` for the server's own
+-- address, whose port changes each run).
+-- (specs/progress/2026-12-22-http-client-relative-redirect.md,
+-- specs/progress/2026-12-22-http-client-host-header-port.md)
 mod HttpRedirectResolvesLocation do
   needs IO
   needs IO.Console
@@ -39,6 +46,13 @@ mod HttpRedirectResolvesLocation do
     end
   end
 
+  pfn hosts(lines : List(String), own : String) : String do
+    let named = List.filter(lines, fn l -> string_starts_with(string_to_lowercase(l), "host:"))
+    string_join(List.map(named, fn l ->
+      let v = string_trim(string_slice(l, 5, string_byte_length(l) - 5))
+      if v == own do "own" else v end), ",")
+  end
+
   pfn answer(s : Socket, status : String, extra : String, body : String) : () do
     let _ = Socket.write(s, "HTTP/1.1 " ++ status ++ "\r\nContent-Length: "
       ++ int_to_string(string_byte_length(body)) ++ "\r\n" ++ extra
@@ -46,7 +60,7 @@ mod HttpRedirectResolvesLocation do
     ()
   end
 
-  pfn serve_one(name : String, s : Socket) : () do
+  pfn serve_one(name : String, own : String, s : Socket) : () do
     let lines = string_split(read_head(s, ""), "\r\n")
     let line = match lines do
       Cons(l, _) -> l
@@ -57,20 +71,21 @@ mod HttpRedirectResolvesLocation do
     else
       answer(s, "200 OK", "", name ++ " got " ++ line
         ++ " auth=" ++ Option.unwrap_or(header(lines, "authorization"), "none")
-        ++ " cookie=" ++ Option.unwrap_or(header(lines, "cookie"), "none"))
+        ++ " cookie=" ++ Option.unwrap_or(header(lines, "cookie"), "none")
+        ++ " host=" ++ hosts(lines, own))
     end
     let _ = Socket.close(s)
     ()
   end
 
   -- Serve `left` connections (or stop when none arrives for 5 s).
-  pfn serve(name : String, l, left : Int) : () do
+  pfn serve(name : String, own : String, l, left : Int) : () do
     if left <= 0 do ()
     else
       match Socket.accept_timeout(l, 5000) do
         Ok(s) ->
-          serve_one(name, s)
-          serve(name, l, left - 1)
+          serve_one(name, own, s)
+          serve(name, own, l, left - 1)
         Err(_) -> ()
       end
     end
@@ -92,11 +107,16 @@ mod HttpRedirectResolvesLocation do
 
   -- `label` is printed instead of `to`, which can hold a port of this run.
   pfn follow(a : String, label : String, to : String) : () do
+    follow_with(a, label, to, fn req -> req)
+  end
+
+  pfn follow_with(a : String, label : String, to : String, more) : () do
     let client = HttpClient.with_redirects(HttpClient.new_client(), 3)
     let req = Http.set_body(Result.unwrap(Http.get("http://" ++ a ++ "/a/b?page=2")), "")
       |> Http.set_header("X-To", to)
       |> Http.set_header("Authorization", "secret")
       |> Http.set_header("Cookie", "c=1")
+      |> more
     let got = match HttpClient.run(client, req) do
       Ok(resp) -> int_to_string(Http.response_status_code(resp)) ++ " " ++ to_string(Http.response_body(resp))
       Err(e) -> "Err " ++ to_string(e)
@@ -110,8 +130,8 @@ mod HttpRedirectResolvesLocation do
     let lb = listen()
     let a = addr(la)
     let b = addr(lb)
-    let ta = Authority.must(Task.async(fn -> serve("A", la, 16)))
-    let tb = Authority.must(Task.async(fn -> serve("B", lb, 2)))
+    let ta = Authority.must(Task.async(fn -> serve("A", a, la, 21)))
+    let tb = Authority.must(Task.async(fn -> serve("B", b, lb, 3)))
     follow(a, "/x", "/x")
     follow(a, "/x?y=1", "/x?y=1")
     follow(a, "/x#top", "/x#top")
@@ -122,6 +142,10 @@ mod HttpRedirectResolvesLocation do
     follow(a, "?page=2", "?page=2")
     follow(a, "ftp://B/x", "ftp://h/x")
     follow(a, "(empty)", "")
+    let vhost = fn req -> Http.set_header(req, "host", "v.test")
+    follow_with(a, "/x with a Host", "/x", vhost)
+    follow_with(a, "//B/x with a Host", "//" ++ b ++ "/x", vhost)
+    follow_with(a, "/x with two", "/x", fn req -> Http.set_header(vhost(req), "Host", "w.test"))
     let _ = Task.await(ta)
     let _ = Task.await(tb)
     let _ = Socket.close_listener(la)

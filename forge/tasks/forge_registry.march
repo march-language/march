@@ -93,8 +93,8 @@ end
 fn finalize(raw) do (parse_status(raw), response_body(raw)) end
 
 -- Tls.close also closes the TCP connection the TlsConn took over.
-pfn send_over(conn, method, full_path, host, headers, body) do
-  match Tls.write(conn, build_request(method, full_path, host, headers, body)) do
+pfn send_over(conn, method, full_path, host_hdr, headers, body) do
+  match Tls.write(conn, build_request(method, full_path, host_hdr, headers, body)) do
   Err(e) -> do
     Tls.close(conn)
     Err("write failed: " ++ Tls.error_to_string(e))
@@ -129,7 +129,7 @@ pfn send_tls(method, host, port, full_path, headers, body) do
         let _ = Socket.close(s)
         Err("handshake: " ++ Tls.error_to_string(e))
       end
-      Ok(conn) -> send_over(conn, method, full_path, host, headers, body)
+      Ok(conn) -> send_over(conn, method, full_path, host_value(host, port, 443), headers, body)
       end
     end
   end
@@ -155,7 +155,7 @@ pfn send_plain(method, host, port, full_path, headers, body) do
   match Authority.must(Socket.connect(host, port)) do
   Err(e) -> Err("connect " ++ host ++ ": " ++ connect_message(e))
   Ok(s) -> do
-    let result = match Socket.write(s, build_request(method, full_path, host, headers, body)) do
+    let result = match Socket.write(s, build_request(method, full_path, host_value(host, port, 80), headers, body)) do
       Err(e) -> Err("write failed: " ++ Socket.error_message(e))
       Ok(_) ->
         match read_socket(s, Nil, 16777216 + 1) do
@@ -175,6 +175,12 @@ pfn path_or_root(path, query) do
   Some(q) -> p ++ "?" ++ q
   None    -> p
   end
+end
+
+-- The Host header's value: the port only when it is not the scheme's default
+-- (RFC 9110 section 7.2).
+fn host_value(host, port, default_port) do
+  if port == default_port do host else host ++ ":" ++ int_to_string(port) end
 end
 
 fn request(method, url, headers, body) do

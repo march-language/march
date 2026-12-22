@@ -11452,6 +11452,10 @@ let http_inject_src = {|mod HttpInject do
     report("plain", http_serialize_request("GET", "example.com", "/a%20b/c%2Fd", Some("x=1&y=%2F&z=a+b"), accept, ""))
     report("body", http_serialize_request("POST", "example.com", "/api", None, accept, "hello"))
     report("emptyq", http_serialize_request("GET", "h", "/p", Some(""), Nil, ""))
+    report("port", http_serialize_request("GET", "h:8080", "/", None, accept, ""))
+    report("v6", http_serialize_request("GET", "[::1]:8080", "/", None, Nil, ""))
+    report("userhost", http_serialize_request("GET", "h:8080", "/", None, Cons(Header("X-A", "1"), Cons(Header("hOsT", "v.test"), Cons(Header("Host", "w.test"), accept))), ""))
+    report("badhost", http_serialize_request("GET", "h", "/", None, Cons(Header("Host", "v\r\nX-Evil: 1"), Nil), ""))
     report("noq", http_serialize_request("GET", "h", "/p", None, Nil, ""))
     report("path", http_serialize_request("GET", "h", "/x HTTP/1.1\r\nHost: h\r\n\r\nDELETE /admin", None, Nil, ""))
     report("space", http_serialize_request("GET", "h", "/a b", None, Nil, ""))
@@ -11491,6 +11495,14 @@ let test_http_serialize_injection_parity () =
     (* An empty query is sent as written; an absent one adds nothing. *)
     expect_line out "emptyq" "OK[GET /p? HTTP/1.1";
     expect_line out "noq" "OK[GET /p HTTP/1.1";
+    (* Exactly one Host line: the caller's first one, else the argument. *)
+    Alcotest.(check bool) "host with a port" true
+      (contains "port OK[GET / HTTP/1.1\r\nHost: h:8080\r\nAccept: text/plain\r\n\r\n]" out);
+    Alcotest.(check bool) "IPv6 host with a port" true
+      (contains "v6 OK[GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n]" out);
+    Alcotest.(check bool) "the caller's Host replaces ours" true
+      (contains "userhost OK[GET / HTTP/1.1\r\nHost: v.test\r\nX-A: 1\r\nAccept: text/plain\r\n\r\n]" out);
+    expect_line out "badhost" "ERR http request rejected: header value contains byte 0x0d at offset 1";
     expect_line out "path" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "space" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "pct" "ERR http request rejected: path has a malformed %-escape at offset 4";

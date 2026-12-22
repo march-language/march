@@ -220,7 +220,7 @@ mod HttpTransport do
 
   pfn request_on_plain(s, req) do
     let meth = Http.method_to_string(Http.method(req))
-    let req_host = Http.host(req)
+    let req_host = Http.host_header(req)
     let req_path = Http.path(req)
     let req_query = Http.query(req)
     let req_headers = Http.headers(req)
@@ -275,7 +275,7 @@ mod HttpTransport do
 
   pfn stream_request_on_plain(s, req, on_chunk) do
     let meth = Http.method_to_string(Http.method(req))
-    let req_host = Http.host(req)
+    let req_host = Http.host_header(req)
     let req_path = Http.path(req)
     let req_query = Http.query(req)
     let req_headers = Http.headers(req)
@@ -383,7 +383,7 @@ mod HttpTransport do
     -- The fetch path builds its own URL and header block, so it runs the
     -- serializer only for its field checks: the same request is refused here
     -- as on the socket path.
-    match http_serialize_request(meth, Http.host(req), Http.path(req), Http.query(req),
+    match http_serialize_request(meth, Http.host_header(req), Http.path(req), Http.query(req),
                                  Http.headers(req), Http.body(req)) do
     Err(msg) -> Err(Refused(msg))
     Ok(_) -> request_via_fetch_checked(meth, req)
@@ -416,6 +416,10 @@ mod HttpTransport do
   In js_of_ocaml builds (where `http_fetch_available()` is true) the request
   is routed through a synchronous XHR instead, which handles both http and
   https; the socket path below is skipped.
+
+  The `Host` header is the request's own if it has one (the first, when
+  there are several), else the host with a port that is not the default
+  (`Http.host_header`).
 
   Default ports are 80 / 443. The response is read with a 1 MiB limit (plain
   HTTP also uses a 30 s receive timeout). Errors: `ConnectionRefused` for a
@@ -452,7 +456,7 @@ mod HttpTransport do
       None -> 443
       end
     match http_serialize_request(
-      Http.method_to_string(Http.method(req)), host, Http.path(req), Http.query(req),
+      Http.method_to_string(Http.method(req)), Http.host_header(req), Http.path(req), Http.query(req),
       Http.headers(req), Http.body(req)) do
     Err(msg) -> Err(Refused(msg))
     Ok(raw) -> request_https_raw(host, port, raw)
@@ -533,7 +537,7 @@ mod HttpTransport do
 
     match http_serialize_request(
       Http.method_to_string(Http.method(req)),
-      req_host, Http.path(req), Http.query(req),
+      Http.host_header(req), Http.path(req), Http.query(req),
       Http.headers(req), Http.body(req)) do
     Err(msg) -> Err(Refused(msg))
     Ok(raw_request) -> request_plain_raw(req_host, req_port, raw_request)

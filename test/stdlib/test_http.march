@@ -340,6 +340,21 @@ describe "Http URL parsing" do
     assert (Http.query(req) == Some("x=1"))
   end
 
+  test "host_header names the port unless it is the scheme's default" do
+    let hh = fn url -> match Http.parse_url(url) do
+      Ok(r) -> Http.host_header(r)
+      Err(_) -> "error"
+      end
+    assert (hh("http://h.test/x") == "h.test")
+    assert (hh("http://h.test:80/x") == "h.test")
+    assert (hh("https://h.test:443/x") == "h.test")
+    assert (hh("http://h.test:8080/x") == "h.test:8080")
+    assert (hh("https://h.test:80/x") == "h.test:80")
+    assert (hh("http://h.test:443/x") == "h.test:443")
+    assert (hh("http://[::1]:8080/x") == "[::1]:8080")
+    assert (hh("https://[::1]:443/x") == "[::1]")
+  end
+
   test "parse_url keeps an IPv6 literal's brackets and colons" do
     let parts = fn url -> match Http.parse_url(url) do
       Ok(r) -> (Http.host(r), Http.port(r), Http.path(r))

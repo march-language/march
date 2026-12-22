@@ -5312,6 +5312,10 @@ static void *http_check_target(const char *field, const march_string *s) {
     return NULL;
 }
 
+static int http_is_host_header(const march_string *n) {
+    return n->len == 4 && strncasecmp(n->data, "host", 4) == 0;
+}
+
 /* Serialize an HTTP request.
  * http_serialize_request(method, host, path, query, headers, body)
  *   -> Result(String, String)
@@ -5319,7 +5323,9 @@ static void *http_check_target(const char *field, const march_string *s) {
  * None).  headers is a March List(Header), the layout
  * march_http_serialize_response reads.  Err(reason) when a field fails the
  * checks above; nothing is built in that case.  The output matches the
- * interpreter's (lib/eval/eval_builtins.ml): the user's headers in order,
+ * interpreter's (lib/eval/eval_builtins.ml): one Host line, from the user's
+ * first Host header or else [host] (two are an invalid request, RFC 9112
+ * section 3.2), then the user's other headers in order,
  * and Content-Length only for a non-empty body. */
 void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_ptr,
                                     void *query_ptr, void *headers_ptr, void *body_ptr) {
@@ -5360,6 +5366,14 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
     REQ_APPEND_MS(path);
     if (query) { REQ_APPEND_C("?"); REQ_APPEND_MS(query); }
     REQ_APPEND_C(" HTTP/1.1\r\nHost: ");
+    for (void *cur = headers_ptr; cur && *(int32_t *)((char *)cur + 8) != 0;
+         cur = *(void **)((char *)cur + 24)) {
+        void *hdr = *(void **)((char *)cur + 16);
+        if (http_is_host_header(*(march_string **)((char *)hdr + 16))) {
+            host = *(march_string **)((char *)hdr + 24);
+            break;
+        }
+    }
     REQ_APPEND_MS(host);
     REQ_APPEND_C("\r\n");
     for (void *cur = headers_ptr; cur && *(int32_t *)((char *)cur + 8) != 0;
@@ -5367,6 +5381,7 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
         void *hdr = *(void **)((char *)cur + 16);
         march_string *hn = *(march_string **)((char *)hdr + 16);
         march_string *hv = *(march_string **)((char *)hdr + 24);
+        if (http_is_host_header(hn)) continue;
         /* An outgoing request gets the same rule: a header that would
          * break its line is dropped, not sent. */
         if (!march_http_field_ok(hn->data, (size_t)hn->len, hv->data, (size_t)hv->len))

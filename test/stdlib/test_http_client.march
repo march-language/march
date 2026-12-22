@@ -342,6 +342,14 @@ describe "HttpClient redirect target" do
     assert (next_of(post, 308, "http://a.test/x") == "POST http://a.test/x [Accept] pw")
   end
 
+  test "a Host header the caller set goes only to the origin it was set for" do
+    let req = Request(Get, SchemeHttps, "a.test", None, "/", None, [Header("HOST", "v.test"), Header("Accept", "*/*")], "")
+    assert (next_of(req, 302, "/x") == "GET https://a.test/x [HOST,Accept] ")
+    assert (next_of(req, 302, "//b.test/x") == "GET https://b.test/x [Accept] ")
+    assert (next_of(req, 307, "https://a.test:8443/x") == "GET https://a.test:8443/x [Accept] ")
+    assert (next_of(req, 302, "http://a.test/x") == "GET http://a.test/x [Accept] ")
+  end
+
   test "a Location that is not an http or https URL is refused" do
     assert (next_get("ftp://a.test/x") == "redirect refused: not an http or https URL: ftp://a.test/x")
     assert (next_get("mailto:a@b") == "redirect refused: not an http or https URL: mailto:a@b")
