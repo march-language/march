@@ -106,6 +106,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march test`: a doctest from another file no longer sees the test file's helpers.** A
+  helper named like a prelude function (`pfn show`) replaced it inside the doctests of every
+  library module the test file loaded.
+
 - **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
   nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
   the native REPL's compiled mode, impls on record types (written or derived) are now found too.
