@@ -119,6 +119,91 @@ let test_every_builtin_lowered_or_listed () =
        [interpreter_only] in test/test_builtin_compiled_lowering.ml."
       (List.length unaccounted) (String.concat ", " unaccounted)
 
+let has_prefix p s =
+  String.length s >= String.length p && String.sub s 0 (String.length p) = p
+
+(* ── The two result types agree ───────────────────────────────────────────
+
+   A builtin's result type is written twice: the scheme in [builtin_bindings],
+   which decides how a March `match` on the result is compiled, and [ret_ty]
+   in the codegen table. *)
+
+(* The builtin table is over [Typecheck_types.ty], which [Typecheck]'s
+   interface keeps apart from the type [Lower_types.convert_ty] takes, so the
+   shapes builtins use are converted here. *)
+let rec tir_of (t : March_typecheck.Typecheck_types.ty) : March_tir.Tir.ty =
+  let module E = March_typecheck.Typecheck_types in
+  let module T = March_tir.Tir in
+  match t with
+  | E.TCon ("Int", []) -> T.TInt
+  | E.TCon ("Float", []) -> T.TFloat
+  | E.TCon ("Bool", []) -> T.TBool
+  | E.TCon ("String", []) -> T.TString
+  | E.TCon ("Unit", []) | E.TTuple [] -> T.TUnit
+  | E.TCon (n, args) -> T.TCon (n, List.map tir_of args)
+  | E.TTuple ts -> T.TTuple (List.map tir_of ts)
+  | E.TLin (_, t) | E.TRefine (t, _, _) -> tir_of t
+  | E.TArrow _ ->
+    let rec go acc = function
+      | E.TArrow (a, b) -> go (tir_of a :: acc) b
+      | r -> T.TFn (List.rev acc, tir_of r) in
+    go [] t
+  | _ -> T.TVar "?"
+
+let rec result_of (t : March_typecheck.Typecheck_types.ty) =
+  match t with
+  | March_typecheck.Typecheck_types.TArrow (_, b) -> result_of b
+  | t -> tir_of t
+
+let rec same_shape (a : March_tir.Tir.ty) (b : March_tir.Tir.ty) =
+  let module T = March_tir.Tir in
+  match a, b with
+  (* A raw pointer is codegen's word for a cell it does not look into. *)
+  | T.TVar _, _ | _, T.TVar _ | T.TPtr _, _ | _, T.TPtr _ -> true
+  | T.TCon (n, xs), T.TCon (m, ys) ->
+    (* `Csv.CsvRow` and `CsvRow` are one type: codegen has only bare names. *)
+    let bare s = match String.rindex_opt s '.' with
+      | Some i -> String.sub s (i + 1) (String.length s - i - 1) | None -> s in
+    String.equal (bare n) (bare m) && List.length xs = List.length ys && List.for_all2 same_shape xs ys
+  | T.TTuple xs, T.TTuple ys -> List.length xs = List.length ys && List.for_all2 same_shape xs ys
+  | T.TFn (xs, x), T.TFn (ys, y) ->
+    List.length xs = List.length ys && List.for_all2 same_shape xs ys && same_shape x y
+  | a, b -> a = b
+
+let result_type_mismatches () =
+  let module E = March_typecheck.Typecheck_types in
+  List.filter_map (fun (b : March_tir.Llvm_builtins.builtin) ->
+      let n = b.March_tir.Llvm_builtins.march_name in
+      match b.March_tir.Llvm_builtins.ret_ty,
+            List.assoc_opt n March_typecheck.Typecheck_builtins.builtin_bindings with
+      | Some codegen, Some (E.Mono t | E.Poly (_, _, t)) ->
+        let checked = result_of t in
+        if same_shape codegen checked then None
+        else Some (Printf.sprintf "%s: checked as %s, codegen says %s" n
+                     (March_tir.Pp.string_of_ty checked) (March_tir.Pp.string_of_ty codegen))
+      | _ -> None)
+    March_tir.Llvm_builtins.builtins
+
+(* Differ on purpose.  Each entry says why; anything else is a bug: until
+   2026-12-22 `tcp_recv_http_headers` was checked as Result((String, Int,
+   Bool), String) while the runtime returned Ok(String), which the codegen
+   row said truthfully.  The interpreter returned the tuple, every test of a
+   streamed response ran interpreted or stopped before the read, and compiled
+   code matched a String against a tuple pattern
+   (specs/progress/2026-12-22-http-stream-request-compiled-panics.md). *)
+let result_types_differ : (string * string) list =
+  [ ("actor_cast", "the send's Option(()) is thrown away: a cast is a Unit statement");
+    ("self", "the global `self` is an Int; codegen types the pid the call returns \
+              (runtime/march_scheduler.c, march_self)") ]
+
+let test_result_types_agree () =
+  let bad = result_type_mismatches () in
+  let known n = List.exists (fun (k, _) -> has_prefix (k ^ ":") n) result_types_differ in
+  Alcotest.(check (list string)) "result types agree" [] (List.filter (fun n -> not (known n)) bad);
+  (* A stale exception would hide the next mismatch of that name. *)
+  Alcotest.(check int) "every exception still differs"
+    (List.length result_types_differ) (List.length (List.filter known bad))
+
 let test_interpreter_only_is_not_stale () =
   let names = typechecked_builtins () in
   let stale =
@@ -194,9 +279,6 @@ let dedicated_emit_rows : string list =
 let unprefixed_own_symbol_families : string list = [ "native_"; "ring_buf_" ]
 let unprefixed_own_symbol_names : string list =
   [ "bytes_to_u8_arr"; "u8_arr_to_bytes" ]
-
-let has_prefix p s =
-  String.length s >= String.length p && String.sub s 0 (String.length p) = p
 
 (* The symbol a declare line names: `declare ptr  @foo(ptr %x)` -> "foo". *)
 let declared_symbol (d : string) : string option =
@@ -469,6 +551,8 @@ let test_declares_match_runtime_definitions () =
 let tests =
   [ Alcotest.test_case "every typechecked builtin is lowered or listed" `Quick
       test_every_builtin_lowered_or_listed;
+    Alcotest.test_case "the typechecker and codegen agree on every result type" `Quick
+      test_result_types_agree;
     Alcotest.test_case "interpreter_only list is not stale" `Quick
       test_interpreter_only_is_not_stale;
     Alcotest.test_case "interpreter_only is exactly the rejected set" `Quick
