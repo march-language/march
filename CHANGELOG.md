@@ -528,6 +528,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
+  instead of by walking a list, and a response header by name instead of by comparing the
+  whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
 - **The typechecker no longer re-solves every function's capabilities once per module.**
   The capability check for a module's imports used to compute the transitive capability
   set of every function in the program, from scratch, for each module with such an import.
