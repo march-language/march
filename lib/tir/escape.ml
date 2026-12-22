@@ -294,7 +294,9 @@ let may_retain_table (m : Tir.tir_module) : (string, bool array) Hashtbl.t =
     m.Tir.tm_fns;
   let retains_param f i =
     match Hashtbl.find_opt tbl f with
-    | Some a -> i < Array.length a && a.(i)
+    (* An index past the parameters means the call and the definition
+       disagree: nothing is known about that argument, so it is retained. *)
+    | Some a -> i >= Array.length a || a.(i)
     (* Not defined here: an extern or a runtime builtin.  Conservatively
        retaining — see the module doc's first restriction. *)
     | None -> true

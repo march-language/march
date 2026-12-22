@@ -3515,6 +3515,44 @@ let test_escape_through_retaining_callee_not_promoted () =
     "a callee that stores the pointer blocks promotion"
     false (has_stack_alloc body)
 
+let test_escape_past_arity_not_promoted () =
+  (* `outer` hands its parameter to `reader` at an index past [reader]'s
+     parameters.  Calls are saturated, so no source program does this; the
+     retention table must still not clear an argument it knows nothing about.
+     Hand-built TIR, with the saturated call as the control. *)
+  let open March_tir.Tir in
+  let big = TCon ("Big", []) in
+  let var name ty = { v_name = name; v_ty = ty; v_lin = Unr } in
+  let int n = ALit (March_ast.Ast.LitInt n) in
+  let fn name params body =
+    { fn_name = name; fn_params = params; fn_ret_ty = TInt; fn_body = body;
+      fn_kind = FnNormal } in
+  let promoted ~extra =
+    let p = var "p" big in
+    let args = if extra then [ int 0; AVar p ] else [ AVar p ] in
+    let v = var "v" big in
+    let call f args = EApp (var f (TFn ([], TInt)), args) in
+    let m =
+      { tm_name = "t"; tm_externs = []; tm_exports = []; tm_tests = []; tm_io_fns = [];
+        tm_types = [ TDVariant ("Big", [ ("Big", [ TInt; TString ]) ]) ];
+        tm_fns =
+          [ fn "reader" [ var "x" big ] (EAtom (int 0));
+            fn "outer" [ p ] (call "reader" args);
+            fn "use_it" []
+              (ELet (v, EAlloc (TCon ("Big.Big", []),
+                                [ int 1; ALit (March_ast.Ast.LitString "s") ]),
+                     call "outer" [ AVar v ])) ] } in
+    let k_table =
+      March_tir.Kind.build ~externs:[]
+        ~collision_set:(March_tir.Collision_set.compute m.tm_types) m.tm_types in
+    let m = March_tir.Escape.escape_analysis ~k_table m in
+    has_stack_alloc
+      (List.find (fun f -> f.fn_name = "use_it") m.tm_fns).fn_body in
+  Alcotest.(check bool) "control: a saturated reading call promotes" true
+    (promoted ~extra:false);
+  Alcotest.(check bool) "an argument past the callee's arity blocks promotion" false
+    (promoted ~extra:true)
+
 let test_escape_through_extern_not_promoted () =
   (* Restriction 2: a C extern's borrow entry is a DECLARATION about code this
      pass cannot read, and a stack cell's header says rc = 0. *)
@@ -6675,6 +6713,7 @@ let eval_suites =
           Alcotest.test_case "match field read promoted"     `Quick test_escape_match_field_promoted;
           Alcotest.test_case "promoted through a reading callee" `Quick test_escape_through_reading_callee_promoted;
           Alcotest.test_case "retaining callee blocks promotion" `Quick test_escape_through_retaining_callee_not_promoted;
+          Alcotest.test_case "argument past the callee's arity blocks promotion" `Quick test_escape_past_arity_not_promoted;
           Alcotest.test_case "extern callee blocks promotion"    `Quick test_escape_through_extern_not_promoted;
           Alcotest.test_case "closure through its apply fn blocked" `Quick test_escape_closure_through_call_not_promoted;
           Alcotest.test_case "decrc eliminated on promote"   `Quick test_escape_decrc_eliminated_after_promotion;
