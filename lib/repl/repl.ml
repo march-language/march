@@ -368,8 +368,9 @@ let maybe_precompile_stdlib jit_ctx ~stdlib_decls
   | None -> ()
   | Some jit ->
     let content_hash = stdlib_content_hash stdlib_decls in
-    March_jit.Repl_jit.precompile_stdlib jit
-      ~content_hash ~stdlib_decls ~type_map
+    March_typecheck.Typecheck_nominal.isolated (fun () ->
+        March_jit.Repl_jit.precompile_stdlib jit
+          ~content_hash ~stdlib_decls ~type_map)
 
 (** Wrap a REPL expression in a synthetic module for TIR lowering.
     The expression becomes the body of fn main() -> expr.
@@ -491,7 +492,7 @@ let repl_check_caps ~stdlib_decls ~(prior_mods : March_ast.Ast.decl list) ~src
       March_typecheck.Typecheck_builtins.stdlib_span_files stdlib_decls;
     Fun.protect ~finally:(fun () ->
         March_typecheck.Typecheck.stdlib_source_files := saved_files)
-      (fun () ->
+      (fun () -> March_typecheck.Typecheck_nominal.isolated @@ fun () ->
          let unchecked why =
            March_errors.Errors.warning ctx ~code:March_errors.Code.cap_unchecked
              ~span:dsp
@@ -875,7 +876,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
-    match !load_check path with
+    match March_typecheck.Typecheck_nominal.isolated (fun () -> !load_check path) with
     | Error msg -> Printf.eprintf "%s\n%!" msg
     | Ok () ->
     match parse_file path with
@@ -1797,7 +1798,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
-    match !load_check path with
+    match March_typecheck.Typecheck_nominal.isolated (fun () -> !load_check path) with
     | Error msg ->
       List.iter (fun l -> add_line Notty.A.(fg red) l) (String.split_on_char '\n' msg)
     | Ok () ->

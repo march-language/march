@@ -1041,6 +1041,30 @@ let test_repl_prompt_derive_interp () =
         Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
     ("Unknown type `Nope` in `derive`" :: derive_session_want)
 
+(* A `mod` typed at the prompt is checked again as part of a whole program (its
+   capabilities), and that check left the type identities it computed behind:
+   from then on `Config.Error` in an annotation was not the type of
+   `Config.KeyMissing`, and this function was refused. *)
+let stdlib_error_session =
+  [ "mod Zed do"; "  fn one() : Int do 1 end"; "end";
+    "fn describe(e : Config.Error) : String do";
+    "  match e do";
+    "    Config.KeyMissing(_) -> \"missing\"";
+    "    _ -> \"other\"";
+    "  end";
+    "end";
+    "describe(Config.KeyMissing(\"x\"))" ]
+
+let test_repl_stdlib_error_after_mod_jit () =
+  check_jit_session ~what:"Config.Error after a typed mod" stdlib_error_session
+    [ "= \"missing\"" ]
+
+let test_repl_stdlib_error_after_mod_interp () =
+  let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" stdlib_error_session in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  if not (contains ~needle:"= \"missing\"" out) then
+    Alcotest.failf "expected describe to answer \"missing\", got:\n%s" out
+
 (* An impl inside a `:load`ed module: the module was lowered with itself
    already in the lowering context, where its impl was registered without a
    body, so the module's own pass skipped it and `Hi$Mine.hi` was never
@@ -2799,6 +2823,10 @@ let () =
         Alcotest.test_case "a derive typed at the prompt (JIT)" `Quick test_repl_prompt_derive_jit;
         Alcotest.test_case "a derive typed at the prompt (interpreter)" `Quick
           test_repl_prompt_derive_interp;
+        Alcotest.test_case "Config.Error after a typed mod (JIT)" `Quick
+          test_repl_stdlib_error_after_mod_jit;
+        Alcotest.test_case "Config.Error after a typed mod (interpreter)" `Quick
+          test_repl_stdlib_error_after_mod_interp;
         Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
           test_repl_load_module_impl_jit;
         Alcotest.test_case "an impl a :load-ed module never calls (JIT)" `Quick

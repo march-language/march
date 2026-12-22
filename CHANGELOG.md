@@ -106,6 +106,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **REPL: a stdlib error type named in an annotation keeps working after a typed `mod`.**
+  `fn f(e : Config.Error)` matching `Config.KeyMissing` was refused with "expected `Error` but
+  got `Config.Error`" once a `mod` was typed, and in a session that rebuilt the stdlib cache.
+
 - **`derive` on an `always_linear` or `always_affine` type says why it is refused.** The error
   claimed the type was unknown; it now names the declaration and points to a written `impl`.
 
