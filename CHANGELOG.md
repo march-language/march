@@ -143,6 +143,12 @@ git log is authoritative for exact commits.
   read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
   line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
 
+- **Compiled: a `fn _ -> ...` lambda passed where a `() -> T` function is expected no longer
+  corrupts memory.** `Task.async(fn _ -> work())` calls the lambda with no argument, and the
+  lambda released its missing parameter: whatever was left in a register. Such a program could
+  abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
+  same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
+  the parameter.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.

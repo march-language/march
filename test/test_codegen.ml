@@ -23028,6 +23028,58 @@ let rc_leak_findings src fns =
       (March_tir.Tir_verify_rc.check ~stage:"tir-perceus" ~leaks:true ~k_table ~borrow_map after)
   | _ -> [ "the pipeline never reached tir-perceus" ]
 
+(* A unit lambda parameter is not a heap value, and a call [f()] of a
+   one-parameter lambda passes it
+   (specs/progress/2026-12-22-unit-lambda-param-released.md).  Before, the
+   apply fn released a register no caller had set.  Native run-time guard:
+   test/native/unit_lambda_param.march. *)
+let unit_param_src = {|mod UnitParam do
+  type Thunk = Thunk(() -> Int)
+  fn run(f : () -> Int) : Int do f() end
+  fn stored(t : Thunk) : Int do match t do Thunk(f) -> f() end end
+  fn ignores(_u : (), xs : List(())) : Int do List.length(xs) end
+  fn main() : Int do
+    let poly = fn _ -> 2
+    let known = fn (x : ()) -> 3
+    let pair = ((), "s" ++ int_to_string(1))
+    let (u, s) = pair
+    run(fn _ -> 1) + run(poly) + stored(Thunk(poly)) + run(known) + ignores(u, [u, ()])
+      + string_byte_length(s)
+  end
+end|}
+
+let test_unit_param_not_released () =
+  let m = parse_and_desugar unit_param_src in
+  let (_, type_map) = March_typecheck.Typecheck.check_module m in
+  let is_unit = function
+    | March_tir.Tir.TUnit | March_tir.Tir.TTuple [] -> true | _ -> false in
+  List.iter (fun opt ->
+      let tir = March_tir.Lower.lower_module ~type_map m in
+      let iface_methods = March_tir.Lower.get_iface_methods () in
+      let units = ref [] and findings = ref [] in
+      let snap name t =
+        findings := !findings @ List.filter (fun s -> Test_helpers.contains "argument(s)" s)
+            (List.map snd (March_tir.Tir_verify.check ~stage:name ~rc:false t));
+        if name = "tir-perceus" then
+          let open March_tir.Tir in
+          let rec go = function
+            | EIncRC (AVar v) | EDecRC (AVar v) | EAtomicIncRC (AVar v)
+            | EAtomicDecRC (AVar v) | EFree (AVar v) when is_unit v.v_ty ->
+              units := v.v_name :: !units
+            | ELet (_, a, b) | ESeq (a, b) -> go a; go b
+            | ELetRec (fns, b) -> List.iter (fun f -> go f.fn_body) fns; go b
+            | ECase (_, brs, d) -> List.iter (fun b -> go b.br_body) brs; Option.iter go d
+            | _ -> () in
+          List.iter (fun f -> go f.fn_body) t.tm_fns in
+      ignore (March_tir.Contract_pipeline.run ~iface_methods ~opt ~snap tir);
+      let at = if opt then " (opt)" else "" in
+      Alcotest.(check (list string)) ("no RC op on a unit value" ^ at) [] !units;
+      Alcotest.(check (list string)) ("every direct call is saturated" ^ at) [] !findings)
+    [ false; true ];
+  (* The indirect call in [stored] cannot see the lambda's arity. *)
+  Alcotest.(check bool) "an indirect f() passes unit" true
+    (ir_contains (emit_tco_ir unit_param_src) "ptr inttoptr (i64 1 to ptr))")
+
 (* The 2026-10-12 leak sweep (specs/progress/2026-10-12-verifier-leak-sweep.md).
    [has], [str_or], [both]: shapes the checker reported though Perceus was
    right: a discarded unit result, the nullary arm of a niche Option at a
@@ -23625,6 +23677,7 @@ let codegen_suites =
           Alcotest.test_case "rc: per-arm path (RED)" `Quick test_tir_verify_rc_case_arms_join;
           Alcotest.test_case "rc: perceus parent-released-before-field-use fixed" `Quick test_tir_verify_rc_perceus_bugs_fixed;
           Alcotest.test_case "rc: indirect $dps call borrows its destination" `Quick test_tir_verify_rc_indirect_dps_call;
+          Alcotest.test_case "rc: a unit lambda parameter is not released" `Quick test_unit_param_not_released;
           Alcotest.test_case "rc: leak sweep shapes are clean" `Quick test_tir_verify_rc_leak_sweep;
           Alcotest.test_case "rc: statement-position match releases the param" `Quick test_tir_verify_rc_seq_case_param;
           Alcotest.test_case "rc: a pattern-bound record read through fields is released" `Quick test_tir_verify_rc_pattern_record;

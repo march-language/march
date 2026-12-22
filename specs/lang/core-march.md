@@ -481,7 +481,9 @@ Values do not reduce further; a lambda becomes a closure immediately
             |x…| = |e…| = k    (x₁↦v₁,…,x_k↦v_k, ρ') ⊢ e_b ⇓ v     eval.ml:6957, 6889
             ─────────────────────────────────────────────────────
             ρ ⊢ EApp e_f [e₁…e_k] ⇓ v
-            -- arity mismatch ⇒ eval_error (eval.ml:6892)
+            -- arity mismatch ⇒ eval_error (eval.ml:6892), except k = 1 with
+               no argument written: x₁ ↦ VUnit (a `() -> T` value may be
+               `fn _ -> e`)
 
 (E-App-Prim) ρ ⊢ e_f ⇓ VBuiltin _ f   ρ ⊢ eᵢ ⇓ vᵢ                 eval.ml:6889 (VBuiltin arm)
             ─────────────────────────────────────

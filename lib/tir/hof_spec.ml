@@ -116,11 +116,12 @@ let static_closure_params (fd : Tir.fn_def) : int list =
     [Known_call] form [EApp(apply, p :: args)]. [p] is never rebound (checked by
     [static_closure_params]), so no scope tracking is needed. *)
 let rec rewrite_clone ~(orig : string) ~(clone_name : string) ~(p : string)
-    ~(apply_var : Tir.var) (e : Tir.expr) : Tir.expr =
-  let go = rewrite_clone ~orig ~clone_name ~p ~apply_var in
+    ~(apply_var : Tir.var) ~(arity : int option) (e : Tir.expr) : Tir.expr =
+  let go = rewrite_clone ~orig ~clone_name ~p ~apply_var ~arity in
   match e with
   | Tir.EApp (f, args) when f.Tir.v_name = orig -> Tir.EApp ({ f with Tir.v_name = clone_name }, args)
-  | Tir.ECallPtr (Tir.AVar v, args) when v.Tir.v_name = p -> Tir.EApp (apply_var, Tir.AVar v :: args)
+  | Tir.ECallPtr (Tir.AVar v, args) when v.Tir.v_name = p ->
+    Known_call.direct_app ~arity apply_var v args
   | Tir.ELet (v, e1, e2) -> Tir.ELet (v, go e1, go e2)
   | Tir.ESeq (e1, e2) -> Tir.ESeq (go e1, go e2)
   | Tir.ELetRec (fns, body) ->
@@ -175,7 +176,9 @@ let clone_for (st : spec_state) (g : Tir.fn_def) (i : int) (apply : string) : st
       Hashtbl.replace st.clones (g.Tir.fn_name, i, apply) name;
       let p = (List.nth g.Tir.fn_params i).Tir.v_name in
       let apply_var = { Tir.v_name = apply; v_ty = Tir.TPtr Tir.TUnit; v_lin = Tir.Unr } in
-      let body = rewrite_clone ~orig:g.Tir.fn_name ~clone_name:name ~p ~apply_var g.Tir.fn_body in
+      let arity = Option.map (fun (fd : Tir.fn_def) -> List.length fd.Tir.fn_params)
+          (Hashtbl.find_opt st.fns apply) in
+      let body = rewrite_clone ~orig:g.Tir.fn_name ~clone_name:name ~p ~apply_var ~arity g.Tir.fn_body in
       Provenance.record name ~from:g.Tir.fn_name
         ~derived:(Provenance.Hof_spec_of (g.Tir.fn_name, apply)) ~pass:"hof_spec" ();
       st.new_fns <- { g with Tir.fn_name = name; fn_body = body } :: st.new_fns;

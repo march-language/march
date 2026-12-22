@@ -149,6 +149,10 @@ native_curated=(
   ring_buf_record_leak_probe
   closure_capture_hof_loop_probe
   closure_call_arg_ownership_probe
+  # `fn _ -> e` called as a `() -> R` thunk: the apply function released its
+  # unset unit parameter
+  # (specs/progress/2026-12-22-unit-lambda-param-released.md).
+  unit_lambda_param
   # an `if` whose two sides disagree about a heap value: the release on the dead
   # side was missing entirely until 2026-09-16
   # (specs/progress/2026-09-16-if-else-drops-the-dead-side.md). It is here for

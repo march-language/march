@@ -2263,6 +2263,10 @@ let rec eval_block (env : env) (es : expr list) : value =
 and apply_inner (fn_val : value) (args : value list) : value =
   match fn_val with
   | VClosure (closure_env, params, body, defn_prefix, cap) ->
+    (* The type [() -> R] covers [fn _ -> e] as well as [fn -> e], so a
+       well-typed [f()] can reach a one-parameter closure.  Its parameter is
+       unit, as in compiled code ([Llvm_emit_call.unit_arg]). *)
+    let args = match params, args with [ _ ], [] -> [ VUnit ] | _ -> args in
     if List.length params <> List.length args then
       eval_error "arity mismatch: expected %d args, got %d"
         (List.length params) (List.length args);

@@ -1,0 +1,71 @@
+-- `fn _ -> e` is a `() -> R` thunk, and a call `f()` writes no argument. The
+-- lambda's parameter used to be released as if it were a heap value, so the
+-- compiled call released whatever its argument register held: the first line
+-- below aborted with "RC underflow" on every run
+-- (specs/progress/2026-12-22-unit-lambda-param-released.md).
+mod Main do
+  needs IO.Console, IO.Spawn
+
+  type Thunk = Thunk(() -> Int)
+  type Held = { mark : (), name : String }
+
+  actor Bell do
+    state { rings : Int, last : List(()) }
+    init { rings: 0, last: [] }
+
+    on Ring(u : ()) do
+      { rings: state.rings + 1, last: Cons(u, state.last) }
+    end
+    on Rings(ref : Reply(Int)) do
+      Actor.reply(ref, state.rings + List.length(state.last))
+      state
+    end
+  end
+
+  pfn typed(f : () -> Int) : Int do f() end
+  pfn generic(f) do f() end
+  pfn seven(_x) do 7 end
+  pfn thunk_of(s : String) do fn _ -> string_length(s) end
+  pfn stored(t : Thunk) : Int do match t do Thunk(f) -> f() end end
+
+  -- A live heap value sits in the argument registers around each call.
+  pfn around(s : String, xs : List(String), f : () -> Int) : String do
+    let a = f()
+    let b = f()
+    "${s} ${a + b} ${List.length(xs)}"
+  end
+
+  pfn repeat(n : Int, t : Thunk, acc : Int) : Int do
+    if n == 0 do acc else
+      let s = int_to_string(n)
+      let v = stored(t)
+      repeat(n - 1, t, acc + v + string_length(s))
+    end
+  end
+
+  fn main() do
+    -- a parameter typed `()`, and one left polymorphic by the `let`
+    println(show(Task.await(Authority.must(Task.async(fn _ -> 41 + 1)))))
+    let poly = fn _ -> 2
+    println(show(Task.await(Authority.must(Task.async(poly)))))
+    println("${typed(fn _ -> 1)} ${typed(poly)} ${generic(seven)} ${generic(thunk_of("four"))}")
+    println(show(stored(Thunk(poly))))
+    let s = "s" ++ int_to_string(1)
+    println(around(s, [s, s ++ "x"], poly))
+    println(show(repeat(1000, Thunk(poly), 0)))
+    -- the parameter is used: it is unit, not a register's contents
+    println("${show(generic(fn x -> x))} ${show(generic(fn x -> [x, x]))}")
+    -- unit held in a tuple, a record, a list and an actor message
+    let (u, n) = ((), s)
+    let h = { mark: u, name: n ++ "!" }
+    println("${h.name} ${show(h.mark)} ${show([(), u])}")
+    let bell = spawn(Bell)
+    let _ = send(bell, Ring(()))
+    let _ = send(bell, Ring(u))
+    match Actor.call(bell, Rings, 5000) do
+      Ok(c) -> println("rings ${c}")
+      Err(_) -> println("no answer")
+    end
+    println("done ${s}")
+  end
+end

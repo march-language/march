@@ -641,6 +641,7 @@ let niche_repr_of_concrete (t : table) (name0 : string) : repr option =
       TVar _             ★ true       false
       TFn _              ★ true       false
       TTuple _           ★ true       false
+      TTuple [] (unit)     false      false
       TRecord _            true       true
       TInt TFloat
       TBool TUnit          false      false
@@ -795,6 +796,11 @@ let needs_rc_of (t : table) : Tir.ty -> bool = fun ty ->
                              (Gate.cast RC-underflow UAF — module doc) *)
   | Tir.TFn _ -> true     (* defunctionalized closure struct (Map.fold crash —
                              module doc) *)
+  | Tir.TTuple [] -> false
+    (* The empty tuple is unit (the typechecker's [t_unit]): the immediate 0,
+       no cell.  Counted as an aggregate it was released, and a unit parameter
+       may have been left unset by the caller ([f()] writes no argument; see
+       [Llvm_emit_call.unit_arg]). *)
   | Tir.TTuple _ | Tir.TRecord _ -> true
     (* Aggregates own their fields and are DEEP-dropped at death, exactly like
        variants (see the module doc's TTuple/TRecord section).  Was false, which
