@@ -1,0 +1,49 @@
+-- An impl inside a module calling a fn of a module nested beside it, or of a
+-- module around it.  The impl's body was lowered with only its own module's
+-- bare names in scope: `Color.to_string(c)` below named no fn, was taken for
+-- the generic `to_string`, and that called the impl's `show` again, forever.
+-- `Actor.CallFailure`'s own `impl Show` is written this way in the stdlib.
+-- (specs/progress/2026-12-20-compiled-show-nested-to-string-loops.md)
+mod ImplCallsNestedModuleFn do
+  needs IO.Console
+
+  mod Paint do
+    type Color = Red | Mixed(String)
+
+    pfn tag(s : String) : String do "<" ++ s ++ ">" end
+
+    mod Color do
+      fn to_string(c : Color) : String do
+        match c do
+          Red -> "red"
+          Mixed(s) -> "mixed: " ++ s
+        end
+      end
+    end
+
+    impl Show(Color) do
+      fn show(c : Color) : String do Color.to_string(c) end
+    end
+
+    mod Inner do
+      type Shade = Shade(Int)
+
+      impl Show(Shade) do
+        -- `tag` and `Color` belong to the enclosing module.
+        fn show(s : Shade) : String do
+          match s do
+            Shade(n) -> tag(Color.to_string(Mixed(int_to_string(n))))
+          end
+        end
+      end
+    end
+  end
+
+  fn main() needs IO.Console do
+    println(to_string(Paint.Mixed("teal")))
+    println("${Paint.Red}")
+    println(to_string(Paint.Inner.Shade(3)))
+    println(to_string(Actor.Abandoned("busy")))
+    println(to_string(Some(Actor.CallTimeout)))
+  end
+end

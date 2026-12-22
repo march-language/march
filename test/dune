@@ -19627,3 +19627,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff imports/later_import_wins.expected js_later_import_wins.out)))
+
+;; ── Regression: an impl calling a nested or enclosing module's fn ──
+; `CallFailure.to_string(e)` in `mod Actor`'s `impl Show(CallFailure)` was
+; lowered as the generic `to_string` and looped; compiled, interpreted and
+; JS must print the same.
+; specs/progress/2026-12-20-compiled-show-nested-to-string-loops.md
+(rule
+ (targets native_impl_calls_nested_module_fn native_impl_calls_nested_module_fn.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/impl_calls_nested_module_fn.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_impl_calls_nested_module_fn
+        native/impl_calls_nested_module_fn.march)
+   (with-stdout-to native_impl_calls_nested_module_fn.out
+    (system "./native_impl_calls_nested_module_fn")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected native_impl_calls_nested_module_fn.out)))
+
+(rule
+ (targets interp_impl_calls_nested_module_fn.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/impl_calls_nested_module_fn.march))
+ (action
+  (with-stdout-to interp_impl_calls_nested_module_fn.out
+   (run %{exe:../bin/main.exe} native/impl_calls_nested_module_fn.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected interp_impl_calls_nested_module_fn.out)))
+
+(rule
+ (targets js_impl_calls_nested_module_fn.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/impl_calls_nested_module_fn.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_impl_calls_nested_module_fn.mjs native/impl_calls_nested_module_fn.march)))
+
+(rule
+ (targets js_impl_calls_nested_module_fn.out)
+ (deps js_impl_calls_nested_module_fn.mjs march_runtime.mjs)
+ (action (with-stdout-to js_impl_calls_nested_module_fn.out
+          (run node js_impl_calls_nested_module_fn.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/impl_calls_nested_module_fn.expected js_impl_calls_nested_module_fn.out)))

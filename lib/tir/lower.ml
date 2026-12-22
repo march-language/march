@@ -855,24 +855,25 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      imported modules (which are wrapped in DMod by resolve_imports) are
      also registered. *)
   let rec collect_iface_impls ~lower_bodies ?(lower_generic = false) ?(in_stdlib = false)
-      ~(level : Lower_imports.level) decls =
+      ?(enclosing = []) ~(level : Lower_imports.level) decls =
     let env = level.env and mod_prefix = level.prefix in
-    (* Collect direct function/let names at this module level so that
-       rename_tir_vars can qualify references inside impl method bodies.
+    (* Collect the function/let names in scope at this module level so that
+       rename_scoped_vars can qualify references inside impl method bodies.
        For example, inside `mod BigInt do impl Eq(BigInt) do fn eq(a,b) do
        bigint_eq_impl(a,b) end end end`, the impl method body calls
        `bigint_eq_impl` (unqualified), but Pass 2 emits the function as
-       `BigInt.bigint_eq_impl`.  Applying rename_tir_vars here fixes the
+       `BigInt.bigint_eq_impl`.  Renaming here fixes the
        mismatch so mono can find the callee in fn_table. *)
-    let direct_fn_names =
-      if (lower_bodies || lower_generic) && mod_prefix <> "" then
-        List.filter_map (function
-          | Ast.DFn (def, _)     -> Some def.fn_name.txt
-          | Ast.DLet (_, b, _) ->
-            (match b.bind_pat with Ast.PatVar n -> Some n.txt | _ -> None)
-          | _ -> None) decls
-      else []
-    in
+    (* As in Pass 2 ([Lower_decls.rename_scoped_vars]): the submodules' fns by
+       relative name, and every enclosing module's level.  Without them
+       `CallFailure.to_string(e)` in `mod Actor`'s `impl Show(CallFailure)`
+       named no fn, mono took it for the generic `to_string`, and that calls
+       the impl's `show` again, forever.
+       specs/progress/2026-12-20-compiled-show-nested-to-string-loops.md *)
+    let scopes =
+      if mod_prefix = "" then []
+      else (mod_prefix, Lower_decls.direct_def_names decls
+                        @ Lower_decls.nested_qualified_fn_names decls) :: enclosing in
     List.iter (fun d ->
         match d with
         | Ast.DInterface (idef, _) ->
@@ -931,7 +932,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
              list of a hand-written-Eq type compared structurally under --jit
              (specs/progress/2026-12-18-jit-eq-dispatch-structural-for-containers.md).
              Its calls to module-local helpers are qualified by
-             [direct_fn_names]/[rename_tir_vars] below and bind to the
+             [scopes]/[rename_scoped_vars] below and bind to the
              prelude's compiled copies; a generic helper would have no
              specialisation there, and none of these impls calls one. *)
           let is_generic_impl =
@@ -1015,9 +1016,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                      module-local functions (e.g. bigint_eq_impl → BigInt.bigint_eq_impl)
                      so that mono can find them in fn_table (which uses the
                      prefixed names from lower_stdlib_mod_decls). *)
-                  let fn = if mod_prefix <> "" && direct_fn_names <> [] then
-                    Lower_decls.rename_tir_vars mod_prefix direct_fn_names fn
-                  else fn in
+                  let fn = Lower_decls.rename_scoped_vars scopes fn in
                   let fn = if iface_self_call_names <> [] then
                     Lower_decls.rename_tir_vars (idef.impl_iface.txt ^ ".")
                       iface_self_call_names fn
@@ -1080,11 +1079,12 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           let level = Lower_imports.nested_level ~global:false env
               ~prefix:(mod_prefix ^ sub_name.txt ^ ".") ~own in
           Lower_state.with_current_module_fns own (fun () ->
+          Lower_state.with_enclosing_module_fns (Lower_decls.scoped_names scopes) (fun () ->
           Lower_state.hiding_builtin_shadows own (fun () ->
-               collect_iface_impls ~lower_bodies ~lower_generic
+               collect_iface_impls ~lower_bodies ~lower_generic ~enclosing:scopes
                  ~in_stdlib:(in_stdlib
                              || March_typecheck.Typecheck_builtins.span_is_stdlib sub_name.span)
-                 ~level inner_decls))
+                 ~level inner_decls)))
         | Ast.DUse (ud, sp) when lower_bodies || lower_generic ->
           Lower_imports.bind_use (Lazy.force import_index) level ud sp
         | Ast.DAlias (ad, _) when lower_bodies || lower_generic ->

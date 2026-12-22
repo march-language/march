@@ -107,6 +107,10 @@ git log is authoritative for exact commits.
   everywhere. A bare imported name inside an `impl` method no longer fails to compile, and a
   function or `let` typed at the REPL replaces an imported name.
 
+- An `impl` inside a module can call a function of a module nested beside it, or of the module
+  around it, in compiled code. `impl Show(T)` calling `T.to_string(x)` looped forever, and a call
+  to the enclosing module's function did not compile.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
