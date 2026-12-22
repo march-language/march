@@ -106,6 +106,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`derive` on an `always_linear` or `always_affine` type says why it is refused.** The error
+  claimed the type was unknown; it now names the declaration and points to a written `impl`.
+
 - **Editor grammar (tree-sitter): `not p(x)` parses as an operator**, as the compiler reads
   it. It was a syntax error after `if`, and two statements at the start of a block.
 
