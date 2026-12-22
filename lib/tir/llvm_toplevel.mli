@@ -179,9 +179,13 @@ val atom_table_scans : jit:bool -> (string, string) Hashtbl.t -> bool
 val atom_table_scan_hit : jit:bool -> Llvm_ctx.ctx -> bool
 
 (** The atom table's IR for the given names, to which it adds the runtime's
-    own atoms ([:ok], [:error]). *)
+    own atoms ([:ok], [:error]).  [wasm32]: a nullary atom is also looked up
+    by its 32-bit word ([Llvm_ctx.atom_word]). *)
 val atom_table_ir :
-  jit:bool -> shape_meta:bool -> (int64, string) Hashtbl.t -> string
+  jit:bool -> shape_meta:bool -> wasm32:bool -> (int64, string) Hashtbl.t -> string
+
+(** wasm32: fails if two of the atoms share a 32-bit word. *)
+val check_wasm32_atoms : (int64, string) Hashtbl.t -> unit
 
 (** The function table's globals and end marker for the functions the given
     IR text defines; the second argument maps an LLVM name back to its TIR

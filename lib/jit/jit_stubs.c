@@ -4,6 +4,7 @@
 #include <caml/alloc.h>
 #include <caml/fail.h>
 #include <dlfcn.h>
+#include <stdlib.h>
 
 /* dlopen(path, RTLD_NOW | RTLD_GLOBAL) -> handle (nativeint)
    RTLD_NOW resolves all symbols at load time — required because JIT closure
@@ -135,6 +136,28 @@ CAMLprim value march_read_march_string(value v_ptr) {
     memcpy(&len, base + 16, 8);
     result = caml_alloc_string((mlsize_t)len);
     memcpy(Bytes_val(result), base + 24, (size_t)len);
+    CAMLreturn(result);
+}
+
+/* Render an Atom word through the runtime's march_atom_value_cstr (passed as
+   [v_fptr], dlsym'd from the runtime .so). */
+CAMLprim value march_call_atom_value(value v_fptr, value v_atom) {
+    CAMLparam2(v_fptr, v_atom);
+    CAMLlocal1(result);
+    int64_t (*fn)(void *, char *, int64_t) =
+        (int64_t (*)(void *, char *, int64_t))Nativeint_val(v_fptr);
+    void *atom = (void *)Nativeint_val(v_atom);
+    char small[256];
+    int64_t n = fn(atom, small, (int64_t)sizeof small);
+    if (n < (int64_t)sizeof small) {
+        result = caml_alloc_initialized_string((mlsize_t)n, small);
+        CAMLreturn(result);
+    }
+    char *big = malloc((size_t)n + 1);
+    if (!big) caml_raise_out_of_memory();
+    fn(atom, big, n + 1);
+    result = caml_alloc_initialized_string((mlsize_t)n, big);
+    free(big);
     CAMLreturn(result);
 }
 

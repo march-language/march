@@ -484,7 +484,7 @@ elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `
 Equal values hash equal: `0.0` and `-0.0` hash the same. A container, and a record with `derive Hash`,
 combines its parts' hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the
 result stays below 2^53 and `--target js` computes it too. A payload atom (`:foo(1)`) hashes as the string of
-its printed form (`"foo(1)"`). The interpreter and a compiled program give the same `hash`
+its printed form (`"foo(1)"`), less the sign of a zero, so `:x(0.0)` and `:x(-0.0)` agree. The interpreter and a compiled program give the same `hash`
 value for the same value. On `--target js` a
 hash above 2^53 is folded, so a value stored or sent between engines can differ.
 

@@ -44,7 +44,8 @@
 
     A niche-shaped type whose payload is a TYPE VARIABLE is not described: its
     encoding depends on the instance ([Option(Float)] is boxed,
-    [Option(String)] is a niche), and the type name alone does not say which.
+    [Option(String)] is a niche), and the type name alone does not say which
+    (only its null is described: [nullary_niche_id]).
     A niche-shaped type whose payload is not niche-safe is a plain boxed cell
     ([Kind.niche_repr_of_concrete] answers [None], which is the predicate the
     allocator and [Llvm_case] both key on), so it is described as ['V'].
@@ -102,6 +103,17 @@ let next_local_id ctx : int =
     declaration's own row, which is the pre-instance output. *)
 let max_instances = 512
 
+(** [ty] with every type variable spelled the same, so two instances that
+    differ only in a variable's name share one row set. *)
+let rec anon_tvars : Tir.ty -> Tir.ty = function
+  | Tir.TVar _ -> Tir.TVar "_"
+  | Tir.TCon (n, ts) -> Tir.TCon (n, List.map anon_tvars ts)
+  | Tir.TTuple ts -> Tir.TTuple (List.map anon_tvars ts)
+  | Tir.TRecord fs -> Tir.TRecord (List.map (fun (n, t) -> (n, anon_tvars t)) fs)
+  | Tir.TFn (ps, r) -> Tir.TFn (List.map anon_tvars ps, anon_tvars r)
+  | Tir.TPtr t -> Tir.TPtr (anon_tvars t)
+  | (Tir.TInt | Tir.TFloat | Tir.TBool | Tir.TString | Tir.TUnit) as t -> t
+
 let rec ty_is_ground : Tir.ty -> bool = function
   | Tir.TVar _ -> false
   | Tir.TCon (_, ts) | Tir.TTuple ts -> List.for_all ty_is_ground ts
@@ -109,6 +121,27 @@ let rec ty_is_ground : Tir.ty -> bool = function
   | Tir.TFn (ps, r) -> List.for_all ty_is_ground ps && ty_is_ground r
   | Tir.TPtr t -> ty_is_ground t
   | Tir.TInt | Tir.TFloat | Tir.TBool | Tir.TString | Tir.TUnit -> true
+
+(** Does [ty] mention an Option-shaped type of unknown argument, whose null
+    only a row of its own can name ([nullary_niche_id])? *)
+let rec mentions_open_niche ctx (ty : Tir.ty) : bool =
+  let any = List.exists (mentions_open_niche ctx) in
+  match ty with
+  | Tir.TCon (n, ts) ->
+    (List.exists (function Tir.TVar _ -> true | _ -> false) ts
+     && Kind.is_niche_shaped ctx.Llvm_ctx.k_table n)
+    || any ts
+  | Tir.TTuple ts -> any ts
+  | Tir.TRecord fs -> any (List.map snd fs)
+  | _ -> false
+
+(** Is an instance row worth having for these arguments?  Ground ones always.
+    One that contains a type variable leaves a slot generic, as the
+    declaration's own row already has it, unless it says the slot holds an
+    unknown Option (`List(Option(a))`, the type of `[None]`). *)
+let args_inform ctx (args : Tir.ty list) : bool =
+  args <> []
+  && (List.for_all ty_is_ground args || List.exists (mentions_open_niche ctx) args)
 
 let find_variant_decl ctx (name : string) =
   List.find_map (function
@@ -188,7 +221,7 @@ and erased_token ctx (ty : Tir.ty) : string =
 (** The local id for a value of static type [ty], or [None] when the table
     does not describe it.
 
-    A generic type applied to GROUND arguments gets an instance entry of its
+    A generic type applied to arguments ([args_inform]) gets an instance entry of its
     own, its rows written with the arguments substituted.  The declaration's
     row can only say 'p' for a type-variable slot, and the generic renderer
     has nothing to go on for a value with no cell (a newtype's payload, a
@@ -200,11 +233,11 @@ and erased_token ctx (ty : Tir.ty) : string =
 and id_for_ty ctx (ty : Tir.ty) : int option =
   assign_ids ctx;
   match ty with
-  | Tir.TCon (name, (_ :: _ as args)) when List.for_all ty_is_ground args ->
-    (match instance_id ctx name args with
+  | Tir.TCon (name, args) when args_inform ctx args ->
+    (match instance_id ctx name (List.map anon_tvars args) with
      | Some _ as r -> r
-     | None -> Hashtbl.find_opt ctx.Llvm_ctx.ctor_desc_ids name)
-  | Tir.TCon (name, _) -> Hashtbl.find_opt ctx.Llvm_ctx.ctor_desc_ids name
+     | None -> base_id ctx name)
+  | Tir.TCon (name, _) -> base_id ctx name
   | Tir.TRecord fs ->
     (match declared_record_id ctx fs with
      | Some _ as r -> r
@@ -348,6 +381,40 @@ and tuple_instance_id ctx (ts : Tir.ty list) : int option =
     Printf.bprintf buf "C\t0\t\t%s\n" (String.concat "," toks);
     Buffer.add_buffer ctx.Llvm_ctx.ctor_desc_inst_rows buf;
     Some id
+
+(* The declaration's own row set. *)
+and base_id ctx (name : string) : int option =
+  match Hashtbl.find_opt ctx.Llvm_ctx.ctor_desc_ids name with
+  | Some _ as r -> r
+  | None -> nullary_niche_id ctx name
+
+(* An Option-shaped type whose argument is unknown here: a `None` nothing
+   ever typed (`:n(None)`), or a field declared `Option(a)`.  Whether a
+   non-null word is a payload or a boxed cell depends on the argument
+   ([desc_kind] answers [None] for that reason), but null is always the
+   nullary constructor, which the generic renderer could only print as `nil`.
+   So the row set names that one constructor, and the runtime reads any other
+   word as a generic slot. *)
+and nullary_niche_id ctx (name : string) : int option =
+  let tbl = ctx.Llvm_ctx.k_table in
+  if not (Kind.is_niche_shaped tbl name) then None
+  else
+    let key = name ^ "?" in
+    match Hashtbl.find_opt ctx.Llvm_ctx.ctor_desc_insts key with
+    | Some id -> Some id
+    | None when Hashtbl.length ctx.Llvm_ctx.ctor_desc_insts >= max_instances -> None
+    | None ->
+      match find_variant_decl ctx name with
+      | None -> None
+      | Some ctors ->
+        let id = next_local_id ctx in
+        Hashtbl.replace ctx.Llvm_ctx.ctor_desc_insts key id;
+        let buf = Buffer.create 64 in
+        Printf.bprintf buf "T\t%d\tX*\t%s\n" id name;
+        add_ctor_rows ctx buf name
+          (List.filter (fun (_, fields) -> fields = []) ctors) (field_token ctx);
+        Buffer.add_buffer ctx.Llvm_ctx.ctor_desc_inst_rows buf;
+        Some id
 
 and instance_id ctx (name : string) (args : Tir.ty list) : int option =
   let key = Tir.show_ty (Tir.TCon (name, args)) in

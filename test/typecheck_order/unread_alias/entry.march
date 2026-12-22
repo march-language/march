@@ -1,0 +1,6 @@
+mod Entry do
+  fn main() do
+    let _ = Aaa.go()
+    ()
+  end
+end

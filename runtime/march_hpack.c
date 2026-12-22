@@ -312,7 +312,7 @@ static int read_string(march_hpack_decoder_t *d, const uint8_t **pp, const uint8
 int march_hpack_decode(march_hpack_decoder_t *d, const uint8_t *in, size_t len,
                        size_t max_list_size, size_t max_fields,
                        march_hpack_emit_fn emit, void *ud) {
-    const uint8_t *p = in, *end = in + len;
+    const uint8_t *p = in, *end = len ? in + len : in;   /* an empty block may be NULL */
     int seen_field = 0, over = 0;
     size_t list_size = 0, fields = 0;
     /* Copy of an indexed name for a literal that is about to be inserted:

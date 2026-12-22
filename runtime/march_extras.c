@@ -4231,7 +4231,11 @@ int32_t march_ctor_table_ensure(const char *desc, int32_t *cache) {
     if (ctor_type_count + ntypes > ctor_type_cap) {
         int32_t want = ctor_type_cap ? ctor_type_cap : 32;
         while (want < ctor_type_count + ntypes) want *= 2;
-        ctor_types = realloc(ctor_types, (size_t)want * sizeof(*ctor_types));
+        /* The old array is leaked, not freed: renders and march_atom_eq read
+         * it without the mutex, possibly on another scheduler thread. */
+        march_ctor_type *grown = malloc((size_t)want * sizeof(*ctor_types));
+        if (base > 0) memcpy(grown, ctor_types, (size_t)base * sizeof(*ctor_types));
+        ctor_types = grown;
         ctor_type_cap = want;
     }
     memset(ctor_types + base, 0, (size_t)ntypes * sizeof(*ctor_types));
@@ -4452,6 +4456,38 @@ static void ctor_render_field(ctor_buf *b, int64_t raw, march_ctor_field f, int 
     }
 }
 
+/* The descriptor row of a payload-atom cell whose slots are [f], or NULL when
+ * no field is MARCH_ATOM_FIELD_DESC.  Its table index is the slot after the
+ * payload (march_runtime.h, MARCH_ATOM_TAG). */
+static const march_ctor_row *atom_cell_desc_row(const int64_t *f) {
+    int64_t n = f[1] & 0xFF;
+    for (int64_t i = 0; i < n && i < 14; i++) {
+        if (march_atom_field_kind(f[1], i) != MARCH_ATOM_FIELD_DESC) continue;
+        int64_t idx = f[2 + n];
+        if (idx > 0 && idx <= ctor_type_count && ctor_types[idx - 1].nrows == 1
+            && ctor_types[idx - 1].rows[0].nfields == n)
+            return &ctor_types[idx - 1].rows[0];
+        break;
+    }
+    return NULL;
+}
+
+/* The field token payload field [i] is read by; kind 0 is the generic slot. */
+static march_ctor_field atom_cell_field(const int64_t *f, int64_t i,
+                                        const march_ctor_row *desc) {
+    march_ctor_field fld = { 0, 0 };
+    switch (march_atom_field_kind(f[1], i)) {
+        case MARCH_ATOM_FIELD_INT:  fld.kind = 'I'; break;
+        case MARCH_ATOM_FIELD_BOOL: fld.kind = 'B'; break;
+        case MARCH_ATOM_FIELD_ATOM: fld.kind = 'a'; break;   /* stored raw */
+        case MARCH_ATOM_FIELD_UNIT: fld.kind = 'u'; break;
+        case MARCH_ATOM_FIELD_STR:  fld.kind = 's'; break;
+        case MARCH_ATOM_FIELD_DESC: if (desc) fld = desc->fields[i]; break;
+        default: break;
+    }
+    return fld;
+}
+
 /* Render an Atom value the way the interpreter prints it: ":name" for a
  * nullary atom, "name(p1, p2)" (no colon, payload in repr form) for a payload
  * atom.  Names come from the registered per-module tables
@@ -4479,33 +4515,13 @@ static void atom_render(ctor_buf *b, int64_t a, int depth) {
     }
     cb_putc(b, '(');
     int64_t n = f[1] & 0xFF;
-    /* The descriptor row, if a field is MARCH_ATOM_FIELD_DESC: its index is
-     * the slot after the payload (march_runtime.h, MARCH_ATOM_TAG). */
-    const march_ctor_row *desc = NULL;
-    for (int64_t i = 0; i < n && i < 14; i++) {
-        if (march_atom_field_kind(f[1], i) != MARCH_ATOM_FIELD_DESC) continue;
-        int64_t idx = f[2 + n];
-        if (idx > 0 && idx <= ctor_type_count && ctor_types[idx - 1].nrows == 1
-            && ctor_types[idx - 1].rows[0].nfields == n)
-            desc = &ctor_types[idx - 1].rows[0];
-        break;
-    }
+    const march_ctor_row *desc = atom_cell_desc_row(f);
     for (int64_t i = 0; i < n; i++) {
         if (i > 0) cb_putz(b, ", ");
         int64_t raw = f[2 + i];
-        march_ctor_field fld = { 0, 0 };
-        switch (march_atom_field_kind(f[1], i)) {
-            case MARCH_ATOM_FIELD_INT:  fld.kind = 'I'; break;
-            case MARCH_ATOM_FIELD_BOOL: fld.kind = 'B'; break;
-            case MARCH_ATOM_FIELD_ATOM:
-                atom_render(b, raw, depth + 1);   /* an Atom is stored raw */
-                continue;
-            case MARCH_ATOM_FIELD_DESC:
-                if (desc) fld = desc->fields[i];
-                break;
-            default: break;
-        }
-        ctor_render_field(b, raw, fld, depth + 1, 1);
+        march_ctor_field fld = atom_cell_field(f, i, desc);
+        if (fld.kind == 'a') atom_render(b, raw, depth + 1);
+        else ctor_render_field(b, raw, fld, depth + 1, 1);
     }
     cb_putc(b, ')');
 }
@@ -4516,7 +4532,9 @@ static void atom_render(ctor_buf *b, int64_t a, int depth) {
  * (Llvm_ctx.atom_hash), run through march_hash_int; the interpreter
  * (hash_value, lib/eval/eval_builtins.ml) and march_runtime.mjs compute the
  * same from the name.  A payload atom (an even cell) hashes its rendering
- * with the string hash, the rendering freed here. */
+ * with the string hash, the rendering freed here.  The hash skips the '-' of
+ * a float zero ("-0." with no digit after it): 0.0 == -0.0, so `:x(0.0)` and
+ * `:x(-0.0)` are equal atoms whose renderings differ. */
 int64_t march_hash_atom(void *a) {
     int64_t v = (int64_t)(intptr_t)a;
     if (!march_atom_is_cell(v)) return march_hash_int(v);
@@ -4524,6 +4542,9 @@ int64_t march_hash_atom(void *a) {
     atom_render(&b, v, 0);
     uint64_t h = UINT64_C(14695981039346656037);
     for (size_t i = 0; i < b.len; i++) {
+        if (b.p[i] == '-' && i + 2 < b.len && b.p[i + 1] == '0' && b.p[i + 2] == '.'
+            && !(i + 3 < b.len && b.p[i + 3] >= '0' && b.p[i + 3] <= '9'))
+            continue;
         h ^= (uint8_t)b.p[i];
         h *= UINT64_C(1099511628211);
     }
@@ -4537,6 +4558,22 @@ void *march_atom_value_to_string(void *a) {
     void *s = march_string_lit(b.p ? b.p : "", (int64_t)b.len);
     free(b.p);
     return s;
+}
+
+/* march_atom_value_to_string for the REPL JIT's value printer (pp_atom,
+ * lib/jit/repl_jit.ml), which dlsym's it: a C string, so the caller never
+ * decodes a March String.  Writes at most [cap] - 1 bytes and a NUL into
+ * [buf] and returns the full length, so a short buffer is retried. */
+int64_t march_atom_value_cstr(void *a, char *buf, int64_t cap) {
+    ctor_buf b = { NULL, 0, 0 };
+    atom_render(&b, (int64_t)(intptr_t)a, 0);
+    if (buf && cap > 0) {
+        size_t n = b.len < (size_t)cap ? b.len : (size_t)cap - 1;
+        if (n > 0) memcpy(buf, b.p, n);
+        buf[n] = '\0';
+    }
+    free(b.p);
+    return (int64_t)b.len;
 }
 
 static int64_t ctor_slot(void *v, int32_t i) {
@@ -4604,6 +4641,13 @@ static void ctor_render_wrapper(ctor_buf *b, void *v, march_ctor_type *t, int de
         march_ctor_row *r = &t->rows[i];
         if (t->kind == 'N' ? r->nfields == 1 : (r->nfields == 0) == (raw == 0))
             row = r;
+    }
+    if (!row && t->kind == 'X') {
+        /* The type's argument is unknown, so its rows name only the null
+         * constructor (Llvm_ctor_desc.nullary_niche_id): any other word is a
+         * generic slot. */
+        ctor_render_field(b, raw, (march_ctor_field){ 'p', 0 }, depth, 1);
+        return;
     }
     if (!row) { ctor_put_generic(b, v, 1, 1); return; }
     cb_putz(b, row->name);
@@ -4709,6 +4753,217 @@ static void ctor_render(ctor_buf *b, void *v, int32_t type_id, int depth, int re
         ctor_render_field(b, ctor_slot(v, i), row->fields[i], depth + 1, repr);
     }
     cb_putc(b, ')');
+}
+
+/* ── Payload-atom equality ──────────────────────────────────────────────
+ *
+ * `==` on two payload atoms.  Both are typed only as Atom, so the compiler
+ * cannot pick a comparison: each payload field is read through its own cell's
+ * descriptor, exactly as atom_render reads it, and the two readings are
+ * compared by structure.  The two cells may describe a field differently
+ * (`:n(None)` built where the element type was unknown, or a field of another
+ * type altogether), so a field is first turned into an [eq_view], what the
+ * slot holds rather than how it is stored.
+ *
+ * Agrees with march_hash_atom: two values this calls equal render the same,
+ * but for the sign of a float zero, which that hash skips. */
+typedef enum {
+    EV_INT, EV_BOOL, EV_UNIT, EV_FLOAT, EV_STR, EV_ATOM,
+    EV_IMM,       /* a tagged immediate in an erased slot: Int, Bool or Atom */
+    EV_NODE,      /* a constructor, record or tuple the table describes */
+    EV_OPAQUE     /* anything else: null, a closure, a SIMD box, ... */
+} eq_view_class;
+
+typedef struct {
+    eq_view_class cls;
+    int64_t raw;                 /* the slot's 8 bytes */
+    int64_t n;                   /* EV_INT / EV_BOOL */
+    double d;                    /* EV_FLOAT */
+    char kind;                   /* EV_NODE: the type's descriptor kind */
+    const march_ctor_row *rows;  /* EV_NODE: the constructor's row; for a
+                                    record, its first field's row */
+    int32_t nfields;             /* EV_NODE */
+} eq_view;
+
+static eq_view eq_view_typed(int64_t raw, int32_t type_id);
+
+/* A slot whose static type is unknown: classify by the word and its header,
+ * as ctor_render_field's default arm does. */
+static eq_view eq_view_erased(int64_t raw) {
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    void *v = (void *)(uintptr_t)raw;
+    if (raw & 1) { r.cls = EV_IMM; return r; }
+    if (v && march_str_is_inline(v)) { r.cls = EV_STR; return r; }
+    if (!IS_HEAP_PTR(v)) return r;
+    int32_t tag = ((march_hdr *)v)->tag;
+    if (tag == MARCH_STRING_TAG) r.cls = EV_STR;
+    else if (tag == MARCH_ATOM_TAG) r.cls = EV_ATOM;
+    else if (tag == MARCH_FLOAT_TAG) { r.cls = EV_FLOAT; r.d = march_unbox_float(v); }
+    else if (tag >= 0) {
+        int32_t dyn = ctor_type_index_for_hdr(v);
+        if (dyn > 0) return eq_view_typed(raw, dyn);
+    }
+    return r;
+}
+
+/* A slot the descriptor says holds a value of type [type_id]: the same
+ * decisions, in the same order, as ctor_render. */
+static eq_view eq_view_typed(int64_t raw, int32_t type_id) {
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    void *v = (void *)(uintptr_t)raw;
+    if (type_id <= 0 || type_id > ctor_type_count) return eq_view_erased(raw);
+    const march_ctor_type *t = &ctor_types[type_id - 1];
+    if (t->kind == 'N' || t->kind == 'X') {
+        for (int32_t i = 0; i < t->nrows; i++) {
+            const march_ctor_row *row = &t->rows[i];
+            if (t->kind == 'N' ? row->nfields == 1 : (row->nfields == 0) == (raw == 0)) {
+                r.cls = EV_NODE; r.kind = t->kind; r.rows = row; r.nfields = row->nfields;
+                return r;
+            }
+        }
+        /* An 'X' with only its null constructor's row: a generic slot. */
+        return eq_view_erased(raw);
+    }
+    if (!IS_HEAP_PTR(v)) return eq_view_erased(raw);
+    int32_t tag = ((march_hdr *)v)->tag;
+    if (tag < 0) return eq_view_erased(raw);
+    /* The cell's own header wins over the static type, except over an
+     * instance row of that same type (see ctor_render). */
+    int32_t hdr = ctor_type_index_for_hdr(v);
+    if (hdr > 0 && hdr != type_id
+        && !(t->inst && t->name && strcmp(t->name, ctor_types[hdr - 1].name) == 0))
+        t = &ctor_types[hdr - 1];
+    if (t->kind == 'R') {
+        r.cls = EV_NODE; r.kind = 'R'; r.rows = t->rows; r.nfields = t->nrows;
+    } else if (t->kind == 'U') {
+        if (t->nrows < 1) return r;
+        r.cls = EV_NODE; r.kind = 'U'; r.rows = &t->rows[0]; r.nfields = t->rows[0].nfields;
+    } else {
+        for (int32_t i = 0; i < t->nrows; i++)
+            if (t->rows[i].tag == tag) {
+                r.cls = EV_NODE; r.kind = 'V';
+                r.rows = &t->rows[i]; r.nfields = t->rows[i].nfields;
+                break;
+            }
+    }
+    return r;
+}
+
+/* A slot read by its field token (the alphabet of ctor_render_field). */
+static eq_view eq_view_field(int64_t raw, march_ctor_field f) {
+    eq_view r = { EV_OPAQUE, raw, 0, 0.0, 0, NULL, 0 };
+    switch (f.kind) {
+        case 'i': r.cls = EV_INT;  r.n = raw; return r;
+        case 'I': r.cls = EV_INT;  r.n = raw >> 1; return r;
+        case 'b': r.cls = EV_BOOL; r.n = raw != 0; return r;
+        case 'B': r.cls = EV_BOOL; r.n = (raw >> 1) != 0; return r;
+        case 'u': r.cls = EV_UNIT; return r;
+        case 'f': r.cls = EV_FLOAT; memcpy(&r.d, &raw, 8); return r;
+        case 's': r.cls = EV_STR;  return r;
+        case 'a': r.cls = EV_ATOM; return r;
+        case 'A': return eq_view_typed(raw, f.type_id);
+        default:  return eq_view_erased(raw);
+    }
+}
+
+/* Field [i] of a node.  A newtype or niche has no cell: its one field is the
+ * word itself. */
+static eq_view eq_view_child(const eq_view *v, int32_t i) {
+    if (v->kind == 'N' || v->kind == 'X') return eq_view_field(v->raw, v->rows->fields[0]);
+    int64_t raw = ctor_slot((void *)(uintptr_t)v->raw, i);
+    if (v->kind != 'R') return eq_view_field(raw, v->rows->fields[i]);
+    const march_ctor_row *fr = &v->rows[i];
+    return eq_view_field(raw, fr->nfields > 0 ? fr->fields[0] : (march_ctor_field){ 'p', 0 });
+}
+
+/* Do two nodes have the same constructor (or both be tuples, or records with
+ * the same field names), with the same number of fields? */
+static int eq_same_node(const eq_view *a, const eq_view *b) {
+    if (a->nfields != b->nfields) return 0;
+    int a_ctor = a->kind != 'R' && a->kind != 'U';
+    int b_ctor = b->kind != 'R' && b->kind != 'U';
+    if (a_ctor != b_ctor || (!a_ctor && a->kind != b->kind)) return 0;
+    if (a->rows == b->rows || a->kind == 'U') return 1;
+    if (a_ctor) return strcmp(a->rows->name, b->rows->name) == 0;
+    for (int32_t i = 0; i < a->nfields; i++)
+        if (strcmp(a->rows[i].name, b->rows[i].name) != 0) return 0;
+    return 1;
+}
+
+static int eq_str(int64_t a, int64_t b) {
+    if (a == b) return 1;
+    void *sa = (void *)(uintptr_t)a, *sb = (void *)(uintptr_t)b;
+    int64_t n = sa ? march_str_len(sa) : 0;
+    if (n != (sb ? march_str_len(sb) : 0)) return 0;
+    if (n == 0) return 1;
+    char ba[24], bb[24];
+    return memcmp(march_str_data(sa, ba), march_str_data(sb, bb), (size_t)n) == 0;
+}
+
+/* Recursive in every field but the last, which is a loop, so a long list's
+ * spine does not grow the stack. */
+static int eq_views(eq_view a, eq_view b) {
+    for (;;) {
+        /* An erased immediate takes the other side's reading. */
+        if (a.cls == EV_IMM && b.cls != EV_IMM) { eq_view t = a; a = b; b = t; }
+        if (b.cls == EV_IMM) {
+            switch (a.cls) {
+                case EV_INT: case EV_BOOL: return a.n == b.raw >> 1;
+                case EV_UNIT:              return b.raw >> 1 == 0;
+                default:                   return a.raw == b.raw;
+            }
+        }
+        if (a.cls != b.cls) {
+            /* A null in an erased slot is a niche type's nullary constructor
+             * (`:n(None)` where the element type was never fixed). */
+            if (a.cls == EV_OPAQUE) { eq_view t = a; a = b; b = t; }
+            return a.cls == EV_NODE && a.nfields == 0 && b.cls == EV_OPAQUE && b.raw == 0;
+        }
+        switch (a.cls) {
+            case EV_INT: case EV_BOOL: return a.n == b.n;
+            case EV_UNIT:   return 1;
+            case EV_FLOAT:  return a.d == b.d;
+            case EV_STR:    return eq_str(a.raw, b.raw);
+            case EV_ATOM:   return march_atom_eq((void *)(intptr_t)a.raw,
+                                                 (void *)(intptr_t)b.raw) != 0;
+            case EV_OPAQUE: return march_poly_eq((void *)(intptr_t)a.raw,
+                                                 (void *)(intptr_t)b.raw) != 0;
+            default: break;
+        }
+        int cells = a.kind != 'N' && a.kind != 'X' && b.kind != 'N' && b.kind != 'X';
+        if (cells && a.raw == b.raw) return 1;   /* one shared cell */
+        if (!eq_same_node(&a, &b)) return 0;
+        if (a.nfields == 0) return 1;
+        for (int32_t i = 0; i + 1 < a.nfields; i++)
+            if (!eq_views(eq_view_child(&a, i), eq_view_child(&b, i))) return 0;
+        eq_view la = eq_view_child(&a, a.nfields - 1);
+        b = eq_view_child(&b, b.nfields - 1);
+        a = la;
+    }
+}
+
+/* Payload field [i] of an atom cell whose slots are [f]. */
+static eq_view eq_view_atom_field(const int64_t *f, int64_t i, const march_ctor_row *desc) {
+    return eq_view_field(f[2 + i], atom_cell_field(f, i, desc));
+}
+
+/* Structural == on two Atom values (see march_runtime.h's payload-atom
+ * block).  Two nullary atoms are equal iff their hashes are; a nullary atom
+ * never equals a payload atom; two payload atoms are equal iff they have the
+ * same name, the same payload count and pairwise-equal payloads. */
+int64_t march_atom_eq(void *ap, void *bp) {
+    int64_t a = (int64_t)(intptr_t)ap, b = (int64_t)(intptr_t)bp;
+    if (a == b) return 1;
+    if (!march_atom_is_cell(a) || !march_atom_is_cell(b)) return 0;
+    int64_t *fa = march_atom_cell_slots(a), *fb = march_atom_cell_slots(b);
+    if (fa[0] != fb[0]) return 0;
+    int64_t n = fa[1] & 0xFF;
+    if (n != (fb[1] & 0xFF)) return 0;
+    const march_ctor_row *da = atom_cell_desc_row(fa), *db = atom_cell_desc_row(fb);
+    for (int64_t i = 0; i < n; i++)
+        if (!eq_views(eq_view_atom_field(fa, i, da), eq_view_atom_field(fb, i, db)))
+            return 0;
+    return 1;
 }
 
 /* to_string / a `~H` hole on a value whose STATIC type named a registered

@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **HTTP/2 flood protection.** A connection that floods the server is ended with
+  `GOAWAY(ENHANCE_YOUR_CALM)`: rapid reset (CVE-2023-44487) and resets provoked from the
+  server (CVE-2025-8671), `PING`, `SETTINGS`, `PRIORITY`, empty-frame and tiny
+  `WINDOW_UPDATE` floods. Over TLS 1.2, HTTP/2 is agreed only on a cipher RFC 9113 allows;
+  other clients get HTTP/1.1.
+
 - **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
   `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
   for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
@@ -108,6 +114,27 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
+- **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
+  `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
+  interpreter.
+
+- **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
+  always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
+  payload atoms compared unequal. All now behave as natively, and `hash` of an Int, Float,
+  String or Atom gives the native value on WASM. (A List, tuple, record or constructor inside
+  a payload atom still compares by identity and prints by tag there.) A wasm32 program that
+  uses two atoms with the same 32-bit value is a compile error.
+- **An HTTP/2 request must name exactly one host.** One with no host, several `host` fields,
+  or a host holding spaces, `/` or `user@` reached the handler; it is now answered 400, as on
+  HTTP/1.1. Data still arriving for an upload the server refused no longer draws a reset per
+  frame.
 
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the

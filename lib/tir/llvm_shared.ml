@@ -500,13 +500,17 @@ let emit_shared (p : Llvm_prepass.t) (units : Llvm_unit.unit_ir list) : string =
      if Llvm_toplevel.atom_table_scans ~jit:false facts.Llvm_ctx.extern_map
      then List.exists (fun u -> u.Llvm_unit.u_atom_table_scan) units
      else List.exists is_called Llvm_toplevel.atom_table_callers in
-   if wanted then begin
+   let wasm32 = facts.Llvm_ctx.wasm32 in
+   if wanted || wasm32 then begin
      let names : (int64, string) Hashtbl.t = Hashtbl.create 64 in
      List.iter (fun u ->
          List.iter (fun (h, n) -> Hashtbl.replace names h n) u.Llvm_unit.u_atom_names)
        units;
-     Buffer.add_string out
-       (Llvm_toplevel.atom_table_ir ~jit:false ~shape_meta:facts.Llvm_ctx.shape_meta names)
+     if wasm32 then Llvm_toplevel.check_wasm32_atoms names;
+     if wanted then
+       Buffer.add_string out
+         (Llvm_toplevel.atom_table_ir ~jit:false ~shape_meta:facts.Llvm_ctx.shape_meta
+            ~wasm32 names)
    end);
   List.iter (fun u -> Buffer.add_string out u.Llvm_unit.u_ctor_desc) units;
 

@@ -47,6 +47,19 @@ void mts_set_protocols(march_tls_session_t *s, uint32_t protos) {
     s->protos = protos;
 }
 
+/* RFC 9113 §9.2: over TLS 1.2, HTTP/2 needs an ephemeral key exchange and an
+ * AEAD cipher; everything else is on Appendix A's prohibited list.  All of
+ * TLS 1.3 qualifies.  OpenSSL runs the ALPN callback after it has chosen the
+ * cipher, for exactly this check. */
+static int tls_fit_for_h2(SSL *ssl) {
+    if (SSL_version(ssl) >= TLS1_3_VERSION) return 1;
+    const SSL_CIPHER *k = SSL_get_pending_cipher(ssl);
+    if (!k) k = SSL_get_current_cipher(ssl);
+    if (!k || !SSL_CIPHER_is_aead(k)) return 0;
+    int kx = SSL_CIPHER_get_kx_nid(k);
+    return kx == NID_kx_ecdhe || kx == NID_kx_dhe;
+}
+
 int mts_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
                        const unsigned char *in, unsigned int inlen, void *arg) {
     (void)arg;
@@ -60,6 +73,7 @@ int mts_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outle
         unsigned char wl;
         const char *w = proto_wire(id, &wl);
         if (!w) continue;
+        if (id == MTS_PROTO_H2 && !tls_fit_for_h2(ssl)) continue;   /* HTTP/1.1, or a refusal */
         /* The client's list: length-prefixed names; a name running past
          * the end ends the walk (OpenSSL checks the list too). */
         for (unsigned int i = 0; i < inlen; ) {

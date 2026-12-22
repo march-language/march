@@ -342,6 +342,11 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
   let js_suffix = if for_js then "_js" else "" in
+  (* The E2 audit switch (MARCH_TC_DEP_ORDER) checks the stdlib's modules in
+     another order: its env is kept apart from the default one. *)
+  let js_suffix = match March_typecheck.Typecheck_reorder.dep_order_mode () with
+    | 0 -> js_suffix
+    | n -> Printf.sprintf "%s_deporder%d" js_suffix n in
   (* Keyed on the compiler build too — this is a Marshal of the typecheck env
      record, so a field added to it while stdlib source is unchanged would
      otherwise be read back at the wrong shape.  See the note on the AST
@@ -2674,6 +2679,8 @@ let codegen_cas_tags () =
   (* --disable-pass changes the emitted program; the bisector depends on a
      probe never being satisfied by a build with the pass still on. *)
   @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> [])
+  (* MARCH_UNWIND adds cleanup pads to the emitted code (lib/tir/unwind.ml). *)
+  @ (match March_tir.Unwind.cas_tag () with Some t -> [t] | None -> [])
   (* --test changes the emitted program: [lower_module ~test_mode] builds a
      test-runner entry point instead of the ordinary one, and the
      capability-passing elaboration runs only in a test build.  Without this
@@ -4123,6 +4130,10 @@ let source_cache_bypass () : string option =
        a run would answer the next normal check of the same source with
        "clean", so the run neither reads nor writes the source-level cache. *)
     "MARCH_CAPTURE_ESCAPE";
+    (* The E2 audit switch and its trace (lib/typecheck/typecheck_reorder.ml):
+       a result stored under one checking order must not answer a check
+       under the other, and a cache hit writes no trace. *)
+    "MARCH_TC_DEP_ORDER"; "MARCH_TC_ORDER_TRACE";
   ] in
   match List.find_opt snd flags with
   | Some (name, _) -> Some name
@@ -5770,6 +5781,10 @@ let compile filename =
           tir.March_tir.Tir.tm_fns
     in
     let why_copies_tir = ref None and why_copies_pre = ref None in
+    (match parse_target !target_str with
+     | March_tir.Llvm_emit.(Wasm64Wasi | Wasm32Wasi | Wasm32Unknown | Js) ->
+       March_tir.Unwind.supported := false
+     | _ -> ());
     let pipe =
       try
       March_tir.Contract_pipeline.run
@@ -7270,6 +7285,16 @@ let compile filename =
                  and the monolithic link command, which is exactly where the
                  allocator selection has to be identical. *)
               ^ alloc_flags in
+            (* Cleanup pads (lib/tir/unwind.ml): only a program that has some
+               gets the runtime half, and with it a reference to the unwinder.
+               clang finds that in libgcc (libgcc_eh under -static) or
+               libSystem; zig links its libunwind only when asked. *)
+            let unwind_define =
+              if !March_tir.Unwind.active then " -DMARCH_UNWIND_PADS=1" else "" in
+            let unwind_libs =
+              if !March_tir.Unwind.active
+                 && March_tir.Llvm_emit.zig_target (parse_target !target_str) <> None
+              then " -lunwind" else "" in
             let signing_define =
               if !hot_reload_prefix <> None && not !compile_so && !signing_pubkey <> "" then
                 match b64_decode_pubkey !signing_pubkey with
@@ -7448,7 +7473,7 @@ let compile filename =
                   Printf.sprintf
                     "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
                     (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
-                    openssl_flags2 compress_flags2 blake3_flags2 cap_sandbox_define in
+                    openssl_flags2 compress_flags2 blake3_flags2 (cap_sandbox_define ^ unwind_define) in
                 match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags ~sources:srcs with
                 | Ok objs ->
                   (* Each per-build source back where it sat, between the
@@ -7566,8 +7591,8 @@ let compile filename =
               then " -fuse-ld=lld" else "" in
             let cmd = Printf.sprintf
               "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s%s"
-              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define cap_sandbox_define hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
-              (Filename.quote ll_tmp) post_ll_libs ffi_link (Filename.quote out_bin)
+              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define (cap_sandbox_define ^ unwind_define) hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
+              (Filename.quote ll_tmp) (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
               math_flag ucontext_flag reload_ldl strip_flag lld_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);

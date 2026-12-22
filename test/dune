@@ -1534,6 +1534,30 @@
  (name runtest)
  (deps (alias runtest-h2-conn)))
 
+; The fuzz target over a fixed set of seeded random inputs: any compiler, a
+; second.  The real fuzzing (libFuzzer, ASAN, UBSan) is scripts/fuzz-h2.sh,
+; run by the nightly.
+(rule
+ (targets fuzz_h2_runner)
+ (deps    fuzz_h2.c
+          ../runtime/march_h2_conn.c
+          ../runtime/march_h2_conn.h
+          ../runtime/march_hpack.c
+          ../runtime/march_hpack.h
+          ../runtime/march_hpack_tables.h
+          ../runtime/march_h2_frame.c
+          ../runtime/march_h2_frame.h)
+ (action  (system "%{cc} -std=gnu11 -Wall -Wextra -DFUZZ_H2_STANDALONE -I../runtime -O2 -o %{targets} fuzz_h2.c ../runtime/march_h2_conn.c ../runtime/march_hpack.c ../runtime/march_h2_frame.c")))
+
+(rule
+ (alias   runtest-h2-fuzz)
+ (deps    (file fuzz_h2_runner))
+ (action  (run ./fuzz_h2_runner)))
+
+(alias
+ (name runtest)
+ (deps (alias runtest-h2-fuzz)))
+
 ; ── TLS session over memory BIOs (HTTPS server) ─────────────────────────
 ; OpenSSL flags from pkg-config, falling back to bare -lssl -lcrypto.
 (rule
@@ -18961,6 +18985,50 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/atom_payload_adt_render.expected js_atom_payload_adt_render.out)))
 
+; ── `==` on payload atoms compares a List / tuple / ADT field by structure
+; Compiled `:q([1, 2]) == :q([1, 2])` was false: the field was compared by
+; identity (2026-12-20). One program, one .expected, three backends.
+(rule
+ (targets interp_atom_payload_adt_eq.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/atom_payload_adt_eq.march))
+ (action (with-stdout-to interp_atom_payload_adt_eq.out
+          (run %{exe:../bin/main.exe} native/atom_payload_adt_eq.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/atom_payload_adt_eq.expected interp_atom_payload_adt_eq.out)))
+
+(rule
+ (targets native_atom_payload_adt_eq native_atom_payload_adt_eq.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/atom_payload_adt_eq.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_atom_payload_adt_eq native/atom_payload_adt_eq.march)
+   (with-stdout-to native_atom_payload_adt_eq.out (system "./native_atom_payload_adt_eq")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/atom_payload_adt_eq.expected native_atom_payload_adt_eq.out)))
+
+(rule
+ (targets js_atom_payload_adt_eq.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/atom_payload_adt_eq.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_atom_payload_adt_eq.mjs native/atom_payload_adt_eq.march)))
+
+(rule
+ (targets js_atom_payload_adt_eq.out)
+ (deps js_atom_payload_adt_eq.mjs march_runtime.mjs)
+ (action (with-stdout-to js_atom_payload_adt_eq.out (run node js_atom_payload_adt_eq.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/atom_payload_adt_eq.expected js_atom_payload_adt_eq.out)))
+
 ; ── `derive Show` quotes a String field
 ; A derived Show printed a String field bare (`D(a)`) where the structural
 ; printer prints `D("a")` (2026-12-16). One program, one .expected, three
@@ -19606,3 +19674,45 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff imports/typed_call_lib.expected typed_call_lib.interp.out)))
+
+; ── Cleanup pads (MARCH_UNWIND, prototype, off by default): handlers killed in
+; `receive()` and caught panics release what the skipped frames held
+; (specs/plans/2026-12-22-handler-unwind-plan.md).
+(rule
+ (targets native_handler_unwind native_handler_unwind.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/handler_unwind.march))
+ (action
+  (progn
+   (setenv MARCH_UNWIND all
+    (run %{exe:../bin/main.exe} --compile --opt 2 -o native_handler_unwind
+         native/handler_unwind.march))
+   (with-stdout-to native_handler_unwind.out
+        (system "./native_handler_unwind")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/handler_unwind.expected native_handler_unwind.out)))
+
+; ── Order-dependence fixtures (E2 audit, MARCH_TC_DEP_ORDER) ─────────────
+; Each directory under typecheck_order/ is a multi-module program whose
+; typecheck result depends on the order its modules are checked in.  run.sh
+; checks each one as the compiler does today and under the audit's scratch
+; switch (dependency order, one strongly connected group at a time), and the
+; exit codes and diagnostic headlines are pinned in expected.txt.  A changed
+; line is a change in what the typechecker accepts:
+; specs/plans/audits/2026-12-21-typecheck-order-audit.md.
+(rule
+ (targets typecheck_order.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (source_tree typecheck_order))
+ (action
+  (with-stdout-to typecheck_order.out
+   (run sh typecheck_order/run.sh %{exe:../bin/main.exe} typecheck_order))))
+
+(rule
+ (alias runtest)
+ (action (diff typecheck_order/expected.txt typecheck_order.out)))
