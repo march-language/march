@@ -363,7 +363,9 @@
 
 ; ── C scheduler idle-doze test ───────────────────────────────────────────
 ; An idle process stops ticking every 1 ms, and timers, work stealing and
-; shutdown still happen on time (see "Dozing" in march_scheduler.c).
+; shutdown still happen on time (see "Dozing" in march_scheduler.c).  The doze
+; is 60 s here, not 250 ms: a doze only ends when something wakes it, so a
+; missing wake fails the test whatever the machine's load.
 (rule
  (targets test_scheduler_idle_runner)
  (deps    test_scheduler_idle.c
@@ -371,7 +373,7 @@
           ../runtime/march_scheduler.h
           ../runtime/march_deque.h)
  (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
-               -DMARCH_NUM_SCHEDULERS=4
+               -DMARCH_NUM_SCHEDULERS=4 -DSCHED_DOZE_MAX_NS=60000000000L
                -o %{targets}
                test_scheduler_idle.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
                -lpthread)))

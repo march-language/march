@@ -640,7 +640,7 @@ let verify_repl ?(repl_vars = []) stage tir =
       tir;
   tir
 
-let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases (m : March_ast.Ast.module_) =
+let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases ?(context_types : March_tir.Tir.type_def list = []) (m : March_ast.Ast.module_) =
   (* [~shadow_builtins:false] by default: fragments bind fns by bare name
      through closure slots, and [is_c_runtime_fn] already keeps a
      runtime-defined name out of a fragment; renaming here would desynchronise
@@ -697,7 +697,7 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
   let tir = verify_repl ~repl_vars "tir-lower" tir in
   let tir = verify_repl ~repl_vars "tir-trmc" (March_tir.Trmc.transform_module tir) in
   let iface_methods = March_tir.Lower.get_iface_methods () in
-  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods tir) in
+  let tir = verify_repl ~repl_vars "tir-mono" (March_tir.Mono.monomorphize ~iface_methods ~context_types tir) in
   (* Policy audit — report any Tagged(_, P) violations before defun. *)
   let violations = March_tir.Policy_dce.audit tir in
   List.iter (fun (_fn_name, msg) ->
@@ -1390,7 +1390,8 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases m in
+      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types m in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in
@@ -1461,7 +1462,8 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
      `Eq` impl the precompiled prelude holds (`Eq$Decimal.eq`) only when it
      can see that the prelude compiled it. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls
+        ~context_types:ctx.loaded_tir_types ~launch:true
         ~shadow_builtins:true m) in
   (* Prune functions unreachable from `main`, exactly as the ahead-of-time
      pipeline does immediately before LLVM emit (see [Dce.prune_unreachable]'s
@@ -1594,7 +1596,8 @@ let run_expr ctx ~tc_env m =
     (fun () -> March_typecheck.Typecheck.check_module_with_env env m)) in
   let tir = time_phase "lower+mono+opt"
     (fun () -> with_prior_fns ctx (fun () ->
-         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m)) in
+         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m)) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   record_atom_lits tir.March_tir.Tir.tm_fns;
   let main_fn = match List.find_opt (fun (f : March_tir.Tir.fn_def) ->
@@ -1747,7 +1750,8 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
   (* [with_prior_fns]: the TIR verifier (when on) must see the functions
      earlier fragments compiled, exactly as the emitter does. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m) in
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases
+        ~context_types:ctx.loaded_tir_types ~repl_vars m) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_support_fns = List.filter (fun (f : March_tir.Tir.fn_def) ->
     f.fn_name <> "main") tir.March_tir.Tir.tm_fns in

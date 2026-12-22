@@ -8379,8 +8379,7 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
   in
   let name = Option.value tname ~default:(pp_ty ty) in
   (* `derive` is refused on an `always_linear` / `always_affine` type
-     ([unknown_derive]): it never reaches [Desugar_derive]'s type table.
-     Suggesting it there sends the user straight into a second error; an
+     ([unknown_derive], [Desugar_derive.expand_derive]).  Suggesting it there sends the user straight into a second error; an
      `impl` is accepted, so that is the only suggestion
      (specs/todos/2026-12-20-derive-on-always-linear-types.md). *)
   let derivable = List.mem iface derivable_ifaces

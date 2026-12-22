@@ -5,7 +5,7 @@
  *   2. honours a shorter timer registered while everything dozes;
  *   3. lets dozing schedulers steal work a running proc spawns locally;
  *   4. exits promptly once the last proc is done.
- * Compiled standalone with march_scheduler.c, 4 schedulers. */
+ * Compiled standalone with march_scheduler.c, 4 schedulers and a 60 s doze. */
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include "march_scheduler.h"
@@ -76,16 +76,40 @@ static void *foreign_spawner(void *arg) {
     return NULL;
 }
 
-/* 3: after a doze, a proc spawns spinning children onto its own deque. */
+/* 3: after a doze, a proc spawns spinning children onto its own deque, which
+ * signals nobody: only a scheduler that woke to steal can run one elsewhere.
+ * The children spin until one of them has run on a second thread, so the case
+ * waits for the steal instead of betting that it fits in a fixed window (a
+ * loaded machine lost that bet,
+ * specs/progress/2026-12-19-flake-scheduler-idle-spinners-distinct.md).  It
+ * cannot pass without a steal: the test is built with a doze that outlasts
+ * SPIN_LIMIT_MS (SCHED_DOZE_MAX_NS in test/dune), so a scheduler nobody wakes
+ * stays asleep and every child keeps to the spawner's thread. */
 #define SPINNERS 4
-static pthread_t       g_spin_threads[SPINNERS];
-static _Atomic int     g_spin_n = 0;
+#define SPIN_LIMIT_MS 15000
+static _Atomic int       g_spin_n = 0;        /* children that ran */
+static _Atomic uintptr_t g_spin_first = 0;    /* the first thread one ran on */
+static _Atomic int       g_spin_stolen = 0;   /* one ran on another thread */
+static _Atomic int64_t   g_spin_t0 = 0;
+static _Atomic int64_t   g_steal_ms = -1;     /* the spawns to the steal */
+
+/* Never inlined, and opaque to the optimiser: glibc declares pthread_self
+ * const, but a proc's thread changes across a yield. */
+static uintptr_t __attribute__((noinline)) current_thread(void) {
+    __asm__ volatile("" ::: "memory");
+    return (uintptr_t)pthread_self();
+}
 static void spinner(void *arg) {
     (void)arg;
-    g_spin_threads[atomic_fetch_add(&g_spin_n, 1)] = pthread_self();
-    int64_t end = march_now_ms() + 150;
+    atomic_fetch_add(&g_spin_n, 1);
+    int64_t t0 = atomic_load(&g_spin_t0);
     volatile uint64_t x = 0;
-    while (march_now_ms() < end) {
+    while (!atomic_load(&g_spin_stolen) && march_now_ms() < t0 + SPIN_LIMIT_MS) {
+        uintptr_t none = 0, self = current_thread();
+        if (!atomic_compare_exchange_strong(&g_spin_first, &none, self) && none != self) {
+            atomic_store(&g_steal_ms, march_now_ms() - t0);
+            atomic_store(&g_spin_stolen, 1);
+        }
         for (int i = 0; i < 10000; i++) x += (uint64_t)i;
         march_yield_from_compiled();
     }
@@ -93,6 +117,7 @@ static void spinner(void *arg) {
 static void spawner(void *arg) {
     (void)arg;
     park_until(march_now_ms() + 300);
+    atomic_store(&g_spin_t0, march_now_ms());
     for (int i = 0; i < SPINNERS; i++) march_sched_spawn(spinner, NULL);
 }
 
@@ -105,7 +130,8 @@ static void quick(void *arg) {
 }
 
 int main(void) {
-    alarm(30);
+    alarm(60);
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* keep the measurements if an assert aborts */
 
     /* 1 */
     march_sched_init();
@@ -135,15 +161,10 @@ int main(void) {
     march_sched_spawn(spawner, NULL);
     march_sched_request_shutdown();
     march_sched_run();
-    int distinct = 0;
-    for (int i = 0; i < SPINNERS; i++) {
-        int seen = 0;
-        for (int j = 0; j < i; j++)
-            if (pthread_equal(g_spin_threads[i], g_spin_threads[j])) seen = 1;
-        if (!seen) distinct++;
-    }
-    printf("  spinners ran on %d scheduler threads\n", distinct);
-    assert(atomic_load(&g_spin_n) == SPINNERS && distinct >= 2);
+    printf("  %d of %d spinners ran; first steal after %lld ms\n",
+           atomic_load(&g_spin_n), SPINNERS, (long long)atomic_load(&g_steal_ms));
+    assert(atomic_load(&g_spin_n) == SPINNERS);
+    assert(atomic_load(&g_spin_stolen) && "no dozing scheduler woke to steal");
 
     /* 4 */
     march_sched_init();

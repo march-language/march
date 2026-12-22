@@ -1010,6 +1010,76 @@ let test_repl_prompt_impl_jit () =
       "show(Mine(2))" ]
     [ "= \"MINE\"" ]
 
+(* A `derive` line typed at the prompt was accepted and did nothing: only
+   [Desugar.desugar_module] expanded it, and the prompt desugars one
+   declaration at a time.
+   specs/progress/2026-12-21-repl-toplevel-derive-ignored.md *)
+let derive_session =
+  [ "type B = B(Int, Int)";
+    "derive Eq, Ord, Show, Hash, Json for B";
+    "\"cmp \" ++ int_to_string(compare(B(2, 6), B(1, 5)))";
+    "\"show \" ++ show(B(1, 2))";
+    "if hash(B(1, 2)) == hash(B(1, 2)) do \"hash same\" else \"hash differs\" end";
+    "if B(1, 2) == B(1, 3) do \"eq wrong\" else \"eq right\" end";
+    "Json.to_string(to_json(B(1, 2)))";
+    (* A generic type. *)
+    "type Opt(a) = No | Yes(a)";
+    "derive Show for Opt";
+    "\"opt \" ++ show(Yes(3))";
+    (* A record is structural in the fragment that passes it: the JIT found no
+       impl of the type an earlier line declared. *)
+    "type Rec = { a : Int, b : Int }";
+    "derive Ord, Show for Rec";
+    "\"rec cmp \" ++ int_to_string(compare({ a: 1, b: 2 }, { a: 1, b: 3 }))";
+    "\"rec \" ++ show({ a: 1, b: 2 })";
+    (* `satisfy` had the same gap. *)
+    "interface Hi(a) do fn hi : a -> String end";
+    "fn hi(_b : B) : String do \"satisfied\" end";
+    "satisfy Hi for B";
+    "hi(B(1, 2))" ]
+
+let derive_session_want =
+  [ "= \"cmp 1\""; "= \"show B(1, 2)\""; "= \"hash same\""; "= \"eq right\"";
+    "\\\"tag\\\":\\\"B\\\""; "= \"opt Yes(3)\"";
+    "= \"rec cmp -1\""; "= \"rec Rec { a = 1, b = 2 }\""; "= \"satisfied\"" ]
+
+let test_repl_prompt_derive_jit () =
+  check_jit_session ~what:"derive at the prompt" derive_session derive_session_want
+
+let test_repl_prompt_derive_interp () =
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1"
+      (derive_session @ [ "derive Show for Nope" ]) in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
+    ("Unknown type `Nope` in `derive`" :: derive_session_want)
+
+(* A `mod` typed at the prompt is checked again as part of a whole program (its
+   capabilities), and that check left the type identities it computed behind:
+   from then on `Config.Error` in an annotation was not the type of
+   `Config.KeyMissing`, and this function was refused. *)
+let stdlib_error_session =
+  [ "mod Zed do"; "  fn one() : Int do 1 end"; "end";
+    "fn describe(e : Config.Error) : String do";
+    "  match e do";
+    "    Config.KeyMissing(_) -> \"missing\"";
+    "    _ -> \"other\"";
+    "  end";
+    "end";
+    "describe(Config.KeyMissing(\"x\"))" ]
+
+let test_repl_stdlib_error_after_mod_jit () =
+  check_jit_session ~what:"Config.Error after a typed mod" stdlib_error_session
+    [ "= \"missing\"" ]
+
+let test_repl_stdlib_error_after_mod_interp () =
+  let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" stdlib_error_session in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  if not (contains ~needle:"= \"missing\"" out) then
+    Alcotest.failf "expected describe to answer \"missing\", got:\n%s" out
+
 (* An impl inside a `:load`ed module: the module was lowered with itself
    already in the lowering context, where its impl was registered without a
    body, so the module's own pass skipped it and `Hi$Mine.hi` was never
@@ -1050,6 +1120,64 @@ let test_repl_load_module_impl_jit () =
       if contains ~needle out then
         Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
     [ "Ambiguous_iface_call"; "registration failed"; "error" ]
+
+(* An impl of a `:load`ed module that the module itself never calls: its
+   method's parameter is unannotated, so the module's own fragment compiled no
+   specialisation of it, and a later fragment did not lower its body either.
+   specs/progress/2026-12-20-jit-repl-loaded-module-impl-uncalled.md *)
+let test_repl_load_module_uncalled_impl_jit () =
+  with_temp_dirs [ "march_repl_uncalled_impl" ] @@ fun dirs ->
+  let file = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out file in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  type Yours = Yours(Int)\n\
+    \  type Theirs = Theirs(Int)\n\
+    \  type Box(a) = Box(a)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn hi(_m) do \"mine\" end\n\
+    \  end\n\
+    \  impl Hi(Yours) do\n\
+    \    fn hi(y) do\n\
+    \      match y do\n\
+    \        Yours(n) -> \"yours \" ++ int_to_string(helper(n))\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  impl Hi(Theirs) do\n\
+    \  end\n\
+    \  impl Hi(Box(a)) when Hi(a) do\n\
+    \    fn hi(b) do\n\
+    \      match b do\n\
+    \        Box(x) -> \"box of \" ++ hi(x)\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  (* Each call twice where a second fragment could redefine the first's. *)
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ ":load " ^ file; "Same.hi(Same.Mine(2))"; "Same.hi(Same.Yours(1))";
+        "Same.hi(Same.Yours(2))"; "Same.hi(Same.Theirs(1))";
+        "Same.hi(Same.Box(Same.Yours(4)))" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"mine\""; "= \"yours 3\""; "= \"yours 6\""; "= \"default hi\"";
+      "= \"box of yours 12\"" ];
+  if contains ~needle:"error" out then
+    Alcotest.failf "unexpected error in the JIT session:\n%s" out
 
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
@@ -2784,8 +2912,17 @@ let () =
         Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
           test_repl_zero_arg_fn_jit;
         Alcotest.test_case "an impl typed at the prompt (JIT)" `Quick test_repl_prompt_impl_jit;
+        Alcotest.test_case "a derive typed at the prompt (JIT)" `Quick test_repl_prompt_derive_jit;
+        Alcotest.test_case "a derive typed at the prompt (interpreter)" `Quick
+          test_repl_prompt_derive_interp;
+        Alcotest.test_case "Config.Error after a typed mod (JIT)" `Quick
+          test_repl_stdlib_error_after_mod_jit;
+        Alcotest.test_case "Config.Error after a typed mod (interpreter)" `Quick
+          test_repl_stdlib_error_after_mod_interp;
         Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
           test_repl_load_module_impl_jit;
+        Alcotest.test_case "an impl a :load-ed module never calls (JIT)" `Quick
+          test_repl_load_module_uncalled_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick

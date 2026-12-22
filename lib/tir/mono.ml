@@ -1904,9 +1904,14 @@ let refine_field_types (body : Tir.expr) : Tir.expr =
     fn_defs with no monomorphic callers are dropped (unreachable).
 
     [iface_methods] is the dispatch table saved by [Lower.get_iface_methods ()].
-    When absent (empty table), interface dispatch post-mono is skipped. *)
+    When absent (empty table), interface dispatch post-mono is skipped.
+
+    [context_types] are types declared outside [m] whose impls [m] may call,
+    oldest first: a REPL fragment's [tm_types] holds only its own types, so
+    without them a value of an earlier record type (structural here) found no
+    impl of its named type.  They only name record shapes for dispatch. *)
 let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0)
-    (m : Tir.tir_module) : Tir.tir_module =
+    ?(context_types = []) (m : Tir.tir_module) : Tir.tir_module =
   pruned_names := pruned;
   tripwire_caller := "<seed>";
   (* Fresh collision-dispatch state per compilation (REPL / test driver reuse
@@ -1930,6 +1935,7 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
      Using a canonical string key (rather than structural Tir.ty key) avoids
      any potential hash/equality issues with complex type trees. *)
   let record_to_typename : (string, string) Hashtbl.t = Hashtbl.create 8 in
+  let record_types = context_types @ m.Tir.tm_types in
   let sort_fields fs =
     List.sort (fun (a, _) (b, _) -> String.compare a b) fs in
   List.iter (function
@@ -1937,7 +1943,7 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
       let key = mangle_ty (Tir.TRecord (sort_fields fields)) in
       Hashtbl.replace record_to_typename key name
     | _ -> ()
-  ) m.Tir.tm_types;
+  ) record_types;
   (* Second key per record type: the DEEP-normalized shape, with every nominal
      record field expanded to its own structural form.
 
@@ -1961,7 +1967,7 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
   List.iter (function
     | Tir.TDRecord (name, fields) -> Hashtbl.replace record_fields name fields
     | _ -> ()
-  ) m.Tir.tm_types;
+  ) record_types;
   let rec expand seen (t : Tir.ty) : Tir.ty =
     match t with
     | Tir.TCon (n, []) when not (SSet.mem n seen) ->
@@ -1986,7 +1992,7 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
       if not (Hashtbl.mem record_to_typename key) then
         Hashtbl.replace record_to_typename key name
     | _ -> ()
-  ) m.Tir.tm_types;
+  ) record_types;
 
   let result   : Tir.fn_def list ref = ref [] in
   let done_set : (string, unit) Hashtbl.t = Hashtbl.create 32 in

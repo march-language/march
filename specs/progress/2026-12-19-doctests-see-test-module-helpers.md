@@ -21,3 +21,17 @@ Ok(ScopeText(...))`. Renaming the helper (to `dt_text`) made it pass. The test f
 Expected: a doctest resolves names as its own module does (or in a scope with only the
 prelude and the stdlib), never through the test file's private helpers. Where the doctests
 are evaluated has not been traced yet.
+
+## Fixed (2026-12-22)
+
+`Eval.run_doctests` evaluated the whole merged module once, test file included, and ran
+every doctest in that env (without the file's `import` lines for functions in a nested
+module, an earlier fix for the same class). A doctest of a function from another file now
+runs in an env built without any of the test file's declarations. The test file's own
+doctests are unchanged. Building an env resets the interpreter's global tables (impls,
+constructors), so doctests run grouped by scope, each env built right before its group; the
+old code could build its second env in the middle of a run.
+
+Test: `test/test_eval.ml`, `march_test_cli` "a doctest does not see the test file's
+helpers" (a library doctest and the file's own, both using `show`). A test file under
+`test/stdlib/` with this todo's helper passes all 2,505 doctests.

@@ -42,3 +42,14 @@ Fix direction: at registration, specialise each impl method of the module at
 its impl's head type (the first parameter is the impl type for these), or let a
 fragment lower a module-nested context impl with the module's helpers
 qualified, as Pass 2 does. Test: the session above in `test/test_jit.ml`.
+
+## Fixed (2026-12-22)
+
+`collect_iface_impls` now lowers the body of any context impl that is not the stdlib's, not
+only a top-level one. The reason given for leaving nested ones out no longer held: the
+generic stdlib impls already go through the path that qualifies a body's calls to its
+module's own functions, and those functions are compiled with the module. The fragment that
+makes the call compiles the specialisation; later calls reuse it. An inherited default
+method and a generic impl (`impl Hi(Box(a)) when Hi(a)`) work the same way.
+
+Test: `test/test_jit.ml` "an impl a :load-ed module never calls (JIT)".

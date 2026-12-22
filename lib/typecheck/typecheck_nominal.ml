@@ -175,20 +175,25 @@ let reset () =
   Hashtbl.reset used_use_spans;
   Hashtbl.reset display_short
 
-(** Run [f], which may check another module, and put this check's identities
-    back afterwards: a cold `--jit` compiles the stdlib prelude, checking it on
-    the way, between the program's check and its lowering. *)
-let preserving (f : unit -> 'a) : 'a =
-  let keep tbl =
-    let saved = Hashtbl.copy tbl in
-    fun () -> Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
+(** Run [f], a whole-module check nested in a longer session, and put this
+    module's per-check tables back as they were.  The REPL checks its inputs
+    one declaration at a time against an env whose types have bare names; a
+    [check_module] in between (the stdlib prelude's, which a cold `--jit` also
+    runs between the program's check and its lowering; the capability check of a
+    typed `mod`) left its identities behind, and later inputs then read
+    `Config.Error` in an annotation as the identity but its constructors as the
+    bare `Error`.  [short_tbl] keeps what [f] added: it is additive. *)
+let isolated (f : unit -> 'a) : 'a =
+  let save tbl = let copy = Hashtbl.copy tbl in
+    fun () -> Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) copy in
   let entry = !current_entry in
-  let restore =
-    [ keep refs; keep ambiguous_refs; keep record_refs; keep record_short;
-      keep base_shadow_tbl; keep user_reserved_refs; keep arity_tbl;
-      keep std_identity_tbl; keep std_ref_tbl; keep used_use_spans;
-      keep display_short; keep short_tbl; (fun () -> current_entry := entry) ] in
-  Fun.protect ~finally:(fun () -> List.iter (fun put -> put ()) restore) f
+  let restore = [
+    save refs; save ambiguous_refs; save record_refs; save record_short;
+    save base_shadow_tbl; save user_reserved_refs; save arity_tbl;
+    save std_identity_tbl; save std_ref_tbl; save used_use_spans;
+    save display_short ] in
+  Fun.protect f ~finally:(fun () ->
+      List.iter (fun r -> r ()) restore; current_entry := entry)
 
 (** How the type-constructor name [s] is printed in a message. *)
 let display (s : string) : string =

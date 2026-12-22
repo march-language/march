@@ -19,3 +19,17 @@ The JS tests copy `runtime/march_runtime.mjs` into `_build/default/test/` (`test
 `git rm` both files after one check that no local workflow (running `node` on a
 `test/native/*.mjs` by hand) still expects a runtime there. If something does, have it copy
 `runtime/march_runtime.mjs` instead of keeping a copy in the tree.
+
+## Fixed (2026-12-22)
+
+Both copies are gone. Their only readers were 13 tracked `.mjs` files beside them
+(`test/native/{actor_counter,atom_ctor_field,...}.mjs`, `test/whole_program/zoo.mjs`):
+compiler output from the same period, each next to its `.march` source, which no rule,
+script or test names (the dune rules compile `js_<name>.mjs` fresh into `_build`). Two of
+the four tried no longer ran. They are removed too; `march --target js -o x.mjs FILE`
+makes a current one, with the runtime beside it. The hand-written helpers
+(`js_*_helper.mjs`, `js_byte_view_cache.mjs`, `js_bundle_mods/`, `js_amb_mods/`,
+`js_dom_unlisten.mjs`) stay.
+
+Checked: the rules whose helper modules import the runtime (`js_bundle`,
+`js_binary_string`, `js_byte_view_cache`) build and match their goldens without the copies.

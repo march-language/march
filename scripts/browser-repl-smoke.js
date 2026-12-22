@@ -34,6 +34,13 @@ const assets = args[0] || path.join(__dirname, '..', 'docs', 'assets');
 const CASES = [
   { input: "1 + 2",
     output: "3\n", error: null },
+  // A `derive` line, which only a whole module's desugaring used to expand.
+  { input: "type DrvB = DrvB(Int, Int)\nderive Ord, Json for DrvB",
+    output: "", error: null },
+  { input: "compare(DrvB(2, 6), DrvB(1, 5))",
+    output: "1\n", error: null },
+  { input: "to_json(DrvB(1, 2))",
+    output: "Object([(\"tag\", Str(\"DrvB\")), (\"0\", Number(1)), (\"1\", Number(2))])\n", error: null },
   { input: "List.map([1, 2, 3], fn x -> x * 2)",
     output: "[2, 4, 6]\n", error: null },
   { input: "String.to_uppercase(\"march\")",

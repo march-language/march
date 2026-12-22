@@ -146,6 +146,27 @@ git log is authoritative for exact commits.
 - The first `march --jit` run after installing a new compiler no longer mistakes a user type
   named like a builtin (`type Option = ...`) for the builtin.
 
+- **REPL: a stdlib error type named in an annotation keeps working after a typed `mod`.**
+  `fn f(e : Config.Error)` matching `Config.KeyMissing` was refused with "expected `Error` but
+  got `Config.Error`" once a `mod` was typed, and in a session that rebuilt the stdlib cache.
+
+- **`derive` on an `always_linear` or `always_affine` type says why it is refused.** The error
+  claimed the type was unknown; it now names the declaration and points to a written `impl`.
+
+- **Editor grammar (tree-sitter): `not p(x)` parses as an operator**, as the compiler reads
+  it. It was a syntax error after `if`, and two statements at the start of a block.
+
+- **REPL: every impl in a `:load`ed module can be called.** In the native REPL's compiled
+  mode, an impl the module never called itself was reported as an ambiguous interface call.
+
+- **`march test`: a doctest from another file no longer sees the test file's helpers.** A
+  helper named like a prelude function (`pfn show`) replaced it inside the doctests of every
+  library module the test file loaded.
+
+- **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
+  nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
+  the native REPL's compiled mode, impls on record types (written or derived) are now found too.
+
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
