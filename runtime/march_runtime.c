@@ -2791,6 +2791,10 @@ void *march_unreachable_ext(void) {
  * cut back to its own frame, over anything the raising frame kept. */
 __attribute__((weak)) const int march_unwind_pads = 0;
 
+/* The pid of the actor whose death is releasing values on this OS thread, or
+ * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
+
 typedef struct {
     struct _Unwind_Exception exc;
     jmp_buf                 *jb;
@@ -3613,6 +3617,8 @@ void march_panic(void *s) {
         cur_proc->crash_message_len = len;
         /* The crash reason is the copy; an owned message is done with. */
         if (msg_owned) march_decrc(ms);
+        if (march_unwind_pads && cur_proc->crash_jmp == cur_proc->death_jmp)
+            tl_dying_actor_pid = cur_proc->pid;   /* reset where it lands */
         march_unwind_jump(cur_proc->crash_jmp);
     }
     /* Uncaught: the log lines written before it come out before its report. */
@@ -6843,7 +6849,6 @@ static void call_msg_received(void *msg);
  * `stopped:` teardown) on this thread, else -1.  A reply-ref that actor
  * held, freed now, is freed because the actor died: "actor died", not
  * "abandoned". */
-static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 typedef struct hcr_deferred {
     void                *msg;
@@ -7791,6 +7796,7 @@ static void actor_green_thread(void *arg) {
         /* Only a supervised child gets crash-isolated — an unsupervised
          * actor's panic keeps today's exit(1) behavior (see march_panic). */
         self->crash_jmp = &crash_jmp;
+        self->death_jmp = &crash_jmp;
     }
     if (has_supervisor && self && _setjmp(crash_jmp) != 0) {
         /* march_panic longjmp'd here instead of exit(1)-ing the process.
@@ -7798,7 +7804,9 @@ static void actor_green_thread(void *arg) {
          * (since this actor has a supervisor) triggers a restart — kill/
          * crash-notify parity with the interpreter's kill = crash_actor. */
         self->crash_jmp = saved_jmp;
+        self->death_jmp = NULL;
         self->stop_jmp = saved_stop;
+        tl_dying_actor_pid = -1;   /* set for the unwind by march_panic */
         /* A reply channel this actor held, released by the unwind, its death
          * or the restart it triggers, reports "actor died" (Open calls). */
         int64_t saved_dying = tl_dying_actor_pid;
@@ -8155,7 +8163,7 @@ static void actor_green_thread(void *arg) {
      * march_kill / march_send observe NULL instead of waking or enqueueing
      * on a freed proc (use-after-free). */
 stopped:
-    if (self) { self->crash_jmp = saved_jmp; self->stop_jmp = saved_stop; }
+    if (self) { self->death_jmp = NULL; self->crash_jmp = saved_jmp; self->stop_jmp = saved_stop; }
     do_actor_death(actor, MARCH_DEATH_NORMAL, NULL, 0);
     /* Same as the crash-trap exit above. */
     atomic_store_explicit(&meta->green_thread, MARCH_GT_EXITED,
