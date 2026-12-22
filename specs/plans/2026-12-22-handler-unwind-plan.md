@@ -238,3 +238,23 @@ Left to leak, on purpose or for now:
 - the elements of a list being built by a tail-modulo-cons loop, except its first cell;
 - what a named function called through a closure releases after the call;
 - an authority saved by `cap_save`.
+
+### Costs of the default
+
+Linux amd64, `--opt 2`. Compile time is CPU, minimum of 12 interleaved runs, front end plus
+clang; two builds of the same program differ by up to 9% in it here, so only clang's own column
+says much.
+
+| Program | March text | Binary text | File | clang | Whole compile |
+|---|---|---|---|---|---|
+| `call_died_killed` | +0.8% | +0.2% | +0.3% | +6.1% (8 ms) | +7.7% |
+| `actor_monitor_down_reason` | +0.1% | +0.2% | +0.3% | -1.8% | +0.6% |
+| an actor that calls `receive()` in a loop | +1.6% | +0.3% | +0.3% | -0.8% | -3.4% |
+| `kill_replies` | +2.9% | +0.5% | +0.6% | +1.0% | -7.9% |
+| `kill_shapes`, nothing but parked handlers | +9.2% | +2.0% | +2.1% | +6.0% | +2.1% |
+
+- **IR against the merge base** (`scripts/oracle-base.sh ir`): of 648 programs both sides have,
+  641 are identical. The 7 that differ are exactly those with pads.
+- **`list_ops`, `tree_transform`, `binary_trees`, `call_storm`, `spawn_churn`:** identical IR.
+- **Run time where pads are on the hot path:** 1,000,000 `receive()`s in one handler that holds a
+  list and a string: 0.104 s either way (minimum of 15).

@@ -99,7 +99,7 @@ could name the pid of an actor that keeps a channel in its state.
   live object, `println`'s buffer, which every program has.
 - **`call_died_killed`:** ends with three, the turn its killed handler was parked in.
   This is how `kill` already treats a parked handler:
-  `specs/todos/2026-12-18-killed-parked-handler-leaks-turn.md`.
+  `specs/progress/2026-12-18-killed-parked-handler-leaks-turn.md`.
 
 `bench/actor_call_abandon_storm.march` (gated) makes 10,000 typed calls from 50 callers,
 each declined with `Actor.abandon`, and ends by printing `Scheduler.stat(12)`, the new
