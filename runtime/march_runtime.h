@@ -1493,6 +1493,11 @@ void   *march_diag_context_set(void *ctx);
 void    march_diag_proc_exit(void *ctx);
 void   *march_panic_site(void *file, int64_t line, int64_t col, int64_t end_col);
 void    march_fn_table_register(const void *table, const int64_t *len, void *text_end);
+/* The registered function-table entry whose function contains [pc]: 1 and
+ * the entry's fields through the non-NULL out pointers, else 0.  What a crash
+ * report asks per frame; exported for test/test_fn_table.c. */
+int     march_fn_table_resolve(const void *pc, const char **name,
+                               const char **file, int64_t *line);
 
 /* Test harness — used by --test compiled binaries. */
 extern jmp_buf  march_test_jmp_buf;

@@ -389,6 +389,7 @@ Hashtbl mapping expression span → inferred type. Used by lowering to produce c
 ### Data Structures
 
 - `_fn_counter` / `_module_counter` (`lib/tir/lower_state.ml`): fresh names for temporaries, numbered per top-level function (`$t7`) or, outside any function body, per module (`$top_t7`)
+- `Tir_names.fn_local_counters` (`lib/tir/tir_names.ml`): whether the passes after lowering (Perceus `$rc_`, Drop `$d…`/`$c…`, `Join_points` `$jp`, NativeArray fusion `$nafuse_`, the authority passes' `$hop_`/`$grant_`, the inliner's `_i<n>`) number per function. The driver turns it on for native builds below `-O2`; release builds keep one sequence per module
 - `_type_map_ref` (line 101): Typecheck type_map option (set at module entry)
 - `current_module_aliases` (`Lower_state.env`): the module's own imports, unqualified → qualified names; `_use_aliases` is the program-global fallback
 - `_iface_methods` (line 133): Maps method names → (type, impl_fn) lists

@@ -87,6 +87,19 @@ mod TestUri do
     test "a network-path reference round-trips through to_string" do
       assert (Uri.to_string(Uri.parse("//other.com/x")) == "//other.com/x")
     end
+
+    test "an empty authority before a path that starts with // is kept" do
+      -- Printed without its own "//", the path's first segment became the host.
+      assert (uri_is(Uri.parse("////"), "", "", None, "//", "", ""))
+      assert (Uri.to_string(Uri.parse("////")) == "////")
+      assert (Uri.to_string(Uri.parse("////a/b?q#f")) == "////a/b?q#f")
+      assert (Uri.to_string(Uri.parse("http:////a")) == "http:////a")
+      assert (Uri.to_string(Uri.parse("///a")) == "/a")
+    end
+
+    test "a port with an empty host keeps its //" do
+      assert (Uri.to_string(Uri.parse("//:80/x")) == "//:80/x")
+    end
   end
 
   describe "Uri.merge_strict: path-traversal guard" do
