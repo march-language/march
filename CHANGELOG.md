@@ -100,6 +100,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled statement releases the value it throws away.** Calling a function parameter on a
+  line of its own (`f(x)`) leaked its result once per call. So did a statement that builds a
+  value (`[x]`), one whose branches mix a call with a variable or literal, and a call of a
+  function that returns a function. `let _ = f(x)` was never affected.
+
 - **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
   structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
   `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are

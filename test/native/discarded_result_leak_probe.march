@@ -1,0 +1,367 @@
+-- Leak guard: a statement whose value is thrown away releases it.
+--
+-- `f(k)` on a line of its own, `f` a function parameter, leaked its result
+-- once per call; `let _ = f(k)` did not
+-- (specs/progress/2026-12-22-discarded-closure-call-result-leaks.md). So did
+-- a statement that builds a cell (`[x]`), one whose branches mix a call with a
+-- variable, literal or field, and a call of a function returning a function
+-- (`mk(s)`, typed as the inner function's result).
+--
+-- Each leg discards 1000 values and reports whether live_allocs() stayed flat,
+-- beside the value it computed. The "shared" legs discard a value something
+-- else still holds, and read it afterwards: releasing it once too often frees
+-- it under its owner.
+mod Main do
+  needs IO.Console
+  needs IO.Spawn
+  type P = P(Int, Int)
+  type N = N(String)
+  type Big = Big(Int, String, Int)
+  type Shape = Dot | Circle(Int)
+  type R = { f : Int -> String, tag : Int }
+
+  pfn show_leg(name : String, n : Int, leg : Int -> Int) needs IO.Console do
+    let w = leg(3)
+    let before = live_allocs()
+    let r = leg(n)
+    let after = live_allocs()
+    println(name ++ ": " ++ (if after - before < 50 do "flat" else "LEAKS" end) ++ " " ++ to_string(r + w * 0))
+  end
+
+  pfn each(k : Int, f : Int -> a) : Int do
+    if k <= 0 do 7 else
+      f(k)
+      each(k - 1, f)
+    end
+  end
+  pfn each_let(k : Int, f : Int -> a) : Int do
+    if k <= 0 do 7 else
+      let _ = f(k)
+      each_let(k - 1, f)
+    end
+  end
+  pfn each0(k : Int, f : () -> a) : Int do
+    if k <= 0 do 7 else
+      f()
+      each0(k - 1, f)
+    end
+  end
+  pfn each2(k : Int, f : Int -> String -> a) : Int do
+    if k <= 0 do 7 else
+      let s = int_to_string(k)
+      f(k, s)
+      f(k, s)
+      each2(k - 1, f)
+    end
+  end
+  pfn in_if(k : Int, f : Int -> String) : Int do
+    if k <= 0 do 7 else
+      if k % 2 == 0 do f(k) else f(k + 1) end
+      in_if(k - 1, f)
+    end
+  end
+  pfn in_if_lit(k : Int, f : Int -> String) : Int do
+    if k <= 0 do 7 else
+      if k % 2 == 0 do f(k) else "" end
+      in_if_lit(k - 1, f)
+    end
+  end
+  pfn in_if_var(k : Int, s : String, f : Int -> String) : Int do
+    if k <= 0 do string_length(s) else
+      if k % 2 == 0 do f(k) else s end
+      in_if_var(k - 1, s, f)
+    end
+  end
+  pfn let_if_lit(k : Int, f : Int -> String) : Int do
+    if k <= 0 do 7 else
+      let _ = if k % 2 == 0 do f(k) else "" end
+      let_if_lit(k - 1, f)
+    end
+  end
+  pfn let_if_var(k : Int, s : String, f : Int -> String) : Int do
+    if k <= 0 do string_length(s) else
+      let _ = if k % 2 == 0 do f(k) else s end
+      let_if_var(k - 1, s, f)
+    end
+  end
+  pfn in_if_fld(k : Int, r : { a : String, b : Int }, f : Int -> String) : Int do
+    if k <= 0 do string_length(r.a) else
+      if k % 2 == 0 do f(k) else r.a end
+      in_if_fld(k - 1, r, f)
+    end
+  end
+  pfn let_if_fld(k : Int, r : { a : String, b : Int }, f : Int -> String) : Int do
+    if k <= 0 do string_length(r.a) else
+      let _ = if k % 2 == 0 do f(k) else r.a end
+      let_if_fld(k - 1, r, f)
+    end
+  end
+  pfn in_if_ctor(k : Int, f : Int -> Option(String)) : Int do
+    if k <= 0 do 7 else
+      if k % 2 == 0 do f(k) else Some(int_to_string(k)) end
+      in_if_ctor(k - 1, f)
+    end
+  end
+  pfn bare(k : Int) : Int do
+    if k <= 0 do 7 else
+      [int_to_string(k)]
+      (k, int_to_string(k))
+      Big(k, int_to_string(k), 1)
+      bare(k - 1)
+    end
+  end
+  pfn partial(k : Int, f : Int -> String -> String) : Int do
+    if k <= 0 do 7 else
+      f(k)
+      partial(k - 1, f)
+    end
+  end
+  pfn in_match(k : Int, o : Option(Int), f : Int -> String) : Int do
+    if k <= 0 do 7 else
+      match o do
+        Some(v) -> f(v + k)
+        None -> int_to_string(k)
+      end
+      in_match(k - 1, o, f)
+    end
+  end
+  pfn in_block(k : Int, f : Int -> String) : Int do
+    if k <= 0 do 7 else
+      if k > 1 do
+        let z = k * 2
+        f(z)
+      else
+        let z = int_to_string(k)
+        f(string_length(z))
+      end
+      in_block(k - 1, f)
+    end
+  end
+  pfn in_rec(k : Int, r : R) : Int do
+    if k <= 0 do 7 else
+      r.f(k)
+      in_rec(k - 1, r)
+    end
+  end
+  pfn in_list(k : Int, fs : List(Int -> String)) : Int do
+    if k <= 0 do 7 else
+      match fs do
+        Cons(h, _) -> do
+          h(k)
+          ()
+        end
+        Nil -> ()
+      end
+      in_list(k - 1, fs)
+    end
+  end
+  pfn named(k : Int) : String do "v" ++ int_to_string(k) end
+  pfn direct(k : Int) : Int do
+    if k <= 0 do 7 else
+      named(k)
+      direct(k - 1)
+    end
+  end
+  pfn builtin(k : Int) : Int do
+    if k <= 0 do 7 else
+      int_to_string(k)
+      string_concat("a", int_to_string(k))
+      string_split("a,b", ",")
+      builtin(k - 1)
+    end
+  end
+  pfn ident(k : Int, s : String, f : String -> String) : Int do
+    if k <= 0 do string_length(s) else
+      f(s)
+      ident(k - 1, s, f)
+    end
+  end
+  pfn tail(k : Int, f : Int -> String) : String do
+    f(k)
+    f(k + 1)
+  end
+  pfn tails(k : Int, f : Int -> String, acc : Int) : Int do
+    if k <= 0 do acc else tails(k - 1, f, acc + string_length(tail(k, f))) end
+  end
+
+  pfn mk(s : String) : Int -> List(String) do
+    fn i -> [s, int_to_string(i)]
+  end
+  pfn mk_leg(k : Int) : Int do
+    if k <= 0 do 7 else
+      mk(int_to_string(k))
+      mk_leg(k - 1)
+    end
+  end
+  pfn mk_param(k : Int, f : String -> Int -> List(String)) : Int do
+    if k <= 0 do 7 else
+      f(int_to_string(k))
+      mk_param(k - 1, f)
+    end
+  end
+  pfn unit_if(k : Int) : Int do
+    if k <= 0 do 7 else
+      if k % 400 == 0 do println("statement") else Ok(()) end
+      unit_if(k - 1)
+    end
+  end
+  pfn shadow(k : Int, f : Int -> String) : Int do
+    fn go(i, acc) do
+      if i <= 0 do acc else
+        f(i)
+        go(i - 1, acc + 1)
+      end
+    end
+    go(k, 0)
+  end
+  -- Values with another owner.
+  type Holder = Holder(String, List(String), Int)
+  let global_words = ["alpha" ++ int_to_string(1), "beta"]
+  pfn shared_list(k : Int, xs : List(String), f : List(String) -> String) : Int do
+    if k <= 0 do List.fold_left(xs, 0, fn (acc, x) -> acc + string_length(x)) else
+      f(xs)
+      shared_list(k - 1, xs, f)
+    end
+  end
+  pfn first(xs : List(String)) : String do
+    match xs do
+      Cons(x, _) -> x
+      Nil -> ""
+    end
+  end
+  pfn shared_match(k : Int, h : Holder, f : String -> String) : Int do
+    if k <= 0 do
+      match h do Holder(s, xs, _) -> string_length(s) + List.length(xs) end
+    else
+      match h do
+        Holder(s, _, 0) -> f(s)
+        Holder(s, xs, n) -> if n % 2 == 0 do s else first(xs) end
+      end
+      shared_match(k - 1, h, f)
+    end
+  end
+  pfn shared_global(k : Int, f : Int -> List(String)) : Int do
+    if k <= 0 do List.length(global_words) + string_length(first(global_words)) else
+      f(k)
+      if k % 2 == 0 do f(k) else global_words end
+      shared_global(k - 1, f)
+    end
+  end
+  pfn shared_record(k : Int, r : { a : String, b : Int }, f : { a : String, b : Int } -> String) : Int do
+    if k <= 0 do string_length(r.a) + r.b else
+      f(r)
+      if k % 3 == 0 do f(r) else if k % 3 == 1 do r.a else "none" end end
+      shared_record(k - 1, r, f)
+    end
+  end
+  -- The discarded result is the argument, which is read again after.
+  pfn shared_arg(k : Int, f : String -> String, acc : Int) : Int do
+    if k <= 0 do acc else
+      let s = "arg" ++ int_to_string(k)
+      f(s)
+      f(s)
+      shared_arg(k - 1, f, acc + string_length(s))
+    end
+  end
+  pfn in_task(n : Int, f : Int -> String) : Int needs IO.Spawn do
+    let t = Authority.must(Task.async(fn () -> do
+      f(n)
+      each(n, f)
+    end))
+    Task.await_unwrap(t)
+  end
+
+  type SinkState = { f : Int -> String, name : String, seen : Int }
+  actor Sink do
+    state { seen : Int, name : String, f : Int -> String }
+    init { seen: 0, name: "sink" ++ int_to_string(1), f: fn i -> "h" ++ int_to_string(i) }
+    on Hit(n) do
+      state.f(n)
+      if n % 2 == 0 do state.f(n) else state.name end
+      { state with seen: state.seen + string_length(state.name) }
+    end
+    on Get(reply : Reply(Int)) do
+      Actor.reply(reply, state.seen)
+      state
+    end
+  end
+
+  pfn hits(p : Pid(SinkState), k : Int) : Unit do
+    if k <= 0 do () else
+      send(p, Hit(k))
+      hits(p, k - 1)
+    end
+  end
+  pfn in_actor(p : Pid(SinkState), n : Int) : Int do
+    hits(p, n)
+    match Actor.call(p, Get, 5000) do
+      Ok(v) -> v
+      Err(_) -> 0 - 1
+    end
+  end
+
+  fn main() needs IO.Console, IO.Spawn do
+    let cap = "captured " ++ int_to_string(1)
+    show_leg("string", 1000, fn n -> each(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("string let", 1000, fn n -> each_let(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("list", 1000, fn n -> each(n, fn i -> [int_to_string(i), "x"]))
+    show_leg("list let", 1000, fn n -> each_let(n, fn i -> [int_to_string(i), "x"]))
+    show_leg("some string", 1000, fn n -> each(n, fn i -> Some(int_to_string(i))))
+    show_leg("some int", 1000, fn n -> each(n, fn i -> if i % 2 == 0 do None else Some(i) end))
+    show_leg("some float", 1000, fn n -> each(n, fn i -> Some(int_to_float(i))))
+    show_leg("float", 1000, fn n -> each(n, fn i -> int_to_float(i) *. 1.5))
+    show_leg("float let", 1000, fn n -> each_let(n, fn i -> int_to_float(i) *. 1.5))
+    show_leg("int", 1000, fn n -> each(n, fn i -> i * 3))
+    show_leg("bool", 1000, fn n -> each(n, fn i -> i > 3))
+    show_leg("unit", 1000, fn n -> each(n, fn i -> ()))
+    show_leg("tuple", 1000, fn n -> each(n, fn i -> (i, int_to_string(i))))
+    show_leg("record", 1000, fn n -> each(n, fn i -> { a: i, b: int_to_string(i) }))
+    show_leg("unboxed", 1000, fn n -> each(n, fn i -> P(i, i)))
+    show_leg("newtype", 1000, fn n -> each(n, fn i -> N(int_to_string(i))))
+    show_leg("big", 1000, fn n -> each(n, fn i -> Big(i, int_to_string(i), 2)))
+    show_leg("shape", 1000, fn n -> each(n, fn i -> if i % 2 == 0 do Dot else Circle(i) end))
+    show_leg("closure", 1000, fn n -> each(n, fn i -> fn j -> i + j))
+    show_leg("atom", 1000, fn n -> each(n, fn i -> if i % 2 == 0 do :none else :p(i) end))
+    show_leg("ok unit", 1000, fn n -> each(n, fn i -> if i % 2 == 0 do Ok(()) else Err(int_to_string(i)) end))
+    show_leg("captured", 1000, fn n -> each(n, fn i -> cap))
+    show_leg("literal", 1000, fn n -> each(n, fn i -> "lit"))
+    show_leg("named", 1000, fn n -> each(n, named))
+    show_leg("zero arg", 1000, fn n -> each0(n, fn () -> "z" ++ int_to_string(n)))
+    show_leg("two args", 1000, fn n -> each2(n, fn (i, s) -> s ++ int_to_string(i)))
+    show_leg("two args ident", 1000, fn n -> each2(n, fn (i, s) -> s))
+    show_leg("if", 1000, fn n -> in_if(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("if literal", 1000, fn n -> in_if_lit(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("if var", 1000, fn n -> in_if_var(n, cap, fn i -> "v" ++ int_to_string(i)))
+    show_leg("let if literal", 1000, fn n -> let_if_lit(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("let if var", 1000, fn n -> let_if_var(n, cap, fn i -> "v" ++ int_to_string(i)))
+    show_leg("if fld", 1000, fn n -> in_if_fld(n, {a: cap, b: 1}, fn i -> "v" ++ int_to_string(i)))
+    show_leg("let if fld", 1000, fn n -> let_if_fld(n, {a: cap, b: 1}, fn i -> "v" ++ int_to_string(i)))
+    show_leg("if ctor", 1000, fn n -> in_if_ctor(n, fn i -> Some("v" ++ int_to_string(i))))
+    show_leg("bare ctors", 1000, bare)
+    show_leg("partial", 1000, fn n -> partial(n, fn i -> fn s -> s ++ int_to_string(i)))
+    show_leg("match", 1000, fn n -> in_match(n, Some(n), fn i -> "v" ++ int_to_string(i)))
+    show_leg("block", 1000, fn n -> in_block(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("record field", 1000, fn n -> in_rec(n, { f: fn i -> "v" ++ int_to_string(i), tag: 1 }))
+    show_leg("list of fns", 1000, fn n -> in_list(n, [fn i -> "v" ++ int_to_string(i)]))
+    show_leg("direct", 1000, direct)
+    show_leg("builtin", 1000, builtin)
+    show_leg("ident", 1000, fn n -> ident(n, "s" ++ int_to_string(n), fn s -> s))
+    show_leg("tail", 1000, fn n -> tails(n, fn i -> "v" ++ int_to_string(i), 0))
+    show_leg("mk", 1000, mk_leg)
+    show_leg("mk param", 1000, fn n -> mk_param(n, fn s -> fn i -> [s, int_to_string(i)]))
+    show_leg("mk param named", 1000, fn n -> mk_param(n, mk))
+    show_leg("unit if", 1000, unit_if)
+    show_leg("local rec", 1000, fn n -> shadow(n, fn i -> "v" ++ int_to_string(i)))
+    show_leg("shared list", 1000, fn n -> shared_list(n, [cap, "b" ++ int_to_string(n)], first))
+    show_leg("shared match, call", 1000, fn n -> shared_match(n, Holder("h" ++ int_to_string(n), [cap], 0), fn s -> s))
+    show_leg("shared match, var", 1000, fn n -> shared_match(n, Holder("h" ++ int_to_string(n), [cap], 2), fn s -> s))
+    show_leg("shared match, elem", 1000, fn n -> shared_match(n, Holder("h" ++ int_to_string(n), [cap], 1), fn s -> s))
+    show_leg("shared global", 1000, fn n -> shared_global(n, fn _ -> global_words))
+    show_leg("shared record", 1000, fn n -> shared_record(n, { a: "r" ++ int_to_string(n), b: 1 }, fn r -> r.a))
+    show_leg("shared arg", 1000, fn n -> shared_arg(n, fn s -> s, 0))
+    show_leg("task", 1000, fn n -> in_task(n, fn i -> "t" ++ int_to_string(i)))
+    let p = spawn(Sink)
+    show_leg("actor", 1000, fn n -> in_actor(p, n))
+    println(cap)
+  end
+end

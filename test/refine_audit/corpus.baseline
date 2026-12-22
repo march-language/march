@@ -224,6 +224,8 @@ native_diagnostics_crash_observers: coverage audit (user + stdlib): 415 enforced
 native_diagnostics_crash_observers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_diagnostics_reraise_concurrent: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_diagnostics_reraise_concurrent: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_discarded_result_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_discarded_result_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dist_monitor_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_dist_monitor_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dns_resolve_parity: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
