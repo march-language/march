@@ -4,7 +4,8 @@
 > (recommended) or superpowers:executing-plans to implement this plan package by package. A
 > package is one or more PRs; write each PR's named test first, see it fail, then implement.
 
-**Date:** 2026-12-21. Fourth draft, after three source reviews (§11).
+**Date:** 2026-12-21. Sixth draft (2026-12-22): the E1, E2 and C1 audits are folded in (§1, §3,
+§4.1, §5, §6, §12), on top of the subagent assignments (§8) and three source reviews (§11).
 
 **Goal:** Cut the edit-to-binary time of a forgepm-sized app as early as possible, by running
 independent lanes of compiler work at the same time, on the way to the sub-second target.
@@ -85,7 +86,58 @@ Failure modes the source plans imply but no step there tests. Each is pinned by 
 
 ---
 
-## 1. Where the time goes: last measured 2026-12-03, stale since
+## 1. Where the time goes
+
+### 1.1 Measured 2026-12-21 (M0, E1, C1)
+
+forgepm `e91544d`, `forge build`, March `3d2ea5ac`, quiet machine (load under 3), three runs each,
+within 0.4 s of each other (M0):
+
+| | wall |
+|---|---|
+| cold | 30.7 s |
+| one-line body edit | 27.6 s |
+| nothing changed | 0.4 s |
+
+An edit costs 90% of a cold build. These are more than twice the 2026-12-03 figures below, on a
+different compiler and a larger forgepm; M1's baseline-5 must say which of the two moved before
+any package claims a saving against them.
+
+What `forge build` runs (E1): `march check` over the 116 app files and `march --compile --opt 0
+--hot-reload Forgepm …`, concurrently. Consequences:
+
+- **Q1 does not change `forge build`**, which already passes `--opt 0`. Q1 pays on plain
+  `march --compile` and `forge test`.
+- **Every forgepm build is a hot-reload build**, because forgepm's `forge.toml` has a
+  `[hot-reload]` section. Under hot reload the pre-mono prune, early DCE, `Hof_spec` and owned
+  clones are off: 489,847 TIR nodes reach the optimiser against 232,025 without the flag, and the
+  TIR window costs 1.7 times as much (C1). Refinement does not skip stdlib bodies (E1). B2a's
+  per-function numbering is off for them, and so, as currently scoped, is the back-end lane's
+  object reuse (decision 4).
+- **Compile is now the longer of the two, by about 1.1×** (median walls 38.3 s and 34.5 s, under
+  load; the two processes burn about the same CPU, and the compile's extra wall is clang). Both have
+  to drop.
+
+Shares, compiler-process CPU, warm (E1 §3; C1 for the TIR split):
+
+| stage | `march check` | `march --compile` | packages |
+|---|---|---|---|
+| `resolve_imports`, once per listed file (116 calls) | **32.9%** | 0.9% | A8 |
+| capability-row fixpoint, re-solved per module (`check_module_needs` Check 4) | **33.3%** | **27.0%** | A7 |
+| inference (the rest of typecheck pass 2) | 6.4% | 6.3% | A3 |
+| refinement | 18.3% | 20.4% | A2 |
+| lowering, pre-opt pipeline, other check passes | 6.2% | | A4 |
+| TIR passes (lower … opt, alloc-contract) | | 25% of wall | C2, C3 |
+| CAS hash | | 1.5% | C2 |
+| LLVM emission | | 15.0% (12.3% of wall) | B |
+| clang (child process) | | 16.3% of wall | B |
+| stdlib AST and env cache loads (hits) | 0.5% | 0.7% | none |
+
+The largest two items in each column are neither inference nor the back end: they are one
+fixpoint solved 60 to 96 times from nothing, and an import walk repeated per file. Neither appears
+in the source plans. §4.1 adds packages for both.
+
+### 1.2 The 2026-12-03 figures, kept for comparison
 
 forgepm, one-line edit, `forge build`, `--opt 0` (baseline-4 §17; compiler `69902fb8` plus
 `ac317d9a`, forge at `55da69dff`):
@@ -103,9 +155,8 @@ gate reaches only what it needs (12-03; depot's check 9.2–11.0 s → 2.8–4.4
 are lazy (12-03; 0.5–0.6 s per compile); the check lowers the stdlib lazily (12-05); refinement is
 skipped when nothing needs checking (12-05); the atom-table scan; the stdlib env cache key.
 
-So on 2026-12-03 the check was the longer of the two, and it may not be now. **Which of check and
-compile is longer today is M1's first output**, and until it exists no lane is ranked above another.
-Two things do not depend on it:
+So on 2026-12-03 the check was the longer of the two. E1 found the compile longer by 2026-12-21
+(§1.1); M1's baseline-5 confirms it on a quiet machine. Two things never depended on it:
 
 - `forge build` costs the longer of the two, so both have to drop to reach the target.
 - `forge test` and a plain `march --compile` are compile-only, so back-end work pays there from
@@ -125,7 +176,7 @@ Inside the compile, by share (baseline-4 §14, compiler of 2026-12-02):
 
 ## 2. Lanes
 
-Five lanes can each hold one or two sessions at once. They are split by the files they own.
+Six lanes share the worker slots in §8. File ownership determines which assignments can overlap.
 
 | lane | subject | owns |
 |---|---|---|
@@ -134,6 +185,7 @@ Five lanes can each hold one or two sessions at once. They are split by the file
 | **B** | back end: emitter units and objects | `lib/tir/llvm_*.ml`, `lib/cas/`, `runtime/` registries, the emit, clang and link regions of the driver |
 | **C** | whole-program TIR cost | `lib/tir/` passes other than `llvm_*` (their fresh-name counters included), the post-TIR key block of the driver until B5 starts |
 | **D** | resident compiler | new `bin/serve.ml`, the driver's entry point, `forge/lib/cmd_build.ml` and `cmd_test.ml` |
+| **E** | typecheck and ordering audits | the reports in `specs/plans/audits/`, scratch instrumentation only |
 
 Known collision points, each with a rule:
 - **`bin/main.ml`** (9 206 lines). After Q1, D1 moves the non-`compile` commands out. After
@@ -151,14 +203,26 @@ Known collision points, each with a rule:
 | 1 | Stdlib-module shadowing rule | Now: a forge task module (`mod Forge.Seed`) does not replace the stdlib's `Forge`, and a stdlib environment without the replaced modules is cached when no stdlib module depends on them. Next release: an undeclared replacement warns. | A1 |
 | 2 | `feat/compile-dev-default-opt0` (one local commit, 2026-12-14, not pushed: plain `--compile` is `-O0`, `--release` is `-O2`) | Land it, before M1, since it edits the bench script. Its commit message reports 3.8 s → 2.1 s for a bare `march --compile`. | Q1 |
 | 3 | First unit partition | Two units (stdlib-derived, everything else) to prove the store, then per source module. On forgepm two units save little (§5, B5); the value is per-module. | B5, B7 |
+| 4 | Hot-reload builds and the back-end lane (new, from C1 and E1) | forgepm builds under `--hot-reload` every time, and the Global constraints and B2a leave hot-reload builds on whole-program numbering and the uncached path, so B5 and B7 as scoped do not reach forgepm. Recommendation: B-lane work proves itself on non-hot-reload builds first (`forge test`, `topology_app`, plain `--compile`); B4 adds hot reload as its own partition question once the node/patch identity rules (slot hashes, `dlsym` names) are written down for split units; meanwhile C3a cuts hot reload's TIR excess directly. The alternative, a dev build without hot reload when nothing is deploying, is a forge behaviour change for the forgepm owner to decide. | B4, B5, B7 for forgepm |
 
 `lld` is already used on Linux when `ld.lld` is on `PATH`; macOS is a measurement (B6), not a
-decision. The source plans' later decisions (dev-build inlining, dependency-ordered typechecking,
-annotations at package boundaries, one resident process or two) wait for the audits in lane E.
+decision. Of the source plans' later decisions, E2 settled two: dependency-ordered typechecking
+needs no language change (A9 ships it as a user-visible change), and annotations at package
+boundaries are not needed for layers (no public function's exported type depends on a call site in
+another package; only 4 in-cycle functions in forgepm and conduit would need one). Dev-build
+inlining and one resident process or two remain open.
+
+Decision 1 matters less than this plan assumed: forgepm's check and compile both already hit the
+stdlib typecheck cache (`no_shadowing = true`, E1 §3.2–3.3). It still matters for projects that
+replace a stdlib module.
 
 ## 4. Wave 1: days 1–10
 
 ### Initial prerequisites (§8 lists what can overlap)
+
+**Status, 2026-12-22.** Merged: B1 (#1614), B2a (#1616). Auto-merge armed: Q1 (#1617), B0
+(#1618). Done: M0, and the three audits E1 (#1612), C1 (#1613) and E2 (#1615), whose reports are
+under `specs/plans/audits/`. M1's harness is pushed and waits for Q1.
 
 **Q1. Land `feat/compile-dev-default-opt0`** (decision 2): rebase, full suite, PR. It edits
 `scripts/compile-time-bench.sh`, `forge/lib/cmd_build.ml` and `bin/main.ml`, so it goes before M1
@@ -212,9 +276,10 @@ both edit `run_check_cmd`.
 - Test: a project with a forge task module gets a stdlib cache hit on its second check; a project
   replacing `Crypto` (which has stdlib dependents) takes the from-scratch path; diagnostics
   unchanged (`scripts/types-oracle.sh`).
-- Expected: forgepm's **check** only (its compile already uses the cache since the package
-  renames). Not measured on the check; baseline-4 §13's 2–4.5 s was the compile, in a slow
-  session. Scaled, roughly 1–2 s. M1 says whether the check is still worth it.
+- Expected: **nothing on forgepm.** E1 found forgepm's check and compile both hit the stdlib
+  cache (`no_shadowing = true`); the 2–4.5 s of baseline-4 §13 no longer applies. A1 stays for
+  projects that do replace a stdlib module (bastion's `Crypto` was the example), at low priority,
+  and moves to wave 2.
 
 **A2. The fixed refinement cost: re-measure, then decide.** Two todos cover it:
 `2026-12-02-refinement-fixed-cost-per-compile.md` (profile: 0.40 s warm; `Refine_reflect.install`
@@ -224,9 +289,14 @@ Since then the 12-05 skip took programs with nothing to check to about 0.03 s.
   segments saves at most 241 ms; the first todo calls the full fix a design change.
 - Done: a number for forgepm and a go/no-go. If go, the cache lives under `~/.march/cas/`, not
   beside the VC cache under the cwd.
+- E1 makes this larger than the fixed cost: refinement is 18% of forgepm's check and 20% of its
+  compile. The check skips stdlib bodies (`refine_skip_stdlib_bodies`); the compile, under
+  `--hot-reload`, does not. Add to the profile: what the compile's refinement spends on stdlib
+  bodies, and why hot reload turns the skip off. If nothing a hot-reload build consumes needs the
+  stdlib walk, letting the skip apply is its own PR with the refine oracle as guard.
 
-**A3a. What the check spends outside typecheck.** Measurement only, needs M0. Split forgepm's check
-with `--timings` into typecheck, lowering, the contract and capability passes, and the rest.
+**A3a. What the check spends outside typecheck.** Done by E1 (§1.1): `resolve_imports` is a third
+of the check (A8); lowering, the pre-opt pipeline and cap-static are 6.2% together.
 
 **A6. Move the grant checks out of `typecheck.ml`.** Code motion, any time (§9.3).
 
@@ -258,19 +328,22 @@ package regenerates snapshots while this is open.
 - Test: extend `test_fresh_names.ml`, regenerate `test/snapshots/` only if `$rc_` changes and
   run the release gate in Global constraints.
 
-**C1. TIR audit on forgepm.** Measurement only, needs M0. Time each pass window; mark each
-per-function, per-call-group or whole-program, and what it reads beyond the function.
+**C1. TIR audit on forgepm.** Done (`specs/plans/audits/2026-12-21-tir-pass-audit.md`); its
+ranking replaces C3's candidate list (§5).
 
-**C2. Hot-reload hash tables only when used.** `Pipeline.hash_module`'s result is the post-TIR
-artifact key and is always read, so it cannot be skipped. What can go: after it, `add_hdef`
-(`bin/main.ml`, about 6538–6551) hashes every function again to fill the hot-reload and remote
-tables on every build.
-- Measure: `cas-hash` ends before `add_hdef`. Add separate stamps around the second hash walk
-  and pre-opt fallbacks, then measure on forgepm before deciding what to optimize.
-- Do: if reuse pays, let `Pipeline.hash_module` optionally retain the original `Hash.hash_fn_def`
-  results before folding in callees. Keep Merkle hashes for artifact keys and non-transitive
-  hashes for slot identity. Preserve pre-opt fallbacks for eliminated functions, RPC stubs and
-  remote constants. Skip table construction only when all consumers are inactive.
+**C2. The hash walks around `cas-hash`.** `Pipeline.hash_module`'s result is the post-TIR
+artifact key and is always read, so it cannot be skipped. C1 measured three walks besides it, 6.5%
+of TIR and 1.6% of forgepm's compile together: an unconditional pre-opt "RPC admission hashes"
+walk (3.7%), the pre-opt fallback that hashes the same definitions again (1.9%), and `add_hdef`
+(0.9%, `bin/main.ml` about 6538–6551). One table the first walk fills, `rpc_sig_hashes`, is
+written and never read.
+- Do: let `Pipeline.hash_module` retain the `Hash.hash_fn_def` result it computes
+  (`pipeline.ml:165`) so `add_hdef` reads it; build the pre-opt tables only when the program
+  contains a `remote_ref_hashes` call or an `__rpc_stub` function, or hot reload is on; let the
+  fallback reuse the pre-opt walk's result; delete `rpc_sig_hashes`. Keep Merkle hashes for
+  artifact keys and non-transitive hashes for slot identity. Preserve pre-opt fallbacks for
+  eliminated functions, RPC stubs and remote constants.
+- Note: forgepm builds under hot reload, so there only the reuse items pay, not the skipping.
 - Guard: a leaf-only body edit in a non-inlined caller chain changes only the leaf reload slot
   while the caller's Merkle hash changes. Check `march query key` and `why-miss` against the old
   compiler, run `test_cas`, `test_cas_b7` and the RPC-constant test.
@@ -295,7 +368,98 @@ tables on every build.
 units' IR text changes. Capture the pre-change counts before accepting B2b or B4. Each PR
 lowers the relevant pins and explains any remaining churn.
 
-**E1, E2.** The typecheck and order-dependence audits (§5, lane E). Need M0.
+**E1, E2.** The typecheck and order-dependence audits (§5, lane E). Need M0. Done.
+
+### 4.1 Added after the audits: the largest items, first
+
+These come from E1 and C1 and are the largest single savings in the plan. None needs a cache, a
+new store or a language change, so they go ahead of A3 and B5. Shares are of forgepm's run (E1, C1)
+and are estimates until each PR's interleaved numbers exist.
+
+**A7. Solve the capability-row fixpoint once, not once per module.** Lane A. Expected 27% of the
+compile's and 33% of the check's CPU: the largest item in the plan.
+- Today: `check_module_needs` (`typecheck_caps.ml`) creates `trans_closures = lazy
+  (fn_transitive_capability_closures_tbl env)` per call (`:1023`), so every module with an import
+  to judge solves `Cap_rows` over the whole program from nothing: 96 times in the check, 87 in the
+  compile, about 0.11 s each on forgepm. The laziness only spares modules that import nothing.
+- The catch: pass 2 checks modules one at a time and the capability tables grow as it goes, so a
+  later module's answer can depend on functions recorded since an earlier solve. The memo must be
+  keyed on the tables' contents (a generation counter bumped by every write to the tables the
+  solver reads), or the solve made incremental over the functions added since the last one. A
+  memo keyed on nothing is wrong.
+- Step 1: count solves and table generations on forgepm and the stdlib's own check, to learn how
+  many distinct generations the 96 solves see. If most see the same tables, a generation memo
+  takes nearly all the saving; if every solve sees new functions, go incremental.
+- Test first: a fixture whose second module's verdict depends on a function the first module's
+  check added (a memo with a stale generation must fail it). Then `scripts/types-oracle.sh`, the
+  error corpus, `run_cap_conformance`, `run_authority`, `run_dep_grants` and `run_captures`
+  unchanged.
+- Files: `lib/typecheck/typecheck_caps.ml` and the table writers in `typecheck_env.ml`. Collides
+  with A6 (grant checks out of `typecheck.ml`) only if both touch the grant callers; land A6 first
+  or after, not concurrently.
+
+**A8. Resolve imports once per check, not once per listed file.** Lane A. Expected about 33% of
+`march check`; the compile calls it once already.
+- Today: `run_check_cmd` calls `resolve_imports` for each of the 116 listed files
+  (`bin/main.ml:8128`), and each call auto-discovers the whole search path with dedup tables
+  scoped to that call; a dedup pass afterwards (`:8148`) drops the duplicate modules.
+- Do: resolve the whole file list in one resolver call, or share the resolver's per-path parse
+  cache across the calls. Keep each file's resolve errors attributed as today, and keep the
+  dedup's first-occurrence rule.
+- Test first: a check over several files sharing a dependency calls the parse of that
+  dependency once (count it), with output and exit code unchanged. Guard: D1's differential
+  (`march check` over `test/errors`, `test_reports`, `stdlib_march`, the forge suite).
+- Order: D1 PR 2 moves `run_check_cmd`. Land A8 before D1 PR 2 if it is ready, otherwise after,
+  in `bin/cmd_check.ml`; never both open.
+
+**A9. Dependency-ordered typechecking as the default** (E2 §7). Lane A. A correctness change with
+a speed dependent: A3 PR 4 needs it.
+- Do: order modules by the complete reference graph in strongly connected groups (the scratch
+  switch's mode), reconcile a group's placeholders with their definitions at the group boundary
+  (or unify a pinned placeholder with an instance of the definition's scheme in
+  `reconcile_qkey`), and drop the stale qualified placeholder keys.
+- User-visible: 30 public functions get a more specific type (8 in the stdlib, 22 in forgepm's
+  program, among them bastion's `CSRF.tag` family), and a program that passed one a wrong argument
+  stops compiling with an ordinary type mismatch. CHANGELOG under `### Changed`.
+- Test: E2's eight fixtures under `test/typecheck_order/`, the types oracle (identical after
+  type-variable renumbering), the error corpus, and forgepm with its dependencies checking clean.
+- Seven forgepm functions lose a monomorphisation suffix, so the IR oracle moves on any program
+  that uses the affected functions; review that diff as the change's own evidence.
+
+**C3a. Prune before Perceus under hot reload** (C1 candidate 1). Lane C. Expected about 8% of
+forgepm's compile.
+- Today hot reload turns off the pre-mono prune and early DCE, so Borrow, Perceus and Drop run
+  on 490k nodes; Drop adds 4,850 drop functions and the first optimiser DCE then removes 13,246
+  of 19,752 functions.
+- Do: run a reachability prune under hot reload with the roots the first `Dce.run` uses plus the
+  slot functions, before Borrow. `Hof_spec` and owned clones stay off.
+- Guard: the kept set must be the same in a node build and its `--compile-so` patch; the two-node
+  hot-deploy scenarios are the real test, plus `test_cas`. `Single_use_inline` counts references,
+  so the IR may move; bench `list_ops` and `tree_transform` at `--opt 2`.
+
+**C3b. The optimiser's changed-function worklist** (C1 candidates 2 and 3). Lane C. Up to about
+3% of the compile at identical output.
+- Do: carry the set of functions changed in the previous round; the per-function passes
+  (`Join_points`, `Known_call`, `Cprop`, `Fold`, `Simplify`, `Fusion.run_struct`) visit only
+  those; skip `Dce.run`'s reachability after a round in which no inliner changed anything; keep
+  `Single_use_inline`'s reference counts and the impure set between rounds, adjusted for changed
+  functions.
+- Guard: the IR oracle at zero diff (the output must not move).
+- Later, separately: let `Fold` see through a `let`-bound literal `Cprop` just substituted, or cap
+  dev builds at three rounds. Both move IR, so each is its own PR with bench numbers.
+
+**C3c. Index `Alloc_contract.check`'s declarations** (C1 candidate 6). Lane C, a small first PR.
+2.6% of TIR, 0.7% of the compile.
+- `decl_of` scans the program-wide declaration list for each emitted function, twice: about
+  6,000 lookups over 12,000 entries on forgepm. Index by base name once, keeping
+  `List.find_opt`'s first-match rule for duplicate base names. Guard: the IR oracle at zero diff.
+
+**C3d. Hot-reload tables from one serialisation** (C1 candidate 4). Lane C, after C2. 2.4% of
+forgepm's compile, hot-reload builds only: `hr_slot_hashes` and `hr_canon_type_sigs` serialise each
+function again in canonical form. Guard: two-node deploy scenarios and `test_cas`.
+
+Not now: Borrow as a worklist (C1 candidate 7, 1.7%): a missed revisit is a use-after-free or a
+leak, so it waits for Phase 6 and needs ASAN.
 
 ## 5. Wave 2: weeks 2–5 for implementation, then finish the soaks
 
@@ -388,14 +552,30 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
 - Settle pruning in PR 3. A closed layer that checks unreachable modules can revive name
   clashes. Require equivalent visibility and diagnostics or use the whole-program path.
 - PR 1: move shared code into `Stage_typecheck` for both `compile` and the check.
-- PR 2 requires E1. Specify copy, share or reset for all 44 mutable `env` fields and restore,
-  recompute or invalidate for every observable side table and counter. Test inventory coverage.
+- Worth re-deciding after A7. E1: a dependency layer removes the dependencies' share of pass 2,
+  about 13% of a run today, of which 72% is the fixpoint A7 removes anyway. After A7 a layer saves
+  about 3.7% of a run (1.2 s of 32 s CPU on forgepm). Hold A3 at PR 1 until A7 lands and M1
+  re-measures; then go ahead only if the remaining inference share justifies PRs 2–6.
+- PR 2 requires E1 (§4 of its report has the inventory: `Typecheck.env` has 94 fields, 48 of
+  them mutable containers; 65 module-level cells in `lib/typecheck/`; 179 entries in all, of
+  which 61 restore, 18 recompute, 11 invalidate, 89 need nothing). Specify copy, share or reset for
+  all 48 mutable `env` fields and restore, recompute or invalidate for every observable side
+  table and counter. Test inventory coverage. The LSP's `derive` omits three of the 48
+  (`import_idx`, `net_dest_params`, `deferred_check4`). `Refine_msg` is filled by desugar, not by
+  typechecking, so it belongs with the desugared-AST cache, not the layer. The stdlib env is not
+  yet a closed layer (E1 §5 item 2), and its cache lives in `~/.cache/march` with no trim; PR 3
+  moves it under `~/.march/cas/`.
   Include `Typecheck._counter`, `_record_names`, the span-keyed type map, and `Json_dispatch`
   decoder and schema decisions. Restore or recompute required entries after resets and before
   lowering. Round-trip mutable state per use and reject layers with incomplete state.
 - PR 3: replace the existing stdlib cache without changing behavior.
-- PR 4 requires E2 review. Enable dependency layers behind `MARCH_TYPECHECK_LAYERS=1` only for
-  cases with equivalent ordering semantics. Fall back for unresolved differences.
+- PR 4 requires A9 merged. Enable dependency layers behind `MARCH_TYPECHECK_LAYERS=1`. Build
+  each layer in dependency order with group-boundary reconciliation, and refuse to cache it,
+  falling back to whole-program checking of that package, when (E2 §7): an exported scheme still
+  has a free unquantified type variable (bastion's `JS.add_event_listener` and the stdlib's
+  `JsonStream.each_typed` today); a placeholder was pinned from outside its own group; a group
+  spans two packages; or the package references a module outside itself and its declared
+  dependencies. Treat the layer's schemes as declared types in the dependent's check.
 - PR 5: `MARCH_INCREMENTAL_VERIFY=1` compares whole-program and layered diagnostics, app types
   and lowered dependency TIR on compile fixtures under the verification gates above.
 - PR 6: enable eligible dev builds after the full soak in §8.
@@ -409,19 +589,23 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
   symlink and retarget it. Edit grants in place to revoke and restore a required permission.
   Assert misses on identity changes, hits on unchanged repeats and one-shot whole-program
   agreement on span paths, ownership, diagnostics and acceptance or rejection.
-- Expected: typecheck ~6.5 s → ~2–2.5 s in the compile (incremental plan), and a comparable
-  saving in the check.
+- Expected: superseded. The incremental plan's typecheck 6.5 s → 2–2.5 s assumed inference
+  dominated; E1 found the fixpoint does. About 13% of a run before A7, about 4% after.
 
-**A4. The check's remaining passes**, only if A3a's numbers justify it.
+**A4. The check's remaining passes.** E1 puts lowering, the pre-opt pipeline and cap-static at
+6.2% of the check together; not worth a package until A7 and A8 have landed and M1 re-measures.
 
 **A5. Undeclared stdlib replacement warns** (decision 1, second half), with `specs/lang/` updated
 and `scripts/gen-lang-docs.py` rerun.
 
 ### Lane C
 
-**C3. Whatever C1 ranks first.** Candidates to confirm, not assume: `Opt.run`'s fixpoint rounds at
-`--opt 0` and the alloc-contract window (already cut by the 12-03 lazy allocation facts). Each is
-its own PR with `bench/` run-time numbers beside the compile-time ones.
+**C3. C1's ranked candidates** are now C3a–C3d in §4.1, with Borrow as a worklist deferred to
+Phase 6. Each is its own PR with `bench/` run-time numbers beside the compile-time ones. C1's
+corrections to Phase 6 (its §"Contradictions") go to the incremental plan when Phase 6 is
+re-planned: Mono reads "exactly one non-stdlib impl exists", which its key lacks, and not the
+collision set; Borrow's unit is the module; the costly DCE is the optimiser's, not the three
+from-root ones.
 
 ### Lane D
 
@@ -456,30 +640,34 @@ Record producer, reset point, consumer and replay policy for each. Hand the inve
 the corpus, forgepm and its dependencies. Classify every changed result and review the list
 before A3 PR 4. Give each difference a regression fixture and a fix or explicit fallback.
 
-C1 is the third audit.
+C1 is the third audit. All three are done; §12 records what each changed in this plan.
 
 ## 6. Gate after wave 2
 
-Re-measure with M1. What the source documents support, on the 2026-12-02 compiler:
+Re-measure with M1. What the audits and the landed PRs support (forgepm shares from E1 and C1,
+2026-12-21, under load; forgepm's quiet-machine edit is 27.6 s):
 
-| package | saving on forgepm | applies to | basis |
+| package | saving | applies to | basis |
 |---|---|---|---|
-| Q1 | 3.8 s → 2.1 s on a small program | bare `march --compile` only | the branch's commit message |
-| A1 | roughly 1–2 s | the check | scaled from a compile measurement; not measured on the check |
-| A2 | at most 0.24 s | check and compile | profile, 12-03 |
-| C2 | unknown | compile | not measured |
-| A3 | typecheck 6.5 s → 2–2.5 s; the proof passes' share (about 7% of a compile) is not reduced, since dependency proofs stay on until A3p | check and compile | incremental plan, estimate for typecheck only |
-| B7 | clang ~6 s → ~0.3 s | compile | incremental plan, estimate; unit stability measured |
+| Q1 | `topology_app` leaf edit 16.7 → 8.9 s CPU; none on `forge build` | plain `march --compile`, `forge test` | #1617's interleaved runs |
+| A7 | 27% of the compile's CPU, 33% of the check's | check and compile | E1, measured share; the fixpoint's generations not yet counted |
+| A8 | 33% of the check | check | E1, measured share |
+| A2 | up to 18–20% if the compile's stdlib-body walk can be skipped under hot reload; otherwise at most 0.24 s | compile; check | E1 share; 12-03 profile |
+| C3a | about 8% of the compile | hot-reload compile | C1, estimate from the window excess |
+| C3b, C3c, C3d, C2 | about 3%, 0.7%, 2.4%, 1.6% of the compile | compile | C1, measured shares |
+| A1 | nothing on forgepm | projects replacing a stdlib module | E1: forgepm already hits the cache |
+| A3 | about 13% of a run before A7, about 4% after; proof passes not reduced until A3p | check and compile | E1 |
+| B7 | clang ~6 s → ~0.3 s, on non-hot-reload builds | compile | incremental plan, estimate; decision 4 for forgepm |
 | D3 | ~1–2 s | every build | incremental plan, estimate |
 
-Wave 1's proposed one-to-two-second saving depends on reproducing A1 and measuring the gap
-between check and compile with M1. Credit only the observed wall-time reduction. A3's typecheck
-figure does not depend on proofs, so it stands as an estimate until A3's PR 4 can be measured.
-Re-estimate B7 with the measured partition and link costs.
+Because the check and the compile run side by side, `forge build` gains only what brings the
+longer one down: A7 cuts both, A8 only the check, the C3 items and B7 only the compile. Credit
+only the observed wall-time reduction. Re-estimate B7 with the measured partition and link costs.
 
-Then decide, with E1, E2 and C1 in hand: whether Phases 4–6 go ahead as written; the language
-decisions they need; and whether S4–S7 of the precompiled-stdlib plan are still wanted for cold
-starts once the server holds the stdlib warm.
+Then decide: whether A3 goes past PR 1 (§5); whether Phases 4–6 go ahead as written, with C1's
+corrections to Phase 6; and whether S4–S7 of the precompiled-stdlib plan are still wanted for cold
+starts once the server holds the stdlib warm. E2 settled the language decisions Phase 4 needed:
+dependency order needs no language change, and package-boundary annotations are not needed.
 
 ## 7. Wave 3: after the gate
 
@@ -511,9 +699,9 @@ the proof-pass state work and requires A3. It does not block wave 2.
 
 | Window | Work |
 |---|---|
-| Day 1 | Start M0, B0, B1, B2a and M1 harness preparation. Resolve decision 2 before landing Q1. |
-| Remainder of week 1 | After Q1, start D1 and integrate M1. Capture M2 pins. Run the audits as M0 permits. |
-| Weeks 2–4 | Finish wave 1, then run A3, B2b through B5, C3 and D3 as prerequisites land. B3p and B6 are independent experiments. |
+| Day 1 | M0 is complete. Queue M1 harness preparation, B0, B1 and B2a. Resolve decision 2 before landing Q1. |
+| Remainder of week 1 | After Q1, start D1 and integrate M1. Capture M2 pins. Start A7, A8 (around D1 PR 2), C3c and C2; A9 in parallel. |
+| Weeks 2–4 | Finish wave 1, then C3a, C3b, C3d, A2's hot-reload question, B2b through B5 and D3 as prerequisites land. A3 past PR 1 only after the §5 re-decision. B3p and B6 are independent experiments. |
 | Week 5 | Finish B7 and start the soak with both the oracle corpus and B3's full module-mode suite. A3 can start its own soak once PR 5 lands. |
 | Week 6 or later | Reserve seven full green days for B7 after its verifier lands. Finish both soaks, switch eligible defaults independently, re-measure and hold the §6 gate. |
 
@@ -524,12 +712,86 @@ Hard dependencies:
   B3. B5 needs decision 3, B2a, B2b, B3, B4 and C2 merged. B7 needs B5 and M2 targets met.
   B3's complete integration suite must pass in module mode throughout B7's soak. B2a, B2b,
   B3 and B7 each require the release gate.
-- E1 before A3 PR 2. Review E2 differences and fallbacks before A3 PR 4. A4 needs A3a.
-  A3p follows A3 in wave 3 alongside Phase 5.
+- E1 before A3 PR 2. A9 before A3 PR 4. A7 and M1's re-measure before A3 PR 2 starts. A4
+  needs A7, A8 and a re-measure. A3p follows A3 in wave 3 alongside Phase 5.
+- A8 and D1 PR 2 never open together (both edit `run_check_cmd`). A7 and A6 never open
+  together. C3d after C2. C3a, C3b and C3c each regenerate nothing in `test/snapshots/` unless
+  their IR moves; if it does, one such PR at a time (§2). Decision 4 before B4 includes
+  hot-reload partitions.
 - D2 follows D1. D3 requires D2's eager initialization audit and passing fork tests.
   Parent layer reuse also requires A3's layer interface.
 - Each soak starts only when its verifier demonstrates both paths and catches the seeded fault.
   Move the gate if either soak slips. No calendar deadline shortens a soak.
+
+### 8.1 Dispatching subagents
+
+Use one coordinator and up to three concurrent workers on a four-slot runner. The coordinator
+owns the integration branch, Q1, M2, shared test registration, the benchmark calendar and the
+rollout evidence. Four assignments in a batch form a queue. Start the first three ready ones
+and dispatch the fourth when a slot opens. With a fifth slot all four can run together.
+Refill from later batches whenever the hard dependencies above and file ownership allow.
+Leave a slot free for independent review when a patch is ready.
+
+Before dispatch, record the base SHA, worktree path, branch, owned files, prerequisites and
+expected evidence for each assignment. Give each worker a separate worktree on a
+`codex/compiler-speed-<package>` branch from the approved base, a private Dune build directory,
+HOME, project cache and editable corpus copy. Pin the compiler, stdlib and fixture revisions.
+Supply the current plan path separately if the base predates this document.
+
+**Worker prompt.** Send this block plus one row below, filling in the bracketed values.
+
+> Implement [package or PR] from [plan path] at [base SHA] in [worktree] on [branch].
+> Follow the package tests and global constraints. Other workers are active. Stay within the
+> assigned files and package-specific tests and progress notes. Preserve others' changes.
+> Send shared-file edits to the coordinator as a proposed patch. Report missing dependencies
+> and collisions before expanding scope. For implementation, show the named regression failing
+> first, or prove a motion guard red with a temporary perturbation. For audits, provide a
+> reproducible procedure and evidence. Reserve timing runs with the coordinator. Return the
+> diff or commit IDs, changed files, commands, red and green results, outstanding risks and
+> the next dependency unlocked. Leave integration and publication to the coordinator.
+
+### 8.2 Assignment queue
+
+| Batch | Owner and files | Assignment prompt |
+|---|---|---|
+| 1 | M1 · `scripts/compile-time-bench.sh`, baseline-5 | Carry M0's recorded forgepm and lock revisions into the baseline. Keep the standalone conduit failure separate. Prepare the edit recipes and failed-build test. Reconcile Q1 before measuring check versus compile. |
+| 1 | B0 · function registry in `runtime/march_runtime.c` and C tests | Implement and test multi-table lookup and exclusive bounds. Preserve single-unit RC tracing. Hand the trace assertion to B3. |
+| 1 | B1 · `llvm_toplevel.ml`, `llvm_ctx.ml` and extracted emitter files | Extract the three one-unit stages. Prove byte identity and return the interface B2b and B3 will consume. |
+| 1 | B2a · fresh-name sites in non-LLVM TIR passes, `test_fresh_names.ml`, snapshots | Take the temporary lane C counter and snapshot assignment. Localize dev counters, isolate any snapshot changes and demonstrate release invariance. |
+| 2 | D1 · driver extraction files, differential and file-budget scripts | After Q1, prove the command differential, then deliver §4's three PRs in order. Return a map of the moved helpers for A1 and D2. |
+| 2 | E1 · done, `specs/plans/audits/2026-12-21-typecheck-audit.md` (#1612) | Done 2026-12-21. Its findings are A7, A8, the A2 hot-reload question and A3's re-scoping. |
+| 2 | E2 · done, `specs/plans/audits/2026-12-21-typecheck-order-audit.md` (#1615) | Done 2026-12-21. Its findings are A9 and A3 PR 4's fallback rule. |
+| 2 | C1 · done, `specs/plans/audits/2026-12-21-tir-pass-audit.md` (#1613) | Done 2026-12-21. Its findings are C2's rescoping, C3a–C3d and decision 4. |
+| 5 | A1 · shadowing in `cmd_check.ml`, `driver_common.ml` and compile's stdlib selection | After decision 1 and D1, reproduce the miss first. Report a failed reproduction before changing semantics. Test replacements, JIT and cache equivalence. |
+| 3 | B2b · LLVM naming sites in §5 | After B1 and M2's baseline, localize dev numbering. Return unit counts, validity, determinism and release results. Coordinate pin changes with M2. |
+| 3 | C2 · post-TIR hash block and `lib/cas/pipeline.ml` | Time the duplicate work separately. Preserve reload and RPC semantics. Return measured justification, regression results and the block handoff to B5. |
+| 3 | D2 · driver entry, request initialization and `lib/refine/solver.ml` | After D1, inventory eager reads and run the solver-limit fork matrix. Deliver the initialization contract and tests to D3. |
+| 4 | A7 · `lib/typecheck/typecheck_caps.ml`, table writers in `typecheck_env.ml` | Count fixpoint solves and table generations on forgepm first. Write the stale-generation fixture and see it fail with a naive memo. Memo by generation or solve incrementally. Return the cap and type suites and the types oracle unchanged, and interleaved check and compile numbers. |
+| 4 | A8 · `run_check_cmd`'s resolve loop (or `bin/cmd_check.ml` after D1 PR 2), `lib/resolver/` | Confirm D1 PR 2 is not open. Count per-dependency parses in a multi-file check, then resolve once. Return D1's differential unchanged and interleaved check numbers. |
+| 4 | C3c · `Alloc_contract` | Index declarations by base name, first match kept. Return the IR oracle at zero diff and the window's before/after share. |
+| 4 | A9 · typecheck ordering in `lib/typecheck/typecheck_reorder.ml` and `reconcile_qkey` (`typecheck.ml`), E2's fixtures | Promote the scratch switch's mode 2 to the default. Return the fixtures, the types oracle after renumbering, the error corpus, forgepm and dependencies checking clean, the IR diff and a CHANGELOG entry. |
+
+### 8.3 Integration checkpoints
+
+1. **Before parallel edits**, reserve shared files by region. Only the coordinator edits common
+   runner lists, CI wiring, shared Dune stanzas and the changelog on integration. Apply each
+   worker's proposed wiring to its test worktree before validation. Keep D1's extraction
+   exclusive in the driver. After D1, A1, C2 and D2 can edit their assigned regions on separate
+   branches. Serialize their merges and rerun the affected guards after each.
+2. **Before collecting timings**, pause other builds, tests and profiling on that host. Use
+   interleaved runs from pinned revisions in one session. Keep M1's baseline free of changes
+   under measurement. Capture M2's pre-change counts on the untouched reference before merging
+   counter changes. Reserve separate windows for A2, A7, A8, C2 and the C3 items (E1, C1 and A3a are done).
+3. **Before each merge**, assign an independent reviewer the base SHA, patch and package gates.
+   Check scope, negative-test evidence, cache isolation and release behavior. Resolve findings,
+   update onto the integration tip and rerun affected tests there. Record the resulting SHA and
+   evidence. A worker finishing its branch does not satisfy a downstream merge prerequisite.
+4. **After the first three batches**, dispatch remaining ready packages by the same rules.
+   Run A3 PRs 1–6 in order with the E1 and E2 gates. Keep B3 → B4 → B5 → B7 in order, with
+   B3p experimental on a separate branch. Serialize overlapping emitter edits with B2b.
+   D3 follows D2 and waits for A3's interface before parent layer reuse. A2, A3a, A6, C3 and
+   B6 can fill free slots subject to their package constraints. Track the two seven-day soaks
+   independently and apply §6 only after both pass.
 
 ## 9. Modularizing the large files along the way
 
@@ -675,3 +937,45 @@ Third review, 2026-12-21. D2 now covers eager initialization. E1 and E2 gate A3'
 inventory and dependency rollout. A3 binds paths and ownership to the cache and recomputes
 grants. Release builds have a regression gate, B7 repeats B3's full integration suite in
 module mode, and A3p moves to wave 3 with Phase 5.
+
+## 12. What the audits changed (2026-12-22)
+
+The three lane-E audits, each with its own report under `specs/plans/audits/`, measured forgepm
+at `e91544d` on `origin/main` `ab4245abc`, under load averages of 13 to 58. Their seconds are not a
+baseline; their shares and counts are what this draft uses.
+
+**E1, typecheck and check path** (`2026-12-21-typecheck-audit.md`, #1612).
+- The compile, not the check, is now the longer side of `forge build`, by about 1.1× (§1.1).
+- Inference is 6–7% of a run. 76–81% of typecheck time is one capability-row fixpoint solved
+  per module from nothing: new package A7, the largest saving in the plan.
+- A third of `march check` is `resolve_imports` repeated per listed file: new package A8.
+- forgepm already hits the stdlib typecheck cache, so A1 saves nothing there (§3, §4).
+- A3's dependency layer is worth about 13% of a run, about 4% after A7, not the incremental
+  plan's 6.5 s → 2–2.5 s; A3 holds at PR 1 until A7 lands (§5).
+- The state inventory A3 PR 2 needs exists (94 `env` fields, 48 mutable; 179 entries with a
+  replay policy each). `Refine_msg` is desugar's, not typecheck's. The stdlib cache sits outside
+  `~/.march/cas/` with no trim.
+- Refinement is 18–20% of both runs, and the compile does not skip stdlib bodies under hot
+  reload: added to A2.
+
+**E2, typecheck order** (`2026-12-21-typecheck-order-audit.md`, #1615).
+- Dependency-ordered checking changes no program's acceptance or diagnostics in any corpus,
+  and makes 30 over-general public functions specific. It needs no language change: new package
+  A9, user-visible, ahead of A3 PR 4.
+- A3 PR 4's fallback rule is now concrete (§5).
+- Package-boundary annotations are not needed for layers; only 4 in-cycle functions in forgepm
+  and conduit would need one.
+- Root cause: a placeholder for a public function used before its module is checked is rebound
+  to the definition's type, never unified with it, so an ill-typed call through it is accepted.
+  A9 fixes that as a correctness bug.
+
+**C1, TIR passes** (`2026-12-21-tir-pass-audit.md`, #1613).
+- Every forgepm build is a hot-reload build, which turns off pruning and doubles the TIR the
+  optimiser sees. That puts forgepm outside B2a's per-function numbering and, as scoped, outside
+  B5 and B7: decision 4.
+- TIR is 25% of forgepm's compile under hot reload, 17% without; inference plus refinement is
+  47–57%.
+- Ranked candidates are C3a–C3d (§4.1). The optimiser runs all five rounds and has not converged
+  on forgepm; rounds 4–5 change 3 and 1 functions of 5,641.
+- C2 named the smallest of three hash walks; it is re-scoped to all three, plus a dead table.
+- Phase 6 needs three corrections before it is re-planned (§5, C3).

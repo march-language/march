@@ -355,6 +355,48 @@ static void t_alpn_per_listener(SSL_CTX *ctx) {
     printf("ok %s\n", g_case);
 }
 
+/* TLS 1.2 with [cipher] against a listener speaking [protos]; the protocol
+ * agreed, or 99 when the handshake is refused. */
+static uint32_t tls12_protocol(SSL_CTX *ctx, const char *cipher, uint32_t protos) {
+    march_tls_session_t *s = mts_new_server(ctx);
+    CHECK(s, "mts_new_server");
+    mts_set_protocols(s, protos);
+    client_t c = client_new_alpn("\x02h2\x08http/1.1", 12);
+    CHECK(SSL_set_max_proto_version(c.ssl, TLS1_2_VERSION) == 1, "client max TLS 1.2");
+    CHECK(SSL_set_cipher_list(c.ssl, cipher) == 1, cipher);
+    uint32_t got = 98;
+    for (int round = 0; round < 10 && got == 98; round++) {
+        SSL_do_handshake(c.ssl);
+        pump(s, &c, 0);
+        mts_rc rc = mts_handshake(s);
+        pump(s, &c, 0);
+        if (rc == MTS_FAIL) got = 99;
+        else if (rc == MTS_DONE) got = mts_protocol(s);
+    }
+    SSL_free(c.ssl);
+    mts_free(s);
+    ERR_clear_error();
+    return got;
+}
+
+/* RFC 9113 §9.2.2: h2 is never agreed on a cipher Appendix A prohibits. */
+static void t_h2_needs_good_tls(SSL_CTX *ctx) {
+    g_case = "h2_needs_good_tls";
+    uint32_t both = MTS_PROTOS(MTS_PROTO_H2, MTS_PROTO_HTTP1), h2 = MTS_PROTOS(MTS_PROTO_H2, 0);
+    static const char *const bad[] = { "ECDHE+AES+SHA", "kRSA+AESGCM", "ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA" };
+    static const char *const good[] = { "ECDHE+AESGCM", "ECDHE+CHACHA20" };
+    for (int i = 0; i < 2; i++) {
+        CHECK(tls12_protocol(ctx, good[i], both) == MTS_PROTO_H2, good[i]);
+        CHECK(tls12_protocol(ctx, good[i], h2) == MTS_PROTO_H2, good[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        /* An EC certificate has no RSA key exchange: that one cannot connect. */
+        uint32_t p = tls12_protocol(ctx, bad[i], both);
+        CHECK(p == MTS_PROTO_HTTP1 || (i == 1 && p == 99), bad[i]);
+        CHECK(tls12_protocol(ctx, bad[i], h2) == 99, bad[i]);
+    }
+}
+
 int main(void) {
     make_cert();
     SSL_CTX *ctx = server_ctx();
@@ -368,6 +410,7 @@ int main(void) {
     t_shutdown_queues_close_notify(ctx);
     t_buffers_shrink_after_large_transfer(ctx);
     t_alpn_per_listener(ctx);
+    t_h2_needs_good_tls(ctx);
     SSL_CTX_free(ctx);
     printf("all tls session tests passed\n");
     return 0;

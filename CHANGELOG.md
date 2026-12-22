@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **HTTP/2 flood protection.** A connection that floods the server is ended with
+  `GOAWAY(ENHANCE_YOUR_CALM)`: rapid reset (CVE-2023-44487) and resets provoked from the
+  server (CVE-2025-8671), `PING`, `SETTINGS`, `PRIORITY`, empty-frame and tiny
+  `WINDOW_UPDATE` floods. Over TLS 1.2, HTTP/2 is agreed only on a cipher RFC 9113 allows;
+  other clients get HTTP/1.1.
+
 - **`HttpStatic` and `HttpCompress`: static files and response compression in the stdlib.**
   `HttpStatic.serve(root)` (also `serve_with_prefix`, `serve_indexed`) answers `GET`/`HEAD`
   for files under a directory with a content type, an ETag and `304` on `If-None-Match`,
@@ -184,6 +190,11 @@ git log is authoritative for exact commits.
 - **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
   nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
   the native REPL's compiled mode, impls on record types (written or derived) are now found too.
+
+- **An HTTP/2 request must name exactly one host.** One with no host, several `host` fields,
+  or a host holding spaces, `/` or `user@` reached the handler; it is now answered 400, as on
+  HTTP/1.1. Data still arriving for an upload the server refused no longer draws a reset per
+  frame.
 
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
