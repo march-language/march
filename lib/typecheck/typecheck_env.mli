@@ -321,6 +321,15 @@ val make_env :
   (Typecheck_types.Ast.span,
    Typecheck_types.ty)
   Hashtbl.t -> env
+
+(** Generation of the tables the capability-closure solve reads
+    ([fn_scopes], [module_scopes], [own_cap_closures], [fn_refs]); bumped by
+    every write to them.  Write those tables only through [cap_tbl_replace]
+    and [cap_tbl_remove], or [Typecheck_caps]'s closure memo goes stale. *)
+val cap_solve_generation : int ref
+val cap_tbl_replace : ('k, 'v) Hashtbl.t -> 'k -> 'v -> unit
+val cap_tbl_remove : ('k, 'v) Hashtbl.t -> 'k -> unit
+
 val enter_level : env -> env
 val leave_level : env -> env
 val with_no_caller : env -> (unit -> 'a) -> 'a

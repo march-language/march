@@ -13824,6 +13824,53 @@ let test_check4_importee_declared_later () =
   Alcotest.(check bool) "importee declared AFTER, pure: clean"
     false (has_cap_needs_error (src ~importee_later:true pure))
 
+(* A7 (compiler speed plan): the transitive closures Check 4 reads must
+   include the functions recorded by modules checked EARLIER in the same run.
+   [Mid] imports [Base], so Mid's Check 4 needs closures before Mid's own
+   functions are recorded.  [Top] then imports [Mid] and uses one of its
+   functions.  Answering Top from the tables as they were at Mid's request
+   finds no entry for [Mid.mid_greet], falls back to Mid's whole [needs]
+   (Console AND FileRead), and rejects a Top that only needs the Console (and
+   a Top that only uses a pure function).  A closure memo keyed on nothing, or
+   on the tables' identity alone, fails these; one keyed on the tables'
+   generation passes.  The REJECT row keeps the check honest: a Top that uses
+   the file-reading function still needs IO.FileRead. *)
+let test_check4_sees_functions_of_earlier_modules () =
+  let src top_needs top_body = Printf.sprintf {|mod CapGenRoot do
+  mod CapGenBase do
+    needs IO.Console, IO.FileRead
+    fn base_greet(m : String) : Unit do print(m) end
+    fn base_slurp(p : String) : String do
+      match file_read(p) do
+        Ok(s) -> s
+        Err(_) -> ""
+      end
+    end
+  end
+  mod CapGenMid do
+    needs IO.Console, IO.FileRead
+    import CapGenBase
+    fn mid_greet(m : String) : Unit do base_greet(m) end
+    fn mid_slurp(p : String) : String do base_slurp(p) end
+    fn mid_pure(x : Int) : Int do x + 1 end
+  end
+  mod CapGenTop do
+    %s
+    import CapGenMid
+    %s
+  end
+  fn main() : Int do 0 end
+end|} top_needs top_body in
+  Alcotest.(check bool) "Top uses Mid's console function, needs IO.Console: clean"
+    false (has_cap_needs_error
+             (src "needs IO.Console" "fn top(m : String) : Unit do mid_greet(m) end"));
+  Alcotest.(check bool) "Top uses Mid's pure function, no needs: clean"
+    false (has_cap_needs_error
+             (src "" "fn top(x : Int) : Int do mid_pure(x) end"));
+  Alcotest.(check bool) "Top uses Mid's file function, needs IO.Console only: error"
+    true (has_cap_needs_error
+            (src "needs IO.Console" "fn top(p : String) : String do mid_slurp(p) end"))
+
 (* Check 4 for MUTUALLY importing siblings, importee declared later
    (specs/progress/2026-09-29-check4-cyclic-import-importee-later.md).  In a
    cycle one module is always checked first, so the sort edge cannot save the
@@ -22277,6 +22324,7 @@ let compiler_suites =
           Alcotest.test_case "cyclic modules still enforce"                          `Quick test_cyclic_modules_still_enforce;
           Alcotest.test_case "Check 4 fires when the importee is declared later"   `Quick test_check4_importee_declared_later;
           Alcotest.test_case "Check 4 fires for cyclic imports, importee later"   `Quick test_check4_cyclic_import_importee_later;
+          Alcotest.test_case "Check 4 sees functions of earlier modules (A7)"   `Quick test_check4_sees_functions_of_earlier_modules;
           Alcotest.test_case "a cap reached only via a module-level let propagates"  `Quick test_transitive_cap_via_module_let;
           Alcotest.test_case "a cap reached only via an interface default method"    `Quick test_transitive_cap_via_interface_default_method;
           Alcotest.test_case "an interface default does not capture a same-named fn" `Quick test_interface_default_does_not_capture_a_same_named_fn;
