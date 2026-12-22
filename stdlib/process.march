@@ -289,4 +289,38 @@ mod Process do
     end
   end
 
+
+  -- If entry is refused, return immediately without invoking a raw
+  -- operation, a callback or a release for an unacquired handle.
+
+  @[lemma]
+  @[symbolic]
+  fn read_line_closed(p : Process needs c)
+    : {Unit | on_result(read_line(p),
+                handle_enter(p, 9), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn write_closed(p : Process needs c, data : String)
+    : {Unit | on_result(write(p, data),
+                handle_enter(p, 9), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn kill_closed(p : Process needs c)
+    : {Unit | on_result(kill(p),
+                handle_enter(p, 9), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn os_pid_closed(p : Process needs c)
+    : {Unit | on_result(os_pid(p),
+                handle_enter(p, 9), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn wait_releases_closed(p : Process needs c, released : Bool)
+    : {Unit | on_results(wait_proc(p),
+                handle_enter(p, 9), -1,
+                handle_close(p), released, Err(Closed))} do () end
 end

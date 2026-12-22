@@ -54,6 +54,13 @@ describe "ends_with" do
 end
 
 describe "concat" do
+  test "concat preserves order and counts UTF-8 bytes" do
+    let s = String.concat("é", "日")
+    assert (s == "é日")
+    assert (String.byte_size(s) == 5)
+    assert (not String.is_empty(s))
+  end
+
   test "concat joins two strings" do
     assert (String.concat("hello", " world") == "hello world")
   end

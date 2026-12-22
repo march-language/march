@@ -1,4 +1,6 @@
 mod TestNetFrame do
+  needs IO.Clock
+  needs IO.Process
 
   describe "NetFrame.encode" do
 

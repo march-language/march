@@ -16,8 +16,9 @@
       ([Refine_term.last_certs], else the phase-1 certificate); a
       non-recursive unit passes unless marked [@[diverges]];
     - R3: no effect: no [spawn] / [send] / [dbg], no effectful builtin;
-    - R4: cannot fail: no [panic]-family builtin, no runtime [assert], no
-      typed hole, and every [/] and [%] by a non-literal has its [Division]
+    - R4: no reachable [panic]-family builtin (see [guarded_zero]), no
+      runtime [assert], no typed hole, and every division or remainder
+      by a non-literal has its [Division]
       obligation PROVED in the ledger ([Obligation.by_span], read through
       [inputs.division]);
     - R5: every [match] covers (the typechecker's [nonexhaustive_match_spans],
@@ -29,7 +30,7 @@
     - R8: every parameter and the result have a sort (§3.2), the result is
       not [Unit], every parameter refinement uses only predicate vocabulary;
     - R9: not [@[opaque]], [@[assume]] or [@[trusted]];
-    - R11: the name a predicate would spell it by is not predicate vocabulary.
+    - R11: a bare top-level name is not predicate vocabulary.
 
     The fixpoint starts from every unit passing its local tests and drops any
     unit with a dropped callee until nothing changes; a recursive SCC is kept
@@ -149,13 +150,16 @@ let span_within (a : A.span) (b : A.span) =
 (* Builtins with a z3 meaning (§2.3).  [/] and [%] are R4's (the ledger),
    comparisons are checked at their argument's type, and [==] / [!=] by the
    reachable [eq]s (§3.5). *)
+let float_builtins = [ "float_abs", Reflect_state.float_sym "fabs"; "math_sqrt", Reflect_state.float_sym "fsqrt" ]
+
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
-    "string_byte_length"; "float_is_nan"; "float_is_infinite"; "float_abs"; "math_sqrt" ]
+    "string_byte_length"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
+    "float_is_nan"; "float_is_infinite" ] @ List.map fst float_builtins
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
 let eq_ops = [ "=="; "!=" ]
-let div_ops = [ "/"; "%" ]
+let div_ops = [ "/"; "%"; "int_div_floor"; "int_mod_floor" ]
 
 (* Set vocabulary, meaningful only inside a set-valued function. *)
 let set_ops = [ "union"; "inter"; "diff"; "singleton"; "member"; "subset"; "empty"; "card"; "elts" ]
@@ -258,6 +262,33 @@ type bind = { k_var : bool;  (** a value ([false]: a local [fn]) *) k_owner : A.
    `reveal` sees a difference. *)
 let revealable : (A.span, unit) Hashtbl.t = Hashtbl.create 8
 
+(* Only defer R4 for a leading zero check on a refined parameter.
+   The encoder must also match the translated guard against the actual
+   precondition before it can discard the failure arm. *)
+let guarded_zero (u : RT.unit_) =
+  let rec single = function A.EBlock ([ x ], _) -> single x | e -> e in
+  match u.u_clauses with
+  | [ c ] -> (
+    match single c.o_body with
+    | A.EIf ((A.EApp (A.EVar { txt = "=="; _ }, [ x; A.ELit (A.LitInt 0, _) ], _) as cond), bad, good, _) -> (
+      let operand = function
+        | A.EVar v -> Some (v.A.txt, None)
+        | A.EField (A.EVar v, f, _) -> Some (v.A.txt, Some f.A.txt)
+        | _ -> None
+      in
+      match operand x, single bad with
+      | Some (name, field), A.EApp (A.EVar { txt = "panic"; _ }, [ A.ELit (A.LitString _, _) ], sp)
+        when List.length c.o_params = List.length u.u_param_tys &&
+          List.exists2 (fun p ty ->
+            match ty with
+            | Some (A.TyRefine (_, b, A.EApp (A.EVar { txt = "!="; _ }, [ y; A.ELit (A.LitInt 0, _) ], _))) ->
+              p = Some name && operand y = Some (Option.fold ~none:"_" ~some:(fun b -> b.A.txt) b, field)
+            | _ -> false) c.o_params u.u_param_tys ->
+        Some (sp, cond, good)
+      | _ -> None)
+    | _ -> None)
+  | _ -> None
+
 let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   let g = t.RT.graph in
   let n = Array.length g.RT.units in
@@ -333,10 +364,22 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     | A.EDbg (x, sp) -> emit owner 3 "calls dbg" sp; Option.iter w x
     | A.EProof (A.PReveal _, _) -> ()
     | A.EProof (A.PWithFuel (_, _, body), sp) -> w (A.EBlock (body, sp))
-    | A.EProof (A.PAssertBy (p, hs), sp) ->
+    | A.EProof ((A.PAssertBy _ | A.PExistsBy _) as proof, sp) ->
+      let p, hs = match proof with
+        | A.PAssertBy (p, hs) -> p, hs
+        | A.PExistsBy (p, witness) -> p, [witness]
+        | _ -> assert false
+      in
       let saved = !proof_depth in
       Fun.protect ~finally:(fun () -> proof_depth := saved)
-        (fun () -> proof_depth := saved + 1; w p; w (A.EBlock (hs, sp)))
+        (fun () ->
+          proof_depth := saved + 1;
+          w p;
+          let env = match March_ast.Bounded_pred.forall_view p with
+            | Some q -> SM.add q.binder.txt { k_var = true; k_owner = owner } env
+            | None -> env
+          in
+          walk ~owner ~local env (A.EBlock (hs, sp)))
     | A.EAssert (x, sp) ->
       if !proof_depth = 0 then emit owner 4 "has a runtime `assert`" sp;
       w x
@@ -520,6 +563,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   (* [`Refl v]: v must be reflected; [`Eq ids]: each must pass R2-R7 with its
      callees ([==], §3.5). *)
   let site_events (u : RT.unit_) : ev list =
+    let guard = guarded_zero u in
     let evs = ref [] in
     let add rule text span = evs := { ev_rule = rule; ev_text = text; ev_span = span } :: !evs in
     List.iter
@@ -528,6 +572,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
         let ident = builtin_identity s in
         (match ident with
          | Some b when is_effect b -> add 3 (Printf.sprintf "calls %s" b) sp
+         | Some "panic" when Option.fold ~none:false ~some:(fun (p, _, _) -> p = sp) guard -> ()
          | Some b when List.mem b fail_builtins -> add 4 (Printf.sprintf "calls %s" b) sp
          | _ -> ());
         if not s.RT.s_call then begin
@@ -755,6 +800,35 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   Hashtbl.filter_map_inplace
     (fun _ e -> if e.ev_rule = 7 && e.ev_text = "contains a lambda" && Hashtbl.mem accepted_lam e.ev_span then None else Some e)
     events;
+  (* A wrapper can add a constructor around an opaque subtree even if a
+     different variant of that subtree stores a callback. The only admitted
+     shape is [match x do W(prev) -> W(Node(prev, ...)) end], with variables
+     and constructors in the remaining arguments. No callback is inspected,
+     invoked or synthesized. R5 still checks exhaustiveness. *)
+  let rewrapped_type (u : RT.unit_) =
+    let rec single = function A.EBlock ([ x ], _) -> single x | e -> e in
+    let rec data = function
+      | A.EVar _ -> true
+      | A.ECon (_, args, _) -> List.for_all data args
+      | _ -> false
+    in
+    let rewrap (br : A.branch) =
+      match br.branch_pat, br.branch_guard, single br.branch_body with
+      | A.PatCon (outer, [ A.PatVar payload ]), None,
+        A.ECon (wrap, [ A.ECon (_, A.EVar prev :: args, _) ], _) ->
+        wrap.txt = outer.txt && prev.txt = payload.txt && List.for_all data args
+      | _ -> false
+    in
+    match u.u_clauses, u.u_params with
+    | [ clause ], Some param :: _ ->
+      (match single clause.o_body with
+       | A.EMatch (A.EVar x, [ br ], _) when x.txt = param && rewrap br ->
+         (match Option.map T.repr (ty_at x.span) with
+          | Some (T.TCon (n, [])) -> Some (RT.bare n)
+          | _ -> None)
+       | _ -> None)
+    | _ -> None
+  in
   let unit_events (u : RT.unit_) : ev list =
     let evs = ref (Hashtbl.find_all events u.RT.u_span) in
     let add rule text span = evs := { ev_rule = rule; ev_text = text; ev_span = span } :: !evs in
@@ -772,8 +846,10 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
        the spelling ([Refine_encode.string_byte_size_is_stdlib] &c), and a
        call the termination graph resolved to the stdlib's unit may be the
        program's own member.  Not reflected, so no such call gains a
-       definition (accept/t127). *)
-    (if March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file then
+       definition (accept/t127). A bare top-level definition in the entry
+       module is the implementation under test, not an imported member.
+       Reflect its own body without reinstating the qualified measure alias. *)
+    (if u.RT.u_name <> bare_name && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file then
        let file = Filename.basename sp.A.file in
        let withdrawn =
          match bare_name, file with
@@ -804,11 +880,19 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
         let nm = match p with Some s -> s | None -> Printf.sprintf "#%d" (i + 1) in
         match param_ty u i with
         | _ when Hashtbl.mem spec_params u.RT.u_id -> ()  (* specialised per call site (phase 5) *)
+        (* Symbolic lemmas have a checked unit body. Their explicit pure
+           callback parameters denote arbitrary mathematical functions.
+           This does not specialize runtime calls or reflect their bodies. *)
+        | Some (A.TyArrow _), _ when List.mem "lemma" u.u_attrs
+            && List.mem "symbolic" u.u_attrs -> ()
         | Some a, _ when ast_is_arrow a -> add 7 (Printf.sprintf "takes a function-typed parameter %s" nm) sp
         | _, Some t when ty_is_arrow t -> add 7 (Printf.sprintf "takes a function-typed parameter %s" nm) sp
         | _ -> ())
       u.RT.u_params;
-    (* R8 *)
+    (* R8. Only this unit may carry the opaque subtree through constructors.
+       Its inner type remains unavailable for general reflection. *)
+    let carrier = rewrapped_type u in
+    let adts name = adts name || (carrier = Some name && Hashtbl.mem adt_tbl name) in
     List.iteri
       (fun i p ->
         let nm = match p with Some s -> s | None -> Printf.sprintf "#%d" (i + 1) in
@@ -902,12 +986,13 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     List.iter
       (fun a -> if List.mem a u.RT.u_attrs then add 9 (Printf.sprintf "@[%s]" a) sp)
       [ "opaque"; "assume"; "trusted" ];
-    (* R11: the bare name, which is how a predicate inside the function's own
-       module spells it, and there the vocabulary wins (F21).  Bare in every
-       module, so the verdict does not depend on which file is the entry. *)
-    let spelled = bare_name in
-    if (not (String.contains spelled '/')) && inp.vocab spelled then
-      add 11 (Printf.sprintf "its name `%s` is predicate vocabulary" spelled) sp;
+    (* R11: bare predicate vocabulary still means the builtin. A qualified
+       unit can also be named by its full spelling, which resolves to the
+       declared function and is not predicate vocabulary. The entry module's
+       units have bare display names but can be reached by its qualified name. *)
+    if not (String.contains u.RT.u_name '.') && not (String.contains bare_name '/')
+       && inp.vocab bare_name && not (Hashtbl.mem g.RT.qualified_pred_units u.RT.u_id) then
+      add 11 (Printf.sprintf "its name `%s` is predicate vocabulary" bare_name) sp;
     !evs @ site_events u
   in
   let local = Array.map (fun u -> unit_events u) g.RT.units in
@@ -1081,7 +1166,9 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
       let i = u.RT.u_id in
       let scopes = ref [] in
       List.iter (fun (c : RT.owner) ->
-        Refine_encode.iter_all (function A.EProof (A.PAssertBy _, sp) -> scopes := sp :: !scopes | _ -> ()) c.RT.o_body)
+        Refine_encode.iter_all (function
+          | A.EProof ((A.PAssertBy _ | A.PExistsBy _), sp) -> scopes := sp :: !scopes
+          | _ -> ()) c.RT.o_body)
         u.RT.u_clauses;
       if is_lemma i || !scopes <> [] then begin
         (* `==` inside a lemma's `assert` is the predicate's logical
@@ -1091,7 +1178,8 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
           (fun (c : RT.owner) ->
             Refine_encode.iter_all (function
               | A.EAssert (_, sp) -> asserts := sp :: !asserts
-              | A.EProof (A.PAssertBy (goal, _), _) -> asserts := T.span_of_expr goal :: !asserts
+              | A.EProof ((A.PAssertBy (goal, _) | A.PExistsBy (goal, _)), _) ->
+                asserts := T.span_of_expr goal :: !asserts
               | _ -> ()) c.RT.o_body)
           u.RT.u_clauses;
         let in_assert (sp : A.span) =
@@ -1360,19 +1448,33 @@ let map_term (f : Smt.term -> Smt.term) (t : Smt.term) : Smt.term =
   | SetInter (a, b) -> SetInter (f a, f b)
   | SetDiff (a, b) -> SetDiff (f a, f b)
   | SetSub (a, b) -> SetSub (f a, f b)
+  | MultisetCount (a, b) -> MultisetCount (f a, f b)
+  | MultisetAdd (a, b) -> MultisetAdd (f a, f b)
+  | MultisetSum (a, b) -> MultisetSum (f a, f b)
 
 let rec subst (env : (string * Smt.term) list) (t : Smt.term) : Smt.term =
   match t with
   | Smt.Const c -> ( match List.assoc_opt c env with Some u -> u | None -> t)
   | t -> map_term (subst env) t
 
-let rec reflected_apps (acc : (string * Smt.term list) list) (t : Smt.term) =
-  let acc =
-    match t with
-    | Smt.App (f, args) when Hashtbl.mem templates f -> (f, args) :: acc
-    | _ -> acc
+let reflected_apps (acc : (string * Smt.term list) list) (t : Smt.term) =
+  (* Unfoldings are asserted outside the quantifier. Only calls whose
+     arguments are independent of its binder can be moved there. *)
+  let rec collect bound acc = function
+    | Smt.Quant (_, name, _, guard, body) ->
+      let bound = name :: bound in
+      collect bound (collect bound acc guard) body
+    | t ->
+      let acc = match t with
+        | Smt.App (f, args) when Hashtbl.mem templates f
+          && (bound = [] || not (List.exists (fun a ->
+            List.exists (fun name -> List.mem name bound) (Smt.free_names a)) args)) ->
+          (f, args) :: acc
+        | _ -> acc
+      in
+      List.fold_left (collect bound) acc (Smt.children t)
   in
-  List.fold_left reflected_apps acc (Smt.children t)
+  collect [] acc t
 
 let conj = function [] -> Smt.BoolLit true | t :: ts -> List.fold_left (fun a b -> Smt.And (a, b)) t ts
 
@@ -1393,16 +1495,6 @@ let budget = if perturb = Some "budget-64" then 64 else 32
    equation to add and when to stop: every equation added is still guarded
    by its own arm conditions and the domain guard, exactly as a depth-0 one,
    so a wrong answer costs a proof, never makes one. *)
-
-(* `<ctor>_<i>`: a selector's constructor and field index. *)
-let selector_of (f : string) : (string * int) option =
-  match String.rindex_opt f '_' with
-  | None -> None
-  | Some i -> (
-    let c = String.sub f 0 i and idx = String.sub f (i + 1) (String.length f - i - 1) in
-    match int_of_string_opt idx with
-    | Some k when Hashtbl.mem RE.ctor_field_sorts c -> Some (c, k)
-    | _ -> None)
 
 type facts = {
   vals : (Smt.term, Smt.term) Hashtbl.t;  (** a term's known value: a constructor term, a literal, or an earlier unfolding's result *)
@@ -1426,7 +1518,7 @@ let rec norm (st : facts) (n : int) (t : Smt.term) : Smt.term =
     let known () = match Hashtbl.find_opt st.vals t with Some v when v <> t -> norm st (n - 1) v | _ -> t in
     match t with
     | Smt.App (f, [ u ]) -> (
-      match selector_of f with
+      match RE.selector_of f with
       | Some (k, i) -> (
         match norm st (n - 1) u with
         | Smt.Ctor (k', _, args) when k' = k -> (
@@ -1666,15 +1758,20 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
   level 1 next;
   (* D9: each string literal the query mentions has its byte length, and
      two literals of different content are different strings. *)
+  (* Instantiate byte length and empty identities only for concatenations
+     in this query. Never lift an application out of its quantifier. *)
+  let cats = ref [] in
   let strs =
     let acc = ref [] in
-    let rec walk (t : Smt.term) =
+    let rec walk ground (t : Smt.term) =
       (match t with
+       | Smt.App (f, [ a; b ]) when ground && f = RS.concat_sym -> cats := (t, a, b) :: !cats
        | Smt.App (f, []) when Hashtbl.mem RS.str_lits f && not (List.mem f !acc) -> acc := f :: !acc
        | _ -> ());
-      List.iter walk (Smt.children t)
+      let ground = match t with Smt.Quant _ -> false | _ -> ground in
+      List.iter (walk ground) (Smt.children t)
     in
-    List.iter walk ((goal :: assumptions) @ !facts);
+    List.iter (walk true) ((goal :: assumptions) @ !facts);
     List.sort compare !acc
   in
   let str_facts =
@@ -1684,7 +1781,16 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
         :: List.filter_map (fun g -> if f < g then Some (Smt.Ne (Smt.App (f, []), Smt.App (g, []))) else None) strs)
       strs
   in
-  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts)
+  let cat_facts =
+    let open Smt in
+    let len x = App (RE.strlen_fn, [ x ]) in
+    List.concat_map (fun (t, a, b) ->
+      [ Eq (len t, Add (len a, len b));
+        Implies (Eq (len a, IntLit 0), Eq (t, b));
+        Implies (Eq (len b, IntLit 0), Eq (t, a)) ])
+      (List.sort_uniq compare !cats)
+  in
+  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts)
 
 (* ── Sorts of a signature (§3.2, §3.3) ──────────────────────────────────── *)
 
@@ -1803,7 +1909,7 @@ let poly_sort (vars : (int * int) list ref) (t : T.ty) : Smt.sort =
     | T.TCon ("Bool", []) -> Smt.SBool
     (* D9: the checker's Float sort; operations on it defined by their IEEE meaning. *)
     | T.TCon ("Float", []) -> Smt.SFloat
-    (* D9: the opaque `$Str`, with only `$strlen`. *)
+    (* D9: the opaque `$Str` with byte length and concatenation. *)
     | T.TCon ("String", []) -> RS.str_sort
     | T.TLin (_, b) -> go b
     | T.TVar r -> (
@@ -2097,7 +2203,8 @@ let rec tr_val (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : Smt.te
    before the program runs, so it is `()` in a reflected body (§4.5, I2). *)
 and lemma_stmt (c : tctx) (e : A.expr) : bool =
   match e with
-  | A.EProof (A.PAssertBy _, _) | A.ELet ({ A.bind_expr = A.EProof (A.PAssertBy _, _); _ }, _) -> true
+  | A.EProof ((A.PAssertBy _ | A.PExistsBy _), _)
+  | A.ELet ({ A.bind_expr = A.EProof ((A.PAssertBy _ | A.PExistsBy _), _); _ }, _) -> true
   | _ ->
   let call =
     match e with
@@ -2119,12 +2226,17 @@ and builtin c env nm args =
   | "*", [ a; A.ELit (A.LitInt k, _) ] -> Smt.MulLit (k, v a)
   | "*", [ a; b ] -> Smt.Mul (v a, v b)
   | "negate", [ a ] when is_int_ty (ty_of a) -> Smt.Neg (v a)
+  | ("++" | "string_concat" | "string_concat3" | "string_concat_n"), a :: (_ :: _ as rest) ->
+    (* The variadic primitive and the smaller concatenations share the
+       same left-to-right construction, including operand order. *)
+    List.fold_left (fun acc x -> Smt.App (RS.concat_sym, [ acc; v x ])) (v a) rest
+  | "string_is_empty", [ a ] -> Smt.Eq (Smt.App (RE.strlen_fn, [ v a ]), Smt.IntLit 0)
   | "string_byte_length", [ a ] -> Smt.App (RE.strlen_fn, [ v a ])
   (* IEEE class tests: `fp.isNaN` / `fp.isInfinite` of the operand. *)
   | "float_is_nan", [ a ] -> Smt.FpNaN (v a)
   | "float_is_infinite", [ a ] -> Smt.FpInf (v a)
-  | "float_abs", [ a ] -> Smt.App (RS.float_sym "fabs", [ v a ])
-  | "math_sqrt", [ a ] -> Smt.App (RS.float_sym "fsqrt", [ v a ])
+  | name, [ a ] when List.mem_assoc name float_builtins ->
+    Smt.App (List.assoc name float_builtins, [ v a ])
   (* D9: Float arithmetic and comparison are one symbol per operator, each
      defined by its IEEE meaning in the query preamble (Reflect_state.float_def). *)
   | "negate", [ a ] when is_float_ty (ty_of a) -> Smt.App (RS.float_sym "fneg", [ v a ])
@@ -2136,6 +2248,15 @@ and builtin c env nm args =
       match op with "<." | "<" -> "flt" | "<=." | "<=" -> "fle" | ">." | ">" -> "fgt" | _ -> "fge"
     in
     Smt.App (RS.float_sym f, [ v a; v b ])
+  | (("int_div_floor" | "int_mod_floor") as op), [ a; d ] ->
+    (* SMT div is Euclidean. March rounds down even for negative
+       divisors, with a remainder of the divisor's sign. *)
+    let open Smt in
+    let x = v a and y = v d in
+    let q = Div (x, y) and r = Mod (x, y) in
+    let adjust = And (Lt (y, IntLit 0), Ne (r, IntLit 0)) in
+    if op = "int_div_floor" then Ite (adjust, Sub (q, IntLit 1), q)
+    else Ite (adjust, Add (r, y), r)
   | (("/" | "%") as op), [ a; d ] when RE.nonzero_int_literal d <> None ->
     Refine_scope.truncating_division ~op ~nonneg_dividend:false (v a) (`Lit (Option.get (RE.nonzero_int_literal d)))
   | (("/" | "%") as op), [ a; d ] ->
@@ -2441,7 +2562,8 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
          template ([divisions_defined]): the ledger's verdict comes after. *)
       division = (fun _ -> Some Obligation.Proved);
       type_map;
-      vocab = (fun s -> s = "len" || List.mem s RE.set_vocabulary || RE.ctor_of_tester s <> None);
+      vocab = (fun s -> s = "len" || List.mem s RE.set_vocabulary
+                         || List.mem s RE.multiset_vocabulary || RE.ctor_of_tester s <> None);
       pred_fn = (fun s -> s = "len" || RE.known_predicate_fn s) }
   in
   let rows = analyze inputs t decls in
@@ -2622,7 +2744,6 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
           in
           let body = match u.RT.u_clauses with [ c ] -> c.RT.o_body | _ -> raise Decline in
           let ret = match ty_at (T.span_of_expr body) with Some t -> poly_sort vars t | None -> raise Decline in
-          if ptys = [] then raise Decline;
           let fs = { RS.fs_sym = sym; fs_name = u.RT.u_name; fs_params = ptys; fs_ret = ret; fs_nvars = List.length !vars } in
           (* An axiom-tier measure (§5.3) keeps its own symbol in predicates:
              its calls never reach stage 2 (I10).  Its reflected symbol still
@@ -2651,7 +2772,15 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     | _ -> ()
   in
   List.iter
-    (fun (s : RT.site) -> match s.RT.s_target with RT.S_unit v when s.RT.s_call -> note s.RT.s_span v | _ -> ())
+    (fun (s : RT.site) ->
+      match s.RT.s_target with
+      | RT.S_unit v when s.RT.s_call -> note s.RT.s_span v
+      (* A direct return uses the same IEEE definition as a reflected body.
+         Only a resolved builtin may supply it, never a same-named binding. *)
+      | RT.S_builtin when s.RT.s_call && not (Hashtbl.mem g.RT.ambiguous s.RT.s_span) ->
+        Option.iter (Hashtbl.replace RS.call_sym s.RT.s_span)
+          (List.assoc_opt s.RT.s_name float_builtins)
+      | _ -> ())
     g.RT.sites;
   List.iter (fun (sp, tgt) -> match tgt with RT.S_unit v -> note sp v | _ -> ()) g.RT.pred_sites;
   (* Phase 5: one symbol per specialised call site.  Its parameters are the
@@ -2787,6 +2916,11 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
              translator's guess.  No definition. *)
           if List.length (List.sort_uniq compare (List.map fst names)) <> List.length names then raise Decline;
           eq_seen := [];
+          let guard, body =
+            match guarded_zero u with
+            | Some (_, cond, good) -> (Some (tr_val ctx names cond), good)
+            | None -> (None, body)
+          in
           let cases = tr_case ctx names body in
           let cases = if perturb = Some "swap-arms" then swap_arms cases else cases in
           let eqs = List.sort_uniq compare !eq_seen in
@@ -2801,6 +2935,10 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
               ~finally:(fun () -> RS.arm_on := saved; RS.active := saved_active)
               (fun () -> pre_of u ptys)
           in
+          (match guard with
+           | None -> ()
+           | Some (Smt.Eq (x, y) as test) when List.mem (Smt.Ne (x, y)) pre || List.mem (Smt.Not test) pre -> ()
+           | Some _ -> raise Decline);
           let int_consts =
             List.concat (List.mapi (fun i s -> if s = Smt.SInt then [ param_const i ] else []) ptys)
           in

@@ -1538,4 +1538,22 @@ mod Authority do
     end
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn scope_subset(allowed : List(CapEntry), ceiling : List(CapEntry), reply : Option(CapEntry))
+    : {Unit | on_result(subset(allowed, ceiling),
+                first_outside(allowed, ceiling), reply,
+                match reply do None -> true | Some(_) -> false end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn denial_identifies_limit(e : CapError, reply : String)
+    : {Unit | on_result(describe(e),
+                limit_text(match e do CapError(_, _, limit, _) -> limit end), reply,
+                match e do CapError(kind, target, _, scope) ->
+                  (if target == "" do kind else kind ++ "(\"" ++ target ++ "\")" end)
+                  ++ " refused by " ++ reply ++ " (" ++
+                  (if scope == "" do "nothing" else scope end) ++ ")"
+                end)} do () end
 end

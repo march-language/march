@@ -1987,6 +1987,8 @@ let precompile_stdlib ctx
     ~(stdlib_decls : March_ast.Ast.decl list)
     ~(type_map     : (March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t) =
   ignore type_map;
+  (* Keep declarations for REPL inputs, but never lower their proof bodies. *)
+  let stdlib_decls = March_desugar.Lemma_erase.blank_lemmas stdlib_decls in
   ctx.stdlib_decls <- stdlib_decls;
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in

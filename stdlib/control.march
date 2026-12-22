@@ -2018,14 +2018,19 @@ mod Control do
     else do
       let n = String.byte_size(hex)
       if n <= size do [{ offset: 0, data: hex, last: true }]
-      else chunks_from(hex, size, 0, n) end
+      else chunks_from(hex, size, 0, n, Nil) end
     end
     end
   end
 
-  pfn chunks_from(hex : String, size : Int, off : Int, n : Int) : List(CtlChunk) do
-    if off + size >= n do [{ offset: off, data: String.slice(hex, off, n - off), last: true }]
-    else Cons({ offset: off, data: String.slice(hex, off, size), last: false }, chunks_from(hex, size, off + size, n)) end
+  pfn chunks_from(hex : String, size : Int, off : Int, n : Int, acc : List(CtlChunk)) : List(CtlChunk) do
+    let remaining = n - off
+    if size >= remaining do
+      List.reverse(Cons({ offset: off, data: String.slice(hex, off, remaining), last: true }, acc))
+    else
+      let chunk = { offset: off, data: String.slice(hex, off, size), last: false }
+      chunks_from(hex, size, off + size, n, Cons(chunk, acc))
+    end
   end
 
   -- What to do next in one agent's `Ctl` session: send an order, poll for a
@@ -2129,4 +2134,9 @@ mod Control do
       _ -> None
     end
   end
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | Control.no_parent() == "none"} do () end
+
 end

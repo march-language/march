@@ -63,6 +63,8 @@ let rec predicate_tree expr =
   | ELit (LitInt n, _) -> "int:" ^ string_of_int n
   | EApp (f, args, _) ->
     "app(" ^ predicate_tree f ^ "," ^ String.concat "," (List.map predicate_tree args) ^ ")"
+  | ECon (n, args, _) ->
+    "ctor(" ^ n.txt ^ "," ^ String.concat "," (List.map predicate_tree args) ^ ")"
   | EField (recv, n, _) -> "field(" ^ predicate_tree recv ^ "," ^ n.txt ^ ")"
   | _ -> Alcotest.fail "unexpected predicate fixture node"
 
@@ -102,8 +104,276 @@ let predicate_tests =
       "a /. (b *. c)", "a /. (b *. c)";
       "a + b * c - d", "a + b * c - d" ]
 
+let caller_laws =
+  [ gated "return contracts test the constructor of a generic parameter" (fun () ->
+        let out = run {|mod GenericTags do
+  cap verified
+  @[opaque]
+  fn present(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+    match opt do
+      Some(_) -> true
+      None -> false
+    end
+  end
+  fn successful(result : Result(a, e)) : {Bool | _ == is_Ok(result)} do
+    match result do
+      Ok(_) -> true
+      _ -> false
+    end
+  end
+  fn inverted(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+    match opt do
+      Some(_) -> false
+      None -> true
+    end
+  end
+  fn shadowed(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+    let opt = Some(0)
+    match opt do
+      Some(_) -> true
+      None -> false
+    end
+  end
+
+  fn require_yes(value : {Bool | _ == true}) : Bool do value end
+  fn require_no(value : {Bool | _ == false}) : Bool do value end
+  fn some() : Bool do require_yes(present(Some(7))) end
+  fn none() : Bool do require_no(present(None)) end
+  fn wrong() : Bool do require_yes(present(None)) end
+  fn known_present(opt : Option(a)) : Bool do
+    match opt do
+      Some(_) -> require_yes(present(opt))
+      None -> false
+    end
+  end
+
+  fn is_Some(_opt : Option(a)) : Bool do true end
+  fn misleading(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+    if is_Some(opt) do true else false end
+  end
+  fn empty_option(_n : Int) : Option(Int) do None end
+  fn misleading_tail(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+    match opt do
+      Some(_) -> true
+      None -> is_Some(empty_option(0))
+    end
+  end
+end
+|} in
+        expect out ~line:4 ~callee:"present" "proved";
+        expect out ~line:10 ~callee:"successful" "proved";
+        expect out ~line:16 ~callee:"inverted" "violated";
+        U.not_proved out ~line:22 ~callee:"shadowed";
+        expect out ~line:32 ~callee:"require_yes" "proved";
+        expect out ~line:33 ~callee:"require_no" "proved";
+        expect out ~line:34 ~callee:"require_yes" "violated";
+        expect out ~line:37 ~callee:"require_yes" "proved";
+        U.not_proved out ~line:43 ~callee:"misleading";
+        U.not_proved out ~line:47 ~callee:"misleading_tail");
+    gated "if predicates select a branch in lemmas and caller contracts" (fun () ->
+        let out = run {|mod Conditional do
+  cap verified
+  @[lemma]
+  fn exact(opt : Option(a)) : {Unit | len(Option.to_list(opt)) == (if Option.is_some(opt) do 1 else 0 end)} do
+    match opt do
+      None -> ()
+      Some(_) -> ()
+    end
+  end
+  fn need(x : Int, y : {Int | _ == (if x > 0 do 1 else 0 end)}) : Int do y end
+  fn yes() : Int do need(2, 1) end
+  fn no() : Int do need(0, 1) end
+  fn guarded(d : Int) : {Int | if d == 0 do _ == 0 else _ / d == 0 end} do 0 end
+  fn unsafe(d : Int) : {Int | if d == 0 do _ / d == 0 else _ == 0 end} do 0 end
+  @[opaque]
+  fn pick_value(x : Int, y : Int) : {Int | _ == (if x > 0 do y else x end)} do
+    if x > 0 do y else x end
+  end
+  fn require_nine(v : {Int | _ == 9}) : Int do v end
+  fn good_call(x : Int) : Int do require_nine(pick_value(1, 9)) end
+  fn wrong() : Int do require_nine(pick_value(0, 9)) end
+end
+|} in
+        expect out ~line:6 ~callee:"exact" "proved";
+        expect out ~line:7 ~callee:"exact" "proved";
+        expect out ~line:11 ~callee:"need" "proved";
+        expect out ~line:12 ~callee:"need" "violated";
+        expect out ~line:13 ~callee:"guarded" "proved";
+        U.not_proved out ~line:14 ~callee:"unsafe";
+        expect out ~line:16 ~callee:"pick_value" "proved";
+        expect out ~line:20 ~callee:"require_nine" "proved";
+        expect out ~line:21 ~callee:"require_nine" "violated";
+        Alcotest.(check bool) "conditional rendered in the obligation" true
+          (contains out "len(Option.to_list(opt)) == (if Option.is_some(opt) do 1 else 0 end)"));
+    gated "Option complement accepts a reflected Bool argument" (fun () ->
+        let out = run {|mod OptionCaller do
+  cap verified
+  fn complement(o : Option(Int), b : {Bool | _ == !Option.is_some(o)}) : Bool do b end
+  fn symbolic(o : Option(Int)) : Bool do
+    Option.is_none_not_some(o)
+    complement(o, Option.is_none(o))
+  end
+  fn some() : Bool do complement(Some(7), Option.is_none(Some(7))) end
+  fn none() : Bool do complement(None, Option.is_none(None)) end
+  fn wrong() : Bool do complement(Some(7), Option.is_some(Some(7))) end
+end
+|} in
+        List.iter (fun line -> expect out ~line ~callee:"complement" "proved") [6; 8; 9];
+        expect out ~line:10 ~callee:"complement" "violated");
+    gated "checked division exposes the result tag and keeps its law enforced" (fun () ->
+        let out = run ~args:"--check --refine-report-sites=all --refine-audit" {|mod DivisionCaller do
+  cap verified
+  fn present(x : {Option(Int) | is_Some(_)}) : Int do 0 end
+  fn absent(x : {Option(Int) | is_None(_)}) : Int do 0 end
+  fn nonzero(a : Int, b : {Int | _ != 0}) : Int do
+    Math.checked_div_is_some(a, b)
+    present(Math.checked_div(a, b))
+  end
+  fn zero(a : Int) : Int do
+    Math.checked_div_is_some(a, 0)
+    absent(Math.checked_div(a, 0))
+  end
+  fn wrong() : Int do present(Math.checked_div(7, 0)) end
+  @[lemma]
+  fn wrong_sort(a : Int, b : Int) : {Unit | is_Nil(Math.checked_div(a, b))} do () end
+  @[lemma]
+  fn inverted(a : Int, b : Int) : {Unit | is_Some(Math.checked_div(a, b)) == (b == 0)} do () end
+end
+|} in
+        expect out ~line:7 ~callee:"present" "proved";
+        expect out ~line:11 ~callee:"absent" "proved";
+        expect out ~line:13 ~callee:"present" "violated";
+        U.not_proved out ~line:15 ~callee:"wrong_sort";
+        expect out ~line:17 ~callee:"inverted" "violated";
+        if List.exists (fun l ->
+          String.starts_with ~prefix:"coverage audit (stdlib):" l && contains l "checked_div_is_some")
+          (lines out) then
+          Alcotest.failf "checked_div_is_some must remain enforced:\n%s" out);
+    gated "lemmas resolve constructor tests from reflected call results" (fun () ->
+        let out = run {|mod ResultTags do
+  cap verified
+  fn ident(x : a) : a do x end
+  @[lemma]
+  fn direct(a : Int, b : Int) : {Unit | is_Some(Math.checked_div(a, b)) == (b != 0)} do () end
+  @[lemma]
+  fn nested(a : Int, b : Int) : {Unit | is_None(ident(Math.checked_div(a, b))) == (b == 0)} do () end
+  @[lemma]
+  fn same(o : Option(a)) : {Unit | is_Some(ident(o)) == is_Some(o)} do () end
+  @[lemma]
+  fn fallback(x : Int) : {Unit | is_Ok(Option.unwrap_or(None, Ok(x)))} do () end
+  @[lemma]
+  fn inverted(x : Int) : {Unit | is_None(ident(Some(x)))} do () end
+  @[lemma]
+  fn wrong_sort(x : Int) : {Unit | is_Ok(ident(Some(x)))} do () end
+  @[lemma]
+  fn unknown(x : a) : {Unit | is_None(ident(x)) || is_Some(ident(x))} do () end
+end
+|} in
+        expect out ~line:5 ~callee:"direct" ~uses:"Math.checked_div" "proved";
+        expect out ~line:7 ~callee:"nested" ~uses:"ident" "proved";
+        expect out ~line:9 ~callee:"same" "proved";
+        expect out ~line:11 ~callee:"fallback" ~uses:"Option.unwrap_or" "proved";
+        expect out ~line:13 ~callee:"inverted" "violated";
+        expect out ~line:15 ~callee:"wrong_sort" "skip:unreflectable-predicate";
+        (* The disjunction would be exhaustive if the tester itself could
+           force an unconstrained type parameter to be Option. *)
+        expect out ~line:17 ~callee:"unknown" "skip:unreflectable-predicate");
+    gated "qualified Deque.singleton reflects without replacing set singleton" (fun () ->
+        let out = run {|mod SingletonCaller do
+  cap verified
+  fn one(x : {Int | _ == 1}) : Int do x end
+  fn zero(x : {Int | _ == 0}) : Int do x end
+  fn singleton_size(x : Int) : Int do
+    Deque.size_singleton(x)
+    one(Deque.size(Deque.singleton(x)))
+  end
+  fn wrong() : Int do zero(Deque.size(Deque.singleton(7))) end
+  fn member_check(x : {Int | member(_, singleton(7))}) : Int do x end
+  fn set_singleton() : Int do member_check(7) end
+end
+|} in
+        expect out ~line:7 ~callee:"one" "proved";
+        expect out ~line:9 ~callee:"zero" "violated";
+        expect out ~line:11 ~callee:"member_check" "proved");
+    gated "qualified predicate names respect visibility and purity" (fun () ->
+        let out = U.run_lib ~lib:[
+          "private_ops.march", {|mod PrivateOps do
+  pfn singleton(x : Int) : Int do x end
+  fn local(x : Int) : Int do singleton(x) end
+end
+|};
+          "noisy_ops.march", {|mod NoisyOps do
+  needs IO.Console
+  fn singleton(x : Int) : Int do
+    println("effect")
+    x
+  end
+end
+|}] {|mod Consumer do
+  import PrivateOps
+  import NoisyOps
+  cap verified
+  @[lemma]
+  fn hidden(x : Int) : {Unit | PrivateOps.singleton(x) == x} do () end
+  @[lemma]
+  fn effectful(x : Int) : {Unit | NoisyOps.singleton(x) == x} do () end
+end
+|} in
+        List.iter (fun (line, name) ->
+          U.not_proved out ~line ~callee:name;
+          if not (List.exists (fun l -> contains l "[lemma_unproved]" && contains l name) (lines out)) then
+            Alcotest.failf "expected the strict checker to reject %s:\n%s" name out)
+          [6, "hidden"; 8, "effectful"]);
+    gated "Tuple.len_zip proves the length bound at a strict caller" (fun () ->
+        let src call = {|mod ZipCaller do
+  cap verified
+  fn bounded(n : Int, xs : {List((Int, Int)) | len(_) <= n}) : Int do n end
+  fn zip(xs : List(Int), ys : List(Int)) : Int do
+|} ^ call ^ {|    bounded(List.length(xs), Tuple.zip(xs, ys))
+  end
+end
+|} in
+        expect (run (src "    Tuple.len_zip(xs, ys)\n")) ~line:6 ~callee:"bounded" "proved";
+        U.not_proved (run (src "")) ~line:5 ~callee:"bounded");
+    Alcotest.test_case "qualified predicate calls print consistently for the coverage audit" `Quick
+      (predicate_roundtrip "Deque.size(Deque.singleton(x)) == 1" "Deque.size(Deque.singleton(x)) == 1");
+    gated "the entry module can qualify its own predicate calls" (fun () ->
+        let out = run {|mod SingletonOwner do
+  cap verified
+  fn singleton(x : Int) : Int do x end
+  @[lemma]
+  fn own(x : Int) : {Unit | SingletonOwner.singleton(x) == x && member(x, singleton(x))} do () end
+end
+|} in
+        expect out ~line:5 ~callee:"own" "proved") ]
+
 let tests =
-  predicate_tests @ [ gated "List.drop_append: drop(append(xs, ys), len(xs)) == ys (without it: a fuel skip)" (fun () ->
+  predicate_tests @ [
+    gated "HAMT child edits and collision removal prove their length contracts" (fun () ->
+        let out = run "mod DenseChildChecks do\n  fn probe() : Unit do () end\nend\n" in
+        let proved module_name callee =
+          List.exists (fun row ->
+            String.starts_with ~prefix:"proved\tstdlib\t" row
+            && contains row ("/" ^ module_name ^ ".march:")
+            && contains row ("\tpostcondition\t" ^ callee ^ "\t")) (lines out)
+        in
+        List.iter (fun (m, f) ->
+          if not (proved m f) then Alcotest.failf "%s.%s must have a proved length contract:\n%s" m f out)
+          [ "map", "list_insert_at"; "map", "list_replace_at"; "map", "list_delete_at"; "map", "coll_remove";
+            "set", "insert_at"; "set", "list_replace_at"; "set", "list_delete_at"; "set", "coll_remove_elem" ]);
+    gated "HAMT bitmap shifts and counts agree on all slots" (fun () ->
+        let rel = "refine/quantifiers/hamt_bitmap_bridge.march" in
+        let staged = Filename.concat (Filename.dirname Sys.executable_name) rel in
+        let path = if Sys.file_exists staged then staged else Filename.concat "test" rel in
+        let out = U.run ~args:"" (In_channel.with_open_bin path In_channel.input_all) in
+        if not (contains out "HAMT bitmap laws passed on all slots") then Alcotest.fail out);
+    gated "HAMT runtime edits preserve other slots and colliding keys" (fun () ->
+        let rel = "refine/quantifiers/hamt_collision.march" in
+        let staged = Filename.concat (Filename.dirname Sys.executable_name) rel in
+        let path = if Sys.file_exists staged then staged else Filename.concat "test" rel in
+        let out = U.run ~args:"" (In_channel.with_open_bin path In_channel.input_all) in
+        if not (contains out "HAMT collision and branch edits passed") then Alcotest.fail out);
+    gated "List.drop_append: drop(append(xs, ys), len(xs)) == ys (without it: a fuel skip)" (fun () ->
         with_and_without ~line:6 ~callee:"need_leq" ~lemma:"List.drop_append(xs, ys)" (fun call ->
             "  fn a(xs : List(Int), ys : List(Int)) : Int do\n" ^ call
             ^ "    need_leq(ys, List.drop(List.append(xs, ys), List.length(xs)))\n  end\n"));
@@ -158,7 +428,7 @@ let tests =
         expect out ~line:6 ~callee:"need_ge" "proved");
     gated "REJECT control: Math.clamp_int with high below low gives no range" (fun () ->
         let out = run (prog "  fn a(x : Int, lo : Int, hi : Int) : Int do\n    need_ge(lo, Math.clamp_int(x, lo, hi))\n  end\n") in
-        U.not_proved out ~line:6 ~callee:"need_ge") ]
+        U.not_proved out ~line:6 ~callee:"need_ge") ] @ caller_laws
 
 (* Phase S2: the accumulator loops of `length`, `sum_int` and `product_int`
    lifted to `pfn`s, so their laws can be stated and proved. *)
@@ -631,3 +901,426 @@ end
         expect out ~line:11 ~callee:"needp" "proved";
         expect out ~line:15 ~callee:"need" "violated";
         U.not_proved out ~line:20 ~callee:"need") ]
+
+let check_script script message =
+  let root = Test_helpers.march_project_root () in
+  let status, out = Test_helpers.run_capture
+      (Printf.sprintf "cd %s && HOME=%s MARCH_BIN=%s python3 -B scripts/%s"
+         (Filename.quote root) (Filename.quote (Lazy.force U.home))
+         (Filename.quote (Unix.realpath (U.exe ()))) script) in
+  if status <> 0 || not (contains out message) then Alcotest.fail out
+
+let operation_tests =
+  [ gated "Map.get core AST proves lookup and rejects broken implementations" (fun () ->
+        check_script "check-map-lookup.py --mutations" "mutation counterexamples");
+    gated "March lemmas cover at least half the standard library" (fun () ->
+        check_script "stdlib-law-coverage.py --minimum 50 --check-operations" "Public functions with general March lemmas");
+    gated "closed lemmas reduce a higher-order call and reject a reversed result" (fun () ->
+        let src = {|mod M do
+  @[lemma]
+  @[by_reduction]
+  fn order() : {Unit | Enum.map([2, 4], fn x -> x + 1) == [3, 5]} do () end
+  @[lemma]
+  @[by_reduction]
+  fn reversed() : {Unit | Enum.map([2, 4], fn x -> x + 1) == [5, 3]} do () end
+end
+|} in
+        let out = run src in
+        expect out ~line:4 ~callee:"order" "proved";
+        if not (contains out "the theorem reduces to false" && U.has_code out "lemma_unproved")
+        then Alcotest.fail "a false equation was not rejected");
+    gated "reduction rejects parameters, effects and nontermination" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[by_reduction]
+  fn sampled(x : Int) : {Unit | x == 0} do () end
+  @[lemma]
+  @[by_reduction]
+  fn clock() : {Unit | match System.now() do Ok(_) -> true | Err(_) -> false end} do () end
+  @[diverges]
+  fn spin(x : Int) : Int do spin(x) end
+  @[lemma]
+  @[by_reduction]
+  fn loop() : {Unit | spin(0) == 0} do () end
+end
+|} in
+        List.iter (fun text -> if not (contains out text) then Alcotest.failf "missing %s" text)
+          ["needs a closed theorem"; "unsupported primitive or effect"; "reduction limit exceeded"]);
+    gated "operation laws reject argument, callback, reply and effect mutations" (fun () ->
+        check_script "test-operation-laws.py" "typed operation mutations");
+    gated "symbolic proofs distinguish inputs, require all branches and reject float reflexivity" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn keep(x : Int, xs : List(Int)) : {Unit | List.head(Cons(x, xs)) == x} do () end
+  @[lemma]
+  @[symbolic]
+  fn swap(x : Int, y : Int) : {Unit | List.map([x, y], fn v -> v) == [y, x]} do () end
+  @[lemma]
+  @[symbolic]
+  fn missed(flag : Bool, x : Int) : {Unit | if flag do x == x else false end} do () end
+  @[lemma]
+  @[symbolic]
+  fn nan(x : Float) : {Unit | x == x} do () end
+  @[lemma]
+  @[symbolic]
+  fn quotient(x : Int) : {Unit | (int_to_float(x) /. int_to_float(x)) == (int_to_float(x) /. int_to_float(x))} do () end
+  @[lemma]
+  @[symbolic]
+  fn clock(x : Int) : {Unit | match System.now() do Ok(_) -> true | Err(_) -> false end} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"keep" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n) ["swap"; "missed"; "nan"; "quotient"; "clock"]);
+    gated "symbolic proofs reject dropped duplicates, stale slots and invalid reads" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn unchanged(x : Int, y : Int) : {Unit | NativeArray.get_int(NativeArray.set_int(NativeArray.make_int(2, y), 1, x), 0) == y} do () end
+  @[lemma]
+  @[symbolic]
+  fn lost(x : Int) : {Unit | Sort.mergesort_by([x, x], fn a -> fn b -> a <= b) == [x]} do () end
+  @[lemma]
+  @[symbolic]
+  fn stale(x : Int, y : Int) : {Unit | RingBuf.to_list(RingBuf.push(RingBuf.push(RingBuf.make(1), x), y)) == [x]} do () end
+  @[lemma]
+  @[symbolic]
+  fn outside(x : Int) : {Unit | NativeArray.get_int(NativeArray.make_int(1, x), 1) == x} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"unchanged" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n) ["lost"; "stale"; "outside"]);
+    gated "unbounded map induction checks the base case, step, and callback" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn size(xs : List(Int), f : Int -> Int)
+    : {Unit | List.length(List.map(xs, f)) == List.length(xs)} do () end
+  fn shorten(xs : List(Int), f : Int -> Int) : List(Int) do
+    match xs do
+      Nil -> Nil
+      Cons(x, rest) -> shorten(rest, f)
+    end
+  end
+  fn extra(xs : List(Int), f : Int -> Int) : List(Int) do
+    match xs do
+      Nil -> [1]
+      Cons(x, rest) -> Cons(f(x), extra(rest, f))
+    end
+  end
+  @[lemma]
+  @[symbolic]
+  fn missing_step(xs : List(Int), f : Int -> Int)
+    : {Unit | List.length(shorten(xs, f)) == List.length(xs)} do () end
+  @[lemma]
+  @[symbolic]
+  fn bad_base(xs : List(Int), f : Int -> Int)
+    : {Unit | List.length(extra(xs, f)) == List.length(xs)} do () end
+  @[lemma]
+  @[symbolic]
+  fn ignored_callback(xs : List(Int), f : Int -> Int)
+    : {Unit | List.map(xs, f) == xs} do () end
+  @[lemma]
+  @[symbolic]
+  fn lost_lane(a : I32x4, b : I32x4)
+    : {Unit | Simd.first_set_i32x4(Simd.add_i32x4(a, b)) == Simd.first_set_i32x4(a)} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"size" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n)
+          ["missing_step"; "bad_base"; "ignored_callback"; "lost_lane"]);
+    gated "arbitrary folds and numeric domains reject incorrect observations" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn ordered(xs : NativeIntArr, seed : Int, f : Int -> Int -> Int)
+    : {Unit | NativeArray.fold_int(xs, seed, f) == List.fold_left(NativeArray.to_list_int(xs), seed, f)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_seed(xs : NativeIntArr, seed : Int, f : Int -> Int -> Int)
+    : {Unit | NativeArray.fold_int(xs, seed, f) == List.fold_left(NativeArray.to_list_int(xs), 0, f)} do () end
+  @[lemma]
+  @[symbolic]
+  fn unchecked(xs : NativeIntArr, i : Int, x : Int)
+    : {Unit | NativeArray.get_int(NativeArray.set_int(xs, i, x), i) == x} do () end
+  @[lemma]
+  @[symbolic]
+  fn log_zero(x : Float)
+    : {Unit | float_is_nan(Math.log(x)) == (float_is_nan(x) || x <= 0.0)} do () end
+  @[lemma]
+  @[symbolic]
+  fn missing_nan(x : Float)
+    : {Unit | float_is_nan(Math.asin(x)) == (x < -1.0 || x > 1.0)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_status(req : Request(String), resp : Response(String))
+    : {Unit | HttpClient.step_raise_on_error(req, resp) == Ok((req, resp))} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"ordered" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n)
+          ["wrong_seed"; "unchecked"; "log_zero"; "missing_nan"; "wrong_status"]);
+    gated "denial proofs check the action prefix, target and error propagation" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn guarded(src : String, dest : String)
+    : {Unit | denial_propagates(File.copy(src, dest), "IO.FileRead", src, "IO.FileWrite", dest)} do () end
+  fn too_late(path : String, data : String) : Result((), CapError) do
+    let _ = File.write(path, data)
+    let? _ = Authority.check("IO.FileWrite", path)
+    Ok(())
+  end
+  fn swallowed(path : String) : Result((), CapError) do
+    let _ = Authority.check("IO.FileWrite", path)
+    Ok(())
+  end
+  @[lemma]
+  @[symbolic]
+  fn prior_effect(path : String, data : String)
+    : {Unit | denial_propagates(too_late(path, data), "IO.FileWrite", path)} do () end
+  @[lemma]
+  @[symbolic]
+  fn ignored(path : String)
+    : {Unit | denial_propagates(swallowed(path), "IO.FileWrite", path)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_target(path : String, data : String)
+    : {Unit | denial_propagates(File.write(path, data), "IO.FileWrite", data)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_second(src : String, dest : String)
+    : {Unit | denial_propagates(File.copy(src, dest), "IO.FileRead", src, "IO.FileRead", dest)} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"guarded" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing denial rejection for %s" n)
+          ["prior_effect"; "ignored"; "wrong_target"; "wrong_second"]);
+    gated "exact preservation distinguishes inputs from equal lengths and IEEE equality" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn payload(x : Float)
+    : {Unit | match Logger.f(x) do LFloat(y) -> same_value(y, x) | _ -> false end} do () end
+  @[lemma]
+  @[symbolic]
+  fn different(x : Float, y : Float)
+    : {Unit | same_value(Logger.f(x), Logger.f(y))} do () end
+  @[lemma]
+  @[symbolic]
+  fn same_size(xs : NativeIntArr, f : Int -> Int, g : Int -> Int)
+    : {Unit | same_value(NativeArray.map_int(xs, f), NativeArray.map_int(xs, g))} do () end
+  @[lemma]
+  @[symbolic]
+  fn reflexive(x : Float)
+    : {Unit | match Logger.f(x) do LFloat(y) -> y == x | _ -> false end} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"payload" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n)
+          ["different"; "same_size"; "reflexive"]);
+    gated "response laws require exactly one matching call on every path" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn fallback(key : Config.Key(Int), d : Int, r : Option(Int))
+    : {Unit | on_result(Config.get_with_default(key, d), Config.get(key), r, Option.unwrap_or(r, d))} do () end
+  fn twice(key : Config.Key(Int), d : Int) do
+    let _ = Config.get(key)
+    Config.get_with_default(key, d)
+  end
+  fn sometimes(key : Config.Key(Int), d : Int) do
+    if d == 0 do d else Config.get_with_default(key, d) end
+  end
+  @[lemma]
+  @[symbolic]
+  fn duplicate(key : Config.Key(Int), d : Int, r : Option(Int))
+    : {Unit | on_result(twice(key, d), Config.get(key), r, Option.unwrap_or(r, d))} do () end
+  @[lemma]
+  @[symbolic]
+  fn skipped(key : Config.Key(Int), d : Int, r : Option(Int))
+    : {Unit | on_result(sometimes(key, d), Config.get(key), r, Option.unwrap_or(r, d))} do () end
+  @[lemma]
+  @[symbolic]
+  fn stale(key : Config.Key(Int), d : Int, r : Option(Int))
+    : {Unit | on_result(Config.get_with_default(key, d), Config.get(key), r, d)} do () end
+  @[lemma]
+  @[symbolic]
+  fn other_key(key : Config.Key(Int), other : Config.Key(Int), d : Int, r : Option(Int))
+    : {Unit | on_result(Config.get_with_default(key, d), Config.get(other), r, Option.unwrap_or(r, d))} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"fallback" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing response rejection for %s" n)
+          ["duplicate"; "skipped"; "stale"; "other_key"]);
+    gated "spine summaries preserve order and every vector lane" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn ordered(xs : List(Int), x : Int)
+    : {Unit | HttpClient.append_to_list(xs, x) == List.append(xs, [x])} do () end
+  @[lemma]
+  @[symbolic]
+  fn prepended(xs : List(Int), x : Int)
+    : {Unit | HttpClient.append_to_list(xs, x) == Cons(x, xs)} do () end
+  @[lemma]
+  @[symbolic]
+  fn missing_lane(v : I32x4)
+    : {Unit | Simd.sum_i32x4(v) == Simd.sum_i32x4(Simd.replace_i32x4(v, 1, 0))} do () end
+  @[lemma]
+  @[symbolic]
+  fn one_nan(v : F64x2)
+    : {Unit | float_is_nan(Simd.hmin_f64x2(v)) == float_is_nan(Simd.extract_f64x2(v, 0))} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_order(xs : List(Int), seed : Int, f : Int -> Int -> Int)
+    : {Unit | List.fold_right(xs, seed, f) == List.fold_left(xs, seed, f)} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"ordered" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing rejection for %s" n)
+          ["prepended"; "missing_lane"; "one_nan"; "wrong_order"]);
+    gated "attached capability dispatch preserves method, arguments and multiplicity" (fun () ->
+        let out = run {|mod M do
+  needs Session.Live
+  needs ClusterNode.Live
+  @[lemma]
+  @[symbolic]
+  fn send(c : Cap(Session.Live), ep : Int, dest : Int, msg : Bytes)
+    : {Unit | dispatches_attached(Session.emit(c, ep, dest, msg), c, "emit", ep, dest, msg)} do () end
+  @[lemma]
+  @[symbolic]
+  fn swapped(c : Cap(Session.Live), ep : Int, dest : Int, msg : Bytes)
+    : {Unit | dispatches_attached(Session.emit(c, ep, dest, msg), c, "emit", dest, ep, msg)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.members(c), c, "all_members", ())} do () end
+  fn twice(c : Cap(Session.Live), ep : Int) do
+    Session.close(c, ep)
+    Session.close(c, ep)
+  end
+  @[lemma]
+  @[symbolic]
+  fn duplicate(c : Cap(Session.Live), ep : Int)
+    : {Unit | dispatches_attached(twice(c, ep), c, "close", ep)} do () end
+end
+|} in
+        expect out ~line:6 ~callee:"send" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing dispatch rejection for %s" n)
+          ["swapped"; "wrong"; "duplicate"]);
+    gated "selection and error laws check arbitrary elements and independent errors" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn accepted(role : Int, peers : List(Int))
+    : {Unit | List.all(SessionNode.accepts(role, peers), fn r -> r > role)} do () end
+  @[lemma]
+  @[symbolic]
+  fn reversed(role : Int, peers : List(Int))
+    : {Unit | List.all(SessionNode.accepts(role, peers), fn r -> r < role)} do () end
+  @[lemma]
+  @[symbolic]
+  fn fabricated(bytes : List(Int), reason : String)
+    : {Unit | on_result(Handshake.decode_hello(bytes), Msgpack.decode(bytes), Err(reason), Err("bad"))} do () end
+  fn lookup(x : Int) : Result(Int, String) do Ok(x) end
+  fn skipped(xs : List(Int), x : Int) do
+    List.find(xs, fn v -> match lookup(x) do Ok(n) -> n == v | Err(_) -> false end)
+  end
+  @[lemma]
+  @[symbolic]
+  fn optional_call(xs : List(Int), x : Int, reason : String)
+    : {Unit | on_result(skipped(xs, x), lookup(x), Err(reason), None)} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"accepted" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing traversal or error rejection for %s" n)
+          ["reversed"; "fabricated"; "optional_call"]);
+    gated "handle policies check the resource kind and collectors check argument order" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn closed(s : Socket needs c, data : String)
+    : {Unit | on_result(Socket.write(s, data), handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_kind(s : Socket needs c, data : String)
+    : {Unit | on_result(Socket.write(s, data), handle_enter(s, 5), -1, Err(SocketError.Closed))} do () end
+  @[lemma]
+  @[symbolic]
+  fn false_success(s : Socket needs c, data : String)
+    : {Unit | on_result(Socket.write(s, data), handle_enter(s, 3), -1, Ok(()))} do () end
+  @[lemma]
+  @[symbolic]
+  fn values_as_keys(m : Map(Int, Int), result : List(Int))
+    : {Unit | on_result(Map.keys(m), Map.fold(m, Nil, fn (a, k, v) -> Cons(v, a)),
+              result, List.reverse(result))} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"closed" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing boundary rejection for %s" n)
+          ["wrong_kind"; "false_success"; "values_as_keys"]);
+    gated "ordered calls enforce order, arguments and result" (fun () ->
+        let out = run {|mod M do
+  @[lemma]
+  @[symbolic]
+  fn ordered(t : Vault(Int), k : Int, v : Int, won : Bool, freed : List(Int))
+    : {Unit | on_results(Vault.put_new(t, k, v), vault_put_new(t, k, v, 0), won, vault_reap(t, k), freed, won)} do () end
+  @[lemma]
+  @[symbolic]
+  fn swapped(t : Vault(Int), k : Int, v : Int, won : Bool, freed : List(Int))
+    : {Unit | on_results(Vault.put_new(t, k, v), vault_reap(t, k), freed, vault_put_new(t, k, v, 0), won, won)} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_key(t : Vault(Int), k : Int, v : Int, won : Bool, freed : List(Int))
+    : {Unit | on_results(Vault.put_new(t, k, v), vault_put_new(t, k, v, 0), won, vault_reap(t, v), freed, won)} do () end
+  @[lemma]
+  @[symbolic]
+  fn discarded(t : Vault(Int), k : Int, v : Int, won : Bool, freed : List(Int))
+    : {Unit | on_results(Vault.put_new(t, k, v), vault_put_new(t, k, v, 0), won, vault_reap(t, k), freed, false)} do () end
+  @[lemma]
+  @[symbolic]
+  fn stale_request(r : Request(String), a : Request(String), b : Request(String))
+    : {Unit | on_results(HttpClient.step_default_headers(r),
+              Http.set_header(r, "User-Agent", "march/0.1"), a,
+              Http.set_header(r, "Accept", "*/*"), b, Ok(b))} do () end
+  @[lemma]
+  @[symbolic]
+  fn reused_reply(r : Request(String), a : Request(String))
+    : {Unit | on_results(HttpClient.step_default_headers(r),
+              Http.set_header(r, "User-Agent", "march/0.1"), a,
+              Http.set_header(a, "Accept", "*/*"), a, Ok(a))} do () end
+  @[lemma]
+  @[symbolic]
+  fn wrong_header(token : String, r : Request(String), a : Request(String))
+    : {Unit | on_result((HttpClient.step_bearer_auth(token))(r),
+              Http.set_header(r, "Authorization", token), a, Ok(a))} do () end
+end
+|} in
+        expect out ~line:4 ~callee:"ordered" "proved";
+        List.iter (fun n ->
+            if not (contains out ("cannot prove lemma `" ^ n ^ "` by symbolic evaluation"))
+            then Alcotest.failf "missing ordered call rejection for %s" n)
+          ["swapped"; "wrong_key"; "discarded"; "stale_request"; "reused_reply"; "wrong_header"]) ]

@@ -250,6 +250,11 @@ let reflected_sig (f : string) : (Smt.sort list * Smt.sort) option =
   | Some s -> Some (s.Reflect_state.fs_params, s.Reflect_state.fs_ret)
   | None -> None
 
+(* ctor name -> field sorts as the measure sees them (recursive self -> SData adt,
+   type params / other ADTs -> opaque "Elem", Int/Bool/String/Float concrete);
+   see §5 below.  Here because [mentions_str] and [mentions_float] read it. *)
+let ctor_field_sorts : (string, Smt.sort list) Hashtbl.t = Hashtbl.create 32
+
 let str_sorted (s : Smt.sort) = s = Smt.sdata str_sort
 
 let rec mentions_str (is_str : string -> bool) (t : Smt.term) : bool =
@@ -268,6 +273,12 @@ let rec mentions_str (is_str : string -> bool) (t : Smt.term) : bool =
     str_sorted r
     || (if List.length ps <> List.length args then List.exists m args
         else List.exists2 (fun p a -> if str_sorted p && str_term is_str a then false else m a) ps args)
+  (* A constructor carrying a String in a declared String field is a
+     datatype value. Retain the guard for unknown or mismatched fields. *)
+  | Smt.App (c, args) | Smt.Ctor (c, _, args) when Hashtbl.mem ctor_field_sorts c ->
+    let fields = Hashtbl.find ctor_field_sorts c in
+    if List.length fields <> List.length args then List.exists m args
+    else List.exists2 (fun s a -> if str_sorted s && str_term is_str a then false else m a) fields args
   | Smt.Const c -> is_str c
   | Smt.App (_, args) | Smt.Ctor (_, _, args) -> List.exists m args
   (* A datatype tester ranges over an ADT sort, never over `Str`; it only
@@ -287,7 +298,8 @@ let rec mentions_str (is_str : string -> bool) (t : Smt.term) : bool =
   (* A set is never itself `Str`-sorted; a `Str` constant INSIDE one (as an
      element) is well-sorted there, and is [wellsorted]'s business. *)
   | Smt.SetEmpty _ | Smt.SetSng _ | Smt.SetMem _ | Smt.SetUnion _ | Smt.SetInter _
-  | Smt.SetDiff _ | Smt.SetSub _ | Smt.SetCard _ -> false
+  | Smt.SetDiff _ | Smt.SetSub _ | Smt.SetCard _
+  | Smt.MultisetCount _ | Smt.MultisetAdd _ | Smt.MultisetSum _ -> false
 
 (* A `$Str`-sorted term: a string constant, or a reflected function's `$Str`
    result over well-placed arguments. *)
@@ -372,6 +384,9 @@ let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
     w a && w b
   (* An Int whose operand is a set term. *)
   | Smt.SetCard (_, a) -> w a
+  | Smt.MultisetAdd (a, x) | Smt.MultisetCount (a, x) ->
+    w a && (match x with Smt.Const c when is_str c -> true | _ -> int_side x)
+  | Smt.MultisetSum (a, b) -> w a && w b
 
 (* Every abstract-refinement application in [t], with its arguments (one
    per position: an arity-n `p` is n-ary, multi-arg design §3a). *)
@@ -391,7 +406,7 @@ let rec abs_apps (t : Smt.term) : (string * Smt.term list) list =
   | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b)
   | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b) | Smt.FpGt (a, b) | Smt.FpGe (a, b)
   | Smt.SetMem (a, b) | Smt.SetUnion (a, b) | Smt.SetInter (a, b) | Smt.SetDiff (a, b)
-  | Smt.SetSub (a, b) ->
+  | Smt.SetSub (a, b) | Smt.MultisetCount (a, b) | Smt.MultisetAdd (a, b) | Smt.MultisetSum (a, b) ->
     m a @ m b
   | Smt.FpNaN a | Smt.FpInf a -> m a
 
@@ -467,10 +482,16 @@ let rec fp_rewrite (is_float : string -> bool) (t : Smt.term) : Smt.term =
   | Smt.Implies (a, b) -> Smt.Implies (f a, f b)
   | t -> t
 
-(* ctor name -> field sorts as the measure sees them (recursive self -> SData adt,
-   type params / other ADTs -> opaque "Elem", Int/Bool/String/Float concrete);
-   see §5 below.  Here because [mentions_float] reads it. *)
-let ctor_field_sorts : (string, Smt.sort list) Hashtbl.t = Hashtbl.create 32
+(* `<ctor>_<i>`: a selector's constructor and field index. *)
+let selector_of (f : string) : (string * int) option =
+  match String.rindex_opt f '_' with
+  | None -> None
+  | Some i ->
+    let ctor = String.sub f 0 i and index = String.sub f (i + 1) (String.length f - i - 1) in
+    match int_of_string_opt index with
+    | Some k when k >= 0 && index = string_of_int k && Hashtbl.mem ctor_field_sorts ctor ->
+      Some (ctor, k)
+    | _ -> None
 
 (* Does [t] mention a float anywhere? *)
 let rec mentions_float (is_float : string -> bool) (t : Smt.term) : bool =
@@ -510,7 +531,7 @@ let rec mentions_float (is_float : string -> bool) (t : Smt.term) : bool =
   | Smt.SetEmpty _ -> false
   | Smt.SetSng (_, a) -> m a
   | Smt.SetMem (a, b) | Smt.SetUnion (a, b) | Smt.SetInter (a, b) | Smt.SetDiff (a, b)
-  | Smt.SetSub (a, b) -> m a || m b
+  | Smt.SetSub (a, b) | Smt.MultisetCount (a, b) | Smt.MultisetAdd (a, b) | Smt.MultisetSum (a, b) -> m a || m b
   | Smt.SetCard (_, a) -> m a
 
 (* After [fp_rewrite], a float may appear ONLY as a direct operand of an `fp.*`
@@ -572,13 +593,14 @@ let rec formula_wellsorted (sort_of : string -> Smt.sort option) (t : Smt.term) 
   (* A reflected Bool-valued function (reflection §3.2: Bool is a sort). *)
   | Smt.App (f, _) when Reflect_state.returns_bool f -> true
   | Smt.App ("$nth", [_; _]) -> true
-  (* Nothing else in this checker declares an uninterpreted function at `Bool`
-     (measures and selectors return Int or a datatype), so an application in
-     Boolean position is a sort error just as arithmetic and literals are. *)
+  | Smt.App (f, [_]) ->
+    (match selector_of f with
+     | Some (ctor, index) -> List.nth_opt (Hashtbl.find ctor_field_sorts ctor) index = Some Smt.SBool
+     | None -> false)
   | Smt.App _ | Smt.Ctor _ | Smt.IntLit _ | Smt.FloatLit _ | Smt.Add _ | Smt.Sub _
   | Smt.MulLit _ | Smt.Mul _ | Smt.DivLit _ | Smt.ModLit _ | Smt.Div _ | Smt.Mod _ | Smt.Neg _
   | Smt.SetEmpty _ | Smt.SetSng _ | Smt.SetUnion _ | Smt.SetInter _ | Smt.SetDiff _
-  | Smt.SetCard _ -> false
+  | Smt.SetCard _ | Smt.MultisetCount _ | Smt.MultisetAdd _ | Smt.MultisetSum _ -> false
 
 (* =================================================================
    §3  Predicate scope and parameter substitution
@@ -648,6 +670,32 @@ let is_set_measure (m : string) : bool = Hashtbl.mem set_measure_elem m
    marked. *)
 let set_empty_literal = "$empty"
 
+let multiset_vocabulary = [ "multiset"; "multiset_count"; "multiset_add"; "multiset_sum" ]
+let multiset_marker = "$multiset$"
+
+let marked_multiset_name name =
+  if String.starts_with ~prefix:multiset_marker name then
+    Some (String.sub name (String.length multiset_marker) (String.length name - String.length multiset_marker))
+  else None
+
+(* Preserve logical calls when a theorem becomes a path fact, where bare
+   calls use program semantics. Mark before substituting call arguments. *)
+let rec mark_multiset_ops (e : A.expr) : A.expr =
+  let m = mark_multiset_ops in
+  match e with
+  | A.EApp (A.EVar name, args, sp) when List.mem name.A.txt multiset_vocabulary ->
+    A.EApp (A.EVar { name with A.txt = multiset_marker ^ name.A.txt }, List.map m args, sp)
+  | A.EIf (c, t, f, sp) -> A.EIf (m c, m t, m f, sp)
+  | A.EApp (f, args, sp) -> A.EApp (m f, List.map m args, sp)
+  | A.ETuple (es, sp) -> A.ETuple (List.map m es, sp)
+  | A.ECon (c, es, sp) -> A.ECon (c, List.map m es, sp)
+  | A.EAtom (a, es, sp) -> A.EAtom (a, List.map m es, sp)
+  | A.EField (r, n, sp) -> A.EField (m r, n, sp)
+  | A.EAnnot (inner, t, sp) -> A.EAnnot (m inner, t, sp)
+  | A.ELam (ps, body, sp) -> A.ELam (ps, m body, sp)
+  | A.ERecord (fs, sp) -> A.ERecord (List.map (fun (n, v) -> n, m v) fs, sp)
+  | _ -> e
+
 (* Set-valued WITHOUT relying on `empty` itself: `elts(_) == empty` marks the
    right-hand side, but `_ == empty` (an Int binder against a parameter named
    `empty`, the shape a relational contract takes after substitution) does
@@ -657,14 +705,16 @@ let rec is_set_shaped (e : A.expr) : bool =
   | A.EVar { A.txt; _ } -> txt = set_empty_literal
   | A.EApp (A.EVar { A.txt = ("union" | "inter" | "diff" | "singleton"); _ }, _, _) -> true
   | A.EApp (A.EVar { A.txt = m; _ }, [ _ ], _) -> is_builtin_set_measure m || is_set_measure m
+  | A.EIf (_, t, f, _) -> is_set_shaped t || is_set_shaped f
   | A.EAnnot (inner, _, _) -> is_set_shaped inner
   | _ -> false
 
 let rec mark_set_empty (e : A.expr) : A.expr =
   let m = mark_set_empty in
-  let as_set (x : A.expr) : A.expr =
+  let rec as_set (x : A.expr) : A.expr =
     match x with
     | A.EVar ({ A.txt = "empty"; _ } as n) -> A.EVar { n with A.txt = set_empty_literal }
+    | A.EIf (c, t, f, sp) -> A.EIf (m c, as_set t, as_set f, sp)
     | _ -> m x
   in
   match e with
@@ -678,6 +728,7 @@ let rec mark_set_empty (e : A.expr) : A.expr =
     when is_set_shaped a || is_set_shaped b ->
     A.EApp (hd, [ as_set a; as_set b ], sp)
   | A.EApp ((A.EVar _ as hd), args, sp) -> A.EApp (hd, List.map m args, sp)
+  | A.EIf (c, t, f, sp) -> A.EIf (m c, m t, m f, sp)
   | A.EApp (f, args, sp) -> A.EApp (m f, List.map m args, sp)
   | A.ETuple (es, sp) -> A.ETuple (List.map m es, sp)
   | A.ECon (c, es, sp) -> A.ECon (c, List.map m es, sp)
@@ -710,6 +761,7 @@ let classify_pred (binder : string) (params : string list) (pred : A.expr) : pre
     (* The head of an application is a function/operator name, not a value
        reference: only its arguments can carry free variables. *)
     | A.EApp (A.EVar _, args, _) -> List.iter go args
+    | A.EIf (c, t, f, _) -> go c; go t; go f
     | A.EApp (f, args, _) -> go f; List.iter go args
     | A.ETuple (es, _) | A.ECon (_, es, _) | A.EAtom (_, es, _) -> List.iter go es
     (* A field projection is classified by its RECEIVER: `v.port` on the binder
@@ -758,6 +810,7 @@ let rec subst_params_marked (env : (string * A.expr) list) (e : A.expr) : A.expr
   | None -> match e with
   | A.EVar { A.txt; _ } -> (match List.assoc_opt txt env with Some a -> a | None -> e)
   | A.EApp ((A.EVar _ as hd), args, sp) -> A.EApp (hd, List.map go args, sp)
+  | A.EIf (c, t, f, sp) -> A.EIf (go c, go t, go f, sp)
   | A.EApp (f, args, sp) -> A.EApp (go f, List.map go args, sp)
   | A.ETuple (es, sp) -> A.ETuple (List.map go es, sp)
   | A.ECon (c, es, sp) -> A.ECon (c, List.map go es, sp)
@@ -1351,7 +1404,7 @@ let rec sort_mentions_elem (s : Smt.sort) : bool =
   match s with
   | Smt.SData ("Elem", []) -> true
   | Smt.SData (_, args) -> List.exists sort_mentions_elem args
-  | Smt.SSet e -> sort_mentions_elem e
+  | Smt.SSet e | Smt.SMultiset e -> sort_mentions_elem e
   | _ -> false
 
 (* Record a constructor's declared field sorts and their `Elem` instance. *)
@@ -1494,7 +1547,8 @@ let vc_set_elem_sorts (vc : Smt.vc) : Smt.sort list =
     | Smt.And (a, b) | Smt.Or (a, b)
     | Smt.Implies (a, b) | Smt.Eq (a, b) | Smt.Ne (a, b) | Smt.Lt (a, b) | Smt.Le (a, b)
     | Smt.Gt (a, b) | Smt.Ge (a, b) | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b)
-    | Smt.FpGt (a, b) | Smt.FpGe (a, b) -> go a; go b
+    | Smt.FpGt (a, b) | Smt.FpGe (a, b)
+    | Smt.MultisetCount (a, b) | Smt.MultisetAdd (a, b) | Smt.MultisetSum (a, b) -> go a; go b
     | Smt.FpNaN a | Smt.FpInf a -> go a
   in
   go vc.Smt.goal;
@@ -1583,7 +1637,7 @@ let ctor_of_tester (m : string) : string option =
 (* True iff the checker attaches meaning to [m] applied inside a predicate. *)
 let known_predicate_fn (m : string) : bool =
   m = "nth" || March_ast.Bounded_pred.is_symbol m || is_predicate_operator m || is_measure_app m || ctor_of_tester m <> None
-  || is_const_fn m
+  || is_const_fn m || List.mem m multiset_vocabulary || marked_multiset_name m <> None
 
 (* ── Set vocabulary: reserved names, and the well-formed application ──────
    Every name the set feature gives meaning to in a predicate.  A `@[measure]`
@@ -2326,15 +2380,19 @@ let tuple_adt (n : int) : string =
    M-c) its datatype sort, everything else (type params, unmodelled types) the
    opaque `Elem`.  Requires every ADT name already registered in [adt_ctors] —
    hence the two-pass registration (names, then field sorts). *)
-(* The SMT sort a DECLARED March type denotes at a datatype instance: `Int`
-   and `Bool` concrete, a registered datatype with its own instance arguments,
-   and everything else (a type variable, `String`, `Float`, an arrow) the
+(* The SMT sort a DECLARED March type denotes at a datatype instance:
+   `Int`, `Bool`, `Float` and `String` concrete, a registered datatype with its own
+   instance arguments, and everything else (a type variable or an arrow) the
    opaque `Elem` — "not known", which [resolve_sorts] may later refine. *)
 let rec instance_sort_of_ty (t : A.ty) : Smt.sort =
   match t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> instance_sort_of_ty b
   | A.TyCon ({ A.txt = "Int"; _ }, []) -> Smt.SInt
   | A.TyCon ({ A.txt = "Bool"; _ }, []) -> Smt.SBool
+  (* Keep nested field sorts aligned with reflected signatures, including
+     Option(Float) and List(Float) in records. *)
+  | A.TyCon ({ A.txt = "Float"; _ }, []) -> Smt.SFloat
+  | A.TyCon ({ A.txt = "String"; _ }, []) -> Smt.sdata str_sort
   (* A tuple is the datatype [tuple_adt n] at its components' sorts (todo
      2026-11-04-stdlib-lemma-sweep-s3): before, it was `Elem`, so a
      tuple-typed parameter in a predicate was declared Int. *)
@@ -2376,6 +2434,8 @@ let sort_of_tc_ty (t : March_typecheck.Typecheck.ty) : Smt.sort option =
     match strip t with
     | T.TCon ("Int", []) -> Smt.SInt
     | T.TCon ("Bool", []) -> Smt.SBool
+    | T.TCon ("String", []) -> Smt.sdata str_sort
+    | T.TCon ("Float", []) -> Smt.SFloat
     | T.TTuple (_ :: _ :: _ as ts) -> Smt.SData (tuple_adt (List.length ts), List.map inst ts)
     | T.TCon (n, args)
       when Hashtbl.mem adt_ctors (adt_sort_name ~arity:(List.length args) (March_typecheck.Typecheck_nominal.refine_name n)) ->
@@ -2536,6 +2596,9 @@ let tester_ctor ?(srt : Smt.sort option) (c : string) : string option =
 let rec smt_sort_of_field ?(pnames : string list = []) (t : A.ty) : Smt.sort =
   match t with
   | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> smt_sort_of_field ~pnames b
+  (* The builtin local PID is opaque. The short name can also name the
+     concrete record GlobalPid.Pid, which has a different arity. *)
+  | A.TyCon ({ A.txt = "Pid"; _ }, [_]) -> Smt.sdata "Elem"
   | A.TyCon ({ A.txt = "Int"; _ }, []) -> Smt.SInt
   | A.TyCon ({ A.txt = "Bool"; _ }, []) -> Smt.SBool
   (* The sorts reflection gives a String and a Float value (D9), so a
@@ -3117,7 +3180,9 @@ let measure_instance_name (m : string) (adt : string) (args : Smt.sort list) : s
 let list_len_measure = "$len"
 let list_elts_measure = "$elts"
 let list_nth_measure = "$nth"
-let is_list_structure_measure (m : string) : bool = m = list_len_measure || m = list_elts_measure || m = list_nth_measure
+let list_multiset_measure = "$multiset"
+let is_list_structure_measure (m : string) : bool =
+  m = list_len_measure || m = list_elts_measure || m = list_nth_measure || m = list_multiset_measure
 let list_adt : string = adt_sort_name "List"
 
 (* The declarations and axioms of list measure [m] at list instance [args]. *)
@@ -3141,6 +3206,11 @@ let list_measure_text (name : string) (m : string) (args : Smt.sort list) : stri
     ^ Printf.sprintf "(assert (forall ((x %s)) (! (>= (%s x) 0) :pattern ((%s x)))))\n" lst name name
     ^ Printf.sprintf "(assert (= (%s %s) 0))\n" name nil
     ^ recursion (Printf.sprintf "(+ 1 (%s t))" name)
+  else if m = list_multiset_measure then
+    let bag = Printf.sprintf "(Array %s Int)" elem in
+    Printf.sprintf "(declare-fun %s (%s) %s)\n" name lst bag
+    ^ Printf.sprintf "(assert (= (%s %s) ((as const %s) 0)))\n" name nil bag
+    ^ recursion (Smt.render (Smt.MultisetAdd (Smt.App (name, [Smt.Const "t"]), Smt.Const "h")))
   else
     let set = Printf.sprintf "(Array %s Bool)" elem in
     Printf.sprintf "(declare-fun %s (%s) %s)\n" name lst set
@@ -3207,7 +3277,7 @@ let adt_closure (seeds : string list) : string list =
             | Smt.SData (s, args) ->
               if s <> "Elem" && Hashtbl.mem adt_ctors s then visit s;
               List.iter visit_sort args
-            | Smt.SSet e -> visit_sort e
+            | Smt.SSet e | Smt.SMultiset e -> visit_sort e
             | _ -> ()
           in
           List.iter visit_sort (try Hashtbl.find ctor_field_sorts_poly c with Not_found -> []))
@@ -3239,7 +3309,7 @@ let max_instance_depth = 3
 
 let rec sort_depth = function
   | Smt.SData (_, args) -> 1 + List.fold_left (fun d a -> max d (sort_depth a)) 0 args
-  | Smt.SSet e -> sort_depth e
+  | Smt.SSet e | Smt.SMultiset e -> sort_depth e
   | _ -> 0
 
 (* [s] with every datatype sort nested past [max_instance_depth] replaced by
@@ -3250,6 +3320,7 @@ let rec clamp_instance (depth : int) (s : Smt.sort) : Smt.sort =
     if depth >= max_instance_depth then adt_sort n
     else Smt.SData (n, List.map (clamp_instance (depth + 1)) args)
   | Smt.SSet e -> Smt.SSet (clamp_instance depth e)
+  | Smt.SMultiset e -> Smt.SMultiset (clamp_instance depth e)
   | _ -> s
 
 (* Constructor [c]'s declaration at an instance's arguments. *)
@@ -3286,7 +3357,7 @@ let instance_closure (sorts : Smt.sort list) : (string, string * Smt.sort list) 
           (try Hashtbl.find adt_ctors n with Not_found -> [])
       end
     | Smt.SData (_, args) -> List.iter visit args
-    | Smt.SSet e -> visit e
+    | Smt.SSet e | Smt.SMultiset e -> visit e
     | _ -> ()
   in
   List.iter visit sorts;
@@ -3312,7 +3383,7 @@ let instance_decls ?(skip : string -> bool = fun _ -> false)
           let k = Smt.string_of_sort srt in
           if in_set k && k <> a && not (List.mem k !acc) then acc := k :: !acc;
           List.iter visit_sort sub
-        | Smt.SSet e -> visit_sort e
+        | Smt.SSet e | Smt.SMultiset e -> visit_sort e
         | _ -> ()
       in
       List.iter
@@ -4049,16 +4120,20 @@ type isort =
   | IFloat
   | INamed of string * isort list
   | ISet of isort
+  | IMultiset of isort
 
 (* An axiom-measure application resolved at a non-`Elem` instance, renamed in
    the rewritten query; the caller attaches that instance's declarations. *)
 type measure_instance = { mi_name : string; mi_measure : string; mi_adt : string; mi_args : Smt.sort list }
 
-let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
-    (assumptions : Smt.term list)
-    : ((string * Smt.sort) list * Smt.term * Smt.term list * measure_instance list) option =
+(* Infer before rewriting. A constructor tester on a polymorphic call needs
+   the operand's sort alone, without letting the tester constrain it or
+   registering speculative instances in the query. *)
+let infer_sorts ~formula (decls : (string * Smt.sort) list) (goal : Smt.term)
+    (assumptions : Smt.term list) =
   let rec bounded_logic = function
-    | Smt.Quant _ | Smt.App ("$nth", _) -> true
+    | Smt.Quant _ | Smt.App (("$nth" | "$multiset"), _)
+    | Smt.MultisetCount _ | Smt.MultisetAdd _ | Smt.MultisetSum _ -> true
     | t -> List.exists bounded_logic (Smt.children t) in
   let logical = List.exists bounded_logic (goal :: assumptions) in
   let bind : (int, isort) Hashtbl.t = Hashtbl.create 32 in
@@ -4074,7 +4149,7 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
     match repr t with
     | IVar j -> i = j
     | INamed (_, xs) -> List.exists (occurs i) xs
-    | ISet e -> occurs i e
+    | ISet e | IMultiset e -> occurs i e
     | _ -> false
   in
   let rec unify a b =
@@ -4084,7 +4159,7 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
     | IInt, IInt | IBool, IBool | IFloat, IFloat -> ()
     | INamed (n, xs), INamed (m, ys) when n = m && List.length xs = List.length ys ->
       List.iter2 unify xs ys
-    | ISet x, ISet y -> unify x y
+    | ISet x, ISet y | IMultiset x, IMultiset y -> unify x y
     | _ -> conflict := true
   in
   (* [params]: the inference sorts standing for a datatype's type parameters. *)
@@ -4097,6 +4172,7 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
     | Smt.SData (n, args) -> INamed (n, List.map (of_sort ~params) args)
     | Smt.SParam i -> if i < Array.length params then params.(i) else fresh ()
     | Smt.SSet e -> ISet (of_sort ~params e)
+    | Smt.SMultiset e -> IMultiset (of_sort ~params e)
   in
   (* Stage 2 only: the sort an unconstrained type parameter takes (below). *)
   let default_param : Smt.sort ref = ref (Smt.sdata "Elem") in
@@ -4108,6 +4184,7 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
     | IFloat -> Smt.SFloat
     | INamed (n, xs) -> Smt.SData (n, List.map to_sort xs)
     | ISet e -> Smt.SSet (to_sort e)
+    | IMultiset e -> Smt.SMultiset (to_sort e)
   in
   (* One inference sort per declared name; a name declared twice unifies. *)
   let const_sort : (string, isort) Hashtbl.t = Hashtbl.create 16 in
@@ -4182,7 +4259,13 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
       let sb = infer b in
       if logical then (unify sa IBool; unify sb IBool);
       IBool
-    | Smt.Eq (a, b) | Smt.Ne (a, b) | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b)
+    | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b) ->
+      let ta = infer a in
+      let tb = infer b in
+      unify ta tb;
+      (match repr ta with IMultiset _ -> conflict := true | _ -> ());
+      IBool
+    | Smt.Eq (a, b) | Smt.Ne (a, b)
     | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b) | Smt.FpGt (a, b) | Smt.FpGe (a, b) ->
       let ta = infer a in
       let tb = infer b in
@@ -4222,7 +4305,9 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
       unify (infer a) it;
       slot it;
       if m = list_len_measure then IInt
-      else ISet (if Array.length params > 0 then params.(0) else fresh ())
+      else
+        let elem = if Array.length params > 0 then params.(0) else fresh () in
+        if m = list_multiset_measure then IMultiset elem else ISet elem
     | Smt.App (m, [ a ]) when Hashtbl.mem axiom_measures m ->
       (* The measure's declared instance: a concrete argument pins, an `Elem`
          one is open, so a generic measure applies at any instance. *)
@@ -4304,12 +4389,26 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
       unify (infer a) (ISet v);
       slot v;
       IInt
+    | Smt.MultisetCount (bag, x) | Smt.MultisetAdd (bag, x) ->
+      let tb = infer bag in
+      let tx = infer x in
+      let bag_sort = IMultiset tx in
+      unify tb bag_sort;
+      (match t with Smt.MultisetCount _ -> IInt | _ -> bag_sort)
+    | Smt.MultisetSum (a, b) ->
+      let ta = infer a in
+      let tb = infer b in
+      let bag_sort = IMultiset (fresh ()) in
+      unify ta bag_sort;
+      unify tb bag_sort;
+      bag_sort
   in
   let goal_sort = infer goal in
-  if logical then unify goal_sort IBool;
+  if formula && logical then unify goal_sort IBool;
   List.iter (fun a -> ignore (infer a)) assumptions;
   if !conflict then None
-  else begin
+  else
+  let rewrite_query () =
     (* Stage 2 (reflection design §4.6): a fact with no element in it, such
        as a proved `assert rev(Nil) == Nil`, leaves its instance's type
        parameter unconstrained, which would put it at `Elem` while the goal
@@ -4456,6 +4555,9 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
       | Smt.SetDiff (a, b) -> let a' = rewrite a in Smt.SetDiff (a', rewrite b)
       | Smt.SetSub (a, b) -> let a' = rewrite a in Smt.SetSub (a', rewrite b)
       | Smt.SetCard (_, a) -> let a' = rewrite a in Smt.SetCard (to_sort (pop ()), a')
+      | Smt.MultisetCount (a, b) -> let a' = rewrite a in Smt.MultisetCount (a', rewrite b)
+      | Smt.MultisetAdd (a, b) -> let a' = rewrite a in Smt.MultisetAdd (a', rewrite b)
+      | Smt.MultisetSum (a, b) -> let a' = rewrite a in Smt.MultisetSum (a', rewrite b)
     in
     (* The rewrite must visit slots in exactly the order [infer] allocated
        them: children before the node for [Ctor], [SetSng] and measure
@@ -4477,7 +4579,14 @@ let resolve_sorts_exact (decls : (string * Smt.sort) list) (goal : Smt.term)
       else List.fold_left (fun acc (n, s) -> if List.mem_assoc n acc then acc else acc @ [ (n, s) ]) [] decls'
     in
     Some (decls', goal', assumptions', List.rev !instances)
-  end
+  in
+  Some (to_sort goal_sort, rewrite_query)
+
+let resolve_sorts_exact decls goal assumptions =
+  Option.bind (infer_sorts ~formula:true decls goal assumptions) (fun (_, rewrite) -> rewrite ())
+
+let reflected_result_sort decls term =
+  Option.map fst (infer_sorts ~formula:false decls term [])
 
 (* Every sort a term carries explicitly: constructor and tester instances and
    set element sorts. *)
@@ -4499,7 +4608,8 @@ let rec term_sorts (acc : Smt.sort list) (t : Smt.term) : Smt.sort list =
   | Smt.Implies (a, b) | Smt.Eq (a, b) | Smt.Ne (a, b) | Smt.Lt (a, b) | Smt.Le (a, b)
   | Smt.Gt (a, b) | Smt.Ge (a, b) | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b)
   | Smt.FpGt (a, b) | Smt.FpGe (a, b) | Smt.SetMem (a, b) | Smt.SetUnion (a, b)
-  | Smt.SetInter (a, b) | Smt.SetDiff (a, b) | Smt.SetSub (a, b) ->
+  | Smt.SetInter (a, b) | Smt.SetDiff (a, b) | Smt.SetSub (a, b)
+  | Smt.MultisetCount (a, b) | Smt.MultisetAdd (a, b) | Smt.MultisetSum (a, b) ->
     term_sorts (term_sorts acc a) b
   | Smt.FpNaN a | Smt.FpInf a -> term_sorts acc a
   | Smt.SetCard (e, a) -> term_sorts (e :: acc) a

@@ -1,0 +1,51 @@
+mod HamtBitmapBridge do
+  needs IO.Console
+
+  fn bitmap_has(bitmap, idx) do
+    int_and(int_shr(bitmap, idx), 1) == 1
+  end
+
+  fn bitmap_set(bitmap, idx) do
+    int_or(bitmap, int_shl(1, idx))
+  end
+
+  fn bitmap_clear(bitmap, idx) do
+    int_and(bitmap, int_not(int_shl(1, idx)))
+  end
+
+  fn bitmap_rank(bitmap, idx) do
+    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))
+  end
+
+  pfn check_slot(slot: Int) : Unit do
+    if slot == 32 do ()
+    else
+      let full = 4294967295
+      let one = bitmap_set(0, slot)
+      let removed = bitmap_clear(full, slot)
+      Test.assert_true(bitmap_has(one, slot) && bitmap_rank(one, slot) == 0 &&
+                       bitmap_rank(one, slot + 1) == 1, "exclusive rank for a single bit")
+      Test.assert_true(!bitmap_has(removed, slot) && bitmap_rank(removed, slot) == slot &&
+                       bitmap_rank(removed, slot + 1) == slot &&
+                       bitmap_rank(removed, 32) == 31, "rank and count after deletion")
+      Test.assert_true(bitmap_clear(removed, slot) == removed &&
+                       bitmap_set(removed, slot) == full, "absent deletion and reinsertion")
+      check_slot(slot + 1)
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    let high = bitmap_set(0, 31)
+    let ends = bitmap_set(high, 0)
+    Test.assert_true(bitmap_has(high, 31) && !bitmap_has(high, 0), "high slot")
+    Test.assert_true(bitmap_has(ends, 0) && bitmap_has(ends, 31), "both boundary slots")
+    Test.assert_true(bitmap_rank(high, 31) == 0 && bitmap_rank(high, 32) == 1, "exclusive prefix")
+    Test.assert_true(bitmap_rank(ends, 0) == 0 && bitmap_rank(ends, 31) == 1, "rank after adding a lower slot")
+    Test.assert_true(bitmap_rank(bitmap_set(ends, 31), 32) == 2, "insertion into an occupied slot")
+    let wrong = int_popcount(int_and(high, int_shl(1, 31)))
+    Test.assert_true(wrong == 1 && wrong != bitmap_rank(high, 31), "slot-mask counterexample")
+    check_slot(0)
+    println("HAMT bitmap laws passed on all slots")
+    ()
+  end
+end

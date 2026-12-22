@@ -78,14 +78,6 @@ let fuel_override : (string * int) list ref = ref []
 let names_fn ~(display : string) (spelled : string) : bool =
   display = spelled || String.ends_with ~suffix:("." ^ spelled) display
 
-let resolve_site (sp : March_ast.Ast.span) : string option =
-  match Hashtbl.find_opt call_sym sp with
-  | Some s -> Some s
-  | None -> (
-    match Hashtbl.find_opt hidden_call_sym sp with
-    | Some (s, display) when List.exists (names_fn ~display) !revealed -> Some s
-    | _ -> None)
-
 (** The fuel of the function displayed [display], under any `with fuel`
     in scope, else [default]. *)
 let fuel_for ~(display : string) (default : int) : int =
@@ -96,7 +88,7 @@ let fuel_for ~(display : string) (default : int) : int =
 (** Phase 5 (D10): a specialised call site -> the expressions its logic symbol
     is applied to.  A call [g(xs, fn x -> x > k)] specialised as [g$k] passes
     [xs] and the lambda's capture [k], not the lambda: the call's own
-    arguments are not the symbol's.  Filled by [Refine_reflect.install]. *)
+    arguments are not the symbol's. Filled by [Refine_reflect.install]. *)
 let site_args : (March_ast.Ast.span, March_ast.Ast.expr list) Hashtbl.t = Hashtbl.create 16
 
 (** A specialised site -> how to rebuild its symbol's arguments from the
@@ -117,6 +109,17 @@ let args_at (sp : March_ast.Ast.span) (args : March_ast.Ast.expr list) : March_a
   match Hashtbl.find_opt site_args_of sp with
   | Some f -> (match f args with Some a -> a | None -> [])
   | None -> (match Hashtbl.find_opt site_args sp with Some a -> a | None -> args)
+
+let resolve_site ?args (sp : March_ast.Ast.span) : string option =
+  match args with
+  | Some args when Hashtbl.mem site_args sp && args_at sp args = [] -> None
+  | _ ->
+    match Hashtbl.find_opt call_sym sp with
+    | Some s -> Some s
+    | None -> (
+      match Hashtbl.find_opt hidden_call_sym sp with
+      | Some (s, display) when List.exists (names_fn ~display) !revealed -> Some s
+      | _ -> None)
 
 (** Instance symbol -> (argument sorts, result sort), filled by
     [resolve_sorts] when it renames a base symbol to an instance; read by the
@@ -192,6 +195,7 @@ let float_def (f : string) : string option =
 let str_lits : (string, string) Hashtbl.t = Hashtbl.create 16
 
 let str_sort = Smt.sdata "$Str"
+let concat_sym = "$strcat"
 
 let str_lit_sym (s : string) : string =
   let f = "|r:str:" ^ Digest.to_hex (Digest.string s) ^ "|" in
@@ -397,7 +401,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -408,7 +412,9 @@ let is_instance (f : string) = Hashtbl.mem instances f
 
 (** The signature of a base symbol, [eq_sym] included. *)
 let sig_of (f : string) : fsig option =
-  if f = eq_sym then
+  if f = concat_sym then
+    Some { fs_sym = f; fs_name = "string_concat"; fs_params = [ str_sort; str_sort ]; fs_ret = str_sort; fs_nvars = 0 }
+  else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
   else
     match float_sig f with
@@ -446,9 +452,9 @@ let blocked_by_name : (string, string * March_ast.Ast.span) Hashtbl.t = Hashtbl.
 (** At the call site [sp], in a position stage 2 translates: does it denote a
     reflected function AND is this stage 2?  In stage 1 such a site only
     records that stage 2 has a frontier. *)
-let stage2_call_at (sp : March_ast.Ast.span) : bool =
+let stage2_call_at ~args (sp : March_ast.Ast.span) : bool =
   !active
-  && resolve_site sp <> None
+  && resolve_site ~args sp <> None
   &&
   if !arm_on then true
   else begin

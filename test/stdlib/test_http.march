@@ -163,6 +163,43 @@ describe "Http request accessors" do
 end
 
 describe "Http request transforms" do
+  test "composed updates preserve the raw query and ordered duplicate headers" do
+    let original = Request(Get, SchemeHttp, "old.example", None, "/old", Some("x=1&x=2"),
+                           [Header("X", "first"), Header("X", "second")], ())
+    let routed = Http.set_host(Http.set_path(original, "/new"), "new.example")
+    let secure = Http.set_scheme(Http.set_port(routed, 8443), SchemeHttps)
+    let updated = Http.set_body(Http.set_method(secure, Post), [1, 2])
+    match updated do
+    Request(Post, SchemeHttps, h, Some(p), path, Some(q), hs, data) ->
+      assert (h == "new.example" && p == 8443 && path == "/new")
+      assert (q == "x=1&x=2" && data == [1, 2])
+      match hs do
+      Cons(Header(k1, v1), Cons(Header(k2, v2), Nil)) ->
+        assert (k1 == "X" && v1 == "first" && k2 == "X" && v2 == "second")
+      _ -> assert false
+      end
+    _ -> assert false
+    end
+  end
+
+  test "sanitizing a header and encoding a query preserve other fields" do
+    let original = make_test_req()
+    let tagged = Http.set_header(original, "X-Tag", "a\r\nb")
+    assert (Http.query(tagged) == Http.query(original))
+    let updated = Http.set_query(tagged, [("page", "2"), ("page", "3")])
+    match updated do
+    Request(Get, SchemeHttp, h, Some(p), path, Some(q), Cons(Header(name, value), rest), data) ->
+      assert (h == "example.com" && p == 8080 && path == "/foo")
+      assert (q == "page=2&page=3" && data == "body")
+      assert (name == "X-Tag" && value == "ab")
+      match rest do
+      Cons(Header(k, v), Nil) -> assert (k == "content-type" && v == "text/plain")
+      _ -> assert false
+      end
+    _ -> assert false
+    end
+  end
+
   test "set_method changes method" do
     let req = make_test_req()
     let req2 = Http.set_method(req, Post)
@@ -227,6 +264,27 @@ describe "Http request transforms" do
 end
 
 describe "Http response accessors" do
+  test "response accessors preserve duplicate headers and a non-string body" do
+    let hs = [Header("Set-Cookie", "a=1"), Header("Set-Cookie", "b=2")]
+    let resp = Response(Status(299), hs, [1, 2])
+    match Http.response_headers(resp) do
+    Cons(Header(k1, v1), Cons(Header(k2, v2), Nil)) ->
+      assert (k1 == "Set-Cookie" && v1 == "a=1" && k2 == "Set-Cookie" && v2 == "b=2")
+    _ -> assert false
+    end
+    assert (Http.response_body(resp) == [1, 2])
+    assert (Http.response_is_success(resp))
+    assert (not (Http.response_is_redirect(resp)))
+  end
+
+  test "redirects start at 300 and stop before 400" do
+    let first = Response(Status(300), Nil, "")
+    assert (not (Http.response_is_success(first)))
+    assert (Http.response_is_redirect(first))
+    assert (Http.response_is_redirect(Response(Status(399), Nil, "")))
+    assert (not (Http.response_is_redirect(Response(Status(400), Nil, ""))))
+  end
+
   test "response_status_code" do
     let resp = make_test_resp()
     assert (Http.response_status_code(resp) == 200)

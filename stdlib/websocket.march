@@ -324,4 +324,37 @@ mod WebSocket do
     end
   end
 
+
+  -- If entry is refused, return immediately without invoking a raw
+  -- operation, a callback or a release for an unacquired handle.
+
+  @[lemma]
+  @[symbolic]
+  fn recv_closed(socket : WsSocket)
+    : {Unit | on_result(recv(socket),
+                handle_enter(match socket do WsSocket(raw) -> raw end, 3), -1, Close(1001, "going away"))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn send_frame_closed(socket : WsSocket, frame : WsFrame)
+    : {Unit | on_result(send_frame(socket, frame),
+                handle_enter(match socket do WsSocket(raw) -> raw end, 3), -1, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn send_queued_closed(socket : WsSocket, frame : WsFrame)
+    : {Unit | on_result(send_queued(socket, frame),
+                handle_enter(match socket do WsSocket(raw) -> raw end, 3), -1, false)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_already_closed(socket : WsSocket, code : Int, reason : String)
+    : {Unit | on_result(close(socket, code, reason),
+                handle_enter(match socket do WsSocket(raw) -> raw end, 3), -1, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn select_closed(socket : WsSocket, timeout_ms : Int)
+    : {Unit | on_result(select(socket, timeout_ms),
+                handle_enter(match socket do WsSocket(raw) -> raw end, 3), -1, WsData(Close(1001, "going away")))} do () end
 end

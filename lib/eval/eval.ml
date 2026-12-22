@@ -2325,6 +2325,7 @@ and apply_inner (fn_val : value) (args : value list) : value =
       (fun () -> eval_expr env' body)
 
   | VBuiltin (name, f) ->
+    (match !Eval_prim.reduction_guard with Some check -> check name args | None -> ());
     (* Witness-validation effect guard — see [Eval_prim.builtin_guard]. *)
     (match !Eval_prim.builtin_guard with
      | Some g -> g name
@@ -2339,6 +2340,7 @@ and apply_inner (fn_val : value) (args : value list) : value =
         | Some op -> mock_call fns op name f args))
 
   | VForeign (lib, sym, ef_raises, param_tys, ret_ty) ->
+    if Option.is_some !Eval_prim.reduction_guard then raise (Eval_prim.Blocked_builtin sym);
     (match !foreign_guard_fn with
      | Some g -> ignore (apply g [])
      | None -> ());
@@ -2423,6 +2425,19 @@ and apply (fn_val : value) (args : value list) : value =
     `specs/lang/core-march.md` §4. Each core-construct arm below is annotated
     with the spec rule it implements. *)
 and eval_expr_inner (env : env) (e : expr) : value =
+  (match !Eval_prim.reduction_guard with
+   | None -> ()
+   | Some _ ->
+     match e with
+     | EApp (EVar { txt = ("self" | "Node.send" | "Node.enqueue" | "Node.accepts" | "Node.accepts_tag"
+                          | "Node.schema_matches" | "Node.schema_of"); _ }, _, _) ->
+       raise (Eval_prim.Blocked_builtin "node operation")
+     | ECon (n, _, _) when March_caps.Scope_expr.is_cap_path n.txt ->
+       raise (Eval_prim.Blocked_builtin "capability")
+     | ELit _ | EVar _ | EApp _ | ECon _ | ELam _ | EBlock _ | ELet _ | EMatch _ | ETuple _
+     | ERecord _ | ERecordUpdate _ | EField _ | EIf _ | ECond _ | EAnnot _ | EAtom _
+     | ELetFn _ | ELetQ _ -> ()
+     | _ -> raise (Eval_prim.Blocked_builtin "non-computational expression"));
   match e with
   | ELit (LitInt n, _)    -> VInt n     (* E-Lit — core-march.md §4.2 *)
   | ELit (LitFloat f, _)  -> VFloat f   (* E-Lit — core-march.md §4.2 *)
@@ -4228,7 +4243,9 @@ let forward_stub (scope_ref : (string * value) list ref) (name : string) : value
     name the compiled frame uses ([Lower_state.fn_needs]). *)
 let framed_call (def : fn_def) (defn_prefix : string) (env_ref : env ref)
     (call : value list -> value) : value list -> value =
-  match def.fn_needs with
+  if Option.is_some !Eval_prim.reduction_guard && List.mem "lemma" def.fn_attrs then
+    fun _ -> raise (Eval_prim.Blocked_builtin "erased lemma")
+  else match def.fn_needs with
   | Some (entries, _) when not (is_entry_main (defn_prefix ^ def.fn_name.txt)) ->
     let text, _ = March_ast.Cap_request.request_of_entries entries in
     let name = defn_prefix ^ def.fn_name.txt in

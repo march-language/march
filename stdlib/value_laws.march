@@ -1,0 +1,5266 @@
+-- Exact values of public stdlib calls. Each theorem is closed. The checker
+-- reduces it under a fuel and purity guard, without postcondition assumptions.
+-- The expected values principally come from the published March examples.
+-- These facts apply only to the inputs in their statements.
+mod ValueLaws do
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_build()
+    : {Unit | AhoCorasick.matches(AhoCorasick.build(["he", "she", "his", "hers"]), "ushers")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_find_all()
+    : {Unit | AhoCorasick.find_all(AhoCorasick.build(["he", "she"]), "ushers") == [{ pattern: "she", pattern_index: 1, start: 1, stop: 4 }, { pattern: "he", pattern_index: 0, start: 2, stop: 4 }]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_find_first()
+    : {Unit | Option.map(AhoCorasick.find_first(AhoCorasick.build(["he", "she"]), "ushers"), fn m -> (m.pattern, m.start, m.stop)) == Some(("she", 1, 4))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_matches()
+    : {Unit | AhoCorasick.matches(AhoCorasick.build(["needle"]), "a needle in a haystack")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_pattern_at()
+    : {Unit | AhoCorasick.pattern_at(AhoCorasick.build(["he", "she"]), 1) == Some("she")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_aho_corasick_pattern_count()
+    : {Unit | AhoCorasick.pattern_count(AhoCorasick.build(["a", "b", "c"])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_debug_from_list_by_push()
+    : {Unit | Array.debug_same_shape(Array.from_list(List.range(0, 100)), Array.debug_from_list_by_push(List.range(0, 100)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_debug_same_shape()
+    : {Unit | Array.debug_same_shape(Array.from_list([1, 2]), Array.from_list([3, 4]))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_empty()
+    : {Unit | Array.length(Array.empty()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_fold_left()
+    : {Unit | Array.fold_left(Array.from_list([1, 2, 3]), 0, fn (acc, x) -> acc * 10 + x) == 123} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_from_list()
+    : {Unit | Array.to_list(Array.from_list([3, 1, 2])) == [3, 1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_get()
+    : {Unit | Array.get(Array.from_list([10, 20, 30]), 0) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_is_empty()
+    : {Unit | Array.is_empty(Array.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_length()
+    : {Unit | Array.length(Array.from_list([1, 2, 3])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_map()
+    : {Unit | Array.to_list(Array.map(Array.from_list([1, 2, 3]), fn x -> x * 2)) == [2, 4, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_pop()
+    : {Unit | (match Array.pop(Array.from_list([1, 2, 3])) do (rest, x) -> (Array.to_list(rest), x) end) == ([1, 2], 3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_push()
+    : {Unit | Array.to_list(Array.push(Array.from_list([1, 2]), 3)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_set()
+    : {Unit | Array.to_list(Array.set(Array.from_list([1, 2, 3]), 1, 20)) == [1, 20, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_sort_by()
+    : {Unit | Array.to_list(Array.sort_by(Array.from_list([3, 1, 2]), fn (a, b) -> a <= b)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_sort_by_key()
+    : {Unit | Array.to_list(Array.sort_by_key(Array.from_list(["ccc", "a", "bb", "d"]), fn s -> String.byte_size(s))) == ["a", "d", "bb", "ccc"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_array_to_list()
+    : {Unit | Array.to_list(Array.push(Array.push(Array.empty(), "a"), "b")) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_base64_decode()
+    : {Unit | Base64.decode("SGVsbG8=") == Ok(Bytes("Hello"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_base64_encode()
+    : {Unit | Base64.encode(Bytes.from_string("Hello")) == "SGVsbG8="} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_base64_mime_encode()
+    : {Unit | Base64.mime_encode(Bytes.from_string("Hello World")) == "SGVsbG8gV29ybGQ="} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_base64_url_decode()
+    : {Unit | Base64.url_decode("SGVsbG8") == Ok(Bytes("Hello"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_base64_url_encode()
+    : {Unit | Base64.url_encode(Bytes.from_string("Hello")) == "SGVsbG8"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_abs()
+    : {Unit | BigInt.to_string(BigInt.abs(BigInt.from_int(-123))) == "123"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_add()
+    : {Unit | BigInt.to_string(BigInt.add(BigInt.from_int(9999), BigInt.from_int(1))) == "10000"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_compare()
+    : {Unit | BigInt.compare(BigInt.from_int(-5), BigInt.from_int(3)) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_div()
+    : {Unit | BigInt.to_string(BigInt.div(BigInt.from_int(-17), BigInt.from_int(3))) == "-5"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_eq()
+    : {Unit | BigInt.eq(BigInt.from_int(7), BigInt.add(BigInt.from_int(3), BigInt.from_int(4)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_from_int()
+    : {Unit | BigInt.to_string(BigInt.from_int(1234567)) == "1234567"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_gt()
+    : {Unit | BigInt.gt(BigInt.from_int(10000), BigInt.from_int(9999))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_gte()
+    : {Unit | BigInt.gte(BigInt.zero(), BigInt.from_int(-3))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_is_negative()
+    : {Unit | BigInt.is_negative(BigInt.from_int(-1))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_is_positive()
+    : {Unit | BigInt.is_positive(BigInt.from_int(1))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_is_zero()
+    : {Unit | BigInt.is_zero(BigInt.sub(BigInt.one(), BigInt.one()))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_lt()
+    : {Unit | BigInt.lt(BigInt.from_int(-10), BigInt.from_int(-2))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_lte()
+    : {Unit | BigInt.lte(BigInt.one(), BigInt.one())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_mod_()
+    : {Unit | BigInt.to_string(BigInt.mod_(BigInt.from_int(17), BigInt.from_int(3))) == "2"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_mul()
+    : {Unit | BigInt.to_string(BigInt.mul(BigInt.from_int(123456789), BigInt.from_int(987654321))) == "121932631112635269"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_negate()
+    : {Unit | BigInt.to_string(BigInt.negate(BigInt.from_int(15))) == "-15"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_one()
+    : {Unit | BigInt.to_string(BigInt.one()) == "1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_sub()
+    : {Unit | BigInt.to_string(BigInt.sub(BigInt.from_int(5), BigInt.from_int(12))) == "-7"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_to_string()
+    : {Unit | BigInt.to_string(BigInt.from_int(100020003)) == "100020003"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_big_int_zero()
+    : {Unit | BigInt.to_string(BigInt.zero()) == "0"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_concat()
+    : {Unit | Bytes.to_list(Bytes.concat(Bytes.from_list([1, 2]), Bytes.from_list([3]))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_decode_base64()
+    : {Unit | Result.map(Bytes.decode_base64("TWE="), Bytes.to_string) == Ok("Ma")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_decode_utf8()
+    : {Unit | Bytes.decode_utf8(Bytes.from_list([104, 105])) == Ok("hi")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_empty()
+    : {Unit | Bytes.length(Bytes.empty()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_encode_base64()
+    : {Unit | Bytes.encode_base64(Bytes.from_string("Man")) == "TWFu"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_encode_utf8()
+    : {Unit | Bytes.to_list(Bytes.encode_utf8("ü")) == [195, 188]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_from_hex()
+    : {Unit | Result.map(Bytes.from_hex("00ffAb"), Bytes.to_list) == Ok([0, 255, 171])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_from_list()
+    : {Unit | Bytes.to_list(Bytes.from_list([72, 105, 0, 255])) == [72, 105, 0, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_from_string()
+    : {Unit | Bytes.length(Bytes.from_string("héllo")) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_from_u8_arr()
+    : {Unit | Bytes.length(Bytes.from_u8_arr(Bytes.to_u8_arr(Bytes.from_string("abcd")))) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_get()
+    : {Unit | Bytes.get(Bytes.from_string("abc"), 1) == 98} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_is_empty()
+    : {Unit | Bytes.is_empty(Bytes.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_length()
+    : {Unit | Bytes.length(Bytes.from_list([1, 2, 3])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_slice()
+    : {Unit | Bytes.to_string(Bytes.slice(Bytes.from_string("hello world"), 6, 5)) == "world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_to_hex()
+    : {Unit | Bytes.to_hex(Bytes.from_list([0, 15, 171, 255])) == "000fabff"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_to_list()
+    : {Unit | Bytes.to_list(Bytes.from_string("hé")) == [104, 195, 169]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_to_string()
+    : {Unit | Bytes.to_string(Bytes.from_list([109, 97, 114, 99, 104])) == "march"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_bytes_to_u8_arr()
+    : {Unit | Bytes.to_list(Bytes.from_u8_arr(Bytes.to_u8_arr(Bytes.from_list([1, 2, 3])))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_channel_error_msg()
+    : {Unit | Channel.msg_payload(Channel.error_msg("0", "1", "room:lobby", "unauthorized")) == "{\"reason\":\"unauthorized\"}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_channel_get_assign()
+    : {Unit | Channel.get_assign(Channel.assign(Channel.new_socket("room:lobby", 10, 11, "0"), "user", "alice"), "user") == Some("alice")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_channel_parse()
+    : {Unit | match Channel.parse("{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":\"room:lobby\",\"event\":\"new_msg\",\"payload\":{\"body\":\"hi\"}}") do Some(ChannelMsg("0", "1", "room:lobby", "new_msg", "{\"body\":\"hi\"}")) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_channel_reply_msg()
+    : {Unit | Channel.msg_payload(Channel.reply_msg("0", "1", "room:lobby", "ok", "{}")) == "{\"status\":\"ok\",\"response\":{}}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_channel_serialize()
+    : {Unit | Channel.serialize(Channel.make_msg("0", "1", "room:lobby", "new_msg", "{}")) == "{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":\"room:lobby\",\"event\":\"new_msg\",\"payload\":{}}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_digit_value()
+    : {Unit | Char.digit_value("9") == 9} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_digit_value_opt()
+    : {Unit | Char.digit_value_opt("7") == Some(7)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_from_int()
+    : {Unit | Char.from_int(97) == "a"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_hex_digit_value()
+    : {Unit | Char.hex_digit_value("B") == 11} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_hex_digit_value_opt()
+    : {Unit | Char.hex_digit_value_opt("f") == Some(15)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_alpha()
+    : {Unit | Char.is_alpha("q")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_alphanumeric()
+    : {Unit | Char.is_alphanumeric("Z")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_ascii()
+    : {Unit | Char.is_ascii("~")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_digit()
+    : {Unit | Char.is_digit("7")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_hex_digit()
+    : {Unit | Char.is_hex_digit("e")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_lower()
+    : {Unit | Char.is_lower("a")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_printable()
+    : {Unit | Char.is_printable(" ")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_upper()
+    : {Unit | Char.is_upper("A")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_is_whitespace()
+    : {Unit | Char.is_whitespace("\t")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_to_int()
+    : {Unit | Char.to_int("A") == 65} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_to_lower()
+    : {Unit | Char.to_lower("Q") == "q"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_to_string()
+    : {Unit | Char.to_string("x") == "x"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_char_to_upper()
+    : {Unit | Char.to_upper("q") == "Q"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_error_message()
+    : {Unit | Cli.error_message(UnknownFlag("bogus")) == "unknown flag: --bogus"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_get_bool()
+    : {Unit | (match Cli.parse([Cli.flag("v", "")], []) do | Ok(p) -> Cli.get_bool(p, "v") | Err(_) -> true end) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_get_int()
+    : {Unit | (match Cli.parse([Cli.value_flag("port", "")], ["--port", "8080"]) do | Ok(p) -> Cli.get_int(p, "port") | Err(_) -> None end) == Some(8080)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_get_string()
+    : {Unit | (match Cli.parse([Cli.value_flag("name", "")], ["--name", "x"]) do | Ok(p) -> Cli.get_string(p, "name") | Err(_) -> None end) == Some("x")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_get_string_or()
+    : {Unit | (match Cli.parse([Cli.value_flag("name", "")], []) do | Ok(p) -> Cli.get_string_or(p, "name", "anon") | Err(_) -> "?" end) == "anon"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_parse()
+    : {Unit | Result.is_ok(Cli.parse([Cli.value_flag("name", "")], ["--name", "x"]))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_cli_positional()
+    : {Unit | (match Cli.parse([], ["a", "b"]) do | Ok(p) -> Cli.positional(p) | Err(_) -> [] end) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_compress_accept_encoding()
+    : {Unit | Compress.accept_encoding("gzip, deflate, br") == ["gzip", "deflate", "br"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_compress_best_encoding()
+    : {Unit | Compress.best_encoding(["gzip", "br"]) == Some("br")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_add()
+    : {Unit | ConsistentHash.size(ConsistentHash.add(ConsistentHash.add(ConsistentHash.new(3), "n1", 1), "n2", 2)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_get()
+    : {Unit | ConsistentHash.get(ConsistentHash.new(3), "user:42") == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_is_empty()
+    : {Unit | (ConsistentHash.is_empty(ConsistentHash.add(ConsistentHash.new(3), "n1", 1))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_new()
+    : {Unit | ConsistentHash.is_empty(ConsistentHash.new(3))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_node_names()
+    : {Unit | ConsistentHash.node_names(ConsistentHash.add(ConsistentHash.new(3), "n1", "node-1")) == ["n1"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_nodes()
+    : {Unit | ConsistentHash.nodes(ConsistentHash.add(ConsistentHash.new(3), "n1", "node-1")) == ["node-1"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_consistent_hash_size()
+    : {Unit | ConsistentHash.size(ConsistentHash.add(ConsistentHash.new(8), "n1", 1)) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_answer_lines()
+    : {Unit | Control.answer_lines("OK\n\nSTATE head:3\n") == ["OK", "STATE head:3"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_audit_decision()
+    : {Unit | Control.audit_decision(1000, "n1", 1, Control.RolloutComplete) == Some("{\"ts\":1000,\"type\":\"complete\",\"leader\":\"n1\",\"seq\":1}\n")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_audit_order()
+    : {Unit | Control.audit_order(1000, "n1", { seq: 1, release: "abc", step: 1, node: "a", action: "activate(web)", want: "m1", artifacts: "m1", lines: "" }) == "{\"ts\":1000,\"type\":\"order\",\"leader\":\"n1\",\"seq\":1,\"release\":\"abc\",\"step\":1,\"node\":\"a\",\"action\":\"activate(web)\",\"artifacts\":\"m1\"}\n"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_audit_refusal()
+    : {Unit | Control.audit_refusal("stale: release 1 is older than the head 2") == "err_stale"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_audit_release()
+    : {Unit | Control.audit_release(1000, "n1", 2, "abc", "ok", "") == "{\"ts\":1000,\"type\":\"release\",\"leader\":\"n1\",\"seq\":2,\"release\":\"abc\",\"result\":\"ok\",\"why\":\"\"}\n"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_audit_step()
+    : {Unit | Control.audit_step(1000, "n1", { seq: 1, step: 1, node: "a", ok: true, detail: "applied" }) == "{\"ts\":1000,\"type\":\"step\",\"leader\":\"n1\",\"seq\":1,\"step\":1,\"node\":\"a\",\"result\":\"ok\",\"why\":\"applied\"}\n"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_certs_text()
+    : {Unit | Control.certs_text(None, []) == ""} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_chunks()
+    : {Unit | List.map(Control.chunks("abcdef", 4), fn c -> c.data) == ["abcd", "ef"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_leader_pass()
+    : {Unit | Tuple.second(Control.leader_pass(Control.leader_new(), [{ node: "b", pools: ["web"] }, { node: "a", pools: ["web"] }, { node: "c", pools: ["web"] }, { node: "db1", pools: ["db"] }], 0)) == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_missing()
+    : {Unit | Control.missing({ report: fn -> { node: "a", seq: 1, versions: "web=m1", topology: "t1", drained: 0, healthy: true, failed_seq: 0, failed_step: 0, failed_why: "", detail: "", pools: "web", certs: "cert:42 rev:r7" }, has: fn h -> h == "m1", request: fn l -> "OK" }, { seq: 1, release: "abc", step: 1, node: "a", action: "activate(web)", want: "m1", artifacts: "m1", lines: "" }) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_order_artifacts()
+    : {Unit | Control.order_artifacts({ seq: 1, release: "abc", step: 1, node: "a", action: "activate(web)", want: "m1", artifacts: "m1", lines: "" }) == ["m1"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_order_lines()
+    : {Unit | Control.order_lines({ { seq: 1, release: "abc", step: 1, node: "a", action: "activate(web)", want: "m1", artifacts: "m1", lines: "" } with lines: "L1\n\nL2" }) == ["L1", "L2"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_parse()
+    : {Unit | Control.parse("release v1\nseq x") == Err("line 2: seq: not a number: x")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_parse_duration()
+    : {Unit | Control.parse_duration("250ms") == Ok(250)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_report_failure()
+    : {Unit | match Control.report_failure({ node: "a", seq: 1, versions: "web=m1", topology: "t1", drained: 0, healthy: true, failed_seq: 0, failed_step: 0, failed_why: "", detail: "", pools: "web", certs: "cert:42 rev:r7" }) do None -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_report_serial()
+    : {Unit | Control.report_serial({ node: "a", seq: 1, versions: "web=m1", topology: "t1", drained: 0, healthy: true, failed_seq: 0, failed_step: 0, failed_why: "", detail: "", pools: "web", certs: "cert:42 rev:r7" }) == "42"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_report_versions()
+    : {Unit | List.map(Control.report_versions({ { node: "a", seq: 1, versions: "web=m1", topology: "t1", drained: 0, healthy: true, failed_seq: 0, failed_step: 0, failed_why: "", detail: "", pools: "web", certs: "cert:42 rev:r7" } with versions: "api=m2 web=m1" }), fn v -> v.build) == ["api", "web"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_reports_state()
+    : {Unit | Control.reports_state({ node: "a", seq: 1, versions: "web=m1", topology: "t1", drained: 0, healthy: true, failed_seq: 0, failed_step: 0, failed_why: "", detail: "", pools: "web", certs: "cert:42 rev:r7" }, "activate(web)", "m1")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_show_decision()
+    : {Unit | Control.show_decision(Control.RolloutComplete) == "complete"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_show_duration()
+    : {Unit | Control.show_duration(60000) == "60s"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_state_field()
+    : {Unit | Control.state_field("STATE head:3 drained:1 topology:t1", "head") == "3"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_state_line()
+    : {Unit | Control.state_line(["PIN 1", "STATE head:3 drained:1"]) == "STATE head:3 drained:1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_topology_wait_ms()
+    : {Unit | Control.topology_wait_ms(200) == 2000} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_control_versions_text()
+    : {Unit | Control.versions_text([{ build: "web", manifest: "m1" }, { build: "api", manifest: "m2" }]) == "api=m2 web=m1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_add()
+    : {Unit | CRDT.GCounter.entries(CRDT.GCounter.add(CRDT.GCounter.new(), "a", 5)) == [("a", 5)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_entries()
+    : {Unit | CRDT.GCounter.entries(CRDT.GCounter.new()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_equal()
+    : {Unit | CRDT.GCounter.equal(CRDT.GCounter.new(), CRDT.GCounter.new())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_increment()
+    : {Unit | CRDT.GCounter.entries(CRDT.GCounter.increment(CRDT.GCounter.new(), "a")) == [("a", 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_merge()
+    : {Unit | CRDT.GCounter.value(CRDT.GCounter.merge(CRDT.GCounter.add(CRDT.GCounter.new(), "a", 2), CRDT.GCounter.add(CRDT.GCounter.new(), "b", 3))) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_new()
+    : {Unit | CRDT.GCounter.value(CRDT.GCounter.new()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtg_counter_value()
+    : {Unit | CRDT.GCounter.value(CRDT.GCounter.add(CRDT.GCounter.increment(CRDT.GCounter.new(), "a"), "b", 4)) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_clock()
+    : {Unit | VectorClock.entries(CRDT.LWWRegister.clock(CRDT.LWWRegister.new("draft", VectorClock.new()))) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_equal()
+    : {Unit | (CRDT.LWWRegister.equal(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new()))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_get()
+    : {Unit | CRDT.LWWRegister.get(CRDT.LWWRegister.set(CRDT.LWWRegister.new("draft", VectorClock.new()), "final", "n1")) == "final"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_merge()
+    : {Unit | CRDT.LWWRegister.get(CRDT.LWWRegister.merge(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new()))) == "right"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_new()
+    : {Unit | CRDT.LWWRegister.get(CRDT.LWWRegister.new("draft", VectorClock.new())) == "draft"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtlww_register_set()
+    : {Unit | VectorClock.entries(CRDT.LWWRegister.clock(CRDT.LWWRegister.set(CRDT.LWWRegister.new("draft", VectorClock.new()), "final", "n1"))) == [("n1", 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_add()
+    : {Unit | CRDT.ORSet.elements(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")) == [1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_contains()
+    : {Unit | (CRDT.ORSet.contains(CRDT.ORSet.new(), 1, int_to_string)) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_elements()
+    : {Unit | CRDT.ORSet.elements(CRDT.ORSet.add(CRDT.ORSet.new(), "x", fn s -> s, "t1")) == ["x"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_equal()
+    : {Unit | CRDT.ORSet.equal(CRDT.ORSet.new(), CRDT.ORSet.new())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_merge()
+    : {Unit | CRDT.ORSet.size(CRDT.ORSet.merge(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), CRDT.ORSet.add(CRDT.ORSet.new(), 2, int_to_string, "t2"))) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_new()
+    : {Unit | CRDT.ORSet.elements(CRDT.ORSet.new()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_remove()
+    : {Unit | CRDT.ORSet.size(CRDT.ORSet.remove(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), 1, int_to_string)) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtor_set_size()
+    : {Unit | CRDT.ORSet.size(CRDT.ORSet.add(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), 2, int_to_string, "t2")) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_decrement()
+    : {Unit | CRDT.PNCounter.value(CRDT.PNCounter.decrement(CRDT.PNCounter.new(), "a")) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_equal()
+    : {Unit | (CRDT.PNCounter.equal(CRDT.PNCounter.new(), CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a"))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_increment()
+    : {Unit | CRDT.PNCounter.value(CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a")) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_merge()
+    : {Unit | CRDT.PNCounter.value(CRDT.PNCounter.merge(CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a"), CRDT.PNCounter.decrement(CRDT.PNCounter.new(), "b"))) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_new()
+    : {Unit | CRDT.PNCounter.value(CRDT.PNCounter.new()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_crdtpn_counter_value()
+    : {Unit | CRDT.PNCounter.value(CRDT.PNCounter.decrement(CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a"), "b")) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_data_frame_split_csv_line()
+    : {Unit | DataFrame.split_csv_line("1, \"Smith, John\" ,3", ",") == ["1", "Smith, John", "3"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_compare()
+    : {Unit | DateTime.compare(DateTime(Date(2024, 1, 2), Time(0, 0, 0)), DateTime(Date(2024, 1, 1), Time(12, 0, 0))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_day_of_week()
+    : {Unit | DateTime.day_of_week(DateTime(Date(1970, 1, 1), Time(0, 0, 0))) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_diff_seconds()
+    : {Unit | DateTime.diff_seconds(DateTime(Date(2024, 1, 2), Time(0, 0, 0)), DateTime(Date(2024, 1, 1), Time(12, 0, 0))) == 43200} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_format()
+    : {Unit | DateTime.format(DateTime.from_timestamp(1700000000), "%Y-%m-%d %H:%M:%S") == "2023-11-14 22:13:20"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_format_offset()
+    : {Unit | DateTime.format_offset(DateTime.fixed_zone("PST", -28800)) == "-08:00"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_local_format()
+    : {Unit | DateTime.local_format(DateTime.local_from_timestamp(0, DateTime.fixed_zone_hm(5, 30)), "%Y-%m-%dT%H:%M:%S%:z") == "1970-01-01T05:30:00+05:30"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_local_to_timestamp()
+    : {Unit | DateTime.local_to_timestamp(DateTime.local_from_timestamp(86400, DateTime.fixed_zone_hours(9))) == 86400} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_parse()
+    : {Unit | match DateTime.parse("2024-01-15") do Ok(DateTime(Date(2024, 1, 15), Time(0, 0, 0))) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_parse_offset()
+    : {Unit | match DateTime.parse_offset("2024-01-15T10:30:45Z") do Ok(LocalDateTime(DateTime(Date(2024, 1, 15), Time(10, 30, 45)), Tz("UTC", 0))) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_to_timestamp()
+    : {Unit | DateTime.to_timestamp(DateTime(Date(1970, 1, 1), Time(0, 0, 0))) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_zone_name()
+    : {Unit | DateTime.zone_name(DateTime.fixed_zone_hm(5, 30)) == "+05:30"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_date_time_zone_offset_seconds()
+    : {Unit | DateTime.zone_offset_seconds(DateTime.fixed_zone_hm(-3, 30)) == -12600} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_add()
+    : {Unit | Decimal.to_string(Decimal.add(Decimal.from_string("0.1"), Decimal.from_string("0.25"))) == "0.35"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_compare()
+    : {Unit | Decimal.compare(Decimal.from_string("1.10"), Decimal.from_string("1.1")) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_div()
+    : {Unit | Decimal.to_string(Decimal.div(Decimal.from_int(1), Decimal.from_int(3), 2)) == "0.33"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_div_round()
+    : {Unit | Decimal.to_string(Decimal.div_round(Decimal.from_string("2.00"), Decimal.from_int(3), 2)) == "0.67"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_eq()
+    : {Unit | Decimal.eq(Decimal.from_string("1.0"), Decimal.from_string("1.00"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_from_string()
+    : {Unit | Decimal.to_string(Decimal.from_string("-0.05")) == "-0.05"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_gt()
+    : {Unit | Decimal.gt(Decimal.from_string("-1.5"), Decimal.from_int(-2))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_lt()
+    : {Unit | Decimal.lt(Decimal.from_string("0.09"), Decimal.from_string("0.1"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_parse()
+    : {Unit | Decimal.parse("1.230") == Some(Decimal.from_string("1.230"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_round()
+    : {Unit | Decimal.to_string(Decimal.round(Decimal.from_string("2.345"), 2)) == "2.35"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_sub()
+    : {Unit | Decimal.to_string(Decimal.sub(Decimal.from_string("1"), Decimal.from_string("0.01"))) == "0.99"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_decimal_to_string()
+    : {Unit | Decimal.to_string(Decimal.from_int_scaled(-50, 2)) == "-0.50"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_all()
+    : {Unit | Deque.all(Deque.from_list([2, 4]), fn x -> x % 2 == 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_any()
+    : {Unit | Deque.any(Deque.from_list([1, 2, 3]), fn x -> x > 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_filter()
+    : {Unit | Deque.to_list(Deque.filter(Deque.from_list([1, 2, 3, 4]), fn x -> x % 2 == 0)) == [2, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_fold_left()
+    : {Unit | Deque.fold_left(Deque.from_list([1, 2, 3]), 0, fn (acc, x) -> acc * 10 + x) == 123} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_fold_right()
+    : {Unit | Deque.fold_right(Deque.from_list([1, 2, 3]), 0, fn (x, acc) -> acc * 10 + x) == 321} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_deque_map()
+    : {Unit | Deque.to_list(Deque.map(Deque.from_list([1, 2, 3]), fn x -> x * 10)) == [10, 20, 30]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_diagnose_coverage()
+    : {Unit | Diagnose.coverage(Result.unwrap_or(Json.parse("{\"at_ms\": 0, \"data\": {}}"), Json.Null), Result.unwrap_or(Json.parse("{\"at_ms\": 1000, \"data\": {\"crashes\": {\"total\": 5, \"crashes\": [{\"supervisor\": 7, \"at_ms\": 900}, {\"supervisor\": 7, \"at_ms\": 950}, {\"supervisor\": 7, \"at_ms\": 990}]}}}"), Json.Null)) == ["crashes: shown 3 of 5"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_diagnose_findings()
+    : {Unit | Diagnose.ids_of(Diagnose.findings(Result.unwrap_or(Json.parse("{\"at_ms\": 0, \"data\": {}}"), Json.Null), Result.unwrap_or(Json.parse("{\"at_ms\": 1000, \"data\": {\"crashes\": {\"total\": 5, \"crashes\": [{\"supervisor\": 7, \"at_ms\": 900}, {\"supervisor\": 7, \"at_ms\": 950}, {\"supervisor\": 7, \"at_ms\": 990}]}}}"), Json.Null))) == ["crash.loop/critical"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_diagnose_ids_of()
+    : {Unit | Diagnose.ids_of([{ id: "sched.saturated", severity: "warning", rows: [0], next: "" }, { id: "crash.loop", severity: "critical", rows: [7], next: "" }]) == ["crash.loop/critical", "sched.saturated/warning"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_duration_format()
+    : {Unit | Duration.format(Duration.seconds(90)) == "1 minute, 30 seconds"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_duration_to_seconds()
+    : {Unit | Duration.to_seconds(Duration.milliseconds(1500)) == 1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_all()
+    : {Unit | (Enum.all([1, 2, 3], fn x -> x > 2)) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_any()
+    : {Unit | Enum.any([1, 2, 3], fn x -> x > 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_chunk_by()
+    : {Unit | Enum.chunk_by([1, 1, 2, 1], fn x -> x % 2) == [(1, [1, 1]), (0, [2]), (1, [1])]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_chunk_every()
+    : {Unit | Enum.chunk_every([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_count()
+    : {Unit | Enum.count([1, 2, 3]) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_dedup()
+    : {Unit | Enum.dedup([1, 1, 2, 3, 3, 2]) == [1, 2, 3, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_drop_while()
+    : {Unit | Enum.drop_while([1, 2, 3, 1], fn x -> x < 3) == [3, 1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_filter()
+    : {Unit | Enum.filter([1, 2, 3, 4], fn x -> x > 2) == [3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_find()
+    : {Unit | Enum.find([1, 2, 3], fn x -> x > 1) == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_flat_map()
+    : {Unit | Enum.flat_map([1, 2, 3], fn x -> [x, x * 10]) == [1, 10, 2, 20, 3, 30]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_fold()
+    : {Unit | Enum.fold([1, 2, 3], 0, fn acc -> fn x -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_frequencies()
+    : {Unit | Enum.frequencies(["a", "b", "a", "c", "b", "a"]) == [("a", 3), ("b", 2), ("c", 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_frequencies_ord()
+    : {Unit | Enum.find(Enum.frequencies_ord(["a", "b", "a", "c"], fn a -> fn b -> a < b), fn p -> Tuple.first(p) == "a") == Some(("a", 2))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_group_by()
+    : {Unit | Enum.group_by([1, 1, 2, 3, 3, 1], fn x -> x) == [(1, [1, 1]), (2, [2]), (3, [3, 3]), (1, [1])]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_intersperse()
+    : {Unit | Enum.intersperse([1, 2, 3], 0) == [1, 0, 2, 0, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_introsort_by()
+    : {Unit | Enum.introsort_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_map()
+    : {Unit | Enum.map([1, 2, 3], fn x -> x * 2) == [2, 4, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_max_by()
+    : {Unit | Enum.max_by(["apple", "fig", "banana"], fn s -> string_length(s)) == Some("banana")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_min_by()
+    : {Unit | Enum.min_by(["banana", "fig", "apple"], fn s -> string_length(s)) == Some("fig")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_product()
+    : {Unit | Enum.product([1, 2, 3, 4, 5]) == 120} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_reduce()
+    : {Unit | Enum.reduce([3, 7, 2], fn a -> fn b -> if a > b do a else b end) == Some(7)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_scan()
+    : {Unit | Enum.scan([1, 2, 3, 4], 0, fn acc -> fn x -> acc + x) == [0, 1, 3, 6, 10]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_slide()
+    : {Unit | Enum.slide([1, 2, 3, 4], 3) == [[1, 2, 3], [2, 3, 4]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_sort_by()
+    : {Unit | Enum.sort_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_sort_small_by()
+    : {Unit | Enum.sort_small_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_sum()
+    : {Unit | Enum.sum([1, 2, 3, 4, 5]) == 15} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_take_while()
+    : {Unit | Enum.take_while([1, 2, 3, 1], fn x -> x < 3) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_timsort_by()
+    : {Unit | Enum.timsort_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_uniq()
+    : {Unit | Enum.uniq([1, 2, 1, 3, 2]) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_uniq_by()
+    : {Unit | Enum.uniq_by(["alice", "bob", "anna"], fn s -> string_slice(s, 0, 1)) == ["alice", "bob"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_uniq_ord()
+    : {Unit | Enum.uniq_ord([3, 1, 2, 1, 3], fn a -> fn b -> a < b) == [3, 1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_with_index()
+    : {Unit | Enum.with_index([10, 20, 30]) == [(10, 0), (20, 1), (30, 2)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_zip()
+    : {Unit | Enum.zip([1, 2, 3], ["a", "b"]) == [(1, "a"), (2, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_enum_zip_with()
+    : {Unit | Enum.zip_with([1, 2, 3], [10, 20], fn x -> fn y -> x + y) == [11, 22]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_all()
+    : {Unit | (Flow.all(Flow.range(0, 3), fn x -> x < 2)) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_any()
+    : {Unit | Flow.any(Flow.range(0, 3), fn x -> x == 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_batch()
+    : {Unit | Flow.collect(Flow.batch(Flow.range(0, 5), 2)) == [[0, 1], [2, 3], [4]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_count()
+    : {Unit | Flow.count(Flow.range(0, 7)) == 7} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_drop()
+    : {Unit | Flow.collect(Flow.drop(Flow.range(0, 5), 3)) == [3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_filter()
+    : {Unit | Flow.collect(Flow.filter(Flow.range(0, 5), fn x -> x > 2)) == [3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_find()
+    : {Unit | Flow.find(Flow.range(0, 10), fn x -> x * x > 20) == Some(5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_flat_map()
+    : {Unit | Flow.collect(Flow.flat_map(Flow.from_list([1, 2]), fn x -> Flow.range(0, x))) == [0, 0, 1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_from_list()
+    : {Unit | Flow.collect(Flow.from_list([1, 2, 3])) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_from_seq()
+    : {Unit | Flow.collect(Flow.from_seq(Seq.from_list([1, 2]))) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_into()
+    : {Unit | Flow.into(Flow.from_list(["a", "b"]), "", fn (acc, x) -> acc ++ x) == "ab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_map()
+    : {Unit | Flow.collect(Flow.map(Flow.from_list([1, 2, 3]), fn x -> x * 2)) == [2, 4, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_range()
+    : {Unit | Flow.collect(Flow.range(0, 5)) == [0, 1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_reduce()
+    : {Unit | Flow.reduce(Flow.range(1, 5), 0, fn (acc, x) -> acc + x) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_take()
+    : {Unit | Flow.collect(Flow.take(Flow.range(0, 10), 3)) == [0, 1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_flow_unfold()
+    : {Unit | Flow.collect(Flow.unfold(0, fn s -> if s >= 5 do None else Some((s, s + 1)) end)) == [0, 1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_agg()
+    : {Unit | match DataFrame.eval_agg(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), Sum("x"), "total") do FloatVal(x) -> x == 6.0 | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_builder()
+    : {Unit | DataFrame.col_len(DataFrame.builder_to_column(DataFrame.builder_push_widen(DataFrame.make_builder("x", IntVal(1)), IntVal(3)))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_collect()
+    : {Unit | DataFrame.get_int_col(Result.unwrap(DataFrame.collect(DataFrame.limit(DataFrame.lazy(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))])), 1))), "x") == Ok([3])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_column()
+    : {Unit | DataFrame.col_len(Result.unwrap(DataFrame.get_column(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x"))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_column_slice()
+    : {Unit | DataFrame.get_int_col(DataFrame.make_df([DataFrame.slice_col(IntCol("x", NativeArray.from_list_int([3, 1, 2])), 1, 2)]), "x") == Ok([1, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_columns()
+    : {Unit | DataFrame.row_count(Result.unwrap(DataFrame.from_columns([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_compare_rows()
+    : {Unit | DataFrame.compare_rows_by_keys(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 0, 1, [("x", Asc)]) > 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_csv()
+    : {Unit | DataFrame.get_int_col(Result.unwrap(DataFrame.from_csv_string("x\n3\n1\n2\n")), "x") == Ok([3, 1, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_csv_cell()
+    : {Unit | DataFrame.value_to_string(DataFrame.parse_cell("32")) == "32"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_csv_record()
+    : {Unit | DataFrame.split_csv_line("a,b,c", ",") == ["a", "b", "c"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_drop()
+    : {Unit | DataFrame.get_int_col(DataFrame.drop_rows(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 1), "x") == Ok([1, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_empty_mask()
+    : {Unit | DataFrame.col_null_count(DataFrame.col_to_nullable(IntCol("x", NativeArray.from_list_int([3, 1, 2])))) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_filter()
+    : {Unit | DataFrame.get_int_col(Result.unwrap(DataFrame.apply_filter(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), Gt(Col("x"), LitInt(1)))), "x") == Ok([3, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_head()
+    : {Unit | DataFrame.get_int_col(DataFrame.head(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 2), "x") == Ok([3, 1])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_length()
+    : {Unit | DataFrame.col_len(IntCol("x", NativeArray.from_list_int([3, 1, 2]))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_middle()
+    : {Unit | DataFrame.value_to_string(DataFrame.col_value_at(IntCol("x", NativeArray.from_list_int([3, 1, 2])), 1)) == "1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_mixed_compare()
+    : {Unit | DataFrame.compare_values(IntVal(4), FloatVal(4.0)) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_moments()
+    : {Unit | DataFrame.col_native_moments(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x") == Ok((3, 2.0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_null_mask()
+    : {Unit | DataFrame.col_null_count(DataFrame.mask_nulls(IntCol("x", NativeArray.from_list_int([3, 1, 2])), [true, false, true])) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_nulls()
+    : {Unit | DataFrame.row_count(DataFrame.drop_nulls(DataFrame.make_df([DataFrame.mask_nulls(IntCol("x", NativeArray.from_list_int([3, 1, 2])), [true, false, true])]))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_numeric()
+    : {Unit | DataFrame.float_list(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x") == Ok([3.0, 1.0, 2.0])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_projection()
+    : {Unit | List.map(DataFrame.col_to_value_list(IntCol("x", NativeArray.from_list_int([3, 1, 2]))), DataFrame.value_to_string) == ["3", "1", "2"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_range()
+    : {Unit | DataFrame.col_native_min_max(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x") == Ok((1.0, 3.0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_rename()
+    : {Unit | DataFrame.get_int_col(Result.unwrap(DataFrame.rename_column(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x", "y")), "y") == Ok([3, 1, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_rename_col()
+    : {Unit | DataFrame.col_name(DataFrame.rename_col(IntCol("x", NativeArray.from_list_int([3, 1, 2])), "y")) == "y"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_reorder()
+    : {Unit | DataFrame.get_int_col(DataFrame.make_df([DataFrame.reorder_col(IntCol("x", NativeArray.from_list_int([3, 1, 2])), [2, 1, 0])]), "x") == Ok([2, 1, 3])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_repeated_index()
+    : {Unit | DataFrame.get_int_col(DataFrame.make_df([DataFrame.filter_col_by_indices(IntCol("x", NativeArray.from_list_int([3, 1, 2])), [1, 1, 0])]), "x") == Ok([1, 1, 3])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_row()
+    : {Unit | DataFrame.row_get_int(DataFrame.get_row(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 1), "x") == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_rows()
+    : {Unit | DataFrame.row_count(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_rows_order()
+    : {Unit | List.map(DataFrame.to_rows(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))])), fn r -> DataFrame.row_get_int(r, "x")) == [Some(3), Some(1), Some(2)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_selection()
+    : {Unit | DataFrame.schema(Result.unwrap(DataFrame.select_columns(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), ["x"]))) == ["x"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_slice()
+    : {Unit | DataFrame.get_int_col(DataFrame.slice(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 1, 1), "x") == Ok([1])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_sort()
+    : {Unit | DataFrame.get_int_col(Result.unwrap(DataFrame.apply_sort(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), [("x", Asc)])), "x") == Ok([1, 2, 3])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_sum()
+    : {Unit | DataFrame.col_native_sum(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), "x") == Ok((6.0, 3))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_frame_tail()
+    : {Unit | DataFrame.get_int_col(DataFrame.tail(DataFrame.make_df([IntCol("x", NativeArray.from_list_int([3, 1, 2]))]), 2), "x") == Ok([1, 2])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_bind()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.bind(Gen.constant(3), fn n -> Gen.list_of_size(n, Gen.constant(0))), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == [0, 0, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_constant()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.constant("hi"), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == "hi"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_filter()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.filter(Gen.constant(4), fn n -> n > 0), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_int_tree_toward()
+    : {Unit | List.map(Gen.tree_children(Gen.int_tree_toward(5, 9)), fn c -> Gen.tree_root(c)) == [5, 7, 8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_list_of_size()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.list_of_size(3, Gen.constant(0)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == [0, 0, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_map()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.map(Gen.constant(3), fn n -> n * 2), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_run()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.constant(42), { s0: 1, s1: 2, s2: 3, s3: 4 }, 10))) == 42} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_sized()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.sized(fn s -> Gen.constant(s * 2)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 21))) == 42} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_bind()
+    : {Unit | Gen.tree_root(Gen.tree_bind(Gen.int_tree_toward(0, 2), fn n -> Gen.int_tree_toward(0, n + 1))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_children()
+    : {Unit | List.map(Gen.tree_children(Gen.int_tree_toward(0, 10)), fn c -> Gen.tree_root(c)) == [0, 5, 7, 8, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_filter()
+    : {Unit | Option.map(Gen.tree_filter(Gen.int_tree_toward(0, 6), fn n -> n > 2), fn f -> List.map(Gen.tree_children(f), fn c -> Gen.tree_root(c))) == Some([3, 4, 5])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_map()
+    : {Unit | Gen.tree_root(Gen.tree_map(Gen.int_tree_toward(0, 4), fn n -> n * 10)) == 40} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_root()
+    : {Unit | Gen.tree_root(Gen.int_tree_toward(0, 10)) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tree_singleton()
+    : {Unit | Gen.tree_root(Gen.tree_singleton("x")) == "x"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tuple2()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.tuple2(Gen.constant(1), Gen.constant("a")), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == (1, "a")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_gen_tuple3()
+    : {Unit | Gen.tree_root(Tuple.first(Gen.run(Gen.tuple3(Gen.constant(1), Gen.constant("a"), Gen.constant(true)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0))) == (1, "a", true)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_empty()
+    : {Unit | Hamt.size(Hamt.empty()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_fold()
+    : {Unit | Hamt.fold(Hamt.insert(Hamt.insert(Hamt.empty(), 1, 10, fn k -> k, fn (a, b) -> a == b), 2, 20, fn k -> k, fn (a, b) -> a == b), 0, fn acc -> fn k -> fn v -> acc + k + v) == 33} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_get()
+    : {Unit | Hamt.get(Hamt.insert(Hamt.insert(Hamt.empty(), 1, "a", fn k -> k, fn (a, b) -> a == b), 2, "b", fn k -> k, fn (a, b) -> a == b), 2, fn k -> k, fn (a, b) -> a == b) == Some("b")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_insert()
+    : {Unit | Hamt.get(Hamt.insert(Hamt.insert(Hamt.empty(), 1, "a", fn k -> k, fn (a, b) -> a == b), 1, "z", fn k -> k, fn (a, b) -> a == b), 1, fn k -> k, fn (a, b) -> a == b) == Some("z")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_remove()
+    : {Unit | Hamt.get(Hamt.remove(Hamt.insert(Hamt.insert(Hamt.empty(), 1, "a", fn k -> k, fn (a, b) -> a == b), 2, "b", fn k -> k, fn (a, b) -> a == b), 1, fn k -> k, fn (a, b) -> a == b), 1, fn k -> k, fn (a, b) -> a == b) == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hamt_size()
+    : {Unit | Hamt.size(Hamt.insert(Hamt.insert(Hamt.empty(), 1, "a", fn k -> k, fn (a, b) -> a == b), 2, "b", fn k -> k, fn (a, b) -> a == b)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_delete()
+    : {Unit | (HashMap.has(HashMap.delete(HashMap.put(HashMap.new(), "a", 1), "a"), "a")) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_entries()
+    : {Unit | List.sort_by(HashMap.entries(HashMap.from_list([("b", 2), ("a", 1)])), fn (x, y) -> x < y) == [("a", 1), ("b", 2)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_filter()
+    : {Unit | List.sort_by(HashMap.keys(HashMap.filter(HashMap.from_list([("a", 1), ("b", 20), ("c", 30)]), fn k -> fn v -> v > 10)), fn (x, y) -> x < y) == ["b", "c"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_fold()
+    : {Unit | HashMap.fold(HashMap.from_list([("a", 1), ("b", 2)]), 0, fn (acc, k, v) -> acc + v) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_from_list()
+    : {Unit | HashMap.size(HashMap.from_list([("a",1),("b",2),("a",99)])) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_get()
+    : {Unit | HashMap.get(HashMap.new(), "missing") == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_get_or()
+    : {Unit | HashMap.get_or(HashMap.from_list([("a", 1)]), "a", 0) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_has()
+    : {Unit | HashMap.has(HashMap.from_list([(1, "a")]), 1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_is_empty()
+    : {Unit | (HashMap.is_empty(HashMap.put(HashMap.new(), "a", 1))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_keys()
+    : {Unit | List.sort_by(HashMap.keys(HashMap.from_list([("b", 2), ("a", 1)])), fn (x, y) -> x < y) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_map_values()
+    : {Unit | HashMap.get(HashMap.map_values(HashMap.from_list([("a", 2), ("b", 3)]), fn v -> v * 10), "b") == Some(30)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_merge()
+    : {Unit | List.sort_by(HashMap.to_list(HashMap.merge(HashMap.from_list([(1, "a"), (2, "b")]), HashMap.from_list([(2, "B"), (3, "C")]))), fn (x, y) -> x < y) == [(1, "a"), (2, "B"), (3, "C")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_merge_with()
+    : {Unit | List.sort_by(HashMap.to_list(HashMap.merge_with(HashMap.from_list([("x", 1), ("y", 2)]), HashMap.from_list([("y", 10), ("z", 5)]), fn a -> fn b -> a + b)), fn (x, y) -> x < y) == [("x", 1), ("y", 12), ("z", 5)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_new()
+    : {Unit | HashMap.is_empty(HashMap.new())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_put()
+    : {Unit | HashMap.get(HashMap.put(HashMap.new(), "a", 1), "a") == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_size()
+    : {Unit | HashMap.size(HashMap.new()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_to_list()
+    : {Unit | HashMap.to_list(HashMap.new()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_update()
+    : {Unit | HashMap.get(HashMap.update(HashMap.new(), "k", fn _ -> 42), "k") == Some(42)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_hash_map_values()
+    : {Unit | List.sort_by(HashMap.values(HashMap.from_list([("b", 2), ("a", 1)])), fn (x, y) -> x < y) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_html_content_hash()
+    : {Unit | Html.content_hash(IOList.from_string("<p>Hello</p>")) == "34d60b7d015e7b44"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_html_escape()
+    : {Unit | Html.escape("a & b") == "a &amp; b"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_html_escape_attr()
+    : {Unit | Html.escape_attr("hello & world") == "hello &amp; world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_html_join()
+    : {Unit | IOList.to_string(Html.join([IOList.from_string("a"), IOList.from_string("b")], ", ")) == "a, b"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_add_request_step()
+    : {Unit | HttpClient.list_steps(HttpClient.add_request_step(HttpClient.new_client(), "auth", HttpClient.step_bearer_auth("t"))) == ["request:auth"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_add_response_step()
+    : {Unit | HttpClient.list_steps(HttpClient.add_response_step(HttpClient.new_client(), "check", HttpClient.step_raise_on_error)) == ["response:check"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_append_to_list()
+    : {Unit | HttpClient.append_to_list([1, 2], 3) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_check_request()
+    : {Unit | match HttpClient.hc_check_request("example.com", Result.unwrap(Http.get("https://foo.com/"))) do Err(OutOfScope("foo.com")) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_effective_port()
+    : {Unit | HttpClient.hc_effective_port(Http.SchemeHttps, None) == 443} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_is_sensitive_header_name()
+    : {Unit | HttpClient.hc_is_sensitive_header_name("COOKIE")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_redirect_target()
+    : {Unit | match HttpClient.hc_redirect_target("", Result.unwrap(Http.get("https://a.com/")), Result.unwrap(Http.get("https://b.com/"))) do Ok(_) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_same_origin()
+    : {Unit | HttpClient.hc_same_origin(Result.unwrap(Http.get("http://Example.com/a")), Result.unwrap(Http.get("http://example.com:80/b")))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_scope_forbids_redirects()
+    : {Unit | HttpClient.hc_scope_forbids_redirects("!example.com", "example.com", 443)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_scope_permits()
+    : {Unit | HttpClient.hc_scope_permits("example.com", "Example.COM", 443)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_hc_scope_permits_method()
+    : {Unit | (HttpClient.hc_scope_permits_method("api.com@get", "api.com", 443, "post")) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_new_client()
+    : {Unit | HttpClient.list_steps(HttpClient.new_client()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_step_default_headers()
+    : {Unit | Result.map(HttpClient.step_default_headers(Result.unwrap(Http.get("http://example.com/users?page=2"))), fn r -> Http.get_request_header(r, "User-Agent")) == Ok(Some("march/0.1"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_with_redirects()
+    : {Unit | (match HttpClient.with_redirects(HttpClient.new_client(), 5) do HttpClient.Client(_, _, _, max, _, _) -> max end) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_client_with_retry()
+    : {Unit | match HttpClient.with_retry(HttpClient.new_client(), 3, 100) do HttpClient.Client(_, _, _, _, attempts, backoff) -> attempts == 3 && backoff == 100 end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_delete()
+    : {Unit | (match Http.delete("http://example.com/items/1") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end) == "DELETE"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_encode_query()
+    : {Unit | Http.encode_query([("q", "march"), ("page", "2")]) == "q=march&page=2"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_get()
+    : {Unit | (match Http.get("http://example.com/x") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end) == "GET"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_get_header()
+    : {Unit | Http.get_header(Response(Status(301), [Header("Location", "/new")], "moved"), "LOCATION") == Some("/new")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_get_request_header()
+    : {Unit | Http.get_request_header(Http.set_header(Http.set_header(Result.unwrap(Http.get("http://example.com:8080/a/b?x=1")), "X-Id", "1"), "x-id", "2"), "X-ID") == Some("2")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_head()
+    : {Unit | (match Http.head("http://example.com/") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end) == "HEAD"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_options()
+    : {Unit | (match Http.options("http://example.com/") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end) == "OPTIONS"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_parse_url()
+    : {Unit | (match Http.parse_url("https://api.example.com:8443/v1/users?page=2") do Ok(r) -> Http.host(r) | Err(_) -> "" end) == "api.example.com"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_patch()
+    : {Unit | (match Http.patch("http://example.com/items/1", "data") do Ok(r) -> (Http.method_to_string(Http.method(r)), Http.body(r)) | Err(_) -> ("", "") end) == ("PATCH", "data")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_post()
+    : {Unit | match (match Http.post("https://example.com/api", "{}") do Ok(r) -> (Http.method_to_string(Http.method(r)), Http.body(r), Http.headers(r)) | Err(_) -> ("", "", []) end) do ("POST", "{}", []) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_put()
+    : {Unit | (match Http.put("http://example.com/items/1", "data") do Ok(r) -> (Http.method_to_string(Http.method(r)), Http.body(r)) | Err(_) -> ("", "") end) == ("PUT", "data")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_scope_check_request()
+    : {Unit | match Http.scope_check_request("a.test/v1/", Result.unwrap(Http.get("https://a.test/v2/x"))) do Err(PathNotAllowed("a.test/v2/x")) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_scope_forbids_redirects()
+    : {Unit | Http.scope_forbids_redirects("!a.test", "a.test", 443)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_scope_path_ok()
+    : {Unit | Http.scope_path_ok("/v1/weather/today")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_scope_permits_request()
+    : {Unit | Http.scope_permits_request("a.test/v1/@get", "a.test", 443, "get", "/v1/x")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_server_method_to_string()
+    : {Unit | HttpServer.method_to_string(:get) == "GET"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_set_header()
+    : {Unit | Http.get_request_header(Http.set_header(Result.unwrap(Http.get("http://example.com:8080/a/b?x=1")), "Accept", "text/html"), "accept") == Some("text/html")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_http_set_query()
+    : {Unit | Http.query(Http.set_query(Result.unwrap(Http.get("http://example.com:8080/a/b?x=1")), [("page", "3"), ("sort", "asc")])) == Some("page=3&sort=asc")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_append()
+    : {Unit | IOList.to_string(IOList.append(IOList.from_string("foo"), IOList.from_string("bar"))) == "foobar"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_byte_size()
+    : {Unit | IOList.byte_size(IOList.from_string("hello")) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_empty()
+    : {Unit | IOList.to_string(IOList.empty()) == ""} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_from_list()
+    : {Unit | IOList.to_string(IOList.from_list([IOList.from_string("a"), IOList.from_string("b")])) == "ab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_from_string()
+    : {Unit | IOList.to_string(IOList.from_string("hello")) == "hello"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_from_strings()
+    : {Unit | IOList.to_string(IOList.from_strings(["a", "b", "c"])) == "abc"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_hash()
+    : {Unit | IOList.hash(IOList.from_string("hello")) == "a430d84680aabd0b"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_html_template()
+    : {Unit | IOList.to_string(IOList.html_template([IOList.from_string("a"), IOList.from_string("b")])) == "ab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_is_empty()
+    : {Unit | IOList.is_empty(IOList.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_prepend()
+    : {Unit | IOList.to_string(IOList.prepend("Hello, ", IOList.from_string("world!"))) == "Hello, world!"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_io_list_push()
+    : {Unit | IOList.to_string(IOList.push(IOList.from_string("Hello"), ", world!")) == "Hello, world!"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_all()
+    : {Unit | Iterable.all([1, 2, 3], fn x -> x > 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_any()
+    : {Unit | Iterable.any([1, 2, 3], fn x -> x > 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_count()
+    : {Unit | Iterable.count([1, 2, 3]) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_drop()
+    : {Unit | Iterable.drop([1, 2, 3], 2) == [3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_enumerate()
+    : {Unit | Iterable.enumerate(["a", "b"]) == [(0, "a"), (1, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_filter()
+    : {Unit | Iterable.filter([1, 2, 3, 4], fn x -> x % 2 == 0) == [2, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_find()
+    : {Unit | Iterable.find([1, 2, 3, 4], fn x -> x > 2) == Some(3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_flat_map()
+    : {Unit | Iterable.flat_map([1, 2, 3], fn x -> [x, x]) == [1, 1, 2, 2, 3, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_fold()
+    : {Unit | Iterable.fold([1, 2, 3], 0, fn (acc, x) -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_map()
+    : {Unit | Iterable.map([1, 2, 3], fn x -> x * 10) == [10, 20, 30]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_take()
+    : {Unit | Iterable.take([1, 2, 3], 2) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_iterable_zip()
+    : {Unit | Iterable.zip([1, 2, 3], ["a", "b"]) == [(1, "a"), (2, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_decode_error_to_string()
+    : {Unit | Json.decode_error_to_string(DecodeError("expected Int", [JPathField("users"), JPathIndex(3), JPathField("id")], -1)) == "$.users[3].id: expected Int"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_array()
+    : {Unit | Json.to_string(Json.encode_array([Json.encode_bool(true), Json.encode_null()])) == "[true,null]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_bool()
+    : {Unit | Json.to_string(Json.encode_bool(false)) == "false" &&
+        Json.to_string(Json.encode_bool(true)) == "true"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_int()
+    : {Unit | Json.encode_int(3) == Json.encode_number(3.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_null()
+    : {Unit | Json.to_string(Json.encode_null()) == "null"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_number()
+    : {Unit | Json.to_string(Json.encode_number(2.5)) == "2.5"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_object()
+    : {Unit | Json.to_string(Json.encode_object([("a", Json.encode_int(1)), ("b", Json.encode_null())])) == "{\"a\":1,\"b\":null}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_encode_string()
+    : {Unit | Json.to_string(Json.encode_string("a\"b")) == "\"a\\\"b\""} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_escape_string()
+    : {Unit | Json.escape_string("a\"b\nc") == "a\\\"b\\nc"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_get()
+    : {Unit | match Json.get(Json.encode_object([("x", Number(1.0))]), "x") do Some(Number(1.0)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_get_at()
+    : {Unit | match Json.get_at(Json.encode_array([Number(1.0), Number(2.0)]), 1) do Some(Number(2.0)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_get_field()
+    : {Unit | Json.get_field([("x", Number(1.0))], "x") == Some(Number(1.0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_get_in()
+    : {Unit | match Json.get_in(Json.encode_object([("a", Json.encode_object([("b", Number(3.0))]))]), ["a", "b"]) do Some(Number(3.0)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_number_to_string()
+    : {Unit | Json.number_to_string(2.0) == "2"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_parse()
+    : {Unit | match Json.parse("null") do Ok(Json.Null) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_parse_with_max_depth()
+    : {Unit | match Json.parse_with_max_depth("[[1]]", 2) do Ok(Json.Array([Json.Array([Json.Number(1.0)])])) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_build()
+    : {Unit | JsonStream.build(Seq.from_list(["{\"a\": [tr", "ue]}"])) == Ok(Json.encode_object([("a", Json.encode_array([Json.encode_bool(true)]))]))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_err_to_string()
+    : {Unit | JsonStream.err_to_string(EMalformed("expected a JSON value", 3)) == "expected a JSON value at byte 3"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_feed()
+    : {Unit | Result.map(JsonStream.feed(JsonStream.start(), "[1, tr"), Tuple.first) == Ok([EvArrStart, EvNum(1.0)])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_finish()
+    : {Unit | JsonStream.finish(Tuple.second(Result.unwrap(JsonStream.feed(JsonStream.start(), "12")))) == Ok([EvNum(12.0)])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_fold()
+    : {Unit | JsonStream.fold(Seq.from_list(["[1,", "2]"]), 0, fn (n, _) -> n + 1) == Ok(4)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_start()
+    : {Unit | JsonStream.finish(JsonStream.start()) == Err(ETruncated(0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_start_ndjson()
+    : {Unit | Result.map(JsonStream.feed(JsonStream.start_ndjson(), "1\n{}\n"), Tuple.first) == Ok([EvNum(1.0), EvObjStart, EvObjEnd])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_start_ndjson_with()
+    : {Unit | match JsonStream.feed(JsonStream.start_ndjson_with(JsonLimits(8, 2)), "123") do Err(ETokenLimit(0)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_start_with()
+    : {Unit | match JsonStream.feed(JsonStream.start_with(JsonLimits(1, 100)), "[[1]]") do Err(EDepthLimit(1)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_stream_with_raw_numbers()
+    : {Unit | Result.map(JsonStream.feed(JsonStream.with_raw_numbers(JsonStream.start()), "[12345678901234567890]"), Tuple.first) == Ok([EvArrStart, EvNumRaw("12345678901234567890"), EvArrEnd])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_json_to_string()
+    : {Unit | Json.to_string(Json.Null) == "null"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_linear_map_empty()
+    : {Unit | LinearMap.to_list(LinearMap.empty(fn a -> fn b -> a < b)) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_linear_map_empty_int()
+    : {Unit | (match LinearMap.put(LinearMap.empty_int(), 1, 10) do (old, m) -> (old, LinearMap.to_list(m)) end) == (None, [(1, 10)])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_linear_map_empty_string()
+    : {Unit | (match LinearMap.put(LinearMap.empty_string(), "a", 1) do (old, m) -> (old, LinearMap.to_list(m)) end) == (None, [("a", 1)])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_linear_map_put()
+    : {Unit | (match LinearMap.put(LinearMap.empty_int(), 1, 10) do (old, m) -> LinearMap.drain(m, 0, fn (acc, k, v) -> acc + k + v) + Option.unwrap_or(old, 0) end) == 11} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_linear_map_size()
+    : {Unit | (match LinearMap.size(LinearMap.empty_int()) do (n, m) -> n + LinearMap.drain(m, 0, fn (acc, k, v) -> acc + v) end) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_all()
+    : {Unit | List.all([2, 4], fn x -> x % 2 == 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_any()
+    : {Unit | List.any([1, 2, 3], fn x -> x > 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_chunks()
+    : {Unit | List.chunks([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_dedup()
+    : {Unit | List.dedup([1, 1, 2, 1, 1, 3]) == [1, 2, 1, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_drop_while()
+    : {Unit | List.drop_while([1, 2, 5, 1], fn x -> x < 3) == [5, 1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_filter()
+    : {Unit | List.filter([1, 2, 3, 4, 5], fn x -> x > 2) == [3, 4, 5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_filter_map()
+    : {Unit | List.filter_map([1, 2, 3, 4], fn x -> if x % 2 == 0 do Some(x * 10) else None end) == [20, 40]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_find()
+    : {Unit | List.find([1, 5, 8, 9], fn x -> x > 4) == Some(5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_find_index()
+    : {Unit | List.find_index(["a", "b", "c"], fn s -> s == "c") == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_flat_map()
+    : {Unit | List.flat_map([1, 2, 3], fn x -> List.repeat(x, x)) == [1, 2, 2, 3, 3, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_fold_left()
+    : {Unit | List.fold_left([1, 2, 3, 4], 0, fn (acc, x) -> acc + x) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_fold_right()
+    : {Unit | List.fold_right([1, 2, 3], [], fn (x, acc) -> Cons(x * 2, acc)) == [2, 4, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_head()
+    : {Unit | List.head([7, 8, 9]) == 7} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_intersperse()
+    : {Unit | List.intersperse([1, 2, 3], 0) == [1, 0, 2, 0, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_last()
+    : {Unit | List.last([1, 2, 3]) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_map()
+    : {Unit | List.map([1, 2, 3], fn x -> x * 2) == [2, 4, 6] &&
+        List.map([1, 1, 2], fn x -> x + 1) == [2, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_maximum_int()
+    : {Unit | List.maximum_int([3, -1, 2]) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_member()
+    : {Unit | List.member([1, 2, 3], 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_minimum_int()
+    : {Unit | List.minimum_int([3, -1, 2]) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_nth()
+    : {Unit | List.nth([10, 20, 30], 0) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_partition()
+    : {Unit | List.partition([1, 2, 3, 4, 5], fn x -> x % 2 == 1) == ([1, 3, 5], [2, 4])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_range()
+    : {Unit | List.range(0, 5) == [0, 1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_range_step()
+    : {Unit | List.range_step(0, 10, 3) == [0, 3, 6, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_repeat()
+    : {Unit | List.repeat(0, 3) == [0, 0, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_scan_left()
+    : {Unit | List.scan_left([1, 2, 3], 0, fn (acc, x) -> acc + x) == [0, 1, 3, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_sort_by()
+    : {Unit | List.sort_by([3, 1, 4, 1, 5], fn (a, b) -> a < b) == [1, 1, 3, 4, 5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_tail()
+    : {Unit | List.tail([7, 8, 9]) == [8, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_take_while()
+    : {Unit | List.take_while([1, 2, 5, 1], fn x -> x < 3) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_list_zip_with()
+    : {Unit | List.zip_with([1, 2, 3], [10, 20], fn (a, b) -> a + b) == [11, 22]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_collision_tail()
+    : {Unit | int_and(hash(450624), 1073741823) == int_and(hash(1682295), 1073741823) &&
+        Map.get(Map.from_list_int([(450624, 1), (1682295, 2), (0, 3)]), 450624, Map.int_cmp) == Some(1) &&
+        Map.get(Map.from_list_int([(450624, 1), (1682295, 2), (0, 3)]), 1682295, Map.int_cmp) == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_contains_key()
+    : {Unit | Map.contains_key(Map.singleton(1, "a"), 1, fn a -> fn b -> a < b)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_distinct()
+    : {Unit | Map.get(Map.singleton("a", 42), "b", Map.str_cmp) == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_empty()
+    : {Unit | Map.is_empty(Map.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_entries()
+    : {Unit | List.sort_by(Map.entries(Map.from_list([("b", 2), ("a", 1)], fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [("a", 1), ("b", 2)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_filter()
+    : {Unit | List.sort_by(Map.keys(Map.filter(Map.from_list([(1, 10), (2, 20), (3, 30)], fn a -> fn b -> a < b), fn k -> fn v -> v > 15, fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_fold()
+    : {Unit | Map.fold(Map.from_list([(1, 10), (2, 20)], fn a -> fn b -> a < b), 0, fn (acc, k, v) -> acc + k + v) == 33} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_from_list()
+    : {Unit | Map.get(Map.from_list([(1, "a"), (2, "b"), (1, "c")], fn a -> fn b -> a < b), 1, fn a -> fn b -> a < b) == Some("c")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_from_list_int()
+    : {Unit | Map.size(Map.from_list_int([(1, "a"), (2, "b")])) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_from_list_string()
+    : {Unit | Map.get(Map.from_list_string([("a", 1), ("b", 2)]), "b", fn a -> fn b -> a < b) == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_get()
+    : {Unit | Map.get(Map.from_list([("a", 1), ("b", 2)], fn a -> fn b -> a < b), "b", fn a -> fn b -> a < b) == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_get_or()
+    : {Unit | Map.get_or(Map.singleton("a", 1), "a", 0, fn a -> fn b -> a < b) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_insert()
+    : {Unit | Map.to_list(Map.insert(Map.singleton("a", 1), "a", 5, fn a -> fn b -> a < b)) == [("a", 5)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_is_empty()
+    : {Unit | (Map.is_empty(Map.singleton(1, "a"))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_keys()
+    : {Unit | List.sort_by(Map.keys(Map.from_list([("b", 2), ("a", 1)], fn a -> fn b -> a < b)), fn (x, y) -> x < y) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_map_values()
+    : {Unit | Map.to_list(Map.map_values(Map.singleton("a", 2), fn v -> v * 10)) == [("a", 20)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_merge()
+    : {Unit | List.sort_by(Map.to_list(Map.merge(Map.from_list([(1, "a"), (2, "b")], fn a -> fn b -> a < b), Map.from_list([(2, "B"), (3, "C")], fn a -> fn b -> a < b), fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [(1, "a"), (2, "B"), (3, "C")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_merge_with()
+    : {Unit | List.sort_by(Map.to_list(Map.merge_with(Map.from_list([("x", 1), ("y", 2)], fn a -> fn b -> a < b), Map.from_list([("y", 10), ("z", 5)], fn a -> fn b -> a < b), fn x -> fn y -> x + y, fn a -> fn b -> a < b)), fn (p, q) -> p < q) == [("x", 1), ("y", 12), ("z", 5)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_overwrite()
+    : {Unit | Map.get(Map.from_list([(3, "old"), (1, "other"), (3, "new")], Map.int_cmp), 3, Map.int_cmp) == Some("new")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_remove()
+    : {Unit | Map.to_list(Map.remove(Map.from_list([(1, "a"), (2, "b")], fn a -> fn b -> a < b), 1, fn a -> fn b -> a < b)) == [(2, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_singleton()
+    : {Unit | Map.to_list(Map.singleton("a", 1)) == [("a", 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_size()
+    : {Unit | Map.size(Map.from_list([(1, "a"), (2, "b"), (1, "c")], fn a -> fn b -> a < b)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_to_list()
+    : {Unit | Map.to_list(Map.empty()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_map_values()
+    : {Unit | List.sort_by(Map.values(Map.from_list([("b", 2), ("a", 1)], fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_acos()
+    : {Unit | (Math.acos(1.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_asin()
+    : {Unit | Math.asin(1.0) == Math.pi() /. 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_atan()
+    : {Unit | (Math.atan(0.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_atan2()
+    : {Unit | Math.atan2(0.0, -1.0) == Math.pi()} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_cbrt()
+    : {Unit | Math.abs(Math.cbrt(27.0) - 3.0) < 0.000000001} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_ceil()
+    : {Unit | (Math.ceil(2.1)) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_cos()
+    : {Unit | (Math.cos(0.0)) == 1.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_cosh()
+    : {Unit | (Math.cosh(0.0)) == 1.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_e()
+    : {Unit | (Math.log(Math.e())) == 1.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_exp()
+    : {Unit | (Math.exp(0.0)) == 1.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_exp2()
+    : {Unit | (Math.exp2(10.0)) == 1024.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_floor()
+    : {Unit | (Math.floor(2.7)) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_infinity()
+    : {Unit | Math.infinity() > 1.7976931348623157e308} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_lerp()
+    : {Unit | (Math.lerp(0.0, 10.0, 0.5)) == 5.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_log()
+    : {Unit | (Math.log(1.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_log10()
+    : {Unit | (Math.log10(1000.0)) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_log2()
+    : {Unit | (Math.log2(1024.0)) == 10.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_nan()
+    : {Unit | float_is_nan(Math.nan())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_neg_infinity()
+    : {Unit | Math.neg_infinity() < -1.7976931348623157e308} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_pi()
+    : {Unit | Math.pi() > 3.14159 && Math.pi() < 3.1416} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_pow()
+    : {Unit | (Math.pow(2.0, 10.0)) == 1024.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_round()
+    : {Unit | (Math.round(2.5)) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_sin()
+    : {Unit | (Math.sin(0.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_sinh()
+    : {Unit | (Math.sinh(0.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_tan()
+    : {Unit | (Math.tan(0.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_tanh()
+    : {Unit | (Math.tanh(0.0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_tau()
+    : {Unit | Math.tau() == 2.0 *. Math.pi()} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_math_truncate()
+    : {Unit | (Math.truncate(-2.7)) == -2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_branch()
+    : {Unit | Merkle.size(Merkle.branch(Merkle.leaf(1, int_to_string), Merkle.leaf(2, int_to_string))) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_build()
+    : {Unit | Merkle.build([], int_to_string) == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_contains_hash()
+    : {Unit | Merkle.contains_hash(Option.unwrap(Merkle.build([1, 2, 3, 4], int_to_string)), Crypto.sha256("2"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_diff()
+    : {Unit | Merkle.diff(Option.unwrap(Merkle.build([1, 2, 3, 4], int_to_string)), Option.unwrap(Merkle.build([1, 2, 3, 4], int_to_string))) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_leaf()
+    : {Unit | Merkle.leaves(Merkle.leaf(42, int_to_string)) == [42]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_leaf_hashes()
+    : {Unit | Merkle.leaf_hashes(Option.unwrap(Merkle.build([1, 2, 3, 4], int_to_string))) == List.map([1, 2, 3, 4], fn x -> Crypto.sha256(int_to_string(x)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_leaves()
+    : {Unit | Merkle.leaves(Option.unwrap(Merkle.build([1, 2, 30, 4], int_to_string))) == [1, 2, 30, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_root_hash()
+    : {Unit | String.byte_size(Merkle.root_hash(Merkle.leaf("abc", fn s -> s))) == 64} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_merkle_size()
+    : {Unit | Merkle.size(Option.unwrap(Merkle.build([1, 2, 3, 4], int_to_string))) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_array()
+    : {Unit | Msgpack.encode(Msgpack.array([Msgpack.str("x"), Msgpack.bool(false)])) == [146, 161, 120, 194]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_array_cursor()
+    : {Unit | Msgpack.read_array_header(Bytes.from_list([0, 147]), 1) == Some((3, 2))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_array_width()
+    : {Unit | Bytes.to_list(Msgpack.array_header_bytes(16)) == [220, 0, 16]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_bin_width()
+    : {Unit | Bytes.to_list(Msgpack.bin_header_bytes(256)) == [197, 1, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_binary()
+    : {Unit | Msgpack.encode(Msgpack.bin([0, 255])) == [196, 2, 0, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_binary_cursor()
+    : {Unit | match Msgpack.read_bin(Bytes.from_list([196, 2, 0, 255]), 0) do Some((b, i)) -> i == 4 && Bytes.to_list(b) == [0, 255] | None -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_false()
+    : {Unit | Msgpack.encode(Msgpack.bool(false)) == [194]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_integer_cursor()
+    : {Unit | Msgpack.read_int(Bytes.from_list([0, 208, 223]), 1) == Some((-33, 3))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_integer_width()
+    : {Unit | Bytes.to_list(Msgpack.int_bytes(256)) == [205, 1, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_map()
+    : {Unit | Msgpack.encode(Msgpack.map([(Msgpack.str("n"), Msgpack.int(255))])) == [129, 161, 110, 204, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_negative_fixint()
+    : {Unit | Msgpack.encode(Msgpack.int(-32)) == [224]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_nil()
+    : {Unit | Msgpack.encode(Msgpack.null()) == [192]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_signed_byte()
+    : {Unit | Msgpack.encode(Msgpack.int(-33)) == [208, 223]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_stream()
+    : {Unit | match Msgpack.decode_all([128, 192, 42]) do Ok(xs) -> List.map(xs, Msgpack.encode) == [[128], [192], [42]] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_string_cursor()
+    : {Unit | Msgpack.read_str(Bytes.from_list([0, 161, 65]), 1) == Some(("A", 3))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_string_width()
+    : {Unit | Bytes.to_list(Msgpack.str_bytes("hi")) == [162, 104, 105]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_true()
+    : {Unit | Msgpack.encode(Msgpack.bool(true)) == [195]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_msgpack_truncated()
+    : {Unit | match Msgpack.decode([204]) do Err(_) -> true | Ok(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_f32_to_float_arr()
+    : {Unit | NativeArray.to_list_float(NativeArray.f32_to_float_arr(NativeArray.from_list_f32([0.5, 2.25]))) == [0.5, 2.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_float_to_f32_arr()
+    : {Unit | NativeArray.to_list_f32(NativeArray.float_to_f32_arr(NativeArray.from_list_float([1.5, -0.25]))) == [1.5, -0.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_fold_f32()
+    : {Unit | NativeArray.fold_f32(NativeArray.from_list_f32([0.5, 0.25]), 1.5, fn (acc, x) -> acc +. x) == 2.25} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_fold_float()
+    : {Unit | NativeArray.fold_float(NativeArray.from_list_float([1.5, 2.25]), 0.5, fn (acc, x) -> acc +. x) == 4.25} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_fold_i32()
+    : {Unit | NativeArray.fold_i32(NativeArray.from_list_i32([-1, 2]), 10, fn (acc, x) -> acc - x) == 9} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_fold_int()
+    : {Unit | NativeArray.fold_int(NativeArray.from_list_int([1, 2, 3]), 0, fn (acc, x) -> acc * 10 + x) == 123} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_fold_u8()
+    : {Unit | NativeArray.fold_u8(NativeArray.from_list_u8([1, 2, 3]), 0, fn (acc, x) -> acc * 10 + x) == 123} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_from_list_f32()
+    : {Unit | NativeArray.length_f32(NativeArray.from_list_f32([0.5, 1.5, 2.5])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_from_list_float()
+    : {Unit | NativeArray.length_float(NativeArray.from_list_float([0.5, 1.5])) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_from_list_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.from_list_i32([-5, 2147483647])) == [-5, 2147483647]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_from_list_int()
+    : {Unit | NativeArray.get_int(NativeArray.from_list_int([5, 6, 7]), 0) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_from_list_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.from_list_u8([256, -1, 300])) == [0, 255, 44]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_get_f32()
+    : {Unit | NativeArray.get_f32(NativeArray.from_list_f32([0.5, 0.75]), 1) == 0.75} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_get_float()
+    : {Unit | NativeArray.get_float(NativeArray.from_list_float([9.5, 8.5]), 1) == 8.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_get_i32()
+    : {Unit | NativeArray.get_i32(NativeArray.from_list_i32([9, -8]), 1) == -8} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_get_int()
+    : {Unit | NativeArray.get_int(NativeArray.from_list_int([10, 20, 30]), 2) == 30} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_get_u8()
+    : {Unit | NativeArray.get_u8(NativeArray.from_list_u8([9, 255]), 1) == 255} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_i32_to_f32_arr()
+    : {Unit | NativeArray.to_list_f32(NativeArray.i32_to_f32_arr(NativeArray.from_list_i32([3, -4]))) == [3.0, -4.0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_i32_to_int_arr()
+    : {Unit | NativeArray.to_list_int(NativeArray.i32_to_int_arr(NativeArray.from_list_i32([-7, 8]))) == [-7, 8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_int_to_i32_arr()
+    : {Unit | NativeArray.to_list_i32(NativeArray.int_to_i32_arr(NativeArray.from_list_int([1, -1]))) == [1, -1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_int_to_u8_arr()
+    : {Unit | NativeArray.to_list_u8(NativeArray.int_to_u8_arr(NativeArray.from_list_int([255, 256, -1]))) == [255, 0, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_length_f32()
+    : {Unit | NativeArray.length_f32(NativeArray.make_f32(4, 1.5)) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_length_float()
+    : {Unit | NativeArray.length_float(NativeArray.make_float(4, 1.5)) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_length_i32()
+    : {Unit | NativeArray.length_i32(NativeArray.make_i32(4, 1)) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_length_int()
+    : {Unit | NativeArray.length_int(NativeArray.from_list_int([4, 5, 6])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_length_u8()
+    : {Unit | NativeArray.length_u8(NativeArray.make_u8(4, 1)) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_make_f32()
+    : {Unit | NativeArray.to_list_f32(NativeArray.make_f32(2, 0.25)) == [0.25, 0.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_make_float()
+    : {Unit | NativeArray.to_list_float(NativeArray.make_float(2, 0.5)) == [0.5, 0.5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_make_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.make_i32(2, -3)) == [-3, -3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_make_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.make_int(3, 7)) == [7, 7, 7]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_make_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.make_u8(2, 7)) == [7, 7]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map2_f32()
+    : {Unit | NativeArray.to_list_f32(NativeArray.map2_f32(NativeArray.from_list_f32([1.5, 2.5]), NativeArray.from_list_f32([0.5, 0.5]), fn (a, b) -> a *. b)) == [0.75, 1.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map2_float()
+    : {Unit | NativeArray.to_list_float(NativeArray.map2_float(NativeArray.from_list_float([1.5, 2.5]), NativeArray.from_list_float([0.25, 0.25]), fn (a, b) -> a +. b)) == [1.75, 2.75]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map2_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.map2_i32(NativeArray.from_list_i32([1, 2]), NativeArray.from_list_i32([3, -4]), fn (a, b) -> a * b)) == [3, -8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map2_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.map2_int(NativeArray.from_list_int([1, 2]), NativeArray.from_list_int([10, 20]), fn (a, b) -> a + b)) == [11, 22]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map2_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.map2_u8(NativeArray.from_list_u8([200, 1]), NativeArray.from_list_u8([100, 2]), fn (a, b) -> a + b)) == [44, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map_f32()
+    : {Unit | NativeArray.to_list_f32(NativeArray.map_f32(NativeArray.from_list_f32([1.5, 2.25]), fn x -> x +. 1.0)) == [2.5, 3.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map_float()
+    : {Unit | NativeArray.to_list_float(NativeArray.map_float(NativeArray.from_list_float([1.5, 2.5]), fn x -> x *. 0.5)) == [0.75, 1.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.map_i32(NativeArray.from_list_i32([1, -2]), fn x -> x * 3)) == [3, -6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.map_int(NativeArray.from_list_int([1, 2, 3]), fn x -> x * x)) == [1, 4, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_map_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.map_u8(NativeArray.from_list_u8([100, 200]), fn x -> x * 2)) == [200, 144]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_set_f32()
+    : {Unit | NativeArray.to_list_f32(NativeArray.set_f32(NativeArray.make_f32(2, 0.25), 0, 0.5)) == [0.5, 0.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_set_float()
+    : {Unit | NativeArray.to_list_float(NativeArray.set_float(NativeArray.make_float(2, 0.5), 1, 2.5)) == [0.5, 2.5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_set_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.set_i32(NativeArray.make_i32(2, 0), 0, -9)) == [-9, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_set_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.set_int(NativeArray.from_list_int([1, 2, 3]), 0, 9)) == [9, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_set_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.set_u8(NativeArray.make_u8(2, 0), 1, 511)) == [0, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sort_f32()
+    : {Unit | NativeArray.get_f32(NativeArray.sort_f32(NativeArray.from_list_f32([2.5, -1.5, 0.5])), 0) == -1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sort_float()
+    : {Unit | NativeArray.get_float(NativeArray.sort_float(NativeArray.from_list_float([2.5, -1.5, 0.5])), 0) == -1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sort_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.sort_i32(NativeArray.from_list_i32([3, -1, 2]))) == [-1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sort_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.sort_int(NativeArray.from_list_int([3, 1, 2]))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sort_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.sort_u8(NativeArray.from_list_u8([200, 7, 255, 0]))) == [0, 7, 200, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sum_f32()
+    : {Unit | NativeArray.sum_f32(NativeArray.from_list_f32([0.5, 0.25, 1.5])) == 2.25} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sum_float()
+    : {Unit | NativeArray.sum_float(NativeArray.from_list_float([0.5, 1.5, 2.25])) == 4.25} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sum_i32()
+    : {Unit | NativeArray.sum_i32(NativeArray.from_list_i32([-5, 7, 10])) == 12} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sum_int()
+    : {Unit | NativeArray.sum_int(NativeArray.from_list_int([1, 2, 3, 4])) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_sum_u8()
+    : {Unit | NativeArray.sum_u8(NativeArray.from_list_u8([255, 255])) == 510} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_float_arr()
+    : {Unit | NativeArray.to_list_float(NativeArray.to_float_arr(NativeArray.from_list_int([3, -2]))) == [3.0, -2.0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_list_f32()
+    : {Unit | NativeArray.to_list_f32(NativeArray.from_list_f32([0.5, -0.25])) == [0.5, -0.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_list_float()
+    : {Unit | NativeArray.to_list_float(NativeArray.from_list_float([0.5, -1.5])) == [0.5, -1.5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_list_i32()
+    : {Unit | NativeArray.to_list_i32(NativeArray.from_list_i32([3, -1])) == [3, -1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_list_int()
+    : {Unit | NativeArray.to_list_int(NativeArray.from_list_int([5, 6, 7])) == [5, 6, 7]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_to_list_u8()
+    : {Unit | NativeArray.to_list_u8(NativeArray.from_list_u8([0, 128, 255])) == [0, 128, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_u8_to_f32_arr()
+    : {Unit | NativeArray.to_list_f32(NativeArray.u8_to_f32_arr(NativeArray.from_list_u8([0, 255]))) == [0.0, 255.0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_native_array_u8_to_int_arr()
+    : {Unit | NativeArray.to_list_int(NativeArray.u8_to_int_arr(NativeArray.from_list_u8([255, 7]))) == [255, 7]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_expired()
+    : {Unit | (NodeCert.expired({ node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" }, 2000000000)) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_has_flag()
+    : {Unit | NodeCert.has_flag({ node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" }, "raw_send")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_has_role()
+    : {Unit | NodeCert.has_role({ node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" }, "Chat.Server:offer")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_is_revoked()
+    : {Unit | NodeCert.is_revoked({ node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" }, [{ node: "other", serial: "1000-ab", issued_at: 5 }])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_issued_ms()
+    : {Unit | NodeCert.issued_ms({ node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" }) == Some(1000)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_issuer_uri()
+    : {Unit | NodeCert.issuer_uri("example.org", "0123456789abcdef0123") == "spiffe://example.org/operator/0123456789abcdef"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_key_from_hex()
+    : {Unit | Result.map(NodeCert.key_from_hex(" 0a0b ", 2), Bytes.to_list) == Ok([10, 11])} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_node_name()
+    : {Unit | NodeCert.node_name("spiffe://example.org/pool/web/node/n1") == "n1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_node_uri()
+    : {Unit | NodeCert.node_uri("example.org", "web", "n1") == "spiffe://example.org/pool/web/node/n1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_ordered_serial()
+    : {Unit | NodeCert.ordered_serial(1000, "ab") == "1000-ab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_public_key()
+    : {Unit | Bytes.length(NodeCert.public_key(Bytes.from_list(List.range(0, 64)))) == 32} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_node_cert_revokes()
+    : {Unit | NodeCert.revokes({ node: "spiffe://example.org/pool/web/node/n1", serial: "", issued_at: 5 }, { node: "spiffe://example.org/pool/web/node/n1", roles: ["Chat.Server:offer"], flags: ["raw_send"], not_after: 2000000000, issuer: "spiffe://example.org/operator/00", pubkey: "", serial: "1000-ab" })} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_expect()
+    : {Unit | Option.expect(Some(3), "config must have a port") == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_filter()
+    : {Unit | Option.filter(Some(4), fn x -> x % 2 == 0) == Some(4)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_flat_map()
+    : {Unit | Option.flat_map(Some(10), fn n -> if n > 0 do Some(100 / n) else None end) == Some(10)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_map()
+    : {Unit | Option.map(Some(2), fn x -> x * 10) == Some(20) &&
+        Option.map(None, fn x -> x * 10) == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_or_else()
+    : {Unit | Option.or_else(Some(1), fn -> Some(2)) == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_unwrap()
+    : {Unit | Option.unwrap(Some(42)) == 42} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_option_unwrap_or_else()
+    : {Unit | Option.unwrap_or_else(Some(5), fn -> 0) == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_delete()
+    : {Unit | OrderedMap.keys(OrderedMap.delete(OrderedMap.from_list([(3, "c"), (1, "a"), (2, "b")], compare), 2)) == [1, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_filter()
+    : {Unit | OrderedMap.to_list(OrderedMap.filter(OrderedMap.from_list([(1, "a"), (2, "b"), (3, "c")], compare), fn (k, v) -> k != 2)) == [(1, "a"), (3, "c")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_fold()
+    : {Unit | OrderedMap.fold(OrderedMap.from_list([(2, "b"), (1, "a")], compare), "", fn (acc, k, v) -> acc ++ v) == "ab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_from_list()
+    : {Unit | OrderedMap.to_list(OrderedMap.from_list([(2, "b"), (1, "a"), (2, "z")], compare)) == [(1, "a"), (2, "z")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_get()
+    : {Unit | OrderedMap.get(OrderedMap.from_list([(3, "c"), (1, "a"), (2, "b")], compare), 2) == Some("b")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_get_or()
+    : {Unit | OrderedMap.get_or(OrderedMap.from_list([(1, "a")], compare), 1, "?") == "a"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_is_empty()
+    : {Unit | OrderedMap.is_empty(OrderedMap.delete(OrderedMap.from_list([(1, "a")], compare), 1))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_keys()
+    : {Unit | OrderedMap.keys(OrderedMap.from_list([("b", 2), ("a", 1)], compare)) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_map()
+    : {Unit | OrderedMap.to_list(OrderedMap.map(OrderedMap.from_list([(1, 10), (2, 20)], compare), fn (k, v) -> k + v)) == [(1, 11), (2, 22)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_max_key()
+    : {Unit | OrderedMap.max_key(OrderedMap.from_list([(3, "c"), (1, "a")], compare)) == Some(3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_member()
+    : {Unit | OrderedMap.member(OrderedMap.from_list([("a", 1)], compare), "a")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_min_key()
+    : {Unit | OrderedMap.min_key(OrderedMap.from_list([(3, "c"), (1, "a")], compare)) == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_new()
+    : {Unit | OrderedMap.is_empty(OrderedMap.new(compare))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_put()
+    : {Unit | OrderedMap.to_list(OrderedMap.put(OrderedMap.put(OrderedMap.new(compare), 2, "b"), 1, "a")) == [(1, "a"), (2, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_size()
+    : {Unit | OrderedMap.size(OrderedMap.from_list([(1, "a"), (2, "b"), (1, "c")], compare)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_to_list()
+    : {Unit | OrderedMap.to_list(OrderedMap.from_list([(3, "c"), (1, "a")], compare)) == [(1, "a"), (3, "c")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_ordered_map_values()
+    : {Unit | OrderedMap.values(OrderedMap.from_list([("b", 2), ("a", 1)], compare)) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_alt()
+    : {Unit | match Parser.run_all(Parser.alt(Parser.lit("yes"), Parser.lit("no")), "no") do Ok(x) -> x == "no" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_and_then()
+    : {Unit | match Parser.run_all(Parser.and_then(Parser.lit("a"), Parser.lit("b")), "ab") do Ok(x) -> x == ("a", "b") | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_byte()
+    : {Unit | match Parser.run(Parser.byte(65), "ABC") do Ok(x) -> x == 65 | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_byte_if()
+    : {Unit | match Parser.run(Parser.byte_if("digit", fn b -> b >= 48 && b <= 57), "7") do Ok(x) -> x == 55 | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_commit()
+    : {Unit | Result.map_err(Parser.run(Parser.alt(Parser.commit(Parser.lit("ab")), Parser.lit("x")), "x"), fn e -> Parser.render("x", e)) == Err("1:1: I was expecting `ab`")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_delay()
+    : {Unit | match Parser.run(Parser.delay(fn -> Parser.lit("z")), "z") do Ok(x) -> x == "z" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_eof()
+    : {Unit | match Parser.run(Parser.eof(), "") do Ok(_) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_fence()
+    : {Unit | match Parser.run(Parser.alt(Parser.fence(Parser.then_commit(Parser.lit("a"), Parser.lit("b"))), Parser.map(Parser.lit("ac"), fn s -> (s, ""))), "ac") do Ok(x) -> x == ("ac", "") | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_flat_map()
+    : {Unit | match Parser.run_all(Parser.flat_map(Parser.byte_if("digit", fn b -> b >= 48 && b <= 57), fn d -> Parser.repeat(Parser.lit("x"), d - 48)), "3xxx") do Ok(x) -> x == ["x", "x", "x"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_label()
+    : {Unit | Result.map_err(Parser.run(Parser.label("a number", Parser.lit("0")), "x"), fn e -> Parser.render("x", e)) == Err("1:1: I was expecting a number")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_line_col()
+    : {Unit | Parser.line_col("ab\ncd", 4) == (2, 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_lit()
+    : {Unit | match Parser.run(Parser.lit("ab"), "abc") do Ok(x) -> x == "ab" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_many()
+    : {Unit | match Parser.run_all(Parser.many(Parser.lit("ab")), "ababab") do Ok(x) -> x == ["ab", "ab", "ab"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_many1()
+    : {Unit | match Parser.run_all(Parser.many1(Parser.lit("a")), "aaa") do Ok(x) -> x == ["a", "a", "a"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_optional()
+    : {Unit | match Parser.run_all(Parser.and_then(Parser.optional(Parser.lit("-")), Parser.lit("42")), "-42") do Ok(x) -> x == (Some("-"), "42") | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_pure()
+    : {Unit | match Parser.run(Parser.pure(42), "anything") do Ok(x) -> x == 42 | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_recover()
+    : {Unit | List.map(Result.unwrap_or(Parser.run_all(Parser.many(Parser.recover(Parser.skip_then(Parser.lit("ok"), Parser.lit(";")), Parser.lit(";"))), "ok;BAD;ok;"), Nil), fn r -> Result.map_err(r, fn e -> e.pos)) == [Ok("ok"), Err(3), Ok("ok")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_repeat()
+    : {Unit | match Parser.run_all(Parser.repeat(Parser.lit("ab"), 2), "abab") do Ok(x) -> x == ["ab", "ab"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_run()
+    : {Unit | match Parser.run(Parser.lit("let"), "let x") do Ok(x) -> x == "let" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_run_all()
+    : {Unit | match Parser.run_all(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), "123") do Ok(x) -> x == "123" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_sep_by()
+    : {Unit | match Parser.run_all(Parser.sep_by(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), Parser.lit(",")), "1,22,333") do Ok(x) -> x == ["1", "22", "333"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_sep_by1()
+    : {Unit | match Parser.run_all(Parser.sep_by1(Parser.lit("x"), Parser.lit(",")), "x,x") do Ok(x) -> x == ["x", "x"] | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_skip_first()
+    : {Unit | match Parser.run_all(Parser.skip_first(Parser.lit("#"), Parser.lit("42")), "#42") do Ok(x) -> x == "42" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_skip_then()
+    : {Unit | match Parser.run_all(Parser.skip_then(Parser.lit("42"), Parser.lit(";")), "42;") do Ok(x) -> x == "42" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_take_while()
+    : {Unit | match Parser.run(Parser.take_while(fn b -> b == 32), "   abc") do Ok(x) -> x == "   " | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_take_while1()
+    : {Unit | match Parser.run(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), "123xyz") do Ok(x) -> x == "123" | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_parser_then_commit()
+    : {Unit | Result.map_err(Parser.run(Parser.alt(Parser.then_commit(Parser.lit("a"), Parser.lit("b")), Parser.map(Parser.lit("ac"), fn s -> (s, ""))), "ac"), fn e -> Parser.render("ac", e)) == Err("1:2: I was expecting `b`")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_basename()
+    : {Unit | Path.basename("/usr/local/bin/march") == "march"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_components()
+    : {Unit | Path.components("/usr/local/bin") == ["usr", "local", "bin"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_dirname()
+    : {Unit | Path.dirname("/usr/local/bin/march") == "/usr/local/bin"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_extension()
+    : {Unit | Path.extension("file.txt") == "txt"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_is_absolute()
+    : {Unit | Path.is_absolute("/etc")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_join()
+    : {Unit | Path.join("/usr", "local") == "/usr/local"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_join_all()
+    : {Unit | Path.join_all(["usr", "local", "bin"]) == "usr/local/bin"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_normalize()
+    : {Unit | Path.normalize("/usr/local/../bin") == "/usr/bin"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_strip_extension()
+    : {Unit | Path.strip_extension("file.txt") == "file"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_path_strip_leading_slash()
+    : {Unit | Path.strip_leading_slash("/foo/bar") == "foo/bar"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_pid_value()
+    : {Unit | match GlobalPid.of_value(GlobalPid.to_value(GlobalPid.make("p", 42, 7))) do Ok(p) -> p.node_id == "p" && p.local_pid == 42 && p.creation == 7 | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_pid_wire()
+    : {Unit | match GlobalPid.decode(GlobalPid.encode(GlobalPid.make("p", 42, 7))) do Ok(p) -> p.node_id == "p" && p.local_pid == 42 && p.creation == 7 | Err(_) -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_histogram_series()
+    : {Unit | (Plot.histogram_series([1.0, 2.0, 2.5, 4.0], 3)).ys == [1.0, 2.0, 1.0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_quick_bar()
+    : {Unit | String.ends_with(Plot.quick_bar(["a", "b"], [1.0, 2.0]), "</svg>")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_quick_histogram()
+    : {Unit | String.contains(Plot.quick_histogram([1.0, 2.0, 2.0, 3.0], 2), "<rect")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_quick_line()
+    : {Unit | String.contains(Plot.quick_line([0.0, 1.0], [0.0, 1.0]), "<polyline")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_quick_scatter()
+    : {Unit | String.contains(Plot.quick_scatter([1.0, 2.0], [2.0, 3.0]), "<circle")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_plot_to_svg()
+    : {Unit | String.starts_with(Plot.to_svg(Plot.new()), "<svg")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_connection_count()
+    : {Unit | Presence.connection_count(Presence.new_state(), "room:lobby", "alice") == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_count_presences()
+    : {Unit | Presence.count_presences(Presence.new_state(), "room:lobby") == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_entry_metas()
+    : {Unit | match Presence.entry_metas(Presence.make_entry([])) do [] -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_is_present()
+    : {Unit | (Presence.is_present(Presence.new_state(), "room:lobby", "alice")) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_join_diff_json()
+    : {Unit | Presence.join_diff_json("alice", "{}") == "{\"joins\":{\"alice\":{\"metas\":[{}]}},\"leaves\":{}}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_leave_diff_after()
+    : {Unit | Presence.leave_diff_after(Presence.untrack_state(Presence.track_state(Presence.track_state(Presence.new_state(), "t", "alice", 7, "{}"), "t", "alice", 8, "{}"), "t", "alice", 7), "t", "alice", "{}") == None} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_leave_diff_json()
+    : {Unit | Presence.leave_diff_json("alice", "{}") == "{\"joins\":{},\"leaves\":{\"alice\":{\"metas\":[{}]}}}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_list_state()
+    : {Unit | Map.size(Presence.list_state(Presence.new_state(), "room:lobby")) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_make_entry()
+    : {Unit | match Presence.entry_metas(Presence.make_entry([Presence.make_meta(1, "{}")])) do [PresenceMeta(1, "{}")] -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_meta_data()
+    : {Unit | Presence.meta_data(Presence.make_meta(7, "{\"device\":\"phone\"}")) == "{\"device\":\"phone\"}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_meta_pid()
+    : {Unit | Presence.meta_pid(Presence.make_meta(7, "{}")) == 7} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_presence_untrack_state()
+    : {Unit | Presence.count_presences(Presence.untrack_state(Presence.new_state(), "room:lobby", "alice", 7), "room:lobby") == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_all()
+    : {Unit | Range.all(Range.new(1, 5), fn x -> x > 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_any()
+    : {Unit | Range.any(Range.new(1, 5), fn x -> x == 4)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_contains()
+    : {Unit | Range.contains(Range.new_step(0, 10, 3), 6)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_filter()
+    : {Unit | Range.filter(Range.new(0, 10), fn x -> x % 4 == 0) == [0, 4, 8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_is_empty()
+    : {Unit | Range.is_empty(Range.new(2, 2))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_last()
+    : {Unit | Range.last(Range.new(3, 6)) == Some(5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_map()
+    : {Unit | Range.map(Range.new(1, 4), fn x -> x * x) == [1, 4, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_new_step()
+    : {Unit | Range.to_list(Range.new_step(0, 10, 3)) == [0, 3, 6, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_reduce()
+    : {Unit | Range.reduce(Range.new(1, 5), 1, fn (acc, x) -> acc * x) == 24} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_reverse()
+    : {Unit | Range.to_list(Range.reverse(Range.new(0, 4))) == [3, 2, 1, 0]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_sum()
+    : {Unit | Range.sum(Range.new(1, 101)) == 5050} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_range_to_list()
+    : {Unit | Range.to_list(Range.new(1, 4)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_default_opts()
+    : {Unit | match Regex.default_opts() do { case_insensitive: false, multiline: false } -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_find()
+    : {Unit | Regex.find("\\d+", "price: 42 dollars") == Some("42")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_find_all()
+    : {Unit | Regex.find_all("\\d+", "a1 b22 c333") == ["1", "22", "333"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_find_backtracking()
+    : {Unit | Regex.find_backtracking("a+", "baaab") == Some("aaa")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_find_linear()
+    : {Unit | Regex.find_linear("a+", "baaab") == Some("aaa")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_matches()
+    : {Unit | Regex.matches("\\d+", "hello 42 world")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_matches_backtracking()
+    : {Unit | Regex.matches_backtracking("^a+$", "aaa")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_matches_linear()
+    : {Unit | Regex.matches_linear("[0-9]+", "abc123")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_matches_opts()
+    : {Unit | Regex.matches_opts("HELLO", "hello world", { case_insensitive: true, multiline: false })} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_replace()
+    : {Unit | Regex.replace("\\d+", "NUM", "price 42") == "price NUM"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_replace_all()
+    : {Unit | Regex.replace_all("\\d", "X", "a1b2c3") == "aXbXcX"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_regex_split()
+    : {Unit | Regex.split("\\s+", "hello   world  foo") == ["hello", "world", "foo"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_expect()
+    : {Unit | Result.expect(Ok(3), "must parse") == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_flat_map()
+    : {Unit | Result.flat_map(Ok(4), fn x -> if x > 0 do Ok(x - 1) else Err("neg") end) == Ok(3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_map()
+    : {Unit | Result.map(Ok(2), fn x -> x * 10) == Ok(20)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_map_err()
+    : {Unit | Result.map_err(Err("e"), fn e -> e ++ "!") == Err("e!")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_or_else()
+    : {Unit | Result.or_else(Err("e"), fn _ -> Ok(0)) == Ok(0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_unwrap()
+    : {Unit | Result.unwrap(Ok(3)) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_result_unwrap_err()
+    : {Unit | Result.unwrap_err(Err("bad")) == "bad"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_chunk()
+    : {Unit | Array.length(RRB.chunk(RRB.range(0, 6), 3)) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_concat()
+    : {Unit | RRB.to_list(RRB.concat(RRB.from_list([1,2]), RRB.from_list([3,4]))) == [1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_empty()
+    : {Unit | RRB.length(RRB.empty()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_fold()
+    : {Unit | RRB.fold(RRB.slice(RRB.range(0, 5), 1, 4), 0, fn (acc, x) -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_fold_left()
+    : {Unit | RRB.fold_left(RRB.from_list([1, 2, 3]), 0, fn (acc, x) -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_from_array()
+    : {Unit | RRB.to_list(RRB.from_array(Array.from_list([1, 2, 3]))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_from_list()
+    : {Unit | RRB.get(RRB.from_list([10, 20, 30]), 2) == 30} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_get()
+    : {Unit | RRB.get(RRB.from_list([10, 20, 30]), 1) == 20} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_is_empty()
+    : {Unit | RRB.is_empty(RRB.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_length()
+    : {Unit | RRB.length(RRB.range(0, 40)) == 40} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_map()
+    : {Unit | RRB.to_list(RRB.map(RRB.from_list([1, 2, 3]), fn x -> x * 2)) == [2, 4, 6]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_push()
+    : {Unit | RRB.to_list(RRB.push(RRB.from_list([1, 2]), 3)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_range()
+    : {Unit | RRB.to_list(RRB.range(1, 5)) == [1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_singleton()
+    : {Unit | RRB.to_list(RRB.singleton("x")) == ["x"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_slice()
+    : {Unit | RRB.fold(RRB.slice(RRB.range(0, 5), 1, 4), 0, fn (a, x) -> a + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_sort_by()
+    : {Unit | RRB.to_list(RRB.sort_by(RRB.from_list([3, 1, 2]), fn (a, b) -> a <= b)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_sort_by_key()
+    : {Unit | RRB.to_list(RRB.sort_by_key(RRB.from_list([30, 4, 200]), fn x -> 0 - x)) == [200, 30, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_tabulate()
+    : {Unit | RRB.to_list(RRB.tabulate(4, fn i -> i * i)) == [0, 1, 4, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_to_array()
+    : {Unit | Array.to_list(RRB.to_array(RRB.from_list([1, 2, 3]))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_rrb_to_list()
+    : {Unit | RRB.to_list(RRB.range(3, 6)) == [3, 4, 5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_all()
+    : {Unit | Seq.all(Seq.from_list([1, 2, 3]), fn x -> x > 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_any()
+    : {Unit | Seq.any(Seq.from_list([1, 2, 3]), fn x -> x > 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_batch()
+    : {Unit | Seq.to_list(Seq.batch(Seq.from_list([1, 2, 3, 4, 5]), 2)) == [[1, 2], [3, 4], [5]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_batched()
+    : {Unit | Seq.to_list(Seq.batched(Seq.from_list([1, 2, 3, 4, 5]), 2)) == [[1, 2], [3, 4], [5]]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_concat()
+    : {Unit | Seq.to_list(Seq.concat(Seq.from_list([1, 2]), Seq.from_list([3]))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_count()
+    : {Unit | Seq.count(Seq.from_list([1, 2, 3])) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_cycle()
+    : {Unit | Seq.to_list(Seq.cycle(Seq.from_list([1, 2]), 3)) == [1, 2, 1, 2, 1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_drop()
+    : {Unit | Seq.to_list(Seq.drop(Seq.from_list([1, 2, 3]), 2)) == [3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_empty()
+    : {Unit | Seq.to_list(Seq.empty()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_filter()
+    : {Unit | Seq.to_list(Seq.filter(Seq.from_list([1, 2, 3, 4]), fn x -> x % 2 == 0)) == [2, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_find()
+    : {Unit | Seq.find(Seq.from_list([1, 2, 3, 4]), fn x -> x > 2) == Some(3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_flat_map()
+    : {Unit | Seq.to_list(Seq.flat_map(Seq.from_list([1, 2]), fn x -> Seq.from_list([x, x]))) == [1, 1, 2, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_fold()
+    : {Unit | Seq.fold(Seq.from_list([1, 2, 3]), 0, fn (acc, x) -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_from_list()
+    : {Unit | Seq.to_list(Seq.from_list([1, 2, 3])) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_from_string_lines()
+    : {Unit | Seq.to_list(Seq.from_string_lines("a\nb\n")) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_iterate()
+    : {Unit | Seq.to_list(Seq.iterate(1, fn x -> x * 2, 5)) == [1, 2, 4, 8, 16]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_map()
+    : {Unit | Seq.to_list(Seq.map(Seq.from_list([1, 2, 3]), fn x -> x * 10)) == [10, 20, 30]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_repeat()
+    : {Unit | Seq.to_list(Seq.repeat("hi", 3)) == ["hi", "hi", "hi"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_take()
+    : {Unit | Seq.to_list(Seq.take(Seq.from_list([1, 2, 3]), 2)) == [1, 2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_to_list()
+    : {Unit | Seq.to_list(Seq.map(Seq.from_list([1, 2]), fn x -> x + 1)) == [2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_unfold()
+    : {Unit | Seq.to_list(Seq.unfold(1, fn n -> if n > 4 do None else Some((n, n + 1)) end)) == [1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_unfold_until()
+    : {Unit | Seq.to_list(Seq.unfold_until(0, fn n -> Some((n, n + 1)), 5)) == [0, 1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_seq_zip()
+    : {Unit | Seq.to_list(Seq.zip(Seq.from_list([1, 2, 3]), Seq.from_list(["a", "b"]))) == [(1, "a"), (2, "b")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sessionap_authorize()
+    : {Unit | SessionAP.authorize(None, "Chat", "Client", SessionAP.offer_mode()) == Err("presented no certificate")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sessionap_permission()
+    : {Unit | SessionAP.permission("Chat", "Client", SessionAP.initiate_mode()) == "Chat.Client:initiate"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sessionap_role_label()
+    : {Unit | SessionAP.role_label("Chat", "Client") == "Chat.Client"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sessionap_role_name()
+    : {Unit | SessionAP.role_name([("Client", 1), ("Server", 2)], 2) == "Server"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_contains()
+    : {Unit | Set.contains(Set.from_list(["a", "b"], fn a -> fn b -> a < b), "a", fn a -> fn b -> a < b)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_difference()
+    : {Unit | List.sort_by(Set.to_list(Set.difference(Set.from_list([1, 2, 3], fn a -> fn b -> a < b), Set.from_list([2, 9], fn a -> fn b -> a < b), fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [1, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_empty()
+    : {Unit | Set.size(Set.empty()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_eq()
+    : {Unit | Set.eq(Set.from_list([1, 2], fn a -> fn b -> a < b), Set.from_list([2, 1], fn a -> fn b -> a < b), fn a -> fn b -> a < b)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_fold()
+    : {Unit | Set.fold(Set.from_list([1, 2, 3], fn a -> fn b -> a < b), 0, fn (acc, x) -> acc + x) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_from_list()
+    : {Unit | Set.size(Set.from_list([3, 1, 3, 2, 1], fn a -> fn b -> a < b)) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_insert()
+    : {Unit | Set.size(Set.insert(Set.singleton(1), 2, fn a -> fn b -> a < b)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_intersection()
+    : {Unit | List.sort_by(Set.to_list(Set.intersection(Set.from_list([1, 2, 3], fn a -> fn b -> a < b), Set.from_list([2, 3, 4], fn a -> fn b -> a < b), fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_is_empty()
+    : {Unit | Set.is_empty(Set.empty())} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_is_subset()
+    : {Unit | Set.is_subset(Set.from_list([1, 3], fn a -> fn b -> a < b), Set.from_list([1, 2, 3], fn a -> fn b -> a < b), fn a -> fn b -> a < b)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_remove()
+    : {Unit | Set.to_list(Set.remove(Set.from_list([1, 2], fn a -> fn b -> a < b), 1, fn a -> fn b -> a < b)) == [2]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_singleton()
+    : {Unit | Set.to_list(Set.singleton("a")) == ["a"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_size()
+    : {Unit | Set.size(Set.from_list([1, 2, 2, 3], fn a -> fn b -> a < b)) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_to_list()
+    : {Unit | List.sort_by(Set.to_list(Set.from_list(["b", "a", "b"], fn a -> fn b -> a < b)), fn (x, y) -> x < y) == ["a", "b"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_set_union()
+    : {Unit | List.sort_by(Set.to_list(Set.union(Set.from_list([1, 2], fn a -> fn b -> a < b), Set.from_list([2, 3], fn a -> fn b -> a < b), fn a -> fn b -> a < b)), fn (x, y) -> x < y) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_anon_record()
+    : {Unit | ShellRender.anon_record(["a: 1", "b: 2"]) == "{ a: 1, b: 2 }"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_array()
+    : {Unit | ShellRender.array(Array.from_list([1, 2, 3]), 2, int_to_string) == "Array[1, 2, … 1 more]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_ctor()
+    : {Unit | ShellRender.ctor("Pair", ["1", "\"a\""]) == "Pair(1, \"a\")"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_deque()
+    : {Unit | ShellRender.deque(Deque.from_list([1, 2, 3]), 0, int_to_string) == "Deque[1, 2, 3]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_list()
+    : {Unit | ShellRender.list([1, 2, 3, 4], 2, int_to_string) == "[1, 2, … 2 more]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_map()
+    : {Unit | ShellRender.map(Map.from_list_int([(1, "a"), (2, "b")]), 1, int_to_string, ShellRender.quote) == "Map{1 => \"a\", … 1 more}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_native_array()
+    : {Unit | ShellRender.native_array([1, 2, 3], 2, int_to_string) == "NativeArray[1, 2, … 1 more]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_queue()
+    : {Unit | ShellRender.queue(Queue.from_list([1, 2, 3]), 1, int_to_string) == "Queue[1, … 2 more]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_quote()
+    : {Unit | ShellRender.quote("hi") == "\"hi\""} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_raw()
+    : {Unit | ShellRender.raw("hello", 3) == "hel… 2 more chars"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_record()
+    : {Unit | ShellRender.record("Point", ["x = 1", "y = 2"]) == "Point { x = 1, y = 2 }"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_rrb_vec()
+    : {Unit | ShellRender.rrb_vec(RRB.from_list([1, 2, 3]), 0, int_to_string) == "RRB.Vec[1, 2, 3]"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_set()
+    : {Unit | ShellRender.set(Set.from_list([3, 1, 2], fn a -> fn b -> a < b), 0, int_to_string) == "Set{1, 2, 3}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_show_cap()
+    : {Unit | ShellRender.show_cap() == 16384} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_show_cut()
+    : {Unit | ShellRender.show_cut("short") == "short"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_sorted_set()
+    : {Unit | ShellRender.sorted_set(SortedSet.from_list([3, 1, 2], fn (a, b) -> a - b), 2, int_to_string) == "SortedSet{1, 2, … 1 more}"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_string()
+    : {Unit | ShellRender.string("hello", 0) == "\"hello\""} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_shell_render_tuple()
+    : {Unit | ShellRender.tuple(["1", "true"]) == "(1, true)"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sigil_toml()
+    : {Unit | Option.unwrap_or(Toml.get_int(Sigil.toml("a = 1"), "a"), 0) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sigil_yaml()
+    : {Unit | Yaml.get_str(Sigil.yaml("name: ada"), "name") == Some("ada")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_add_f32x4()
+    : {Unit | Simd.add_f32x4(Simd.make_f32x4(1.0, 2.0, 3.0, 4.0), Simd.splat_f32x4(0.5)) == Simd.make_f32x4(1.5, 2.5, 3.5, 4.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_add_f64x2()
+    : {Unit | Simd.extract_f64x2(Simd.add_f64x2(Simd.splat_f64x2(16777216.0), Simd.splat_f64x2(1.0)), 0) == 16777217.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_add_i32x4()
+    : {Unit | Simd.add_i32x4(Simd.make_i32x4(1, 2, 3, 4), Simd.splat_i32x4(10)) == Simd.make_i32x4(11, 12, 13, 14)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_add_i64x2()
+    : {Unit | Simd.add_i64x2(Simd.make_i64x2(1, 2), Simd.make_i64x2(10, -20)) == Simd.make_i64x2(11, -18)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_all_f32x4()
+    : {Unit | Simd.all_f32x4(Simd.make_f32x4(-1.0, -2.0, -0.5, -3.0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_all_f64x2()
+    : {Unit | (Simd.all_f64x2(Simd.make_f64x2(-1.0, 1.0))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_all_i32x4()
+    : {Unit | (Simd.all_i32x4(Simd.make_i32x4(-1, -1, -1, 1))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_all_i64x2()
+    : {Unit | (Simd.all_i64x2(Simd.make_i64x2(0, -1))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_all_u8x16()
+    : {Unit | Simd.all_u8x16(Simd.splat_u8x16(255))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_and_f32x4()
+    : {Unit | Simd.and_f32x4(Simd.eq_f32x4(Simd.make_f32x4(1.0, 2.0, 3.0, 2.0), Simd.splat_f32x4(2.0)), Simd.splat_f32x4(5.0)) == Simd.make_f32x4(0.0, 5.0, 0.0, 5.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_and_f64x2()
+    : {Unit | Simd.and_f64x2(Simd.eq_f64x2(Simd.make_f64x2(1.0, 2.0), Simd.splat_f64x2(2.0)), Simd.splat_f64x2(9.5)) == Simd.make_f64x2(0.0, 9.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_and_i32x4()
+    : {Unit | Simd.extract_i32x4(Simd.and_i32x4(Simd.splat_i32x4(12), Simd.splat_i32x4(10)), 0) == 8} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_and_i64x2()
+    : {Unit | Simd.and_i64x2(Simd.make_i64x2(12, -1), Simd.splat_i64x2(10)) == Simd.make_i64x2(8, 10)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_and_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.and_u8x16(Simd.splat_u8x16(12), Simd.splat_u8x16(10)), 0) == 8} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_any_f32x4()
+    : {Unit | (Simd.any_f32x4(Simd.make_f32x4(1.0, 2.0, 0.5, 3.0))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_any_f64x2()
+    : {Unit | Simd.any_f64x2(Simd.make_f64x2(-0.0, 1.0))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_any_i32x4()
+    : {Unit | Simd.any_i32x4(Simd.gt_i32x4(Simd.make_i32x4(1, 5, 2, 9), Simd.splat_i32x4(8)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_any_i64x2()
+    : {Unit | Simd.any_i64x2(Simd.make_i64x2(0, -1))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_any_u8x16()
+    : {Unit | (Simd.any_u8x16(Simd.splat_u8x16(127))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_div_f32x4()
+    : {Unit | Simd.extract_f32x4(Simd.div_f32x4(Simd.make_f32x4(1.0, 2.0, 3.0, 5.0), Simd.splat_f32x4(2.0)), 3) == 2.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_div_f64x2()
+    : {Unit | Simd.div_f64x2(Simd.make_f64x2(1.0, 3.0), Simd.splat_f64x2(2.0)) == Simd.make_f64x2(0.5, 1.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_eq_f32x4()
+    : {Unit | Simd.first_set_f32x4(Simd.eq_f32x4(Simd.make_f32x4(1.0, 2.0, 3.0, 2.0), Simd.splat_f32x4(2.0))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_eq_f64x2()
+    : {Unit | Simd.all_f64x2(Simd.eq_f64x2(Simd.make_f64x2(1.0, 2.0), Simd.make_f64x2(1.0, 2.0)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_eq_i32x4()
+    : {Unit | Simd.eq_i32x4(Simd.make_i32x4(1, 2, 3, 4), Simd.make_i32x4(1, 0, 3, 0)) == Simd.make_i32x4(-1, 0, -1, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_eq_i64x2()
+    : {Unit | Simd.eq_i64x2(Simd.make_i64x2(1, 2), Simd.make_i64x2(1, 3)) == Simd.make_i64x2(-1, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_eq_u8x16()
+    : {Unit | (Simd.all_u8x16(Simd.eq_u8x16(Simd.splat_u8x16(7), Simd.make_u8x16(7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8)))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_extract_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.make_f32x4(1.0, 2.0, 3.0, 4.0), 3)) == 4.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_extract_f64x2()
+    : {Unit | (Simd.extract_f64x2(Simd.make_f64x2(1.5, -2.0), 1)) == -2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_extract_i32x4()
+    : {Unit | Simd.extract_i32x4(Simd.make_i32x4(10, 20, 30, 40), 2) == 30} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_extract_i64x2()
+    : {Unit | Simd.extract_i64x2(Simd.make_i64x2(5, -6), 1) == -6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_extract_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.splat_u8x16(200), 15) == 200} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_f32_rounding()
+    : {Unit | Simd.extract_f32x4(Simd.splat_f32x4(16777217.0), 0) == 16777216.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_first_set_f32x4()
+    : {Unit | Simd.first_set_f32x4(Simd.splat_f32x4(1.0)) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_first_set_f64x2()
+    : {Unit | Simd.first_set_f64x2(Simd.splat_f64x2(0.0)) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_first_set_i32x4()
+    : {Unit | Simd.first_set_i32x4(Simd.gt_i32x4(Simd.make_i32x4(1, 5, 2, 9), Simd.splat_i32x4(4))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_first_set_i64x2()
+    : {Unit | Simd.first_set_i64x2(Simd.lt_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(0))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_first_set_u8x16()
+    : {Unit | Simd.first_set_u8x16(Simd.splat_u8x16(0)) == -1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_fma_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.fma_f32x4(Simd.splat_f32x4(2.0), Simd.splat_f32x4(3.0), Simd.splat_f32x4(1.0)), 0)) == 7.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_fma_f64x2()
+    : {Unit | Simd.fma_f64x2(Simd.splat_f64x2(2.0), Simd.make_f64x2(3.0, 0.5), Simd.splat_f64x2(1.0)) == Simd.make_f64x2(7.0, 2.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_gt_f32x4()
+    : {Unit | (Simd.all_f32x4(Simd.gt_f32x4(Simd.make_f32x4(5.0, 6.0, 7.0, 1.0), Simd.splat_f32x4(4.0)))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_gt_f64x2()
+    : {Unit | Simd.first_set_f64x2(Simd.gt_f64x2(Simd.make_f64x2(1.0, 5.0), Simd.splat_f64x2(2.0))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_gt_i32x4()
+    : {Unit | Simd.gt_i32x4(Simd.make_i32x4(1, 5, -2, 9), Simd.splat_i32x4(4)) == Simd.make_i32x4(0, -1, 0, -1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_gt_i64x2()
+    : {Unit | Simd.gt_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(0)) == Simd.make_i64x2(-1, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_gt_u8x16()
+    : {Unit | Simd.first_set_u8x16(Simd.gt_u8x16(Simd.make_u8x16(0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9), Simd.splat_u8x16(100))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmax_f32x4()
+    : {Unit | Simd.hmax_f32x4(Simd.make_f32x4(1.0, 7.5, -2.0, 3.0)) == 7.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmax_f64x2()
+    : {Unit | Simd.hmax_f64x2(Simd.make_f64x2(-1.5, -2.5)) == -1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmax_i32x4()
+    : {Unit | Simd.hmax_i32x4(Simd.make_i32x4(3, -2, 7, 0)) == 7} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmax_i64x2()
+    : {Unit | Simd.hmax_i64x2(Simd.make_i64x2(4, -9)) == 4} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmin_f32x4()
+    : {Unit | (Simd.hmin_f32x4(Simd.make_f32x4(1.0, 7.5, -2.0, 3.0))) == -2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmin_f64x2()
+    : {Unit | Simd.hmin_f64x2(Simd.make_f64x2(-1.5, -2.5)) == -2.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmin_i32x4()
+    : {Unit | Simd.hmin_i32x4(Simd.make_i32x4(3, -2, 7, 0)) == -2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_hmin_i64x2()
+    : {Unit | Simd.hmin_i64x2(Simd.make_i64x2(4, -9)) == -9} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_load_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.load_f32x4(NativeArray.from_list_f32([1.0, 2.0, 3.0, 4.0, 5.0]), 1), 3)) == 5.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_load_f64x2()
+    : {Unit | Simd.load_f64x2(NativeArray.from_list_float([1.0, 2.0, 3.0]), 1) == Simd.make_f64x2(2.0, 3.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_load_i32x4()
+    : {Unit | Simd.load_i32x4(NativeArray.from_list_i32([1, 2, 3, 4, 5]), 1) == Simd.make_i32x4(2, 3, 4, 5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_load_i64x2()
+    : {Unit | Simd.load_i64x2(NativeArray.from_list_int([5, 6, 7]), 1) == Simd.make_i64x2(6, 7)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_load_u8x16_offset()
+    : {Unit | Simd.extract_u8x16(Simd.load_u8x16(Bytes.to_u8_arr(Bytes.from_string("0123456789abcdef!")), 1), 15) == 33} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_lt_f32x4()
+    : {Unit | Simd.first_set_f32x4(Simd.lt_f32x4(Simd.make_f32x4(4.0, 3.0, 1.0, 0.0), Simd.splat_f32x4(2.0))) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_lt_f64x2()
+    : {Unit | Simd.first_set_f64x2(Simd.lt_f64x2(Simd.make_f64x2(3.0, 1.0), Simd.splat_f64x2(2.0))) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_lt_i32x4()
+    : {Unit | Simd.lt_i32x4(Simd.make_i32x4(1, 5, -2, 9), Simd.splat_i32x4(4)) == Simd.make_i32x4(-1, 0, -1, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_lt_i64x2()
+    : {Unit | Simd.lt_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(0)) == Simd.make_i64x2(0, -1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_lt_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.lt_u8x16(Simd.splat_u8x16(1), Simd.splat_u8x16(200)), 0) == 255} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_make_f32x4()
+    : {Unit | Simd.extract_f32x4(Simd.make_f32x4(1.0, 2.5, -3.0, 0.25), 1) == 2.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_make_f64x2()
+    : {Unit | Simd.extract_f64x2(Simd.make_f64x2(0.1, 2.0), 0) == 0.1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_make_i32x4()
+    : {Unit | Simd.extract_i32x4(Simd.make_i32x4(1, -2, 3, 2147483647), 1) == -2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_make_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.make_u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), 15) == 15} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_max_f32x4()
+    : {Unit | Simd.max_f32x4(Simd.make_f32x4(1.0, 5.0, 2.0, 9.0), Simd.splat_f32x4(3.0)) == Simd.make_f32x4(3.0, 5.0, 3.0, 9.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_max_f64x2()
+    : {Unit | Simd.max_f64x2(Simd.make_f64x2(1.0, 5.0), Simd.splat_f64x2(2.0)) == Simd.make_f64x2(2.0, 5.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_max_i32x4()
+    : {Unit | Simd.max_i32x4(Simd.make_i32x4(1, 5, -2, 9), Simd.splat_i32x4(3)) == Simd.make_i32x4(3, 5, 3, 9)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_max_i64x2()
+    : {Unit | Simd.max_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(1)) == Simd.make_i64x2(4, 1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_min_f32x4()
+    : {Unit | Simd.min_f32x4(Simd.make_f32x4(1.0, 5.0, 2.0, 9.0), Simd.splat_f32x4(3.0)) == Simd.make_f32x4(1.0, 3.0, 2.0, 3.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_min_f64x2()
+    : {Unit | Simd.min_f64x2(Simd.make_f64x2(1.0, 5.0), Simd.splat_f64x2(2.0)) == Simd.make_f64x2(1.0, 2.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_min_i32x4()
+    : {Unit | Simd.min_i32x4(Simd.make_i32x4(1, 5, -2, 9), Simd.splat_i32x4(3)) == Simd.make_i32x4(1, 3, -2, 3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_min_i64x2()
+    : {Unit | Simd.min_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(1)) == Simd.make_i64x2(1, -9)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_mul_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.mul_f32x4(Simd.splat_f32x4(1.5), Simd.splat_f32x4(4.0)), 0)) == 6.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_mul_f64x2()
+    : {Unit | Simd.mul_f64x2(Simd.make_f64x2(1.5, 2.0), Simd.splat_f64x2(4.0)) == Simd.make_f64x2(6.0, 8.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_mul_i32x4()
+    : {Unit | Simd.mul_i32x4(Simd.make_i32x4(1, -2, 3, 4), Simd.splat_i32x4(3)) == Simd.make_i32x4(3, -6, 9, 12)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_mul_i64x2()
+    : {Unit | Simd.mul_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(3)) == Simd.make_i64x2(12, -27)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_not_f32x4()
+    : {Unit | Simd.all_f32x4(Simd.not_f32x4(Simd.splat_f32x4(0.0)))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_not_f64x2()
+    : {Unit | (Simd.any_f64x2(Simd.not_f64x2(Simd.eq_f64x2(Simd.splat_f64x2(1.0), Simd.splat_f64x2(1.0))))) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_not_i32x4()
+    : {Unit | Simd.not_i32x4(Simd.make_i32x4(0, -1, 5, -6)) == Simd.make_i32x4(-1, 0, -6, 5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_not_i64x2()
+    : {Unit | Simd.not_i64x2(Simd.make_i64x2(0, 5)) == Simd.make_i64x2(-1, -6)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_not_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.not_u8x16(Simd.splat_u8x16(15)), 0) == 240} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_or_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.or_f32x4(Simd.splat_f32x4(2.0), Simd.splat_f32x4(-0.0)), 0)) == -2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_or_f64x2()
+    : {Unit | Simd.extract_f64x2(Simd.or_f64x2(Simd.splat_f64x2(1.5), Simd.splat_f64x2(-0.0)), 0) == -1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_or_i32x4()
+    : {Unit | Simd.extract_i32x4(Simd.or_i32x4(Simd.splat_i32x4(12), Simd.splat_i32x4(10)), 0) == 14} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_or_i64x2()
+    : {Unit | Simd.or_i64x2(Simd.make_i64x2(12, 0), Simd.splat_i64x2(10)) == Simd.make_i64x2(14, 10)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_or_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.or_u8x16(Simd.splat_u8x16(12), Simd.splat_u8x16(10)), 0) == 14} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_replace_f32x4()
+    : {Unit | Simd.replace_f32x4(Simd.splat_f32x4(0.0), 3, 2.5) == Simd.make_f32x4(0.0, 0.0, 0.0, 2.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_replace_f64x2()
+    : {Unit | Simd.extract_f64x2(Simd.replace_f64x2(Simd.splat_f64x2(0.0), 1, 2.5), 1) == 2.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_replace_i32x4()
+    : {Unit | Simd.replace_i32x4(Simd.splat_i32x4(0), 2, 7) == Simd.make_i32x4(0, 0, 7, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_replace_i64x2()
+    : {Unit | Simd.replace_i64x2(Simd.splat_i64x2(0), 1, 42) == Simd.make_i64x2(0, 42)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_replace_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.replace_u8x16(Simd.splat_u8x16(0), 15, 257), 15) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_select_f32x4()
+    : {Unit | Simd.select_f32x4(Simd.gt_f32x4(Simd.make_f32x4(1.0, 5.0, 2.0, 9.0), Simd.splat_f32x4(4.0)), Simd.splat_f32x4(4.0), Simd.make_f32x4(1.0, 5.0, 2.0, 9.0)) == Simd.make_f32x4(1.0, 4.0, 2.0, 4.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_select_f64x2()
+    : {Unit | Simd.select_f64x2(Simd.lt_f64x2(Simd.make_f64x2(1.0, 5.0), Simd.splat_f64x2(2.0)), Simd.splat_f64x2(0.0), Simd.make_f64x2(1.0, 5.0)) == Simd.make_f64x2(0.0, 5.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_select_i32x4()
+    : {Unit | Simd.select_i32x4(Simd.lt_i32x4(Simd.make_i32x4(1, 5, 2, 9), Simd.splat_i32x4(4)), Simd.splat_i32x4(0), Simd.make_i32x4(1, 5, 2, 9)) == Simd.make_i32x4(0, 5, 0, 9)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_select_i64x2()
+    : {Unit | Simd.select_i64x2(Simd.make_i64x2(-1, 0), Simd.splat_i64x2(1), Simd.splat_i64x2(2)) == Simd.make_i64x2(1, 2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_select_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.select_u8x16(Simd.splat_u8x16(128), Simd.splat_u8x16(1), Simd.splat_u8x16(2)), 0) == 1} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_shl_i32x4()
+    : {Unit | Simd.shl_i32x4(Simd.make_i32x4(1, 3, -1, 0), 4) == Simd.make_i32x4(16, 48, -16, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_shl_i64x2()
+    : {Unit | Simd.shl_i64x2(Simd.make_i64x2(3, -1), 4) == Simd.make_i64x2(48, -16)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_shr_i32x4()
+    : {Unit | Simd.shr_i32x4(Simd.make_i32x4(16, -8, -1, 7), 1) == Simd.make_i32x4(8, -4, -1, 3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_shr_i64x2()
+    : {Unit | Simd.shr_i64x2(Simd.make_i64x2(-16, 16), 2) == Simd.make_i64x2(-4, 4)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_splat_f32x4()
+    : {Unit | Simd.splat_f32x4(1.5) == Simd.make_f32x4(1.5, 1.5, 1.5, 1.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_splat_f64x2()
+    : {Unit | Simd.splat_f64x2(2.5) == Simd.make_f64x2(2.5, 2.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_splat_i32x4()
+    : {Unit | Simd.splat_i32x4(7) == Simd.make_i32x4(7, 7, 7, 7)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_splat_i64x2()
+    : {Unit | Simd.splat_i64x2(-3) == Simd.make_i64x2(-3, -3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_splat_u8x16()
+    : {Unit | Simd.splat_u8x16(300) == Simd.make_u8x16(44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sqrt_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.sqrt_f32x4(Simd.make_f32x4(9.0, 2.0, 4.0, 1.0)), 0)) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sqrt_f64x2()
+    : {Unit | (Simd.extract_f64x2(Simd.sqrt_f64x2(Simd.make_f64x2(16.0, 2.0)), 0)) == 4.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_store_f32x4()
+    : {Unit | NativeArray.to_list_f32(Simd.store_f32x4(NativeArray.make_f32(5, 0.5), 1, Simd.splat_f32x4(1.5))) == [0.5, 1.5, 1.5, 1.5, 1.5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_store_f64x2()
+    : {Unit | NativeArray.to_list_float(Simd.store_f64x2(NativeArray.make_float(3, 0.5), 1, Simd.make_f64x2(1.5, 2.5))) == [0.5, 1.5, 2.5]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_store_i32x4()
+    : {Unit | NativeArray.to_list_i32(Simd.store_i32x4(NativeArray.make_i32(6, 0), 2, Simd.make_i32x4(1, 2, 3, 4))) == [0, 0, 1, 2, 3, 4]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_store_i64x2()
+    : {Unit | NativeArray.to_list_int(Simd.store_i64x2(NativeArray.make_int(3, 0), 1, Simd.make_i64x2(8, 9))) == [0, 8, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_store_u8x16()
+    : {Unit | List.take(NativeArray.to_list_u8(Simd.store_u8x16(NativeArray.make_u8(18, 0), 2, Simd.splat_u8x16(255))), 4) == [0, 0, 255, 255]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sub_f32x4()
+    : {Unit | Simd.extract_f32x4(Simd.sub_f32x4(Simd.splat_f32x4(1.0), Simd.splat_f32x4(0.25)), 0) == 0.75} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sub_f64x2()
+    : {Unit | Simd.sub_f64x2(Simd.make_f64x2(1.5, 2.0), Simd.splat_f64x2(4.0)) == Simd.make_f64x2(-2.5, -2.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sub_i32x4()
+    : {Unit | Simd.sub_i32x4(Simd.make_i32x4(10, 0, -5, 3), Simd.splat_i32x4(3)) == Simd.make_i32x4(7, -3, -8, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sub_i64x2()
+    : {Unit | Simd.sub_i64x2(Simd.make_i64x2(4, -9), Simd.splat_i64x2(3)) == Simd.make_i64x2(1, -12)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sum_f32x4()
+    : {Unit | Simd.sum_f32x4(Simd.make_f32x4(1.5, 2.0, 3.0, 4.0)) == 10.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sum_f64x2()
+    : {Unit | Simd.sum_f64x2(Simd.make_f64x2(1.5, 2.25)) == 3.75} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sum_i32x4()
+    : {Unit | Simd.sum_i32x4(Simd.make_i32x4(1, 2, 3, 4)) == 10} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_sum_i64x2()
+    : {Unit | Simd.sum_i64x2(Simd.make_i64x2(100, -30)) == 70} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_xor_f32x4()
+    : {Unit | (Simd.extract_f32x4(Simd.xor_f32x4(Simd.splat_f32x4(-2.0), Simd.splat_f32x4(-0.0)), 0)) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_xor_f64x2()
+    : {Unit | (Simd.extract_f64x2(Simd.xor_f64x2(Simd.splat_f64x2(1.0), Simd.splat_f64x2(1.0)), 0)) == 0.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_xor_i32x4()
+    : {Unit | Simd.extract_i32x4(Simd.xor_i32x4(Simd.splat_i32x4(12), Simd.splat_i32x4(10)), 0) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_xor_i64x2()
+    : {Unit | Simd.xor_i64x2(Simd.make_i64x2(12, 10), Simd.splat_i64x2(10)) == Simd.make_i64x2(6, 0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_simd_xor_u8x16()
+    : {Unit | Simd.extract_u8x16(Simd.xor_u8x16(Simd.splat_u8x16(12), Simd.splat_u8x16(10)), 0) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_missing()
+    : {Unit | ChannelSocket.has_route([], "rooms:1") == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_path()
+    : {Unit | ChannelSocket.config_path(ChannelSocket.make_config("/room", [], 0)) == "/room"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_register()
+    : {Unit | ChannelSocket.lookup_channel(ChannelSocket.register_channel(ChannelSocket.empty_channels(), "x", 42), "x") == Some(42)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_remove()
+    : {Unit | ChannelSocket.all_channels(ChannelSocket.deregister_channel(ChannelSocket.register_channel(ChannelSocket.empty_channels(), "x", 42), "x")) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_replace()
+    : {Unit | ChannelSocket.all_channels(ChannelSocket.register_channel(ChannelSocket.register_channel(ChannelSocket.empty_channels(), "x", 42), "x", 43)) == [("x", 43)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_routes()
+    : {Unit | List.length(ChannelSocket.config_routes(ChannelSocket.make_config("/", [], 0))) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_socket_shards()
+    : {Unit | ChannelSocket.config_shards(ChannelSocket.make_config_with_shards("/", [], 0, [9, 3])) == [9, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_append_list()
+    : {Unit | Sort.append_list([1, 2], [3]) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_heapsort_by()
+    : {Unit | Sort.heapsort_by([5, 2, 8, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 2, 5, 8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_insertion_sort_by()
+    : {Unit | Sort.insertion_sort_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_introsort_by()
+    : {Unit | Sort.introsort_by([20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], fn a -> fn b -> a <= b) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_mergesort_by()
+    : {Unit | Sort.mergesort_by([5, 2, 8, 1], fn a -> fn b -> a <= b) == [1, 2, 5, 8]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_reverse_list()
+    : {Unit | Sort.reverse_list([1, 2, 3]) == [3, 2, 1]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_sort()
+    : {Unit | Sort.sort([3, 1, 4, 1, 5, 9, 2, 6], fn a -> fn b -> a < b) == [1, 1, 2, 3, 4, 5, 6, 9]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_sort_small_by()
+    : {Unit | Sort.sort_small_by([3, 1, 2], fn a -> fn b -> a <= b) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sort_timsort_by()
+    : {Unit | Sort.timsort_by([5, 4, 3, 2, 1, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], fn a -> fn b -> a <= b) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_add()
+    : {Unit | SortedSet.to_list(SortedSet.add(SortedSet.from_list([3, 1], compare), 2)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_difference()
+    : {Unit | SortedSet.to_list(SortedSet.difference(SortedSet.from_list([1, 2, 3], compare), SortedSet.from_list([2, 9], compare))) == [1, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_fold()
+    : {Unit | SortedSet.fold(SortedSet.from_list([3, 1, 2], compare), 0, fn (acc, x) -> acc * 10 + x) == 123} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_from_list()
+    : {Unit | SortedSet.to_list(SortedSet.from_list([3, 1, 2, 3, 1], compare)) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_intersect()
+    : {Unit | SortedSet.to_list(SortedSet.intersect(SortedSet.from_list([1, 2, 3], compare), SortedSet.from_list([2, 3, 4], compare))) == [2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_is_empty()
+    : {Unit | SortedSet.is_empty(SortedSet.remove(SortedSet.from_list([1], compare), 1))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_max()
+    : {Unit | SortedSet.max(SortedSet.from_list([3, 1, 2], compare)) == Some(3)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_member()
+    : {Unit | SortedSet.member(SortedSet.from_list(["a", "b"], compare), "b")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_min()
+    : {Unit | SortedSet.min(SortedSet.from_list([3, 1, 2], compare)) == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_new()
+    : {Unit | SortedSet.is_empty(SortedSet.new(compare))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_remove()
+    : {Unit | SortedSet.to_list(SortedSet.remove(SortedSet.from_list([1, 2, 3], compare), 2)) == [1, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_size()
+    : {Unit | SortedSet.size(SortedSet.from_list([5, 5, 6], compare)) == 2} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_subset()
+    : {Unit | SortedSet.subset(SortedSet.from_list([1, 3], compare), SortedSet.from_list([1, 2, 3], compare))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_to_list()
+    : {Unit | SortedSet.to_list(SortedSet.from_list(["pear", "apple", "fig"], compare)) == ["apple", "fig", "pear"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_sorted_set_union()
+    : {Unit | SortedSet.to_list(SortedSet.union(SortedSet.from_list([1, 3], compare), SortedSet.from_list([2, 3], compare))) == [1, 2, 3]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_correlation()
+    : {Unit | (Stats.correlation([1.0, 2.0, 3.0], [6.0, 4.0, 2.0])) == -1.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_count()
+    : {Unit | Stats.count([1.0, 2.0, 2.0]) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_covariance()
+    : {Unit | (Stats.covariance([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_five_number_summary()
+    : {Unit | (Stats.five_number_summary([5.0, 1.0, 4.0, 2.0, 3.0], Stats.Linear)) == (1.0, 2.0, 3.0, 4.0, 5.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_iqr()
+    : {Unit | (Stats.iqr([1.0, 2.0, 3.0, 4.0, 5.0], Stats.Linear)) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_iqr_default()
+    : {Unit | (Stats.iqr_default([1.0, 2.0, 3.0, 4.0, 5.0])) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_linear_regression()
+    : {Unit | (Stats.linear_regression([0.0, 1.0, 2.0], [1.0, 3.0, 5.0])) == (2.0, 1.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_max_safe()
+    : {Unit | (Stats.max_safe([2.0, -1.0])) == Ok(2.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_max_val()
+    : {Unit | (Stats.max_val([3.0, -1.5, 2.0])) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_mean()
+    : {Unit | Stats.mean([1.0, 2.0, 4.5]) == 2.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_mean_safe()
+    : {Unit | Stats.mean_safe([1.0, 2.0]) == Ok(1.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_median()
+    : {Unit | (Stats.median([3.0, 1.0, 2.0])) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_min_safe()
+    : {Unit | (Stats.min_safe([2.0, -1.0])) == Ok(-1.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_min_val()
+    : {Unit | Stats.min_val([3.0, -1.5, 2.0]) == -1.5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_mode()
+    : {Unit | (Stats.mode([3.0, 1.0, 3.0, 2.0])) == 3.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_percentile()
+    : {Unit | (Stats.percentile([1.0, 2.0, 3.0, 4.0, 5.0], 25.0)) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_quantile()
+    : {Unit | (Stats.quantile([1.0, 2.0, 3.0, 4.0], 0.5, Stats.InvertedCdf)) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_quantile_default()
+    : {Unit | (Stats.quantile_default([1.0, 2.0, 3.0, 4.0, 5.0], 0.75)) == 4.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_quantiles()
+    : {Unit | Stats.quantiles([4.0, 1.0, 3.0, 2.0], [0.25, 0.5, 0.75], Stats.Linear) == [1.75, 2.5, 3.25]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_std_dev()
+    : {Unit | (Stats.std_dev([1.0, 3.0, 5.0])) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_std_dev_pop()
+    : {Unit | (Stats.std_dev_pop([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])) == 2.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_std_dev_safe()
+    : {Unit | (Stats.std_dev_safe([1.0, 3.0, 5.0])) == Ok(2.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_sum()
+    : {Unit | (Stats.sum([1.5, 2.5, 4.0])) == 8.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_variance()
+    : {Unit | (Stats.variance([1.0, 3.0, 5.0])) == 4.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_variance_pop()
+    : {Unit | (Stats.variance_pop([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])) == 4.0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_stats_variance_safe()
+    : {Unit | (Stats.variance_safe([1.0, 3.0, 5.0])) == Ok(4.0)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_codepoint_count()
+    : {Unit | String.codepoint_count("hello") == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_contains()
+    : {Unit | String.contains("hello world", "world")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_ends_with()
+    : {Unit | String.ends_with("hello", "lo")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_fold_split()
+    : {Unit | String.fold_split("a,bb,ccc", ",", 0, fn (n, f) -> n + String.byte_size(f)) == 6} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_fold_split_ranges()
+    : {Unit | String.fold_split_ranges("a,bb,ccc", ",", [], fn (acc, st, len) -> Cons((st, len), acc)) == [(5, 3), (2, 2), (0, 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_from_codepoint()
+    : {Unit | String.from_codepoint(65) == Some("A")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_from_float()
+    : {Unit | String.from_float(3.14) == "3.14"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_from_int()
+    : {Unit | String.from_int(42) == "42"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_grapheme_count()
+    : {Unit | String.grapheme_count("héllo") == 5} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_index_of()
+    : {Unit | String.index_of("hello", "ll") == Some(2)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_index_of_from()
+    : {Unit | String.index_of_from("a,b,c", ",", 0) == Some(1)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_join()
+    : {Unit | String.join(["a", "b", "c"], "-") == "a-b-c"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_last_index_of()
+    : {Unit | String.last_index_of("hello.world.txt", ".") == Some(11)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_pad_left()
+    : {Unit | String.pad_left("hi", 5, "0") == "000hi"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_pad_right()
+    : {Unit | String.pad_right("hi", 5, ".") == "hi..."} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_repeat()
+    : {Unit | String.repeat("ab", 3) == "ababab"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_replace()
+    : {Unit | String.replace("aabbaa", "a", "x") == "xabbaa"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_replace_all()
+    : {Unit | String.replace_all("aabbaa", "a", "x") == "xxbbxx"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_reverse()
+    : {Unit | String.reverse("hello") == "olleh"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_slice()
+    : {Unit | String.slice("hello world", 0, 5) == "hello"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_slice_bytes()
+    : {Unit | String.slice_bytes("hello world", 6, 5) == "world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_split()
+    : {Unit | String.split("a,b,c", ",") == ["a", "b", "c"]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_split_first()
+    : {Unit | String.split_first("a:b:c", ":") == Some(("a", "b:c"))} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_starts_with()
+    : {Unit | String.starts_with("hello", "he")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_to_codepoints()
+    : {Unit | String.to_codepoints("A") == [65]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_to_float()
+    : {Unit | String.to_float("3.14") == Ok(3.14)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_to_int()
+    : {Unit | String.to_int("42") == Ok(42)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_to_lowercase()
+    : {Unit | String.to_lowercase("HELLO WORLD") == "hello world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_to_uppercase()
+    : {Unit | String.to_uppercase("Hello World") == "HELLO WORLD"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_trim()
+    : {Unit | String.trim("  hello  ") == "hello"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_trim_end()
+    : {Unit | String.trim_end("  hello  ") == "  hello"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_string_trim_start()
+    : {Unit | String.trim_start("  hello  ") == "hello  "} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get()
+    : {Unit | match Toml.get(Toml.parse_exn("port = 8080"), "port") do Some(TInt(8080)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_array()
+    : {Unit | match Toml.get_array(Toml.parse_exn("tags = [\"a\", \"b\"]"), "tags") do Some([TStr("a"), TStr("b")]) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_bool()
+    : {Unit | Toml.get_bool(Toml.parse_exn("debug = true"), "debug") == Some(true)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_float()
+    : {Unit | Toml.get_float(Toml.parse_exn("ratio = 0.5"), "ratio") == Some(0.5)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_in()
+    : {Unit | match Toml.get_in(Toml.parse_exn("[server]\nhost = \"localhost\"\nport = 8080"), ["server", "host"]) do Some(TStr("localhost")) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_int()
+    : {Unit | Toml.get_int(Toml.parse_exn("port = 8080"), "port") == Some(8080)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_str()
+    : {Unit | Toml.get_str(Toml.parse_exn("name = \"app\""), "name") == Some("app")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_get_table()
+    : {Unit | match Toml.get_table(Toml.parse_exn("[db]\nurl = \"pg\""), "db") do Some(TTable([("url", TStr("pg"))])) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_parse()
+    : {Unit | match Toml.parse("port = 8080") do Ok(TTable([("port", TInt(8080))])) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_toml_to_string()
+    : {Unit | Toml.to_string(Toml.parse_exn("port = 8080")) == "{ port = 8080 }"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_tuple_apply()
+    : {Unit | Tuple.apply((3, 4), fn p -> Tuple.first(p) * Tuple.second(p)) == 12} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_tuple_both()
+    : {Unit | Tuple.both((1, "a"), fn x -> x > 0, fn s -> s == "a")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_tuple_map_first()
+    : {Unit | Tuple.map_first((1, "a"), fn x -> x + 1) == (2, "a")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_tuple_map_second()
+    : {Unit | Tuple.map_second((1, "a"), fn s -> s ++ "!") == (1, "a!")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_decode()
+    : {Unit | Uri.decode("hello%20world") == "hello world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_decode_query()
+    : {Unit | Uri.decode_query("q=hello+world&page=2") == [("q", "hello world"), ("page", "2")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_encode()
+    : {Unit | Uri.encode("hello world") == "hello%20world"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_encode_query()
+    : {Unit | Uri.encode_query([("q", "hello world"), ("page", "2")]) == "q=hello%20world&page=2"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_fragment()
+    : {Unit | Uri.fragment(Uri.parse("/doc?x=1#section-1")) == "section-1"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_host()
+    : {Unit | Uri.host(Uri.parse("https://example.com:8080/a")) == "example.com"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_merge()
+    : {Unit | Uri.to_string(Uri.merge(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d"))) == "https://example.com/a/d"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_merge_strict()
+    : {Unit | match Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d")) do Ok(URI("https", "example.com", None, "/a/d", "", "")) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_path()
+    : {Unit | Uri.path(Uri.parse("https://example.com/api/users?x=1")) == "/api/users"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_port()
+    : {Unit | Uri.port(Uri.parse("http://localhost:4000/")) == Some(4000)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_query()
+    : {Unit | Uri.query(Uri.parse("/search?q=a%20b&page=2#top")) == "q=a%20b&page=2"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_scheme()
+    : {Unit | Uri.scheme(Uri.parse("https://example.com/a")) == "https"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_uri_to_string()
+    : {Unit | Uri.to_string(URI("https", "example.com", None, "/path", "q=1", "top")) == "https://example.com/path?q=1#top"} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_advance()
+    : {Unit | VectorClock.entries(VectorClock.advance(VectorClock.new(), "a", 5)) == [("a", 5)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_concurrent()
+    : {Unit | (VectorClock.concurrent(VectorClock.new(), VectorClock.new())) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_entries()
+    : {Unit | VectorClock.entries(VectorClock.increment(VectorClock.new(), "a")) == [("a", 1)]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_get()
+    : {Unit | VectorClock.get(VectorClock.new(), "node-a") == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_happens_before()
+    : {Unit | (VectorClock.happens_before(VectorClock.new(), VectorClock.new())) == false} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_merge()
+    : {Unit | VectorClock.sum(VectorClock.merge(VectorClock.advance(VectorClock.new(), "a", 3), VectorClock.advance(VectorClock.new(), "b", 4))) == 7} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_new()
+    : {Unit | VectorClock.entries(VectorClock.new()) == []} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_vector_clock_sum()
+    : {Unit | VectorClock.sum(VectorClock.new()) == 0} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_attr()
+    : {Unit | Xml.attr(Xml.root(Xml.parse_exn("<a href=\"/x\" id='1'/>")), "id") == Some("1")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_children()
+    : {Unit | List.length(Xml.children(Xml.root(Xml.parse_exn("<p>a<b/><!--c--></p>")))) == 3} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_elements()
+    : {Unit | List.map(Xml.elements(Xml.root(Xml.parse_exn("<p>a<b/><!--c--><i/></p>"))), Xml.tag) == [Some("b"), Some("i")]} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_tag()
+    : {Unit | Xml.tag(Xml.root(Xml.parse_exn("<p>x</p>"))) == Some("p")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_text()
+    : {Unit | Xml.text(Xml.root(Xml.parse_exn("<p>a<b>skip</b>c</p>"))) == Some("ac")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_xml_text_node()
+    : {Unit | Xml.text(Xml.text_node("1 < 2")) == Some("1 < 2")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get()
+    : {Unit | match Yaml.get(Yaml.parse_exn("a: 1\na: 2"), "a") do Some(YInt(1)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get_bool()
+    : {Unit | Yaml.get_bool(Yaml.parse_exn("tls: yes"), "tls") == Some(true)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get_in()
+    : {Unit | match Yaml.get_in(Yaml.parse_exn("server:\n  host: example.com\n  port: 8080"), ["server", "port"]) do Some(YInt(8080)) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get_int()
+    : {Unit | Yaml.get_int(Yaml.parse_exn("name: alice\nage: 30"), "age") == Some(30)} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get_seq()
+    : {Unit | match Yaml.get_seq(Yaml.parse_exn("- 1\n- 2")) do Some([YInt(1), YInt(2)]) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_get_str()
+    : {Unit | Yaml.get_str(Yaml.parse_exn("name: alice\nage: 30"), "name") == Some("alice")} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_parse()
+    : {Unit | match Yaml.parse("name: alice\nage: 30") do Ok(YMap([("name", YStr("alice")), ("age", YInt(30))])) -> true | _ -> false end} do () end
+
+  @[lemma]
+  @[by_reduction]
+  fn law_yaml_to_string()
+    : {Unit | Yaml.to_string(Yaml.parse_exn("name: alice\nage: 30")) == "name: alice\nage: 30"} do () end
+
+end

@@ -26,11 +26,11 @@ let prog body = "mod U do\n" ^ needs ^ body ^ "end\n"
 
 (* The stdlib lemma rows of a check: (verdict, lemma) for each postcondition
    row in stdlib/list.march. *)
-let stdlib_lemma_rows out =
+let stdlib_lemma_rows ?(file = "list.march") out =
   List.filter_map
     (fun l ->
       match String.split_on_char '\t' l with
-      | v :: "stdlib" :: loc :: rest when contains loc "list.march" -> (
+      | v :: "stdlib" :: loc :: rest when contains loc file -> (
         match v, rest with
         | "skip", _ :: "postcondition" :: c :: _ -> Some ("skip", c)
         | _, "postcondition" :: c :: _ -> Some (v, c)
@@ -101,7 +101,30 @@ let float_needs =
 let fprog body = "mod U do\n" ^ float_needs ^ body ^ "end\n"
 
 let float_laws_tests =
-  [ gated "std_min_float_contract: min of two non-negatives is non-negative, from the return type" (fun () ->
+  [ gated "builtin Float returns use IEEE semantics and respect shadowing" (fun () ->
+        let out = run {|mod BuiltinReturns do
+  cap verified
+  fn magnitude(x : Float) : {Float | is_nan(x) || _ >= 0.0} do float_abs(x) end
+  fn root(x : {Float | _ >= 0.0}) : {Float | _ >= 0.0} do math_sqrt(x) end
+  fn negative(x : {Float | _ < 0.0}) : {Float | is_nan(_)} do math_sqrt(x) end
+  fn wrong(x : Float) : {Float | _ < 0.0} do float_abs(x) end
+  fn unguarded(x : Float) : {Float | _ >= 0.0} do math_sqrt(x) end
+  fn missing_nan(x : Float) : {Float | _ >= 0.0} do float_abs(x) end
+  fn shadow(float_abs : (Float) -> Float, x : Float) : {Float | is_nan(x) || _ >= 0.0} do float_abs(x) end
+  fn safe_root(x : Float) : {Float | is_nan(_) || _ >= 0.0} do math_sqrt(x) end
+  fn composed(x : Float) : {Float | is_nan(x) || _ >= 0.0} do math_sqrt(float_abs(x)) end
+end
+|} in
+        expect out ~line:3 ~callee:"magnitude" "proved";
+        expect out ~line:4 ~callee:"root" "proved";
+        expect out ~line:5 ~callee:"negative" "proved";
+        expect out ~line:6 ~callee:"wrong" "violated";
+        expect out ~line:7 ~callee:"unguarded" "violated";
+        U.not_proved out ~line:8 ~callee:"missing_nan";
+        U.not_proved out ~line:9 ~callee:"shadow";
+        expect out ~line:10 ~callee:"safe_root" "proved";
+        expect out ~line:11 ~callee:"composed" "proved");
+    gated "std_min_float_contract: min of two non-negatives is non-negative, from the return type" (fun () ->
         let out =
           run (fprog "  fn a(x : {Float | _ >= 0.0}, y : {Float | _ >= 0.0}) : Int do need_nonneg(Math.min_float(x, y)) end\n")
         in
@@ -202,6 +225,767 @@ end
         in
         expect out ~line:2 ~callee:"Range.new_step" "violated") ]
 
+let indexing_tests =
+  [ gated "nth opt appended suffix" (fun () ->
+        let out = run {|mod Suffix do
+  cap verified
+  fn same(a : Option(Int), b : {Option(Int) | _ == a}) : Option(Int) do b end
+  fn symbolic(xs : List(Int), ys : List(Int), i : {Int | _ >= len(xs)}) : Option(Int) do
+    List.nth_opt_append_right(xs, ys, i)
+    same(List.nth_opt(ys, i - List.length(xs)), List.nth_opt(List.append(xs, ys), i))
+  end
+  fn split() : Option(Int) do same(Some(2), List.nth_opt(List.append([1], [2, 3]), 1)) end
+  fn empty_prefix() : Option(Int) do same(Some(2), List.nth_opt(List.append([], [2]), 0)) end
+  fn empty_suffix() : Option(Int) do same(None, List.nth_opt(List.append([1], []), 1)) end
+  fn past_end() : Option(Int) do
+    List.nth_opt_append_right([1], [2], 2)
+    same(None, List.nth_opt(List.append([1], [2]), 2))
+  end
+  fn wrong_offset() : Option(Int) do same(List.nth_opt([2, 3], 1), List.nth_opt(List.append([1], [2, 3]), 1)) end
+end
+|} in
+        List.iter (fun line -> expect out ~line ~callee:"same" "proved") [6; 8; 9; 10; 13];
+        expect out ~line:15 ~callee:"same" "violated");
+    gated "nth opt bounds lemma supplies Some and None to a strict caller" (fun () ->
+        let out = run {|mod Index do
+  cap verified
+  fn present(x : {Option(Int) | is_Some(_)}) : Option(Int) do x end
+  fn absent(x : {Option(Int) | is_None(_)}) : Option(Int) do x end
+  fn indexed(xs : List(Int), i : {Int | _ >= 0 && _ < len(xs)}) : Option(Int) do
+    List.nth_opt_in_bounds(xs, i)
+    present(List.nth_opt(xs, i))
+  end
+  fn negative(xs : List(Int)) : Option(Int) do
+    List.nth_opt_in_bounds(xs, -1)
+    absent(List.nth_opt(xs, -1))
+  end
+  fn upper(xs : List(Int), i : {Int | _ == len(xs)}) : Option(Int) do
+    List.nth_opt_in_bounds(xs, i)
+    absent(List.nth_opt(xs, i))
+  end
+  fn empty() : Option(Int) do absent(List.nth_opt([], 0)) end
+  fn wrong() : Option(Int) do present(List.nth_opt([3], 1)) end
+end
+|} in
+        expect out ~line:7 ~callee:"present" "proved";
+        List.iter (fun line -> expect out ~line ~callee:"absent" "proved") [11; 15; 17];
+        expect out ~line:18 ~callee:"present" "violated");
+    gated "a generic Option return bounds contract reports the unsupported subject" (fun () ->
+        let out = run {|mod GenericLookup do
+  cap verified
+  fn lookup(xs : List(a), i : Int) : {Option(a) | is_Some(_) == (i >= 0 && i < len(xs))} do
+    match xs do
+    Nil -> None
+    Cons(h, t) -> if i == 0 do Some(h) else lookup(t, i - 1) end
+    end
+  end
+end
+|} in
+        expect out ~line:3 ~callee:"lookup" "skip:unreflectable-subject";
+        if not (U.has_code out "refinement_unverified") then
+          Alcotest.failf "expected the strict return contract to be rejected:\n%s" out) ]
+
+let queue_witnesses = {|mod QueueWitnesses do
+  needs IO.Console
+  fn main() : Unit do
+    let empty = Queue.empty()
+    Test.assert_true(Queue.to_list(Queue.push_front(empty, 1)) == [1], "prepend to empty")
+    let back_only = Queue.push_back(Queue.push_back(empty, 3), 4)
+    let mixed = Queue.push_front(back_only, 2)
+    Test.assert_true(Queue.to_list(Queue.push_front(mixed, 1)) == [1, 2, 3, 4], "prepend before both lists")
+    Test.assert_true(Option.is_none(Queue.pop_front(empty)), "empty pop")
+    match Queue.pop_front(mixed) do
+    Some((first, rest)) -> Test.assert_true(first == 2 && Queue.to_list(rest) == [3, 4], "pop a nonempty front")
+    None -> Test.assert_true(false, "missing front")
+    end
+    match Queue.pop_front(back_only) do
+    Some((first, rest)) ->
+      Test.assert_true(first == 3, "first back-only pop")
+      match Queue.pop_front(rest) do
+      Some((second, tail)) -> Test.assert_true(second == 4 && Queue.to_list(tail) == [], "second back-only pop")
+      None -> Test.assert_true(false, "missing second element")
+      end
+    None -> Test.assert_true(false, "missing first element")
+    end
+    let front_only = Queue.push_front(Queue.push_front(empty, 4), 3)
+    match Queue.pop_back(front_only) do
+    Some((last, rest)) -> Test.assert_true(last == 4 && Queue.to_list(rest) == [3], "last front-only pop")
+    None -> Test.assert_true(false, "missing last element")
+    end
+    Test.assert_true(Queue.peek_front(back_only) == Some(3), "peek across back")
+    Test.assert_true(Queue.peek_back(front_only) == Some(4), "peek across front")
+    Test.assert_true(Queue.to_list(Queue.from_list([1, 2, 2])) == [1, 2, 2], "list round trip")
+    println("queue witnesses passed")
+    ()
+  end
+end
+|}
+
+let with_stdlib_mutation ~module_file ~target ~replacement f =
+  let stdlib = Filename.concat (Test_helpers.march_project_root ()) "stdlib" in
+  let dir = Filename.temp_dir "stdlib_mutant" "" in
+  Fun.protect ~finally:(fun () -> U.remove_tree dir) (fun () ->
+      Sys.readdir stdlib |> Array.iter (fun file ->
+          if Filename.check_suffix file ".march" || file = "lemmas.verified" then begin
+            let src = In_channel.with_open_bin (Filename.concat stdlib file) In_channel.input_all in
+            let src =
+              if file <> module_file then src
+              else
+                let ls = String.split_on_char '\n' src in
+                if List.length (List.filter (String.equal target) ls) <> 1 then
+                  Alcotest.failf "expected one mutation site for %S in %s" target module_file;
+                String.concat "\n" (List.map (fun l -> if l = target then replacement else l) ls)
+            in
+            Out_channel.with_open_bin (Filename.concat dir file) (fun oc -> output_string oc src)
+          end);
+      f ("MARCH_STDLIB=" ^ Filename.quote dir))
+
+let queue_mutation name ~target ~replacement ~lemma ~witness =
+  gated name (fun () ->
+      with_stdlib_mutation ~module_file:"queue.march" ~target ~replacement (fun env ->
+          let checked = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+          let rows = stdlib_lemma_rows ~file:"queue.march" checked |> List.filter (fun (_, fn) -> fn = lemma) in
+          if not (List.exists (fun (v, _) -> v = "skip" || v = "violated") rows) then
+            Alcotest.failf "expected the mutation to break %s:\n%s" lemma checked;
+          let ran = run ~env ~args:"" queue_witnesses in
+          if not (contains ran ("Assertion failed: " ^ witness)) then
+            Alcotest.failf "expected the mutation to fail %s:\n%s" witness ran))
+
+let sort_caller = {|mod SortCaller do
+  cap verified
+  @[lemma]
+  fn order(xs : List(Int)) : {Unit | List.nondecreasing(List.sort(xs))} do
+    List.sort_is_nondecreasing(xs)
+  end
+  @[lemma]
+  fn counts(xs : List(Int), value : Int)
+    : {Unit | List.occurrences(List.sort(xs), value) == List.occurrences(xs, value)} do
+    List.sort_preserves_occurrences(xs, value)
+  end
+  @[lemma]
+  fn whole(xs : List(Int)) : {Unit | multiset(List.sort(xs)) == multiset(xs)} do
+    List.sort_preserves_multiset(xs)
+  end
+  @[lemma]
+  fn appended(xs : List(Int), ys : List(Int))
+    : {Unit | multiset(List.sort(List.append(xs, ys))) == multiset_sum(multiset(xs), multiset(ys))} do
+    List.sort_preserves_multiset(List.append(xs, ys))
+    List.multiset_append(xs, ys)
+  end
+  fn use_count(xs : List(Int), value : Int) : Unit do
+    assert multiset(List.sort(xs)) == multiset(xs) by List.sort_preserves_multiset(xs)
+    assert multiset_count(multiset(List.sort(xs)), value) == multiset_count(multiset(xs), value) by do () end
+  end
+  @[lemma]
+  fn prepend(x : a, xs : List(a)) : {Unit | multiset(Cons(x, xs)) == multiset_add(multiset(xs), x)} do
+    List.multiset_cons(x, xs)
+  end
+end
+|}
+
+let sort_witnesses = {|mod SortWitnesses do
+  needs IO.Console
+
+  fn main() : Unit do
+    let empty : List(Int) = []
+    Test.assert_true(List.sort(empty) == empty, "sort empty input")
+    Test.assert_true(List.sort([3, -2, 3, -2, 0]) == [-2, -2, 0, 3, 3], "sort preserves repeated values")
+    println("sort witnesses passed")
+    ()
+  end
+end
+|}
+
+let sort_tests =
+  [ gated "strict callers prove List.sort gives a sorted permutation" (fun () ->
+        let out = run sort_caller in
+        expect out ~line:5 ~callee:"order" "proved";
+        expect out ~line:10 ~callee:"counts" "proved";
+        expect out ~line:14 ~callee:"whole" "proved";
+        expect out ~line:20 ~callee:"appended" "proved";
+        expect out ~line:24 ~callee:"assert" "proved";
+        expect out ~line:28 ~callee:"prepend" "proved";
+        if U.has_code out "lemma_unproved" || U.has_code out "lemma_unproved_call"
+           || U.has_code out "invalid_lemma" || U.has_code out "missing_impl" then
+          Alcotest.failf "a sort law was unavailable to the caller:\n%s" out);
+    gated "List.sort keeps repeated negative and positive values" (fun () ->
+        let out = run ~args:"" sort_witnesses in
+        if not (List.mem "sort witnesses passed" (lines out)) || contains out "Assertion failed:" then
+          Alcotest.failf "sort witnesses failed:\n%s" out);
+    gated "dropping duplicates breaks the permutation proof even when ordering still proves" (fun () ->
+        let target = "    Cons(h, t) -> if x <= h do Cons(x, xs) else Cons(h, insert_int(x, t)) end" in
+        let replacement =
+          "    Cons(h, t) -> if x == h do xs else if x <= h do Cons(x, xs) else Cons(h, insert_int(x, t)) end end"
+        in
+        with_stdlib_mutation ~module_file:"list.march" ~target ~replacement (fun env ->
+            let out = run ~env sort_caller in
+            expect out ~line:5 ~callee:"order" "proved";
+            U.not_proved out ~line:10 ~callee:"counts";
+            U.not_proved out ~line:14 ~callee:"whole";
+            let rows = stdlib_lemma_rows out in
+            if not (List.mem ("skip", "sort_preserves_multiset") rows
+                    || List.mem ("violated", "sort_preserves_multiset") rows) then
+              Alcotest.failf "the mutant must break a whole-multiset obligation:\n%s" out;
+            let ran = run ~env ~args:"" sort_witnesses in
+            if not (contains ran "Assertion failed: sort preserves repeated values") then
+              Alcotest.failf "the mutant must lose a duplicate at runtime:\n%s" ran)) ]
+
+let multiset_tests =
+  [ gated "multiset equality and counts agree with an independent list model" (fun () ->
+      let literal xs = "[" ^ String.concat ", " (List.map string_of_int xs) ^ "]" in
+      let pairs = [([], []); ([], [1]); ([-2; 0; -2], [-2; -2; 0]);
+                   ([-2; 0; -2], [-2; 0]); ([1; 2; 2], [1; 1; 2])] in
+      let equalities = List.map (fun (a, b) ->
+          let op = if List.sort Int.compare a = List.sort Int.compare b then "==" else "!=" in
+          Printf.sprintf "multiset(%s) %s multiset(%s)" (literal a) op (literal b)) pairs in
+      let counts = List.map (fun (xs, value) ->
+          let expected = List.length (List.filter (Int.equal value) xs) in
+          Printf.sprintf "multiset_count(multiset(%s), %d) == %d" (literal xs) value expected)
+          [([], 0); ([-2; 0; -2], -2); ([-2; 0; -2], 1)] in
+      let predicates = equalities @ counts @ [
+        "multiset_count(multiset_add(multiset([false, true]), true), true) == 2";
+        "multiset_sum(multiset([true]), multiset([false, true])) == multiset([true, true, false])" ] in
+      let src = "mod BagModel do\n  cap verified\n" ^
+        String.concat "" (List.mapi (fun i pred ->
+            Printf.sprintf "  @[lemma] fn model_%d() : {Unit | %s} do () end\n" i pred) predicates) ^ "end\n" in
+      let out = run src in
+      List.iteri (fun i _ -> expect out ~line:(i + 3) ~callee:("model_" ^ string_of_int i) "proved") predicates);
+    gated "multiset equality rejects lost duplicates and count rejects a mismatched key type" (fun () ->
+      let out = run {|mod BadBag do
+  cap verified
+  @[lemma] fn deduplicated() : {Unit | multiset([1, 1, -2]) == multiset([1, -2])} do () end
+  @[lemma] fn wrong_key() : {Unit | multiset_count(multiset([true, true]), 1) == 2} do () end
+end
+|} in
+      expect out ~line:3 ~callee:"deduplicated" "violated";
+      expect out ~line:4 ~callee:"wrong_key" "skip:sort-conflict") ]
+
+let queue_tests =
+  [ gated "strict callers use the Queue contents laws" (fun () ->
+        let out = run {|mod QueueCaller do
+  cap verified
+  @[lemma]
+  fn prepend(q : Queue.Queue(Int), x : Int)
+    : {Unit | Queue.to_list(Queue.push_front(q, x)) == Cons(x, Queue.to_list(q))} do
+    Queue.to_list_push_front(q, x)
+  end
+  @[lemma]
+  fn append_one(q : Queue.Queue(Int), x : Int)
+    : {Unit | Queue.to_list(Queue.push_back(q, x)) == List.append(Queue.to_list(q), Cons(x, Nil))} do
+    Queue.to_list_push_back(q, x)
+  end
+  @[lemma]
+  fn reconstruct(q : Queue.Queue(Int))
+    : {Unit | Queue.pop_front_contents(Queue.pop_front(q)) == Queue.to_list(q)} do
+    Queue.to_list_pop_front(q)
+  end
+  @[lemma]
+  fn empty_contents() : {Unit | Queue.to_list(Queue.empty()) == Nil} do () end
+
+  @[lemma]
+  fn once(x : Int)
+    : {Unit | Queue.to_list(Queue.push_back(Queue.empty(), x)) == Cons(x, Nil)} do
+    assert Queue.to_list(Queue.empty()) == Nil
+    append_one(Queue.empty(), x)
+  end
+  @[lemma]
+  fn twice(x : Int, y : Int)
+    : {Unit | Queue.to_list(Queue.push_back(Queue.push_back(Queue.empty(), x), y)) == Cons(x, Cons(y, Nil))} do
+    once(x)
+    append_one(Queue.push_back(Queue.empty(), x), y)
+  end
+
+  @[lemma]
+  fn first_and_rest(x : Int, y : Int)
+    : {Unit | Queue.pop_front_contents(Queue.pop_front(Queue.push_back(Queue.push_back(Queue.empty(), x), y))) ==
+              Cons(x, Cons(y, Nil))} do
+    twice(x, y)
+    reconstruct(Queue.push_back(Queue.push_back(Queue.empty(), x), y))
+  end
+  fn second(first : Int, next : Option((Int, Queue.Queue(Int)))) : Option((Int, Int)) do
+    match next do
+    None -> None
+    Some(pair) -> Some((first, Tuple.first(pair)))
+    end
+  end
+
+  @[lemma]
+  fn second_from_contents(h : Int, p : Option((Int, Queue.Queue(Int))), y : Int)
+    : {Unit | Queue.pop_front_contents(p) != Cons(y, Nil) || second(h, p) == Some((h, y))} do
+    match p do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  fn pair_after_pop(first : Option((Int, Queue.Queue(Int)))) : Option((Int, Int)) do
+    match first do
+    None -> None
+    Some(pair) -> second(Tuple.first(pair), Queue.pop_front(Tuple.second(pair)))
+    end
+  end
+
+  @[lemma]
+  pfn pair_from_nonempty(pair : (Int, Queue.Queue(Int)), x : Int, y : Int)
+    : {Unit | Queue.pop_front_contents(Some(pair)) != Cons(x, Cons(y, Nil)) ||
+              pair_after_pop(Some(pair)) == Some((x, y))} do
+    reconstruct(Tuple.second(pair))
+    assert Queue.pop_front_contents(Some(pair)) == Cons(Tuple.first(pair), Queue.to_list(Tuple.second(pair)))
+    assert pair_after_pop(Some(pair)) == second(Tuple.first(pair), Queue.pop_front(Tuple.second(pair)))
+    second_from_contents(Tuple.first(pair), Queue.pop_front(Tuple.second(pair)), y)
+  end
+
+  @[lemma]
+  fn pair_from_contents(p : Option((Int, Queue.Queue(Int))), x : Int, y : Int)
+    : {Unit | Queue.pop_front_contents(p) != Cons(x, Cons(y, Nil)) || pair_after_pop(p) == Some((x, y))} do
+    match p do
+    None -> ()
+    Some(pair) ->
+      pair_from_nonempty(pair, x, y)
+    end
+  end
+
+  @[lemma]
+  fn two_pops(x : Int, y : {Int | _ != x})
+    : {Unit | pair_after_pop(Queue.pop_front(Queue.push_back(Queue.push_back(Queue.empty(), x), y))) ==
+              Some((x, y))} do
+    first_and_rest(x, y)
+    pair_from_contents(Queue.pop_front(Queue.push_back(Queue.push_back(Queue.empty(), x), y)), x, y)
+  end
+end
+|} in
+        List.iter (fun (line, callee) -> expect out ~line ~callee "proved")
+          [6, "prepend"; 11, "append_one"; 16, "reconstruct"; 19, "empty_contents"];
+        if U.has_code out "lemma_unproved" || U.has_code out "refinement_unverified" ||
+           not (List.exists (fun row ->
+             String.starts_with ~prefix:"proved\tuser\t" row &&
+             contains row "\tpostcondition\ttwo_pops\t") (lines out)) then
+          Alcotest.failf "expected two distinct values to pop in FIFO order:\n%s" out);
+    gated "strict caller recovers list size, peeks and the back pop from Queue.from_list" (fun () ->
+        let out = run ~expect_success:true {|mod QueueEnds do
+  cap verified
+  @[lemma]
+  fn ends(xs : List(a))
+    : {Unit | Queue.size(Queue.from_list(xs)) == len(xs) &&
+              Queue.peek_front(Queue.from_list(xs)) == List.head_opt(xs) &&
+              Queue.peek_back(Queue.from_list(xs)) == List.head_opt(List.reverse(xs)) &&
+              Queue.pop_back_contents(Queue.pop_back(Queue.from_list(xs))) == xs} do
+    Queue.to_list_from_list(xs)
+    Queue.size_from_list(xs)
+    Queue.peek_front_to_list(Queue.from_list(xs))
+    Queue.peek_back_to_list(Queue.from_list(xs))
+    Queue.to_list_pop_back(Queue.from_list(xs))
+  end
+end
+|} in
+        expect out ~line:13 ~callee:"ends" "proved");
+    gated "queue witnesses exercise both lists and both ends" (fun () ->
+        let out = run ~args:"" queue_witnesses in
+        if not (contains out "queue witnesses passed") then Alcotest.failf "%s" out);
+    queue_mutation "putting a front push at the back breaks the contents law"
+      ~target:"    Queue(front, back) -> Queue(Cons(x, front), back)"
+      ~replacement:"    Queue(front, back) -> Queue(front, Cons(x, back))"
+      ~lemma:"to_list_push_front" ~witness:"prepend before both lists";
+    queue_mutation "popping the back list without reversing it breaks FIFO"
+      ~target:"    Queue(Nil, back) -> pop_reversed_front(rev(back, Nil))"
+      ~replacement:"    Queue(Nil, back) -> pop_reversed_front(back)"
+      ~lemma:"to_list_pop_front" ~witness:"first back-only pop";
+    queue_mutation "popping from the back must reverse a front-only queue"
+      ~target:"    Queue(front, Nil) -> pop_reversed_back(rev(front, Nil))"
+      ~replacement:"    Queue(front, Nil) -> pop_reversed_back(front)"
+      ~lemma:"to_list_pop_back" ~witness:"last front-only pop";
+    queue_mutation "front peek must respect the reversed back list"
+      ~target:"    Queue(Nil, back) -> List.head_opt(rev(back, Nil))"
+      ~replacement:"    Queue(Nil, back) -> List.head_opt(back)"
+      ~lemma:"peek_front_to_list" ~witness:"peek across back";
+    queue_mutation "back peek must find the last element of the front list"
+      ~target:"    Queue(front, Nil) -> List.head_opt(rev(front, Nil))"
+      ~replacement:"    Queue(front, Nil) -> List.head_opt(front)"
+      ~lemma:"peek_back_to_list" ~witness:"peek across front";
+    queue_mutation "reversing the input breaks the queue round trip"
+      ~target:"    Queue(Nil, rev(xs, Nil))"
+      ~replacement:"    Queue(Nil, xs)"
+      ~lemma:"to_list_from_list" ~witness:"list round trip" ]
+
+let order_mutation name ~module_file ~target ~replacement ~lemma =
+  gated name (fun () ->
+      with_stdlib_mutation ~module_file ~target ~replacement (fun env ->
+          let out = run ~env "mod Probe do\n  fn value() : Int do 0 end\nend\n" in
+          let rows = stdlib_lemma_rows ~file:module_file out in
+          if not (List.exists (fun (v, fn) ->
+              fn = lemma && (v = "skip" || v = "violated")) rows) then
+            Alcotest.failf "%s survived the mutation:\n%s" lemma out))
+
+let value_tests =
+  [ gated "strict callers combine collection and scalar laws" (fun () ->
+        let out = run ~expect_success:true {|mod Values do
+  cap verified
+  @[lemma]
+  fn count(x : a, xs : List(a))
+    : {Unit | List.length(Cons(x, xs)) == len(xs) + 1} do
+    List.length_matches_len(xs)
+    List.length_cons(x, xs)
+  end
+  @[lemma]
+  fn recover(xs : List(a), ys : {List(b) | len(_) == len(xs)})
+    : {Unit | Tuple.unzip(Tuple.zip(xs, ys)) == (xs, ys)} do
+    Tuple.unzip_zip(xs, ys)
+  end
+  @[lemma]
+  fn scale_ms(n : Int, factor : Int)
+    : {Unit | Duration.to_milliseconds(Duration.multiply(Duration.milliseconds(n), factor)) == n * factor} do
+    Duration.milliseconds_round_trip(n)
+    Duration.multiply_milliseconds(Duration.milliseconds(n), factor)
+  end
+  @[lemma]
+  fn decimal_parts(n : Int, places : Int)
+    : {Unit | Decimal.coefficient(Decimal.from_int_scaled(n, places)) == n &&
+              Decimal.scale(Decimal.from_int_scaled(n, places)) >= 0} do
+    Decimal.scaled_fields(n, places)
+  end
+  @[lemma]
+  fn bounds(lo : Int, hi : Int)
+    : {Unit | Range.range_start(Range.new(lo, hi)) == lo &&
+              Range.range_stop(Range.new(lo, hi)) == hi} do
+    Range.new_endpoints(lo, hi)
+  end
+end
+|} in
+        expect out ~line:7 ~callee:"count" "proved";
+        expect out ~line:12 ~callee:"recover" "proved";
+        expect out ~line:18 ~callee:"scale_ms" "proved";
+        expect out ~line:24 ~callee:"decimal_parts" "proved";
+        expect out ~line:30 ~callee:"bounds" "proved");
+    gated "List as the entry proves length from its own implementation" (fun () ->
+        let dir = Test_helpers.march_project_root () in
+        let out = U.run_in ~dir "--check --stdlib-source --refine-report-sites=all" "stdlib/list.march" in
+        List.iter (Test_refine_lemma.expect_admitted out) [ "length_matches_len"; "length_cons" ]);
+    order_mutation "a singleton cannot drop its element"
+      ~module_file:"list.march" ~lemma:"singleton_cons"
+      ~target:"    Cons(x, Nil)"
+      ~replacement:"    Nil";
+    order_mutation "tuple unzip cannot reverse the input order"
+      ~module_file:"tuple.march" ~lemma:"unzip_zip"
+      ~target:"    List.unzip(pairs)"
+      ~replacement:"    List.unzip(List.reverse(pairs))";
+    order_mutation "duration scaling must multiply the count"
+      ~module_file:"duration.march" ~lemma:"multiply_milliseconds"
+      ~target:"    match d do Duration(ms) -> Duration(ms * factor) end"
+      ~replacement:"    match d do Duration(ms) -> Duration(ms + factor) end";
+    order_mutation "decimal products must add both scales"
+      ~module_file:"decimal.march" ~lemma:"mul_fields"
+      ~target:"        Decimal(ca * cb, sa + sb)"
+      ~replacement:"        Decimal(ca * cb, sa)";
+    order_mutation "negative decimal scales clamp to zero"
+      ~module_file:"decimal.march" ~lemma:"scaled_fields"
+      ~target:"    Decimal(n, if scale < 0 do 0 else scale end)"
+      ~replacement:"    Decimal(n, scale)";
+    order_mutation "descending ranges must exclude the stop"
+      ~module_file:"range.march" ~lemma:"stop_boundary"
+      ~target:"    (r.step > 0 && i >= r.stop) || (r.step <= 0 && i <= r.stop)"
+      ~replacement:"    (r.step > 0 && i >= r.stop) || (r.step <= 0 && i < r.stop)";
+    order_mutation "first cannot return the exclusive stop"
+      ~module_file:"range.march" ~lemma:"first_nonzero"
+      ~target:"    else if past_stop(r, r.start) do None else Some(r.start) end end"
+      ~replacement:"    else if past_stop(r, r.start) do None else Some(r.stop) end end";
+    order_mutation "size must count the final included element"
+      ~module_file:"range.march" ~lemma:"size_nonzero"
+      ~target:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole + 1 else whole end"
+      ~replacement:"      if (if r.step > 0 do re >= rs else rs >= re end) do whole else whole end";
+    order_mutation "a hash miss must skip the collision bucket"
+      ~module_file:"map.march" ~lemma:"lookup_collision"
+      ~target:"    if lookup_hash(stored, h) do pairs else Nil end"
+      ~replacement:"    if lookup_hash(stored, h) do pairs else pairs end";
+    order_mutation "an unequal key must miss the leaf"
+      ~module_file:"map.march" ~lemma:"lookup_leaf"
+      ~target:"    if equal do Some(value) else None end"
+      ~replacement:"    if equal do Some(value) else Some(value) end";
+    order_mutation "concat must keep the bytes of both operands"
+      ~module_file:"string.march" ~lemma:"concat_byte_size"
+      ~target:"  fn concat(a, b) do string_concat(a, b) end"
+      ~replacement:"  fn concat(a : String, b : String) do string_concat(a, a) end";
+    gated "floor division, guarded panic and ordered string construction" (fun () ->
+        let out = run ~args:"--check --refine-report-sites=all --reflect-report" {|mod Calculations do
+  fn quotient(x : Int, d : {Int | _ != 0}) : Int do
+    if d == 0 do panic("zero") else int_div_floor(x, d) end
+  end
+  fn rem(x : Int, d : {Int | _ != 0}) : Int do int_mod_floor(x, d) end
+  fn wrong(x : Int, d : {Int | _ != 0}) : Int do
+    if x == 0 do panic("zero") else d end
+  end
+  fn unchecked(x : Int, d : Int) : Int do int_div_floor(x, d) end
+  fn triple(a : String, b : String, c : String) : String do string_concat3(a, b, c) end
+  fn four(a : String, b : String, c : String, d : String) : String do string_concat_n(a, b, c, d) end
+  fn append_text(a : String, b : String) : String do a ++ b end
+  @[lemma]
+  fn ordered(a : String, b : String, c : String, d : String)
+    : {Unit | four(a, b, c, d) == append_text(triple(a, b, c), d)} do () end
+  @[lemma]
+  fn signed_floor() : {Unit | quotient(7, -3) == -3 && rem(7, -3) == -2 &&
+                               quotient(-7, -3) == 2 && rem(-7, -3) == -1 &&
+                               quotient(-6, -3) == 2 && rem(-6, -3) == 0 &&
+                               quotient(-7, 3) == -3 && rem(-7, 3) == 2} do () end
+  @[lemma]
+  fn three(a : String, b : String, c : String)
+    : {Unit | String.byte_size(triple(a, b, c)) ==
+              String.byte_size(a) + String.byte_size(b) + String.byte_size(c)} do () end
+end
+|} in
+        List.iter (Test_refine_lemma.expect_admitted out) [ "signed_floor"; "three"; "ordered" ];
+        List.iter (fun reason ->
+          if not (U.contains out reason) then Alcotest.failf "expected %s" reason)
+          [ "\twrong\tno\tR4:calls panic"; "\tunchecked\tno\tR4:divides by" ]);
+    gated "strict callers can compute a descending range and doubled byte length" (fun () ->
+        let out = run ~expect_success:true {|mod Client do
+  cap verified
+  @[lemma]
+  fn descending(r : {v : Range.IntRange | v.start == 5 && v.stop == -2 && v.step == -3})
+    : {Unit | Range.first(r) == Some(5) && Range.size(r) == 3} do
+    Range.first_nonzero(r)
+    Range.size_nonzero(r)
+  end
+  @[lemma]
+  fn twice(s : String) : {Unit | String.byte_size(String.concat(s, s)) == 2 * String.byte_size(s)} do
+    String.concat_byte_size(s, s)
+  end
+end
+|} in
+        List.iter (Test_refine_lemma.expect_admitted out) [ "descending"; "twice" ]);
+    gated "strict callers use framing, TLS and JSON error laws" (fun () ->
+        let out = run ~expect_success:true {|mod ProtocolClient do
+  cap verified
+  @[lemma]
+  fn headers() : {Unit | NetFrame.mac_overhead() == 40 && NetFrame.tag_size() == 32 &&
+                         NetFrame.seq_size() == 8} do
+    NetFrame.protocol_constants()
+    NetFrame.overhead_parts()
+  end
+
+  @[lemma]
+  fn peer_check() : {Unit | Tls.verify_peer(Tls.h2_client_config())} do
+    Tls.client_defaults()
+  end
+
+  @[lemma]
+  fn offsets(msg : String, path : List(Json.JsonPathStep), before : Int, after : Int, step : Json.JsonPathStep)
+    : {Unit | Json.decode_error_at(after, DecodeError(msg, path, before)) == DecodeError(msg, path, after)} do
+    Json.error_context(msg, path, step, before, after)
+  end
+end
+|} in
+        List.iter (Test_refine_lemma.expect_admitted out) [ "headers"; "peer_check"; "offsets" ]);
+    order_mutation "changing the authentication tag width breaks the frame law"
+      ~module_file:"net_frame.march" ~lemma:"overhead_parts"
+      ~target:"  fn tag_size() : Int do 32 end"
+      ~replacement:"  fn tag_size() : Int do 31 end" ]
+
+let data_tests =
+  [ gated "strict callers restore columns, unwrap URLs and advance sends" (fun () ->
+        let out = run ~expect_success:true {|mod FieldLaws do
+  cap verified
+  @[lemma]
+  fn restore(c : DataFrame.Column, name : String)
+    : {Unit | DataFrame.rename_col(DataFrame.rename_col(c, name), DataFrame.col_name(c)) == c} do
+    DataFrame.rename_col_fields(c, name)
+  end
+  @[lemma]
+  fn verbatim(s : String, t : Html.TrustedUrl)
+    : {Unit | Html.untrust_url(Html.trust_url(s)) == s} do
+    Html.trust_url_round_trip(s, t)
+  end
+  @[lemma]
+  fn advance(peer : Int, p : Int, k : Session.Theory.SessionLocal)
+    : {Unit | Session.Theory.send_step(LSend(peer, p, k), peer, p) == StepOk(k)} do
+    Session.Theory.send_step_exact(peer, p, k, peer, p)
+  end
+end
+|} in
+        expect out ~line:6 ~callee:"restore" "proved";
+        expect out ~line:11 ~callee:"verbatim" "proved";
+        expect out ~line:16 ~callee:"advance" "proved");
+    order_mutation "a rename cannot discard the null bitmap"
+      ~module_file:"dataframe.march" ~lemma:"rename_col_fields"
+      ~target:"    NullableStrCol(_, data, nulls)   -> NullableStrCol(new_name, data, nulls)"
+      ~replacement:"    NullableStrCol(_, data, _)       -> StrCol(new_name, data)";
+    order_mutation "dropping a name must not discard the tail after the first match"
+      ~module_file:"dataframe.march" ~lemma:"keep_step"
+      ~target:"      if col_name(c) == name do keep_other_columns(rest, name)"
+      ~replacement:"      if col_name(c) == name do Nil";
+    order_mutation "limits cannot silently become offsets"
+      ~module_file:"dataframe.march" ~lemma:"limit_plan"
+      ~target:"    match lf do LazyFrame(plan) -> LazyFrame(Limit(plan, n)) end"
+      ~replacement:"    match lf do LazyFrame(plan) -> LazyFrame(Offset(plan, n)) end";
+    order_mutation "left joins must keep their join kind"
+      ~module_file:"dataframe.march" ~lemma:"left_join_plan"
+      ~target:"    LazyFrame(plan) -> LazyFrame(Join(plan, Source(right), keys, Left))"
+      ~replacement:"    LazyFrame(plan) -> LazyFrame(Join(plan, Source(right), keys, Inner))";
+    order_mutation "URL unwrapping cannot erase the payload"
+      ~module_file:"html.march" ~lemma:"trust_url_round_trip"
+      ~target:"    match t do TrustedUrl(s) -> s end"
+      ~replacement:{|    match t do TrustedUrl(_) -> "" end|};
+    order_mutation "a matching peer cannot send a wrong payload"
+      ~module_file:"session_theory.march" ~lemma:"send_step_exact"
+      ~target:"      LSend(x, y, k) -> if x == t && y == p do StepOk(k) else StepBad end"
+      ~replacement:"      LSend(x, _, k) -> if x == t do StepOk(k) else StepBad end";
+    order_mutation "a pick must identify its receiver"
+      ~module_file:"session_theory.march" ~lemma:"action_endpoints"
+      ~target:"      ActPick(_, t, _, _) -> t"
+      ~replacement:"      ActPick(f, _, _, _) -> f" ]
+
+let field_tests =
+  [ gated "strict callers read messages, check thresholds and compose plot updates" (fun () ->
+        let out = run ~expect_success:true {|mod FieldCaller do
+  cap verified
+  @[lemma]
+  fn payload(j : String, r : String, t : String, e : String, data : String)
+    : {Unit | Channel.msg_payload(Channel.make_msg(j, r, t, e, data)) == data} do
+    Channel.make_msg_fields(j, r, t, e, data)
+  end
+  @[lemma]
+  fn inclusive(l : Logger.LogLevel) : {Unit | Logger.level_enabled(l, l)} do
+    Logger.level_enabled_order(l, l)
+  end
+  @[lemma]
+  fn resize(p : Plot.Plot, w : Int, h : Int, t : String)
+    : {Unit | Plot.plot_width(Plot.set_title(Plot.set_size(p, w, h), t)) == w &&
+              Plot.plot_title(Plot.set_title(Plot.set_size(p, w, h), t)) == Plot.plot_label_value(t)} do
+    Plot.set_size_fields(p, w, h)
+    Plot.set_title_fields(Plot.set_size(p, w, h), t)
+  end
+end
+|} in
+        expect out ~line:6 ~callee:"payload" "proved";
+        expect out ~line:10 ~callee:"inclusive" "proved";
+        expect out ~line:17 ~callee:"resize" "proved");
+    order_mutation "message construction must keep the two references distinct"
+      ~module_file:"channel.march" ~lemma:"make_msg_fields"
+      ~target:"    ChannelMsg(join_ref, ref, topic, event, payload)"
+      ~replacement:"    ChannelMsg(ref, join_ref, topic, event, payload)";
+    order_mutation "the message reference accessor must read the second field"
+      ~module_file:"channel.march" ~lemma:"make_msg_fields"
+      ~target:"    match m do | ChannelMsg(_, r, _, _, _) -> r end"
+      ~replacement:"    match m do | ChannelMsg(r, _, _, _, _) -> r end";
+    order_mutation "socket assignment keeps earlier bindings"
+      ~module_file:"channel.march" ~lemma:"assign_fields"
+      ~target:"      ChannelSocket(t, cp, tp, Cons((key, value), a), jr)"
+      ~replacement:"      ChannelSocket(t, cp, tp, Cons((key, value), Nil), jr)";
+    order_mutation "the log threshold includes equality"
+      ~module_file:"logger.march" ~lemma:"level_enabled_order"
+      ~target:"    level_rank(level) >= level_rank(min_level)"
+      ~replacement:"    level_rank(level) > level_rank(min_level)";
+    order_mutation "a log source is independent of the message"
+      ~module_file:"logger.march" ~lemma:"log_entry_fields"
+      ~target:"  fn entry_source(e)  do match e do LogEntry(_, _, _, s, _) -> s end end"
+      ~replacement:"  fn entry_source(e)  do match e do LogEntry(_, s, _, _, _) -> s end end";
+    order_mutation "setting a title must preserve the margin"
+      ~module_file:"plot.march" ~lemma:"set_title_fields"
+      ~target:"    { p with title: Some(t) }"
+      ~replacement:"    { p with title: Some(t), margin: 0 }";
+    order_mutation "appending a labeled series must keep the new label"
+      ~module_file:"plot.march" ~lemma:"add_labeled_series_contents"
+      ~target:"    let colored = color_series({ s with label: Some(lbl) }, idx)"
+      ~replacement:"    let colored = color_series(s, idx)" ]
+
+let http_tests =
+  [ gated "a strict caller composes request updates across a change of body type" (fun () ->
+        let out = run ~expect_success:true {|mod RequestCaller do
+  cap verified
+  @[lemma]
+  fn retarget(req : Http.Request(a), h : String, p : String, data : b)
+    : {Unit | Http.host(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == h &&
+              Http.path(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == p &&
+              Http.body(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == data &&
+              Http.method(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == Http.method(req) &&
+              Http.scheme(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == Http.scheme(req) &&
+              Http.port(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == Http.port(req) &&
+              Http.query(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == Http.query(req) &&
+              Http.headers(Http.set_body(Http.set_path(Http.set_host(req, h), p), data)) == Http.headers(req)} do
+    Http.set_host_fields(req, h)
+    Http.set_path_fields(Http.set_host(req, h), p)
+    Http.set_body_fields(Http.set_path(Http.set_host(req, h), p), data)
+  end
+  @[lemma]
+  fn transport(req : Http.Request(a), m : Http.Method, s : Http.Scheme, p : Int)
+    : {Unit | Http.port(Http.set_port(Http.set_scheme(Http.set_method(req, m), s), p)) == Some(p) &&
+              Http.method(Http.set_port(Http.set_scheme(Http.set_method(req, m), s), p)) == m &&
+              Http.scheme(Http.set_port(Http.set_scheme(Http.set_method(req, m), s), p)) == s &&
+              Http.body(Http.set_port(Http.set_scheme(Http.set_method(req, m), s), p)) == Http.body(req)} do
+    Http.set_method_fields(req, m)
+    Http.set_scheme_fields(Http.set_method(req, m), s)
+    Http.set_port_fields(Http.set_scheme(Http.set_method(req, m), s), p)
+  end
+end
+|} in
+        expect out ~line:15 ~callee:"retarget" "proved";
+        expect out ~line:25 ~callee:"transport" "proved");
+    gated "strict callers classify arbitrary response codes and retain extension methods" (fun () ->
+        let out = run ~expect_success:true {|mod ResponseCaller do
+  cap verified
+  @[lemma]
+  fn classify(n : Int, hs : List(Http.Header), data : a)
+    : {Unit | Http.response_status_code(Response(Status(n), hs, data)) == n &&
+              Http.response_is_success(Response(Status(n), hs, data)) == (n >= 200 && n < 300) &&
+              Http.response_is_redirect(Response(Status(n), hs, data)) == (n >= 300 && n < 400) &&
+              Http.response_headers(Response(Status(n), hs, data)) == hs &&
+              Http.response_body(Response(Status(n), hs, data)) == data} do
+    Http.status_code_value(n)
+    Http.response_fields(Status(n), hs, data)
+    Http.response_code(Response(Status(n), hs, data))
+    Http.response_ranges(Response(Status(n), hs, data))
+  end
+  @[lemma]
+  fn extension(name : String) : {Unit | Http.method_to_string(Other(name)) == name} do
+    Http.other_method_name(name)
+  end
+end
+|} in
+        expect out ~line:13 ~callee:"classify" "proved";
+        expect out ~line:17 ~callee:"extension" "proved");
+    order_mutation "the spelling of an extension method must survive"
+      ~module_file:"http.march" ~lemma:"other_method_name"
+      ~target:"    Other(s) -> s"
+      ~replacement:{|    Other(_) -> "GET"|};
+    order_mutation "created must be 201 even though 200 is also successful"
+      ~module_file:"http.march" ~lemma:"named_status_codes"
+      ~target:"  fn status_created() : Status do Status(201) end"
+      ~replacement:"  fn status_created() : Status do Status(200) end";
+    order_mutation "the response must keep its headers"
+      ~module_file:"http.march" ~lemma:"response_fields"
+      ~target:"    Response(_, h, _) -> h"
+      ~replacement:"    Response(_, _, _) -> Nil";
+    order_mutation "reading the code must not replace the response status"
+      ~module_file:"http.march" ~lemma:"response_code"
+      ~target:"    status_code(response_status(resp))"
+      ~replacement:"    200";
+    order_mutation "300 must not be classified as a successful response"
+      ~module_file:"http.march" ~lemma:"response_ranges"
+      ~target:"    c >= 200 && c < 300"
+      ~replacement:"    c >= 200 && c <= 300";
+    order_mutation "request getter must return its own String field"
+      ~module_file:"http.march" ~lemma:"request_fields"
+      ~target:"    Request(_, _, h, _, _, _, _, _) -> h"
+      ~replacement:"    Request(_, _, _, _, pa, _, _, _) -> pa";
+    order_mutation "ignoring the new port breaks the read after write law"
+      ~module_file:"http.march" ~lemma:"set_port_fields"
+      ~target:"    Request(m, sc, h, _, pa, q, hd, bd) -> Request(m, sc, h, Some(new_port), pa, q, hd, bd)"
+      ~replacement:"    Request(m, sc, h, p, pa, q, hd, bd) -> Request(m, sc, h, p, pa, q, hd, bd)";
+    order_mutation "writing the host must preserve the path"
+      ~module_file:"http.march" ~lemma:"set_host_fields"
+      ~target:"    Request(m, sc, _, p, pa, q, hd, bd) -> Request(m, sc, new_host, p, pa, q, hd, bd)"
+      ~replacement:"    Request(m, sc, _, p, _, q, hd, bd) -> Request(m, sc, new_host, p, new_host, q, hd, bd)";
+    order_mutation "changing the body type must preserve the optional query"
+      ~module_file:"http.march" ~lemma:"set_body_fields"
+      ~target:"    Request(m, sc, h, p, pa, q, hd, _) -> Request(m, sc, h, p, pa, q, hd, new_body)"
+      ~replacement:"    Request(m, sc, h, p, pa, _, hd, _) -> Request(m, sc, h, p, pa, None, hd, new_body)";
+    order_mutation "prepending a sanitized header must keep earlier headers"
+      ~module_file:"http.march" ~lemma:"prepend_header_fields"
+      ~target:"      Request(m, sc, h, p, pa, q, Cons(header, hd), bd)"
+      ~replacement:"      Request(m, sc, h, p, pa, q, Cons(header, Nil), bd)";
+    order_mutation "replacing a query must preserve headers"
+      ~module_file:"http.march" ~lemma:"replace_query_fields"
+      ~target:"    Request(m, sc, h, p, pa, _, hd, bd) -> Request(m, sc, h, p, pa, value, hd, bd)"
+      ~replacement:"    Request(m, sc, h, p, pa, _, hd, bd) -> Request(m, sc, h, p, pa, value, Nil, bd)" ]
+
 let tests =
   [ gated "std_len_append: List.len_append gives the caller len(append) (without it: a skip)" (fun () ->
         let body call =
@@ -244,21 +1028,189 @@ let tests =
     gated "std_filter_len: filter's proved length contract, len(_) <= len(xs)" (fun () ->
         let out = run (prog "  fn e(xs : List(Int)) : Int do need_le(xs, List.filter(xs, fn x -> x > 0)) end\n") in
         expect out ~line:6 ~callee:"need_le" "proved");
+    gated "collection laws compose in a strict caller" (fun () ->
+        let out = run ~expect_success:true {|mod CollectionCaller do
+  cap verified
+  @[lemma]
+  fn split(xs : List(a), n : Int)
+    : {Unit | List.append(Tuple.first(List.split_at(xs, n)), Tuple.second(List.split_at(xs, n))) == xs} do
+    List.split_at_rejoin(xs, n)
+  end
+  @[lemma]
+  fn shorter(xs : List(a), ys : List(b))
+    : {Unit | len(List.zip(xs, ys)) <= len(xs) && len(List.zip(xs, ys)) <= len(ys)} do
+    List.len_zip(xs, ys)
+  end
+  @[lemma]
+  fn round_trip(xs : List(Int), ys : {List(Bool) | len(_) == len(xs)})
+    : {Unit | List.unzip(List.zip(xs, ys)) == (xs, ys)} do
+    List.unzip_zip(xs, ys)
+  end
+  @[lemma]
+  fn first_error(x : a, err : e, rest : List(Result(a, e)))
+    : {Unit | Result.collect(Cons(Ok(x), Cons(Err(err), rest))) == Err(err)} do
+    Result.collect_first_err(err, rest)
+    Result.collect_ok_cons(x, Cons(Err(err), rest))
+  end
+end
+|} in
+        expect out ~line:6 ~callee:"split" "proved";
+        expect out ~line:11 ~callee:"shorter" "proved";
+        expect out ~line:16 ~callee:"round_trip" "proved";
+        expect out ~line:22 ~callee:"first_error" "proved";
+        List.iter (fun (file, laws) ->
+            let rows = stdlib_lemma_rows ~file out in
+            List.iter (fun law ->
+                if not (List.mem ("trusted", law) rows) then
+                  Alcotest.failf "missing verified law %s in %s" law file) laws)
+          [ "option.march", [ "to_result_some"; "to_result_none" ];
+            "result.march", [ "collect_first_err"; "collect_ok_cons"; "collect_nil" ];
+            "list.march", [ "tail_opt_cons"; "tail_opt_empty"; "split_at_parts"; "split_at_rejoin";
+                            "reverse_snoc"; "zip_cons"; "len_zip"; "unzip_zip" ];
+            "deque.march", [ "peek_front_singleton" ];
+            "http.march", [ "redirect_range"; "informational_range" ] ]);
+    gated "unzip_zip cannot recover a discarded suffix" (fun () ->
+        let out = run {|mod Unequal do
+  cap verified
+  fn invalid(xs : {List(Int) | len(_) == 1}, ys : {List(Bool) | len(_) == 0}) : Unit do
+    List.unzip_zip(xs, ys)
+    ()
+  end
+end
+|} in
+        expect out ~line:4 ~callee:"List.unzip_zip" "violated");
+    gated "a strict caller composes list and deque order laws" (fun () ->
+        let out = run ~expect_success:true {|mod CollectionOrder do
+  cap verified
+  @[lemma]
+  fn batches(left : List(List(a)), right : List(List(a)))
+    : {Unit | List.concat(List.append(left, right)) == List.append(List.concat(left), List.concat(right))} do
+    List.concat_append(left, right)
+  end
+  @[lemma]
+  fn numbered(xs : List(a), i : Int)
+    : {Unit | len(List.enumerate(xs)) == len(xs) &&
+        List.nth_opt(List.enumerate(xs), i) == List.indexed_option(i, List.nth_opt(xs, i))} do
+    List.len_enumerate(xs)
+    List.nth_enumerate(xs, i)
+  end
+  @[lemma]
+  fn joined(left : List(a), right : List(a))
+    : {Unit | Deque.to_list(Deque.concat(Deque.from_list(left), Deque.from_list(right))) == List.append(left, right) &&
+        Deque.size(Deque.concat(Deque.from_list(left), Deque.from_list(right))) == len(left) + len(right)} do
+    Deque.to_list_from_list(left)
+    Deque.to_list_from_list(right)
+    Deque.size_from_list(left)
+    Deque.size_concat(Deque.from_list(left), Deque.from_list(right))
+    Deque.to_list_concat(Deque.from_list(left), Deque.from_list(right))
+  end
+end
+|} in
+        expect out ~line:6 ~callee:"batches" "proved";
+        expect out ~line:13 ~callee:"numbered" "proved";
+        expect out ~line:23 ~callee:"joined" "proved");
+    order_mutation "reversing each concat batch breaks the contents law"
+      ~module_file:"list.march" ~lemma:"concat_cons"
+      ~target:"    Cons(xs, rest) -> concat_onto(rest, reverse_onto(xs, acc))"
+      ~replacement:"    Cons(xs, rest) -> concat_onto(rest, reverse_onto(reverse(xs), acc))";
+    order_mutation "numbering from one breaks lookup even though the length is unchanged"
+      ~module_file:"list.march" ~lemma:"nth_enumerate"
+      ~target:"    enumerate_onto(xs, 0, Nil)"
+      ~replacement:"    enumerate_onto(xs, 1, Nil)";
+    order_mutation "reversing the right deque breaks concatenation order"
+      ~module_file:"deque.march" ~lemma:"to_list_concat"
+      ~target:"    push_all(to_list(d2), d1)"
+      ~replacement:"    push_all(List.reverse(to_list(d2)), d1)";
+    order_mutation "dropping a successful value breaks the collect law"
+      ~module_file:"result.march" ~lemma:"collect_ok_cons"
+      ~target:"      Ok(x)  -> collect_onto(rest, Cons(x, acc))"
+      ~replacement:"      Ok(_)  -> collect_onto(rest, acc)";
+    gated "strict caller reconstructs the original list from either deque pop" (fun () ->
+        let out = run ~expect_success:true {|mod PopOrder do
+  cap verified
+  @[lemma]
+  fn both_ends(xs : List(a))
+    : {Unit | Deque.pop_front_contents(len(xs), Deque.pop_front(Deque.from_list(xs))) == Some(xs) &&
+        Deque.pop_back_contents(len(xs), Deque.pop_back(Deque.from_list(xs))) == Some(xs)} do
+    Deque.size_from_list(xs)
+    Deque.to_list_from_list(xs)
+    Deque.to_list_pop_front(Deque.from_list(xs))
+    Deque.to_list_pop_back(Deque.from_list(xs))
+  end
+end
+|} in
+        expect out ~line:10 ~callee:"both_ends" "proved");
+    order_mutation "front pop must reverse the back list"
+      ~module_file:"deque.march" ~lemma:"to_list_pop_front"
+      ~target:"    Deque(n, Nil, other) -> pop_reversed_front(n, List.reverse(other))"
+      ~replacement:"    Deque(n, Nil, other) -> pop_reversed_front(n, other)";
+    order_mutation "back pop must reverse the front list"
+      ~module_file:"deque.march" ~lemma:"to_list_pop_back"
+      ~target:"    Deque(n, other, Nil) -> pop_reversed_back(n, List.reverse(other))"
+      ~replacement:"    Deque(n, other, Nil) -> pop_reversed_back(n, other)";
+    order_mutation "a successful pop must decrement the stored size"
+      ~module_file:"deque.march" ~lemma:"to_list_pop_front"
+      ~target:"    Deque(n, Cons(x, rest), other) -> (Some(x), Deque(n - 1, rest, other))"
+      ~replacement:"    Deque(n, Cons(x, rest), other) -> (Some(x), Deque(n, rest, other))";
     gated "stdlib lemmas: every shipped lemma is admitted from the manifest (trusted, not re-proved)" (fun () ->
         let out = run "mod U do\n  fn f(n : Int) : Int do n end\nend\n" in
-        let rows = stdlib_lemma_rows out in
-        let lemmas =
-          [ "append_nil"; "append_assoc"; "len_append"; "reverse_onto_append"; "reverse_append";
-            "reverse_reverse"; "len_reverse_onto"; "len_reverse"; "len_take_onto"; "len_take"; "len_drop";
-            "take_onto_drop"; "take_drop"; "is_empty_len"; "head_opt_nth_opt"; "head_opt_append";
-            "reverse_onto_single"; "drop_last_snoc"; "len_drop_last" ]
+        let check_file file lemmas =
+          let rows = stdlib_lemma_rows ~file out in
+          List.iter
+            (fun name ->
+              if not (List.mem ("trusted", name) rows) then
+                Alcotest.failf "%s: %s is not admitted from the manifest" file name;
+              if List.exists (fun (v, c) -> c = name && v <> "trusted") rows then
+                Alcotest.failf "%s: %s was re-proved although the manifest matches" file name)
+            lemmas
         in
-        List.iter
-          (fun l ->
-            if not (List.mem ("trusted", l) rows) then Alcotest.failf "%s is not admitted from the manifest:\n%s" l out;
-            if List.exists (fun (v, c) -> c = l && v <> "trusted") rows then
-              Alcotest.failf "%s was re-proved although the manifest matches" l)
-          lemmas);
+        check_file "list.march"
+          [ "append_nil"; "append_assoc"; "len_append"; "nth_opt_append_right"; "nth_opt_in_bounds";
+            "reverse_onto_append"; "reverse_append"; "reverse_reverse"; "len_reverse_onto";
+            "len_reverse"; "len_take_onto"; "len_take"; "len_drop"; "take_onto_drop"; "take_drop";
+            "is_empty_len"; "head_opt_nth_opt"; "head_opt_append"; "reverse_onto_single";
+            "drop_last_snoc"; "len_drop_last" ];
+        check_file "option.march" [ "zip_some_some"; "zip_none_left"; "zip_some_none"; "to_list_some"; "to_list_none" ];
+        check_file "result.march" [ "to_option_err"; "to_option_to_result" ];
+        check_file "math.march" [ "checked_mod_is_some"; "clamp_int_identity"; "min_max_absorption" ];
+        check_file "tuple.march" [ "to_list_make"; "zip_agrees"; "unzip_zip" ];
+        check_file "list.march" [ "empty_nil"; "singleton_cons"; "length_matches_len"; "length_cons" ];
+        check_file "duration.march" [ "milliseconds_round_trip"; "multiply_milliseconds" ];
+        check_file "decimal.march" [ "from_int_fields"; "scaled_fields"; "zero_coefficient"; "abs_fields"; "mul_fields" ];
+        check_file "tls.march" [ "config_fields"; "client_defaults"; "server_defaults"; "version_codes" ];
+        check_file "net_frame.march" [ "protocol_constants"; "overhead_parts" ];
+        check_file "json.march" [ "error_context" ];
+        check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
+        check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];
+        check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
+        check_file "deque.march" [ "to_list_concat_assoc" ];
+        check_file "dataframe.march"
+          [ "rename_col_fields"; "schema_cons"; "key_equality"; "limit_plan"; "left_join_plan" ];
+        check_file "html.march"
+          [ "raw_round_trip"; "trust_html_round_trip"; "trust_attr_round_trip";
+            "trust_url_round_trip"; "trust_css_round_trip"; "trust_js_round_trip" ];
+        check_file "session_theory.march"
+          [ "choice_informed"; "send_step_exact"; "recv_step_exact"; "fragment_composes" ];
+        check_file "channel.march"
+          [ "assign_fields"; "close_msg_fields"; "make_msg_fields"; "msg_round_trip";
+            "new_socket_fields"; "noreply_state"; "reply_fields"; "stop_fields" ];
+        check_file "logger.march"
+          [ "float_value"; "int_to_level_clamps"; "level_codes"; "level_enabled_order";
+            "level_round_trip"; "log_entry_fields"; "log_values" ];
+        check_file "plot.march"
+          [ "add_labeled_series_contents"; "add_labeled_series_layout"; "add_series_contents"; "add_series_layout";
+            "labeled_fields"; "line_series_fields"; "new_fields"; "new_sized_fields";
+            "scatter_series_fields"; "set_size_fields"; "set_title_fields"; "set_x_range_fields";
+            "set_xlabel_fields"; "set_y_range_fields"; "set_ylabel_fields"; "styled_fields";
+            "with_grid_fields"; "with_legend_fields" ];
+        check_file "http.march"
+          [ "standard_method_names"; "other_method_name"; "named_status_codes"; "status_code_value";
+            "response_fields"; "response_round_trip"; "response_code"; "response_ranges";
+            "request_fields"; "set_method_fields"; "set_scheme_fields"; "set_host_fields";
+            "set_port_fields"; "set_path_fields"; "set_body_fields"; "prepend_header_fields"; "replace_query_fields" ];
+        check_file "queue.march"
+          [ "to_list_empty"; "to_list_from_list"; "size_from_list"; "to_list_pop_back";
+            "peek_front_to_list"; "peek_back_to_list" ]);
     gated "stdlib_lemma_manifest: a stale manifest entry makes the lemma prove again" (fun () ->
         let entries = In_channel.with_open_bin (manifest_path ()) In_channel.input_all in
         let wrong =
@@ -290,3 +1242,53 @@ let tests =
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests
+  @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
+        let out = U.run {|mod CheckedComparators do
+  cap verified
+  needs IO.Console
+  fn ascending(x : Int, y : Int) : Bool do x < y end
+  fn descending(x : Int, y : Int) : Bool do x >= y end
+  fn strict_order(x : Int, y : Int) : {Bool | _ == (x < y)} do
+    List.strict_before(x, y, ascending)
+  end
+  fn reverse_order(x : Int, y : Int) : {Bool | _ == (x > y)} do
+    List.strict_before(x, y, descending)
+  end
+  fn sorting(xs : List(Int)) : List(Int) needs IO.Console do
+    List.sort_by(xs, fn (a, b) -> do
+      println(a)
+      a < b
+    end)
+  end
+end
+|} in
+        U.expect out ~uses:"List.strict_before" ~line:6 ~callee:"strict_order" "proved";
+        U.expect out ~uses:"List.strict_before" ~line:9 ~callee:"reverse_order" "proved";
+        List.iter (fun code ->
+          if U.has_code out code then Alcotest.failf "the sort callers must check without %s:\n%s" code out)
+          ["refinement_unverified"; "callback_arity_mismatch"; "type_mismatch"]);
+      gated "the bottom-up merge model preserves the multiset for every choice schedule" (fun () ->
+        let path = "refine/quantifiers/merge_replay.march" in
+        let staged = Filename.concat (Filename.dirname Sys.executable_name) path in
+        let file = if Sys.file_exists staged then staged else Filename.concat "test" path in
+        let out = U.run (In_channel.with_open_bin file In_channel.input_all) in
+        let rows = List.filter (fun line -> U.contains line "\tuser\t") (String.split_on_char '\n' out) in
+        if List.length rows <> 42 || List.exists (fun line -> not (String.starts_with ~prefix:"proved\t" line)) rows
+           || U.has_code out "lemma_unproved" || U.has_code out "refinement_unverified"
+        then Alcotest.failf "expected every merge model obligation to prove:\n%s" out);
+      gated "a cyclic comparator fails the strict transitivity law" (fun () ->
+        let out = U.run {|mod CyclicComparator do
+  cap verified
+  fn cyclic(x : Int, y : Int) : Bool do
+    (x == 0 && y == 1) || (x == 1 && y == 2) || (x == 2 && y == 0)
+  end
+  @[lemma]
+  fn transitive(x : Int, y : Int, z : Int) : {Unit | !cyclic(x, y) || !cyclic(y, z) || cyclic(x, z)} do
+    ()
+  end
+end
+|} in
+        U.not_proved out ~line:8 ~callee:"transitive";
+        if not (U.has_code out "lemma_unproved" || U.has_code out "refinement_violated") then
+          Alcotest.failf "the cyclic comparator was accepted:\n%s" out) ]

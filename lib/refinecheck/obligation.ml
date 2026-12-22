@@ -40,6 +40,7 @@ type reason =
      `--refine-report` groups every failed-subject skip into one bucket
      instead of one per distinct subject. *)
   | Unreflectable_subject of string
+  | Actor_effect_unproved of string
   | Sort_conflict            (* a symbol would have been declared at two sorts *)
   | Float_sort_gate          (* the float/formula wellsortedness gate rejected it *)
   | Solver_undecided         (* neither goal nor its negation was Verified *)
@@ -262,7 +263,29 @@ let by_span : (March_ast.Ast.span, t list) Hashtbl.t = Hashtbl.create 64
    `--refine-report-sites=all`. *)
 let uses_tbl : (March_ast.Ast.span * string * string, string list) Hashtbl.t = Hashtbl.create 16
 
-let reset () = log := []; Hashtbl.reset by_span; Hashtbl.reset uses_tbl
+type proof_detail =
+  { subject : March_ast.Ast.span option; facts : string list;
+    queries : March_refine.Refine.proof_query list; replay : string option }
+
+module Proof_details = Hashtbl.Make (struct
+  type nonrec t = t
+  let equal a b = a == b
+  let hash = Hashtbl.hash
+end)
+
+let proof_details = ref (Proof_details.create 32)
+let proof_detail o = Proof_details.find_opt !proof_details o
+
+let carry_proof_detail ?retry original replacement =
+  match proof_detail original, Option.bind retry proof_detail with
+  | Some first, Some second ->
+    Proof_details.replace !proof_details replacement
+      { first with queries = first.queries @ second.queries;
+                   replay = (match first.replay with Some _ as r -> r | None -> second.replay) }
+  | Some detail, None | None, Some detail -> Proof_details.replace !proof_details replacement detail
+  | None, None -> ()
+
+let reset () = log := []; Hashtbl.reset by_span; Hashtbl.reset uses_tbl; Proof_details.clear !proof_details
 
 (* Run [f] against a SCRATCH ledger+index, then put the real ones back.
 
@@ -289,8 +312,11 @@ let reset () = log := []; Hashtbl.reset by_span; Hashtbl.reset uses_tbl
 let with_scratch (f : unit -> 'a) : 'a =
   let saved_log = !log in
   let saved_index = Hashtbl.copy by_span in
+  let saved_details = !proof_details in
+  if !March_refine.Solver.proof_diagnostics then proof_details := Proof_details.create 16;
   let restore () =
     log := saved_log;
+    proof_details := saved_details;
     Hashtbl.reset by_span;
     Hashtbl.iter (fun k v -> Hashtbl.replace by_span k v) saved_index
   in
@@ -304,7 +330,8 @@ let uses_of (o : t) : string list = Option.value ~default:[] (Hashtbl.find_opt u
 
 let set_uses (o : t) (u : string list) : unit = if u <> [] then Hashtbl.replace uses_tbl (uses_key o) u
 
-let record (o : t) : unit =
+let record ?detail (o : t) : unit =
+  Option.iter (Proof_details.replace !proof_details o) detail;
   (if o.verdict = Proved then
      let names lits = List.filter_map Reflect_state.literal_function lits |> List.sort_uniq compare in
      match names !March_refine.Refine.last_core with
@@ -324,6 +351,15 @@ let record (o : t) : unit =
   Hashtbl.replace by_span o.span (o :: Option.value ~default:[] (Hashtbl.find_opt by_span o.span))
 
 let all () : t list = List.rev !log
+
+let since saved =
+  let rec collect acc entries =
+    if entries == saved then acc
+    else match entries with
+      | o :: rest -> collect (o :: acc) rest
+      | [] -> []
+  in
+  collect [] !log
 
 (* Undo every [record] since the ledger was [saved] (a physical suffix of it):
    the two-stage discharge (reflection §4.4) runs an obligation twice and
@@ -386,6 +422,7 @@ let verdict_name = function
 let reason_name = function
   | Unreflectable_predicate _ -> "unreflectable-predicate"
   | Unreflectable_subject _ -> "unreflectable-subject"
+  | Actor_effect_unproved _ -> "actor-effect-unproved"
   | Sort_conflict -> "sort-conflict"
   | Float_sort_gate -> "float-sort-gate"
   | Solver_undecided -> "solver-undecided"
@@ -417,6 +454,7 @@ let reason_name = function
    predicate would have been told to rewrite it and sent chasing the wrong
    thing.  Nothing but a debug count depended on the conflation. *)
 let reason_detail = function
+  | Actor_effect_unproved why -> why
   | Unreflectable_predicate (sub, None) ->
     Printf.sprintf "the predicate's `%s` has no SMT translation" sub
   | Unreflectable_predicate (sub, Some why) ->

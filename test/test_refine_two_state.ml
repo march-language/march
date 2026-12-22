@@ -204,4 +204,166 @@ let tooling =
             if not (U.contains once "on Inc(k : Int) ensures state.n == old(state.n) + k do") then
               Alcotest.failf "--fmt lost the guarantee:\n%s" once)) ]
 
-let tests = proved @ violated @ misuse @ tooling
+let fifo first_after_dequeue =
+  Printf.sprintf {|mod FifoSlots do
+  cap verified
+  needs IO.Console
+
+  pfn front(count: Int, first: Int) : Option(Int) do
+    if count == 0 do None else Some(first) end
+  end
+
+  @[lemma]
+  pfn empty_reply(first: Int) : {Unit | front(0, first) == None} do
+    ()
+  end
+
+  @[lemma]
+  pfn nonempty_reply(count: {Int | _ > 0}, first: Int)
+    : {Unit | front(count, first) == Some(first)} do
+    ()
+  end
+
+  pfn after_count(count: Int) : Int do
+    if count > 0 do count - 1 else count end
+  end
+
+  pfn after_first(count: Int, first: Int, second: Int) : Int do
+    if count > 0 do second else first end
+  end
+
+  @invariant(count >= 0 && count <= 2)
+  actor Fifo do
+    state { count: Int, first: Int, second: Int }
+    init { count: 0, first: 0, second: 0 }
+
+    on Dequeue(reply_to: Reply(Option(Int)))
+      ensures actor_effects(Actor.reply(reply_to, front(state.count, state.first))) &&
+              (count == old(count) - 1 && old(count) > 0 && (count == 0 || first == old(second)) ||
+               old(count) == 0 && state == old(state))
+    do
+      Actor.reply(reply_to, front(state.count, state.first))
+      { state with count: after_count(state.count),
+                   first: %s }
+    end
+
+    on Enqueue(item: Int)
+      ensures old(count) == 0 && count == 1 && first == item ||
+              old(count) == 1 && count == 2 && first == old(first) && second == item ||
+              old(count) == 2 && state == old(state)
+    do
+      if state.count == 0 do
+        { state with count: 1, first: item }
+      else if state.count == 1 do
+        { state with count: 2, second: item }
+      else
+        state
+      end end
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    let fifo = spawn(Fifo)
+    Actor.cast(fifo, Enqueue(11))
+    Actor.cast(fifo, Enqueue(22))
+    Actor.cast(fifo, Enqueue(33))
+    run_until_idle()
+    Test.assert_true(Actor.call(fifo, Dequeue, 5000) == Ok(Some(11)), "first queued item")
+    Test.assert_true(Actor.call(fifo, Dequeue, 5000) == Ok(Some(22)), "second queued item")
+    Test.assert_true(Actor.call(fifo, Dequeue, 5000) == Ok(None), "full queue discarded the third item")
+    println("bounded FIFO drained in order")
+    ()
+  end
+end
+|} first_after_dequeue
+
+let fifo_guarantees =
+  U.gated "a bounded FIFO preserves order, and its length bound misses a wrong dequeue" (fun () ->
+      let expect out verdict callee =
+        if not (List.exists (fun row ->
+          String.starts_with ~prefix:(verdict ^ "\tuser\t") row &&
+          U.contains row ("\tpostcondition\t" ^ callee ^ "\t")) (U.lines out)) then
+          Alcotest.failf "expected %s for %s:\n%s" verdict callee out
+      in
+      let good = fifo "after_first(state.count, state.first, state.second)" in
+      let checked = U.run good in
+      List.iter (expect checked "proved")
+        [ "empty_reply"; "nonempty_reply"; "Fifo.init"; "Fifo.Enqueue"; "Fifo.Enqueue.ensures";
+          "Fifo.Dequeue"; "Fifo.Dequeue.ensures"; "Fifo.Dequeue.effects" ];
+      let observed = U.run ~args:"" good in
+      if not (U.contains observed "bounded FIFO drained in order") then Alcotest.fail observed;
+      let wrong = U.run (fifo "state.first") in
+      List.iter (expect wrong "proved") [ "Fifo.Dequeue"; "Fifo.Dequeue.effects" ];
+      expect wrong "violated" "Fifo.Dequeue.ensures")
+
+let queue_fifo =
+  U.gated "a Queue-backed FIFO proves exact enqueue and dequeue contents" (fun () ->
+      let rel = "refine/actors/queue_fifo.march" in
+      let staged = Filename.concat (Filename.dirname Sys.executable_name) rel in
+      let path = if Sys.file_exists staged then staged else Filename.concat "test" rel in
+      let source = In_channel.with_open_bin path In_channel.input_all in
+      let proved out callee =
+        List.exists (fun row ->
+          String.starts_with ~prefix:"proved\tuser\t" row &&
+          U.contains row ("\tpostcondition\t" ^ callee ^ "\t")) (U.lines out)
+      in
+      let checked = U.run source in
+      List.iter (fun callee ->
+        if not (proved checked callee) then Alcotest.failf "%s must prove:\n%s" callee checked)
+        [ "remainder_contents"; "Fifo.init"; "Fifo.Enqueue"; "Fifo.Enqueue.ensures";
+          "Fifo.Dequeue"; "Fifo.Dequeue.ensures"; "Fifo.ReadContents"; "Fifo.ReadContents.effects" ];
+      let observed = U.run ~args:"" source in
+      if not (U.contains observed "queue actor preserved FIFO order") then Alcotest.fail observed;
+      let original = "      { items: remainder(popped), model: model_tail(state.model) }" in
+      let mutated =
+        U.lines source
+        |> List.map (fun line ->
+             if line = original then "      { items: before, model: model_tail(state.model) }" else line)
+        |> String.concat "\n"
+      in
+      let wrong = U.run mutated in
+      if proved wrong "Fifo.Dequeue.ensures" ||
+         not (List.exists (fun row -> U.contains row "\tpostcondition\tFifo.Dequeue.ensures\t") (U.lines wrong)) then
+        Alcotest.failf "the dequeue proof accepted retention of the head:\n%s" wrong)
+
+let token_handoff =
+  U.gated "the handoff model and local actors reject token duplication" (fun () ->
+      let rel = "refine/actors/token_handoff.march" in
+      let staged = Filename.concat (Filename.dirname Sys.executable_name) rel in
+      let path = if Sys.file_exists staged then staged else Filename.concat "test" rel in
+      let source = In_channel.with_open_bin path In_channel.input_all in
+      let checked = U.run source in
+      let rows = List.filter (fun row -> U.contains row "\tuser\t") (U.lines checked) in
+      if rows = [] || List.exists (fun row -> not (String.starts_with ~prefix:"proved\t" row)) rows then
+        Alcotest.failf "expected every handoff obligation to prove:\n%s" checked;
+      List.iter (fun callee ->
+        if not (List.exists (fun row -> U.contains row ("\tpostcondition\t" ^ callee ^ "\t")) rows) then
+          Alcotest.failf "expected a checked handoff obligation for %s:\n%s" callee checked)
+        [ "exact_receipt"; "dispatch_matches_model"; "delivery_matches_model";
+          "Sender.Handoff.ensures"; "Sender.Handoff.effects";
+          "TokenReceiver.DeliverToken.effects"; "check_actors.delivery" ];
+      let observed = U.run ~args:"" source in
+      if not (U.contains observed "token handoff model and local actors passed") then
+        Alcotest.fail observed;
+      let mutate original replacement =
+        let lines = String.split_on_char '\n' source in
+        if List.length (List.filter (String.equal original) lines) <> 1 then
+          Alcotest.failf "expected one mutation site for %S" original;
+        lines |> List.map (fun line -> if line = original then replacement else line)
+        |> String.concat "\n"
+      in
+      let wrong = U.run (mutate "          { before with sender: 0, pending: 1 }"
+                               "          { before with pending: 1 }") in
+      if not (List.exists (fun row -> String.starts_with ~prefix:"violated\tuser\t" row &&
+          U.contains row "\tpostcondition\tstep\t") (U.lines wrong)) then
+        Alcotest.failf "the ownership proof accepted a duplicated token:\n%s" wrong;
+      let dispatch = "      List.each(handoff_intents(state.owns, state.token), fn id -> Actor.cast(state.receiver, DeliverToken(id)))" in
+      let wrong = U.run (mutate dispatch (dispatch ^ "\n" ^ dispatch)) in
+      if not (U.contains wrong "cannot verify actor_effects on `Sender.Handoff`") then
+        Alcotest.failf "the effect proof accepted a duplicated transfer:\n%s" wrong;
+      let wrong = U.run (mutate "      { received: Cons(id, state.received) }"
+                               "      { received: Cons(id, Cons(id, state.received)) }") in
+      if not (U.contains wrong "the sink must prepend the received item exactly once") then
+        Alcotest.failf "the delivery proof accepted a doubled receipt:\n%s" wrong)
+
+let tests = proved @ violated @ misuse @ tooling @ [fifo_guarantees; queue_fifo; token_handoff]

@@ -219,4 +219,18 @@ mod ConsistentHash do
     end
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn nodes_in_fold_order(x : HashRing(a), reply : List(a))
+    : {Unit | on_result(nodes(x),
+                Map.fold(match x do HashRing(_, m, _) -> m end, Nil, fn (acc, key, value) -> Cons(value, acc)), reply,
+                List.reverse(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn node_names_in_fold_order(x : HashRing(a), reply : List(String))
+    : {Unit | on_result(node_names(x),
+                Map.fold(match x do HashRing(_, m, _) -> m end, Nil, fn (acc, key, value) -> Cons(key, acc)), reply,
+                List.reverse(reply))} do () end
 end

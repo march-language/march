@@ -730,10 +730,9 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
    [Refine_check.qualified_name]/the measure-alias machinery keys on), and
    nothing else: no pipe desugaring, no multi-head-fn desugaring, no
    conn-scope tracking, no sigil expansion, no ELetFn/ELetQ/ELetStar handling.
-   Constructs that a predicate should never plausibly contain (ELam, ELetFn,
-   ELetQ, ELetStar, ESend, ESpawn, EPipe, ESigil, EAssert, EDbg) are left
-   untouched by the catch-all rather than risked through unrelated
-   desugaring paths. *)
+   A bounded predicate stores its body in a synthetic lambda. Descend into
+   that body and leave ordinary lambdas and the other unsupported forms
+   untouched. *)
 let rec flatten_pred_quals (e : expr) : expr =
   let go = flatten_pred_quals in
   match e with
@@ -753,6 +752,12 @@ let rec flatten_pred_quals (e : expr) : expr =
        then ECon ({ txt = qualified_txt; span = sp }, [], sp)
        else EVar { txt = qualified_txt; span = sp }
      | None -> EField (go ex, name, sp))
+  | EApp ((EVar { txt; _ } as f), args, sp) when March_ast.Bounded_pred.is_symbol txt ->
+    let bound_arg = function
+      | ELam (ps, body, lsp) -> ELam (ps, go body, lsp)
+      | arg -> go arg
+    in
+    EApp (f, List.map bound_arg args, sp)
   | EApp (f, args, sp)      -> EApp (go f, List.map go args, sp)
   | ECon (n, args, sp)      -> ECon (n, List.map go args, sp)
   | ETuple (es, sp)         -> ETuple (List.map go es, sp)
@@ -1438,6 +1443,8 @@ let desugar_fn_def_tys ?(scoped_ok = true) (def : fn_def) : fn_def =
 
 let desugar_fn_def ?scoped_ok (def : fn_def) (fn_span : span) : fn_def =
   let def = desugar_fn_def_tys ?scoped_ok def in
+  let def = { def with fn_attr_args = List.map (fun (name, args) ->
+    if name = "local_delivery" then (name, List.map desugar_expr args) else (name, args)) def.fn_attr_args } in
   let clauses = def.fn_clauses in
   match clauses with
   | [] -> def   (* degenerate — validation pass will catch this *)
@@ -1623,6 +1630,7 @@ let rec desugar_decl (d : decl) : decl =
     let on_stop' = Option.map (fun h ->
         { h with ah_body = desugar_expr h.ah_body }) actor.actor_on_stop in
     DActor (vis, name, { actor with actor_init = init'; actor_handlers = handlers';
+                                    actor_invariant = Option.map desugar_expr actor.actor_invariant;
                                     actor_supervise = sup'; actor_on_stop = on_stop' }, sp)
 
   | DMod (name, vis, decls, sp) ->
@@ -2340,6 +2348,12 @@ let make_qualifier (prefix : string) (own_names : string list) =
     | ESend (cap, msg, sp)      -> ESend (go bound cap, go bound msg, sp)
     | ESpawn (ex, sp)           -> ESpawn (go bound ex, sp)
     | EAssert (ex, sp)          -> EAssert (go bound ex, sp)
+    | EProof (PAssertBy (p, hints), sp) ->
+      let hint_bound = match March_ast.Bounded_pred.forall_view p with
+        | Some q -> q.binder.txt :: bound
+        | None -> bound
+      in
+      EProof (PAssertBy (go bound p, List.map (go hint_bound) hints), sp)
     | EProof (pr, sp)           -> EProof (map_proof (go bound) pr, sp)
     | EAtom (a, args, sp)       -> EAtom (a, List.map (go bound) args, sp)
     | ESigil (s, ex, sp)        -> ESigil (s, go bound ex, sp)

@@ -1,0 +1,5 @@
+[package]
+name = "verified_purchase_request"
+version = "0.1.0"
+type = "app"
+entrypoint = "src/main.march"

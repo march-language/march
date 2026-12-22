@@ -1332,4 +1332,24 @@ mod Topology do
         List.is_empty(ps) || List.member(ps, pool)
     end
   end
+  doc "Unranked placements never reserve a fixed number of nodes."
+  @[lemma]
+  fn unranked_placements(label : String)
+    : {Unit | !Topology.ranked(Topology.everywhere()) &&
+              Topology.count_of(Topology.everywhere()) == 0 &&
+              !Topology.ranked(Topology.on_label(label)) &&
+              Topology.count_of(Topology.on_label(label)) == 0} do () end
+
+  doc "Adding a label to a ranked placement preserves its requested count."
+  @[lemma]
+  fn ranked_placements(label : String, n : Int)
+    : {Unit | Topology.ranked(Topology.count(n)) && Topology.count_of(Topology.count(n)) == n &&
+              Topology.ranked(Topology.count_on(label, n)) &&
+              Topology.count_of(Topology.count_on(label, n)) == n} do () end
+
+  doc "A node that never rejoined is settled regardless of the waiting period."
+  @[lemma]
+  fn settled_without_rejoin(now : Int, delay : Int)
+    : {Unit | Topology.settled(now, None, delay)} do () end
+
 end

@@ -104,8 +104,7 @@ describe "collect" do
     let results = Cons(Ok(1), Cons(Ok(2), Cons(Ok(3), Nil)))
     match Result.collect(results) do
     Ok(lst) -> do
-      assert (length(lst) == 3)
-      assert (head(lst) == 1)
+      assert (lst == [1, 2, 3])
     end
     Err(_) -> assert false
     end
@@ -118,9 +117,9 @@ describe "collect" do
     end
   end
 
-  test "collect with Err gives Err" do
-    let results = Cons(Ok(1), Cons(Err("oops"), Cons(Ok(3), Nil)))
-    assert Result.is_err(Result.collect(results))
+  test "collect returns the first error after a successful prefix" do
+    let results = [Ok(1), Ok(2), Err("first"), Ok(3), Err("last")]
+    assert (Result.collect(results) == Err("first"))
   end
 end
 

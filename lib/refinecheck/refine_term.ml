@@ -151,6 +151,9 @@ type graph = {
           predicate is not a call.  Read by reflection (phase 1a review C-1,
           C-2), so a predicate's callee is resolved exactly as program code
           there would be. *)
+  qualified_pred_units : (int, unit) Hashtbl.t;
+      (** Units reached unambiguously by a qualified predicate call, including
+          a call through the entry module's own name. *)
   ambiguous : (A.span, unit) Hashtbl.t;
       (** call sites (program code and predicates) whose name more than one
           declaration could denote: a key two modules registered (an entry
@@ -447,6 +450,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   let unresolved = ref [] in
   let sites = ref [] in
   let pred_sites = ref [] in
+  let qualified_pred_units = Hashtbl.create 16 in
   let ambiguous = Hashtbl.create 16 in
   (* Set by [lookup] when the name it resolved could denote more than one
      declaration (see [graph.ambiguous]); read and cleared at each site. *)
@@ -472,6 +476,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     id
   in
   let globals : (string, int) Hashtbl.t = Hashtbl.create 256 in
+  let private_fns : (int, string * string) Hashtbl.t = Hashtbl.create 16 in
   (* Every declaration a key was registered for, by source position (file
      basename, line, column): two positions under one key is an ambiguity
      ([graph.ambiguous]).  [globals] keeps its last-wins entry. *)
@@ -564,15 +569,22 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         match d with
         | A.DFn (def, _) when not (SS.mem def.A.fn_name.A.txt externs) ->
           let id = fn_unit ~name:(mod_path ^ def.A.fn_name.A.txt) def in
+          if def.A.fn_vis = A.Private then
+            Hashtbl.replace private_fns id (def.A.fn_name.A.span.A.file, mod_path);
           List.iter (fun p -> register_key (p ^ def.A.fn_name.A.txt) def.A.fn_name.A.span id) prefixes
         | A.DActor (_, name, actor, _) ->
-          (* The `@invariant` is walked once, with the first handler: the
-             refinement checker obliges it at every handler's result
-             (Refine_check, the `DActor` arm), and its calls resolve by span
-             like any predicate's, so they need sites here. *)
-          let inv = ref (Option.map (fun e ->
-              (e, List.map (fun (f : A.field) -> f.A.fld_name.A.txt) actor.A.actor_state))
-              actor.A.actor_invariant) in
+          let fields = List.map (fun (f : A.field) -> f.A.fld_name.A.txt) actor.A.actor_state in
+          let params = List.map (fun (p : A.param) -> Some p.A.param_name.A.txt) actor.A.actor_init_params in
+          let tys = List.map (fun (p : A.param) -> p.A.param_ty) actor.A.actor_init_params in
+          let owner = { o_params = params; o_body = actor.A.actor_init } in
+          let init_span = March_typecheck.Typecheck.span_of_expr actor.A.actor_init in
+          let id =
+            new_unit ~name:(mod_path ^ name.A.txt ^ ".init") ~span:init_span ~kind:Handler
+              ~params ~tys
+              ~pspans:(List.map (fun (p : A.param) -> Some p.A.param_name.A.span) actor.A.actor_init_params)
+              ~clauses:[owner] ~attrs:[] ()
+          in
+          pending := `Actor_init (id, owner, name.A.span.A.file, scope, fields, actor.A.actor_invariant) :: !pending;
           List.iter
             (fun (h : A.actor_handler) ->
               let params = List.map (fun (p : A.param) -> Some p.A.param_name.A.txt) h.A.ah_params in
@@ -585,9 +597,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
                   ~clauses:[ { o_params = params; o_body = h.A.ah_body } ]
                   ~attrs:[] ()
               in
-              let this_inv = !inv in
-              inv := None;
-              pending := `Handler (id, h, scope, this_inv) :: !pending)
+              pending := `Handler (id, h, scope, fields) :: !pending)
             (A.actor_body_handlers actor)
         | A.DImpl (idf, _) ->
           (* An [impl] method is reached only by dispatch (never by bare
@@ -894,6 +904,20 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   (* [walk ~src ~owner ~lam env e]: edges out of unit [src] found in [e].
      [lam]: [e] sits inside a lambda or a [let*] continuation of [src]. *)
   (* The calls in a type's refinement predicates (see [pred_sites]). *)
+  let predicate_target (span : A.span) target =
+    match target with
+    | T_unit dst ->
+      (match Hashtbl.find_opt private_fns dst with
+       | Some (file, path) when span.A.file <> file || not (String.starts_with ~prefix:path !cur.sc_path) ->
+         T_unresolved
+       | _ -> target)
+    | _ -> target
+  in
+  let note_qualified_pred_call name = function
+    | T_unit dst when not !ambig && String.contains name '.' ->
+      Hashtbl.replace qualified_pred_units dst ()
+    | _ -> ()
+  in
   let site_of_target n = function
     | T_unit dst -> S_unit dst
     | T_impls (ds, _) -> S_impls ds
@@ -915,9 +939,32 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | _ -> ()
   and pred_expr env (e : A.expr) : unit =
     match e with
+    | A.EBlock (items, _) ->
+      ignore (List.fold_left (fun env -> function
+        | A.ELet (b, _) ->
+          pred_expr env b.A.bind_expr;
+          bind_vars env (pat_vars b.A.bind_pat)
+        | e -> pred_expr env e; env) env items)
+    | A.ELam (params, body, _) ->
+      pred_expr (bind_vars env (List.map (fun (p : A.param) -> p.A.param_name.A.txt) params)) body
+    | A.EApp (A.EField (A.ECon (m,[],_),f,_),args,sp) ->
+      (* Qualified calls inside a lambda may retain their surface syntax.
+         Resolve the same dotted name as a flattened application. *)
+      let n = { f with A.txt = m.A.txt ^ "." ^ f.A.txt } in
+      pred_expr env (A.EApp (A.EVar n,args,sp))
+    | A.EVar n ->
+      (* A function can itself be an argument of a response
+         law, e.g. the comparator passed to a map lookup. Keep references
+         distinct from invocations and preserve the lexical resolution. *)
+      ambig := false;
+      (match resolve env n.A.txt with
+       | T_unit dst when not !ambig ->
+         pred_sites := (n.A.span, S_unit dst) :: !pred_sites
+       | _ -> ())
     | A.EApp (A.EVar n, args, sp) ->
       ambig := false;
-      let t = resolve ~arity:(List.length args) ~args env n.A.txt in
+      let t = predicate_target sp (resolve ~arity:(List.length args) ~args env n.A.txt) in
+      note_qualified_pred_call n.A.txt t;
       if !ambig then Hashtbl.replace ambiguous sp ();
       pred_sites := (sp, site_of_target n.A.txt t) :: !pred_sites;
       List.iter (pred_expr env) args
@@ -935,6 +982,8 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         let kind = if lam then Lambda else Direct in
         ambig := false;
         let resolved = resolve ~arity:(List.length args) ~args env n.A.txt in
+        let resolved = if !in_lemma_assert then predicate_target span resolved else resolved in
+        if !in_lemma_assert then note_qualified_pred_call n.A.txt resolved;
         let site = site ~src ~name:n.A.txt ~span ~call:true ~args in
         (match resolved with
          | T_unit dst ->
@@ -962,10 +1011,24 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     match e with
     | A.EProof (A.PReveal _, _) -> ()
     | A.EProof (A.PWithFuel (_, _, body), sp) -> w (A.EBlock (body, sp))
-    | A.EProof (A.PAssertBy (p, hs), sp) ->
+    | A.EProof ((A.PAssertBy _ | A.PExistsBy _) as proof, sp) ->
+      let p, hs = match proof with
+        | A.PAssertBy (p, hs) -> p, hs
+        | A.PExistsBy (p, witness) -> p, [witness]
+        | _ -> assert false
+      in
       let saved = !in_lemma and saved_assert = !in_lemma_assert in
       Fun.protect ~finally:(fun () -> in_lemma := saved; in_lemma_assert := saved_assert)
-        (fun () -> in_lemma := true; in_lemma_assert := true; w p; in_lemma_assert := false; w (A.EBlock (hs, sp)))
+        (fun () ->
+          in_lemma := true;
+          in_lemma_assert := true;
+          w p;
+          in_lemma_assert := false;
+          let env = match March_ast.Bounded_pred.forall_view p with
+            | Some q -> bind_vars env [q.binder.txt]
+            | None -> env
+          in
+          walk ~src ~owner ~lam env (A.EBlock (hs, sp)))
     | A.EAssert (x, _) when !in_lemma ->
       in_lemma_assert := true;
       Fun.protect ~finally:(fun () -> in_lemma_assert := false) (fun () -> w x)
@@ -973,7 +1036,8 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
       let q = Option.get (March_ast.Bounded_pred.view e) in
       List.iter w (March_ast.Bounded_pred.domain_exprs q.domain);
       walk ~src ~owner ~lam (bind_vars env [q.binder.txt]) q.body
-    | A.EApp (A.EVar {A.txt = ("nth" | "elts" | "keys"); _}, args, _) when !in_lemma_assert ->
+    | A.EApp (A.EVar {A.txt = n; _}, args, _)
+      when !in_lemma_assert && (List.mem n ["nth"; "elts"; "keys"] || List.mem n Refine_encode.multiset_vocabulary) ->
       List.iter w args
     | A.EApp (f, args, sp) -> call f args sp
     | A.EPipe (l, A.EVar n, sp) -> call (A.EVar n) [ l ] sp
@@ -1062,22 +1126,30 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
               bind_params (bind_vars SM.empty (clause_binders c)) (List.filter_map Fun.id owner.o_params)
             in
             pred_sig env (snd (clause_params c)) def.A.fn_ret_ty;
+            Option.iter (List.iter (pred_expr env)) (List.assoc_opt "local_delivery" def.A.fn_attr_args);
             Option.iter (walk ~src:id ~owner ~lam:false env) c.A.fc_guard;
             walk ~src:id ~owner ~lam:false env c.A.fc_body)
           def.A.fn_clauses
-      | `Handler (id, (h : A.actor_handler), scope, inv) ->
+      | `Actor_init (id, owner, file, scope, fields, invariant) ->
         cur := scope;
-        cur_file := "";
+        cur_file := file;
+        set_measure := false;
+        in_lemma := false;
+        let env = bind_params SM.empty (List.filter_map Fun.id owner.o_params) in
+        walk ~src:id ~owner ~lam:false env owner.o_body;
+        Option.iter (pred_expr (bind_vars SM.empty ("state" :: fields))) invariant
+      | `Handler (id, (h : A.actor_handler), scope, fields) ->
+        cur := scope;
+        cur_file := h.A.ah_msg.A.span.A.file;
         set_measure := false;
         in_lemma := false;
         let params = List.map (fun (p : A.param) -> p.A.param_name.A.txt) h.A.ah_params in
         let owner = { o_params = List.map Option.some params; o_body = h.A.ah_body } in
         (* A handler body also sees the actor's [state] (the typechecker's
            [handler_env]): a local value, never a callee to resolve. *)
-        walk ~src:id ~owner ~lam:false (bind_params (bind_vars SM.empty [ "state" ]) params) h.A.ah_body;
-        Option.iter
-          (fun (e, fields) -> walk ~src:id ~owner ~lam:false (bind_vars SM.empty ("state" :: fields)) e)
-          inv
+        let env = bind_params (bind_vars SM.empty [ "state" ]) params in
+        walk ~src:id ~owner ~lam:false env h.A.ah_body;
+        Option.iter (pred_expr (bind_vars env fields)) h.A.ah_ensures
       | `Tys (tys, fields, file, scope) ->
         cur := scope;
         cur_file := file;
@@ -1138,7 +1210,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   Array.iteri (fun i ms -> List.iter (fun v -> scc_of.(v) <- i) ms) sccs;
   { units; edges; out; scc_of; sccs; trusted = List.rev !trusted;
     unresolved = List.rev !unresolved; fv_calls = List.rev !fv_calls; sites = List.rev !sites;
-    pred_sites = List.rev !pred_sites; ambiguous }
+    pred_sites = List.rev !pred_sites; qualified_pred_units; ambiguous }
 
 (** Intra-SCC edges out of [u]. *)
 let intra g (u : int) : edge list =

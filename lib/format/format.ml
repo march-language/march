@@ -1061,6 +1061,8 @@ and emit_proof ctx p =
   in
   match p with
   | PAssertBy (e, hs) -> with_hint ("assert " ^ (render ctx.indent lv_expr) e) hs
+  | PExistsBy (e, witness) ->
+    line ctx ("assert " ^ render ctx.indent lv_expr e ^ " by witness = " ^ render ctx.indent lv_expr witness)
   | PReveal f -> line ctx ("reveal " ^ (render ctx.indent lv_expr) f)
   | PWithFuel (f, n, body) ->
     line ctx (Printf.sprintf "with fuel(%s, %d) do" ((render ctx.indent lv_expr) f) n);

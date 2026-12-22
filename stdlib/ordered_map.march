@@ -513,4 +513,59 @@ mod OrderedMap do
     end
   end
 
+  -- Projection and fallback use the result of one search, with the map's comparator.
+  @[lemma]
+  @[symbolic]
+  fn member_lookup(m : {cmp: Int -> Int -> Int, tree: Tree(Int, String)}, key : Int, reply : Option(String))
+    : {Unit | on_result(member(m, key), tree_get(m.tree, m.cmp, key), reply,
+                        Option.is_some(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn fallback_lookup(m : {cmp: Int -> Int -> Int, tree: Tree(Int, String)}, key : Int,
+                     fallback : String, reply : Option(String))
+    : {Unit | on_result(get_or(m, key, fallback), tree_get(m.tree, m.cmp, key), reply,
+                        Option.unwrap_or(reply, fallback))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn minimum_key(m : {cmp: Int -> Int -> Int, tree: Tree(Int, String)}, reply : Option((Int, String)))
+    : {Unit | on_result(min_key(m), tree_min(m.tree), reply,
+                        match reply do None -> None | Some((key, _)) -> Some(key) end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn maximum_key(m : {cmp: Int -> Int -> Int, tree: Tree(Int, String)}, reply : Option((Int, String)))
+    : {Unit | on_result(max_key(m), tree_max(m.tree), reply,
+                        match reply do None -> None | Some((key, _)) -> Some(key) end)} do () end
+
+  -- Every update must use the original comparator and retain it in the result.
+
+  @[lemma]
+  @[symbolic]
+  fn put_preserves_ordering(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, key : k, value : v, updated : Tree(k, v))
+    : {Unit | on_result(put(m, key, value),
+                tree_insert(m.tree, m.cmp, key, value), updated,
+                {cmp: m.cmp, tree: updated})} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn delete_preserves_ordering(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, key : k, updated : Tree(k, v))
+    : {Unit | on_result(delete(m, key),
+                tree_delete(m.tree, m.cmp, key), updated,
+                {cmp: m.cmp, tree: updated})} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn map_preserves_ordering(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> w, updated : Tree(k, w))
+    : {Unit | on_result(map(m, f),
+                tree_map(m.tree, f), updated,
+                {cmp: m.cmp, tree: updated})} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn filter_preserves_ordering(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> Bool, updated : Tree(k, v))
+    : {Unit | on_result(filter(m, f),
+                tree_filter(m.tree, m.cmp, f), updated,
+                {cmp: m.cmp, tree: updated})} do () end
 end

@@ -1103,12 +1103,21 @@ let print_reflect_report ~filename ~user_files ~type_map ~certs ~recheck m =
    is read BEFORE [reflect_rows], whose fallback can rebuild it. *)
 let print_law_coverage ~filename ~user_files ~type_map ~certs ~recheck ~file_mod m =
   let module LC = March_refinecheck.Law_coverage in
+  let in_stdlib sp = March_typecheck.Typecheck_builtins.file_is_stdlib sp.March_ast.Ast.file in
   let lemmas = !March_refinecheck.Refine_check.lemma_defs in
+  (* User lemmas may mention library functions. Keep the library baseline
+     independent of the caller chosen as the entry point. *)
+  let lemmas =
+    if !law_coverage_stdlib then
+      List.filter (fun (_, (fd : March_ast.Ast.fn_def), _) -> in_stdlib fd.fn_name.span) lemmas
+    else lemmas
+  in
   let rows = reflect_rows ~type_map ~certs ~recheck m in
   let entries =
-    LC.entries ~file_mod ~entry_file:filename ~rows ~lemmas ~decls:m.March_ast.Ast.mod_decls
+    LC.entries ~stdlib_inventory:!law_coverage_stdlib ~file_mod ~entry_file:filename ~rows ~lemmas ~decls:m.March_ast.Ast.mod_decls
       ~is_user:
-        (if !law_coverage_all then user_span ~filename ~user_files
+        (if !law_coverage_stdlib then in_stdlib
+         else if !law_coverage_all then user_span ~filename ~user_files
          else fun sp -> sp.March_ast.Ast.file = filename)
   in
   (* --law-strength (§5): an edit typechecks when each pair of sites it puts
@@ -1142,7 +1151,9 @@ let print_law_coverage ~filename ~user_files ~type_map ~certs ~recheck ~file_mod
       fun e -> List.assq_opt e verdicts
     end
   in
-  if !law_coverage_json then List.iter print_endline (LC.json_lines ~strength entries)
+  if !law_coverage_core then
+    List.iter print_endline (LC.json_lines ~strength ~core:(March_dump.Ast_json.function_to_json ~types:type_map) entries)
+  else if !law_coverage_json then List.iter print_endline (LC.json_lines ~strength entries)
   else List.iter prerr_endline (LC.report_lines ~strength entries)
 
 (* --reflect-deps (reflection §7.2): the D17 hash of every reflected user
@@ -4199,6 +4210,8 @@ let compile filename =
       || (verifying_fix && Hashtbl.length March_resolver.Resolver.overlays > 0)
       || refine_suggest_active () || !refine_report || !guarantees || !validate_projections || !refine_report_sites || !refine_audit
       || !termination_report || !reflect_report || !refine_report_sites_all
+      || !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None
+      || !proof_trust_probe
       || !reflect_deps || !reflect_parity || !emit_lemma_manifest || !lemma_test || !law_coverage
       || !report_contracts || !why_copies || !why_copies_json
       (* --dump-role-authority prints from inside the typechecker, which a warm
@@ -4856,6 +4869,19 @@ let compile filename =
     ~after_safety:(fun () ->
       stamp "div-overflow";
       if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
+      if !proof_trust_probe then
+        Proof_diagnostics.print_trust_probe ~input:(Proof_diagnostics.input_id desugared) ~is_user_span:(fun span ->
+          user_diag_file ~filename ~user_files span.March_ast.Ast.file);
+      if !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None then
+        Proof_diagnostics.print ~filename ~is_user_span:(fun span ->
+          user_diag_file ~filename ~user_files span.March_ast.Ast.file)
+          ~input:(lazy (Proof_diagnostics.input_id desugared))
+          ~options:(["--refine-rlimit"; string_of_int !March_refine.Solver.default_rlimit]
+                    @ (if !measure_axioms then [] else ["--no-measure-axioms"])
+                    @ (if !stdlib_source then ["--stdlib-source"] else [])
+                    @ Option.fold ~none:[] ~some:(fun f -> ["--topology"; f]) !topology_file
+                    @ Option.fold ~none:[] ~some:(fun f -> ["--dep-grants"; f]) !dep_grants_flag)
+          ~json:!proof_diagnostics_json ~selector:!recheck_proof;
       if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
       if !emit_lemma_manifest then begin
         print_string
@@ -8922,7 +8948,6 @@ let () =
   end;
   let files = ref [] in
   let prog_args = ref None in
-  let dep_grants_flag = ref None in
   let specs = [
     ("--dep-grants", Arg.String (fun f -> dep_grants_flag := Some f),
      "<file>  Dependency grants file (ocap phase 6; forge writes it); overrides MARCH_DEP_GRANTS");
@@ -9058,6 +9083,17 @@ let () =
      " Print one line per skipped refinement obligation: file:line:col, reason, callee, predicate");
     ("--refine-report-sites=all", Arg.Set refine_report_sites_all,
      " Print one line per refinement obligation of any verdict (proved, skip, violated, trusted): file:line:col, kind, callee, predicate");
+    ("--proof-diagnostics", Arg.Unit (fun () -> proof_diagnostics := true; do_check := true),
+     " Show failed user proof obligations, their source facts, and a focused recheck command");
+    ("--proof-diagnostics-json", Arg.Unit (fun () -> proof_diagnostics_json := true; do_check := true),
+     " Emit user proof obligations as NDJSON on stdout, with solver and recheck details");
+    ("--recheck-proof", Arg.String (fun id -> recheck_proof := Some id; do_check := true),
+     "SELECTOR Run the full entry-file check and focus the proof report on this exact obligation");
+    ("--proof-trust-probe", Arg.String (fun ids ->
+        proof_trust_probe := true;
+        do_check := true;
+        March_refinecheck.Proof_trust.set_allowlist (String.split_on_char ',' ids)),
+     "IDS (internal) Recheck with only the selected trusted proof declarations available");
     ("--emit-lemma-manifest",
      Arg.Unit (fun () -> emit_lemma_manifest := true; March_refinecheck.Refine_check.manifest_off := true),
      " Prove every stdlib lemma (ignoring stdlib/lemmas.verified) and print the manifest of those that proved (scripts/gen-lemma-manifest.sh)");
@@ -9067,10 +9103,14 @@ let () =
      " Compare each reflected user function's logic definition with the interpreter on generated inputs (boundary Ints included); exit 1 on a mismatch or an interpreter failure");
     ("--lemma-test", Arg.Set lemma_test,
      " Evaluate each lemma's theorem on generated inputs: an unproved lemma in the interpreter (a property test: exit 1 on a counterexample), an admitted one in the interpreter and a compiled program (exit 1 if it is false in either: a compiler or runtime bug)");
+    ("--law-coverage-core", Arg.Unit (fun () -> law_coverage := true; law_coverage_core := true),
+     " Include each checked function's core AST in the JSON law inventory");
     ("--law-coverage-json", Arg.Unit (fun () -> law_coverage := true; law_coverage_json := true),
      " As --law-coverage, one JSON object per function on stdout");
     ("--law-strength", Arg.Unit (fun () -> law_coverage := true; law_strength := true),
      " With --law-coverage, the body edits each covered function's laws still accept (MARCH_LAW_STRENGTH_MS budget per function, default 5000)");
+    ("--law-coverage-stdlib", Arg.Unit (fun () -> law_coverage := true; law_coverage_stdlib := true),
+     " Report law coverage for the loaded standard library, excluding user code and proof-only functions");
     ("--law-coverage-all", Arg.Unit (fun () -> law_coverage := true; law_coverage_all := true),
      " As --law-coverage, for every user file the check loaded, not only the entry file");
     ("--law-coverage", Arg.Set law_coverage,
@@ -9183,6 +9223,18 @@ let () =
      Arg.parse specs add_input "Usage: march [options] [file.march]");
   (* Once, before any pass runs: a module is never numbered half each way. *)
   March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
+  let proof_report = !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None in
+  if proof_report || !proof_trust_probe then begin
+    if List.length !files <> 1 || !check_json || !do_compile then begin
+      prerr_endline "march: proof diagnostics require one entry file in --check mode";
+      exit 2
+    end;
+    if proof_report && !proof_trust_probe then begin
+      prerr_endline "march: a proof trust probe cannot request a proof report";
+      exit 2
+    end;
+    March_refine.Solver.proof_diagnostics := proof_report
+  end;
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

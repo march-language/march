@@ -71,6 +71,24 @@ let not_admitted body name =
                                 && contains l ("`" ^ name ^ "`")) (lines out))
   then Alcotest.failf "lemma `%s` must not be admitted:\n%s" name out
 
+let aggregate_actor increment =
+  Printf.sprintf {|  type AdvanceResult = { next : Pt, decision : Int }
+  fn advance(point : Pt, n : Int) : AdvanceResult do
+    { next: { point with x: point.x + n }, decision: 1 }
+  end
+
+  @invariant(point.x >= 0)
+  actor Counter do
+    state { point: Pt, untouched: Int }
+    init { point: { x: 0, y: 0 }, untouched: 5 }
+
+    on Tick() ensures point.x == old(point.x) + 1 && untouched == old(untouched) do -- M
+      let result = advance(state.point, %d)
+      { state with point: result.next }
+    end
+  end
+|} increment
+
 let tests =
   [ (* G7: a lemma's theorem reads its record parameter's fields. *)
     gated "lemma: a theorem reads a record parameter's fields" (fun () ->
@@ -105,8 +123,112 @@ let tests =
         at "  fn r4(p : Pt) : {Pt | _.x == p.y} do swp(p) end -- M\n" "-- M" ~callee:"r4" "proved");
     gated "return: {Pt | _ == swp(swp(p))} returning p" (fun () ->
         at "  fn r3(p : Pt) : {Pt | _ == swp(swp(p))} do p end -- M\n" "-- M" ~callee:"r3" "proved");
+    gated "a strict caller projects scalar and record fields of an opaque result" (fun () ->
+        let api = {|mod Api do
+  cap verified
+  type Snapshot = { owner: Int }
+  type Projection = { decision: Int, next: Snapshot }
+  @[opaque]
+  fn wrap(decision: Int, next: Snapshot) : {Projection | _.decision == decision && _.next == next} do -- wrap
+    { decision: decision, next: next }
+  end
+end
+|} in
+        let src = {|mod Caller do
+  import Api
+  cap verified
+  fn observe(actual: Int, saved: Snapshot) : {Int | _ == actual} do -- observe
+    let result: Projection = Api.wrap(actual, saved)
+    result.decision
+  end
+  fn observe_direct(actual: Int, saved: Snapshot) : {Snapshot | _ == saved} do -- direct
+    (Api.wrap(actual, saved)).next
+  end
+  fn observe_nested(actual: Int, saved: Snapshot) : {Int | _ == saved.owner} do -- nested
+    let result = Api.wrap(actual, saved)
+    result.next.owner
+  end
+end
+|} in
+        let out = U.run_lib ~lib:["api.march", api] src in
+        U.expect out ~line:(line_of api "-- wrap") ~callee:"wrap" "proved";
+        List.iter (fun (callee, marker) ->
+          U.expect out ~line:(line_of src marker) ~callee "proved")
+          ["observe", "-- observe"; "observe_direct", "-- direct"; "observe_nested", "-- nested"];
+        Alcotest.(check int) "strict module errors" 0 (U.count_code out "refinement_unverified"));
+    gated "opaque record contracts require a proved, lexically resolved callee" (fun () ->
+        let src = {|mod Caller do
+  cap verified
+  type Projection = { decision: Int }
+  @[opaque]
+  fn wrap(actual: Int) : {Projection | _.decision == actual} do
+    { decision: actual }
+  end
+  @[opaque]
+  fn wrong(actual: Int) : {Projection | _.decision == actual} do -- wrong
+    { decision: 0 }
+  end
+  @[opaque]
+  fn positive(actual: {Int | _ > 0}) : {Projection | _.decision > 0} do -- positive
+    { decision: actual }
+  end
+  fn read_unproved(actual: Int) : {Int | _ == actual} do -- unproved
+    (wrong(actual)).decision
+  end
+  fn read_shadow(actual: Int) : {Int | _ == actual} do -- shadow
+    let wrap = fn (n: Int) -> { decision: 0 }
+    (wrap(actual)).decision
+  end
+  fn read_other(actual: Int) : {Int | _ == actual} do -- other
+    let first = wrap(actual)
+    let second = wrap(1)
+    if first.decision == 0 do second.decision else actual end
+  end
+  fn read_without_precondition(actual: Int) : {Int | _ > 0} do -- precondition
+    (positive(actual)).decision
+  end
+end
+|} in
+        let out = run src in
+        U.expect out ~line:(line_of src "-- positive") ~callee:"positive" "proved";
+        U.expect out ~line:(line_of src "-- other") ~callee:"read_other" "violated";
+        List.iter (fun (callee, marker) -> U.not_proved out ~line:(line_of src marker) ~callee)
+          ["wrong", "-- wrong"; "read_unproved", "-- unproved"; "read_shadow", "-- shadow";
+           "read_without_precondition", "-- precondition"]);
     gated "REJECT: {Pt | _.x == p.x} returning swp(p) is not proved" (fun () ->
         not_at "  fn r4(p : Pt) : {Pt | _.x == p.x} do swp(p) end -- M\n" "-- M" ~callee:"r4");
+    gated "return: an actor stores the record projected from an aggregate call" (fun () ->
+        let src = prog (aggregate_actor 1) in
+        let out = run src in
+        let line = line_of src "-- M" in
+        U.expect out ~line ~callee:"Counter.Tick" "proved";
+        U.expect out ~line ~callee:"Counter.Tick.ensures" "proved");
+    gated "REJECT: the returned aggregate violates the nested invariant and guarantee" (fun () ->
+        let src = prog (aggregate_actor (-1)) in
+        let out = run src in
+        let line = line_of src "-- M" in
+        U.expect out ~line ~callee:"Counter.Tick" "violated";
+        U.expect out ~line ~callee:"Counter.Tick.ensures" "violated");
+    gated "an unfinished unfolding does not produce a spurious invariant violation" (fun () ->
+        let src = prog {|  type AdvanceResult = { next : Pt }
+  fn amount(n : Int) : Int do if n >= 0 do 1 else 2 end end
+  fn advance(point : Pt, n : Int) : AdvanceResult do
+    { next: { point with x: point.x + amount(n) } }
+  end
+  @invariant(point.x >= 0)
+  actor Counter do
+    state { point: Pt }
+    init { point: { x: 0, y: 0 } }
+    on Move(n : Int) do -- M
+      let result = advance(state.point, n)
+      { state with point: result.next }
+    end
+  end
+|} in
+        let out = run src in
+        let rows = U.rows out ~line:(line_of src "-- M") ~callee:"Counter.Move" in
+        if rows = [] || List.exists (fun (verdict, _) -> verdict = "violated") rows then
+          Alcotest.failf "expected a proof or a skip for Counter.Move:\n%s" out);
     (* G8: record literals in a predicate, and their rendering. *)
     gated "lemma: record literals in a theorem" (fun () ->
         admitted "  @[lemma]\n  fn l_lit(n : Int) : {Unit | swp({ x: n, y: 1 }) == { x: 1, y: n }} do () end\n" "l_lit");

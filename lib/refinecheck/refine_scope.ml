@@ -23,6 +23,14 @@
 
 include Refine_encode
 
+(* Keep the operand's span for type lookup, while marking the tester itself
+   as a checker-generated condition. *)
+let pattern_tester_span = { A.dummy_span with A.file = "<pattern-tester>" }
+
+let pattern_tester (operand : A.name) ctor =
+  A.EApp (A.EVar { A.txt = "is_" ^ ctor; A.span = pattern_tester_span },
+          [A.EVar operand], pattern_tester_span)
+
 (* =================================================================
    §7  Reflection: March expressions into SMT terms
    ================================================================= *)
@@ -194,9 +202,11 @@ let rec known_pos ~vocab (ctx : string list) (e : A.expr) : bool =
    its division-definedness condition (see the header above).  Anything
    else — an arithmetic subject, a bare variable, a call — is reflected
    without the wrap, so a non-literal divisor there must be [known_pos]. *)
-let bool_shaped (e : A.expr) : bool =
-  if March_ast.Bounded_pred.view e <> None then true else
+let rec bool_shaped (e : A.expr) : bool =
+  if March_ast.Bounded_pred.view e <> None || March_ast.Bounded_pred.opening e <> None then true else
   match e with
+  | A.ELit (A.LitBool _, _) -> true
+  | A.EIf (_, t, f, _) -> bool_shaped t && bool_shaped f
   | A.EApp
       (A.EVar { A.txt = "&&" | "||" | "not" | "==" | "!=" | "<" | "<=" | ">" | ">="; _ }, _, _) ->
     true
@@ -248,9 +258,7 @@ let truncating_division ~(op : string) ~(nonneg_dividend : bool) (a : Smt.term)
    is asked).  The reflector maps `&&`/`||`/`not` to [And]/[Or]/[Not]
    one-for-one, so short-circuiting is followed exactly as March evaluates:
    `d != 0 && x / d > 0` is defined everywhere, `x / d > 0 && d != 0` is
-   not.  Every other node needs all of its children defined — including
-   [Ite], whose only producer, [truncating_division], puts the same divisor
-   in both branches. *)
+   not. An [Ite] needs its condition and only the selected branch defined. *)
 let rec definedness (t : Smt.term) : Smt.term option =
   let conj a b =
     match a, b with
@@ -259,6 +267,15 @@ let rec definedness (t : Smt.term) : Smt.term option =
   in
   let all ts = List.fold_left (fun acc c -> conj acc (definedness c)) None ts in
   match t with
+  | Smt.Ite (c, t, f) ->
+    let branch = match definedness t, definedness f with
+      | None, None -> None
+      | Some dt, Some df when dt = df -> Some dt
+      | dt, df ->
+        let default = Smt.BoolLit true in
+        Some (Smt.Ite (c, Option.value dt ~default, Option.value df ~default))
+    in
+    conj (definedness c) branch
   | Smt.Quant (_, n, sort, guard, body) ->
     Option.map (fun d -> Smt.Quant (true, n, sort, Smt.BoolLit true, d))
       (conj (definedness guard) (Option.map (fun d -> Smt.Implies (guard, d)) (definedness body)))
@@ -279,9 +296,10 @@ let rec definedness (t : Smt.term) : Smt.term option =
    down still names the leaf, not each ancestor on the way up. [smt_of] is now
    this function with [Result.to_option] on the outside; the 18 existing
    callers, which want only the [option], are unchanged. *)
-let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?(total_div = false) ~resolve_var
+let rec smt_of_r_marked ?(term_decls = fun () -> []) ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?(total_div = false) ~resolve_var
     ~resolve_measure
     ?(resolve_field = fun _ _ -> None)
+    ?project_field
     ?(resolve_measure_app = fun _ _ -> None) ?(resolve_tester = fun _ _ -> None)
     ?(resolve_str_lit = fun _ -> None)
     ?(resolve_measure_call = fun _ _ _ -> None)
@@ -291,8 +309,8 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
      [total_div]: set by [smt_of_r] for a [bool_shaped] predicate, which it
      wraps in [definedness]; only then may a divisor be an arbitrary term. *)
   let r_in nonneg =
-    smt_of_r_marked ~logical_binders ~vocab ~nonneg ~total_div ~resolve_var ~resolve_measure ~resolve_field
-      ~resolve_measure_app ~resolve_tester ~resolve_str_lit ~resolve_measure_call
+    smt_of_r_marked ~term_decls ~logical_binders ~vocab ~nonneg ~total_div ~resolve_var ~resolve_measure ~resolve_field
+      ?project_field ~resolve_measure_app ~resolve_tester ~resolve_str_lit ~resolve_measure_call
   in
   let r = r_in nonneg in
   let b2 f a b =
@@ -301,12 +319,29 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
     | Error e, _ -> Error e
     | _, Error e -> Error e
   in
+  match March_ast.Bounded_pred.opening e with
+  | Some (projection, quantified, point) ->
+    (match r quantified, r point with
+     | Ok (Smt.Quant (universal, binder, _, guard, body) as bounded), Ok point ->
+       let at = Smt.substitute binder point in
+       (match universal, projection with
+        | true, March_ast.Bounded_pred.Guard -> Ok (at guard)
+        | true, Claim -> Ok (at body)
+        | false, Witness ->
+          let instance = Smt.And (at guard, at body) in
+          Ok (match definedness bounded with
+            | Some defined -> Smt.And (defined, instance)
+            | None -> instance)
+        | _ -> Error e)
+     | Error why, _ | _, Error why -> Error why
+     | _ -> Error e)
+  | None ->
   match March_ast.Bounded_pred.view e with
   | Some q ->
     if !Reflect_state.active && not !Reflect_state.arm_on then Reflect_state.frontier_seen := true;
     let vocab = true in
-    let r = smt_of_r_marked ~logical_binders ~vocab ~nonneg ~total_div ~resolve_var ~resolve_measure ~resolve_field
-      ~resolve_measure_app ~resolve_tester ~resolve_str_lit ~resolve_measure_call in
+    let r = smt_of_r_marked ~term_decls ~logical_binders ~vocab ~nonneg ~total_div ~resolve_var ~resolve_measure ~resolve_field
+      ?project_field ~resolve_measure_app ~resolve_tester ~resolve_str_lit ~resolve_measure_call in
     let stem = Printf.sprintf "$quant$%d$%d" q.binder.span.start_line q.binder.span.start_col in
     let rec fresh n =
       let name = if n = 0 then stem else stem ^ "$" ^ string_of_int n in
@@ -330,9 +365,9 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
     let inner_measure_call m f cargs =
       if List.exists mentions_binder cargs then None else resolve_measure_call m f cargs in
     let inner_tester ctor arg = if mentions_binder arg then None else resolve_tester ctor arg in
-    let body = smt_of_r_marked ~logical_binders:(name :: logical_binders) ~vocab ~nonneg:[] ~total_div:true ~resolve_var:inner
+    let body = smt_of_r_marked ~term_decls ~logical_binders:(name :: logical_binders) ~vocab ~nonneg:[] ~total_div:true ~resolve_var:inner
       ~resolve_measure:inner_measure ~resolve_field:inner_field ~resolve_measure_app ~resolve_tester:inner_tester
-      ~resolve_str_lit ~resolve_measure_call:inner_measure_call q.body in
+      ?project_field ~resolve_str_lit ~resolve_measure_call:inner_measure_call q.body in
     let domain = match q.domain with
       | March_ast.Bounded_pred.Range (lo, hi) ->
         (match r lo, r hi with
@@ -344,6 +379,10 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
      | Ok (sort, guard), Ok body -> Ok (Smt.Quant (q.kind = March_ast.Bounded_pred.Forall, name, sort, guard, body))
      | Error e, _ | _, Error e -> Error e)
   | None -> match e with
+  | A.EIf (c, t, f, _) ->
+    (match r c, r t, r f with
+     | Ok c, Ok t, Ok f -> Ok (Smt.Ite (c, t, f))
+     | Error why, _, _ | _, Error why, _ | _, _, Error why -> Error why)
   | A.ELit (A.LitInt n, _) -> Ok (Smt.IntLit n)
   | A.ELit (A.LitBool b, _) -> Ok (Smt.BoolLit b)
   (* A record literal with no parameter to type it (`== { x: 1, y: n }`): the
@@ -460,6 +499,18 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
   | A.EApp (A.EVar { A.txt = "float_is_infinite"; _ }, [ x ], _) -> Result.map (fun t -> Smt.FpInf t) (r x)
   | A.EApp (A.EVar { A.txt = "nth"; _ }, [xs; i], _) when vocab ->
     b2 (fun xs i -> Smt.App (list_nth_measure, [xs; i])) xs i
+  | A.EApp (A.EVar { A.txt = name; _ }, args, _)
+    when (vocab && List.mem name multiset_vocabulary) || String.starts_with ~prefix:multiset_marker name ->
+    (match Option.value ~default:name (marked_multiset_name name), args with
+     | "multiset", [xs] ->
+       (* A symbolic list gets its datatype sort in the structural pass.
+          Literal lists can already be reduced on the first pass. *)
+       if !Reflect_state.active && not !Reflect_state.arm_on then Reflect_state.frontier_seen := true;
+       Result.map (fun v -> Smt.App (list_multiset_measure, [v])) (r xs)
+     | "multiset_count", [bag; x] -> b2 (fun b x -> Smt.MultisetCount (b, x)) bag x
+     | "multiset_add", [bag; x] -> b2 (fun b x -> Smt.MultisetAdd (b, x)) bag x
+     | "multiset_sum", [a; b] -> b2 (fun a b -> Smt.MultisetSum (a, b)) a b
+     | _ -> Error e)
   | A.EApp (A.EVar { A.txt = "member"; _ }, [ x; st ], _) when vocab -> b2 (fun x s -> Smt.SetMem (x, s)) x st
   | A.EApp (A.EVar { A.txt = "union"; _ }, [ a; b ], _) when vocab -> b2 (fun x y -> Smt.SetUnion (x, y)) a b
   | A.EApp (A.EVar { A.txt = "inter"; _ }, [ a; b ], _) when vocab -> b2 (fun x y -> Smt.SetInter (x, y)) a b
@@ -477,9 +528,36 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
      ((_ is Ctor) e).  [resolve_tester] owns reflecting [e] into a term of the
      right datatype sort (and declaring/registering it); a context that cannot
      do that returns None and the predicate is skipped. *)
-  | A.EApp (A.EVar { A.txt = m; _ }, [ arg ], _) when ctor_of_tester m <> None ->
+  | A.EApp (A.EVar { A.txt = m; _ }, [ arg ], sp)
+    when ctor_of_tester m <> None
+         && (vocab || sp = pattern_tester_span
+             || not (Option.fold ~none:false ~some:(fun types -> Hashtbl.mem types sp) !call_type_map)) ->
     (match ctor_of_tester m with
-     | Some ctor -> (match resolve_tester ctor arg with Some t -> Ok t | None -> Error e)
+     | Some ctor -> (
+       match resolve_tester ctor arg with
+       | Some t -> Ok t
+       | None when !Reflect_state.active &&
+                   (vocab || Option.fold ~none:false
+                      ~some:(fun types -> not (Hashtbl.mem types sp)) !call_type_map) ->
+         (* A reflected call has a known result datatype even in a predicate
+            with no type-map entry at the call site. A lemma fact keeps its
+            predicate span when it is used in a path. A typed program guard
+            must keep the meaning of its own call. *)
+         (match r arg with
+          | Ok (Smt.App (sym, _) as t) ->
+            let tag =
+              Option.bind (Reflect_state.sig_of sym) (fun fs ->
+                match fs.Reflect_state.fs_ret with
+                | Smt.SParam _ ->
+                  (* The argument resolvers may just have declared variables.
+                     Read their sorts after reflecting the complete call. *)
+                  Option.bind (reflected_result_sort (term_decls ()) t)
+                    (fun srt -> tester_ctor ~srt ctor)
+                | srt -> tester_ctor ~srt ctor)
+            in
+            (match tag with Some k -> Ok (Smt.IsCtor (k, t)) | None -> Error e)
+          | _ -> Error e)
+       | None -> Error e)
      | None -> Error e)
   | A.EVar { A.txt; _ } -> (match resolve_var txt with Some t -> Ok t | None -> Error e)
   (* Zero/multi-arity constructors: Nil → App("Nil",[]), Cons(h,t) → App("Cons",[h,t]).
@@ -507,11 +585,17 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
      | None ->
        let n = List.length xs in
        Ok (ctor_term (tuple_adt n) (tuple_ctor n) (List.map (function Ok t -> t | Error _ -> assert false) reflected)))
-  (* Field access on a bare variable: s.count → selector applied to s.
-     Only EVar receivers are supported; complex receivers conservatively return
-     None — safe under the definite-failure soundness stance. *)
+  (* s.count uses the scope's record binder. A caller that knows the sort
+     of compound terms can also supply a selector for a nested receiver. *)
   | A.EField (A.EVar { A.txt = x; _ }, { A.txt = fname; _ }, _) ->
     (match resolve_field x fname with Some t -> Ok t | None -> Error e)
+  | A.EField (receiver, { A.txt = name; _ }, _) ->
+    (match project_field with
+     | None -> Error e
+     | Some project ->
+       match r receiver with
+       | Ok t -> (match project t name with Some field -> Ok field | None -> Error e)
+       | Error _ as error -> error)
   | A.EApp (A.EVar { A.txt = "&&"; _ }, [ a; b ], _) ->
     let facts = List.concat_map nonneg_facts_of_conjunct (conjuncts_of e) in
     if facts = [] then b2 (fun x y -> Smt.And (x, y)) a b
@@ -572,8 +656,8 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
      spelling (those arms come first).  Stage 1 is today's translator, so
      there the arm only notes that stage 2 has a frontier and fails exactly
      as the fallback below does. *)
-  | A.EApp (A.EVar _, (_ :: _ as args), csp)
-    when !Reflect_state.active && Reflect_state.resolve_site csp <> None ->
+  | A.EApp (A.EVar _, args, csp)
+    when !Reflect_state.active && Reflect_state.resolve_site ~args csp <> None ->
     if not !Reflect_state.arm_on then begin
       Reflect_state.frontier_seen := true;
       Error e
@@ -582,7 +666,7 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
       let sym = Option.get (Reflect_state.resolve_site csp) in
       let args = Reflect_state.args_at csp args in
       let psorts = match Reflect_state.sig_of sym with Some s -> s.Reflect_state.fs_params | None -> [] in
-      if List.length args <> List.length psorts || psorts = [] then Error e
+      if List.length args <> List.length psorts then Error e
       else
         (* A construction filling a parameter of a known datatype is that
            datatype's constructor, though another declares the name too
@@ -630,14 +714,15 @@ let rec smt_of_r_marked ?(logical_binders = []) ?(vocab = true) ?(nonneg = []) ?
    are (and `empty` stays a variable).  Only the guard's own syntax is
    affected: a resolver callback that reflects a callee's CONTRACT (a
    `Set.contains` guard's promise) calls back in with the default. *)
-let smt_of_r ?(vocab = true) ~resolve_var ~resolve_measure ?(resolve_field = fun _ _ -> None)
+let smt_of_r ?term_decls ?(vocab = true) ~resolve_var ~resolve_measure ?(resolve_field = fun _ _ -> None)
+    ?project_field
     ?(resolve_measure_app = fun _ _ -> None) ?(resolve_tester = fun _ _ -> None)
     ?(resolve_str_lit = fun _ -> None)
     ?(resolve_measure_call = fun _ _ _ -> None)
     (e : A.expr) : (Smt.term, A.expr) result =
   let total_div = bool_shaped e in
   let reflected =
-    smt_of_r_marked ~vocab ~total_div ~resolve_var ~resolve_measure ~resolve_field
+    smt_of_r_marked ?term_decls ~vocab ~total_div ~resolve_var ~resolve_measure ~resolve_field ?project_field
       ~resolve_measure_app ~resolve_tester ~resolve_str_lit ~resolve_measure_call
       (if vocab then mark_set_empty e else e)
   in
@@ -651,13 +736,14 @@ let smt_of_r ?(vocab = true) ~resolve_var ~resolve_measure ?(resolve_field = fun
       (fun t -> match definedness t with None -> t | Some def -> Smt.And (def, t))
       reflected
 
-let smt_of ?(vocab = true) ~resolve_var ~resolve_measure ?(resolve_field = fun _ _ -> None)
+let smt_of ?term_decls ?(vocab = true) ~resolve_var ~resolve_measure ?(resolve_field = fun _ _ -> None)
+    ?project_field
     ?(resolve_measure_app = fun _ _ -> None) ?(resolve_tester = fun _ _ -> None)
     ?(resolve_str_lit = fun _ -> None)
     ?(resolve_measure_call = fun _ _ _ -> None)
     (e : A.expr) : Smt.term option =
   Result.to_option
-    (smt_of_r ~vocab ~resolve_var ~resolve_measure ~resolve_field ~resolve_measure_app
+    (smt_of_r ?term_decls ~vocab ~resolve_var ~resolve_measure ~resolve_field ?project_field ~resolve_measure_app
        ~resolve_tester ~resolve_str_lit ~resolve_measure_call e)
 
 (* =================================================================
@@ -687,6 +773,7 @@ let pred_infix_precedence = function
   | _ -> None
 
 let rec pred_precedence = function
+  | A.EIf _ -> 0
   | A.ERefineMsg (inner, _, _) -> pred_precedence inner
   | A.EApp (A.EVar { A.txt = op; _ }, [ _; _ ], _) ->
     Option.value (pred_infix_precedence op) ~default:7
@@ -714,7 +801,12 @@ and pred_str_prec context (e : A.expr) : string =
     let left_context = if precedence = 3 then precedence + 1 else precedence in
     pred_str_prec left_context a ^ " " ^ op ^ " " ^ pred_str_prec (precedence + 1) b
   in
-  let rendered = match March_ast.Bounded_pred.view e with
+  let rendered = match March_ast.Bounded_pred.opening e with
+  | Some (March_ast.Bounded_pred.Claim, q, _) ->
+    (match March_ast.Bounded_pred.view q with Some q -> pred_str q.body | None -> pred_str q)
+  | Some (March_ast.Bounded_pred.Guard, q, _) -> pred_str q
+  | Some (March_ast.Bounded_pred.Witness, q, point) -> pred_str q ^ " with witness " ^ pred_str point
+  | None -> match March_ast.Bounded_pred.view e with
   | Some q ->
     let domain = match q.domain with
       | March_ast.Bounded_pred.Range (lo, hi) -> pred_str lo ^ ".." ^ pred_str hi
@@ -725,6 +817,7 @@ and pred_str_prec context (e : A.expr) : string =
   (* Only an undesugared predicate still carries an author message
      ([March_ast.Refine_msg]); the text is the conjunct's alone, so
      [Refine_audit.desugar_dropped] matches it against the desugared copy. *)
+  | A.EIf (c, t, f, _) -> "if " ^ pred_str c ^ " do " ^ pred_str t ^ " else " ^ pred_str f ^ " end"
   | A.ERefineMsg (inner, _, _) -> pred_str inner
   | A.ELit (A.LitInt n, _) -> string_of_int n
   | A.ELit (A.LitBool b, _) -> if b then "true" else "false"
@@ -747,7 +840,13 @@ and pred_str_prec context (e : A.expr) : string =
   | A.ECon ({ A.txt = ctor; _ }, [], _) -> ctor
   | A.ECon ({ A.txt = ctor; _ }, args, _) ->
     ctor ^ "(" ^ String.concat ", " (List.map pred_str args) ^ ")"
-  | A.EVar { A.txt; _ } -> if txt = set_empty_literal then "empty" else law_method_display txt
+  | A.EVar { A.txt; _ } ->
+    if txt = set_empty_literal then "empty"
+    else
+      (match String.index_opt txt '$' with
+       | Some i when String.starts_with ~prefix:"$forall$" (String.sub txt i (String.length txt - i)) ->
+         String.sub txt 0 i
+       | _ -> law_method_display txt)
   | A.EField (recv, { A.txt = fname; _ }, _) -> pred_str_prec 8 recv ^ "." ^ fname
   | A.EApp (A.EVar { A.txt = ("&&" | "||" | ">=" | "<=" | ">" | "<" | "==" | "!="
                              | "+" | "-" | "*" | "/" | "%" | "+." | "-." | "*." | "/.") as op; _ },
@@ -758,6 +857,8 @@ and pred_str_prec context (e : A.expr) : string =
     let operand = pred_str_prec 6 a in
     (* Adjacent minus signs would begin a line comment. *)
     "-" ^ (if String.starts_with ~prefix:"-" operand then "(" ^ operand ^ ")" else operand)
+  | A.EApp (A.EVar { A.txt = name; _ }, args, _) when marked_multiset_name name <> None ->
+    Option.get (marked_multiset_name name) ^ "(" ^ String.concat ", " (List.map pred_str args) ^ ")"
   (* Any other application of a plain IDENTIFIER — an unrecognised predicate
      such as `is_prime(_)`.  It reflects to nothing, so it is exactly the case
      `cap verified` reports, and rendering it `<predicate>` would name the
@@ -1037,6 +1138,14 @@ let model_of = function Refine.Refuted m -> m | _ -> []
 (* ── Scope of refined locals/params: name -> (binder, predicate) ─────────── *)
 type scope = (string * (string * A.expr * string option)) list
 
+let proof_source_facts (sc : scope) path =
+  let rendered e = match pred_str e with "<predicate>" -> None | s -> Some s in
+  let bindings = List.filter_map (fun (name, (binder, predicate, _)) ->
+    Option.map (fun s -> Printf.sprintf "%s satisfies {%s | %s}" name binder s) (rendered predicate)) sc in
+  let guards = List.rev path |> List.filter_map (fun (e, negative) ->
+    Option.map (fun s -> if negative then "!(" ^ s ^ ")" else s) (rendered e)) in
+  List.sort_uniq String.compare (bindings @ guards)
+
 (* A refined PARAMETER, for the call-site check: `Int` (no sort), `String`
    ([str_sort], reflected as an opaque `Str` constant), or any registered ADT —
    applied or not, so `{Option(Int) | is_Some(_)}` counts — carrying that ADT's
@@ -1076,6 +1185,10 @@ let refined_param_ty : A.ty option -> (string * A.expr * string option) option =
     Some (binder_name binder, pred, Some (tuple_adt (List.length ts)))
   | _ -> None
 
+let input_only_forall binder pred =
+  let module Q = March_ast.Bounded_pred in
+  Q.forall_view pred <> None && not (Q.may_mention binder pred || Q.may_mention "_" pred)
+
 (* A function's declared RETURN refinement together with the SMT sort of the
    returned value: [None] sort for an Int return (Tier 0 / Tier 1, unchanged),
    [Some "M_…"] for a value at a registered ADT sort.
@@ -1109,6 +1222,11 @@ let return_refine_sorted (fd : A.fn_def) : (string * A.expr * string option) opt
   | Some (A.TyRefine ((A.TyCon ({ A.txt = "Unit"; _ }, []) | A.TyTuple []), binder, pred))
     when List.mem "lemma" fd.A.fn_attrs ->
     Some (binder_name binder, pred, None)
+  (* A marker distinct from the scalar sorts keeps an ordinary Unit result
+     out of the value encoder. Its checked postcondition describes inputs. *)
+  | Some (A.TyRefine (A.TyCon ({ A.txt = "Unit"; _ }, []), binder, pred))
+    when input_only_forall (binder_name binder) pred ->
+    Some (binder_name binder, pred, Some "$Unit")
   | _ -> None
 
 (* Positional placeholder name for a synthesized callback [fn_sig] — it is
@@ -1566,7 +1684,12 @@ let rec expr_mentions_free (m : string) (e : A.expr) : bool =
   | A.EPipe (a, b, _) | A.ESend (a, b, _) -> free a || free b
   | A.EAnnot (e, _, _) | A.ESpawn (e, _) | A.EAssert (e, _) | A.ESigil (_, e, _) | A.ERefineMsg (e, _, _)
   | A.EDbg (Some e, _) -> free e
-  | A.EProof (p, _) -> List.exists (free) (A.proof_children p)
+  | A.EProof (A.PAssertBy (p, hints), _) ->
+    free p
+    || (match March_ast.Bounded_pred.forall_view p with
+        | Some q when q.binder.txt = m -> false
+        | _ -> any hints)
+  | A.EProof (p, _) -> List.exists free (A.proof_children p)
 
 (* The path-context companion to [scope_shadow].  A path condition is recorded
    against a VARIABLE NAME (`is_None(x)`, `x < 0`); when an inner scope rebinds
@@ -1810,6 +1933,7 @@ let untied_by_rebinding (path : (A.expr * bool) list) (names : string list) : st
     let rec value_names (e : A.expr) : string list =
       match e with
       | A.EVar { A.txt; _ } -> [ txt ]
+      | A.EIf (c, t, f, _) -> List.concat_map value_names [ c; t; f ]
       | A.EApp (A.EVar _, xs, _) -> List.concat_map value_names xs
       | A.EApp (f, xs, _) -> value_names f @ List.concat_map value_names xs
       | A.ECon (_, xs, _) | A.ETuple (xs, _) | A.EAtom (_, xs, _) -> List.concat_map value_names xs
@@ -2848,8 +2972,17 @@ let collect_all_defs (decls : A.decl list) : (string, fn_sig option) Hashtbl.t =
         | A.DImpl (idf, _) ->
           List.iter
             (fun ((mn : A.name), (fd : A.fn_def)) ->
-              if List.mem mn.A.txt adoptable then
-                Hashtbl.replace tbl (qualify prefix mn.A.txt) (entry_of_sig (sig_of_fn fd)))
+              if List.mem mn.A.txt adoptable then begin
+                let name = qualify prefix mn.A.txt in
+                let sg = sig_of_fn fd in
+                let sg =
+                  if sg.ret <> None && List.mem "assume" fd.A.fn_attrs
+                     && not (Proof_trust.allow Proof_trust.Assumed_return name fd.A.fn_name.A.span)
+                  then { sg with ret = None }
+                  else sg
+                in
+                Hashtbl.replace tbl name (entry_of_sig sg)
+              end)
             idf.A.impl_methods
         | A.DMod (name, _, ds, _) -> go (qualify prefix name.A.txt) ds
         | _ -> ())

@@ -3,7 +3,7 @@
 module A = March_ast.Ast
 module RR = Refine_reflect
 
-type status = Uncovered | Unproved_only of string list | Covered of string list | Higher_order
+type status = Uncovered | Unproved_only of string list | Covered of string list | Higher_order | Not_reflected of RR.blocker option
 
 type entry = {
   e_module : string;
@@ -14,6 +14,9 @@ type entry = {
   e_impl : (string * string) option;
   e_qname : string;
   e_fd : A.fn_def;
+  e_reflection : status;  (** status before taking reduction proofs into account *)
+  e_general_by : string list;
+  e_reduced_by : string list;  (** names of admitted reduction proofs *)
   e_laws : string list;
 }
 
@@ -26,20 +29,86 @@ let rec dotted (e : A.expr) : string option =
   | A.EField (e, n, _) -> Option.map (fun p -> p ^ "." ^ n.A.txt) (dotted e)
   | _ -> None
 
-let theorem_calls (fd : A.fn_def) : string list =
+(* A direct reflexive equation supplies no specification of the result. *)
+let same_application a b =
+  match a,b with
+  | A.EApp (f,xs,_),A.EApp (g,ys,_) when Option.is_some (dotted f) && dotted f = dotted g ->
+    List.equal (fun x y -> match x,y with
+      | A.EVar u,A.EVar v -> u.txt = v.txt
+      | _ -> false) xs ys
+  | _ -> false
+
+let calls_where ?(general=false) accept (fd : A.fn_def) : string list =
   match Refine_check.lemma_post fd with
   | Error _ -> []
   | Ok (_, p) ->
     let acc = ref [] in
-    let rec walk (e : A.expr) =
+    let bind ps = List.map (fun p -> p.A.param_name.A.txt) ps in
+    let names = Refine_scope.pat_binders in
+    let rec walk bound (e : A.expr) =
       (match e with
-       | A.EApp (f, _, _) -> (
-         match dotted f with Some h when not (List.mem h !acc) -> acc := h :: !acc | _ -> ())
+       | A.EApp (f, args, _) when accept bound args -> (
+         match dotted f with Some h when not (List.mem h bound || List.mem h !acc) -> acc := h :: !acc | _ -> ())
        | _ -> ());
-      List.iter walk (Refine_encode.children e)
+      match e with
+      | A.EApp (A.EVar {txt=("on_result"|"on_results");_},subject::_,_) when general ->
+        (* The request is a boundary of the proof. Its implementation
+           and any reference computation receive no credit. *)
+        walk bound subject
+      | A.EApp (A.EVar {txt="==";_},[a;b],_) when general && same_application a b -> ()
+      | A.ELam (ps, body, _) -> walk (bind ps @ bound) body
+      | A.ELetFn (n, ps, _, body, _) -> walk (n.A.txt :: bind ps @ bound) body
+      | A.ELetQ (pat, rhs, body, _) | A.ELetStar (pat, rhs, body, _) ->
+        walk bound rhs;
+        walk (names pat @ bound) body
+      | A.EMatch (subject, branches, _) ->
+        walk bound subject;
+        List.iter (fun br ->
+          let inner = names br.A.branch_pat @ bound in
+          Option.iter (walk inner) br.A.branch_guard;
+          walk inner br.A.branch_body) branches
+      | A.EBlock (es, _) ->
+        ignore (List.fold_left (fun scope expr ->
+          walk scope expr;
+          match expr with
+          | A.ELet (b, _) -> names b.A.bind_pat @ scope
+          | A.ELetFn (n, _, _, _, _) -> n.A.txt :: scope
+          | A.ELetQ (pat, _, _, _) | A.ELetStar (pat, _, _, _) -> names pat @ scope
+          | _ -> scope) bound es)
+      | _ -> List.iter (walk bound) (Refine_encode.children e)
     in
-    walk p;
+    let formals = List.concat_map (fun c -> List.concat_map (function
+      | A.FPNamed p | A.FPDefault (p,_) -> [p.A.param_name.txt]
+      | A.FPPat pat -> names pat) c.A.fc_params) fd.A.fn_clauses in
+    walk [] p;
+    acc := List.filter (fun h -> not (List.mem h formals)) !acc;
     List.rev !acc
+
+let theorem_calls fd = calls_where (fun _ _ -> true) fd
+
+(* Require a Cartesian product of independent inputs at the call site.
+   A constructed argument (including a finite list with symbolic elements),
+   a repeated variable or a supplied callback can restrict that product. *)
+let general_calls (fd : A.fn_def) =
+  let rec fixes_input = function
+    | A.EApp (A.EVar {txt="==";_},_,_) -> true
+    | A.EApp (A.EVar {txt="&&";_},parts,_) -> List.exists fixes_input parts
+    | _ -> false in
+  let params = List.concat_map (fun c ->
+    List.filter_map (function
+      | A.FPNamed {param_ty=Some (A.TyRefine (_,_,p));_} when fixes_input p -> None
+      | A.FPNamed p -> Some p.A.param_name.A.txt
+      | A.FPPat (A.PatVar n) -> Some n.txt
+      | _ -> None) c.A.fc_params) fd.A.fn_clauses in
+  if Lemma_reduce.requested fd || params = [] then []
+  else calls_where ~general:true (fun bound args ->
+    let rec independent used = function
+      | [] -> true
+      | A.EVar n :: more when n.txt <> "_" && List.mem n.txt params
+                              && not (List.mem n.txt used) ->
+        independent (n.txt :: used) more
+      | _ -> false in
+    args <> [] && independent bound args) fd
 
 (* Every function of [ds] by qualified name relative to the module that holds
    [ds] (`Inner.inc`), as the reflection rows and the lemma table name them. *)
@@ -95,11 +164,18 @@ let rec impls ?(prefix = "") (ds : A.decl list) : (string * string * A.ty * (A.n
       | _ -> [])
     ds
 
-let entries ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user : entry list =
+let entries ~stdlib_inventory ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user : entry list =
   let all = fns decls in
   let user = List.filter (fun (_, _, (fd : A.fn_def)) -> is_user fd.A.fn_name.A.span) all in
   let universe = Hashtbl.create 256 in
   List.iter (fun (q, _, _) -> Hashtbl.replace universe q ()) all;
+  (* The entry module is stripped from declaration names, but a law can
+     still qualify a call with it (e.g. Deque.empty). *)
+  let entry_aliases = Hashtbl.create 32 in
+  List.iter
+    (fun (q, _, (fd : A.fn_def)) ->
+      if fd.A.fn_name.A.span.A.file = entry_file then Hashtbl.replace entry_aliases (file_mod ^ "." ^ q) q)
+    user;
   let user_names = List.map (fun (q, _, _) -> q) user in
   (* A theorem call [h] in the lemma named [lq]: the first scope of the
      lemma's own module path that defines it, then the name as written; a
@@ -110,7 +186,7 @@ let entries ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user 
     match List.find_opt (fun p -> Hashtbl.mem universe (p ^ h)) (prefixes scope) with
     | Some p -> Some (p ^ h)
     | None -> (
-      if String.contains h '.' then None
+      if String.contains h '.' then Hashtbl.find_opt entry_aliases h
       else match List.filter (fun q -> last_segment q = h) user_names with [ q ] -> Some q | _ -> None)
   in
   let impl_list = impls decls in
@@ -129,19 +205,22 @@ let entries ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user 
     | None -> b
   in
   let by_fn = Hashtbl.create 64 in
+  let general = Hashtbl.create 64 in
+  let reduced = Hashtbl.create 64 in
   let law_q = Hashtbl.create 64 in
   List.iter
     (fun (lq, (fd : A.fn_def), admitted) ->
+      if admitted then
+        List.iter (fun q -> Hashtbl.add general q lq)
+          (general_calls fd |> List.filter_map (resolve lq) |> List.sort_uniq String.compare);
       List.iter
-        (fun h ->
-          match resolve lq h with
-          | Some q ->
-            let a, u = Option.value ~default:([], []) (Hashtbl.find_opt by_fn q) in
-            let l = law_display (last_segment lq) in
-            Hashtbl.replace by_fn q (if admitted then (a @ [ l ], u) else (a, u @ [ l ]));
-            if admitted then Hashtbl.replace law_q q (Option.value ~default:[] (Hashtbl.find_opt law_q q) @ [ lq ])
-          | None -> ())
-        (theorem_calls fd))
+        (fun q ->
+          let a, u = Option.value ~default:([], []) (Hashtbl.find_opt by_fn q) in
+          let l = law_display (last_segment lq) in
+          Hashtbl.replace by_fn q (if admitted then (a @ [ l ], u) else (a, u @ [ l ]));
+          if admitted && Lemma_reduce.requested fd then Hashtbl.add reduced q l;
+          if admitted then Hashtbl.replace law_q q (Option.value ~default:[] (Hashtbl.find_opt law_q q) @ [ lq ]))
+        (theorem_calls fd |> List.filter_map (resolve lq) |> List.sort_uniq String.compare))
     lemmas;
   let verdict_at = Hashtbl.create 64 in
   (* Every top-level verdict, by span: an impl method's copy has a synthetic
@@ -156,7 +235,17 @@ let entries ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user 
       | Some ([], (_ :: _ as u)) -> Some (Unproved_only u)
       | _ -> Some Uncovered)
     | Some (RR.Specialised _) -> Some Higher_order
+    | Some (RR.Blocked b) when stdlib_inventory -> Some (Not_reflected (Some b))
+    | None when stdlib_inventory -> Some (Not_reflected None)
     | _ -> None
+  in
+  let status q fd =
+    let original = status_of q fd in
+    let reductions = List.rev (Hashtbl.find_all reduced q) in
+    match Hashtbl.find_opt by_fn q with
+    | Some ((_ :: _ as laws), _) when stdlib_inventory || reductions <> [] || Hashtbl.mem general q ->
+      Some (Covered laws, Option.value original ~default:(Not_reflected None), reductions)
+    | _ -> Option.map (fun s -> s, s, []) original
   in
   (* The entry file's declarations are its module's (`M`, `M.Inner`); another
      loaded file's are named by their own module path (`A`). *)
@@ -178,32 +267,32 @@ let entries ~file_mod ~entry_file ~(rows : RR.row list) ~lemmas ~decls ~is_user 
               | None -> None
               | Some (_, _, cfd) ->
                 Option.map
-                  (fun e_status ->
-                    { e_module = module_of mn.A.span prefix; e_name = mn.A.txt; e_public = true; e_span = mn.A.span; e_status;
+                  (fun (e_status, e_reflection, e_reduced_by) ->
+                    { e_module = module_of mn.A.span prefix; e_name = mn.A.txt; e_public = true; e_span = mn.A.span; e_status; e_reflection; e_reduced_by;
                       e_impl = Some (iface, ty_text ty); e_qname = cq; e_fd = cfd;
-                      e_laws = Option.value ~default:[] (Hashtbl.find_opt law_q cq) })
-                  (status_of cq cfd))
+                      e_general_by = Hashtbl.find_all general cq; e_laws = Option.value ~default:[] (Hashtbl.find_opt law_q cq) })
+                  (status cq cfd))
           methods)
       impl_list
   in
   let is_copy (fd : A.fn_def) = String.starts_with ~prefix:copy_prefix fd.A.fn_name.A.txt in
   List.filter_map
     (fun (q, prefix, (fd : A.fn_def)) ->
-      if List.mem "lemma" fd.A.fn_attrs || is_copy fd then None
+      if List.mem "lemma" fd.A.fn_attrs || is_copy fd || (stdlib_inventory && List.mem "ghost" fd.A.fn_attrs) then None
       else
-        let e_status = status_of q fd in
         Option.map
-          (fun e_status ->
+          (fun (e_status, e_reflection, e_reduced_by) ->
             { e_module = module_of fd.A.fn_name.A.span prefix;
               e_name = fd.A.fn_name.A.txt;
               e_public = fd.A.fn_vis = A.Public;
               e_span = fd.A.fn_name.A.span;
-              e_status;
+              e_status; e_reflection; e_reduced_by;
               e_impl = None;
               e_qname = q;
               e_fd = fd;
+              e_general_by = Hashtbl.find_all general q;
               e_laws = Option.value ~default:[] (Hashtbl.find_opt law_q q) })
-          e_status)
+          (status q fd))
     user
   @ impl_entries
 
@@ -262,10 +351,21 @@ let report_lines ?(strength = fun _ -> None) (es : entry list) : string list =
               (match laws e with [] -> "" | ls -> "  (" ^ String.concat ", " ls ^ ")")
             :: under e)
           impl_es
-      @ List.map (fun e -> row "higher-order (no laws possible yet)" e []) ho)
+      @ List.map (fun e -> row "higher-order (no laws possible yet)" e []) ho
+      @ List.map (fun e -> row "not reflected" e []) (pick (fun e -> match e.e_status with Not_reflected _ -> true | _ -> false)))
     modules
 
-let json_lines ?(strength = fun _ -> None) (es : entry list) : string list =
+let blocker_json = function
+  | Not_reflected (Some b) ->
+    let sp = b.RR.b_span in
+    Printf.sprintf
+      ",\"blocker\":{\"rule\":\"R%d\",\"reason\":%s,\"file\":%s,\"line\":%d,\"column\":%d,\"end_line\":%d,\"end_column\":%d}"
+      b.RR.b_rule (Infer_json.str b.RR.b_text) (Infer_json.str sp.A.file)
+      sp.A.start_line sp.A.start_col sp.A.end_line sp.A.end_col
+  | Not_reflected None -> ",\"blocker\":null"
+  | _ -> ""
+
+let json_lines ?core ?(strength = fun _ -> None) (es : entry list) : string list =
   let str = Infer_json.str and arr = Infer_json.arr in
   List.map
     (fun e ->
@@ -275,9 +375,10 @@ let json_lines ?(strength = fun _ -> None) (es : entry list) : string list =
         | Unproved_only u -> ("unproved-only", [], u)
         | Covered c -> ("covered", c, [])
         | Higher_order -> ("higher-order", [], [])
+        | Not_reflected _ -> ("not-reflected", [], [])
       in
       Printf.sprintf
-        "{\"kind\":\"law-coverage\",\"module\":%s,\"fn\":%s,\"public\":%b,\"file\":%s,\"line\":%d,\"status\":%s,\"covered_by\":%s,\"unproved_by\":%s,\"impl\":%s,\"strength\":%s}"
+        "{\"kind\":\"law-coverage\",\"module\":%s,\"fn\":%s,\"public\":%b,\"file\":%s,\"line\":%d,\"status\":%s,\"covered_by\":%s,\"unproved_by\":%s,\"impl\":%s,\"strength\":%s%s}"
         (str e.e_module) (str e.e_name) e.e_public (str e.e_span.A.file) e.e_span.A.start_line (str status)
         (arr (List.map str cov)) (arr (List.map str unp))
         (match e.e_impl with
@@ -296,5 +397,14 @@ let json_lines ?(strength = fun _ -> None) (es : entry list) : string list =
              (match v.v_partial with
               | None -> "null"
               | Some (n, m) -> Printf.sprintf "{\"judged\":%d,\"of\":%d}" n m)
-             v.v_no_gen))
+             v.v_no_gen)
+        (",\"general_by\":" ^ arr (List.map str (List.rev e.e_general_by)) ^ blocker_json e.e_reflection ^
+         (match e.e_reduced_by with
+          | [] when e.e_general_by = [] -> ""
+          | names ->
+            let reflection = match e.e_reflection with
+              | Not_reflected _ -> "not-reflected" | Higher_order -> "higher-order"
+              | _ -> "reflected" in
+            Printf.sprintf ",\"reduced_by\":%s,\"reflection\":%s" (arr (List.map str names)) (str reflection)) ^
+         match core with None -> "" | Some encode -> ",\"core\":" ^ encode e.e_fd))
     es

@@ -160,6 +160,7 @@ val actor_msg_ctor_keys : ci_module:string -> string -> string -> string list
 val actor_msg_alias_target : string -> string option
 
 type env = {
+  in_symbolic_predicate : bool;
   in_logical_predicate : bool;
   in_proof_hints : bool;
   vars : Typecheck_types.scheme StrMap.t;

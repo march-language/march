@@ -449,6 +449,14 @@ describe "splitting" do
     end
   end
 
+  test "split_at clamps indices outside the list" do
+    let xs = [1, 1, 2]
+    let (before, full) = List.split_at(xs, -1)
+    let (all, after) = List.split_at(xs, 4)
+    assert (before == [] && full == xs)
+    assert (all == xs && after == [])
+  end
+
   test "partition separates by predicate" do
     match List.partition(five(), fn x -> x % 2 == 0) do
     (evens, odds) -> do
@@ -548,6 +556,24 @@ describe "combining" do
     assert (List.length(List.zip(a, b)) == 2)
   end
 
+  test "unzip restores equal-length inputs and drops the unpaired suffix" do
+    let xs = [3, 1, 3]
+    let ys = ["b", "a", "c"]
+    let (left, right) = List.unzip(List.zip(xs, ys))
+    assert (left == xs && right == ys)
+    let (short, labels) = List.unzip(List.zip(xs, ["b", "a"]))
+    assert (short == [3, 1] && labels == ["b", "a"])
+  end
+
+  test "Tuple zip and unzip preserve order and duplicates up to the shorter input" do
+    let xs = [3, 1, 3]
+    let ys = ["x", "y", "x", "extra"]
+    let (left, right) = Tuple.unzip(Tuple.zip(xs, ys))
+    assert (left == xs && right == ["x", "y", "x"])
+    let (nums, labels) = Tuple.unzip(Tuple.zip(xs, ["only"]))
+    assert (nums == [3] && labels == ["only"])
+  end
+
   test "zip_with applies function to pairs" do
     let a = Cons(1, Cons(2, Cons(3, Nil)))
     let b = Cons(4, Cons(5, Cons(6, Nil)))
@@ -565,6 +591,17 @@ describe "combining" do
       assert (List.length(as_) == 3)
     end
     end
+  end
+
+  test "concat preserves batch order, empty batches and duplicates" do
+    assert (List.concat([[], [2, 1], [], [1, 3], []]) == [2, 1, 1, 3])
+  end
+
+  test "enumerate numbers repeated values and preserves missing lookups" do
+    let pairs = List.enumerate([7, 4, 7])
+    assert (pairs == [(0, 7), (1, 4), (2, 7)])
+    assert (List.nth_opt(pairs, -1) == None)
+    assert (List.nth_opt(pairs, 3) == None)
   end
 
   test "enumerate pairs elements with indices" do

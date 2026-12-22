@@ -3981,16 +3981,68 @@ let rec infer_expr env (e : Ast.expr) : ty =
              | TCon ("$LogicSet", [a]) -> a
              | _ -> Err.error ~code:Err.Code.type_mismatch env.errors ~span:sp "A quantified set domain must be elts(xs) or keys(map)."; TError) in
         let local = bind_var q.binder.txt (Mono binder_ty) env in
+        Hashtbl.replace env.type_map q.binder.span binder_ty;
         check_expr local q.body t_bool ~reason:None;
         Hashtbl.replace env.type_map sp t_bool;
         t_bool
       end
+    | Ast.EApp (Ast.EVar {txt = "dispatches_attached"; _}, subject :: cap :: method_name :: args, sp)
+      when env.in_symbolic_predicate ->
+      ignore (infer_expr env subject);
+      ignore (infer_expr env cap);
+      check_expr env method_name t_string ~reason:None;
+      List.iter (fun a -> ignore (infer_expr env a)) args;
+      Hashtbl.replace env.type_map sp t_bool;
+      t_bool
+    | Ast.EApp (Ast.EVar {txt = ("on_result" | "on_results") as form; _}, subject :: rest, sp)
+      when (List.length rest = (if form = "on_result" then 3 else 5)) && env.in_symbolic_predicate ->
+      let pair a b =
+        let ty = fresh_var env.level in
+        check_expr env a ty ~reason:None;
+        check_expr env b ty ~reason:None in
+      let rec pairs = function
+        | [expected] -> pair subject expected
+        | request :: reply :: tail -> pair request reply; pairs tail
+        | _ -> assert false in
+      pairs rest;
+      Hashtbl.replace env.type_map sp t_bool;
+      t_bool
+    | Ast.EApp (Ast.EVar {txt = "denial_propagates"; _}, call :: checks, sp)
+      when env.in_symbolic_predicate ->
+      check_expr env call (TCon ("Result", [fresh_var env.level; TCon ("CapError", [])])) ~reason:None;
+      List.iter (fun e -> check_expr env e t_string ~reason:None) checks;
+      Hashtbl.replace env.type_map sp t_bool;
+      t_bool
+    (* Structural equality in a symbolic proposition requires two values
+       of the same type. There is no runtime Eq dispatch. *)
+    | Ast.EApp (Ast.EVar {txt = ("==" | "!=" | "same_value"); _}, [lhs; rhs], sp)
+      when env.in_symbolic_predicate ->
+      let ty = fresh_var env.level in
+      check_expr env lhs ty ~reason:None;
+      check_expr env rhs ty ~reason:None;
+      Hashtbl.replace env.type_map sp t_bool;
+      t_bool
     | Ast.EApp (Ast.EVar {txt = "nth"; _}, [xs; i], sp) when env.in_logical_predicate ->
       let a = fresh_var env.level in
       check_expr env xs (TCon ("List", [a])) ~reason:None;
       check_expr env i t_int ~reason:None;
       Hashtbl.replace env.type_map sp a;
       a
+    | Ast.EApp (Ast.EVar {txt = "multiset"; _}, [xs], sp) when env.in_logical_predicate ->
+      let elem = fresh_var env.level in
+      check_expr env xs (TCon ("List", [elem])) ~reason:None;
+      let ty = TCon ("$LogicMultiset", [elem]) in
+      Hashtbl.replace env.type_map sp ty;
+      ty
+    | Ast.EApp (Ast.EVar {txt = ("multiset_add" | "multiset_count" | "multiset_sum") as op; _}, [bag; x], sp)
+        when env.in_logical_predicate ->
+      let elem = fresh_var env.level in
+      let bag_ty = TCon ("$LogicMultiset", [elem]) in
+      check_expr env bag bag_ty ~reason:None;
+      check_expr env x (if op = "multiset_sum" then bag_ty else elem) ~reason:None;
+      let ty = if op = "multiset_count" then t_int else bag_ty in
+      Hashtbl.replace env.type_map sp ty;
+      ty
     | Ast.EApp (Ast.EVar {txt = ("elts" | "keys") as m; _}, [xs], sp) when env.in_logical_predicate ->
       let a = fresh_var env.level in
       let actual = infer_expr env xs in
@@ -5907,12 +5959,29 @@ let rec infer_expr env (e : Ast.expr) : ty =
 
     (* ── Proof hints (ghost; erased after the refinement checker) ─────── *)
     | Ast.EProof (p, sp) ->
-      let hints hs = List.iter (fun h -> ignore (infer_expr {env with in_proof_hints = true} h)) hs in
+      let hints env hs = List.iter (fun h -> ignore (infer_expr {env with in_proof_hints = true} h)) hs in
       let ty =
         match p with
         | Ast.PAssertBy (pred, hs) ->
           check_expr {env with in_logical_predicate = true} pred t_bool ~reason:(Some (RBuiltin "assert … by expects a Bool expression"));
-          hints hs;
+          let hint_env =
+            match March_ast.Bounded_pred.forall_view pred with
+            | Some q ->
+              let ty = Option.value ~default:TError (Hashtbl.find_opt env.type_map q.binder.span) in
+              bind_var q.binder.txt (Mono ty) env
+            | None -> env
+          in
+          hints hint_env hs;
+          t_unit
+        | Ast.PExistsBy (pred, witness) ->
+          check_expr {env with in_logical_predicate = true} pred t_bool ~reason:None;
+          (match March_ast.Bounded_pred.exists_view pred with
+           | Some q ->
+             let ty = Option.value ~default:TError (Hashtbl.find_opt env.type_map q.binder.span) in
+             check_expr {env with in_proof_hints = true} witness ty ~reason:None
+           | None ->
+             Err.error ~code:Err.Code.invalid_lemma env.errors ~span:sp
+               "`by witness` requires a bounded `exists` assertion.");
           t_unit
         | Ast.PReveal f ->
           ignore (infer_expr env f);
@@ -5927,7 +5996,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
                (fun prev (st : Ast.calc_step) ->
                  let cmp = Ast.EApp (Ast.EVar { Ast.txt = st.Ast.cs_op; Ast.span = st.Ast.cs_span }, [ prev; st.Ast.cs_rhs ], st.Ast.cs_span) in
                  check_expr env cmp t_bool ~reason:(Some (RBuiltin "a calc step compares its two sides"));
-                 hints st.Ast.cs_hint;
+                 hints env st.Ast.cs_hint;
                  st.Ast.cs_rhs)
                e0 steps);
           t_unit
@@ -7810,6 +7879,13 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
       (* Check or infer the body, sharing fn_tvars with the return annotation.
          Under [with_deferred_pending]: a lambda argument whose parameter type
          a later argument fixes is judged once the body is solved. *)
+      (* A computation theorem is a March Bool expression. Check the whole
+         expression, including branches that normalization won't visit. *)
+      (match def.fn_ret_ty with
+       | Some (Ast.TyRefine (_, _, p)) when (List.mem "by_reduction" def.fn_attrs || List.mem "symbolic" def.fn_attrs) && List.mem "lemma" def.fn_attrs ->
+         check_expr {body_env with in_symbolic_predicate = List.mem "symbolic" def.fn_attrs}
+           p t_bool ~reason:(Some (RBuiltin "lemma predicate must be Bool"))
+       | _ -> ());
       let body_ty = with_deferred_pending body_env @@ fun () -> match def.fn_ret_ty with
         | Some ann ->
           let expected = surface_ty env' ~tvars:fn_tvars ann in
@@ -8482,6 +8558,7 @@ let discharge_constraints env span =
         let ty = strip_lin t in
         (match ty with
          | TVar _ -> ()   (* Still polymorphic — cannot check yet *)
+         | TCon ("$LogicMultiset", [_]) when iface_name = "Eq" -> ()
          | _ ->
            (* A tuple is Eq (Ord) when every component is: both backends
               compare tuples structurally (Ord: lexicographically, via the

@@ -292,4 +292,9 @@ mod DistLink do
     (m.ref, m.target_pid, reason)
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | DistLink.tag_ack() == 12} do () end
+
 end

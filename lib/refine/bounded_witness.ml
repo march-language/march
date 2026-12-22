@@ -24,11 +24,35 @@ let candidates env sort terms =
     @ List.filter_map (fun (n, s) -> if s = sort then Some (Const n) else None) env in
   List.sort_uniq compare terms |> List.to_seq |> Seq.take limit |> List.of_seq
 
+let alpha_equal left right =
+  let used = free_names left @ free_names right in
+  let rec fresh i =
+    let name = "$witness_bound$" ^ string_of_int i in
+    if List.mem name used then fresh (i + 1) else name, i + 1
+  in
+  let rec normalize env next = function
+    | Const n -> Const (Option.value ~default:n (List.assoc_opt n env))
+    | Quant (kind, name, sort, guard, body) ->
+      let bound, next = fresh next in
+      let inside = normalize ((name, bound) :: env) next in
+      Quant (kind, bound, sort, inside guard, inside body)
+    | t -> map_term (normalize env next) t
+  in
+  normalize [] 0 left = normalize [] 0 right
+
 let expand (vc : vc) : term * bool =
   let changed = ref false in
   let rec quantified t = match t with Quant _ -> true | _ -> List.exists quantified (children t) in
+  let rec assumed goal = function
+    | And (a, b) -> assumed goal a || assumed goal b
+    | Quant (false, _, _, _, _) as premise -> alpha_equal goal premise
+    | _ -> false
+  in
   let rec go env positive t =
     match t with
+    (* An existential already in scope can be used directly. Requiring a
+       candidate here would forget the result of a scoped witness proof. *)
+    | Quant (false, _, _, _, _) when positive && List.exists (assumed t) vc.assumptions -> t
     | Quant (false, n, sort, guard, body) when positive ->
       changed := true;
       let cs = candidates env sort (guard :: body :: vc.assumptions) in

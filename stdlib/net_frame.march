@@ -267,4 +267,17 @@ mod NetFrame do
     end end
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | NetFrame.tag_size() == 32 &&
+              NetFrame.seq_size() == 8 &&
+              NetFrame.window_size() == 32 &&
+              NetFrame.mac_overhead() == 40} do () end
+
+  doc "The sequence and authentication tag account for all frame overhead."
+  @[lemma]
+  fn overhead_parts()
+    : {Unit | NetFrame.mac_overhead() == NetFrame.seq_size() + NetFrame.tag_size()} do () end
+
 end

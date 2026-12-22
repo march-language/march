@@ -827,4 +827,19 @@ mod Config do
     table_fetch(store, k)
   end
 
-end -- mod Config
+
+  @[lemma]
+  @[symbolic]
+  fn store_read_result(store : Vault(Value), k : Key(v), reply : Result(v, Error))
+    : {Unit | on_result(store_get(store, k),
+                table_fetch(store, k), reply,
+                match reply do Ok(x) -> Some(x) | Err(_) -> None end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn global_read_result(k : Key(v), table : Vault(Value), reply : Result(v, Error))
+    : {Unit | on_results(get(k),
+                global_table(), table,
+                table_fetch(table, k), reply,
+                match reply do Ok(x) -> Some(x) | Err(_) -> None end)} do () end
+end

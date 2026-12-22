@@ -688,21 +688,15 @@ mod List do
       []
   """
   fn concat(xss : List(List(a))) : List(a) do
-    -- O(total): prepend each sublist reversed onto acc, reverse once at the end.
-    -- The old fold_right + append was O(total^2) (append is O(len) per sublist).
-    fn prepend_reversed(sub : List(a), acc : List(a)) : List(a) do
-      match sub do
-      Nil           -> acc
-      Cons(x, rest) -> prepend_reversed(rest, Cons(x, acc))
-      end
+    concat_onto(xss, Nil)
+  end
+
+  -- Reverse each sublist onto the accumulator, then reverse the result once.
+  pfn concat_onto(xss : List(List(a)), acc : List(a)) : List(a) do
+    match xss do
+    Nil            -> reverse(acc)
+    Cons(xs, rest) -> concat_onto(rest, reverse_onto(xs, acc))
     end
-    fn go(lst : List(List(a)), acc : List(a)) : List(a) do
-      match lst do
-      Nil          -> reverse(acc)
-      Cons(xs, rest) -> go(rest, prepend_reversed(xs, acc))
-      end
-    end
-    go(xss, Nil)
   end
 
   doc """
@@ -809,6 +803,16 @@ mod List do
   -- ---- Sorting ----
 
   doc """
+  The ordering test used by `sort_by` to decide which element comes first.
+  A strict comparator gives its ordinary ordering. A non-strict comparator
+  puts `x` strictly before `y` only if it puts `x` before `y` and does not
+  put `y` before `x`.
+  """
+  fn strict_before(x : a, y : a, cmp : a -> a -> Bool needs c) : Bool needs c do
+    cmp(x, y) && !cmp(y, x)
+  end
+
+  doc """
   Sorts by a comparator function: `cmp(a, b)` returns true when `a` may come
   before `b`. Uses bottom-up merge sort, O(n log n).
 
@@ -850,7 +854,7 @@ mod List do
           Cons(y, yl) ->
             -- Take the right element first only when it is strictly before
             -- the left one, so ties keep input order for `<` and `<=`.
-            if cmp(y, x) && !cmp(x, y) do go(l, yl, Cons(y, acc))
+            if strict_before(y, x, cmp) do go(l, yl, Cons(y, acc))
             else go(xl, r, Cons(x, acc)) end
           end
         end
@@ -984,14 +988,15 @@ mod List do
       ([1, 2], [])
   """
   fn split_at(xs : List(a), n : Int) : (List(a), List(a)) do
-    fn go(lst : List(a), k : Int, acc : List(a)) : (List(a), List(a)) do
-      if k <= 0 do (reverse(acc), lst)
-      else match lst do
-        Nil        -> (reverse(acc), Nil)
-        Cons(h, t) -> go(t, k - 1, Cons(h, acc))
-        end end
-    end
-    go(xs, n, Nil)
+    split_at_onto(xs, n, Nil)
+  end
+
+  pfn split_at_onto(lst : List(a), k : Int, acc : List(a)) : (List(a), List(a)) do
+    if k <= 0 do (reverse(acc), lst)
+    else match lst do
+      Nil        -> (reverse(acc), Nil)
+      Cons(h, t) -> split_at_onto(t, k - 1, Cons(h, acc))
+      end end
   end
 
   doc """
@@ -1086,18 +1091,19 @@ mod List do
       [(1, "a"), (2, "b")]
   """
   fn zip(xs : List(a), ys : List(b)) : List((a, b)) do
-    fn go(a : List(a), b : List(b), acc : List((a, b))) : List((a, b)) do
-      match a do
+    zip_onto(xs, ys, Nil)
+  end
+
+  pfn zip_onto(a : List(a), b : List(b), acc : List((a, b))) : List((a, b)) do
+    match a do
+    Nil -> reverse(acc)
+    Cons(x, xt) -> do
+      match b do
       Nil -> reverse(acc)
-      Cons(x, xt) -> do
-        match b do
-        Nil -> reverse(acc)
-        Cons(y, yt) -> go(xt, yt, Cons((x, y), acc))
-        end
-      end
+      Cons(y, yt) -> zip_onto(xt, yt, Cons((x, y), acc))
       end
     end
-    go(xs, ys, Nil)
+    end
   end
 
   doc """
@@ -1136,13 +1142,14 @@ mod List do
       ([], [])
   """
   fn unzip(pairs : List((a, b))) : (List(a), List(b)) do
-    fn go(lst : List((a, b)), as_ : List(a), bs : List(b)) : (List(a), List(b)) do
-      match lst do
-      Nil            -> (reverse(as_), reverse(bs))
-      Cons((x, y), t) -> go(t, Cons(x, as_), Cons(y, bs))
-      end
+    unzip_onto(pairs, Nil, Nil)
+  end
+
+  pfn unzip_onto(lst : List((a, b)), as_ : List(a), bs : List(b)) : (List(a), List(b)) do
+    match lst do
+    Nil            -> (reverse(as_), reverse(bs))
+    Cons((x, y), t) -> unzip_onto(t, Cons(x, as_), Cons(y, bs))
     end
-    go(pairs, Nil, Nil)
   end
 
   doc """
@@ -1154,13 +1161,14 @@ mod List do
       [(0, "a"), (1, "b")]
   """
   fn enumerate(xs : List(a)) : List((Int, a)) do
-    fn go(lst : List(a), i : Int, acc : List((Int, a))) : List((Int, a)) do
-      match lst do
-      Nil        -> reverse(acc)
-      Cons(h, t) -> go(t, i + 1, Cons((i, h), acc))
-      end
+    enumerate_onto(xs, 0, Nil)
+  end
+
+  pfn enumerate_onto(xs : List(a), start : Int, acc : List((Int, a))) : List((Int, a)) do
+    match xs do
+    Nil           -> reverse(acc)
+    Cons(x, rest) -> enumerate_onto(rest, start + 1, Cons((start, x), acc))
     end
-    go(xs, 0, Nil)
   end
 
   -- ---- Reducing ----
@@ -1318,6 +1326,19 @@ mod List do
   -- gives the caller its theorem as a fact.  See the "Lemmas" section of the
   -- refinement-types reference.
 
+  doc "The tail of a nonempty list is exactly the list after its first element."
+  @[lemma]
+  fn tail_opt_cons(x : a, xs : List(a)) : {Unit | tail_opt(Cons(x, xs)) == Some(xs)} do () end
+
+  doc "`tail_opt` returns `None` exactly when the list is empty."
+  @[lemma]
+  fn tail_opt_empty(xs : List(a)) : {Unit | is_None(tail_opt(xs)) == (len(xs) == 0)} do
+    match xs do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
   doc "`append(xs, Nil) == xs`."
   @[lemma]
   fn append_nil(xs : List(a)) : {Unit | append(xs, Nil) == xs} do
@@ -1460,6 +1481,133 @@ mod List do
     take_onto_drop(xs, n, Nil)
   end
 
+  @[lemma]
+  pfn split_at_onto_parts(xs : List(a), k : Int, acc : List(a))
+    : {Unit | split_at_onto(xs, k, acc) == (take_onto(xs, k, acc), drop(xs, k))} do
+    if k <= 0 do ()
+    else match xs do
+      Nil        -> ()
+      Cons(h, t) -> split_at_onto_parts(t, k - 1, Cons(h, acc))
+      end end
+  end
+
+  doc "Splitting at any index gives exactly the prefix from `take` and the suffix from `drop`."
+  @[lemma]
+  fn split_at_parts(xs : List(a), n : Int)
+    : {Unit | split_at(xs, n) == (take(xs, n), drop(xs, n))} do
+    split_at_onto_parts(xs, n, Nil)
+  end
+
+  doc "Appending the two parts of a split restores the original list."
+  @[lemma]
+  fn split_at_rejoin(xs : List(a), n : Int)
+    : {Unit | append(Tuple.first(split_at(xs, n)), Tuple.second(split_at(xs, n))) == xs} do
+    split_at_parts(xs, n)
+    take_drop(xs, n)
+  end
+
+  doc "Reversing a nonempty list puts its first element last."
+  @[lemma]
+  fn reverse_cons(x : a, xs : List(a))
+    : {Unit | reverse(Cons(x, xs)) == append(reverse(xs), Cons(x, Nil))} do
+    reverse_onto_append(xs, Cons(x, Nil))
+    assert reverse_onto(Cons(x, xs), Nil) == reverse_onto(xs, Cons(x, Nil))
+  end
+
+  doc "Reversing a list with one element appended puts that element first."
+  @[lemma]
+  fn reverse_snoc(xs : List(a), x : a)
+    : {Unit | reverse(append(xs, Cons(x, Nil))) == Cons(x, reverse(xs))} do
+    reverse_append(xs, Cons(x, Nil))
+    assert reverse_onto(Cons(x, Nil), Nil) == Cons(x, Nil)
+    assert reverse(Cons(x, Nil)) == Cons(x, Nil)
+    assert append(Cons(x, Nil), reverse(xs)) == Cons(x, reverse(xs))
+  end
+
+  -- A pair at the end of the reversed accumulator comes out first.
+  @[lemma]
+  pfn zip_onto_snoc(xs : List(a), ys : List(b), acc : List((a, b)), pair : (a, b))
+    : {Unit | zip_onto(xs, ys, append(acc, Cons(pair, Nil))) == Cons(pair, zip_onto(xs, ys, acc))} do
+    match xs do
+    Nil -> reverse_snoc(acc, pair)
+    Cons(x, xt) ->
+      match ys do
+      Nil -> reverse_snoc(acc, pair)
+      Cons(y, yt) ->
+        zip_onto_snoc(xt, yt, Cons((x, y), acc), pair)
+        assert append(Cons((x, y), acc), Cons(pair, Nil)) == Cons((x, y), append(acc, Cons(pair, Nil)))
+      end
+    end
+  end
+
+  doc "Zipping two nonempty lists pairs the heads and then zips the tails."
+  @[lemma]
+  fn zip_cons(x : a, xs : List(a), y : b, ys : List(b))
+    : {Unit | zip(Cons(x, xs), Cons(y, ys)) == Cons((x, y), zip(xs, ys))} do
+    zip_onto_snoc(xs, ys, Nil, (x, y))
+    assert zip_onto(Cons(x, xs), Cons(y, ys), Nil) == zip_onto(xs, ys, Cons((x, y), Nil))
+  end
+
+  @[lemma]
+  pfn len_zip_onto(xs : List(a), ys : List(b), acc : List((a, b)))
+    : {Unit | len(zip_onto(xs, ys, acc)) ==
+        len(acc) + (if len(xs) <= len(ys) do len(xs) else len(ys) end)} do
+    match xs do
+    Nil -> len_reverse(acc)
+    Cons(x, xt) ->
+      match ys do
+      Nil -> len_reverse(acc)
+      Cons(y, yt) -> len_zip_onto(xt, yt, Cons((x, y), acc))
+      end
+    end
+  end
+
+  doc "Zipping stops at the shorter input."
+  @[lemma]
+  fn len_zip(xs : List(a), ys : List(b))
+    : {Unit | len(zip(xs, ys)) == (if len(xs) <= len(ys) do len(xs) else len(ys) end)} do
+    len_zip_onto(xs, ys, Nil)
+  end
+
+  @[lemma]
+  pfn unzip_onto_empty(pairs : List((a, b)), left : List(a), right : List(b))
+    : {Unit | len(pairs) != 0 || unzip_onto(pairs, left, right) == (reverse(left), reverse(right))} do
+    match pairs do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn unzip_zip_onto(xs : List(a), ys : {List(b) | len(_) == len(xs)}, left : List(a), right : List(b))
+    : {Unit | unzip_onto(zip(xs, ys), left, right) ==
+        (reverse_onto(left, xs), reverse_onto(right, ys))} do
+    match xs do
+    Nil ->
+      match ys do
+      Nil ->
+        len_zip(xs, ys)
+        unzip_onto_empty(zip(xs, ys), left, right)
+      Cons(_, _) -> ()
+      end
+    Cons(x, xt) ->
+      match ys do
+      Nil -> ()
+      Cons(y, yt) ->
+        zip_cons(x, xt, y, yt)
+        unzip_zip_onto(xt, yt, Cons(x, left), Cons(y, right))
+        assert unzip_onto(Cons((x, y), zip(xt, yt)), left, right) == unzip_onto(zip(xt, yt), Cons(x, left), Cons(y, right))
+      end
+    end
+  end
+
+  doc "Unzipping a zip recovers both inputs when they have equal length."
+  @[lemma]
+  fn unzip_zip(xs : List(a), ys : {List(b) | len(_) == len(xs)})
+    : {Unit | unzip(zip(xs, ys)) == (xs, ys)} do
+    unzip_zip_onto(xs, ys, Nil, Nil)
+  end
+
   doc "`take_onto` over `append(xs, ys)` stops exactly at the end of `xs`: the accumulator lemma behind `take_append`."
   @[lemma]
   fn take_onto_append(xs : List(a), ys : List(a), acc : List(a))
@@ -1498,6 +1646,25 @@ mod List do
     end
   end
 
+  doc "`nth_opt(append(xs, ys), i)` reads index `i - len(xs)` from `ys` when `i >= len(xs)`."
+  @[lemma]
+  fn nth_opt_append_right(xs : List(a), ys : List(a), i : {Int | _ >= len(xs)})
+    : {Unit | nth_opt(append(xs, ys), i) == nth_opt(ys, i - len(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> nth_opt_append_right(t, ys, i - 1)
+    end
+  end
+
+  doc "`nth_opt(xs, i)` returns `Some` exactly when `i` is in bounds."
+  @[lemma]
+  fn nth_opt_in_bounds(xs : List(a), i : Int)
+    : {Unit | is_Some(nth_opt(xs, i)) == (i >= 0 && i < len(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> if i == 0 do () else nth_opt_in_bounds(t, i - 1) end
+    end
+  end
 
   doc "`length`'s loop counts the list onto the accumulator."
   @[lemma]
@@ -1666,6 +1833,292 @@ mod List do
       len_reverse(rest)
       assert drop_last(xs) == reverse(rest)
     end
+  end
+
+  -- The accumulator stores the elements already visited in reverse order.
+  @[lemma]
+  pfn concat_onto_suffix(xss : List(List(a)), acc : List(a), suffix : List(a))
+    : {Unit | concat_onto(xss, append(acc, suffix)) == append(reverse(suffix), concat_onto(xss, acc))} do
+    match xss do
+    Nil -> reverse_append(acc, suffix)
+    Cons(xs, rest) ->
+      concat_onto_suffix(rest, reverse_onto(xs, acc), suffix)
+      reverse_onto_append(xs, append(acc, suffix))
+      reverse_onto_append(xs, acc)
+      append_assoc(reverse(xs), acc, suffix)
+    end
+  end
+
+  doc "Concatenating no lists produces the empty list."
+  @[lemma]
+  fn concat_nil() : {Unit | concat(Nil) == Nil} do
+    assert reverse(Nil) == Nil
+    assert concat_onto(Nil, Nil) == Nil
+  end
+
+  doc "Concatenation preserves the order of each list and the order of the lists."
+  @[lemma]
+  fn concat_cons(xs : List(a), rest : List(List(a)))
+    : {Unit | concat(Cons(xs, rest)) == append(xs, concat(rest))} do
+    concat_onto_suffix(rest, Nil, reverse(xs))
+    reverse_reverse(xs)
+    assert concat_onto(Cons(xs, rest), Nil) == concat_onto(rest, reverse(xs))
+  end
+
+  doc "Concatenating two batches together gives the same list as appending their separate results."
+  @[lemma]
+  fn concat_append(left : List(List(a)), right : List(List(a)))
+    : {Unit | concat(append(left, right)) == append(concat(left), concat(right))} do
+    match left do
+    Nil -> concat_nil()
+    Cons(xs, rest) ->
+      concat_cons(xs, rest)
+      concat_cons(xs, append(rest, right))
+      concat_append(rest, right)
+      append_assoc(xs, concat(rest), concat(right))
+    end
+  end
+
+  @[lemma]
+  pfn len_enumerate_onto(xs : List(a), start : Int, acc : List((Int, a)))
+    : {Unit | len(enumerate_onto(xs, start, acc)) == len(xs) + len(acc)} do
+    match xs do
+    Nil -> len_reverse(acc)
+    Cons(x, rest) -> len_enumerate_onto(rest, start + 1, Cons((start, x), acc))
+    end
+  end
+
+  doc "Enumeration preserves the number of elements."
+  @[lemma]
+  fn len_enumerate(xs : List(a)) : {Unit | len(enumerate(xs)) == len(xs)} do
+    len_enumerate_onto(xs, 0, Nil)
+  end
+
+  @[lemma]
+  pfn enumerate_onto_snoc(xs : List(a), start : Int, acc : List((Int, a)), pair : (Int, a))
+    : {Unit | enumerate_onto(xs, start, append(acc, Cons(pair, Nil))) ==
+        Cons(pair, enumerate_onto(xs, start, acc))} do
+    match xs do
+    Nil -> reverse_snoc(acc, pair)
+    Cons(x, rest) ->
+      enumerate_onto_snoc(rest, start + 1, Cons((start, x), acc), pair)
+      assert append(Cons((start, x), acc), Cons(pair, Nil)) == Cons((start, x), append(acc, Cons(pair, Nil)))
+    end
+  end
+
+  doc "In proofs, attach an index to a successful lookup and leave a missing value absent."
+  ghost fn indexed_option(i : Int, value : Option(a)) : Option((Int, a)) do
+    match value do
+    None    -> None
+    Some(x) -> Some((i, x))
+    end
+  end
+
+  @[lemma]
+  pfn nth_enumerate_from(xs : List(a), start : Int, i : Int)
+    : {Unit | nth_opt(enumerate_onto(xs, start, Nil), i) == indexed_option(start + i, nth_opt(xs, i))} do
+    if i < 0 do ()
+    else match xs do
+      Nil ->
+        len_enumerate_onto(xs, start, Nil)
+        nth_opt_in_bounds(enumerate_onto(xs, start, Nil), i)
+      Cons(x, rest) ->
+        enumerate_onto_snoc(rest, start + 1, Nil, (start, x))
+        assert enumerate_onto(xs, start, Nil) == Cons((start, x), enumerate_onto(rest, start + 1, Nil))
+        if i == 0 do () else nth_enumerate_from(rest, start + 1, i - 1) end
+      end end
+  end
+
+  doc "Lookup at any index returns that index paired with the original element, or `None` out of bounds."
+  @[lemma]
+  fn nth_enumerate(xs : List(a), i : Int)
+    : {Unit | nth_opt(enumerate(xs), i) == indexed_option(i, nth_opt(xs, i))} do
+    nth_enumerate_from(xs, 0, i)
+  end
+
+  -- ---- Checked integer sorting ----
+
+  doc "The number of occurrences of `value` in an integer list, for use in proofs."
+  ghost fn occurrences(xs : List(Int), value : Int) : Int do
+    match xs do
+    Nil -> 0
+    Cons(h, t) -> occurrence(h, value) + occurrences(t, value)
+    end
+  end
+
+  ghost pfn occurrence(x : Int, value : Int) : Int do
+    if x == value do 1 else 0 end
+  end
+
+  ghost pfn head_at_least(lo : Int, xs : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(h, _) -> lo <= h
+    end
+  end
+
+  doc "Every adjacent pair in an integer list is in nondecreasing order."
+  ghost fn nondecreasing(xs : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(h, t) -> head_at_least(h, t) && nondecreasing(t)
+    end
+  end
+
+  pfn insert_int(x : Int, xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Cons(x, Nil)
+    Cons(h, t) -> if x <= h do Cons(x, xs) else Cons(h, insert_int(x, t)) end
+    end
+  end
+
+  @[lemma]
+  pfn insert_head_bound(lo : Int, x : {Int | lo <= _}, xs : {List(Int) | head_at_least(lo, _)})
+    : {Unit | head_at_least(lo, insert_int(x, xs))} do
+    match xs do
+    Nil -> ()
+    Cons(h, _) -> if x <= h do () else () end
+    end
+  end
+
+  @[lemma]
+  pfn cons_order(h : Int, t : {List(Int) | head_at_least(h, _) && nondecreasing(_)})
+    : {Unit | nondecreasing(Cons(h, t))} do
+    ()
+  end
+
+  @[lemma]
+  pfn insert_order(x : Int, xs : {List(Int) | nondecreasing(_)})
+    : {Unit | nondecreasing(insert_int(x, xs))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      if x <= h do
+        cons_order(x, xs)
+      else
+        assert insert_int(x, xs) == Cons(h, insert_int(x, t))
+        insert_head_bound(h, x, t)
+        insert_order(x, t)
+        cons_order(h, insert_int(x, t))
+      end
+    end
+  end
+
+  doc """
+  Sorts an integer list in ascending order, preserving duplicate values.
+  Uses insertion sort, with O(n²) worst-case time. For O(n log n) sorting,
+  use `List.sort_by` with an ascending comparator.
+
+  In proofs, `List.sort_is_nondecreasing` gives the ordering guarantee and
+  `List.sort_preserves_multiset` gives equality of all occurrence counts.
+
+  ## Examples
+
+      march> List.sort([3, -1, 3, 2])
+      [-1, 2, 3, 3]
+  """
+  fn sort(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(h, t) -> insert_int(h, sort(t))
+    end
+  end
+
+  doc "`List.sort` puts every adjacent pair in nondecreasing order."
+  @[lemma]
+  fn sort_is_nondecreasing(xs : List(Int)) : {Unit | nondecreasing(sort(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      sort_is_nondecreasing(t)
+      insert_order(h, sort(t))
+    end
+  end
+
+  -- ---- Multisets ----
+
+  doc "Prepending an element adds one copy to the list's multiset."
+  @[lemma]
+  fn multiset_cons(x : a, xs : List(a))
+    : {Unit | multiset(Cons(x, xs)) == multiset_add(multiset(xs), x)} do
+    ()
+  end
+
+  doc "Appending lists adds the multiplicities of their elements."
+  @[lemma]
+  fn multiset_append(xs : List(a), ys : List(a))
+    : {Unit | multiset(append(xs, ys)) == multiset_sum(multiset(xs), multiset(ys))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> multiset_append(t, ys)
+    end
+  end
+
+  doc "The multiset count agrees with the occurrence count for integer lists."
+  @[lemma]
+  fn multiset_count_matches_occurrences(xs : List(Int), value : Int)
+    : {Unit | multiset_count(multiset(xs), value) == occurrences(xs, value)} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      assert multiset(xs) == multiset_add(multiset(t), h)
+      assert occurrences(xs, value) == occurrence(h, value) + occurrences(t, value)
+      multiset_count_matches_occurrences(t, value)
+    end
+  end
+
+  @[lemma]
+  pfn insert_multiset(x : Int, xs : List(Int))
+    : {Unit | multiset(insert_int(x, xs)) == multiset_add(multiset(xs), x)} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) -> if x <= h do () else insert_multiset(x, t) end
+    end
+  end
+
+  doc "`List.sort` preserves the multiset of an integer list."
+  @[lemma]
+  fn sort_preserves_multiset(xs : List(Int)) : {Unit | multiset(sort(xs)) == multiset(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      sort_preserves_multiset(t)
+      insert_multiset(h, sort(t))
+    end
+  end
+
+  doc "`List.sort` preserves the number of occurrences of any integer."
+  @[lemma]
+  fn sort_preserves_occurrences(xs : List(Int), value : Int)
+    : {Unit | occurrences(sort(xs), value) == occurrences(xs, value)} do
+    sort_preserves_multiset(xs)
+    multiset_count_matches_occurrences(sort(xs), value)
+    multiset_count_matches_occurrences(xs, value)
+  end
+
+  doc "The empty list has no elements."
+  @[lemma]
+  fn empty_nil()
+    : {Unit | List.empty() == Nil} do () end
+
+  doc "A singleton contains precisely its argument."
+  @[lemma]
+  fn singleton_cons(x : a)
+    : {Unit | List.singleton(x) == Cons(x, Nil)} do () end
+
+  doc "The public length equals the logical element count."
+  @[lemma]
+  fn length_matches_len(xs : List(a))
+    : {Unit | length(xs) == len(xs)} do
+    len_length_onto(xs, 0)
+  end
+
+  doc "Prepending one element increases the public length by one."
+  @[lemma]
+  fn length_cons(x : a, xs : List(a))
+    : {Unit | length(Cons(x, xs)) == length(xs) + 1} do
+    length_matches_len(xs)
+    length_matches_len(Cons(x, xs))
   end
 
 end

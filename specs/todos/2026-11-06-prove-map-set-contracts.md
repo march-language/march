@@ -93,3 +93,47 @@ invariant-free contracts (`insert` first, the end-to-end gate) (DONE 2026-11-08 
 `singleton`, `insert`, `union`, `to_list`, `from_list`, blocker 3 as the one `@[assume]` law on
 `cmp_eq`: `specs/progress/2026-11-08-set-stage-b-proved-contracts.md`); (C) bit laws and `WF`, then
 `contains`, `remove`, `size`; (D) Map, which is the same trie with values.
+
+### Production lookup under the path invariant
+
+Build `bin/main.exe` and run `python3 scripts/check-map-lookup.py --mutations`.
+The [lookup check](../../scripts/check-map-lookup.py) uses the compiler's accepted
+core AST for [Map](../../stdlib/map.march) and the integer comparator in the
+[collision fixture](../../test/refine/quantifiers/hamt_collision.march). It reads
+function bodies without importing any postconditions or the lemma manifest.
+It rejects unsupported expressions. Every obligation must produce `unsat` in Z3.
+Each control replaces a single function with a compiler-accepted mutation and
+requires `sat` for the affected obligation.
+
+For a well-formed map, lookup returns `Some(v)` exactly for a binding
+`(query, v)` in the flattened contents, otherwise `None`. The hash is an
+arbitrary stable function of the key. The proof checks extraction of its low
+30 bits and never assumes that different keys have different hashes. The
+comparator must be pure, terminating and return false in both directions
+exactly for equal keys. Lookup alone needs no ordering between unrelated
+keys. Both the public integer comparator and the fixture's comparator discharge this premise.
+
+The proof splits the implementation at structural induction boundaries.
+
+- The public entry must pass the original node, query, masked hash, an
+  extensionally correct equality callback and depth zero. Its result must
+  be the recursive result for an arbitrary answer.
+- For a bucket, the empty list misses. A matching head wins regardless
+  of the suffix. A recursive call can use the suffix result only on the
+  actual tail with the original query and equality. Well-formed buckets
+  contain distinct keys sharing the stored hash.
+- A leaf stores its key's masked hash. Each branch at depths 0 through 5
+  has a 32-bit bitmap and one child per set bit in increasing slot order.
+  The proof checks all 32 prefix counts, occupied-index bounds and dense
+  list selection by induction. A binding in any child belongs to the slot
+  selected by its key's five bits. A hit must come from an occupied child,
+  and any child's binding for the query must be returned. The recursive
+  hypothesis applies only to the selected child at the next depth.
+- Word obligations use interpreter Int63 semantics. The companion
+  [bitmap checks](../../scripts/check-hamt-bitmap.py) cover native width
+  conversion. The lookup proof treats the raw hash as a parameter.
+
+This is an isolated conditional proof. It does not establish that every
+constructor and update preserves the invariant or that every user callback
+satisfies the premises. The public March membership contract still carries
+`@[assume]` until the checker can enforce those boundaries.

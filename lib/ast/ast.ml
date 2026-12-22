@@ -156,6 +156,8 @@ and proof =
   | PAssertBy of expr * expr list
       (** `assert P by do hints end` / `assert P by hint(…)`: [P] proved with the
           hints' facts in scope, then assumed; the hints' facts do not leak. *)
+  | PExistsBy of expr * expr
+      (** A bounded existential assertion with a particular witness. *)
   | PReveal of expr
       (** `reveal f`: an [@[opaque]] function's definition is usable by the
           obligations after it in the enclosing block. *)
@@ -704,6 +706,7 @@ let rec show_ty = function
 let proof_children (p : proof) : expr list =
   match p with
   | PAssertBy (e, hints) -> e :: hints
+  | PExistsBy (e, witness) -> [e; witness]
   | PReveal f -> [ f ]
   | PWithFuel (f, _, body) -> f :: body
   | PCalc (e0, steps) -> e0 :: List.concat_map (fun s -> s.cs_rhs :: s.cs_hint) steps
@@ -712,6 +715,7 @@ let proof_children (p : proof) : expr list =
 let map_proof (f : expr -> expr) (p : proof) : proof =
   match p with
   | PAssertBy (e, hints) -> PAssertBy (f e, List.map f hints)
+  | PExistsBy (e, witness) -> PExistsBy (f e, f witness)
   | PReveal e -> PReveal (f e)
   | PWithFuel (e, n, body) -> PWithFuel (f e, n, List.map f body)
   | PCalc (e0, steps) ->

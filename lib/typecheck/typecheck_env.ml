@@ -299,6 +299,7 @@ let actor_msg_alias_target (name : string) : string option =
     Some (actor_msg_type_name actor)
 
 type env = {
+  in_symbolic_predicate : bool;
   in_logical_predicate : bool;
   in_proof_hints : bool;
   vars    : scheme StrMap.t;               (** Term variable → scheme *)
@@ -908,6 +909,7 @@ type env = {
 }
 
 let make_env errors type_map = {
+  in_symbolic_predicate = false;
   in_logical_predicate = false;
   in_proof_hints = false;
   vars = StrMap.empty; types = StrMap.empty; ctors = StrMap.empty; records = StrMap.empty;

@@ -619,4 +619,42 @@ mod ChannelSocket do
     end
   end
 
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn push_delivery(pid : Int, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(push(pid, event, payload),
+                send(pid_of_int(pid), ChanProcPush(event, payload)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn info_delivery(pid : Int, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(info(pid, event, payload),
+                send(pid_of_int(pid), ChanProcInfo(event, payload)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_delivery(pid : Int, reason : String, sent : Option(Unit))
+    : {Unit | on_result(close(pid, reason),
+                send(pid_of_int(pid), ChanProcClose(reason)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn register_by_topic(active : ActiveChannels, topic : String, pid : Int, reply : Map(String, Int))
+    : {Unit | on_result(register_channel(active, topic, pid),
+                Map.insert(match active do ActiveChannels(m) -> m end, topic, pid, str_cmp_cs), reply,
+                ActiveChannels(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn deregister_by_topic(active : ActiveChannels, topic : String, reply : Map(String, Int))
+    : {Unit | on_result(deregister_channel(active, topic),
+                Map.remove(match active do ActiveChannels(m) -> m end, topic, str_cmp_cs), reply,
+                ActiveChannels(reply))} do () end
 end

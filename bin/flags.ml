@@ -139,6 +139,11 @@ let refine_report_sites = ref false
    skip, violated, trusted), the listing `scripts/refine-oracle.sh monotone`
    compares (reflection design §6.1).  The bare flag's output is unchanged. *)
 let refine_report_sites_all = ref false
+let proof_diagnostics = ref false
+let proof_diagnostics_json = ref false
+let recheck_proof : string option ref = ref None
+let proof_trust_probe = ref false
+let dep_grants_flag : string option ref = ref None
 (* --reflect-report: one row per user function, reflected or the first R-rule
    blocking it (lib/refinecheck/refine_reflect.ml, reflection design §2.4).
    Report-only: nothing else reads the analysis. *)
@@ -177,6 +182,8 @@ let law_strength = ref false
 (* --law-coverage-all: report every user file the check loaded, not only the entry
    file (forge audit --laws checks a package through one entry that uses each module). *)
 let law_coverage_all = ref false
+let law_coverage_stdlib = ref false
+let law_coverage_core = ref false
 (* --refine-audit: print every declared refinement occurrence the checker
    never enforces (Unenforced) or only warns about (Inert_warned), plus a
    three-bucket summary. Read-only: changes no verdict, emits no diagnostic.
