@@ -915,11 +915,11 @@ let test_repl_use_all_builtin_name_jit () =
    specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
 let test_repl_use_then_bind_jit () =
   check_jit_session ~what:"use, then rebind the name"
-    [ "mod Aa do"; "  fn pick(_x : Int) : Int do 11 end"; "end";
-      "mod Bb do"; "  fn pick(_x : Int) : Int do 22 end";
+    [ "mod PromptA do"; "  fn pick(_x : Int) : Int do 11 end"; "end";
+      "mod PromptB do"; "  fn pick(_x : Int) : Int do 22 end";
       "  fn other(_x : Int) : Int do 0 end"; "end";
-      "use Aa.*"; "use Bb.*"; "pick(0) + 100";
-      "mod Cc do"; "  use Aa.*"; "  fn r() : Int do pick(0) + 200 end"; "end"; "Cc.r()";
+      "use PromptA.*"; "use PromptB.*"; "pick(0) + 100";
+      "mod PromptC do"; "  use PromptA.*"; "  fn r() : Int do pick(0) + 200 end"; "end"; "PromptC.r()";
       "fn pick(_x : Int) : Int do 33 end"; "pick(0) + 300";
       "let other = 5"; "other + 400" ]
     [ "= 122"; "= 211"; "= 333"; "= 405" ]
@@ -1241,10 +1241,11 @@ let test_repl_eq_dispatch_containers_jit () =
 
    Uses the same per-pid [session_home] as the REPL harnesses, so the
    stdlib prelude .so is precompiled at most once per test run. *)
-let run_jit_file ?home ?(lib_path = "") ?(extra_flags = "") ~env_prefix
+let run_jit_file ?home ?(lib_path = "") ?(extra_flags = "") ?in_dir ~env_prefix
     (src : string) : string * int =
   let home = match home with Some h -> h | None -> Lazy.force session_home in
-  let f = Filename.temp_file "march_jit_file" ".march" in
+  (* [in_dir]: where the program goes, for one with sibling modules. *)
+  let f = Filename.temp_file ?temp_dir:in_dir "march_jit_file" ".march" in
   let oc = open_out f in
   output_string oc src;
   close_out oc;
@@ -1345,8 +1346,8 @@ let test_jit_file_user_eq_dispatch () =
   end
 
 (* The later of two imports binds a name under --jit too: the program of the
-   three later_import_wins rules in test/dune, with its two sibling modules
-   on MARCH_LIB_PATH (the source is run from a temp file).  A nested module's
+   three later_import_wins rules in test/dune, in a temp directory with its two
+   modules beside it (with modules on MARCH_LIB_PATH, --jit runs interpreted).  A nested module's
    `use Json.*` used to find no fn at all here ("`parse` is not a function in
    scope"): the stdlib is precompiled, so none of it had been lowered.
    specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md *)
@@ -1360,9 +1361,19 @@ let test_jit_file_later_import_wins () =
       let s = really_input_string ic (in_channel_length ic) in
       close_in ic; s in
     let want = read (Filename.concat imports "later_import_wins.expected") in
+    let tmp = Filename.temp_file "march_jit_imports" "" in
+    Sys.remove tmp; Unix.mkdir tmp 0o755;
+    let copy m =
+      let oc = open_out_bin (Filename.concat tmp m) in
+      output_string oc (read (Filename.concat (Filename.concat dir "lib") m));
+      close_out oc in
+    copy "aa.march"; copy "bb.march";
     let (out, code) =
-      run_jit_file ~lib_path:(Filename.concat dir "lib")
-        ~env_prefix:"MARCH_JIT_BACKEND=clang" (read (Filename.concat dir "main.march")) in
+      Fun.protect
+        ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote tmp)))
+        (fun () ->
+           run_jit_file ~in_dir:tmp ~env_prefix:"MARCH_JIT_BACKEND=clang"
+             (read (Filename.concat dir "main.march"))) in
     Alcotest.(check int) ("later_import_wins --jit exit code; " ^ out) 0 code;
     Alcotest.(check string) "later_import_wins --jit output equals its golden" want out
   end
