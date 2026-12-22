@@ -134,7 +134,7 @@ let is_stdlib_actor_fn (n : string) : bool =
 
 (** Is [n] an actor dispatch fn that gets a hot-reload slot: every
     `*_dispatch` except the stdlib's.  The ONE predicate for "this actor is
-    on the boundary": the reload name table ([Llvm_toplevel.emit_module]'s
+    on the boundary": the reload name table ([Llvm_emit.emit_module]'s
     [hr_names]), the patch `.so`'s default-visibility exemptions
     ([Llvm_toplevel]'s [vis_prefix], [Llvm_tco]'s [wrap_vis]) and the slot
     hash fold in bin/main.ml all go through it, so they cannot disagree. *)
@@ -210,7 +210,7 @@ let needs_dispatch_to (cfg : config) (n : string) : bool =
 (** THE slot predicate: does module function [n] get a hot-reload dispatch
     slot?  App code (under the prefix or an include), the entry file's own
     top-level fns, and every non-stdlib actor's `<Actor>_dispatch`; never a
-    program entry.  The reload name table ([Llvm_toplevel.emit_module]'s
+    program entry.  The reload name table ([Llvm_emit.emit_module]'s
     [hr_names]) and the driver's slot-hash fold both go through it. *)
 let is_slot_fn (cfg : config) (n : string) : bool =
   not (is_program_entry n)
