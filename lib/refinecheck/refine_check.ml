@@ -11126,14 +11126,17 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
    | [] -> ()
    | lemmas ->
      let g = (Lazy.force term).Refine_term.graph in
-     let file_text = Hashtbl.create 8 in
-     let text f =
-       match Hashtbl.find_opt file_text f with
-       | Some t -> t
+     (* Thousands of lemmas share source files. Hash each file once per
+        pass, then bind its name and digest into every dependent entry. *)
+     let file_digests = Hashtbl.create 128 in
+     let file_digest f =
+       match Hashtbl.find_opt file_digests f with
+       | Some d -> d
        | None ->
-         let t = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "<unreadable " ^ f ^ ">" in
-         Hashtbl.replace file_text f t;
-         t
+         let d = try Digest.file f with Sys_error _ -> Digest.string ("<unreadable " ^ f ^ ">") in
+         let entry = Filename.basename f ^ "\x00" ^ Digest.to_hex d in
+         Hashtbl.replace file_digests f entry;
+         entry
      in
      (* The call sites by source unit and the predicate sites by file, indexed
         once: each lemma used to filter both whole lists.  Filled back to
@@ -11162,7 +11165,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        match Hashtbl.find_opt manifests path with
        | Some m -> m
        | None ->
-         let m = read_manifest path in
+         let m = Hashtbl.create 4096 in
+         List.iter (fun row -> Hashtbl.replace m row ()) (read_manifest path);
          Hashtbl.replace manifests path m;
          m
      in
@@ -11209,13 +11213,13 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
              Digest.to_hex
                (Digest.string
                   (String.concat "\x00"
-                     (qname :: List.map (fun f -> Filename.basename f ^ "\x00" ^ text f) files)))
+                     ("files-v2" :: qname :: List.map file_digest files)))
            in
            Hashtbl.replace lemma_digest sp digest;
            if (not !manifest_off)
               && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file
               && Hashtbl.mem lemma_valid sp
-              && List.mem (qname, digest) (manifest_for sp.A.file)
+              && Hashtbl.mem (manifest_for sp.A.file) (qname, digest)
            then Hashtbl.replace lemma_manifest_ok sp ())
        lemmas);
   (* §4.5: erasing a lemma call erases its arguments, so each must be a
