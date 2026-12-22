@@ -163,6 +163,8 @@ type ctx = Llvm_ctx.ctx = {
   mutable tco_loop_label : string;
   mutable tco_param_info : (string * string * string) list;
   mutable tco_stack_save : string;
+  mutable unwind_pad : (unit -> unit) option;
+  mutable cur_block : string;
   mutable tco_in_tail   : bool;
   mutable norm_ret_pos  : bool;
   mutable tco_dup_bound : string list;
@@ -1207,6 +1209,30 @@ let decrc_fn_for ctx (atom : Tir.atom) (default : string) : string =
   | _ -> default
 
 let rec emit_expr ctx (e : Tir.expr) : string * string =
+  match Unwind.releases e with
+  | None -> emit_node ctx e
+  | Some ops ->
+    let drains = ctx.tco_defer_slot <> "" in
+    if ops = [] && not drains then emit_node ctx e
+    else begin
+      let releases () =
+        let tail = ctx.tco_in_tail and ret = ctx.norm_ret_pos
+        and owned = ctx.owned_closure in
+        ctx.tco_in_tail <- false;
+        ctx.norm_ret_pos <- false;
+        List.iter (fun op -> ignore (emit_expr ctx op)) ops;
+        Llvm_tco.emit_defer_drain ctx;
+        ctx.tco_in_tail <- tail;
+        ctx.norm_ret_pos <- ret;
+        ctx.owned_closure <- owned in
+      let outer = ctx.unwind_pad in
+      ctx.unwind_pad <- Some releases;
+      let r = emit_node ctx e in
+      ctx.unwind_pad <- outer;
+      r
+    end
+
+and emit_node ctx (e : Tir.expr) : string * string =
   match e with
 
   (* ── Atoms ─────────────────────────────────────────────────────────── *)
@@ -3007,7 +3033,13 @@ let emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
       ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
       ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
       ?cap_manifest ?k_table m in
-  Llvm_shared.emit_shared p [ Llvm_unit.emit_unit ~emit_expr p m.Tir.tm_fns ]
+  let ir = Llvm_shared.emit_shared p [ Llvm_unit.emit_unit ~emit_expr p m.Tir.tm_fns ] in
+  (* [march_unwind_pads] overrides the runtime's weak 0: jumps out of March
+     frames now have pads to run (march_unwind_jump). *)
+  if !Unwind.active then
+    ir ^ "\ndeclare i32 @__gcc_personality_v0(...)\n\
+          @march_unwind_pads = hidden constant i32 1\n"
+  else ir
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {

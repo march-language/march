@@ -26,6 +26,7 @@ static void migrate_msg_free(void *mm);
 #include <unistd.h>
 #include <fcntl.h>
 #include <setjmp.h>
+#include <unwind.h>
 #include <sys/uio.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -2776,6 +2777,56 @@ void *march_unreachable_ext(void) {
     return NULL;
 }
 
+/* Leaving March frames by a jump, with their pending releases run.
+ *
+ * A program compiled with cleanup pads (lib/tir/unwind.ml) defines
+ * march_unwind_pads as 1.  Its frames are then walked with a forced unwind:
+ * each frame's pad releases what the frame held, and the stop function ends
+ * the walk at the frame that owns [jb] with the plain _longjmp every other
+ * program does at once.  The walk also ends, the same way, at a frame with no
+ * unwind table; what the frames above it held then leaks, as without pads.
+ *
+ * [jb] must be a local of the trap's own function: its address says where the
+ * walk ends.  The unwind state is malloc'd because a pad runs with the stack
+ * cut back to its own frame, over anything the raising frame kept. */
+__attribute__((weak)) const int march_unwind_pads = 0;
+
+typedef struct {
+    struct _Unwind_Exception exc;
+    jmp_buf                 *jb;
+} march_unwind_state;
+
+static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
+                                       _Unwind_Exception_Class cls,
+                                       struct _Unwind_Exception *exc,
+                                       struct _Unwind_Context *ctx, void *arg) {
+    (void)version; (void)cls; (void)exc;
+    march_unwind_state *st = (march_unwind_state *)arg;
+    /* The CFA reported for a frame is its own stack pointer, so the trap's
+     * frame still reads below [jb]; it is C and has no cleanup.  Its caller is
+     * the first at or above. */
+    if ((actions & _UA_END_OF_STACK)
+            || (uintptr_t)_Unwind_GetCFA(ctx) > (uintptr_t)st->jb) {
+        jmp_buf *jb = st->jb;
+        free(st);
+        _longjmp(*jb, 1);
+    }
+    return _URC_NO_REASON;
+}
+
+__attribute__((noreturn, noinline))
+static void march_unwind_jump(jmp_buf *jb) {
+    if (march_unwind_pads) {
+        march_unwind_state *st = calloc(1, sizeof *st);
+        if (st) {
+            st->jb = jb;
+            _Unwind_ForcedUnwind(&st->exc, unwind_stop, st);
+            free(st);   /* returned: no unwind information at all */
+        }
+    }
+    _longjmp(*jb, 1);
+}
+
 /* ── Catching a panic ─────────────────────────────────────────────────
  * __try_call, __try_call_val, try_finally and the REPL guard each push a
  * march_catch on their own C stack and pop it when they return.  The chain
@@ -3526,7 +3577,7 @@ void march_panic(void *s) {
             /* An owned message moves to the catcher, which releases it
              * (march_caught_panic_message); a borrowed one is copied. */
             k->msg = msg_owned ? (void *)ms : march_string_lit(ms->data, ms->len);
-            _longjmp(k->jb, 1);
+            march_unwind_jump(&k->jb);
         }
     }
     /* In test mode, capture the message and longjmp back to the test runner
@@ -3562,7 +3613,7 @@ void march_panic(void *s) {
         cur_proc->crash_message_len = len;
         /* The crash reason is the copy; an owned message is done with. */
         if (msg_owned) march_decrc(ms);
-        _longjmp(*cur_proc->crash_jmp, 1);
+        march_unwind_jump(cur_proc->crash_jmp);
     }
     /* Uncaught: the log lines written before it come out before its report. */
     march_logbuf_flush_all();
@@ -7731,6 +7782,7 @@ static void actor_green_thread(void *arg) {
     if (self) self->stop_jmp = &stop_jmp;
     if (self && _setjmp(stop_jmp) != 0) {
         stopped_in_handler = 1;
+        tl_dying_actor_pid = -1;   /* set for the unwind by march_actor_recv */
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
         goto stopped;
@@ -8168,7 +8220,11 @@ void *march_actor_recv(void) {
         return msg;
     }
     march_proc *p = march_sched_current();
-    if (p && p->stop_jmp) _longjmp(*p->stop_jmp, 1);
+    if (p && p->stop_jmp) {
+        /* A reply channel a pad releases reports "actor died". */
+        if (march_unwind_pads) tl_dying_actor_pid = p->pid;
+        march_unwind_jump(p->stop_jmp);
+    }
     /* A task stopped by a hard drain deadline completes its Task handle as
      * cancelled rather than just ending its green thread (follow-up 4). */
     march_sched_cancel_point();

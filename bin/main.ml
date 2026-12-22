@@ -2674,6 +2674,8 @@ let codegen_cas_tags () =
   (* --disable-pass changes the emitted program; the bisector depends on a
      probe never being satisfied by a build with the pass still on. *)
   @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> [])
+  (* MARCH_UNWIND adds cleanup pads to the emitted code (lib/tir/unwind.ml). *)
+  @ (match March_tir.Unwind.cas_tag () with Some t -> [t] | None -> [])
   (* --test changes the emitted program: [lower_module ~test_mode] builds a
      test-runner entry point instead of the ordinary one, and the
      capability-passing elaboration runs only in a test build.  Without this

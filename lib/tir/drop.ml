@@ -2011,6 +2011,23 @@ and refine_binders env (scrut : Tir.atom) (brs : Tir.branch list) : unit =
      | _ -> ())
   | _ -> ()
 
+(** [releaser ~k_table m] is a function giving the release of an owned value,
+    and one giving, afterwards, the drop functions those releases call that
+    [m] does not already define.  For the unwinding pads ({!Unwind}), whose
+    values need not be of a type the program itself ever releases. *)
+let releaser ~(k_table : Kind.table) (m : Tir.tir_module)
+  : (Tir.var -> Tir.expr) * (unit -> Tir.fn_def list) =
+  let env = { type_defs = m.Tir.tm_types;
+              collision_set = Collision_set.compute m.Tir.tm_types; k_table;
+              names = Hashtbl.create 32; dnames = Hashtbl.create 8; fns = []; ctr = 0;
+              owned_locals = Hashtbl.create 1; clo_caps = Hashtbl.create 1;
+              binder_tys = Hashtbl.create 1 } in
+  let glue () =
+    let defined = Hashtbl.create 256 in
+    List.iter (fun f -> Hashtbl.replace defined f.Tir.fn_name ()) m.Tir.tm_fns;
+    List.filter (fun f -> not (Hashtbl.mem defined f.Tir.fn_name)) (List.rev env.fns) in
+  (drop_op env, glue)
+
 (** Synthesize deep-drop functions and route bare aggregate drops through them.
 
     Runs AFTER Perceus (it rewrites the [EDecRC]s Perceus inserts) and BEFORE
