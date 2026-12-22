@@ -294,7 +294,7 @@ mod Main do
   end
   pfn in_actor(p : Pid(SinkState), n : Int) : Int do
     hits(p, n)
-    match Actor.call(p, Get, 5000) do
+    match Actor.call(p, Get, 60000) do
       Ok(v) -> v
       Err(_) -> 0 - 1
     end

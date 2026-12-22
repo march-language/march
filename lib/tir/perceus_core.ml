@@ -308,6 +308,15 @@ let scrutinee_shares_payload_storage (env : env) (ty : Tir.ty) : bool =
        when args <> []
             && List.exists (function Tir.TVar _ -> true | _ -> false) args
             && Kind.is_niche_shaped env.k_table name -> true
+     (* The other half of [effective_repr]: a NON-GENERIC Option-shaped type
+        ([type Row = Eof | Row(List(String))]).  [repr_of] answers Boxed for
+        it (no type argument to read the payload from), but every encode and
+        decode site asks [niche_repr_of_concrete] and makes it a niche.
+        Without this arm the match got a scrutinee release that codegen drops
+        only at the arm's head, and FBIP sank it past the payload's last use:
+        [Row(xs) -> let _ = eat(xs) in Ok("done")] reused the list cell [eat]
+        had just freed. *)
+     | Tir.TCon (name, []) -> Kind.niche_repr_of_concrete env.k_table name <> None
      | _ -> false)
 
 (** Collect the names of variables loaded directly from the closure parameter

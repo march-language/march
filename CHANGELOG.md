@@ -106,6 +106,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
+  your own with one constructor without fields and one with a single field
+  (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a
+  one-field value could build it in memory that was already freed: an abort (`RC underflow`),
+  a crash or a wrong value. Generic types such as `Option(a)` were not affected.
+
 - **A compiled statement releases the value it throws away.** Calling a function parameter on a
   line of its own (`f(x)`) leaked its result once per call. So did a statement that builds a
   value (`[x]`), one whose branches mix a call with a variable or literal, and a call of a

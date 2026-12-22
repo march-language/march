@@ -628,6 +628,8 @@ native_niche_nested_option: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_niche_nested_option: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_niche_reuse_closure: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_niche_reuse_closure: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_niche_scrutinee_reuse: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_niche_scrutinee_reuse: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_call_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_node_call_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_discovery: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
