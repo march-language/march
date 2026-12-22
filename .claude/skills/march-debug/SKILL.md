@@ -177,6 +177,11 @@ lazy-lowering bug: `--disable-pass lazy-lower` works around it, and
 `scripts/lazy-lower-gate.sh FILE` shows whether the two modes emit different
 IR (specs/progress/2026-11-26-lazy-stdlib-lowering.md).
 
+A crash or refcount abort that needs a `kill` of an actor parked in `receive()`: build with
+`MARCH_UNWIND=off`. If that fixes it, a cleanup pad (`lib/tir/unwind.ml`) released something its
+frame did not own. `MARCH_DEBUG_UNWIND=2` prints what each pad releases. Reproduce with
+`MARCH_MALLOC=libc` or `MARCH_SANITIZE=1`: the bundled allocator hides these.
+
 Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
 (triage.sh tries these). `MARCH_NO_TRMC` **does not exist** (removed
 2026-09-21; TRMC is mandatory).

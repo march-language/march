@@ -1,0 +1,18 @@
+nested calls: released
+nested calls, own tree: released
+closure under map: released
+rebuild in place: released
+record, tuple, option, atom: released
+floats: released
+nested matches: released
+frame cells: released
+frame cells, options: released
+self loop: released
+self loop, releasing: released
+mutual loop: released
+mutual loop, other end: released
+tail modulo cons: released
+niche scrutinee: released
+linear value: released
+under a C frame: released
+shared: 59 27 s5

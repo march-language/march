@@ -350,6 +350,12 @@ clobber your host binary:
 .march/build/linux-arm64/release/<name>
 ```
 
+A natively built Linux program in which an actor or task calls `receive()` also needs
+`libgcc_s.so.1`, the unwinder that releases what a killed handler held. The Debian and Ubuntu
+images have it; `distroless/base` does not, `distroless/cc` does. A cross build carries its own.
+Building with `MARCH_UNWIND=off` removes the dependency, and a handler killed while parked then
+leaks what it held.
+
 **What you get.** A **dynamically-linked glibc** binary (minimum glibc 2.31,
 Ubuntu 20.04 / Debian 11 and newer). It runs on mainstream distributions and in
 glibc-based containers (`debian:*-slim`, `ubuntu:*`, distroless-cc), e.g.:
