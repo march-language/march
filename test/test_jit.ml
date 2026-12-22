@@ -1082,6 +1082,64 @@ let test_repl_load_module_impl_jit () =
         Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
     [ "Ambiguous_iface_call"; "registration failed"; "error" ]
 
+(* An impl of a `:load`ed module that the module itself never calls: its
+   method's parameter is unannotated, so the module's own fragment compiled no
+   specialisation of it, and a later fragment did not lower its body either.
+   specs/progress/2026-12-20-jit-repl-loaded-module-impl-uncalled.md *)
+let test_repl_load_module_uncalled_impl_jit () =
+  with_temp_dirs [ "march_repl_uncalled_impl" ] @@ fun dirs ->
+  let file = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out file in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  type Yours = Yours(Int)\n\
+    \  type Theirs = Theirs(Int)\n\
+    \  type Box(a) = Box(a)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn hi(_m) do \"mine\" end\n\
+    \  end\n\
+    \  impl Hi(Yours) do\n\
+    \    fn hi(y) do\n\
+    \      match y do\n\
+    \        Yours(n) -> \"yours \" ++ int_to_string(helper(n))\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  impl Hi(Theirs) do\n\
+    \  end\n\
+    \  impl Hi(Box(a)) when Hi(a) do\n\
+    \    fn hi(b) do\n\
+    \      match b do\n\
+    \        Box(x) -> \"box of \" ++ hi(x)\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  (* Each call twice where a second fragment could redefine the first's. *)
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ ":load " ^ file; "Same.hi(Same.Mine(2))"; "Same.hi(Same.Yours(1))";
+        "Same.hi(Same.Yours(2))"; "Same.hi(Same.Theirs(1))";
+        "Same.hi(Same.Box(Same.Yours(4)))" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"mine\""; "= \"yours 3\""; "= \"yours 6\""; "= \"default hi\"";
+      "= \"box of yours 12\"" ];
+  if contains ~needle:"error" out then
+    Alcotest.failf "unexpected error in the JIT session:\n%s" out
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2743,6 +2801,8 @@ let () =
           test_repl_prompt_derive_interp;
         Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
           test_repl_load_module_impl_jit;
+        Alcotest.test_case "an impl a :load-ed module never calls (JIT)" `Quick
+          test_repl_load_module_uncalled_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick

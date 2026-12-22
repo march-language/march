@@ -106,6 +106,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **REPL: every impl in a `:load`ed module can be called.** In the native REPL's compiled
+  mode, an impl the module never called itself was reported as an ambiguous interface call.
+
 - **`march test`: a doctest from another file no longer sees the test file's helpers.** A
   helper named like a prelude function (`pfn show`) replaced it inside the doctests of every
   library module the test file loaded.

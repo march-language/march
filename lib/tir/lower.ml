@@ -927,12 +927,15 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
             lower_bodies
             || (lower_generic
                 && (is_generic_impl
-                    (* An impl from a file the REPL preloaded is in the
-                       context but in no prelude: no earlier fragment
-                       compiled it, so its body is lowered for this
-                       fragment's call site too. *)
-                    || (mod_prefix = ""
-                        && not (March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp))))
+                    (* An impl from a file the REPL loaded is in the context
+                       but in no prelude.  A method whose parameters are not
+                       annotated is polymorphic here, so the fragment that
+                       registered its module compiled it only if the module
+                       itself calls it: lower the body for this fragment's
+                       call site too.  A module-nested one calls its module's
+                       fns, qualified below like a stdlib impl's and compiled
+                       with the module. *)
+                    || not (March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp)))
           in
           let iface_self_call_names =
             if is_builtin_dispatched_iface then []
