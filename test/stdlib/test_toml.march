@@ -25,6 +25,14 @@ mod TestToml do
     end
   end
 
+  -- "LINE:COL MESSAGE" of the parse error.
+  pfn err_text(src) do
+    match parse_err(src) do
+    Toml.TomlError(msg, line, col) ->
+      int_to_string(line) ++ ":" ++ int_to_string(col) ++ " " ++ msg
+    end
+  end
+
   pfn get_str(v, key) do
     match Toml.get_str(v, key) do
     Some(s) -> s
@@ -360,6 +368,26 @@ mod TestToml do
       ()
     end
 
+    test "an underscore must sit between two digits" do
+      Test.assert_eq(err_text("k = 1._5"), "1:6 expected digit after '.'", "after the point")
+      Test.assert_eq(err_text("k = 1e_5"), "1:6 expected digit in exponent", "after e")
+      Test.assert_eq(err_text("k = 1.5e_3"), "1:8 expected digit in exponent", "after e in a fraction")
+      Test.assert_eq(err_text("k = 1e+_5"), "1:7 expected digit in exponent", "after the exponent's sign")
+      Test.assert_eq(err_text("k = 1__5"), "1:5 unexpected '_' after value", "two in a row")
+      Test.assert_eq(err_text("k = 15_"), "1:6 unexpected '_' after value", "at the end")
+      Test.assert_eq(err_text("k = -_5"), "1:5 expected digit, got '_'", "after a sign")
+      Test.assert_eq(get_int(parse_ok("k = 1_2_3"), "k"), 123, "between digits")
+    end
+
+    test "a date or a time says it is not supported" do
+      let msg = "dates and times are not supported"
+      Test.assert_eq(err_text("k = 07:30:00"), "1:4 " ++ msg, "local time")
+      Test.assert_eq(err_text("k = 17:30:00"), "1:4 " ++ msg, "local time without a leading zero")
+      Test.assert_eq(err_text("k = 1979-05-27"), "1:4 " ++ msg, "local date")
+      Test.assert_eq(err_text("k = 0979-05-27T07:32:00Z"), "1:4 " ++ msg, "datetime")
+      Test.assert_eq(err_text("k = [1, 1979-05-27]"), "1:8 " ++ msg, "in an array")
+    end
+
     test "leading zeros are an error" do
       let _ = parse_err("a = 007")
       let _ = parse_err("a = 00")
@@ -642,10 +670,44 @@ mod TestToml do
       ()
     end
 
-    test "an array of tables extends an inline array of tables" do
-      -- The value tree cannot tell the two apart, so this stays accepted.
-      let v = parse_ok("a = [{ x = 1 }]\n[[a]]\nx = 2")
-      Test.assert_eq(List.length(get_array(v, "a")), 2, "two elements")
+    test "a value after = is complete: no header reaches into it" do
+      Test.assert_eq(err_text("a = [{x = 1}]\n[[a]]\ny = 2"),
+        "2:5 type conflict at table header: a", "[[a]] after an inline array of tables")
+      Test.assert_eq(err_text("a = [{x = 1}]\n[a.b]\n"),
+        "2:5 type conflict at table header: a.b", "[a.b] after an inline array of tables")
+      Test.assert_eq(err_text("t.b = [1, {x = 1}]\n[t.b.c]\n"),
+        "2:7 type conflict at table header: t.b.c", "[t.b.c] after a mixed inline array")
+      Test.assert_eq(err_text("a = {x = 1}\n[a.b]\n"),
+        "2:5 type conflict at table header: a.b", "[a.b] after an inline table")
+      Test.assert_eq(err_text("a = {x = 1}\na.y = 2\n"),
+        "2:0 type conflict at key: a.y", "a dotted key into an inline table")
+      Test.assert_eq(err_text("a = []\n[[a]]\n"),
+        "2:5 type conflict at table header: a", "[[a]] after an empty inline array")
+    end
+
+    test "a table cannot be defined twice" do
+      Test.assert_eq(err_text("[t]\n[t]\n"), "2:3 table defined twice: t", "top level")
+      Test.assert_eq(err_text("[t]\nx = 1\n[u]\n[t]\ny = 2\n"), "4:3 table defined twice: t", "not adjacent")
+      Test.assert_eq(err_text("[[a]]\n[a.b]\nx = 1\n[a.b]\ny = 1\n"),
+        "4:5 table defined twice: a.b", "inside one array element")
+      Test.assert_eq(err_text("a.b.c = 1\n[a.b]\n"),
+        "2:5 table defined twice: a.b", "a table made by a dotted key")
+      Test.assert_eq(err_text("[a.b]\nx = 1\n[a]\nb.y = 2\n"),
+        "4:0 a dotted key cannot add to a table that has its own header: a.b.y",
+        "a dotted key into a table with a header")
+      Test.assert_eq(err_text("[[a.b]]\n[a]\nb.y = 2\n"),
+        "3:0 type conflict at key: a.b.y", "a dotted key into an array of tables")
+    end
+
+    test "tables that may still be opened or added to" do
+      let v = parse_ok("[a.b]\nx = 1\n[a]\ny = 2\n[a.b.c]\nz = 3\n")
+      Test.assert_eq(get_int(get_table(v, "a"), "y"), 2, "[a] after [a.b]")
+      Test.assert_eq(get_int(get_table(get_table(get_table(v, "a"), "b"), "c"), "z"), 3, "[a.b.c] after [a.b]")
+      let two = parse_ok("[[a]]\n[a.b]\nx = 1\n[[a]]\n[a.b]\nx = 2\n")
+      Test.assert_eq(Toml.to_string(two), "{ a = [{ b = { x = 1 } }, { b = { x = 2 } }] }",
+        "[a.b] once in each array element")
+      let d = parse_ok("[f]\na.color = 1\na.taste.sweet = true\n[f.a.texture]\nsmooth = true\n")
+      Test.assert_eq(get_int(get_table(get_table(d, "f"), "a"), "color"), 1, "a sub-table of a dotted-key table")
     end
 
     test "TOML spec fruit example" do

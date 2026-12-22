@@ -27,3 +27,26 @@ In `stdlib/yaml.march` (block scalar header and `bs_lines`): reject a tab in the
 indentation of a body line with a positioned error; require a space before `#` after a
 header; report trailing junk after a header as "invalid block scalar header". Add each row
 to `test/stdlib/test_yaml.march`'s "Block scalars" group.
+
+## Fixed (2026-12-21)
+
+- `block_scalar` looks at the line that ended the body. A tab in its indentation is
+  "a tab cannot be used as indentation", at the tab.
+- A `#` starts a comment only after white space. The three line scanners (value, key, key
+  look-ahead) now share one test, `comment_at`. So `>#comment` is a header error, `k: b#c` and
+  `u: http://h/p#top` keep their text (it was cut at the `#`), `a#b: 1` is a key, and the colon
+  in `- x # note: y` no longer makes a mapping.
+- A value starting with `|` or `>` is a header or an error, as YAML does not let a plain scalar
+  start with either: `|1 2`, `| x` and `>= 3` are "invalid block scalar header" at the header.
+  PR #1577 had kept the last two as strings.
+
+Two neighbours on the same lines, both silently wrong: the first key of a mapping may hold a colon
+(`a:b: 1` was one string), and a line without a colon inside a mapping is "expected ':' after key"
+(it took the next line's text as its value).
+
+Checked against PyYAML on 40,000 generated documents (headers, comments, tabs, LF and CRLF): no
+wrong value. What still differs: tabs used as separators, which YAML allows and PyYAML rejects;
+multi-line plain scalars, which `Yaml.parse` rejects; and a leading blank line wider than the
+content, an error here as the spec says. The 17 YAML files in the repo parse as before.
+
+Tests: `test/stdlib/test_yaml.march`, "Block scalars" and "Comments and keys on a line".
