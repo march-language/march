@@ -406,6 +406,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   let contract_diags =
     portable_diags @ Alloc_contract.check ~decls ~allocating ~retaining ~opt tir in
   stamp_tir "alloc-contract" tir;
+  let tir = if is_js then tir else Unwind.plan ~k_table ~borrow_map tir in
   { pre_opt; final = tir; vectorize_diags; contract_diags; allocating; retaining; k_table;
     borrow_map }
 

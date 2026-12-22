@@ -578,7 +578,6 @@ git log is authoritative for exact commits.
   is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
   has none.
 
-
 - **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
   optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
   which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
