@@ -1274,7 +1274,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn cell_kind(v : CellValue)
+  fn cell_kind(v : DataFrame.Value)
     : {Unit | match v do
                 StrVal(_) -> DataFrame.value_type_str(v) == "String"
                 IntVal(_) -> DataFrame.value_type_str(v) == "Int"
@@ -2578,7 +2578,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn computed_column_plan(lf : LazyFrame, name : String, compute : Row -> CellValue)
+  fn computed_column_plan(lf : LazyFrame, name : String, compute : Row -> DataFrame.Value)
     : {Unit | match lf do
                 LazyFrame(plan) -> same_value(DataFrame.with_column(lf, name, compute), LazyFrame(WithColumn(plan, name, compute)))
               end} do () end
@@ -2897,21 +2897,21 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn row_int(row : Row, name : String, reply : Option(CellValue))
+  fn row_int(row : Row, name : String, reply : Option(DataFrame.Value))
     : {Unit | on_result(DataFrame.row_get_int(row, name),
                 DataFrame.row_get(row, name), reply,
                 match reply do Some(IntVal(x)) -> Some(x) | _ -> None end)} do () end
 
   @[lemma]
   @[symbolic]
-  fn row_string(row : Row, name : String, reply : Option(CellValue))
+  fn row_string(row : Row, name : String, reply : Option(DataFrame.Value))
     : {Unit | on_result(DataFrame.row_get_string(row, name),
                 DataFrame.row_get(row, name), reply,
                 match reply do Some(StrVal(x)) -> Some(x) | _ -> None end)} do () end
 
   @[lemma]
   @[symbolic]
-  fn row_bool(row : Row, name : String, reply : Option(CellValue))
+  fn row_bool(row : Row, name : String, reply : Option(DataFrame.Value))
     : {Unit | on_result(DataFrame.row_get_bool(row, name),
                 DataFrame.row_get(row, name), reply,
                 match reply do Some(BoolVal(x)) -> Some(x) | _ -> None end)} do () end
@@ -3540,7 +3540,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn row_float(row : Row, name : String, reply : Option(CellValue))
+  fn row_float(row : Row, name : String, reply : Option(DataFrame.Value))
     : {Unit | on_result(DataFrame.row_get_float(row, name),
                 DataFrame.row_get(row, name), reply,
                 match reply do Some(FloatVal(x)) -> Some(x) | Some(IntVal(n)) -> Some(int_to_float(n)) | _ -> None end)} do () end
@@ -3671,7 +3671,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn fill_null_df_missing_column(df : DataFrame, name : String, fill : CellValue, reason : String)
+  fn fill_null_df_missing_column(df : DataFrame, name : String, fill : DataFrame.Value, reason : String)
     : {Unit | on_result(DataFrame.fill_null_df(df, name, fill),
                 DataFrame.get_column(df, name), Err(reason), Err(reason))} do () end
 
@@ -3849,7 +3849,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn cell_text(v : CellValue)
+  fn cell_text(v : DataFrame.Value)
     : {Unit | match v do
                 IntVal(n) -> DataFrame.value_to_string(v) == int_to_string(n)
                 FloatVal(f) -> DataFrame.value_to_string(v) == float_to_string(f)
@@ -3860,7 +3860,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn cell_json(v : CellValue)
+  fn cell_json(v : DataFrame.Value)
     : {Unit | match v do
                 IntVal(n) -> same_value(DataFrame.value_to_json(v), Number(int_to_float(n)))
                 FloatVal(f) -> same_value(DataFrame.value_to_json(v), Number(f))
@@ -4506,7 +4506,7 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn group_cells(df : DataFrame, row : Int, names : List(String), reply : List(CellValue))
+  fn group_cells(df : DataFrame, row : Int, names : List(String), reply : List(DataFrame.Value))
     : {Unit | on_result(DataFrame.make_group_key(df, row, names),
                 List.map(names, fn name -> DataFrame.col_value_at_by_name(df, name, row)), reply,
                 GroupKey(reply))} do () end

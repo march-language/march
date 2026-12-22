@@ -51,15 +51,12 @@ mod DataFrame do
   -- round-trip through List(Value)/List(Float) rather than staying in
   -- NativeArray form throughout — correct, just not yet on the fast path;
   -- see specs/optimizations.md P10 for the current state.
-  type CellValue =
+  type Value =
       IntVal(Int)
     | FloatVal(Float)
     | StrVal(String)
     | BoolVal(Bool)
     | NullVal
-
-  -- Keep DataFrame.Value annotations compatible while distinguishing Config.Value and Msgpack.Value.
-  type Value = {CellValue | true}
 
   -- Column: typed columnar storage. Each variant holds (name, data [, null_bitmap]).
   -- Data is stored as a contiguous TypedArray for O(1) random access and cache efficiency.
@@ -75,7 +72,7 @@ mod DataFrame do
     | NullableBoolCol(String, TypedArray(Bool), TypedArray(Bool))
 
   -- Row: a snapshot of one row, as an ordered assoc list. Slow path only.
-  type Row = Row(List((String, CellValue)))
+  type Row = Row(List((String, DataFrame.Value)))
 
   -- DataFrame: an ordered list of equal-length typed columns.
   type DataFrame = DataFrame(List(Column))
@@ -145,11 +142,11 @@ mod DataFrame do
   end
 
   doc """
-  The value at row `i` of `col` as a `CellValue` (`NullVal` for a null slot of a
+  The value at row `i` of `col` as a `DataFrame.Value` (`NullVal` for a null slot of a
   nullable column). O(1). `i` must be in `0 .. col_len(col) - 1`; out of
   range indices are not checked here and fail in the underlying array get.
   """
-  fn col_value_at(col : Column, i : Int) : CellValue do
+  fn col_value_at(col : Column, i : Int) : DataFrame.Value do
     match col do
     IntCol(_, data)   -> IntVal(native_int_arr_get(data, i))
     FloatCol(_, data) -> FloatVal(native_float_arr_get(data, i))
@@ -166,8 +163,8 @@ mod DataFrame do
     end
   end
 
-  doc "All values of `col`, in row order, as `List(CellValue)` (nulls as `NullVal`). O(n)."
-  fn col_to_value_list(col : Column) : List(CellValue) do
+  doc "All values of `col`, in row order, as `List(DataFrame.Value)` (nulls as `NullVal`). O(n)."
+  fn col_to_value_list(col : Column) : List(DataFrame.Value) do
     match col do
     IntCol(_, data)   -> List.map(native_int_arr_to_list(data), fn x -> IntVal(x))
     FloatCol(_, data) -> List.map(native_float_arr_to_list(data), fn x -> FloatVal(x))
@@ -301,7 +298,7 @@ mod DataFrame do
   `float_to_string`, strings unchanged, `"true"` / `"false"`, and `""` for
   `NullVal` (so a null and an empty string print the same).
   """
-  fn value_to_string(v : CellValue) : String do
+  fn value_to_string(v : DataFrame.Value) : String do
     match v do
     IntVal(n)   -> int_to_string(n)
     FloatVal(f) -> float_to_string(f)
@@ -312,7 +309,7 @@ mod DataFrame do
   end
 
   doc "The type name of a value (`Int`, `Float`, `String`, `Bool` or `Null`), for error messages."
-  fn value_type_str(v : CellValue) : String do
+  fn value_type_str(v : DataFrame.Value) : String do
     match v do
     IntVal(_)   -> "Int"
     FloatVal(_) -> "Float"
@@ -327,7 +324,7 @@ mod DataFrame do
   equal (so `IntVal(1)` is not equal to `FloatVal(1.0)`); `NullVal` equals
   `NullVal`.
   """
-  fn values_equal(a : CellValue, b : CellValue) : Bool do
+  fn values_equal(a : DataFrame.Value, b : DataFrame.Value) : Bool do
     match a do
     IntVal(x) -> do
       match b do
@@ -372,7 +369,7 @@ mod DataFrame do
   `-compare_values(b, a)`.
   """
   -- Mixed-kind order for compare_values: Null < Bool < number < String.
-  pfn value_kind_rank(v : CellValue) : Int do
+  pfn value_kind_rank(v : DataFrame.Value) : Int do
     match v do
     NullVal -> 0
     BoolVal(_) -> 1
@@ -382,13 +379,13 @@ mod DataFrame do
     end
   end
 
-  pfn kind_compare(a : CellValue, b : CellValue) : Int do
+  pfn kind_compare(a : DataFrame.Value, b : DataFrame.Value) : Int do
     let ra = value_kind_rank(a)
     let rb = value_kind_rank(b)
     if ra < rb do -1 else if ra > rb do 1 else 0 end end
   end
 
-  fn compare_values(a : CellValue, b : CellValue) : Int do
+  fn compare_values(a : DataFrame.Value, b : DataFrame.Value) : Int do
     match a do
     NullVal -> do
       match b do
@@ -442,7 +439,7 @@ mod DataFrame do
   string's characters, 0/1 for Bool and 0 for Null. Equal values hash
   equally; not a cryptographic hash.
   """
-  fn value_hash(v : CellValue) : Int do
+  fn value_hash(v : DataFrame.Value) : Int do
     match v do
     IntVal(n)   -> n
     FloatVal(f) -> do
@@ -464,7 +461,7 @@ mod DataFrame do
   end
 
   doc "Element-wise `values_equal` of two value lists; lists of different lengths are unequal."
-  fn values_list_eq(as_ : List(CellValue), bs : List(CellValue)) : Bool do
+  fn values_list_eq(as_ : List(DataFrame.Value), bs : List(DataFrame.Value)) : Bool do
     match as_ do
     Nil -> do
       match bs do
@@ -510,7 +507,7 @@ mod DataFrame do
   in a builder that has only seen nulls (nullable inference is not
   supported in strict mode).
   """
-  fn builder_push_strict(b : ColumnBuilder, val : CellValue) : Result(ColumnBuilder, String) do
+  fn builder_push_strict(b : ColumnBuilder, val : DataFrame.Value) : Result(ColumnBuilder, String) do
     let name = builder_name(b)
     match b do
     IntBuilder(n, xs) -> do
@@ -570,7 +567,7 @@ mod DataFrame do
   `values_to_column`) record which rows were null and mark them with
   `mask_nulls`, so the placeholders never read back as values.
   """
-  fn builder_push_widen(b : ColumnBuilder, val : CellValue) : ColumnBuilder do
+  fn builder_push_widen(b : ColumnBuilder, val : DataFrame.Value) : ColumnBuilder do
     let name = builder_name(b)
     match b do
     IntBuilder(n, xs) -> do
@@ -632,7 +629,7 @@ mod DataFrame do
   end
 
   doc "Whether `v` is `NullVal`."
-  fn value_is_null(v : CellValue) : Bool do
+  fn value_is_null(v : DataFrame.Value) : Bool do
     match v do
     NullVal -> true
     _ -> false
@@ -674,7 +671,7 @@ mod DataFrame do
   end
 
   doc "An empty `ColumnBuilder` named `name` whose type is that of `val` (a `NullVal` gives an all-null builder)."
-  fn make_builder(name : String, val : CellValue) : ColumnBuilder do
+  fn make_builder(name : String, val : DataFrame.Value) : ColumnBuilder do
     match val do
     IntVal(_)  -> IntBuilder(name, Nil)
     FloatVal(_) -> FloatBuilder(name, Nil)
@@ -716,12 +713,12 @@ mod DataFrame do
   -- [pairs] in the order of [names]: as given when the names already match
   -- in order (the usual case, and the only way to keep duplicate names
   -- apart), otherwise looked up by name. The caller has checked the counts.
-  pfn align_row(fname : String, names : List(String), pairs : List((String, CellValue))) : Result(List((String, CellValue)), String) do
+  pfn align_row(fname : String, names : List(String), pairs : List((String, DataFrame.Value))) : Result(List((String, DataFrame.Value)), String) do
     if names_in_order(names, pairs) do Ok(pairs)
     else lookup_fields(fname, names, pairs, Nil) end
   end
 
-  pfn names_in_order(names : List(String), pairs : List((String, CellValue))) : Bool do
+  pfn names_in_order(names : List(String), pairs : List((String, DataFrame.Value))) : Bool do
     match (names, pairs) do
     (Nil, Nil) -> true
     (Cons(n, ns), Cons((k, _), ps)) -> n == k && names_in_order(ns, ps)
@@ -729,7 +726,7 @@ mod DataFrame do
     end
   end
 
-  pfn lookup_fields(fname : String, names : List(String), pairs : List((String, CellValue)), acc : List((String, CellValue))) : Result(List((String, CellValue)), String) do
+  pfn lookup_fields(fname : String, names : List(String), pairs : List((String, DataFrame.Value)), acc : List((String, DataFrame.Value))) : Result(List((String, DataFrame.Value)), String) do
     match names do
     Nil -> Ok(List.reverse(acc))
     Cons(n, rest) ->
@@ -1135,7 +1132,7 @@ mod DataFrame do
   end
 
   doc "Look up a field in a Row by name (the first field with that name). Returns None if not found; a null field is `Some(NullVal)`."
-  fn row_get(row : Row, name : String) : Option(CellValue) do
+  fn row_get(row : Row, name : String) : Option(DataFrame.Value) do
     match row do
     Row(pairs) -> do
       List.find_index(pairs, fn pair -> match pair do (k, _) -> k == name end)
@@ -1389,7 +1386,7 @@ mod DataFrame do
       Source(DataFrame)
     | Select(Plan, List(String))
     | Filter(Plan, ColExpr)
-    | WithColumn(Plan, String, Row -> CellValue)
+    | WithColumn(Plan, String, Row -> DataFrame.Value)
     | SortBy(Plan, List((String, SortDir)))
     | Limit(Plan, Int)
     | Offset(Plan, Int)
@@ -1449,7 +1446,7 @@ mod DataFrame do
              DataFrame.IntVal(Option.unwrap_or(DataFrame.row_get_int(row, "id"), 0) * 2))
         |> DataFrame.collect
   """
-  fn with_column(lf : LazyFrame needs c, name : String, f : Row -> CellValue needs c2) : (LazyFrame needs (c, c2)) do
+  fn with_column(lf : LazyFrame needs c, name : String, f : Row -> DataFrame.Value needs c2) : (LazyFrame needs (c, c2)) do
     match lf do LazyFrame(plan) -> LazyFrame(WithColumn(plan, name, f)) end
   end
 
@@ -2077,9 +2074,9 @@ mod DataFrame do
   -- ── Phase 3: apply_with_column ────────────────────────────────────────────
 
   doc "Compute `f(row)` for every row, type the results with `values_to_column`, drop any existing column `name` and append the new one."
-  fn apply_with_column(df : DataFrame, name : String, f : Row -> CellValue needs c) : Result(DataFrame, String) needs c do
+  fn apply_with_column(df : DataFrame, name : String, f : Row -> DataFrame.Value needs c) : Result(DataFrame, String) needs c do
     let n = row_count(df)
-    fn build_values(i : Int, acc : List(CellValue)) : List(CellValue) do
+    fn build_values(i : Int, acc : List(DataFrame.Value)) : List(DataFrame.Value) do
       if i >= n do List.reverse(acc)
       else
         let row = get_row(df, i)
@@ -2101,7 +2098,7 @@ mod DataFrame do
   (`builder_push_widen`); a column with any `NullVal` is nullable, with
   those rows null. An empty list gives an empty `StrCol`. Always `Ok`.
   """
-  fn values_to_column(name : String, values : List(CellValue)) : Result(Column, String) do
+  fn values_to_column(name : String, values : List(DataFrame.Value)) : Result(Column, String) do
     match values do
     Nil -> Ok(StrCol(name, typed_array_create(0, "")))
     _ -> do
@@ -2151,7 +2148,7 @@ mod DataFrame do
   end
 
   doc "The value at row `i` of the named column, or `NullVal` if there is no such column."
-  fn col_value_at_by_name(df : DataFrame, name : String, i : Int) : CellValue do
+  fn col_value_at_by_name(df : DataFrame, name : String, i : Int) : DataFrame.Value do
     match get_column(df, name) do
     Err(_)  -> NullVal
     Ok(col) -> col_value_at(col, i)
@@ -2288,7 +2285,7 @@ mod DataFrame do
   by `string_to_int` / `string_to_float`), then `true`/`True`/`TRUE` and
   `false`/`False`/`FALSE` as Bool, and anything else as a String.
   """
-  fn parse_cell(s : String) : CellValue do
+  fn parse_cell(s : String) : DataFrame.Value do
     if string_is_empty(s) do NullVal
     else match string_to_int(s) do
     Some(n) -> IntVal(n)
@@ -2431,7 +2428,7 @@ mod DataFrame do
   end
 
   doc "Convert one JSON value to a cell `Value`: null, Bool, integral number as `IntVal` (else `FloatVal`), string; arrays and objects become `StrVal` of their JSON text."
-  fn json_value_to_value(jv : JsonValue) : CellValue do
+  fn json_value_to_value(jv : JsonValue) : DataFrame.Value do
     match jv do
     Null      -> NullVal
     Bool(b)   -> BoolVal(b)
@@ -2471,7 +2468,7 @@ mod DataFrame do
   end
 
   doc "Convert a cell value to JSON: numbers (Int via Float), string, bool, `NullVal` as `null`."
-  fn value_to_json(v : CellValue) : JsonValue do
+  fn value_to_json(v : DataFrame.Value) : JsonValue do
     match v do
     IntVal(n)   -> Number(int_to_float(n))
     FloatVal(f) -> Number(f)
@@ -2499,7 +2496,7 @@ mod DataFrame do
     | AggAs(AggExpr, String)
 
   -- Structural group key: a list of typed Values, one per group column.
-  type GroupKey = GroupKey(List(CellValue))
+  type GroupKey = GroupKey(List(DataFrame.Value))
 
   doc "FNV-style combination of the `value_hash` of each key value, masked to 31 bits."
   fn group_key_hash(gk : GroupKey) : Int do
@@ -2672,8 +2669,8 @@ mod DataFrame do
   end
 
   doc "Evaluate every aggregate on one group's sub-frame, returning `(output name, value)` pairs in expression order (names from `agg_output_name`)."
-  fn eval_agg_exprs(sub_df : DataFrame, exprs : List(AggExpr), group_cols : List(String)) : List((String, CellValue)) do
-    fn go(remaining : List(AggExpr), seen_names : List(String), acc : List((String, CellValue))) : List((String, CellValue)) do
+  fn eval_agg_exprs(sub_df : DataFrame, exprs : List(AggExpr), group_cols : List(String)) : List((String, DataFrame.Value)) do
+    fn go(remaining : List(AggExpr), seen_names : List(String), acc : List((String, DataFrame.Value))) : List((String, DataFrame.Value)) do
       match remaining do
       Nil -> List.reverse(acc)
       Cons(expr, rest) -> do
@@ -2687,7 +2684,7 @@ mod DataFrame do
   end
 
   doc "Evaluate one aggregate expression on a group's sub-frame (see `agg` for each aggregate's result). The output-name argument is unused."
-  fn eval_agg(sub_df : DataFrame, expr : AggExpr, _out_name : String) : CellValue do
+  fn eval_agg(sub_df : DataFrame, expr : AggExpr, _out_name : String) : DataFrame.Value do
     match expr do
     Count -> IntVal(row_count(sub_df))
 
@@ -2803,7 +2800,7 @@ mod DataFrame do
       let vals = col_to_value_list(column)
       -- Build frequency map using string keys (serialized values)
       let str_cmp = fn (a : String) -> fn (b : String) -> a < b
-      fn count_vals(remaining : List(CellValue), m) do
+      fn count_vals(remaining : List(DataFrame.Value), m) do
         match remaining do
         Nil -> m
         Cons(v, rest) -> do
@@ -3378,7 +3375,7 @@ mod DataFrame do
   fn summarize(df : DataFrame) : DataFrame do
     let stats = col_describe(df)
     let n_stats = List.length(stats)
-    fn opt_val(o : Option(Float)) : CellValue do
+    fn opt_val(o : Option(Float)) : DataFrame.Value do
       match o do None -> NullVal | Some(f) -> FloatVal(f) end
     end
     let rows = List.map(List.range(0, n_stats), fn i -> do
@@ -3609,7 +3606,7 @@ mod DataFrame do
       DataFrame.fill_null(score_col, DataFrame.FloatVal(0.0))
       -- Ok(FloatCol("score", ...)) with every null replaced by 0.0
   """
-  fn fill_null(col : Column, fill_val : CellValue) : Result(Column, String) do
+  fn fill_null(col : Column, fill_val : DataFrame.Value) : Result(Column, String) do
     let nm = col_name(col)
     match col do
     NullableIntCol(n, data, nulls) -> do
@@ -3663,7 +3660,7 @@ mod DataFrame do
   end
 
   doc "Apply `fill_null` to the named column of a DataFrame, replacing it in place (same position). Errors if the column is missing or `fill_null` fails."
-  fn fill_null_df(df : DataFrame, col_nm : String, fill_val : CellValue) : Result(DataFrame, String) do
+  fn fill_null_df(df : DataFrame, col_nm : String, fill_val : DataFrame.Value) : Result(DataFrame, String) do
     match get_column(df, col_nm) do
     Err(e) -> Err(e)
     Ok(col) -> do
@@ -3852,8 +3849,8 @@ mod DataFrame do
     | DenseRank(String, SortDir) -- dense rank (no gaps: 1,2,2,3)
     | RunningSum(String)         -- cumulative sum of Int or Float column
     | RunningMean(String)        -- cumulative mean of Int or Float column
-    | Lag(String, Int, CellValue)    -- value n rows before current row (fill_val if OOB)
-    | Lead(String, Int, CellValue)   -- value n rows after current row (fill_val if OOB)
+    | Lag(String, Int, DataFrame.Value)    -- value n rows before current row (fill_val if OOB)
+    | Lead(String, Int, DataFrame.Value)   -- value n rows after current row (fill_val if OOB)
 
   doc "Sort `(Int, Int)` pairs by their first element, ascending (used to restore row order after ranking)."
   fn sort_pairs_asc(pairs : List((Int, Int))) : List((Int, Int)) do
@@ -4017,7 +4014,7 @@ mod DataFrame do
       Err(e) -> Err(e)
       Ok(col) -> do
         let vals = col_to_value_list(col)
-        fn build_lag(i : Int, acc : List(CellValue)) : List(CellValue) do
+        fn build_lag(i : Int, acc : List(DataFrame.Value)) : List(DataFrame.Value) do
           if i >= n do List.reverse(acc)
           else
             let idx = i - lag_n
@@ -4037,7 +4034,7 @@ mod DataFrame do
       Err(e) -> Err(e)
       Ok(col) -> do
         let vals = col_to_value_list(col)
-        fn build_lead(i : Int, acc : List(CellValue)) : List(CellValue) do
+        fn build_lead(i : Int, acc : List(DataFrame.Value)) : List(DataFrame.Value) do
           if i >= n do List.reverse(acc)
           else
             let idx = i + lead_n
@@ -4125,7 +4122,7 @@ mod DataFrame do
         Ok(_) -> do
           let n = row_count(df)
           -- Collect distinct values for a column in first-appearance order.
-          fn collect_distinct(i : Int, cn : String, seen : List(CellValue)) : List(CellValue) do
+          fn collect_distinct(i : Int, cn : String, seen : List(DataFrame.Value)) : List(DataFrame.Value) do
             if i >= n do List.reverse(seen)
             else
               let v = col_value_at_by_name(df, cn, i)
@@ -4139,8 +4136,8 @@ mod DataFrame do
           let pivot_col_vals = collect_distinct(0, cols_col, Nil)
           let index_vals     = collect_distinct(0, index_col, Nil)
           -- O(n) scan for the first matching (idx_v, col_v) cell value.
-          fn lookup(idx_v : CellValue, col_v : CellValue) : CellValue do
-            fn scan(i : Int) : CellValue do
+          fn lookup(idx_v : DataFrame.Value, col_v : DataFrame.Value) : DataFrame.Value do
+            fn scan(i : Int) : DataFrame.Value do
               if i >= n do NullVal
               else
                 let idx_match = values_equal(col_value_at_by_name(df, index_col, i), idx_v)
@@ -4244,7 +4241,7 @@ mod DataFrame do
 
   doc "Every inferred builder keeps the column name."
   @[lemma]
-  fn builder_name_preserved(name : String, v : CellValue)
+  fn builder_name_preserved(name : String, v : DataFrame.Value)
     : {Unit | builder_name(make_builder(name, v)) == name} do () end
 
   doc "An Int value selects its type name, null status and empty builder."
@@ -4284,22 +4281,22 @@ mod DataFrame do
 
   doc "Only null compares equal to null in either position."
   @[lemma]
-  fn null_equality(v : CellValue)
+  fn null_equality(v : DataFrame.Value)
     : {Unit | values_equal(v, NullVal) == value_is_null(v) && values_equal(NullVal, v) == value_is_null(v)} do () end
 
   doc "Group keys compare by their ordered values."
   @[lemma]
-  fn key_equality(xs : List(CellValue), ys : List(CellValue))
+  fn key_equality(xs : List(DataFrame.Value), ys : List(DataFrame.Value))
     : {Unit | group_key_eq(GroupKey(xs), GroupKey(ys)) == values_list_eq(xs, ys)} do () end
 
   doc "Nonempty keys agree exactly when their first values and remaining values agree."
   @[lemma]
-  fn values_cons_eq(a : CellValue, b : CellValue, xs : List(CellValue), ys : List(CellValue))
+  fn values_cons_eq(a : DataFrame.Value, b : DataFrame.Value, xs : List(DataFrame.Value), ys : List(DataFrame.Value))
     : {Unit | values_list_eq(Cons(a, xs), Cons(b, ys)) == (values_equal(a, b) && values_list_eq(xs, ys))} do () end
 
   doc "An empty key agrees only with another empty key."
   @[lemma]
-  fn values_nil_eq(v : CellValue, xs : List(CellValue))
+  fn values_nil_eq(v : DataFrame.Value, xs : List(DataFrame.Value))
     : {Unit | values_list_eq(Nil, Nil) && !values_list_eq(Nil, Cons(v, xs)) && !values_list_eq(Cons(v, xs), Nil)} do () end
 
   doc "An empty frame has an empty schema, zero columns and ignores drops."
