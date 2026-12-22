@@ -101,6 +101,19 @@ mod Main do
     end
   end
 
+  -- Show of an Atom (atom_to_string): it only reads the atom, so a payload
+  -- atom's cell, and the String in it, are the caller's to release. `keep` is
+  -- shown on every iteration and read at the end; a nullary atom has no cell.
+  pfn mk_atom(n : Int) : Atom do
+    if n % 3 == 0 do :none else :pay(n, int_to_string(n)) end
+  end
+  pfn leg_atom(keep : Atom, n : Int, acc : Int) : Int do
+    if n <= 0 do acc + string_length(to_string(keep)) else
+      let shown = string_length(to_string(mk_atom(n))) + string_length(to_string(keep))
+      leg_atom(keep, n - 1, acc + shown)
+    end
+  end
+
   -- `result` is PRINTED on purpose: a loop whose value is discarded with
   -- `let _ = leg(n, 0)` is a pure call, and the optimizer deletes it, so the
   -- delta measured nothing. The first draft of this probe did exactly that and
@@ -149,6 +162,12 @@ mod Main do
     let k = live_allocs()
     let r_k = leg_one(n, 0)
     flat("One(s) -> string_length(s)", k, r_k)
+    let keep = :keep(int_to_string(77))
+    leg_atom(keep, 5, 0)
+    let l = live_allocs()
+    let r_l = leg_atom(keep, n, 0)
+    flat("to_string(Atom)", l, r_l)
+    println("atom intact after the loop: " ++ to_string(keep))
     -- No warmup call before sampling here, deliberately: without the owned
     -- return the element is freed on the FIRST comparison, and a sample taken
     -- after a warmup would see a flat count over already-freed memory. A

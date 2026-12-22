@@ -385,7 +385,7 @@ let resolve ~entry ~libs ~grant_lines d =
        | Error _ -> Alcotest.failf "the entry %s does not parse" entry
        | Ok m ->
          let m = March_desugar.Desugar.desugar_module m in
-         let errs, _, _ = R.resolve_imports ~source_file:entry m in
+         let errs, _, _ = R.resolve_imports ~on_warning:ignore ~source_file:entry m in
          errs)
 
 let conflicts errs = List.filter (fun e -> R.error_code e = Code.dep_module_conflict) errs
@@ -458,10 +458,26 @@ let test_conflict_dep_vs_stdlib () =
       let dep = Filename.concat d "deps/weather" in
       put (Filename.concat dep "list.march") "mod List do\n  fn hello() do 1 end\nend\n";
       let libs = [ dep ] in
-      expect_clean "no grants" (resolve ~entry ~libs ~grant_lines:[] d);
+      (* Generated code calls the stdlib's List, so nothing may replace it,
+         granted or not (specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md). *)
+      (match resolve ~entry ~libs ~grant_lines:[] d with
+       | [ e ] when R.error_code e = Code.stdlib_module_reserved -> ()
+       | errs -> Alcotest.failf "no grants: expected one stdlib_module_reserved error, got: %s"
+                   (String.concat " | " (List.map msg_of errs)));
       expect_conflict "dep shadows the stdlib"
         (resolve ~entry ~libs ~grant_lines:[ "weather\t" ^ dep ^ "\tforge.toml:4\t()" ] d)
         ~mentions:[ "`List`"; Filename.concat dep "list.march"; "stdlib/list.march";
+                    "the standard library" ];
+      (* A stdlib module that may be replaced: fine without grants, still a
+         conflict when the package that declares it is granted. *)
+      let entry = entry_calling d "Math" in
+      let dep = Filename.concat d "deps/sums" in
+      put (Filename.concat dep "math.march") "mod Math do\n  fn hello() do 1 end\nend\n";
+      let libs = [ dep ] in
+      expect_clean "no grants, a replaceable name" (resolve ~entry ~libs ~grant_lines:[] d);
+      expect_conflict "dep shadows a replaceable stdlib module"
+        (resolve ~entry ~libs ~grant_lines:[ "sums\t" ^ dep ^ "\tforge.toml:4\t()" ] d)
+        ~mentions:[ "`Math`"; Filename.concat dep "math.march"; "stdlib/math.march";
                     "the standard library" ])
 
 let test_same_package_twice_is_not_a_conflict () =

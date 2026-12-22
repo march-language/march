@@ -1,0 +1,13 @@
+    fn version() : String do "v1" end
+
+    fn hold(s : String, xs : List(String), f : Int -> Int) : Int do
+      let mine = s ++ "v1"
+      let _ = receive()
+      f(1) + string_length(mine) + List.length(xs)
+    end
+
+    fn call(s : String, xs : List(String), f : Int -> Int) : Int do
+      let mine = s ++ "v1"
+      let n = f(2)
+      n + string_length(mine) + List.length(xs)
+    end

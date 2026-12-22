@@ -1,0 +1,8 @@
+mod List do
+  fn second(xs) do
+    match xs do
+      Cons(_, Cons(y, _)) -> Some(y)
+      _ -> None
+    end
+  end
+end

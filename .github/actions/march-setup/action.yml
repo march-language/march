@@ -29,6 +29,7 @@ runs:
       uses: ./.github/actions/opam-deps
       with:
         ocaml-compiler: ${{ inputs.ocaml-compiler }}
+        extra-apt-packages: libbrotli-dev libzstd-dev llvm-dev
 
     - name: Install system dependencies
       shell: bash

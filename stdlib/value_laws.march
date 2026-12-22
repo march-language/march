@@ -5111,12 +5111,12 @@ mod ValueLaws do
   @[lemma]
   @[by_reduction]
   fn law_uri_fragment()
-    : {Unit | Uri.fragment(Uri.parse("/doc?x=1#section-1")) == "section-1"} do () end
+    : {Unit | Uri.fragment(Uri.parse("/doc?x=1#section-1")) == Some("section-1")} do () end
 
   @[lemma]
   @[by_reduction]
   fn law_uri_host()
-    : {Unit | Uri.host(Uri.parse("https://example.com:8080/a")) == "example.com"} do () end
+    : {Unit | Uri.host(Uri.parse("https://example.com:8080/a")) == Some("example.com")} do () end
 
   @[lemma]
   @[by_reduction]
@@ -5126,7 +5126,7 @@ mod ValueLaws do
   @[lemma]
   @[by_reduction]
   fn law_uri_merge_strict()
-    : {Unit | match Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d")) do Ok(URI("https", "example.com", None, "/a/d", "", "")) -> true | _ -> false end} do () end
+    : {Unit | match Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d")) do Ok(URI("https", Some("example.com"), None, "/a/d", None, None)) -> true | _ -> false end} do () end
 
   @[lemma]
   @[by_reduction]
@@ -5141,7 +5141,7 @@ mod ValueLaws do
   @[lemma]
   @[by_reduction]
   fn law_uri_query()
-    : {Unit | Uri.query(Uri.parse("/search?q=a%20b&page=2#top")) == "q=a%20b&page=2"} do () end
+    : {Unit | Uri.query(Uri.parse("/search?q=a%20b&page=2#top")) == Some("q=a%20b&page=2")} do () end
 
   @[lemma]
   @[by_reduction]
@@ -5151,7 +5151,7 @@ mod ValueLaws do
   @[lemma]
   @[by_reduction]
   fn law_uri_to_string()
-    : {Unit | Uri.to_string(URI("https", "example.com", None, "/path", "q=1", "top")) == "https://example.com/path?q=1#top"} do () end
+    : {Unit | Uri.to_string(URI("https", Some("example.com"), None, "/path", Some("q=1"), Some("top"))) == "https://example.com/path?q=1#top"} do () end
 
   @[lemma]
   @[by_reduction]

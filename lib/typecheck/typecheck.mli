@@ -461,6 +461,11 @@ val check_module_core :
   ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val test_build : bool ref
 
+val forget_module : string -> env -> env
+(** The env without a module's qualified names and exported constructors: a
+    session (the REPL, the editor) where a user module takes a stdlib module's
+    place. *)
+
 val check_module :
   ?errors:Err.ctx -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t
 val check_module_with_refs :

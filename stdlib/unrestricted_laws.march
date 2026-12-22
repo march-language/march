@@ -2386,7 +2386,9 @@ mod UnrestrictedLaws do
   @[lemma]
   @[symbolic]
   fn same_origin_symmetric(a : Request(String), b : Request(String))
-    : {Unit | HttpClient.hc_same_origin(a, b) == HttpClient.hc_same_origin(b, a)} do () end
+    : {Unit | if Http.host(a) == "" do !HttpClient.hc_same_origin(a, b)
+              else if Http.host(b) == "" do !HttpClient.hc_same_origin(b, a)
+              else HttpClient.hc_same_origin(a, b) == HttpClient.hc_same_origin(b, a) end end} do () end
 
   @[lemma]
   @[symbolic]

@@ -49,7 +49,7 @@ mod GeneralLaws do
               DateTime.zone_offset_seconds(Tz(name, offset)) == offset} do () end
 
   @[lemma]
-  fn uri_fields(s : String, h : String, p : Option(Int), path : String, q : String, f : String)
+  fn uri_fields(s : String, h : Option(String), p : Option(Int), path : String, q : Option(String), f : Option(String))
     : {Unit | Uri.scheme(URI(s, h, p, path, q, f)) == s &&
               Uri.host(URI(s, h, p, path, q, f)) == h &&
               Uri.port(URI(s, h, p, path, q, f)) == p &&
@@ -4689,7 +4689,7 @@ mod GeneralLaws do
   @[lemma]
   @[symbolic]
   fn client_origin(s : String, t : String)
-    : {Unit | HttpClient.hc_same_origin(Request(Get, SchemeHttps, s, None, t, None, Nil, s), Request(Post, SchemeHttps, s, Some(443), s, None, Nil, t))} do () end
+    : {Unit | HttpClient.hc_same_origin(Request(Get, SchemeHttps, s, None, t, None, Nil, s), Request(Post, SchemeHttps, s, Some(443), s, None, Nil, t)) == (s != "")} do () end
 
   @[lemma]
   @[symbolic]

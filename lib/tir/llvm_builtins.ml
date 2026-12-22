@@ -749,7 +749,7 @@ let builtins : builtin list = [
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_http_parse_request(ptr %raw)" };
   { march_name = "http_serialize_response"; c_name = Some "march_http_serialize_response"; ret_ty = Some Tir.TString;
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_http_serialize_response(i64 %status, ptr %headers, ptr %body)" };
-  { march_name = "http_server_listen"; c_name = Some "march_http_server_listen"; ret_ty = Some Tir.TInt;
+  { march_name = "http_server_listen"; c_name = Some "march_http_server_listen"; ret_ty = Some Tir.TUnit;
     in_is_builtin = false; declare_sig = Some "declare void @march_http_server_listen(i64 %port, i64 %max_conns, i64 %idle_timeout, ptr %pipeline, ptr %release)" };
   { march_name = "http_server_spawn_n"; c_name = Some "march_http_server_spawn_n"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_http_server_spawn_n(i64 %port, i64 %n, i64 %max_conns, i64 %idle_timeout, ptr %pipeline, ptr %release)" };
@@ -773,11 +773,13 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare void @march_http_server_add_listener(i64 %port, i64 %tls, i64 %protos, ptr %pipeline)" };
   { march_name = "http_conn_is_tls"; c_name = Some "march_http_conn_is_tls"; ret_ty = Some Tir.TBool;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_http_conn_is_tls(i64 %fd)" };
+  { march_name = "http_conn_is_h2"; c_name = Some "march_http_conn_is_h2"; ret_ty = Some Tir.TBool;
+    in_is_builtin = true; declare_sig = Some "declare i64  @march_http_conn_is_h2(i64 %fd)" };
   { march_name = "http_send_early_hints"; c_name = Some "march_http_send_early_hints"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_http_send_early_hints(ptr %socket, ptr %headers)" };
   { march_name = "ws_handshake"; c_name = Some "march_ws_handshake"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
     in_is_builtin = false; declare_sig = Some "declare void @march_ws_handshake(i64 %fd, ptr %key)" };
-  { march_name = "ws_recv"; c_name = Some "march_ws_recv"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TString]));
+  { march_name = "ws_recv"; c_name = Some "march_ws_recv"; ret_ty = Some (Tir.TCon ("WsFrame", []));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_ws_recv(i64 %fd)" };
   { march_name = "ws_send"; c_name = Some "march_ws_send"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_ws_send(ptr %box, i64 %fd, ptr %frame)" };
@@ -785,7 +787,7 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare i64  @march_ws_send_queued(ptr %box, i64 %fd, ptr %frame)" };
   { march_name = "ws_abort"; c_name = Some "march_ws_abort"; ret_ty = Some Tir.TBool;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_ws_abort(ptr %box, i64 %code, ptr %reason)" };
-  { march_name = "ws_select"; c_name = Some "march_ws_select"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
+  { march_name = "ws_select"; c_name = Some "march_ws_select"; ret_ty = Some (Tir.TCon ("SelectResult", []));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_ws_select(i64 %fd, ptr %pipe, i64 %timeout)" };
   { march_name = "file_exists"; c_name = Some "march_file_exists"; ret_ty = Some Tir.TBool;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_file_exists(ptr %s)" };
@@ -881,7 +883,7 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_tcp_set_recv_timeout(i64 %fd, i64 %timeout_ms)" };
   { march_name = "tcp_recv_timeout"; c_name = Some "march_tcp_recv_timeout"; ret_ty = Some (Tir.TCon ("Result", [Tir.TCon ("Option", [Tir.TString]); Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_tcp_recv_timeout(i64 %fd, i64 %max_bytes, i64 %timeout_ms)" };
-  { march_name = "tcp_recv_http_headers"; c_name = Some "march_tcp_recv_http_headers"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TString]));
+  { march_name = "tcp_recv_http_headers"; c_name = Some "march_tcp_recv_http_headers"; ret_ty = Some (Tir.TCon ("Result", [Tir.TTuple [Tir.TString; Tir.TInt; Tir.TBool]; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_tcp_recv_http_headers(i64 %fd)" };
   { march_name = "tcp_recv_chunked_frame"; c_name = Some "march_tcp_recv_chunked_frame"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_tcp_recv_chunked_frame(i64 %fd)" };
@@ -1231,9 +1233,9 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare i64  @march_http_fetch_available()" };
   { march_name = "http_fetch"; c_name = Some "march_http_fetch"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_http_fetch(ptr %method, ptr %url, ptr %headers, ptr %body)" };
-  { march_name = "csv_open"; c_name = Some "march_csv_open"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
+  { march_name = "csv_open"; c_name = Some "march_csv_open"; ret_ty = Some (Tir.TCon ("Result", [Tir.TInt; Tir.TCon ("CsvError", [])]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_csv_open(ptr %path, ptr %delim, ptr %mode)" };
-  { march_name = "csv_next_row"; c_name = Some "march_csv_next_row"; ret_ty = Some (Tir.TCon ("Option", [Tir.TCon ("List", [Tir.TString])]));
+  { march_name = "csv_next_row"; c_name = Some "march_csv_next_row"; ret_ty = Some (Tir.TCon ("CsvRow", []));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_csv_next_row(ptr %handle)" };
   { march_name = "csv_close"; c_name = Some "march_csv_close"; ret_ty = Some (Tir.TCon ("Atom", []));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_csv_close(ptr %handle)" };
@@ -2058,6 +2060,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_http_server_plain_listener";
   PDeclare "march_http_server_add_listener";
   PDeclare "march_http_conn_is_tls";
+  PDeclare "march_http_conn_is_h2";
   PDeclare "march_http_send_early_hints";
   PDeclare "march_ws_handshake";
   PDeclare "march_ws_recv";

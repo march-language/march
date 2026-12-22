@@ -153,6 +153,20 @@ end
 two top-level modules in one file is a parse error. Two top-level modules go in two
 files, found through `MARCH_LIB_PATH`; see [Multi-File Projects](#multi-file-projects).
 
+### A module named like a standard library module
+
+Your module wins when the program loads it: `use Config` (or `import`, `alias`) takes a
+`config.march` that declares `mod Config`, beside the program or on `MARCH_LIB_PATH`, and that
+module replaces the standard library's `Config` in the whole program. The compiler warns and names
+both files (`stdlib_module_replaced`). Only that file name counts; a `mod Config` in some other file
+beside the program does not. Without an import, `Config` beside the program stays the standard
+library's.
+
+Some modules cannot be replaced (`stdlib_module_reserved`): `List`, `Map`, `Option`, `Result` and
+`String` never, since the prelude and generated code call them, and any other module when code
+generated for your program, or a standard library function it uses, needs something your module does
+not provide. Rename your module to use both.
+
 Nested module access chains:
 
 ```march
@@ -187,20 +201,18 @@ from outside its module. A qualified reference to one is a compile error,
 ``Function `hash` is private to module `Passwords`.``, whether the module is nested in
 the same file or lives in another file.
 
-**What `ptype` hides depends on where the type is declared.**
+A `ptype`'s constructors belong to its module, in your code and in the standard library: any
+other module that builds or matches a value with one gets the error `private_constructor`, which
+names the public functions to use instead
+(`` `Decimal` is a private constructor of `Decimal.Decimal`: only module `Decimal` can build a
+value with it. Build one with `Decimal.from_int`, ... ``). Modules nested inside the declaring one
+can use them.
 
-- **In a module compiled from your source** (a nested `mod`, or a file found through
-  `MARCH_LIB_PATH`): other modules can neither name the type nor use its
-  constructors. Naming it in an annotation gives a misleading ``Unknown module `T`.``
-  rather than a message about privacy; using a constructor gives
-  ``I don't know a constructor called `T.Tok`.``
-- **In a stdlib module:** `ptype` hides nothing. `stdlib/bigint.march` declares
-  `ptype BigInt`, yet user code can write `BigInt.BigInt` in an annotation and build
-  one with `BigInt.BigInt(true, [1])`. `core-march-types.md` §2.5 calls this the
-  opaque-type imbalance.
-
-Use `opaque type` when the goal is to hide the constructors. No stdlib module declares
-an `opaque type` today.
+Its **name** is hidden too when the type is in a module compiled from your source: naming it in an
+annotation gives a misleading ``Unknown module `T`.`` rather than a message about privacy. A
+standard library `ptype`'s name can be written, `BigInt.BigInt` or
+`ConsistentHash.HashRing(String)` for example. `core-march-types.md` §2.5 calls this the
+opaque-type imbalance.
 
 For types that should expose the name but hide the constructors, use `opaque`:
 

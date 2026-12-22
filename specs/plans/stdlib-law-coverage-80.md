@@ -1,6 +1,6 @@
 # Cover 80% of the public March standard library with checked laws
 
-**Goal.** Cover at least 2,192 of 2,740 public runtime functions with general March value or domain-specific behavior lemmas. The current inventory covers **1,372 functions (50.07%)**, two above the 50% gate. Reaching 80% requires **820** more. Another 734 functions have only closed or restricted-input proofs and receive no credit.
+**Goal.** Cover at least 2,195 of 2,743 public runtime functions with general March value or domain-specific behavior lemmas. The current inventory covers **1,372 functions (50.02%)**, meeting the 50% gate. Reaching 80% requires **823** more. Another 734 functions have only closed or restricted-input proofs and receive no credit.
 
 ## Measure progress
 
@@ -41,12 +41,12 @@ Milestones count distinct covered public functions. Numbers below are minimum cu
 | Milestone | Covered | Additional | Acceptance condition |
 | --- | ---: | ---: | --- |
 | Baseline | 143 | — | Reproducible inventory, checked manifest and strict Queue caller |
-| 10% | 274 | 131 | Public behavior laws for records, classifications and transitions |
-| 20% | 548 | 274 | Collection and scalar models used by ordinary callers |
-| 40% | 1,096 | 548 | Checked higher-order functions, data transformations and representation bridges |
-| 50% | 1,370 | 274 | General value or policy proofs over arbitrary inputs, including arbitrary-length collections |
-| 60% | 1,644 | 274 | Machine-level operations and state transitions with explicit assumptions |
-| 80% | 2,192 | 548 | Checked public operation contracts, audited exceptions and a sustained CI gate |
+| 10% | 275 | 132 | Public behavior laws for records, classifications and transitions |
+| 20% | 549 | 274 | Collection and scalar models used by ordinary callers |
+| 40% | 1,098 | 549 | Checked higher-order functions, data transformations and representation bridges |
+| 50% | 1,372 | 274 | General value or policy proofs over arbitrary inputs, including arbitrary-length collections |
+| 60% | 1,646 | 274 | Machine-level operations and state transitions with explicit assumptions |
+| 80% | 2,195 | 549 | Checked public operation contracts, audited exceptions and a sustained CI gate |
 
 ### 1. Establish the inventory and start with record laws
 
@@ -106,7 +106,7 @@ Range baseline from `--check --stdlib-source --reflect-report stdlib/range.march
 - [x] Recount the original [symbolic lemmas](../../stdlib/general_laws.march) with the independent-argument rule. The corrected baseline is 316 public functions. Keep the operation mutation suite separate.
 - [x] Add [arbitrary-input laws](../../stdlib/unrestricted_laws.march) for collections, typed fields, SIMD, protocols and response handling. Only the caller earns credit for an `on_result` proof.
 - [x] Check [denial policies](../../stdlib/denial_laws.march) for all inputs, including both source and destination permissions for copy and rename. Test incorrect targets, premature effects and swallowed errors.
-- [x] Reach the 50% gate of 1,370 public functions. The current 1,372 include checked policy proofs. The 1,121 separate operation checks contribute zero to the count.
+- [x] Reach the 50% gate of 1,372 public functions. The current 1,372 include checked policy proofs. The 1,121 separate operation checks contribute zero to the count.
 - [x] Check ordered calls, including the key reaped after a Vault mutation and the request passed from one HTTP header step to the next. Reject swapped calls, stale arguments, reused replies and discarded results.
 - [ ] Continue reviewing the strength of each family and mutating implementations. A function can qualify for one behavior while other cases remain open. For example, the parser repetition laws cover initial failure and stopping conditions. They leave the full sequence of successful parses open.
 

@@ -588,6 +588,28 @@ static void rearm_read(int evfd, conn_state_t *c) {
 
 /* ── Close and free a connection ──────────────────────────────────────── */
 
+/* This thread's HTTP/2 connections, and whether its loop is stopping
+ * (h2_stop_all). */
+static _Thread_local conn_state_t *tl_h2_conns;
+static _Thread_local int           tl_h2_stopping;
+
+static void h2_conn_link(conn_state_t *c) {
+    c->h2_prev = NULL;
+    c->h2_next = tl_h2_conns;
+    if (tl_h2_conns) tl_h2_conns->h2_prev = c;
+    tl_h2_conns = c;
+    march_http_conn_set_h2(c->fd, 1);
+}
+
+/* Before the fd is closed: its number may be reused at once. */
+static void h2_conn_unlink(conn_state_t *c) {
+    if (c->h2_prev) c->h2_prev->h2_next = c->h2_next;
+    else            tl_h2_conns = c->h2_next;
+    if (c->h2_next) c->h2_next->h2_prev = c->h2_prev;
+    c->h2_next = c->h2_prev = NULL;
+    march_http_conn_set_h2(c->fd, 0);
+}
+
 /* Release the handler results parked behind a deferred write (their slots
  * go with the write block). */
 static void release_pending(conn_state_t *c) {
@@ -636,6 +658,7 @@ static void close_conn(int evfd, conn_state_t *c) {
 #elif EVLOOP_USE_EPOLL
     epoll_ctl(evfd, EPOLL_CTL_DEL, c->fd, NULL);
 #endif
+    if (c->h2) h2_conn_unlink(c);
     march_http_conn_sock_done(c->sock);     /* before the number can be reused */
     c->sock = NULL;
     close(c->fd);
@@ -1864,12 +1887,16 @@ static void h2_drain(int evfd, conn_state_t *c) {
 
 /* Everything queued is written and the engine is finished: shut our side
  * and linger (see h2_mode in march_http_io.h).  The wait is bounded by
- * header_secs, the shortest client-facing timer. */
+ * header_secs, the shortest client-facing timer; a stopping server gives an
+ * idle client that ignores the GOAWAY only H2_STOP_LINGER_MS. */
+#define H2_STOP_LINGER_MS 1000
 static void h2_linger(int evfd, conn_state_t *c) {
     if (shutdown(c->fd, SHUT_WR) != 0) { close_conn(evfd, c); return; }
     c->h2_mode = 3;
     c->phase = CONN_PHASE_READING;
     conn_set_phase(c, PH_HEADERS);
+    if (tl_h2_stopping && g_march_https.header_secs * 1000 > H2_STOP_LINGER_MS)
+        conn_set_deadline(c, PH_HEADERS, now_ms() + H2_STOP_LINGER_MS);
     arm_read(evfd, c);
     h2_drain(evfd, c);                             /* bytes already here raise no edge */
 }
@@ -1944,6 +1971,7 @@ static void h2_handle_read(int evfd, conn_state_t *c) {
         cfg.idle_ms     = (int64_t)g_march_https.idle_secs * 1000;
         c->h2 = march_h2_conn_new(&cfg);
         if (!c->h2) { close_conn(evfd, c); return; }
+        h2_conn_link(c);
     }
     if (c->rbuf_len) {
         /* A failed connection has its GOAWAY queued: h2_pump sends it and
@@ -1970,7 +1998,6 @@ static void h2_handle_write(int evfd, conn_state_t *c) {
 static void h2_finish_job(int evfd, evloop_job_t *j) {
     conn_state_t *c = j->c;
     c->h2_jobs--;
-    int stopping = j->ctx->stopping;
     if (c->close_pending) {
         h2_job_release(j);
         free(j);
@@ -1980,13 +2007,34 @@ static void h2_finish_job(int evfd, evloop_job_t *j) {
     h2_job_respond(c, j);
     free(j);
     if (c->h2_mode == 3) return;                   /* lingering: the answers were dropped */
-    if (stopping) {
-        march_h2_conn_shutdown(c->h2, MARCH_H2_NO_ERROR);
-        if (h2_flush(evfd, c) >= 0 && c->h2_jobs == 0) close_conn(evfd, c);
-        return;
-    }
     if (c->tls && mts_has_input(c->tls)) { h2_handle_read(evfd, c); return; }
     h2_pump(evfd, c);
+}
+
+/* The server is stopping: tell every HTTP/2 client (GOAWAY, naming the last
+ * stream that will be answered).  A connection that owes nothing ends now
+ * (h2_pump lingers); the others go on until their streams are answered. */
+static void h2_stop_all(int evfd) {
+    tl_h2_stopping = 1;
+    for (conn_state_t *c = tl_h2_conns, *next; c; c = next) {
+        next = c->h2_next;                         /* c may close; next cannot */
+        if (c->close_pending) continue;
+        if (c->h2_mode == 3) {                     /* lingering already: not for long */
+            conn_set_deadline(c, PH_HEADERS, now_ms() + H2_STOP_LINGER_MS);
+            continue;
+        }
+        march_h2_conn_shutdown(c->h2, MARCH_H2_NO_ERROR);
+        h2_pump(evfd, c);
+    }
+}
+
+/* Out of time: close what is left.  One whose handlers are still parked
+ * closes when they are back. */
+static void h2_close_all(int evfd) {
+    for (conn_state_t *c = tl_h2_conns, *next; c; c = next) {
+        next = c->h2_next;
+        close_conn(evfd, c);
+    }
 }
 
 /* Watch listener [k]'s socket for incoming connections (nothing for -1). */
@@ -2149,33 +2197,69 @@ static void *evloop_run(void *arg) {
         sweep_deadlines(evfd);
     }
 
-    /* Shutting down with batches still parked: let them finish (an inline
-     * handler held the loop until it returned, too), write their responses
-     * and close those connections.  Other events are no longer served. */
-    if (tl_evctx) {
-        tl_evctx->stopping = 1;
-        while (march_sched_host_live(tl_evctx->host) > 0 || tl_evctx->outstanding > 0) {
-            march_reclaim_quiescent();
-            int wait_ms = hosted_runnable ? 0 : 100;
-            if (wait_ms > 0) march_reclaim_offline();
-#if EVLOOP_USE_KQUEUE
-            struct timespec ts = { 0, (long)wait_ms * 1000000L };
-            (void)kevent(evfd, NULL, 0, events, EVLOOP_MAX_EVENTS, &ts);
-#elif EVLOOP_USE_EPOLL
-            (void)epoll_wait(evfd, events, EVLOOP_MAX_EVENTS, wait_ms);
-            uint64_t v;
-            (void)!read(tl_evctx->wake_fd, &v, sizeof v);
-#endif
-            if (wait_ms > 0) march_reclaim_online();
-            hosted_runnable = evloop_run_hosted(evfd);
+    /* Shutting down.  No more connections: a client gets another loop or a
+     * refusal, not a connection nobody will serve. */
+    for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) { close(ls[k].fd); ls[k].fd = -1; }
+
+    /* Batches still parked finish (an inline handler held the loop until it
+     * returned, too), and their responses are written.  An HTTP/1.1
+     * connection then closes, and its other events are no longer served.  An
+     * HTTP/2 one needs its events until the end: an answer larger than the
+     * client's window waits for WINDOW_UPDATE frames, and closing with frames
+     * unread would reset the connection under the answer.  The clients get
+     * progress_secs for that once the last handler is back. */
+    if (tl_evctx) tl_evctx->stopping = 1;
+    h2_stop_all(evfd);
+    int64_t give_up = 0;
+    for (;;) {
+        int parked = tl_evctx && (march_sched_host_live(tl_evctx->host) > 0
+                                  || tl_evctx->outstanding > 0);
+        if (!parked) {
+            if (!tl_h2_conns) break;
+            if (!give_up) give_up = now_ms() + (int64_t)g_march_https.progress_secs * 1000;
+            if (now_ms() >= give_up) { h2_close_all(evfd); break; }
         }
-        march_reclaim_sched_detach();
+        if (tl_evctx) march_reclaim_quiescent();
+        int wait_ms = hosted_runnable ? 0 : tw_wait_ms(100);
+        if (tl_evctx && wait_ms > 0) march_reclaim_offline();
+#if EVLOOP_USE_KQUEUE
+        struct timespec ts = { 0, (long)wait_ms * 1000000L };
+        int nev = kevent(evfd, NULL, 0, events, EVLOOP_MAX_EVENTS, &ts);
+#elif EVLOOP_USE_EPOLL
+        int nev = epoll_wait(evfd, events, EVLOOP_MAX_EVENTS, wait_ms);
+#endif
+        if (tl_evctx && wait_ms > 0) march_reclaim_online();
+        for (int i = 0; i < nev; i++) {
+#if EVLOOP_USE_KQUEUE
+            conn_state_t *c = (conn_state_t *)events[i].udata;
+            if (events[i].filter == EVFILT_USER || !c || !c->h2) continue;
+            if (events[i].flags & (EV_EOF | EV_ERROR)) close_conn(evfd, c);
+            else if (events[i].filter == EVFILT_READ) handle_read(evfd, c);
+            else if (events[i].filter == EVFILT_WRITE) handle_write(evfd, c);
+#elif EVLOOP_USE_EPOLL
+            conn_state_t *c = (conn_state_t *)events[i].data.ptr;
+            if (c == EVLOOP_WAKE) {
+                uint64_t v;
+                (void)!read(tl_evctx->wake_fd, &v, sizeof v);
+                continue;
+            }
+            if ((uintptr_t)c >= EVLOOP_LISTENER_TAG_BASE
+                    && (uintptr_t)c < EVLOOP_LISTENER_TAG_BASE + (uintptr_t)nl) continue;
+            if (!c->h2) continue;
+            uint32_t ev = events[i].events;
+            if (ev & (EPOLLERR | EPOLLHUP)) close_conn(evfd, c);
+            else if (ev & EPOLLIN) handle_read(evfd, c);
+            else if (ev & EPOLLOUT) handle_write(evfd, c);
+#endif
+        }
+        hosted_runnable = evloop_run_hosted(evfd);
+        sweep_deadlines(evfd);
     }
+    if (tl_evctx) march_reclaim_sched_detach();
     evloop_ctx_close(tl_evctx);
     tl_evctx = NULL;
     free(tl_tw);                             /* every connection is closed */
     tl_tw = NULL;
-    for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) close(ls[k].fd);
     close(evfd);
     return NULL;
 }

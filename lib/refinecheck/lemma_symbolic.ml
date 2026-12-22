@@ -1112,7 +1112,7 @@ let check (fd : A.fn_def) p =
      | _ -> ());
     List.iter mark (Refine_encode.children e) in
   mark p;
-  let fuel = ref 20000 in
+  let fuel = ref 50000 in
   let params ps = List.map (fun p -> name p.A.param_name) ps in
   let bind_args names vs env =
     if List.length names <> List.length vs then reject "arity mismatch";

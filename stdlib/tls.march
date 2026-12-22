@@ -609,7 +609,8 @@ mod Tls do
     -- or path carrying a CR, LF, space or other byte the request line cannot
     -- carry is refused (TlsWriteError, nothing connected or sent) instead of
     -- smuggling a second request.
-    match http_serialize_request("GET", host, path, None, Cons(Header("Connection", "close"), Nil), "") do
+    let host_header = if port == 443 do host else host ++ ":" ++ int_to_string(port) end
+    match http_serialize_request("GET", host_header, path, None, Cons(Header("Connection", "close"), Nil), "") do
     Err(msg) -> Err(TlsWriteError(msg))
     Ok(req) -> https_get_raw(host, port, req)
     end
@@ -805,5 +806,6 @@ mod Tls do
   @[symbolic]
   fn refuse_invalid_request(host : String, port : Int, path : String, reason : String)
     : {Unit | on_result(https_get(host, port, path),
-                http_serialize_request("GET", host, path, None, [Header("Connection", "close")], ""), Err(reason), Err(TlsWriteError(reason)))} do () end
+                http_serialize_request("GET", (if port == 443 do host else host ++ ":" ++ int_to_string(port) end),
+                  path, None, [Header("Connection", "close")], ""), Err(reason), Err(TlsWriteError(reason)))} do () end
 end

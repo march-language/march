@@ -17,6 +17,19 @@
 
   let mk_name id loc = { txt = id; span = mk_span loc }
 
+  (* A `ptype`'s constructors are private to its module, except for these
+     stdlib types, whose constructors are API: callers match on
+     `File.NotFound(p)` or return `Seq.Halt(x)`.  Not plain `type`s, because
+     that would also put their constructors among the bare names, and a bare
+     `NotFound` would then be ambiguous beside `Dns.NotFound`, even under
+     `use Dns.*`.  In a user's own module this changes nothing: the type is
+     private, so its export hides the constructors anyway. *)
+  let ptype_with_api_ctors ~file name =
+    List.mem (Filename.basename file, name)
+      [ ("file.march", "FileError"); ("file.march", "FileKind");
+        ("file.march", "FileStat"); ("seq.march", "Step");
+        ("csv.march", "CsvError") ]
+
   (* Shared by the `doc`-on-a-non-function rules in [decl]. *)
   let doc_not_on_decl_msg =
     "`doc` goes before a function; use a `--` comment here."
@@ -1026,7 +1039,10 @@ type_decl:
   | PTYPE; name = upper_name; tparams = option(type_params); EQUALS;
     variants = separated_nonempty_list(PIPE, variant)
     { let tps = plain_tparams tparams in
-      DType (Private, name, tps, TDVariant variants, mk_span ($loc)) }
+      let sp = mk_span ($loc) in
+      let vis = if ptype_with_api_ctors ~file:sp.file name.txt then Public else Private in
+      let variants = List.map (fun v -> { v with var_vis = vis }) variants in
+      DType (Private, name, tps, TDVariant variants, sp) }
   | PTYPE; name = upper_name; tparams = option(type_params); EQUALS;
     LBRACE; fields = separated_list(COMMA, field); RBRACE
     { let tps = plain_tparams tparams in

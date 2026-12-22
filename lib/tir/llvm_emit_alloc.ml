@@ -126,30 +126,27 @@ let atom_field_desc = 4L
 (** The descriptor for a payload atom whose fields include an ADT, record or
     tuple: a tuple-instance row ([Llvm_ctor_desc.tuple_instance_id]) over the
     payload's types, read with the uniform-slot tokens.  [None] when no field
-    needs it, or on WASM ([shape_meta] off: its runtime has no table).  The
-    erased renderer could not name a List, a tuple or a niche Option in a
+    needs it.  Emitted on WASM too: its runtime shares this table's code
+    (march_ctor_desc.h), though nothing else there uses it.  The erased renderer could not name a List, a tuple or a niche Option in a
     payload slot, so `:q([1, 2])` printed `q(#<tag:1>)` and hashed (its
     hash is its rendering's) the same as `:q([3, 4])`.
     specs/progress/2026-12-18-compiled-payload-atom-adt-field-render.md *)
 let atom_cell_desc ctx (payload : Tir.atom list) : (int * bool list) option =
-  if not ctx.shape_meta then None
-  else begin
-    let tys = List.map atom_payload_ty payload in
-    let described ty =
-      match ty with
-      | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
-      | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
-        let tok = Llvm_ctor_desc.erased_token ctx ty in
-        String.length tok > 0 && tok.[0] = 'A'
-      | _ -> false
-    in
-    Llvm_ctor_desc.assign_ids ctx;
-    let flags = List.mapi (fun i ty -> i < 14 && described ty) tys in
-    if not (List.exists Fun.id flags) then None
-    else match Llvm_ctor_desc.tuple_instance_id ctx tys with
-      | Some id -> Some (id, flags)
-      | None -> None
-  end
+  let tys = List.map atom_payload_ty payload in
+  let described ty =
+    match ty with
+    | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
+    | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
+      let tok = Llvm_ctor_desc.erased_token ctx ty in
+      String.length tok > 0 && tok.[0] = 'A'
+    | _ -> false
+  in
+  Llvm_ctor_desc.assign_ids ctx;
+  let flags = List.mapi (fun i ty -> i < 14 && described ty) tys in
+  if not (List.exists Fun.id flags) then None
+  else match Llvm_ctor_desc.tuple_instance_id ctx tys with
+    | Some id -> Some (id, flags)
+    | None -> None
 
 (** A payload atom ([:ok(7)]): see [Tir_names.atom_cell_ctor] for the layout.
     [args] are the TIR arguments, [name :: count :: payload]; the count
