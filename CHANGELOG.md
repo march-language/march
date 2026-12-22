@@ -106,6 +106,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Editor grammar (tree-sitter): `not p(x)` parses as an operator**, as the compiler reads
+  it. It was a syntax error after `if`, and two statements at the start of a block.
+
 - **REPL: every impl in a `:load`ed module can be called.** In the native REPL's compiled
   mode, an impl the module never called itself was reported as an ambiguous interface call.
 

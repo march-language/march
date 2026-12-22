@@ -1,11 +1,13 @@
 #include "tree_sitter/parser.h"
 #include <stdbool.h>
+#include <string.h>
 
 enum TokenType {
   BLOCK_COMMENT,
   STMT_LPAREN,
   ERROR_SENTINEL,
   STRING_CONTENT,
+  PREFIX_NOT,
 };
 
 void *tree_sitter_march_external_scanner_create()   { return NULL; }
@@ -23,6 +25,56 @@ static bool skip_ws(TSLexer *lexer) {
     lexer->advance(lexer, true);
   }
   return saw_newline;
+}
+
+static bool ident_char(int32_t c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_' || c == '\'';
+}
+
+/* `not` as the prefix operator: the compiler's token filter
+   (lib/parser/token_filter.ml) promotes the name `not` to `!` when a name, a
+   literal or another `!` follows on the same line.  `not(x)`, `not,`, `not)`
+   and `not` at a line end stay the ordinary name.  The lexer is on the `n`. */
+static bool scan_prefix_not(TSLexer *lexer) {
+  for (const char *p = "not"; *p; p++) {
+    if (lexer->lookahead != *p) return false;
+    lexer->advance(lexer, false);
+  }
+  if (lexer->lookahead != ' ' && lexer->lookahead != '\t') return false;
+  lexer->mark_end(lexer);
+  while (lexer->lookahead == ' ' || lexer->lookahead == '\t')
+    lexer->advance(lexer, false);
+
+  int32_t c = lexer->lookahead;
+  if (c == '"' || (c >= '0' && c <= '9')) return true;
+  if (c == '!') {                       /* `not !x`, but not `not != x` */
+    lexer->advance(lexer, false);
+    return lexer->lookahead != '=';
+  }
+  if (c == ':') {                       /* an atom, not `not : T` */
+    lexer->advance(lexer, false);
+    return ident_char(lexer->lookahead);
+  }
+  if (!ident_char(c)) return false;
+
+  /* A word: an operand, unless it is a keyword that can follow a complete
+     expression (`match not do`). */
+  char word[8];
+  unsigned n = 0;
+  while (ident_char(lexer->lookahead)) {
+    if (n < sizeof word) word[n] = (char)lexer->lookahead;
+    n++;
+    lexer->advance(lexer, false);
+  }
+  static const char *const after_expr[] = {
+    "do", "end", "else", "then", "when", "with", "in", "as", "for", "by",
+  };
+  if (n >= sizeof word) return true;
+  word[n] = 0;
+  for (unsigned i = 0; i < sizeof after_expr / sizeof *after_expr; i++)
+    if (strcmp(word, after_expr[i]) == 0) return false;
+  return true;
 }
 
 bool tree_sitter_march_external_scanner_scan(
@@ -60,7 +112,8 @@ bool tree_sitter_march_external_scanner_scan(
     return true;
   }
 
-  if (!valid_symbols[BLOCK_COMMENT] &&
+  bool want_not = valid_symbols[PREFIX_NOT] && !recovering;
+  if (!valid_symbols[BLOCK_COMMENT] && !want_not &&
       !(valid_symbols[STMT_LPAREN] && !recovering)) return false;
   bool saw_newline = skip_ws(lexer);
 
@@ -76,6 +129,12 @@ bool tree_sitter_march_external_scanner_scan(
       return true;
     }
     return false;
+  }
+
+  if (want_not && lexer->lookahead == 'n') {
+    if (!scan_prefix_not(lexer)) return false;
+    lexer->result_symbol = PREFIX_NOT;
+    return true;
   }
 
   if (!valid_symbols[BLOCK_COMMENT]) return false;
