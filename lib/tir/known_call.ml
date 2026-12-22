@@ -109,6 +109,18 @@ let shadowing (self : self_clo) (names : string list) : self_clo =
   | Some (clo_param, _) when List.exists (String.equal clo_param) names -> None
   | s -> s
 
+(** [EApp (apply_var, clo :: args)].  A [() -> R] value may be [fn _ -> e], and a
+    call [f()] of it writes no argument for the lambda's parameter: [arity]
+    (the apply fn's parameter count, [$clo] included) says so, and the call
+    passes unit.  Left out, the callee read a garbage register. *)
+let direct_app ~(arity : int option) (apply_var : Tir.var) (clo : Tir.var)
+    (args : Tir.atom list) : Tir.expr =
+  match args, arity with
+  | [], Some 2 ->
+    let u = { Tir.v_name = "$unit_arg"; v_ty = Tir.TTuple []; v_lin = Tir.Unr } in
+    Tir.ELet (u, Tir.ETuple [], Tir.EApp (apply_var, [ Tir.AVar clo; Tir.AVar u ]))
+  | _ -> Tir.EApp (apply_var, Tir.AVar clo :: args)
+
 (** The direct call replacing [ECallPtr(AVar v, args)].  The apply function
     takes ($clo, original_params...); we pass [AVar v] as the first argument
     (the closure pointer itself).
@@ -125,7 +137,8 @@ let shadowing (self : self_clo) (names : string list) : self_clo =
     Before, `let keep = fn (p, x) -> p` called directly with Float arguments
     leaked one box per call
     (specs/progress/2026-10-02-known-call-generic-lambda-float-leak.md). *)
-let known_app ~(erased : (string, unit) Hashtbl.t) ~(ret : Tir.ty)
+let known_app ~(erased : (string, unit) Hashtbl.t) ~(arities : (string, int) Hashtbl.t)
+    ~(ret : Tir.ty)
     (v : Tir.var) (apply_name : string) (args : Tir.atom list) : Tir.expr =
   let v_ty =
     if Hashtbl.mem erased apply_name then
@@ -133,14 +146,15 @@ let known_app ~(erased : (string, unit) Hashtbl.t) ~(ret : Tir.ty)
     else Tir.TPtr Tir.TUnit
   in
   let apply_var = { Tir.v_name = apply_name; v_ty; v_lin = Tir.Unr } in
-  Tir.EApp (apply_var, Tir.AVar v :: args)
+  direct_app ~arity:(Hashtbl.find_opt arities apply_name) apply_var v args
 
 (** [erased] holds the apply functions whose signature is not concrete
     ([concrete_apply_sig]); [ret] is the type of the expression being
     traversed (see [known_app]). *)
-let rec go ~changed ~(erased : (string, unit) Hashtbl.t) ~(ret : Tir.ty)
+let rec go ~changed ~(erased : (string, unit) Hashtbl.t)
+    ~(arities : (string, int) Hashtbl.t) ~(ret : Tir.ty)
     ~(self : self_clo) (env : clo_env) : Tir.expr -> Tir.expr =
-  let go = go ~erased in
+  let go = go ~erased ~arities in
   function
 
   (* ── Track closure allocations ──────────────────────────────────────── *)
@@ -192,7 +206,7 @@ let rec go ~changed ~(erased : (string, unit) Hashtbl.t) ~(ret : Tir.ty)
     (match List.assoc_opt v.Tir.v_name env with
      | Some apply_name ->
        changed := true;
-       known_app ~erased ~ret v apply_name args
+       known_app ~erased ~arities ~ret v apply_name args
      | None -> Tir.ECallPtr (Tir.AVar v, args))
 
   (* ── Recursive traversal ────────────────────────────────────────────── *)
@@ -222,7 +236,10 @@ let rec go ~changed ~(erased : (string, unit) Hashtbl.t) ~(ret : Tir.ty)
 
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   let erased = Hashtbl.create 16 in
+  let arities = Hashtbl.create 64 in
   List.iter (fun fd ->
+    if Tir_names.is_apply_fn fd.Tir.fn_name then
+      Hashtbl.replace arities fd.Tir.fn_name (List.length fd.Tir.fn_params);
     if Tir_names.is_apply_fn fd.Tir.fn_name && not (concrete_apply_sig fd) then
       Hashtbl.replace erased fd.Tir.fn_name ()) m.Tir.tm_fns;
   { m with Tir.tm_fns = List.map (fun fd ->
@@ -233,5 +250,5 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
         | [] -> None
       else None
     in
-    { fd with Tir.fn_body = go ~changed ~erased ~ret:fd.Tir.fn_ret_ty ~self [] fd.Tir.fn_body }
+    { fd with Tir.fn_body = go ~changed ~erased ~arities ~ret:fd.Tir.fn_ret_ty ~self [] fd.Tir.fn_body }
   ) m.Tir.tm_fns }
