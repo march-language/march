@@ -435,7 +435,8 @@ let emit_fn_body ~emit_expr ctx (fn : Tir.fn_def) =
   let dbg_suffix =
     if !debug_info && not ctx.Llvm_ctx.repl then dbg_define_suffix fn fn_llvm_name else "" in
   Buffer.add_string ctx.Llvm_ctx.buf
-    (Printf.sprintf "\ndefine %s%s @%s(%s)%s {\nentry:\n" vis_prefix ret_ty fn_llvm_name params_str dbg_suffix);
+    (Printf.sprintf "\ndefine %s%s @%s(%s)%s%s {\nentry:\n" vis_prefix ret_ty fn_llvm_name params_str
+       (Llvm_ctx.personality_suffix [ fn.Tir.fn_name ]) dbg_suffix);
 
   (* A closure may escape into work at a newer epoch, including a C callback.
      Capture routing before the body can release its environment. *)

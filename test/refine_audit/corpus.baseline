@@ -354,6 +354,8 @@ native_h_tag_hardening: coverage audit (user + stdlib): 415 enforced, 0 inert (w
 native_h_tag_hardening: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_trusted_context: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_h_trusted_context: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_handler_unwind: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_handler_unwind: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_hash_containers_values: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

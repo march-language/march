@@ -21665,6 +21665,42 @@ let test_unreadable_sibling_dir_does_not_crash_check () =
         true
         (ir_contains out "EXIT:0"))
 
+(* Cleanup pads (MARCH_UNWIND) are off by default, and then no binary may need
+   an unwinder: zig and static links do not all provide one, so a stray
+   reference in march_runtime.c broke every cross build.  With them on, the
+   runtime half must be there, or the pads never run. *)
+let test_unwinder_linked_only_with_pads () =
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"march_unwind_syms"
+      "mod UwSyms do\n\
+      \  needs IO.Console\n\
+      \  fn f(s : String, n : Int) : Int do\n\
+      \    if n == 0 do panic(\"x\" ++ s) else f(s ++ \"y\", n - 1) + String.byte_size(s) end\n\
+      \  end\n\
+      \  fn main() needs IO.Console do\n\
+      \    match __try_call_val(fn _ -> f(\"a\" ++ int_to_string(1), 2)) do\n\
+      \      Ok(n) -> println(int_to_string(n))\n\
+      \      Err(e) -> println(e)\n\
+      \    end\n\
+      \  end\n\
+       end\n" in
+  let build mode =
+    let bin = Filename.concat tmp ("uw_" ^ mode) in
+    let out = read_cmd_output (Printf.sprintf
+      "cd %s && MARCH_UNWIND=%s %s --compile -o %s %s 2>&1 && %s && nm %s"
+      (Filename.quote project_root) mode (Filename.quote main_exe)
+      (Filename.quote bin) (Filename.quote src) (Filename.quote bin) (Filename.quote bin)) in
+    Alcotest.(check bool)
+      (Printf.sprintf "MARCH_UNWIND=%s: catches the panic; got:\n%s" mode
+         (String.sub out 0 (min 2000 (String.length out))))
+      true (ir_contains out "panic: xa1yy");
+    out in
+  let off = build "off" and on = build "all" in
+  List.iter (fun sym ->
+      Alcotest.(check bool) (sym ^ " absent with pads off") false (ir_contains off sym);
+      Alcotest.(check bool) (sym ^ " present with pads on") true (ir_contains on sym))
+    [ "_Unwind_ForcedUnwind"; "gcc_personality_v0" ]
+
 (* ── Cross-compile: TLS (OpenSSL) + gzip (zlib) for linux/amd64 (P3) ────────
    Cross-compile a program that references BOTH the TLS runtime
    (march_tls_write / march_tls_close) AND the gzip runtime (march_gzip_encode /
@@ -23630,6 +23666,8 @@ let codegen_suites =
             test_vectorize_misuse_ignores_warn;
         ] );
       ( "cross_compile", [
+          Alcotest.test_case "an unwinder is linked only for a program with cleanup pads" `Quick
+            test_unwinder_linked_only_with_pads;
           Alcotest.test_case
             "linux/amd64 TLS+gzip links to valid ELF w/ libssl/libcrypto/libz NEEDED (P3)"
             `Quick test_cross_tls_gzip_linux_amd64_elf;
