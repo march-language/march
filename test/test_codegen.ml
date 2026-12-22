@@ -21895,8 +21895,8 @@ let test_unreadable_sibling_dir_does_not_crash_check () =
         true
         (ir_contains out "EXIT:0"))
 
-(* Cleanup pads (MARCH_UNWIND) are off by default, and then no binary may need
-   an unwinder: zig and static links do not all provide one, so a stray
+(* A program that never parks a handler gets no cleanup pads by default
+   (MARCH_UNWIND=stop), and then its binary may not need an unwinder: zig and static links do not all provide one, so a stray
    reference in march_runtime.c broke every cross build.  With them on, the
    runtime half must be there, or the pads never run. *)
 let test_unwinder_linked_only_with_pads () =
@@ -21925,10 +21925,10 @@ let test_unwinder_linked_only_with_pads () =
          (String.sub out 0 (min 2000 (String.length out))))
       true (ir_contains out "panic: xa1yy");
     out in
-  let off = build "off" and on = build "all" in
+  let off = build "stop" and on = build "all" in
   List.iter (fun sym ->
-      Alcotest.(check bool) (sym ^ " absent with pads off") false (ir_contains off sym);
-      Alcotest.(check bool) (sym ^ " present with pads on") true (ir_contains on sym))
+      Alcotest.(check bool) (sym ^ " absent without pads") false (ir_contains off sym);
+      Alcotest.(check bool) (sym ^ " present with pads") true (ir_contains on sym))
     [ "_Unwind_ForcedUnwind"; "gcc_personality_v0" ]
 
 (* ── Cross-compile: TLS (OpenSSL) + gzip (zlib) for linux/amd64 (P3) ────────

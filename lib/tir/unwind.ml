@@ -8,8 +8,14 @@
     unwind edge performs the releases, and the runtime walks the frames with
     [_Unwind_ForcedUnwind] (march_unwind_jump, runtime/march_runtime.c).
 
-    PROTOTYPE, off unless [MARCH_UNWIND=stop|all].  Off, {!plan} returns the
-    module it was given and no table entry exists, so emission is unchanged.
+    {1 Modes ([MARCH_UNWIND])}
+
+    [stop], the default, puts pads on the calls that can reach [receive()]: a
+    kill of a parked handler.  [all] adds every call that can panic, for caught
+    panics and supervised crashes; it costs an actor program 10 to 20 percent
+    of its own code and is opt-in.  [off] emits none.  Where a program needs no
+    pad, {!plan} returns the module it was given and no table entry exists, so
+    emission is unchanged.
 
     {1 The analysis}
 
@@ -27,9 +33,9 @@ type mode = Off | Stop | All
 
 let mode : mode Lazy.t =
   lazy (match Sys.getenv_opt "MARCH_UNWIND" with
-        | Some "stop" -> Stop
+        | None | Some ("" | "stop") -> Stop
         | Some "all" -> All
-        | None | Some ("" | "0" | "off") -> Off
+        | Some ("0" | "off") -> Off
         | Some s ->
           Printf.eprintf "march: MARCH_UNWIND=%s: expected off, stop or all\n" s;
           exit 1)
@@ -37,10 +43,11 @@ let mode : mode Lazy.t =
 (** Cleared by the driver for a target with no unwinder (WASM). *)
 let supported = ref true
 
-(** The CAS-key tag of the active mode: it changes the emitted code. *)
+(** The CAS-key tag of a mode other than the default: it changes the emitted
+    code. *)
 let cas_tag () =
   match Lazy.force mode with
-  | Off -> None | Stop -> Some "unwind=stop" | All -> Some "unwind=all"
+  | Stop -> None | Off -> Some "unwind=off" | All -> Some "unwind=all"
 
 (* How the continuation gives a reference up, hence how a pad must. *)
 type kind =

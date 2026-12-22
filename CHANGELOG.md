@@ -112,6 +112,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Killing a parked actor no longer leaks what its handler held (compiled).** An actor killed
+  while its handler waited in `receive()` left everything that turn held in memory: its state's
+  fields, its bindings, an unanswered reply channel. They are now released. Programs whose
+  handlers never call `receive()` compile to the same code as before. On Linux with glibc, a
+  program that does gains a run-time dependency on `libgcc_s.so.1`, which a minimal container
+  image may lack. Build with `MARCH_UNWIND=off` for the old behaviour. `MARCH_UNWIND=all`
+  extends this to caught panics and supervised crashes, for about 10 to 20 percent more code.
 - **`WebSocket.abort` no longer loses its Close frame when the handler returns at the same
   moment.** The server's own close could get in before the frame was written, and the client
   saw the connection end without the close code and reason. `abort` now returns `true` only
