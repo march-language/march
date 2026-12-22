@@ -18,7 +18,7 @@
     is what the pad-stamping todo remains open for.
 
     The descriptor grammar and the field-token alphabet are documented at the
-    consumer, [march_ctor_table_ensure] in runtime/march_extras.c.  The two
+    consumer, [march_ctor_table_ensure] in runtime/march_ctor_desc.h.  The two
     files must be edited together: a token means whatever the C parser thinks
     it means, and the field kinds below are exactly [Llvm_ctx.llvm_field_ty]'s
     slot representations, so a divergence is a MISREAD field rather than a
@@ -178,7 +178,7 @@ let rec field_token ctx (ty : Tir.ty) : string =
   | Tir.TString -> "s"
   (* An Atom field: a nullary atom's odd hash or a payload-atom cell, both
      raw in the slot.  'a' renders it through the runtime's registered atom
-     name tables (march_extras.c's atom_render), as `:name` / `name(p, ...)`. *)
+     name tables (march_ctor_desc.h's atom_render), as `:name` / `name(p, ...)`. *)
   | Tir.TCon ("Atom", []) -> "a"
   | Tir.TCon _ | Tir.TRecord _ ->
     (match id_for_ty ctx ty with Some id -> Printf.sprintf "A%d" id | None -> "p")

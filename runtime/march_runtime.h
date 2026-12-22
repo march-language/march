@@ -300,7 +300,7 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
  * Atom or any heap value is stored raw.  The cell owns one reference to each
  * payload slot, released by its destructor (march_run_resource_dtor_slow).
  * A field of kind MARCH_ATOM_FIELD_DESC (an ADT, record or tuple) is read by
- * its token in a descriptor row (march_extras.c, march_ctor_table_ensure):
+ * its token in a descriptor row (march_ctor_desc.h, march_ctor_table_ensure):
  * a cell with such a field has one more slot after the payload holding that
  * row's table index (a tuple-instance type), read by the renderer and by
  * march_atom_eq. */

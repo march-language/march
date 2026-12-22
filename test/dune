@@ -15592,7 +15592,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ; A boxed ADT cell carries a per-type tag and nothing else, so the type-erased
 ; `march_value_to_string` printed `#<tag:N>` for every user ADT.  The
 ; constructor-name table (lib/tir/llvm_ctor_desc.ml writes the descriptor,
-; march_ctor_table_ensure in runtime/march_extras.c parses and walks it) closes
+; march_ctor_table_ensure in runtime/march_ctor_desc.h parses and walks it) closes
 ; that.  This rule is ALSO the anti-drift check for the field-token alphabet
 ; the two sides share: the descriptor is generated into the LLVM module rather
 ; than checked in, so there is no generated file to diff, but a token whose

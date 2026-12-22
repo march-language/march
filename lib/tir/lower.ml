@@ -805,7 +805,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   } in
   fns := hash_unit_fn :: !fns;
   reg_method "hash" "Unit" "Hash$Unit.hash";
-  (* Hash$Atom.hash: march_hash_atom (runtime/march_extras.c), which mixes a
+  (* Hash$Atom.hash: march_hash_atom (runtime/march_ctor_desc.h), which mixes a
      nullary atom's interned value (Llvm_ctx.atom_hash: the FNV-1a 64 of its
      name, bit 0 forced on, bit 63 := bit 62) like an Int, allocating nothing,
      so the body has no RC op.  The interpreter (hash_value,

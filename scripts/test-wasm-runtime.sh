@@ -701,6 +701,9 @@ mod WasmAtoms do
       _ -> 3
     end
   end
+  type Shape = Dot | Circle(Int) | Rect(Int, String, Float)
+  type Box(a) = Box(a)
+  type Id = Id(Int)
   -- Shown the same, and hashed as shown.
   pfn shows(a : Atom, s : String) : Unit do
     record(bit(to_string(a) == s))
@@ -732,6 +735,17 @@ mod WasmAtoms do
     shows(:pay(5000000000, 0 - 3), "pay(5000000000, -3)")
     shows(:pay(true, "a\n\"b", ()), "pay(true, \"a\\n\\\"b\", ())")
     shows(:pay(1.5, :ok, :inner(2)), "pay(1.5, :ok, inner(2))")
+    shows(:q([1, 0 - 2, 5000000000]), "q([1, -2, 5000000000])")
+    shows(:q(["a", "b"], []), "q([\"a\", \"b\"], [])")
+    shows(:t((1, "x", (true, 5000000000))), "t((1, \"x\", (true, 5000000000)))")
+    shows(:o(Some(5000000000), Some("s")), "o(Some(5000000000), Some(\"s\"))")
+    let none : Option(Int) = None
+    shows(:o(none, None, [none, Some(3)]), "o(None, None, [None, Some(3)])")
+    shows(:o(Some(1.5)), "o(Some(1.5))")
+    shows(:s([Dot, Circle(5000000000)], Rect(1, "r", 2.5)), "s([Dot, Circle(5000000000)], Rect(1, \"r\", 2.5))")
+    shows(:b(Box(Box(7)), Id(5000000000)), "b(Box(Box(7)), Id(5000000000))")
+    shows(:r({ a: 5000000000, b: [1.5], c: :k }), "r({ a: 5000000000, b: [1.5], c: :k })")
+    shows(:e(Ok([1]), (:in([2]), ())), "e(Ok([1]), (in([2]), ()))")
     let zero = 0.0 *. -1.0
     record(bit(hash(:z(0.0)) == hash(:z(zero))))
     record(bit(pick(0) == :ok))
@@ -740,6 +754,18 @@ mod WasmAtoms do
     record(bit(:pay(5000000000) == :pay(5000000000)))
     record(bit(:pay("a", 1.5, :in(true)) == :pay("a", 1.5, :in(true))))
     record(bit(:z(0.0) == :z(zero)))
+    record(bit(:q([1, 5000000000]) == :q([1, 5000000000])))
+    record(bit(:q([1, 2]) != :q([1, 3])))
+    record(bit(:q([1, 2]) != :q([1])))
+    record(bit(:o(none) == :o(None)))
+    record(bit(:o(Some(0 - 1)) != :o(none)))
+    record(bit(:s(Rect(1, "r", 2.5), Dot) == :s(Rect(1, "r", 2.5), Dot)))
+    record(bit(:s(Circle(1)) != :s(Circle(2))))
+    record(bit(:b(Box("x")) == :b(Box("x"))))
+    record(bit(:r({ a: 1, b: "z" }) == :r({ a: 1, b: "z" })))
+    record(bit(:r({ a: 1, b: "z" }) != :r({ a: 1, b: "y" })))
+    record(bit(:t((1, "x")) != :t([1])))
+    record(bit(hash(:q([1, 2])) != hash(:q([3, 4]))))
     record(bit(:pay(1) != :pay(2)))
     record(bit(:pay("a") != :pay("b")))
     record(bit(:pay(1) != :pay(true)))

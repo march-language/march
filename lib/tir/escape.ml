@@ -279,7 +279,7 @@ let never_kept_args : (string * bool list) list = [
   ("println",       [ true ]);
   ("print_stderr",  [ true ]);
   (* march_value_to_string(_typed) and the renderers they reach (ctor_render,
-     atom_render, march_render_dyn_hook in march_extras.c): build a new String
+     atom_render, march_render_dyn_hook in march_ctor_desc.h): build a new String
      from what they read; the actor lookup compares the address only.  The
      exception is a String, returned as is, which [never_kept] excludes. *)
   ("to_string",     [ true ]);

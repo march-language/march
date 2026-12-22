@@ -718,7 +718,7 @@ let alloc_size n = 16 + n * 8
    compile-time constant -- the stamp costs no load, and folds into the
    adjacent tag store -- and (2) identical across compilation units: a REPL
    fragment, a hot-reload patch and the host binary all agree on what an
-   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_extras.c
+   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_ctor_desc.h
    is the same function; test_codegen pins a vector of each.  Negative so it
    can never collide with the pad word's positive users (record shape ids,
    closure flags, SIMD kinds).
