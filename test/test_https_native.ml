@@ -1919,6 +1919,11 @@ let test_http2_stop () =
         H2c.get tls 1 "/";
         need "tls, first answer" tls (H2c.wait tls ~within:10. (fun t -> H2c.finished t 1));
         stuck.credit <- false;                    (* never opens the window again *)
+        (* [tls] talks through s_client over a socketpair.  On Linux a frame
+           still unread there when s_client exits turns its EOF into
+           ECONNRESET, so send none after the last answer (4 bytes need no
+           credit).  The cleartext connections check the server's own close. *)
+        tls.credit <- false;
         H2c.get slow 1 "/slower"; H2c.get tls 3 "/slower";
         H2c.get big 1 "/slowbig"; H2c.get stuck 1 "/slowbig";
         Unix.sleepf 0.3;                          (* the handlers are parked now *)
