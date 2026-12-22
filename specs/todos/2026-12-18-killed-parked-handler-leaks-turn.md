@@ -66,3 +66,14 @@ Options, each more than a day:
 
 Options 2 and 3 are not pursued. Not implemented yet; this todo stays open until the
 unwinding project lands.
+
+## Prototype 2026-12-22: works, off by default, waiting on a decision
+
+`MARCH_UNWIND=stop` closes this leak: `call_died_killed` ends with only the baseline object
+live. `MARCH_UNWIND=all` also covers caught panics and supervised crashes, but it grows an actor
+program's own code by 10 to 21 percent, past the 5 percent limit set for this work. Numbers,
+gaps and the recommendation (`stop` on by default) are in
+`specs/plans/2026-12-22-handler-unwind-plan.md`, "Prototype results".
+
+Correction: a handler parked in `Actor.call` or `sleep_ms` does not have this shape. A kill makes
+those return, and the handler runs to its end.
