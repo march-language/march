@@ -10185,9 +10185,10 @@ let with_resolver_cache_dir prefix f =
 let write_test_file path contents =
   let oc = open_out_bin path in output_string oc contents; close_out oc
 
-let resolve_entry ?(strict_parse = false) path =
+let resolve_entry ?(strict_parse = false) ?session path =
   let m = parse_and_desugar (read_file_contents path) in
-  March_resolver.Resolver.resolve_imports ~on_warning:ignore ~strict_parse ~source_file:path m
+  March_resolver.Resolver.resolve_imports ~on_warning:ignore ~strict_parse ?session
+    ~source_file:path m
 
 (* A library with a bit of everything the resolver distinguishes: a module
    found by its file name, one found only by its `mod` line, one kept for a
@@ -10265,6 +10266,52 @@ let test_resolver_cache_matches_uncached () =
         (parses_cached < parses_uncached);
       Alcotest.(check int) "uncached: each call parses again" (3 * (parses_uncached / 3))
         parses_uncached)
+
+(* `march check` resolves each listed file's imports (A8 of the compiler speed
+   plan): files sharing a dependency must read and parse it once per check,
+   not once per listed file, with the same result as separate calls. *)
+let test_resolver_check_session_shares_work () =
+  with_resolver_cache_dir "march_resolver_session_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let e3 = Filename.concat dir "entry_three.march" in
+      write_test_file e3
+        "mod EntryThree do\n  fn main() : Int do Beta.two() end\nend\n";
+      let entries = [e1; e2; e3] in
+      let beta = Filename.concat lib "beta.march" in
+      let count tbl k = Option.value ~default:0 (Hashtbl.find_opt tbl k) in
+      (* Without a session (each call on its own, as before A8): one read of
+         the shared dependency per entry. *)
+      Hashtbl.reset March_resolver.Resolver.file_reads;
+      let separate = List.map (fun e -> resolve_entry e) entries in
+      Alcotest.(check int) "separate calls: read once per entry" 3
+        (count March_resolver.Resolver.file_reads beta);
+      (* One session for the three calls, as `march check` now does: read
+         once, parsed once, and the same result call by call. *)
+      March_resolver.Resolver.clear_cache ();
+      Hashtbl.reset March_resolver.Resolver.file_reads;
+      let parses0 = !March_resolver.Resolver.cache_parses in
+      let session = March_resolver.Resolver.new_session () in
+      let shared = List.map (fun e -> resolve_entry ~session e) entries in
+      let parses = !March_resolver.Resolver.cache_parses - parses0 in
+      Alcotest.(check int) "one session: the shared dependency is read once" 1
+        (count March_resolver.Resolver.file_reads beta);
+      Hashtbl.iter (fun path n ->
+          Alcotest.(check int) ("one session: read once: " ^ path) 1 n)
+        March_resolver.Resolver.file_reads;
+      (* The seven library files, each parsed once over the three calls. *)
+      Alcotest.(check int) "one session: each library file parsed once" 7 parses;
+      List.iteri (fun i (a, b) ->
+          check_same_result (Printf.sprintf "entry %d: session = separate" (i + 1)) a b)
+        (List.combine separate shared);
+      (* Strict parse in a session reports the broken file each call, as
+         separate calls do. *)
+      let strict_sep = List.map (fun e -> resolve_entry ~strict_parse:true e) entries in
+      let session = March_resolver.Resolver.new_session () in
+      let strict_ses =
+        List.map (fun e -> resolve_entry ~strict_parse:true ~session e) entries in
+      List.iteri (fun i (a, b) ->
+          check_same_result (Printf.sprintf "strict entry %d: session = separate" (i + 1)) a b)
+        (List.combine strict_sep strict_ses))
 
 let test_resolver_cache_sees_content_change () =
   with_resolver_cache_dir "march_resolver_cache_change_" (fun dir lib ->
@@ -21321,6 +21368,8 @@ let compiler_suites =
             `Quick test_shared_type_name_does_not_load_unreferenced_module;
           Alcotest.test_case "file cache: two entries give the uncached result"
             `Quick test_resolver_cache_matches_uncached;
+          Alcotest.test_case "resolver: a check session reads a shared dependency once"
+            `Quick test_resolver_check_session_shares_work;
           Alcotest.test_case "file cache: a changed file is re-read"
             `Quick test_resolver_cache_sees_content_change;
           Alcotest.test_case "file cache: a changed span sidecar is re-read"

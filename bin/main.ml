@@ -3184,10 +3184,11 @@ let set_library_lint files =
             Hashtbl.replace memo f b;
             b)
 
-let resolve_imports ~on_warning ~source_file m =
+let resolve_imports ?session ~on_warning ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
-  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~on_warning ~source_file m
+  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ?session ~on_warning
+    ~source_file m
 
 (** Format [filename]: [Some (changed, formatted)], or [None] when the
     formatter's output does not parse back to the same program (a formatter
@@ -8153,6 +8154,10 @@ let run_check_cmd ?(emit_caps = false) files =
   (* Each listed file's declarations before desugaring, for the refinement
      audit's view of what desugaring dropped ([run_refine_passes]). *)
   let pre_desugar = ref [] in
+  (* One resolver session for the whole check: the per-file calls below share
+     their file reads, lookups and reachability verdicts instead of redoing
+     them for every listed file (Resolver's [session] doc). *)
+  let resolve_session = March_resolver.Resolver.new_session () in
   (* Parse and desugar each file; collect all declarations *)
   let all_decls = List.concat_map (fun filename ->
     let src =
@@ -8189,7 +8194,7 @@ let run_check_cmd ?(emit_caps = false) files =
      walk "" desugared.March_ast.Ast.mod_decls;
      Hashtbl.replace file_modules filename !names);
     let (file_resolve_errors, extra_decls, user_files) =
-      resolve_imports ~source_file:filename desugared
+      resolve_imports ~session:resolve_session ~source_file:filename desugared
         ~on_warning:(fun d ->
             if not (List.mem d !resolve_warnings) then
               resolve_warnings := !resolve_warnings @ [ d ]) in
