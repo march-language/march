@@ -332,7 +332,6 @@ let run ~spec ~against ~registry ~insecure ~verify_download ~with_diff ~json =
   in
   let* () = Registry_client.validate_registry_url ~registry ~insecure in
   let* binary = Registry.compile_client ~quiet:true () in
-  Fun.protect ~finally:(fun () -> try Sys.remove binary with Sys_error _ -> ()) @@ fun () ->
   try
     let scratch = Filename.temp_dir "forge_audit_" "" in
     Fun.protect ~finally:(fun () -> Offline_deps.rm_rf scratch) @@ fun () ->

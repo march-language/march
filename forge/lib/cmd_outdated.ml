@@ -99,7 +99,7 @@ let fetch_release ~binary ~registry ~scratch ~name ~version
   | Some rv ->
     (match
        Dep_refetch.cached_or_download ~binary ~base:registry ~name ~vstr:version
-         ~expected_cs:rv.RQ.rv_checksum
+         ~expected_cs:rv.RQ.rv_checksum ()
      with
      | Error e -> Error e
      | Ok tarball ->
@@ -140,10 +140,11 @@ let run () =
        (match binary_res with
         | Error e -> Error (Printf.sprintf "registry client: %s" e)
         | Ok binary ->
-          Fun.protect
-            ~finally:(fun () ->
-              if binary <> "" then (try Sys.remove binary with Sys_error _ -> ()))
-            (fun () ->
+          if has_reg then
+            RQ.prefetch_versions ~binary ~registry
+              (List.filter_map (fun (e : LF.entry) ->
+                   Option.map (fun _ -> e.LF.name) e.LF.version) entries);
+          (
               let inferred =
                 Cmd_audit.baseline_inferred
                   (Cmd_audit.baseline_path proj.Project.root) in

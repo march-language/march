@@ -201,6 +201,295 @@ fn request(method, url, headers, body) do
   end
 end
 
+-- ── HTTP/2 for batches (FORGE_ACTION=fetch_many) ───────────────────────────
+--
+-- `forge deps` asks for many small things from one host. This sends them all on
+-- one connection at once instead of one connection each. It is only as much of
+-- HTTP/2 (RFC 9113) as that needs: requests without bodies, and of the response
+-- headers only the status. Every other field is skipped unread, which is safe
+-- because our SETTINGS allow the server no header table (HEADER_TABLE_SIZE 0),
+-- so no field depends on an earlier one. Whatever does not finish here is asked
+-- for again over HTTP/1.1, so a server this can't talk to costs time, not
+-- correctness.
+
+-- One request of a batch: its place in the list, method, URL, output path ("-"
+-- to drop the body).
+type Item = Item(Int, String, String, String)
+-- An open request: stream id, item, status so far (0 = none), body chunks.
+type Live = Live(Int, Item, Int, List(String))
+-- A finished one: item, status, body.
+type Done = Done(Item, Int, String)
+-- What a run of frames did to the connection: open requests, finished ones,
+-- bytes to send back, the most requests to keep open, False once the server
+-- has said it takes no more.
+type Mux = Mux(List(Live), List(Done), String, Int, Bool)
+
+pfn bytes(xs) do Bytes.to_string(Bytes.from_list(xs)) end
+
+pfn u32(n) do
+  bytes([int_and(int_shr(n, 24), 255), int_and(int_shr(n, 16), 255), int_and(int_shr(n, 8), 255), int_and(n, 255)])
+end
+
+pfn read_uint(s, at, len, acc) do
+  if len == 0 do acc else read_uint(s, at + 1, len - 1, acc * 256 + string_byte_at(s, at)) end
+end
+
+fn h2_frame(kind, flags, stream, payload) do
+  let n = String.byte_size(payload)
+  bytes([int_and(int_shr(n, 16), 255), int_and(int_shr(n, 8), 255), int_and(n, 255), kind, flags]) ++ u32(stream) ++ payload
+end
+
+-- The preface, then SETTINGS: no header table, no server push, and the largest
+-- windows, so the server never waits for us to acknowledge data.
+pfn h2_hello() do
+  let settings = bytes([0, 1]) ++ u32(0) ++ bytes([0, 2]) ++ u32(0) ++ bytes([0, 4]) ++ u32(2147483647)
+  "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" ++ h2_frame(4, 0, 0, settings) ++ h2_frame(8, 0, 0, u32(2147483647 - 65535))
+end
+
+-- An HPACK integer's continuation bytes (RFC 7541 section 5.1).
+pfn varint_rest(n, acc) do
+  if n < 128 do acc ++ bytes([n]) else varint_rest(int_shr(n, 7), acc ++ bytes([int_and(n, 127) + 128])) end
+end
+
+pfn hpack_string(s) do
+  let n = String.byte_size(s)
+  if n < 127 do bytes([n]) ++ s else varint_rest(n - 127, bytes([127])) ++ s end
+end
+
+-- 0x82/0x83 :method GET/POST, 0x87 :scheme https, 0x04 :path, 0x01 :authority;
+-- 0x0f 0x0d is content-length. None of them is added to the header table.
+fn h2_request(stream, method, authority, path) do
+  let verb = if method == "POST" do bytes([131]) else bytes([130]) end
+  let tail = if method == "POST" do bytes([15, 13]) ++ hpack_string("0") else "" end
+  let block = verb ++ bytes([135, 4]) ++ hpack_string(path) ++ bytes([1]) ++ hpack_string(authority) ++ tail
+  h2_frame(1, 5, stream, block)
+end
+
+-- Digits in HPACK's Huffman code: 0-2 are five bits, 3-9 are six (25 to 31).
+pfn huffman_digits(v, bits, left, acc) do
+  if left == 0 do acc else
+    if bits < 5 do 0 else
+      let five = int_and(int_shr(v, bits - 5), 31)
+      if five < 3 do huffman_digits(v, bits - 5, left - 1, acc * 10 + five) else
+        let six = if bits < 6 do 0 else int_and(int_shr(v, bits - 6), 63) end
+        if six < 25 || six > 31 do 0 else huffman_digits(v, bits - 6, left - 1, acc * 10 + six - 22) end
+      end
+    end
+  end
+end
+
+pfn skip_varint(s, at) do
+  if string_byte_at(s, at) >= 128 do skip_varint(s, at + 1) else at + 1 end
+end
+
+-- The status of a response header block, whose first field is always :status;
+-- 0 if it is not one we can read.
+fn h2_status(s, at) do
+  let b = string_byte_at(s, at)
+  if b < 0 do 0
+  else if b >= 128 do
+    match b - 128 do
+    8 -> 200
+    9 -> 204
+    10 -> 206
+    11 -> 304
+    12 -> 400
+    13 -> 404
+    14 -> 500
+    _ -> 0
+    end
+  else if b >= 32 && b < 64 do
+    h2_status(s, if b == 63 do skip_varint(s, at + 1) else at + 1 end)
+  else
+    let name = if b >= 64 do b - 64 else int_and(b, 15) end
+    let len = string_byte_at(s, at + 1)
+    if name < 8 || name > 14 do 0
+    else if len == 3 do Option.unwrap_or(string_to_int(String.slice_bytes(s, at + 2, 3)), 0)
+    else if len == 130 || len == 131 do
+      huffman_digits(read_uint(s, at + 2, len - 128, 0), (len - 128) * 8, 3, 0)
+    else 0 end end end
+  end end end
+end
+
+pfn stream_of(l) do
+  match l do
+  Live(id, _, _, _) -> id
+  end
+end
+
+-- After GOAWAY: the server will not answer streams above `last`.
+pfn keep_up_to(live, last) do List.filter(live, fn l -> stream_of(l) <= last) end
+
+-- Take the live request on `id` out of the list.
+pfn take_live(live, id, acc) do
+  match live do
+  Nil -> (None, List.reverse(acc))
+  Cons(l, rest) ->
+    match l do
+    Live(i, _, _, _) ->
+      if i == id do (Some(l), List.append(List.reverse(acc), rest)) else take_live(rest, id, Cons(l, acc)) end
+    end
+  end
+end
+
+pfn put_back(live, done, l, ended) do
+  match l do
+  Live(_, item, status, chunks) ->
+    if ended && status >= 200 do (live, Cons(Done(item, status, String.join(List.reverse(chunks), "")), done))
+    else if ended do (live, done)
+    else (Cons(l, live), done) end end
+  end
+end
+
+pfn settings_limit(s, at, stop, limit) do
+  if at + 6 > stop do limit
+  else
+    let v = read_uint(s, at + 2, 4, 0)
+    settings_limit(s, at + 6, stop, if read_uint(s, at, 2, 0) == 3 && v < limit do v else limit end)
+  end
+end
+
+-- One frame whose payload is s[at, at + len). Err ends the connection.
+pfn on_frame(mux, kind, flags, id, s, at, len) do
+  match mux do
+  Mux(live, done, out, limit, taking) ->
+    let ended = int_and(flags, 1) == 1
+    let padded = int_and(flags, 8) == 8
+    let pad = if padded && len > 0 do string_byte_at(s, at) else 0 end
+    let skip = if padded do 1 else 0 end
+    match kind do
+    0 ->
+      match take_live(live, id, Nil) do
+      (None, _) -> Ok(mux)
+      (Some(Live(_, item, status, chunks)), rest) ->
+        let size = len - skip - pad
+        if size < 0 do Err("bad padding") else
+          let more = if size == 0 do chunks else Cons(String.slice_bytes(s, at + skip, size), chunks) end
+          let (l2, d2) = put_back(rest, done, Live(id, item, status, more), ended)
+          Ok(Mux(l2, d2, out, limit, taking))
+        end
+      end
+    1 ->
+      match take_live(live, id, Nil) do
+      (None, _) -> Ok(mux)
+      (Some(Live(_, item, status, chunks)), rest) ->
+        let prio = if int_and(flags, 32) == 32 do 5 else 0 end
+        -- A second block is the real answer after a 1xx, or trailers.
+        let now = if status >= 200 do status else h2_status(s, at + skip + prio) end
+        if now == 0 do Err("unreadable response status") else
+          let (l2, d2) = put_back(rest, done, Live(id, item, now, chunks), ended)
+          Ok(Mux(l2, d2, out, limit, taking))
+        end
+      end
+    3 ->
+      let (_, rest) = take_live(live, id, Nil)
+      Ok(Mux(rest, done, out, limit, taking))
+    4 ->
+      if ended do Ok(mux)
+      else Ok(Mux(live, done, out ++ h2_frame(4, 1, 0, ""), settings_limit(s, at, at + len, limit), taking)) end
+    5 -> Err("unexpected server push")
+    6 ->
+      if ended do Ok(mux) else Ok(Mux(live, done, out ++ h2_frame(6, 1, 0, String.slice_bytes(s, at, len)), limit, taking)) end
+    7 ->
+      let last = read_uint(s, at, 4, 0)
+      Ok(Mux(keep_up_to(live, last), done, out, limit, false))
+    _ -> Ok(mux)
+    end
+  end
+end
+
+-- Every whole frame in `s` from `at`; returns the bytes of an unfinished one.
+pfn on_bytes(mux, s, at) do
+  let left = String.byte_size(s) - at
+  if left < 9 do Ok((mux, String.slice_bytes(s, at, left))) else
+    let len = read_uint(s, at, 3, 0)
+    if len > 16384 do Err("frame too large")
+    else if left < 9 + len do Ok((mux, String.slice_bytes(s, at, left)))
+    else
+      let id = int_and(read_uint(s, at + 5, 4, 0), 2147483647)
+      match on_frame(mux, string_byte_at(s, at + 3), string_byte_at(s, at + 4), id, s, at + 9, len) do
+      Err(e)   -> Err(e)
+      Ok(mux2) -> on_bytes(mux2, s, at + 9 + len)
+      end
+    end end
+  end
+end
+
+pfn target_of(url) do
+  match Uri.parse(url) do
+  URI(sch, host, port, path, query, _) ->
+    (String.to_lowercase(sch), Option.unwrap_or(host, ""), Option.unwrap_or(port, 443), path_or_root(path, query))
+  end
+end
+
+-- Open waiting requests while the limit allows.
+pfn open_more(mux, waiting, next_id, authority) do
+  match (mux, waiting) do
+  (Mux(live, done, out, limit, true), Cons(item, rest)) ->
+    if List.length(live) >= limit do (mux, waiting, next_id) else
+      match item do
+      Item(_, method, url, _) ->
+        let (_, _, _, path) = target_of(url)
+        let req = h2_request(next_id, method, authority, path)
+        open_more(Mux(Cons(Live(next_id, item, 0, Nil), live), done, out ++ req, limit, true), rest, next_id + 2, authority)
+      end
+    end
+  _ -> (mux, waiting, next_id)
+  end
+end
+
+-- Run until everything has an answer or the connection stops being useful, and
+-- return what finished.
+pfn h2_loop(conn, mux, waiting, next_id, authority, buf) do
+  let (mux2, waiting2, next2) = open_more(mux, waiting, next_id, authority)
+  match mux2 do
+  Mux(live, done, out, limit, taking) ->
+    let sent = if out == "" do Ok(0) else Tls.write(conn, out) end
+    match (sent, live) do
+    (Err(_), _) -> done
+    (Ok(_), Nil) -> done
+    _ ->
+      match Tls.read_timeout(conn, 65536, 15000) do
+      Ok(Some(chunk)) ->
+        if chunk == "" do done else
+          match on_bytes(Mux(live, done, "", limit, taking), buf ++ chunk, 0) do
+          Err(_) -> done
+          Ok((mux3, rest)) -> h2_loop(conn, mux3, waiting2, next2, authority, rest)
+          end
+        end
+      _ -> done
+      end
+    end
+  end
+end
+
+-- The answers one HTTP/2 connection to host:port gave, or None if the server
+-- would not speak it.
+pfn h2_batch(host, port, items) do
+  match Authority.must(Tls.client_ctx(Tls.h2_client_config())) do
+  Err(_) -> None
+  Ok(ctx) ->
+    match Authority.must(Socket.connect(host, port)) do
+    Err(_) -> None
+    Ok(s) ->
+      match Tls.connect(s, ctx, host) do
+      Err(_) -> do
+        let _ = Socket.close(s)
+        None
+      end
+      Ok(conn) -> do
+        let answers = match Tls.negotiated_alpn(conn) do
+          Some("h2") -> Some(h2_loop(conn, Mux(Nil, Nil, h2_hello(), 50, true), items, 1, host_value(host, port, 443), ""))
+          _ -> None
+        end
+        Tls.close(conn)
+        answers
+      end
+      end
+    end
+  end
+end
+
 -- ── Multipart body ────────────────────────────────────────────────────────
 
 fn multipart(boundary, tarball, filename, checksum) do
@@ -444,6 +733,86 @@ pfn run_fetch() do
   end
 end
 
+-- Many requests at once: FORGE_LIST names a file with one request per line,
+-- `METHOD<TAB>URL<TAB>OUT` (OUT "-" drops the body), and FORGE_RESULT the file
+-- to write one line per answer to, `INDEX<TAB>STATUS`, where a request with no
+-- answer has none. 2xx bodies go to OUT. All URLs share the first one's host.
+-- Over https they share one HTTP/2 connection; any GET that leaves unanswered
+-- is asked again over HTTP/1.1. A POST is not: it may have been acted on.
+pfn parse_items(lines, i, acc) do
+  match lines do
+  Nil -> List.reverse(acc)
+  Cons(line, rest) ->
+    match String.split(line, "\t") do
+    Cons(method, Cons(url, Cons(out, Nil))) -> parse_items(rest, i + 1, Cons(Item(i, method, url, out), acc))
+    _ -> parse_items(rest, i + 1, acc)
+    end
+  end
+end
+
+pfn answers(d, item) do
+  match (d, item) do
+  (Done(Item(i, _, _, _), _, _), Item(j, _, _, _)) -> i == j
+  end
+end
+
+pfn ask_again(done, item) do
+  match item do
+  Item(_, method, _, _) -> method == "GET" && !List.any(done, fn d -> answers(d, item))
+  end
+end
+
+pfn one_by_one(items, acc) do
+  match items do
+  Nil -> acc
+  Cons(item, rest) ->
+    match item do
+    Item(_, method, url, _) ->
+      match request(method, url, Nil, "") do
+      Err(_)       -> one_by_one(rest, acc)
+      Ok((st, bd)) -> one_by_one(rest, Cons(Done(item, st, bd), acc))
+      end
+    end
+  end
+end
+
+pfn save(d) do
+  match d do
+  Done(Item(i, _, _, out), status, body) ->
+    let line = int_to_string(i) ++ "\t" ++ int_to_string(status) ++ "\n"
+    if out == "-" || status < 200 || status >= 300 do line else
+      match Authority.must(File.write(out, body)) do
+      Ok(_)  -> line
+      Err(_) -> ""
+      end
+    end
+  end
+end
+
+pfn run_fetch_many() do
+  let result = Authority.must(Env.get("FORGE_RESULT", ""))
+  match Authority.must(File.read(Authority.must(Env.get("FORGE_LIST", "")))) do
+  Err(_) -> do println("error: cannot read FORGE_LIST") Process.exit(1) end
+  Ok(text) ->
+    let items = parse_items(String.split(text, "\n"), 0, Nil)
+    let done = match items do
+      Nil -> Nil
+      Cons(Item(_, _, url, _), _) ->
+        let (scheme, host, port, _) = target_of(url)
+        let batch = if scheme == "https" do h2_batch(host, port, items) else None end
+        match batch do
+        None -> one_by_one(items, Nil)
+        Some(got) ->
+          one_by_one(List.filter(items, fn it -> ask_again(got, it)), got)
+        end
+      end
+    match Authority.must(File.write(result, String.join(List.map(done, save), ""))) do
+    Ok(_)  -> Process.exit(0)
+    Err(_) -> do println("error: cannot write FORGE_RESULT") Process.exit(2) end
+    end
+  end
+end
+
 -- One HTTP request for the OCaml side (`forge login`, `forge logout`), whose
 -- response it parses itself. stdin: line 1 = API key or "", line 2 = body.
 -- stdout (a pipe the caller reads, never a terminal): the status line, then
@@ -474,6 +843,9 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetConnect, IO.Process
   Authority.must(match Authority.must(Env.get("FORGE_ACTION", "publish")) do
   "retire" -> run_retire()
   "fetch"   -> run_fetch()
+  "fetch_many" -> run_fetch_many()
+  -- Proof that a kept binary still starts (its shared libraries are there).
+  "selfcheck"  -> Process.exit(0)
   "request" -> run_request()
   _        -> run_publish()
   end)
