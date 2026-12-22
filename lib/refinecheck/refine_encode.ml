@@ -2004,18 +2004,25 @@ let canonical_type_name (name : string) : string =
         | _ -> name)
      | None -> name)
 
+(* Exact nominal identities for colliding nullary stdlib variants.
+   Never resolve a bare reference, a suffix or an alias through this table. *)
+let nominal_sorts : (string, string) Hashtbl.t = Hashtbl.create 16
+
 let adt_sort_name ?arity (march_name : string) : string =
-  let bare = "M_" ^ canonical_type_name march_name in
-  let preferred () = match Hashtbl.find_opt adt_canonical bare with Some key -> key | None -> bare in
-  match arity, Hashtbl.find_opt adt_decl_paths bare with
-  (* Two or more declarants of the short name: the one of this arity, when
-     exactly one declares it (todo 2026-11-03-reflect-type-name-clash-with-
-     stdlib).  Otherwise the preferred declarant, as before. *)
-  | Some n, Some (_ :: _ :: _ as entries) -> (
-    match List.filter (fun (_, key) -> Hashtbl.find_opt adt_arity key = Some n) entries with
-    | [ (_, key) ] -> key
-    | _ -> preferred ())
-  | _ -> preferred ()
+  match Hashtbl.find_opt nominal_sorts march_name with
+  | Some key when arity = None || arity = Some 0 -> key
+  | _ ->
+    let bare = "M_" ^ canonical_type_name march_name in
+    let preferred () = match Hashtbl.find_opt adt_canonical bare with Some key -> key | None -> bare in
+    match arity, Hashtbl.find_opt adt_decl_paths bare with
+    (* Two or more declarants of the short name: the one of this arity, when
+       exactly one declares it (todo 2026-11-03-reflect-type-name-clash-with-
+       stdlib).  Otherwise the preferred declarant, as before. *)
+    | Some n, Some (_ :: _ :: _ as entries) -> (
+      match List.filter (fun (_, key) -> Hashtbl.find_opt adt_arity key = Some n) entries with
+      | [ (_, key) ] -> key
+      | _ -> preferred ())
+    | _ -> preferred ()
 
 (* Is the type a reference to [name] resolves to opaque?  Only when EVERY
    declaration of that bare name is ([adt_decl_paths]): the checker's bare
@@ -2205,15 +2212,16 @@ let finalize_ctor_names () : unit =
         (* Per declarant, at its own arity: a user `type Tree` beside the
            stdlib's `Tree(k, v)` is not conflated with it, so its
            constructors stay usable; two declarants of one arity are. *)
-        let ambiguous key =
+        let ambiguous path key =
           match Hashtbl.find_opt adt_arity key with
+          | Some 0 when Hashtbl.find_opt nominal_sorts (path ^ "." ^ short) = Some key -> false
           | Some n -> short_name_conflated ~arity:n short
           | None -> true
         in
-        List.iter (fun (_, key) -> if ambiguous key then Hashtbl.replace ambiguous_adts key ()) entries;
+        List.iter (fun (path, key) -> if ambiguous path key then Hashtbl.replace ambiguous_adts key ()) entries;
         (* The bare key too, unless it IS an unambiguous declarant's key: a
            stray unqualified reference must not pick a constructor list. *)
-        if not (List.exists (fun (_, key) -> key = bare && not (ambiguous key)) entries) then
+        if not (List.exists (fun (path, key) -> key = bare && not (ambiguous path key)) entries) then
           Hashtbl.replace ambiguous_adts bare ();
         (* And the declarant an arity-less lookup prefers when no declarant
            sits at the top level ([adt_canonical], the first one registered:
@@ -2270,6 +2278,8 @@ let finalize_ctor_names () : unit =
 
 let finalize_adt_canonical () : unit =
   Hashtbl.reset adt_canonical;
+  Hashtbl.reset nominal_sorts;
+  let identities = March_typecheck.Typecheck_nominal.stdlib_identities () in
   Hashtbl.iter
     (fun bare entries ->
       let distinct =
@@ -2316,7 +2326,15 @@ let finalize_adt_canonical () : unit =
           | Some (_, key) -> key
           | None -> snd (List.nth entries (List.length entries - 1))
         in
-        if preferred <> bare then Hashtbl.replace adt_canonical bare preferred)
+        (* With distinct nominal identities no declarant should become
+           the default for an unqualified, ambiguous occurrence. *)
+        let short = String.sub bare 2 (String.length bare - 2) in
+        if List.length entries = List.length distinct &&
+           List.for_all (fun (path, key) ->
+             path <> "" && List.assoc_opt (path ^ "." ^ short) identities = Some 0
+             && Hashtbl.find_opt adt_arity key = Some 0) entries then
+          List.iter (fun (path, key) -> Hashtbl.replace nominal_sorts (path ^ "." ^ short) key) entries
+        else if preferred <> bare then Hashtbl.replace adt_canonical bare preferred)
     adt_decl_paths;
   finalize_ctor_names ()
 
@@ -2482,31 +2500,34 @@ let caller_sort_at (sp : A.span) : Smt.sort option =
    preferred declarant would be a guess), a record is not a variant, and
    anything that is not a registered datatype is unknown. *)
 let rec adt_of_type_name ?arity (n : string) : string option =
-  match String.rindex_opt n '.' with
-  | None -> adt_of_short_type_name ?arity n
-  | Some i ->
-    (* A QUALIFIED name resolves EXACTLY or not at all (review round 4):
-       `Counter.Msg` is not whatever `Msg` some other module declares.  As
-       [canonical_type_name]: the one module path declaring the last segment
-       must be the qualifier (or end with it; or the qualifier, carrying an
-       enclosing module, ends with that path).  Else the actor alias
-       `<Actor>.Msg` (the typechecker's own spelling rule) names the
-       synthesised `<Actor>_Msg`.  Anything else is KNOWN but unresolved. *)
-    let q = String.sub n 0 i and t = String.sub n (i + 1) (String.length n - i - 1) in
-    let exact =
-      match Hashtbl.find_opt adt_decl_paths ("M_" ^ t) with
-      | Some entries -> (
-        match List.sort_uniq compare (List.map fst entries) with
-        | [ path ] ->
-          path <> "" && (path = q || String.ends_with ~suffix:("." ^ q) path || String.ends_with ~suffix:("." ^ path) q)
-        | _ -> false)
-      | None -> false
-    in
-    if exact then adt_of_short_type_name ?arity t
-    else (
-      match March_typecheck.Typecheck_env.actor_msg_alias_target n with
-      | Some target when Hashtbl.mem adt_decl_paths ("M_" ^ target) -> adt_of_type_name ?arity target
-      | _ -> Some ambiguous_adt_sentinel)
+  match Hashtbl.find_opt nominal_sorts n with
+  | Some key when arity = None || arity = Some 0 -> Some key
+  | _ ->
+    match String.rindex_opt n '.' with
+    | None -> adt_of_short_type_name ?arity n
+    | Some i ->
+      (* A QUALIFIED name resolves EXACTLY or not at all (review round 4):
+         `Counter.Msg` is not whatever `Msg` some other module declares.  As
+         [canonical_type_name]: the one module path declaring the last segment
+         must be the qualifier (or end with it; or the qualifier, carrying an
+         enclosing module, ends with that path).  Else the actor alias
+         `<Actor>.Msg` (the typechecker's own spelling rule) names the
+         synthesised `<Actor>_Msg`.  Anything else is KNOWN but unresolved. *)
+      let q = String.sub n 0 i and t = String.sub n (i + 1) (String.length n - i - 1) in
+      let exact =
+        match Hashtbl.find_opt adt_decl_paths ("M_" ^ t) with
+        | Some entries -> (
+          match List.sort_uniq compare (List.map fst entries) with
+          | [ path ] ->
+            path <> "" && (path = q || String.ends_with ~suffix:("." ^ q) path || String.ends_with ~suffix:("." ^ path) q)
+          | _ -> false)
+        | None -> false
+      in
+      if exact then adt_of_short_type_name ?arity t
+      else (
+        match March_typecheck.Typecheck_env.actor_msg_alias_target n with
+        | Some target when Hashtbl.mem adt_decl_paths ("M_" ^ target) -> adt_of_type_name ?arity target
+        | _ -> Some ambiguous_adt_sentinel)
 
 and adt_of_short_type_name ?arity (short : string) : string option =
   (* KNOWN but conflated: a sentinel that resolves no constructor, so the

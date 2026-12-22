@@ -1464,13 +1464,13 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn severity_roundtrip(l : LogLevel)
+  fn severity_roundtrip(l : Logger.Level)
     : {Unit | Logger.level_from_string(Logger.level_to_string(l)) == Some(l) &&
               Logger.level_to_int(l) == Logger.level_rank(l)} do () end
 
   @[lemma]
   @[symbolic]
-  fn severity_format(l : LogLevel, msg : String)
+  fn severity_format(l : Logger.Level, msg : String)
     : {Unit | Logger.format_entry(l, msg) == (("[" ++ Logger.level_to_string(l)) ++ "] ") ++ msg} do () end
 
   @[lemma]
@@ -4190,14 +4190,14 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn set_level_threshold(level : LogLevel, reply : Unit)
+  fn set_level_threshold(level : Logger.Level, reply : Unit)
     : {Unit | on_result(Logger.set_level(level),
                 logger_set_level(Logger.level_rank(level)), reply,
                 reply)} do () end
 
   @[lemma]
   @[symbolic]
-  fn set_module_level_threshold(module : String, level : LogLevel, reply : Unit)
+  fn set_module_level_threshold(module : String, level : Logger.Level, reply : Unit)
     : {Unit | on_result(Logger.set_module_level(module, level),
                 logger_set_module_level(module, Logger.level_rank(level)), reply,
                 reply)} do () end

@@ -847,7 +847,7 @@ let field_tests =
     Channel.make_msg_fields(j, r, t, e, data)
   end
   @[lemma]
-  fn inclusive(l : Logger.LogLevel) : {Unit | Logger.level_enabled(l, l)} do
+  fn inclusive(l : Logger.Level) : {Unit | Logger.level_enabled(l, l)} do
     Logger.level_enabled_order(l, l)
   end
   @[lemma]

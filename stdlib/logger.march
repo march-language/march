@@ -59,10 +59,7 @@
 
 mod Logger do
 
-  -- Give the variant a distinct name from the compression modules' Level
-  -- types. Existing annotations can continue to use Logger.Level.
-  type LogLevel = Debug | Info | Warn | Error
-  type Level = {LogLevel | true}
+  type Level = Debug | Info | Warn | Error
 
   -- ── Structured field values (v2) ───────────────────────────────────
   -- Rich value type so structured formatters (JSON, logfmt) preserve
@@ -146,7 +143,7 @@ mod Logger do
       march> Logger.level_to_int(Logger.Warn)
       2
   """
-  fn level_to_int(l) do
+  fn level_to_int(l : Logger.Level) : Int do
     match l do
     Debug -> 0
     Info  -> 1
@@ -164,7 +161,7 @@ mod Logger do
       march> Logger.level_to_string(Logger.Warn)
       "WARN"
   """
-  fn level_to_string(l) do
+  fn level_to_string(l : Logger.Level) : String do
     match l do
     Debug -> "DEBUG"
     Info  -> "INFO"
@@ -186,7 +183,7 @@ mod Logger do
       march> Logger.int_to_level(-1)
       Debug
   """
-  fn int_to_level(n) do
+  fn int_to_level(n : Int) : Logger.Level do
     if n <= 0 do Debug
     else if n == 1 do Info
     else if n == 2 do Warn
@@ -231,7 +228,7 @@ mod Logger do
       march> Logger.level_rank(Logger.Error)
       3
   """
-  fn level_rank(l) do
+  fn level_rank(l : Logger.Level) : Int do
     match l do
     Debug -> 0
     Info  -> 1
@@ -250,7 +247,7 @@ mod Logger do
       march> Logger.level_enabled(Logger.Debug, Logger.Info)
       false
   """
-  fn level_enabled(level, min_level) do
+  fn level_enabled(level : Logger.Level, min_level : Logger.Level) : Bool do
     level_rank(level) >= level_rank(min_level)
   end
 
@@ -462,7 +459,7 @@ mod Logger do
       "ERROR"
       march> Logger.clear_module_level("MyApp.NoisyWorker")
   """
-  fn set_module_level(module : String, l : LogLevel) : Unit do
+  fn set_module_level(module : String, l : Level) : Unit do
     logger_set_module_level(module, level_to_int(l))
   end
 
@@ -490,7 +487,7 @@ mod Logger do
       march> Logger.level_for("MyApp.Unconfigured")
       Info
   """
-  fn level_for(module : String) : LogLevel do
+  fn level_for(module : String) : Level do
     int_to_level(logger_module_level(module))
   end
 
@@ -498,7 +495,7 @@ mod Logger do
 
   -- A log entry built and passed to every registered appender.  Fields
   -- are in stack order — most recently pushed at the head.
-  type LogEntry = LogEntry(LogLevel, String, Int, String, List(LogField))
+  type LogEntry = LogEntry(Logger.Level, String, Int, String, List(LogField))
 
   -- Field accessors so users / appenders don't depend on positional layout.
   doc """
@@ -509,7 +506,7 @@ mod Logger do
       march> Logger.entry_level(Logger.LogEntry(Logger.Warn, "slow", 0, "", []))
       Warn
   """
-  fn entry_level(e)   do match e do LogEntry(l, _, _, _, _) -> l end end
+  fn entry_level(e : LogEntry) : Logger.Level do match e do LogEntry(l, _, _, _, _) -> l end end
   doc """
   The entry's message text.
 
@@ -567,7 +564,7 @@ mod Logger do
   -- (specs/todos/2026-09-28-compiled-tuple-destructure-leaks-moved-fields.md).
   type AppenderCall = AppenderCall(String, String, Int, String, List(LogField))
 
-  pfn level_of_dispatched(s : String) : LogLevel do
+  pfn level_of_dispatched(s : String) : Level do
     match level_from_string(s) do
       Some(l) -> l
       None -> Info
@@ -1065,7 +1062,7 @@ mod Logger do
 
   -- ── Module-aware logging (v2) ──────────────────────────────────────
 
-  pfn do_log_in(module : String, level : LogLevel, msg : String,
+  pfn do_log_in(module : String, level : Level, msg : String,
                 fields : List(LogField)) : Unit do
     -- Per-module level overrides take precedence over the global level.
     let effective = level_for(module)
@@ -1090,7 +1087,7 @@ mod Logger do
 
   `fields` are attached ahead of the context fields, for this entry only.
   """
-  fn log_in(module : String, level : LogLevel, msg : String,
+  fn log_in(module : String, level : Level, msg : String,
             fields : List(LogField)) : Unit do
     do_log_in(module, level, msg, fields)
   end
@@ -1256,7 +1253,7 @@ mod Logger do
 
   doc "The rank agrees with the numeric code, which decodes to the original level."
   @[lemma]
-  fn level_round_trip(l : LogLevel)
+  fn level_round_trip(l : Logger.Level)
     : {Unit | level_rank(l) == level_to_int(l) && int_to_level(level_to_int(l)) == l} do
     match l do
     Debug -> ()
@@ -1273,7 +1270,7 @@ mod Logger do
 
   doc "A message passes the threshold exactly when its code is at least the minimum code."
   @[lemma]
-  fn level_enabled_order(l : LogLevel, minimum : LogLevel)
+  fn level_enabled_order(l : Logger.Level, minimum : Logger.Level)
     : {Unit | level_enabled(l, minimum) == (level_to_int(l) >= level_to_int(minimum))} do
     level_round_trip(l)
     level_round_trip(minimum)
@@ -1281,7 +1278,7 @@ mod Logger do
 
   doc "An entry preserves the severity, message, timestamp, source and ordered list of fields."
   @[lemma]
-  fn log_entry_fields(l : LogLevel, msg : String, ts : Int, src : String, fields : List(LogField))
+  fn log_entry_fields(l : Logger.Level, msg : String, ts : Int, src : String, fields : List(LogField))
     : {Unit | entry_level(LogEntry(l, msg, ts, src, fields)) == l &&
               entry_message(LogEntry(l, msg, ts, src, fields)) == msg &&
               entry_ts_ms(LogEntry(l, msg, ts, src, fields)) == ts &&
@@ -1328,7 +1325,7 @@ mod Logger do
 
   @[lemma]
   @[symbolic]
-  fn log_severity(level : LogLevel, msg : String, reply : Unit)
+  fn log_severity(level : Logger.Level, msg : String, reply : Unit)
     : {Unit | on_result(log(level, msg),
                 do_log(level, msg, Nil), reply,
                 reply)} do () end
