@@ -1,0 +1,5 @@
+mod Stamp do
+  type StampT = NoStamp | Stamped(TicketT)
+
+  fn none() do NoStamp end
+end

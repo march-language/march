@@ -90,6 +90,105 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
     List.rev !out
   end
 
+(* ── E2 audit scratch switch: MARCH_TC_DEP_ORDER ────────────────────────────
+   specs/plans/audits/2026-12-21-typecheck-order-audit.md.  Off by default and
+   not meant to ship as a default.
+
+   MARCH_TC_DEP_ORDER=1  sibling modules are checked one strongly connected
+                         group at a time, groups in dependency order, over a
+                         COMPLETE reference graph (built at the end of
+                         [dependency_order_dmod_run]); at each group's
+                         boundary the exported schemes of its modules are
+                         closed ([Typecheck.close_dep_group]).
+   MARCH_TC_DEP_ORDER=2  as 1, and at the boundary every pass-1 placeholder a
+                         group member consumed is unified with one instance of
+                         the scheme its definition was given (the group is a
+                         monomorphic binding group, as in Hindley-Milner).
+   MARCH_TC_ORDER_TRACE=FILE  append one tab-separated line per event to FILE
+                         (prebinds, the order chosen, groups of more than one
+                         module, placeholders linked before their definition,
+                         schemes closed).  Works in every mode, the default
+                         included: it is how the audit counts today's
+                         behaviour. *)
+let dep_order_mode () =
+  match Sys.getenv_opt "MARCH_TC_DEP_ORDER" with
+  | Some "1" -> 1 | Some "2" -> 2 | _ -> 0
+
+let order_trace_file () =
+  match Sys.getenv_opt "MARCH_TC_ORDER_TRACE" with
+  | Some "" | None -> None
+  | Some f -> Some f
+
+let order_audit_on () = dep_order_mode () <> 0 || order_trace_file () <> None
+
+(* The unit being checked (the entry module's name), so trace lines of the
+   stdlib's own check and of the user program can be told apart. *)
+let order_trace_unit = ref ""
+
+let order_trace (fields : string list) =
+  match order_trace_file () with
+  | None -> ()
+  | Some f ->
+    (try
+       let oc = open_out_gen [ Open_append; Open_creat; Open_wronly ] 0o644 f in
+       output_string oc (String.concat "\t" (!order_trace_unit :: fields));
+       output_char oc '\n';
+       close_out oc
+     with Sys_error _ -> ())
+
+(* A pass-1 placeholder: the single [Mono (TVar _)] an unannotated public fn
+   is pre-bound to under its qualified name. *)
+type order_placeholder = {
+  ph_qname : string;
+  ph_owner : string;            (* the module prefix it was pre-bound under *)
+  ph_var   : ty;
+  ph_span  : Ast.span;
+  mutable ph_fixed_by : string option;
+}
+
+let order_placeholders : order_placeholder list ref = ref []
+let order_active : order_placeholder list ref = ref []
+(* Every pre-bound public fn's qualified name, annotated ones included; only
+   filled while tracing. *)
+let order_prebound : string list ref = ref []
+
+let reset_order_audit ~unit_name =
+  order_trace_unit := unit_name;
+  order_placeholders := [];
+  order_active := [];
+  order_prebound := []
+
+let register_order_placeholder ~qname ~owner ~span (tv : ty) =
+  if order_audit_on () then begin
+    let p = { ph_qname = qname; ph_owner = owner; ph_var = tv; ph_span = span;
+              ph_fixed_by = None } in
+    order_placeholders := p :: !order_placeholders;
+    order_active := p :: !order_active;
+    if order_trace_file () <> None then order_prebound := qname :: !order_prebound;
+    order_trace [ "prebind"; qname; owner; "placeholder" ]
+  end
+
+(* Called after each declaration is checked: every placeholder that became
+   [Link]ed since the previous call was fixed by a use site in the declaration
+   just checked ([by]).  A use that only links ANOTHER variable to the
+   placeholder (passing `M.f` around without calling it) leaves it [Unbound]
+   and is not seen. *)
+let scan_order_placeholders ~by =
+  if !order_active <> [] then
+    order_active := List.filter (fun p ->
+        match p.ph_var with
+        | TVar { contents = Link _ } ->
+          p.ph_fixed_by <- Some by;
+          order_trace [ "fixed"; p.ph_qname; p.ph_owner; by ];
+          false
+        | _ -> true) !order_active
+
+(* The groups the last [reorder_decls] call chose, read by
+   [Typecheck.check_decls_with_callarity] straight after the call:
+   (module name, group id, is the group's last module in checking order,
+   the group's members). *)
+let last_dep_groups : (string * int * bool * string list) list ref = ref []
+
 (* Collect the set of module-name prefixes referenced (qualified) anywhere in a
    list of declarations: qualified function/value uses ("Mod.f"), qualified
    constructors ("Mod.Ctor") and qualified type names ("Mod.T").  Used to order
@@ -98,9 +197,12 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
    With [~within] (the sibling-module names), each reference records only the
    LONGEST of its prefixes that is in [within] — the module that owns the name —
    rather than every prefix.  Without it, every dotted prefix is returned. *)
-let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
+let module_refs_in_decls ?within ?(deep = false) (decls : Ast.decl list) : StringSet.t =
   let acc = ref StringSet.empty in
-  let add (s : string) =
+  (* [deep] (the audit's complete graph only): `alias Long.Mod, as: M` makes
+     `M.f` a reference to `Long.Mod.f`. *)
+  let aliases = ref [] in
+  let add0 (s : string) =
     (* Consider EVERY dotted prefix, not just the first segment: a sibling
        module can itself have a dotted name (`mod Depot.Schema`), so a
        reference "Depot.Schema.define" depends on "Depot.Schema", not only
@@ -131,6 +233,14 @@ let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
     match go 0 None with
     | Some p -> acc := StringSet.add p !acc
     | None -> ()
+  in
+  let add (s : string) =
+    add0 s;
+    List.iter (fun (short, full) ->
+        let n = String.length short in
+        if String.length s > n && String.sub s 0 n = short && s.[n] = '.' then
+          add0 (full ^ String.sub s n (String.length s - n)))
+      !aliases
   in
   let rec ty (t : Ast.ty) =
     match t with
@@ -187,14 +297,27 @@ let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
     | Ast.FPDefault (p, _) -> oty p.Ast.param_ty
     | Ast.FPPat _ -> ()
   in
-  let decl (d : Ast.decl) =
+  let fn_def (def : Ast.fn_def) =
+    oty def.Ast.fn_ret_ty;
+    List.iter (fun (c : Ast.fn_clause) ->
+        List.iter fn_param c.Ast.fc_params;
+        (match c.Ast.fc_guard with Some g -> ex g | None -> ());
+        ex c.Ast.fc_body) def.Ast.fn_clauses
+  in
+  let rec collect_aliases ds =
+    List.iter (function
+        | Ast.DAlias (a, _) ->
+          aliases :=
+            (a.Ast.alias_name.Ast.txt,
+             String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) a.Ast.alias_path))
+            :: !aliases
+        | Ast.DMod (_, _, inner, _) -> collect_aliases inner
+        | _ -> ()) ds
+  in
+  if deep then collect_aliases decls;
+  let rec decl (d : Ast.decl) =
     match d with
-    | Ast.DFn (def, _) ->
-      oty def.Ast.fn_ret_ty;
-      List.iter (fun (c : Ast.fn_clause) ->
-          List.iter fn_param c.Ast.fc_params;
-          (match c.Ast.fc_guard with Some g -> ex g | None -> ());
-          ex c.Ast.fc_body) def.Ast.fn_clauses
+    | Ast.DFn (def, _) -> fn_def def
     | Ast.DLet (_, b, _) -> ex b.Ast.bind_expr
     | Ast.DType (_, _, _, td, _)
     | Ast.DAlwaysLinearType (_, _, _, _, td, _) ->
@@ -203,6 +326,26 @@ let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
        | Ast.TDRecord flds -> List.iter (fun (f : Ast.field) -> ty f.Ast.fld_ty) flds
        | Ast.TDVariant vs ->
          List.iter (fun (v : Ast.variant) -> List.iter ty v.Ast.var_args) vs)
+    (* The forms below hold code too, and today's ordering never reads them
+       (a finding of the audit); only the complete graph does. *)
+    | Ast.DActor (_, _, a, _) when deep ->
+      ex a.Ast.actor_init;
+      List.iter (fun (h : Ast.actor_handler) -> ex h.Ast.ah_body)
+        (Ast.actor_body_handlers a)
+    | Ast.DImpl (idef, _) when deep ->
+      List.iter (fun (_, fd) -> fn_def fd) idef.Ast.impl_methods
+    | Ast.DInterface (idef, _) when deep ->
+      List.iter (fun (m : Ast.method_decl) ->
+          match m.Ast.md_default with Some e -> ex e | None -> ())
+        idef.Ast.iface_methods
+    | Ast.DApp (a, _) when deep ->
+      ex a.Ast.app_body;
+      Option.iter ex a.Ast.app_on_start;
+      Option.iter ex a.Ast.app_on_stop
+    | Ast.DTest (t, _) when deep -> ex t.Ast.test_body
+    | Ast.DDescribe (_, inner, _) when deep -> List.iter decl inner
+    | (Ast.DSetup (e, _) | Ast.DSetupAll (e, _)) when deep -> ex e
+    | Ast.DMod (_, _, inner, _) when deep -> List.iter decl inner
     | _ -> ()
   in
   List.iter decl decls;
@@ -555,7 +698,121 @@ let dependency_order_dmod_run (run : Ast.decl list) : Ast.decl list =
         (List.length final)
         (String.concat ","
            (List.filter_map (function Ast.DMod (n, _, _, _) -> Some n.Ast.txt | _ -> None) final));
-    final
+    if not (order_audit_on ()) then final
+    else begin
+      (* The complete graph: today's edges, EVERY import edge (cyclic ones
+         included), and the qualified references of every declaration form
+         and of nested modules, with aliases expanded. *)
+      let full : (string, StringSet.t) Hashtbl.t = Hashtbl.create 16 in
+      List.iter (fun (modname, (decls, _)) ->
+          let deep = module_refs_in_decls ~within:name_set ~deep:true decls in
+          let imports_deep =
+            let rec go acc ds = List.fold_left (fun acc d -> match d with
+                | Ast.DUse (ud, _) ->
+                  let segs = List.map (fun (n : Ast.name) -> n.Ast.txt) ud.Ast.use_path in
+                  (* the longest prefix of the path that is a sibling *)
+                  let rec longest best pre = function
+                    | [] -> best
+                    | x :: rest ->
+                      let p = if pre = "" then x else pre ^ "." ^ x in
+                      longest (if StringSet.mem p name_set then Some p else best) p rest
+                  in
+                  (match longest None "" segs with
+                   | Some t -> StringSet.add t acc | None -> acc)
+                | Ast.DMod (_, _, inner, _) -> go acc inner
+                | _ -> acc) acc ds in
+            go StringSet.empty decls in
+          Hashtbl.replace full modname
+            (StringSet.remove modname
+               (StringSet.inter name_set
+                  (StringSet.union (StringSet.union deep imports_deep)
+                     (StringSet.union (succ base_deps modname) (succ import_deps modname))))))
+        info;
+      let final_names =
+        List.filter_map (function Ast.DMod (n, _, _, _) -> Some n.Ast.txt | _ -> None) final in
+      let fpos : (string, int) Hashtbl.t = Hashtbl.create 16 in
+      List.iteri (fun i n -> Hashtbl.replace fpos n i) final_names;
+      (* Tarjan *)
+      let index = Hashtbl.create 16 and low = Hashtbl.create 16 in
+      let on_stack = Hashtbl.create 16 and stack = ref [] and next = ref 0 in
+      let comp_of : (string, int) Hashtbl.t = Hashtbl.create 16 in
+      let comps = ref [] and ncomp = ref 0 in
+      let rec strong v =
+        Hashtbl.replace index v !next; Hashtbl.replace low v !next; incr next;
+        stack := v :: !stack; Hashtbl.replace on_stack v ();
+        StringSet.iter (fun w ->
+            if not (Hashtbl.mem index w) then begin
+              strong w;
+              Hashtbl.replace low v (min (Hashtbl.find low v) (Hashtbl.find low w))
+            end else if Hashtbl.mem on_stack w then
+              Hashtbl.replace low v (min (Hashtbl.find low v) (Hashtbl.find index w)))
+          (succ full v);
+        if Hashtbl.find low v = Hashtbl.find index v then begin
+          let id = !ncomp in incr ncomp;
+          let rec pop acc = match !stack with
+            | w :: rest ->
+              stack := rest; Hashtbl.remove on_stack w; Hashtbl.replace comp_of w id;
+              if w = v then w :: acc else pop (w :: acc)
+            | [] -> acc in
+          let members =
+            List.sort (fun a b -> compare (Hashtbl.find fpos a) (Hashtbl.find fpos b)) (pop []) in
+          comps := (id, members) :: !comps
+        end
+      in
+      List.iter (fun n -> if not (Hashtbl.mem index n) then strong n) final_names;
+      let comps = !comps in
+      (* Kahn over the condensation; among ready groups, the one whose first
+         module comes earliest in today's order, so the new order stays as
+         close to today's as the graph allows. *)
+      let comp_deps id members =
+        List.fold_left (fun acc m ->
+            StringSet.fold (fun d acc ->
+                let c = Hashtbl.find comp_of d in
+                if c <> id && not (List.mem c acc) then c :: acc else acc)
+              (succ full m) acc) [] members in
+      let indeg = Hashtbl.create 16 and users = Hashtbl.create 16 in
+      List.iter (fun (id, members) ->
+          let ds = comp_deps id members in
+          Hashtbl.replace indeg id (List.length ds);
+          List.iter (fun d ->
+              Hashtbl.replace users d (id :: Option.value ~default:[] (Hashtbl.find_opt users d)))
+            ds) comps;
+      let key (_, members) = Hashtbl.find fpos (List.hd members) in
+      let ready = ref (List.filter (fun (id, _) -> Hashtbl.find indeg id = 0) comps) in
+      let ordered = ref [] in
+      while !ready <> [] do
+        let sorted = List.sort (fun a b -> compare (key a) (key b)) !ready in
+        let ((id, _) as c) = List.hd sorted in
+        ready := List.tl sorted;
+        ordered := c :: !ordered;
+        List.iter (fun u ->
+            let d = Hashtbl.find indeg u - 1 in
+            Hashtbl.replace indeg u d;
+            if d = 0 then ready := List.find (fun (i, _) -> i = u) comps :: !ready)
+          (Option.value ~default:[] (Hashtbl.find_opt users id))
+      done;
+      let ordered = List.rev !ordered in
+      let dep_names = List.concat_map snd ordered in
+      List.iter (fun (id, members) ->
+          if List.length members > 1 then
+            order_trace [ "group"; string_of_int id; String.concat "," members ])
+        ordered;
+      if final_names <> dep_names then begin
+        order_trace [ "order-today"; String.concat "," final_names ];
+        order_trace [ "order-dep"; String.concat "," dep_names ]
+      end;
+      if dep_order_mode () = 0 then final
+      else begin
+        let base = List.length !last_dep_groups in
+        List.iter (fun (id, members) ->
+            let last = List.nth members (List.length members - 1) in
+            List.iter (fun m ->
+                last_dep_groups := (m, base + id, m = last, members) :: !last_dep_groups)
+              members)
+          ordered;
+        List.map (fun n -> snd (Hashtbl.find by_name n)) dep_names
+      end
+    end
   end
 
 (* Reorder both function runs (by call dependency) and module runs (by module
@@ -605,4 +862,5 @@ let reorder_decls (decls : Ast.decl list) : Ast.decl list =
       dependency_order_dmod_run run @ go rest
     | d :: rest -> d :: go rest
   in
+  last_dep_groups := [];
   go decls

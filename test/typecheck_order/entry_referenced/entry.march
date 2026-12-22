@@ -1,0 +1,8 @@
+mod Entry do
+  fn helper(x) do x + 1 end
+
+  fn main() do
+    let _ = Lib.bad()
+    ()
+  end
+end
