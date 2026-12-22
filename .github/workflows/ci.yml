@@ -1107,6 +1107,19 @@ jobs:
           bash test/test_ws_frame_limits.sh
           WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
+      # HTTP Arena's json, echo-ws and async checks against
+      # examples/http_arena.march, in all four server modes: arrays reversed
+      # and rotated with every value kept, 1 MiB and 32-level bodies, a 4xx
+      # for malformed JSON and for a GET /ws without a handshake, the
+      # WebSocket echo and Close(1000), and /delay never answering early,
+      # with 1000 delays parked at once.
+      - name: HTTP Arena endpoints (test/test_http_arena.sh)
+        timeout-minutes: 10
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          bash test/test_http_arena.sh
+
       # ChannelSocket.plug_for on a compiled server: no client frame (a
       # heartbeat, a join, an event or a disconnect after a join) takes the
       # server down, and each gets its reply. Fixed port 9898.

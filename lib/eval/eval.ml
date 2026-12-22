@@ -320,7 +320,9 @@ let entry_shadow_identity (short : string) (file : string) : string option =
     a textbook "double collision" by this table's naive definition — but
     this is a DELIBERATE structural-interop pattern (file.march's own
     comment: redeclaring the shape "avoids dependency" on seq.march), and
-    `File.with_lines`'s callback constructs a `File.Seq` value that the
+    (History: file.march no longer declares its own Seq, it builds a
+    `Seq.Seq`; the ptype rule below still covers the same pattern in user
+    code.) `File.with_lines`'s callback constructed a `File.Seq` value that the
     CALLER then feeds through `Seq.map`/`Seq.to_list` (a DIFFERENT
     module's functions) on purpose — qualifying either side's tag broke
     this cross-module hand-off (`Seq.map`'s own `Seq(...)` pattern no

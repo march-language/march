@@ -4493,7 +4493,33 @@ let test_stdlib_has_no_type_errors () =
                      (str "code") (str "message"))
         else None) in
   if errors <> [] then
-    Alcotest.failf "the stdlib does not typecheck:\n%s" (String.concat "\n" errors)
+    Alcotest.failf "the stdlib does not typecheck:\n%s" (String.concat "\n" errors);
+  (* The check above sees only the entry's own module.  The stdlib env every
+     compile is seeded from is built by checking the whole stdlib as the
+     stdlib (bin/main.ml [get_stdlib_tc_env]), whose errors no program sees;
+     MARCH_DEBUG_STDLIB_ERRORS=1 prints them.  A private HOME makes it a cold
+     build of that env.  This is what caught stdlib code relying on two
+     same-short-name stdlib types being one type
+     (specs/progress/2026-12-20-same-short-name-types-unified.md). *)
+  let home = Filename.temp_file "stdlib_home" "" in
+  Sys.remove home; Unix.mkdir home 0o755;
+  let prog = Filename.concat home "p.march" in
+  let oc = open_out prog in
+  output_string oc "mod P do\n  fn main() do () end\nend\n";
+  close_out oc;
+  let err = Filename.concat home "err.txt" in
+  let _rc =
+    Sys.command
+      (Printf.sprintf "HOME=%s MARCH_DEBUG_STDLIB_ERRORS=1 %s --check %s > /dev/null 2> %s </dev/null"
+         (Filename.quote home) (Filename.quote exe) (Filename.quote prog) (Filename.quote err)) in
+  let text = In_channel.with_open_bin err In_channel.input_all in
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote home)));
+  let stdlib_errors =
+    String.split_on_char '\n' text
+    |> List.filter (fun l -> String.length l > 10 && String.sub l 0 10 = "STDLIBERR ") in
+  if stdlib_errors <> [] then
+    Alcotest.failf "the stdlib, checked as the stdlib, has errors:\n%s"
+      (String.concat "\n" stdlib_errors)
 
 let test_handle_use_charges_nothing () =
   if not (Sys.file_exists compiler_exe_for_cap_dedup) then

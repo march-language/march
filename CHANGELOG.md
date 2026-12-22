@@ -34,6 +34,12 @@ git log is authoritative for exact commits.
   brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
   `HttpServer.delete_resp_header` rewrite a response another plug sent.
 
+- **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
+  reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
+  plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
+  server modes (CI). `Json.parse` passes JSONTestSuite as Arena uses it: all 188 must-reject
+  documents refused, every in-contract one round-tripped.
+
 - **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
   endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
   creation, whether its binding is still visible, and whether it is an offer the topology
@@ -117,6 +123,12 @@ git log is authoritative for exact commits.
   constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
   stdlib type now keeps its tags; only the user's type is renumbered. A user type named
   `CsvRow` can still crash a compiled `Csv` reader (open).
+
+- **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
+  connection without an answer when a handler called `WebSocket.upgrade` on a request with no
+  `Sec-WebSocket-Key`; it now answers `400 Bad Request`, as the interpreter already did.
+- **`sleep_ms(n)` waits at least `n` ms.** It read the clock in whole milliseconds, so a
+  sleep could end up to 1 ms early; it now ends up to 1 ms late instead.
 
 - **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
   `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
@@ -374,6 +386,22 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
+  and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
+  short name, so one could be passed where the other was expected. Now that is a type error
+  naming both modules. A bare `Error`, `Event`, `HEntry`, `Level`, `T` or `Value` that no
+  enclosing declaration or `use` import pins down is the new `ambiguous_type` error; write
+  the qualified name (`Logger.Level`). Two stdlib types that relied on the old behaviour
+  moved:
+  - `HttpClient.TransportError` is removed; use `HttpTransport.TransportError`. The qualified
+    constructors `HttpClient.ConnectionRefused`, `ConnTimeout`, `SendError`, `RecvError`,
+    `ConnParseError`, `Closed`, `SchemeNotSupported` and `Refused` become `HttpTransport.*`;
+    bare constructor names still work.
+  - `File.Seq` (type and constructor) is removed; `File.with_lines`/`with_chunks` callbacks
+    get a `Seq.Seq`.
+  - A named `Vault` whose element type mentions one of these types records the qualified
+    name in its type stamp (`Config.Value`, was `Value`), so two such vaults no longer
+    match by accident.
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every

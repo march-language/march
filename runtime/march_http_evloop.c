@@ -1229,9 +1229,12 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
             void *ws_closure = *(void **)((char *)upgrade_val + 16);
             march_string *ws_key = (march_string *)find_ws_key_header(*(void **)(rc_p + 56));
             if (!ws_key || ws_key->len <= 0 || ws_key->len > 256) {
+                /* Not a WebSocket handshake (a plain GET to the socket's
+                 * route): no 101 is possible, so 400, like any request the
+                 * server cannot serve, and close (RFC 6455 4.2.1). */
                 march_http_release_conns(done_conns, &done_n);
                 march_http_release_conn(result_conn);
-                close_conn(evfd, c);
+                reject_bad_request(evfd, c, MARCH_HTTP_PARSE_BAD);
                 return RB_STOP;
             }
             c->ws_key = malloc((size_t)ws_key->len);

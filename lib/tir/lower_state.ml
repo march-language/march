@@ -504,7 +504,8 @@ let empty_env : env = {
    candidate is ever the subject of an [impl]. That broke a real, deliberate
    stdlib structural-interop pattern: [stdlib/seq.march] and [stdlib/file.march]
    EACH independently declare [ptype Seq(a) = Seq(a)] — same short name, same
-   sole ctor — on purpose. [File.with_lines]'s callback constructs a [File.Seq]
+   sole ctor — on purpose (history: file.march now builds [Seq.Seq] instead; the
+   rule still covers the pattern in user code). [File.with_lines]'s callback constructed a [File.Seq]
    value the CALLER then feeds through [Seq.map]/[Seq.to_list] (a DIFFERENT
    module's functions), relying on STRUCTURAL shape, not nominal identity.
    Tasks 3/4's lexical qualification split the hand-off: construction qualified
