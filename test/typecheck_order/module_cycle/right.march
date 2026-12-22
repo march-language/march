@@ -1,0 +1,7 @@
+-- `Right` is checked first.  `Left.inc` is still its pass-1 placeholder, so
+-- the String argument is accepted, and `wrong` is generalised to `forall a. a`.
+mod Right do
+  fn len(s) do string_length(s) end
+
+  fn wrong() do Left.inc("not an int") end
+end

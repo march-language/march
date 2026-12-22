@@ -1,0 +1,14 @@
+-- Root cause 1 (hard cycle sent to the end of the order).
+-- `Ticket` and `Stamp` name each other's types bare, so each has a hard
+-- dependency on the other.
+mod Ticket do
+  type TicketT = TicketT(Int, StampT)
+
+  fn number(t) do
+    match t do
+      TicketT(n, _) -> n
+    end
+  end
+
+  fn blank() do TicketT(0, NoStamp) end
+end
