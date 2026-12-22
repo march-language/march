@@ -255,12 +255,6 @@ git log is authoritative for exact commits.
   fails with "dates and times are not supported". Documents with thousands of tables parse much
   faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
 
-- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
-  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
-  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
-  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
-  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
-
 - **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
   `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
   interpreter.
@@ -628,10 +622,6 @@ git log is authoritative for exact commits.
   resolution ran once per listed file and redid its file reads, lookups and reachability work
   for each one; the calls of one check now share that work. On a 117-file project the
   resolver's share fell from about 11 s to 2 s. Output and exit codes are unchanged.
-
-- **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
-  instead of by walking a list, and a response header by name instead of by comparing the
-  whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
 
 - **The typechecker no longer re-solves every function's capabilities once per module.**
   The capability check for a module's imports used to compute the transitive capability
