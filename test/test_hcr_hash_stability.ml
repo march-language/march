@@ -152,6 +152,74 @@ let test_added_function_moves_no_hash () =
       Alcotest.(check (list string)) "an edited function's line changes, and no other"
         [ "boom" ] (List.sort String.compare changed))
 
+(* C3a: a hot-reload build prunes before Perceus
+   (lib/tir/contract_pipeline.ml, the early DCE), rooted at the entry points
+   AND every hot-reload slot.  A deploy compares a node with its --compile-so
+   patch function by function, so the kept set must be the same in both, and
+   a slot nothing calls must survive in both with what only it reaches: its
+   lifted lambda and the stdlib code it calls. *)
+let slot_only = {|mod SlotKeep do
+  needs IO.Console
+
+  fn only_slot(xs : List(Int)) : List(Int) do
+    List.sort_by(xs, fn (a, b) -> a > b)
+  end
+
+  fn used(n : Int) : Int do
+    n + 1
+  end
+
+  fn main() needs IO.Console do
+    println(int_to_string(used(41)))
+  end
+end
+|}
+
+(* The names of an .ll's manifest lines, of a build of [source] with [flags]. *)
+let manifest_names ~compiler ~dir ~flags (name : string) (source : string) : string list =
+  let sub = Filename.concat dir name in
+  Sys.mkdir sub 0o755;
+  Out_channel.with_open_bin (Filename.concat sub "p.march") (fun oc -> output_string oc source);
+  let cmd = Printf.sprintf
+      "cd %s && HOME=%s %s --emit-llvm --hot-reload SlotKeep %s p.march > out.log 2>&1"
+      (Filename.quote sub) (Filename.quote dir) (Filename.quote compiler) flags in
+  let rc = Sys.command cmd in
+  let read f = In_channel.with_open_bin (Filename.concat sub f) In_channel.input_all in
+  if rc <> 0 then Alcotest.failf "%s: compile failed (%d):\n%s" name rc (read "out.log");
+  String.split_on_char '\n' (manifest_of_ll (read "p.ll"))
+  |> List.filter_map (fun line ->
+      if line = "" || line.[0] = '#' then None
+      else match String.index_opt line ' ' with
+        | Some i -> Some (String.sub line 0 i)
+        | None -> Some line)
+  |> List.sort_uniq String.compare
+
+let test_slot_only_code_kept_in_node_and_patch () =
+  let compiler = Filename.concat (Filename.dirname Sys.executable_name) "../bin/main.exe" in
+  let dir = Filename.temp_dir "hcr_prune" "" in
+  Fun.protect ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote dir)))
+    (fun () ->
+      let node = manifest_names ~compiler ~dir ~flags:"" "node" slot_only in
+      let patch = manifest_names ~compiler ~dir ~flags:"--compile-so" "patch" slot_only in
+      let has names p = List.exists p names in
+      List.iter (fun (what, names) ->
+          List.iter (fun (desc, p) ->
+              if not (has names p) then
+                Alcotest.failf "the %s manifest has no line for %s" what desc)
+            [ "only_slot (a slot nothing calls)", String.equal "only_slot";
+              "its lambda", String.starts_with ~prefix:"$lam0_only_slot$apply";
+              "List.sort_by, reached only through it",
+              String.starts_with ~prefix:"List.sort_by$";
+              "used", String.equal "used" ])
+        [ "node", node; "patch", patch ];
+      Alcotest.(check (list string)) "node and patch keep the same functions" node patch;
+      (* The prune ran: a stdlib module nothing reaches has no line.  Before
+         C3a every function of the prepended stdlib had one. *)
+      Alcotest.(check bool) "unreached stdlib code is pruned" false
+        (has node (String.starts_with ~prefix:"Csv.")))
+
 let tests =
   [ Alcotest.test_case "adding a function moves no other function's hot-reload hashes"
-      `Slow test_added_function_moves_no_hash ]
+      `Slow test_added_function_moves_no_hash;
+    Alcotest.test_case "hot-reload prune keeps slot-only code in node and patch"
+      `Slow test_slot_only_code_kept_in_node_and_patch ]

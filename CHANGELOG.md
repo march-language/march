@@ -528,6 +528,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
+  that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
+  reach before reference counting, as other builds already did, instead of carrying the whole
+  standard library through it. On `examples/topology_app` the compile is about 15% faster
+  (the middle-end about 30%). The `.hcr_manifest` lists only the functions that are kept,
+  and a node and its `--compile-so` patch keep the same ones. `--disable-pass dce-early`
+  turns it off.
 - **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
   own modules. Building or matching a value with one is the new error `private_constructor`, which
   names the public functions to use; it also replaces "I don't know a constructor called ..." for
