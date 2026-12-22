@@ -184,7 +184,12 @@ Authority.must(HttpServer.new(443)
   stream is open (PING does not count), `header_timeout` for the preface and an
   unfinished header block, and `progress_timeout` for each request body (the
   stream is reset) and for output that stops moving (the connection is
-  closed).
+  closed). Floods end the connection with `GOAWAY(ENHANCE_YOUR_CALM)`: per 30
+  seconds, 1,000 stream resets by either side, 1,000 `PRIORITY`, 1,000 empty
+  frames, 1,000 tiny `WINDOW_UPDATE`s or 100 `SETTINGS`; or 1,000 replies
+  waiting unread. Over TLS 1.2, `h2` is agreed only with an ephemeral key
+  exchange and an AEAD cipher. A request without exactly one plain host is
+  answered 400, as on HTTP/1.1.
 - **`protocols(server, ps)` / `http2(server)`**: what the server's own port
   speaks, default `[Http1]`. `http2` is `[Http2, Http1]`: over TLS a browser
   gets HTTP/2 by ALPN and an HTTP/1.1-only client (a WebSocket upgrade) still
@@ -602,7 +607,7 @@ Performance benchmarks under `bench/`:
 
 ## Known Limitations
 
-1. **No HTTP/2**: No multiplexing
+1. **HTTP/2 is server-only**: the client speaks HTTP/1.1, and the server offers HTTP/2 only when asked (`HttpServer.http2`), on the event-loop server
 2. **WebSocket Frame Size**: Limited to 16MB per frame
 3. **No Trailers**: HTTP/1.1 trailers not supported
 4. **No Proxy Support**: No CONNECT method or proxy-related handling
@@ -610,7 +615,7 @@ Performance benchmarks under `bench/`:
 
 ## Future Enhancements
 
-- HTTP/2 multiplexing
+- HTTP/2 in the client
 - WebSocket compression (HTTP compression via `march_compress.c` already exists)
 - Request body streaming in server
 
