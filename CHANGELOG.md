@@ -100,6 +100,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its

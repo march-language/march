@@ -133,7 +133,9 @@ let atom_cell_desc ctx (payload : Tir.atom list) : (int * bool list) option =
     let tys = List.map atom_payload_ty payload in
     let described ty =
       match ty with
-      | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
+      (* Unit is stored as a tagged 0, which only its token tells from Int 0. *)
+      | Tir.TUnit | Tir.TTuple [] | Tir.TCon ("Unit", []) -> true
+      | Tir.TCon (("Int" | "Float" | "Bool" | "String" | "Atom"), []) -> false
       | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
         let tok = Llvm_ctor_desc.erased_token ctx ty in
         String.length tok > 0 && tok.[0] = 'A'
@@ -162,8 +164,8 @@ let emit_atom_cell ~emit_atom ctx ~(stack : bool) (args : Tir.atom list)
         "LLVM emit: a payload atom carries %d values; at most 255 are supported" n);
     let desc = atom_cell_desc ctx payload in
     (* A described cell has one more slot, after the payload: its descriptor
-       row's table index.  The destructor and [march_atom_eq] stop at the
-       payload count, so they never read it. *)
+       row's table index, for the runtime's render and [march_atom_eq].  The
+       destructor stops at the payload count, so it never reads it. *)
     let slots = if desc = None then n + 2 else n + 3 in
     let ptr =
       if stack then begin
