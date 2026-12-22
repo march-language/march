@@ -163,24 +163,28 @@ classify() {
       # The HTTP/2 codec and engine: their C unit tests, then everything any
       # runtime file selects (the runtime/* rule below, repeated): the server
       # links them, and the stdlib suite holds its HTTP/2 end-to-end test.
-      add DUNE @test/runtest-h2-codec @test/runtest-h2-conn
+      add DUNE @test/runtest-h2-codec @test/runtest-h2-conn @test/runtest-h2-fuzz
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
-      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
-      reason "$f" "@test/runtest-h2-codec, @test/runtest-h2-conn, h2spec, runtime suites" ;;
+      reason "$f" "@test/runtest-h2-codec, -conn and -fuzz, h2spec, h2 floods, runtime suites" ;;
     runtime/march_http*|runtime/march_tls*)
       # The HTTP server and TLS: h2spec (CI's h2spec job runs on these too),
       # then everything any runtime file selects (the runtime/* rule below).
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
-      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
-      reason "$f" "h2spec, runtime suites" ;;
+      reason "$f" "h2spec, h2 floods, runtime suites" ;;
     test/test_h2_codec.c|test/hpack_rfc7541_vectors.h|scripts/gen-hpack-tables.py)
       add DUNE @test/runtest-h2-codec; reason "$f" "@test/runtest-h2-codec" ;;
     test/test_h2_conn.c)
       add DUNE @test/runtest-h2-conn; reason "$f" "@test/runtest-h2-conn" ;;
     scripts/h2spec.sh|test/h2spec/*)
       add CHECKS scripts/h2spec.sh; reason "$f" "h2spec" ;;
+    test/test_h2_floods.sh|test/h2_floods_*)
+      add CHECKS test/test_h2_floods.sh; reason "$f" "test/test_h2_floods.sh" ;;
+    test/fuzz_h2.c|scripts/fuzz-h2.sh)
+      add DUNE @test/runtest-h2-fuzz; reason "$f" "@test/runtest-h2-fuzz (scripts/fuzz-h2.sh runs the fuzzer)" ;;
     runtime/*)
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh
@@ -331,7 +335,7 @@ cd "$ROOT" || exit 2
 for c in $CHECKS; do
   case "$c" in
     scripts/determinism-oracle.sh) step "$c --corpus small" bash "$c" --corpus small ;;
-    scripts/h2spec.sh)
+    scripts/h2spec.sh|test/test_h2_floods.sh)
       # Runs the compiler (it reads runtime/ itself, so no restaging needed).
       step "dune build bin/main.exe" dune build --root . bin/main.exe
       step "$c" bash "$c" ;;

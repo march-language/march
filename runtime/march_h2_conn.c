@@ -37,6 +37,10 @@ typedef struct h2_stream {
     int64_t  progress_ms;      /* when the request last moved (ST_OPEN) */
 } h2_stream_t;
 
+/* A leaky bucket: each event adds flood_window_ms, and it drains by the
+ * event's limit every millisecond. */
+typedef struct { int64_t level, at; } bucket_t;
+
 struct march_h2_conn {
     march_h2_config_t cfg;
     march_hpack_decoder_t dec;
@@ -74,6 +78,18 @@ struct march_h2_conn {
     int64_t  send_progress;    /* queued output last shrank, or started waiting */
     int      send_waiting;     /* output is queued (send_progress runs) */
     int      freeing;          /* march_h2_conn_free: send nothing more */
+    /* Floods (march_h2_config_t). */
+    bucket_t resets, priorities, settings, empties, tiny_updates;
+    /* Control replies not yet sent, in two generations: ctl_old were queued
+     * before output byte ctl_mark, ctl_new after it.  Sending past the mark
+     * retires the old ones, so the sum never undercounts. */
+    uint32_t ctl_old, ctl_new;
+    uint64_t ctl_mark, sent_total;
+    /* Streams we reset lately (a ring).  Their frames already in flight are
+     * dropped without another RST_STREAM (§5.1), which would count against
+     * a client whose only fault was one refused upload. */
+    uint32_t cut[128];
+    uint32_t cut_n;
 };
 
 static int64_t clock_now(const march_h2_conn_t *c) {
@@ -100,6 +116,13 @@ void march_h2_config_default(march_h2_config_t *cfg, size_t max_request_bytes, i
     cfg->max_continuations = 128;
     cfg->tls = tls;
     cfg->max_output = 4u << 20;
+    cfg->flood_window_ms = 30000;
+    cfg->max_resets = 1000;
+    cfg->max_priority = 1000;
+    cfg->max_settings = 100;
+    cfg->max_empty = 1000;
+    cfg->max_tiny_updates = 1000;
+    cfg->max_control_queued = 1000;
 }
 
 void march_h2_request_free(march_h2_request_t *r) {
@@ -148,6 +171,14 @@ const uint8_t *march_h2_conn_output(const march_h2_conn_t *c, size_t *len) {
 void march_h2_conn_consume_output(march_h2_conn_t *c, size_t n) {
     if (n) c->send_progress = clock_now(c);
     c->out_off += n;
+    c->sent_total += n;
+    if (c->out_off >= c->out.len) {
+        c->ctl_old = c->ctl_new = 0;
+    } else if (c->sent_total >= c->ctl_mark) {
+        c->ctl_old = c->ctl_new;
+        c->ctl_new = 0;
+        c->ctl_mark = c->sent_total + (c->out.len - c->out_off);
+    }
     if (c->out_off >= c->out.len) {
         c->out_off = c->out.len = 0;
         if (c->out.cap > 256 * 1024) {           /* do not keep a peak-sized buffer */
@@ -170,11 +201,57 @@ static void conn_error(march_h2_conn_t *c, uint32_t code) {
     c->failed = 1;
 }
 
+/* ── Floods ──────────────────────────────────────────────────────────── */
+
+/* One more event of [b]'s kind, [max] allowed per window: over it, the
+ * connection is finished. */
+static void spend(march_h2_conn_t *c, bucket_t *b, uint32_t max) {
+    int64_t now = clock_now(c), idle = now - b->at;
+    if (idle >= c->cfg.flood_window_ms || idle * (int64_t)max >= b->level) b->level = 0;
+    else if (idle > 0) b->level -= idle * (int64_t)max;
+    b->at = now;
+    b->level += c->cfg.flood_window_ms;
+    if (b->level > (int64_t)max * c->cfg.flood_window_ms) conn_error(c, MARCH_H2_ENHANCE_YOUR_CALM);
+}
+
+/* Real work gives [n] events back. */
+static void earn(march_h2_conn_t *c, bucket_t *b, int n) {
+    b->level -= n * c->cfg.flood_window_ms;
+    if (b->level < 0) b->level = 0;
+}
+
+/* A reply the peer provoked has just been queued. */
+static void control_queued(march_h2_conn_t *c) {
+    if (c->ctl_old + c->ctl_new == 0) c->ctl_mark = c->sent_total + (c->out.len - c->out_off);
+    c->ctl_new++;
+    if (c->ctl_old + c->ctl_new > c->cfg.max_control_queued) conn_error(c, MARCH_H2_ENHANCE_YOUR_CALM);
+}
+
+static void note_cut(march_h2_conn_t *c, uint32_t id) {
+    c->cut[c->cut_n++ % (sizeof c->cut / sizeof c->cut[0])] = id;
+}
+
+static int was_cut(const march_h2_conn_t *c, uint32_t id) {
+    for (size_t i = 0; i < sizeof c->cut / sizeof c->cut[0]; i++)
+        if (c->cut[i] == id) return 1;
+    return 0;
+}
+
+/* RST_STREAM for something the peer did wrong.  It counts as a reset like
+ * the peer's own: a frame made malformed on purpose must not buy a cheaper
+ * cancel than RST_STREAM does (MadeYouReset). */
+static void provoked_reset(march_h2_conn_t *c, uint32_t id, uint32_t code) {
+    note_cut(c, id);
+    if (march_h2_write_rst_stream(&c->out, id, code) != 0) { oom(c); return; }
+    control_queued(c);
+    spend(c, &c->resets, c->cfg.max_resets);
+}
+
 /* A stream error (§5.4.2): RST_STREAM, and the stream is gone.  One whose
  * request is out with a handler keeps its slot (reset) until the handler's
  * answer comes back and is dropped. */
 static void stream_error(march_h2_conn_t *c, uint32_t id, uint32_t code) {
-    if (march_h2_write_rst_stream(&c->out, id, code) != 0) { oom(c); return; }
+    provoked_reset(c, id, code);
     h2_stream_t *s = find_stream(c, id);
     if (!s) return;
     if (s->queued) { s->reset = 1; drop_out(c, s); return; }
@@ -346,6 +423,16 @@ static void hb_ctx_free(hb_ctx_t *x) {
 
 enum { BUILD_OK = 0, BUILD_MALFORMED, BUILD_400, BUILD_NOMEM };
 
+/* A host (from :authority or a host field) an HTTP/1.1-shaped Conn may
+ * carry: not empty, no whitespace or control bytes, no userinfo (§8.3.1),
+ * nothing that would start a path. */
+static int bad_host(const uint8_t *h, size_t n) {
+    if (n == 0) return 1;
+    for (size_t i = 0; i < n; i++)
+        if (h[i] <= ' ' || h[i] >= 0x7f || memchr("@/\\?#", h[i], 5)) return 1;
+    return 0;
+}
+
 /* The request a validated header block describes. */
 static int build_request(const hb_ctx_t *x, uint32_t sid, march_h2_request_t **out) {
     const uint8_t *B = x->bytes.data;
@@ -365,7 +452,14 @@ static int build_request(const hb_ctx_t *x, uint32_t sid, march_h2_request_t **o
     /* :authority is the host; a host field that says otherwise is refused. */
     long host = -1;
     for (size_t i = 0; i < x->nf; i++)
-        if (eq(B + x->f[i].no, x->f[i].nl, "host")) { host = (long)i; break; }
+        if (eq(B + x->f[i].no, x->f[i].nl, "host")) {
+            if (host >= 0) return BUILD_400;         /* which one would a handler see? */
+            host = (long)i;
+        }
+    /* One of the two is required (§8.3.1), as HTTP/1.1 requires Host. */
+    if (host < 0 && x->ps_off[PS_AUTHORITY] < 0) return BUILD_400;
+    if (host >= 0 ? bad_host(B + x->f[host].vo, x->f[host].vl)
+                  : bad_host(PS(PS_AUTHORITY), x->ps_len[PS_AUTHORITY])) return BUILD_400;
     int add_host = 0;
     if (x->ps_off[PS_AUTHORITY] >= 0) {
         if (host >= 0) {
@@ -453,8 +547,11 @@ static size_t http_date(char out[64]) {
  * request still arriving (an early 413/431/400) is cut with
  * RST_STREAM(NO_ERROR), as §8.1 allows. */
 static void stream_sent_all(march_h2_conn_t *c, h2_stream_t *s) {
-    if (!s->end_stream_seen && march_h2_write_rst_stream(&c->out, s->id, MARCH_H2_NO_ERROR) != 0)
-        oom(c);
+    if (!s->end_stream_seen) {
+        if (march_h2_write_rst_stream(&c->out, s->id, MARCH_H2_NO_ERROR) != 0) oom(c);
+        note_cut(c, s->id);
+    }
+    earn(c, &c->tiny_updates, 2);              /* its stream's and the connection's */
     stream_remove(c, s);
 }
 
@@ -577,6 +674,7 @@ static void answer_early(march_h2_conn_t *c, h2_stream_t *s, int status) {
     march_h2_request_free(s->req);
     s->req = NULL;
     send_response(c, s, status, NULL, 0, (const uint8_t *)msg, strlen(msg), 0);
+    control_queued(c);
 }
 
 int march_h2_conn_respond(march_h2_conn_t *c, uint32_t stream_id, int status,
@@ -657,6 +755,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     if (!is_new) {
         if (!s || s->state != ST_OPEN) {
             hb_ctx_free(&x);
+            if (was_cut(c, sid)) return;
             /* After END_STREAM: half-closed (remote), a stream error; a
              * stream that is gone: closed, a connection error (§5.1). */
             if (s) stream_error(c, sid, MARCH_H2_STREAM_CLOSED);
@@ -673,10 +772,10 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     }
 
     c->last_stream_id = sid;
-    if (frame_error) { hb_ctx_free(&x); (void)!march_h2_write_rst_stream(&c->out, sid, frame_error); return; }
+    if (frame_error) { hb_ctx_free(&x); provoked_reset(c, sid, frame_error); return; }
     if (c->goaway_sent || c->goaway_recv || c->nstreams >= c->cfg.max_concurrent_streams) {
         hb_ctx_free(&x);
-        if (march_h2_write_rst_stream(&c->out, sid, MARCH_H2_REFUSED_STREAM) != 0) oom(c);
+        provoked_reset(c, sid, MARCH_H2_REFUSED_STREAM);
         return;
     }
     s = calloc(1, sizeof *s);
@@ -689,6 +788,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     s->next = c->streams;
     c->streams = s;
     c->nstreams++;
+    earn(c, &c->priorities, 2);
     s->end_stream_seen = end_stream;
 
     if (x.malformed) { hb_ctx_free(&x); stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
@@ -727,6 +827,7 @@ static void give_back(march_h2_conn_t *c, size_t n) {
     if (march_h2_write_window_update(&c->out, 0, c->recv_unacked) != 0) { oom(c); return; }
     c->recv_window += c->recv_unacked;
     c->recv_unacked = 0;
+    control_queued(c);
 }
 
 /* A DATA frame for its stream.  Returns the bytes kept (owed back when the
@@ -735,8 +836,9 @@ static void give_back(march_h2_conn_t *c, size_t n) {
 static size_t data_to_stream(march_h2_conn_t *c, const march_h2_frame_t *f, int rc, uint32_t err) {
     uint32_t sid = f->hdr.stream_id, flow = f->hdr.length;
     if (sid > c->last_stream_id) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return 0; }   /* idle */
-    if (rc == MARCH_H2_FRAME_STREAM_ERROR) { stream_error(c, sid, err); return 0; }
     h2_stream_t *s = find_stream(c, sid);
+    if ((!s || s->state != ST_OPEN) && was_cut(c, sid)) return 0;
+    if (rc == MARCH_H2_FRAME_STREAM_ERROR) { stream_error(c, sid, err); return 0; }
     if (!s || s->state != ST_OPEN) { stream_error(c, sid, MARCH_H2_STREAM_CLOSED); return 0; }
     if (flow > s->recv_window) { stream_error(c, sid, MARCH_H2_FLOW_CONTROL_ERROR); return 0; }
     s->recv_window -= flow;
@@ -754,6 +856,7 @@ static size_t data_to_stream(march_h2_conn_t *c, const march_h2_frame_t *f, int 
         if (march_h2_write_window_update(&c->out, sid, s->recv_unacked) != 0) { oom(c); return kept; }
         s->recv_window += s->recv_unacked;
         s->recv_unacked = 0;
+        control_queued(c);
     }
     return kept;
 }
@@ -768,6 +871,10 @@ static void on_data(march_h2_conn_t *c, const march_h2_frame_t *f, int rc, uint3
 
 static void on_settings(march_h2_conn_t *c, const march_h2_frame_t *f) {
     if (f->hdr.flags & MARCH_H2_FLAG_ACK) return;
+    /* Each one can walk every stream (INITIAL_WINDOW_SIZE), so the count is
+     * limited even when the peer reads our acks. */
+    spend(c, &c->settings, c->cfg.max_settings);
+    if (c->failed) return;
     size_t n = march_h2_settings_count(f);
     for (size_t i = 0; i < n; i++) {
         uint16_t id; uint32_t v;
@@ -796,6 +903,8 @@ static void on_settings(march_h2_conn_t *c, const march_h2_frame_t *f) {
         }
     }
     if (march_h2_write_settings_ack(&c->out) != 0) { oom(c); return; }
+    control_queued(c);
+    if (c->failed) return;
     if (!c->got_settings) c->idle_since = clock_now(c);
     c->got_settings = 1;
     flush_all(c);
@@ -803,6 +912,10 @@ static void on_settings(march_h2_conn_t *c, const march_h2_frame_t *f) {
 
 static void on_window_update(march_h2_conn_t *c, const march_h2_frame_t *f) {
     uint32_t sid = f->hdr.stream_id, inc = f->window_increment;
+    if (inc < 128) {                     /* a window opened a few bytes at a time */
+        spend(c, &c->tiny_updates, c->cfg.max_tiny_updates);
+        if (c->failed) return;
+    }
     if (sid == 0) {
         if (c->send_window + inc > MARCH_H2_MAX_WINDOW_SIZE) {
             conn_error(c, MARCH_H2_FLOW_CONTROL_ERROR);
@@ -846,6 +959,20 @@ static void process_frame(march_h2_conn_t *c, const march_h2_frame_header_t *h,
     march_h2_frame_t f;
     uint32_t err = 0;
     int rc = march_h2_parse_frame(h, payload, MARCH_H2_DEFAULT_MAX_FRAME_SIZE, &f, &err);
+    /* Work for us that carries nothing: an empty frame that ends neither a
+     * stream nor a header block, or an empty frame of an unknown type. */
+    if ((rc == MARCH_H2_FRAME_IGNORE && h->length == 0) ||
+        (rc == MARCH_H2_FRAME_OK && f.payload_len == 0 &&
+         ((h->type == MARCH_H2_DATA && !(h->flags & MARCH_H2_FLAG_END_STREAM)) ||
+          ((h->type == MARCH_H2_HEADERS || h->type == MARCH_H2_CONTINUATION)
+           && !(h->flags & MARCH_H2_FLAG_END_HEADERS))))) {
+        spend(c, &c->empties, c->cfg.max_empty);
+        if (c->failed) return;
+    }
+    if (h->type == MARCH_H2_PRIORITY) {              /* a self-dependency counts too */
+        spend(c, &c->priorities, c->cfg.max_priority);
+        if (c->failed) return;
+    }
     if (rc == MARCH_H2_FRAME_IGNORE) return;
     if (rc == MARCH_H2_FRAME_CONN_ERROR) { conn_error(c, err); return; }
     uint32_t sid = h->stream_id;
@@ -891,6 +1018,8 @@ static void process_frame(march_h2_conn_t *c, const march_h2_frame_header_t *h,
         break;                                      /* deprecated; checked, then ignored */
     case MARCH_H2_RST_STREAM: {
         if (sid > c->last_stream_id) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return; }
+        spend(c, &c->resets, c->cfg.max_resets);
+        if (c->failed) return;
         h2_stream_t *s = find_stream(c, sid);
         if (!s) break;
         if (s->queued) { s->reset = 1; drop_out(c, s); }
@@ -904,8 +1033,9 @@ static void process_frame(march_h2_conn_t *c, const march_h2_frame_header_t *h,
         conn_error(c, MARCH_H2_PROTOCOL_ERROR);        /* clients cannot push (§8.4) */
         break;
     case MARCH_H2_PING:
-        if (!(h->flags & MARCH_H2_FLAG_ACK) && march_h2_write_ping(&c->out, 1, f.payload) != 0)
-            oom(c);
+        if (h->flags & MARCH_H2_FLAG_ACK) break;
+        if (march_h2_write_ping(&c->out, 1, f.payload) != 0) { oom(c); return; }
+        control_queued(c);
         break;
     case MARCH_H2_GOAWAY:
         c->goaway_recv = 1;
