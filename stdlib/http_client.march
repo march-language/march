@@ -168,9 +168,11 @@ mod HttpClient do
 
   doc """
   Follow up to `max` redirects (0, the default, disables following).
-  A 307 or 308 is re-issued with the original method and body, any other
-  redirect as a body-less GET; exceeding the limit
-  yields `TooManyRedirects(max)`.
+  A 307 or 308 is re-issued with the original method and body; a 300, 301,
+  302 or 303 as a body-less GET (HEAD stays HEAD). The `Location` is
+  resolved against the request's URL, and credential headers are dropped
+  when it leads to another origin. Exceeding the limit yields
+  `TooManyRedirects(max)`. See `handle_redirects`.
 
   ## Examples
 
@@ -561,7 +563,8 @@ mod HttpClient do
 
   doc """
   True when two requests share an origin: same scheme, same host
-  (case-insensitive) and same effective port.
+  (case-insensitive) and same effective port. A request with no host has no
+  origin to share.
 
   ## Examples
 
@@ -580,18 +583,109 @@ mod HttpClient do
       end
     let same_host = string_to_lowercase(Http.host(req_a)) == string_to_lowercase(Http.host(req_b))
     let same_port = hc_effective_port(sa, Http.port(req_a)) == hc_effective_port(sb, Http.port(req_b))
-    same_scheme && same_host && same_port
+    Http.host(req_a) != "" && same_scheme && same_host && same_port
+  end
+
+  -- The statuses whose `Location` is a place to repeat the request at.  A
+  -- 304 answers a conditional request, 305 names a proxy, 306 is unused.
+  pfn hc_redirect_status(code) do
+    code == 300 || code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+  end
+
+  pfn hc_bad_location(location, why) do
+    Err(HttpTransportError(HttpTransport.Refused("redirect refused: " ++ why ++ ": " ++ location)))
+  end
+
+  -- `Location` as an absolute URL: resolved against the URL of `req` (RFC
+  -- 9110 10.2.2, RFC 3986 5.2) unless it is one already.
+  pfn hc_resolve_location(req, location) do
+    let base = URI(match Http.scheme(req) do SchemeHttps -> "https" | SchemeHttp -> "http" end,
+                   Some(Http.host(req)), Http.port(req), Http.path(req), Http.query(req), None)
+    match Uri.parse(location) do
+    URI(sch, host, port, path, query, _) ->
+      let scheme = string_to_lowercase(sch)
+      let web = scheme == "http" || scheme == "https"
+      if scheme != "" && not(web) do hc_bad_location(location, "not an http or https URL")
+      else
+        match (web, host) do
+        -- `http:x` and `http:/x`: a scheme, but no server.
+        (true, None) -> hc_bad_location(location, "malformed URL")
+        _ -> Ok(Uri.to_string(Uri.merge(base, URI(scheme, host, port, path, query, None))))
+        end
+      end
+    end
+  end
+
+  -- A `Host` header the caller set names the origin it was set for.
+  pfn hc_strip_host_header(headers) do
+    List.filter(headers, fn h -> match h do Header(n, _) -> string_to_lowercase(n) != "host" end)
+  end
+
+  -- Headers that describe a body, dropped with it (RFC 9110 15.4).
+  pfn hc_strip_body_headers(headers) do
+    List.filter(headers, fn h ->
+      match h do
+      Header(n, _) ->
+        let l = string_to_lowercase(n)
+        not(string_starts_with(l, "content-")) && l != "transfer-encoding"
+      end)
+  end
+
+  doc """
+  The request that follows a redirect with status `code` and this `Location`
+  from `req`, or `Err(HttpTransportError(Refused(reason)))` when the location is not
+  an `http` or `https` URL, or is malformed.
+
+  `location` is resolved against the URL of `req` (RFC 3986 section 5.2), so
+  a relative one replaces the query too, and `//host/x` names another host.
+  A `#fragment` is dropped. When the target's scheme, host or port differs
+  from `req`'s, however the location was written, the credential headers
+  (`hc_is_sensitive_header_name`) are dropped, and so is a `Host` header the
+  caller set: the new origin gets its own.
+
+  A 307 or 308 keeps the method and body (RFC 9110). Any other code gives a
+  body-less GET, or HEAD after a HEAD, without the headers that describe a
+  body (`Content-*`, `Transfer-Encoding`).
+
+  ## Examples
+
+      march> let req = Result.unwrap(Http.get("http://example.com/users/7?page=2"))
+      march> let next = Result.unwrap(HttpClient.hc_redirect_request(Http.set_body(req, ""), 302, "8?full=1#top"))
+      march> (Http.host(next), Http.path(next), Http.query(next))
+      ("example.com", "/users/8", Some("full=1"))
+  """
+  fn hc_redirect_request(req, code, location) do
+    match hc_resolve_location(req, location) do
+    Err(e) -> Err(e)
+    Ok(url) ->
+      match Http.parse_url(url) do
+      Err(_) -> hc_bad_location(location, "malformed URL")
+      Ok(target) -> do
+        let origin_headers =
+          if hc_same_origin(req, target) do Http.headers(req)
+          else hc_strip_host_header(hc_strip_sensitive_headers(Http.headers(req))) end
+        let keep = code == 307 || code == 308
+        let next_method =
+          if keep do Http.method(req)
+          else match Http.method(req) do Head -> Head | _ -> Get end end
+        let next_headers = if keep do origin_headers else hc_strip_body_headers(origin_headers) end
+        let next_body = if keep do Http.body(req) else "" end
+        Ok(Request(next_method, Http.scheme(target), Http.host(target), Http.port(target),
+                   Http.path(target), Http.query(target), next_headers, next_body))
+      end
+      end
+    end
   end
 
   doc """
   Follow redirects for `resp`, the answer to `req`. Returns `Ok(resp)`
-  unchanged when `max == 0`, when `resp` is not a 3xx, or when it has no
-  `Location` header; `Err(TooManyRedirects(count))` once `count >= max`.
-  Otherwise re-issues the request over a new connection and recurses: a 307
-  or 308 keeps the original method and body (RFC 9110), any other redirect
-  code is followed with a body-less GET. An absolute
-  `Location` that crosses origins drops credential headers; a relative one
-  keeps all headers and replaces only the path.
+  unchanged when `max == 0`, when its status is not 300, 301, 302, 303, 307
+  or 308, or when it has no `Location` header or an empty one;
+  `Err(TooManyRedirects(count))` once `count >= max`. Otherwise sends the
+  request `hc_redirect_request` gives (which resolves the `Location`, picks
+  the method and body, and drops credential headers when the origin changes)
+  over a new connection, and recurses on its response. A `Location` that is
+  not an `http` or `https` URL is an `HttpTransportError(Refused(reason))`.
 
   ## Examples
 
@@ -610,50 +704,31 @@ mod HttpClient do
 
   pfn handle_redirects_scoped(req, resp, max, count, scope) do
     if max == 0 do Ok(resp)
-    else if not(Http.response_is_redirect(resp)) do Ok(resp)
-    else if count >= max do Err(TooManyRedirects(count))
+    else if not(hc_redirect_status(Http.response_status_code(resp))) do Ok(resp)
     else
-      match Http.get_header(resp, "location") do
-      None -> Ok(resp)
-      Some(location) -> do
-        -- 307 and 308 keep the method and body (RFC 9110 15.4.8, 15.4.9);
-        -- 301, 302 and 303 are followed with a body-less GET.
-        let code = Http.response_status_code(resp)
-        let keep = code == 307 || code == 308
-        let next_method = if keep do Http.method(req) else Get end
-        let next_body = if keep do Http.body(req) else "" end
-        let redirect_req = match Http.parse_url(location) do
-          Ok(parsed) -> do
-            -- Parsed absolute URL: if the target crosses origins, drop
-            -- Authorization / Cookie / Proxy-Authorization to avoid
-            -- leaking credentials to third-party hosts.
-            let target = Request(Get, Http.scheme(parsed), Http.host(parsed),
-                                 Http.port(parsed), Http.path(parsed),
-                                 Http.query(parsed), Nil, "")
-            let safe_headers = if hc_same_origin(req, target) do
-                Http.headers(req)
-              else
-                hc_strip_sensitive_headers(Http.headers(req))
-              end
-            Request(next_method, Http.scheme(parsed), Http.host(parsed), Http.port(parsed),
-                    Http.path(parsed), Http.query(parsed), safe_headers, next_body)
-          end
-          Err(_) ->
-            -- Relative Location: same origin, headers preserved.
-            Http.set_body(Http.set_method(Http.set_path(req, location), next_method), next_body)
-          end
-        match hc_redirect_target(scope, req, redirect_req) do
+      let location = match Http.get_header(resp, "location") do
+        Some(l) -> string_trim(l)
+        None -> ""
+        end
+      if string_is_empty(location) do Ok(resp)
+      else if count >= max do Err(TooManyRedirects(count))
+      else
+        match hc_redirect_request(req, Http.response_status_code(resp), location) do
         Err(e) -> Err(e)
-        Ok(_) ->
-          match HttpTransport.request(redirect_req) do
-          Err(e) -> Err(HttpTransportError(e))
-          Ok(new_resp) ->
-            handle_redirects_scoped(redirect_req, new_resp, max, count + 1, scope)
+        Ok(redirect_req) ->
+          -- The scope check sees the resolved target.
+          match hc_redirect_target(scope, req, redirect_req) do
+          Err(e) -> Err(e)
+          Ok(_) ->
+            match HttpTransport.request(redirect_req) do
+            Err(e) -> Err(HttpTransportError(e))
+            Ok(new_resp) ->
+              handle_redirects_scoped(redirect_req, new_resp, max, count + 1, scope)
+            end
           end
         end
-      end
-      end
-    end end end
+      end end
+    end end
   end
 
   -- -----------------------------------------------------------------------

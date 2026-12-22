@@ -54,6 +54,27 @@ let compute_from (type_defs : Tir.type_def list) : (string, string list) Hashtbl
     everywhere. *)
 let builtin_adt_names = [ "Option"; "Result"; "List" ]
 
+(** Stdlib types whose values the C runtime builds in their DECLARED layout
+    rather than as a tagged cell, by their exact TIR name.  Each entry names
+    the C function that commits to it:
+    - [Csv.CsvRow] ([CsvEof | Row(List(String))], a niche):
+      [march_csv_next_row] returns raw NULL for [CsvEof] and the bare payload
+      for [Row] (test/native/csv_niche_row.march).
+
+    Pinning tags does not help such a type: a same-short-name user type
+    ([type CsvRow = ...]) used to make the whole short name colliding, which
+    forces it Boxed, and compiled code then read a tag byte out of the
+    runtime's NULL.  So, like a builtin ADT, it never collides, and the user's
+    type keeps a TIR name of its own ({!shadows_builtin_adt}).
+    [Lower_types] spells every reference to the stdlib type with the name
+    here, so a bare `CsvRow` left in TIR is only ever a user's record.
+    specs/progress/2026-12-21-user-csvrow-breaks-csv-layout.md *)
+let declared_layout_types = [ "Csv.CsvRow" ]
+
+(** The type of {!declared_layout_types} with short name [short], if any. *)
+let declared_layout_type (short : string) : string option =
+  List.find_opt (fun q -> String.equal (short_name q) short) declared_layout_types
+
 (** Stdlib variant types the C runtime builds or reads by constructor tag,
     by their exact TIR name: a builtin hands back a `File.FileError` cell
     tagged by its declaration index (`FILEERR_*` in runtime/march_runtime.h),
@@ -113,11 +134,19 @@ let compute (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
   | None -> compute_from type_defs
 
 let is_colliding (cs : (string, string list) Hashtbl.t) (name : string) : bool =
-  not (List.mem name builtin_adt_names) && Hashtbl.mem cs (short_name name)
+  not (List.mem name builtin_adt_names)
+  && not (List.mem name declared_layout_types)
+  && Hashtbl.mem cs (short_name name)
 
 (** A user type that shares its short name with a builtin ADT
-    (`Main.Option`, `Shapes.Result`): qualified, short name in
-    [builtin_adt_names].  Such a name must never be folded to its short form,
-    which would name the builtin and its fixed layout. *)
+    (`Main.Option`, `Shapes.Result`) or with a stdlib type of
+    [declared_layout_types] (`Main.CsvRow`): qualified, and not that type
+    itself.  Such a name must never be folded to its short form, which would
+    name the other type and its fixed layout. *)
 let shadows_builtin_adt (name : string) : bool =
-  String.contains name '.' && List.mem (short_name name) builtin_adt_names
+  String.contains name '.'
+  && (let short = short_name name in
+      List.mem short builtin_adt_names
+      || (match declared_layout_type short with
+          | Some q -> not (String.equal q name)
+          | None -> false))

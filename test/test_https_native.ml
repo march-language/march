@@ -94,6 +94,7 @@ let config_src = {|mod HttpsConfigProbe do
     println("configure: " ++ show(http_server_tls_configure(0, "/nonexistent.pem", "/nonexistent.key", 0, 0)))
     let conn = HttpServer.test_conn(:get, "/", Nil, "")
     println("scheme: " ++ HttpServer.scheme(conn))
+    println("protocol: " ++ HttpServer.http_version(conn))
   end
 end
 |}
@@ -110,7 +111,8 @@ let test_config_errors () =
     expect "reload: Err(reload_tls: no TLS server is configured)";
     expect "configure: Err(";
     expect "/nonexistent.pem";
-    expect "scheme: http"
+    expect "scheme: http";
+    expect "protocol: HTTP/1.1"
 
 (* ── importers keep their needs ────────────────────────────────────────── *)
 
@@ -480,13 +482,14 @@ let reap_s_clients () =
     returned socket carries plaintext both ways, so the plain-HTTP helpers
     ([send], [read_response]) work on it unchanged. The certificate is
     verified against [ca]; [sni] = None sends no server name. *)
-let tls_connect_or_bail (ctx : Test_http_native.server_ctx) ?port ~ca ?(sni = Some "localhost") () =
+let tls_connect_or_bail (ctx : Test_http_native.server_ctx) ?port ~ca ?(sni = Some "localhost") ?alpn () =
   let port = match port with Some p -> p | None -> ctx.port in
   let parent, child = Unix.socketpair Unix.PF_UNIX Unix.SOCK_STREAM 0 in
   let argv = Array.of_list
       ([ "openssl"; "s_client"; "-quiet"; "-connect"; Printf.sprintf "127.0.0.1:%d" port;
          "-CAfile"; ca; "-verify_return_error" ]
-       @ (match sni with Some n -> [ "-servername"; n ] | None -> [ "-noservername" ])) in
+       @ (match sni with Some n -> [ "-servername"; n ] | None -> [ "-noservername" ])
+       @ (match alpn with Some a -> [ "-alpn"; a ] | None -> [])) in
   let devnull = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
   let pid =
     try Unix.create_process "openssl" argv child child devnull
@@ -496,6 +499,81 @@ let tls_connect_or_bail (ctx : Test_http_native.server_ctx) ?port ~ca ?(sni = So
   Unix.close devnull;
   Hashtbl.replace s_clients parent pid;
   parent
+
+(* ── A small HTTP/2 client over any descriptor ──────────────────────────── *)
+(* Enough to watch one connection frame by frame, which curl cannot show:
+   the GOAWAY, what happens to each stream, and how the connection ends.
+   Request header blocks are HPACK literals, so no encoder is needed; a
+   response's status is read from its first byte (0x88 is ":status: 200"). *)
+module H2c = struct
+  type frame = { ty : int; flags : int; sid : int; body : string }
+  type t = { fd : Unix.file_descr; buf : Buffer.t; mutable frames : frame list (* newest first *);
+             mutable ended : string option (* "eof", or the read's error *);
+             mutable credit : bool (* answer DATA with WINDOW_UPDATEs *) }
+
+  let be n bytes = String.init bytes (fun i -> Char.chr ((n lsr (8 * (bytes - 1 - i))) land 0xff))
+  let rd s off n =
+    let r = ref 0 in
+    for i = off to off + n - 1 do r := (!r lsl 8) lor Char.code s.[i] done; !r
+  let frame ty flags sid body = be (String.length body) 3 ^ be ty 1 ^ be flags 1 ^ be sid 4 ^ body
+  let send t str =
+    try ignore (Unix.write_substring t.fd str 0 (String.length str)) with Unix.Unix_error _ -> ()
+  let connect fd =
+    let t = { fd; buf = Buffer.create 4096; frames = []; ended = None; credit = true } in
+    send t ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" ^ frame 4 0 0 "");
+    t
+  let get t sid path =
+    let lit n v = "\000" ^ be (String.length n) 1 ^ n ^ be (String.length v) 1 ^ v in
+    send t (frame 1 5 sid (lit ":method" "GET" ^ lit ":scheme" "http" ^ lit ":path" path
+                           ^ lit ":authority" "t"))
+  let ping t = send t (frame 6 0 0 "h2-probe")
+
+  let rec parse t =
+    let b = Buffer.contents t.buf in
+    let len = if String.length b >= 9 then rd b 0 3 else max_int in
+    if len < max_int && String.length b >= 9 + len then begin
+      let f = { ty = rd b 3 1; flags = rd b 4 1; sid = rd b 5 4 land 0x7fffffff; body = String.sub b 9 len } in
+      t.frames <- f :: t.frames;
+      Buffer.clear t.buf;
+      Buffer.add_string t.buf (String.sub b (9 + len) (String.length b - 9 - len));
+      if f.ty = 0 && len > 0 && t.credit then
+        send t (frame 8 0 0 (be len 4) ^ (if f.flags land 1 = 0 then frame 8 0 f.sid (be len 4) else ""));
+      parse t
+    end
+
+  (* Read until [until t] holds, the connection ends, or [within] seconds. *)
+  let wait t ~within until =
+    let deadline = Unix.gettimeofday () +. within and chunk = Bytes.create 65536 in
+    let rec go () =
+      let left = deadline -. Unix.gettimeofday () in
+      if until t then true
+      else if t.ended <> None || left <= 0. then false
+      else begin
+        (match Unix.select [ t.fd ] [] [] left with
+         | [], _, _ -> ()
+         | _ ->
+           (match Unix.read t.fd chunk 0 (Bytes.length chunk) with
+            | 0 -> t.ended <- Some "eof"
+            | n -> Buffer.add_subbytes t.buf chunk 0 n; parse t
+            | exception Unix.Unix_error (e, _, _) -> t.ended <- Some (Unix.error_message e)));
+        go ()
+      end in
+    go ()
+
+  let of_stream t sid ty = List.filter (fun f -> f.sid = sid && f.ty = ty) (List.rev t.frames)
+  let body t sid = String.concat "" (List.map (fun f -> f.body) (of_stream t sid 0))
+  let finished t sid = List.exists (fun f -> f.sid = sid && f.ty <= 1 && f.flags land 1 = 1) t.frames
+  let ok t sid = match of_stream t sid 1 with
+    | f :: _ -> f.body <> "" && f.body.[0] = '\x88' | [] -> false
+  (* The last stream id of the server's GOAWAY. *)
+  let goaway t = match of_stream t 0 7 with
+    | f :: _ -> Some (rd f.body 0 4 land 0x7fffffff, rd f.body 4 4) | [] -> None
+  let refused t sid = List.exists (fun f -> f.body = be 7 4) (of_stream t sid 3)
+  let show t =
+    String.concat " " (List.rev_map (fun f ->
+        Printf.sprintf "%d/%d/%d:%d" f.ty f.flags f.sid (String.length f.body)) t.frames)
+    ^ (match t.ended with Some e -> " [" ^ e ^ "]" | None -> " [open]")
+end
 
 let connect_port (ctx : Test_http_native.server_ctx) port =
   let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
@@ -1119,6 +1197,9 @@ let rotate_server_src = {|mod HttpsRotate do
   fn router(conn) do
     match HttpServer.path_info(conn) do
     Cons("echo", Nil) -> conn |> HttpServer.text(200, "echo")
+    Cons("slow", Nil) ->
+      sleep_ms(1500)
+      conn |> HttpServer.text(200, "slow")
     Cons("reload", Cons(which, Nil)) ->
       let r = if which == "a" do reload_from("MARCH_TEST_A_CERT", "MARCH_TEST_A_KEY")
               else if which == "b" do reload_from("MARCH_TEST_B_CERT", "MARCH_TEST_B_KEY")
@@ -1131,6 +1212,10 @@ let rotate_server_src = {|mod HttpsRotate do
     end
   end
 
+  fn h2(server) do
+    if env_str("MARCH_TEST_H2") == "1" do HttpServer.http2(server) else server end
+  end
+
   fn configure(server) do
     if env_str("MARCH_TEST_WAIT") == "1" do HttpServer.tls_wait_for_cert(server) else server end
   end
@@ -1140,6 +1225,7 @@ let rotate_server_src = {|mod HttpsRotate do
     |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
     |> HttpServer.tls_poll_interval(1)
     |> configure()
+    |> h2()
     |> HttpServer.plain_listener(env_int("MARCH_TEST_PLAIN_PORT"), [fn c -> HttpServer.text(c, 200, "plain")])
     |> HttpServer.plug(router)
     |> HttpServer.listen())
@@ -1314,6 +1400,17 @@ let listeners_server_src = {|mod HttpsListeners do
     "/slow" ->
       sleep_ms(1500)
       conn |> HttpServer.text(200, "slow")
+    "/slower" ->
+      sleep_ms(3000)
+      conn |> HttpServer.text(200, "slow")
+    "/slowbig" ->
+      sleep_ms(3000)
+      conn |> HttpServer.text(200, String.repeat("x", 300000))
+    "/protocol" -> conn |> HttpServer.text(200, HttpServer.http_version(conn))
+    -- the protocol as a handler that parked sees it
+    "/protocol/slow" ->
+      sleep_ms(50)
+      conn |> HttpServer.text(200, HttpServer.http_version(conn))
     "/echo" -> conn |> HttpServer.text(200, "echo:" ++ HttpServer.req_body(conn))
     "/json" ->
       HttpCompress.response(conn |> HttpServer.json(200, String.repeat("{\"id\":1,\"name\":\"march\"},", 100)))
@@ -1335,7 +1432,7 @@ let listeners_server_src = {|mod HttpsListeners do
   fn configure(server) do
     let tls_port = env_int("MARCH_TEST_TLS2_PORT")
     let clear_port = env_int("MARCH_TEST_CLEAR_PORT")
-    match env_str("MARCH_TEST_CASE") do
+    match (if env_str("MARCH_TEST_CASE") == "h2stop" do "h2" else env_str("MARCH_TEST_CASE") end) do
     "dup_port" -> server |> HttpServer.listener(clear_port, HttpServer.Cleartext, [HttpServer.Http1])
                          |> HttpServer.listener(clear_port, HttpServer.Tls, [HttpServer.Http1])
     "dup_main" -> server |> HttpServer.listener(env_int("MARCH_TEST_HTTP_PORT"), HttpServer.Cleartext, [HttpServer.Http1])
@@ -1344,7 +1441,8 @@ let listeners_server_src = {|mod HttpsListeners do
       -- HTTP/2 three ways: over TLS by ALPN, cleartext by prior knowledge
       -- beside HTTP/1.1, and a cleartext port that speaks nothing else.
       server
-      |> HttpServer.idle_timeout(2)
+      |> HttpServer.idle_timeout(env_int("MARCH_TEST_IDLE"))
+      |> HttpServer.progress_timeout(3)
       |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
       |> HttpServer.http2()
       |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
@@ -1412,6 +1510,7 @@ let listener_env ~pki ~clear ~tls2 ~plain ~case =
      Printf.sprintf "MARCH_TEST_CLEAR_PORT=%d" clear;
      Printf.sprintf "MARCH_TEST_TLS2_PORT=%d" tls2;
      Printf.sprintf "MARCH_TEST_PLAIN_PORT=%d" plain;
+     "MARCH_TEST_IDLE=" ^ (if case = "h2" then "2" else "30");
      "MARCH_TEST_CASE=" ^ case |]
 
 (* Every kind of listener at once, on the event-loop server: the main TLS
@@ -1666,6 +1765,15 @@ let test_http2 () =
         (curl ~ctx (tls @ [ "--http2"; "-w"; "\n" ^ fmt;
                             tls_url tls2 "/"; tls_url tls2 "/"; tls_url tls2 "/" ]))
         "router:https\n200 2 1|router:https\n200 2 0|router:https\n200 2 0|";
+      List.iter (fun path ->
+          expect ("protocol over h2 " ^ path) (curl ~ctx (tls @ [ "--http2"; tls_url tls2 path ])) "HTTP/2";
+          expect ("protocol over h2c " ^ path)
+            (curl ~ctx [ "--http2-prior-knowledge"; clear_url clear path ]) "HTTP/2";
+          expect ("protocol over HTTPS/1.1 " ^ path)
+            (curl ~ctx (tls @ [ "--http1.1"; tls_url tls2 path ])) "HTTP/1.1";
+          expect ("protocol over HTTP/1.1 " ^ path)
+            (curl ~ctx [ "--http1.1"; clear_url clear path ]) "HTTP/1.1")
+        [ "/protocol"; "/protocol/slow" ];
       (* A request body, and a request header in and a response header out. *)
       expect "h2 POST body"
         (curl ~ctx (tls @ [ "--http2"; "--data-binary"; "hello over h2"; tls_url tls2 "/echo" ]))
@@ -1791,6 +1899,108 @@ let test_http2 () =
         (curl ~ctx [ "--http2-prior-knowledge"; clear_url h2only "/" ]) "router:http";
       assert_alive ctx "http2")
 
+(* SIGTERM with HTTP/2 connections open.  Each client must be told GOAWAY,
+   get the answers it is owed in full, and see a clean end of the connection
+   (a reset can destroy an answer still on its way); then the server exits. *)
+let test_http2_stop () =
+  let dir = fresh_dir "h2stop" in
+  let pki = make_pki ~dir ~name:"a" () in
+  let clear, tls2, h2only = listener_ports () in
+  let extra_env = listener_env ~pki ~clear ~tls2 ~plain:h2only ~case:"h2stop" in
+  Fun.protect ~finally:reap_s_clients (fun () ->
+    Test_http_native.with_compiled_server ~extra_env ~variant:"http2 stop, evloop"
+      ~slug:"h2stop" ~evloop:true ~server_src:listeners_server_src (fun ctx ->
+        let need label t c = if not c then ctx.bail (Printf.sprintf "h2 stop, %s: %s" label (H2c.show t)) in
+        let cleartext () = H2c.connect (connect_port ctx h2only) in
+        let idle = cleartext () and slow = cleartext () and big = cleartext () and stuck = cleartext () in
+        let tls = H2c.connect (tls_connect_or_bail ctx ~port:tls2 ~ca:pki.ca ~alpn:"h2" ()) in
+        H2c.get idle 1 "/";
+        need "idle, first answer" idle (H2c.wait idle ~within:10. (fun t -> H2c.finished t 1));
+        H2c.get tls 1 "/";
+        need "tls, first answer" tls (H2c.wait tls ~within:10. (fun t -> H2c.finished t 1));
+        stuck.credit <- false;                    (* never opens the window again *)
+        (* [tls] talks through s_client over a socketpair.  On Linux a frame
+           still unread there when s_client exits turns its EOF into
+           ECONNRESET, so send none after the last answer (4 bytes need no
+           credit).  The cleartext connections check the server's own close. *)
+        tls.credit <- false;
+        H2c.get slow 1 "/slower"; H2c.get tls 3 "/slower";
+        H2c.get big 1 "/slowbig"; H2c.get stuck 1 "/slowbig";
+        Unix.sleepf 0.3;                          (* the handlers are parked now *)
+        let t0 = Unix.gettimeofday () in
+        let pid = match ctx.child_pid () with Some p -> p | None -> ctx.bail "h2 stop: no server pid" in
+        Unix.kill pid Sys.sigterm;
+        need "GOAWAY while the handler runs" slow
+          (H2c.wait slow ~within:5. (fun t -> H2c.goaway t <> None) && not (H2c.finished slow 1));
+        need "GOAWAY names the last stream" slow (H2c.goaway slow = Some (1, 0));
+        (* Too late: refused, so the client knows it can send it elsewhere. *)
+        H2c.get slow 3 "/";
+        H2c.ping slow;
+        let ends label t =
+          ignore (H2c.wait t ~within:10. (fun _ -> false));
+          need (label ^ ": GOAWAY and a clean end") t (H2c.goaway t <> None && t.H2c.ended = Some "eof") in
+        ends "idle" idle;
+        ends "slow" slow;
+        need "slow answer" slow (H2c.ok slow 1 && H2c.body slow 1 = "slow");
+        need "late request refused" slow (H2c.refused slow 3 && H2c.of_stream slow 3 1 = []);
+        ends "tls" tls;
+        need "tls slow answer" tls (H2c.ok tls 3 && H2c.body tls 3 = "slow");
+        ends "big" big;
+        need "big answer whole" big
+          (H2c.finished big 1 && H2c.body big 1 = String.make 300_000 'x');
+        (* A loop looks at the signal at least once a second, hence 3 s handlers.
+           [stuck] stops taking its answer: the stop does not wait for it
+           past progress_timeout (3 s here). *)
+        let rec gone () =
+          match ctx.child_status () with
+          | `Exited 0 -> ()
+          | `Alive when Unix.gettimeofday () -. t0 < 20. -> Unix.sleepf 0.05; gone ()
+          | st -> ctx.bail ("h2 stop: 20 s after SIGTERM the server is " ^ ctx.describe_status st) in
+        gone ();
+        List.iter (fun t -> close_quietly t.H2c.fd) [ idle; slow; big; stuck ]))
+
+(* reload_tls with HTTP/2 connections open: one idle, one with a handler
+   parked across the swap.  Both keep working on the certificate they
+   started with; a new connection gets the new one, and still h2. *)
+let test_http2_reload () =
+  let dir = fresh_dir "h2reload" in
+  let a = make_pki ~dir ~name:"a" () and b = make_pki ~dir ~name:"b" () in
+  let bundle = Filename.concat dir "bundle.pem" in
+  write_text bundle (read_file_contents a.ca ^ read_file_contents b.ca);
+  let plain = Test_http_native.pick_free_port () in
+  let extra_env = Array.append [| "MARCH_TEST_H2=1" |]
+      (rotate_env ~dir ~live_cert:a.cert ~live_key:a.key ~a ~b ~plain ~wait:false) in
+  Fun.protect ~finally:reap_s_clients (fun () ->
+    Test_http_native.with_compiled_server ~extra_env ~variant:"http2 reload_tls, evloop"
+      ~slug:"h2reload" ~evloop:true ~server_src:rotate_server_src (fun ctx ->
+        let need label t c = if not c then ctx.bail (Printf.sprintf "h2 reload, %s: %s" label (H2c.show t)) in
+        let open_h2 ca = H2c.connect (tls_connect_or_bail ctx ~ca ~alpn:"h2" ()) in
+        let answer label t sid path want =
+          H2c.get t sid path;
+          need label t (H2c.wait t ~within:10. (fun t -> H2c.finished t sid)
+                        && H2c.ok t sid && H2c.body t sid = want) in
+        (* Verified against CA a alone: these connections hold certificate a. *)
+        let idle = open_h2 a.ca and busy = open_h2 a.ca in
+        answer "idle before" idle 1 "/echo" "echo";
+        answer "busy before" busy 1 "/echo" "echo";
+        H2c.get busy 3 "/slow";
+        Unix.sleepf 0.3;
+        let admin = open_h2 a.ca in
+        answer "reload over h2" admin 1 "/reload/b" "ok";
+        need "the parked answer had not been sent yet" busy (not (H2c.finished busy 3));
+        need "answer parked across the swap" busy
+          (H2c.wait busy ~within:10. (fun t -> H2c.finished t 3) && H2c.body busy 3 = "slow");
+        answer "busy after" busy 5 "/echo" "echo";
+        answer "idle after" idle 3 "/echo" "echo";
+        let got = served_leaf_serial ~port:ctx.port ~ca:bundle in
+        if got <> cert_serial b.cert then
+          ctx.bail (Printf.sprintf "h2 reload: a new connection was served %S" got);
+        let fresh = open_h2 b.ca in
+        answer "new connection, certificate b" fresh 1 "/echo" "echo";
+        List.iter (fun t -> need "still open" t (t.H2c.ended = None && H2c.goaway t = None))
+          [ idle; busy; admin; fresh ];
+        assert_alive ctx "h2 reload"))
+
 let rotation_modes = [ ("evloop", true); ("pool", false) ]
 
 let suites =
@@ -1802,6 +2012,8 @@ let suites =
         Alcotest.test_case "listener_refusals" `Quick test_listener_refusals;
         Alcotest.test_case "listeners_pool_refuses" `Quick test_listeners_pool_refuses;
         Alcotest.test_case "http2" `Quick test_http2;
+        Alcotest.test_case "http2_stop" `Quick test_http2_stop;
+        Alcotest.test_case "http2_reload" `Quick test_http2_reload;
       ]
       @ List.map (fun (mode, evloop, extra_env) ->
           Alcotest.test_case ("deadlines: " ^ mode) `Quick

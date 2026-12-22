@@ -1397,7 +1397,7 @@ diverge or crash compiled (see [Interpreted vs compiled](#interpreted-vs-compile
 | `spawn(Actor)` | `→ Pid` | both | Start a new actor (literal actor name only) |
 | `send(pid, msg)` | `→ Option(())` | both | Send a message; `None` if actor is dead |
 | `receive()` | `→ Msg` | both | Pop the next mailbox message (only the first `receive()` per handler may block) |
-| `kill(pid)` | `→ ()` | both | Stop an actor immediately (queue dropped, `on_stop` not run) |
+| `kill(pid)` | `→ ()` | both | Stop an actor immediately (queue dropped, `on_stop` not run). A handler parked in `receive()` ends there and what it held is released; one that is running, or waiting in `Actor.call` or `sleep_ms`, finishes its turn |
 | `Actor.stop(pid, timeout_ms)` | `→ Bool` | both | Graceful stop: refuse new messages, drain, run `on_stop`, die Normal; see [Stopping an Actor](#stopping-an-actor) |
 | `Actor.is_draining(pid)` | `→ Bool` | both | Stopping but not yet dead |
 | `is_alive(pid)` | `→ Bool` | both | Check if actor is running (registry lookup) |

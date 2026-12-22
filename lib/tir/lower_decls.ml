@@ -537,6 +537,7 @@ let rec lower_stdlib_mod_decls ?(enclosing = []) (env : Lower_state.env) prefix 
      by relative name ([nested_qualified_fn_names]); [scoped_names] still
      sees only bare names, since the qualified ones never name a local. *)
   let scopes = (prefix, direct_fn_names @ nested_qualified_fn_names decls) :: enclosing in
+  Lower_state.with_current_module_fns direct_fn_names (fun () ->
   Lower_state.with_enclosing_module_fns (scoped_names enclosing) (fun () ->
   List.iter (fun d ->
       match d with
@@ -585,7 +586,7 @@ let rec lower_stdlib_mod_decls ?(enclosing = []) (env : Lower_state.env) prefix 
            !Lower_state._fns_ref := fn :: !(!Lower_state._fns_ref)
          | _ -> ())
       | _ -> ()
-    ) decls)
+    ) decls))
 
 let () = Lower_state._ensure_module_lowered := (fun env mod_name ->
   if not (Hashtbl.mem !Lower_state._lowered_modules mod_name) then begin
@@ -624,7 +625,12 @@ let () = Lower_state._ensure_module_lowered := (fun env mod_name ->
          (* Lazily lowered from inside whatever body referenced it, possibly
             an entry fn's: a stdlib module's bare builtin name is the
             builtin, never the entry's same-named fn. *)
+         (* Nor does it see that body's imports. *)
+         let env = { env with Lower_state.current_module_aliases = Hashtbl.create 1 } in
+         let in_entry = !Lower_state._in_entry_file in
+         Lower_state._in_entry_file := false;
+         Fun.protect ~finally:(fun () -> Lower_state._in_entry_file := in_entry) (fun () ->
          Lower_state.with_builtin_shadows (Hashtbl.create 0) (fun () ->
-             lower_stdlib_mod_decls env (mod_name ^ ".") ast.mod_decls)
+             lower_stdlib_mod_decls env (mod_name ^ ".") ast.mod_decls))
        with _ -> ())
   end)

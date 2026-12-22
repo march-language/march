@@ -48,7 +48,8 @@ linux/amd64 cross sysroot) and [`../actions/opam-deps`](../actions/opam-deps/act
 before any `apt-get install` on Linux (`opam-deps` calls it first, and so do the
 jobs that install system packages without the shared setup): when the runner's
 default apt mirror does not resolve, or resolves but trickles (a 1.5 MB index
-that takes over 15 s), it points apt at mirrors outside ubuntu.com
+that takes over 15 s, or the job's own packages not downloaded within 3
+minutes; it fetches those ahead of the install), it points apt at mirrors outside ubuntu.com
 for the rest of the job. It also switches off the image's vendor apt sources
 (a 403 from `packages.microsoft.com` used to fail `apt-get update`) and makes
 apt retry failed downloads. A new job that calls `apt-get` without `march-setup` or

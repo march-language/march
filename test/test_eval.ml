@@ -5949,6 +5949,62 @@ let test_march_test_stdlib_test_keeps_stdlib_doctests () =
   if code <> 0 || not (Test_helpers.contains "doctest List.singleton (1)" text) then
     Alcotest.failf "a stdlib test file must still run the stdlib's doctests (exit %d):\n%s" code text
 
+(* A doctest of a function from another file resolves names in that file's
+   scope, never through the test file's helpers: a `pfn show` in
+   test/stdlib/test_datetime.march replaced the prelude's `show` in
+   `doctest Scope.build`.  The test file's own doctests still see the helper
+   and the file's impls, after the library ones ran in their own env.
+   specs/progress/2026-12-19-doctests-see-test-module-helpers.md *)
+let test_march_test_doctest_scope () =
+  let dir = Filename.temp_dir "march_test_doctest_scope" "" in
+  let write name text =
+    Out_channel.with_open_bin (Filename.concat dir name) (fun oc -> output_string oc text) in
+  write "dt_lib.march"
+    {|mod DtLib do
+  doc """
+  Shown with the prelude's show.
+
+      march> show(DtLib.twice(2))
+      "4"
+  """
+  fn twice(n : Int) : Int do n * 2 end
+end
+|};
+  write "test_scope.march"
+    {|mod TScope do
+  import DtLib
+  type Mine = Mine(Int)
+  impl Show(Mine) do
+    fn show(_m) do "mine" end
+  end
+  pfn show(_x) : String do "helper" end
+  doc """
+  The file's own doctest sees its helper and its impl.
+
+      march> own(1) ++ to_string(Mine(3))
+      "helpermine"
+  """
+  fn own(x : Int) : String do show(x) end
+  describe "t" do
+    test "one" do
+      assert (twice(2) == 4)
+    end
+  end
+end
+|};
+  let out = Filename.concat dir "out.txt" in
+  let code =
+    Test_helpers.Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s test --verbose test_scope.march > %s 2>&1"
+         (Filename.quote dir) (Filename.quote dir) (Filename.quote (Test_helpers.find_main_exe ()))
+         (Filename.quote out))
+  in
+  let text = In_channel.with_open_bin out In_channel.input_all in
+  if code <> 0
+  || not (Test_helpers.contains "doctest DtLib.twice (1)" text)
+  || not (Test_helpers.contains "doctest own (1)" text) then
+    Alcotest.failf "the library's and the file's own doctest must both pass (exit %d):\n%s" code text
+
 (* ocap: a doctest runs under the authority its module declares (its
    `needs` line), narrowed by its function's `needs` clause, not under the
    full authority.  Every doctest in the fixture expects a refusal (a read
@@ -6392,6 +6448,7 @@ let eval_suites =
           Alcotest.test_case "fresh runtime per test file" `Quick test_march_test_fresh_runtime_per_file;
           Alcotest.test_case "project test file skips stdlib doctests" `Quick test_march_test_skips_stdlib_doctests;
           Alcotest.test_case "stdlib test file keeps stdlib doctests" `Quick test_march_test_stdlib_test_keeps_stdlib_doctests;
+          Alcotest.test_case "a doctest does not see the test file's helpers" `Quick test_march_test_doctest_scope;
           Alcotest.test_case "doctests run under their module's needs" `Quick test_doctests_run_under_module_needs;
           Alcotest.test_case "default method of an impl in another file" `Quick test_default_method_across_files ] );
       ( "env_lookup", [

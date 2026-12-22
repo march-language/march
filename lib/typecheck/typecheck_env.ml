@@ -1768,6 +1768,27 @@ let split_qualified (name : string) : (string * string) option =
   | Some i ->
     Some (String.sub name 0 i, String.sub name (i + 1) (String.length name - i - 1))
 
+(** [env] without the module [m]: its qualified names, and the bare
+    constructors it exports.  For a session (the REPL, the editor) whose env
+    already holds the stdlib's `Config` when a user's `mod Config` takes its
+    place; a build drops the stdlib module before checking anything. *)
+let forget_module (m : string) (env : env) : env =
+  let prefix = m ^ "." in
+  let other k _ = not (String.starts_with ~prefix k) in
+  let ctors = StrMap.filter_map (fun k cis ->
+      if not (other k ()) then None
+      else match List.filter (fun (ci : ctor_info) -> ci.ci_module <> m) cis with
+        | [] -> None
+        | cis -> Some cis) env.ctors in
+  { env with
+    vars = StrMap.filter other env.vars;
+    types = StrMap.filter other env.types;
+    ctors;
+    records = StrMap.filter other env.records;
+    ty_aliases = StrMap.filter other env.ty_aliases;
+    qual_fn_arities = StrMap.filter other env.qual_fn_arities;
+    qual_fn_names = StrMap.filter other env.qual_fn_names }
+
 (** Suggest a module name similar to [name] from stdlib files on disk. *)
 let suggest_module_name (name : string) : string option =
   match March_modules.Module_registry.find_stdlib_dir () with
@@ -1899,6 +1920,7 @@ let load_module_into_env (mod_name : string) (exports : March_modules.Module_reg
       let env1 = { env1 with records = StrMap.add qname (param_names, field_decls) env1.records } in
       if StrMap.mem entry.ex_name env1.records then env1
       else { env1 with records = StrMap.add entry.ex_name (param_names, field_decls) env1.records }
+    | ExCtor _ when not entry.ex_public -> env
     | ExCtor (parent_type, _ctor_arity) ->
       begin
         (* Find the parent type's param names from the module's type exports *)
@@ -2027,6 +2049,121 @@ let is_confirmed_private_qualified (name : string) (env : env) : bool =
        | Some exports ->
          let open March_modules.Module_registry in
          List.exists (fun e -> e.ex_name = member && not e.ex_public) exports.me_entries)
+
+(** The private constructors the program's own modules declare: constructor
+    -> (module path, type).  Filled by [note_private_ctors] at the start of a
+    check; the stdlib's come from the module registry. *)
+let program_private_ctors : (string, string * string) Hashtbl.t = Hashtbl.create 16
+
+let rec note_private_ctors ?(path = "") (decls : Ast.decl list) : unit =
+  List.iter (function
+      | Ast.DType (vis, t, _, Ast.TDVariant vs, _)
+      | Ast.DAlwaysLinearType (_, vis, t, _, Ast.TDVariant vs, _) when path <> "" ->
+        List.iter (fun (v : Ast.variant) ->
+            if vis = Ast.Private || v.Ast.var_vis = Ast.Private then
+              Hashtbl.add program_private_ctors v.Ast.var_name.txt (path, t.Ast.txt)) vs
+      | Ast.DMod (n, _, ds, _) ->
+        note_private_ctors ~path:(if path = "" then n.Ast.txt else path ^ "." ^ n.Ast.txt) ds
+      | _ -> ()) decls
+
+(** The module and type of the private constructor that [name] (`C`, `M.C` or
+    `M.T.C`), which resolved to nothing, spells. *)
+let private_ctor_of (name : string) : (string * string) option =
+  let open March_modules.Module_registry in
+  let qual, ctor = match split_qualified name with
+    | Some (q, c) -> Some q, c
+    | None -> None, name in
+  (* `M` or `M.T`, `M` written from any enclosing module. *)
+  let spells q (m, t) =
+    let ends s = q = s || String.ends_with ~suffix:("." ^ q) s in
+    ends m || ends (m ^ "." ^ t) in
+  let own = Hashtbl.find_all program_private_ctors ctor in
+  let from_registry m t =
+    match ensure_loaded m with
+    | None -> None
+    | Some exports ->
+      List.find_map (fun e -> match e.ex_kind with
+          | ExCtor (ty, _) when e.ex_name = ctor && not e.ex_public
+                             && Option.fold ~none:true ~some:((=) ty) t -> Some (m, ty)
+          | _ -> None) exports.me_entries in
+  match qual with
+  | Some q ->
+    (match List.find_opt (spells q) own with
+     | Some _ as r -> r
+     | None ->
+       match from_registry q None with
+       | Some _ as r -> r
+       | None ->
+         match split_qualified q with
+         | Some (m, t) -> from_registry m (Some t)
+         | None -> None)
+  | None ->
+    (match own with
+     | [ one ] -> Some one
+     | _ :: _ -> None
+     (* `Decimal(3, 2)`: the module is most often named like the type. *)
+     | [] -> if find_stdlib_file ctor <> None then from_registry ctor (Some ctor) else None)
+
+(** The public functions of [m] that make a value of its type [t] ([`Build]) or
+    take one apart ([`Match]), best first, at most three: what to use instead
+    of a private constructor. *)
+let public_fns_for ~(use : [ `Build | `Match ]) (m : string) (t : string) (env : env) : string list =
+  let prefix = m ^ "." in
+  let is_t ty = match repr ty with
+    | TCon (n, _) -> n = t || n = prefix ^ t || String.ends_with ~suffix:("." ^ prefix ^ t) n
+    | _ -> false in
+  let rec split acc ty = match repr ty with
+    | TArrow (a, r) -> split (a :: acc) r
+    | r -> (List.rev acc, r) in
+  let rec makes r = is_t r || (match repr r with
+      | TCon (("Option" | "Result"), a :: _) -> makes a
+      | _ -> false) in
+  let good = match use with
+    | `Build -> [ "new"; "empty"; "make"; "from_"; "of_"; "parse"; "build"; "unfold"; "open" ]
+    | `Match -> [ "value"; "to_"; "get"; "size"; "len" ] in
+  let rank f =
+    let rec go i = function
+      | [] -> i
+      | p :: _ when String.starts_with ~prefix:p f -> i
+      | _ :: rest -> go (i + 1) rest in
+    go 0 good in
+  StrMap.fold (fun k sch acc ->
+      match String.starts_with ~prefix k with
+      | false -> acc
+      | true ->
+        let f = String.sub k (String.length prefix) (String.length k - String.length prefix) in
+        let ty = match sch with Mono ty | Poly (_, _, ty) -> ty in
+        let params, r = split [] ty in
+        let ok = not (String.contains f '.') && match use with
+          | `Build -> makes r && not (List.exists is_t params)
+          | `Match -> 
+            (match params with
+             | p :: rest -> is_t p && not (makes r) && not (List.exists is_t rest)
+             | [] -> false) in
+        if ok then (rank f, k) :: acc else acc) env.vars []
+  |> List.sort compare |> List.filteri (fun i _ -> i < 3) |> List.map snd
+
+(** The [private_constructor] error for the constructor [name], when that is
+    why it did not resolve. *)
+let private_ctor_msg ~(use : [ `Build | `Match ]) (name : string) (env : env) : string option =
+  match private_ctor_of name with
+  | None -> None
+  | Some (m, t) ->
+    let ctor = match split_qualified name with Some (_, c) -> c | None -> name in
+    let fns = List.map (Printf.sprintf "`%s`") (public_fns_for ~use m t env) in
+    let instead = match fns with
+      | [] -> Printf.sprintf "Use the public functions of `%s` instead." m
+      | _ ->
+        let all = match List.rev fns with
+          | [ one ] -> one
+          | last :: rest -> String.concat ", " (List.rev rest) ^ " or " ^ last
+          | [] -> "" in
+        (match use with
+         | `Build -> Printf.sprintf "Build one with %s." all
+         | `Match -> Printf.sprintf "Read one with %s." all) in
+    Some (Printf.sprintf
+            "`%s` is a private constructor of `%s.%s`: only module `%s` can %s it.\n%s"
+            ctor m t m (match use with `Build -> "build a value with" | `Match -> "match on") instead)
 
 (** Produce an error message for a qualified name that failed to resolve. *)
 let qualified_error_msg (name : string) (env : env) : string =
@@ -2572,6 +2709,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("http_server_plain_listener", "use `HttpServer.plain_listener(server, port, plugs)`");
       ("http_server_add_listener", "use `HttpServer.listener(server, port, transport, protocols)`");
       ("http_conn_is_tls", "use `HttpServer.scheme(conn)`");
+      ("http_conn_is_h2", "use `HttpServer.http_version(conn)`");
       ("http_send_early_hints", "use `HttpServer.send_early_hints(conn, headers)`");
       ("process_spawn_async", "use `Process.spawn_async(command, args)`");
       ("process_read_line", "use `Process.read_line(p)` on a `Process`");

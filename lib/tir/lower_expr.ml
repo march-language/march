@@ -35,6 +35,28 @@ type env = Lower_state.env = {
 let ty_of_span = Lower_state.ty_of_span
 let ty_of_expr = Lower_state.ty_of_expr
 
+(** Does the lowered statement [e] throw away a value it owns that Perceus
+    cannot release where it stands?  A statement whose every path ends in a
+    call is typed and released by [Perceus_core.discarded_call_result_ty].  One
+    that builds a cell ([[x]], [Some(f())]), or whose arms mix a call or a new
+    cell with a variable, a literal or a field read, is not: the cell's type
+    arguments are gone by then, and the borrowed arms need a dup.  Bound to a
+    [let] it gets both, as [let _ = e] does. *)
+let drops_fresh_value (e : Tir.expr) : bool =
+  let calls = ref false and cells = ref false and others = ref false in
+  let rec tails = function
+    | Tir.ELet (_, _, b) | Tir.ESeq (_, b) | Tir.ELetRec (_, b) -> tails b
+    | Tir.ECase (_, brs, def) ->
+      List.iter (fun (br : Tir.branch) -> tails br.Tir.br_body) brs;
+      Option.iter tails def
+    | Tir.EApp _ | Tir.ECallPtr _ -> calls := true
+    | Tir.ETuple [] -> others := true   (* Unit *)
+    | Tir.EAlloc _ | Tir.ETuple _ | Tir.ERecord _ | Tir.EUpdate _ -> cells := true
+    | _ -> others := true
+  in
+  tails e;
+  !cells || (!calls && !others)
+
 (** [e] can be evaluated ahead of time without any observable difference:
     it cannot fail, loop or have an effect.  Used to keep `a && e` /
     `a || e` as the strict builtin (one `and`/`or`) instead of a branch.
@@ -853,7 +875,12 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
   | Ast.EBlock (e :: rest, sp) ->
     let e' = lower_expr env e in
     let body = lower_expr env (Ast.EBlock (rest, sp)) in
-    Tir.ESeq (e', body)
+    (match if drops_fresh_value e' then ty_of_expr env e else Tir.TUnit with
+     | Tir.TUnit | Tir.TTuple [] | Tir.TInt | Tir.TFloat | Tir.TBool ->
+       Tir.ESeq (e', body)
+     | v_ty ->
+       let v : Tir.var = { v_name = fresh_name "p"; v_ty; v_lin = Tir.Unr } in
+       Tir.ELet (v, e', body))
 
   (* --- Scope values and `restrict` (ocap phase 5) ---
      A scope expression (a constructor written with a capability path,

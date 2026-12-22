@@ -9465,7 +9465,7 @@ let test_large_multi_file_check_is_not_quadratic () =
     let cpu () = let t = Unix.times () in t.Unix.tms_utime +. t.Unix.tms_stime in
     let start = cpu () in
     let (resolve_errors, extra_decls, _user_files) =
-      March_resolver.Resolver.resolve_imports ~source_file:"entry.march" m in
+      March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:"entry.march" m in
     Alcotest.(check bool) "no resolve errors" true (resolve_errors = []);
     let m = { m with March_ast.Ast.mod_decls = extra_decls @ m.March_ast.Ast.mod_decls } in
     let (errors, _type_map) = March_typecheck.Typecheck.check_module m in
@@ -9508,7 +9508,7 @@ let check_entry_with_lib_dir files entry_src =
       Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_LIB_PATH" "") (fun () ->
         let m = parse_and_desugar entry_src in
         let (resolve_errors, extra_decls, _user_files) =
-          March_resolver.Resolver.resolve_imports ~source_file:"entry.march" m in
+          March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:"entry.march" m in
         Alcotest.(check bool) "no resolve errors" true (resolve_errors = []);
         let m = { m with March_ast.Ast.mod_decls = extra_decls @ m.March_ast.Ast.mod_decls } in
         let (errors, _type_map) = March_typecheck.Typecheck.check_module m in
@@ -9642,7 +9642,7 @@ let check_entry_with_nested_lib_dir ~(rel_path : string) ~(contents : string)
       Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_LIB_PATH" "") (fun () ->
         let m = parse_and_desugar entry_src in
         let (resolve_errors, extra_decls, _user_files) =
-          March_resolver.Resolver.resolve_imports ~source_file:"entry.march" m in
+          March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:"entry.march" m in
         Alcotest.(check bool) "no resolve errors" true (resolve_errors = []);
         let m = { m with March_ast.Ast.mod_decls = extra_decls @ m.March_ast.Ast.mod_decls } in
         let (errors, _type_map) = March_typecheck.Typecheck.check_module m in
@@ -9755,7 +9755,7 @@ end
       Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_LIB_PATH" "") (fun () ->
         let m = parse_and_desugar entry_src in
         let (_errs, extra_decls, _files) =
-          March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+          March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:entry_path m in
         let mentions_sibling =
           List.exists (function
             | March_ast.Ast.DMod (n, _, _, _) -> n.March_ast.Ast.txt = "T.Sibling"
@@ -9816,7 +9816,7 @@ let test_use_every_stdlib_module_resolves () =
           ~finally:(fun () ->
               Unix.putenv "MARCH_LIB_PATH" (Option.value ~default:"" saved_lib_path))
           (fun () ->
-             March_resolver.Resolver.resolve_imports ~source_file:entry_path m) in
+             March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:entry_path m) in
       let unresolved =
         List.map (fun (name, _, _) -> name) errs |> List.sort_uniq compare in
       Alcotest.(check (list string))
@@ -9825,7 +9825,7 @@ let test_use_every_stdlib_module_resolves () =
 (* Resolve [entry_src] written as entry.march in a fresh directory holding
    [files], with MARCH_LIB_PATH empty (restored afterwards).  Returns the
    resolver's (errors, user_files). *)
-let resolve_in_fresh_dir files entry_src =
+let resolve_in_fresh_dir ?(lib_path = "") ?(on_warning = ignore) files entry_src =
   let dir = Filename.temp_file "march_user_stdlib_name_" "" in
   Sys.remove dir;
   Unix.mkdir dir 0o755;
@@ -9835,16 +9835,18 @@ let resolve_in_fresh_dir files entry_src =
       try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
       with _ -> ())
     (fun () ->
+      if lib_path <> "" then Unix.mkdir (Filename.concat dir lib_path) 0o755;
       let write name src =
         let oc = open_out (Filename.concat dir name) in
         output_string oc src; close_out oc in
       List.iter (fun (n, src) -> write n src) files;
       let entry_path = Filename.concat dir "entry.march" in
       write "entry.march" entry_src;
-      Unix.putenv "MARCH_LIB_PATH" "";
+      Unix.putenv "MARCH_LIB_PATH"
+        (if lib_path = "" then "" else Filename.concat dir lib_path);
       let m = parse_and_desugar entry_src in
       let (errs, _, user_files) =
-        March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+        March_resolver.Resolver.resolve_imports ~on_warning ~source_file:entry_path m in
       (errs, user_files))
 
 let check_user_file_loaded ~what files entry_src expected_file =
@@ -9889,36 +9891,70 @@ let test_user_prefix_of_stdlib_dotted_path_still_loads () =
     "js.march"
 
 (* The 58 long-standing stdlib names (the resolver's old hand list: `List`,
-   `Math`, `Json`, …) never looked for a user module under `use`, and still
-   do not: not a `mod List` in some other file under the source directory
-   (test/native/entry_module_named_list.march under test/), and not a
-   conventional `math.march` / `list.march` beside the entry.  Loading those
-   made `use Math` print the user's 99.0 instead of the stdlib's 1.5, and
-   `use List.*` fail with missing_impl errors across the stdlib.
-   (specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md) *)
-let check_user_file_not_loaded ~what files entry_src file =
-  let (errs, user_files) = resolve_in_fresh_dir files entry_src in
-  Alcotest.(check int) (what ^ ": no resolve errors") 0 (List.length errs);
-  Alcotest.(check bool) (what ^ ": " ^ file ^ " is not loaded") false
-    (List.exists (fun f -> Filename.basename f = file) user_files)
+   `Math`, `Json`, …): the user's module wins from its conventional path, with
+   a warning naming both files, and is never found by a scan of the tree
+   (test/native/entry_module_named_list.march would replace `List` for every
+   program under test/).  The names in [reserved_stdlib_modules] cannot be
+   replaced.
+   (specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md) *)
+let resolve_named_like_stdlib ?(lib_path = "") files entry_src =
+  let warnings = ref [] in
+  let (errs, user_files) =
+    resolve_in_fresh_dir ~lib_path ~on_warning:(fun d -> warnings := d :: !warnings)
+      files entry_src in
+  let code (d : March_errors.Errors.diagnostic) = d.code in
+  (List.map March_resolver.Resolver.error_code errs, List.map code !warnings,
+   List.map Filename.basename user_files)
 
-let test_conventional_math_does_not_replace_stdlib () =
-  check_user_file_not_loaded ~what:"math.march beside the entry"
-    [ ("math.march", "mod Math do\n  fn abs(x : Float) : Float do 99.0 end\nend\n") ]
-    "mod Entry do\n  use Math\n  fn main() do Math.abs(-1.5) end\nend\n"
-    "math.march"
+let test_conventional_math_replaces_stdlib () =
+  let math = ("math.march", "mod Math do\n  fn abs(x : Float) : Float do 99.0 end\nend\n") in
+  List.iter (fun import ->
+      let (errs, warnings, files) =
+        resolve_named_like_stdlib [ math ]
+          (Printf.sprintf "mod Entry do\n  %s\n  fn main() do Math.abs(-1.5) end\nend\n" import) in
+      Alcotest.(check (list string)) (import ^ ": no errors") [] errs;
+      Alcotest.(check (list string)) (import ^ ": one warning")
+        [ "stdlib_module_replaced" ] warnings;
+      Alcotest.(check bool) (import ^ ": math.march is loaded") true
+        (List.mem "math.march" files))
+    [ "use Math"; "use Math.*"; "import Math"; "alias Math as M" ];
+  (* Not imported: `Math.abs` is the stdlib's, as for any other name. *)
+  let (errs, warnings, files) =
+    resolve_named_like_stdlib [ math ] "mod Entry do\n  fn main() do Math.abs(-1.5) end\nend\n" in
+  Alcotest.(check (list string)) "not imported: nothing said" [] (errs @ warnings);
+  Alcotest.(check bool) "not imported: not loaded" false (List.mem "math.march" files);
+  (* A file of the name that declares another module is not a candidate. *)
+  let (errs, warnings, files) =
+    resolve_named_like_stdlib [ ("math.march", user_mod "Sums") ]
+      "mod Entry do\n  use Math\n  fn main() do Math.abs(-1.5) end\nend\n" in
+  Alcotest.(check (list string)) "another module: nothing said" [] (errs @ warnings);
+  Alcotest.(check bool) "another module: not loaded" false (List.mem "math.march" files)
 
-let test_conventional_list_does_not_replace_stdlib () =
-  check_user_file_not_loaded ~what:"list.march beside the entry"
-    [ ("list.march", user_mod "List") ]
-    "mod Entry do\n  use List.*\n  fn main() do List.length([1, 2]) end\nend\n"
-    "list.march"
+let test_reserved_stdlib_modules_refused () =
+  List.iter (fun m ->
+      let file = String.lowercase_ascii m ^ ".march" in
+      let entry = Printf.sprintf "mod Entry do\n  use %s.*\n  fn main() do 0 end\nend\n" m in
+      let (errs, warnings, files) = resolve_named_like_stdlib [ (file, user_mod m) ] entry in
+      Alcotest.(check (list string)) (m ^ ": refused once") [ "stdlib_module_reserved" ] errs;
+      Alcotest.(check (list string)) (m ^ ": no warning") [] warnings;
+      ignore files;
+      (* The same from MARCH_LIB_PATH, with no import. *)
+      let (errs, _, _) =
+        resolve_named_like_stdlib ~lib_path:"lib" [ ("lib/" ^ file, user_mod m) ]
+          (Printf.sprintf "mod Entry do\n  fn main() do %s.mine() end\nend\n" m) in
+      Alcotest.(check (list string)) (m ^ " on MARCH_LIB_PATH: refused once")
+        [ "stdlib_module_reserved" ] errs)
+    March_resolver.Resolver.reserved_stdlib_modules
 
 let test_stray_mod_list_does_not_replace_stdlib () =
-  check_user_file_not_loaded ~what:"a stray mod List beside the entry"
-    [ ("entry_module_named_list.march", user_mod "List") ]
-    "mod Entry do\n  use List.*\n  fn main() do 0 end\nend\n"
-    "entry_module_named_list.march"
+  List.iter (fun m ->
+      let (errs, warnings, files) =
+        resolve_named_like_stdlib [ ("some_entry.march", user_mod m) ]
+          (Printf.sprintf "mod Entry do\n  use %s.*\n  fn main() do 0 end\nend\n" m) in
+      Alcotest.(check (list string)) (m ^ " in another file: nothing said") [] (errs @ warnings);
+      Alcotest.(check bool) (m ^ " in another file: not loaded") false
+        (List.mem "some_entry.march" files))
+    [ "List"; "Math"; "Config" ]
 
 (* Regression: [test_sibling_test_module_is_not_pruned] (48cf9263 /
    march-language/march#106) pins that a non-entry sibling TEST module itself
@@ -9981,7 +10017,7 @@ end
       Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_LIB_PATH" "") (fun () ->
         let m = parse_and_desugar entry_src in
         let (_errs, extra_decls, _files) =
-          March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+          March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:entry_path m in
         let mentions_lib =
           List.exists (function
             | March_ast.Ast.DMod (n, _, _, _) -> n.March_ast.Ast.txt = "OnlyUsedBySibling"
@@ -10066,7 +10102,7 @@ let test_unrelated_broken_lib_module_is_pruned () =
       "mod EntryOk do\n  needs IO.Console\n  fn main() needs IO.Console do println(int_to_string(GoodLib.helper(21))) end\nend\n";
     let m = parse_and_desugar (read_file_contents entry_ok) in
     let (resolve_errors, extra_decls, _uf) =
-      March_resolver.Resolver.resolve_imports ~source_file:entry_ok m in
+      March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:entry_ok m in
     Alcotest.(check bool) "no resolve errors for GoodLib-only entry"
       true (resolve_errors = []);
     Alcotest.(check bool) "unreferenced broken module is pruned from the assembly"
@@ -10081,7 +10117,7 @@ let test_unrelated_broken_lib_module_is_pruned () =
       "mod EntryRef do\n  fn main() do println(BrokenUnrelated.oops(21)) end\nend\n";
     let m2 = parse_and_desugar (read_file_contents entry_ref) in
     let (_re2, extra2, _uf2) =
-      March_resolver.Resolver.resolve_imports ~source_file:entry_ref m2 in
+      March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:entry_ref m2 in
     Alcotest.(check bool) "referenced broken module is kept in the assembly"
       true (contains_broken extra2);
     let assembled2 =
@@ -10149,9 +10185,10 @@ let with_resolver_cache_dir prefix f =
 let write_test_file path contents =
   let oc = open_out_bin path in output_string oc contents; close_out oc
 
-let resolve_entry ?(strict_parse = false) path =
+let resolve_entry ?(strict_parse = false) ?session path =
   let m = parse_and_desugar (read_file_contents path) in
-  March_resolver.Resolver.resolve_imports ~strict_parse ~source_file:path m
+  March_resolver.Resolver.resolve_imports ~on_warning:ignore ~strict_parse ?session
+    ~source_file:path m
 
 (* A library with a bit of everything the resolver distinguishes: a module
    found by its file name, one found only by its `mod` line, one kept for a
@@ -10229,6 +10266,52 @@ let test_resolver_cache_matches_uncached () =
         (parses_cached < parses_uncached);
       Alcotest.(check int) "uncached: each call parses again" (3 * (parses_uncached / 3))
         parses_uncached)
+
+(* `march check` resolves each listed file's imports (A8 of the compiler speed
+   plan): files sharing a dependency must read and parse it once per check,
+   not once per listed file, with the same result as separate calls. *)
+let test_resolver_check_session_shares_work () =
+  with_resolver_cache_dir "march_resolver_session_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let e3 = Filename.concat dir "entry_three.march" in
+      write_test_file e3
+        "mod EntryThree do\n  fn main() : Int do Beta.two() end\nend\n";
+      let entries = [e1; e2; e3] in
+      let beta = Filename.concat lib "beta.march" in
+      let count tbl k = Option.value ~default:0 (Hashtbl.find_opt tbl k) in
+      (* Without a session (each call on its own, as before A8): one read of
+         the shared dependency per entry. *)
+      Hashtbl.reset March_resolver.Resolver.file_reads;
+      let separate = List.map (fun e -> resolve_entry e) entries in
+      Alcotest.(check int) "separate calls: read once per entry" 3
+        (count March_resolver.Resolver.file_reads beta);
+      (* One session for the three calls, as `march check` now does: read
+         once, parsed once, and the same result call by call. *)
+      March_resolver.Resolver.clear_cache ();
+      Hashtbl.reset March_resolver.Resolver.file_reads;
+      let parses0 = !March_resolver.Resolver.cache_parses in
+      let session = March_resolver.Resolver.new_session () in
+      let shared = List.map (fun e -> resolve_entry ~session e) entries in
+      let parses = !March_resolver.Resolver.cache_parses - parses0 in
+      Alcotest.(check int) "one session: the shared dependency is read once" 1
+        (count March_resolver.Resolver.file_reads beta);
+      Hashtbl.iter (fun path n ->
+          Alcotest.(check int) ("one session: read once: " ^ path) 1 n)
+        March_resolver.Resolver.file_reads;
+      (* The seven library files, each parsed once over the three calls. *)
+      Alcotest.(check int) "one session: each library file parsed once" 7 parses;
+      List.iteri (fun i (a, b) ->
+          check_same_result (Printf.sprintf "entry %d: session = separate" (i + 1)) a b)
+        (List.combine separate shared);
+      (* Strict parse in a session reports the broken file each call, as
+         separate calls do. *)
+      let strict_sep = List.map (fun e -> resolve_entry ~strict_parse:true e) entries in
+      let session = March_resolver.Resolver.new_session () in
+      let strict_ses =
+        List.map (fun e -> resolve_entry ~strict_parse:true ~session e) entries in
+      List.iteri (fun i (a, b) ->
+          check_same_result (Printf.sprintf "strict entry %d: session = separate" (i + 1)) a b)
+        (List.combine strict_sep strict_ses))
 
 let test_resolver_cache_sees_content_change () =
   with_resolver_cache_dir "march_resolver_cache_change_" (fun dir lib ->
@@ -10376,7 +10459,7 @@ let test_shared_type_name_does_not_load_unreferenced_module () =
       write_file path src;
       let m = parse_and_desugar (read_file_contents path) in
       let (resolve_errors, extra, _uf) =
-        March_resolver.Resolver.resolve_imports ~source_file:path m in
+        March_resolver.Resolver.resolve_imports ~on_warning:ignore ~source_file:path m in
       (m, resolve_errors, extra)
     in
     (* (1) The issue's layout: the entry names only Alpha. *)
@@ -21332,6 +21415,8 @@ let compiler_suites =
             `Quick test_shared_type_name_does_not_load_unreferenced_module;
           Alcotest.test_case "file cache: two entries give the uncached result"
             `Quick test_resolver_cache_matches_uncached;
+          Alcotest.test_case "resolver: a check session reads a shared dependency once"
+            `Quick test_resolver_check_session_shares_work;
           Alcotest.test_case "file cache: a changed file is re-read"
             `Quick test_resolver_cache_sees_content_change;
           Alcotest.test_case "file cache: a changed span sidecar is re-read"
@@ -21389,11 +21474,11 @@ let compiler_suites =
             "a stray `mod List` beside the entry does not replace the stdlib"
             `Quick test_stray_mod_list_does_not_replace_stdlib;
           Alcotest.test_case
-            "a conventional math.march beside the entry does not replace the stdlib"
-            `Quick test_conventional_math_does_not_replace_stdlib;
+            "a conventional math.march beside the entry replaces the stdlib's, with a warning"
+            `Quick test_conventional_math_replaces_stdlib;
           Alcotest.test_case
-            "a conventional list.march beside the entry does not replace the stdlib"
-            `Quick test_conventional_list_does_not_replace_stdlib;
+            "List, Map, Option, Result and String cannot be replaced"
+            `Quick test_reserved_stdlib_modules_refused;
           Alcotest.test_case
             "lib module used only by a non-entry sibling test file is not pruned"
             `Quick test_lib_module_used_only_by_sibling_test_is_not_pruned;

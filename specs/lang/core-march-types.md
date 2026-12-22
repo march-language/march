@@ -2066,6 +2066,18 @@ either of those two docs claims:**
   gate-free in `load_module_into_env`: this side of the imbalance is real and
   intentional, not a gap.
 
+**Since 2026-12-22 the constructor half is closed.** The `PTYPE` rule in
+`lib/parser/parser.mly` marks each variant `Private`, as `OPAQUE TYPE` does, and
+the `ExCtor` arm of `load_module_into_env` skips a private entry, so no route
+gives another module a `ptype`'s or an `opaque type`'s constructor. The first
+two bullets above describe the state before that. The error is
+`private_constructor`, for a build and for a pattern, and it names the module's
+public functions that make or read the type. Five stdlib types whose
+constructors are API stay usable from outside, qualified only (the parser's
+`ptype_with_api_ctors`): `File.FileError`, `File.FileKind`, `File.FileStat`,
+`Seq.Step`, `Csv.CsvError`. As plain `type`s their constructors would join the bare
+names and make `NotFound` ambiguous beside `Dns.NotFound`. The type-NAME half (last bullet) is unchanged.
+
 **The no-per-module-type-namespace design point (a design fact, not a
 bug).** Types are exported and resolved by their BARE name only: the `DMod`
 export step never qualifies a type name beyond the `pub_set` gate itself

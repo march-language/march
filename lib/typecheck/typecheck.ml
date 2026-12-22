@@ -979,8 +979,11 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
            let _, resolved = resolve_qualified_ctor name.txt env in
            resolved
      in
-     match ci_opt with
-     | None ->
+     match ci_opt, (if ci_opt = None then private_ctor_msg ~use:`Match name.txt env else None) with
+     | None, Some msg ->
+       Err.error ~code:Err.Code.private_constructor env.errors ~span:name.span msg;
+       List.concat_map fst (List.map (infer_pattern env) ps), TError
+     | None, None ->
        let need = Option.map (fun t -> NeedType t) expected in
        let hint = unknown_ctor_hint ?need name.txt env in
        let msg = Printf.sprintf "I don't know a constructor called `%s`.%s" name.txt hint in
@@ -991,7 +994,7 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
         | None -> Err.error ~code:Err.Code.unknown_constructor env.errors ~span:name.span msg);
        let bindings = List.concat_map fst (List.map (infer_pattern env) ps) in
        bindings, TError
-     | Some ci ->
+     | Some ci, _ ->
        (* A bare, unqualified reference whose candidates span more than one
           DECLARING MODULE (not just more than one bare type name — two
           candidates from the SAME module sharing a ctor name across
@@ -5142,8 +5145,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
                         ref_file = sp.Ast.file;
                         ref_line = sp.Ast.start_line } :: !(env.refs)
         | Some _ | None -> ());
-       match ci_opt with
-       | None ->
+       match ci_opt, (if ci_opt = None then private_ctor_msg ~use:`Build name.txt env else None) with
+       | None, Some msg ->
+         Err.error ~code:Err.Code.private_constructor env.errors ~span:name.span msg;
+         List.iter (fun a -> ignore (infer_expr env a)) args;
+         TError
+       | None, None ->
          let need = suggest_need_at sp in
          let hint = unknown_ctor_hint ?need name.txt env in
          let msg = Printf.sprintf "I don't know a constructor called `%s`.%s" name.txt hint in
@@ -5154,7 +5161,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
           | None -> Err.error ~code:Err.Code.unknown_constructor env.errors ~span:name.span msg);
          List.iter (fun a -> ignore (infer_expr env a)) args;
          TError
-       | Some ci ->
+       | Some ci, _ ->
          (* A bare, unqualified reference whose candidates span more than one
             DECLARING MODULE (not just more than one bare type name — two
             candidates from the SAME module sharing a ctor name across
@@ -8379,8 +8386,7 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
   in
   let name = Option.value tname ~default:(pp_ty ty) in
   (* `derive` is refused on an `always_linear` / `always_affine` type
-     ([unknown_derive]): it never reaches [Desugar_derive]'s type table.
-     Suggesting it there sends the user straight into a second error; an
+     ([unknown_derive], [Desugar_derive.expand_derive]).  Suggesting it there sends the user straight into a second error; an
      `impl` is accepted, so that is the only suggestion
      (specs/todos/2026-12-20-derive-on-always-linear-types.md). *)
   let derivable = List.mem iface derivable_ifaces
@@ -14991,6 +14997,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
   Hashtbl.reset stdlib_only_call_spans;
+  Hashtbl.reset program_private_ctors;
+  note_private_ctors m.Ast.mod_decls;
   Hashtbl.reset field_access_keys;
   Hashtbl.reset field_call_arities;
   field_fn_values := [];

@@ -1,0 +1,22 @@
+exit: 1
+-- NAMING ------------ errors/private_constructor_1.march
+
+`Decimal` is a private constructor of `Decimal.Decimal`: only module `Decimal` can match on it. [private_constructor]
+Read one with `Decimal.to_string`, `Decimal.coefficient` or `Decimal.is_zero`.
+
+10 |       Decimal.Decimal(coeff, _) -> coeff
+           ^^^^^^^^^^^^^^^
+
+    run `march --explain private_constructor`
+
+
+-- NAMING ------------ errors/private_constructor_1.march
+
+`Decimal` is a private constructor of `Decimal.Decimal`: only module `Decimal` can build a value with it. [private_constructor]
+Build one with `Decimal.from_int`, `Decimal.from_int_scaled` or `Decimal.from_string`.
+
+16 |     println(to_string(digits(Decimal.Decimal(3, 2))))
+                                  ^^^^^^^^^^^^^^^
+
+
+

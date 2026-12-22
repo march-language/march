@@ -869,6 +869,19 @@ mod HttpServer do
     if http_conn_is_tls(fd(conn)) do "https" else "http" end
   end
 
+  doc """
+  The protocol the request came over: `"HTTP/2"` or `"HTTP/1.1"`, for a
+  request log or a metric. An HTTP/1.0 request, a `test_conn` and a conn kept
+  after its connection closed all read `"HTTP/1.1"`.
+
+  ## Examples
+
+      Log.info(HttpServer.http_version(conn) ++ " " ++ HttpServer.path(conn))
+  """
+  fn http_version(conn) : String do
+    if http_conn_is_h2(fd(conn)) do "HTTP/2" else "HTTP/1.1" end
+  end
+
   -- ── Plugs for an HTTPS deployment ────────────────────────────────────
 
   pfn acme_challenge_prefix() do

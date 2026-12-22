@@ -915,3 +915,150 @@ end
           (identifier)
           (type_constructor
             (type_constructor)))))))
+
+================================================================================
+Expressions: `not` before an operand is the prefix operator
+================================================================================
+
+fn f(x) do
+  let a = not M.g(x)
+  let b = if not M.g(x) do 1 else 2 end
+  let c = if not g(x) do 1 else 2 end
+  let d = x && not x || not !x
+  let e = not true
+  not x
+end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_def
+    (identifier)
+    (fn_param
+      (variable_pattern
+        (variable_pattern)))
+    (block_body
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (unary_expression
+          (call_expression
+            (field_expression
+              (bare_constructor
+                (type_identifier))
+              (identifier))
+            (identifier))))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (if_expression
+          (unary_expression
+            (call_expression
+              (field_expression
+                (bare_constructor
+                  (type_identifier))
+                (identifier))
+              (identifier)))
+          (block_body
+            (integer))
+          (block_body
+            (integer))))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (if_expression
+          (unary_expression
+            (call_expression
+              (identifier)
+              (identifier)))
+          (block_body
+            (integer))
+          (block_body
+            (integer))))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (or_expression
+          (and_expression
+            (identifier)
+            (unary_expression
+              (identifier)))
+          (unary_expression
+            (unary_expression
+              (identifier)))))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (unary_expression
+          (boolean)))
+      (unary_expression
+        (identifier)))))
+
+================================================================================
+Expressions: `not` without an operand after it is a name
+================================================================================
+
+fn not(x) do !x end
+
+fn g(p) do
+  let a = not(p)
+  let b = List.map(p, not)
+  let c = [not, notable]
+  let d = match not do _ -> 1 end
+  let e = not
+  p
+end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_def
+    (identifier)
+    (fn_param
+      (variable_pattern
+        (variable_pattern)))
+    (block_body
+      (unary_expression
+        (identifier))))
+  (function_def
+    (identifier)
+    (fn_param
+      (variable_pattern
+        (variable_pattern)))
+    (block_body
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (call_expression
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (call_expression
+          (field_expression
+            (bare_constructor
+              (type_identifier))
+            (identifier))
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (list_expression
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (match_expression
+          (identifier)
+          (match_arm
+            (wildcard_pattern)
+            (block_body
+              (integer)))))
+      (let_declaration
+        (variable_pattern
+          (variable_pattern))
+        (identifier))
+      (identifier))))

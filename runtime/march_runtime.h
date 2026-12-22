@@ -70,7 +70,7 @@ static inline int32_t march_hdr_type_id(const void *p) {
     int32_t pad = ((const march_hdr *)p)->pad;
     return pad < 0 ? pad : 0;
 }
-/* The id the compiler stamps for a type named [name] (march_extras.c). */
+/* The id the compiler stamps for a type named [name] (march_ctor_desc.h). */
 int32_t march_type_id_of_name(const char *name);
 /* Lazily memoised march_type_id_of_name for a `static int32_t` slot (0 = not
  * yet computed).  Every scheduler thread may fill the slot at once; they all
@@ -300,7 +300,7 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
  * Atom or any heap value is stored raw.  The cell owns one reference to each
  * payload slot, released by its destructor (march_run_resource_dtor_slow).
  * A field of kind MARCH_ATOM_FIELD_DESC (an ADT, record or tuple) is read by
- * its token in a descriptor row (march_extras.c, march_ctor_table_ensure):
+ * its token in a descriptor row (march_ctor_desc.h, march_ctor_table_ensure):
  * a cell with such a field has one more slot after the payload holding that
  * row's table index (a tuple-instance type), read by the renderer and by
  * march_atom_eq. */
@@ -313,7 +313,7 @@ int64_t march_atom_name_cstr(int64_t h, char *buf, int64_t cap);
 #define MARCH_ATOM_FIELD_UNIT 5
 #define MARCH_ATOM_FIELD_STR  6
 /* Structural equality of two Atom values (== on Atom, compiled);
- * march_extras.c, beside the renderer that reads the same descriptors. */
+ * march_ctor_desc.h, beside the renderer that reads the same descriptors. */
 int64_t march_atom_eq(void *a, void *b);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"
  * for a payload atom, as the interpreter prints them. */

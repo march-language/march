@@ -1,0 +1,3 @@
+mod Json do
+  fn mine() : Int do 7 end
+end

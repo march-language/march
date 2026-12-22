@@ -260,22 +260,22 @@ let extract_exports (mod_name : string) (decls : decl list) : module_exports =
         | _ ->
           { ex_name = tname.txt; ex_kind = ExType arity; ex_public = vis = Public; ex_fn = None }
       in
-      (* An `opaque type`'s constructors (the parser marks each variant
-         Private while the type stays Public) never cross the module
-         boundary: exporting them would let `Mod.Ctor(...)` build or open a
-         value from outside, with argument types this bridge cannot even
-         check (it carries only the arity, so every argument would be a fresh
-         variable).  That is how `Udp.UdpSocket(5)` forged a socket from an
-         integer (ocap phase 2).  A `ptype`'s variants keep their old export
-         (their own visibility is Public). *)
+      (* A `ptype`'s and an `opaque type`'s constructors (the parser marks each
+         variant Private) are listed, for the [private_constructor] error, but
+         never cross the module boundary ([Typecheck_env.load_module_into_env]):
+         `Mod.Ctor(...)` from outside would build or open a value the module
+         keeps invariants on, with argument types this bridge cannot even check
+         (it carries only the arity).  That is how `Udp.UdpSocket(5)` forged a
+         socket from an integer (ocap phase 2).  A `ptype`'s used to cross
+         (specs/progress/2026-12-22-stdlib-ptype-constructors-usable-everywhere.md).
+         Five stdlib `ptype`s still let theirs cross, qualified: the parser
+         leaves those variants Public ([ptype_with_api_ctors], parser.mly). *)
       let ctor_entries = match tdef with
         | TDVariant ctors ->
-          List.filter_map (fun (v : variant) ->
-            if v.var_vis <> Public then None
-            else Some { ex_name = v.var_name.txt;
-                        ex_kind = ExCtor (tname.txt, List.length v.var_args);
-                        ex_public = vis = Public; ex_fn = None }
-          ) ctors
+          List.map (fun (v : variant) ->
+            { ex_name = v.var_name.txt;
+              ex_kind = ExCtor (tname.txt, List.length v.var_args);
+              ex_public = v.var_vis = Public; ex_fn = None }) ctors
         | _ -> []
       in
       type_entry :: ctor_entries

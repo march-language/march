@@ -28,6 +28,16 @@ static void migrate_msg_free(void *mm);
 #include <setjmp.h>
 #ifdef MARCH_UNWIND_PADS
 #include <unwind.h>
+#if defined(__SANITIZE_ADDRESS__)
+#define MARCH_UNWIND_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MARCH_UNWIND_ASAN 1
+#endif
+#endif
+#ifdef MARCH_UNWIND_ASAN
+void __asan_handle_no_return(void);
+#endif
 #endif
 #include <sys/uio.h>
 #include <poll.h>
@@ -2757,6 +2767,10 @@ void *march_unreachable_ext(void) {
     return NULL;
 }
 
+/* The pid of the actor whose death is releasing values on this OS thread, or
+ * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
+
 /* Leaving March frames by a jump, with their pending releases run.
  *
  * The driver defines MARCH_UNWIND_PADS for a program that has cleanup pads
@@ -2764,15 +2778,13 @@ void *march_unreachable_ext(void) {
  * frame's pad releases what the frame held, and the stop function ends the
  * walk at the frame that owns [jb] with the plain _longjmp every other program
  * does at once.  Without the define this file must name no unwinder symbol:
- * zig and static links do not all provide one.  The walk also ends, the same way, at a frame with no
- * unwind table; what the frames above it held then leaks, as without pads.
+ * zig and static links do not all provide one.  The walk also ends, the same
+ * way, at a frame with no unwind table; what the frames above it held then
+ * leaks, as without pads.
  *
  * [jb] must be a local of the trap's own function: its address says where the
  * walk ends.  The unwind state is malloc'd because a pad runs with the stack
  * cut back to its own frame, over anything the raising frame kept. */
-/* The pid of the actor whose death is releasing values on this OS thread, or
- * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
-static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 #ifdef MARCH_UNWIND_PADS
 enum { march_unwind_pads = 1 };
@@ -2802,6 +2814,12 @@ static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
 
 __attribute__((noreturn, noinline))
 static void march_unwind_jump(jmp_buf *jb) {
+#ifdef MARCH_UNWIND_ASAN
+    /* The frames jumped over leave their stack redzones poisoned, and the pads
+     * run on that stack.  ASan clears them for a throw or a longjmp, not for a
+     * forced unwind. */
+    __asan_handle_no_return();
+#endif
     march_unwind_state *st = calloc(1, sizeof *st);
     if (st) {
         st->jb = jb;

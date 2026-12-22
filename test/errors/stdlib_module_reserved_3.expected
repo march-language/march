@@ -1,0 +1,23 @@
+exit: 1
+-- WARNING: NAMING ----------------- deps/app/queue.march
+
+`deps/app/queue.march` declares `mod Queue`, so `Queue` is this module in the whole program and not the standard library's (`stdlib/queue.march`). [stdlib_module_replaced]
+
+1 | mod Queue do
+        ^^^^^
+
+    hint: rename the module to keep both
+    run `march --explain stdlib_module_replaced`
+
+
+-- NAMING -------------------------- deps/app/queue.march
+
+`deps/app/queue.march` declares `mod Queue`, which cannot take the place of the standard library's (`stdlib/queue.march`) in this program: it has no `pop_front`, which the standard library's `AhoCorasick.bfs_loop` calls. [stdlib_module_reserved]
+
+1 | mod Queue do
+        ^^^^^
+
+    hint: rename your module; the standard library's then stays
+    run `march --explain stdlib_module_reserved`
+
+

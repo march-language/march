@@ -1,4 +1,4 @@
--- EXPECT-ERROR: I don't know a constructor called `Stream_Prod.Secret`
+-- EXPECT-ERROR: `Secret` is a private constructor of `Stream_Prod.Secret`
 mod Main do
   needs IO
   needs Session.Live

@@ -1,0 +1,14 @@
+-- EXPECT-ERROR: code generated for it (by a `derive`, for one) calls `Json.
+-- `derive Json` calls the standard library's `Json`.
+-- DEP: app deps/stdlib_module_reserved_2/app none
+mod Main do
+  use Json
+  needs IO.Console
+
+  type Point = Point(Int, Int)
+  derive Json for Point
+
+  fn main() do
+    println(to_string(Json.mine()))
+  end
+end
