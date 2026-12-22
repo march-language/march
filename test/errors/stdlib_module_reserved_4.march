@@ -1,0 +1,11 @@
+-- EXPECT-ERROR: does not have the type the standard library's `Enum.uniq_ord` calls it with
+-- The replacement has the functions a stdlib function calls, at other types.
+-- DEP: app deps/stdlib_module_reserved_4/app none
+mod Main do
+  use Set
+  needs IO.Console
+
+  fn main() do
+    println(to_string(Enum.uniq_ord([3, 1, 3], fn a -> fn b -> a < b)))
+  end
+end

@@ -1,0 +1,3 @@
+mod Queue do
+  fn mine() : Int do 7 end
+end

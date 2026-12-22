@@ -321,6 +321,15 @@ val make_env :
   (Typecheck_types.Ast.span,
    Typecheck_types.ty)
   Hashtbl.t -> env
+
+(** Generation of the tables the capability-closure solve reads
+    ([fn_scopes], [module_scopes], [own_cap_closures], [fn_refs]); bumped by
+    every write to them.  Write those tables only through [cap_tbl_replace]
+    and [cap_tbl_remove], or [Typecheck_caps]'s closure memo goes stale. *)
+val cap_solve_generation : int ref
+val cap_tbl_replace : ('k, 'v) Hashtbl.t -> 'k -> 'v -> unit
+val cap_tbl_remove : ('k, 'v) Hashtbl.t -> 'k -> unit
+
 val enter_level : env -> env
 val leave_level : env -> env
 val with_no_caller : env -> (unit -> 'a) -> 'a
@@ -380,6 +389,19 @@ val own_records_in :
 (** True when some constructor's parent type is the name or ends in
     ["." ^ name].  Same index as [bare_ctors_of_type]. *)
 val ctors_name_a_variant : ctor_info list StrMap.t -> string -> bool
+val program_private_ctors : (string, string * string) Hashtbl.t
+val note_private_ctors : ?path:string -> March_ast.Ast.decl list -> unit
+(** Record the private constructors of the modules in a program about to be
+    checked, for {!private_ctor_msg}. *)
+
+val private_ctor_msg : use:[ `Build | `Match ] -> string -> env -> string option
+(** The [private_constructor] error for a constructor that did not resolve,
+    when it is one: its module, and the public functions to use instead. *)
+
+val forget_module : string -> env -> env
+(** The env without a module's qualified names and exported constructors, for
+    a session where a user module takes a stdlib module's place. *)
+
 val split_qualified : string -> (string * string) option
 
 (** The declared scheme of a function read from the registry, built from its

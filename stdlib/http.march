@@ -354,6 +354,30 @@ mod Http do
   end
 
   doc """
+  The value of the `Host` header for a request: the host, and `:port` when
+  the request names a port other than its scheme's default (RFC 9110
+  section 7.2). An IPv6 literal keeps its brackets. `HttpTransport` sends it
+  unless the request has a `Host` header of its own.
+
+  ## Examples
+
+      march> Http.host_header(Result.unwrap(Http.get("http://127.0.0.1:8080/x")))
+      "127.0.0.1:8080"
+      march> Http.host_header(Result.unwrap(Http.get("https://example.com:443/x")))
+      "example.com"
+  """
+  fn host_header(req : Request(b)) : String do
+    let default_port = match scheme(req) do
+      SchemeHttps -> 443
+      SchemeHttp -> 80
+      end
+    match port(req) do
+    Some(p) -> if p == default_port do host(req) else host(req) ++ ":" ++ int_to_string(p) end
+    None -> host(req)
+    end
+  end
+
+  doc """
   The explicit port, or `None` when the URL named none (the scheme default, 80 or 443, applies).
 
   ## Examples
@@ -767,8 +791,9 @@ mod Http do
   query after `?`. The host ends at the first `/` or `?`, so `http://h?x=1` has
   host `h`, path `/` and query `x=1`. A `#fragment` is dropped: it is never
   sent to a server. Nothing is percent-decoded and nothing past the split is
-  validated: `user:pass@` is not recognised, and an IPv6 literal (`[::1]`) is
-  not supported. The port must be an integer but is not range-checked.
+  validated: `user:pass@` is not recognised. An IPv6 literal keeps its
+  brackets (host `[::1]`), though `HttpTransport` connects over IPv4 only. The
+  port must be an integer but is not range-checked.
 
   Errors: `InvalidScheme` for any other scheme, `MissingHost` for an empty host,
   `InvalidPort` for a non-numeric port.
@@ -781,6 +806,8 @@ mod Http do
       true
       march> match Http.parse_url("http://example.com?q=1#top") do Ok(r) -> (Http.host(r), Http.path(r), Http.query(r)) | Err(_) -> ("", "", None) end
       ("example.com", "/", Some("q=1"))
+      march> match Http.parse_url("http://[::1]:8080/x") do Ok(r) -> (Http.host(r), Http.port(r)) | Err(_) -> ("", None) end
+      ("[::1]", Some(8080))
       march> match Http.parse_url("ftp://example.com") do Err(InvalidScheme(url)) -> url | _ -> "" end
       "ftp://example.com"
   """
@@ -826,7 +853,13 @@ mod Http do
         Some(i) -> Some(string_slice(path_and_query, i + 1, string_byte_length(path_and_query) - i - 1))
         None -> None
         end
-      let port_idx = string_index_of(host_part, ":")
+      -- The colons inside an IPv6 literal's brackets are not a port's.
+      let port_idx = if not(string_starts_with(host_part, "[")) do string_index_of(host_part, ":")
+        else match string_index_of(host_part, "]") do
+        Some(i) ->
+          if i + 1 < string_byte_length(host_part) do Some(i + 1) else None end
+        None -> Some(0)
+        end end
       let url_host = match port_idx do
         Some(i) -> string_slice(host_part, 0, i)
         None -> host_part
@@ -835,7 +868,7 @@ mod Http do
         Some(i) -> do
           let port_str = string_slice(host_part, i + 1, string_byte_length(host_part) - i - 1)
           match string_to_int(port_str) do
-          Some(p) -> Some(p)
+          Some(p) -> if string_byte_at(host_part, i) == 58 do Some(p) else Some(-1) end
           None -> Some(-1)
           end
         end

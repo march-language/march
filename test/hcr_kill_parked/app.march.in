@@ -1,0 +1,106 @@
+-- Hot reload and the pads that release a killed handler's references
+-- (lib/tir/unwind.ml).  run.sh splices handler_<v>.march in place of
+-- @HANDLER@: the base has v1, the patch v2, deployed in process through
+-- ../hcr_closure_pin/shim.c.  Each round parks 20 actors three ways and kills
+-- them: in the base's own code, in Handler.hold (the base's before the deploy,
+-- the patch's after), and in a closure of the base that Handler.hold calls, so
+-- that the frames jumped over alternate between the two images.
+mod App do
+  needs IO
+  needs IO.Console
+  needs Ffi
+
+  extern "c" : Cap(Ffi) do
+    fn hcrpin_deploy(k: Int): Int = "hcrpin_deploy"
+    fn hcrpin_request_begin(): Int = "hcrpin_request_begin"
+    fn hcrpin_request_end(): Int = "hcrpin_request_end"
+  end
+
+  mod Handler do
+@HANDLER@
+  end
+
+  pfn words(n : Int, s : String) : List(String) do
+    if n == 0 do Nil else Cons(s ++ int_to_string(n), words(n - 1, s)) end
+  end
+
+  actor W do
+    state { log : List(String) }
+    init { log: Cons("st" ++ int_to_string(1), Nil) }
+
+    on Here(xs : List(String)) do
+      let mine = words(3, "here")
+      let _ = receive()
+      { log: Cons(String.join(mine, ","), xs) }
+    end
+
+    on There(xs : List(String)) do
+      let mine = words(3, "there")
+      let n = Handler.hold("arg" ++ int_to_string(List.length(xs)), xs, fn _ -> 0)
+      { log: Cons(int_to_string(n) ++ String.join(mine, ","), state.log) }
+    end
+
+    on Through(xs : List(String)) do
+      let mine = words(3, "through")
+      let n = Handler.call("arg" ++ int_to_string(List.length(xs)), xs, fn k ->
+        let inner = words(k, "inner")
+        let _ = receive()
+        List.length(inner) + List.length(mine))
+      { log: Cons(int_to_string(n) ++ String.join(mine, ","), state.log) }
+    end
+  end
+
+  pfn spawn_all(n : Int, go) needs IO do
+    if n == 0 do Nil else
+      let p = spawn(W)
+      go(p)
+      Cons(p, spawn_all(n - 1, go))
+    end
+  end
+
+  pfn kill_all(ps : List(Pid({ log : List(String) }))) do
+    match ps do
+      Nil -> ()
+      Cons(p, rest) ->
+        kill(p)
+        kill_all(rest)
+    end
+  end
+
+  pfn round(go) needs IO do
+    let ps = spawn_all(20, go)
+    sleep_ms(20)
+    kill_all(ps)
+    sleep_ms(20)
+  end
+
+  pfn check(label : String, go) needs IO do
+    round(go)
+    let before = live_allocs()
+    round(go)
+    round(go)
+    let left = live_allocs() - before
+    -- Under hot reload the actor's own state record is left either way.
+    println(label ++ ": " ++ (if left <= 60 do "released" else "leaked" end))
+  end
+
+  pfn all_three(stage : String, xs : List(String)) needs IO do
+    check(stage ++ ", in the base", fn p -> send(p, Here(xs)))
+    check(stage ++ ", in Handler", fn p -> send(p, There(xs)))
+    check(stage ++ ", in a closure Handler calls", fn p -> send(p, Through(xs)))
+  end
+
+  fn main() : Unit needs IO, IO.Foreign do
+    let xs = words(3, "shared")
+    println(Handler.version())
+    all_three("before", xs)
+    let e = hcrpin_deploy(1)
+    println("deployed " ++ bool_to_string(e > 0))
+    let _ = hcrpin_request_begin()
+    println(Handler.version())
+    all_three("after", xs)
+    let _ = hcrpin_request_end()
+    println("shared: " ++ String.join(xs, ","))
+    ()
+  end
+end

@@ -1,9 +1,8 @@
--- `Math` is one of the 58 names the resolver always treated as stdlib, and
--- `use Math` never consulted the user's files, even a conventional
--- math.march beside the program.  It still does not: this prints the
--- stdlib's `1.5`, not this directory's `99.` (which a first version of the
--- `use Yaml.*` fix printed, silently).
--- (specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md)
+-- `Math` is a stdlib module, and math.march beside this file declares `mod
+-- Math` too: under `use Math` the user's module takes the stdlib's place, with
+-- a warning naming both files.  Prints this directory's 99.0; until 2026-12-22
+-- it printed the stdlib's 1.5 and math.march was ignored without a word.
+-- (specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md)
 mod Main do
   use Math
   needs IO.Console

@@ -285,6 +285,246 @@ let fn_transitive_capability_closures_tbl (env : env)
     (fn_capability_rows_tbl ~with_rows:false env);
   tbl
 
+(* ── A7: the transitive closure, answered on demand ────────────────────────
+   [check_module_needs] needs a few functions' transitive capability
+   closures: the names a module uses from each capability-bearing import
+   (Check 4) and, sometimes, its own declared functions.  It used to get them
+   from [fn_transitive_capability_closures_tbl], which solves [Cap_rows] over
+   the WHOLE program, and it did that once per module with such an import (E1:
+   about 80% of a typecheck on a 116-module app).  A memo of that table does
+   not help: pass 2 checks modules one at a time and records each module's
+   functions into the tables before the next module asks, so every request
+   sees new tables (counted: 13 of 13 on the stdlib's check, 12 of 12 on a
+   compile).
+
+   So a [closure_view] answers each name from the part of the reference graph
+   that name reaches, and nothing else.  The answer is the full solve's, entry
+   for entry:
+
+   - The fixpoint's value for a key in [fn_refs] is
+       normalize (sort_uniq (the own caps of every key it reaches, itself
+       included)),
+     because [Cap_lattice.cap_subsumes] is ancestor-or-equal in a tree, so
+     taking the maximal caps of a union does not depend on the order or the
+     grouping of the unions.  A Tarjan walk computes it once per strongly
+     connected component.
+   - The solve stores that value only when it differs, as a sorted set, from
+     the key's own caps; otherwise the key keeps its own caps list as
+     recorded.  A key with own caps and no [fn_refs] entry keeps its own caps.
+     A key with refs and no own caps ("refs-only") is present only if its
+     value is non-empty.  [closure_find] reproduces all three.
+   - The solve resolves a reference against the keys of the table it is
+     filling, and a refs-only key joins that table partway through, when its
+     value first turns non-empty.  The view resolves against every key, own
+     and refs-only.  The two agree unless a reference resolves to a refs-only
+     key K here AND would resolve to some other key without K: then the
+     solve's answer depends on when K joined.  The view checks that on every
+     edge it walks; on a hit it falls back to the full solve for the rest of
+     the view ([cv_full]).
+
+   A view is a SNAPSHOT: it copies the four tables when [check_module_needs]
+   first needs a closure, which is when the old [lazy] solve ran, and later
+   lookups in the same call read that snapshot even after the call has
+   recorded more functions, as the old table did.  The copies are the cost of
+   a view (no resolution, no fixpoint).
+
+   [closure_view_of] reuses the last view while the tables are the same
+   physical tables and no write has gone through [cap_tbl_replace] /
+   [cap_tbl_remove] since ([cap_solve_generation]).  That is rare in a pass-2
+   run but free.
+
+   [MARCH_CAP_MEMO_VERIFY=1] also runs the full solve for every view and
+   fails on the first lookup that differs from it.  [MARCH_CAP_SOLVE_STATS=1]
+   prints at exit how many views were built, how many lookups they answered,
+   and how many fell back to the full solve. *)
+type closure_view = {
+  cv_scopes : (string, string) Hashtbl.t;
+  cv_mods : (string, string list * (string * string) list) Hashtbl.t;
+  cv_own : (string, string list) Hashtbl.t;
+  cv_refs : (string, string list) Hashtbl.t;
+  cv_known : (string, unit) Hashtbl.t;
+    (* every key of [cv_own] and [cv_refs]: what a reference resolves against *)
+  cv_value : (string, string list) Hashtbl.t;
+    (* Tarjan's result: each walked key's fixpoint value, as a set *)
+  mutable cv_full : (string, string list) Hashtbl.t option;
+    (* the full solve, once a walk has needed it *)
+  mutable cv_check : (string, string list) Hashtbl.t option;
+    (* the full solve [MARCH_CAP_MEMO_VERIFY] compares against *)
+}
+
+exception Closure_order_dependent
+
+let closure_views = ref 0
+let closure_lookups = ref 0
+let closure_fallbacks = ref 0
+
+let env_flag name =
+  match Sys.getenv_opt name with Some ("" | "0") | None -> false | Some _ -> true
+
+let closure_verify = lazy (env_flag "MARCH_CAP_MEMO_VERIFY")
+
+let closure_stats_registered = ref false
+
+let register_closure_stats () =
+  if not !closure_stats_registered then begin
+    closure_stats_registered := true;
+    if env_flag "MARCH_CAP_SOLVE_STATS" then
+      at_exit (fun () ->
+          Printf.eprintf
+            "march: capability closure: %d views, %d lookups, %d full solves\n%!"
+            !closure_views !closure_lookups !closure_fallbacks)
+  end
+
+(* The full solve over [v]'s snapshot: [fn_transitive_capability_closures_tbl]
+   without the env around it. *)
+let solve_view (v : closure_view) : (string, string list) Hashtbl.t =
+  let tbl = Hashtbl.create 64 in
+  Hashtbl.iter
+    (fun k (r : March_caps.Cap_rows.row) -> Hashtbl.replace tbl k r.caps)
+    (March_caps.Cap_rows.solve ~with_rows:false ~scopes:v.cv_scopes ~mods:v.cv_mods
+       ~own_caps:v.cv_own ~refs:v.cv_refs ~seeds:(Hashtbl.create 1) ());
+  tbl
+
+let full_solve_of_view (v : closure_view) : (string, string list) Hashtbl.t =
+  match v.cv_full with
+  | Some t -> t
+  | None ->
+    incr closure_fallbacks;
+    let t = solve_view v in
+    v.cv_full <- Some t;
+    t
+
+let closure_value_set (caps : string list) : string list =
+  March_caps.Cap_lattice.normalize (List.sort_uniq compare caps)
+
+(* Fill [cv_value] for every key [root] reaches (Tarjan, recursive: the
+   graph's depth is bounded by its key count, and OCaml 5 stacks grow). *)
+let walk_closure (v : closure_view) (root : string) : unit =
+  let index = Hashtbl.create 64 and low = Hashtbl.create 64 in
+  let on_stack = Hashtbl.create 64 in
+  let stack = ref [] and next = ref 0 in
+  let resolve owner r =
+    match March_caps.Cap_rows.resolve_ref ~scopes:v.cv_scopes ~mods:v.cv_mods
+            v.cv_known owner r with
+    | Some k when not (Hashtbl.mem v.cv_own k) ->
+      (* [k] is refs-only: see the comment above [closure_view]. *)
+      Hashtbl.remove v.cv_known k;
+      let without =
+        March_caps.Cap_rows.resolve_ref ~scopes:v.cv_scopes ~mods:v.cv_mods
+          v.cv_known owner r in
+      Hashtbl.replace v.cv_known k ();
+      if without <> None then raise Closure_order_dependent;
+      Some k
+    | res -> res
+  in
+  let rec visit n =
+    Hashtbl.replace index n !next;
+    Hashtbl.replace low n !next;
+    incr next;
+    stack := n :: !stack;
+    Hashtbl.replace on_stack n ();
+    let succs =
+      List.filter_map (resolve n)
+        (Option.value ~default:[] (Hashtbl.find_opt v.cv_refs n)) in
+    List.iter (fun m ->
+        if Hashtbl.mem v.cv_value m then ()
+        else if not (Hashtbl.mem index m) then begin
+          visit m;
+          Hashtbl.replace low n (min (Hashtbl.find low n) (Hashtbl.find low m))
+        end else if Hashtbl.mem on_stack m then
+          Hashtbl.replace low n (min (Hashtbl.find low n) (Hashtbl.find index m)))
+      succs;
+    if Hashtbl.find low n = Hashtbl.find index n then begin
+      (* [n] roots a component: pop it, and give every member the union of
+         the members' own caps and the values of the edges leaving it. *)
+      let rec pop acc = match !stack with
+        | m :: rest ->
+          stack := rest;
+          Hashtbl.remove on_stack m;
+          if m = n then m :: acc else pop (m :: acc)
+        | [] -> acc
+      in
+      let members = pop [] in
+      let caps =
+        List.concat_map (fun m ->
+            Option.value ~default:[] (Hashtbl.find_opt v.cv_own m)
+            @ List.concat_map (fun s ->
+                match Hashtbl.find_opt v.cv_value s with
+                | Some c -> c
+                | None -> [] (* a member of this component *))
+              (List.filter_map (resolve m)
+                 (Option.value ~default:[] (Hashtbl.find_opt v.cv_refs m))))
+          members
+        |> closure_value_set
+      in
+      List.iter (fun m -> Hashtbl.replace v.cv_value m caps) members
+    end
+  in
+  if not (Hashtbl.mem v.cv_value root) then visit root
+
+let closure_find_walked (v : closure_view) (key : string) : string list option =
+  match v.cv_full with
+  | Some t -> Hashtbl.find_opt t key
+  | None ->
+    let own = Hashtbl.find_opt v.cv_own key in
+    if not (Hashtbl.mem v.cv_refs key) then own
+    else
+      match (try walk_closure v key; None with Closure_order_dependent -> Some ()) with
+      | Some () -> Hashtbl.find_opt (full_solve_of_view v) key
+      | None ->
+        let value = Hashtbl.find v.cv_value key in
+        match own with
+        | Some own when List.sort compare value = List.sort compare own -> Some own
+        | Some _ -> Some value
+        | None -> if value = [] then None else Some value
+
+(** [closure_find v key] is [Hashtbl.find_opt full key], where [full] is
+    [fn_transitive_capability_closures_tbl] over [v]'s tables. *)
+let closure_find (v : closure_view) (key : string) : string list option =
+  incr closure_lookups;
+  let r = closure_find_walked v key in
+  if Lazy.force closure_verify then begin
+    let full =
+      match v.cv_full, v.cv_check with
+      | Some t, _ | None, Some t -> t
+      | None, None -> let t = solve_view v in v.cv_check <- Some t; t
+    in
+    let expected = Hashtbl.find_opt full key in
+    if r <> expected then
+      failwith (Printf.sprintf
+                  "capability closure view disagrees with the full solve on %S" key)
+  end;
+  r
+
+let last_closure_view : (Obj.t * Obj.t * Obj.t * Obj.t * int * closure_view) option ref =
+  ref None
+
+(** The closure view of [env]'s tables as they are now. *)
+let closure_view_of (env : env) : closure_view =
+  register_closure_stats ();
+  let key = (Obj.repr env.fn_scopes, Obj.repr env.module_scopes,
+             Obj.repr env.own_cap_closures, Obj.repr env.fn_refs) in
+  let gen = !cap_solve_generation in
+  match !last_closure_view with
+  | Some (a, b, c, d, g, v)
+    when (let (a', b', c', d') = key in
+          a == a' && b == b' && c == c' && d == d') && g = gen -> v
+  | _ ->
+    incr closure_views;
+    let own = Hashtbl.copy env.own_cap_closures and refs = Hashtbl.copy env.fn_refs in
+    let known = Hashtbl.create (Hashtbl.length own + 64) in
+    Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) own;
+    Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) refs;
+    let v = {
+      cv_scopes = Hashtbl.copy env.fn_scopes;
+      cv_mods = Hashtbl.copy env.module_scopes;
+      cv_own = own; cv_refs = refs; cv_known = known;
+      cv_value = Hashtbl.create 256; cv_full = None; cv_check = None;
+    } in
+    let (a, b, c, d) = key in
+    last_closure_view := Some (a, b, c, d, gen, v);
+    v
+
 (** [check_module_needs env mod_name decls] validates capability declarations for a module:
     1. Every Cap(X) in any function signature must be covered by a [needs] declaration.
     2. Every [needs X] must be used by at least one function.
@@ -816,7 +1056,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         | _ -> None) decls in
     let u0, a0 =
       Option.value ~default:([], []) (Hashtbl.find_opt env.module_scopes cap_qname_prefix) in
-    Hashtbl.replace env.module_scopes cap_qname_prefix (u0 @ uses, a0 @ aliases)
+    cap_tbl_replace env.module_scopes cap_qname_prefix (u0 @ uses, a0 @ aliases)
   end;
   let declared_needs = List.concat_map (function
     | Ast.DNeeds (caps, _) -> List.map (fun (p, _) -> cap_path_of_names p) caps
@@ -1020,7 +1260,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
      the index proved came from THIS import.  Applying it to every unresolved
      reference would catch every local and parameter and degenerate straight
      back to module granularity. *)
-  let trans_closures = lazy (fn_transitive_capability_closures_tbl env) in
+  let trans_closures = lazy (closure_view_of env) in
   let module_level_caps (imported : string) : string list =
     match List.assoc_opt imported env.module_caps with
     | None -> [] | Some req_caps -> req_caps
@@ -1048,7 +1288,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
              (fun ie -> Hashtbl.fold (fun k () acc -> k :: acc) ie.ie_used_names [])
              entries
          in
-         let tbl = Lazy.force trans_closures in
+         let view = Lazy.force trans_closures in
          let caps_of_name (n : string) : string list =
            (* A recorded name is either bare ("pure_double", rebound by
               `import M`) or fully dotted ("M.pure_double" / "Sub.pure_double",
@@ -1065,7 +1305,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                 [ imported ^ "." ^ String.sub n (i + 1) (String.length n - i - 1) ]
               | None -> [])
            in
-           match List.find_map (fun k -> Hashtbl.find_opt tbl k) candidates with
+           match List.find_map (fun k -> closure_find view k) candidates with
            | Some caps -> caps
            | None -> mod_caps
          in
@@ -1113,7 +1353,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
        migrate_state for its module's handler-level [needs]. *)
     let prior_own = Option.value ~default:[] (Hashtbl.find_opt env.own_cap_closures fn_qname) in
     let merged_own = March_caps.Cap_lattice.normalize (own_caps @ prior_own) in
-    Hashtbl.replace env.own_cap_closures fn_qname merged_own
+    cap_tbl_replace env.own_cap_closures fn_qname merged_own
   in
   (* Body-only capability recording for the `--check`-side ceiling. [caps] must
      be the function's DIRECT body-builtin caps (never signature caps).
@@ -1156,10 +1396,10 @@ let check_module_needs (env : env) (mod_name : Ast.name)
          known here only by its [stdlib_fns] mark. *)
       if Hashtbl.mem env.stdlib_fns key
          || Hashtbl.find_opt entry_key_from_stdlib key = Some true then begin
-        List.iter (fun t -> Hashtbl.remove t key)
+        List.iter (fun t -> cap_tbl_remove t key)
           [ env.cap_closures; env.own_cap_closures; env.body_cap_closures ];
         Hashtbl.remove env.stdlib_fns key;
-        Hashtbl.remove env.fn_refs key;
+        cap_tbl_remove env.fn_refs key;
         Hashtbl.remove env.fn_row_bodies key
       end;
       Hashtbl.replace entry_key_from_stdlib key false;
@@ -1210,7 +1450,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         (fun (_, e) -> March_ast.Calls.spawned_actor_names [] e) bodies
     in
     let prior = Option.value ~default:[] (Hashtbl.find_opt env.fn_refs fn_qname) in
-    Hashtbl.replace env.fn_refs fn_qname
+    cap_tbl_replace env.fn_refs fn_qname
       (List.sort_uniq compare (refs @ spawn_refs @ prior));
     (* R1 stage C (now removed, 2026-08-13 — see [check_fn_grants]'s deletion
        note near [fn_grant_points]): retain the same (params, body) pairs the
@@ -1460,7 +1700,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
     let prior =
       Option.value ~default:[] (Hashtbl.find_opt env.fn_refs dispatch_qname)
     in
-    Hashtbl.replace env.fn_refs dispatch_qname
+    cap_tbl_replace env.fn_refs dispatch_qname
       (List.sort_uniq compare (target :: prior))
   in
   (* Desugar's [expand_defaults_decl] rewrites [fn f(x \\ d)] into arity-
@@ -1581,7 +1821,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                 cap_qname
                   (idef.Ast.iface_name.Ast.txt ^ "$default." ^ m.Ast.md_name.Ast.txt)
               in
-              Hashtbl.replace env.fn_scopes mangled cap_qname_prefix;
+              cap_tbl_replace env.fn_scopes mangled cap_qname_prefix;
               record_expr_owner ~sp:idsp mangled [] [ e ];
               record_iface_bound ~qname:mangled ~iface:idef.Ast.iface_name.Ast.txt
                 ~impl_ty:None ~site:m.Ast.md_name.Ast.span m;
@@ -1611,7 +1851,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
               cap_qname
                 (idef.Ast.impl_iface.Ast.txt ^ "$" ^ ty_key ^ "." ^ mn.Ast.txt)
             in
-            Hashtbl.replace env.fn_scopes mangled cap_qname_prefix;
+            cap_tbl_replace env.fn_scopes mangled cap_qname_prefix;
             List.iter (fun (c : Ast.fn_clause) ->
                 record_expr_owner ~sp:idsp mangled (fn_clause_param_names c)
                   (c.Ast.fc_body :: Option.to_list c.Ast.fc_guard
@@ -1806,7 +2046,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
       let init_spawn_refs =
         List.fold_left March_ast.Calls.spawned_actor_names [] init_exprs
       in
-      Hashtbl.replace env.fn_refs actor_qname
+      cap_tbl_replace env.fn_refs actor_qname
         (List.sort_uniq compare
            (handler_qnames @ init_refs @ init_spawn_refs @ prior_actor_refs));
       (* Bare ALIAS node, for a nested actor spawned by its BARE name from
@@ -1824,7 +2064,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         let prior_alias =
           Option.value ~default:[] (Hashtbl.find_opt env.fn_refs name.txt)
         in
-        Hashtbl.replace env.fn_refs name.txt
+        cap_tbl_replace env.fn_refs name.txt
           (List.sort_uniq compare (actor_qname :: prior_alias))
       end;
       List.concat_map (fun (h : Ast.actor_handler) ->
@@ -2332,11 +2572,11 @@ let check_module_needs (env : env) (mod_name : Ast.name)
      shape would fold the prelude's IO.Console into every module (the same
      trap [own_caps_of_this_module] documents). *)
   let own_transitive_caps : string list Lazy.t = lazy (
-    let tbl = Lazy.force trans_closures in
+    let view = Lazy.force trans_closures in
     List.concat_map (fun (d : Ast.decl) ->
         match d with
         | Ast.DFn (fd, sp) when not (span_is_stdlib sp) ->
-          (match Hashtbl.find_opt tbl (cap_qname fd.Ast.fn_name.txt) with
+          (match closure_find view (cap_qname fd.Ast.fn_name.txt) with
            | Some caps -> caps | None -> [])
         | _ -> [])
       decls

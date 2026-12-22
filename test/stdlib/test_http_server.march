@@ -331,6 +331,12 @@ describe "HttpServer scheme" do
   end
 end
 
+describe "HttpServer http_version" do
+  test "a conn with no live connection is HTTP/1.1" do
+    assert (HttpServer.http_version(make_get("/")) == "HTTP/1.1")
+  end
+end
+
 pfn x_router(conn) do
   match HttpServer.path_info(conn) do
   Cons("x", Nil) -> HttpServer.text(conn, 200, "x")

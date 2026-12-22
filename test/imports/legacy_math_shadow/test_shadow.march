@@ -1,0 +1,7 @@
+mod TestShadow do
+  use Math
+
+  test "math.march beside the test file is Math" do
+    assert (Math.abs(-1.5) == 99.0)
+  end
+end

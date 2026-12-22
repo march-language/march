@@ -21,10 +21,17 @@ module Err = March_errors.Errors
 
 (* ── Derive expansion ──────────────────────────────────────────────────── *)
 
-(** Collect DType definitions: name → (type_params, type_def). *)
-let collect_type_defs (decls : decl list) : (string * (name list * type_def)) list =
+(** What a `derive` may find under a type name: a definition to expand, or an
+    [always_linear] / [always_affine] type, which it refuses. *)
+type derive_target =
+  | Derivable of name list * type_def
+  | Used_once of linearity
+
+(** Collect type definitions: name → what a `derive` of it finds. *)
+let collect_type_defs (decls : decl list) : (string * derive_target) list =
   List.filter_map (function
-    | DType (_, name, tparams, td, _) -> Some (name.txt, (tparams, td))
+    | DType (_, name, tparams, td, _) -> Some (name.txt, Derivable (tparams, td))
+    | DAlwaysLinearType (lin, _, name, _, _, _) -> Some (name.txt, Used_once lin)
     | _ -> None
   ) decls
 
@@ -1341,7 +1348,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
 let expand_derive
     ?(program_types = [])
     (errors : Err.ctx)
-    (type_defs : (string * (name list * type_def)) list)
+    (type_defs : (string * derive_target) list)
     (type_name : name)
     (ifaces : name list)
     (sp : span)
@@ -1353,7 +1360,21 @@ let expand_derive
          "Unknown type `%s` in `derive` — is it declared in this module?"
          type_name.txt);
     []
-  | Some (tparams, td) ->
+  | Some (Used_once lin) ->
+    (* A derived `hash`, `eq`, `compare` or `show` reads its argument and
+       hands nothing back, which spends a value that may be used once.
+       Whether some of these could be allowed is open
+       (specs/todos/2026-12-20-derive-on-always-linear-types.md). *)
+    let keyword = match lin with Affine -> "always_affine" | _ -> "always_linear" in
+    let quoted = String.concat ", " (List.map (fun (i : name) -> "`" ^ i.txt ^ "`") ifaces) in
+    Err.error ~code:Err.Code.unknown_derive errors ~span:type_name.span
+      (Printf.sprintf
+         "I can't derive %s for `%s`: `%s` is declared `%s`, so each value can be \
+          used only once, and a derived impl would spend that use on reading it.\n\
+          Write the `impl` by hand if its methods should consume the value."
+         quoted type_name.txt type_name.txt keyword);
+    []
+  | Some (Derivable (tparams, td)) ->
     List.concat_map (fun (iface_name : name) ->
         derive_impl ~local_types:(program_types @ List.map fst type_defs)
           errors type_name sp iface_name.txt iface_name.span tparams td

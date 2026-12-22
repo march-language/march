@@ -368,8 +368,10 @@ let maybe_precompile_stdlib jit_ctx ~stdlib_decls
   | None -> ()
   | Some jit ->
     let content_hash = stdlib_content_hash stdlib_decls in
-    March_jit.Repl_jit.precompile_stdlib jit
-      ~content_hash ~stdlib_decls ~type_map
+    (* A cold cache checks the stdlib here, after the program's own check. *)
+    March_typecheck.Typecheck_nominal.isolated (fun () ->
+        March_jit.Repl_jit.precompile_stdlib jit
+          ~content_hash ~stdlib_decls ~type_map)
 
 (** Wrap a REPL expression in a synthetic module for TIR lowering.
     The expression becomes the body of fn main() -> expr.
@@ -491,7 +493,7 @@ let repl_check_caps ~stdlib_decls ~(prior_mods : March_ast.Ast.decl list) ~src
       March_typecheck.Typecheck_builtins.stdlib_span_files stdlib_decls;
     Fun.protect ~finally:(fun () ->
         March_typecheck.Typecheck.stdlib_source_files := saved_files)
-      (fun () ->
+      (fun () -> March_typecheck.Typecheck_nominal.isolated @@ fun () ->
          let unchecked why =
            March_errors.Errors.warning ctx ~code:March_errors.Code.cap_unchecked
              ~span:dsp
@@ -555,6 +557,47 @@ let link_loaded (desugared : March_ast.Ast.module_) (extra_decls : March_ast.Ast
   ({ desugared with March_ast.Ast.mod_decls =
                       March_desugar.Desugar.link_program ~context:extra_decls own },
    March_desugar.Desugar.link_program ~context:own extra_decls)
+
+(** Before loading [decl]: when it is a user module that takes a stdlib
+    module's place (`mod Config` from config.march), that module leaves both
+    envs, as a build drops it from the program.  The JIT's prelude holds the
+    stdlib module's compiled functions under the same names, so the session
+    goes on in the interpreter ([stop_jit]), like `march --jit` on such a
+    program. *)
+let make_room_for ~env ~tc_env ~stop_jit (decl : March_ast.Ast.decl) : unit =
+  match decl with
+  | March_ast.Ast.DMod (n, _, _, _) ->
+    let m = n.March_ast.Ast.txt in
+    (match March_resolver.Resolver.stdlib_replacement n n.March_ast.Ast.span.March_ast.Ast.file with
+     | March_resolver.Resolver.Replaces _ ->
+       env := List.filter (fun (k, _) -> not (String.starts_with ~prefix:(m ^ ".") k)) !env;
+       tc_env := March_typecheck.Typecheck.forget_module m !tc_env;
+       stop_jit ()
+     | March_resolver.Resolver.Unrelated | March_resolver.Resolver.Reserved _ -> ())
+  | _ -> ()
+
+(** Whether `:load`ing [m] from [path] as a module is allowed: a file that
+    declares a stdlib module's name is announced or refused, as an import of
+    it is. *)
+let check_loaded_module ~report path (m : March_ast.Ast.module_) : bool =
+  match March_resolver.Resolver.stdlib_replacement m.March_ast.Ast.mod_name path with
+  | March_resolver.Resolver.Unrelated -> true
+  | March_resolver.Resolver.Replaces d -> report d; true
+  | March_resolver.Resolver.Reserved e ->
+    report (March_resolver.Resolver.diagnostic_of_error e); false
+
+(** The resolver's refusals of user modules named like stdlib ones; its other
+    errors are left to the checker, which reports the unknown module. *)
+let report_stdlib_module_errors ~report errs =
+  List.iter (fun e ->
+      if March_resolver.Resolver.error_code e = March_errors.Code.stdlib_module_reserved then
+        report (March_resolver.Resolver.diagnostic_of_error e)) errs
+
+(** [Desugar.desugar_prompt_decl] with lemmas blanked, as every declaration
+    the REPL runs is. *)
+let desugar_prompt_decl ~errors ~session d =
+  List.map March_desugar.Lemma_erase.blank_lemma_decl
+    (March_desugar.Desugar.desugar_prompt_decl ~errors ~session d)
 
 (** Non-TUI fallback REPL. *)
 (* Load the declarations of a loaded file (its own and the modules its
@@ -779,6 +822,9 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
   let loaded_file : string option ref = ref None in
   (* Modules accepted this session, for [repl_check_caps]. *)
   let accepted_mods : March_ast.Ast.decl list ref = ref [] in
+  (* Declarations typed at the prompt or preloaded, newest first, for a later
+     `derive` or `satisfy` line ([Desugar.desugar_prompt_decl]). *)
+  let session_decls : March_ast.Ast.decl list ref = ref [] in
   (* Actor declarations live only in the interpreter's scheduler. Once a
      DActor is seen we disable the JIT paths so spawn/send/run_until_idle
      always go through the interpreter — otherwise JIT-compiled calls hit
@@ -796,11 +842,25 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
       (March_errors.Errors.render_diagnostic ~src d)
   in
 
+  (* A diagnostic about a file, not about the typed input. *)
+  let print_file_diag (d : March_errors.Errors.diagnostic) =
+    let filename = d.span.March_ast.Ast.file in
+    let src = try March_resolver.Resolver.read_file filename with Sys_error _ -> "" in
+    Printf.eprintf "%s\n\n%!" (March_errors.Errors.render_diagnostic ~src ~filename d)
+  in
+  let stop_jit () =
+    if jit_ctx <> None && not !actors_declared then
+      Printf.eprintf
+        "march: the JIT does not support a replaced stdlib module yet; running interpreted from here (bind earlier `let`s again)\n%!";
+    actors_declared := true
+  in
+
   (* Load a file path into env/tc_env, printing any errors to stderr. *)
   let rec load_decls_list ?on_stall path all_decls =
     load_in_dependency_order ?on_stall:(Option.map (fun f -> f (load_one_decl path)) on_stall)
       all_decls (load_one_decl path)
   and load_one_decl path decl =
+      make_room_for ~env ~tc_env ~stop_jit decl;
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
       let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
@@ -856,21 +916,26 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
       | None -> None
       | Some desugared ->
         let (import_errs, extra_decls, _user_files) =
-          March_resolver.Resolver.resolve_imports ~source_file:path desugared in
-        List.iter (fun (_, span, msg) ->
-          Printf.eprintf "%s:%d: import error: %s\n%!"
-            span.March_ast.Ast.file span.March_ast.Ast.start_line msg
+          March_resolver.Resolver.resolve_imports ~on_warning:print_file_diag
+            ~source_file:path desugared in
+        List.iter (fun ((_, span, msg) as e) ->
+          if March_resolver.Resolver.error_code e = March_errors.Code.stdlib_module_reserved then
+            print_file_diag (March_resolver.Resolver.diagnostic_of_error e)
+          else
+            Printf.eprintf "%s:%d: import error: %s\n%!"
+              span.March_ast.Ast.file span.March_ast.Ast.start_line msg
         ) import_errs;
         Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
-    match !load_check path with
+    match March_typecheck.Typecheck_nominal.isolated (fun () -> !load_check path) with
     | Error msg -> Printf.eprintf "%s\n%!" msg
     | Ok () ->
     match parse_file path with
     | None -> ()
+    | Some (desugared, _) when not (check_loaded_module ~report:print_file_diag path desugared) -> ()
     | Some (desugared, extra_decls) ->
       let file_mod =
         March_ast.Ast.DMod (
@@ -896,6 +961,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
         path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       Printf.printf "loaded %s\n%!" path;
       loaded_file := Some path
   in
@@ -1103,6 +1169,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                env    := e0;
                March_eval.Eval.install_global_tail !env;
                tc_env := tc0;
+               session_decls := [];
                Printf.printf "REPL state reset.\n%!"
              | ":help" ->
                if is_debug then
@@ -1241,7 +1308,11 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                         ~report:(fun rendered -> Printf.eprintf "%s\n%!" rendered) with
                | None | Some March_ast.Ast.ReplEOF -> ()
                | Some (March_ast.Ast.ReplDecl d) ->
-                 let d' = March_desugar.Lemma_erase.blank_lemma_decl (March_desugar.Desugar.desugar_decl d) in
+                 let expand_ctx = March_errors.Errors.create () in
+                 let expanded = desugar_prompt_decl ~errors:expand_ctx
+                     ~session:!session_decls d in
+                 List.iter print_diag (March_errors.Errors.sorted expand_ctx);
+                 expanded |> List.iter (fun d' ->
                  (* Auto-load user modules on `import Foo` / `import Foo.{bar}` etc.
                     Synthesise a dummy module containing just this declaration, run
                     resolve_imports (which finds Foo in the CWD), then process the
@@ -1277,9 +1348,12 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                     let dummy_src = Filename.concat search_dir "_repl_.march" in
                     let dummy_mod = { March_ast.Ast.mod_name  = { txt = "Repl"; span = March_ast.Ast.dummy_span }
                                     ; mod_decls = [d'] } in
-                    let (_, extra_decls, _) =
-                      March_resolver.Resolver.resolve_imports ~auto_discover:false ~source_file:dummy_src dummy_mod in
+                    let (errs, extra_decls, _) =
+                      March_resolver.Resolver.resolve_imports ~auto_discover:false
+                        ~on_warning:print_file_diag ~source_file:dummy_src dummy_mod in
+                    report_stdlib_module_errors ~report:print_file_diag errs;
                     List.iter (fun decl ->
+                      make_room_for ~env ~tc_env ~stop_jit decl;
                       (* Register user modules with Module_registry so qualified
                          accesses (`MyMod.foo`) resolve. *)
                       (match decl with
@@ -1308,6 +1382,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                  repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
                    ~src:(Buffer.contents buf) input_ctx d';
                  let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
+                 if tc_ok then session_decls := d :: !session_decls;
                  (if tc_ok then match d', jit_ctx with
                     | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
                     | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
@@ -1408,7 +1483,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                       Printf.eprintf "jit error: %s\n%!" msg
                     | exn ->
                       March_eval.Eval.clear_march_stack ();
-                      Printf.eprintf "error: %s\n%!" (Printexc.to_string exn))
+                      Printf.eprintf "error: %s\n%!" (Printexc.to_string exn)))
                | Some (March_ast.Ast.ReplExpr e) ->
                  (* Intercept h(name) before typecheck — h is a REPL-only doc lookup *)
                  let rec doc_key_of = function
@@ -1638,6 +1713,9 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
   let result_h = Result_vars.create () in
   let loaded_file  = ref (None : string option) in
   let accepted_mods : March_ast.Ast.decl list ref = ref [] in
+  (* Declarations typed at the prompt or preloaded, newest first, for a later
+     `derive` or `satisfy` line ([Desugar.desugar_prompt_decl]). *)
+  let session_decls : March_ast.Ast.decl list ref = ref [] in
   let tui          = Tui.create () in
   let inp          = ref Input.empty in
   let comp         = ref CompOff in
@@ -1717,11 +1795,26 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
     ) (String.split_on_char '\n' s)
   in
 
+  let add_file_diag (d : March_errors.Errors.diagnostic) =
+    let attr = match d.severity with
+      | March_errors.Errors.Error -> Notty.A.(fg red)
+      | _ -> Notty.A.(fg yellow) in
+    add_line attr (March_errors.Errors.headline_with_code d);
+    List.iter (add_line Notty.A.empty) d.notes
+  in
+  let stop_jit () =
+    if jit_ctx <> None && not !actors_declared then
+      add_line Notty.A.(fg yellow)
+        "the JIT does not support a replaced stdlib module yet; running interpreted from here (bind earlier `let`s again)";
+    actors_declared := true
+  in
+
   let rec tui_load_decls_list ?on_stall path all_decls =
     load_in_dependency_order ?on_stall:(Option.map (fun f -> f tui_load_one_decl) on_stall)
       all_decls tui_load_one_decl;
     ignore path
   and tui_load_one_decl decl =
+      make_room_for ~env ~tc_env ~stop_jit decl;
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
       let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
@@ -1771,19 +1864,22 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       with _ -> add_line Notty.A.(fg red) "parse error in file"; None) with
       | None -> None
       | Some desugared ->
-        let (_, extra_decls, _) =
-          March_resolver.Resolver.resolve_imports ~source_file:path desugared in
+        let (errs, extra_decls, _) =
+          March_resolver.Resolver.resolve_imports ~on_warning:add_file_diag
+            ~source_file:path desugared in
+        report_stdlib_module_errors ~report:add_file_diag errs;
         Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
-    match !load_check path with
+    match March_typecheck.Typecheck_nominal.isolated (fun () -> !load_check path) with
     | Error msg ->
       List.iter (fun l -> add_line Notty.A.(fg red) l) (String.split_on_char '\n' msg)
     | Ok () ->
     match tui_parse_file path with
     | None -> ()
+    | Some (desugared, _) when not (check_loaded_module ~report:add_file_diag path desugared) -> ()
     | Some (desugared, extra_decls) ->
       let file_mod =
         March_ast.Ast.DMod (
@@ -1808,6 +1904,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
         path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       add_line Notty.A.(fg green) (Printf.sprintf "loaded %s" path);
       loaded_file := Some path
   in
@@ -1861,6 +1958,17 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
     | Error e -> raise e
   in
 
+  let add_diag (diag : March_errors.Errors.diagnostic) =
+    let (label, attr) = match diag.severity with
+      | March_errors.Errors.Error   -> ("error",   Notty.A.(fg red))
+      | March_errors.Errors.Warning -> ("warning", Notty.A.(fg yellow))
+      | March_errors.Errors.Hint    -> ("hint",    Notty.A.(fg blue))
+    in
+    add_line attr (Printf.sprintf "%s: %s" label diag.message);
+    List.iter (fun note ->
+      add_line Notty.A.empty (Printf.sprintf "note: %s" note)) diag.notes
+  in
+
   let process_src src =
     (match parse_repl_input src
              ~report:(fun rendered ->
@@ -1868,7 +1976,11 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                  (String.split_on_char '\n' rendered)) with
     | None | Some March_ast.Ast.ReplEOF -> ()
     | Some (March_ast.Ast.ReplDecl d) ->
-      let d' = March_desugar.Lemma_erase.blank_lemma_decl (March_desugar.Desugar.desugar_decl d) in
+      let expand_ctx = March_errors.Errors.create () in
+      let expanded = desugar_prompt_decl ~errors:expand_ctx
+          ~session:!session_decls d in
+      List.iter add_diag (March_errors.Errors.sorted expand_ctx);
+      expanded |> List.iter (fun d' ->
       (* Auto-load user modules on `import Foo` typed directly in the REPL. *)
       (match d' with
        | March_ast.Ast.DUse _ | March_ast.Ast.DAlias _ ->
@@ -1899,9 +2011,12 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
          let dummy_src = Filename.concat search_dir "_repl_.march" in
          let dummy_mod = { March_ast.Ast.mod_name = { txt = "Repl"; span = March_ast.Ast.dummy_span }
                          ; mod_decls = [d'] } in
-         let (_, extra_decls, _) =
-           March_resolver.Resolver.resolve_imports ~auto_discover:false ~source_file:dummy_src dummy_mod in
+         let (errs, extra_decls, _) =
+           March_resolver.Resolver.resolve_imports ~auto_discover:false
+             ~on_warning:add_file_diag ~source_file:dummy_src dummy_mod in
+         report_stdlib_module_errors ~report:add_file_diag errs;
          List.iter (fun decl ->
+           make_room_for ~env ~tc_env ~stop_jit decl;
            (* Register user modules with Module_registry so qualified accesses
               (`MyMod.foo`) resolve.  Without this, check_decl successfully adds
               MyMod to tc_env.vars but Module_registry.ensure_loaded still misses
@@ -1932,22 +2047,14 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
         ~src input_ctx d';
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
+      if tc_ok then session_decls := d :: !session_decls;
       (if tc_ok then match d', jit_ctx with
          | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
          | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
          | _ -> ());
       report_no_alloc_unchecked input_ctx d';
       if not is_debug then
-        List.iter (fun (diag : March_errors.Errors.diagnostic) ->
-          let (label, attr) = match diag.severity with
-            | March_errors.Errors.Error   -> ("error",   Notty.A.(fg red))
-            | March_errors.Errors.Warning -> ("warning", Notty.A.(fg yellow))
-            | March_errors.Errors.Hint    -> ("hint",    Notty.A.(fg blue))
-          in
-          add_line attr (Printf.sprintf "%s: %s" label diag.message);
-          List.iter (fun note ->
-            add_line Notty.A.empty (Printf.sprintf "note: %s" note)) diag.notes
-        ) (March_errors.Errors.sorted input_ctx);
+        List.iter add_diag (March_errors.Errors.sorted input_ctx);
       if tc_ok || is_debug then
         (try
            (match jit_ctx with
@@ -2031,7 +2138,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
          | Failure msg ->
            add_line Notty.A.(fg red) (Printf.sprintf "jit error: %s" msg)
          | exn ->
-           add_line Notty.A.(fg red) (Printf.sprintf "error: %s" (Printexc.to_string exn)))
+           add_line Notty.A.(fg red) (Printf.sprintf "error: %s" (Printexc.to_string exn))))
     | Some (March_ast.Ast.ReplExpr e) ->
       (* Intercept h(name) before typecheck — h is a REPL-only doc lookup *)
       let rec doc_key_of = function
@@ -2431,6 +2538,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           let base_e' = March_eval.Eval.task_builtins @ March_eval.Eval.base_env in
           let (e', tc') = load_decls_into_env base_e' tc_pre' stdlib_decls in
           env := e'; tc_env := tc';
+          session_decls := [];
           hist_lines := []
         | ":help" ->
           if is_debug then
@@ -2533,8 +2641,10 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                with _ -> add_line Notty.A.(fg red) "parse error in file"; None) with
                | None -> ()
                | Some desugared ->
-                 let (_, extra_decls, _) =
-                   March_resolver.Resolver.resolve_imports ~source_file:path desugared in
+                 let (errs, extra_decls, _) =
+                   March_resolver.Resolver.resolve_imports ~on_warning:add_file_diag
+                     ~source_file:path desugared in
+                 report_stdlib_module_errors ~report:add_file_diag errs;
                  let (desugared, extra_decls) = link_loaded desugared extra_decls in
                  let file_mod =
                    March_ast.Ast.DMod (

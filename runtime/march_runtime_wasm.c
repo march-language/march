@@ -1266,173 +1266,125 @@ static int64_t wasm_slot_int(void *p) {
 #endif
 }
 
-/* ── Atoms ──────────────────────────────────────────────────────────────
+/* ── Atoms and constructor descriptors ──────────────────────────────────
  *
  * An Atom is a pointer-sized word (march_runtime.h, MARCH_ATOM_TAG): odd, a
  * nullary atom, its name's 64-bit hash cut to the width of a pointer; or
- * even, a payload atom's cell:
- *   [rc][tag][pad] [hash@16] [meta@24] [payload@32 ...]
- * meta holds the payload count, then 4 bits per field naming its static kind.
- * The full hash of a nullary atom is not in the word on wasm32, so it is
- * recomputed from the name. */
-#define MARCH_ATOM_TAG ((int32_t)-11)
-enum {
-    WASM_ATOM_ANY = 0, WASM_ATOM_INT = 1, WASM_ATOM_BOOL = 2, WASM_ATOM_ATOM = 3,
-    WASM_ATOM_UNIT = 5, WASM_ATOM_STR = 6
-};
+ * even, a payload atom's cell.  march_ctor_desc.h, shared with the native
+ * runtime, renders, hashes and compares them; this is what it needs here.
+ *
+ * Compiled code registers descriptors only for payload atoms on this target
+ * (Llvm_emit_alloc.atom_cell_desc), so nothing else is rendered by name. */
+#include <stdatomic.h>
+
+#define MARCH_STRING_TAG ((int32_t)-1)
+#define MARCH_FLOAT_TAG  ((int32_t)-3)
+#define MARCH_ATOM_TAG   ((int32_t)-11)
+#define MARCH_ATOM_FIELD_ANY  0
+#define MARCH_ATOM_FIELD_INT  1
+#define MARCH_ATOM_FIELD_BOOL 2
+#define MARCH_ATOM_FIELD_ATOM 3
+#define MARCH_ATOM_FIELD_DESC 4
+#define MARCH_ATOM_FIELD_UNIT 5
+#define MARCH_ATOM_FIELD_STR  6
+
+typedef struct { int64_t rc; int32_t tag; int32_t pad; } march_hdr;
+#define IS_HEAP_PTR(p) (((uintptr_t)(p) & 1u) == 0 && (uintptr_t)(p) >= 16u)
+
+static int32_t march_hdr_type_id(const void *p) {
+    int32_t pad = ((const march_hdr *)p)->pad;
+    return pad < 0 ? pad : 0;
+}
+static int64_t march_str_len(const void *s) { return ((const march_string *)s)->length; }
+static const char *march_str_data(const void *s, char *scratch) {
+    (void)scratch;
+    return ((const march_string *)s)->data;
+}
 
 /* ":name" for an atom's word or a payload atom's name hash, or NULL.  The
  * compiled program defines it over this default when it shows or hashes an
  * atom (Llvm_toplevel.atom_table_ir). */
 __attribute__((weak)) void *march_wasm_atom_name(int64_t h) { (void)h; return 0; }
 
-static const int64_t *wasm_atom_slots(void *a) {
-    return (const int64_t *)((const char *)a + 16);
-}
-static int wasm_atom_kind(int64_t meta, int64_t i) {
-    return i < 14 ? (int)((meta >> (8 + 4 * i)) & 0xF) : WASM_ATOM_ANY;
-}
-static void *wasm_atom_field(void *a, int64_t i) {
-    return *(void **)((char *)a + 32 + i * 8);
-}
-
-typedef struct { char *p; int64_t len, cap; } wasm_buf;
-static void wasm_buf_put(wasm_buf *b, const char *s, int64_t n) {
-    if (b->len + n > b->cap) {
-        int64_t cap = b->cap ? b->cap : 64;
-        while (cap < b->len + n) cap *= 2;
-        char *p = (char *)march_alloc(cap);
-        if (b->len > 0) memcpy(p, b->p, (size_t)b->len);
-        b->p = p;
-        b->cap = cap;
-    }
-    if (n > 0) memcpy(b->p + b->len, s, (size_t)n);
-    b->len += n;
-}
-static void wasm_buf_str(wasm_buf *b, void *s) {
-    wasm_buf_put(b, ((march_string *)s)->data, ((march_string *)s)->length);
-}
-/* Quoted and escaped as the interpreter's value_to_string (cb_put_escaped in
- * march_extras.c). */
-static void wasm_buf_quoted(wasm_buf *b, march_string *s) {
-    static const char hex[] = "0123456789abcdef";
-    wasm_buf_put(b, "\"", 1);
-    for (int64_t i = 0; s && i < s->length; i++) {
-        unsigned char c = (unsigned char)s->data[i];
-        char e[4] = { '\\', (char)c, 0, 0 };
-        int64_t n = 2;
-        if (c == '\n') e[1] = 'n';
-        else if (c == '\t') e[1] = 't';
-        else if (c == '\r') e[1] = 'r';
-        else if (c < 32 || c == 127) {
-            e[1] = 'x'; e[2] = hex[c >> 4]; e[3] = hex[c & 15]; n = 4;
-        } else if (c != '"' && c != '\\') { e[0] = (char)c; n = 1; }
-        wasm_buf_put(b, e, n);
-    }
-    wasm_buf_put(b, "\"", 1);
+/* The full hash of a nullary atom is not in its word on wasm32, so recompute
+ * it from the name as Llvm_ctx.atom_hash does: bit 0 forced on, bit 63 := bit
+ * 62. */
+static int64_t wasm_nullary_atom_hash(int64_t w) {
+    march_string *nm = (march_string *)march_wasm_atom_name(w);
+    if (!nm) return w;
+    uint64_t h = wasm_fnv1a(nm->data + 1, nm->length - 1);
+    return (int64_t)((h & ~(UINT64_C(1) << 63)) | (((h >> 62) & 1) << 63) | 1);
 }
 
-/* As march_extras.c's atom_render.  A List, tuple, record or constructor
- * field prints as #<tag:N>: this runtime has no table naming constructors. */
-static void wasm_atom_render(wasm_buf *b, void *a, int depth) {
-    uintptr_t w = (uintptr_t)a;
-    if (depth >= 24) { wasm_buf_put(b, "...", 3); return; }
-    if ((w & 1) || w == 0) {
-        void *nm = march_wasm_atom_name((int64_t)(uint64_t)w);
-        if (nm) wasm_buf_str(b, nm);
-        else wasm_buf_put(b, ":<atom>", 7);
-        return;
-    }
-    const int64_t *f = wasm_atom_slots(a);
-    march_string *nm = (march_string *)march_wasm_atom_name(f[0]);
-    if (nm && nm->length > 0) wasm_buf_put(b, nm->data + 1, nm->length - 1);
-    else wasm_buf_put(b, "<atom>", 6);
-    wasm_buf_put(b, "(", 1);
-    int64_t n = f[1] & 0xFF;
-    for (int64_t i = 0; i < n; i++) {
-        if (i > 0) wasm_buf_put(b, ", ", 2);
-        void *v = wasm_atom_field(a, i);
-        switch (wasm_atom_kind(f[1], i)) {
-        case WASM_ATOM_INT:  wasm_buf_str(b, march_int_to_string(wasm_slot_int(v))); continue;
-        case WASM_ATOM_BOOL: wasm_buf_str(b, march_bool_to_string(wasm_slot_int(v))); continue;
-        case WASM_ATOM_ATOM: wasm_atom_render(b, v, depth + 1); continue;
-        case WASM_ATOM_UNIT: wasm_buf_put(b, "()", 2); continue;
-        case WASM_ATOM_STR:  wasm_buf_quoted(b, (march_string *)v); continue;
-        default: break;
-        }
-        if ((uintptr_t)v & 1) { wasm_buf_str(b, march_int_to_string(wasm_slot_int(v))); continue; }
-        if (!v) { wasm_buf_put(b, "nil", 3); continue; }
-        int32_t tag = *(const int32_t *)((const char *)v + 8);
-        if (tag == -3) { wasm_buf_str(b, march_float_to_string(march_unbox_float(v))); continue; }
-        if (tag == MARCH_ATOM_TAG) { wasm_atom_render(b, v, depth + 1); continue; }
-        wasm_buf_put(b, "#<tag:", 6);
-        wasm_buf_str(b, march_int_to_string(tag));
-        wasm_buf_put(b, ">", 1);
-    }
-    wasm_buf_put(b, ")", 1);
+static int march_atom_is_cell(int64_t a) { return (a & 1) == 0 && a != 0; }
+static int64_t *march_atom_cell_slots(int64_t a) {
+    return (int64_t *)((char *)(uintptr_t)a + 16);
+}
+static int march_atom_field_kind(int64_t meta, int64_t i) {
+    return i < 14 ? (int)((meta >> (8 + 4 * i)) & 0xF) : MARCH_ATOM_FIELD_ANY;
 }
 
-void *march_atom_value_to_string(void *a) {
-    wasm_buf b = { 0, 0, 0 };
-    wasm_atom_render(&b, a, 0);
-    return wasm_str_new(b.p, b.len);
+/* Storage for the descriptor table, which lives as long as the program: blocks
+ * that nothing frees, and that the tracing heap is told to keep, since only
+ * static data points at them.  An embedder's own allocator must keep them as
+ * it keeps cached string literals. */
+static void *cd_perm_alloc(size_t n) {
+    static char *next = 0;
+    static size_t left = 0;
+    n = (n + 7) & ~(size_t)7;
+    if (n > left) {
+        left = n > 4096 ? n : 4096;
+        next = (char *)march_alloc((int64_t)left);
+        memset(next, 0, left);
+#ifdef MARCH_WASM_TRACING_HEAP
+        march_wasm_heap_pin_literal(next);
+#endif
+    }
+    void *p = next;
+    next += n;
+    left -= n;
+    return p;
 }
 
-/* As march_extras.c's march_hash_atom: a nullary atom's 64-bit hash mixed like
- * an Int, or a payload atom's rendering hashed like a String, less the '-' of
- * a float zero. */
-int64_t march_hash_atom(void *a) {
-    uintptr_t w = (uintptr_t)a;
-    if ((w & 1) || w == 0) {
-        march_string *nm = (march_string *)march_wasm_atom_name((int64_t)(uint64_t)w);
-        if (!nm) return march_hash_int((int64_t)(uint64_t)w);
-        /* Llvm_ctx.atom_hash: bit 0 forced on, bit 63 := bit 62. */
-        uint64_t h = wasm_fnv1a(nm->data + 1, nm->length - 1);
-        h = (h & ~(UINT64_C(1) << 63)) | (((h >> 62) & 1) << 63) | 1;
-        return march_hash_int((int64_t)h);
-    }
-    wasm_buf b = { 0, 0, 0 };
-    wasm_atom_render(&b, a, 0);
-    int64_t n = 0;
-    for (int64_t i = 0; i < b.len; i++) {
-        if (b.p[i] == '-' && i + 2 < b.len && b.p[i + 1] == '0' && b.p[i + 2] == '.'
-            && !(i + 3 < b.len && b.p[i + 3] >= '0' && b.p[i + 3] <= '9'))
-            continue;
-        b.p[n++] = b.p[i];
-    }
-    return (int64_t)(wasm_fnv1a(b.p, n) & MARCH_HASH_MASK);
+static void *wasm_buf_grow(void *old, size_t used, size_t n) {
+    void *p = march_alloc((int64_t)n);
+    if (used > 0) memcpy(p, old, used);
+    return p;
 }
 
-/* Structural == on two Atom values.  A field the runtime cannot describe (a
- * List, tuple, record or constructor) is equal only to itself. */
-int64_t march_atom_eq(void *a, void *b) {
-    if (a == b) return 1;
-    uintptr_t wa = (uintptr_t)a, wb = (uintptr_t)b;
-    if ((wa & 1) || (wb & 1) || wa == 0 || wb == 0) return 0;
-    const int64_t *fa = wasm_atom_slots(a), *fb = wasm_atom_slots(b);
-    if (fa[0] != fb[0] || fa[1] != fb[1]) return 0;
-    int64_t n = fa[1] & 0xFF;
-    for (int64_t i = 0; i < n; i++) {
-        void *va = wasm_atom_field(a, i), *vb = wasm_atom_field(b, i);
-        switch (wasm_atom_kind(fa[1], i)) {
-        case WASM_ATOM_INT: case WASM_ATOM_BOOL:
-            if (wasm_slot_int(va) != wasm_slot_int(vb)) return 0;
-            continue;
-        case WASM_ATOM_ATOM: if (!march_atom_eq(va, vb)) return 0; continue;
-        case WASM_ATOM_UNIT: continue;
-        case WASM_ATOM_STR:  if (!march_string_eq(va, vb)) return 0; continue;
-        default: break;
-        }
-        int heap = va && vb && !((uintptr_t)va & 1) && !((uintptr_t)vb & 1);
-        int32_t ta = heap ? *(const int32_t *)((const char *)va + 8) : 0;
-        int32_t tb = heap ? *(const int32_t *)((const char *)vb + 8) : 0;
-        if (heap && ta == -3 && tb == -3) {
-            if (march_unbox_float(va) != march_unbox_float(vb)) return 0;
-        } else if (heap && ta == MARCH_ATOM_TAG && tb == MARCH_ATOM_TAG) {
-            if (!march_atom_eq(va, vb)) return 0;
-        } else if (va != vb) return 0;
-    }
-    return 1;
+/* A value no descriptor names.  A String cannot be told from a constructor
+ * cell here: this runtime's strings carry no tag. */
+static void *wasm_generic_to_string(void *v, int repr);
+/* Such a value is equal only to itself. */
+static int64_t wasm_generic_eq(void *a, void *b) { return a == b; }
+
+#define CD_LOCAL             static
+#define CD_LOCK()            ((void)0)
+#define CD_UNLOCK()          ((void)0)
+#define CD_REALLOC(p, old, n) wasm_buf_grow((p), (old), (n))
+#define CD_FREE(p)           ((void)(p))
+#define CD_SLOT_INT(raw)     wasm_slot_int((void *)(uintptr_t)(raw))
+#define CD_IS_STRING(v)      ((void)(v), 0)
+#define CD_GENERIC_TO_STRING wasm_generic_to_string
+#define CD_GENERIC_EQ        wasm_generic_eq
+#define CD_ATOM_NAME         march_wasm_atom_name
+#define CD_INSTALL_RENDER_HOOK(f) ((void)(f))
+#define CD_NULLARY_ATOM_HASH(w) wasm_nullary_atom_hash(w)
+#include "march_ctor_desc.h"
+
+static void *wasm_generic_to_string(void *v, int repr) {
+    if (!v) return march_string_lit("nil", 3);
+    if (((uintptr_t)v & 1) || wasm_is_int_box(v)) return march_int_to_string(wasm_slot_int(v));
+    int32_t tag = ((const march_hdr *)v)->tag;
+    if (tag == MARCH_FLOAT_TAG) return march_float_to_string(march_unbox_float(v));
+    if (tag == MARCH_ATOM_TAG) return march_atom_value_to_string(v);
+    void *named = ctor_render_dyn(v, repr);
+    if (named) return named;
+    ctor_buf b = { NULL, 0, 0 };
+    cb_putz(&b, "#<tag:");
+    cb_put_i64(&b, tag);
+    cb_putc(&b, '>');
+    return march_string_lit(b.p, (int64_t)b.len);
 }
 
 /* ── Math builtins ──────────────────────────────────────────────────── */

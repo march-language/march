@@ -1,0 +1,23 @@
+exit: 1
+-- WARNING: NAMING ------------------ deps/app/json.march
+
+`deps/app/json.march` declares `mod Json`, so `Json` is this module in the whole program and not the standard library's (`stdlib/json.march`). [stdlib_module_replaced]
+
+1 | mod Json do
+        ^^^^
+
+    hint: rename the module to keep both
+    run `march --explain stdlib_module_replaced`
+
+
+-- NAMING --------------------------- deps/app/json.march
+
+`deps/app/json.march` declares `mod Json`, which cannot take the place of the standard library's (`stdlib/json.march`) in this program: code generated for it (by a `derive`, for one) calls `Json.encode_int`. [stdlib_module_reserved]
+
+1 | mod Json do
+        ^^^^
+
+    hint: rename your module; the standard library's then stays
+    run `march --explain stdlib_module_reserved`
+
+

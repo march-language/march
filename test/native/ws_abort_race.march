@@ -1,0 +1,32 @@
+-- WebSocket.abort while the server tears the same socket down
+-- (specs/progress/2026-12-22-ws-abort-loses-close-frame.md). The peer lost the
+-- Close frame, and with it the close code, when the handler returned between
+-- abort closing the socket's box and abort writing the frame: the teardown's
+-- shutdown came first. ws_abort_race.c holds each window open.
+mod WsAbortRace do
+  needs IO.Console
+  needs Ffi
+  needs IO.Foreign
+
+  extern "c" : Cap(Ffi) do
+    fn race(stage : Int, until_torn : Int) : Int = "ws_race"
+    fn storm(rounds : Int) : Int = "ws_storm"
+  end
+
+  fn describe(r : Int) : String do
+    let reused = if r >= 1000 do ", the reused descriptor works" else "" end
+    let rest = r % 1000
+    if rest == 11 do "abort won, the peer got Close(4000, app)" ++ reused else
+      if rest == 100 do "the teardown won, the peer got nothing" ++ reused else
+        "WRONG (" ++ int_to_string(r) ++ ")"
+      end
+    end
+  end
+
+  fn main() needs IO.Console, IO.Foreign do
+    println("abort has closed the socket, then the handler returns: " ++ describe(race(1, 0)))
+    println("abort is about to close it, then the handler returns: " ++ describe(race(0, 0)))
+    println("abort stalls until the teardown gave up on it: " ++ describe(race(0, 1)))
+    println("bad rounds of 8 aborts against a teardown: " ++ int_to_string(storm(300)))
+  end
+end

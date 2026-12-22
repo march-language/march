@@ -202,16 +202,8 @@ mod Actor do
   end
 
   impl Show(CallFailure) do
-    -- The match is repeated, not a call to CallFailure.to_string: that call
-    -- loops forever compiled (specs/todos/2026-12-20-compiled-show-nested-to-string-loops.md).
     fn show(e : CallFailure) : String do
-      match e do
-        CallTimeout -> "no reply (timeout or unhandled Call)"
-        Abandoned(r) -> if r == "" do "abandoned" else "abandoned: " ++ r end
-        ActorDied -> "actor died"
-        NotAlive -> "actor not alive"
-        ActorNotFound -> "actor not found"
-      end
+      CallFailure.to_string(e)
     end
   end
 
