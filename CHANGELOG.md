@@ -400,6 +400,18 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
+  optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
+  which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
+  The C runtime (allocator, GC, scheduler, HTTP) is still compiled at `-O2`, once, and
+  cached, so dev programs keep a fast runtime. `--release` compiles your program at `-O2`
+  as before, and `--opt N` still sets the level for both program and runtime. Benchmark and
+  ship with `--release` (or `forge build --release`, which is unchanged).
+- **`forge build` and `forge test` dev builds now link the optimised runtime.** They were
+  already `-O0`, but they asked for it with `--opt 0`, which also compiled the runtime at
+  `-O0`, so dev programs ran on an unoptimised allocator, GC and scheduler. They now pass
+  no level and get the compiler's dev build above. With a compiler older than this
+  release, a dev build compiles at `-O2` instead: slower to build, same program.
 - **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
   and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
   short name, so one could be passed where the other was expected. Now that is a type error

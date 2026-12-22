@@ -2760,11 +2760,32 @@ let host_is_arm64 =
     with _ -> false) in
   fun () -> Lazy.force v
 
-(** The clang -O level actually used: [!opt_level] when explicitly set in
-    range, 2 otherwise.  Shared by [build_cas_key] and the clang invocation so
-    the cached-under level and the compiled-at level cannot drift apart. *)
+(** The clang -O level the program's IR is compiled at: [!opt_level] when
+    explicitly set in range; otherwise 2 under [--release] and 0 without it.
+    A plain [--compile] is a dev build: on a 200-line program clang -O0 takes
+    0.56 s where -O2 takes 2.3 s, and forge's own dev builds were already -O0.
+    Shared by [build_cas_key] and the clang invocation so the cached-under
+    level and the compiled-at level cannot drift apart. *)
+let explicit_opt () = !opt_level >= 0 && !opt_level <= 3
+
 let effective_opt () =
-  if !opt_level >= 0 && !opt_level <= 3 then !opt_level else 2
+  if explicit_opt () then !opt_level else if !release then 2 else 0
+
+(** The -O level of the cached runtime objects (GC, scheduler, allocator,
+    HTTP, ...).  They are compiled once and reused across builds, so a dev
+    build gains nothing from an -O0 runtime and its programs would run with an
+    unoptimised allocator.  An explicit [--opt N] still applies to the runtime
+    too, as it always has (an -O0 runtime is what you want under a debugger). *)
+let runtime_opt () =
+  if explicit_opt () then !opt_level else max 2 (effective_opt ())
+
+(** The CAS key's opt component.  "O<n>" when program and runtime share a
+    level, which is every explicit [--opt] build and every [--release] build,
+    so those keys are unchanged; a default dev build is "O0-rtO2", distinct
+    from an explicit [--opt 0] (whose runtime is -O0 too). *)
+let opt_cas_tag () =
+  let p = effective_opt () and r = runtime_opt () in
+  if p = r then Printf.sprintf "O%d" p else Printf.sprintf "O%d-rtO%d" p r
 
 (** Should the TIR passes number their fresh names per function
     ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
@@ -2946,7 +2967,7 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
        | None -> [])
   in
   let cas_flags =
-    (if !opt_enabled then Printf.sprintf "O%d" (effective_opt ()) else "no-opt")
+    (if !opt_enabled then opt_cas_tag () else "no-opt-" ^ opt_cas_tag ())
     :: Printf.sprintf "pmt%d" !pmap_threshold
     :: (hr_cas_tag () @ ffi_cas_tag () @ codegen_cas_tags ()
         @ sanitize_cc_tag target
@@ -7426,7 +7447,7 @@ let compile filename =
                      including it also invalidates objects built without it. *)
                   Printf.sprintf
                     "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
-                    opt_flag dbg_flag san_flag arch_cflags section_cflags
+                    (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
                     openssl_flags2 compress_flags2 blake3_flags2 cap_sandbox_define in
                 match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags ~sources:srcs with
                 | Ok objs ->
@@ -9075,7 +9096,8 @@ let () =
      \      what MARCH_PIN_MAIN=1 does at run time, so a double-clickable app\n\
      \      does not depend on the environment");
     ("--pmap-threshold", Arg.Set_int pmap_threshold, "<N>  List.pmap/pfilter/preduce fall back to sequential below N elements (default 1024)");
-    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3)");
+    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3); default 0, or 2 with --release");
+    ("--release",    Arg.Set release,       " Optimised build: clang -O2 (a plain --compile is a fast-compiling -O0 dev build; --opt N overrides both)");
     ("--debug",     Arg.Set debug_mode,     " Enable time-travel debugger (simple mode)");
     ("--debug-tui", Arg.Set debug_tui_mode, " Enable time-travel debugger (TUI mode)");
     ("--fmt",       Arg.Set do_fmt,         " Format source file in-place before compiling");

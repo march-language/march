@@ -231,7 +231,7 @@ See [Actors](actors.md) and [Choosing a concurrency primitive](actors.md#choosin
 Python's list comprehensions are fine for everyday code, but for large
 numeric workloads you reach for NumPy. March's equivalent is `NativeArray`:
 a flat, contiguous array (not `List`'s linked cells or `Array`'s trie) that
-`march --compile` can auto-vectorize into real SIMD instructions:
+`march --compile --release` can auto-vectorize into real SIMD instructions:
 
 ```python
 # Python / NumPy
