@@ -3,7 +3,8 @@
 -- Types:
 --   URI(scheme, host, port, path, query, fragment)
 --     scheme   -- e.g. "https", "http", "" if absent
---     host     -- e.g. "example.com"
+--     host     -- e.g. Some("example.com"); Some("") for an empty authority
+--                 (`file:///x`), None when there is none (`mailto:a@b`)
 --     port     -- Some(443) or None
 --     path     -- e.g. "/api/users" (includes leading /)
 --     query    -- raw query string e.g. Some("q=hello&page=2"); Some("") for
@@ -37,7 +38,7 @@
 
 mod Uri do
 
-  type URI = URI(String, String, Option(Int), String, Option(String), Option(String))
+  type URI = URI(String, Option(String), Option(Int), String, Option(String), Option(String))
 
   -- ── Private helpers ───────────────────────────────────────────────────────
 
@@ -82,22 +83,26 @@ mod Uri do
     else -1 end end end
   end
 
-  -- A candidate scheme (the text before "://"): non-empty, and free of the
-  -- characters that end a scheme -- '/', '?', '#'.
-  pfn is_scheme(sch) do
-    not (string_is_empty(sch)) &&
-    not (string_contains(sch, "/")) &&
-    not (string_contains(sch, "?")) &&
-    not (string_contains(sch, "#"))
+  -- RFC 3986 §3.1: a letter, then letters, digits, "+", "-" and ".".
+  pfn scheme_bytes(s, i, n) do
+    if i >= n do n > 0
+    else
+      let c = string_byte_at(s, i)
+      let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      let later = (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46
+      if alpha || (i > 0 && later) do scheme_bytes(s, i + 1, n) else false end
+    end
   end
 
-  -- A scheme-less reference: (scheme, rest, has_authority). A leading "//"
-  -- introduces an authority (network-path reference); anything else is a
-  -- path (RFC 3986 §4.2).
-  pfn no_scheme_split(s) do
-    if string_starts_with(s, "//") do
-      ("", string_slice(s, 2, string_byte_length(s) - 2), true)
-    else ("", s, false) end
+  -- (scheme, rest): the scheme `s` starts with and what follows its ":", or
+  -- ("", s). The grammar has no "/", "?" or "#", so a ":" after one of those
+  -- never ends a scheme.
+  pfn split_scheme(s) do
+    match string_split_first(s, ":") do
+    Some((sch, rest)) ->
+      if scheme_bytes(sch, 0, string_byte_length(sch)) do (sch, rest) else ("", s) end
+    None -> ("", s)
+    end
   end
 
   -- RFC 3986 §5.2.4 remove_dot_segments over a whole path. Returns
@@ -150,27 +155,21 @@ mod Uri do
     end
   end
 
-  -- Does a URI with these parts have an authority? One after a scheme may be
-  -- empty (`file:///x`); without a scheme it shows only by its content.
-  pfn has_authority(scheme, host, port) do
-    let has_port = match port do
-      Some(_) -> true
-      None -> false
-      end
-    not (string_is_empty(scheme)) || not (string_is_empty(host)) || has_port
-  end
-
   -- RFC 3986 §5.2.2 reference resolution, shared by `merge` and
   -- `merge_strict`: (target URI, escaped). `escaped` is remove_dot_segments'
   -- flag for the target path.
   pfn resolve_reference(base, relative) do
+    let has_authority = fn h -> match h do
+      Some(_) -> true
+      None -> false
+      end
     match (base, relative) do
     (URI(bs, bh, bp, bpath, bq, _), URI(rs, rh, rp, rpath, rq, rf)) ->
       if not (string_is_empty(rs)) do
         -- Absolute reference: everything from the relative
         let (p, esc) = remove_dot_segments(rpath)
         (URI(rs, rh, rp, p, rq, rf), esc)
-      else if has_authority(rs, rh, rp) do
+      else if has_authority(rh) do
         -- Network-path reference: base scheme, the rest from the relative
         let (p, esc) = remove_dot_segments(rpath)
         (URI(bs, rh, rp, p, rq, rf), esc)
@@ -184,7 +183,7 @@ mod Uri do
         (URI(bs, bh, bp, bpath, q, rf), false)
       else do
         let target = if string_starts_with(rpath, "/") do rpath
-                     else merge_paths(has_authority(bs, bh, bp), bpath, rpath) end
+                     else merge_paths(has_authority(bh), bpath, rpath) end
         let (p, esc) = remove_dot_segments(target)
         (URI(bs, bh, bp, p, rq, rf), esc)
       end end end end
@@ -197,52 +196,46 @@ mod Uri do
   Parse a URI string into its components, per RFC 3986 §3 / §4.2.
 
       march> Uri.parse("https://example.com:8080/api/users?q=hello#top")
-      URI("https", "example.com", Some(8080), "/api/users", Some("q=hello"), Some("top"))
+      URI("https", Some("example.com"), Some(8080), "/api/users", Some("q=hello"), Some("top"))
       march> Uri.parse("http://localhost/path")
-      URI("http", "localhost", None, "/path", None, None)
+      URI("http", Some("localhost"), None, "/path", None, None)
       march> Uri.parse("/relative/path?foo=bar")
-      URI("", "", None, "/relative/path", Some("foo=bar"), None)
+      URI("", None, None, "/relative/path", Some("foo=bar"), None)
 
   The query and the fragment are `None` when absent. A `?` or `#` with
   nothing after it is present and empty, which RFC 3986 tells apart:
 
       march> Uri.parse("http://h/p?")
-      URI("http", "h", None, "/p", Some(""), None)
+      URI("http", Some("h"), None, "/p", Some(""), None)
 
   Relative references (no scheme) are supported.  Only `//` introduces an
-  authority: a network-path reference (`//host/path`) has a host and
-  port, while a relative-path reference (`../d`, `a/b`) and an
-  absolute-path reference (`/a/b`) have an empty host and port `None`,
-  and the whole string before any `?` or `#` is the path:
+  authority, with or without a scheme before it. Without one the host is
+  `None`, and the whole string before any `?` or `#` is the path:
 
       march> Uri.parse("../d")
-      URI("", "", None, "../d", None, None)
+      URI("", None, None, "../d", None, None)
       march> Uri.parse("//other.com:81/x")
-      URI("", "other.com", Some(81), "/x", None, None)
+      URI("", Some("other.com"), Some(81), "/x", None, None)
       march> Uri.parse("http://[::1]:8080/x")
-      URI("http", "[::1]", Some(8080), "/x", None, None)
+      URI("http", Some("[::1]"), Some(8080), "/x", None, None)
       march> Uri.parse("a/b?q=1")
-      URI("", "", None, "a/b", Some("q=1"), None)
+      URI("", None, None, "a/b", Some("q=1"), None)
+      march> Uri.parse("mailto:ann@example.com")
+      URI("mailto", None, None, "ann@example.com", None, None)
+      march> Uri.parse("file:///etc/hosts")
+      URI("file", Some(""), None, "/etc/hosts", None, None)
 
-  A scheme is recognised only before a `://` with no `/`, `?` or `#`
-  ahead of it, so `/go?to=http://x` is a path with a query.
+  A scheme is a letter, then letters, digits, `+`, `-` and `.`, up to the
+  first `:`; `/go?to=http://x` is a path with a query. So `localhost:8080/x`
+  has the scheme `localhost` and the path `8080/x`, as the RFC says: write
+  `//localhost:8080/x` or `http://localhost:8080/x` for a host.
   A host in brackets (an IPv6 literal) keeps its colons. A port is 1 to 5
   digits, at most 65535; when the text after the host's `:` is anything
   else (`-80`, `70000`), the whole authority is the host and the port is
   `None`.
   """
   fn parse(s) do
-    -- Split off the scheme and say whether an authority follows. A scheme
-    -- is the text before the first "://" provided it contains no '/', '?'
-    -- or '#' (otherwise the "://" sits inside a path or query). Without a
-    -- scheme, only a leading "//" introduces an authority (RFC 3986 §4.2):
-    -- every other scheme-less string is a path.
-    let (scheme, rest1, has_authority) = match string_split_first(s, "://") do
-      Some((sch, rest)) ->
-        if is_scheme(sch) do (sch, rest, true)
-        else no_scheme_split(s) end
-      None -> no_scheme_split(s)
-      end
+    let (scheme, rest1) = split_scheme(s)
     -- Extract fragment (after "#")
     let (rest2, fragment) = match string_split_first(rest1, "#") do
       Some((r, frag)) -> (r, Some(frag))
@@ -253,16 +246,16 @@ mod Uri do
       Some((r, q)) -> (r, Some(q))
       None -> (rest2, None)
       end
-    -- Extract authority (host:port) and path (split on first "/")
-    let (authority, path) =
-      if has_authority do
-        match string_split_first(rest3, "/") do
+    -- Only "//" introduces an authority (host:port), up to the next "/".
+    if string_starts_with(rest3, "//") do
+      let after = string_slice(rest3, 2, string_byte_length(rest3) - 2)
+      let (authority, path) = match string_split_first(after, "/") do
         Some((auth, p)) -> (auth, "/" ++ p)
-        None -> (rest3, "")
+        None -> (after, "")
         end
-      else ("", rest3) end
-    let (host, port) = split_host_port(authority)
-    URI(scheme, host, port, path, raw_query, fragment)
+      let (host, port) = split_host_port(authority)
+      URI(scheme, Some(host), port, path, raw_query, fragment)
+    else URI(scheme, None, None, rest3, raw_query, fragment) end
   end
 
   -- A port: 1 to 5 ASCII digits, at most 65535. Checked byte by byte, so a
@@ -317,38 +310,59 @@ mod Uri do
     end
   end
 
+  -- `path` with whatever must precede it so that `parse` reads it as a path.
+  -- Only a hand-built or merged URI needs any of it.
+  pfn written_path(scheme, host, path) do
+    match host do
+    Some(_) ->
+      if string_is_empty(path) || string_starts_with(path, "/") do path else "/" ++ path end
+    None ->
+      if string_starts_with(path, "//") do "/." ++ path
+      else if not (string_is_empty(scheme)) do path
+      else
+        match split_scheme(path) do
+        ("", _) -> path
+        _       -> "./" ++ path
+        end
+      end end
+    end
+  end
+
   doc """
   Convert a URI back to its string representation. A `?` or `#` is written
   exactly when the query or fragment is `Some`, even `Some("")`. `parse`
-  reads the output of a parsed URI back to the same value. The string is the
-  one that was parsed, except that a port loses its leading zeros and a
-  scheme-less reference its empty authority where the path does not need it
-  (`///a` is `/a`).
+  reads the output of a parsed URI back to the same value, and the string is
+  the one that was parsed, except that a port loses its leading zeros.
 
-      march> Uri.to_string(URI("https", "example.com", None, "/path", Some("q=1"), Some("top")))
+  A URI built by hand, or by `merge`, can hold a path that would read back
+  as something else. It is written so that it stays a path: `a:b` with no
+  scheme as `./a:b`, `//x` with no authority as `/.//x` (RFC 3986 sections
+  4.2 and 3.3; both mean the same path), and `x` after a host as `/x`. A port
+  without a host has no written form at all: `to_string` panics. Nothing is
+  escaped: a `/` in the host or a `?` in the path ends it.
+
+      march> Uri.to_string(URI("https", Some("example.com"), None, "/path", Some("q=1"), Some("top")))
       "https://example.com/path?q=1#top"
-      march> Uri.to_string(URI("http", "localhost", Some(4000), "/", None, None))
+      march> Uri.to_string(URI("http", Some("localhost"), Some(4000), "/", None, None))
       "http://localhost:4000/"
       march> Uri.to_string(Uri.parse("/p?#"))
       "/p?#"
       march> Uri.to_string(Uri.parse("//other.com/x"))
       "//other.com/x"
+      march> Uri.to_string(URI("", None, None, "a:b", None, None))
+      "./a:b"
   """
   fn to_string(uri) do
     match uri do
     URI(scheme, host, port, path, query, fragment) ->
-      let port_part = match port do
-        None    -> ""
-        Some(p) -> ":" ++ int_to_string(p)
+      let scheme_part = if string_is_empty(scheme) do "" else scheme ++ ":" end
+      let authority_part = match (host, port) do
+        (Some(h), Some(p)) -> "//" ++ h ++ ":" ++ int_to_string(p)
+        (Some(h), None)    -> "//" ++ h
+        (None, None)       -> ""
+        (None, Some(_))    -> panic("Uri.to_string: a port needs a host")
         end
-      -- A scheme is followed by "://"; a scheme-less reference with an
-      -- authority is a network-path reference and keeps its "//". A path
-      -- starting with "//" needs the "//" of an empty authority too, or its
-      -- first segment would read back as the host.
-      let scheme_part =
-        if not (string_is_empty(scheme)) do scheme ++ "://"
-        else if not (string_is_empty(host ++ port_part)) || string_starts_with(path, "//") do "//"
-        else "" end end
+      let path_part = written_path(scheme, host, path)
       let query_part = match query do
         Some(q) -> "?" ++ q
         None    -> ""
@@ -357,7 +371,7 @@ mod Uri do
         Some(f) -> "#" ++ f
         None    -> ""
         end
-      scheme_part ++ host ++ port_part ++ path ++ query_part ++ frag_part
+      scheme_part ++ authority_part ++ path_part ++ query_part ++ frag_part
     end
   end
 
@@ -569,9 +583,9 @@ mod Uri do
   allowed; a third `..` climbs above it and is rejected:
 
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../d"))
-      Ok(URI("https", "example.com", None, "/a/d", None, None))
+      Ok(URI("https", Some("example.com"), None, "/a/d", None, None))
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../../etc/passwd"))
-      Ok(URI("https", "example.com", None, "/etc/passwd", None, None))
+      Ok(URI("https", Some("example.com"), None, "/etc/passwd", None, None))
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("../../../etc/passwd"))
       Err("Uri.merge_strict: relative reference traverses above base")
       march> Uri.merge_strict(Uri.parse("https://example.com/a/b/c"), Uri.parse("/../etc/passwd"))
@@ -594,6 +608,8 @@ mod Uri do
 
       march> Uri.scheme(Uri.parse("https://example.com/a"))
       "https"
+      march> Uri.scheme(Uri.parse("urn:isbn:0451450523"))
+      "urn"
       march> Uri.scheme(Uri.parse("/relative"))
       ""
   """
@@ -602,20 +618,23 @@ mod Uri do
   end
 
   doc """
-  Extract the host component, e.g. `"example.com"`; `""` when the URI has
-  no authority. An authority whose port is not an integer is kept whole
-  as the host.
+  Extract the host component, e.g. `Some("example.com")`; `None` when the URI
+  has no authority, and `Some("")` when it has an empty one (`file:///x`). To
+  reach a server, treat both as an error. An authority whose port is not an
+  integer is kept whole as the host.
 
   ## Examples
 
       march> Uri.host(Uri.parse("https://example.com:8080/a"))
-      "example.com"
+      Some("example.com")
       march> Uri.host(Uri.parse("a/b"))
-      ""
+      None
+      march> Uri.host(Uri.parse("file:///a"))
+      Some("")
       march> Uri.host(Uri.parse("http://h:abc/x"))
-      "h:abc"
+      Some("h:abc")
   """
-  fn host(uri) do
+  fn host(uri : URI) : Option(String) do
     match uri do URI(_, h, _, _, _, _) -> h end
   end
 

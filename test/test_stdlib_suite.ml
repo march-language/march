@@ -8520,7 +8520,7 @@ let test_uri_parse_host () =
     end
   end|} in
   Alcotest.(check string) "host" "example.com"
-    (vstr (call_fn env "f" []))
+    (vstr (List.hd (vcon "Some" (call_fn env "f" []))))
 
 let test_uri_parse_path () =
   let env = eval_with_uri {|mod Test do

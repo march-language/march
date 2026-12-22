@@ -117,7 +117,7 @@ git log is authoritative for exact commits.
   `Location: /x?y=1` asked for `/x?y=1?page=2` and `//other.com/x` stayed on the first host. Now
   it follows RFC 9110, and a location in any form that leads to another host, port or scheme
   drops `Authorization`, `Cookie` and `Proxy-Authorization` and is what a module's host scope is
-  checked against. A location that is not `http` or `https` is refused with
+  checked against. A location that is not `http` or `https`, or names no host, is refused with
   `HttpTransportError(Refused(reason))`.
 - **`HttpClient` follows only 300, 301, 302, 303, 307 and 308.** A 304 or 305 with a `Location` is
   returned. HEAD stays HEAD after a redirect, and headers that describe a body are dropped with it.
@@ -423,26 +423,38 @@ git log is authoritative for exact commits.
 
 ### Changed
 
-- **Breaking: the query and fragment of a `URI` are `Option(String)`.** `None` means there is no
-  `?` or `#`, and `Some("")` one with nothing after it, so `http://h/p?` and `http://h/p` are
-  different values and both print as they were parsed. `Uri.query` and `Uri.fragment` return the
-  `Option`, like `Uri.port` and `Http.query`. Before:
+- **Breaking: the host, query and fragment of a `URI` are `Option(String)`.** `None` means the
+  part is not there, and `Some("")` that it is there and empty: `http://h/p?` and `http://h/p` are
+  different values, and so are `file:///x` and `file:/x`. Every parsed URI prints as it was
+  written, except for a port's leading zeros. `Uri.host`, `Uri.query` and `Uri.fragment` return
+  the `Option`, like `Uri.port`. Before:
 
   ```march
   let u = URI("https", "h", None, "/search", "q=1", "")
   let pairs = Uri.decode_query(Uri.query(u))
+  connect(Uri.host(u))
   ```
 
   After:
 
   ```march
-  let u = URI("https", "h", None, "/search", Some("q=1"), None)
+  let u = URI("https", Some("h"), None, "/search", Some("q=1"), None)
   let pairs = Uri.decode_query(Option.unwrap_or(Uri.query(u), ""))
+  match Uri.host(u) do
+  Some(h) when h != "" -> connect(h)
+  _ -> Err("no host")
+  end
   ```
 
-  Old code is a type error at each place, except where `Uri.query(u)` is interpolated into a
+  Old code is a type error at each place, except where one of the three is interpolated into a
   string: that now prints `Some(...)`. In `Uri.merge`, a reference `?` now clears the base's
   query, as RFC 3986 says.
+
+  `Uri.parse` also reads a scheme with no `//` after it: `mailto:a@b`, `urn:isbn:1` and
+  `g:h` have a scheme and a path; they were relative paths. So does `localhost:8080/x`, with the
+  scheme `localhost`: write `//localhost:8080/x` or `http://localhost:8080/x` for a host. A scheme
+  is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
+  has none.
 
 - **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
   and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by

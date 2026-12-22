@@ -358,9 +358,35 @@ describe "HttpClient redirect target" do
     assert (next_get("https:x") == "redirect refused: malformed URL: https:x")
     assert (next_get("https://") == "redirect refused: malformed URL: https://")
     assert (next_get("https:///x") == "redirect refused: malformed URL: https:///x")
+    assert (next_get("https:/x") == "redirect refused: malformed URL: https:/x")
+    assert (next_get("a.test:443/x") == "redirect refused: not an http or https URL: a.test:443/x")
     assert (next_get("https://h:9x/") == "redirect refused: malformed URL: https://h:9x/")
     assert (next_get("//u:p@h/x") == "redirect refused: malformed URL: //u:p@h/x")
     assert (next_get("//[::1/x") == "redirect refused: malformed URL: //[::1/x")
+  end
+
+  test "a Location with an authority but no host is refused, not taken for the same host" do
+    assert (next_get("///x") == "redirect refused: malformed URL: ///x")
+    assert (next_get("//") == "redirect refused: malformed URL: //")
+    assert (next_get("//:443/x") == "redirect refused: malformed URL: //:443/x")
+    assert (next_get("////other.com/x") == "redirect refused: malformed URL: ////other.com/x")
+    -- Nor does a request without a host have an origin to stay on.
+    let lost = Request(Get, SchemeHttps, "", None, "/", None, creds(), "")
+    assert (next_of(lost, 302, "/x") == "redirect refused: malformed URL: /x")
+    assert (not (HttpClient.hc_same_origin(lost, lost)))
+    assert (next_of(lost, 302, "https://a.test/x") == "GET https://a.test/x [Accept] ")
+  end
+
+  test "a request without a host is refused, with and without a scope" do
+    let lost = Request(Get, SchemeHttp, "", None, "/", None, Nil, "")
+    match HttpClient.hc_check_request("a.test", lost) do
+    Err(OutOfScope(h)) -> assert (h == "")
+    _ -> assert false
+    end
+    match HttpClient.run(HttpClient.new_client(), lost) do
+    Err(HttpTransportError(Refused(why))) -> assert (why == "the request has no host")
+    _ -> assert false
+    end
   end
 
   test "method, body and body headers by status code" do

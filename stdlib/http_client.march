@@ -563,7 +563,8 @@ mod HttpClient do
 
   doc """
   True when two requests share an origin: same scheme, same host
-  (case-insensitive) and same effective port.
+  (case-insensitive) and same effective port. A request with no host has no
+  origin to share.
 
   ## Examples
 
@@ -582,37 +583,13 @@ mod HttpClient do
       end
     let same_host = string_to_lowercase(Http.host(req_a)) == string_to_lowercase(Http.host(req_b))
     let same_port = hc_effective_port(sa, Http.port(req_a)) == hc_effective_port(sb, Http.port(req_b))
-    same_scheme && same_host && same_port
+    Http.host(req_a) != "" && same_scheme && same_host && same_port
   end
 
   -- The statuses whose `Location` is a place to repeat the request at.  A
   -- 304 answers a conditional request, 305 names a proxy, 306 is unused.
   pfn hc_redirect_status(code) do
     code == 300 || code == 301 || code == 302 || code == 303 || code == 307 || code == 308
-  end
-
-  pfn hc_scheme_chars(s, i, n) do
-    if i >= n do n > 0
-    else do
-      let c = string_byte_at(s, i)
-      let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-      let other = (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46
-      if alpha || (i > 0 && other) do hc_scheme_chars(s, i + 1, n) else false end
-    end
-    end
-  end
-
-  -- The scheme a URI reference starts with (RFC 3986 3.1: a letter, then
-  -- letters, digits, `+`, `-` and `.`, up to the first `:`) and the rest
-  -- after the `:`.  Uri.parse sees a scheme only before "://", so it would
-  -- take `mailto:a@b` for a relative path.
-  pfn hc_split_scheme(loc) do
-    match string_split_first(loc, ":") do
-    None -> None
-    Some((sch, rest)) ->
-      if hc_scheme_chars(sch, 0, string_byte_length(sch)) do Some((string_to_lowercase(sch), rest))
-      else None end
-    end
   end
 
   pfn hc_bad_location(location, why) do
@@ -623,17 +600,19 @@ mod HttpClient do
   -- 9110 10.2.2, RFC 3986 5.2) unless it is one already.
   pfn hc_resolve_location(req, location) do
     let base = URI(match Http.scheme(req) do SchemeHttps -> "https" | SchemeHttp -> "http" end,
-                   Http.host(req), Http.port(req), Http.path(req), Http.query(req), None)
-    let reference = match hc_split_scheme(location) do
-      None -> Ok(location)
-      Some((sch, rest)) ->
-        if sch != "http" && sch != "https" do hc_bad_location(location, "not an http or https URL")
-        else if string_starts_with(rest, "//") do Ok(sch ++ ":" ++ rest)
-        else hc_bad_location(location, "malformed URL") end end
+                   Some(Http.host(req)), Http.port(req), Http.path(req), Http.query(req), None)
+    match Uri.parse(location) do
+    URI(sch, host, port, path, query, _) ->
+      let scheme = string_to_lowercase(sch)
+      let web = scheme == "http" || scheme == "https"
+      if scheme != "" && not(web) do hc_bad_location(location, "not an http or https URL")
+      else
+        match (web, host) do
+        -- `http:x` and `http:/x`: a scheme, but no server.
+        (true, None) -> hc_bad_location(location, "malformed URL")
+        _ -> Ok(Uri.to_string(Uri.merge(base, URI(scheme, host, port, path, query, None))))
+        end
       end
-    match reference do
-    Err(e) -> Err(e)
-    Ok(r) -> Ok(Uri.to_string(Uri.merge(base, Uri.parse(r))))
     end
   end
 

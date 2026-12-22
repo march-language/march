@@ -219,19 +219,18 @@ mod TestFuzzText do
         match p do
         (h, (suffix, want_port)) ->
           let u = Uri.parse("http://" ++ h ++ suffix ++ "/p")
-          let host_ok = if want_port == None && suffix != "" do true else Uri.host(u) == h end
+          let host_ok = if want_port == None && suffix != "" do true else Uri.host(u) == Some(h) end
           host_ok && Uri.port(u) == want_port
             && inspect(Uri.parse(Uri.to_string(u))) == inspect(u)
         end, cfg(5))
     end
 
     test "Uri.to_string and Uri.parse undo each other" do
-      -- "////" gave the path "//", printed without the empty authority's "//",
-      -- and an empty "?" or "#" was dropped. Nothing is normalised here: no
-      -- port has a leading zero, and "//" is always followed by an authority
-      -- or a path that needs it.
+      -- "////" gave the path "//", printed without the empty authority's "//";
+      -- an empty "?" or "#" was dropped; "///a" lost its "//". Only a port with
+      -- leading zeros is normalised, and none is generated.
       let part = Gen.element(["/", "/", ":", "a", "?", "#", "?#", "[", "]", "@", ".", "..", "://", "h://", "%2F"])
-      let start = Gen.element(["?", "a", "/a", "//h", "////", "//:80", "//:80/", "h://", "h:////", "h://h:80"])
+      let start = Gen.element(["", "?", "a", "/", "/a", "//", "///", "//h", "g:", "g:h", "////", "//:80", "//:80/", "h://", "h:////", "h://h:80"])
       let stop = Gen.element(["", "", "?", "#", "?#"])
       Check.all_with(Gen.tuple3(start, Gen.list(part), stop), fn p ->
         match p do

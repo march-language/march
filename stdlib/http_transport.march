@@ -137,11 +137,17 @@ mod HttpTransport do
   -- as for a request that would smuggle). HttpTransport keeps that shape
   -- until its own opens are re-typed
   -- (specs/todos/2026-11-10-ocap-p1-network-opens-deferred-to-p2.md).
+  pfn no_host() do Err(Refused("the request has no host")) end
+
+  -- An empty host is refused here: a resolver may take it for this machine.
   pfn dial(host : String, port : Int) : Result(Socket, TransportError) do
-    match Socket.connect(host, port) do
-    Err(refused) -> Err(Refused(Authority.describe(refused)))
-    Ok(Err(e)) -> Err(connect_error(e))
-    Ok(Ok(s)) -> Ok(s)
+    if string_is_empty(host) do no_host()
+    else
+      match Socket.connect(host, port) do
+      Err(refused) -> Err(Refused(Authority.describe(refused)))
+      Ok(Err(e)) -> Err(connect_error(e))
+      Ok(Ok(s)) -> Ok(s)
+      end
     end
   end
 
@@ -383,10 +389,13 @@ mod HttpTransport do
     -- The fetch path builds its own URL and header block, so it runs the
     -- serializer only for its field checks: the same request is refused here
     -- as on the socket path.
-    match http_serialize_request(meth, Http.host_header(req), Http.path(req), Http.query(req),
-                                 Http.headers(req), Http.body(req)) do
-    Err(msg) -> Err(Refused(msg))
-    Ok(_) -> request_via_fetch_checked(meth, req)
+    if string_is_empty(Http.host(req)) do no_host()
+    else
+      match http_serialize_request(meth, Http.host_header(req), Http.path(req), Http.query(req),
+                                   Http.headers(req), Http.body(req)) do
+      Err(msg) -> Err(Refused(msg))
+      Ok(_) -> request_via_fetch_checked(meth, req)
+      end
     end
   end
 

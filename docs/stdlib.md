@@ -579,10 +579,10 @@ serializers.
 ```march
 let u = Uri.parse("https://example.com/path?k=v")
 -- URI(scheme, host, port, path, query, fragment) — a plain ADT value, not a Result
--- port, query and fragment are Options
+-- host, port, query and fragment are Options
 
 Uri.scheme(u)                 -- "https"
-Uri.host(u)                   -- "example.com"
+Uri.host(u)                   -- Some("example.com"); None for `mailto:a@b`, Some("") for `file:///x`
 Uri.path(u)                   -- "/path"
 Uri.query(u)                  -- Some("k=v"); None without a `?`, Some("") for `/path?`
 Uri.encode("hello world")     -- "hello%20world"
