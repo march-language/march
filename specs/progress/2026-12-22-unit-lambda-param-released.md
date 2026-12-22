@@ -56,6 +56,8 @@ of reading garbage, as before. Read from the emitted IR; no WASM program was run
   `Op(fn (a, b) -> a + b)` then `f(1)` typechecks, is an arity error interpreted and SIGSEGV
   compiled. That is `specs/todos/2026-10-12-function-arity-not-in-types.md` (arity is not in the
   type), and unit cannot stand in for the argument.
+- A capturing lambda that ignores a heap or erased parameter leaks its captures on every call:
+  `specs/todos/2026-12-22-ignored-param-leaks-captures.md`. Older than this fix.
 - `f(())` on a `fn -> e` value runs compiled and is an arity error interpreted.
 
 ## Tests
@@ -63,7 +65,8 @@ of reading garbage, as before. Read from the emitted IR; no WASM program was run
 `test/native/unit_lambda_param` (compiled and interpreted; also in the sanitize gate): aborts on
 its first line without the fix. `rc: a unit lambda parameter is not released` in
 `test/test_codegen.ml`: no RC operation on a unit value after Perceus, every direct call
-saturated, an indirect `f()` passes unit.
+saturated, an indirect `f()` passes unit. The truth table in `test/test_kind.ml` listed
+`TTuple []` as counted; that row now says it is not.
 
 ## Effect on emitted IR
 
@@ -73,3 +76,7 @@ with it the unit part of drop helpers (`__drop$Option_T0_` disappears in favour 
 decrement). 104 programs also pass the unit word at an indirect zero-argument call. No new
 retain appears. One program (`bench_native_array_chains`) inlines more, since bodies shrank.
 `bench/list_ops` and `bench/par_fib` at `--opt 2` run in the same time as before.
+
+Checked with the cleanup pads of `handler_unwind`, `kill_shapes` and `kill_replies`, in both
+modes that emit pads and under AddressSanitizer: a unit or a passed unit word is never owed by a
+frame.
