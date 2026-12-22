@@ -224,6 +224,8 @@ let solver_version_mismatch = "solver_version_mismatch"
 let spawn_computed_actor = "spawn_computed_actor"
 let spawn_not_actor = "spawn_not_actor"
 let stdlib_internal = "stdlib_internal"
+let stdlib_module_replaced = "stdlib_module_replaced"
+let stdlib_module_reserved = "stdlib_module_reserved"
 let supervise_field_missing = "supervise_field_missing"
 let syntax_error = "syntax_error"
 let template_fragment_position = "template_fragment_position"
@@ -480,6 +482,8 @@ let all = [
   spawn_computed_actor;
   spawn_not_actor;
   stdlib_internal;
+  stdlib_module_replaced;
+  stdlib_module_reserved;
   supervise_field_missing;
   syntax_error;
   template_fragment_position;
@@ -553,7 +557,8 @@ let category_table : (string * string list) list = [
     template_unterminated; then_keyword ];
   "NAMING", [
     alias_shadows_module; ambiguous_constructor; ambiguous_type; dep_module_conflict; duplicate_binder; duplicate_constructor;
-    duplicate_field; import_unresolved; prelude_collision; reserved_type_name; unbound_variable;
+    duplicate_field; import_unresolved; prelude_collision; reserved_type_name;
+    stdlib_module_replaced; stdlib_module_reserved; unbound_variable;
     unknown_constructor; unknown_export; unknown_qualified_name;
     unknown_record_field ];
   "TYPE MISMATCH", [

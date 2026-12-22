@@ -1,0 +1,12 @@
+-- EXPECT-ERROR: which the standard library's `AhoCorasick.
+-- A stdlib function this program calls needs a function the replacement lacks.
+-- DEP: app deps/stdlib_module_reserved_3/app none
+mod Main do
+  use Queue
+  needs IO.Console
+
+  fn main() do
+    println(to_string(Queue.mine()))
+    println(to_string(AhoCorasick.matches(AhoCorasick.build(["he"]), "she")))
+  end
+end

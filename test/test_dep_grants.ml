@@ -385,7 +385,7 @@ let resolve ~entry ~libs ~grant_lines d =
        | Error _ -> Alcotest.failf "the entry %s does not parse" entry
        | Ok m ->
          let m = March_desugar.Desugar.desugar_module m in
-         let errs, _, _ = R.resolve_imports ~source_file:entry m in
+         let errs, _, _ = R.resolve_imports ~on_warning:ignore ~source_file:entry m in
          errs)
 
 let conflicts errs = List.filter (fun e -> R.error_code e = Code.dep_module_conflict) errs

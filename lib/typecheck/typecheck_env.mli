@@ -380,6 +380,10 @@ val own_records_in :
 (** True when some constructor's parent type is the name or ends in
     ["." ^ name].  Same index as [bare_ctors_of_type]. *)
 val ctors_name_a_variant : ctor_info list StrMap.t -> string -> bool
+val forget_module : string -> env -> env
+(** The env without a module's qualified names and exported constructors, for
+    a session where a user module takes a stdlib module's place. *)
+
 val split_qualified : string -> (string * string) option
 
 (** The declared scheme of a function read from the registry, built from its

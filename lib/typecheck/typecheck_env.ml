@@ -1746,6 +1746,27 @@ let split_qualified (name : string) : (string * string) option =
   | Some i ->
     Some (String.sub name 0 i, String.sub name (i + 1) (String.length name - i - 1))
 
+(** [env] without the module [m]: its qualified names, and the bare
+    constructors it exports.  For a session (the REPL, the editor) whose env
+    already holds the stdlib's `Config` when a user's `mod Config` takes its
+    place; a build drops the stdlib module before checking anything. *)
+let forget_module (m : string) (env : env) : env =
+  let prefix = m ^ "." in
+  let other k _ = not (String.starts_with ~prefix k) in
+  let ctors = StrMap.filter_map (fun k cis ->
+      if not (other k ()) then None
+      else match List.filter (fun (ci : ctor_info) -> ci.ci_module <> m) cis with
+        | [] -> None
+        | cis -> Some cis) env.ctors in
+  { env with
+    vars = StrMap.filter other env.vars;
+    types = StrMap.filter other env.types;
+    ctors;
+    records = StrMap.filter other env.records;
+    ty_aliases = StrMap.filter other env.ty_aliases;
+    qual_fn_arities = StrMap.filter other env.qual_fn_arities;
+    qual_fn_names = StrMap.filter other env.qual_fn_names }
+
 (** Suggest a module name similar to [name] from stdlib files on disk. *)
 let suggest_module_name (name : string) : string option =
   match March_modules.Module_registry.find_stdlib_dir () with

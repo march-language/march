@@ -3177,10 +3177,10 @@ let set_library_lint files =
             Hashtbl.replace memo f b;
             b)
 
-let resolve_imports ~source_file m =
+let resolve_imports ~on_warning ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
-  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~source_file m
+  March_resolver.Resolver.resolve_imports ~strict_parse:!do_test ~on_warning ~source_file m
 
 (** Format [filename]: [Some (changed, formatted)], or [None] when the
     formatter's output does not parse back to the same program (a formatter
@@ -3461,7 +3461,10 @@ let run_test_cmd args =
         ) (March_errors.Errors.sorted desugar_errors);
       exit 1
     end;
-    let (resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (resolve_errors, extra_decls, user_files) =
+      resolve_imports ~source_file:filename desugared
+        ~on_warning:(fun d ->
+            Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d)) in
     if resolve_errors <> [] then begin
       List.iter (fun e ->
           Printf.eprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file
@@ -3474,12 +3477,14 @@ let run_test_cmd args =
         March_ast.Ast.mod_decls =
           March_desugar.Desugar.link_program (extra_decls @ desugared.March_ast.Ast.mod_decls) }
     in
-    let stdlib_decls = load_stdlib () in
+    let stdlib_decls =
+      March_resolver.Resolver.drop_replaced_stdlib ~decls:extra_decls (load_stdlib ()) in
     if not (is_shipped_stdlib_file filename) then
       check_no_prelude_collision ~stdlib_decls desugared;
+    let user_decls = desugared.March_ast.Ast.mod_decls in
     let desugared =
       { desugared with
-        March_ast.Ast.mod_decls = stdlib_decls @ desugared.March_ast.Ast.mod_decls }
+        March_ast.Ast.mod_decls = stdlib_decls @ user_decls }
     in
     (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
        syntactic ban must leave the contracted names to it.  Set BEFORE
@@ -3492,6 +3497,7 @@ let run_test_cmd args =
     March_typecheck.Typecheck.cap_strict_ceiling := !cap_strict;
     let (errors, type_map, test_tc_env) =
       March_typecheck.Typecheck.check_module_full desugared in
+    March_driver.Stdlib_replace.report ~errors ~stdlib_decls ~user_decls;
     (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
     (* NOTE: --refine-audit cannot actually reach this pipeline from the CLI
        today. `march test` is dispatched to [run_test_cmd], whose own
@@ -4571,7 +4577,13 @@ let compile filename =
      hr_entry_top_level := true
    | _ -> ());
   (* Resolve cross-file imports: find imported .march files, parse and inject *)
-  let (resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+  let resolve_warnings = ref [] in
+  let (resolve_errors, extra_decls, user_files) =
+    resolve_imports ~source_file:filename desugared
+      ~on_warning:(fun d -> resolve_warnings := !resolve_warnings @ [ d ]) in
+  List.iter (fun d ->
+      emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
+    ) !resolve_warnings;
   List.iter (fun e ->
       emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file
         (March_resolver.Resolver.diagnostic_of_error e)))
@@ -4801,6 +4813,8 @@ let compile filename =
     else
       March_typecheck.Typecheck.check_module_full desugared
   in
+  March_driver.Stdlib_replace.report ~errors ~stdlib_decls
+    ~user_decls:user_only_desugared.March_ast.Ast.mod_decls;
   (* Whether the program parses and typechecks — what --refine-infer needs.
      Taken BEFORE the refinement passes, whose own findings (an unproven
      obligation under `cap verified`, a violation) are exactly what inference
@@ -5145,7 +5159,9 @@ let compile filename =
       end in
     (* The resolver's errors (an unresolved import, a dependency-grants
        module conflict) were printed to stderr above; tooling sees them too. *)
-    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let resolve_diags =
+      !resolve_warnings
+      @ List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
     let contract = if frontend_rejected then [] else Lazy.force contract_diags in
     let all = resolve_diags @ diags @ contract @ cap in
     let shown = match !check_json_files with
@@ -8108,6 +8124,7 @@ let run_check_cmd ?(emit_caps = false) files =
      [resolve_imports] call.  Fatal, as in `march --check` and a build;
      before 2026-12-13 they were dropped and the first module silently won. *)
   let resolve_errors = ref [] in
+  let resolve_warnings = ref [] in
   (* Each listed file's declarations before desugaring, for the refinement
      audit's view of what desugaring dropped ([run_refine_passes]). *)
   let pre_desugar = ref [] in
@@ -8146,7 +8163,11 @@ let run_check_cmd ?(emit_caps = false) files =
      in
      walk "" desugared.March_ast.Ast.mod_decls;
      Hashtbl.replace file_modules filename !names);
-    let (file_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (file_resolve_errors, extra_decls, user_files) =
+      resolve_imports ~source_file:filename desugared
+        ~on_warning:(fun d ->
+            if not (List.mem d !resolve_warnings) then
+              resolve_warnings := !resolve_warnings @ [ d ]) in
     resolve_errors := !resolve_errors @ file_resolve_errors;
     import_user_files := user_files @ !import_user_files;
     (* [extra_decls] (this file's auto-discovered/imported modules) must stay
@@ -8160,6 +8181,19 @@ let run_check_cmd ?(emit_caps = false) files =
        are scoped to that one call), so two files that both see the same
        shared dependency each produce their own copy of it — only visible
        to dedup if both copies land as top-level siblings here. *)
+    (* One of several checked files is a module to the others, as an import of
+       it is (a program checked alone is an entry, whose name replaces
+       nothing). *)
+    if List.length files > 1 then begin
+      match March_resolver.Resolver.stdlib_replacement
+              desugared.March_ast.Ast.mod_name filename with
+      | March_resolver.Resolver.Unrelated -> ()
+      | March_resolver.Resolver.Reserved e ->
+        if not (List.mem e !resolve_errors) then resolve_errors := !resolve_errors @ [ e ]
+      | March_resolver.Resolver.Replaces d ->
+        if not (List.mem d !resolve_warnings) then
+          resolve_warnings := !resolve_warnings @ [ d ]
+    end;
     [March_ast.Ast.DMod (desugared.March_ast.Ast.mod_name,
                          March_ast.Ast.Public,
                          desugared.March_ast.Ast.mod_decls,
@@ -8265,6 +8299,7 @@ let run_check_cmd ?(emit_caps = false) files =
       (errs, tm)
     end
   in
+  March_driver.Stdlib_replace.report ~errors ~stdlib_decls ~user_decls:all_decls;
   let diags = March_errors.Errors.sorted errors in
   let lib_files =
     List.sort_uniq String.compare (files @ !import_user_files) in
@@ -8309,6 +8344,7 @@ let run_check_cmd ?(emit_caps = false) files =
     List.map March_resolver.Resolver.diagnostic_of_error
       (List.sort_uniq compare resolve_errors) in
   let user_errors = resolve_diags @ user_errors in
+  let user_warnings = !resolve_warnings @ user_warnings in
   (* The refinement passes, as `march --check` runs them, once the combined
      program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
      checks).  `march caps` reports capabilities, not verdicts: none. *)
@@ -8595,11 +8631,14 @@ let () =
     let check ~filename parsed =
       let errors = March_errors.Errors.create () in
       let desugared = March_desugar.Desugar.desugar_module ~errors parsed in
-      let resolve_errors, imports, _ = resolve_imports ~source_file:filename desugared in
+      let resolve_errors, imports, _ =
+        resolve_imports ~source_file:filename desugared
+          ~on_warning:(March_errors.Errors.report errors) in
       List.iter (fun e ->
         March_errors.Errors.report errors (March_resolver.Resolver.diagnostic_of_error e))
         resolve_errors;
-      let stdlib_decls = load_stdlib () in
+      let stdlib_decls =
+        March_resolver.Resolver.drop_replaced_stdlib ~decls:imports (load_stdlib ()) in
       March_typecheck.Typecheck.stdlib_source_files := stdlib_span_files stdlib_decls;
       let desugared = { desugared with March_ast.Ast.mod_decls =
         stdlib_decls @ March_desugar.Desugar.link_program (imports @ desugared.mod_decls) } in
@@ -8837,23 +8876,27 @@ let () =
       let desugared = March_desugar.Desugar.desugar_module module_ast in
       (* The modules beside the program and on MARCH_LIB_PATH, as a run
          loads them: a dependency's code is on the debugged program's path. *)
-      let desugared =
+      let desugared, extra_decls =
         let (resolve_errors, extra_decls, _user_files) =
-          resolve_imports ~source_file:path desugared in
+          resolve_imports ~source_file:path desugared
+            ~on_warning:(fun d ->
+                prerr_endline (March_errors.Errors.headline_with_code d)) in
         (match resolve_errors with
          | [] -> ()
          | e :: _ ->
            failwith
              (March_errors.Errors.headline_with_code
                 (March_resolver.Resolver.diagnostic_of_error e)));
-        if extra_decls = [] then desugared
-        else
-          { desugared with
-            March_ast.Ast.mod_decls =
-              March_desugar.Desugar.link_program
-                (extra_decls @ desugared.March_ast.Ast.mod_decls) }
+        (if extra_decls = [] then desugared
+         else
+           { desugared with
+             March_ast.Ast.mod_decls =
+               March_desugar.Desugar.link_program
+                 (extra_decls @ desugared.March_ast.Ast.mod_decls) }),
+        extra_decls
       in
-      let stdlib_decls = load_stdlib () in
+      let stdlib_decls =
+        March_resolver.Resolver.drop_replaced_stdlib ~decls:extra_decls (load_stdlib ()) in
       (* No typecheck here, so erase straight after desugaring (§4.5). *)
       let desugared =
         erase_lemmas_in

@@ -1056,6 +1056,34 @@ let test_repl_prompt_derive_interp () =
         Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
     ("Unknown type `Nope` in `derive`" :: derive_session_want)
 
+(* A user module named like a stdlib one takes its place at the prompt as in a
+   build: `import Math` and a `:load`ed file's own import load math.march, with
+   the warning, and the stdlib's `Math.abs` is gone; `List` is refused and stays
+   the stdlib's.
+   specs/progress/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md *)
+let check_replaced_stdlib_module ~env_prefix () =
+  with_temp_dirs [ "march_repl_stdlib_name" ] @@ fun dirs ->
+  let dir = List.hd dirs in
+  let write name text =
+    let oc = open_out (Filename.concat dir name) in
+    output_string oc text; close_out oc in
+  write "math.march" "mod Math do\n  fn mine() : Int do 7 end\nend\n";
+  write "config.march" "mod Config do\n  fn mine() : Int do 41 end\nend\n";
+  write "list.march" "mod List do\n  fn mine() : Int do 7 end\nend\n";
+  write "uses.march" "mod Uses do\n  import Config\n  fn go() : Int do Config.mine() + 1 end\nend\n";
+  let (out, code) =
+    run_repl_session
+      ~env_prefix:(Printf.sprintf "%s MARCH_LIB_PATH=%s" env_prefix (Filename.quote dir))
+      [ "import Math"; "\"mine \" ++ int_to_string(Math.mine())"; "Math.abs(-1.5)";
+        "import List"; "\"len \" ++ int_to_string(List.length([1, 2]))";
+        ":load " ^ Filename.concat dir "uses.march"; "\"uses \" ++ int_to_string(Uses.go())" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then Alcotest.failf "expected %S, got:\n%s" needle out)
+    [ "math.march` declares `mod Math`"; "[stdlib_module_replaced]"; "= \"mine 7\"";
+      "Module `Math` does not export `abs`"; "[stdlib_module_reserved]"; "= \"len 2\"";
+      "config.march` declares `mod Config`"; "= \"uses 42\"" ]
+
 (* A `mod` typed at the prompt is checked again as part of a whole program (its
    capabilities), and that check left the type identities it computed behind:
    from then on `Config.Error` in an annotation was not the type of
@@ -2915,6 +2943,10 @@ let () =
         Alcotest.test_case "a derive typed at the prompt (JIT)" `Quick test_repl_prompt_derive_jit;
         Alcotest.test_case "a derive typed at the prompt (interpreter)" `Quick
           test_repl_prompt_derive_interp;
+        Alcotest.test_case "a user module replaces a stdlib one (JIT)" `Quick
+          (check_replaced_stdlib_module ~env_prefix:"");
+        Alcotest.test_case "a user module replaces a stdlib one (interpreter)" `Quick
+          (check_replaced_stdlib_module ~env_prefix:"MARCH_REPL_INTERP=1");
         Alcotest.test_case "Config.Error after a typed mod (JIT)" `Quick
           test_repl_stdlib_error_after_mod_jit;
         Alcotest.test_case "Config.Error after a typed mod (interpreter)" `Quick

@@ -153,6 +153,20 @@ end
 two top-level modules in one file is a parse error. Two top-level modules go in two
 files, found through `MARCH_LIB_PATH`; see [Multi-File Projects](#multi-file-projects).
 
+### A module named like a standard library module
+
+Your module wins when the program loads it: `use Config` (or `import`, `alias`) takes a
+`config.march` that declares `mod Config`, beside the program or on `MARCH_LIB_PATH`, and that
+module replaces the standard library's `Config` in the whole program. The compiler warns and names
+both files (`stdlib_module_replaced`). Only that file name counts; a `mod Config` in some other file
+beside the program does not. Without an import, `Config` beside the program stays the standard
+library's.
+
+Some modules cannot be replaced (`stdlib_module_reserved`): `List`, `Map`, `Option`, `Result` and
+`String` never, since the prelude and generated code call them, and any other module when code
+generated for your program, or a standard library function it uses, needs something your module does
+not provide. Rename your module to use both.
+
 Nested module access chains:
 
 ```march

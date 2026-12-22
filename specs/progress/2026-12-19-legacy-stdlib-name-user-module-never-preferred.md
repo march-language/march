@@ -58,3 +58,29 @@ functions have the stdlib's signatures (the pin), which the warning is for. A na
 prelude or generated code depends on (List, Option, Result, String, Map) could be refused
 outright with that same message instead of failing inside generated code. Not shipped: which
 module wins is the owner's call.
+
+## Shipped (2026-12-22, owner-approved)
+
+- `Resolver.user_provides`: for the 58 names, the conventional file in a search directory
+  counts when it declares the module; the tree is still never scanned for them.
+- `Resolver.stdlib_replacement` decides what loading a user module of a stdlib name does,
+  wherever it was found (import, or discovery on `MARCH_LIB_PATH`): `Replaces` (the
+  `stdlib_module_replaced` warning, for every stdlib name, through the resolver's new
+  `on_warning`) or `Reserved` (the `stdlib_module_reserved` error, and the module is not loaded).
+- Reserved outright: `List`, `Map`, `Option`, `Result`, `String`.
+- For any other name, `lib/driver/stdlib_replace.ml` refuses the replacement when generated code
+  calls the module, or when a stdlib function the program reaches calls a function the user's
+  module lacks or has at another type. Before, those failed as errors in generated code, as
+  "not a function in scope" from codegen, or not at all (a type error in a stdlib file is not
+  shown).
+- `march test`, `march gpu` and the debugger kept the stdlib's module beside the user's; they now
+  drop it like a build. The REPL drops it from its session env and, since the JIT's prelude holds
+  the stdlib's compiled functions, goes on in the interpreter, as `march --jit` does. The LSP
+  drops it from the dependency env.
+- Under dependency grants nothing changes: `dep_module_conflict` refuses any such module.
+
+Not covered: `mod Config` typed at the REPL prompt itself behaves as before.
+
+Tests: `test/test_compiler.ml` (resolver group), `test/imports/legacy_math_shadow/` (interpreted,
+compiled, JS, `march test`), `test/errors/stdlib_module_{replaced_1,reserved_1..4}`,
+`test/test_jit.ml` "a user module replaces a stdlib one".

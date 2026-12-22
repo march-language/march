@@ -2280,9 +2280,9 @@
  (alias runtest)
  (action (diff imports/user_parser_shadow.expected user_parser_shadow.compiled.out)))
 
-; The other direction: `Math` is a long-standing stdlib name, and a
-; conventional math.march beside the entry must NOT replace it under
-; `use Math` (prints the stdlib's 1.5, interpreted and compiled).
+; A conventional math.march beside the entry takes the stdlib `Math`'s place
+; under `use Math` (prints the user's 99.0, with a warning): interpreted,
+; compiled, on JS and under `march test`.
 (rule
  (targets legacy_math_shadow.interp.out)
  (deps (file %{exe:../bin/main.exe})
@@ -2312,6 +2312,29 @@
 (rule
  (alias runtest)
  (action (diff imports/legacy_math_shadow.expected legacy_math_shadow.compiled.out)))
+
+(rule
+ (targets js_legacy_math_shadow.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files imports/legacy_math_shadow/*.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_legacy_math_shadow.mjs imports/legacy_math_shadow/main.march)))
+
+(rule
+ (targets js_legacy_math_shadow.out)
+ (deps js_legacy_math_shadow.mjs march_runtime.mjs)
+ (action (with-stdout-to js_legacy_math_shadow.out (run node js_legacy_math_shadow.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/legacy_math_shadow.expected js_legacy_math_shadow.out)))
+
+(rule
+ (alias runtest)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files imports/legacy_math_shadow/*.march))
+ (action (run %{exe:../bin/main.exe} test imports/legacy_math_shadow/test_shadow.march)))
 
 ; ── Regression: an UNREFERENCED ill-typed lib module must NOT fail the build ──
 ; MARCH_LIB_PATH auto-discovery used to parse+typecheck EVERY .march file on

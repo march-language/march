@@ -485,6 +485,24 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: your module wins over a standard library module of the same name.** With a
+  `config.march` declaring `mod Config` beside the program, `use Config` (also `import`, `alias`)
+  now takes it, as it already did from `MARCH_LIB_PATH`; before, 58 long-standing names (`Config`,
+  `Math`, `Json`, ...) silently meant the standard library's. The compiler warns and names both
+  files. `List`, `Map`, `Option`, `Result` and `String` cannot be replaced, nor can a module that
+  generated code or a standard library function in the program needs: that is the new error
+  `stdlib_module_reserved`, also for a module on `MARCH_LIB_PATH`, which used to fail inside
+  generated code. The interpreter, compiled and JS builds, `march test`, `march check` and the
+  REPL agree.
+
+  ```march
+  -- math.march: mod Math do fn abs(_x : Float) : Float do 99.0 end end
+  use Math
+  Math.abs(-1.5)      -- before: 1.5 (the stdlib's); now: 99.0, with a warning
+  ```
+
+  To keep the standard library's, rename your module or drop the import.
+
 - **Breaking: the host, query and fragment of a `URI` are `Option(String)`.** `None` means the
   part is not there, and `Some("")` that it is there and empty: `http://h/p?` and `http://h/p` are
   different values, and so are `file:///x` and `file:/x`. Every parsed URI prints as it was

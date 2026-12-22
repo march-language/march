@@ -1,0 +1,5 @@
+mod Set do
+  fn empty() : Int do 0 end
+  fn contains(_s, _x, _cmp) : Int do 0 end
+  fn insert(_s, _x, _cmp) : Int do 0 end
+end
