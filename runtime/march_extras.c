@@ -4558,6 +4558,22 @@ void *march_atom_value_to_string(void *a) {
     return s;
 }
 
+/* march_atom_value_to_string for the REPL JIT's value printer (pp_atom,
+ * lib/jit/repl_jit.ml), which dlsym's it: a C string, so the caller never
+ * decodes a March String.  Writes at most [cap] - 1 bytes and a NUL into
+ * [buf] and returns the full length, so a short buffer is retried. */
+int64_t march_atom_value_cstr(void *a, char *buf, int64_t cap) {
+    ctor_buf b = { NULL, 0, 0 };
+    atom_render(&b, (int64_t)(intptr_t)a, 0);
+    if (buf && cap > 0) {
+        size_t n = b.len < (size_t)cap ? b.len : (size_t)cap - 1;
+        if (n > 0) memcpy(buf, b.p, n);
+        buf[n] = '\0';
+    }
+    free(b.p);
+    return (int64_t)b.len;
+}
+
 static int64_t ctor_slot(void *v, int32_t i) {
     return *(int64_t *)((char *)v + 16 + (size_t)i * 8);
 }

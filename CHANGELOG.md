@@ -106,6 +106,10 @@ git log is authoritative for exact commits.
   equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
   inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
 
+- **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
+  `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
+  interpreter.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its

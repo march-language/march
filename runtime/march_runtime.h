@@ -316,6 +316,7 @@ int64_t march_atom_eq(void *a, void *b);
 /* show/to_string of an Atom value: ":name" for a nullary atom, "name(p, ...)"
  * for a payload atom, as the interpreter prints them. */
 void   *march_atom_value_to_string(void *a);
+int64_t march_atom_value_cstr(void *a, char *buf, int64_t cap);
 int64_t march_hash_int(int64_t x);
 int64_t march_hash_atom(void *a);
 void   *march_logger_remove_appender(void *name);
