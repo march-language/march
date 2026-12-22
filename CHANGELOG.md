@@ -400,6 +400,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The typechecker no longer re-solves every function's capabilities once per module.**
+  The capability check for a module's imports used to compute the transitive capability
+  set of every function in the program, from scratch, for each module with such an import.
+  It now computes only the functions the module actually uses. Diagnostics are unchanged.
+  The in-repo saving is about 0.25 s of CPU per check; on large multi-module apps the
+  audit that found it measured the old solve at most of the typecheck.
 - **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
   optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,
   which on a 200-line program cuts a rebuild after a one-line edit from about 3.8 s to 2.1 s.
