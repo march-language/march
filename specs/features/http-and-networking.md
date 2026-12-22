@@ -191,6 +191,11 @@ Authority.must(HttpServer.new(443)
   gets HTTP/1.1; on a cleartext port it adds h2c with prior knowledge. Same
   limits as an `Http2` listener (event-loop server, compiled build).
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
+- **`http_version(conn)`**: `"HTTP/2"` or `"HTTP/1.1"`.
+- **Stopping** (SIGTERM, SIGINT) with HTTP/2 connections open: each client gets a
+  `GOAWAY`, the answers already owed are sent in full, and later requests are
+  refused. Once the last handler is back, clients have `progress_timeout` to take
+  their answers.
 - **Capabilities**: serving HTTPS and `reload_tls` need `IO.NetListen`;
   `HttpAcme.webroot` needs `IO.FileRead`. `HttpServer` declares no `needs` beyond
   `IO.NetListen`, so modules that import it declare nothing new.

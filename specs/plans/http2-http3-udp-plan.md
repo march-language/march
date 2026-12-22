@@ -566,7 +566,8 @@ The names are a sketch; settle them in the first PR. Rules:
    line break in it that reached a handler, a log or a proxied request would be
    a request-smuggling hole.
 5. **Protocol and request identity.**
-   - `HttpServer.protocol(conn)` looks the connection up by fd, as `scheme`
+   - (Done. Not named `protocol`, which is a March keyword.)
+     `HttpServer.http_version(conn)` looks the connection up by fd, as `scheme`
      does. It returns `"HTTP/1.1"` for a conn with no live socket and under the
      interpreter.
    - **No request id is added to `Conn`.** Inside the runtime a job pairs each
@@ -642,7 +643,7 @@ the time goes is not a reason to change the design.
 
 #### What handlers see
 
-- `HttpServer.protocol(conn)` returns `"HTTP/1.1"` or `"HTTP/2"`.
+- `HttpServer.http_version(conn)` returns `"HTTP/1.1"` or `"HTTP/2"`.
 - `HttpServer.scheme(conn)` and `HttpServer.peer_addr(conn)` work unchanged.
 - The host arrives as the `host` request header on both protocols.
 - `Conn` itself is unchanged, so `test_conn` and code that matches `Conn`
@@ -737,7 +738,7 @@ by reading Bastion's `lib/` on 2026-12-14:
 | B5 | **Static files.** `Bastion.Static` reads the whole file on each request and has ETag support. Add: serving `.br`/`.gz` siblings when the client accepts them, and `Vary: Accept-Encoding`. | `lib/assets/static.march` | Arena's static profiles send `Accept-Encoding: br;q=1, gzip;q=0.8` and ship pre-compressed siblings for the text files. Reading from disk each time already satisfies Arena's "must follow the disk" rule. |
 | B6 | **Header hygiene.** Check that no middleware sets `Connection`, `Keep-Alive` or `Transfer-Encoding`, and that the island socket's origin check still finds `host` on HTTP/2. | `lib/security/security_headers.march`, `lib/http/response.march`, `lib/islands/island_socket.march` | The server strips the first three on HTTP/2 anyway; this keeps Bastion's own tests honest. |
 | B7 | **Rate limiting.** No change: it keys on `peer_addr`, which is per client either way. Document that one HTTP/2 connection can carry 100+ concurrent requests, so limits should be sized per request, not per connection. | `lib/security/rate_limit.march` | |
-| B8 | **`Bastion.Conn.protocol`** and a protocol field in the request log and telemetry. | `lib/http/conn.march`, `lib/observability/` | Operators need to see which protocol a request used. |
+| B8 | **`Bastion.Conn.http_version`** (over `HttpServer.http_version`, done; `protocol` is a March keyword) and a protocol field in the request log and telemetry. | `lib/http/conn.march`, `lib/observability/` | Operators need to see which protocol a request used. |
 | B9 | **Docs.** Deployment guide: turning HTTP/2 on, and that asset bundling matters less with multiplexing. | `docs/` | |
 
 **B1 in detail.** The middleware stores the request's pool and its checked-out

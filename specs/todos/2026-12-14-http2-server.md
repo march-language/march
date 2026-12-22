@@ -51,3 +51,7 @@ before a new job starts; and the HTTP/2 timers (preface and header block, each
 request body, stalled output, idle that PING does not reset). Still open from
 them: a March-level setting for the output cap. Next: step 8 (P4, P5, P8) and
 step 9, the hardening.
+
+**Progress, 2026-12-22:** `HttpServer.http_version(conn)`, and stopping and
+`reload_tls` with HTTP/2 connections open, are done and tested end to end
+(`specs/progress/2026-12-22-http2-stop-reload-http-version.md`).
