@@ -1,0 +1,12 @@
+exit: 0
+-- WARNING: NAMING ---------------- deps/app/config.march
+
+`deps/app/config.march` declares `mod Config`, so `Config` is this module in the whole program and not the standard library's (`stdlib/config.march`). [stdlib_module_replaced]
+
+1 | mod Config do
+        ^^^^^^
+
+    hint: rename the module to keep both
+    run `march --explain stdlib_module_replaced`
+
+

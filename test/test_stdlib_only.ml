@@ -1271,7 +1271,7 @@ let test_cluster_records_unforgeable () =
       Alcotest.(check bool) "its fd fields want PeerRegistry.Fd, not Int" true
         (contains ~needle:"expected `Fd`" out);
       Alcotest.(check bool) "and Fd's constructor is private" true
-        (contains ~needle:"I don't know a constructor called `PeerRegistry.Fd`" out);
+        (contains ~needle:"`Fd` is a private constructor of `PeerRegistry.Fd`" out);
       let file = Filename.concat dir "forged_link.march" in
       write_file file forged_link_src;
       let (rc, out) = run_compiler [ "--check"; file ] in

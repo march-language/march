@@ -14009,6 +14009,10 @@
           {
             "type": "-",
             "named": false
+          },
+          {
+            "type": "not",
+            "named": false
           }
         ]
       }
@@ -14952,6 +14956,10 @@
   },
   {
     "type": "no_panic",
+    "named": false
+  },
+  {
+    "type": "not",
     "named": false
   },
   {

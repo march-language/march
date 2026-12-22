@@ -2036,6 +2036,39 @@ let test_llvm_linear_send_lowers_to_march_send () =
       Alcotest.(check bool) (sym ^ " is not declared") false (ir_contains ir sym))
     [ "@march_msg_copy"; "@march_msg_move"; "@march_process_alloc" ]
 
+(* The compiled [vault_ns_get] arm.  No source program reaches it: the builtin
+   is stdlib-only and [Vault.ns_get] goes through [vault_acquire_typed] and
+   [vault_get].  It shares [emit_vault_read] with [vault_get], pinned here on
+   hand-built TIR: an answer the call site decodes as a boxed Option asks the
+   runtime for presence (a stored null is not an absent key), a niche one takes
+   the reader's word unchanged.  The runtime half is checked in
+   test/test_vault_concurrency.c
+   (specs/progress/2026-12-19-vault-ns-get-builtin-untested.md). *)
+let test_llvm_vault_ns_get_reader () =
+  let open March_tir.Tir in
+  let option_def =
+    TDVariant ("Option", [ ("None", []); ("Some", [ TVar "a" ]) ]) in
+  let ir_for elt =
+    let ret = TCon ("Option", [ elt ]) in
+    let ns = mk_var "ns" TString and k = mk_var "k" TString in
+    let get = mk_var "vault_ns_get" (TFn ([ TString; TString ], ret)) in
+    let fd = { fn_name = "read_ns"; fn_params = [ ns; k ]; fn_ret_ty = ret;
+               fn_body = EApp (get, [ AVar ns; AVar k ]); fn_kind = FnNormal } in
+    March_tir.Llvm_emit.emit_module
+      { (mk_module [ fd ]) with tm_types = [ option_def ] } in
+  let plain = "call ptr @march_vault_ns_get(" in
+  let found = "call ptr @march_vault_ns_get_found(" in
+  let boxed = ir_for (TCon ("Option", [ TInt ])) in
+  Alcotest.(check bool) "Option(Option(Int)) asks for presence" true
+    (ir_contains boxed found);
+  Alcotest.(check bool) "and does not call the plain reader" false
+    (ir_contains boxed plain);
+  let niche = ir_for TString in
+  Alcotest.(check bool) "Option(String) takes the reader's word" true
+    (ir_contains niche plain);
+  Alcotest.(check bool) "and does not ask for presence" false
+    (ir_contains niche found)
+
 let test_llvm_no_call_to_double_underscore () =
   let src = {|mod Test do
     fn and_op(a : Bool, b : Bool) : Bool do a && b end
@@ -11451,6 +11484,12 @@ let http_inject_src = {|mod HttpInject do
     let accept = Cons(Header("Accept", "text/plain"), Nil)
     report("plain", http_serialize_request("GET", "example.com", "/a%20b/c%2Fd", Some("x=1&y=%2F&z=a+b"), accept, ""))
     report("body", http_serialize_request("POST", "example.com", "/api", None, accept, "hello"))
+    report("emptyq", http_serialize_request("GET", "h", "/p", Some(""), Nil, ""))
+    report("port", http_serialize_request("GET", "h:8080", "/", None, accept, ""))
+    report("v6", http_serialize_request("GET", "[::1]:8080", "/", None, Nil, ""))
+    report("userhost", http_serialize_request("GET", "h:8080", "/", None, Cons(Header("X-A", "1"), Cons(Header("hOsT", "v.test"), Cons(Header("Host", "w.test"), accept))), ""))
+    report("badhost", http_serialize_request("GET", "h", "/", None, Cons(Header("Host", "v\r\nX-Evil: 1"), Nil), ""))
+    report("noq", http_serialize_request("GET", "h", "/p", None, Nil, ""))
     report("path", http_serialize_request("GET", "h", "/x HTTP/1.1\r\nHost: h\r\n\r\nDELETE /admin", None, Nil, ""))
     report("space", http_serialize_request("GET", "h", "/a b", None, Nil, ""))
     report("pct", http_serialize_request("GET", "h", "/100%", None, Nil, ""))
@@ -11486,6 +11525,17 @@ let test_http_serialize_injection_parity () =
       (contains "plain OK[GET /a%20b/c%2Fd?x=1&y=%2F&z=a+b HTTP/1.1\r\nHost: example.com\r\nAccept: text/plain\r\n\r\n]" out);
     Alcotest.(check bool) "body + Content-Length" true
       (contains "Accept: text/plain\r\nContent-Length: 5\r\n\r\nhello]" out);
+    (* An empty query is sent as written; an absent one adds nothing. *)
+    expect_line out "emptyq" "OK[GET /p? HTTP/1.1";
+    expect_line out "noq" "OK[GET /p HTTP/1.1";
+    (* Exactly one Host line: the caller's first one, else the argument. *)
+    Alcotest.(check bool) "host with a port" true
+      (contains "port OK[GET / HTTP/1.1\r\nHost: h:8080\r\nAccept: text/plain\r\n\r\n]" out);
+    Alcotest.(check bool) "IPv6 host with a port" true
+      (contains "v6 OK[GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n]" out);
+    Alcotest.(check bool) "the caller's Host replaces ours" true
+      (contains "userhost OK[GET / HTTP/1.1\r\nHost: v.test\r\nX-A: 1\r\nAccept: text/plain\r\n\r\n]" out);
+    expect_line out "badhost" "ERR http request rejected: header value contains byte 0x0d at offset 1";
     expect_line out "path" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "space" "ERR http request rejected: path contains byte 0x20 at offset 2";
     expect_line out "pct" "ERR http request rejected: path has a malformed %-escape at offset 4";
@@ -11870,6 +11920,219 @@ end
           ~main_exe ~bin ~src () with
   | None -> ()
   | Some bin -> check "compiled" (read_cmd_output (Filename.quote bin ^ " 2>&1"))
+
+(* ── Streamed HTTP responses (2026-12-22 todo, P1) ────────────────────────
+   Compiled `HttpTransport.stream_request_on` panicked on every response:
+   `tcp_recv_http_headers` returned Ok(String) where the program matches
+   Ok((String, Int, Bool)).  Nothing had streamed a response compiled.  The
+   server here is this process: it answers each connection with the scripted
+   pieces for the path asked for, while the client runs as a child. *)
+
+(* Run [cmd] and return its output.  [serve path send] answers each
+   connection to [listen]; [send] raises once the client has hung up. *)
+let run_with_http_server ~listen ~serve cmd =
+  let old = Sys.signal Sys.sigpipe Sys.Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigpipe old) @@ fun () ->
+  let ic = Unix.open_process_in cmd in
+  let out_fd = Unix.descr_of_in_channel ic in
+  let out = Buffer.create 4096 and tmp = Bytes.create 65536 in
+  let answer () =
+    let c, _ = Unix.accept ~cloexec:true listen in
+    (try
+       let req = Buffer.create 512 in
+       let rec read_head () =
+         let s = Buffer.contents req in
+         let n = String.length s in
+         if not (n >= 4 && String.sub s (n - 4) 4 = "\r\n\r\n") then begin
+           let k = Unix.read c tmp 0 4096 in
+           if k > 0 then (Buffer.add_subbytes req tmp 0 k; read_head ())
+         end in
+       read_head ();
+       match String.split_on_char ' ' (Buffer.contents req) with
+       | _ :: path :: _ ->
+         serve path (fun s ->
+             let b = Bytes.unsafe_of_string s in
+             let rec go off =
+               if off < Bytes.length b then
+                 go (off + Unix.write c b off (Bytes.length b - off)) in
+             go 0)
+       | _ -> ()
+     with Unix.Unix_error _ -> ());
+    Unix.close c
+  in
+  let rec loop () =
+    match Unix.select [ listen; out_fd ] [] [] 60.0 with
+    | [], _, _ -> Buffer.add_string out "\n[server: no activity for 60 s]"
+    | ready, _, _ ->
+      if List.mem listen ready then answer ();
+      if List.mem out_fd ready then begin
+        match Unix.read out_fd tmp 0 (Bytes.length tmp) with
+        | 0 -> ()
+        | n -> Buffer.add_subbytes out tmp 0 n; loop ()
+      end else loop ()
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop ()
+  in
+  loop ();
+  ignore (Unix.close_process_in ic);
+  String.trim (Buffer.contents out)
+
+let with_loopback_listener f =
+  let listen = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> Unix.close listen) @@ fun () ->
+  Unix.setsockopt listen Unix.SO_REUSEADDR true;
+  Unix.bind listen (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listen 64;
+  match Unix.getsockname listen with
+  | Unix.ADDR_INET (_, port) -> f listen port
+  | _ -> assert false
+
+(* path, the pieces sent (a pause between two), what the client prints. *)
+let http_stream_cases =
+  let ok = "HTTP/1.1 200 OK\r\n" in
+  let chunked = ok ^ "Transfer-Encoding: chunked\r\n\r\n" in
+  let cut = "http response: connection closed inside the body" in
+  let err m = Printf.sprintf {|err RecvError("%s")|} m in
+  [ "/len", [ ok ^ "Content-Length: 11\r\n\r\nhello world" ], "<hello world>ok 200";
+    (* The head and the chunk framing cut between any two bytes. *)
+    "/head-split", [ "HTTP/1."; "1 200 OK\r\ncontent-len"; "gth:5\r"; "\n\r"; "\nhello" ],
+    "<hello>ok 200";
+    "/chunked", [ chunked ^ "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n" ], "<hello>< world>ok 200";
+    "/chunked-split",
+    [ ok ^ "transfer-encoding: gzip, Chunked\r\n\r\n"; "1"; "0\r"; "\n01234567"; "89abcdef\r";
+      "\n3;ext=\"a;b\"\r\nx\r\n\r\n0"; "\r\nX-Trailer: 1\r\n\r"; "\n" ],
+    "<0123456789abcdef><x\r\n>ok 200";
+    "/both", [ ok ^ "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n" ],
+    "<hello>ok 200";
+    "/close", [ ok ^ "\r\nto the end" ], "<to the end>ok 200";
+    "/close-empty", [ ok ^ "\r\n" ], "ok 200";
+    "/len0", [ ok ^ "Content-Length: 0\r\n\r\n" ], "ok 200";
+    "/chunk0", [ chunked ^ "0\r\n\r\n" ], "ok 200";
+    "/204", [ "HTTP/1.1 204 No Content\r\n\r\n" ], "ok 204";
+    "/304", [ "HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n" ], "ok 304";
+    "/early-len", [ ok ^ "Content-Length: 10\r\n\r\nabc" ], "<abc>" ^ err cut;
+    "/early-chunk", [ chunked ^ "3\r\nabc\r\na\r\nde" ], "<abc>" ^ err cut;
+    "/early-between", [ chunked ^ "3\r\nabc\r\n" ], "<abc>" ^ err cut;
+    "/early-head", [ ok ^ "Content-Le" ],
+    err "http response: connection closed before the end of the headers";
+    "/nothing", [], err "http response: connection closed before the end of the headers";
+    "/bad-size", [ chunked ^ "xyz\r\nabc\r\n" ], err "http response: invalid chunk size";
+    "/huge-size", [ chunked ^ "ffffffffffffffffff\r\nabc" ],
+    err "http response: chunk larger than 64 MiB";
+    "/bad-end", [ chunked ^ "3\r\nabcdef\r\n0\r\n\r\n" ],
+    err "http response: chunk longer than its size";
+    "/bad-len", [ ok ^ "Content-Length: 5x\r\n\r\nhello" ],
+    err "http response: invalid Content-Length";
+    "/two-len", [ ok ^ "Content-Length: 5\r\nContent-Length: 6\r\n\r\nhello!" ],
+    err "http response: invalid Content-Length";
+    "/long-head", [ ok ^ "X: " ^ String.make 70000 'a' ^ "\r\n\r\n" ],
+    err "http response: headers longer than 65536 bytes" ]
+
+let http_stream_src port paths = Printf.sprintf {|mod HttpStream do
+  needs IO.Console
+  needs IO.NetConnect
+
+  fn stream(meth, path, on_chunk) needs IO.NetConnect do
+    let base = "http://127.0.0.1:%d"
+    let req = Http.set_method(Http.set_body(Result.unwrap(Http.get(base ++ path)), ""), meth)
+    match HttpTransport.connect(req) do
+    Err(_) -> "connect failed"
+    Ok(s) ->
+      let r = HttpTransport.stream_request_on(s, req, fn c -> on_chunk(s, c))
+      let _ = Socket.close(s)
+      match r do
+      Ok((code, _, _)) -> "ok " ++ int_to_string(code)
+      Err(e) -> "err " ++ to_string(e)
+      end
+    end
+  end
+
+  fn main() needs IO.Console, IO.NetConnect do
+    let _ = List.map([%s], fn p ->
+      let _ = Authority.must(IO.write(p ++ " "))
+      let r = stream(Get, p, fn (_, c) -> Authority.must(IO.write("<" ++ c ++ ">")))
+      println(r))
+    println("HEAD " ++ stream(Head, "/early-len", fn (_, c) -> println(c)))
+    println("stop " ++ stream(Get, "/chunked", fn (s, c) ->
+      let _ = Socket.close(s)
+      Authority.must(IO.write("<" ++ c ++ ">"))))
+    ()
+  end
+end
+|} port (String.concat ", " (List.map (Printf.sprintf "%S") paths))
+
+let test_http_stream_parity () =
+  with_loopback_listener @@ fun listen port ->
+  let paths = List.map (fun (p, _, _) -> p) http_stream_cases in
+  let serve path send =
+    let _, pieces, _ = List.find (fun (p, _, _) -> p = path) http_stream_cases in
+    List.iteri (fun i s -> if i > 0 then Unix.sleepf 0.02; send s) pieces in
+  let want =
+    String.concat "\n"
+      (List.map (fun (p, _, w) -> p ^ " " ^ w) http_stream_cases
+       @ [ "HEAD ok 200"; "<hello>stop err Closed" ]) in
+  let project_root, main_exe, src, tmp =
+    write_march_source ~name:"http_stream" (http_stream_src port paths) in
+  let check which cmd =
+    Alcotest.(check string) which want (run_with_http_server ~listen ~serve cmd) in
+  check "interpreted" (Printf.sprintf "cd %s && %s %s 2>/dev/null"
+    (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src));
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin:(Filename.concat tmp "http_stream_bin") ~src () with
+  | None -> ()
+  | Some bin -> check "compiled" (Filename.quote bin ^ " 2>&1")
+
+(* 48 MiB in each framing: the process must not grow by the body, and nothing
+   may be left behind per chunk (the callback's own result included). *)
+let test_http_stream_large_body () =
+  with_loopback_listener @@ fun listen port ->
+  let mib = 48 in
+  let block = String.make 65536 'z' in
+  let serve path send =
+    let framed = path = "/chunked" in
+    send (if framed then "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+          else Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" (mib * 1048576));
+    for _ = 1 to mib * 16 do
+      if framed then (send "10000\r\n"; send block; send "\r\n") else send block
+    done;
+    if framed then send "0\r\n\r\n" in
+  let project_root, main_exe, src, tmp =
+    write_march_source ~name:"http_stream_large" (Printf.sprintf {|mod HttpStreamLarge do
+  needs IO.Console
+  needs IO.NetConnect
+
+  fn pull(path) needs IO.NetConnect do
+    let req = Http.set_body(Result.unwrap(Http.get("http://127.0.0.1:%d" ++ path)), "")
+    match HttpTransport.connect(req) do
+    Err(_) -> "connect failed"
+    Ok(s) ->
+      let r = HttpTransport.stream_request_on(s, req, fn c -> c ++ "!")
+      let _ = Socket.close(s)
+      match r do
+      Ok((code, _, _)) -> int_to_string(code)
+      Err(e) -> to_string(e)
+      end
+    end
+  end
+
+  fn main() needs IO.Console, IO.NetConnect do
+    let _ = List.map(["/chunked", "/length"], fn p ->
+      let cells = live_allocs()
+      let rss = peak_rss_bytes()
+      let r = pull(p)
+      let left = live_allocs() - cells
+      let grew = peak_rss_bytes() - rss
+      println(p ++ " " ++ r ++ (if left < 50 do "" else " cells left: " ++ int_to_string(left) end)
+        ++ (if grew < 16777216 do "" else " peak RSS grew by " ++ int_to_string(grew) end)))
+    ()
+  end
+end
+|} port) in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin:(Filename.concat tmp "http_stream_large_bin") ~src () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "streamed, not held" "/chunked 200\n/length 200"
+      (run_with_http_server ~listen ~serve (Filename.quote bin ^ " 2>&1"))
 
 (* File.Dir on Linux (ocap phase 2, Task 7): open_in resolves through
    openat2(RESOLVE_BENEATH), which follows a symlink that stays inside the
@@ -24164,6 +24427,8 @@ let codegen_suites =
           test_llvm_no_call_to_double_underscore;
         Alcotest.test_case "linear send lowers to @march_send" `Quick
           test_llvm_linear_send_lowers_to_march_send;
+        Alcotest.test_case "vault_ns_get reader" `Quick
+          test_llvm_vault_ns_get_reader;
         Alcotest.test_case "closure call ending inside a mixed TFn chain link" `Quick
           test_llvm_callptr_mixed_chain_partial_return;
       ]);
@@ -24244,6 +24509,8 @@ let codegen_suites =
         Alcotest.test_case "parse response"          `Quick test_http_parse_response;
         Alcotest.test_case "parse response body"     `Quick test_http_parse_response_body;
         Alcotest.test_case "parse response (interp = compiled)" `Quick test_http_parse_response_parity;
+        Alcotest.test_case "streamed response (interp = compiled)" `Quick test_http_stream_parity;
+        Alcotest.test_case "streamed response, large body" `Quick test_http_stream_large_body;
       ]);
       ("file handles", [
         Alcotest.test_case "dir_beneath_symlink_linux" `Quick test_dir_beneath_symlink_linux;

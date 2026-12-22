@@ -21,6 +21,8 @@ mod AtomPayloadAdtRender do
     println(:o(Some(1)))
     let none : Option(Int) = None
     println(:n(none))
+    println(:n(None))
+    println(:n([None]))
     println(:s(Circle(3)))
     println(:r(Rect(1, 2)))
     println(:b(Box("x")))

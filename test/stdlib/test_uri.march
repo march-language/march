@@ -16,7 +16,15 @@ mod TestUri do
       None    -> "None"
       Some(p) -> "Some(" ++ int_to_string(p) ++ ")"
       end
-    string_join([Uri.scheme(u), Uri.host(u), port, Uri.path(u), Uri.query(u), Uri.fragment(u)], "|")
+    string_join([Uri.scheme(u), part(Uri.host(u)), port, Uri.path(u),
+                 part(Uri.query(u)), part(Uri.fragment(u))], "|")
+  end
+
+  pfn part(x) do
+    match x do
+    None    -> "None"
+    Some(s) -> "Some(" ++ s ++ ")"
+    end
   end
 
   pfn uri_is(u, scheme, host, port, path, query, fragment) do
@@ -39,7 +47,7 @@ mod TestUri do
   end
 
   pfn strict_ok(path) do
-    "Ok https|example.com|None|" ++ path ++ "||"
+    "Ok https|Some(example.com)|None|" ++ path ++ "|None|None"
   end
 
   -- RFC 3986 §5.4.1 "normal examples" are resolved against this base.
@@ -53,35 +61,35 @@ mod TestUri do
 
   describe "Uri.parse: relative references (RFC 3986 §4.2)" do
     test "a dot-relative reference is a path, not a host" do
-      assert (uri_is(Uri.parse("../d"), "", "", None, "../d", "", ""))
+      assert (uri_is(Uri.parse("../d"), "", None, None, "../d", None, None))
     end
 
     test "a relative path with a slash is a path, not host/path" do
-      assert (uri_is(Uri.parse("a/b"), "", "", None, "a/b", "", ""))
+      assert (uri_is(Uri.parse("a/b"), "", None, None, "a/b", None, None))
     end
 
     test "a bare segment is a path" do
-      assert (uri_is(Uri.parse("g"), "", "", None, "g", "", ""))
+      assert (uri_is(Uri.parse("g"), "", None, None, "g", None, None))
     end
 
     test "a network-path reference has an authority" do
-      assert (uri_is(Uri.parse("//other.com/x"), "", "other.com", None, "/x", "", ""))
+      assert (uri_is(Uri.parse("//other.com/x"), "", Some("other.com"), None, "/x", None, None))
     end
 
     test "a network-path reference with a port, query and fragment" do
-      assert (uri_is(Uri.parse("//h:81/p?q=1#f"), "", "h", Some(81), "/p", "q=1", "f"))
+      assert (uri_is(Uri.parse("//h:81/p?q=1#f"), "", Some("h"), Some(81), "/p", Some("q=1"), Some("f")))
     end
 
     test "an absolute-path reference has no authority" do
-      assert (uri_is(Uri.parse("/x/y?z=1"), "", "", None, "/x/y", "z=1", ""))
+      assert (uri_is(Uri.parse("/x/y?z=1"), "", None, None, "/x/y", Some("z=1"), None))
     end
 
     test "a :// inside a query does not make a scheme" do
-      assert (uri_is(Uri.parse("/go?to=http://x"), "", "", None, "/go", "to=http://x", ""))
+      assert (uri_is(Uri.parse("/go?to=http://x"), "", None, None, "/go", Some("to=http://x"), None))
     end
 
     test "an absolute URI still parses host, port and path" do
-      assert (uri_is(Uri.parse("https://example.com:8080/api?q=1#top"), "https", "example.com", Some(8080), "/api", "q=1", "top"))
+      assert (uri_is(Uri.parse("https://example.com:8080/api?q=1#top"), "https", Some("example.com"), Some(8080), "/api", Some("q=1"), Some("top")))
     end
 
     test "a network-path reference round-trips through to_string" do
@@ -90,15 +98,127 @@ mod TestUri do
 
     test "an empty authority before a path that starts with // is kept" do
       -- Printed without its own "//", the path's first segment became the host.
-      assert (uri_is(Uri.parse("////"), "", "", None, "//", "", ""))
+      assert (uri_is(Uri.parse("////"), "", Some(""), None, "//", None, None))
       assert (Uri.to_string(Uri.parse("////")) == "////")
       assert (Uri.to_string(Uri.parse("////a/b?q#f")) == "////a/b?q#f")
       assert (Uri.to_string(Uri.parse("http:////a")) == "http:////a")
-      assert (Uri.to_string(Uri.parse("///a")) == "/a")
+      assert (Uri.to_string(Uri.parse("///a")) == "///a")
     end
 
     test "a port with an empty host keeps its //" do
       assert (Uri.to_string(Uri.parse("//:80/x")) == "//:80/x")
+    end
+  end
+
+  describe "a scheme without an authority" do
+    test "parse" do
+      assert (uri_is(Uri.parse("mailto:a@b"), "mailto", None, None, "a@b", None, None))
+      assert (uri_is(Uri.parse("urn:isbn:1"), "urn", None, None, "isbn:1", None, None))
+      assert (uri_is(Uri.parse("g:h?q#f"), "g", None, None, "h", Some("q"), Some("f")))
+      assert (uri_is(Uri.parse("file:/x"), "file", None, None, "/x", None, None))
+      assert (uri_is(Uri.parse("file:///x"), "file", Some(""), None, "/x", None, None))
+      assert (uri_is(Uri.parse("http://"), "http", Some(""), None, "", None, None))
+      assert (uri_is(Uri.parse("g:"), "g", None, None, "", None, None))
+      assert (uri_is(Uri.parse("///a"), "", Some(""), None, "/a", None, None))
+      assert (uri_is(Uri.parse("//"), "", Some(""), None, "", None, None))
+    end
+
+    test "the scheme grammar" do
+      assert (uri_is(Uri.parse("a+b-c.1:x"), "a+b-c.1", None, None, "x", None, None))
+      assert (uri_is(Uri.parse("HTTP://h/"), "HTTP", Some("h"), None, "/", None, None))
+      -- A name before a port reads as a scheme; the RFC has no other reading.
+      assert (uri_is(Uri.parse("localhost:8080/x"), "localhost", None, None, "8080/x", None, None))
+      -- Not a scheme: starts with a digit, holds another character, is empty,
+      -- or the ":" comes after a "/", "?" or "#".
+      assert (uri_is(Uri.parse("127.0.0.1:80/x"), "", None, None, "127.0.0.1:80/x", None, None))
+      assert (uri_is(Uri.parse("my_app://cb"), "", None, None, "my_app://cb", None, None))
+      assert (uri_is(Uri.parse("://x"), "", None, None, "://x", None, None))
+      assert (uri_is(Uri.parse("./a:b"), "", None, None, "./a:b", None, None))
+      assert (uri_is(Uri.parse("?a:b"), "", None, None, "", Some("a:b"), None))
+    end
+
+    test "every string comes back as it was" do
+      assert List.all(["file:///x", "file:/x", "///a", "//", "////a", "mailto:a@b", "urn:isbn:1", "g:h", "g:",
+                       "http:g", "http://", "http:///x", "localhost:8080/x", "127.0.0.1:80/x", "my_app://cb",
+                       "://x", "./a:b", "//:80/x", "g://:80", "tel:+1-2?x#", "//u:p@h/x"],
+                      fn s -> Uri.to_string(Uri.parse(s)) == s)
+    end
+  end
+
+  -- Whatever is printed must not read back as another host or scheme.
+  pfn reads_back(u, text) do
+    Uri.to_string(u) == text && Uri.to_string(Uri.parse(text)) == text
+      && Uri.host(Uri.parse(text)) == Uri.host(u) && Uri.scheme(Uri.parse(text)) == Uri.scheme(u)
+  end
+
+  describe "a URI built by hand" do
+    test "a path that looks like a scheme gets ./" do
+      assert (reads_back(URI("", None, None, "a:b", None, None), "./a:b"))
+      assert (reads_back(URI("", None, None, "a:b/c", None, None), "./a:b/c"))
+      assert (reads_back(URI("", None, None, "a/b:c", None, None), "a/b:c"))
+      assert (reads_back(URI("s", None, None, "a:b", None, None), "s:a:b"))
+      assert (Uri.to_string(Uri.merge(Uri.parse("x"), Uri.parse("./a:b"))) == "./a:b")
+    end
+
+    test "a path starting with // cannot become a host" do
+      assert (reads_back(URI("", None, None, "//evil.test/x", None, None), "/.//evil.test/x"))
+      assert (reads_back(URI("s", None, None, "//evil.test", None, None), "s:/.//evil.test"))
+      assert (reads_back(URI("", Some(""), None, "//x", None, None), "////x"))
+      assert (Uri.to_string(Uri.merge(Uri.parse("s:/a/b"), Uri.parse("/.//evil.test"))) == "s:/.//evil.test")
+    end
+
+    test "a port without a host is refused, not printed" do
+      -- It would read back as part of the path, or as another host.
+      let shown = __try_call_val(fn _ -> Uri.to_string(URI("http", None, Some(80), "/x", None, None)))
+      let said = match shown do
+        Err(m) -> m
+        Ok(s) -> s
+        end
+      assert (said == "panic: Uri.to_string: a port needs a host")
+    end
+
+    test "a path after a host starts with /" do
+      assert (reads_back(URI("http", Some("h.test"), None, "evil", None, None), "http://h.test/evil"))
+      assert (reads_back(URI("http", Some("h.test"), Some(8), "0/x", None, None), "http://h.test:8/0/x"))
+    end
+  end
+
+  describe "an empty query or fragment is not an absent one" do
+    test "parse" do
+      assert (uri_is(Uri.parse("http://h/p"), "http", Some("h"), None, "/p", None, None))
+      assert (uri_is(Uri.parse("http://h/p?"), "http", Some("h"), None, "/p", Some(""), None))
+      assert (uri_is(Uri.parse("http://h/p#"), "http", Some("h"), None, "/p", None, Some("")))
+      assert (uri_is(Uri.parse("http://h/p?#"), "http", Some("h"), None, "/p", Some(""), Some("")))
+      assert (uri_is(Uri.parse("http://h?"), "http", Some("h"), None, "", Some(""), None))
+      assert (uri_is(Uri.parse("?"), "", None, None, "", Some(""), None))
+      assert (uri_is(Uri.parse("#?"), "", None, None, "", None, Some("?")))
+      assert (uri_is(Uri.parse("a??b##c"), "", None, None, "a", Some("?b"), Some("#c")))
+    end
+
+    test "to_string writes ? and # exactly when they were there" do
+      assert List.all(["http://h/p", "http://h/p?", "http://h/p#", "http://h/p?#", "http://h?",
+                       "http://h#", "/p?", "p#", "?", "#", "?#", "//h?", "http://h/p?q#", "a??b##c", ""],
+                      fn s -> Uri.to_string(Uri.parse(s)) == s)
+      assert (Uri.to_string(URI("http", Some("h"), None, "/", Some(""), Some(""))) == "http://h/?#")
+    end
+
+    test "merge asks whether the reference has a query, not whether it is empty" do
+      -- RFC 3986 §5.2.2: `if defined(R.query)`.
+      assert (resolves("?", "http://a/b/c/d;p?"))
+      assert (resolves("#", "http://a/b/c/d;p?q#"))
+      assert (resolves("?#", "http://a/b/c/d;p?#"))
+      assert (resolves("g?", "http://a/b/c/g?"))
+      assert (resolves("g#", "http://a/b/c/g#"))
+      assert (resolves("//g?", "http://g?"))
+      assert (resolves("https://h/x?#", "https://h/x?#"))
+      let base = Uri.parse("http://a/b?#frag")
+      assert (Uri.to_string(Uri.merge(base, Uri.parse(""))) == "http://a/b?")
+      assert (Uri.to_string(Uri.merge(base, Uri.parse("c"))) == "http://a/c")
+    end
+
+    test "merge_strict keeps an empty query too" do
+      assert (strict("?") == "Ok https|Some(example.com)|None|/a/b/c|Some()|None")
+      assert (strict("d#") == "Ok https|Some(example.com)|None|/a/b/d|None|Some()")
     end
   end
 
@@ -185,6 +305,9 @@ mod TestUri do
       assert (resolves(";x", "http://a/b/c/;x"))
       assert (resolves("g;x", "http://a/b/c/g;x"))
       assert (resolves("", "http://a/b/c/d;p?q"))
+      -- "g:h" is a scheme and a path, with no authority.
+      assert (resolves("g:h", "g:h"))
+      assert (resolves("g;x?y#s", "http://a/b/c/g;x?y#s"))
     end
 
     test "dot segments" do
@@ -222,27 +345,50 @@ mod TestUri do
       assert (resolves("g;x=1/./y", "http://a/b/c/g;x=1/y"))
       assert (resolves("g;x=1/../y", "http://a/b/c/y"))
     end
+
+    test "a strict parser does not ignore the base's own scheme" do
+      assert (resolves("http:g", "http:g"))
+    end
+
+    test "dots in a query or fragment are not path segments" do
+      assert (resolves("g?y/./x", "http://a/b/c/g?y/./x"))
+      assert (resolves("g?y/../x", "http://a/b/c/g?y/../x"))
+      assert (resolves("g#s/./x", "http://a/b/c/g#s/./x"))
+      assert (resolves("g#s/../x", "http://a/b/c/g#s/../x"))
+    end
+  end
+
+  describe "Uri.merge: an authority with an empty host" do
+    test "a base after a scheme has one" do
+      -- Without it, `x` became the host: "file://x".
+      assert (Uri.to_string(Uri.merge(Uri.parse("file://"), Uri.parse("x"))) == "file:///x")
+      assert (Uri.to_string(Uri.merge(Uri.parse("file:///a/b"), Uri.parse("x"))) == "file:///a/x")
+    end
+
+    test "a reference with only a port has one" do
+      assert (resolves("//:80/x", "http://:80/x"))
+    end
   end
 
 
   describe "authority: IPv6 hosts and ports" do
     test "a bracketed host keeps its colons" do
       let u = Uri.parse("http://[::1]:8080/x")
-      assert (uri_is(u, "http", "[::1]", Some(8080), "/x", "", ""))
+      assert (uri_is(u, "http", Some("[::1]"), Some(8080), "/x", None, None))
       assert (Uri.to_string(u) == "http://[::1]:8080/x")
-      assert (uri_is(Uri.parse("http://[::1]/"), "http", "[::1]", None, "/", "", ""))
-      assert (uri_is(Uri.parse("//[2001:db8::7]:443"), "", "[2001:db8::7]", Some(443), "", "", ""))
+      assert (uri_is(Uri.parse("http://[::1]/"), "http", Some("[::1]"), None, "/", None, None))
+      assert (uri_is(Uri.parse("//[2001:db8::7]:443"), "", Some("[2001:db8::7]"), Some(443), "", None, None))
     end
 
     test "a port is 1 to 5 digits up to 65535" do
-      assert (uri_is(Uri.parse("http://h:0/"), "http", "h", Some(0), "/", "", ""))
-      assert (uri_is(Uri.parse("http://h:65535/"), "http", "h", Some(65535), "/", "", ""))
-      assert (uri_is(Uri.parse("http://h:-80/"), "http", "h:-80", None, "/", "", ""))
-      assert (uri_is(Uri.parse("http://h:+80/"), "http", "h:+80", None, "/", "", ""))
-      assert (uri_is(Uri.parse("http://h:70000/"), "http", "h:70000", None, "/", "", ""))
-      assert (uri_is(Uri.parse("http://h:008080/"), "http", "h:008080", None, "/", "", ""))
-      assert (uri_is(Uri.parse("http://[::1]:-1/"), "http", "[::1]:-1", None, "/", "", ""))
-      assert (uri_is(Uri.parse("http://[::1]x/"), "http", "[::1]x", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:0/"), "http", Some("h"), Some(0), "/", None, None))
+      assert (uri_is(Uri.parse("http://h:65535/"), "http", Some("h"), Some(65535), "/", None, None))
+      assert (uri_is(Uri.parse("http://h:-80/"), "http", Some("h:-80"), None, "/", None, None))
+      assert (uri_is(Uri.parse("http://h:+80/"), "http", Some("h:+80"), None, "/", None, None))
+      assert (uri_is(Uri.parse("http://h:70000/"), "http", Some("h:70000"), None, "/", None, None))
+      assert (uri_is(Uri.parse("http://h:008080/"), "http", Some("h:008080"), None, "/", None, None))
+      assert (uri_is(Uri.parse("http://[::1]:-1/"), "http", Some("[::1]:-1"), None, "/", None, None))
+      assert (uri_is(Uri.parse("http://[::1]x/"), "http", Some("[::1]x"), None, "/", None, None))
     end
   end
 

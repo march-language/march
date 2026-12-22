@@ -1,0 +1,31 @@
+exit: 1
+-- INTERFACE -------------- errors/unknown_derive_2.march
+
+I can't derive `Hash`, `Eq` for `S`: `S` is declared `always_linear`, so each value can be used only once, and a derived impl would spend that use on reading it. [unknown_derive]
+Write the `impl` by hand if its methods should consume the value.
+
+9 |   derive Hash, Eq for S
+                          ^
+
+
+
+-- INTERFACE -------------- errors/unknown_derive_2.march
+
+I can't derive `Show` for `Token`: `Token` is declared `always_affine`, so each value can be used only once, and a derived impl would spend that use on reading it. [unknown_derive]
+Write the `impl` by hand if its methods should consume the value.
+
+12 |   derive Show for Token
+                       ^^^^^
+
+
+
+-- INTERFACE -------------- errors/unknown_derive_2.march
+
+I can't derive `Ord` for `Open`: `Open` is declared `always_linear`, so each value can be used only once, and a derived impl would spend that use on reading it. [unknown_derive]
+Write the `impl` by hand if its methods should consume the value.
+
+17 |     derive Ord for Open
+                        ^^^^
+
+
+

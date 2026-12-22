@@ -213,12 +213,15 @@ for r in "${RUNNERS[@]}"; do
   # granted project); its dune stanza depends on it, building the exe alone
   # does not.
   [[ "$r" == "run_dep_grants" ]] && BUILD_TARGETS+=("forge/bin/main.exe")
-  # test_jit's jit_file cases read two test/native goldens from _build (its
-  # dune stanza stages them); building the exe alone does not, so both cases
+  # test_jit's jit_file cases read test/native and test/imports goldens from _build (its
+  # dune stanza stages them); building the exe alone does not, so those cases
   # failed on a missing .expected.
   [[ "$r" == "test_jit" ]] && BUILD_TARGETS+=(
     "test/native/shadowed_negate_not.march" "test/native/shadowed_negate_not.expected"
-    "test/native/shadowed_builtin_cross_module.march" "test/native/shadowed_builtin_cross_module.expected")
+    "test/native/shadowed_builtin_cross_module.march" "test/native/shadowed_builtin_cross_module.expected"
+    "test/native/user_eq_dispatch.march" "test/native/user_eq_dispatch.expected"
+    "test/imports/later_import_wins.expected" "test/imports/later_import_wins/main.march"
+    "test/imports/later_import_wins/lib/aa.march" "test/imports/later_import_wins/lib/bb.march")
 done
 if [[ -n "${MARCH_TEST_SKIP_BUILD:-}" ]]; then
   echo "(skipped: MARCH_TEST_SKIP_BUILD set)"

@@ -1,0 +1,4 @@
+abort has closed the socket, then the handler returns: abort won, the peer got Close(4000, app)
+abort is about to close it, then the handler returns: the teardown won, the peer got nothing
+abort stalls until the teardown gave up on it: the teardown won, the peer got nothing, the reused descriptor works
+bad rounds of 8 aborts against a teardown: 0

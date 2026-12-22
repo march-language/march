@@ -1,0 +1,7 @@
+rows [["a", "b"], ["1", "2"]]
+row 3 eof third
+Row(4) Some(CsvEof)
+true false
+zap ["q"] zip Zap(["z"])
+x1
+first 1.5

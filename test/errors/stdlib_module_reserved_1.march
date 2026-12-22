@@ -1,0 +1,13 @@
+-- EXPECT-ERROR: the standard library's `List` (`stdlib/list.march`) cannot be replaced
+-- The prelude, the stdlib's impls and generated code call `List`.  Before
+-- 2026-12-22 this module took its place and the program failed with
+-- "`List(Int)` does not implement interface `Eq`" in generated code.
+-- DEP: app deps/stdlib_module_reserved_1/app none
+mod Main do
+  use List
+  needs IO.Console
+
+  fn main() do
+    println(to_string(List.length([1, 2])))
+  end
+end

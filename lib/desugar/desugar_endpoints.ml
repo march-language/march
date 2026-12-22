@@ -784,7 +784,7 @@ let msg_module (errors : Err.ctx) ~proto ~span ~fingerprint ?(compat = []) ?(hel
   let tname = proto ^ "_Message" in
   let msg_td = TDVariant (List.map (fun (c, t) -> variant c [ t ]) ctors) in
   let msg_decl = DType (Public, n tname, [], msg_td, sp) in
-  let json_fns = D.expand_derive errors [ (tname, ([], msg_td)) ] (n tname) [ n "Json" ] span in
+  let json_fns = D.expand_derive errors [ (tname, Desugar_derive.Derivable ([], msg_td)) ] (n tname) [ n "Json" ] span in
   let encode =
     fn "encode" [ ("m", tycon tname []) ] t_bytes
       (app "Bytes.from_string" [ app "Json.to_string" [ app "to_json" [ var "m" ] ] ])

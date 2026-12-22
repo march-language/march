@@ -1,6 +1,8 @@
 -- A discarded owned call result is released in both positions that used to
 -- leak it: a `match` used as a statement whose arms all end in a call, and a
--- block-final `let _ = e` (the block's value is (), not e's).
+-- block-final `let _ = e` (the block's value is (), not e's).  So are a
+-- closure call's result, and an `if` whose arms mix a call with a value
+-- something else owns (dup'd in that arm, so one release fits both).
 mod DiscardedCallResult do
   pfn wrap(n : Int) : Result(Int, String) do Ok(n) end
   fn run(n : Int) : () do
@@ -9,5 +11,10 @@ mod DiscardedCallResult do
       _ -> wrap(2)
     end
     let _ = wrap(3)
+  end
+  fn each(n : Int, s : String, f : Int -> String) : Int do
+    f(n)
+    if n > 1 do f(n) else s end
+    string_length(s)
   end
 end

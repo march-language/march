@@ -1,0 +1,127 @@
+-- Two imports binding one name: the later one wins on every backend, as the
+-- typechecker binds it.  Lowering used to keep the first, ignored selectors
+-- and visibility in nested modules, let a parent's import beat the module's
+-- own, and never looked at imports from an impl body.  The interpreter let a
+-- private member shadow an earlier import's public one.
+-- (specs/progress/2026-12-21-later-glob-import-first-wins-compiled.md)
+mod LaterImportWins do
+  use Aa.*
+  use Bb.*
+
+  -- The todo's program.
+  mod JsonToml do
+    use Json.*
+    use Toml.*
+    fn run() : String do
+      match parse("y = 2") do
+        Ok(_) -> "toml"
+        Err(_) -> "json or err"
+      end
+    end
+  end
+
+  -- `.{pick}` brings in nothing else.
+  mod Named do
+    use Aa.*
+    use Bb.{pick}
+    fn run() : String do pick() ++ " " ++ only_a() ++ " " ++ Sub.f() end
+  end
+
+  -- `Bb.only_a` is private, so `only_a` stays Aa's.
+  mod Later do
+    use Aa.*
+    use Bb.*
+    fn run() : String do pick() ++ " " ++ only_a() ++ " " ++ hid() ++ " " ++ Sub.f() end
+  end
+
+  -- The other order; `Aa.hid` is private.
+  mod Reversed do
+    use Bb.*
+    use Aa.*
+    fn run() : String do pick() ++ " " ++ hid() ++ " " ++ Sub.f() end
+  end
+
+  mod Except do
+    use Aa.*
+    import Bb, except: [pick]
+    fn run() : String do pick() ++ " " ++ hid() end
+  end
+
+  -- No selector: only `Bb.pick`, qualified.
+  mod Bare do
+    use Aa.*
+    use Bb
+    fn run() : String do pick() ++ " " ++ Bb.pick() end
+  end
+
+  -- A nested module's import beats the one it inherits, and a parent's own fn
+  -- beats the import its parent made.
+  mod Parent do
+    use Aa.*
+    mod Child do
+      use Bb.*
+      fn run() : String do pick() end
+    end
+    mod Plain do
+      fn run() : String do pick() end
+    end
+    mod Own do
+      fn pick() : String do "Own.pick" end
+      mod Deep do
+        fn run() : String do pick() end
+      end
+    end
+  end
+
+  -- Imports nothing itself: the entry's fn, not `Aa.helper` or `Aa.mine`,
+  -- and the entry's import, not an import another module makes.
+  mod Quiet do
+    fn run() : String do
+      pick() ++ " " ++ mine() ++ " " ++ int_to_string(helper(2))
+    end
+  end
+
+  mod Loud do
+    use Aa.*
+    fn run() : String do mine() ++ " " ++ int_to_string(helper(2) + identity(1)) end
+  end
+
+  type Entry = Entry(Int)
+  type Nested = Nested(Int)
+
+  interface Names(a) do
+    fn name_of : a -> String
+  end
+
+  -- An impl body sees the imports where it stands.
+  impl Names(Entry) do
+    fn name_of(_e) do pick() ++ " " ++ mine() end
+  end
+
+  mod Impls do
+    use Aa.*
+    impl Names(Nested) do
+      fn name_of(_n) do pick() ++ " " ++ mine() end
+    end
+  end
+
+  needs IO.Console
+
+  fn mine() : String do "entry.mine" end
+  fn helper(x : Int) : Int do x end
+
+  fn main() do
+    let through_fn = fn suffix -> pick() ++ suffix
+    println("entry    " ++ pick() ++ " " ++ mine() ++ " " ++ only_a() ++ " " ++ through_fn("!"))
+    println("parse    " ++ JsonToml.run())
+    println("named    " ++ Named.run())
+    println("later    " ++ Later.run())
+    println("reversed " ++ Reversed.run())
+    println("except   " ++ Except.run())
+    println("bare     " ++ Bare.run())
+    println("parent   " ++ Parent.Child.run() ++ " " ++ Parent.Plain.run() ++ " " ++ Parent.Own.Deep.run())
+    println("quiet    " ++ Quiet.run())
+    println("loud     " ++ Loud.run())
+    println("impls    " ++ name_of(Entry(1)) ++ " / " ++ name_of(Nested(1)))
+  end
+end

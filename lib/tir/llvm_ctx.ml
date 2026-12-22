@@ -673,6 +673,16 @@ let atom_hash (name : string) : int64 =
        (Int64.shift_left bit62 63))           (* set bit63 := bit62 *)
     1L                                       (* set bit0: always odd *)
 
+(** The bits of nullary atom [name] as compiled code sees them after
+    [ptrtoint]: [atom_hash], or on wasm32, whose pointers hold 32 bits, its
+    low half, zero-extended.  Every compare against an atom's bits must use
+    this; comparing with the full hash never matched there.  Two atoms of one
+    program with the same low half are a compile error
+    ([Llvm_toplevel.check_wasm32_atoms]).  A payload-atom cell's name slot is
+    an i64 and keeps the full hash on every target. *)
+let atom_word ~(wasm32 : bool) (h : int64) : int64 =
+  if wasm32 then Int64.logand h 0xFFFFFFFFL else h
+
 (* ── Type mapping ─────────────────────────────────────────────────────── *)
 
 (** LLVM type spelling for a TIR type — the kind table's answer.  Takes the
@@ -775,7 +785,7 @@ let alloc_size n = 16 + n * 8
    compile-time constant -- the stamp costs no load, and folds into the
    adjacent tag store -- and (2) identical across compilation units: a REPL
    fragment, a hot-reload patch and the host binary all agree on what an
-   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_extras.c
+   `IOList` cell looks like.  [march_type_id_of_name] in runtime/march_ctor_desc.h
    is the same function; test_codegen pins a vector of each.  Negative so it
    can never collide with the pad word's positive users (record shape ids,
    closure flags, SIMD kinds).

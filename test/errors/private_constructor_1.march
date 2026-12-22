@@ -1,0 +1,18 @@
+-- EXPECT-ERROR: `Decimal` is a private constructor of `Decimal.Decimal`
+-- A stdlib `ptype`'s constructors are private to its module: building a value
+-- with one and matching on one are both refused, and the message names the
+-- public functions to use. Until 2026-12-22 this program ran.
+mod Main do
+  needs IO.Console
+
+  fn digits(d : Decimal.Decimal) : Int do
+    match d do
+      Decimal.Decimal(coeff, _) -> coeff
+      _ -> 0
+    end
+  end
+
+  fn main() do
+    println(to_string(digits(Decimal.Decimal(3, 2))))
+  end
+end
