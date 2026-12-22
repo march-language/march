@@ -422,15 +422,30 @@ let has_reuse_or_stack (e : Tir.expr) : bool =
           | Tir.EReuse _ | Tir.EStackAlloc _ | Tir.EAllocHole (Some _, _, _, _) -> true
           | _ -> false)) false e
 
-(* [base name] is computed once, outside the scan: it is called for every
-   function and call site, and inside the closure it was re-stripped once per
-   decl (measured ~3.3 s of a topology_app compile, 2026-10-05). *)
-let decl_of decls name =
-  let b = base name in
-  List.find_opt (fun d -> d.d_name = b) decls
+(* Declarations keyed by [d_name], built once per entry point.  [decl_of]
+   used to be [List.find_opt] over the program-wide list, called for every
+   emitted function (twice in [check]) and inside the fixpoints' [is_assume]:
+   about 6,000 lookups over 12,000 entries on forgepm (C3c of
+   specs/plans/2026-12-21-compiler-speed-parallel-plan.md).
 
-let is_assume ~decls name =
-  match decl_of decls name with
+   Two declarations can share a [d_name] (an impl method and a plain function
+   that strip to the same base, say).  [List.find_opt] returned the FIRST, so
+   the index keeps the first too: [Hashtbl.add] only when the key is new.
+   test_alloc_contract.ml "duplicate base name: first decl wins" pins it. *)
+type decl_index = (string, decl_info) Hashtbl.t
+
+let index_decls (decls : decl_info list) : decl_index =
+  let t = Hashtbl.create (max 16 (List.length decls)) in
+  List.iter (fun d ->
+      if not (Hashtbl.mem t d.d_name) then Hashtbl.add t d.d_name d) decls;
+  t
+
+(* [name] is a TIR function name; its specialization suffix is stripped
+   before the lookup, so every monomorphised clone finds its declaration. *)
+let decl_of (idx : decl_index) name = Hashtbl.find_opt idx (base name)
+
+let is_assume ~(idx : decl_index) name =
+  match decl_of idx name with
   | Some { d_form = Some Assume; _ } -> true
   | _ -> false
 
@@ -506,6 +521,7 @@ let direct_reason ~(m : Tir.tir_module) ~k_table ~fns ~externs
    function marked @[no_alloc(assume)] is never in the set, whatever its
    body — that is the whole point of the form. *)
 let allocating_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : (string, reason) Hashtbl.t =
+  let idx = index_decls decls in
   let fns = Hashtbl.create 64 in
   List.iter (fun fd -> Hashtbl.replace fns fd.Tir.fn_name ()) m.Tir.tm_fns;
   let externs = Hashtbl.create 16 in
@@ -513,7 +529,7 @@ let allocating_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : 
   let k_table = match k_table with Some t -> t | None -> Kind.of_module m in
   let set : (string, reason) Hashtbl.t = Hashtbl.create 64 in
   List.iter (fun fd ->
-      if not (is_assume ~decls fd.Tir.fn_name) then
+      if not (is_assume ~idx fd.Tir.fn_name) then
         match direct_reason ~m ~k_table ~fns ~externs fd.Tir.fn_body with
         | Some r -> Hashtbl.replace set fd.Tir.fn_name r
         | None -> ()) m.Tir.tm_fns;
@@ -526,7 +542,7 @@ let allocating_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : 
     let changed = ref false in
     List.iter (fun fd ->
         let n = fd.Tir.fn_name in
-        if not (Hashtbl.mem set n) && not (is_assume ~decls n) then
+        if not (Hashtbl.mem set n) && not (is_assume ~idx n) then
           match List.find_opt (fun c -> Hashtbl.mem set c) (callees fd) with
           | Some c ->
             Hashtbl.replace set n (Callee (display_name c, Hashtbl.find set c));
@@ -835,6 +851,7 @@ let direct_leak ~fns ~externs ~assume (fd : Tir.fn_def) : retain option =
     them.  Returns the reason a function FAILS the transient contract, or
     [None] when it holds. *)
 let retaining_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : (string, retain) Hashtbl.t =
+  let idx = index_decls decls in
   let fns = Hashtbl.create 64 in
   List.iter (fun (fd : Tir.fn_def) -> Hashtbl.replace fns fd.Tir.fn_name ()) m.Tir.tm_fns;
   (* Keyed by every spelling an extern's call site can carry: its March name,
@@ -896,7 +913,7 @@ let retaining_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : (
   let set : (string, retain) Hashtbl.t = Hashtbl.create 64 in
   List.iter (fun (fd : Tir.fn_def) ->
       let n = fd.Tir.fn_name in
-      if not (is_assume ~decls n) then begin
+      if not (is_assume ~idx n) then begin
         match direct_leak ~fns ~externs ~assume:false fd with
         | Some r -> Hashtbl.replace set n r
         | None ->
@@ -913,7 +930,7 @@ let retaining_fns ?(k_table : Kind.table option) ~decls (m : Tir.tir_module) : (
     let changed = ref false in
     List.iter (fun (fd : Tir.fn_def) ->
         let n = fd.Tir.fn_name in
-        if not (Hashtbl.mem set n) && not (is_assume ~decls n) then
+        if not (Hashtbl.mem set n) && not (is_assume ~idx n) then
           (* A callee's RETURNING a fresh value is not this function's
              problem — dropping that value is exactly what the form allows.
              Only a callee that LEAKS propagates. *)
@@ -1048,6 +1065,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t Lazy.t)
     ?(retaining : (string, retain) Hashtbl.t Lazy.t = lazy (Hashtbl.create 0)) ~opt
     (m : Tir.tir_module)
   : March_errors.Errors.diagnostic list =
+  let idx = index_decls decls in
   (* [allocating] / [retaining] are lazy (Contract_pipeline builds them
      lazily): forced only for a function that carries a NoAlloc policy or a
      declared obligation, so a program with neither never computes them. *)
@@ -1060,7 +1078,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t Lazy.t)
           | None -> None
           | Some reason ->
             let name = display_name n in
-            let span = match decl_of decls n with
+            let span = match decl_of idx n with
               | Some d -> d.d_name_span
               | None -> March_ast.Ast.dummy_span in
             let head =
@@ -1072,7 +1090,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t Lazy.t)
   policy_diags @
   List.filter_map (fun (fd : Tir.fn_def) ->
       let n = fd.Tir.fn_name in
-      match decl_of decls n with
+      match decl_of idx n with
       | Some ({ d_form = Some ((Hard | Warn) as form); _ } as d)
         when not (Hashtbl.mem seen d.d_name) ->
         (match Hashtbl.find_opt (Lazy.force allocating) n with
@@ -1104,7 +1122,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t Lazy.t)
   (let seen_t = Hashtbl.create 16 in
    List.filter_map (fun (fd : Tir.fn_def) ->
        let n = fd.Tir.fn_name in
-       match decl_of decls n with
+       match decl_of idx n with
        | Some ({ d_form = Some Transient; _ } as d)
          when not (Hashtbl.mem seen_t d.d_name) ->
          (match Hashtbl.find_opt (Lazy.force retaining) n with
