@@ -527,6 +527,13 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     in
     let prefixes = [ mod_path; file_mod ^ "." ^ mod_path ] in
     SS.iter (fun n -> List.iter (fun p -> Hashtbl.replace externs_tbl (p ^ n) ()) prefixes) externs;
+    (* A prepended stdlib declaration is not also a member of the
+       entry module. In particular Prelude.map must not create a
+       second List.map when list.march is the entry. *)
+    let decl_prefixes (sp : A.span) =
+      if Option.is_some entry_file && entry_file <> Some sp.A.file
+         && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file
+      then [mod_path] else prefixes in
     let fn_unit ~name (def : A.fn_def) =
       let params, tys =
         match def.A.fn_clauses with c :: _ -> clause_params c | [] -> ([], [])
@@ -571,7 +578,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
           let id = fn_unit ~name:(mod_path ^ def.A.fn_name.A.txt) def in
           if def.A.fn_vis = A.Private then
             Hashtbl.replace private_fns id (def.A.fn_name.A.span.A.file, mod_path);
-          List.iter (fun p -> register_key (p ^ def.A.fn_name.A.txt) def.A.fn_name.A.span id) prefixes
+          List.iter (fun p -> register_key (p ^ def.A.fn_name.A.txt) def.A.fn_name.A.span id) (decl_prefixes def.A.fn_name.A.span)
         | A.DActor (_, name, actor, _) ->
           let fields = List.map (fun (f : A.field) -> f.A.fld_name.A.txt) actor.A.actor_state in
           let params = List.map (fun (p : A.param) -> Some p.A.param_name.A.txt) actor.A.actor_init_params in
@@ -639,7 +646,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
           List.iter
             (fun (n : A.name) ->
               let id = expr_unit ~name:(mod_path ^ n.A.txt) ~span:n.A.span b.A.bind_expr in
-              List.iter (fun p -> register_key (p ^ n.A.txt) n.A.span id) prefixes)
+              List.iter (fun p -> register_key (p ^ n.A.txt) n.A.span id) (decl_prefixes n.A.span))
             (names b.A.bind_pat)
         | A.DMod (name, _, inner, _) ->
           List.iter (fun p -> Hashtbl.replace mod_paths (p ^ name.A.txt ^ ".") ()) prefixes;
@@ -726,8 +733,18 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         match List.filter (fun (file, _) -> is_lib file) ids with [ (_, id) ] -> Some id | _ -> None)
       | _ -> None
   in
+  (* Checking a stdlib file as the entry flattens its declarations. Other
+     stdlib modules still refer to them through the module's qualified
+     name. Keep bare entry names hidden, as for an ordinary user file. *)
+  let entry_prefix = file_mod ^ "." in
+  let stdlib_entry = Option.fold ~none:false
+      ~some:March_typecheck.Typecheck_builtins.file_is_stdlib entry_file in
   let hidden_from_lib key =
     in_lib ()
+    && not (stdlib_entry && String.starts_with ~prefix:entry_prefix key
+            && match Hashtbl.find_opt reg_ids key with
+               | Some [file, _] -> Some file = entry_file
+               | _ -> false)
     && (match Hashtbl.find_opt reg_ids key with
         | Some (_ :: _ as ids) -> List.for_all (fun (file, _) -> not (is_lib file)) ids
         | _ -> false)

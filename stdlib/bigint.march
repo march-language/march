@@ -822,7 +822,7 @@ mod BigInt do
   fn negate_sign_and_magnitude(n : BigInt)
     : {Unit | match n do
                 BigInt(_, Nil) -> same_value(negate(n), BigInt(true, Nil))
-                BigInt(sign, digits) -> same_value(negate(n), BigInt(not sign, digits))
+                BigInt(sign, digits) -> same_value(negate(n), BigInt(!sign, digits))
               end} do () end
 
   @[lemma]

@@ -11200,6 +11200,10 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                   (fun si -> List.map (fun v -> g.Refine_term.units.(v).Refine_term.u_span.A.file) g.Refine_term.sccs.(si))
                   sccs
              |> List.sort_uniq compare
+             (* An entry path can be relative while its dependencies
+                use the compiler's absolute stdlib root. Order by the
+                same filenames we encode, retaining every distinct path. *)
+             |> List.stable_sort (fun a b -> String.compare (Filename.basename a) (Filename.basename b))
            in
            let digest =
              Digest.to_hex

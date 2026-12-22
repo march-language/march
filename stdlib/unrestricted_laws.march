@@ -2713,8 +2713,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn invalid_audit_reason(reason : String)
     : {Unit | (Control.audit_refusal(reason) == "err_invalid") ==
-                (not String.starts_with(reason, "stale") && not String.starts_with(reason, "fork") &&
-                 not String.starts_with(reason, "parent mismatch"))} do () end
+                (!String.starts_with(reason, "stale") && !String.starts_with(reason, "fork") &&
+                 !String.starts_with(reason, "parent mismatch"))} do () end
 
   @[lemma]
   @[symbolic]

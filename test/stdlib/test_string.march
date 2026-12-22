@@ -58,7 +58,7 @@ describe "concat" do
     let s = String.concat("é", "日")
     assert (s == "é日")
     assert (String.byte_size(s) == 5)
-    assert (not String.is_empty(s))
+    assert (!String.is_empty(s))
   end
 
   test "concat joins two strings" do

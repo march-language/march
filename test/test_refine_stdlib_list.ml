@@ -659,7 +659,12 @@ end
     gated "List as the entry proves length from its own implementation" (fun () ->
         let dir = Test_helpers.march_project_root () in
         let out = U.run_in ~dir "--check --stdlib-source --refine-report-sites=all" "stdlib/list.march" in
-        List.iter (Test_refine_lemma.expect_admitted out) [ "length_matches_len"; "length_cons" ]);
+        List.iter (Test_refine_lemma.expect_admitted out) [ "length_matches_len"; "length_cons" ];
+        (* A prepended module's qualified call must still reach the same
+           List implementation when list.march is the relative entry path. *)
+        let rows = stdlib_lemma_rows ~file:"value_laws.march" out in
+        if not (List.mem ("trusted", "law_list_member") rows) then
+          Alcotest.fail "List.member lost its manifest dependency when checking List directly");
     order_mutation "a singleton cannot drop its element"
       ~module_file:"list.march" ~lemma:"singleton_cons"
       ~target:"    Cons(x, Nil)"
