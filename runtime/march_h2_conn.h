@@ -58,6 +58,7 @@ typedef struct {
      * closed).  idle_ms: no stream open; only a new stream ends it. */
     int64_t  header_ms, progress_ms, idle_ms;
     int64_t (*now_ms)(void);           /* the clock (NULL: CLOCK_MONOTONIC) */
+    int      no_reuse;                 /* tests: decode and encode every header block afresh */
 } march_h2_config_t;
 
 /* The defaults above, for a request cap of [max_request_bytes]: the
@@ -74,8 +75,26 @@ typedef struct {
     size_t      value_len;
 } march_h2_field_t;
 
-/* A request, validated.  Strings point into [mem] and live until
- * march_h2_request_free.  Header names are lowercase (HTTP/2 requires it);
+/* What a request's header block said, apart from its path.  Clients send the
+ * same block over and over, so the connection keeps the last few and every
+ * request that repeats one shares it.  Counted by [refs]; owned by the
+ * connection's thread. */
+typedef struct {
+    uint32_t          refs;
+    const char       *method;   size_t method_len;
+    const char       *path;     size_t path_len;   /* set only while the block itself fixes it */
+    march_h2_field_t *fields;   size_t nfields;
+    int               head;
+    int               has_cl;
+    uint64_t          content_length;
+    size_t            list_bytes;     /* §6.5.2 counting, without the path's own bytes */
+    int               kept;           /* the connection holds it: worth building [user] */
+    /* For the caller: something built from this, and how to release it. */
+    void             *user;
+    void            (*user_free)(void *);
+} march_h2_head_t;
+
+/* A request, validated.  Strings live until march_h2_request_free.  Header names are lowercase (HTTP/2 requires it);
  * :authority is the first `host` field, pseudo-headers are not in [fields],
  * and split cookie fields are one field joined with "; ". */
 typedef struct march_h2_request {
@@ -86,11 +105,16 @@ typedef struct march_h2_request {
     march_h2_field_t *fields;   size_t nfields;
     const uint8_t    *body;     size_t body_len;
     int               head;     /* method is HEAD: the response carries no body */
-    char             *mem;      /* method, path, fields and their bytes */
+    march_h2_head_t  *shared;   /* owns method and fields */
     uint8_t          *body_mem; /* the body (NULL when empty) */
+    size_t            path_cap; /* room for the path, after this struct */
 } march_h2_request_t;
 
 void march_h2_request_free(march_h2_request_t *r);
+
+/* The calling thread serves no more HTTP/2: free the blocks it keeps for
+ * reuse.  Safe to call at any time, on any thread. */
+void march_h2_thread_done(void);
 
 /* A new connection on [cfg] (copied).  Our SETTINGS, and the WINDOW_UPDATE
  * that raises the connection window, are already queued for sending. */

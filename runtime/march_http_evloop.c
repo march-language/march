@@ -1765,10 +1765,41 @@ static int h2_flush(int evfd, conn_state_t *c) {
     return 0;
 }
 
-/* A fresh HTTP/2 job for [c] (malloc'd: it may park), or NULL. */
+/* An HTTP/2 job has a block of its own, not the stack: it may park.  Only
+ * the loop thread makes and frees them, so it keeps a few for the next ones
+ * (not under ASAN, where reuse would hide a use after free). */
+#define H2_JOBS_KEPT 16
+static _Thread_local evloop_job_t *tl_h2_jobs;
+static _Thread_local int           tl_h2_njobs;
+
+static void h2_job_free(evloop_job_t *j) {
+#ifndef MARCH_ASAN_BUILD
+    if (tl_h2_njobs < H2_JOBS_KEPT) {
+        j->next = tl_h2_jobs;
+        tl_h2_jobs = j;
+        tl_h2_njobs++;
+        return;
+    }
+#endif
+    free(j);
+}
+
+/* The loop thread is ending. */
+static void h2_thread_done(void) {
+    while (tl_h2_jobs) {
+        evloop_job_t *j = tl_h2_jobs;
+        tl_h2_jobs = j->next;
+        free(j);
+    }
+    tl_h2_njobs = 0;
+    march_h2_thread_done();
+}
+
+/* A fresh HTTP/2 job for [c], or NULL. */
 static evloop_job_t *h2_job_new(conn_state_t *c) {
-    evloop_job_t *j = malloc(sizeof *j);
-    if (!j) return NULL;
+    evloop_job_t *j = tl_h2_jobs;
+    if (j) { tl_h2_jobs = j->next; tl_h2_njobs--; }
+    else if (!(j = malloc(sizeof *j))) return NULL;
     char *clo = (char *)c->pipeline;
     j->next = NULL; j->ctx = tl_evctx; j->c = c;
     j->pipeline = c->pipeline; j->fn = *(closure_fn_t *)(clo + 16);
@@ -1795,7 +1826,7 @@ static evloop_job_t *h2_take_back(conn_state_t *c, evloop_job_t *j) {
         j->conns[i]     = NULL;
         m++;
     }
-    if (m == 0) { free(k); return NULL; }
+    if (m == 0) { h2_job_free(k); return NULL; }
     k->n = m;
     return k;
 }
@@ -1841,7 +1872,7 @@ static int h2_start_job(conn_state_t *c) {
             evloop_h2_run_handlers(j);
         }
         h2_job_respond(c, j);
-        free(j);
+        h2_job_free(j);
         j = NULL;
     }
     return 1;
@@ -1973,12 +2004,12 @@ static void h2_finish_job(int evfd, evloop_job_t *j) {
     int stopping = j->ctx->stopping;
     if (c->close_pending) {
         h2_job_release(j);
-        free(j);
+        h2_job_free(j);
         if (c->h2_jobs == 0) close_conn(evfd, c);
         return;
     }
     h2_job_respond(c, j);
-    free(j);
+    h2_job_free(j);
     if (c->h2_mode == 3) return;                   /* lingering: the answers were dropped */
     if (stopping) {
         march_h2_conn_shutdown(c->h2, MARCH_H2_NO_ERROR);
@@ -2173,6 +2204,7 @@ static void *evloop_run(void *arg) {
     }
     evloop_ctx_close(tl_evctx);
     tl_evctx = NULL;
+    h2_thread_done();
     free(tl_tw);                             /* every connection is closed */
     tl_tw = NULL;
     for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) close(ls[k].fd);

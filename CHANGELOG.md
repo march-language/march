@@ -427,6 +427,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **HTTP/2 requests cost about half the CPU.** A connection remembers the last few request
+  header blocks and the values built from them, and the last few response header blocks, so
+  a client that repeats its headers no longer has them decoded, copied and re-encoded on
+  every request. Response bodies go straight to the output buffer, and each server thread
+  reuses its stream, request and job blocks. Response fields that change on every response
+  (`content-length`, `etag`, `location`, `last-modified`, `age`, `x-request-id`) now come after
+  the others and stay out of the compression table.
+
 - **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
   instead of by walking a list, and a response header by name instead of by comparing the
   whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
