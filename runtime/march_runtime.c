@@ -2757,6 +2757,10 @@ void *march_unreachable_ext(void) {
     return NULL;
 }
 
+/* The pid of the actor whose death is releasing values on this OS thread, or
+ * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
+
 /* Leaving March frames by a jump, with their pending releases run.
  *
  * The driver defines MARCH_UNWIND_PADS for a program that has cleanup pads
@@ -2764,15 +2768,13 @@ void *march_unreachable_ext(void) {
  * frame's pad releases what the frame held, and the stop function ends the
  * walk at the frame that owns [jb] with the plain _longjmp every other program
  * does at once.  Without the define this file must name no unwinder symbol:
- * zig and static links do not all provide one.  The walk also ends, the same way, at a frame with no
- * unwind table; what the frames above it held then leaks, as without pads.
+ * zig and static links do not all provide one.  The walk also ends, the same
+ * way, at a frame with no unwind table; what the frames above it held then
+ * leaks, as without pads.
  *
  * [jb] must be a local of the trap's own function: its address says where the
  * walk ends.  The unwind state is malloc'd because a pad runs with the stack
  * cut back to its own frame, over anything the raising frame kept. */
-/* The pid of the actor whose death is releasing values on this OS thread, or
- * -1: a reply channel freed meanwhile reports "actor died" (Open calls). */
-static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 #ifdef MARCH_UNWIND_PADS
 enum { march_unwind_pads = 1 };
