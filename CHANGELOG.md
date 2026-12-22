@@ -100,6 +100,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
+  `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
+  output of `to_string` now gives back the value that was parsed.
+
 - **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
   `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
   the indentation were kept as they were. In a `[...]` or `{...}` over several lines, `# ...` was
