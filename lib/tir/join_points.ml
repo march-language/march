@@ -369,10 +369,19 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
     each arm's binder for a single floated one.  Safe only on RC-free TIR, so
     it must run BEFORE [Perceus.perceus].  Loops internally until stable. *)
 let run_pre ~changed (m : Tir.tir_module) : Tir.tir_module =
+  (* Every function is visited once per round of the fixpoint.  With
+     [Tir_names.fn_local_counters] a function's [$jp] count is kept between
+     rounds, so the second round continues the function's own sequence
+     instead of minting a second [$jp1_x]; with it off [fn_counter_resume] is
+     a plain call and [jp_counter] runs on over the module as before. *)
+  let fn_counts : (string, int) Hashtbl.t = Hashtbl.create 64 in
   let rec fixpoint m =
     let local = ref false in
     let m' = { m with Tir.tm_fns =
-                 List.map (float_fn ~rename:true local) m.Tir.tm_fns } in
+                 List.map (fun (fn : Tir.fn_def) ->
+                     Tir_names.fn_counter_resume fn_counts jp_counter fn.Tir.fn_name
+                       (fun () -> float_fn ~rename:true local fn))
+                   m.Tir.tm_fns } in
     if !local then (changed := true; fixpoint m') else m'
   in
   fixpoint m

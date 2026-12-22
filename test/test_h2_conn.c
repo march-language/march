@@ -277,7 +277,7 @@ static void t_head_and_204(void) {
     march_h2_config_t cfg = cfg_default();
     cli_t k;
     cli_open(&k, &cfg, NULL, 0);
-    static const char *const head[] = { ":method", "HEAD", ":scheme", "https", ":path", "/", NULL };
+    static const char *const head[] = { ":method", "HEAD", ":scheme", "https", ":path", "/", ":authority", "t.test", NULL };
     send_headers(&k, 1, head, 1);
     march_h2_request_t *r = march_h2_conn_next_request(k.c);
     CHECK(r && r->head);
@@ -303,7 +303,7 @@ static void t_post_body(void) {
     march_h2_config_t cfg = cfg_default();
     cli_t k;
     cli_open(&k, &cfg, NULL, 0);
-    static const char *const post[] = { ":method", "POST", ":scheme", "https", ":path", "/up",
+    static const char *const post[] = { ":method", "POST", ":scheme", "https", ":path", "/up", ":authority", "t.test",
                                         "content-length", "11", NULL };
     send_headers(&k, 1, post, 0);
     CHECK(march_h2_conn_next_request(k.c) == NULL);
@@ -326,13 +326,13 @@ static void t_post_body(void) {
     CHECK(rst && rst->code == MARCH_H2_PROTOCOL_ERROR);
 
     /* Trailers are accepted and dropped. */
-    static const char *const post2[] = { ":method", "POST", ":scheme", "https", ":path", "/t", NULL };
+    static const char *const post2[] = { ":method", "POST", ":scheme", "https", ":path", "/t", ":authority", "t.test", NULL };
     static const char *const trailers[] = { "x-checksum", "abc", NULL };
     send_headers(&k, 5, post2, 0);
     send_data(&k, 5, "data", 4, 0);
     send_headers(&k, 5, trailers, 1);
     r = march_h2_conn_next_request(k.c);
-    CHECK(r && r->body_len == 4 && r->nfields == 0);
+    CHECK(r && r->body_len == 4 && r->nfields == 1);
     march_h2_conn_respond(k.c, 5, 200, NULL, 0, NULL, 0, 0);
     march_h2_request_free(r);
     drain(&k);
@@ -388,14 +388,37 @@ static void t_host_authority(void) {
     drain(&k);
     frame_t *h = find_frame(MARCH_H2_HEADERS, 1);
     CHECK(h && hval(h, ":status") && strcmp(hval(h, ":status"), "400") == 0);
-    static const char *const cookies[] = { ":method", "GET", ":scheme", "https", ":path", "/",
+    /* Hosts HTTP/1.1 would refuse, or that say two things, are refused. */
+    static const char *const hosts[][12] = {
+        { ":method", "GET", ":scheme", "https", ":path", "/", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", "host", "a.test", "host", "b.test", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", "host", "a.test", "host", "a.test", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "user@a.test", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "a.test/admin", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "a.test b", NULL },
+        { ":method", "GET", ":scheme", "https", ":path", "/", "host", "a.test\tb", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof hosts / sizeof hosts[0]; i++) {
+        uint32_t sid = 101 + 2 * i;
+        cli_t j;
+        cli_open(&j, &cfg, NULL, 0);
+        send_headers(&j, sid, hosts[i], 1);
+        CHECK(march_h2_conn_next_request(j.c) == NULL);
+        drain(&j);
+        frame_t *a = find_frame(MARCH_H2_HEADERS, sid);
+        CHECK(a && hval(a, ":status") && strcmp(hval(a, ":status"), "400") == 0);
+        still_serves(&j, sid + 2);
+        cli_close(&j);
+    }
+    static const char *const cookies[] = { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "t.test",
                                            "cookie", "a=1", "x-y", "z", "cookie", "b=2", NULL };
     send_headers(&k, 3, cookies, 1);
     march_h2_request_t *r = march_h2_conn_next_request(k.c);
-    CHECK(r && r->nfields == 2);
+    CHECK(r && r->nfields == 3);                   /* host first */
     if (r) {
-        CHECK(r->fields[0].name_len == 6 && r->fields[0].value_len == 8
-              && memcmp(r->fields[0].value, "a=1; b=2", 8) == 0);
+        CHECK(r->fields[1].name_len == 6 && r->fields[1].value_len == 8
+              && memcmp(r->fields[1].value, "a=1; b=2", 8) == 0);
         march_h2_conn_respond(k.c, 3, 200, NULL, 0, NULL, 0, 0);
         march_h2_request_free(r);
     }
@@ -584,7 +607,7 @@ static void t_header_limits(void) {
     cfg.max_header_fields = 6;                     /* GET_ROOT has 5 */
     cli_t k;
     cli_open(&k, &cfg, NULL, 0);
-    static const char *const many[] = { ":method", "GET", ":scheme", "https", ":path", "/",
+    static const char *const many[] = { ":method", "GET", ":scheme", "https", ":path", "/", ":authority", "t.test",
         "a", "1", "b", "2", "c", "3", "d", "4", NULL };
     send_headers(&k, 1, many, 1);
     CHECK(march_h2_conn_next_request(k.c) == NULL);
@@ -599,7 +622,7 @@ static void t_header_limits(void) {
     cfg = cfg_default();
     cfg.max_request_bytes = 300;
     cli_open(&k, &cfg, NULL, 0);
-    static const char *const post[] = { ":method", "POST", ":scheme", "https", ":path", "/", NULL };
+    static const char *const post[] = { ":method", "POST", ":scheme", "https", ":path", "/", ":authority", "t.test", NULL };
     send_headers(&k, 1, post, 0);
     char big[400];
     memset(big, 'z', sizeof big);
@@ -729,7 +752,7 @@ static void send_body(cli_t *k, uint32_t sid, size_t n, int end_stream) {
     free(d);
 }
 
-static const char *const POST_UP[] = { ":method", "POST", ":scheme", "https", ":path", "/up", NULL };
+static const char *const POST_UP[] = { ":method", "POST", ":scheme", "https", ":path", "/up", ":authority", "t.test", NULL };
 
 /* The connection receive window is the body budget: credit for a body
  * comes back when its stream is answered, not as the bytes arrive. */
@@ -914,6 +937,171 @@ static void t_timers(void) {
     cli_close(&k);
 }
 
+/* ── Step 9: floods ──────────────────────────────────────────────────── */
+
+/* Send everything queued without decoding it; the GOAWAY's code, or -1. */
+static int64_t flush_goaway(cli_t *k) {
+    size_t len, off = 0;
+    int64_t code = -1;
+    const uint8_t *p = march_h2_conn_output(k->c, &len);
+    while (off + 9 <= len) {
+        march_h2_frame_header_t h;
+        march_h2_read_frame_header(p + off, &h);
+        if (h.type == MARCH_H2_GOAWAY) code = rd32(p + off + 9 + 4);
+        off += 9 + h.length;
+    }
+    CHECK(off == len);
+    march_h2_conn_consume_output(k->c, len);
+    return code;
+}
+
+enum { FL_RESET, FL_MADE_RESET, FL_PRIORITY, FL_SETTINGS, FL_EMPTY_DATA, FL_EMPTY_CONT,
+       FL_EMPTY_UNKNOWN, FL_TINY_UPDATE, FL_PING_UNREAD, FL_BAD_HOST_UNREAD, FL_N };
+
+/* One round of attack [a]; round [i] counts from 0. */
+static void flood_round(cli_t *k, int a, uint32_t i, march_hpack_buf_t *b) {
+    static const char *const nohost[] = { ":method", "GET", ":scheme", "https", ":path", "/", NULL };
+    uint32_t sid = 2 * i + 3;
+    uint8_t zero[8] = { 0 };
+    march_hpack_buf_t blk = { 0 };
+    switch (a) {
+    case FL_RESET:                       /* CVE-2023-44487 */
+        send_headers(k, sid, GET_ROOT, 1);
+        march_h2_write_rst_stream(b, sid, MARCH_H2_CANCEL);
+        break;
+    case FL_MADE_RESET:                  /* CVE-2025-8671: we are made to reset it */
+        send_headers(k, sid, GET_ROOT, 1);
+        march_h2_write_window_update(b, sid, 0x7fffffff);
+        break;
+    case FL_PRIORITY:                    /* CVE-2019-9513 */
+        march_h2_write_frame_header(b, 5, MARCH_H2_PRIORITY, 0, 1);
+        march_hpack_buf_reserve(b, 5);
+        memcpy(b->data + b->len, zero, 5);
+        b->len += 5;
+        break;
+    case FL_SETTINGS: march_h2_write_settings(b, NULL, 0); break;                /* CVE-2019-9515 */
+    case FL_EMPTY_DATA: march_h2_write_frame_header(b, 0, MARCH_H2_DATA, 0, 1); break;  /* 9518 */
+    case FL_EMPTY_CONT:
+        block(k, &blk, GET_ROOT);
+        march_h2_write_frame_header(b, (uint32_t)blk.len, MARCH_H2_HEADERS, MARCH_H2_FLAG_END_STREAM, sid);
+        march_hpack_buf_reserve(b, blk.len);
+        memcpy(b->data + b->len, blk.data, blk.len);
+        b->len += blk.len;
+        march_h2_write_frame_header(b, 0, MARCH_H2_CONTINUATION, 0, sid);
+        march_h2_write_frame_header(b, 0, MARCH_H2_CONTINUATION, MARCH_H2_FLAG_END_HEADERS, sid);
+        break;
+    case FL_EMPTY_UNKNOWN: march_h2_write_frame_header(b, 0, 0x42, 0, 0); break;
+    case FL_TINY_UPDATE: march_h2_write_window_update(b, 0, 1); break;           /* CVE-2019-9511 */
+    case FL_PING_UNREAD: march_h2_write_ping(b, 0, zero); break;                 /* CVE-2019-9512 */
+    case FL_BAD_HOST_UNREAD: send_headers(k, sid, nohost, 1); break;
+    }
+    if (b->len) feed(k, b);
+    march_hpack_buf_free(&blk);
+}
+
+/* Each flood is cut at its limit, no earlier and no later; the same frames
+ * spread out at a rate a real client could reach are not. */
+static void t_floods(void) {
+    for (int a = 0; a < FL_N; a++) {
+        int unread = a == FL_PING_UNREAD || a == FL_BAD_HOST_UNREAD;
+        march_h2_config_t cfg = cfg_default();
+        cfg.now_ms = fake_now;
+        /* Only this attack's limit is low, so nothing else can end it. */
+        uint32_t *lim = a <= FL_MADE_RESET ? &cfg.max_resets : a == FL_PRIORITY ? &cfg.max_priority
+                      : a == FL_SETTINGS ? &cfg.max_settings : a <= FL_EMPTY_UNKNOWN ? &cfg.max_empty
+                      : a == FL_TINY_UPDATE ? &cfg.max_tiny_updates : &cfg.max_control_queued;
+        *lim = 20;
+        for (int spread = 0; spread < 2; spread++) {
+            g_now = 1000;
+            cli_t k;
+            cli_open(&k, &cfg, NULL, 0);
+            uint32_t base = a == FL_SETTINGS ? 1 : 0;       /* the handshake's own */
+            send_headers(&k, 1, POST_UP, 0);                /* a stream to aim at */
+            CHECK(flush_goaway(&k) == -1);
+            march_hpack_buf_t b = { 0 };
+            int64_t code = -1;
+            uint32_t i = 0;
+            for (; i < 200 && code < 0; i++) {
+                flood_round(&k, a, i, &b);
+                /* Handlers answer, so slots are not what stops it. */
+                march_h2_request_t *r;
+                while ((r = march_h2_conn_next_request(k.c))) {
+                    march_h2_conn_respond(k.c, r->stream_id, 200, NULL, 0, NULL, 0, 0);
+                    march_h2_request_free(r);
+                }
+                if (unread && !spread) {
+                    if (march_h2_conn_done(k.c)) code = flush_goaway(&k);
+                } else {
+                    code = flush_goaway(&k);
+                }
+                if (spread) g_now += cfg.flood_window_ms / 20;
+            }
+            if ((spread && code != -1) || (!spread && !(code == MARCH_H2_ENHANCE_YOUR_CALM && i == 21 - base)))
+                fprintf(stderr, "  flood %d spread %d: code %lld after %u\n", a, spread, (long long)code, i);
+            if (spread) CHECK(code == -1 && i == 200);
+            else CHECK(code == MARCH_H2_ENHANCE_YOUR_CALM && i == 21 - base);
+            march_hpack_buf_free(&b);
+            cli_close(&k);
+        }
+    }
+}
+
+/* Rapid reset: a request whose handler is running keeps its slot, so resets
+ * never let more than max_concurrent_streams handlers run at once. */
+static void t_reset_holds_slots(void) {
+    march_h2_config_t cfg = cfg_default();
+    cfg.max_concurrent_streams = 8;
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    int running = 0;
+    march_hpack_buf_t b = { 0 };
+    for (uint32_t i = 0; i < 300; i++) {
+        uint32_t sid = 2 * i + 1;
+        send_headers(&k, sid, GET_ROOT, 1);
+        march_h2_request_t *r = march_h2_conn_next_request(k.c);
+        if (r) { running++; march_h2_request_free(r); }
+        if (i & 1) march_h2_write_rst_stream(&b, sid, MARCH_H2_CANCEL);
+        else       march_h2_write_window_update(&b, sid, 0x7fffffff);
+        feed(&k, &b);
+        CHECK(march_h2_conn_open_streams(k.c) <= 8);
+        flush_goaway(&k);
+    }
+    CHECK(running == 8);
+    march_hpack_buf_free(&b);
+    cli_close(&k);
+}
+
+/* A client that acknowledges every small response with tiny WINDOW_UPDATEs,
+ * and one whose refused upload is still arriving, are not attacks. */
+static void t_not_floods(void) {
+    march_h2_config_t cfg = cfg_default();
+    cfg.max_tiny_updates = 20;
+    cfg.max_resets = 20;
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    march_hpack_buf_t b = { 0 };
+    for (uint32_t i = 0; i < 500; i++) {
+        still_serves(&k, 2 * i + 1);
+        march_h2_write_window_update(&b, 0, 2);
+        march_h2_write_window_update(&b, 2 * i + 1, 2);
+        CHECK(feed(&k, &b) == 0);
+    }
+    cli_close(&k);
+
+    cfg.max_request_bytes = 1000;
+    cli_open(&k, &cfg, NULL, 0);
+    send_headers(&k, 1, POST_UP, 0);
+    send_body(&k, 1, 2000, 0);                    /* 413, and the stream is cut */
+    drain(&k);
+    CHECK(find_frame(MARCH_H2_HEADERS, 1) && find_frame(MARCH_H2_RST_STREAM, 1));
+    for (int i = 0; i < 100; i++) send_body(&k, 1, 2000, i == 99);
+    drain(&k);
+    CHECK(find_frame(MARCH_H2_RST_STREAM, 1) == NULL && find_frame(MARCH_H2_GOAWAY, 0) == NULL);
+    still_serves(&k, 3);
+    march_hpack_buf_free(&b);
+    cli_close(&k);
+}
+
 int main(void) {
     t_handshake();
     t_bad_preface();
@@ -934,6 +1122,9 @@ int main(void) {
     t_body_budget();
     t_output_queue();
     t_timers();
+    t_floods();
+    t_reset_holds_slots();
+    t_not_floods();
     if (g_failed) {
         fprintf(stderr, "%d of %d checks failed\n", g_failed, g_total);
         return 1;

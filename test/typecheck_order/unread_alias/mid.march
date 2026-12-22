@@ -1,0 +1,8 @@
+-- Root cause 3: `Mid` reaches `Zed` only through an alias, which today's
+-- ordering does not expand.  `Aaa` depends on `Mid`, so `Mid` is pulled ahead
+-- of `Zed`.
+mod Mid do
+  alias Zed as Z
+
+  fn bad() do Z.len(42) end
+end

@@ -298,7 +298,11 @@ mod Uri do
   end
 
   doc """
-  Convert a URI back to its string representation.
+  Convert a URI back to its string representation. `parse` reads the
+  output of a parsed URI back to the same value; the string can differ from
+  the original in two ways. An empty `?` or `#` is dropped, as `URI` does
+  not tell an empty query or fragment from none, and a port loses its
+  leading zeros.
 
       march> Uri.to_string(URI("https", "example.com", None, "/path", "q=1", "top"))
       "https://example.com/path?q=1#top"
@@ -310,16 +314,18 @@ mod Uri do
   fn to_string(uri) do
     match uri do
     URI(scheme, host, port, path, query, fragment) ->
-      -- A scheme is followed by "://"; a scheme-less reference with a
-      -- host is a network-path reference and keeps its "//".
-      let scheme_part =
-        if not (string_is_empty(scheme)) do scheme ++ "://"
-        else if not (string_is_empty(host)) do "//"
-        else "" end end
       let port_part = match port do
         None    -> ""
         Some(p) -> ":" ++ int_to_string(p)
         end
+      -- A scheme is followed by "://"; a scheme-less reference with an
+      -- authority is a network-path reference and keeps its "//". A path
+      -- starting with "//" needs the "//" of an empty authority too, or its
+      -- first segment would read back as the host.
+      let scheme_part =
+        if not (string_is_empty(scheme)) do scheme ++ "://"
+        else if not (string_is_empty(host ++ port_part)) || string_starts_with(path, "//") do "//"
+        else "" end end
       let query_part =
         if string_is_empty(query) do ""
         else "?" ++ query end

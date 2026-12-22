@@ -38,7 +38,7 @@ fi
 # ---- 2. Compile the server ----
 echo "=== Compiling island_perf_server.march ==="
 cd "$ROOT"
-"$MARCH" --compile "$SERVER_SRC"
+"$MARCH" --compile --opt 2 "$SERVER_SRC"
 echo "    done → $SERVER_BIN"
 
 # ---- 3. Start server in background ----

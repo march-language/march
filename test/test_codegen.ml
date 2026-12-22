@@ -8137,7 +8137,7 @@ end
    deliberate stdlib structural-interop pattern: stdlib/seq.march and
    stdlib/file.march EACH independently declare `ptype Seq(a) = Seq(a)` — same
    short name, same sole ctor — on purpose. `File.with_lines`'s callback
-   constructs a `File.Seq` value that the CALLER then feeds through
+   constructed a `File.Seq` value (file.march now builds `Seq.Seq` itself) that the CALLER then feeds through
    `Seq.map`/`Seq.to_list` (a DIFFERENT module's functions), relying on
    STRUCTURAL shape, not nominal identity. Tasks 3/4's lexical qualification
    split the hand-off: construction qualified to "File.Seq.Seq", the consuming

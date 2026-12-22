@@ -470,6 +470,15 @@ mod TestYaml do
 
   -- ── Whole document ───────────────────────────────────────────────────────
 
+  -- "LINE:COL MESSAGE" of the parse error.
+  pfn err_text(src) do
+    match Yaml.parse(src) do
+    Ok(_) -> panic("expected parse error but got Ok")
+    Err(Yaml.YamlError(msg, line, col)) ->
+      int_to_string(line) ++ ":" ++ int_to_string(col) ++ " " ++ msg
+    end
+  end
+
   pfn err_msg(src) do
     match Yaml.parse(src) do
     Err(Yaml.YamlError(msg, _, _)) -> msg
@@ -652,6 +661,25 @@ mod TestYaml do
       Test.assert_eq(err_msg("a: |\n  x\n y\n"), "unexpected content after the document", "less indented text")
     end
 
+    test "a tab in the indentation is an error, not the end of the scalar" do
+      let msg = "a tab cannot be used as indentation"
+      Test.assert_eq(err_text("k: |\n  a\n\t\nz: 1\n"), "3:0 " ++ msg, "a tab-only line before the next key")
+      Test.assert_eq(err_text("k: |\n  a\n\t\n  b\n"), "3:0 " ++ msg, "a tab-only line inside the body")
+      Test.assert_eq(err_text("k: |\n  a\n \tb\n"), "3:1 " ++ msg, "a space, then a tab")
+      Test.assert_eq(err_text("k: |\n\ta\n"), "2:0 " ++ msg, "the first line")
+      Test.assert_eq(err_text("- >\n  a\r\n\t\r\n- 1\n"), "3:0 " ++ msg, "folded, in a sequence, CRLF")
+      Test.assert_eq(str_at("k: |\n  a\n  \t\n  \tb\n", "k"), "a\n\t\n\tb\n", "a tab after the indentation is text")
+    end
+
+    test "only a comment after a space may follow the header" do
+      let msg = "invalid block scalar header"
+      Test.assert_eq(err_text("k: >#comment\n  a\n"), "1:3 " ++ msg, "no space before #")
+      Test.assert_eq(err_text("a: |1 2\n  x\n"), "1:3 " ++ msg, "text after an indentation digit")
+      Test.assert_eq(err_text("a: | x\n  y\n"), "1:3 " ++ msg, "text after the bar")
+      Test.assert_eq(err_text("- >= 3\n"), "1:2 " ++ msg, "a scalar cannot start with >")
+      Test.assert_eq(str_at("k: |2-\t# c\n  a\n", "k"), "a", "a tab before # is white space too")
+    end
+
     test "to_string output reads back" do
       let v = YMap([("a", YStr("one\ntwo\n")), ("b", YSeq([YStr("x\n\ny")]))])
       Test.assert_eq(parse_ok(Yaml.to_string(v)), v, "round trip")
@@ -660,6 +688,88 @@ mod TestYaml do
   end
 
   -- ── Sigil ────────────────────────────────────────────────────────────────
+
+  describe "Line folding in quoted scalars" do
+
+    test "a line break and the white space around it become one space" do
+      Test.assert_eq(str_at("a: \"one\n  two\"\n", "a"), "one two", "double-quoted")
+      Test.assert_eq(str_at("a: 'one\n  two'\n", "a"), "one two", "single-quoted")
+      Test.assert_eq(str_at("a: \"one \t\r\n\t two\"\r\n", "a"), "one two", "CRLF, blanks on both sides")
+      Test.assert_eq(str_at("a: \"one\n  two\n  three\"\nb: 1\n", "a"), "one two three", "three lines")
+      Test.assert_eq(str_at("a: \"\n  one\n  \"\n", "a"), " one ", "next to the quotes")
+      Test.assert_eq(parse_ok("- 'it''s\n  on'\n- \"x\ny\"\n"), YSeq([YStr("it's on"), YStr("x y")]), "in a sequence")
+    end
+
+    test "each empty line between two lines is a newline" do
+      Test.assert_eq(str_at("a: \"one\n\n  two\"\n", "a"), "one\ntwo", "one")
+      Test.assert_eq(str_at("a: 'one\n  \n\n  two'\n", "a"), "one\n\ntwo", "two, one with spaces")
+      Test.assert_eq(str_at("a: \"one\r\n\r\n  two\"\n", "a"), "one\ntwo", "CRLF")
+    end
+
+    test "escapes at a line break" do
+      Test.assert_eq(str_at("a: \"one \\\n  two\"\n", "a"), "one two", "an escaped break joins, and keeps the space before it")
+      Test.assert_eq(str_at("a: \"one\\\r\n  two\"\n", "a"), "onetwo", "an escaped CRLF")
+      Test.assert_eq(str_at("a: \"one\\\n\n  two\"\n", "a"), "one\ntwo", "an escaped break, then an empty line")
+      Test.assert_eq(str_at("a: \"one\\n\n  two\"\n", "a"), "one\n two", "an escaped newline is text")
+      Test.assert_eq(str_at("a: \"one\\t\n  two\"\n", "a"), "one\t two", "an escaped tab is text, so it stays")
+    end
+
+    test "a document marker inside a quoted scalar is an error" do
+      Test.assert_eq(err_text("a: \"x\n--- y\"\n"), "2:0 document marker in a quoted scalar", "double-quoted")
+      Test.assert_eq(err_text("a: 'x\n...\n'\n"), "2:0 document marker in a quoted scalar", "single-quoted")
+      Test.assert_eq(str_at("a: \"x\n ---\n---y\"\n", "a"), "x --- ---y", "not a marker when indented or followed by text")
+    end
+
+  end
+
+  describe "Flow collections over several lines" do
+
+    test "comments run to the end of the line" do
+      Test.assert_eq(parse_ok("a: [1, # c\n  2]\n"), YMap([("a", YSeq([YInt(1), YInt(2)]))]), "after a comma")
+      Test.assert_eq(parse_ok("a: [ # c, d]\n  1 # e\n  , 2 # f\n  # g\n  ]\n"), YMap([("a", YSeq([YInt(1), YInt(2)]))]), "everywhere else")
+      Test.assert_eq(parse_ok("{ # c\n  a: # d\n    1, # e\n  b # f\n  : 2 # g\n}\n"),
+        YMap([("a", YInt(1)), ("b", YInt(2))]), "in a mapping")
+      Test.assert_eq(parse_ok("[\"x\", # c\n 'y' # d\n]\n"), YSeq([YStr("x"), YStr("y")]), "after quoted items")
+      Test.assert_eq(parse_ok("[a#b, c]\n"), YSeq([YStr("a#b"), YStr("c")]), "no space before #: text")
+      Test.assert_eq(err_text("[1 # c\n 2]\n"), "2:1 expected ',' or ']', got '2'", "a comment ends a plain item")
+      Test.assert_eq(err_text("[1, # c]\n"), "2:0 unterminated flow sequence", "a bracket in a comment")
+    end
+
+    test "line breaks" do
+      Test.assert_eq(parse_ok("a: [\"x\"\n  ]\nb: 1\n"), YMap([("a", YSeq([YStr("x")])), ("b", YInt(1))]), "before the bracket")
+      Test.assert_eq(parse_ok("[[1]\n, [2]\r\n]\n"), YSeq([YSeq([YInt(1)]), YSeq([YInt(2)])]), "between nested sequences")
+      Test.assert_eq(parse_ok("{a:\n  \"x\",\n b:\n  [1]}\n"), YMap([("a", YStr("x")), ("b", YSeq([YInt(1)]))]), "after a colon")
+      Test.assert_eq(parse_ok("[one\n  two \n\n three, x]\n"), YSeq([YStr("one two\nthree"), YStr("x")]), "a plain item is folded")
+    end
+
+    test "a flow collection as a block sequence item" do
+      Test.assert_eq(parse_ok("- {a: 1, b: x}\n- [c]\n"),
+        YSeq([YMap([("a", YInt(1)), ("b", YStr("x"))]), YSeq([YStr("c")])]), "same line")
+      Test.assert_eq(parse_ok("{a: 1}\n"), YMap([("a", YInt(1))]), "top level")
+    end
+
+  end
+
+  describe "Comments and keys on a line" do
+
+    test "# starts a comment only after white space" do
+      Test.assert_eq(parse_ok("a: b#c\n"), YMap([("a", YStr("b#c"))]), "in a plain value")
+      Test.assert_eq(str_at("u: http://h/p#top # home\n", "u"), "http://h/p#top", "a URL fragment, then a comment")
+      Test.assert_eq(parse_ok("a#b: 1\n"), YMap([("a#b", YInt(1))]), "in a key")
+      Test.assert_eq(parse_ok("- x # note: y\n- 2\n"), YSeq([YStr("x"), YInt(2)]), "a colon in a comment is not a key")
+    end
+
+    test "the key ends at the first colon before white space" do
+      Test.assert_eq(parse_ok("a:b: 1\n"), YMap([("a:b", YInt(1))]), "a colon inside the first key")
+      Test.assert_eq(parse_ok("- a:b: 1\n"), YSeq([YMap([("a:b", YInt(1))])]), "in a sequence")
+    end
+
+    test "a line without a colon in a mapping is an error" do
+      Test.assert_eq(err_text("a: 1\nfoo\nb: 2\n"), "2:3 expected ':' after key", "not the next line's text as its value")
+      Test.assert_eq(err_text("a: 1\nfoo # b: 2\n"), "2:4 expected ':' after key", "before a comment")
+    end
+
+  end
 
   describe "Sigil" do
 

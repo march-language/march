@@ -342,6 +342,11 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
   let js_suffix = if for_js then "_js" else "" in
+  (* The E2 audit switch (MARCH_TC_DEP_ORDER) checks the stdlib's modules in
+     another order: its env is kept apart from the default one. *)
+  let js_suffix = match March_typecheck.Typecheck_reorder.dep_order_mode () with
+    | 0 -> js_suffix
+    | n -> Printf.sprintf "%s_deporder%d" js_suffix n in
   (* Keyed on the compiler build too — this is a Marshal of the typecheck env
      record, so a field added to it while stdlib source is unchanged would
      otherwise be read back at the wrong shape.  See the note on the AST
@@ -403,6 +408,12 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         let (cached_counter : int) = next () in
         let (cached_record_names : (string * string option) list) =
           next () in
+        (* The stdlib's own type identities and what the type names in its
+           files resolved to (Typecheck_nominal): a warm run never walks the
+           stdlib, so it gets them from here, exactly as the cold run's check
+           of the stdlib left them. *)
+        let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
+        March_typecheck.Typecheck.stdlib_seed := cached_seed;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -435,7 +446,15 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
     let errors = March_errors.Errors.create () in
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
-    (* Encode the four pieces ONCE, up front.  The cold path hands the typechecker
+    (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
+       prints its errors (test_compiler's "the stdlib has no type errors"). *)
+    (if Sys.getenv_opt "MARCH_DEBUG_STDLIB_ERRORS" = Some "1" then
+       List.iter (fun (d : March_errors.Errors.diagnostic) ->
+           if d.severity = March_errors.Errors.Error then
+             Printf.eprintf "STDLIBERR %s:%d: %s\n" d.span.March_ast.Ast.file
+               d.span.March_ast.Ast.start_line d.message)
+         (March_errors.Errors.sorted errors));
+    (* Encode the five pieces ONCE, up front.  The cold path hands the typechecker
        the DECODED copy of these exact bytes, never [final_env] itself: a live
        env and its type_map share mutable tvar cells, so the user module's
        pass 2 could link a stdlib fn's generic [Pid('a)] annotation to one
@@ -452,7 +471,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       [ Marshal.to_string (March_repl.Repl.marshalable_tc_env final_env) [];
         Marshal.to_string tm_list [];
         Marshal.to_string !March_typecheck.Typecheck._counter [];
-        Marshal.to_string record_names_list [] ] in
+        Marshal.to_string record_names_list [];
+        Marshal.to_string !March_typecheck.Typecheck.stdlib_seed [] ] in
     (try
       mkdir_p cache_dir;
       let tmp = Printf.sprintf "%s.%d.tmp" cache_path (Unix.getpid ()) in
@@ -2745,11 +2765,51 @@ let host_is_arm64 =
     with _ -> false) in
   fun () -> Lazy.force v
 
-(** The clang -O level actually used: [!opt_level] when explicitly set in
-    range, 2 otherwise.  Shared by [build_cas_key] and the clang invocation so
-    the cached-under level and the compiled-at level cannot drift apart. *)
+(** The clang -O level the program's IR is compiled at: [!opt_level] when
+    explicitly set in range; otherwise 2 under [--release] and 0 without it.
+    A plain [--compile] is a dev build: on a 200-line program clang -O0 takes
+    0.56 s where -O2 takes 2.3 s, and forge's own dev builds were already -O0.
+    Shared by [build_cas_key] and the clang invocation so the cached-under
+    level and the compiled-at level cannot drift apart. *)
+let explicit_opt () = !opt_level >= 0 && !opt_level <= 3
+
 let effective_opt () =
-  if !opt_level >= 0 && !opt_level <= 3 then !opt_level else 2
+  if explicit_opt () then !opt_level else if !release then 2 else 0
+
+(** The -O level of the cached runtime objects (GC, scheduler, allocator,
+    HTTP, ...).  They are compiled once and reused across builds, so a dev
+    build gains nothing from an -O0 runtime and its programs would run with an
+    unoptimised allocator.  An explicit [--opt N] still applies to the runtime
+    too, as it always has (an -O0 runtime is what you want under a debugger). *)
+let runtime_opt () =
+  if explicit_opt () then !opt_level else max 2 (effective_opt ())
+
+(** The CAS key's opt component.  "O<n>" when program and runtime share a
+    level, which is every explicit [--opt] build and every [--release] build,
+    so those keys are unchanged; a default dev build is "O0-rtO2", distinct
+    from an explicit [--opt 0] (whose runtime is -O0 too). *)
+let opt_cas_tag () =
+  let p = effective_opt () and r = runtime_opt () in
+  if p = r then Printf.sprintf "O%d" p else Printf.sprintf "O%d-rtO%d" p r
+
+(** Should the TIR passes number their fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
+    [-O2]: the builds whose objects are worth caching per unit, where an edit
+    to one function must not rename another's temporaries.  No for a release
+    build ([-O2] and up), whose IR must stay the bytes it was before the
+    switch existed; and no for the builds that never take the per-unit path
+    (hot reload, [--compile-so], the JS target), which keep the numbering
+    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
+    forces it either way, for A/B comparison of the two numberings; the
+    setting is part of the CAS key ([fnlocal]). *)
+let fn_local_counters_requested () =
+  match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
+  | Some "1" -> true
+  | Some "0" -> false
+  | _ ->
+    effective_opt () < 2
+    && !hot_reload_prefix = None && not !compile_so
+    && parse_target !target_str <> March_tir.Llvm_emit.Js
 
 (** Stable string name for a target, used as the CAS key's [~target] component.
 
@@ -2912,7 +2972,7 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
        | None -> [])
   in
   let cas_flags =
-    (if !opt_enabled then Printf.sprintf "O%d" (effective_opt ()) else "no-opt")
+    (if !opt_enabled then opt_cas_tag () else "no-opt-" ^ opt_cas_tag ())
     :: Printf.sprintf "pmt%d" !pmap_threshold
     :: (hr_cas_tag () @ ffi_cas_tag () @ codegen_cas_tags ()
         @ sanitize_cc_tag target
@@ -2927,6 +2987,10 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
         (* --cap-sandbox changes the emitted binary (a -D define), so a
            non-sandboxed cached artifact must never satisfy it. *)
         @ (if !cap_sandbox then ["capsandbox"] else [])
+        (* Per-function fresh-name numbering changes the emitted names.  It
+           follows the -O level unless MARCH_FN_LOCAL_COUNTERS forces it, so
+           the level alone does not identify it. *)
+        @ (if !March_tir.Tir_names.fn_local_counters then ["fnlocal"] else [])
         (* --static links different archives and checks the result. *)
         @ (if !static_build then ["static"] else [])
         @ (if !cap_strict then ["capstrict"] else [])
@@ -4064,6 +4128,10 @@ let source_cache_bypass () : string option =
        a run would answer the next normal check of the same source with
        "clean", so the run neither reads nor writes the source-level cache. *)
     "MARCH_CAPTURE_ESCAPE";
+    (* The E2 audit switch and its trace (lib/typecheck/typecheck_reorder.ml):
+       a result stored under one checking order must not answer a check
+       under the other, and a cache hit writes no trace. *)
+    "MARCH_TC_DEP_ORDER"; "MARCH_TC_ORDER_TRACE";
   ] in
   match List.find_opt snd flags with
   | Some (name, _) -> Some name
@@ -7388,7 +7456,7 @@ let compile filename =
                      including it also invalidates objects built without it. *)
                   Printf.sprintf
                     "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
-                    opt_flag dbg_flag san_flag arch_cflags section_cflags
+                    (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
                     openssl_flags2 compress_flags2 blake3_flags2 cap_sandbox_define in
                 match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags ~sources:srcs with
                 | Ok objs ->
@@ -9037,7 +9105,8 @@ let () =
      \      what MARCH_PIN_MAIN=1 does at run time, so a double-clickable app\n\
      \      does not depend on the environment");
     ("--pmap-threshold", Arg.Set_int pmap_threshold, "<N>  List.pmap/pfilter/preduce fall back to sequential below N elements (default 1024)");
-    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3)");
+    ("--opt",        Arg.Set_int opt_level, "<N>  Optimization level passed to clang (0-3); default 0, or 2 with --release");
+    ("--release",    Arg.Set release,       " Optimised build: clang -O2 (a plain --compile is a fast-compiling -O0 dev build; --opt N overrides both)");
     ("--debug",     Arg.Set debug_mode,     " Enable time-travel debugger (simple mode)");
     ("--debug-tui", Arg.Set debug_tui_mode, " Enable time-travel debugger (TUI mode)");
     ("--fmt",       Arg.Set do_fmt,         " Format source file in-place before compiling");
@@ -9096,6 +9165,8 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (* Once, before any pass runs: a module is never numbered half each way. *)
+  March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

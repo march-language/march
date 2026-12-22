@@ -8,7 +8,7 @@ mod JsDomAvailable do
     ()
   end
 
-  fn event_smoke(ev: Event) : Unit do
+  fn event_smoke(ev: Js.Dom.Event) : Unit do
     let _ = Js.Dom.event_x(ev)
     let _ = Js.Dom.event_y(ev)
     ()

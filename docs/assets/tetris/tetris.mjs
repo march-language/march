@@ -597,49 +597,11 @@ function __eq_HttpTransport$TransportError(a, b) {
   return true;
 }
 
-function __eq_HttpClient$TransportError(a, b) {
-  if (a.$ !== b.$) return false;
-  switch (a.$) {
-    case "ConnectionRefused": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "ConnTimeout": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "SendError": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "RecvError": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "ConnParseError": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "Closed": {
-      return true;
-    }
-    case "SchemeNotSupported": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-    case "Refused": {
-      if (a._0 !== b._0) return false;
-      return true;
-    }
-  }
-  return true;
-}
-
 function __eq_HttpClient$HttpError(a, b) {
   if (a.$ !== b.$) return false;
   switch (a.$) {
     case "HttpTransportError": {
-      if (!__eq_TransportError(a._0, b._0)) return false;
+      if (!__eq_HttpTransport$TransportError(a._0, b._0)) return false;
       return true;
     }
     case "StepError": {
@@ -851,17 +813,6 @@ function __eq_File$FileStat(a, b) {
       if (!__eq_FileKind(a._1, b._1)) return false;
       if (a._2 !== b._2) return false;
       if (a._3 !== b._3) return false;
-      return true;
-    }
-  }
-  return true;
-}
-
-function __eq_File$Seq(a, b) {
-  if (a.$ !== b.$) return false;
-  switch (a.$) {
-    case "Seq": {
-      if (a._0 !== b._0) return false;
       return true;
     }
   }

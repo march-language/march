@@ -167,6 +167,31 @@ jobs:
           dune shutdown 2>/dev/null || true
           dune build --root . @test/stdlib-march-properties
 
+  # Fuzz the HTTP/2 frame parser, HPACK decoder and connection engine
+  # (test/fuzz_h2.c) with libFuzzer, ASAN and UBSan for ten minutes.  Plain C:
+  # no toolchain needed.  A red run is a real bug (the crashing input is the
+  # artifact); it does not gate `publish`.
+  fuzz-h2:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Fuzz
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz-h2
+        run: scripts/fuzz-h2.sh 600
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-h2-crash
+          path: ${{ runner.temp }}/fuzz-h2
+
   # Smoke-test the stdlib doc generator against the current compiler. The
   # external march_doc tool (auto-cloned by the script) is compiled by THIS
   # repo's compiler, so a language-rule change here can break it silently:
