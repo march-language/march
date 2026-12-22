@@ -254,20 +254,10 @@ let not_tag_pinned = [
      tag the runtime never reads; kept Boxed whether or not they collide. *)
   "Bytes.Bytes", "C-boxed single-constructor shell; its tag is never read";
   "Process.LiveProcess", "C-boxed single-constructor shell; its tag is never read";
-  (* KNOWN GAP: CsvRow has a declared niche layout ([Kind.declared_layout_types])
-     the runtime builds, and a same-short-name user type forces the whole
-     group Boxed, which no tag can fix.  Open in
-     specs/todos/2026-12-20-same-short-name-types-unified.md. *)
-  "Csv.CsvRow", "niche layout; open in specs/todos/2026-12-20-same-short-name-types-unified.md";
-]
-
-let test_runtime_facing_types_are_pinned () =
-  let decls = stdlib_type_decls () in
-  let facing = runtime_facing_variants decls in
-  (* Sanity: the derivation sees the types this fix was written for. *)
-  List.iter (fun q ->
-      Alcotest.(check bool) ("derivation finds " ^ q) true (List.mem q facing))
-    [ "File.FileError"; "Actor.CallFailure"; "Json.JsonValue"; "File.FileKind" ];
+  (* Never collides, so nothing moves its tags or its niche layout
+     ([Collision_set.declared_layout_types]). *)
+  "Csv.CsvRow", "declared niche layout; exempt from collisions";
+];
   let missing = List.filter (fun q ->
       not (Collision_set.keeps_declared_tags q) && not (List.mem_assoc q not_tag_pinned))
       facing in

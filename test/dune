@@ -19680,3 +19680,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest)
  (action (diff native/impl_calls_nested_module_fn.expected js_impl_calls_nested_module_fn.out)))
+
+;; ── Regression: Csv readers beside user types named CsvRow ──
+; The runtime builds `Csv.CsvRow` as a niche; a user `CsvRow` forced it Boxed
+; and compiled readers crashed.  (No JS rule: the csv builtins are native only.)
+; specs/progress/2026-12-21-user-csvrow-breaks-csv-layout.md
+(rule
+ (targets native_user_csvrow_beside_csv native_user_csvrow_beside_csv.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/user_csvrow_beside_csv.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_user_csvrow_beside_csv
+        native/user_csvrow_beside_csv.march)
+   (with-stdout-to native_user_csvrow_beside_csv.out
+    (system "./native_user_csvrow_beside_csv")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_csvrow_beside_csv.expected native_user_csvrow_beside_csv.out)))

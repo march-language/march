@@ -1367,6 +1367,32 @@ let test_jit_file_later_import_wins () =
     Alcotest.(check string) "later_import_wins --jit output equals its golden" want out
   end
 
+(* The first --jit run after a rebuild, with no cached prelude.  Compiling the
+   prelude checks the stdlib between the program's check and its lowering,
+   which reset the identities of the program's own types: a user `Option` was
+   lowered as the builtin.  Fails on any type with a qualified identity. *)
+let test_jit_file_cold_user_type () =
+  if not (clang_available ()) then ()
+  else begin
+    let home = Filename.temp_file "march_jit_cold" "" in
+    Sys.remove home; Unix.mkdir home 0o755;
+    let src = {|mod ColdJit do
+  needs IO.Console
+  type Option = Some(Int) | None | Third(String)
+  derive Show, Eq for Option
+  fn main() do
+    println(to_string(Some(4)) ++ " " ++ to_string(Some(1) == Some(1)) ++ " " ++ to_string(Third("a") == None))
+  end
+end
+|} in
+    Fun.protect ~finally:(fun () ->
+        ignore (Sys.command ("rm -rf " ^ Filename.quote home)))
+      (fun () ->
+         check_jit_file ~label:"cold --jit, user type Option"
+           (run_jit_file ~home ~env_prefix:"MARCH_JIT_BACKEND=clang" src)
+           ["Some(4) true false"])
+  end
+
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
    the program's fragment without its `extern` declarations, so the first
    call was an internal compiler error (Unknown_callee "`id_raw` (called
@@ -2811,6 +2837,8 @@ let () =
         (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
       Alcotest.test_case "the later of two imports wins under --jit" `Slow
         test_jit_file_later_import_wins;
+      Alcotest.test_case "a user type keeps its identity on a cold cache under --jit" `Slow
+        test_jit_file_cold_user_type;
       Alcotest.test_case "`==` calls hand-written Eq impls, also in containers (ORC JIT)" `Slow
         test_jit_file_user_eq_dispatch;
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
