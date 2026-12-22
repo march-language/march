@@ -127,7 +127,6 @@ fn main() : () =
   let $t1 : Result((), CapError) = probe() in
 case $t1 of
   Ok($f5) -> dec_rc $t1;
-dec_rc $f5;
 let $t4 : Int = let $t2 : Int = ping(10) in
 let $t3 : Int = drain(10) in
 +($t2, $t3) in

@@ -64,3 +64,12 @@ of reading garbage, as before. Read from the emitted IR; no WASM program was run
 its first line without the fix. `rc: a unit lambda parameter is not released` in
 `test/test_codegen.ml`: no RC operation on a unit value after Perceus, every direct call
 saturated, an indirect `f()` passes unit.
+
+## Effect on emitted IR
+
+640 of 646 corpus programs change. All of them contain the generic `println`, which matches on
+`Result((), CapError)` and released the `()` out of `Ok` on every call; that release is gone, and
+with it the unit part of drop helpers (`__drop$Option_T0_` disappears in favour of a plain
+decrement). 104 programs also pass the unit word at an indirect zero-argument call. No new
+retain appears. One program (`bench_native_array_chains`) inlines more, since bodies shrank.
+`bench/list_ops` and `bench/par_fib` at `--opt 2` run in the same time as before.
