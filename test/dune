@@ -19167,6 +19167,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/call_died_killed.expected native_call_died_killed.out)))
 
+; ── A call whose holder dies returns Err("actor died") at once (call_died_many_callers)
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_call_died_many_callers native_call_died_many_callers.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_many_callers.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_many_callers
+        native/call_died_many_callers.march)
+   (with-stdout-to native_call_died_many_callers.out
+        (system "./native_call_died_many_callers")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_many_callers.expected native_call_died_many_callers.out)))
+
 ; ── A call whose holder dies returns Err("actor died") at once (call_died_queued)
 ; Compiled only: the interpreter cannot park a caller while a task acts on
 ; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).

@@ -1382,29 +1382,35 @@ static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
  * g_stack_free_mu so any thread can put and any thread can take: the stack
  * keeps its pages and protections (stack_base is its committed low end) and
  * the context is rebuilt by makecontext at the next spawn, exactly as for a
- * host-cached one.  Bounded like the host cache: at most STACK_WARM_MAX
- * stacks of at most HOST_CACHE_COMMIT_MAX committed bytes each (2 MiB
- * resident at most); anything else is retired as before.  The argument that
+ * host-cached one.  Bounded by memory: at most STACK_WARM_BYTES committed in
+ * all, in at most STACK_WARM_MAX stacks of at most HOST_CACHE_COMMIT_MAX
+ * each; anything else is retired as before.  Handlers that wait do so by the
+ * hundred (one HTTP/2 connection can have 100 requests parked), and they
+ * finish by the hundred too, so a list of a few dozen overflows on every
+ * round and most stacks still paid for the round trip through the kernel.  The argument that
  * nothing touches a dead proc's stack (stack_reuse, above) is the same. */
-#define STACK_WARM_MAX 32
+#define STACK_WARM_MAX   1024
+#define STACK_WARM_BYTES (8 * 1024 * 1024)
 static struct {
     void       *mmap_base;
     char       *stack_base;
     march_ctx  *ctx;
 } g_stack_warm[STACK_WARM_MAX];
-static int g_stack_warm_n = 0;          /* under g_stack_free_mu */
+static int    g_stack_warm_n = 0;       /* under g_stack_free_mu */
+static size_t g_stack_warm_bytes = 0;   /* committed in them all; likewise */
 
 static int stack_warm_put(void *mmap_base, char *stack_base, size_t alloc,
                           march_ctx *ctx) {
-    char *top = (char *)mmap_base + alloc;
-    if (top - stack_base > HOST_CACHE_COMMIT_MAX) return 0;
+    size_t bytes = (size_t)((char *)mmap_base + alloc - stack_base);
+    if (bytes > HOST_CACHE_COMMIT_MAX) return 0;
     int ok = 0;
     pthread_mutex_lock(&g_stack_free_mu);
-    if (g_stack_warm_n < STACK_WARM_MAX) {
+    if (g_stack_warm_n < STACK_WARM_MAX && g_stack_warm_bytes + bytes <= STACK_WARM_BYTES) {
         g_stack_warm[g_stack_warm_n].mmap_base  = mmap_base;
         g_stack_warm[g_stack_warm_n].stack_base = stack_base;
         g_stack_warm[g_stack_warm_n].ctx        = ctx;
         g_stack_warm_n++;
+        g_stack_warm_bytes += bytes;
         ok = 1;
     }
     pthread_mutex_unlock(&g_stack_free_mu);
@@ -1419,6 +1425,8 @@ static int stack_warm_take(void **mmap_base, char **stack_base, march_ctx **ctx)
         *mmap_base  = g_stack_warm[g_stack_warm_n].mmap_base;
         *stack_base = g_stack_warm[g_stack_warm_n].stack_base;
         *ctx        = g_stack_warm[g_stack_warm_n].ctx;
+        g_stack_warm_bytes -= (size_t)((char *)*mmap_base + MARCH_STACK_MAX
+                                       + sched_page_size() - *stack_base);
         ok = 1;
     }
     pthread_mutex_unlock(&g_stack_free_mu);
