@@ -1085,7 +1085,8 @@ let emit_case ~emit_expr ~emit_atom ctx scrut_atom branches default_opt =
                      Http.method matched but never written as a value literal)
                      must still render as `:get` if later shown. *)
                   Hashtbl.replace ctx.Llvm_ctx.atom_names h name;
-                  if payload_name <> None then Int64.logxor h 1L else h
+                  if payload_name <> None then Int64.logxor h 1L
+                  else Llvm_ctx.atom_word ~wasm32:ctx.Llvm_ctx.wasm32 h
                 end else
                   match Int64.of_string_opt br.Tir.br_tag with
                   | Some n -> n

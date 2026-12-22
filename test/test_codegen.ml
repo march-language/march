@@ -2036,6 +2036,39 @@ let test_llvm_linear_send_lowers_to_march_send () =
       Alcotest.(check bool) (sym ^ " is not declared") false (ir_contains ir sym))
     [ "@march_msg_copy"; "@march_msg_move"; "@march_process_alloc" ]
 
+(* The compiled [vault_ns_get] arm.  No source program reaches it: the builtin
+   is stdlib-only and [Vault.ns_get] goes through [vault_acquire_typed] and
+   [vault_get].  It shares [emit_vault_read] with [vault_get], pinned here on
+   hand-built TIR: an answer the call site decodes as a boxed Option asks the
+   runtime for presence (a stored null is not an absent key), a niche one takes
+   the reader's word unchanged.  The runtime half is checked in
+   test/test_vault_concurrency.c
+   (specs/progress/2026-12-19-vault-ns-get-builtin-untested.md). *)
+let test_llvm_vault_ns_get_reader () =
+  let open March_tir.Tir in
+  let option_def =
+    TDVariant ("Option", [ ("None", []); ("Some", [ TVar "a" ]) ]) in
+  let ir_for elt =
+    let ret = TCon ("Option", [ elt ]) in
+    let ns = mk_var "ns" TString and k = mk_var "k" TString in
+    let get = mk_var "vault_ns_get" (TFn ([ TString; TString ], ret)) in
+    let fd = { fn_name = "read_ns"; fn_params = [ ns; k ]; fn_ret_ty = ret;
+               fn_body = EApp (get, [ AVar ns; AVar k ]); fn_kind = FnNormal } in
+    March_tir.Llvm_emit.emit_module
+      { (mk_module [ fd ]) with tm_types = [ option_def ] } in
+  let plain = "call ptr @march_vault_ns_get(" in
+  let found = "call ptr @march_vault_ns_get_found(" in
+  let boxed = ir_for (TCon ("Option", [ TInt ])) in
+  Alcotest.(check bool) "Option(Option(Int)) asks for presence" true
+    (ir_contains boxed found);
+  Alcotest.(check bool) "and does not call the plain reader" false
+    (ir_contains boxed plain);
+  let niche = ir_for TString in
+  Alcotest.(check bool) "Option(String) takes the reader's word" true
+    (ir_contains niche plain);
+  Alcotest.(check bool) "and does not ask for presence" false
+    (ir_contains niche found)
+
 let test_llvm_no_call_to_double_underscore () =
   let src = {|mod Test do
     fn and_op(a : Bool, b : Bool) : Bool do a && b end
@@ -24143,6 +24176,8 @@ let codegen_suites =
           test_llvm_no_call_to_double_underscore;
         Alcotest.test_case "linear send lowers to @march_send" `Quick
           test_llvm_linear_send_lowers_to_march_send;
+        Alcotest.test_case "vault_ns_get reader" `Quick
+          test_llvm_vault_ns_get_reader;
         Alcotest.test_case "closure call ending inside a mixed TFn chain link" `Quick
           test_llvm_callptr_mixed_chain_partial_return;
       ]);

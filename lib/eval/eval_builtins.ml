@@ -464,6 +464,20 @@ let hash_mask48 = 0xFFFFFFFFFFFFL
 let hash_mix (acc : int64) (h : int64) : int64 =
   Int64.(add (mul (logand acc hash_mask48) 31L) (logand h hash_mask48))
 
+(* A payload atom's rendering without the '-' of a float zero ("-0." with no
+   digit after it): 0.0 == -0.0, so `:x(0.0)` and `:x(-0.0)` are equal atoms
+   and must hash alike.  march_hash_atom (runtime/march_extras.c) skips the
+   same bytes; JS renders both zeros as "0". *)
+let drop_zero_signs (s : string) : string =
+  let n = String.length s in
+  let at i c = i < n && s.[i] = c in
+  let digit i = i < n && s.[i] >= '0' && s.[i] <= '9' in
+  let b = Buffer.create n in
+  String.iteri (fun i c ->
+      if not (c = '-' && at (i + 1) '0' && at (i + 2) '.' && not (digit (i + 3)))
+      then Buffer.add_char b c) s;
+  Buffer.contents b
+
 let rec hash_value (v : value) : int64 =
   match v with
   | VInt n    -> march_hash_int64 (Int64.of_int n)
@@ -488,7 +502,7 @@ let rec hash_value (v : value) : int64 =
      hash of its rendering, `foo(1)`, as march_hash_atom hashes a payload cell
      (runtime/march_extras.c) and march_hash_atom in march_runtime.mjs. *)
   | VCon (tag, _ :: _) when tag <> "" && tag.[0] >= 'a' && tag.[0] <= 'z' ->
-    march_hash_string64 (value_to_string v)
+    march_hash_string64 (drop_zero_signs (value_to_string v))
   | VTuple (x :: (_ :: _ as rest)) ->
     List.fold_left (fun acc y -> hash_mix acc (hash_value y)) (hash_value x) rest
   | _ ->

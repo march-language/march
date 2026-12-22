@@ -95,9 +95,10 @@ let atom_cell_tag = -11
 
 (** A payload field's static kind, as recorded in a payload-atom cell's
     metadata slot for the runtime's show/== (MARCH_ATOM_FIELD_* in
-    march_runtime.h): the payload itself is stored uniform, where an Int and a
-    Bool look like the same tagged immediate, and an Atom (a ptr, stored raw)
-    like an Int whenever it is a nullary atom's odd hash. *)
+    march_runtime.h): the payload itself is stored uniform, where an Int, a
+    Bool and a Unit look like the same tagged immediate, and an Atom (a ptr,
+    stored raw) like an Int whenever it is a nullary atom's odd hash.  A String
+    names itself by its header natively, but not in the WASM runtime. *)
 let atom_payload_ty (a : Tir.atom) : Tir.ty =
   match a with
   | Tir.AVar v -> v.Tir.v_ty
@@ -113,6 +114,9 @@ let atom_cell_field_kind (a : Tir.atom) : int64 =
   | Tir.TInt -> 1L
   | Tir.TBool -> 2L
   | Tir.TCon ("Atom", []) -> 3L
+  (* 4 is [atom_field_desc]. *)
+  | Tir.TUnit | Tir.TTuple [] | Tir.TCon ("Unit", []) -> 5L
+  | Tir.TString -> 6L
   | _ -> 0L
 
 (** MARCH_ATOM_FIELD_DESC: the field is read by the token the cell's
@@ -162,8 +166,8 @@ let emit_atom_cell ~emit_atom ctx ~(stack : bool) (args : Tir.atom list)
         "LLVM emit: a payload atom carries %d values; at most 255 are supported" n);
     let desc = atom_cell_desc ctx payload in
     (* A described cell has one more slot, after the payload: its descriptor
-       row's table index.  The destructor and [march_atom_eq] stop at the
-       payload count, so they never read it. *)
+       row's table index, for the runtime's render and [march_atom_eq].  The
+       destructor stops at the payload count, so it never reads it. *)
     let slots = if desc = None then n + 2 else n + 3 in
     let ptr =
       if stack then begin

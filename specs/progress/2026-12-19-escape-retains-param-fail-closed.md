@@ -12,3 +12,9 @@ closed: `| Some a -> i >= Array.length a || a.(i)`.
 
 Done when that change lands and `scripts/oracle-base.sh ir` shows no IR change (or explains each
 change).
+
+## Fixed (2026-12-22)
+
+`retains_param` treats an index past the callee's parameters as retaining. Test:
+`test/test_eval.ml`, "argument past the callee's arity blocks promotion", on hand-built TIR
+(a reading callee called with one argument too many), since no source program reaches it.

@@ -154,6 +154,23 @@ git log is authoritative for exact commits.
   fails with "dates and times are not supported". Documents with thousands of tables parse much
   faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
 
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
+- **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
+  `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
+  interpreter.
+
+- **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
+  always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
+  payload atoms compared unequal. All now behave as natively, and `hash` of an Int, Float,
+  String or Atom gives the native value on WASM. (A List, tuple, record or constructor inside
+  a payload atom still compares by identity and prints by tag there.) A wasm32 program that
+  uses two atoms with the same 32-bit value is a compile error.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its
