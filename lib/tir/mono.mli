@@ -131,6 +131,7 @@ val refine_field_types : Tir.expr -> Tir.expr
 val monomorphize :
   ?iface_methods:(string, (string * string) list) Hashtbl.t ->
   ?pruned:(string, unit) Hashtbl.t ->
+  ?context_types:Tir.type_def list ->
   Tir.tir_module -> Tir.tir_module
 (** [pruned]: the names [Dce_pre_mono.prune] removed.  Resolving one of them
     is an internal error ([Failure]) naming the callee and the caller: it

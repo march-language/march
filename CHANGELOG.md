@@ -106,6 +106,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **REPL: `derive` and `satisfy` lines typed at the prompt work.** They were accepted and did
+  nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
+  the native REPL's compiled mode, impls on record types (written or derived) are now found too.
+
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
   the runtime hands it one of those values. The user type made the stdlib type renumber its

@@ -556,6 +556,12 @@ let link_loaded (desugared : March_ast.Ast.module_) (extra_decls : March_ast.Ast
                       March_desugar.Desugar.link_program ~context:extra_decls own },
    March_desugar.Desugar.link_program ~context:own extra_decls)
 
+(** [Desugar.desugar_prompt_decl] with lemmas blanked, as every declaration
+    the REPL runs is. *)
+let desugar_prompt_decl ~errors ~session d =
+  List.map March_desugar.Lemma_erase.blank_lemma_decl
+    (March_desugar.Desugar.desugar_prompt_decl ~errors ~session d)
+
 (** Non-TUI fallback REPL. *)
 (* Load the declarations of a loaded file (its own and the modules its
    import resolution pulled in, library modules from MARCH_LIB_PATH among
@@ -779,6 +785,9 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
   let loaded_file : string option ref = ref None in
   (* Modules accepted this session, for [repl_check_caps]. *)
   let accepted_mods : March_ast.Ast.decl list ref = ref [] in
+  (* Declarations typed at the prompt or preloaded, newest first, for a later
+     `derive` or `satisfy` line ([Desugar.desugar_prompt_decl]). *)
+  let session_decls : March_ast.Ast.decl list ref = ref [] in
   (* Actor declarations live only in the interpreter's scheduler. Once a
      DActor is seen we disable the JIT paths so spawn/send/run_until_idle
      always go through the interpreter — otherwise JIT-compiled calls hit
@@ -896,6 +905,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
         path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       Printf.printf "loaded %s\n%!" path;
       loaded_file := Some path
   in
@@ -1103,6 +1113,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                env    := e0;
                March_eval.Eval.install_global_tail !env;
                tc_env := tc0;
+               session_decls := [];
                Printf.printf "REPL state reset.\n%!"
              | ":help" ->
                if is_debug then
@@ -1241,7 +1252,11 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                         ~report:(fun rendered -> Printf.eprintf "%s\n%!" rendered) with
                | None | Some March_ast.Ast.ReplEOF -> ()
                | Some (March_ast.Ast.ReplDecl d) ->
-                 let d' = March_desugar.Lemma_erase.blank_lemma_decl (March_desugar.Desugar.desugar_decl d) in
+                 let expand_ctx = March_errors.Errors.create () in
+                 let expanded = desugar_prompt_decl ~errors:expand_ctx
+                     ~session:!session_decls d in
+                 List.iter print_diag (March_errors.Errors.sorted expand_ctx);
+                 expanded |> List.iter (fun d' ->
                  (* Auto-load user modules on `import Foo` / `import Foo.{bar}` etc.
                     Synthesise a dummy module containing just this declaration, run
                     resolve_imports (which finds Foo in the CWD), then process the
@@ -1308,6 +1323,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                  repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
                    ~src:(Buffer.contents buf) input_ctx d';
                  let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
+                 if tc_ok then session_decls := d :: !session_decls;
                  (if tc_ok then match d', jit_ctx with
                     | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
                     | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
@@ -1408,7 +1424,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                       Printf.eprintf "jit error: %s\n%!" msg
                     | exn ->
                       March_eval.Eval.clear_march_stack ();
-                      Printf.eprintf "error: %s\n%!" (Printexc.to_string exn))
+                      Printf.eprintf "error: %s\n%!" (Printexc.to_string exn)))
                | Some (March_ast.Ast.ReplExpr e) ->
                  (* Intercept h(name) before typecheck — h is a REPL-only doc lookup *)
                  let rec doc_key_of = function
@@ -1638,6 +1654,9 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
   let result_h = Result_vars.create () in
   let loaded_file  = ref (None : string option) in
   let accepted_mods : March_ast.Ast.decl list ref = ref [] in
+  (* Declarations typed at the prompt or preloaded, newest first, for a later
+     `derive` or `satisfy` line ([Desugar.desugar_prompt_decl]). *)
+  let session_decls : March_ast.Ast.decl list ref = ref [] in
   let tui          = Tui.create () in
   let inp          = ref Input.empty in
   let comp         = ref CompOff in
@@ -1808,6 +1827,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
             preload_group_stalled_fns ~mod_name
               ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
         path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      session_decls := List.rev_append desugared.March_ast.Ast.mod_decls !session_decls;
       add_line Notty.A.(fg green) (Printf.sprintf "loaded %s" path);
       loaded_file := Some path
   in
@@ -1861,6 +1881,17 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
     | Error e -> raise e
   in
 
+  let add_diag (diag : March_errors.Errors.diagnostic) =
+    let (label, attr) = match diag.severity with
+      | March_errors.Errors.Error   -> ("error",   Notty.A.(fg red))
+      | March_errors.Errors.Warning -> ("warning", Notty.A.(fg yellow))
+      | March_errors.Errors.Hint    -> ("hint",    Notty.A.(fg blue))
+    in
+    add_line attr (Printf.sprintf "%s: %s" label diag.message);
+    List.iter (fun note ->
+      add_line Notty.A.empty (Printf.sprintf "note: %s" note)) diag.notes
+  in
+
   let process_src src =
     (match parse_repl_input src
              ~report:(fun rendered ->
@@ -1868,7 +1899,11 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                  (String.split_on_char '\n' rendered)) with
     | None | Some March_ast.Ast.ReplEOF -> ()
     | Some (March_ast.Ast.ReplDecl d) ->
-      let d' = March_desugar.Lemma_erase.blank_lemma_decl (March_desugar.Desugar.desugar_decl d) in
+      let expand_ctx = March_errors.Errors.create () in
+      let expanded = desugar_prompt_decl ~errors:expand_ctx
+          ~session:!session_decls d in
+      List.iter add_diag (March_errors.Errors.sorted expand_ctx);
+      expanded |> List.iter (fun d' ->
       (* Auto-load user modules on `import Foo` typed directly in the REPL. *)
       (match d' with
        | March_ast.Ast.DUse _ | March_ast.Ast.DAlias _ ->
@@ -1932,22 +1967,14 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
         ~src input_ctx d';
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
+      if tc_ok then session_decls := d :: !session_decls;
       (if tc_ok then match d', jit_ctx with
          | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
          | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
          | _ -> ());
       report_no_alloc_unchecked input_ctx d';
       if not is_debug then
-        List.iter (fun (diag : March_errors.Errors.diagnostic) ->
-          let (label, attr) = match diag.severity with
-            | March_errors.Errors.Error   -> ("error",   Notty.A.(fg red))
-            | March_errors.Errors.Warning -> ("warning", Notty.A.(fg yellow))
-            | March_errors.Errors.Hint    -> ("hint",    Notty.A.(fg blue))
-          in
-          add_line attr (Printf.sprintf "%s: %s" label diag.message);
-          List.iter (fun note ->
-            add_line Notty.A.empty (Printf.sprintf "note: %s" note)) diag.notes
-        ) (March_errors.Errors.sorted input_ctx);
+        List.iter add_diag (March_errors.Errors.sorted input_ctx);
       if tc_ok || is_debug then
         (try
            (match jit_ctx with
@@ -2031,7 +2058,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
          | Failure msg ->
            add_line Notty.A.(fg red) (Printf.sprintf "jit error: %s" msg)
          | exn ->
-           add_line Notty.A.(fg red) (Printf.sprintf "error: %s" (Printexc.to_string exn)))
+           add_line Notty.A.(fg red) (Printf.sprintf "error: %s" (Printexc.to_string exn))))
     | Some (March_ast.Ast.ReplExpr e) ->
       (* Intercept h(name) before typecheck — h is a REPL-only doc lookup *)
       let rec doc_key_of = function
@@ -2431,6 +2458,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           let base_e' = March_eval.Eval.task_builtins @ March_eval.Eval.base_env in
           let (e', tc') = load_decls_into_env base_e' tc_pre' stdlib_decls in
           env := e'; tc_env := tc';
+          session_decls := [];
           hist_lines := []
         | ":help" ->
           if is_debug then

@@ -995,6 +995,52 @@ let test_repl_prompt_impl_jit () =
       "show(Mine(2))" ]
     [ "= \"MINE\"" ]
 
+(* A `derive` line typed at the prompt was accepted and did nothing: only
+   [Desugar.desugar_module] expanded it, and the prompt desugars one
+   declaration at a time.
+   specs/progress/2026-12-21-repl-toplevel-derive-ignored.md *)
+let derive_session =
+  [ "type B = B(Int, Int)";
+    "derive Eq, Ord, Show, Hash, Json for B";
+    "\"cmp \" ++ int_to_string(compare(B(2, 6), B(1, 5)))";
+    "\"show \" ++ show(B(1, 2))";
+    "if hash(B(1, 2)) == hash(B(1, 2)) do \"hash same\" else \"hash differs\" end";
+    "if B(1, 2) == B(1, 3) do \"eq wrong\" else \"eq right\" end";
+    "Json.to_string(to_json(B(1, 2)))";
+    (* A generic type. *)
+    "type Opt(a) = No | Yes(a)";
+    "derive Show for Opt";
+    "\"opt \" ++ show(Yes(3))";
+    (* A record is structural in the fragment that passes it: the JIT found no
+       impl of the type an earlier line declared. *)
+    "type Rec = { a : Int, b : Int }";
+    "derive Ord, Show for Rec";
+    "\"rec cmp \" ++ int_to_string(compare({ a: 1, b: 2 }, { a: 1, b: 3 }))";
+    "\"rec \" ++ show({ a: 1, b: 2 })";
+    (* `satisfy` had the same gap. *)
+    "interface Hi(a) do fn hi : a -> String end";
+    "fn hi(_b : B) : String do \"satisfied\" end";
+    "satisfy Hi for B";
+    "hi(B(1, 2))" ]
+
+let derive_session_want =
+  [ "= \"cmp 1\""; "= \"show B(1, 2)\""; "= \"hash same\""; "= \"eq right\"";
+    "\\\"tag\\\":\\\"B\\\""; "= \"opt Yes(3)\"";
+    "= \"rec cmp -1\""; "= \"rec Rec { a = 1, b = 2 }\""; "= \"satisfied\"" ]
+
+let test_repl_prompt_derive_jit () =
+  check_jit_session ~what:"derive at the prompt" derive_session derive_session_want
+
+let test_repl_prompt_derive_interp () =
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1"
+      (derive_session @ [ "derive Show for Nope" ]) in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the interpreter session, got:\n%s" needle out)
+    ("Unknown type `Nope` in `derive`" :: derive_session_want)
+
 (* An impl inside a `:load`ed module: the module was lowered with itself
    already in the lowering context, where its impl was registered without a
    body, so the module's own pass skipped it and `Hi$Mine.hi` was never
@@ -2692,6 +2738,9 @@ let () =
         Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
           test_repl_zero_arg_fn_jit;
         Alcotest.test_case "an impl typed at the prompt (JIT)" `Quick test_repl_prompt_impl_jit;
+        Alcotest.test_case "a derive typed at the prompt (JIT)" `Quick test_repl_prompt_derive_jit;
+        Alcotest.test_case "a derive typed at the prompt (interpreter)" `Quick
+          test_repl_prompt_derive_interp;
         Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
           test_repl_load_module_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
