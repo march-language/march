@@ -3204,15 +3204,28 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
       | A.TyRefine (b, binder, e) ->
         ty b;
         let bound = "_" :: (match binder with Some n -> [ n.A.txt ] | None -> []) @ params in
-        let rec walk (e : A.expr) =
-          (match e with
-           | A.EVar n when List.mem n.A.txt bound -> ()
-           | A.EVar n -> names := n.A.txt :: !names
-           | A.EField (_, n, _) -> names := n.A.txt :: !names
-           | _ -> ());
-          List.iter walk (RE.children e)
+        let rec walk bound (e : A.expr) =
+          match e with
+          | A.ELam (ps, body, _) ->
+            (* A callback parameter in a law shadows a same-named function
+               only inside the callback. *)
+            let params = List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps in
+            walk (params @ bound) body
+          | A.EMatch (scrutinee, branches, _) ->
+            walk bound scrutinee;
+            List.iter
+              (fun (br : A.branch) ->
+                let local = RT.pat_vars br.A.branch_pat @ bound in
+                Option.iter (walk local) br.A.branch_guard;
+                walk local br.A.branch_body)
+              branches
+          | A.EVar n -> if not (List.mem n.A.txt bound) then names := n.A.txt :: !names
+          | A.EField (receiver, n, _) ->
+            names := n.A.txt :: !names;
+            walk bound receiver
+          | _ -> List.iter (walk bound) (RE.children e)
         in
-        walk e
+        walk bound e
       | A.TyCon (_, args) | A.TyTuple args -> List.iter ty args
       | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> ty a; ty b
       | A.TyRecord fs -> List.iter (fun (_, t) -> ty t) fs

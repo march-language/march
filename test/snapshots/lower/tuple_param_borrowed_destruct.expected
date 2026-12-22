@@ -3,7 +3,7 @@ type Bytes.Bytes = Bytes(String)
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
--- fns (141) --
+-- fns (149) --
 ## Bytes.b64_alphabet
 fn Bytes.b64_alphabet() : '_ =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -491,19 +491,25 @@ fn List.chunks(xs : List('a), size : Int) : List(List('a)) =
 go in
 let $t4 : '_ = <=(size, 0) in
 case $t4 of
-  True() -> __panic_site("stdlib/list.march", 1071, 20, 63);
+  True() -> __panic_site("stdlib/list.march", 1076, 20, 63);
 panic("List.chunks: size must be positive")
   _ -> let $t5 : '_ = alloc Nil() in
 go(xs, $t5)
 
 ## List.concat
 fn List.concat(xss : List(List('a))) : List('a) =
-  let prepend_reversed : (List('a), List('a)) -> List('a) = letrec [prepend_reversed] in
-prepend_reversed in
-let go : (List(List('a)), List('a)) -> List('a) = letrec [go] in
-go in
-let $t11 : '_ = alloc Nil() in
-go(xss, $t11)
+  let $t1 : '_ = alloc Nil() in
+List.concat_onto(xss, $t1)
+
+## List.concat_onto
+fn List.concat_onto(xss : List(List('a)), acc : List('a)) : List('a) =
+  case xss of
+  Nil() -> List.reverse(acc)
+  Cons($f2, $f3) -> let rest : '_ = $f3 in
+let xs : '_ = $f2 in
+let $t1 : '_ = List.reverse_onto(xs, acc) in
+List.concat_onto(rest, $t1)
+  _ -> panic("non-exhaustive pattern match")
 
 ## List.dedup
 fn List.dedup(xs : List('a)) : List('a) =
@@ -564,10 +570,20 @@ fn List.empty() : List('a) =
 
 ## List.enumerate
 fn List.enumerate(xs : List('a)) : List((Int, 'a)) =
-  let go : (List('a), Int, List((Int, 'a))) -> List((Int, 'a)) = letrec [go] in
-go in
-let $t8 : '_ = alloc Nil() in
-go(xs, 0, $t8)
+  let $t1 : '_ = alloc Nil() in
+List.enumerate_onto(xs, 0, $t1)
+
+## List.enumerate_onto
+fn List.enumerate_onto(xs : List('a), start : Int, acc : List((Int, 'a))) : List((Int, 'a)) =
+  case xs of
+  Nil() -> List.reverse(acc)
+  Cons($f4, $f5) -> let rest : '_ = $f5 in
+let x : '_ = $f4 in
+let $t1 : '_ = +(start, 1) in
+let $t3 : '_ = let $t2 : ('_, '_) = (start, x) in
+alloc Cons($t2, acc) in
+List.enumerate_onto(rest, $t1, $t3)
+  _ -> panic("non-exhaustive pattern match")
 
 ## List.filter
 fn List.filter(xs : List('a), pred : ('a) -> Bool) : List('a) =
@@ -670,6 +686,20 @@ alloc Some(h)
   Nil() -> alloc None()
   _ -> panic("non-exhaustive pattern match")
 
+## List.insert_int
+fn List.insert_int(x : Int, xs : List(Int)) : List(Int) =
+  case xs of
+  Nil() -> let $t1 : '_ = alloc Nil() in
+alloc Cons(x, $t1)
+  Cons($f4, $f5) -> let t : '_ = $f5 in
+let h : '_ = $f4 in
+let $t2 : '_ = <=(x, h) in
+case $t2 of
+  True() -> alloc Cons(x, xs)
+  _ -> let $t3 : '_ = List.insert_int(x, t) in
+alloc Cons(h, $t3)
+  _ -> panic("non-exhaustive pattern match")
+
 ## List.intersperse
 fn List.intersperse(xs : List('a), sep : 'a) : List('a) =
   let go : (List('a), List('a)) -> List('a) = letrec [go] in
@@ -697,8 +727,7 @@ List.last(t)
 
 ## List.length
 fn List.length(xs : List('a)) : Int =
-  ();
-List.length_onto(xs, 0)
+  List.length_onto(xs, 0)
 
 ## List.length_onto
 fn List.length_onto(lst : List('a), acc : Int) : Int =
@@ -735,7 +764,7 @@ case $t1 of
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1253, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -763,7 +792,7 @@ case $t1 of
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1230, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -1006,6 +1035,16 @@ fn List.singleton(x : 'a) : List('a) =
   let $t1 : '_ = alloc Nil() in
 alloc Cons(x, $t1)
 
+## List.sort
+fn List.sort(xs : List(Int)) : List(Int) =
+  case xs of
+  Nil() -> alloc Nil()
+  Cons($f2, $f3) -> let t : '_ = $f3 in
+let h : '_ = $f2 in
+let $t1 : '_ = List.sort(t) in
+List.insert_int(h, $t1)
+  _ -> panic("non-exhaustive pattern match")
+
 ## List.sort_by
 fn List.sort_by(xs : List('a), cmp : ('a) -> ('a) -> Bool) : List('a) =
   let rev_onto : (List('a), List('a)) -> List('a) = letrec [rev_onto] in
@@ -1018,9 +1057,9 @@ let sort_loop : (List(List('a))) -> List('a) = letrec [sort_loop] in
 sort_loop in
 let to_singletons : (List('a), List(List('a))) -> List(List('a)) = letrec [to_singletons] in
 to_singletons in
-let $t51 : '_ = let $t50 : '_ = alloc Nil() in
-to_singletons(xs, $t50) in
-sort_loop($t51)
+let $t49 : '_ = let $t48 : '_ = alloc Nil() in
+to_singletons(xs, $t48) in
+sort_loop($t49)
 
 ## List.spawn_allowed
 fn List.spawn_allowed() : Bool =
@@ -1032,10 +1071,33 @@ case $t1 of
 
 ## List.split_at
 fn List.split_at(xs : List('a), n : Int) : (List('a), List('a)) =
-  let go : (List('a), Int, List('a)) -> (List('a), List('a)) = letrec [go] in
-go in
-let $t11 : '_ = alloc Nil() in
-go(xs, n, $t11)
+  let $t1 : '_ = alloc Nil() in
+List.split_at_onto(xs, n, $t1)
+
+## List.split_at_onto
+fn List.split_at_onto(lst : List('a), k : Int, acc : List('a)) : (List('a), List('a)) =
+  let $t1 : '_ = <=(k, 0) in
+case $t1 of
+  True() -> let $t2 : '_ = List.reverse(acc) in
+($t2, lst)
+  _ -> case lst of
+  Nil() -> let $t3 : '_ = List.reverse(acc) in
+let $t4 : '_ = alloc Nil() in
+($t3, $t4)
+  Cons($f7, $f8) -> let t : '_ = $f8 in
+let h : '_ = $f7 in
+let $t5 : '_ = -(k, 1) in
+let $t6 : '_ = alloc Cons(h, acc) in
+List.split_at_onto(t, $t5, $t6)
+  _ -> panic("non-exhaustive pattern match")
+
+## List.strict_before
+fn List.strict_before(x : 'a, y : 'a, cmp : ('a) -> ('a) -> Bool) : Bool =
+  let $t1 : '_ = cmp(x, y) in
+case $t1 of
+  True() -> let $t2 : '_ = cmp(y, x) in
+not($t2)
+  _ -> false
 
 ## List.sum_int
 fn List.sum_int(xs : List(Int)) : Int =
@@ -1102,18 +1164,46 @@ alloc Cons(h, $t2)
 
 ## List.unzip
 fn List.unzip(pairs : List(('a, 'b))) : (List('a), List('b)) =
-  let go : (List(('a, 'b)), List('a), List('b)) -> (List('a), List('b)) = letrec [go] in
-go in
-let $t13 : '_ = alloc Nil() in
-let $t14 : '_ = alloc Nil() in
-go(pairs, $t13, $t14)
+  let $t1 : '_ = alloc Nil() in
+let $t2 : '_ = alloc Nil() in
+List.unzip_onto(pairs, $t1, $t2)
+
+## List.unzip_onto
+fn List.unzip_onto(lst : List(('a, 'b)), as_ : List('a), bs : List('b)) : (List('a), List('b)) =
+  case lst of
+  Nil() -> let $t1 : '_ = List.reverse(as_) in
+let $t2 : '_ = List.reverse(bs) in
+($t1, $t2)
+  Cons($f5, $f6) -> case $f5 of
+  $Tuple2($f7, $f8) -> let t : '_ = $f6 in
+let y : '_ = $f8 in
+let x : '_ = $f7 in
+let $t3 : '_ = alloc Cons(x, as_) in
+let $t4 : '_ = alloc Cons(y, bs) in
+List.unzip_onto(t, $t3, $t4)
+  _ -> panic("non-exhaustive pattern match")
+  _ -> panic("non-exhaustive pattern match")
 
 ## List.zip
 fn List.zip(xs : List('a), ys : List('b)) : List(('a, 'b)) =
-  let go : (List('a), List('b), List(('a, 'b))) -> List(('a, 'b)) = letrec [go] in
-go in
-let $t11 : '_ = alloc Nil() in
-go(xs, ys, $t11)
+  let $t1 : '_ = alloc Nil() in
+List.zip_onto(xs, ys, $t1)
+
+## List.zip_onto
+fn List.zip_onto(a : List('a), b : List('b), acc : List(('a, 'b))) : List(('a, 'b)) =
+  case a of
+  Nil() -> List.reverse(acc)
+  Cons($f7, $f8) -> let xt : '_ = $f8 in
+let x : '_ = $f7 in
+case b of
+  Nil() -> List.reverse(acc)
+  Cons($f3, $f4) -> let yt : '_ = $f4 in
+let y : '_ = $f3 in
+let $t2 : '_ = let $t1 : ('_, '_) = (x, y) in
+alloc Cons($t1, acc) in
+List.zip_onto(xt, yt, $t2)
+  _ -> panic("non-exhaustive pattern match")
+  _ -> panic("non-exhaustive pattern match")
 
 ## List.zip_with
 fn List.zip_with(xs : List('a), ys : List('b), f : ('a) -> ('b) -> 'c) : List('c) =
