@@ -4046,6 +4046,9 @@ let base_env : env =
   ; ("http_conn_is_tls", VBuiltin ("http_conn_is_tls", function
       | [VInt _] -> VBool false
       | _ -> eval_error "http_conn_is_tls(fd)"))
+  ; ("http_conn_is_h2", VBuiltin ("http_conn_is_h2", function
+      | [VInt _] -> VBool false    (* the interpreter's server speaks HTTP/1.1 only *)
+      | _ -> eval_error "http_conn_is_h2(fd)"))
   ; ("http_send_early_hints", VBuiltin ("http_send_early_hints", function
       | [sock; headers] -> http_send_early_hints sock headers; VUnit
       | _ -> eval_error "http_send_early_hints(socket, headers)"))

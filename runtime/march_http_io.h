@@ -175,6 +175,9 @@ struct conn_state {
      * sets close_pending and stops the connection's events; the last job
      * back closes it, since the jobs hold its Conns. */
     int           h2_jobs;
+    /* The thread's list of HTTP/2 connections (those with an [h2]): a
+     * stopping loop says GOAWAY to each and sees them out. */
+    conn_state_t *h2_next, *h2_prev;
 
     /* ── Free-list link ─────────────────────────────────────────────── */
     conn_state_t *next_free;

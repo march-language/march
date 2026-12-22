@@ -40,6 +40,9 @@ git log is authoritative for exact commits.
   brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
   `HttpServer.delete_resp_header` rewrite a response another plug sent.
 
+- **`HttpServer.http_version(conn)`** says which protocol a request came over, `"HTTP/2"` or
+  `"HTTP/1.1"`, for a request log or a metric.
+
 - **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
   reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
   plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
@@ -199,6 +202,11 @@ git log is authoritative for exact commits.
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
+
+- **Stopping a server no longer cuts HTTP/2 answers short.** On SIGTERM each HTTP/2 client is
+  told `GOAWAY` at once, and answers in progress are sent in full, within `progress_timeout`
+  once the handlers are done. An answer larger than the client's window was cut at 64 KiB, and
+  idle clients were dropped without notice.
 
 - **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
   `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
