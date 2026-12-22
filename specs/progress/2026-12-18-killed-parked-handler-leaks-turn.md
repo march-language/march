@@ -77,3 +77,19 @@ gaps and the recommendation (`stop` on by default) are in
 
 Correction: a handler parked in `Actor.call` or `sleep_ms` does not have this shape. Killed there,
 it runs to its end. Checked without pads: only the baseline object is live after both.
+
+## Fixed 2026-12-22
+
+`MARCH_UNWIND=stop` is the default. A kill of a handler parked in `receive()` runs each skipped
+frame's releases through cleanup pads (`lib/tir/unwind.ml`, `march_unwind_jump` in
+`runtime/march_runtime.c`). `call_died_killed` under `--rc-trace` ends with only the baseline
+object live. `MARCH_UNWIND=off` restores the old behaviour; `all` adds caught panics and
+supervised crashes and stays opt-in for its size.
+
+The prototype released some values twice, which the bundled allocator hid. The fix, the tests and
+what still leaks are in `specs/plans/2026-12-22-handler-unwind-plan.md`, "Shipped". Tests:
+`test/native/kill_shapes`, `kill_replies`, `handler_unwind`, `test/hcr_kill_parked`, and the
+unwind sweeps in `specs/lang/golden/sanitize.sh`.
+
+Filed on the way: `2026-12-22-unit-lambda-param-released.md`,
+`2026-12-22-restarted-child-record-leaks.md`, `2026-12-22-payload-atom-release-leaks-payload.md`.

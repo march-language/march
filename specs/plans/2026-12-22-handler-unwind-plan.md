@@ -1,8 +1,8 @@
 # Handler unwinding: release the references a skipped frame holds
 
-Todo: `specs/todos/2026-12-18-killed-parked-handler-leaks-turn.md`. The owner chose option 1:
+Todo: `specs/progress/2026-12-18-killed-parked-handler-leaks-turn.md`. The owner chose option 1:
 run each skipped frame's pending drops. This plan picks the mechanism, says what a pending drop
-is, and lists every jump the mechanism must cover. Stage 1 is a prototype, off by default.
+is, and lists every jump the mechanism must cover. The prototype results and what shipped are at the end.
 
 ## Recommendation
 
@@ -42,7 +42,7 @@ the green thread, and unlinks it on return. The trap walks the nodes.
 | Green-thread stacks | The walk never needs the stack's bounds. It stops at the trap's frame, always above the trampoline | No interaction |
 | Tail calls | `musttail` cannot be an `invoke`. A tail call holds nothing in its caller, so it needs no pad | A frame with a node cannot tail call |
 | Self and mutual loops | A back edge is a branch, not a call. The deferred-drop list (`march_tco_defer_push`) is one more thing to release: the pad drains it | Needs its own node per iteration |
-| TRMC | The hole reads as null until filled, and the drop glue accepts that. A `$dps` helper borrows its destination, so the wrapper that owns the head releases it | Same rule |
+| TRMC | A `$dps` helper borrows its destination, so the wrapper that owns the head releases it. The head is untyped there, so only its first cell goes: the elements of a half-built list leak | Same rule |
 
 The chain is simpler to port, but its cost falls on the normal path of every function that holds
 a reference across a call. Pads put the cost in cold sections. The measurements below decide
@@ -64,8 +64,15 @@ function. No pass between Perceus and emission has to carry it. For a continuati
 - a binder goes out of scope at its `let` or `case` arm;
 - where paths join, the minimum. A path that ends in a panic does not take part.
 
-The rule fails in one direction. A reference some path does not consume is not released by the
-pad, so it leaks as it does today. Never more than the program itself would release.
+A reference some path does not consume is not released by the pad, so it leaks as it does today.
+
+This walk alone is not enough. It counts per name, and an object can have several: in
+`state = { log = $l }; ...; let $t = $l in inc_rc $t; Cons(x, $l)` it sees the last use of `$l`
+and neither that `state` already took the reference nor that the `inc_rc` is for the same object.
+The prototype trusted it and released such values twice. So a second walk goes forward and counts
+what the frame **holds**, per object. A pad releases only what both walks grant. The first walk
+stays because a parameter that is "owned" on paper may be a cell in the caller's frame, which
+Escape allows when the callee never lets go of it.
 
 | Kind of value | Rule |
 |---|---|
@@ -202,3 +209,52 @@ inside a handler or task.
 - `task_jmp`, `diag_jmp`, the test harness and `march_sched_exit` still use the plain jump.
 - No run on macOS, arm64 or musl, with `--static`, under hot reload or in the REPL JIT. No ASAN
   runtime on the machine used; CI's sanitizer jobs do not set `MARCH_UNWIND`.
+
+## Shipped: `stop` by default (2026-12-22)
+
+The owner approved the recommendation on condition that it survived real testing. The testing
+found a use-after-free in the prototype, described under "What a pending drop is". The bundled
+allocator had hidden it: the prototype's clean valgrind runs proved nothing. Runs that count use
+`MARCH_MALLOC=libc`. Valgrind also needs a runtime whose green stacks do not grow by SIGSEGV. The
+setup below reports the old bug at once.
+
+| Check | Result |
+|---|---|
+| `test/native/kill_shapes`: 17 shapes held across `receive()`, 200 kills each, values shared with main read back | all released but two known shapes (below) |
+| `test/native/kill_replies`: reply channels held, retained and handed to a task; 4000 supervised kills, some racing a wake-up | 1 object left per kill, the child's own record, against 6 without pads |
+| The two under valgrind (libc malloc) and under ASan, `stop` and `all` (ASan at `-O0` and `-O2`) | no invalid access |
+| `test/hcr_kill_parked`: pads in the base, the patch, both, neither; frames alternating between images | no crash; a frame without pads leaks. ASan and valgrind clean; also built with zig |
+| Existing fixtures that park, crash, stop or catch a panic, libc malloc with fill patterns | same output as without pads |
+| `zig cc`, `linux/amd64` | works, same results |
+| `zig cc`, `linux/arm64`, run under qemu | works, same results. No CI job runs these natively on arm64 Linux |
+| `--static`, musl through zig, LLVM's unwinder | works, same results. Alpine's own clang and libgcc not run |
+| REPL JIT, clang and ORC | not reached by this pass; the fixtures run without a crash and leak as before |
+| WASM, JS | no pads |
+
+Left to leak, on purpose or for now:
+
+- linear and affine values other than a reply channel, beyond their own cell where the type is
+  known;
+- the elements of a list being built by a tail-modulo-cons loop, except its first cell;
+- what a named function called through a closure releases after the call;
+- an authority saved by `cap_save`.
+
+### Costs of the default
+
+Linux amd64, `--opt 2`. Compile time is CPU, minimum of 12 interleaved runs, front end plus
+clang; two builds of the same program differ by up to 9% in it here, so only clang's own column
+says much.
+
+| Program | March text | Binary text | File | clang | Whole compile |
+|---|---|---|---|---|---|
+| `call_died_killed` | +0.8% | +0.2% | +0.3% | +6.1% (8 ms) | +7.7% |
+| `actor_monitor_down_reason` | +0.1% | +0.2% | +0.3% | -1.8% | +0.6% |
+| an actor that calls `receive()` in a loop | +1.6% | +0.3% | +0.3% | -0.8% | -3.4% |
+| `kill_replies` | +2.9% | +0.5% | +0.6% | +1.0% | -7.9% |
+| `kill_shapes`, nothing but parked handlers | +9.2% | +2.0% | +2.1% | +6.0% | +2.1% |
+
+- **IR against the merge base** (`scripts/oracle-base.sh ir`): of 648 programs both sides have,
+  641 are identical. The 7 that differ are exactly those with pads.
+- **`list_ops`, `tree_transform`, `binary_trees`, `call_storm`, `spawn_churn`:** identical IR.
+- **Run time where pads are on the hot path:** 1,000,000 `receive()`s in one handler that holds a
+  list and a string: 0.104 s either way (minimum of 15).

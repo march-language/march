@@ -1,0 +1,168 @@
+-- Kills of parked handlers that hold a call's reply channel, and kills in
+-- bulk (lib/tir/unwind.ml). A channel handed to a task must outlive its
+-- handler; one still in the frame must fail its call at once. The last part
+-- kills 4000 supervised children while they park, wake and restart: the
+-- number of live objects must not grow with what the handlers held.
+mod KillReplies do
+  needs IO
+  needs IO.Console
+  needs Actor.Introspect
+
+  actor Asked do
+    state { log : List(String) }
+    init { log: Cons("x" ++ int_to_string(1), Nil) }
+
+    on Hold(r : Reply(Int), s : String) do
+      let mine = s ++ "held"
+      let _ = receive()
+      Actor.reply(r, String.byte_size(mine))
+      state
+    end
+
+  end
+
+  actor Old do
+    state { log : List(String) }
+    init { log: Cons("x" ++ int_to_string(1), Nil) }
+
+    on Untyped(reply_to) do
+      let mine = "u" ++ int_to_string(List.length(state.log))
+      let _ = receive()
+      Actor.reply_untyped(reply_to, String.byte_size(mine))
+      state
+    end
+
+    on Retained(reply_to) do
+      let again = actor_reply_retain(reply_to)
+      let _t = Task.async(fn -> do
+        sleep_ms(30)
+        Actor.reply_untyped(again, 7)
+      end)
+      let _ = receive()
+      Actor.reply_untyped(reply_to, 1)
+      state
+    end
+
+    on Handed(reply_to) do
+      let _t = Task.async(fn -> do
+        sleep_ms(30)
+        Actor.reply_untyped(reply_to, 9)
+      end)
+      let keep = "k" ++ int_to_string(List.length(state.log))
+      let _ = receive()
+      { state with log: Cons(keep, state.log) }
+    end
+  end
+
+
+  -- An untyped call reaches the handler at its constructor's position.
+  type Req = Untyped | Retained | Handed
+
+  fn show(r) needs IO do
+    match r do
+      Ok(n) -> println("ok " ++ int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+
+  fn killer(p) needs IO do
+    let _ = Task.async(fn -> do
+      sleep_ms(10)
+      kill(p)
+    end)
+    ()
+  end
+
+  actor Child do
+    state { log : List(String), n : Int }
+    init { log: ["a" ++ int_to_string(1), "b" ++ int_to_string(2)], n: 0 }
+
+    on Park(s : String, depth : Int) do
+      let xs = grow(depth, s)
+      let _ = receive()
+      { log: Cons(s, xs), n: state.n + 1 }
+    end
+
+    on Wake() do
+      state
+    end
+  end
+
+  fn grow(n : Int, s : String) : List(String) do
+    if n == 0 do Nil else Cons(s ++ int_to_string(n), grow(n - 1, s)) end
+  end
+
+  actor Sup do
+    state { a : Int, b : Int }
+    init { a: 0, b: 0 }
+    supervise do
+      strategy one_for_one
+      max_restarts 1000000 within 1
+      backoff base 1 cap 1 jitter 0%
+      Child a
+      Child b
+    end
+  end
+
+  -- 1 if a live child was killed. Two kills in three come after it parked; the
+  -- rest race the message that wakes it, or its first run.
+  fn poke(sup, field : String, i : Int, tries : Int) : Int needs IO, Actor.Introspect do
+    match get_actor_field(sup, field) do
+      None -> 0
+      Some(id) ->
+        match Actor.pid_from_int(id) do
+          Err(_) -> 0
+          Ok(p) -> if !is_alive(p) && tries > 0 do
+            sleep_ms(1)
+            poke(sup, field, i, tries - 1)
+          else
+            let up = is_alive(p)
+            let _ = send(p, Park("p", 3 + i % 3))
+            let _ = if i % 3 == 0 do () else sleep_ms(1) end
+            let _ = if i % 2 == 0 do send(p, Wake()) else None end
+            kill(p)
+            if up do 1 else 0 end
+          end
+        end
+    end
+  end
+
+  fn storm(sup, n : Int, killed : Int) : Int needs IO, Actor.Introspect do
+    if n == 0 do killed else
+      let a = poke(sup, "a", n, 50)
+      let b = poke(sup, "b", n, 50)
+      storm(sup, n - 1, killed + a + b)
+    end
+  end
+
+  fn main() needs IO, Actor.Introspect do
+    let a = spawn(Asked)
+    killer(a)
+    match Actor.call(a, Hold("s"), 5000) do
+      Ok(n) -> println("ok " ++ int_to_string(n))
+      Err(e) -> println(Actor.CallFailure.to_string(e))
+    end
+    let b = spawn(Old)
+    killer(b)
+    show(Actor.call_untyped(b, Req.Untyped, 5000))
+    let c = spawn(Old)
+    killer(c)
+    show(Actor.call_untyped(c, Req.Retained, 5000))
+    let d = spawn(Old)
+    killer(d)
+    show(Actor.call_untyped(d, Req.Handed, 5000))
+
+    let sup = spawn(Sup)
+    let _ = storm(sup, 200, 0)
+    sleep_ms(100)
+    let before = live_allocs()
+    let killed = storm(sup, 2000, 0)
+    sleep_ms(300)
+    let left = live_allocs() - before
+    println("killed: " ++ (if killed > 3900 do "about 4000" else int_to_string(killed) end))
+    -- The one left is the child's own record, which a supervised restart does
+    -- not release (specs/todos/2026-12-22-restarted-child-record-leaks.md).
+    println("live objects left per kill: " ++ int_to_string((left + killed / 2) / killed))
+    println("done")
+  end
+end

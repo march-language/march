@@ -472,6 +472,10 @@ native_json_encode_value: coverage audit (user + stdlib): 415 enforced, 0 inert 
 native_json_encode_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_json_number_shortest: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_json_number_shortest: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_kill_replies: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_kill_replies: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_kill_shapes: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_kill_shapes: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_lazy_lower_fn_needs: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
