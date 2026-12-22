@@ -19,7 +19,10 @@ test first.
   `specs/progress/2026-12-21-http-static-and-compress.md`).
 - P12: listeners are IPv4-only.
 - P8: done 2026-12-21 (a binary echo through a March handler over HTTP/1.1, h2c and h2).
-- P9, P10, P13: unverified or unmeasured: JSONTestSuite against `Json.parse`,
-  idle CPU and per-connection memory, and the `echo-ws` and `async` contracts.
+- Done 2026-12-21: P9 and P13. `Json.parse` rejects all 188 JSONTestSuite `n_` documents and
+  round-trips every in-contract `y_` one; `examples/http_arena.march` serves `json`, `echo-ws` and
+  `async`, checked by `test/test_http_arena.sh` (see
+  `specs/progress/2026-12-21-http-arena-json-ws-async.md`).
+- P10: unmeasured: idle CPU and per-connection memory.
 
 Split an item into its own todo file when work on it starts.

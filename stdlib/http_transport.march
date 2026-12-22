@@ -137,11 +137,17 @@ mod HttpTransport do
   -- as for a request that would smuggle). HttpTransport keeps that shape
   -- until its own opens are re-typed
   -- (specs/todos/2026-11-10-ocap-p1-network-opens-deferred-to-p2.md).
+  pfn no_host() do Err(Refused("the request has no host")) end
+
+  -- An empty host is refused here: a resolver may take it for this machine.
   pfn dial(host : String, port : Int) : Result(Socket, TransportError) do
-    match Socket.connect(host, port) do
-    Err(refused) -> Err(Refused(Authority.describe(refused)))
-    Ok(Err(e)) -> Err(connect_error(e))
-    Ok(Ok(s)) -> Ok(s)
+    if string_is_empty(host) do no_host()
+    else
+      match Socket.connect(host, port) do
+      Err(refused) -> Err(Refused(Authority.describe(refused)))
+      Ok(Err(e)) -> Err(connect_error(e))
+      Ok(Ok(s)) -> Ok(s)
+      end
     end
   end
 
@@ -220,7 +226,7 @@ mod HttpTransport do
 
   pfn request_on_plain(s, req) do
     let meth = Http.method_to_string(Http.method(req))
-    let req_host = Http.host(req)
+    let req_host = Http.host_header(req)
     let req_path = Http.path(req)
     let req_query = Http.query(req)
     let req_headers = Http.headers(req)
@@ -251,13 +257,21 @@ mod HttpTransport do
 
   doc """
   Send a request on an open socket and stream the response body.
-  Calls `on_chunk(chunk_string)` for each body chunk as it arrives (chunked
-  transfer-encoding frames, or reads of a Content-Length body).
+  Calls `on_chunk(chunk_string)` for each piece of the body as it arrives:
+  one chunk at a time for chunked transfer-encoding (up to 64 MiB each),
+  otherwise whatever one read returns (up to 64 KiB). The body is never held
+  whole. It ends at its `Content-Length`, at the last chunk, or, when the
+  response has neither, when the server closes the connection. A response to
+  HEAD, a 204 and a 304 have no body.
+
   Returns `Ok((status_code, headers, ()))`: the values returned by
-  `on_chunk` are discarded. Errors are `SendError` / `RecvError` /
+  `on_chunk` are discarded. To stop early, close the socket in `on_chunk`:
+  the call returns `Err(Closed)`. Errors are `SendError` / `RecvError` /
   `ConnParseError`, and `Refused(reason)` (nothing sent) for a request field
   that would smuggle a second request, and `Closed` once the socket is
-  closed. Does NOT close the connection.
+  closed. A connection that ends before the whole body arrived is a
+  `RecvError`, after the pieces that did arrive. Does NOT close the
+  connection.
 
   ## Examples
 
@@ -275,7 +289,7 @@ mod HttpTransport do
 
   pfn stream_request_on_plain(s, req, on_chunk) do
     let meth = Http.method_to_string(Http.method(req))
-    let req_host = Http.host(req)
+    let req_host = Http.host_header(req)
     let req_path = Http.path(req)
     let req_query = Http.query(req)
     let req_headers = Http.headers(req)
@@ -283,11 +297,11 @@ mod HttpTransport do
 
     match http_serialize_request(meth, req_host, req_path, req_query, req_headers, req_body) do
     Err(msg) -> Err(Refused(msg))
-    Ok(raw_request) -> stream_send_on(s, raw_request, on_chunk)
+    Ok(raw_request) -> stream_send_on(s, raw_request, meth == "HEAD", on_chunk)
     end
   end
 
-  pfn stream_send_on(s, raw_request, on_chunk) do
+  pfn stream_send_on(s, raw_request, is_head, on_chunk) do
     match send_all_on(s, raw_request) do
     Err(e) -> Err(e)
     Ok(_) -> do
@@ -297,11 +311,16 @@ mod HttpTransport do
         match http_parse_response(headers_str) do
         Err(msg) -> Err(ConnParseError(msg))
         Ok((status_code, resp_headers, _)) ->
-          if is_chunked do
+          -- RFC 9112 6.3, in its order.
+          if is_head || status_code < 200 || status_code == 204 || status_code == 304 do
+            Ok((status_code, resp_headers, ()))
+          else if is_chunked do
             stream_chunked_body(s, on_chunk, status_code, resp_headers)
-          else
+          else if content_length >= 0 do
             stream_fixed_body(s, content_length, on_chunk, status_code, resp_headers)
-          end
+          else
+            stream_body_to_close(s, on_chunk, status_code, resp_headers)
+          end end end
         end
       end
     end
@@ -319,7 +338,7 @@ mod HttpTransport do
     Err(e) -> Err(e)
     Ok("") -> Ok((status_code, resp_headers, ()))
     Ok(chunk) -> do
-      on_chunk(chunk)
+      let _ = on_chunk(chunk)
       stream_chunked_body(s, on_chunk, status_code, resp_headers)
     end
     end
@@ -327,22 +346,36 @@ mod HttpTransport do
 
   doc """
   Read a Content-Length body of `remaining` bytes from `s`, calling
-  `on_chunk` on each piece received. Stops when `remaining` reaches 0 or the
-  peer closes early (both give `Ok((status_code, resp_headers, ()))`), or
-  returns `Err(RecvError(msg))` (`Err(Closed)` once the socket is closed).
+  `on_chunk` on each piece received. Returns
+  `Ok((status_code, resp_headers, ()))` when `remaining` reaches 0, and
+  `Err(RecvError(msg))` when the read fails or the peer closes before that
+  (`Err(Closed)` once the socket is closed here).
   Used by `stream_request_on`.
   """
   fn stream_fixed_body(s : Socket needs c, remaining, on_chunk, status_code, resp_headers) do
-    if remaining == 0 do Ok((status_code, resp_headers, ()))
+    if remaining <= 0 do Ok((status_code, resp_headers, ()))
     else
       match recv_chunk_on(s, remaining) do
       Err(e) -> Err(e)
-      Ok("") -> Ok((status_code, resp_headers, ()))
+      Ok("") -> Err(RecvError("http response: connection closed inside the body"))
       Ok(chunk) -> do
-        on_chunk(chunk)
-        stream_fixed_body(s, remaining - string_length(chunk), on_chunk, status_code, resp_headers)
+        let left = remaining - string_byte_length(chunk)
+        let _ = on_chunk(chunk)
+        stream_fixed_body(s, left, on_chunk, status_code, resp_headers)
       end
       end
+    end
+  end
+
+  -- A body with neither length nor chunks ends when the server closes.
+  @[diverges] pfn stream_body_to_close(s, on_chunk, status_code, resp_headers) do
+    match recv_chunk_on(s, 65536) do
+    Err(e) -> Err(e)
+    Ok("") -> Ok((status_code, resp_headers, ()))
+    Ok(chunk) -> do
+      let _ = on_chunk(chunk)
+      stream_body_to_close(s, on_chunk, status_code, resp_headers)
+    end
     end
   end
 
@@ -383,10 +416,13 @@ mod HttpTransport do
     -- The fetch path builds its own URL and header block, so it runs the
     -- serializer only for its field checks: the same request is refused here
     -- as on the socket path.
-    match http_serialize_request(meth, Http.host(req), Http.path(req), Http.query(req),
-                                 Http.headers(req), Http.body(req)) do
-    Err(msg) -> Err(Refused(msg))
-    Ok(_) -> request_via_fetch_checked(meth, req)
+    if string_is_empty(Http.host(req)) do no_host()
+    else
+      match http_serialize_request(meth, Http.host_header(req), Http.path(req), Http.query(req),
+                                   Http.headers(req), Http.body(req)) do
+      Err(msg) -> Err(Refused(msg))
+      Ok(_) -> request_via_fetch_checked(meth, req)
+      end
     end
   end
 
@@ -416,6 +452,10 @@ mod HttpTransport do
   In js_of_ocaml builds (where `http_fetch_available()` is true) the request
   is routed through a synchronous XHR instead, which handles both http and
   https; the socket path below is skipped.
+
+  The `Host` header is the request's own if it has one (the first, when
+  there are several), else the host with a port that is not the default
+  (`Http.host_header`).
 
   Default ports are 80 / 443. The response is read with a 1 MiB limit (plain
   HTTP also uses a 30 s receive timeout). Errors: `ConnectionRefused` for a
@@ -452,7 +492,7 @@ mod HttpTransport do
       None -> 443
       end
     match http_serialize_request(
-      Http.method_to_string(Http.method(req)), host, Http.path(req), Http.query(req),
+      Http.method_to_string(Http.method(req)), Http.host_header(req), Http.path(req), Http.query(req),
       Http.headers(req), Http.body(req)) do
     Err(msg) -> Err(Refused(msg))
     Ok(raw) -> request_https_raw(host, port, raw)
@@ -533,7 +573,7 @@ mod HttpTransport do
 
     match http_serialize_request(
       Http.method_to_string(Http.method(req)),
-      req_host, Http.path(req), Http.query(req),
+      Http.host_header(req), Http.path(req), Http.query(req),
       Http.headers(req), Http.body(req)) do
     Err(msg) -> Err(Refused(msg))
     Ok(raw_request) -> request_plain_raw(req_host, req_port, raw_request)

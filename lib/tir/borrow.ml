@@ -649,6 +649,21 @@ let extern_borrow_table : (string * bool list) list = [
   ("logger_clear_module_level", [true]);
   ("logger_module_level",       [true]);
   ("http_fetch",                [true; true; true; true]);
+  (* ── HTTP, TCP and TLS clients: each of these only READS its heap arguments
+     (audited 2026-12-22).  The connects hand the host's bytes to getaddrinfo
+     or OpenSSL, which copy them; the serializer and the parser build new
+     Strings; the TLS contexts build OpenSSL state from the paths and the ALPN
+     list; tls_write sends the bytes.  They sat in [extern_owned_builtins],
+     so each request leaked its host, path, header list and raw text.
+     specs/progress/2026-12-22-http-stream-request-compiled-panics.md ── *)
+  ("tcp_connect",            [true; false]);
+  ("tcp_connect_timeout",    [true; false; false]);
+  ("http_serialize_request", [true; true; true; true; true; true]);
+  ("http_parse_response",    [true]);
+  ("tls_client_ctx",         [true; true; false; false]);
+  ("tls_server_ctx",         [true; true; true; true; false]);
+  ("tls_connect",            [false; false; true]);
+  ("tls_write",              [false; true]);
   (* ── Process: every march_process_* function only READS its heap arguments
      (audited 2026-09-29).  env/set_env copy the Strings' bytes into stack
      buffers; spawn_sync/spawn_lines/spawn_async walk the command and args
@@ -799,7 +814,6 @@ let extern_owned_builtins : string list = [
     (* stores its pipeline closure for the whole server run (march_https.c) *)
     "http_server_plain_listener"; "http_server_add_listener";
     "file_close"; "file_read_line"; "file_read_chunk";
-    "tls_client_ctx"; "tls_server_ctx"; "tls_connect"; "tls_write";
     (* typed_array_create STORES its default value in every slot: the
        transferred reference fills the first, each other slot takes its own
        (march_typed_array_create).  Owned, not borrowed: for a Float default
@@ -812,7 +826,6 @@ let extern_owned_builtins : string list = [
     "native_f32_arr_set"; "native_f32_arr_sort";
     "native_i32_arr_set"; "native_i32_arr_sort";
     "native_u8_arr_set"; "native_u8_arr_sort";
-    "tcp_connect"; "tcp_connect_timeout"; "http_serialize_request"; "http_parse_response";
     "csv_open"; "csv_next_row"; "csv_close"; "own"; "mint_cap";
     "cap_impl"; "cap_dict";
     "register_resource";

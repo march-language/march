@@ -409,13 +409,14 @@ mod Toml do
   -- ── Parse number (int or float) ───────────────────────────────────────────
 
   -- Collect a run of digits with '_' separators (dropped from the output).
-  -- Underscores are only consumed when both flanked by digits, matching the
-  -- previous char-list parser exactly.
+  -- An underscore must sit between two digits: one with no digit before it
+  -- (`i == start`, right after a sign, `.` or `e`) ends the run, as does one
+  -- with no digit after it.
   pfn digits_go(s, i, start, acc) do
     let c = string_byte_at(s, i)
     if is_digit_byte(c) do digits_go(s, i + 1, start, acc)
     else if c == 95 do
-      if is_digit_byte(string_byte_at(s, i + 1)) do
+      if i > start && is_digit_byte(string_byte_at(s, i + 1)) do
         digits_go(s, i + 1, i + 1, push_seg(s, start, i, acc))
       else (finish_join(s, start, i, acc), i)
       end
@@ -463,6 +464,25 @@ mod Toml do
     Some(f) -> TFloat(f)
     None -> panic("Toml: unreachable, float text did not parse: " ++ src)
     end
+  end
+
+  pfn digits_from(s, i, n) do
+    if n <= 0 do true
+    else if is_digit_byte(string_byte_at(s, i)) do digits_from(s, i + 1, n - 1)
+    else false
+    end end
+  end
+
+  -- Does a local time (`07:30`) or a date (`1979-05-27`) start at byte `i`?
+  -- Neither is supported; parse_scalar asks before the number path, which
+  -- would blame the leading zero or stop at the `-`.
+  pfn looks_like_time(s, i) do
+    digits_from(s, i, 2) && string_byte_at(s, i + 2) == 58
+  end
+
+  pfn looks_like_date(s, i) do
+    digits_from(s, i, 4) && string_byte_at(s, i + 4) == 45 &&
+    digits_from(s, i + 5, 2) && string_byte_at(s, i + 7) == 45
   end
 
   pfn parse_number(st, sign) do
@@ -669,7 +689,10 @@ mod Toml do
           else Ok((TFloat(match string_to_float("nan") do Some(x) -> x | None -> 0.0 end), reposition(st1, j))) end
         else parse_number(advance(st1), -1)
         end end
-      else if is_digit_byte(b) do parse_number(st1, 1)
+      else if is_digit_byte(b) do
+        if looks_like_time(s, i1) || looks_like_date(s, i1) do
+          err(st1, "dates and times are not supported")
+        else parse_number(st1, 1) end
       else err(st1, "unexpected character '" ++ char1_at(st1) ++ "' in value")
       end end end end end end end end end end
     end
@@ -742,91 +765,166 @@ mod Toml do
     end
   end
 
-  pfn table_put(pairs, key, val) do
-    -- Remove existing entry with this key, then prepend
-    let filtered = List.filter(pairs, fn p -> match p do (k, _) -> k != key end)
-    Cons((key, val), filtered)
-  end
+  -- ── Document tree ─────────────────────────────────────────────────────────
+  --
+  -- What a later line may do to a table or an array depends on how it was
+  -- written, which a TomlValue does not record. So the document is built as
+  -- a tree of nodes and turned into a TomlValue at the end:
+  --
+  --   NodeValue      a value after `=`, inline arrays and tables included.
+  --                  Complete: no header or dotted key can reach into it.
+  --   NodeTable      a table still open to additions, and what made it.
+  --   NodeAot        an array of tables, newest element first. A path
+  --                  through it goes into the newest element.
 
-  pfn table_has(pairs, key) do
-    match table_get(pairs, key) do
-    Some(_) -> true
-    None -> false
-    end
-  end
+  ptype TableOrigin = ByPath    -- only as a step on the way in a header: `a` in `[a.b]`
+                    | ByHeader  -- its own `[a]` header
+                    | ByKey     -- a dotted key: `a` in `a.b = 1`
 
-  -- Returns true if pairs is an error sentinel list from set_nested.
-  pfn is_err_marker(pairs) do
+  ptype TomlNode = NodeValue(TomlValue)
+                 | NodeTable(TableOrigin, List((String, TomlNode)))
+                 | NodeAot(List(List((String, TomlNode))))
+
+  -- Why a line cannot be applied to the tree.
+  ptype TreeError = DuplicateKey | TypeConflict | TableTwice
+
+  -- `pairs` without the entry for `key`, in the same order; keys are unique,
+  -- so it stops at the first match. `seen` holds the entries passed, newest
+  -- first.
+  pfn node_remove(pairs, key, seen) do
     match pairs do
-    Cons(("__toml_dup__", _), Nil) -> true
-    Cons(("__toml_conflict__", _), Nil) -> true
-    _ -> false
+    Nil -> List.reverse(seen)
+    Cons((k, node), rest) ->
+      if k == key do push_all(seen, rest)
+      else node_remove(rest, key, Cons((k, node), seen)) end
     end
   end
 
-  pfn conflict_marker() do [("__toml_conflict__", TNull)] end
-
-  -- Step into the table an intermediate key names. A table gives its own
-  -- pairs; an array whose last element is a table (an array of tables)
-  -- gives that element's pairs. `rebuild` puts changed pairs back in
-  -- place. Any other value cannot be stepped into: None.
-  pfn descend_aot(v) do
-    match v do
-    TTable(p) -> Some((p, fn q -> TTable(q)))
-    TArray(arr) ->
-      match List.reverse(arr) do
-      Cons(TTable(last), rest_rev) ->
-        Some((last, fn q -> TArray(List.reverse(Cons(TTable(q), rest_rev)))))
-      _ -> None
-      end
-    _ -> None
+  pfn push_all(rev, tail) do
+    match rev do
+    Nil -> tail
+    Cons(x, rest) -> push_all(rest, Cons(x, tail))
     end
   end
 
-  -- Step into intermediate key `k` of `root` and apply `f` to its pairs,
-  -- creating an empty table when `k` is absent. Returns the conflict marker
-  -- when `k` holds a value that is not a table or an array of tables, and
-  -- passes on any marker `f` returns.
-  pfn step_into(root, k, f) do
-    match table_get(root, k) do
-    None ->
-      let sub2 = f(Nil)
-      if is_err_marker(sub2) do sub2
-      else table_put(root, k, TTable(sub2))
-      end
-    Some(v) ->
-      match descend_aot(v) do
-      None -> conflict_marker()
-      Some((sub, rebuild)) ->
-        let sub2 = f(sub)
-        if is_err_marker(sub2) do sub2
-        else table_put(root, k, rebuild(sub2))
-        end
-      end
+  -- Put the entry for `key` at the front, where the lines that follow a
+  -- header find their table without walking the others.
+  pfn node_put(pairs, key, node) do
+    Cons((key, node), node_remove(pairs, key, Nil))
+  end
+
+  pfn put_in(pairs, key, sub, wrap) do
+    match sub do
+    Err(e) -> Err(e)
+    Ok(p) -> Ok(node_put(pairs, key, wrap(p)))
     end
   end
 
-  -- Set a nested value via key path. Creates intermediate tables as needed.
-  -- When navigating through an array of tables, updates the last element.
-  -- Returns a sentinel [("__toml_dup__", TNull)] or [("__toml_conflict__", TNull)]
-  -- on error; callers must check is_err_marker before wrapping the result.
-  pfn set_nested(pairs, keys, val) do
+  -- The same for a key known to be absent: nothing to remove.
+  pfn add_new(pairs, key, sub, wrap) do
+    match sub do
+    Err(e) -> Err(e)
+    Ok(p) -> Ok(Cons((key, wrap(p)), pairs))
+    end
+  end
+
+  -- Step into key `k` on the way to the end of a header path and apply `f`
+  -- to its pairs. A header may pass through any table, whatever made it.
+  pfn step_header(pairs, k, f) do
+    match table_get(pairs, k) do
+    None -> add_new(pairs, k, f(Nil), fn p -> NodeTable(ByPath, p))
+    Some(NodeTable(origin, sub)) ->
+      put_in(pairs, k, f(sub), fn p -> NodeTable(origin, p))
+    Some(NodeAot(Cons(newest, older))) ->
+      put_in(pairs, k, f(newest), fn p -> NodeAot(Cons(p, older)))
+    Some(_) -> Err(TypeConflict)
+    end
+  end
+
+  -- Set `keys` (a possibly dotted key) below the table whose pairs are
+  -- given. Every key before the last names a table this key defines or adds
+  -- to: one with its own header, or an array of tables, cannot be added to
+  -- from outside.
+  pfn set_key(pairs, keys, val) do
     match keys do
-    Nil -> pairs
+    Nil -> Ok(pairs)
     Cons(k, Nil) ->
-      if table_has(pairs, k) do
-        [("__toml_dup__", TNull)]
-      else
-        Cons((k, val), pairs)
+      match table_get(pairs, k) do
+      Some(_) -> Err(DuplicateKey)
+      None -> Ok(Cons((k, NodeValue(val)), pairs))
       end
-    Cons(k, rest) -> step_into(pairs, k, fn sub -> set_nested(sub, rest, val))
+    Cons(k, rest) ->
+      match table_get(pairs, k) do
+      None -> add_new(pairs, k, set_key(Nil, rest, val), fn p -> NodeTable(ByKey, p))
+      Some(NodeTable(ByHeader, _)) -> Err(TableTwice)
+      Some(NodeTable(_, sub)) ->
+        put_in(pairs, k, set_key(sub, rest, val), fn p -> NodeTable(ByKey, p))
+      Some(_) -> Err(TypeConflict)
+      end
+    end
+  end
+
+  -- Set `keys` in the table that the header path `path` opened.
+  pfn set_under(pairs, path, keys, val) do
+    match path do
+    Nil -> set_key(pairs, keys, val)
+    Cons(k, rest) -> step_header(pairs, k, fn sub -> set_under(sub, rest, keys, val))
+    end
+  end
+
+  -- Define the table a `[a.b]` header names. The last key must be new, or a
+  -- table that has only been a step on the way to another so far.
+  pfn open_table(pairs, path) do
+    match path do
+    Nil -> Ok(pairs)
+    Cons(k, Nil) ->
+      match table_get(pairs, k) do
+      None -> Ok(Cons((k, NodeTable(ByHeader, Nil)), pairs))
+      Some(NodeTable(ByPath, sub)) -> Ok(node_put(pairs, k, NodeTable(ByHeader, sub)))
+      Some(NodeTable(_, _)) -> Err(TableTwice)
+      Some(_) -> Err(TypeConflict)
+      end
+    Cons(k, rest) -> step_header(pairs, k, fn sub -> open_table(sub, rest))
+    end
+  end
+
+  -- Append a new table to the array of tables a `[[a.b]]` header names. The
+  -- last key must be new or already an array of tables.
+  pfn open_aot(pairs, path) do
+    match path do
+    Nil -> Ok(pairs)
+    Cons(k, Nil) ->
+      match table_get(pairs, k) do
+      None -> Ok(Cons((k, NodeAot([Nil])), pairs))
+      Some(NodeAot(elems)) -> Ok(node_put(pairs, k, NodeAot(Cons(Nil, elems))))
+      Some(_) -> Err(TypeConflict)
+      end
+    Cons(k, rest) -> step_header(pairs, k, fn sub -> open_aot(sub, rest))
+    end
+  end
+
+  pfn node_value(node) do
+    match node do
+    NodeValue(v) -> v
+    NodeTable(_, pairs) -> TTable(pairs_value(pairs))
+    NodeAot(elems) ->
+      TArray(List.reverse(List.map(elems, fn pairs -> TTable(pairs_value(pairs)))))
+    end
+  end
+
+  pfn pairs_value(pairs) do
+    List.map(pairs, fn p -> match p do (k, node) -> (k, node_value(node)) end)
+  end
+
+  pfn header_err(st, e, path) do
+    let name = String.join(path, ".")
+    match e do
+    TableTwice -> err(st, "table defined twice: " ++ name)
+    _ -> err(st, "type conflict at table header: " ++ name)
     end
   end
 
   -- ── Parse document ────────────────────────────────────────────────────────
-
-  -- Result of parsing the document: accumulates key-value pairs and current table path
-  -- We use a simple approach: parse into a flat representation
 
   pfn parse_keyval(st, root, path) do
     -- Parse "key = value" and return updated root
@@ -848,18 +946,15 @@ mod Toml do
           Ok(p2) ->
             match p2 do
             (v, st5) ->
-              let new_root = set_nested(root, full_path, v)
-              -- Check for duplicate/conflict error sentinel from set_nested.
-              -- is_err_marker handles both __toml_dup__ and __toml_conflict__,
-              -- including when the error occurs at any nesting depth.
-              if is_err_marker(new_root) do
-                match new_root do
-                Cons(("__toml_dup__", _), _) ->
-                  err(st, "duplicate key: " ++ String.join(full_path, "."))
-                _ ->
-                  err(st, "type conflict at key: " ++ String.join(full_path, "."))
+              match set_under(root, path, key_parts, v) do
+              Ok(new_root) -> Ok((new_root, st5))
+              Err(e) ->
+                let name = String.join(full_path, ".")
+                match e do
+                DuplicateKey -> err(st, "duplicate key: " ++ name)
+                TableTwice -> err(st, "a dotted key cannot add to a table that has its own header: " ++ name)
+                TypeConflict -> err(st, "type conflict at key: " ++ name)
                 end
-              else Ok((new_root, st5))
               end
             end
           end
@@ -905,49 +1000,7 @@ mod Toml do
     end
   end
 
-  -- Insert a TTable at a path (a `[a.b]` header), creating intermediate
-  -- tables. The last key must be absent or a table.
-  pfn ensure_table_at_path(root, path) do
-    match path do
-    Nil -> root
-    Cons(k, Nil) ->
-      match table_get(root, k) do
-      Some(TTable(p)) -> table_put(root, k, TTable(p))
-      None -> table_put(root, k, TTable(Nil))
-      _ -> conflict_marker()
-      end
-    Cons(k, rest) -> step_into(root, k, fn sub -> ensure_table_at_path(sub, rest))
-    end
-  end
-
-  pfn is_table(v) do
-    match v do
-    TTable(_) -> true
-    _ -> false
-    end
-  end
-
-  -- Append a new table to the array of tables at path (a `[[a.b]]` header).
-  -- The last key must be absent or an array of tables; an inline array of
-  -- tables is accepted too, as the value tree cannot tell them apart.
-  pfn append_aot(root, path) do
-    match path do
-    Nil -> root
-    Cons(k, Nil) ->
-      match table_get(root, k) do
-      Some(TArray(a)) ->
-        if List.all(a, fn e -> is_table(e)) do
-          table_put(root, k, TArray(List.append(a, [TTable(Nil)])))
-        else conflict_marker()
-        end
-      None -> table_put(root, k, TArray([TTable(Nil)]))
-      _ -> conflict_marker()
-      end
-    Cons(k, rest) -> step_into(root, k, fn sub -> append_aot(sub, rest))
-    end
-  end
-
-  pfn parse_document(st, root, current_path, aot_path) do
+  pfn parse_document(st, root, current_path) do
     let st1 = skip_ws_comments(st)
     if at_end(st1) do Ok(root)
     else
@@ -963,10 +1016,9 @@ mod Toml do
             -- its path, so the path may be max_depth() - 1 segments long.
             if List.length(path) >= max_depth() do too_deep(st1)
             else
-              let root2 = append_aot(root, path)
-              if is_err_marker(root2) do
-                err(st3, "type conflict at table header: " ++ String.join(path, "."))
-              else parse_document(st3, root2, path, path)
+              match open_aot(root, path) do
+              Err(e) -> header_err(st3, e, path)
+              Ok(root2) -> parse_document(st3, root2, path)
               end
             end
           end
@@ -977,10 +1029,9 @@ mod Toml do
           Ok((path, st3)) ->
             if List.length(path) >= max_depth() do too_deep(st1)
             else
-              let root2 = ensure_table_at_path(root, path)
-              if is_err_marker(root2) do
-                err(st3, "type conflict at table header: " ++ String.join(path, "."))
-              else parse_document(st3, root2, path, Nil)
+              match open_table(root, path) do
+              Err(e) -> header_err(st3, e, path)
+              Ok(root2) -> parse_document(st3, root2, path)
               end
             end
           end
@@ -995,12 +1046,12 @@ mod Toml do
           if at_end(st3) do Ok(new_root)
           else
             let b3 = cur_byte(st3)
-            if b3 == 10 do parse_document(advance(st3), new_root, current_path, aot_path)
+            if b3 == 10 do parse_document(advance(st3), new_root, current_path)
             else if b3 == 13 do
               let st4 = advance(st3)
-              if cur_byte(st4) == 10 do parse_document(advance(st4), new_root, current_path, aot_path)
-              else parse_document(st4, new_root, current_path, aot_path) end
-            else if b3 == 35 do parse_document(skip_line(st3), new_root, current_path, aot_path)
+              if cur_byte(st4) == 10 do parse_document(advance(st4), new_root, current_path)
+              else parse_document(st4, new_root, current_path) end
+            else if b3 == 35 do parse_document(skip_line(st3), new_root, current_path)
             else err(st3, "unexpected '" ++ char1_at(st3) ++ "' after value")
             end end end
           end
@@ -1021,9 +1072,9 @@ mod Toml do
   """
   fn parse(src : String) : Result(TomlValue, TomlError) do
     let st = make_state(src)
-    match parse_document(st, Nil, Nil, Nil) do
+    match parse_document(st, Nil, Nil) do
     Err(e) -> Err(e)
-    Ok(pairs) -> Ok(TTable(List.reverse(pairs)))
+    Ok(pairs) -> Ok(TTable(List.reverse(pairs_value(pairs))))
     end
   end
 

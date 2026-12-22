@@ -403,6 +403,12 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         let (cached_counter : int) = next () in
         let (cached_record_names : (string * string option) list) =
           next () in
+        (* The stdlib's own type identities and what the type names in its
+           files resolved to (Typecheck_nominal): a warm run never walks the
+           stdlib, so it gets them from here, exactly as the cold run's check
+           of the stdlib left them. *)
+        let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
+        March_typecheck.Typecheck.stdlib_seed := cached_seed;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -435,7 +441,15 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
     let errors = March_errors.Errors.create () in
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
-    (* Encode the four pieces ONCE, up front.  The cold path hands the typechecker
+    (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
+       prints its errors (test_compiler's "the stdlib has no type errors"). *)
+    (if Sys.getenv_opt "MARCH_DEBUG_STDLIB_ERRORS" = Some "1" then
+       List.iter (fun (d : March_errors.Errors.diagnostic) ->
+           if d.severity = March_errors.Errors.Error then
+             Printf.eprintf "STDLIBERR %s:%d: %s\n" d.span.March_ast.Ast.file
+               d.span.March_ast.Ast.start_line d.message)
+         (March_errors.Errors.sorted errors));
+    (* Encode the five pieces ONCE, up front.  The cold path hands the typechecker
        the DECODED copy of these exact bytes, never [final_env] itself: a live
        env and its type_map share mutable tvar cells, so the user module's
        pass 2 could link a stdlib fn's generic [Pid('a)] annotation to one
@@ -452,7 +466,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       [ Marshal.to_string (March_repl.Repl.marshalable_tc_env final_env) [];
         Marshal.to_string tm_list [];
         Marshal.to_string !March_typecheck.Typecheck._counter [];
-        Marshal.to_string record_names_list [] ] in
+        Marshal.to_string record_names_list [];
+        Marshal.to_string !March_typecheck.Typecheck.stdlib_seed [] ] in
     (try
       mkdir_p cache_dir;
       let tmp = Printf.sprintf "%s.%d.tmp" cache_path (Unix.getpid ()) in
@@ -2751,6 +2766,25 @@ let host_is_arm64 =
 let effective_opt () =
   if !opt_level >= 0 && !opt_level <= 3 then !opt_level else 2
 
+(** Should the TIR passes number their fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
+    [-O2]: the builds whose objects are worth caching per unit, where an edit
+    to one function must not rename another's temporaries.  No for a release
+    build ([-O2] and up), whose IR must stay the bytes it was before the
+    switch existed; and no for the builds that never take the per-unit path
+    (hot reload, [--compile-so], the JS target), which keep the numbering
+    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
+    forces it either way, for A/B comparison of the two numberings; the
+    setting is part of the CAS key ([fnlocal]). *)
+let fn_local_counters_requested () =
+  match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
+  | Some "1" -> true
+  | Some "0" -> false
+  | _ ->
+    effective_opt () < 2
+    && !hot_reload_prefix = None && not !compile_so
+    && parse_target !target_str <> March_tir.Llvm_emit.Js
+
 (** Stable string name for a target, used as the CAS key's [~target] component.
 
     Distinct from [!target_str]: the glibc floor is folded in here, so bumping
@@ -2927,6 +2961,10 @@ let build_cas_key ~(target : March_tir.Llvm_emit.target_config)
         (* --cap-sandbox changes the emitted binary (a -D define), so a
            non-sandboxed cached artifact must never satisfy it. *)
         @ (if !cap_sandbox then ["capsandbox"] else [])
+        (* Per-function fresh-name numbering changes the emitted names.  It
+           follows the -O level unless MARCH_FN_LOCAL_COUNTERS forces it, so
+           the level alone does not identify it. *)
+        @ (if !March_tir.Tir_names.fn_local_counters then ["fnlocal"] else [])
         (* --static links different archives and checks the result. *)
         @ (if !static_build then ["static"] else [])
         @ (if !cap_strict then ["capstrict"] else [])
@@ -9096,6 +9134,8 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (* Once, before any pass runs: a module is never numbered half each way. *)
+  March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

@@ -382,6 +382,8 @@ native_http_keepalive_retry_count: coverage audit (user + stdlib): 415 enforced,
 native_http_keepalive_retry_count: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_http_redirect_keeps_method: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_http_redirect_keeps_method: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_http_redirect_resolves_location: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_http_redirect_resolves_location: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_idle_worker_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

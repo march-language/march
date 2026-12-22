@@ -181,6 +181,14 @@ Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
 (triage.sh tries these). `MARCH_NO_TRMC` **does not exist** (removed
 2026-09-21; TRMC is mandatory).
 
+A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
+reverse: besides clang's level, the TIR passes number their fresh names per
+function below `-O2` and in one sequence over the module from `-O2` up
+(`Tir_names.fn_local_counters`). `MARCH_FN_LOCAL_COUNTERS=0` or `=1` forces
+either numbering at any level (in the CAS key), which tells the two causes
+apart; `scripts/ir-canon-diff.sh` shows whether anything but names differs
+(specs/progress/2026-12-21-tir-counters-per-function.md).
+
 **Shrink the program first** when it is large:
 ```bash
 ./_build/default/bin/main.exe --reduce FILE --oracle 'sh oracle.sh {}'

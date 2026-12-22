@@ -1,0 +1,126 @@
+# Handler unwinding: release the references a skipped frame holds
+
+Todo: `specs/todos/2026-12-18-killed-parked-handler-leaks-turn.md`. The owner chose option 1:
+run each skipped frame's pending drops. This plan picks the mechanism, says what a pending drop
+is, and lists every jump the mechanism must cover. Stage 1 is a prototype, off by default.
+
+## Recommendation
+
+Cleanup landing pads, entered by a forced unwind.
+
+- **Compiler.** A call that can be jumped over, made while its frame holds references, is
+  emitted as `invoke`. Its unwind edge goes to a cleanup pad that releases those references
+  and ends in `resume`. Any other call stays a `call`.
+- **Runtime.** A jump out of March frames calls `_Unwind_ForcedUnwind` instead of `_longjmp`.
+  The stop function ends the walk at the trap's own frame and performs the same `_longjmp` as
+  today. This is how glibc implements `pthread_exit` and thread cancellation.
+- **Personality.** `__gcc_personality_v0`, the one C's `__attribute__((cleanup))` uses. It
+  runs cleanups and catches nothing. It ships in libgcc, compiler-rt and macOS's libSystem, so
+  March needs no personality of its own.
+- **Gate.** A program gets pads only if a trap can exist in it: it spawns an actor or a task,
+  or it catches a panic. Every other program emits the IR it emits today, byte for byte.
+
+## Landing pads against a March-level chain
+
+A chain means each frame links a node (previous node, cleanup function, live references) into
+the green thread, and unlinks it on return. The trap walks the nodes.
+
+| | Landing pads | March-level chain |
+|---|---|---|
+| Normal path | No instructions added. The optimiser loses some freedom around an `invoke`: the held values must be recoverable on the unwind edge | Link and unlink per frame, plus a store whenever the held set changes. The slots must live in memory, so held values leave registers |
+| Code size | Pads plus unwind tables (`.eh_frame`, `.gcc_except_table`), all cold | A cleanup function per frame shape, plus hot stores |
+| Compile time | More blocks for LLVM. Limiting which calls become `invoke` limits it | More instructions in every function, also in hot code |
+| amd64, arm64 | Same IR. Both ABIs define the unwinder | Portable |
+| macOS | Same API in libSystem. arm64 uses compact unwind with a DWARF fallback | Portable |
+| musl | `_Unwind_*` comes from `libgcc_eh` or `libunwind`, which clang links by default. A `--static` build must add it | Portable |
+| WASM | Not available. No green threads and no jump-based trap there, so nothing to release | Works, no use |
+| REPL JIT | The clang path loads a `.so`, whose tables are found by the loader. ORC must register `.eh_frame`. Until it does, a JIT frame has no table: the walk ends there and the rest leaks as today | Works |
+| Hot-reloaded code | A patch `.so` carries its own tables, found through `dl_iterate_phdr`. No new symbol, no change to calls or layouts, so **no ABI version change**. Old and new patches mix: one without pads leaks | The chain slot and node layout become ABI between base and patch |
+| C frames between March frames | Passed over. amd64, arm64 and macOS emit tables for C by default; a frame without one ends the walk, and the final `_longjmp` still happens | Invisible to the chain |
+| Green-thread stacks | The walk never needs the stack's bounds. It stops at the trap's frame, always above the trampoline | No interaction |
+| Tail calls | `musttail` cannot be an `invoke`. A tail call holds nothing in its caller, so it needs no pad | A frame with a node cannot tail call |
+| Self and mutual loops | A back edge is a branch, not a call. The deferred-drop list (`march_tco_defer_push`) is one more thing to release: the pad drains it | Needs its own node per iteration |
+| TRMC | The hole reads as null until filled, and the drop glue accepts that. A `$dps` helper borrows its destination, so the wrapper that owns the head releases it | Same rule |
+
+The chain is simpler to port, but its cost falls on the normal path of every function that holds
+a reference across a call. Pads put the cost in cold sections. The measurements below decide
+whether that holds in practice.
+
+## What a pending drop is
+
+At a call `c` in frame `f`, a pending drop is a reference that `f` still owns after `c`'s
+arguments are handed over, and that every continuation of `c` would consume or release.
+
+It is computed on the **final** TIR, the module the LLVM emitter gets, by one backward walk per
+function. No pass between Perceus and emission has to carry it. For a continuation `K`,
+`need(K)` maps each variable to the references `K` takes from the frame:
+
+- a release (`dec_rc`, `free`, `__drop$T`), an owned argument, a stored field, a returned value:
+  one more;
+- `inc_rc x`: one fewer, never below zero;
+- `let y = x`: what is needed of `y` becomes needed of `x`;
+- a binder goes out of scope at its `let` or `case` arm;
+- where paths join, the minimum. A path that ends in a panic does not take part.
+
+The rule fails in one direction. A reference some path does not consume is not released by the
+pad, so it leaks as it does today. Never more than the program itself would release.
+
+| Kind of value | Rule |
+|---|---|
+| Moved values | An argument in an owned position belongs to the callee's frame, or to the C function, from the call on. The set is taken after the call, so it is not in it |
+| Borrowed parameters, captures, projected fields | Not needed by any release, so never in the set |
+| Reuse tokens | `reuse x as C(..)` releases a **cell**: the arm took its fields. The pad does a shallow release. A deep one would free the fields twice |
+| A `case` arm's own scrutinee release | Shallow inside the arm. Before the `case` the frame owns the whole value, so the pad there releases it deeply (`Case_handoff` decides, as it does for codegen) |
+| Stack-promoted cells | No release. Their fields are left out as well |
+| Unboxed floats and aggregates, scalars | Not counted (`Kind.needs_rc_of`). A float box made by the emitter for one call leaks if that call is jumped over |
+| Actor state in the frame | The handler moves the fields to locals and writes them back at the end. The write-back consumes them, so they are pending. The actor record itself is never in the set: the runtime owns it. `stopped_in_handler` stays, since the record's slots are stale |
+| Linear and affine values | Left out. A linear value is consumed exactly once by an operation with a meaning (close, reply, send). Freeing its cell would not perform it. See below |
+
+**Linear values.** Memory release and protocol completion are different things. A `Reply(T)`
+already has a runtime half: the open-call table fails the call when the actor dies. For the rest
+(file descriptors, session endpoints) the runtime's own exit hooks apply. The pads leave the cell
+to leak and document it.
+
+## Every jump out of March frames
+
+| Jump | Lands in | Reached from |
+|---|---|---|
+| Stop trap, `stop_jmp` | `actor_green_thread` | `march_actor_recv`, when `kill` or shutdown wakes a parked `receive()` |
+| Crash trap, `crash_jmp` | `actor_green_thread` | `march_panic` in a supervised actor |
+| `crash_jmp`, borrowed | `actor_run_on_stop`, the inspector's renderers, `march_http_evloop.c`, `march_shell.c` | `march_panic` below them |
+| Task cancel, `task_jmp` | `march_thunk_trampoline` | `march_sched_cancel_point`: compiled yields, `sleep_ms`, a stopped `receive()` |
+| Catch chain, `march_catch.jb` | `__try_call`, `__try_call_val`, `try_finally`, the REPL guard, the fuzz and property entries | `march_panic` |
+| Diagnostics observer, `diag_jmp` | the crash-observer call | `march_panic` below an observer |
+| Test harness, `march_test_jmp_buf` | the test runner | `march_panic` and failed asserts, **and a signal handler** |
+| `march_sched_exit` | nowhere: the green thread ends | `march_actor_recv` outside an actor or task |
+
+Three notes.
+
+- The signal-handler jump stays a plain `_longjmp`. The interrupted instruction is not a call
+  site, so no table describes what is held there.
+- `march_sched_exit` skips frames without a jump. It needs a landing first.
+- The todo names `Actor.call` and `sleep_ms` as further shapes of the same leak. In an actor
+  neither one jumps: a killed actor's `Actor.call` returns `Err`, `sleep_ms` returns, and the
+  handler runs to its end. They still get tests.
+
+## Which calls get a pad
+
+Two sets, chosen by switch so that each can be measured.
+
+- **stop**: calls that can reach a park point: `receive`, `sleep_ms`, a yield, or any call
+  through a closure. Enough for `kill`.
+- **all**: calls that can also reach a panic. Division, bounds checks and user `panic`s make
+  that most calls that are not leaves. Needed for `__try_call_val`, a supervised crash and a
+  failed assert.
+
+## Order of work
+
+1. This plan.
+2. Prototype behind `MARCH_UNWIND=stop|all`, in the compile cache key. Off by default. Goal:
+   `call_died_killed` ends with only the baseline object live under `--rc-trace`.
+3. Measure IR identity with the switch off, the three benchmarks, code size and compile time.
+4. Checkpoint. If a limit in the lane brief is hit, stop with the numbers and a recommendation.
+5. Otherwise turn it on and cover the other jumps. Tests: a handler killed in `receive`,
+   `Actor.call` and `sleep_ms`; nested calls and closures holding references; a reply-ref handed
+   to a task; `actor_reply_retain`; a panic caught by `__try_call_val`; a supervised crash. Each
+   shows no leak and no double free under `MARCH_SANITIZE=1`.

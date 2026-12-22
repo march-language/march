@@ -34,6 +34,12 @@ git log is authoritative for exact commits.
   brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
   `HttpServer.delete_resp_header` rewrite a response another plug sent.
 
+- **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
+  reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
+  plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
+  server modes (CI). `Json.parse` passes JSONTestSuite as Arena uses it: all 188 must-reject
+  documents refused, every in-contract one round-tripped.
+
 - **Topology names who holds a refused endpoint.** The `cannot be offered on <node>: its
   endpoint name is held by ...` report now adds the holder in brackets: its pid, node and
   creation, whether its binding is still visible, and whether it is an offer the topology
@@ -107,6 +113,54 @@ git log is authoritative for exact commits.
 
 - Compiled `to_string` and `println` of a payload atom (`:pay(n)`) no longer leak the atom.
 
+- **`HttpClient` sends the port in the `Host` header** when it is not the scheme's default:
+  `Host: 127.0.0.1:8080`, was `Host: 127.0.0.1`. This holds for `HttpTransport`,
+  `Tls.https_get` and `forge`'s registry client too, and `Http.host_header(req)` gives the
+  value. A `Host` header set on a request is now sent in place of the default one, not as a second
+  line, and is dropped on a redirect to another origin.
+
+- **`HttpClient` resolves a redirect's `Location` against the request's URL.** A relative one
+  was put in the request line as it was and kept the old query: after `/a/b?page=2`,
+  `Location: /x?y=1` asked for `/x?y=1?page=2` and `//other.com/x` stayed on the first host. Now
+  it follows RFC 9110, and a location in any form that leads to another host, port or scheme
+  drops `Authorization`, `Cookie` and `Proxy-Authorization` and is what a module's host scope is
+  checked against. A location that is not `http` or `https`, or names no host, is refused with
+  `HttpTransportError(Refused(reason))`.
+- **`HttpClient` follows only 300, 301, 302, 303, 307 and 308.** A 304 or 305 with a `Location` is
+  returned. HEAD stays HEAD after a redirect, and headers that describe a body are dropped with it.
+- **`Http.parse_url` reads IPv6 literals**: `http://[::1]:8080/x` has host `[::1]` and port 8080.
+  Connecting is still IPv4 only.
+
+- **A request for `http://h/p?` sends `/p?`.** The `?` was dropped from the request line when
+  nothing followed it.
+- **`Uri.merge` resolves against a base with an empty host.** `x` against `file://` gave
+  `file://x`, which makes `x` the host; it is now `file:///x`.
+
+- **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
+  `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
+  output of `to_string` now gives back the value that was parsed.
+
+- **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
+  `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
+  the indentation were kept as they were. In a `[...]` or `{...}` over several lines, `# ...` was
+  read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
+  line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
+
+- **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
+  everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
+  `a#b` work too.
+- **`Yaml.parse` reports broken block scalars where they break.** A tab in the indentation of a
+  `|` or `>` body, and anything but a comment after the header (`|1 2`, `>#c`, `>= 3`), are
+  errors at that place; some were accepted, others failed lines later. A line without a colon
+  inside a mapping is an error instead of a key that takes the next line as its value.
+
+- **`Toml.parse` rejects a table or array that is defined twice.** `[t]` a second time (also
+  inside one `[[array]]` element), a `[a.b]` or `[[a]]` header into a value written after `=`,
+  and a dotted key into a table that has its own header were accepted and merged; TOML forbids
+  them. So are `1._5` and `1e_5`: an underscore needs a digit on both sides. A date or a time now
+  fails with "dates and times are not supported". Documents with thousands of tables parse much
+  faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
+
 - **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
   structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
   `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
@@ -119,9 +173,17 @@ git log is authoritative for exact commits.
 
 - **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
   always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
-  payload atoms compared unequal, whatever they carried. All now behave as natively, and `hash` of an Int, Float,
-  String or Atom gives the native value on WASM. A wasm32 program that
-  uses two atoms with the same 32-bit value is a compile error.
+  payload atoms compared unequal, whatever they carried. All now behave as natively, and
+  `hash` of an Int, Float, String or Atom gives the native value on WASM. A wasm32 program
+  that uses two atoms with the same 32-bit value is a compile error.
+
+- **`HttpTransport.stream_request_on` and `HttpClient.stream_get` work in compiled programs.**
+  Every compiled call panicked after sending the request. Both backends now also read a body that
+  ends when the server closes, expect no body after HEAD, 204 and 304, and report a malformed
+  response. A connection that closes before the whole body arrived is a `RecvError`; a
+  `Content-Length` body cut short used to be `Ok`.
+- Compiled HTTP and TLS clients no longer leak the host, path, headers and raw response of each
+  request.
 
 - A compiled program that declares a type named like a stdlib type the runtime builds
   (`FileError`, `CsvError`, `CallFailure`, `JsonValue`, `WsFrame`, ...) no longer crashes when
@@ -129,6 +191,12 @@ git log is authoritative for exact commits.
   constructor tags, so a `File.read` error matched against the wrong tag and segfaulted. The
   stdlib type now keeps its tags; only the user's type is renumbered. A user type named
   `CsvRow` can still crash a compiled `Csv` reader (open).
+
+- **A plain `GET` to a WebSocket route gets a `400`.** A compiled server closed the
+  connection without an answer when a handler called `WebSocket.upgrade` on a request with no
+  `Sec-WebSocket-Key`; it now answers `400 Bad Request`, as the interpreter already did.
+- **`sleep_ms(n)` waits at least `n` ms.** It read the clock in whole milliseconds, so a
+  sleep could end up to 1 ms early; it now ends up to 1 ms late instead.
 
 - **A glob import binds a builtin's name on every backend.** Under `use Json.*`, a bare
   `to_string(v)` called `Json.to_string` interpreted but the generic builtin compiled, on
@@ -386,6 +454,55 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: the host, query and fragment of a `URI` are `Option(String)`.** `None` means the
+  part is not there, and `Some("")` that it is there and empty: `http://h/p?` and `http://h/p` are
+  different values, and so are `file:///x` and `file:/x`. Every parsed URI prints as it was
+  written, except for a port's leading zeros. `Uri.host`, `Uri.query` and `Uri.fragment` return
+  the `Option`, like `Uri.port`. Before:
+
+  ```march
+  let u = URI("https", "h", None, "/search", "q=1", "")
+  let pairs = Uri.decode_query(Uri.query(u))
+  connect(Uri.host(u))
+  ```
+
+  After:
+
+  ```march
+  let u = URI("https", Some("h"), None, "/search", Some("q=1"), None)
+  let pairs = Uri.decode_query(Option.unwrap_or(Uri.query(u), ""))
+  match Uri.host(u) do
+  Some(h) when h != "" -> connect(h)
+  _ -> Err("no host")
+  end
+  ```
+
+  Old code is a type error at each place, except where one of the three is interpolated into a
+  string: that now prints `Some(...)`. In `Uri.merge`, a reference `?` now clears the base's
+  query, as RFC 3986 says.
+
+  `Uri.parse` also reads a scheme with no `//` after it: `mailto:a@b`, `urn:isbn:1` and
+  `g:h` have a scheme and a path; they were relative paths. So does `localhost:8080/x`, with the
+  scheme `localhost`: write `//localhost:8080/x` or `http://localhost:8080/x` for a host. A scheme
+  is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
+  has none.
+
+- **Breaking: stdlib types that share a short name are now separate types.** `Config.Error`
+  and `Compress.Error`, the four `Level`s, the three `Value`s and the rest used to unify by
+  short name, so one could be passed where the other was expected. Now that is a type error
+  naming both modules. A bare `Error`, `Event`, `HEntry`, `Level`, `T` or `Value` that no
+  enclosing declaration or `use` import pins down is the new `ambiguous_type` error; write
+  the qualified name (`Logger.Level`). Two stdlib types that relied on the old behaviour
+  moved:
+  - `HttpClient.TransportError` is removed; use `HttpTransport.TransportError`. The qualified
+    constructors `HttpClient.ConnectionRefused`, `ConnTimeout`, `SendError`, `RecvError`,
+    `ConnParseError`, `Closed`, `SchemeNotSupported` and `Refused` become `HttpTransport.*`;
+    bare constructor names still work.
+  - `File.Seq` (type and constructor) is removed; `File.with_lines`/`with_chunks` callbacks
+    get a `Seq.Seq`.
+  - A named `Vault` whose element type mentions one of these types records the qualified
+    name in its type stamp (`Config.Value`, was `Value`), so two such vaults no longer
+    match by accident.
 - **Breaking: `Actor.call` returns `Result(a, Actor.CallFailure)`, not `Result(a, String)`.**
   The error is a variant, `CallTimeout | Abandoned(String) | ActorDied | NotAlive | ActorNotFound`,
   so a match on why a call failed is checked; interpreted and compiled agree on every

@@ -1,0 +1,11 @@
+exit: 1
+-- NAMING ----------------- errors/ambiguous_type_1.march
+
+`Level` could be any of `Compress.Brotli.Level`, `Compress.Gzip.Level`, `Compress.Zstd.Level`, `Logger.Level`: they are different types. Write the one you mean. [ambiguous_type]
+
+3 |   fn describe(l : Level) : String do
+                      ^^^^^
+
+    run `march --explain ambiguous_type`
+
+
