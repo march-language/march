@@ -25,6 +25,9 @@
 extern void *march_vault_new(void *name);
 extern void *march_vault_set(void *t, void *k, void *v);
 extern void *march_vault_get(void *t, void *k);
+extern void *march_vault_ns_set(void *ns, void *k, void *v);
+extern void *march_vault_ns_get(void *ns, void *k);
+extern void *march_vault_ns_get_found(void *ns, void *k, int64_t *found);
 extern void *march_alloc(int64_t);
 extern void *march_string_lit(const char *utf8, int64_t len);
 
@@ -90,7 +93,31 @@ static void print_samples(const char *label, int64_t *samples, int n) {
     fprintf(stderr, "\n");
 }
 
+/* The runtime half of the `vault_ns_get` builtin, which no stdlib function
+ * calls: a missing namespace, a missing key, a stored word and a stored null
+ * (None, or a nullary constructor) are told apart by [found].  Here because
+ * this binary links the Vault; test_codegen's "vault_ns_get reader" pins which
+ * of the two readers compiled code calls. */
+static void check_ns_get(void) {
+    void *ns = march_string_lit("ns_get_test", 11);
+    void *a = march_string_lit("a", 1), *z = march_string_lit("z", 1);
+    void *seven = (void *)(intptr_t)((7 << 1) | 1);
+    int64_t found = 9;
+    assert(march_vault_ns_get_found(ns, a, &found) == NULL && found == 0);
+    assert(march_vault_ns_get(ns, a) == NULL);
+    march_vault_ns_set(ns, a, seven);
+    found = 9;
+    assert(march_vault_ns_get_found(ns, a, &found) == seven && found == 1);
+    assert(march_vault_ns_get(ns, a) == seven);
+    found = 9;
+    assert(march_vault_ns_get_found(ns, z, &found) == NULL && found == 0);
+    march_vault_ns_set(ns, z, NULL);
+    found = 9;
+    assert(march_vault_ns_get_found(ns, z, &found) == NULL && found == 1);
+}
+
 int main(void) {
+    check_ns_get();
     g_table = march_vault_new(march_string_lit("bench", 5));
     g_key   = march_string_lit("k", 1);
     march_vault_set(g_table, g_key, (void *)(intptr_t)((7 << 1) | 1)); /* immediate Int */
