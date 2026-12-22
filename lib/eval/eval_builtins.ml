@@ -466,7 +466,7 @@ let hash_mix (acc : int64) (h : int64) : int64 =
 
 (* A payload atom's rendering without the '-' of a float zero ("-0." with no
    digit after it): 0.0 == -0.0, so `:x(0.0)` and `:x(-0.0)` are equal atoms
-   and must hash alike.  march_hash_atom (runtime/march_extras.c) skips the
+   and must hash alike.  march_hash_atom (runtime/march_ctor_desc.h) skips the
    same bytes; JS renders both zeros as "0". *)
 let drop_zero_signs (s : string) : string =
   let n = String.length s in
@@ -490,7 +490,7 @@ let rec hash_value (v : value) : int64 =
   | VAtom a   ->
     (* The compiled atom value (Llvm_ctx.atom_hash): FNV-1a 64 of the name,
        bit 0 forced on, bit 63 := bit 62; then mixed like an Int, as
-       march_hash_atom (runtime/march_extras.c) does. *)
+       march_hash_atom (runtime/march_ctor_desc.h) does. *)
     let open Int64 in
     let h = ref 0xcbf29ce484222325L in
     String.iter (fun c -> h := mul (logxor !h (of_int (Char.code c))) 0x100000001b3L) a;
@@ -500,7 +500,7 @@ let rec hash_value (v : value) : int64 =
     march_hash_int64 v
   (* A payload atom (`:foo(1)`, a [VCon] with a lower-case tag): the string
      hash of its rendering, `foo(1)`, as march_hash_atom hashes a payload cell
-     (runtime/march_extras.c) and march_hash_atom in march_runtime.mjs. *)
+     (runtime/march_ctor_desc.h) and march_hash_atom in march_runtime.mjs. *)
   | VCon (tag, _ :: _) when tag <> "" && tag.[0] >= 'a' && tag.[0] <= 'z' ->
     march_hash_string64 (drop_zero_signs (value_to_string v))
   | VTuple (x :: (_ :: _ as rest)) ->

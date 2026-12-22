@@ -690,6 +690,10 @@ let extern_borrow_table : (string * bool list) list = [
   ("march_compare_string", [true; true]);
   ("march_hash_string",    [true]);
   ("march_hash_atom",      [true]);
+  (* Show$Atom.show's body: the generated @march_atom_to_string looks a nullary
+     atom's (odd) word up in a name table, which every refcount entry point
+     skips, and renders a payload atom's cell into a new String. *)
+  ("atom_to_string",       [true]);
   (* Show$String.show's body.  march_value_to_string BORROWS: on a genuine
      String it takes its own +1 (march_incrc) before aliasing the input into the
      result, and every other representation it builds a fresh string.  It never

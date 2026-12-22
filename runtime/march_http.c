@@ -3860,6 +3860,7 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
 
 typedef struct ws_sendq ws_sendq_t;
 static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s);
+static void ws_sendq_close_box(ws_sendq_t *q, void *box);
 static void ws_sendq_teardown(ws_sendq_t *q);
 static void ws_sendq_unref(ws_sendq_t *q);
 
@@ -4007,11 +4008,12 @@ void *march_ws_sock_new(int64_t v, void **box_out) {
 }
 
 void march_ws_sock_done(void *box) {
+    ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (q) ws_sendq_close_box(q, box);   /* before the drain's shutdown: see there */
     /* The caller closes (or tears down) the fd next: drain, as for a Conn.
      * The drain wakes a flusher parked on the socket (shutdown + fd-wait
      * cancel); it fails the queue and leaves. */
     int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
-    ws_sendq_t *q = WS_BOX_SENDQ(box);
     if (q) {
         /* Drained: nothing is in flight, so the box's reference goes now.
          * Not drained: a stranded use may still reach the queue through the
@@ -4310,7 +4312,6 @@ struct ws_sendq {
     size_t          queued_bytes;  /* unwritten bytes of every queued frame */
     int             flushing;      /* someone owns the write side */
     int             closed;        /* torn down or failed: queue nothing more */
-    int             torn_down;     /* ws_sendq_teardown ran: the server may close fd */
     int             tls;           /* a wss:// queue */
     int             tls_dirty;     /* wss://: records were dropped or cut */
     march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
@@ -4668,16 +4669,25 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
     mts_ws_mute(s);                 /* locks internally: after mts_unlock */
 }
 
+/* march_ws_sock_done, before the box's drain: close the box under the queue
+ * mutex. The drain shuts the socket down when a use is in flight, and
+ * march_ws_abort is one while it writes its Close frame; it closes the box
+ * under this mutex and holds it until the frame is out. So the two are
+ * ordered: abort closed first and its frame is written by the time we get the
+ * mutex, or we did and abort does nothing. Holders only make non-blocking
+ * writes, so this never waits for the peer. */
+static void ws_sendq_close_box(ws_sendq_t *q, void *box) {
+    pthread_mutex_lock(&q->mu);
+    if (march_handle_close_hold(box)) march_handle_close_release(box);
+    pthread_mutex_unlock(&q->mu);
+}
+
 /* march_ws_sock_done, after the box's drain: drop what is still queued.
  * The box's reference is not dropped here (march_ws_sock_done drops it, or
  * the box's destructor does when a use was stranded in flight). */
 static void ws_sendq_teardown(ws_sendq_t *q) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
-    /* Every caller closes the fd after this returns, so from here on the
-     * number may belong to another connection: march_ws_abort checks this
-     * under q->mu before it shuts the fd down or cancels its waits. */
-    q->torn_down = 1;
     /* wss://: the session reference goes now, drained or not (nothing
      * encrypts on a closed queue). If records were dropped or cut, burn the
      * close_notify here (encrypted, then discarded with any other pending
@@ -5144,17 +5154,31 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
     return ok;
 }
 
+/* Test seam (test/native/ws_abort_race.c): when non-NULL, march_ws_abort calls
+ * it with 0 after it entered the box, before the queue mutex, and with 1 once
+ * it has closed the box, before the Close frame is written.  Lets a test run
+ * the server's teardown in either window.  Never set in programs. */
+void (*march_ws_abort_test_hook)(int stage) = NULL;
+
 /* WebSocket.abort: end the connection now, from any task (a broadcaster
  * evicting a peer that stopped reading, typically).  1 when this call closed
  * the socket, 0 when it was closed already (an earlier abort, or the
  * server's teardown), in which case nothing happens.
  *
- *   1. march_handle_close_hold: CLOSED is set and we hold an in-flight use,
- *      so the server's teardown (march_ws_sock_done -> close_drain) waits
- *      for us before the descriptor or the queue can go, and every later
- *      enter fails: recv/select/send_* on the socket return at once
- *      (Close(1001), Timeout, nothing sent, false).
- *   2. Under the queue mutex (so no writer is mid-sendmsg) the queued
+ *   1. Enter the box like any use, so the server's teardown
+ *      (march_ws_sock_done -> close_drain) waits for us before the
+ *      descriptor or the queue can go. Then take the queue mutex (so no
+ *      writer is mid-sendmsg), and only then set CLOSED: every later enter
+ *      fails, so recv/select/send_* on the socket return at once
+ *      (Close(1001), Timeout, nothing sent, false). The order matters. A
+ *      handler that sees CLOSED returns, and the drain that follows shuts
+ *      the socket down to wake the uses in flight, ours included: with
+ *      CLOSED set before the mutex was held, that shutdown could come before
+ *      our write, and the peer got a bare EOF instead of the Close frame.
+ *      march_ws_sock_done closes the box under this mutex too, before it
+ *      drains, so whichever closes first is done with the socket (us) or
+ *      makes the other do nothing (the teardown).
+ *   2. Still under the queue mutex, the queued
  *      frames are dropped (send_frame waiters wake with "not sent") and the
  *      queue refuses more.  Then ONE non-blocking write of Close(code,
  *      reason): on ws:// unless the head frame was partly written (a Close
@@ -5163,22 +5187,33 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      after which the peer could not decrypt the Close), encrypted under
  *      the queue mutex like any queued frame.  It is a best effort; a peer
  *      whose receive window is full does not get it.
- *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex
- *      and only if the queue was not torn down yet: a task parked in recv,
- *      select, or a flusher parked on writability wakes now (the same
- *      wake-up the drain uses).  The cancel is forgotten by the teardown's
- *      drain.  Torn down means the server's drain gave up waiting for this
- *      call and the fd may be closed and its number reused: then nothing
- *      is shut down or cancelled.
+ *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex:
+ *      a task parked in recv, select, or a flusher parked on writability
+ *      wakes now (the same wake-up the drain uses).  The cancel is forgotten
+ *      by the teardown's drain.  The fd is still this connection's: we
+ *      closed the box, so the teardown has not had the mutex yet and cannot
+ *      have let the server close it.  A teardown whose drain gave up on us
+ *      while we stalled before the mutex closed the box first, and then we
+ *      touch nothing.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
 int64_t march_ws_abort(void *box, int64_t code, void *reason) {
-    if (!box || !march_handle_close_hold(box)) return 0;
-    int64_t v = MARCH_HANDLE_RAW(box);
+    if (!box) return 0;
+    int64_t v = march_handle_enter(box, MARCH_HANDLE_TCP);   /* takes a borrowed one too */
+    if (v == -1) return 0;
     int fd = WS_FD(v);
+    /* Read only after the enter: a teardown whose drain finished drops the
+     * box's queue, and none can finish while we are in flight. */
     ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (march_ws_abort_test_hook) march_ws_abort_test_hook(0);
+    if (q) pthread_mutex_lock(&q->mu);
+    if (!march_handle_close_hold(box)) {       /* closed meanwhile: not by us */
+        if (q) pthread_mutex_unlock(&q->mu);
+        march_handle_leave(box);
+        return 0;
+    }
+    if (march_ws_abort_test_hook) march_ws_abort_test_hook(1);
     if (q) {
-        pthread_mutex_lock(&q->mu);
         int was_closed = q->closed;
         int partial = q->head && q->head->off > 0;
         int empty = q->head == NULL;
@@ -5220,24 +5255,19 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
             if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
             free(ct);
         }
-        /* Still under q->mu, and only before the teardown: our held use
-         * normally keeps the descriptor open, but a drain that timed out on
-         * us (abort stalled past MARCH_BORROWED_DRAIN_MS) lets the server
-         * close it, and accept() may already have handed the number to an
-         * unrelated client. The teardown takes q->mu before that close, so
-         * here !torn_down means the fd is still this connection's. */
-        if (!q->torn_down && fd >= 0) {
+        if (fd >= 0) {
             (void)shutdown(fd, SHUT_RDWR);
             march_handle_cancel_fd_waits(fd);
         }
         pthread_mutex_unlock(&q->mu);
     } else if (fd >= 0) {
-        /* No queue (its allocation failed): nothing records the teardown,
-         * so this relies on the held use alone, as before. */
+        /* No queue (its allocation failed), so no Close frame to lose: the
+         * use in flight alone keeps the descriptor open here. */
         (void)shutdown(fd, SHUT_RDWR);
         march_handle_cancel_fd_waits(fd);
     }
     march_handle_close_release(box);
+    march_handle_leave(box);
     return 1;
 }
 

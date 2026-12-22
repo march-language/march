@@ -106,6 +106,24 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`WebSocket.abort` no longer loses its Close frame when the handler returns at the same
+  moment.** The server's own close could get in before the frame was written, and the client
+  saw the connection end without the close code and reason. `abort` now returns `true` only
+  if its Close frame went first.
+
+- **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
+  your own with one constructor without fields and one with a single field
+  (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a
+  one-field value could build it in memory that was already freed: an abort (`RC underflow`),
+  a crash or a wrong value. Generic types such as `Option(a)` were not affected.
+
+- **A compiled statement releases the value it throws away.** Calling a function parameter on a
+  line of its own (`f(x)`) leaked its result once per call. So did a statement that builds a
+  value (`[x]`), one whose branches mix a call with a variable or literal, and a call of a
+  function that returns a function. `let _ = f(x)` was never affected.
+
+- Compiled `to_string` and `println` of a payload atom (`:pay(n)`) no longer leak the atom.
+
 - **`HttpClient` sends the port in the `Host` header** when it is not the scheme's default:
   `Host: 127.0.0.1:8080`, was `Host: 127.0.0.1`. This holds for `HttpTransport`,
   `Tls.https_get` and `forge`'s registry client too, and `Http.host_header(req)` gives the
@@ -204,10 +222,9 @@ git log is authoritative for exact commits.
 
 - **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
   always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
-  payload atoms compared unequal. All now behave as natively, and `hash` of an Int, Float,
-  String or Atom gives the native value on WASM. (A List, tuple, record or constructor inside
-  a payload atom still compares by identity and prints by tag there.) A wasm32 program that
-  uses two atoms with the same 32-bit value is a compile error.
+  payload atoms compared unequal, whatever they carried. All now behave as natively, and
+  `hash` of an Int, Float, String or Atom gives the native value on WASM. A wasm32 program
+  that uses two atoms with the same 32-bit value is a compile error.
 
 - **`HttpTransport.stream_request_on` and `HttpClient.stream_get` work in compiled programs.**
   Every compiled call panicked after sending the request. Both backends now also read a body that

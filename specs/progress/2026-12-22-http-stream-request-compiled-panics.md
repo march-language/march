@@ -64,4 +64,4 @@ audited here.
 - "streamed response, large body": 48 MiB in each framing. Peak memory grows by less than 16 MiB and
   fewer than 50 cells are left (it was one per chunk, holding the whole body).
 
-Found on the way: `specs/todos/2026-12-22-discarded-closure-call-result-leaks.md`.
+Found on the way: `specs/progress/2026-12-22-discarded-closure-call-result-leaks.md`.

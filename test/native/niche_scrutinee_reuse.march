@@ -1,0 +1,124 @@
+-- A match on a non-generic Option-shaped type (`Eof | Line(List(String))`)
+-- has no cell of its own to reuse: the value IS its payload. Perceus thought
+-- it had one, and the arm's result was built in the payload's cell after the
+-- payload had been freed (`Line(xs) -> let _ = eat(xs)  Ok("done")`), so the
+-- heap was corrupted
+-- (specs/progress/2026-12-22-non-generic-niche-scrutinee-reused.md).
+--
+-- Each leg runs 500 times beside live values that a wild write would hit, and
+-- checks that live_allocs() stayed flat: skipping the release must not leak
+-- the payload of an arm that ignores it.
+mod NicheScrutineeReuse do
+  needs IO.Console
+
+  type Read = Eof | Line(List(String))
+  type Named = Anon | Name(String)
+  type Shape = Dot | Circle(Int)
+
+  pfn next(k : Int) : Read do
+    if k % 5 == 0 do Eof else Line(["a" ++ int_to_string(k), "b"]) end
+  end
+  pfn name(k : Int) : Named do
+    if k % 5 == 0 do Anon else Name("n" ++ int_to_string(k)) end
+  end
+  pfn shape(k : Int) : Shape do if k % 5 == 0 do Dot else Circle(k) end end
+  pfn eat(xs : List(String)) : String do
+    match xs do
+      Cons(a, _) -> a ++ "!"
+      Nil -> ""
+    end
+  end
+
+  -- The payload is consumed, then a cell of the same size is built.
+  pfn consumed(k : Int) : Result(String, String) do
+    match next(k) do
+      Eof -> Err("eof")
+      Line(xs) -> do
+        let _ = eat(xs)
+        Ok("line" ++ int_to_string(k))
+      end
+    end
+  end
+  pfn statement(k : Int, f : List(String) -> String) : Result(String, String) do
+    match next(k) do
+      Eof -> Err("eof")
+      Line(xs) -> do
+        f(xs)
+        Ok("line" ++ int_to_string(k))
+      end
+    end
+  end
+  pfn ignored(k : Int) : Result(String, String) do
+    match next(k) do
+      Eof -> Err("eof")
+      Line(_) -> Ok("line" ++ int_to_string(k))
+    end
+  end
+  pfn kept(k : Int) : Result(List(String), String) do
+    match next(k) do
+      Eof -> Err("eof")
+      Line(xs) -> Ok(xs)
+    end
+  end
+  pfn string_payload(k : Int) : Result(String, String) do
+    match name(k) do
+      Anon -> Err("anon")
+      Name(s) -> do
+        let n = string_length(s)
+        Ok(int_to_string(n))
+      end
+    end
+  end
+  pfn int_payload(k : Int) : Result(String, String) do
+    match shape(k) do
+      Dot -> Err("dot")
+      Circle(n) -> Ok(int_to_string(n))
+    end
+  end
+  -- The scrutinee is a parameter, read again after the match.
+  pfn borrowed(r : Read, k : Int) : Int do
+    let one = match r do
+      Eof -> Err("eof")
+      Line(xs) -> Ok(eat(xs) ++ int_to_string(k))
+    end
+    match (one, r) do
+      (Ok(s), Line(xs)) -> string_length(s) + List.length(xs)
+      (_, _) -> 0
+    end
+  end
+
+  pfn size(r : Result(String, String)) : Int do
+    match r do
+      Ok(s) -> string_length(s)
+      Err(e) -> string_length(e)
+    end
+  end
+
+  pfn loop(k : Int, acc : Int, f : Int -> Int) : Int do
+    if k <= 0 do acc else loop(k - 1, acc + f(k), f) end
+  end
+
+  pfn leg(label : String, f : Int -> Int) needs IO.Console do
+    let keep = List.map([1, 2, 3, 4], fn i -> "keep" ++ int_to_string(i))
+    let _ = loop(5, 0, f)
+    let before = live_allocs()
+    let r = loop(500, 0, f)
+    let grew = live_allocs() - before
+    println(label ++ " = " ++ int_to_string(r)
+            ++ (if grew < 50 do ", flat, " else ", LEAKS, " end)
+            ++ String.join(keep, " "))
+  end
+
+  fn main() needs IO.Console do
+    leg("consumed", fn k -> size(consumed(k)))
+    leg("statement", fn k -> size(statement(k, eat)))
+    leg("ignored", fn k -> size(ignored(k)))
+    leg("kept", fn k -> match kept(k) do
+      Ok(xs) -> List.length(xs)
+      Err(_) -> 0
+    end)
+    leg("string payload", fn k -> size(string_payload(k)))
+    leg("int payload", fn k -> size(int_payload(k)))
+    leg("borrowed", fn k -> borrowed(next(k), k))
+  end
+end
