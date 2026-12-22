@@ -18,18 +18,69 @@
 
 module LF = Resolver_lockfile
 module RQ = Registry_query
+module RB = Registry_binary
 
 let download_url ~base name version =
   Printf.sprintf "%s/api/v1/packages/%s/releases/%s/download"
     (RQ.no_trailing_slash base) name version
 
+(* The same bytes under a URL that names their checksum, so that a cache in
+   front of the registry can keep them for good. Fetching it does not count as
+   a download, hence [count_url]. A registry too old to have these answers 404. *)
+let release_url ~base name version =
+  Printf.sprintf "%s/api/v1/packages/%s/releases/%s"
+    (RQ.no_trailing_slash base) name version
+
+let tarball_url ~base name version hex =
+  Printf.sprintf "%s/%s.tar.gz" (release_url ~base name version) hex
+
+let count_url ~base name version = release_url ~base name version ^ "/downloads"
+
+(** Download every one of [wanted] (name, version, published checksum) that is
+    not in [Tarball_cache], all at once, into it. Returns the (name, version)s
+    it stored. Anything else is left for [cached_or_download], which asks one at
+    a time and reports what went wrong. *)
+let prefetch ~binary ~base wanted =
+  let missing =
+    List.filter_map (fun (name, vstr, cs) ->
+        match Tarball_cache.hex_of_checksum cs with
+        | Some hex when not (Sys.file_exists (Tarball_cache.path_of_hex hex)) ->
+          Some (name, vstr, hex, Filename.temp_file ("forge_" ^ name ^ "_") ".tar.gz")
+        | _ -> None) wanted in
+  if missing = [] then []
+  else
+    Fun.protect
+      ~finally:(fun () -> List.iter (fun (_, _, _, tmp) -> RB.remove tmp) missing)
+      (fun () ->
+         Printf.printf "  downloading %s...\n%!"
+           (String.concat ", "
+              (List.map (fun (name, vstr, _, _) -> name ^ " " ^ vstr) missing));
+         let gets =
+           List.map (fun (name, vstr, hex, tmp) ->
+               { RQ.meth = "GET"; url = tarball_url ~base name vstr hex; out = Some tmp })
+             missing in
+         let counts =
+           List.map (fun (name, vstr, _, _) ->
+               { RQ.meth = "POST"; url = count_url ~base name vstr; out = None }) missing in
+         let statuses = RQ.fetch_many ~binary (gets @ counts) in
+         List.concat
+           (List.mapi (fun i (name, vstr, hex, tmp) ->
+                if List.nth statuses i = Some 200
+                && Result.is_ok (Tarball_cache.store ~checksum:hex ~src:tmp)
+                then [ (name, vstr) ] else []) missing))
+
 (** A verified copy of [name] [vstr]'s tarball in [Tarball_cache], downloading
     it only when the cache has no intact copy. The download goes to a temp
     file, is checked against the registry's published [expected_cs], and only
     then enters the cache (atomically), so the cache never holds bytes that
-    failed verification. *)
-let cached_or_download ~binary ~base ~name ~vstr ~expected_cs =
+    failed verification. [prefetched] is what a [prefetch] covering this
+    release returned; without it, one is done here. *)
+let cached_or_download ?prefetched ~binary ~base ~name ~vstr ~expected_cs () =
   let label = name ^ " " ^ vstr in
+  let fresh =
+    match prefetched with
+    | Some done_ -> done_
+    | None -> prefetch ~binary ~base [ (name, vstr, expected_cs) ] in
   let cached =
     match Tarball_cache.lookup expected_cs with
     | Tarball_cache.Hit p -> Some p
@@ -41,7 +92,8 @@ let cached_or_download ~binary ~base ~name ~vstr ~expected_cs =
   in
   match cached with
   | Some p ->
-    Printf.printf "  %s: using cached tarball\n%!" label;
+    if not (List.mem (name, vstr) fresh) then
+      Printf.printf "  %s: using cached tarball\n%!" label;
     Ok p
   | None ->
     let tmp = Filename.temp_file ("forge_" ^ name ^ "_") ".tar.gz" in
@@ -103,10 +155,8 @@ let fetch_registry ~name ~version ~checksum ~staging =
       (match RQ.compile_client () with
        | Error e -> Error e
        | Ok binary ->
-         Fun.protect ~finally:(fun () -> try Sys.remove binary with Sys_error _ -> ())
-           (fun () ->
-              cached_or_download ~binary ~base:(RQ.registry_base_url ())
-                ~name ~vstr:version ~expected_cs:checksum))
+         cached_or_download ~binary ~base:(RQ.registry_base_url ())
+           ~name ~vstr:version ~expected_cs:checksum ())
   in
   match tarball with
   | Error e -> Error e

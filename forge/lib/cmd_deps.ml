@@ -190,13 +190,12 @@ let resolve_registry_deps ~reg_deps ~override_deps =
     Printf.printf "resolving %d registry dependenc%s from %s...\n%!"
       (List.length reg_deps)
       (if List.length reg_deps = 1 then "y" else "ies") base;
-    (* 1. Compile the registry client ONCE (native TLS only works compiled). *)
-    Printf.printf "  compiling registry client...\n%!";
+    (* 1. The registry client, compiled if there is no kept one. *)
     match RQ.compile_client () with
     | Error e -> Error e
     | Ok binary ->
-      Fun.protect ~finally:(fun () -> try Sys.remove binary with Sys_error _ -> ())
-        (fun () ->
+        (
+      RQ.prefetch_versions ~binary ~registry:base (List.map fst reg_deps);
       (* 2. Fetch metadata per registry dep; build the resolver index. *)
       let idx = RR.create () in
       (* name → (version_string → checksum_hex) *)
@@ -257,6 +256,14 @@ let resolve_registry_deps ~reg_deps ~override_deps =
                   each solved registry package. *)
                let deps_dir = cas_deps_dir () in
                Project.mkdir_p deps_dir;
+               let prefetched =
+                 Dep_refetch.prefetch ~binary ~base
+                   (List.filter_map (fun (name, v) ->
+                        let vstr = Resolver_version.to_string v in
+                        Option.bind (Hashtbl.find_opt checksums name) (fun tbl ->
+                            Option.map (fun cs -> (name, vstr, cs))
+                              (Hashtbl.find_opt tbl vstr)))
+                       solution) in
                let entries = ref [] in
                let install_error = ref None in
                List.iter (fun (name, v) ->
@@ -274,7 +281,7 @@ let resolve_registry_deps ~reg_deps ~override_deps =
                           destroyed whatever OTHER version was cached there. *)
                        ignore (migrate_flat_install ~name ~coord:None);
                        let dest = dep_coord_dir ~name ~coord:vstr in
-                       (match cached_or_download ~binary ~base ~name ~vstr ~expected_cs with
+                       (match cached_or_download ~prefetched ~binary ~base ~name ~vstr ~expected_cs () with
                         | Error e -> install_error := Some e
                         | Ok tarball ->
                           (* Fresh extract. Removing [dest] is safe now that

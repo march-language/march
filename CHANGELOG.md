@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge deps` is faster with registry packages.** The registry client is compiled once per
+  toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
+  lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
+  registry packages and an empty cache resolves in 2.4 s, down from 6.9 s. `forge outdated` and
+  `forge audit release` gain the same way. A server without HTTP/2 is still asked over HTTP/1.1.
+
 - **HTTP/2 flood protection.** A connection that floods the server is ended with
   `GOAWAY(ENHANCE_YOUR_CALM)`: rapid reset (CVE-2023-44487) and resets provoked from the
   server (CVE-2025-8671), `PING`, `SETTINGS`, `PRIORITY`, empty-frame and tiny
