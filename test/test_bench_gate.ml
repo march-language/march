@@ -505,6 +505,146 @@ let test_ignore_timing_entries_have_anchors () =
   Alcotest.(check (list string))
     "no anchor list names a bench that is not gated" [] orphaned
 
+(* ── Compile-time budget for small programs ────────────────────────────
+
+   The compile-time TARGET (specs/benchmarks.md, "Compile time") is a time:
+   a body-only edit to a small program rebuilds in under 1 s of CPU with the
+   default dev build.  `scripts/compile-time-bench.sh --opt default --corpus
+   small --check-target` measures it.  A time cannot gate CI (see the WHY at
+   the top: shared runners, and this repo has seen load averages over 200), so
+   this gate pins the two deterministic things that time is made of instead:
+
+   1. The default build is the dev build.  A plain `march --compile` runs
+      clang at -O0, and `--release` at -O2.  At -O2 clang alone was 2.45 s of
+      a 3.8 s rebuild of dataframe_bench; at -O0 it was 0.74 s.
+   2. How much LLVM IR a small program emits.  clang -O0 and the emitter both
+      scale with it, and almost all of it is stdlib code the program reaches
+      (dataframe_bench: 197 lines, 4.8 MB, 673 functions).  A change that
+      makes a small program drag in more stdlib, or emit bigger bodies, shows
+      up here as a number in review, not as a slower edit loop nobody sees.
+
+   Budgets are the 2026-12-14 measurement plus 25% (function counts: at least
+   +3).  The IR is the same size for macOS and Linux targets (only the triple
+   differs, and the two triples are the same length).  A legitimate growth
+   past a budget is fine: raise the number in the same PR and say why. *)
+
+(* name, max `define`s, max .ll bytes   (measured: defines / bytes) *)
+let compile_budgets = [
+  ("fib",                13,  77_000);   (* 10 / 61_079 *)
+  ("tree_transform",     18,  96_000);   (* 14 / 76_642 *)
+  ("binary_trees",       20, 108_000);   (* 16 / 86_263 *)
+  ("list_ops",           24, 114_000);   (* 19 / 90_725 *)
+  ("compile_time_probe", 22, 119_000);   (* 17 / 95_125 *)
+  ("json_stream",        64, 720_000);   (* 51 / 575_963 *)
+]
+
+(* A private copy of bench/<name>.march in a fresh temp dir (`--emit-llvm`
+   and `--compile` write <source>.ll beside the source; see compile_and_run).
+   [edit] rewrites the text first. *)
+let copy_bench ?(edit = fun s -> s) name =
+  let src = Filename.concat (bench_dir ()) (name ^ ".march") in
+  match read_file_opt src with
+  | None -> Alcotest.fail (Printf.sprintf "missing source %s" src)
+  | Some data ->
+    let tmp = Filename.temp_file ("march_budget_" ^ name) "" in
+    Sys.remove tmp;
+    Unix.mkdir tmp 0o755;
+    let copy = Filename.concat tmp (name ^ ".march") in
+    let oc = open_out_bin copy in
+    output_string oc (edit data); close_out oc;
+    (tmp, copy)
+
+let count_defines ll =
+  String.split_on_char '\n' ll
+  |> List.filter (fun l -> String.length l >= 7 && String.sub l 0 7 = "define ")
+  |> List.length
+
+let check_ir_budget (name, max_defines, max_bytes) () =
+  let main_exe = Test_helpers.find_main_exe () in
+  let (tmp, copy) = copy_bench name in
+  let q = Filename.quote in
+  (* --emit-llvm always regenerates <source>.ll (no CAS shortcut), and it is
+     byte-identical to the IR `--compile` hands clang (checked on all six
+     programs, 2026-12-14). *)
+  let (rc, out) = Test_helpers.run_capture
+      (Printf.sprintf "cd %s && %s --emit-llvm %s" (q tmp) (q main_exe) (q copy)) in
+  if rc <> 0 then
+    Alcotest.fail (Printf.sprintf "%s: --emit-llvm failed (exit %d):\n%s" name rc out);
+  let ll_path = Filename.concat tmp (name ^ ".ll") in
+  match read_file_opt ll_path with
+  | None -> Alcotest.fail (Printf.sprintf "%s: no %s after --emit-llvm" name ll_path)
+  | Some ll ->
+    let bytes = String.length ll and defines = count_defines ll in
+    Printf.printf "  %s: %d functions (budget %d), %d bytes of IR (budget %d)\n%!"
+      name defines max_defines bytes max_bytes;
+    if defines > max_defines then
+      Alcotest.fail (Printf.sprintf
+        "%s emits %d LLVM functions, over its budget of %d. A small program \
+         now compiles more code on every edit; see compile_budgets in \
+         test/test_bench_gate.ml (raise it with a reason if the growth is \
+         intended)." name defines max_defines);
+    if bytes > max_bytes then
+      Alcotest.fail (Printf.sprintf
+        "%s emits %d bytes of LLVM IR, over its budget of %d. See \
+         compile_budgets in test/test_bench_gate.ml." name bytes max_bytes)
+
+(* The clang level of the program's own IR, from the link command the
+   compiler echoes under MARCH_ECHO_CC. [fib] is given a literal no earlier
+   run used, so the source-level CAS cannot answer for it and clang runs. *)
+let clang_level_of ~flags =
+  let main_exe = Test_helpers.find_main_exe () in
+  let unique = 1_000_000 + Unix.getpid () * 97 + int_of_float (Unix.gettimeofday () *. 1000.) mod 100_000 in
+  let edit s =
+    let re = Str.regexp_string "fib(40)" in
+    Str.global_replace re (Printf.sprintf "fib(%d)" unique) s in
+  let (tmp, copy) = copy_bench ~edit "fib" in
+  let q = Filename.quote in
+  let (rc, out) = Test_helpers.run_capture
+      (Printf.sprintf "cd %s && MARCH_ECHO_CC=1 %s --compile%s -o %s %s"
+         (q tmp) (q main_exe) flags (q (Filename.concat tmp "fib")) (q copy)) in
+  if rc <> 0 && not (Test_helpers.clang_available ()) then None
+  else begin
+    if rc <> 0 then
+      Alcotest.fail (Printf.sprintf "fib --compile%s failed (exit %d):\n%s" flags rc out);
+    let cmd_line =
+      String.split_on_char '\n' out
+      |> List.find_opt (fun l -> String.length l > 13 && String.sub l 0 13 = "MARCH_CC_CMD:") in
+    match cmd_line with
+    | None ->
+      Alcotest.fail (Printf.sprintf
+        "fib --compile%s printed no MARCH_CC_CMD line (served from cache?):\n%s" flags out)
+    | Some l ->
+      let has lvl = try ignore (Str.search_forward (Str.regexp (" -O" ^ lvl ^ " ")) l 0); true
+        with Not_found -> false in
+      Some (List.filter has [ "0"; "1"; "2"; "3" ])
+  end
+
+let test_default_build_is_dev () =
+  match clang_level_of ~flags:"" with
+  | None -> Printf.printf "  [skip] clang unavailable\n%!"
+  | Some levels ->
+    Alcotest.(check (list string))
+      "a plain `march --compile` compiles the program at -O0 (the dev build)" [ "0" ] levels
+
+let test_release_build_is_o2 () =
+  match clang_level_of ~flags:" --release" with
+  | None -> Printf.printf "  [skip] clang unavailable\n%!"
+  | Some levels ->
+    Alcotest.(check (list string))
+      "`march --compile --release` compiles the program at -O2" [ "2" ] levels
+
+(* An explicit --opt N is the level, with or without --release. *)
+let test_explicit_opt_wins () =
+  List.iter (fun (flags, want) ->
+    match clang_level_of ~flags with
+    | None -> Printf.printf "  [skip] clang unavailable\n%!"
+    | Some levels ->
+      Alcotest.(check (list string))
+        (Printf.sprintf "`march --compile%s` compiles the program at -O%s" flags want)
+        [ want ] levels)
+    [ (" --opt 2", "2"); (" --opt 3", "3"); (" --release --opt 1", "1");
+      (" --opt 0 --release", "0") ]
+
 let () =
   let cases =
     List.map (fun ((name, _, _) as b) ->
@@ -517,4 +657,12 @@ let () =
        Alcotest.test_case "every IgnoreTiming bench has value anchors" `Quick
          test_ignore_timing_entries_have_anchors ]);
     ("bench-programs", cases);
+    ("compile-budget",
+     Alcotest.test_case "plain --compile is the -O0 dev build" `Slow test_default_build_is_dev
+     :: Alcotest.test_case "--release is -O2" `Slow test_release_build_is_o2
+     :: Alcotest.test_case "an explicit --opt N wins over --release and the default" `Slow
+          test_explicit_opt_wins
+     :: List.map (fun ((name, _, _) as b) ->
+          Alcotest.test_case ("IR budget: " ^ name) `Slow (check_ir_budget b))
+          compile_budgets);
   ]

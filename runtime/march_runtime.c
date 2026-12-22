@@ -3146,12 +3146,21 @@ static void *diag_frame_cell(const char *fn_name, size_t len) {
     return cell;
 }
 
-/* The function table a compiled program's main registers
- * (lib/tir/llvm_toplevel.ml's fn_table_block): every function the module
- * defines, with its source name, file and definition line (NULL / 0 for
- * compiler glue), in definition order, bounded above by march_text_end.
- * Sorted by address on first use, not at startup: only a crash report reads
- * it. */
+/* The function tables a compiled program registers
+ * (lib/tir/llvm_toplevel.ml's fn_table_block), one per LLVM unit: every
+ * function the unit defines, with its source name, file and definition line
+ * (NULL / 0 for compiler glue), in definition order, bounded above by the
+ * unit's end marker (march_text_end).  A program emitted as one unit
+ * registers one.
+ *
+ * Each registration is its own march_fn_unit, with its own text bounds and
+ * its own index sorted by address.  A unit is indexed on the first lookup
+ * that reaches it, not at startup: only a crash report reads it.  Units are
+ * prepended to g_fn_units and never removed or changed once published, so a
+ * lookup walks the list without a lock and a unit registered after the first
+ * lookup is simply indexed by the next one.  g_fn_units_mu serialises
+ * registration and indexing; [state] is the per-unit once flag.  Lookups come
+ * from panic paths on any thread, never from a signal handler. */
 typedef struct {
     const char *name;
     const char *file;
@@ -3159,16 +3168,41 @@ typedef struct {
     void       *fn;     /* last: see fn_table_block */
 } march_fn_info;
 
-static const march_fn_info *g_fn_table      = NULL;
-static int64_t              g_fn_table_len  = 0;
-static uintptr_t            g_fn_text_end   = 0;
-static march_fn_info       *g_fn_sorted     = NULL;   /* NULL: unusable */
-static pthread_once_t       g_fn_sort_once  = PTHREAD_ONCE_INIT;
+enum { FN_UNIT_NEW = 0, FN_UNIT_USABLE = 1, FN_UNIT_UNUSABLE = 2 };
+
+typedef struct march_fn_unit {
+    const march_fn_info  *table;     /* as registered, definition order */
+    int64_t               len;       /* > 0 */
+    uintptr_t             text_end;  /* exclusive upper bound */
+    march_fn_info        *sorted;    /* by address; set before state leaves NEW */
+    _Atomic int           state;     /* FN_UNIT_* */
+    struct march_fn_unit *next;      /* fixed before the unit is published */
+} march_fn_unit;
+
+static _Atomic(march_fn_unit *) g_fn_units    = NULL;
+static pthread_mutex_t          g_fn_units_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void march_fn_table_register(const void *table, const int64_t *len, void *text_end) {
-    g_fn_table     = (const march_fn_info *)table;
-    g_fn_table_len = len ? *len : 0;
-    g_fn_text_end  = (uintptr_t)text_end;
+    int64_t n = len ? *len : 0;
+    if (!table || n <= 0) return;             /* nothing a lookup could find */
+    pthread_mutex_lock(&g_fn_units_mu);
+    march_fn_unit *head = atomic_load_explicit(&g_fn_units, memory_order_relaxed);
+    for (march_fn_unit *u = head; u; u = u->next)
+        if (u->table == (const march_fn_info *)table) {   /* already registered */
+            pthread_mutex_unlock(&g_fn_units_mu);
+            return;
+        }
+    march_fn_unit *u = (march_fn_unit *)malloc(sizeof *u);
+    if (u) {
+        u->table    = (const march_fn_info *)table;
+        u->len      = n;
+        u->text_end = (uintptr_t)text_end;
+        u->sorted   = NULL;
+        atomic_init(&u->state, FN_UNIT_NEW);
+        u->next     = head;
+        atomic_store_explicit(&g_fn_units, u, memory_order_release);
+    }
+    pthread_mutex_unlock(&g_fn_units_mu);
 }
 
 static int fn_info_cmp(const void *a, const void *b) {
@@ -3177,35 +3211,65 @@ static int fn_info_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-static void fn_table_sort(void) {
-    if (!g_fn_table || g_fn_table_len <= 0) return;
-    march_fn_info *s = (march_fn_info *)malloc((size_t)g_fn_table_len * sizeof *s);
-    if (!s) return;
-    memcpy(s, g_fn_table, (size_t)g_fn_table_len * sizeof *s);
-    qsort(s, (size_t)g_fn_table_len, sizeof *s, fn_info_cmp);
-    /* The end marker must lie above every function, or the module was not
-     * laid out in one piece and the bound means nothing: do without. */
-    if (g_fn_text_end <= (uintptr_t)s[g_fn_table_len - 1].fn) { free(s); return; }
-    g_fn_sorted = s;
-}
-
-/* The entry whose function contains [pc]; NULL outside the module (runtime
- * code, libc, a hot-reload patch) or with no usable table. */
-static const march_fn_info *fn_table_lookup(uintptr_t pc) {
-    pthread_once(&g_fn_sort_once, fn_table_sort);
-    if (!g_fn_sorted) return NULL;
-    if (pc < (uintptr_t)g_fn_sorted[0].fn || pc >= g_fn_text_end) return NULL;
-    int64_t lo = 0, hi = g_fn_table_len - 1;
-    while (lo < hi) {                     /* the last entry at or below pc */
-        int64_t mid = lo + (hi - lo + 1) / 2;
-        if ((uintptr_t)g_fn_sorted[mid].fn <= pc) lo = mid; else hi = mid - 1;
+/* Sort [u]'s index if no lookup has yet; whether the unit is usable. */
+static int fn_unit_index(march_fn_unit *u) {
+    int st = atomic_load_explicit(&u->state, memory_order_acquire);
+    if (st != FN_UNIT_NEW) return st == FN_UNIT_USABLE;
+    pthread_mutex_lock(&g_fn_units_mu);
+    st = atomic_load_explicit(&u->state, memory_order_relaxed);
+    if (st == FN_UNIT_NEW) {
+        st = FN_UNIT_UNUSABLE;
+        march_fn_info *s = (march_fn_info *)malloc((size_t)u->len * sizeof *s);
+        if (s) {
+            memcpy(s, u->table, (size_t)u->len * sizeof *s);
+            qsort(s, (size_t)u->len, sizeof *s, fn_info_cmp);
+            /* The end marker must lie above every function, or the unit was
+             * not laid out in one piece and the bound means nothing: do
+             * without it. */
+            if (u->text_end <= (uintptr_t)s[u->len - 1].fn) free(s);
+            else { u->sorted = s; st = FN_UNIT_USABLE; }
+        }
+        atomic_store_explicit(&u->state, st, memory_order_release);
     }
-    return &g_fn_sorted[lo];
+    pthread_mutex_unlock(&g_fn_units_mu);
+    return st == FN_UNIT_USABLE;
 }
 
+/* The entry whose function contains [pc]; NULL outside every registered unit
+ * (runtime code, libc, a hot-reload patch, the gap between two units) or with
+ * no usable table. */
+static const march_fn_info *fn_table_lookup(uintptr_t pc) {
+    for (march_fn_unit *u = atomic_load_explicit(&g_fn_units, memory_order_acquire);
+         u; u = u->next) {
+        if (!fn_unit_index(u)) continue;
+        if (pc < (uintptr_t)u->sorted[0].fn || pc >= u->text_end) continue;
+        int64_t lo = 0, hi = u->len - 1;
+        while (lo < hi) {                 /* the last entry at or below pc */
+            int64_t mid = lo + (hi - lo + 1) / 2;
+            if ((uintptr_t)u->sorted[mid].fn <= pc) lo = mid; else hi = mid - 1;
+        }
+        return &u->sorted[lo];
+    }
+    return NULL;
+}
+
+/* Whether any registered unit has a usable table. */
 static int fn_table_usable(void) {
-    pthread_once(&g_fn_sort_once, fn_table_sort);
-    return g_fn_sorted != NULL;
+    int usable = 0;
+    for (march_fn_unit *u = atomic_load_explicit(&g_fn_units, memory_order_acquire);
+         u; u = u->next)
+        if (fn_unit_index(u)) usable = 1;
+    return usable;
+}
+
+int march_fn_table_resolve(const void *pc, const char **name,
+                           const char **file, int64_t *line) {
+    const march_fn_info *e = fn_table_lookup((uintptr_t)pc);
+    if (!e) return 0;
+    if (name) *name = e->name;
+    if (file) *file = e->file;
+    if (line) *line = e->line;
+    return 1;
 }
 
 /* The March frames of [pcs], from the function table: every pc inside a
