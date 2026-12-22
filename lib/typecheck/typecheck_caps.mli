@@ -88,6 +88,20 @@ val fn_capability_rows_tbl :
 val fn_transitive_capability_closures_tbl :
   env -> (string, string list) Hashtbl.t
 
+(** A7: a snapshot of the closure solve's input tables that answers
+    [Hashtbl.find_opt (fn_transitive_capability_closures_tbl env) key] for one
+    key at a time, walking only what that key reaches. *)
+type closure_view
+
+val closure_view_of : env -> closure_view
+val closure_find : closure_view -> string -> string list option
+
+(** Views built, lookups answered, and lookups that fell back to the full
+    solve, since start. *)
+val closure_views : int ref
+val closure_lookups : int ref
+val closure_fallbacks : int ref
+
 val fn_capability_closures : env -> (string * string list) list
 val fn_own_capability_closures : env -> (string * string list) list
 val fn_transitive_capability_closures : env -> (string * string list) list

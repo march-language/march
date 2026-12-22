@@ -548,6 +548,12 @@ git log is authoritative for exact commits.
   A function used at two different types by other modules in its own module cycle now needs a
   type annotation. The scratch switch `MARCH_TC_DEP_ORDER` is gone.
 
+- **The typechecker no longer re-solves every function's capabilities once per module.**
+  The capability check for a module's imports used to compute the transitive capability
+  set of every function in the program, from scratch, for each module with such an import.
+  It now computes only the functions the module actually uses. Diagnostics are unchanged.
+  On a 116-file app (forgepm) `march check` went from 35.3 s to 21.8 s and
+  `march --compile` from 53.7 s to 42.7 s.
 - **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
   own modules. Building or matching a value with one is the new error `private_constructor`, which
   names the public functions to use; it also replaces "I don't know a constructor called ..." for
