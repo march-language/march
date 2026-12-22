@@ -13,6 +13,10 @@ inputs:
   ocaml-compiler:
     required: true
     description: OCaml compiler version to install.
+  extra-apt-packages:
+    required: false
+    default: ""
+    description: Packages the caller installs with apt afterwards; downloaded ahead under a time limit.
 
 runs:
   using: composite
@@ -21,6 +25,13 @@ runs:
     # come first (an ubuntu.com DNS outage otherwise burns the job's timeout).
     - name: Check the apt mirror
       uses: ./.github/actions/apt-mirror-fallback
+      with:
+        # What setup-ocaml installs (v3.7.0; multilib is x86-64 only), plus the
+        # caller's own. A name missing here is only not downloaded ahead.
+        packages: >-
+          bubblewrap musl-tools rsync mercurial
+          ${{ runner.arch == 'X64' && 'g++-multilib gcc-multilib' || '' }}
+          ${{ inputs.extra-apt-packages }}
 
     - name: Set up OCaml
       uses: ocaml/setup-ocaml@v3.7.0

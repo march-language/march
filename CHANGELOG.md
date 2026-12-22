@@ -40,6 +40,9 @@ git log is authoritative for exact commits.
   brotli or gzip, adding `Vary: Accept-Encoding`. New `HttpServer.put_resp_body` and
   `HttpServer.delete_resp_header` rewrite a response another plug sent.
 
+- **`HttpServer.http_version(conn)`** says which protocol a request came over, `"HTTP/2"` or
+  `"HTTP/1.1"`, for a request log or a metric.
+
 - **`examples/http_arena.march`**: HTTP Arena's `json` (`POST /json?k=`: every array
   reversed and rotated, values kept), `echo-ws` and `async` (`GET /delay/MS`) endpoints in
   plain March, with `test/test_http_arena.sh` running Arena's checks for them in all four
@@ -123,11 +126,6 @@ git log is authoritative for exact commits.
   moment.** The server's own close could get in before the frame was written, and the client
   saw the connection end without the close code and reason. `abort` now returns `true` only
   if its Close frame went first.
-- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
-  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
-  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
-  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
-  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
 
 - **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
   your own with one constructor without fields and one with a single field
@@ -203,12 +201,6 @@ git log is authoritative for exact commits.
   nothing, so the next `compare`, `show`, `hash` or `to_json` said the type had no impl. In
   the native REPL's compiled mode, impls on record types (written or derived) are now found too.
 
-- **Atoms work on wasm32, and WASM hashes agree with native.** A `match` on a nullary atom
-  always took its default arm on wasm32, `to_string(:ok)` gave `:<atom>`, and two equal
-  payload atoms compared unequal. All now behave as natively, and `hash` of an Int, Float,
-  String or Atom gives the native value on WASM. (A List, tuple, record or constructor inside
-  a payload atom still compares by identity and prints by tag there.) A wasm32 program that
-  uses two atoms with the same 32-bit value is a compile error.
 - **An HTTP/2 request must name exactly one host.** One with no host, several `host` fields,
   or a host holding spaces, `/` or `user@` reached the handler; it is now answered 400, as on
   HTTP/1.1. Data still arriving for an upload the server refused no longer draws a reset per
@@ -217,6 +209,11 @@ git log is authoritative for exact commits.
 - **`Uri.to_string` keeps the `//` of an empty host.** `Uri.parse("////a/b")` printed as
   `//a/b`, whose first segment reads back as the host, and `//:80/x` as `:80/x`. Reading the
   output of `to_string` now gives back the value that was parsed.
+
+- **Stopping a server no longer cuts HTTP/2 answers short.** On SIGTERM each HTTP/2 client is
+  told `GOAWAY` at once, and answers in progress are sent in full, within `progress_timeout`
+  once the handlers are done. An answer larger than the client's window was cut at 64 KiB, and
+  idle clients were dropped without notice.
 
 - **`Yaml.parse` folds line breaks in quoted scalars and reads comments in flow collections.**
   `"one` then `  two"` is `"one two"`, and an empty line between them is a newline; the break and
@@ -595,7 +592,6 @@ git log is authoritative for exact commits.
   scheme `localhost`: write `//localhost:8080/x` or `http://localhost:8080/x` for a host. A scheme
   is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
   has none.
-
 
 - **`march --compile` now makes a fast-compiling dev build; pass `--release` for an
   optimised one.** A plain `--compile` used to run clang at `-O2`; it now runs it at `-O0`,

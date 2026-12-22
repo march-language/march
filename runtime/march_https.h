@@ -66,6 +66,11 @@ void    march_http_server_set_main_protocols(int64_t protos);
  * positive integer (an operator override, read once), else max_request. */
 size_t  march_http_max_request(void);
 int64_t march_http_conn_is_tls(int64_t fd);
+/* 1 when the live connection on fd speaks HTTP/2 (HttpServer.http_version). The
+ * event loop sets it when it starts a connection's HTTP/2 engine and clears
+ * it before the fd is closed. */
+int64_t march_http_conn_is_h2(int64_t fd);
+void    march_http_conn_set_h2(int fd, int on);
 
 /* WebSocket handoff of a connection that may be TLS (march_http.c). The
  * WsSocket Int for fd and its session (s may be NULL for plain), and the
