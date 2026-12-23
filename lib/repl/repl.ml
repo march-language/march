@@ -361,13 +361,18 @@ let stdlib_content_hash (stdlib_decls : March_ast.Ast.decl list) : string =
 
 (** Precompile the stdlib to a cached .so via the JIT context.
     Uses a source-level content hash so cache hits skip TIR lowering entirely.
-    Non-fatal: any error is silently swallowed so the REPL always starts. *)
-let maybe_precompile_stdlib jit_ctx ~stdlib_decls
+    Non-fatal: any error is silently swallowed so the REPL always starts.
+    [content_hash] is [stdlib_content_hash stdlib_decls] when the caller
+    already has it: the hash marshals the whole stdlib AST (~0.17 s), and a
+    REPL start computed it twice. *)
+let maybe_precompile_stdlib ?content_hash jit_ctx ~stdlib_decls
     ~(type_map : (March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t) =
   match jit_ctx with
   | None -> ()
   | Some jit ->
-    let content_hash = stdlib_content_hash stdlib_decls in
+    let content_hash = match content_hash with
+      | Some h -> h
+      | None -> stdlib_content_hash stdlib_decls in
     (* A cold cache checks the stdlib here, after the program's own check. *)
     March_typecheck.Typecheck_nominal.isolated (fun () ->
         March_jit.Repl_jit.precompile_stdlib jit
@@ -803,7 +808,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
          (e0, tc0))
   in
   let t_s3 = Unix.gettimeofday () in
-  maybe_precompile_stdlib jit_ctx ~stdlib_decls ~type_map;
+  maybe_precompile_stdlib ~content_hash jit_ctx ~stdlib_decls ~type_map;
   let t_s4 = Unix.gettimeofday () in
   Printf.eprintf "[timing] precompile: %.3fs\n%!" (t_s4 -. t_s3);
   let jit_ctx =
@@ -1704,7 +1709,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
          save_cached_tc_env ~content_hash tc0;
          (e0, tc0))
   in
-  maybe_precompile_stdlib jit_ctx ~stdlib_decls ~type_map;
+  maybe_precompile_stdlib ~content_hash jit_ctx ~stdlib_decls ~type_map;
   let jit_ctx =
     if initial_env = None && not is_debug then launch_repl_authority e0 tc0 jit_ctx
     else jit_ctx in

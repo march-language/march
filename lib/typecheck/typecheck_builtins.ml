@@ -142,8 +142,28 @@ let file_under_stdlib_root (f : string) : bool =
        Hashtbl.replace under_root_memo key b;
        b)
 
+(* [!stdlib_source_files] as a set, rebuilt when the list is replaced (found
+   by physical identity).  [file_is_stdlib] is asked per name lookup by the
+   termination graph and the reflection pass; a [List.mem] over ~150 paths
+   that share a long prefix was 5% of a hello-world run. *)
+let source_file_set : (string list * (string, unit) Hashtbl.t) ref = ref ([], Hashtbl.create 1)
+
+let is_stdlib_source_file (f : string) : bool =
+  let files = !stdlib_source_files in
+  let (cached, set) = !source_file_set in
+  let set =
+    if cached == files then set
+    else begin
+      let set = Hashtbl.create (2 * List.length files + 1) in
+      List.iter (fun x -> Hashtbl.replace set x ()) files;
+      source_file_set := (files, set);
+      set
+    end
+  in
+  Hashtbl.mem set f
+
 let file_is_stdlib (f : string) : bool =
-  List.mem f !stdlib_source_files || file_under_stdlib_root f
+  is_stdlib_source_file f || file_under_stdlib_root f
 
 (* A stdlib file named by its path under the stdlib root, `stdlib/<rel>`, so
    what a test-failure header prints (and a compiled `assert` embeds) does

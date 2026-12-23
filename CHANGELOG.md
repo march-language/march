@@ -121,6 +121,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march` is no slower for the stdlib's 2,700 new lemmas.** Four places did work that grew
+  with the number of lemmas times something else: loading a stdlib module into the interpreter,
+  the postcondition gate, the lemma table of the refinement checker, and the "is this a stdlib
+  file" test. Each is a table lookup now. A `march repl` session loads the stdlib in 0.25 s (it
+  had gone from 0.5 s to 1.2 s). Running a small program with `march file.march` on a machine
+  with no z3 takes about 4 s again, not 7 s. No check and no result changed.
+
 - **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
   macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
   the dependency's tree hash differed, the lock from one platform failed on the other, and
