@@ -1,7 +1,8 @@
 # QUIC layer: plan
 
 Status: ngtcp2 chosen by the owner, 2026-12-22; the rest is a draft for review. Slice 1 is
-built (`specs/progress/2026-12-22-quic-ngtcp2-vendored.md`); nothing after it is.
+built (`specs/progress/2026-12-22-quic-ngtcp2-vendored.md`), and so is slice 2
+(`specs/progress/2026-12-23-quic-engine.md`); nothing after them is.
 Slice 1 in steps: `2026-12-22-quic-slice1-ngtcp2.md`; slice 2: `2026-12-23-quic-slice2-engine.md`.
 Written against `origin/main` at `20aa1e034`.
 Replaces the sketch in Part 3 of `http2-http3-udp-plan.md`.

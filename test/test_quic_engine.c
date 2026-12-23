@@ -307,13 +307,16 @@ static mq_conn_t *dial(void) {
 }
 static void dial_main(void) { MUST((the_client.c = dial())); the_client.side = CLIENT; }
 
+static app *accept_and_free(mq_conn_t *c) { /* one whose handshake ends during teardown */
+  mq_conn_free(c, net.now);
+  return &the_server;
+}
 /* Free both connections, let late packets drain, and check nothing is held. */
 static int teardown(void) {
   app *as[2] = {&the_client, &the_server};
   for (int i = 0; i < 2; i++) if (as[i]->c) { mq_conn_free(as[i]->c, net.now); as[i]->c = NULL; }
-  net.sv = &(app){0};
-  net.cl = NULL;
-  net.on_accept = accept_one;
+  net.cl = net.sv = NULL;
+  net.on_accept = accept_and_free;
   RUN_UNTIL(0, 120000);
   for (int i = 0; i < 2; i++) {
     mq_endpoint_stats_t st;

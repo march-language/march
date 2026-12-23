@@ -61,32 +61,32 @@ ngtcp2 bounds out-of-order ranges (about 1,000 a stream) and active IDs itself; 
 Files: create `runtime/march_quic_engine.{h,c}`, `test/test_quic_engine.c`; rename nothing;
 `scripts/quic-tls-test.sh` gains `--engine` to build and run the engine test instead.
 
-- [ ] Write `test_quic_engine.c`: a simulated network joining two endpoints, with seeded loss,
+- [x] Write `test_quic_engine.c`: a simulated network joining two endpoints, with seeded loss,
       duplication, reordering and delay. Cases: `handshake`, `echo` (10 streams of 64 KiB each way),
       `uni`, `reset`, `stop`, `close_code` (the application code and reason reach the peer),
       `idle`, `backpressure` (a full send buffer takes 0, then reports writable), `slow_reader`
       (the sender stalls at the window), `early_half` (the second ClientHello packet first; done
       without a probe timeout), `host_frees_early`.
-- [ ] Run it. Expected: does not link.
-- [ ] Implement the engine to the header.
-- [ ] Run with `--sanitize`. Expected: every case `ok`; `mq_buffered` is 0 after each.
-- [ ] Commit.
+- [x] Run it. Expected: does not link.
+- [x] Implement the engine to the header.
+- [x] Run with `--sanitize`. Expected: every case `ok`; `mq_buffered` is 0 after each.
+- [x] Commit.
 
 ### Task 2: limits and stateless answers
 
-- [ ] Cases: `retry`, `retry_token_wrong_addr`, `retry_token_expired`, `half_open_cap`,
+- [x] Cases: `retry`, `retry_token_wrong_addr`, `retry_token_expired`, `half_open_cap`,
       `conn_cap`, `amplification` (at most 3x received before validation), `version_negotiation`,
       `stateless_reset` (a restarted server's reset ends the client; a forged one does not),
       `reset_flood`, `path_flood`, `migration` (a client's new address keeps the connection),
       `buffer_cap`, `fragments`, `cid_churn`. Watch each fail with its limit off.
-- [ ] Implement. Run with `--sanitize`. Expected: every case `ok`.
-- [ ] Commit.
+- [x] Implement. Run with `--sanitize`. Expected: every case `ok`.
+- [x] Commit.
 
 ### Task 3: many seeds, the fuzzer, CI
 
-- [ ] `echo` at up to 10% loss with 10,000 seeds, split across processes. Expected: all bytes, no leak.
-- [ ] `test/fuzz_quic.c` and `scripts/fuzz-quic.sh`, after `fuzz_h2`: the input is a script of
+- [x] `echo` at up to 10% loss with 10,000 seeds, split across processes. Expected: all bytes, no leak.
+- [x] `test/fuzz_quic.c` and `scripts/fuzz-quic.sh`, after `fuzz_h2`: the input is a script of
       datagrams (raw, or sealed as valid Initials), time steps and host calls. A standalone mode
       runs in `runtest`; the nightly job runs ten minutes.
-- [ ] Wire `--engine` into `test/dune` and the `quic-tls` job; progress note; todo; docs lint.
-- [ ] Commit, then one fresh review of the branch and one fix pass.
+- [x] Wire `--engine` into `test/dune` and the `quic-tls` job; progress note; todo; docs lint.
+- [x] Commit, then one fresh review of the branch and one fix pass.
