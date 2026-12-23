@@ -4714,12 +4714,22 @@ let rec eval_decl (env : env) (d : decl) : env =
     in
     let own_names = declared_names [] decls in
     (* Also export keys like "B.f" when "B" is a declared sub-module *)
+    (* [k] is an own name, or an own name, a dot and at least one more
+       character.  A set lookup per dot of [k]: [mod_env] still holds every
+       binding inherited from the enclosing scope, and comparing each one
+       against every own name was most of a REPL session's start-up and of
+       the refinement witness's environment build. *)
+    let own_set = Hashtbl.create (2 * List.length own_names + 1) in
+    List.iter (fun n -> Hashtbl.replace own_set n ()) own_names;
     let is_own_key k =
-      List.exists (fun n ->
-        k = n ||
-        (String.length k > String.length n + 1 &&
-         String.sub k 0 (String.length n + 1) = n ^ ".")
-      ) own_names
+      Hashtbl.mem own_set k
+      ||
+      let len = String.length k in
+      let rec at i =
+        i < len - 1
+        && ((String.unsafe_get k i = '.' && Hashtbl.mem own_set (String.sub k 0 i)) || at (i + 1))
+      in
+      at 0
     in
     let prefixed_raw = List.filter_map (fun (k, v) ->
         if is_own_key k

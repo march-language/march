@@ -108,8 +108,9 @@ rebuilds what is cached per compiler.
 
 - The second pass still repeats everything else, about 2.3 s per pass on forgepm:
   `specs/todos/2026-12-23-refine-late-certificate-reruns-whole-check.md`.
-- `Eval.eval_module_env` costs about 0.5 s on forgepm for one witness environment:
-  `specs/todos/2026-12-23-eval-module-export-scan-quadratic.md`.
+- `Eval.eval_module_env` cost about 0.5 s on forgepm for one witness environment. Its
+  quadratic export scan was fixed in the same PR, because it had also pushed CI's stdlib
+  doctest step over its limit: `specs/progress/2026-12-23-eval-module-export-scan-quadratic.md`.
 - `Refine_term.build_graph` is still about 1 s (name resolution through `List.find_map`
   chains in `lookup`).
 - Dependency proof reuse (plan A3p) would save little on a warm build: the dependencies'
