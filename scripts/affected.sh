@@ -175,7 +175,7 @@ classify() {
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
       reason "$f" "h2spec, h2 floods, runtime suites" ;;
-    runtime/march_quic_engine.*|test/test_quic_engine.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
+    runtime/march_quic_engine.*|test/test_quic_engine.c|test/test_quic_threads.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
       add DUNE @test/runtest-quic-engine
       note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
       reason "$f" "@test/runtest-quic-engine" ;;

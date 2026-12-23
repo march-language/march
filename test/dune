@@ -1609,7 +1609,8 @@
  (action  (run bash ../scripts/quic-tls-test.sh)))
 
 ; March's QUIC engine on it (runtime/march_quic_engine.c): two endpoints on a
-; simulated network, then the fuzz target over seeded inputs.  The real fuzzing
+; simulated network, its locking contract with threads, then the fuzz target
+; over seeded inputs.  The real fuzzing
 ; is scripts/fuzz-quic.sh, nightly.
 (rule
  (alias   runtest-quic-engine)
@@ -1617,6 +1618,7 @@
           quic_sim.h
           quic_sim.c
           test_quic_engine.c
+          test_quic_threads.c
           fuzz_quic.c
           ../runtime/march_quic_engine.h
           ../runtime/march_quic_engine.c
@@ -1626,6 +1628,7 @@
           (env_var QUIC_REQUIRE))
  (action  (progn
            (run bash ../scripts/quic-tls-test.sh --engine)
+           (run bash ../scripts/quic-tls-test.sh --threads)
            (run bash ../scripts/quic-tls-test.sh --fuzz))))
 
 (alias

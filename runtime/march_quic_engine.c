@@ -14,6 +14,7 @@
 #define CID_LEN 16
 #define TOKEN_KEY (NGTCP2_MAX_CIDLEN + 1) /* a length no ID has: see token_key */
 #define OUT_MAX 64               /* answers waiting that belong to no connection */
+#define STRIKE_WINDOW (1000 * MQ_MS)
 #define CHUNK_MIN 1024
 #define CHUNK_MAX 16384
 #define RESET_MAX_LEN 42         /* a stateless reset: short, like a small packet */
@@ -79,8 +80,9 @@ struct mq_conn {
     uint64_t linger_until; uint32_t late;
     mq_close_kind why; uint64_t code; char reason[256];
     unsigned server : 1, half_open : 1, hs_done : 1, no_alpn : 1, got_reset : 1;
-    unsigned listed : 1, accepted : 1;    /* in the accept list; owned by the host */
-    unsigned host_done : 1;               /* freed by the host: lingering */
+    /* The driver's alone, so not in a word that a writer changes: in the accept
+     * list; given to the host; freed by the host, and lingering. */
+    uint8_t listed, accepted, host_done;
     unsigned send_close : 1, cap_blocked : 1, want_streams : 1;
     unsigned ev_connected : 1, ev_streams : 1, ev_closed : 1;
 };
@@ -97,15 +99,26 @@ struct mq_endpoint {
     out_dgram *out_head, *out_tail; uint32_t nout;
     early *early; uint32_t nearly;
     uint32_t nconns, half_open, ncap;
+    allowance strikes;                    /* connections that failed before their handshake was done */
     uint64_t cap_next;
     size_t buffered;
-    uint64_t retries, dropped, stateless_resets;
+    uint64_t retries, dropped, stateless_resets, ids_issued;
 };
 
 static void lock(mq_endpoint_t *ep)   { if (ep->cfg.lock) ep->cfg.lock(ep->cfg.ud); }
 static void unlock(mq_endpoint_t *ep) { if (ep->cfg.unlock) ep->cfg.unlock(ep->cfg.ud); }
-static void conn_lock(mq_conn_t *c)   { if (c->ep->cfg.conn_lock) c->ep->cfg.conn_lock(c->ep->cfg.ud, c); }
-static void conn_unlock(mq_conn_t *c) { if (c->ep->cfg.conn_unlock) c->ep->cfg.conn_unlock(c->ep->cfg.ud, c); }
+/* Only the host's connections have a lock: nobody else knows of the others. */
+static int  owned(const mq_conn_t *c) { return c->accepted && !c->host_done; }
+static void conn_lock(mq_conn_t *c)   { if (owned(c) && c->ep->cfg.conn_lock) c->ep->cfg.conn_lock(c->ep->cfg.ud, c); }
+static void conn_unlock(mq_conn_t *c) { if (owned(c) && c->ep->cfg.conn_unlock) c->ep->cfg.conn_unlock(c->ep->cfg.ud, c); }
+
+/* The time for work on [c], under its lock.  A thread that read the clock and
+ * then waited for the lock is behind one that did not; ngtcp2 must not see
+ * time go back. */
+static uint64_t at(mq_conn_t *c, uint64_t now) {
+    if (now > c->now) c->now = now;
+    return c->now;
+}
 
 /* One more event in this window?  0: over the limit. */
 static int allow(allowance *a, uint32_t max, uint64_t window, uint64_t now) {
@@ -272,7 +285,8 @@ static void heap_remove(mq_endpoint_t *ep, mq_conn_t *c) {
 }
 
 uint64_t mq_conn_deadline(mq_conn_t *c) {
-    if (c->why != MQ_OPEN) return c->host_done ? c->linger_until : MQ_NEVER;
+    /* Over before the host had it: mq_tick sweeps it up. */
+    if (c->why != MQ_OPEN) return c->host_done ? c->linger_until : c->accepted ? MQ_NEVER : c->now;
     return ngtcp2_conn_get_expiry2(c->q);
 }
 /* Tell the endpoint when [c] is next due.  One that is due already waits for
@@ -331,6 +345,10 @@ static void unmark(mq_conn_t *c, stream *s) {
     s->dirty = 0;
     if (s->dprev) s->dprev->dnext = s->dnext; else c->dirty_head = s->dnext;
     if (s->dnext) s->dnext->dprev = s->dprev; else c->dirty_tail = s->dprev;
+}
+/* An event no longer holds. */
+static void unmark_idle(mq_conn_t *c, stream *s) {
+    if (!s->ev_opened && !s->ev_stopped && !s->ev_readable && !s->ev_writable) unmark(c, s);
 }
 static void send_off(mq_conn_t *c, stream *s) {
     if (!s->sending) return;
@@ -397,7 +415,9 @@ static int on_new_cid(ngtcp2_conn *q, ngtcp2_cid *cid, uint8_t *token, size_t le
     cid->datalen = len;
     if (ngtcp2_crypto_generate_stateless_reset_token(token, c->ep->cfg.secret, sizeof c->ep->cfg.secret, cid) != 0)
         return FAILED;
-    return cid_add(c, cid) == 0 ? 0 : FAILED;
+    if (cid_add(c, cid) != 0) return FAILED;
+    lock(c->ep); c->ep->ids_issued++; unlock(c->ep);
+    return 0;
 }
 static int on_remove_cid(ngtcp2_conn *q, const ngtcp2_cid *cid, void *ud) {
     (void)q;
@@ -522,6 +542,7 @@ static int on_stop_sending(ngtcp2_conn *q, int64_t id, uint64_t code, void *ud, 
     s->want_writable = s->ev_writable = 0;
     send_off(c, s);
     if (!s->tx_done) { s->ev_stopped = 1; mark(c, s); }
+    unmark_idle(c, s);
     return 0;
 }
 static int on_stream_credit(ngtcp2_conn *q, int64_t id, uint64_t max, void *ud, void *sud) {
@@ -678,9 +699,13 @@ static void conn_end(mq_conn_t *c, mq_close_kind why, uint64_t code, const uint8
     ERR_clear_error();
 }
 
-/* The host has let go, or never had it: keep only what late packets need. */
+static void say_close(mq_conn_t *c) {
+    if (c->send_close) out_push(c->ep, &c->path, c->close_pkt, c->close_len);
+    c->send_close = 0;
+}
+/* The host has let go: keep only what late packets need. */
 static void conn_linger(mq_conn_t *c, uint64_t now) {
-    if (c->send_close) { out_push(c->ep, &c->path, c->close_pkt, c->close_len); c->send_close = 0; }
+    say_close(c);
     if (c->linger_until <= now) { conn_destroy(c); return; }
     accept_unlist(c);
     half_open_done(c);
@@ -787,18 +812,29 @@ mq_conn_t *mq_connect(mq_endpoint_t *ep, SSL *ssl, const mq_path_t *path, uint64
 static int conn_read(mq_conn_t *c, const mq_path_t *path, uint8_t ecn, const uint8_t *p, size_t n, uint64_t now) {
     ngtcp2_path ng = to_ng(path);
     ngtcp2_pkt_info pi = {.ecn = ecn};
-    c->now = now;
-    return ngtcp2_conn_read_pkt(c->q, &ng, &pi, p, n, now);
+    return ngtcp2_conn_read_pkt(c->q, &ng, &pi, p, n, at(c, now));
+}
+
+static void strike(mq_endpoint_t *ep, uint64_t now) { allow(&ep->strikes, 0, STRIKE_WINDOW, now); }
+static uint32_t strikes(const mq_endpoint_t *ep, uint64_t now) {
+    return now - ep->strikes.since < STRIKE_WINDOW ? ep->strikes.used : 0;
 }
 
 /* After ngtcp2 has worked on [c]: end it if it failed, offer it if it is new.
  * NULL: the host has nothing to do with it. */
-static mq_conn_t *conn_after(mq_conn_t *c, int rv, uint64_t now) {
+static mq_conn_t *conn_after(mq_conn_t *c, int rv) {
     mq_endpoint_t *ep = c->ep;
+    uint64_t now = c->now;
     if (rv != 0) {
-        if (!c->accepted && (rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_DROP_CONN)) { conn_destroy(c); return NULL; }
+        if (!c->accepted) {
+            /* Gone at once.  Anyone can forge what brings us here, from any
+             * address: it must not hold a place, and it counts towards Retry. */
+            if (rv != NGTCP2_ERR_RETRY) strike(ep, now);
+            if (rv != NGTCP2_ERR_RETRY && rv != NGTCP2_ERR_DROP_CONN) { conn_fail(c, rv, now); say_close(c); }
+            conn_destroy(c);
+            return NULL;
+        }
         conn_fail(c, rv, now);
-        if (!c->accepted) { conn_linger(c, now); return NULL; }
     } else if (c->server && c->hs_done && !c->accepted && !c->listed) {
         half_open_done(c);
         c->listed = 1; c->anext = NULL;
@@ -818,13 +854,15 @@ static void early_expire(mq_endpoint_t *ep, uint64_t now) {
         free(e);
     }
 }
-static void early_hold(mq_endpoint_t *ep, const ngtcp2_cid *dcid, const mq_path_t *path, const uint8_t *p, size_t n, uint64_t now) {
+/* 0: no room. */
+static int early_hold(mq_endpoint_t *ep, const ngtcp2_cid *dcid, const mq_path_t *path, const uint8_t *p, size_t n, uint64_t now) {
     early *e;
-    if (ep->nearly >= ep->cfg.max_early || !(e = malloc(sizeof *e + n))) { ep->dropped++; return; }
+    if (ep->nearly >= ep->cfg.max_early || !(e = malloc(sizeof *e + n))) { ep->dropped++; return 0; }
     e->dcid = *dcid; e->path = *path; e->until = now + ep->cfg.early_hold; e->n = n;
     memcpy(e->data, p, n);
     e->next = ep->early; ep->early = e;
     ep->nearly++;
+    return 1;
 }
 
 static void send_version_negotiation(mq_endpoint_t *ep, const mq_path_t *path, const ngtcp2_version_cid *vc) {
@@ -869,7 +907,10 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
     int validated = 0;
     if (!ep->cfg.server_ctx || ngtcp2_accept(&hd, p, n) != 0) return NULL;
     early_expire(ep, now);
-    if (ep->nconns >= ep->cfg.max_conns || ep->half_open >= ep->cfg.max_half_open || ep->buffered >= ep->cfg.max_buffered) {
+    lock(ep);
+    int full = ep->buffered >= ep->cfg.max_buffered;
+    unlock(ep);
+    if (full || ep->nconns >= ep->cfg.max_conns || ep->half_open >= ep->cfg.max_half_open) {
         ep->dropped++;
         return NULL;
     }
@@ -886,7 +927,7 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
             return NULL;
         }
         validated = 1;
-    } else if (ep->half_open + ep->nearly >= ep->cfg.retry_half_open) {
+    } else if (ep->half_open + ep->nearly + strikes(ep, now) >= ep->cfg.retry_half_open) {
         send_retry(ep, path, &hd, now);
         return NULL;
     }
@@ -917,15 +958,18 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
         return NULL;
     }
     int rv = conn_read(c, path, ecn, p, n, now);
-    if (rv == NGTCP2_ERR_RETRY && !validated) early_hold(ep, &hd.dcid, path, p, n, now); /* rule 5 */
-    c = conn_after(c, rv, now);
+    if (rv == NGTCP2_ERR_RETRY && !validated && !early_hold(ep, &hd.dcid, path, p, n, now)) { /* rule 5 */
+        strike(ep, now);
+        send_retry(ep, path, &hd, now); /* keeps nothing, and lets an honest client start again */
+    }
+    c = conn_after(c, rv);
     /* The other half may have come first. */
     for (early **k = &ep->early; c && *k;) {
         early *e = *k;
         if (!ngtcp2_cid_eq(&e->dcid, &hd.dcid) || !same_remote(&e->path, path)) { k = &e->next; continue; }
         *k = e->next;
         ep->nearly--;
-        c = conn_after(c, conn_read(c, &e->path, 0, e->data, e->n, now), now);
+        c = conn_after(c, conn_read(c, &e->path, 0, e->data, e->n, now));
         free(e);
     }
     return c;
@@ -964,10 +1008,8 @@ mq_conn_t *mq_feed(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn, const 
         conn_unlock(c);
         return r;
     }
-    int owned = c->accepted; /* else [c] may not outlive conn_after, nor has a lock */
-    r = conn_after(c, conn_read(c, path, ecn, p, n, now), now);
-    if (owned) conn_unlock(c);
-    else if (r) conn_unlock(r);
+    r = conn_after(c, conn_read(c, path, ecn, p, n, now));
+    if (r) conn_unlock(c); /* else it is gone, and had no lock */
     return r;
 }
 
@@ -1023,15 +1065,14 @@ mq_conn_t *mq_tick(mq_endpoint_t *ep, uint64_t now) {
         mq_conn_t *c = ep->nheap && ep->heap[1]->deadline <= now ? ep->heap[1] : NULL;
         unlock(ep);
         if (!c) return cap_retry(ep, now);
-        if (c->host_done) { conn_destroy(c); continue; }
+        if (c->host_done || (!c->accepted && c->why != MQ_OPEN)) { conn_destroy(c); continue; }
         conn_lock(c);
         mq_conn_t *r = c;
-        int owned = c->accepted;
-        if (c->why == MQ_OPEN) { c->now = now; r = conn_after(c, ngtcp2_conn_handle_expiry(c->q, now), now); }
+        if (c->why == MQ_OPEN) r = conn_after(c, ngtcp2_conn_handle_expiry(c->q, at(c, now)));
         else rekey(c, now);
-        if (owned) conn_unlock(c);
-        else if (r) conn_unlock(r);
-        if (r) return r;
+        if (!r) continue; /* gone, and had no lock */
+        conn_unlock(c);
+        return r;
     }
 }
 
@@ -1073,7 +1114,7 @@ void mq_endpoint_free(mq_endpoint_t *ep) {
 }
 void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *o) {
     lock(ep);
-    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->ncids, ep->buffered, ep->retries, ep->dropped, ep->stateless_resets};
+    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->ncids, ep->nearly, ep->buffered, ep->ids_issued, ep->retries, ep->dropped, ep->stateless_resets};
     unlock(ep);
 }
 
@@ -1148,11 +1189,14 @@ size_t mq_conn_send(mq_conn_t *c, mq_path_t *path, uint8_t *ecn, uint8_t *buf, u
     ngtcp2_path_storage ps;
     ngtcp2_pkt_info pi = {0};
     ngtcp2_path_storage_zero(&ps);
-    c->now = now;
+    now = at(c, now);
     for (;;) {
         stream *s = c->send_head;
         ngtcp2_vec v[16];
         size_t total = 0, nv = s ? unsent(s, v, 16, &total) : 0;
+        /* No credit left for the connection: ngtcp2 would only write nothing,
+         * and a stream behind this one may have an end to send, which is free. */
+        if (total > 0 && ngtcp2_conn_get_max_data_left2(c->q) == 0) { send_off(c, s); s->blocked = 1; continue; }
         uint32_t flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
         int fin = 0;
         if (s) {
@@ -1205,14 +1249,14 @@ void mq_conn_close(mq_conn_t *c, uint64_t code, const char *reason, size_t n, ui
     ngtcp2_ccerr ce;
     ngtcp2_ccerr_default(&ce);
     ngtcp2_ccerr_set_application_error(&ce, code, (const uint8_t *)reason, n);
-    c->now = now;
+    now = at(c, now);
     conn_end(c, MQ_CLOSED_LOCAL, code, (const uint8_t *)reason, n, &ce, now);
     rekey(c, now);
 }
 void mq_conn_free(mq_conn_t *c, uint64_t now) {
     mq_conn_close(c, 0, "", 0, now);
     c->user = NULL;
-    conn_linger(c, now);
+    conn_linger(c, at(c, now));
 }
 
 void  mq_conn_set_user(mq_conn_t *c, void *user) { c->user = user; }
@@ -1280,7 +1324,8 @@ mq_rc mq_stream_finish(mq_conn_t *c, int64_t id) {
     stream *s = c->why == MQ_OPEN ? stream_find(c, id) : NULL;
     if (!s || s->tx_done) return MQ_CLOSED;
     s->tx_done = s->fin_wanted = 1;
-    s->want_writable = 0;
+    s->want_writable = s->ev_writable = 0;
+    unmark_idle(c, s);
     send_on(c, s);
     stream_settle(c, s);
     return MQ_OK;
@@ -1289,7 +1334,8 @@ mq_rc mq_stream_reset(mq_conn_t *c, int64_t id, uint64_t code) {
     stream *s = c->why == MQ_OPEN ? stream_find(c, id) : NULL;
     if (!s || (s->id & 2 && !is_local(c, id))) return MQ_CLOSED;
     s->tx_done = 1;
-    s->want_writable = 0;
+    s->want_writable = s->ev_writable = 0;
+    unmark_idle(c, s);
     send_off(c, s);
     if (!s->gone) ngtcp2_conn_shutdown_stream_write(c->q, 0, id, code);
     s->queued = s->sent; s->fin_wanted = 0; /* nothing more to send */
@@ -1329,6 +1375,7 @@ mq_rc mq_stream_stop(mq_conn_t *c, int64_t id, uint64_t code) {
     if (!s || s->rx_done) return MQ_CLOSED;
     s->rx_done = 1;
     s->ev_readable = 0;
+    unmark_idle(c, s);
     discard_unread(c, s);
     if (!s->gone && !s->rx_reset) ngtcp2_conn_shutdown_stream_read(c->q, 0, id, code);
     stream_settle(c, s);

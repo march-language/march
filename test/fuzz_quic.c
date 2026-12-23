@@ -27,6 +27,7 @@ static void forge_input(uint8_t *f, size_t n) {
 
 /* A host that reads and answers without caring what the bytes are. */
 static int64_t seen[8];
+static void host_call(app *a);
 static void fuzz_collect(app *a) {
   mq_event_t ev;
   uint8_t b[512];
@@ -39,6 +40,7 @@ static void fuzz_collect(app *a) {
     if (ev.stream >= 0) seen[(ev.stream >> 2) & 7] = ev.stream;
     if (ev.kind == MQ_EV_READABLE && !a->no_read)
       while (mq_stream_read(a->c, ev.stream, b, sizeof b, &got, &code) == MQ_OK) MUST(got > 0 && got <= sizeof b);
+    if (left && take() < 64) host_call(a); /* between two events */
   }
 }
 

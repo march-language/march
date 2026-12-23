@@ -5,13 +5,21 @@
  * feeds it datagrams and the time, sends the datagrams it hands back, calls
  * mq_tick when a deadline passes, and collects events.
  *
- * Locking, for a host with threads: mq_conn_* and mq_stream_* need only their
- * connection's lock; mq_feed, mq_tick, mq_accept, mq_connect and
- * mq_endpoint_* belong to one driver thread, which also holds a connection's
- * lock while it works on it (cfg.conn_lock).  The ID table and the endpoint's
- * counters are guarded by cfg.lock, taken last.
+ * Locking, for a host with threads:
+ * - mq_conn_* and mq_stream_* need only their connection's lock.
+ * - mq_feed, mq_tick, mq_accept, mq_connect, mq_conn_free and mq_endpoint_*
+ *   belong to one driver thread, which calls them with no lock held.
+ * - The driver holds a connection's lock while it works on it (cfg.conn_lock),
+ *   from mq_accept or mq_connect until mq_conn_free.  Before mq_accept only the
+ *   driver knows the connection, and the hook is not called.  After
+ *   mq_conn_free no other thread may use it.
+ * - cfg.lock guards the ID table, the deadlines and the counters.  It is taken
+ *   last and never held across a call out.
+ * - A call on a connection can bring mq_endpoint_deadline forward: wake a
+ *   driver that sleeps until the old one.
  *
- * Times are nanoseconds on any clock that never goes back.
+ * Times are nanoseconds on any clock that never goes back.  Threads may read it
+ * before they wait for a lock: a time that is behind is brought up.
  * Design: specs/plans/2026-12-22-quic-layer-plan.md. */
 #ifndef MARCH_QUIC_ENGINE_H
 #define MARCH_QUIC_ENGINE_H
@@ -42,7 +50,9 @@ typedef struct {
     uint32_t max_streams_bidi, max_streams_uni;   /* that the peer may have open */
     uint64_t stream_window, conn_window;          /* unread bytes we let the peer send */
     size_t   max_send_buffer;                     /* unacknowledged bytes, a stream */
-    size_t   max_buffered;                        /* send buffers and unread data, all connections */
+    /* Send buffers and unread data, all connections.  Writers on several threads
+     * at once can each pass it by one write. */
+    size_t   max_buffered;
     uint32_t max_resets, max_paths;               /* per flood_window */
     uint64_t flood_window;
     uint32_t max_early;                           /* early ClientHello halves held */
@@ -64,7 +74,8 @@ mq_endpoint_t *mq_endpoint_new(const mq_config_t *cfg);   /* NULL: out of memory
 void mq_endpoint_free(mq_endpoint_t *ep);
 
 /* One datagram received on [path].  Returns the connection it belonged to, to
- * collect events and output from, or NULL. */
+ * collect events and output from, or NULL.  Until mq_accept has given it to the
+ * host, the next mq_feed or mq_tick may free it. */
 mq_conn_t *mq_feed(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn,
                    const uint8_t *p, size_t n, uint64_t now);
 /* Answers that belong to no connection (Retry, version negotiation, stateless
@@ -87,7 +98,9 @@ mq_conn_t *mq_connect(mq_endpoint_t *ep, SSL *ssl, const mq_path_t *path, uint64
 typedef struct {
     uint32_t conns, half_open;
     size_t   ids;                 /* connection IDs that lead to a connection */
+    uint32_t early;               /* early ClientHello halves held */
     size_t   buffered;
+    uint64_t ids_issued;
     uint64_t retries, dropped, stateless_resets;
 } mq_endpoint_stats_t;
 void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *out);
@@ -130,7 +143,7 @@ typedef enum {
 mq_close_kind mq_conn_closed(const mq_conn_t *c, uint64_t *code, const char **reason);
 /* Close with an application code.  Streams end at once; unsent data is lost. */
 void mq_conn_close(mq_conn_t *c, uint64_t code, const char *reason, size_t reason_len, uint64_t now);
-/* The host is done with [c]: call on the driver thread.  It stays inside the
+/* The host is done with [c].  It stays inside the
  * endpoint, unseen, while late packets must still be answered. */
 void mq_conn_free(mq_conn_t *c, uint64_t now);
 

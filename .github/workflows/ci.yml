@@ -2180,6 +2180,7 @@ jobs:
         run: |
           scripts/quic-tls-test.sh --engine --sanitize
           scripts/quic-tls-test.sh --fuzz --sanitize
+          scripts/quic-tls-test.sh --threads --tsan
 
       - name: The engine, many lossy seeds
         run: scripts/quic-tls-test.sh --engine --runtime-flags -- --only echo_loss --seeds 2000

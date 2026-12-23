@@ -4,6 +4,7 @@
 #
 #   scripts/quic-tls-test.sh                        # as runtest does
 #   scripts/quic-tls-test.sh --engine               # the engine's test
+#   scripts/quic-tls-test.sh --threads [--tsan]    # test/test_quic_threads.c: its locking contract
 #   scripts/quic-tls-test.sh --fuzz                 # test/fuzz_quic.c, seeded inputs
 #   scripts/quic-tls-test.sh --libfuzzer -- ARGS    # the same under libFuzzer (scripts/fuzz-quic.sh)
 #   scripts/quic-tls-test.sh --sanitize             # ASAN and UBSan, ngtcp2 included
@@ -20,13 +21,15 @@
 # CI: the `quic-tls` job, and runtest on hosts that have it.
 set -euo pipefail
 
-sanitize=0 runtime_flags=0 libfuzzer=0 test=test_quic_tls
+sanitize=0 tsan=0 runtime_flags=0 libfuzzer=0 test=test_quic_tls
 while [ $# -gt 0 ]; do
   case "$1" in
     --sanitize) sanitize=1; shift ;;
     --runtime-flags) runtime_flags=1; shift ;;
     --engine) test=test_quic_engine; shift ;;
     --fuzz) test=fuzz_quic; shift ;;
+    --threads) test=test_quic_threads; shift ;;
+    --tsan) tsan=1; shift ;;
     --libfuzzer) test=fuzz_quic libfuzzer=1 sanitize=1; shift ;;
     --) shift; break ;;
     -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -77,7 +80,7 @@ fi
 
 # Apple's clang can hang in any ASAN program (seen on macOS 26); Homebrew's works.
 read -r -a cc <<<"${CC:-cc}"   # CC may carry arguments ("ccache clang")
-if [ $sanitize = 1 ] && [ -z "${CC:-}" ] && [ "$(uname -s)" = Darwin ]; then
+if [ $((sanitize + tsan)) -gt 0 ] && [ -z "${CC:-}" ] && [ "$(uname -s)" = Darwin ]; then
   for c in /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
     if [ -x "$c" ]; then cc=("$c"); break; fi
   done
@@ -111,7 +114,9 @@ fi
 # NDEBUG stays unset, as in the runtime.
 flags=(-std=gnu11 -g -O1 -fno-strict-aliasing -fwrapv -DHAVE_CONFIG_H -DNGTCP2_STATICLIB)
 [ $sanitize = 1 ] && flags+=(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+[ $tsan = 1 ] && flags+=(-fsanitize=thread)
 link=() quiet=()
+[ $test = test_quic_threads ] && quiet=(-Wno-unused-function) link=(-lpthread)
 if [ $libfuzzer = 1 ]; then flags+=(-fsanitize=fuzzer-no-link); link=(-fsanitize=fuzzer); fi
 [ $test = fuzz_quic ] && quiet=(-Wno-unused-function) # it includes the engine test
 [ $test = fuzz_quic ] && [ $libfuzzer = 0 ] && flags+=(-DFUZZ_QUIC_STANDALONE)
