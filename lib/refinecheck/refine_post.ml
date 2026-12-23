@@ -3565,16 +3565,38 @@ let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
     end
     else false
   in
+  (* The names an item's body calls, qualified and short. Every round asks
+     for these again, so each body is walked once. Keyed by span and confirmed
+     by identity: generated functions can share a span. *)
+  let called_names : (A.span, A.fn_def * string list) Hashtbl.t = Hashtbl.create 256 in
+  let called (fd : A.fn_def) =
+    let sp = fd.A.fn_name.A.span in
+    match List.find_opt (fun (fd', _) -> fd' == fd) (Hashtbl.find_all called_names sp) with
+    | Some (_, names) -> names
+    | None ->
+      let names =
+        List.concat_map (fun (c : A.fn_clause) -> calls_of [] c.A.fc_body) fd.A.fn_clauses
+        |> List.concat_map (fun n -> [ n; short n ])
+        |> List.sort_uniq String.compare
+      in
+      Hashtbl.add called_names sp (fd, names);
+      names
+  in
+  let calls_any names (fd : A.fn_def) = List.exists (Hashtbl.mem names) (called fd) in
   let eligible fresh (_, _, (fd : A.fn_def), _) =
     match fresh with
     | None -> true
-    | Some names ->
-      let called =
-        List.concat_map (fun (c : A.fn_clause) -> calls_of [] c.A.fc_body) fd.A.fn_clauses
-      in
-      List.exists (fun n -> List.mem n names || List.mem (short n) names) called
+    | Some names -> calls_any names fd
   in
-  let names_of proved = List.concat_map (fun (k, _, _, _) -> [ k; short k ]) proved in
+  let names_of items =
+    let names : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+    List.iter
+      (fun (k, _, _, _) ->
+        Hashtbl.replace names k ();
+        Hashtbl.replace names (short k) ())
+      items;
+    names
+  in
   (* ── Callee first (2026-11-08) ───────────────────────────────────────────
      In the IH-free rounds an item that calls a still-pending item (itself
      included) is deferred: its callee's contract, or its own hypothesis, is
@@ -3585,17 +3607,17 @@ let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
      below), in the IH rounds, which assume strictly more, or in the final
      IH-free sweep, which tries every item still pending with no deferral:
      nothing that proved before is lost, only the wasted attempts. *)
-  let calls_pending (todo : gate_item list) (_, _, (fd : A.fn_def), _) =
-    let names = names_of todo in
-    List.exists
-      (fun n -> List.mem n names || List.mem (short n) names)
-      (List.concat_map (fun (c : A.fn_clause) -> calls_of [] c.A.fc_body) fd.A.fn_clauses)
+  let calls_pending (todo : gate_item list) : gate_item -> bool =
+    (* Staged: apply it to [todo] once per round, not once per item. *)
+    let names = lazy (names_of todo) in
+    fun (_, _, fd, _) -> calls_any (Lazy.force names) fd
   in
   (* Returns what is still unproved when no round makes progress. *)
-  let rec rounds ?(defer = true) (todo : gate_item list) (fresh : string list option) : gate_item list =
+  let rec rounds ?(defer = true) (todo : gate_item list) fresh : gate_item list =
+    let waits = calls_pending todo in
     let proved, rest =
       List.partition
-        (fun item -> eligible fresh item && ((not defer) || not (calls_pending todo item)) && check item)
+        (fun item -> eligible fresh item && ((not defer) || not (waits item)) && check item)
         todo
     in
     if proved <> [] && rest <> [] then rounds ~defer rest (Some (names_of proved)) else rest
@@ -3650,7 +3672,7 @@ let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
          lookup, to a sibling's call that is not an eligible span. *)
       Fun.protect ~finally:(fun () -> ih_at := saved) (fun () -> List.for_all verdict items)
     in
-    let rec ih_rounds ?(defer = true) (todo : gate_item list) (fresh : string list option) =
+    let rec ih_rounds ?(defer = true) (todo : gate_item list) fresh =
       let admitted = ref [] in
       List.iter
         (fun g ->
@@ -3676,12 +3698,13 @@ let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
          never retried and stayed unadmitted although every path proved
          (Session.Theory: `compose_msg` waits on `step_msg`, which waits on
          the `present_config` group). *)
+      let waits = calls_pending todo and admitted_names = names_of !admitted in
       let proved, rest =
         List.partition
           (fun item ->
             (not (in_group item))
-            && ((fresh <> None && eligible fresh item) || eligible (Some (names_of !admitted)) item)
-            && ((not defer) || not (calls_pending todo item))
+            && ((fresh <> None && eligible fresh item) || eligible (Some admitted_names) item)
+            && ((not defer) || not (waits item))
             && check item)
           todo
       in
