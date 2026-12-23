@@ -14,8 +14,7 @@
 #define DATAGRAM_MAX 1500
 #define QUEUE_MAX 4096
 #define CID_LEN 16
-/* Longer than any case needs; the idle timeout (60 s) ends a dead run first. */
-#define RUN_LIMIT (600 * NGTCP2_SECONDS)
+#define RUN_LIMIT (4 * 3600 * NGTCP2_SECONDS) /* simulated; a stuck run ends */
 
 static void die(const char *what) {
   fprintf(stderr, "quic_sim: %s failed\n", what);
@@ -33,7 +32,7 @@ typedef struct {
 } datagram;
 
 static struct {
-  uint64_t now;
+  uint64_t now, start;
   uint64_t rng;
   const qs_opts *opts;
   qs_result *result;
@@ -124,16 +123,6 @@ static int on_stream_data(ngtcp2_conn *conn, uint32_t flags, int64_t stream,
   return 0;
 }
 
-static int on_update_key(ngtcp2_conn *conn, uint8_t *rx_secret, uint8_t *tx_secret,
-                         ngtcp2_crypto_aead_ctx *rx_aead, uint8_t *rx_iv,
-                         ngtcp2_crypto_aead_ctx *tx_aead, uint8_t *tx_iv,
-                         const uint8_t *cur_rx, const uint8_t *cur_tx,
-                         size_t secretlen, void *user) {
-  ((qs_ep *)user)->key_updates++;
-  return ngtcp2_crypto_update_key_cb(conn, rx_secret, tx_secret, rx_aead, rx_iv,
-                                     tx_aead, tx_iv, cur_rx, cur_tx, secretlen, user);
-}
-
 static ngtcp2_callbacks callbacks(int is_server) {
   ngtcp2_callbacks c;
   memset(&c, 0, sizeof c);
@@ -151,7 +140,7 @@ static ngtcp2_callbacks callbacks(int is_server) {
   c.delete_crypto_cipher_ctx = ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
   c.get_path_challenge_data = ngtcp2_crypto_get_path_challenge_data_cb;
   c.version_negotiation = ngtcp2_crypto_version_negotiation_cb;
-  c.update_key = on_update_key;
+  c.update_key = ngtcp2_crypto_update_key_cb;
   c.rand = on_rand;
   c.get_new_connection_id = on_new_cid;
   c.handshake_completed = on_handshake_done;
@@ -188,7 +177,8 @@ static void conn_params(ngtcp2_settings *st, ngtcp2_transport_params *p) {
   p->initial_max_stream_data_bidi_local = 1 << 18;
   p->initial_max_stream_data_bidi_remote = 1 << 18;
   p->initial_max_streams_bidi = 8;
-  p->max_idle_timeout = 60 * NGTCP2_SECONDS;
+  p->max_idle_timeout =
+      sim.opts && sim.opts->idle_ms ? sim.opts->idle_ms * MS : 60 * NGTCP2_SECONDS;
 }
 
 static void ep_tls(qs_ep *e, SSL_CTX *ctx) {
@@ -260,10 +250,15 @@ void qs_ep_free(qs_ep *e) {
   memset(e, 0, sizeof *e);
 }
 
+static void ep_ended(qs_ep *e, int err) {
+  e->err = err;
+  e->err_ms = (sim.now - sim.start) / MS;
+}
+
 /* Record the first error and tell the peer. */
 static void ep_fail(qs_ep *e, int err) {
   if (e->err) return;
-  e->err = err;
+  ep_ended(e, err);
   if (err == NGTCP2_ERR_IDLE_CLOSE) return; /* closes silently (RFC 9000, 10.1) */
   ngtcp2_ccerr ce;
   ngtcp2_ccerr_default(&ce);
@@ -287,7 +282,7 @@ static int ep_read(qs_ep *e, const uint8_t *p, size_t n) {
   int rv = ngtcp2_conn_read_pkt(e->conn, &path, &pi, p, n, sim.now);
   if (rv == 0) return 0;
   if (rv == NGTCP2_ERR_DRAINING) { /* the peer closed */
-    e->err = rv;
+    ep_ended(e, rv);
     e->peer_code = ngtcp2_conn_get_ccerr(e->conn)->error_code;
     return 0;
   }
@@ -301,7 +296,6 @@ static int ep_read(qs_ep *e, const uint8_t *p, size_t n) {
 }
 
 int qs_server_datagram(qs_ep *e, SSL_CTX *ctx, const uint8_t *p, size_t n) {
-  if (n == 0) return -1; /* ngtcp2 asserts on an empty datagram */
   if (!e->conn) {
     /* The order a server uses: find the connection id, then ask whether this
      * can start a connection. */
@@ -353,7 +347,7 @@ static int next_datagram(void) { /* index, or -1 */
 
 qs_result qs_run(qs_ep *client, qs_ep *server, SSL_CTX *cctx, SSL_CTX *sctx,
                  const qs_opts *o) {
-  qs_result r = {0};
+  qs_result r = {.updated_at = SIZE_MAX};
   if (o->send_bytes > QS_MAX_SEND) die("send_bytes within QS_MAX_SEND");
   payload_init();
   memset(client, 0, sizeof *client);
@@ -363,21 +357,21 @@ qs_result qs_run(qs_ep *client, qs_ep *server, SSL_CTX *cctx, SSL_CTX *sctx,
   sim.opts = o;
   sim.result = &r;
   sim.queued = 0;
-  uint64_t start = sim.now;
+  sim.start = sim.now;
   client_init(client, cctx, o);
 
   int64_t stream = -1;
   size_t off = 0;
-  int updated = !o->update_key;
   for (long ev = 0; o->max_events < 0 || ev < o->max_events; ev++) {
     if (client->hs_done && ep_live(client)) {
       if (stream < 0 && o->send_bytes > 0 &&
           ngtcp2_conn_open_bidi_stream(client->conn, &stream, NULL) != 0)
         stream = -1; /* the server's stream limit has not arrived yet */
       /* Refused until the handshake is confirmed; ask again next time. */
-      if (!updated && server->rx_bytes > o->send_bytes / 3 &&
+      if (o->update_key && r.updated_at == SIZE_MAX &&
+          server->rx_bytes > o->send_bytes / 3 &&
           ngtcp2_conn_initiate_key_update(client->conn, sim.now) == 0)
-        updated = 1;
+        r.updated_at = off;
     }
     ep_write(client, stream, &off, o->send_bytes);
     ep_write(server, -1, NULL, 0);
@@ -397,7 +391,7 @@ qs_result qs_run(qs_ep *client, qs_ep *server, SSL_CTX *cctx, SSL_CTX *sctx,
       uint64_t x = ngtcp2_conn_get_expiry(ends[i]->conn);
       if (x < t) { t = x; timer = 1; }
     }
-    if (t == UINT64_MAX || t > start + RUN_LIMIT) break; /* nothing left to happen */
+    if (t == UINT64_MAX || t > sim.start + RUN_LIMIT) break; /* nothing left to happen */
     if (t > sim.now) sim.now = t;
 
     if (timer) {
@@ -413,7 +407,7 @@ qs_result qs_run(qs_ep *client, qs_ep *server, SSL_CTX *cctx, SSL_CTX *sctx,
     if (got.to_server) qs_server_datagram(server, sctx, got.data, got.len);
     else if (ep_live(client)) ep_read(client, got.data, got.len);
   }
-  r.elapsed_ms = (sim.now - start) / MS;
+  r.elapsed_ms = (sim.now - sim.start) / MS;
   sim.opts = NULL;
   sim.result = NULL;
   return r;

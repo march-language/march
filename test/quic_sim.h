@@ -23,9 +23,9 @@ typedef struct {
   int hs_done;
   int fin;            /* the peer's FIN has been seen */
   int err;            /* first ngtcp2 error, 0 if none */
+  uint64_t err_ms;    /* when, in simulated ms from the start of the run */
   uint64_t peer_code; /* error code in the peer's CONNECTION_CLOSE */
   uint64_t rx_bytes;
-  int key_updates;    /* 1-RTT keys derived; ngtcp2 prepares the first one early */
 } qs_ep;
 
 typedef struct {
@@ -36,6 +36,7 @@ typedef struct {
                             QS_MAX_SEND; 0: handshake only */
   int update_key;        /* the client starts a key update after a third */
   long max_events;       /* stop after this many; -1: no limit */
+  uint64_t idle_ms;      /* idle timeout of both ends; 0: 60 s */
   const char *alpn;      /* what the client offers; NULL: "march" */
   SSL_SESSION *resume;
 } qs_opts;
@@ -48,6 +49,9 @@ typedef struct {
   uint64_t elapsed_ms; /* simulated */
   long datagrams;
   long server_retries; /* server connections ngtcp2 said to forget */
+  size_t updated_at;   /* bytes the client had sent when it switched keys: the
+                          server needs the new keys to read the rest.  SIZE_MAX:
+                          it never switched */
 } qs_result;
 
 /* A server context with a fresh self-signed P-256 certificate for localhost.
