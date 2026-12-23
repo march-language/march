@@ -209,7 +209,11 @@ let strength_tests =
         let b = U.run ~args:"--check --law-strength --lemma-test" weak_reverse in
         Alcotest.(check (list string)) "lemma-test lines" (lt a) (lt b));
     gated "strength_deterministic: two runs agree" (fun () ->
-        let a = strength weak_reverse and b = strength weak_reverse in
+        (* The default budget is 5 s of wall clock per function, so on a loaded
+           machine two runs judge different numbers of edits. *)
+        let run () = strength ~env:"MARCH_LAW_STRENGTH_MS=600000" weak_reverse in
+        let a = run () in
+        let b = run () in
         Alcotest.(check (list string)) "same report"
           (List.filter (fun l -> String.starts_with ~prefix:"law coverage" l || String.starts_with ~prefix:"  " l) (lines a))
           (List.filter (fun l -> String.starts_with ~prefix:"law coverage" l || String.starts_with ~prefix:"  " l) (lines b)));
