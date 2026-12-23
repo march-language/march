@@ -531,6 +531,71 @@ let test_failed_unit_fails_the_build () =
   let (rc, _, _) = run ~dir "fixed" in
   Alcotest.(check int) "and the rebuilt program runs" 0 rc
 
+(* B3p: unit compiles run side by side.  Two units fail; with three jobs
+   both were started, both are named, and their diagnostics come out in unit
+   order whatever order the compiles finished in.  With one job the build
+   stops at the first. *)
+let test_parallel_failures () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let bin = Filename.concat dir "fakebin" in
+  Unix.mkdir bin 0o755;
+  let real =
+    let ic = Unix.open_process_in "command -v clang" in
+    let p = try input_line ic with End_of_file -> "" in
+    ignore (Unix.close_process_in ic);
+    p in
+  if real = "" then Alcotest.fail "no clang on PATH";
+  (* Unit 1 fails late and unit 2 at once, so unit 2 finishes first. *)
+  write_file (Filename.concat bin "clang") (Printf.sprintf
+    "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in\n\
+     *.u1.tmp.ll) sleep 1; echo 'fake-clang: error: unit one is broken' >&2; exit 7;;\n\
+     *.u2.tmp.ll) echo 'fake-clang: error: unit two is broken' >&2; exit 9;;\n\
+     esac; done\nexec %s \"$@\"\n"
+    (Filename.quote real));
+  Unix.chmod (Filename.concat bin "clang") 0o755;
+  let path = Printf.sprintf "PATH=%s" (Filename.quote (bin ^ ":" ^ Sys.getenv "PATH")) in
+  let index_of hay needle =
+    let n = String.length hay and m = String.length needle in
+    let rec go i = if i + m > n then -1 else if String.sub hay i m = needle then i else go (i + 1) in
+    go 0 in
+  let log = Filename.concat dir "par.log" in
+  let rc = march ~env:(path ^ " MARCH_UNITS_JOBS=3") ~units:"3" ~dir ~log
+      "--compile -o broken prog.march" in
+  let out = read_file log in
+  Alcotest.(check int) ("three jobs: the build exits 1:\n" ^ out) 1 rc;
+  let one = index_of out "unit one is broken" and two = index_of out "unit two is broken" in
+  Alcotest.(check bool) "both diagnostics are shown" true (one >= 0 && two >= 0);
+  Alcotest.(check bool) "in unit order" true (one < two);
+  Alcotest.(check bool) "both units are named" true
+    (contains out "march: clang failed (exit 7) on unit 1 of 3"
+     && contains out "march: clang failed (exit 9) on unit 2 of 3");
+  Alcotest.(check bool) "no binary is left" false
+    (Sys.file_exists (Filename.concat dir "broken"));
+  Alcotest.(check (list string)) "no temporary file is left" []
+    (Array.to_list (Sys.readdir dir) |> List.filter (fun f -> contains f ".tmp."));
+  let rc = march ~env:(path ^ " MARCH_UNITS_JOBS=1") ~units:"3" ~dir ~log
+      "--compile -o broken prog.march" in
+  let out = read_file log in
+  Alcotest.(check int) ("one job: the build exits 1:\n" ^ out) 1 rc;
+  Alcotest.(check bool) "one job: the first failure is reported" true
+    (contains out "march: clang failed (exit 7) on unit 1 of 3");
+  Alcotest.(check bool) "one job: the next unit was never started" false
+    (contains out "unit two is broken")
+
+(* Serial and parallel unit compiles give programs that behave alike. *)
+let test_jobs_same_output () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  must_build ~env:"MARCH_UNITS_JOBS=1" ~units:"4" ~dir "serial";
+  let (rc0, out0, _) = run ~dir "serial" in
+  rm_rf (Filename.concat dir ".march");
+  must_build ~env:"MARCH_UNITS_JOBS=4" ~units:"4" ~dir "parallel";
+  let (rc, out, _) = run ~dir "parallel" in
+  Alcotest.(check int) "exit status" rc0 rc;
+  Alcotest.(check string) "stdout" out0 out;
+  Alcotest.(check int) "and it is 0" 0 rc
+
 let tests = [
   Alcotest.test_case "module split: caller and callee in different units" `Quick
     test_module_split_places_files_apart;
@@ -551,4 +616,7 @@ let tests = [
   Alcotest.test_case "hot-reload slots across units" `Slow test_hot_reload_slots;
   Alcotest.test_case "a failed unit compile fails the build" `Slow
     test_failed_unit_fails_the_build;
+  Alcotest.test_case "parallel unit compiles: every failure reported, in unit order" `Slow
+    test_parallel_failures;
+  Alcotest.test_case "serial and parallel unit compiles agree" `Slow test_jobs_same_output;
 ]
