@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge deps` is faster with registry packages.** The registry client is compiled once per
+  toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
+  lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
+  registry packages and an empty cache resolves in 2.4 s, down from 6.9 s. `forge outdated` and
+  `forge audit release` gain the same way. A server without HTTP/2 is still asked over HTTP/1.1.
+
 - **HTTP/2 flood protection.** A connection that floods the server is ended with
   `GOAWAY(ENHANCE_YOUR_CALM)`: rapid reset (CVE-2023-44487) and resets provoked from the
   server (CVE-2025-8671), `PING`, `SETTINGS`, `PRIORITY`, empty-frame and tiny
@@ -127,6 +133,19 @@ git log is authoritative for exact commits.
   saw the connection end without the close code and reason. `abort` now returns `true` only
   if its Close frame went first.
 
+- **Many concurrent `Actor.call`s no longer slow each other down.** Every green thread that
+  ended scanned the table of all open calls, so a server whose requests each call an actor
+  paid for every other request's call too; a thread with no open call now skips it. Stacks of
+  finished threads are kept ready for reuse up to 8 MiB rather than up to 32 stacks. A route
+  that makes one call per request served 3 times the requests on one core at 100 concurrent
+  streams, and 4.7 times on four cores.
+
+- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
+  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
+  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
+  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
+  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
+
 - **A compiled match on a type shaped like Option no longer corrupts memory.** For a type of
   your own with one constructor without fields and one with a single field
   (`type Read = Eof | Line(List(String))`), an arm that used up the field and then built a
@@ -221,6 +240,12 @@ git log is authoritative for exact commits.
   read as an item, a `]` on the line after a quoted item was an error, and a quoted value on the
   line after its key kept its quotes. `- {a: 1}` was read as a mapping with the key `{a`.
 
+- **Compiled: a `fn _ -> ...` lambda passed where a `() -> T` function is expected no longer
+  corrupts memory.** `Task.async(fn _ -> work())` calls the lambda with no argument, and the
+  lambda released its missing parameter: whatever was left in a register. Such a program could
+  abort with "RC underflow", crash, or free a value still in use. The interpreter stopped the
+  same call with "arity mismatch: expected 1 args, got 0"; it now runs it too, with `()` for
+  the parameter.
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost
   everything from the `#`, and `- x # note: y` was read as a mapping. Keys such as `a:b` and
   `a#b` work too.
@@ -235,12 +260,6 @@ git log is authoritative for exact commits.
   them. So are `1._5` and `1e_5`: an underscore needs a digit on both sides. A date or a time now
   fails with "dates and times are not supported". Documents with thousands of tables parse much
   faster (8,000 `[[a]]` elements: 10 s to 0.1 s).
-
-- **Compiled `==` on payload atoms compares List, tuple, record and constructor fields by
-  structure.** `:q([1, 2]) == :q([1, 2])` was `false` compiled and `true` interpreted, on
-  `--target js` and by hash. Atoms that differ only in the sign of a float zero, which are
-  equal, now also hash equal. A `None` whose element type is never fixed prints as `None`
-  inside another value, not `nil`, and a Unit payload prints as `()`, not `0`.
 
 - **The REPL names a payload atom and its fields.** `println(:x(1))` printed `<atom>(1)` and
   `:t((1, 2))` printed `= t(#<tag:0>)` in the REPL's JIT; both now print as in the
@@ -528,6 +547,43 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
+  that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
+  reach before reference counting, as other builds already did, instead of carrying the whole
+  standard library through it. On `examples/topology_app` the compile is about 15% faster
+  (the middle-end about 30%). The `.hcr_manifest` lists only the functions that are kept,
+  and a node and its `--compile-so` patch keep the same ones. `--disable-pass dce-early`
+  turns it off.
+- **Breaking: modules are typechecked in dependency order, and a call checked before its
+  callee's module is now checked against the callee's real type.** Before, a function whose
+  module happened to be checked after one of its callers was seen there as an unconstrained
+  placeholder, so the caller came out too general and an ill-typed call through it compiled.
+  Modules are now checked one strongly connected group at a time, callees first, and inside a
+  cycle of modules each early use is compared with the definition when the group is done. About
+  30 public functions get a more specific type, among them `HttpStatic.serve`,
+  `HttpStatic.serve_indexed`, `HttpStatic.serve_with_prefix`, `HttpCompress.response`,
+  `HttpCompress.wrap`, `HttpAcme.webroot`, `Node.enqueue_tagged` and
+  `Node.enqueue_tagged_schema` in the standard library, and bastion's `CSRF.tag` family. A
+  program that passed one of them a wrong argument now stops with an ordinary type mismatch:
+
+  ```march
+  let static = HttpStatic.serve("public")   -- was forall a. a -> a, now Conn -> Conn
+  static(42)                                -- compiled before; now: expected `Conn` but got `Int`
+  ```
+
+  A function used at two different types by other modules in its own module cycle now needs a
+  type annotation. The scratch switch `MARCH_TC_DEP_ORDER` is gone.
+
+- **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
+  instead of by walking a list, and a response header by name instead of by comparing the
+  whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.
+- **The typechecker no longer re-solves every function's capabilities once per module.**
+  The capability check for a module's imports used to compute the transitive capability
+  set of every function in the program, from scratch, for each module with such an import.
+  It now computes only the functions the module actually uses. Diagnostics are unchanged.
+  On a 116-file app (forgepm) `march check` went from 35.3 s to 21.8 s and
+  `march --compile` from 53.7 s to 42.7 s.
+
 - **Breaking: a standard library `ptype`'s constructors are private to its module**, as in your
   own modules. Building or matching a value with one is the new error `private_constructor`, which
   names the public functions to use; it also replaces "I don't know a constructor called ..." for
@@ -592,6 +648,14 @@ git log is authoritative for exact commits.
   scheme `localhost`: write `//localhost:8080/x` or `http://localhost:8080/x` for a host. A scheme
   is now a letter, then letters, digits, `+`, `-` and `.`, so `my_app://x`
   has none.
+
+- **HTTP/2 requests cost about half the CPU.** A connection remembers the last few request
+  header blocks and the values built from them, and the last few response header blocks, so
+  a client that repeats its headers no longer has them decoded, copied and re-encoded on
+  every request. Response bodies go straight to the output buffer, and each server thread
+  reuses its stream, request and job blocks. Response fields that change on every response
+  (`content-length`, `etag`, `location`, `last-modified`, `age`, `x-request-id`) now come after
+  the others and stay out of the compression table.
 
 - **`march check` (and so `forge check` / `forge build`) over many files is faster.** Import
   resolution ran once per listed file and redid its file reads, lookups and reachability work

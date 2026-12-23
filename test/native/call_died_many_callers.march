@@ -1,0 +1,61 @@
+-- Many callers at once, against two actors: one answers, one is killed with
+-- its calls unanswered. Every caller of the first gets its answer, every
+-- caller of the second an error at once ("actor died", or "abandoned" when the
+-- dying actor's state is released before its proc is reaped), and no call
+-- stays open.
+-- Each task's own end must leave the other tasks' calls alone.
+-- Compiled only: the interpreter cannot park a caller while a task kills the
+-- target.
+mod Main do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type GetReq = GetReq
+
+  actor Echo do
+    state { n : Int }
+    init  { n: 7 }
+    on Get(reply_to) do
+      Actor.reply_untyped(reply_to, state.n)
+      state
+    end
+  end
+
+  -- Keeps every caller's channel and never answers.
+  actor Slow do
+    state { waiting : List(Pid(Int)) }
+    init  { waiting: Nil }
+    on Get(reply_to : Pid(Int)) do
+      { waiting: Cons(reply_to, state.waiting) }
+    end
+  end
+
+  fn ask(pid) needs IO.Spawn do
+    Authority.must(Task.async(fn -> match Actor.call_untyped(pid, GetReq, 20000) do
+      Ok(_)  -> "ok"
+      Err(e) -> e
+    end))
+  end
+
+  fn count(xs : List(String), want : String) : Int do
+    List.length(List.filter(xs, fn x -> x == want))
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    let slow = spawn(Slow)
+    let echo = spawn(Echo)
+    let t0 = Authority.must(System.now_ms())
+    let stuck = List.map(List.range(0, 500), fn _ -> ask(slow))
+    let quick = List.map(List.range(0, 2000), fn _ -> ask(echo))
+    let answers = List.map(quick, fn t -> Task.await_unwrap(t))
+    println("answered " ++ int_to_string(count(answers, "ok")))
+    sleep_ms(50)
+    kill(slow)
+    let deaths = List.map(stuck, fn t -> Task.await_unwrap(t))
+    println("died " ++ int_to_string(count(deaths, "actor died") + count(deaths, "abandoned")))
+    let took = Authority.must(System.now_ms()) - t0
+    println(if took < 10000 do "fast" else "slow" end)
+    println("open " ++ int_to_string(Scheduler.stat(12)))
+  end
+end

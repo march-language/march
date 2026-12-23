@@ -11257,6 +11257,11 @@ typedef struct {
 
 static pthread_mutex_t g_oc_mu = PTHREAD_MUTEX_INITIALIZER;
 static oc_table g_calls, g_call_msgs;
+/* pid -> how many entries of g_calls name it, as caller or holder (the count
+ * is in oc_slot.caller).  Every green thread that ends asks whether it had a
+ * call open; without this each one scanned all of g_calls, so a server whose
+ * requests each make a call paid for every other request's call too. */
+static oc_table g_call_pids;
 static _Atomic int64_t g_calls_n, g_call_msgs_n;
 
 static uint64_t oc_hash(int64_t k) {
@@ -11327,12 +11332,29 @@ int64_t march_open_calls_count(void) {
     return atomic_load_explicit(&g_calls_n, memory_order_acquire);
 }
 
+/* One more, or one fewer, open call names [pid] (g_oc_mu held). */
+static void call_pid_add(int64_t pid) { oc_insert(&g_call_pids, pid)->caller++; }
+
+static void call_pid_drop(int64_t pid) {
+    oc_slot *s = oc_find(&g_call_pids, pid);
+    if (s && --s->caller == 0) oc_remove(&g_call_pids, s);
+}
+
+/* Take the open call [s] out of the table (g_oc_mu held). */
+static void open_call_remove(oc_slot *s) {
+    call_pid_drop(s->caller);
+    call_pid_drop(s->holder);
+    oc_remove(&g_calls, s);
+}
+
 static void open_call_add(int64_t corr, int64_t caller_pid, int64_t holder_pid) {
     pthread_mutex_lock(&g_oc_mu);
     oc_slot *s = oc_insert(&g_calls, corr);
     s->caller = caller_pid;
     s->holder = holder_pid;
     s->tracked = 1;
+    call_pid_add(caller_pid);
+    call_pid_add(holder_pid);
     oc_publish_counts();
     pthread_mutex_unlock(&g_oc_mu);
 }
@@ -11344,7 +11366,7 @@ static int open_call_close(int64_t corr, int64_t *caller_pid_out) {
     oc_slot *s = oc_find(&g_calls, corr);
     if (s) {
         if (caller_pid_out) *caller_pid_out = s->caller;
-        oc_remove(&g_calls, s);
+        open_call_remove(s);
         oc_publish_counts();
     }
     pthread_mutex_unlock(&g_oc_mu);
@@ -11400,11 +11422,15 @@ void march_open_calls_actor_died(int64_t pid) {
     int64_t *corr = stack_corr, *caller = stack_caller;
     int64_t n = 0, cap = 16;
     pthread_mutex_lock(&g_oc_mu);
+    if (!oc_find(&g_call_pids, pid)) {       /* in no open call: the usual case */
+        pthread_mutex_unlock(&g_oc_mu);
+        return;
+    }
     for (int64_t i = 0; i < g_calls.cap; i++) {
         oc_slot *s = &g_calls.s[i];
         if (s->state != 1) continue;
         if (s->caller == pid) {
-            oc_remove(&g_calls, s);
+            open_call_remove(s);
         } else if (s->holder == pid && s->tracked) {
             if (n == cap) {
                 int64_t ncap = cap * 2;
@@ -11419,7 +11445,7 @@ void march_open_calls_actor_died(int64_t pid) {
             corr[n] = s->key;
             caller[n] = s->caller;
             n++;
-            oc_remove(&g_calls, s);
+            open_call_remove(s);
         }
     }
     oc_publish_counts();
@@ -11519,7 +11545,12 @@ static void reply_slots_moved(void *msg, int64_t target_pid, int target_alive) {
         int64_t corr = reply_ref_corr(ref);
         oc_slot *c = oc_find(&g_calls, corr);
         if (!c) continue;
-        if (target_alive) { c->holder = target_pid; c->tracked = 1; }
+        if (target_alive) {
+            call_pid_add(target_pid);
+            call_pid_drop(c->holder);
+            c->holder = target_pid;
+            c->tracked = 1;
+        }
         else fail_corr[nfail++] = corr;
     }
     pthread_mutex_unlock(&g_oc_mu);

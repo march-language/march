@@ -999,6 +999,28 @@ let make_env errors type_map = {
   offer_labels = [];
 }
 
+(** Generation of the four tables [Cap_rows.solve] reads for the transitive
+    capability closure: [fn_scopes], [module_scopes], [own_cap_closures] and
+    [fn_refs].  Every write to one of them goes through [cap_tbl_replace] or
+    [cap_tbl_remove], which bump it.  [Typecheck_caps.check_module_needs]
+    memoizes the closure solve on (the four tables' identity, this
+    generation): pass 2 checks modules one at a time and the tables grow as
+    it goes, so a module checked later must see a solve that includes the
+    functions the earlier modules recorded.  A direct [Hashtbl.replace] on
+    one of these tables would leave the memo stale and drop capabilities
+    (fail-open); use the helpers.  Global, not per env: the tables are shared
+    by every copy of an env, and a counter that only goes up is safe to share
+    across envs (a bump for an unrelated env only costs a re-solve). *)
+let cap_solve_generation : int ref = ref 0
+
+let cap_tbl_replace (tbl : ('k, 'v) Hashtbl.t) (k : 'k) (v : 'v) : unit =
+  incr cap_solve_generation;
+  Hashtbl.replace tbl k v
+
+let cap_tbl_remove (tbl : ('k, 'v) Hashtbl.t) (k : 'k) : unit =
+  incr cap_solve_generation;
+  Hashtbl.remove tbl k
+
 let enter_level env = { env with level = env.level + 1 }
 let leave_level env = { env with level = env.level - 1 }
 

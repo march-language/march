@@ -486,6 +486,7 @@ let wrap_incrcs (env : env) (incs : Tir.var list) (inner : Tir.expr) : Tir.expr 
     [EField] with [$fv]N names, not to an ECase), so both need the scope-end
     drop in [insert_rc_expr]'s ELet case. *)
 let is_aggregate_ty (env : env) : Tir.ty -> bool = function
+  | Tir.TTuple [] -> false  (* unit: no cell ([Kind.needs_rc_of]) *)
   | Tir.TTuple _ | Tir.TRecord _ -> true
   (* A NOMINAL record ([type St = { n : Int }], an actor's [Name_State]) is
      the same aggregate under a [TCon] name.  Matching only the structural

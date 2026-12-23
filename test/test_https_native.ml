@@ -1500,9 +1500,16 @@ let get_body (ctx : Test_http_native.server_ctx) fd label ~body =
   ctx.check_response label ~exp_status:200 ~exp_body:body
     (ctx.read_response fd pending ~deadline:(Unix.gettimeofday () +. 20.))
 
+(* Three DISTINCT ports: each pick binds port 0 and closes it, so the kernel
+   may hand the same number out twice, and the server refuses two listeners
+   on one port. *)
 let listener_ports () =
-  let p () = Test_http_native.pick_free_port () in
-  let clear = p () and tls2 = p () and plain = p () in
+  let rec p taken =
+    let n = Test_http_native.pick_free_port () in
+    if List.mem n taken then p taken else n in
+  let clear = p [] in
+  let tls2 = p [ clear ] in
+  let plain = p [ clear; tls2 ] in
   (clear, tls2, plain)
 
 let listener_env ~pki ~clear ~tls2 ~plain ~case =

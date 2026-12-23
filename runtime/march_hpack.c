@@ -166,6 +166,15 @@ long march_hpack_huffman_decode(const uint8_t *in, size_t len, uint8_t *out, siz
     return (long)n;
 }
 
+/* A digest of a name: its length and three of its bytes.  Equal names have
+ * equal tags; unequal ones rarely do, so a search compares tags and reads
+ * the name only on a match. */
+static uint32_t name_tag(const uint8_t *name, size_t nlen) {
+    if (!nlen) return 0;
+    return ((uint32_t)nlen & 0xff) << 24 | (uint32_t)name[0] << 16
+         | (uint32_t)name[nlen / 2] << 8 | name[nlen - 1];
+}
+
 /* ── Dynamic table (§2.3.2, §4) ──────────────────────────────────────── */
 
 static void table_free(march_hpack_table_t *t) {
@@ -194,6 +203,7 @@ static void table_evict_to(march_hpack_table_t *t, size_t limit) {
 }
 
 static void table_set_max(march_hpack_table_t *t, size_t max) {
+    t->gen++;
     t->max_size = max;
     table_evict_to(t, max);
 }
@@ -203,6 +213,7 @@ static void table_set_max(march_hpack_table_t *t, size_t max) {
 static int table_add(march_hpack_table_t *t, const uint8_t *name, size_t nlen,
                      const uint8_t *value, size_t vlen) {
     size_t sz = entry_size(nlen, vlen);
+    t->gen++;
     if (sz > t->max_size) { table_evict_to(t, 0); return 0; }
     table_evict_to(t, t->max_size - sz);
     /* Eviction above frees entries, so [name] and [value] must not point
@@ -226,6 +237,7 @@ static int table_add(march_hpack_table_t *t, const uint8_t *name, size_t nlen,
     e->data = data;
     e->name_len = (uint32_t)nlen;
     e->value_len = (uint32_t)vlen;
+    e->name_tag = name_tag(name, nlen);
     t->count++;
     t->size += sz;
     return 0;
@@ -395,9 +407,84 @@ out:
     return rc;
 }
 
+/* Step over a string literal (§5.2): 0, or -1 if it runs past [end]. */
+static int skip_string(const uint8_t **pp, const uint8_t *end,
+                       const uint8_t **str, size_t *len, int *huffman) {
+    const uint8_t *p = *pp;
+    uint32_t n;
+    if (p >= end) return -1;
+    *huffman = (*p & 0x80) != 0;
+    if (march_hpack_decode_int(&p, end, 7, &n) < 0 || n > (size_t)(end - p)) return -1;
+    *str = p;
+    *len = n;
+    *pp = p + n;
+    return 0;
+}
+
+int march_hpack_block_stable(const uint8_t *in, size_t len, march_hpack_path_t *path) {
+    memset(path, 0, sizeof *path);
+    const uint8_t *p = in, *end = len ? in + len : in;
+    while (p < end) {
+        const uint8_t *start = p, *str;
+        size_t slen;
+        int huff;
+        uint32_t idx;
+        if (*p & 0x80) {                                   /* §6.1 indexed */
+            if (march_hpack_decode_int(&p, end, 7, &idx) < 0) return 0;
+            continue;
+        }
+        if (*p & 0x60) return 0;                           /* §6.2.1 insertion, §6.3 size update */
+        if (march_hpack_decode_int(&p, end, 4, &idx) < 0) return 0;
+        if (idx == 0 && skip_string(&p, end, &str, &slen, &huff) < 0) return 0;
+        if (skip_string(&p, end, &str, &slen, &huff) < 0) return 0;
+        if ((idx == 4 || idx == 5) && path->end == 0) {    /* :path in the static table */
+            path->start = (size_t)(start - in);
+            path->end = (size_t)(p - in);
+            path->str = str;
+            path->str_len = slen;
+            path->huffman = huff;
+        }
+    }
+    return 1;
+}
+
 /* ── Encoder ─────────────────────────────────────────────────────────── */
 
+/* The static table by name: open addressing on name_tag, each slot holding
+ * the first index of a name (0: empty).  Entries that share a name are
+ * adjacent in the table. */
+#define STATIC_SLOTS 256u
+static uint8_t g_static_slot[STATIC_SLOTS];
+static uint32_t g_static_tag[MARCH_HPACK_STATIC_COUNT + 1];
+static pthread_once_t g_static_once = PTHREAD_ONCE_INIT;
+
+static uint32_t static_hash(uint32_t tag) {
+    return (tag * 2654435761u) >> 24;
+}
+
+static void build_static_index(void) {
+    for (uint32_t i = 1; i <= MARCH_HPACK_STATIC_COUNT; i++) {
+        const march_hpack_static_entry_t *s = &march_hpack_static[i];
+        g_static_tag[i] = name_tag((const uint8_t *)s->name, s->name_len);
+        if (i > 1 && strcmp(s->name, march_hpack_static[i - 1].name) == 0) continue;
+        uint32_t h = static_hash(g_static_tag[i]);
+        while (g_static_slot[h]) h = (h + 1) & (STATIC_SLOTS - 1);
+        g_static_slot[h] = (uint8_t)i;
+    }
+}
+
+/* The first static index named [name], or 0. */
+static uint32_t static_find(const uint8_t *name, size_t nlen, uint32_t tag) {
+    for (uint32_t h = static_hash(tag); g_static_slot[h]; h = (h + 1) & (STATIC_SLOTS - 1)) {
+        uint32_t i = g_static_slot[h];
+        if (g_static_tag[i] == tag && march_hpack_static[i].name_len == nlen
+            && memcmp(march_hpack_static[i].name, name, nlen) == 0) return i;
+    }
+    return 0;
+}
+
 void march_hpack_encoder_init(march_hpack_encoder_t *e) {
+    pthread_once(&g_static_once, build_static_index);
     memset(e, 0, sizeof *e);
     e->table.max_size = MARCH_HPACK_DEFAULT_TABLE_SIZE;
     e->huffman = 1;
@@ -449,15 +536,18 @@ static int encode_string(const march_hpack_encoder_t *e, march_hpack_buf_t *out,
 static void encoder_find(const march_hpack_encoder_t *e, const uint8_t *name, size_t nlen,
                          const uint8_t *value, size_t vlen, uint32_t *full, uint32_t *name_only) {
     *full = 0; *name_only = 0;
-    for (uint32_t i = 1; i <= MARCH_HPACK_STATIC_COUNT; i++) {
+    uint32_t tag = name_tag(name, nlen);
+    uint32_t first = static_find(name, nlen, tag);
+    *name_only = first;
+    for (uint32_t i = first; i && i <= MARCH_HPACK_STATIC_COUNT; i++) {
         const march_hpack_static_entry_t *s = &march_hpack_static[i];
-        if (s->name_len != nlen || memcmp(s->name, name, nlen) != 0) continue;
-        if (!*name_only) *name_only = i;
+        if (i > first && (g_static_tag[i] != tag || s->name_len != nlen
+                          || memcmp(s->name, name, nlen) != 0)) break;
         if (s->value_len == vlen && memcmp(s->value, value, vlen) == 0) { *full = i; return; }
     }
     for (uint32_t i = 0; i < e->table.count; i++) {
         const march_hpack_entry_t *d = table_get(&e->table, i);
-        if (d->name_len != nlen || memcmp(d->data, name, nlen) != 0) continue;
+        if (d->name_tag != tag || d->name_len != nlen || memcmp(d->data, name, nlen) != 0) continue;
         uint32_t idx = MARCH_HPACK_STATIC_COUNT + 1 + i;
         if (!*name_only) *name_only = idx;
         if (d->value_len == vlen && memcmp(d->data + nlen, value, vlen) == 0) { *full = idx; return; }

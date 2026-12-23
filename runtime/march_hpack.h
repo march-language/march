@@ -56,6 +56,7 @@ typedef struct {
     uint8_t  *data;       /* name bytes then value bytes, one allocation */
     uint32_t  name_len;
     uint32_t  value_len;
+    uint32_t  name_tag;   /* a cheap digest of the name, for the encoder's search */
 } march_hpack_entry_t;
 
 typedef struct {
@@ -65,6 +66,7 @@ typedef struct {
     uint32_t  count;
     size_t    size;              /* RFC 7541 §4.1: sum of name + value + 32 */
     size_t    max_size;          /* the current limit (§4.2) */
+    uint64_t  gen;               /* bumped by every change: equal values mean equal contents */
 } march_hpack_table_t;
 
 /* The §4.1 overhead counted for every entry. */
@@ -112,6 +114,23 @@ void march_hpack_decoder_set_settings_max(march_hpack_decoder_t *d, size_t setti
 int march_hpack_decode(march_hpack_decoder_t *d, const uint8_t *in, size_t len,
                        size_t max_list_size, size_t max_fields,
                        march_hpack_emit_fn emit, void *ud);
+
+/* A block's :path, when it is a literal with an indexed name (how clients
+ * that keep paths out of the table send it): in[start..end) is the whole
+ * representation, [str] its string, still encoded.  start == end: none. */
+typedef struct {
+    size_t         start, end;
+    const uint8_t *str;
+    size_t         str_len;
+    int            huffman;
+} march_hpack_path_t;
+
+/* Walk one block without decoding it.  1 if decoding it would leave the
+ * dynamic table as it is (no insertion, no size update), so the same bytes
+ * against a table with the same [gen] decode to the same fields; [path] is
+ * then the first literal :path.  0 for any other block, malformed ones
+ * included. */
+int march_hpack_block_stable(const uint8_t *in, size_t len, march_hpack_path_t *path);
 
 /* ── Encoder ─────────────────────────────────────────────────────────── */
 

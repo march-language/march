@@ -716,8 +716,329 @@ static void t_many_streams(void) {
     cli_close(&k);
 }
 
+/* Streams come and go in any order, with ids that share an index bucket
+ * (64 buckets of odd ids: 128 apart), and each answer reaches its own. */
+static void t_stream_index(void) {
+    enum { MAXS = 100 };
+    march_h2_config_t cfg = cfg_default();
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    uint32_t live[MAXS], sid = 1, seed = 7;
+    int n = 0, wrong = 0, answered = 0;
+    for (int round = 0; round < 4000; round++) {
+        seed = seed * 1103515245u + 12345u;
+        uint32_t r = seed >> 16;
+        if (n < MAXS && (n == 0 || r % 5 < 3)) {
+            send_headers(&k, sid, GET_ROOT, 1);
+            march_h2_request_t *q = march_h2_conn_next_request(k.c);
+            if (!q || q->stream_id != sid) wrong++;
+            march_h2_request_free(q);
+            live[n++] = sid;
+            sid += r % 7 == 0 ? 128 : 2;
+        } else {
+            int i = (int)(r % (uint32_t)n);
+            uint32_t id = live[i];
+            live[i] = live[--n];
+            char body[16];
+            int len = snprintf(body, sizeof body, "s%u", id);
+            drain(&k);
+            march_h2_conn_respond(k.c, id, 200, NULL, 0, (const uint8_t *)body, (size_t)len, 0);
+            /* A second answer finds nothing. */
+            march_h2_conn_respond(k.c, id, 500, NULL, 0, NULL, 0, 0);
+            drain(&k);
+            frame_t *d = find_frame(MARCH_H2_DATA, id);
+            if (!d || d->len != (size_t)len || memcmp(d->payload, body, (size_t)len) != 0) wrong++;
+            answered++;
+        }
+        if (march_h2_conn_open_streams(k.c) != (uint32_t)n) wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(answered > 1000);
+    cli_close(&k);
+}
+
 /* Random bytes after the preface never crash the engine, and every failure
  * ends with a GOAWAY. */
+/* Remembering header blocks must change nothing a client or a handler can
+ * see.  Two connections get the same bytes and give the same answers, one
+ * with reuse off; requests and output must match byte for byte, through
+ * table insertions, evictions, size updates, malformed and oversized
+ * blocks, and requests refused for want of a stream. */
+static uint32_t g_seed;
+static uint32_t rnd(uint32_t n) {
+    g_seed = g_seed * 1103515245u + 12345u;
+    return (g_seed >> 16) % n;
+}
+
+static int same_bytes(const char *a, size_t an, const char *b, size_t bn) {
+    return an == bn && (an == 0 || memcmp(a, b, an) == 0);
+}
+
+static int same_request(const march_h2_request_t *a, const march_h2_request_t *b) {
+    if (!a || !b) return a == b;
+    if (a->stream_id != b->stream_id || a->head != b->head || a->nfields != b->nfields
+        || !same_bytes(a->method, a->method_len, b->method, b->method_len)
+        || !same_bytes(a->path, a->path_len, b->path, b->path_len)
+        || !same_bytes((const char *)a->body, a->body_len, (const char *)b->body, b->body_len)) return 0;
+    for (size_t i = 0; i < a->nfields; i++)
+        if (!same_bytes(a->fields[i].name, a->fields[i].name_len, b->fields[i].name, b->fields[i].name_len)
+            || !same_bytes(a->fields[i].value, a->fields[i].value_len, b->fields[i].value, b->fields[i].value_len))
+            return 0;
+    return 1;
+}
+
+static int same_output(march_h2_conn_t *a, march_h2_conn_t *b) {
+    size_t an, bn;
+    const uint8_t *ap = march_h2_conn_output(a, &an), *bp = march_h2_conn_output(b, &bn);
+    int same = same_bytes((const char *)ap, an, (const char *)bp, bn);
+    march_h2_conn_consume_output(a, an);
+    march_h2_conn_consume_output(b, bn);
+    return same;
+}
+
+static void t_reuse_is_invisible(void) {
+    static char longpath[250];                          /* longer than a pooled request holds */
+    memset(longpath, 'l', sizeof longpath - 1);
+    longpath[0] = '/';
+    const char *const paths[] = {
+        "/", "/index.html", "/a", "/a?q=1", "/users/42", "/%7e~_", "/bad path", "nope", "",
+        longpath,
+        "/tab\there", "/\x7f" };
+    static const char *const methods[] = { "GET", "GET", "GET", "HEAD", "POST" };
+    static const char *const agents[] = { "t", "t", "t", "curl/8.0", "a much longer agent string (x; y)" };
+    static const int hows[] = { MARCH_HPACK_NO_INDEX, MARCH_HPACK_NO_INDEX, MARCH_HPACK_NO_INDEX,
+                                MARCH_HPACK_NEVER_INDEX, MARCH_HPACK_INDEX };
+    static char big[1500];
+    memset(big, 'b', sizeof big);
+    int wrong = 0, shared = 0, served = 0, failed = 0;
+    g_seed = 11;
+    for (int round = 0; round < 60; round++) {
+        march_h2_config_t cfg = cfg_default(), plain;
+        cfg.max_header_list = 2000;
+        cfg.max_concurrent_streams = 6;
+        plain = cfg;
+        plain.no_reuse = 1;
+        march_h2_conn_t *a = march_h2_conn_new(&cfg), *b = march_h2_conn_new(&plain);
+        march_hpack_encoder_t enc;
+        march_hpack_encoder_init(&enc);
+        march_hpack_buf_t f = { 0 }, blk = { 0 };
+        march_hpack_buf_reserve(&f, 24);
+        memcpy(f.data, MARCH_H2_PREFACE, 24);
+        f.len = 24;
+        march_h2_write_settings(&f, NULL, 0);
+        const march_h2_head_t *last = NULL;
+        uint32_t held[8], sid = 1;
+        int nheld = 0;
+        for (int step = 0; step < 250; step++) {
+            if (round % 2 && rnd(40) == 0) {          /* the client resizes the table we encode with */
+                march_h2_setting_t st = { MARCH_H2_SETTINGS_HEADER_TABLE_SIZE, rnd(3) * 150 };
+                march_h2_write_settings(&f, &st, 1);
+            }
+            if (round % 2 && rnd(40) == 0) march_hpack_encoder_set_max(&enc, rnd(3) * 200);   /* and its own */
+            blk.len = 0;
+            march_hpack_encode_begin(&enc, &blk);
+#define F(n, v, vl, how) march_hpack_encode_field(&enc, &blk, (const uint8_t *)(n), strlen(n), (const uint8_t *)(v), vl, how)
+            const char *m = methods[rnd(5)], *p = paths[rnd(12)], *ua = agents[rnd(5)];
+            if (rnd(3)) p = paths[rnd(6)];
+            F(":method", m, strlen(m), MARCH_HPACK_INDEX);
+            if (rnd(30)) F(":scheme", "https", 5, MARCH_HPACK_INDEX);
+            if (rnd(30)) F(":path", p, strlen(p), hows[rnd(5)]);
+            if (rnd(30) == 0) F(":path", "/twice", 6, MARCH_HPACK_NO_INDEX);
+            F(":authority", "example.test", 12, MARCH_HPACK_INDEX);
+            F("user-agent", ua, strlen(ua), MARCH_HPACK_INDEX);
+            if (rnd(6) == 0) { F("cookie", "a=1", 3, MARCH_HPACK_NEVER_INDEX); F("cookie", "b=2", 3, MARCH_HPACK_NEVER_INDEX); }
+            if (rnd(6) == 0) F("content-length", "0", 1, MARCH_HPACK_NO_INDEX);
+            if (rnd(25) == 0) F("x-big", big, 1400 + rnd(100), MARCH_HPACK_NO_INDEX);
+            if (rnd(40) == 0) F("Bad", "x", 1, MARCH_HPACK_NO_INDEX);
+#undef F
+            int whole = rnd(8) != 0;
+            march_h2_write_headers(&f, sid, blk.data, blk.len, whole, 16384);
+            if (!whole) march_h2_write_data(&f, sid, (const uint8_t *)"body", 4, 1, 16384);
+            sid += 2;
+            int ra = march_h2_conn_feed(a, f.data, f.len), rb = march_h2_conn_feed(b, f.data, f.len);
+            f.len = 0;
+            if (ra != rb) wrong++;
+            for (;;) {
+                march_h2_request_t *x = march_h2_conn_next_request(a), *y = march_h2_conn_next_request(b);
+                if (!same_request(x, y)) wrong++;
+                if (x) {
+                    if (x->shared == last) shared++;
+                    last = x->shared;
+                    held[nheld++] = x->stream_id;
+                    served++;
+                }
+                march_h2_request_free(x);
+                march_h2_request_free(y);
+                if (!x || !y) break;
+            }
+            while (nheld > 0 && (nheld > 5 || rnd(4))) {
+                uint32_t id = held[--nheld];
+                char etag[16], vary[4] = { 'v', (char)('0' + rnd(3)), 0 };
+                snprintf(etag, sizeof etag, "\"%u\"", rnd(1000));
+                march_h2_field_t h[] = {
+                    { "Content-Type", 12, "text/plain", 10 },
+                    { "ETag", 4, etag, strlen(etag) },
+                    { "Date", 4, "Mon, 22 Dec 2025 10:00:00 GMT", 29 },
+                    { "x-kind", 6, vary, 2 },
+                    { "set-cookie", 10, "s=1", 3 },
+                    { "x-bad", 5, "a\nb", rnd(30) ? 1u : 3u },
+                    { "Location", 8, "/a\rb", rnd(30) ? 2u : 4u },
+                    { "x-huge", 6, big, rnd(20) ? 5u : 1500u },
+                };
+                size_t n = 3 + rnd(6);
+                int st = rnd(5) ? 200 : rnd(2) ? 204 : 404, head = rnd(8) == 0;
+                march_h2_conn_respond(a, id, st, h, n, (const uint8_t *)"hello", 5, head);
+                march_h2_conn_respond(b, id, st, h, n, (const uint8_t *)"hello", 5, head);
+            }
+            if (!same_output(a, b)) wrong++;
+            if (ra != 0 || rb != 0) { failed++; break; }
+        }
+        march_h2_conn_free(a);
+        march_h2_conn_free(b);
+        march_hpack_encoder_free(&enc);
+        march_hpack_buf_free(&f);
+        march_hpack_buf_free(&blk);
+    }
+    CHECK(wrong == 0);
+    CHECK(served > 3000);
+    CHECK(shared > 200);               /* reuse did happen */
+    CHECK(failed < 60);
+    if (wrong || served <= 3000 || shared <= 200) fprintf(stderr, "wrong %d served %d shared %d failed %d\n", wrong, served, shared, failed);
+}
+
+/* Blocks the random run cannot produce. */
+static void t_reuse_edges(void) {
+    march_h2_config_t cfg = cfg_default(), plain;
+    cfg.max_header_list = 400;
+    plain = cfg;
+    plain.no_reuse = 1;
+    march_h2_conn_t *a = march_h2_conn_new(&cfg), *b = march_h2_conn_new(&plain);
+    march_hpack_buf_t f = { 0 }, blk = { 0 };
+    march_hpack_buf_reserve(&f, 24);
+    memcpy(f.data, MARCH_H2_PREFACE, 24);
+    f.len = 24;
+    march_h2_write_settings(&f, NULL, 0);
+    march_hpack_encoder_t enc;
+    march_hpack_encoder_init(&enc);
+    static char fill[200], path[200];
+    memset(fill, 'f', sizeof fill);
+    memset(path, 'p', sizeof path);
+    path[0] = '/';
+    uint32_t sid = 1;
+    int wrong = 0, got = 0;
+    /* :method GET, :scheme https, :path /, :authority a, then: the same
+     * insertion three times over, and the first and third of them by index. */
+    static const uint8_t ins[]  = { 0x82, 0x87, 0x84, 0x01, 1, 'a', 0x40, 1, 'n', 1, 'v' };
+    static const uint8_t use1[] = { 0x82, 0x87, 0x84, 0x01, 1, 'a', 0xbe };
+    static const uint8_t use3[] = { 0x82, 0x87, 0x84, 0x01, 1, 'a', 0xc0 };
+    for (int i = 0; i < 12; i++, sid += 2) {
+        if (i < 3)       march_h2_write_headers(&f, sid, ins, sizeof ins, 1, 16384);
+        else if (i == 3) march_h2_write_headers(&f, sid, use1, sizeof use1, 1, 16384);
+        else if (i == 4) march_h2_write_headers(&f, sid, use3, sizeof use3, 1, 16384);
+        else {
+            /* The same block but for its path, which takes it over the limit
+             * and back; the last ones huffman-coded. */
+            blk.len = 0;
+            march_hpack_encode_begin(&enc, &blk);
+#define F(n, v, vl) march_hpack_encode_field(&enc, &blk, (const uint8_t *)(n), strlen(n), (const uint8_t *)(v), vl, MARCH_HPACK_NO_INDEX)
+            F(":method", "GET", 3); F(":scheme", "https", 5);
+            F(":path", path, i == 7 || i == 10 ? 150 : 2);
+            F(":authority", "a", 1); F("x-f", fill, 100);
+#undef F
+            march_h2_write_headers(&f, sid, blk.data, blk.len, 1, 16384);
+        }
+        if (march_h2_conn_feed(a, f.data, f.len) != march_h2_conn_feed(b, f.data, f.len)) wrong++;
+        f.len = 0;
+        march_h2_request_t *x = march_h2_conn_next_request(a), *y = march_h2_conn_next_request(b);
+        if (!same_request(x, y)) wrong++;
+        if (y) got++;
+        march_h2_request_free(x);
+        march_h2_request_free(y);
+        march_h2_conn_respond(a, sid, 200, NULL, 0, NULL, 0, 0);
+        march_h2_conn_respond(b, sid, 200, NULL, 0, NULL, 0, 0);
+        if (march_h2_conn_open_streams(a) != march_h2_conn_open_streams(b)) wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(got == 10);                                  /* two were over the limit */
+    march_h2_conn_free(a);
+    march_h2_conn_free(b);
+    march_hpack_encoder_free(&enc);
+    march_hpack_buf_free(&f);
+    march_hpack_buf_free(&blk);
+}
+
+/* A kept head outlives its slot and the connection while a request has it,
+ * and [user] is released once, when the last holder lets go. */
+static int g_user_freed;
+static void count_user_free(void *p) { (void)p; g_user_freed++; }
+
+static void t_kept_head_lifetime(void) {
+    march_h2_config_t cfg = cfg_default();
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    g_user_freed = 0;
+    march_h2_request_t *r = NULL;
+    for (uint32_t sid = 1; sid <= 5; sid += 2) {       /* the first ones fill the table */
+        march_h2_request_free(r);
+        send_headers(&k, sid, GET_ROOT, 1);
+        r = march_h2_conn_next_request(k.c);
+    }
+    CHECK(r && r->shared->kept);
+    if (!r) return;
+    r->shared->user = &k;
+    r->shared->user_free = count_user_free;
+    send_headers(&k, 7, GET_ROOT, 1);
+    march_h2_request_t *q = march_h2_conn_next_request(k.c);
+    CHECK(q && q->shared == r->shared);
+    march_h2_request_free(q);
+    cli_close(&k);
+    CHECK(g_user_freed == 0);
+    CHECK(r->path_len == 10 && memcmp(r->path, "/hello?x=1", 10) == 0);
+    CHECK(r->nfields == 2 && memcmp(r->fields[0].value, "example.test", 12) == 0);
+    CHECK(!r->shared->kept);
+    march_h2_request_free(r);
+    CHECK(g_user_freed == 1);
+}
+
+/* A response larger than the windows: what went at once and what waited add
+ * up to the body. */
+static void t_partial_body(void) {
+    march_h2_config_t cfg = cfg_default();
+    cli_t k;
+    cli_open(&k, &cfg, NULL, 0);
+    static uint8_t body[200000];
+    for (size_t i = 0; i < sizeof body; i++) body[i] = (uint8_t)(i * 7 + i / 251);
+    send_headers(&k, 1, GET_ROOT, 1);
+    march_h2_request_t *r = march_h2_conn_next_request(k.c);
+    CHECK(r != NULL);
+    march_h2_request_free(r);
+    uint8_t *mine = malloc(sizeof body);
+    memcpy(mine, body, sizeof body);
+    march_h2_conn_respond(k.c, 1, 200, NULL, 0, mine, sizeof body, 0);
+    memset(mine, 0, sizeof body);                      /* the handler's body is gone */
+    free(mine);
+    size_t got = 0;
+    int bad = 0, ended = 0;
+    for (int i = 0; i < 20 && !ended; i++) {
+        drain(&k);
+        for (int j = 0; j < g_nframes; j++) {
+            frame_t *d = &g_frames[j];
+            if (d->type != MARCH_H2_DATA) continue;
+            if (got + d->len > sizeof body || memcmp(d->payload, body + got, d->len) != 0) { bad = 1; break; }
+            got += d->len;
+            ended = d->flags & MARCH_H2_FLAG_END_STREAM;
+        }
+        march_hpack_buf_t b = { 0 };
+        march_h2_write_window_update(&b, 0, 30000);
+        march_h2_write_window_update(&b, 1, 30000);
+        if (!ended) feed(&k, &b);
+        march_hpack_buf_free(&b);
+    }
+    CHECK(!bad && ended && got == sizeof body);
+    still_serves(&k, 3);
+    cli_close(&k);
+}
+
 static void t_garbage(void) {
     march_h2_config_t cfg = cfg_default();
     unsigned seed = 12345;
@@ -1118,6 +1439,11 @@ int main(void) {
     t_ping_goaway();
     t_bad_response_header();
     t_many_streams();
+    t_stream_index();
+    t_reuse_is_invisible();
+    t_reuse_edges();
+    t_kept_head_lifetime();
+    t_partial_body();
     t_garbage();
     t_body_budget();
     t_output_queue();

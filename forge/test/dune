@@ -157,6 +157,23 @@
    (setenv FORGE_TEST_BIN %{bin:forge}
     (run %{exe:test_offline.exe})))))
 
+; test_registry_fetch.ml: the registry client forge keeps, and its HTTP/2 batches,
+; against a scripted TLS server (registry_fixture.py).
+(executable
+ (name test_registry_fetch)
+ (modules test_registry_fetch)
+ (libraries march_forge alcotest unix))
+
+(rule
+ (alias runtest)
+ (deps (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/runtime))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+     (setenv REGISTRY_FIXTURE %{dep:registry_fixture.py}
+      (run %{exe:test_registry_fetch.exe})))))))
+
 (executable
  (name bench_solver)
  (libraries march_forge unix))

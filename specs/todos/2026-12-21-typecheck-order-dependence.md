@@ -1,30 +1,27 @@
-# `[P1]` A public function used before its module is checked is not checked against its definition (2026-12-21)
+# `[P2]` A library module's call into the entry module is not checked against its definition (2026-12-21)
 
-Found by the E2 audit, `specs/plans/audits/2026-12-21-typecheck-order-audit.md`.
+Found by the E2 audit, `specs/plans/audits/2026-12-21-typecheck-order-audit.md` (root cause 4).
+Root causes 1–3 of that audit were fixed by A9
+(`specs/progress/2026-12-22-typecheck-dependency-order-default.md`); this one is left.
 
-Pass 1 binds an unannotated public `M.f` to a placeholder type variable. When `M` is checked,
-`reconcile_qkey` (`lib/typecheck/typecheck.ml`) rebinds `M.f` to the definition's scheme; it
-does not unify the placeholder with it. A body checked before `M` therefore accepts any use of
-`M.f`, and the caller comes out over-general (`forall a. a -> String` for a function that takes
-a `Conn`). The module ordering in `lib/typecheck/typecheck_reorder.ml` is what normally keeps
-bodies from seeing a placeholder. It fails in four ways, each pinned by a fixture in
-`test/typecheck_order/`:
+The entry module's declarations are unwrapped and checked after every sibling module
+(`bin/main.ml`, `extra_decls @ entry decls`), so a library module that calls `Entry.f` sees
+`Entry.f` as its pass-1 placeholder. Dependency order covers sibling modules only, and the
+group-boundary reconciliation (`close_dep_group` in `lib/typecheck/typecheck.ml`) never runs for
+the entry, so the placeholder is never compared with `f`'s definition: an ill-typed call is
+accepted. Fixture: `test/typecheck_order/entry_referenced` (still `exit=0` in
+`test/typecheck_order/expected.txt`). Since A9 the placeholder is pre-bound at level 0, so the
+caller is no longer generalised over it, but the call itself is still unchecked.
 
-1. the hard-cycle fallback emits a cycle of bare-type users, and every module waiting on it,
-   after their callers (stdlib `HttpServer` ↔ `WebSocket`; also a false cycle when two modules
-   define the same short type name, as depot's `Depot.Gate` and bastion's `Gate` do);
-2. a module cycle shares placeholders that are never reconciled;
-3. references inside an `impl`, an actor handler, a nested module, a `test`/`describe` block or
-   through an `alias` create no ordering edge;
-4. a library module that references the entry module, which is always checked last.
+The audit found no library-to-entry reference in the stdlib, forgepm or its dependencies.
 
-Today this makes 8 stdlib functions (`HttpStatic.serve`, `HttpCompress.response`, …) and 22
-functions of forgepm's program more general than their bodies allow, and accepts ill-typed
-calls through them.
+Fix, either of:
+- include the entry module in the sibling graph (check it in its group, reconcile at the
+  boundary); or
+- unify a pinned placeholder with an instance of the definition's scheme in `reconcile_qkey`
+  when the definition is checked, which covers the entry and nested modules too; or
+- report a library-to-entry reference as an error (a library layer cannot see an application's
+  entry module once A3 caches layers).
 
-Fix, in the order the audit proposes: make the complete-graph dependency order of
-`MARCH_TC_DEP_ORDER=1` the default (removes 1 and 3; no corpus program changes acceptance),
-reconcile placeholders at a cycle's boundary as `=2` does (removes 2), and order or reject
-library-to-entry references (4). Then delete the scratch switch and promote the changed lines
-of `test/typecheck_order/expected.txt`. A3 PR 4 (dependency typecheck layers) depends on the
-first two.
+Done when `entry_referenced` is rejected with a type mismatch and its line in `expected.txt`
+changes.

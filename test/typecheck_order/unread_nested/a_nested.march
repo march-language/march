@@ -1,5 +1,5 @@
 -- Root cause 3: the only reference to `Zed` is inside a nested module, which
--- today's ordering does not walk.
+-- the old ordering did not walk.
 mod ANested do
   mod Inner do
     fn bad() do Zed.len(42) end

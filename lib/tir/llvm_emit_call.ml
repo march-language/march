@@ -49,6 +49,15 @@ let fn_ret_tir (ty : Tir.ty) : Tir.ty =
 
 let emit_load_field = Llvm_data.emit_load_field
 
+(** Unit as it crosses the uniform ptr closure ABI: 0, tagged.  A thunk type
+    [() -> R] covers both [fn -> e], whose apply fn takes no argument, and
+    [fn _ -> e], whose apply fn takes one.  A call [f()] writes none, so the
+    second kind read whatever its argument register held and released it.  The
+    call passes this word instead, as the C runtime does for the thunks it
+    calls ([march_thunk_trampoline]).  Where the callee is known, [Known_call]
+    adds the argument ([Known_call.direct_app]). *)
+let unit_arg = "ptr inttoptr (i64 1 to ptr)"
+
 (** Body of the general [EApp] arm: the direct-call path for everything no
     earlier arm intercepted. *)
 let emit_generic_app ~emit_atom ctx (f : Tir.var) (args : Tir.atom list)
@@ -904,7 +913,17 @@ let emit_callptr_closure ~emit_atom ctx (fn_atom : Tir.atom)
         pty ^ " " ^ v'
       ) (List.combine declared_param_llvm_tys orig_param_llvm_tys) args in
     Llvm_ctx.disown_closure_value ctx clo_ptr;
-    let all_arg_strs = Printf.sprintf "ptr %s" clo_ptr :: orig_arg_strs in
+    (* [f()] through a closure whose arity is unknown here: see [unit_arg].  A
+       zero-parameter apply fn ignores the extra argument register.  Native
+       only ([shape_meta] is false on the WASM targets): [call_indirect] checks
+       the signature there, so this would trap in [fn -> e], and a
+       one-parameter callee traps rather than read garbage. *)
+    let pass_unit = nargs = 0 && ctx.shape_meta in
+    let fn_ty_str =
+      if pass_unit then Printf.sprintf "%s (ptr, ptr)" ret_ty else fn_ty_str in
+    let all_arg_strs =
+      (Printf.sprintf "ptr %s" clo_ptr :: orig_arg_strs)
+      @ (if pass_unit then [ unit_arg ] else []) in
     (* Released unconditionally, even when the callee hands the same box back
        as its result: a callee whose param is erased took its own reference
        to it ([march_clo_param_own]), so the result is a second reference and
