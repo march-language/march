@@ -11,8 +11,8 @@ about 2,700 lemmas in four laws modules. Measured on one machine, 2026-12-23:
 | size of `stdlib_tcenv_*.bin` | 13.9 MB | 20.5 MB |
 | size of `stdlib_ast_*.bin` | 5.2 MB | 7.5 MB |
 
-The stdlib doctest CI step starts one session per stdlib file, so this is paid about 150 times
-per run.
+The stdlib doctest CI step starts one session per stdlib file that has doctests, so this is paid
+87 times per run.
 
 Ideas, none tried:
 
@@ -22,6 +22,12 @@ Ideas, none tried:
 - Do not store the type-map entries of lemma bodies in the cached blob: a lemma body is never
   lowered or run. Needs a check of who reads the type map for stdlib spans in a REPL session.
 - Load the laws modules' type information lazily, on the first reference to the module.
+
+- `Typecheck_builtins.file_is_stdlib` is a `List.mem` over about 150 stdlib paths that share a
+  long prefix, asked per name lookup by the termination graph and the reflection pass: 12 of 243
+  stack samples of a hello-world run on a machine without z3. A set, rebuilt when
+  `stdlib_source_files` is replaced, removes it. It was left out of the start-up fix because it
+  is on the compile path and wants a types-oracle run (about 50 minutes a pass on 4 cores).
 
 Also related: the interpreter still binds each of the 2,700 lemmas as a closure at start-up
 (about 0.08 s for the four laws modules after
