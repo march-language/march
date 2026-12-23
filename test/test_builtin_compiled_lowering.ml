@@ -350,7 +350,8 @@ let test_no_undeclared_identity_fallthrough () =
    row, removed), and sixteen builtins that had no declare to compare at all.
 
    The runtime is compiled to IR with the same headers the driver uses
-   (runtime/ plus OpenSSL for march_tls.c) and none of its flags.  The files
+   (runtime/, the vendored ngtcp2 for march_quic_engine.c, and OpenSSL) and
+   none of its flags.  The files
    `runtime/sources.list` builds into a native binary are read, plus the
    unit-test-only arena files, so the declares below that ONLY they define
    are compared too -- and pinned, because the driver never links them. *)
@@ -384,6 +385,12 @@ let native_runtime_sources dir =
         | f :: role :: _ when List.mem role [ "core"; "codec"; "http"; "hcr"; "unit-test-only" ] ->
           Some (f, role)
         | _ -> None)
+
+(* march_quic_engine.c includes the vendored ngtcp2's public headers. *)
+let ngtcp2_include rt =
+  let inc sub = " -I " ^ Filename.quote
+      (Filename.concat rt ("third_party/ngtcp2/" ^ sub)) in
+  inc "lib/includes" ^ inc "crypto/includes"
 
 let openssl_include () =
   let dirs = [ "/opt/homebrew/opt/openssl@3"; "/opt/homebrew/opt/openssl";
@@ -476,8 +483,8 @@ let test_declares_match_runtime_definitions () =
       (* The codec files (march_compress_zstd.c, march_compress_brotli.c) as
          their stubs: the same prototypes, and no zstd/brotli headers needed. *)
       let cmd = Printf.sprintf
-          "clang -S -emit-llvm -O0 -w -DMARCH_ZSTD_STUB -DMARCH_BROTLI_STUB -I %s%s -o %s %s 2> %s"
-          (Filename.quote rt) (openssl_include ()) (Filename.quote ll)
+          "clang -S -emit-llvm -O0 -w -DMARCH_ZSTD_STUB -DMARCH_BROTLI_STUB -I %s%s%s -o %s %s 2> %s"
+          (Filename.quote rt) (ngtcp2_include rt) (openssl_include ()) (Filename.quote ll)
           (Filename.quote src) (Filename.quote err) in
       if Sys.command cmd <> 0 then
         Alcotest.failf "clang could not compile %s to IR:\n%s" f (read_file err);
