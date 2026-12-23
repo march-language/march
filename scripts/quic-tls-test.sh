@@ -8,7 +8,7 @@
 #   scripts/quic-tls-test.sh -- --only NAME --seed N   # replay one failure
 #
 #   QUIC_OPENSSL_PREFIX=DIR   use this OpenSSL (DIR/include, DIR/lib)
-#   QUIC_REQUIRE=1            fail, not skip, when there is no usable OpenSSL
+#   QUIC_REQUIRE=1            fail, not skip, without a usable OpenSSL or compiler
 #   QUIC_KEEP=DIR             build in DIR and keep the binary there
 #   CC=...                    the compiler
 #
@@ -47,27 +47,36 @@ else
     ssl_inc=$(pkg-config --variable=includedir openssl)
     read -r -a ssl_cflags <<<"$(pkg-config --cflags openssl)"
     read -r -a ssl_libs <<<"$(pkg-config --libs openssl)"
+    # The library beside those headers, not an older one the loader finds first.
+    libdir=$(pkg-config --variable=libdir openssl)
+    [ -n "$libdir" ] && ssl_libs+=(-Wl,-rpath,"$libdir")
   fi
 fi
+skip() { # REASON
+  echo "SKIP quic-tls: $1"
+  [ "${QUIC_REQUIRE:-0}" = 1 ] && exit 1
+  exit 0
+}
 version=
 if [ -n "$ssl_inc" ] && [ -f "$ssl_inc/openssl/opensslv.h" ]; then
   version=$(sed -n 's/^# *define OPENSSL_VERSION_STR "\([0-9.]*\)".*/\1/p' "$ssl_inc/openssl/opensslv.h")
+  # 1.1.1 and older have only the long form.
+  [ -n "$version" ] || version=$(sed -n 's/^# *define OPENSSL_VERSION_TEXT *"[^0-9"]*\([0-9][0-9.]*\).*/\1/p' "$ssl_inc/openssl/opensslv.h" | head -n 1)
 fi
 IFS=. read -r major minor _ <<<"${version:-0.0.0}"
 if [ "$major" -ne 3 ] || [ "$minor" -lt 5 ]; then
-  echo "SKIP quic-tls: OpenSSL ${version:-(none)} found, 3.5 or later (3.x) needed"
-  [ "${QUIC_REQUIRE:-0}" = 1 ] && exit 1
-  exit 0
+  skip "OpenSSL ${version:-(none)} found, 3.5 or later (3.x) needed"
 fi
 
 # Apple's clang can hang in any ASAN program (seen on macOS 26); Homebrew's works.
-cc=${CC:-cc}
+read -r -a cc <<<"${CC:-cc}"   # CC may carry arguments ("ccache clang")
 if [ $sanitize = 1 ] && [ -z "${CC:-}" ] && [ "$(uname -s)" = Darwin ]; then
   for c in /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
-    if [ -x "$c" ]; then cc=$c; break; fi
+    if [ -x "$c" ]; then cc=("$c"); break; fi
   done
 fi
-echo "quic-tls: OpenSSL $version, $($cc --version | head -n 1)"
+command -v "${cc[0]}" >/dev/null || skip "no C compiler (${cc[0]})"
+echo "quic-tls: OpenSSL $version, $("${cc[@]}" --version | head -n 1)"
 
 if [ -n "${QUIC_KEEP:-}" ]; then
   mkdir -p "$QUIC_KEEP"; work=$(cd "$QUIC_KEEP" && pwd)
@@ -75,6 +84,21 @@ else
   work=$(mktemp -d "${TMPDIR:-/tmp}/march-quic-tls.XXXXXX")
   trap 'rm -rf "$work"' EXIT
 fi
+
+# Headers alone prove little: link the library, run against it, and ask it its version.
+cat > "$work/probe.c" <<'C'
+#include <openssl/crypto.h>
+#include <openssl/ssl.h>
+int main(int argc, char **argv) {
+  (void)argv;
+  if (argc > 5) return SSL_set_quic_tls_cbs(NULL, NULL, NULL); /* link it, never call it */
+  return OPENSSL_version_major() == 3 && OPENSSL_version_minor() >= 5 ? 0 : 1;
+}
+C
+if ! "${cc[@]}" ${ssl_cflags[@]+"${ssl_cflags[@]}"} -o "$work/probe" "$work/probe.c" "${ssl_libs[@]}" 2>"$work/probe.log"; then
+  skip "cannot link OpenSSL $version: $(grep -m 1 -iE 'error|not found|cannot find' "$work/probe.log")"
+fi
+"$work/probe" || skip "OpenSSL $version headers, but the library loaded at run time is not 3.5 or later"
 
 # -fno-strict-aliasing -fwrapv: how march --compile builds every runtime file.
 # NDEBUG stays unset, as in the runtime.
@@ -85,13 +109,16 @@ alloc=()
 incs=(-I"$ng" -I"$ng/lib/includes" -I"$ng/lib" -I"$ng/crypto/includes" -I"$ng/crypto")
 [ ${#ssl_cflags[@]} -gt 0 ] && incs+=("${ssl_cflags[@]}")
 
-objs=() pids=()
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+objs=() pids=() ok=1
+reap() { local p; for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || ok=0; done; pids=(); }
 compile() { # SRC FLAGS...
   local src=$1 obj; shift
   obj=$work/$(basename "$src" .c).o
   objs+=("$obj")
-  "$cc" "${flags[@]}" "$@" "${incs[@]}" -c -o "$obj" "$src" &
+  "${cc[@]}" "${flags[@]}" "$@" "${incs[@]}" -c -o "$obj" "$src" &
   pids+=($!)
+  [ ${#pids[@]} -lt "$jobs" ] || reap
 }
 for f in "$ng"/lib/*.c; do compile "$f" -DBUILDING_NGTCP2 ${alloc[@]+"${alloc[@]}"}; done
 compile "$ng/crypto/shared.c" ${alloc[@]+"${alloc[@]}"}
@@ -110,8 +137,7 @@ void *march_realloc_any(void *p, size_t n) { return realloc(p, n); }
 C
   compile "$work/alloc_shim.c"
 fi
-ok=1
-for p in "${pids[@]}"; do wait "$p" || ok=0; done
+reap
 [ $ok = 1 ] || { echo "quic-tls-test.sh: compile failed" >&2; exit 1; }
-"$cc" "${flags[@]}" -o "$work/test_quic_tls" "${objs[@]}" "${ssl_libs[@]}"
+"${cc[@]}" "${flags[@]}" -o "$work/test_quic_tls" "${objs[@]}" "${ssl_libs[@]}"
 "$work/test_quic_tls" "$@"

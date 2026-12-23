@@ -60,6 +60,7 @@ static void enqueue(const uint8_t *p, size_t n, int to_server, uint64_t delay) {
 
 static void link_send(const qs_ep *from, const uint8_t *p, size_t n) {
   const qs_opts *o = sim.opts;
+  if (!o) return; /* a lone datagram, outside qs_run: no link to answer on */
   sim.result->datagrams++;
   if (from->is_server && o->drop_from_server) return;
   if (chance(o->loss_pct)) return;
@@ -275,24 +276,23 @@ static void ep_fail(qs_ep *e, int err) {
 
 static int ep_live(const qs_ep *e) { return e->conn && !e->err; }
 
-/* 0: used; -1: the server connection was forgotten, as ngtcp2 asked. */
 static int ep_read(qs_ep *e, const uint8_t *p, size_t n) {
   ngtcp2_path path = path_of(e->is_server);
   ngtcp2_pkt_info pi = {0};
   int rv = ngtcp2_conn_read_pkt(e->conn, &path, &pi, p, n, sim.now);
-  if (rv == 0) return 0;
+  if (rv == 0) return QS_USED;
   if (rv == NGTCP2_ERR_DRAINING) { /* the peer closed */
     ep_ended(e, rv);
     e->peer_code = ngtcp2_conn_get_ccerr(e->conn)->error_code;
-    return 0;
+    return QS_USED;
   }
   if (e->is_server && (rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_DROP_CONN)) {
     if (sim.result) sim.result->server_retries++;
     qs_ep_free(e);
-    return -1;
+    return QS_DROPPED;
   }
   ep_fail(e, rv);
-  return 0;
+  return QS_USED;
 }
 
 int qs_server_datagram(qs_ep *e, SSL_CTX *ctx, const uint8_t *p, size_t n) {
@@ -301,11 +301,11 @@ int qs_server_datagram(qs_ep *e, SSL_CTX *ctx, const uint8_t *p, size_t n) {
      * can start a connection. */
     ngtcp2_version_cid vc;
     ngtcp2_pkt_hd hd;
-    if (ngtcp2_pkt_decode_version_cid(&vc, p, n, CID_LEN) != 0) return -1;
-    if (ngtcp2_accept(&hd, p, n) != 0) return -1;
+    if (ngtcp2_pkt_decode_version_cid(&vc, p, n, CID_LEN) != 0) return QS_IGNORED;
+    if (ngtcp2_accept(&hd, p, n) != 0) return QS_IGNORED;
     server_init(e, ctx, &hd);
   }
-  return e->err ? -1 : ep_read(e, p, n);
+  return e->err ? QS_IGNORED : ep_read(e, p, n);
 }
 
 /* ── One run ──────────────────────────────────────────────────────────── */

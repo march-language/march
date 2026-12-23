@@ -64,7 +64,12 @@ qs_result qs_run(qs_ep *client, qs_ep *server, SSL_CTX *cctx, SSL_CTX *sctx,
                  const qs_opts *o);
 
 /* Hand one datagram to a server, creating its connection if it is a valid
- * first one.  0: used; -1: ignored. */
+ * first one. */
+enum {
+  QS_USED,
+  QS_IGNORED, /* not a first datagram, or the connection is over */
+  QS_DROPPED, /* it reached a connection, which ngtcp2 said to forget */
+};
 int qs_server_datagram(qs_ep *server, SSL_CTX *sctx, const uint8_t *p, size_t n);
 
 void qs_ep_free(qs_ep *e);

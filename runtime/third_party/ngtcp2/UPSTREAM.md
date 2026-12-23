@@ -20,8 +20,9 @@ Ours, not upstream's:
 - config.h, in place of the configure step
 - lib/includes/ngtcp2/version.h, generated from upstream's version.h.in
 
-Nothing in the runtime or compiler uses this yet: only `test/test_quic_tls.c`
-builds it, through `scripts/quic-tls-test.sh`. The plan is
+No March program links this yet: only `test/test_quic_tls.c` builds it, through
+`scripts/quic-tls-test.sh`. (The compiler's cache key covers every file under
+runtime/, so an update here does invalidate cached binaries.) The plan is
 `specs/plans/2026-12-22-quic-layer-plan.md`; its section D1 lists the rules a
 caller has to follow (empty datagrams, buffer lifetime, teardown order).
 

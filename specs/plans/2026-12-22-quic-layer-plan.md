@@ -67,7 +67,8 @@ as this is written, but it is the right one: it carries two OpenSSL-backend fixe
 and 2449). Two security advisories have been published, both in qlog, both fixed before it. We do not
 turn qlog on. nghttp3 (v1.20.0 today) is pinned when slice 6 starts.
 
-**Rules slice 1 taught us.** The engine must follow these; `test/test_quic_tls.c` exercises each.
+**Rules slice 1 taught us.** The engine must follow these. `test/test_quic_tls.c` exercises 2, 3, 4
+and 6, and pins ngtcp2's own answer to 1; rule 5 is slice 2's to build and test.
 
 1. Drop empty datagrams before ngtcp2 sees them. 1.27.0 refuses them, but 1.25 asserted, and the
    runtime is built with assertions on, so one empty UDP packet would have stopped a server.

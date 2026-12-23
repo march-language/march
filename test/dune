@@ -1603,6 +1603,7 @@
           quic_sim.c
           test_quic_tls.c
           (source_tree ../runtime/third_party/ngtcp2)
+          (env_var CC)
           (env_var QUIC_OPENSSL_PREFIX)
           (env_var QUIC_REQUIRE))
  (action  (run bash ../scripts/quic-tls-test.sh)))

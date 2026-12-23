@@ -185,29 +185,40 @@ static int case_peer_vanishes(uint64_t seed) {
 static int case_empty_datagram(uint64_t seed) {
   uint8_t buf[1] = {0};
   (void)seed;
-  CHECK(qs_server_datagram(&server, sctx, buf, 0) == -1 && server.conn == NULL);
+  CHECK(qs_server_datagram(&server, sctx, buf, 0) == QS_IGNORED && server.conn == NULL);
   return 0;
 }
 
+/* Even k: random bytes.  Odd k: random bytes behind a well-formed QUIC v1
+ * Initial header, which gets as far as a new connection and fails to decrypt
+ * there.  (An attacker can encrypt an Initial properly; that is for the engine's
+ * fuzzer, slice 2.) */
 static int case_garbage(uint64_t seed) {
-  uint8_t buf[1499];
-  uint64_t x = seed * 0x9E3779B97F4A7C15u;
-  for (int k = 0; k < 200000; k++) {
-    size_t n = 0;
+  uint8_t buf[1500];
+  uint64_t x = (seed + 1) * 0x9E3779B97F4A7C15u;
+  int reached = 0;
+  for (int k = 0; k < 40000; k++) {
     for (size_t i = 0; i < sizeof buf; i += 8) { /* xorshift64 */
       x ^= x << 13; x ^= x >> 7; x ^= x << 17;
       memcpy(buf + i, &x, sizeof buf - i < 8 ? sizeof buf - i : 8);
-      if (i == 0) n = 1 + (size_t)((x >> 20) % sizeof buf);
     }
-    if (k % 2) { /* a long header naming QUIC v1 */
-      static const uint8_t v1[] = {0, 0, 0, 1};
-      buf[0] |= 0xc0;
-      memcpy(buf + 1, v1, 4);
+    size_t n = 1 + (size_t)((x >> 20) % sizeof buf);
+    if (k % 2) {
+      size_t dcidlen = 8 + (x >> 40) % 13, scidlen = (x >> 48) % 21, at = 0;
+      n = 1200 + (size_t)((x >> 20) % 301);
+      buf[at++] = 0xc0 | (buf[0] & 0x0f);
+      buf[at++] = 0; buf[at++] = 0; buf[at++] = 0; buf[at++] = 1;
+      buf[at++] = (uint8_t)dcidlen; at += dcidlen;
+      buf[at++] = (uint8_t)scidlen; at += scidlen;
+      buf[at++] = 0; /* no token */
+      size_t rest = n - at - 2; /* length, a two-byte varint */
+      buf[at++] = (uint8_t)(0x40 | rest >> 8); buf[at++] = (uint8_t)rest;
     }
-    qs_server_datagram(&server, sctx, buf, n);
+    if (qs_server_datagram(&server, sctx, buf, n) == QS_DROPPED) reached++;
     CHECK(!server.hs_done);
     qs_ep_free(&server);
   }
+  CHECK(reached >= 20000); /* every well-formed header */
   return 0;
 }
 
