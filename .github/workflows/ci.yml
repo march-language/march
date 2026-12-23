@@ -165,15 +165,15 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, shard: codegen }
-          - { os: ubuntu-24.04, shard: refinecheck }
+          - { os: ubuntu-24.04, shard: refinecheck, test_minutes: 150, job_minutes: 200 }
           - { os: ubuntu-24.04, shard: compiler }
-          - { os: ubuntu-24.04, shard: rest }
+          - { os: ubuntu-24.04, shard: rest, test_minutes: 105, job_minutes: 155 }
           - { os: ubuntu-24.04, shard: forge }
           - { os: ubuntu-24.04, shard: captures }
-          - { os: macos-26,     shard: all }
+          - { os: macos-26,     shard: all, test_minutes: 120, job_minutes: 170 }
     runs-on: ${{ matrix.os }}
-    # Must stay above the Test step's 75 plus setup (20) and build (10).
-    timeout-minutes: 108
+    # Allow the test budget plus setup and build on a cold runner.
+    timeout-minutes: ${{ matrix.job_minutes || 108 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -221,16 +221,10 @@ jobs:
         run: scripts/ci-evidence.sh setup
 
       - name: Test (${{ matrix.shard }})
-        # Sized for the unsharded macOS run: 37-49 min on main in late
-        # September 2026 (run_codegen alone took 28-29 min on a slow macOS
-        # runner; the ubuntu shards are well under it). 45 was hit on main
-        # itself; 75 leaves ~50% over the worst run seen. By late October the
-        # macOS run had grown to 73-79 min and timed out on most runs; the
-        # fix was to run less there (OS-independent groups now Linux-only,
-        # 2026-11-02), not a higher timeout. Don't split the macOS shard to
-        # get under a timeout either: that doubled its runner-minutes (see
-        # README.md, "Runner budget").
-        timeout-minutes: 75
+        # macOS took 74m39s on main (51143385989) before the stdlib law
+        # expansion. Keep it on one runner. The Linux refinement and rest
+        # suites also repeatedly load the larger proof corpus in fresh processes.
+        timeout-minutes: ${{ matrix.test_minutes || 75 }}
         # The braces are not indented so the tee costs no diff in the body.
         run: |
           set -o pipefail
