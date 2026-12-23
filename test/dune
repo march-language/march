@@ -19984,13 +19984,13 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (diff native/user_csvrow_beside_csv.expected native_user_csvrow_beside_csv.out)))
 
 
-; ── Order-dependence fixtures (E2 audit, MARCH_TC_DEP_ORDER) ─────────────
-; Each directory under typecheck_order/ is a multi-module program whose
-; typecheck result depends on the order its modules are checked in.  run.sh
-; checks each one as the compiler does today and under the audit's scratch
-; switch (dependency order, one strongly connected group at a time), and the
-; exit codes and diagnostic headlines are pinned in expected.txt.  A changed
-; line is a change in what the typechecker accepts:
+; ── Order-dependence fixtures (E2 audit, A9) ─────────────────────────────
+; Each directory under typecheck_order/ is a multi-module program with an
+; ill-typed call that checking its modules in the wrong order would hide
+; (the compiler accepted seven of the eight before dependency-ordered
+; checking became the default).  run.sh checks each one, and the exit codes
+; and diagnostic headlines are pinned in expected.txt.  A changed line is a
+; change in what the typechecker accepts:
 ; specs/plans/audits/2026-12-21-typecheck-order-audit.md.
 (rule
  (targets typecheck_order.out)

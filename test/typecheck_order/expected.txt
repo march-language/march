@@ -1,37 +1,22 @@
-entry_referenced mode=0 exit=0
-entry_referenced mode=1 exit=0
-entry_referenced mode=2 exit=0
-hard_cycle mode=0 exit=0
-hard_cycle mode=1 exit=1
+entry_referenced exit=0
+hard_cycle exit=1
     expected `TicketT` but got `String`. [type_mismatch]
-hard_cycle mode=2 exit=1
-    expected `TicketT` but got `String`. [type_mismatch]
-module_cycle mode=0 exit=0
-module_cycle mode=1 exit=0
-module_cycle mode=2 exit=1
+    at 5 |   fn code() do Ticket.number("not a ticket") end
+module_cycle exit=1
     expected `Int -> Int` but got `String -> Int`. [type_mismatch]
-unread_actor mode=0 exit=0
-unread_actor mode=1 exit=1
+    at 5 |   fn inc(x) do x + 1 end
+unread_actor exit=1
     expected `String` but got `Int`. [type_mismatch]
-unread_actor mode=2 exit=1
+    at 7 |       { state with count: state.count + k + Zed.len(42) }
+unread_alias exit=1
     expected `String` but got `Int`. [type_mismatch]
-unread_alias mode=0 exit=0
-unread_alias mode=1 exit=1
+    at 7 |   fn bad() do Z.len(42) end
+unread_impl exit=1
     expected `String` but got `Int`. [type_mismatch]
-unread_alias mode=2 exit=1
+    at 8 |     fn show(_b) do int_to_string(Zed.len(42)) end
+unread_nested exit=1
     expected `String` but got `Int`. [type_mismatch]
-unread_impl mode=0 exit=0
-unread_impl mode=1 exit=1
+    at 5 |     fn bad() do Zed.len(42) end
+unread_test exit=1
     expected `String` but got `Int`. [type_mismatch]
-unread_impl mode=2 exit=1
-    expected `String` but got `Int`. [type_mismatch]
-unread_nested mode=0 exit=0
-unread_nested mode=1 exit=1
-    expected `String` but got `Int`. [type_mismatch]
-unread_nested mode=2 exit=1
-    expected `String` but got `Int`. [type_mismatch]
-unread_test mode=0 exit=0
-unread_test mode=1 exit=1
-    expected `String` but got `Int`. [type_mismatch]
-unread_test mode=2 exit=1
-    expected `String` but got `Int`. [type_mismatch]
+    at 8 |       assert Zed.len(42) == 2
