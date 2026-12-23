@@ -90,7 +90,9 @@ one() {
       timeout 600 "$EXE" --compile $flags prog.march -o prog >build.log 2>&1 )
   }
   run() { # $1 = label, $2 = run index
-    ( cd "$(dirname "$f")" && timeout "$RUN_TIMEOUT" "$d/$1/prog" </dev/null >"$d/$1/out$2" 2>"$d/$1/err$2"; echo $? >"$d/$1/rc$2" )
+    # The build directory is replaced in the output: a program that prints
+    # its own path (argv[0]) would otherwise differ between any two builds.
+    ( cd "$(dirname "$f")" && timeout "$RUN_TIMEOUT" "$d/$1/prog" </dev/null 2>"$d/$1/err$2" | sed "s#$d/$1/#<build>/#g" >"$d/$1/out$2"; echo "${PIPESTATUS[0]}" >"$d/$1/rc$2" )
   }
   # Whether three more runs of the one-unit build disagree with the first.
   unstable_ref() {

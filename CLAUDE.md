@@ -241,6 +241,7 @@ scripts/ir-oracle.sh     baseline|check <dir>   # hashes --emit-llvm over ~240 p
 scripts/refine-oracle.sh baseline|check <dir>   # refinement diagnostics over ~297 fixtures
 scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference results + diagnostic text
 scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
+scripts/units-oracle.sh [--units "2 4 module"] [--corpus bench|native|all]  # MARCH_UNITS split vs one unit: same exit status and stdout
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;

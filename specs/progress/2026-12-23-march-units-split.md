@@ -108,6 +108,52 @@ helpers, which were exported under the same names before.
   unset; red (654 of the 656 manifests changed) with a second space in `main`'s
   `call void @march_run_scheduler()`.
 
+## Validation runs (2026-12-23, 4-core Linux x86-64, clang 18)
+
+With the switch **unset**:
+
+- `scripts/oracle-base.sh ir`: identical across 656 programs (red first, as
+  above).
+- `scripts/determinism-oracle.sh --corpus small`: deterministic across 35
+  programs and 4 conditions.
+- Suites `compiler`, `eval`, `codegen`, `stdlib`, `stdlib_march`, `test_jit`,
+  `test_reports`, `captures`: no failure, except one `stdlib` case that needs
+  the sanitizer headers the container lacked at the time (it passed once they
+  were installed, in the `MARCH_UNITS=2` run below).
+- Not run here: the five LSP suites (`linol` and `lwt` are not installed in
+  the container's switch). `errors`: 52 goldens differ, every one by the
+  `solver_version_mismatch` warning (the container's z3 is 4.8.12, the
+  toolchain pins 4.16.0).
+
+With **`MARCH_UNITS=2`** in the environment of the whole run:
+
+- `run_stdlib`: 967 cases, 0 failures (it includes the sanitizer build, so
+  that is also an ASan+UBSan run of a split program).
+- `run_codegen`: 902 cases, 0 failures. `run_compiler`: 1857 cases, 0
+  failures. `test_cas`: 61 cases, 0 failures.
+- `scripts/units-oracle.sh --units "2 4"` over the 629 programs of `bench/`
+  and `test/native/`: 1085 builds with the same stdout and exit status, 33
+  compared on status only (their one-unit output moves between runs), 38
+  linked but not compared (the run passed the 20 s limit), 25 programs the
+  one-unit build cannot build alone (multi-file fixtures; the split build
+  fails too), 0 different. The first run reported `js_argv`, which prints its
+  own path; the script now replaces the build directory in the output.
+- Two-node scenarios (`scripts/two-node.sh`), every node a split build, 18 of
+  18 pass: the eleven hot-deploy ones (`hot_new_slot`, `hcr_rollback`,
+  `hcr_derived_migration`, `hcr_migration_check`, `hcr_new_code_session`,
+  `hcr_reload_socket_vs_agent`, `hcr_remote_msg_epoch`, `hcr_role_policy`,
+  `hcr_spawn_site_layout`, `hcr_compat_forward_unmigrated`,
+  `control_forge_deploy`) and `protocol_evolve`, `protocol_expand_contract`,
+  `drain_hard`, `control_artifact_digest`, `hosted`, `fan`, `restart`.
+  `hot_new_slot` deploys four builds in order to a running split server and
+  restarts it.
+- `MARCH_UNITS=4 scripts/determinism-oracle.sh --corpus small`: deterministic
+  across 35 programs and 4 conditions (the oracle hashes the first unit's
+  `.ll`). All four unit files of four programs were also byte-identical
+  between two directories with separate `HOME`s.
+- The bench gate compiles at `--opt 2`, where the switch is ignored by
+  design; the benchmarks' split dev builds are in the units oracle above.
+
 ## Known limits
 
 - The partition is by function count and size or by source file, not by
