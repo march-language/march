@@ -21305,6 +21305,7 @@ let compiler_suites =
       ("prog_argv", Test_prog_argv.tests);
       ("compile_ll_race", Test_compile_ll_race.tests);
       ("post_tir_cache", Test_post_tir_cache.tests);
+      ("units", Test_units.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);

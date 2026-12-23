@@ -2416,6 +2416,20 @@ let rc_trace_enabled () =
 (** Every post-emission text rewrite, in order: site ids first (they tag the
     runtime calls by name), then the inline refcount twins (which rename
     those calls). *)
+(* MARCH_UNITS=1|<n>|module (experimental, default 1): emit the program as
+   that many LLVM units and compile them separately
+   (lib/tir/llvm_units.ml; specs/plans/2026-12-21-compiler-speed-parallel-plan.md,
+   B3).  Unset, empty or 1 is one unit: nothing changes. *)
+let units_request : unit -> March_tir.Llvm_units.spec option =
+  let v = lazy (
+    match Sys.getenv_opt "MARCH_UNITS" with
+    | None -> None
+    | Some s ->
+      (match March_tir.Llvm_units.spec_of_string s with
+       | Ok spec -> spec
+       | Error msg -> Printf.eprintf "march: %s\n%!" msg; exit 2)) in
+  fun () -> Lazy.force v
+
 let finish_ir target ir =
   let ir =
     if rc_trace_enabled ()
@@ -2692,6 +2706,12 @@ let codegen_cas_tags () =
      call and a site table; a release artifact must never satisfy it (the
      report would then show every event at site -1) nor the reverse. *)
   @ (if rc_trace_enabled () then ["rctrace"] else [])
+  (* MARCH_UNITS (experimental): the program is emitted as several LLVM
+     units, a different binary from the same source.  Tagged by the request,
+     so a build that falls back to one unit ([effective_units]) has its own
+     entry too and never shares one with a default build. *)
+  @ (match units_request () with
+     | Some s -> ["units=" ^ March_tir.Llvm_units.string_of_spec s] | None -> [])
   (* MARCH_NO_HOF_SPEC=1 turns off Hof_spec, which changes the emitted code
      without changing the compiler binary: without this tag an A/B run reuses
      whichever variant was cached first. *)
@@ -2778,6 +2798,21 @@ let effective_opt () =
     build gains nothing from an -O0 runtime and its programs would run with an
     unoptimised allocator.  An explicit [--opt N] still applies to the runtime
     too, as it always has (an -O0 runtime is what you want under a debugger). *)
+(* The unit split a build actually uses.  One unit, whatever MARCH_UNITS
+   says, for: an optimised build (the plan's Global constraints: release
+   keeps single-unit emission), --debug-info (its metadata ids are one
+   program-wide sequence), --rc-trace (site ids restart per unit), a
+   --compile-so patch (its slot cells and epoch are private to one module)
+   and every non-native target. *)
+let effective_units target : March_tir.Llvm_units.spec option =
+  match units_request () with
+  | None -> None
+  | Some _ when effective_opt () >= 2 || !debug_info || rc_trace_enabled ()
+                || !compile_so
+                || March_tir.Llvm_emit.is_wasm_target target
+                || target = March_tir.Llvm_emit.Js -> None
+  | Some s -> Some s
+
 let runtime_opt () =
   if explicit_opt () then !opt_level else max 2 (effective_opt ())
 
@@ -6468,6 +6503,34 @@ let compile filename =
         close_out oc;
         at_exit publish_ll
       in
+      (* MARCH_UNITS: the units after the first, each written to a
+         per-process temp like [ll_tmp] and left beside [ll_file] as
+         `<basename>.u<k>.ll` on every way out.  The temps' names, in unit
+         order.  A `.u<k>.ll` a previous build with more units left is
+         removed, so the files on disk are one build's. *)
+      let write_unit_lls (irs : string list) : string list =
+        let unit_ll k = Printf.sprintf "%s.u%d.ll" basename k in
+        let lls = List.mapi (fun i ir ->
+            let k = i + 1 in
+            let tmp = Printf.sprintf "%s.%d.u%d.tmp.ll" basename (Unix.getpid ()) k in
+            if Sys.file_exists tmp then Sys.remove tmp;
+            let oc = open_out tmp in
+            output_string oc ir;
+            close_out oc;
+            at_exit (fun () ->
+                if Sys.file_exists tmp then
+                  try Sys.rename tmp (unit_ll k)
+                  with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ()));
+            tmp) irs in
+        if irs <> [] then begin
+          let k = ref (List.length irs + 1) in
+          while Sys.file_exists (unit_ll !k) do
+            (try Sys.remove (unit_ll !k) with Sys_error _ -> ());
+            incr k
+          done
+        end;
+        lls
+      in
       if !do_compile then begin
         let is_wasm = March_tir.Llvm_emit.is_wasm_target target in
         let out_bin =
@@ -6742,8 +6805,17 @@ let compile filename =
              only this assignment in the else branch and run emission +
              clang on every cache hit too. *)
           let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
-          let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
-            ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+          let ir, unit_irs =
+            match effective_units target with
+            | None ->
+              March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
+            | Some units ->
+              (* The shared unit first; [unit_irs] are the others. *)
+              (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                       ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
+               | first :: rest -> first, rest
+               | [] -> assert false) in
           let ir = embed_hcr_metadata (hcr_manifest ch) ir in
           let ir = match !shell_ident_decls with
             | Some decls ->
@@ -6756,15 +6828,19 @@ let compile filename =
               ir ^ March_jit.Shell_ident.ir_global
                 { March_jit.Shell_ident.decls;
                   tags = March_jit.Shell_ident.tags_of_types tir.March_tir.Tir.tm_types;
-                  fns = March_jit.Shell_ident.node_fns ~ir ~is_slot
+                  fns = March_jit.Shell_ident.node_fns
+                      ~ir:(if unit_irs = [] then ir else String.concat "\n" (ir :: unit_irs))
+                      ~is_slot
                       ~modes:March_tir.Clo_flags.borrowed_params }
             | None -> ir in
           let ir = finish_ir target ir in
+          let unit_irs = List.map (finish_ir target) unit_irs in
           stamp "llvm-emit";
           (* clang reads the per-process temp, never the shared [ll_file]
              another concurrent compile of this source may be rewriting; see
              [ll_tmp] above. *)
           write_ll_tmp ir;
+          let unit_lls = write_unit_lls unit_irs in
           if is_wasm then begin
             (* ── WASM compilation path ──────────────────────────────────── *)
             let wasm_runtime = match find_runtime_file "march_runtime_wasm.c" with
@@ -7600,10 +7676,42 @@ let compile filename =
                  && Sys.getenv_opt "MARCH_NO_LLD" = None
                  && Lazy.force ld_lld_on_path
               then " -fuse-ld=lld" else "" in
+            (* MARCH_UNITS: each unit is compiled to an object first, with
+               the flags the one-unit command compiles the IR under, and the
+               objects take the IR file's place on the link line, the shared
+               unit first.  A unit that fails to compile fails the build,
+               after clang's diagnostics for it. *)
+            let program_inputs =
+              if unit_lls = [] then Filename.quote ll_tmp
+              else begin
+                let pairs = List.mapi (fun k ll ->
+                    (k, ll, Printf.sprintf "%s.%d.u%d.tmp.o" basename (Unix.getpid ()) k))
+                    (ll_tmp :: unit_lls) in
+                at_exit (fun () ->
+                    List.iter (fun (_, _, o) ->
+                        if Sys.file_exists o then (try Sys.remove o with Sys_error _ -> ()))
+                      pairs);
+                let unit_cmd ll o = Printf.sprintf
+                    "%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv -c %s -o %s"
+                    cc_driver opt_flag dbg_flag san_flag arch_cflags section_cflags
+                    (Filename.quote ll) (Filename.quote o) in
+                List.iter (fun (k, ll, o) ->
+                    let ucmd = unit_cmd ll o in
+                    (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
+                       Printf.eprintf "MARCH_CC_CMD: %s\n%!" ucmd);
+                    let rc = Sys.command ucmd in
+                    if rc <> 0 then begin
+                      Printf.eprintf "march: clang failed (exit %d) on unit %d of %d\n"
+                        rc k (List.length pairs);
+                      exit 1
+                    end) pairs;
+                stamp "clang-units";
+                String.concat " " (List.map (fun (_, _, o) -> Filename.quote o) pairs)
+              end in
             let cmd = Printf.sprintf
               "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s%s"
               cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define (cap_sandbox_define ^ unwind_define) hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
-              (Filename.quote ll_tmp) (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
+              program_inputs (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
               math_flag ucontext_flag reload_ldl strip_flag lld_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
@@ -7747,13 +7855,24 @@ let compile filename =
         let hr_sig_hashes = hr_sig_table hr_abi in
         let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
-        let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
-            ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+        let ir, unit_irs =
+          match effective_units target with
+          | None ->
+            March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+              ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
+          | Some units ->
+            (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                     ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
+             | first :: rest -> first, rest
+             | [] -> assert false) in
         let ir = embed_hcr_metadata (hcr_manifest "") ir in
           let ir = finish_ir target ir in
         (* Same temp-then-rename as --compile, so a concurrent reader never
            sees a half-written file. *)
         write_ll_tmp ir;
+        (* MARCH_UNITS: the other units go beside it as <basename>.u<k>.ll
+           (renamed from their temps at exit). *)
+        ignore (write_unit_lls (List.map (finish_ir target) unit_irs));
         publish_ll ();
         Printf.eprintf "wrote %s\n" ll_file
       end

@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
+  (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
+  each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
+  `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
+  (`--compile-so`) and WASM/JS targets always stay one unit.
 - **`forge deps` is faster with registry packages.** The registry client is compiled once per
   toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
   lookups go over one HTTP/2 connection, then all downloads over another. A project with eight

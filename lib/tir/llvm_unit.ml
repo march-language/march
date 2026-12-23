@@ -28,15 +28,24 @@ type unit_ir = {
   u_called_c_symbols : string list;
 }
 
-(** Emit one unit: [fns], and the mutual-TCO groups whose members they are. *)
-let emit_unit ~emit_expr (p : Llvm_prepass.t) (fns : Tir.fn_def list) : unit_ir =
+(** Emit one unit: [fns], and the mutual-TCO groups whose FIRST member is
+    one of them (a group is one combined function plus a wrapper per member,
+    so it is emitted whole, in one unit).  [multi]: the program has other
+    units ([Llvm_units]). *)
+let emit_unit ?(multi = false) ~emit_expr (p : Llvm_prepass.t) (fns : Tir.fn_def list) : unit_ir =
   let ctx = Llvm_ctx.unit_ctx p.Llvm_prepass.p_facts in
+  let ctx = if multi then { ctx with Llvm_ctx.multi_unit = true } else ctx in
   let mutual_fn_names = p.Llvm_prepass.p_mutual_fn_names in
   let in_unit : (string, unit) Hashtbl.t = Hashtbl.create (List.length fns) in
   List.iter (fun (fn : Tir.fn_def) -> Hashtbl.replace in_unit fn.Tir.fn_name ()) fns;
   let mutual_groups =
     List.filter (fun g ->
-        List.exists (fun (fn : Tir.fn_def) -> Hashtbl.mem in_unit fn.Tir.fn_name) g)
+        if multi then
+          (match g with
+           | (fn : Tir.fn_def) :: _ -> Hashtbl.mem in_unit fn.Tir.fn_name
+           | [] -> false)
+        else
+          List.exists (fun (fn : Tir.fn_def) -> Hashtbl.mem in_unit fn.Tir.fn_name) g)
       p.Llvm_prepass.p_mutual_groups in
   (* Emit the combined function + wrappers for each mutual-TCO group.
      emit_expr is passed as a labeled callback (de-cycling move, Wave 3
