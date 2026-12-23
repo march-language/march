@@ -4714,24 +4714,22 @@ let rec eval_decl (env : env) (d : decl) : env =
     in
     let own_names = declared_names [] decls in
     (* Also export keys like "B.f" when "B" is a declared sub-module *)
-    (* [k] is own when it is a declared name, or `n.rest` (rest non-empty)
-       for a declared name [n].  Asked once per binding of the WHOLE env, so
-       it is a set lookup per dot of [k], not a walk of [own_names]: the walk
-       made every module cost env x own names, 8 million string compares for
-       a 1000-lemma laws module at REPL start-up
-       (specs/progress/2026-12-23-repl-startup-lemma-modules.md). *)
+    (* [k] is an own name, or an own name, a dot and at least one more
+       character.  A set lookup per dot of [k]: [mod_env] still holds every
+       binding inherited from the enclosing scope, and comparing each one
+       against every own name was most of a REPL session's start-up and of
+       the refinement witness's environment build. *)
     let own_set = Hashtbl.create (2 * List.length own_names + 1) in
     List.iter (fun n -> Hashtbl.replace own_set n ()) own_names;
     let is_own_key k =
-      Hashtbl.mem own_set k ||
-      (let len = String.length k in
-       let rec at i =
-         match String.index_from_opt k i '.' with
-         | Some j when j < len - 1 ->
-           Hashtbl.mem own_set (String.sub k 0 j) || at (j + 1)
-         | _ -> false
-       in
-       at 0)
+      Hashtbl.mem own_set k
+      ||
+      let len = String.length k in
+      let rec at i =
+        i < len - 1
+        && ((String.unsafe_get k i = '.' && Hashtbl.mem own_set (String.sub k 0 i)) || at (i + 1))
+      in
+      at 0
     in
     let prefixed_raw = List.filter_map (fun (k, v) ->
         if is_own_key k

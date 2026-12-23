@@ -3,8 +3,10 @@
 `scripts/check-stdlib-doctests.py` runs each fenced example program with its own temporary
 directory as both cwd and `HOME` (`run_program`). So each of the 150 programs starts with no
 `~/.cache/march` and typechecks the whole stdlib again: about 4.5 s of a 6.5 s run on a 4-core
-container (2026-12-23, after `specs/progress/2026-12-23-repl-startup-lemma-modules.md`). In CI
-the phase took 309 s before PR #1639 and 522 s after it; it is the larger half of the step.
+container (2026-12-23). In CI
+the phase took 309 s before PR #1639, 522 s after it, and 349 s once the postcondition gate was
+fixed (`specs/progress/2026-12-23-postcondition-gate-rescans.md`); it is the larger half of the
+step.
 
 The separate `HOME` is there so one example cannot see another's files or cache entries. The
 stdlib type-environment cache is keyed by the compiler's identity and the stdlib's content, so

@@ -11540,49 +11540,39 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
          g.Refine_term.units;
        t)
   in
-  (* Three questions asked per lemma, each answered from a table built once
-     here.  Each used to scan a whole collection per lemma ([defs] for the
-     lemma's return predicate, [lemmas_q] for its qualified name,
-     [lemma_call_sites] for a call of it): about 1 s of every run with the
-     stdlib's 2,800 lemmas.  Identity is physical, as it was: a table finds
-     the candidates by a structural key (the predicate's hash, the
-     definition's name span) and `==` picks among them. *)
-  let admitted_preds = Hashtbl.create 1024 in
-  Hashtbl.iter
-    (fun _ v ->
-      match v with
-      | Some sg -> (match sg.ret with Some (_, p1) -> Hashtbl.add admitted_preds (Hashtbl.hash p1) p1 | None -> ())
-      | None -> ())
-    defs;
-  let qname_of : (A.span, (string * A.fn_def) list) Hashtbl.t = Hashtbl.create 1024 in
-  List.iter
-    (fun ((_, (f : A.fn_def)) as e) ->
-      let k = f.A.fn_name.A.span in
-      (* Appended, so the first entry of [lemmas_q] for a definition wins. *)
-      Hashtbl.replace qname_of k (Option.value ~default:[] (Hashtbl.find_opt qname_of k) @ [ e ]))
-    lemmas_q;
-  let called_lemmas : (A.span, A.fn_def) Hashtbl.t = Hashtbl.create 256 in
-  Hashtbl.iter (fun _ (l : A.fn_def) -> Hashtbl.add called_lemmas l.A.fn_name.A.span l) lemma_call_sites;
+  (* Indexes over [defs], [lemmas_q] and [lemma_call_sites], so the loop below
+     does not scan all three per lemma. A hash only narrows the candidates;
+     physical equality still decides. *)
+  let index_by key items =
+    let t = Hashtbl.create 256 in
+    List.iter (fun x -> Hashtbl.add t (key x) x) items;
+    fun k test -> List.find_opt test (Hashtbl.find_all t k)
+  in
+  let fn_span (fd : A.fn_def) = fd.A.fn_name.A.span in
+  let admitted_pred =
+    index_by Hashtbl.hash
+      (Hashtbl.fold
+         (fun _ v acc -> match v with Some { ret = Some (_, p); _ } -> p :: acc | _ -> acc) defs [])
+  in
+  (* [find_all] returns the newest binding first; add in reverse to keep the
+     first match of [lemmas_q]. *)
+  let named_lemma = index_by (fun (_, fd) -> fn_span fd) (List.rev lemmas_q) in
+  let called_lemma = index_by fn_span (Hashtbl.fold (fun _ l acc -> l :: acc) lemma_call_sites []) in
   List.iter
     (fun (fd : A.fn_def) ->
       let sp = fd.A.fn_name.A.span in
       let admitted =
         match Refine_post.assumed_return fd with
-        | Some p ->
-          List.exists (fun p1 -> p1 == p) (Hashtbl.find_all admitted_preds (Hashtbl.hash p))
+        | Some p -> admitted_pred (Hashtbl.hash p) (fun p1 -> p1 == p) <> None
         | None -> false
       in
       let recursive = Hashtbl.mem (Lazy.force recursive_spans) sp in
-      let qname =
-        match List.find_opt (fun (_, f) -> f == fd) (Option.value ~default:[] (Hashtbl.find_opt qname_of sp)) with
-        | Some (q, _) -> q
-        | None -> fd.A.fn_name.A.txt
-      in
+      let qname = match named_lemma sp (fun (_, f) -> f == fd) with Some (q, _) -> q | None -> fd.A.fn_name.A.txt in
       let digest = Digest.to_hex (Digest.string (Marshal.to_string (fd.A.fn_ret_ty, fd.A.fn_clauses) [ Marshal.No_sharing ])) in
       lemma_rows := (sp.A.file, qname, digest, admitted && Hashtbl.mem lemma_valid sp) :: !lemma_rows;
       if admitted && Hashtbl.mem lemma_valid sp && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file then
         Option.iter (fun d -> manifest_rows := (qname, d) :: !manifest_rows) (Hashtbl.find_opt lemma_digest sp);
-      if List.exists (fun (l : A.fn_def) -> l == fd) (Hashtbl.find_all called_lemmas sp) then
+      if called_lemma sp (fun l -> l == fd) <> None then
         lemma_called := (sp.A.file, qname) :: !lemma_called;
       if Hashtbl.mem lemma_valid sp && recursive && (not admitted) && not (Hashtbl.mem ih_eligible sp) then begin
         Hashtbl.remove lemma_valid sp;
@@ -11593,14 +11583,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
              fd.A.fn_name.A.txt)
       end)
     (lemma_fns m.A.mod_decls);
-  let admitted_rows : (string * string, unit) Hashtbl.t = Hashtbl.create 1024 in
-  List.iter (fun (f, n, _, a) -> if a then Hashtbl.replace admitted_rows (f, n) ()) !lemma_rows;
   lemma_defs :=
     List.filter_map
       (fun (q, (fd : A.fn_def)) ->
         let sp = fd.A.fn_name.A.span in
         if Hashtbl.mem lemma_valid sp then begin
-          let admitted = Hashtbl.mem admitted_rows (sp.A.file, q) in
+          let admitted = List.exists (fun (f, n, _, a) -> a && f = sp.A.file && n = q) !lemma_rows in
           if not admitted then Hashtbl.replace lemma_unadmitted sp ();
           Some (q, fd, admitted)
         end
