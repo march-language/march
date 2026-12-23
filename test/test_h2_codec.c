@@ -662,12 +662,71 @@ static void test_random(void) {
     march_hpack_buf_free(&b);
 }
 
+/* What the encoder must find, by a plain scan of both tables: the first full
+ * match and the first name match, static entries before dynamic ones. */
+static void scan_tables(const march_hpack_table_t *t, const char *n, const char *v,
+                        uint32_t *full, uint32_t *name) {
+    *full = *name = 0;
+    for (uint32_t i = 1; i <= MARCH_HPACK_STATIC_COUNT; i++) {
+        if (strcmp(march_hpack_static[i].name, n) != 0) continue;
+        if (!*name) *name = i;
+        if (strcmp(march_hpack_static[i].value, v) == 0) { *full = i; return; }
+    }
+    for (uint32_t i = 0; i < t->count; i++) {
+        const march_hpack_entry_t *d = &t->ring[(t->head + i) & (t->cap - 1)];
+        if (d->name_len != strlen(n) || memcmp(d->data, n, d->name_len) != 0) continue;
+        uint32_t idx = MARCH_HPACK_STATIC_COUNT + 1 + i;
+        if (!*name) *name = idx;
+        if (d->value_len == strlen(v) && memcmp(d->data + d->name_len, v, d->value_len) == 0) {
+            *full = idx; return;
+        }
+    }
+}
+
+/* Every static name, and names that share a length, first, middle and last
+ * byte with one another or with a static name, pick the scan's index. */
+static void test_encoder_search(void) {
+    static const char *const extra[] = {
+        "x-abcde", "x-aacde", "x-abcfe", "dxte", "daxe", "etxg", "contont-type", "", "x",
+    };
+    static const char *const vals[] = { "", "GET", "200", "404", "/", "gzip, deflate", "a", "b", "c" };
+    enum { NX = sizeof extra / sizeof *extra, NV = sizeof vals / sizeof *vals };
+    march_hpack_encoder_t e;
+    march_hpack_buf_t b = {0};
+    march_hpack_encoder_init(&e);
+    int wrong = 0, fulls = 0, dyn = 0;
+    for (int round = 0; round < 20000; round++) {
+        uint32_t k = rnd() % (MARCH_HPACK_STATIC_COUNT + 2 * NX);
+        const char *n = k < MARCH_HPACK_STATIC_COUNT ? march_hpack_static[k + 1].name
+                                                    : extra[(k - MARCH_HPACK_STATIC_COUNT) % NX];
+        const char *v = rnd() % 4 == 0 && k < MARCH_HPACK_STATIC_COUNT ? march_hpack_static[k + 1].value
+                                                                       : vals[rnd() % NV];
+        uint32_t full, name, got = 0;
+        scan_tables(&e.table, n, v, &full, &name);
+        int add = rnd() % 2;
+        b.len = 0;
+        CHECK(march_hpack_encode_field(&e, &b, (const uint8_t *)n, strlen(n), (const uint8_t *)v, strlen(v),
+                                       add ? MARCH_HPACK_INDEX : MARCH_HPACK_NO_INDEX) == 0);
+        const uint8_t *p = b.data;
+        int indexed = (b.data[0] & 0x80) != 0;
+        CHECK(march_hpack_decode_int(&p, b.data + b.len, indexed ? 7 : add ? 6 : 4, &got) == 0);
+        if (indexed != (full != 0) || got != (full ? full : name)) wrong++;
+        fulls += full != 0;
+        dyn += (full ? full : name) > MARCH_HPACK_STATIC_COUNT;
+    }
+    CHECKF(wrong == 0, "%d of 20000 fields used another index than a scan finds", wrong);
+    CHECK(fulls > 1000 && dyn > 1000);      /* the rounds reached both tables */
+    march_hpack_encoder_free(&e);
+    march_hpack_buf_free(&b);
+}
+
 int main(void) {
     test_integers();
     test_huffman();
     test_rfc_vectors();
     test_decoder_rules();
     test_encoder();
+    test_encoder_search();
     test_frames();
     test_random();
     printf("h2 codec: %d/%d checks passed\n", g_total - g_failed, g_total);

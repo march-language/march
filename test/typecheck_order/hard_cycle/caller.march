@@ -1,6 +1,6 @@
--- `Caller` depends on `Ticket` and is not part of the cycle.  Today the cycle
--- is emitted last, after `Caller`, so this call is checked against
--- `Ticket.number`'s pass-1 placeholder and the String is accepted.
+-- `Caller` depends on `Ticket` and is not part of the cycle.  The old order
+-- emitted the cycle last, after `Caller`, so this call was checked against
+-- `Ticket.number`'s pass-1 placeholder and the String was accepted.
 mod Caller do
   fn code() do Ticket.number("not a ticket") end
 end

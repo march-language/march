@@ -16,7 +16,8 @@ enum {
 };
 
 typedef struct h2_stream {
-    struct h2_stream *next;
+    struct h2_stream *next, *prev;   /* every stream, newest first */
+    struct h2_stream *chain;         /* the next in its by_id bucket */
     uint32_t id;
     int      state;
     int      reset;            /* reset (by either side) while its request was out */
@@ -41,6 +42,11 @@ typedef struct h2_stream {
  * event's limit every millisecond. */
 typedef struct { int64_t level, at; } bucket_t;
 
+/* Buckets of the stream index.  Client ids are odd and rise by 2, so the
+ * default 128 concurrent streams in id order make chains of at most two. */
+#define H2_ID_BUCKETS 64u
+#define H2_ID_BUCKET(id) (((id) >> 1) & (H2_ID_BUCKETS - 1))
+
 struct march_h2_conn {
     march_h2_config_t cfg;
     march_hpack_decoder_t dec;
@@ -54,6 +60,7 @@ struct march_h2_conn {
     int      goaway_sent, goaway_recv;
     uint32_t last_stream_id;   /* highest client stream processed */
     h2_stream_t *streams;
+    h2_stream_t *by_id[H2_ID_BUCKETS];   /* the same streams, for find_stream */
     uint32_t nstreams;
     /* The peer's settings. */
     uint32_t peer_max_frame;
@@ -133,9 +140,29 @@ void march_h2_request_free(march_h2_request_t *r) {
 }
 
 static h2_stream_t *find_stream(march_h2_conn_t *c, uint32_t id) {
-    for (h2_stream_t *s = c->streams; s; s = s->next)
+    for (h2_stream_t *s = c->by_id[H2_ID_BUCKET(id)]; s; s = s->chain)
         if (s->id == id) return s;
     return NULL;
+}
+
+static void stream_link(march_h2_conn_t *c, h2_stream_t *s) {
+    h2_stream_t **b = &c->by_id[H2_ID_BUCKET(s->id)];
+    s->chain = *b;
+    *b = s;
+    s->next = c->streams;
+    if (s->next) s->next->prev = s;
+    c->streams = s;
+    c->nstreams++;
+}
+
+static void stream_unlink(march_h2_conn_t *c, h2_stream_t *s) {
+    h2_stream_t **pp = &c->by_id[H2_ID_BUCKET(s->id)];
+    while (*pp != s) pp = &(*pp)->chain;
+    *pp = s->chain;
+    if (s->prev) s->prev->next = s->next;
+    else c->streams = s->next;
+    if (s->next) s->next->prev = s->prev;
+    c->nstreams--;
 }
 
 /* Drop [s]'s unsent response DATA. */
@@ -148,10 +175,7 @@ static void drop_out(march_h2_conn_t *c, h2_stream_t *s) {
 
 /* [s] is gone: its body's share of the budget comes back. */
 static void stream_remove(march_h2_conn_t *c, h2_stream_t *s) {
-    for (h2_stream_t **pp = &c->streams; *pp; pp = &(*pp)->next) {
-        if (*pp == s) { *pp = s->next; break; }
-    }
-    c->nstreams--;
+    stream_unlink(c, s);
     drop_out(c, s);
     size_t held = s->held;
     march_h2_request_free(s->req);
@@ -785,9 +809,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     s->send_window = c->peer_initial_window;
     s->recv_window = c->cfg.initial_window;
     s->progress_ms = clock_now(c);
-    s->next = c->streams;
-    c->streams = s;
-    c->nstreams++;
+    stream_link(c, s);
     earn(c, &c->priorities, 2);
     s->end_stream_seen = end_stream;
 
