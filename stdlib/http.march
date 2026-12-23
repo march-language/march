@@ -107,6 +107,24 @@ mod Http do
     end
   end
 
+  doc "Every built-in method has its uppercase HTTP spelling."
+  @[lemma]
+  fn standard_method_names()
+    : {Unit | method_to_string(Get) == "GET" &&
+              method_to_string(Post) == "POST" &&
+              method_to_string(Put) == "PUT" &&
+              method_to_string(Patch) == "PATCH" &&
+              method_to_string(Delete) == "DELETE" &&
+              method_to_string(Head) == "HEAD" &&
+              method_to_string(Options) == "OPTIONS" &&
+              method_to_string(Trace) == "TRACE" &&
+              method_to_string(Connect) == "CONNECT"} do () end
+
+  doc "An extension method retains its exact spelling and case."
+  @[lemma]
+  fn other_method_name(name : String)
+    : {Unit | method_to_string(Other(name)) == name} do () end
+
   -- ---- Status helpers ----
 
   doc """
@@ -225,6 +243,25 @@ mod Http do
   """
   fn status_server_error() : Status do Status(500) end
 
+  doc "Each named status constructs its exact HTTP code."
+  @[lemma]
+  fn named_status_codes()
+    : {Unit | status_ok() == Status(200) &&
+              status_created() == Status(201) &&
+              status_no_content() == Status(204) &&
+              status_moved() == Status(301) &&
+              status_found() == Status(302) &&
+              status_bad_request() == Status(400) &&
+              status_unauthorized() == Status(401) &&
+              status_forbidden() == Status(403) &&
+              status_not_found() == Status(404) &&
+              status_server_error() == Status(500)} do () end
+
+  doc "Reading a status recovers the original integer, including nonstandard codes."
+  @[lemma]
+  fn status_code_value(n : Int)
+    : {Unit | status_code(Status(n)) == n} do () end
+
   doc """
   True for informational `1xx` statuses.
 
@@ -299,6 +336,16 @@ mod Http do
     let c = status_code(s)
     c >= 500 && c < 600
   end
+
+  doc "Redirects have status codes from 300 through 399."
+  @[lemma]
+  fn redirect_range(s : Status)
+    : {Unit | is_redirect(s) == (status_code(s) >= 300 && status_code(s) < 400)} do () end
+
+  doc "Informational responses have status codes from 100 through 199."
+  @[lemma]
+  fn informational_range(s : Status)
+    : {Unit | is_informational(s) == (status_code(s) >= 100 && status_code(s) < 200)} do () end
 
   doc "A response cannot be both a success and a client or server error."
   @[lemma]
@@ -625,11 +672,115 @@ mod Http do
   fn set_header(req : Request(b), name : String, value : String) : Request(b) do
     let safe_name = sanitize_header_part(name)
     let safe_value = sanitize_header_part(value)
+    prepend_header(req, Header(safe_name, safe_value))
+  end
+
+  -- Keep the structural update separate from the byte sanitization above.
+  pfn prepend_header(req : Request(b), header : Header) : Request(b) do
     match req do
     Request(m, sc, h, p, pa, q, hd, bd) ->
-      Request(m, sc, h, p, pa, q, Cons(Header(safe_name, safe_value), hd), bd)
+      Request(m, sc, h, p, pa, q, Cons(header, hd), bd)
     end
   end
+
+  -- Prepending a sanitized header preserves all earlier headers and other fields.
+  @[lemma]
+  pfn prepend_header_fields(req : Request(a), value : Header)
+    : {Unit | headers(prepend_header(req, value)) == Cons(value, headers(req)) &&
+              method(prepend_header(req, value)) == method(req) &&
+              scheme(prepend_header(req, value)) == scheme(req) &&
+              host(prepend_header(req, value)) == host(req) &&
+              port(prepend_header(req, value)) == port(req) &&
+              path(prepend_header(req, value)) == path(req) &&
+              query(prepend_header(req, value)) == query(req) &&
+              body(prepend_header(req, value)) == body(req)} do () end
+
+  -- Request field laws
+
+  doc "The eight accessors read the fields supplied to the request constructor."
+  @[lemma]
+  fn request_fields(m : Method, sc : Scheme, h : String, p : Option(Int),
+                    pa : String, q : Option(String), hd : List(Header), bd : b)
+    : {Unit | method(Request(m, sc, h, p, pa, q, hd, bd)) == m &&
+              scheme(Request(m, sc, h, p, pa, q, hd, bd)) == sc &&
+              host(Request(m, sc, h, p, pa, q, hd, bd)) == h &&
+              port(Request(m, sc, h, p, pa, q, hd, bd)) == p &&
+              path(Request(m, sc, h, p, pa, q, hd, bd)) == pa &&
+              query(Request(m, sc, h, p, pa, q, hd, bd)) == q &&
+              headers(Request(m, sc, h, p, pa, q, hd, bd)) == hd &&
+              body(Request(m, sc, h, p, pa, q, hd, bd)) == bd} do () end
+
+  doc "Setting the method preserves every other request field."
+  @[lemma]
+  fn set_method_fields(req : Request(a), value : Method)
+    : {Unit | method(set_method(req, value)) == value &&
+              scheme(set_method(req, value)) == scheme(req) &&
+              host(set_method(req, value)) == host(req) &&
+              port(set_method(req, value)) == port(req) &&
+              path(set_method(req, value)) == path(req) &&
+              query(set_method(req, value)) == query(req) &&
+              headers(set_method(req, value)) == headers(req) &&
+              body(set_method(req, value)) == body(req)} do () end
+
+  doc "Setting the scheme preserves every other request field."
+  @[lemma]
+  fn set_scheme_fields(req : Request(a), value : Scheme)
+    : {Unit | scheme(set_scheme(req, value)) == value &&
+              method(set_scheme(req, value)) == method(req) &&
+              host(set_scheme(req, value)) == host(req) &&
+              port(set_scheme(req, value)) == port(req) &&
+              path(set_scheme(req, value)) == path(req) &&
+              query(set_scheme(req, value)) == query(req) &&
+              headers(set_scheme(req, value)) == headers(req) &&
+              body(set_scheme(req, value)) == body(req)} do () end
+
+  doc "Setting the host preserves every other request field."
+  @[lemma]
+  fn set_host_fields(req : Request(a), value : String)
+    : {Unit | host(set_host(req, value)) == value &&
+              method(set_host(req, value)) == method(req) &&
+              scheme(set_host(req, value)) == scheme(req) &&
+              port(set_host(req, value)) == port(req) &&
+              path(set_host(req, value)) == path(req) &&
+              query(set_host(req, value)) == query(req) &&
+              headers(set_host(req, value)) == headers(req) &&
+              body(set_host(req, value)) == body(req)} do () end
+
+  doc "Setting an explicit port preserves every other request field."
+  @[lemma]
+  fn set_port_fields(req : Request(a), value : Int)
+    : {Unit | port(set_port(req, value)) == Some(value) &&
+              method(set_port(req, value)) == method(req) &&
+              scheme(set_port(req, value)) == scheme(req) &&
+              host(set_port(req, value)) == host(req) &&
+              path(set_port(req, value)) == path(req) &&
+              query(set_port(req, value)) == query(req) &&
+              headers(set_port(req, value)) == headers(req) &&
+              body(set_port(req, value)) == body(req)} do () end
+
+  doc "Setting the path preserves every other request field."
+  @[lemma]
+  fn set_path_fields(req : Request(a), value : String)
+    : {Unit | path(set_path(req, value)) == value &&
+              method(set_path(req, value)) == method(req) &&
+              scheme(set_path(req, value)) == scheme(req) &&
+              host(set_path(req, value)) == host(req) &&
+              port(set_path(req, value)) == port(req) &&
+              query(set_path(req, value)) == query(req) &&
+              headers(set_path(req, value)) == headers(req) &&
+              body(set_path(req, value)) == body(req)} do () end
+
+  doc "Setting the body preserves every other request field."
+  @[lemma]
+  fn set_body_fields(req : Request(a), value : b)
+    : {Unit | body(set_body(req, value)) == value &&
+              method(set_body(req, value)) == method(req) &&
+              scheme(set_body(req, value)) == scheme(req) &&
+              host(set_body(req, value)) == host(req) &&
+              port(set_body(req, value)) == port(req) &&
+              path(set_body(req, value)) == path(req) &&
+              query(set_body(req, value)) == query(req) &&
+              headers(set_body(req, value)) == headers(req)} do () end
 
   -- Response accessors
 
@@ -720,6 +871,29 @@ mod Http do
   fn response_is_redirect(resp : Response(b)) : Bool do
     is_redirect(response_status(resp))
   end
+
+  doc "A response preserves its status, ordered headers including duplicates, and body of any type."
+  @[lemma]
+  fn response_fields(s : Status, hs : List(Header), data : a)
+    : {Unit | response_status(Response(s, hs, data)) == s &&
+              response_headers(Response(s, hs, data)) == hs &&
+              response_body(Response(s, hs, data)) == data} do () end
+
+  doc "Rebuilding a response from its three accessors recovers the original."
+  @[lemma]
+  fn response_round_trip(resp : Response(a))
+    : {Unit | Response(response_status(resp), response_headers(resp), response_body(resp)) == resp} do () end
+
+  doc "The integer code comes from the response status."
+  @[lemma]
+  fn response_code(resp : Response(a))
+    : {Unit | response_status_code(resp) == status_code(response_status(resp))} do () end
+
+  doc "Exactly the 2xx responses succeed and exactly the 3xx responses redirect."
+  @[lemma]
+  fn response_ranges(resp : Response(a))
+    : {Unit | response_is_success(resp) == (response_status_code(resp) >= 200 && response_status_code(resp) < 300) &&
+              response_is_redirect(resp) == (response_status_code(resp) >= 300 && response_status_code(resp) < 400)} do () end
 
   -- Header lookup (case-insensitive)
 
@@ -1041,13 +1215,27 @@ mod Http do
       None
   """
   fn set_query(req : Request(b), params : List((String, String))) : Request(b) do
+    let q = if is_nil(params) do None else Some(encode_query(params)) end
+    replace_query(req, q)
+  end
+
+  pfn replace_query(req : Request(b), value : Option(String)) : Request(b) do
     match req do
-    Request(m, sc, h, p, pa, _, hd, bd) -> do
-      let q = if is_nil(params) do None else Some(encode_query(params)) end
-      Request(m, sc, h, p, pa, q, hd, bd)
-    end
+    Request(m, sc, h, p, pa, _, hd, bd) -> Request(m, sc, h, p, pa, value, hd, bd)
     end
   end
+
+  -- Replacing or clearing the encoded query leaves all other fields unchanged.
+  @[lemma]
+  pfn replace_query_fields(req : Request(a), value : Option(String))
+    : {Unit | query(replace_query(req, value)) == value &&
+              method(replace_query(req, value)) == method(req) &&
+              scheme(replace_query(req, value)) == scheme(req) &&
+              host(replace_query(req, value)) == host(req) &&
+              port(replace_query(req, value)) == port(req) &&
+              path(replace_query(req, value)) == path(req) &&
+              headers(replace_query(req, value)) == headers(req) &&
+              body(replace_query(req, value)) == body(req)} do () end
 
 
   -- -----------------------------------------------------------------------
@@ -1346,4 +1534,15 @@ mod Http do
     end
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn sanitize_both_fields(req : Request(b), name : String, value : String, first : String, second : String)
+    : {Unit | on_results(set_header(req, name, value),
+                sanitize_header_part(name), first,
+                sanitize_header_part(value), second,
+                match req do
+                  Request(m, s, h, port, path, query, hs, body) ->
+                    Request(m, s, h, port, path, query, Cons(Header(first, second), hs), body)
+                end)} do () end
 end

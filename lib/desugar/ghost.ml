@@ -229,6 +229,17 @@ let rec children (e : expr) : expr list =
    reuses a linear local's name is still refused: conservative.) *)
 and ghost_expr cx sc (e : expr) : unit =
   match e with
+  | EProof (PAssertBy (p, hints), _) ->
+    ghost_expr cx sc p;
+    let local = match March_ast.Bounded_pred.forall_view p with
+      | Some q -> bind_ghost sc (SS.singleton q.binder.txt)
+      | None -> sc
+    in
+    List.iter (ghost_expr cx local) hints
+  | e when March_ast.Bounded_pred.view e <> None ->
+    let q = Option.get (March_ast.Bounded_pred.view e) in
+    List.iter (ghost_expr cx sc) (March_ast.Bounded_pred.domain_exprs q.domain);
+    ghost_expr cx (bind_ghost sc (SS.singleton q.binder.txt)) q.body
   | EVar n when SS.mem n.txt sc.lin || cx.is_linear n.span ->
     misuse cx.errors ~span:n.span
       ~hint:"Erasing the ghost code would change who consumes it; describe the value with a \
@@ -321,8 +332,8 @@ and runtime_stmt cx sc (e : expr) : scope =
     ghost_expr cx sc f;
     ignore (List.fold_left (fun sc e -> runtime_stmt cx sc e) sc body);
     sc
-  | EProof (p, _) ->
-    List.iter (ghost_expr cx sc) (proof_children p);
+  | EProof _ ->
+    ghost_expr cx sc e;
     sc
   | _ ->
     List.iter rt (children e);

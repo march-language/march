@@ -13,30 +13,38 @@ fact is simple; none makes it wrong, so they are P3.
 2. **A nested call in an argument is `unreflectable-subject` where the same call through a
    `let` is not.** `need_eq(xs, List.drop_last(List.append(xs, Cons(x, Nil))))` is skipped;
    `let ys = List.append(xs, Cons(x, Nil))` then `need_eq(xs, List.drop_last(ys))` is proved.
-3. **A lemma's postcondition at the end of a `with fuel(f, N) do … end` block does not see the
-   facts proved inside it.** `drop_last_snoc` with its steps inside the block proved every
-   `assert`, including the theorem itself as the last line, and the postcondition was still a
-   `reflect-fuel` skip. Worked around with a helper lemma (`List.reverse_onto_single`).
-4. **A result-type refinement that tests a generic parameter's constructor is
-   `unreflectable-predicate`**: `fn is_some(opt : Option(a)) : {Bool | _ == is_Some(opt)}`.
-   Tag tests work on `_` and on concrete types (`{Option(Int) | is_Some(_)}`).
-5. **`if` inside a predicate is `unreflectable-predicate`**:
+3. **Fixed 2026-12-21.** When a lemma ends in a `with fuel(f, N) do … end` block,
+   the checker proves its postcondition at each exit using the proved facts and fuel
+   in scope there. The regression checks nested fuel, unproved assertions, and separate
+   branches. [Lemma tests](../../test/test_refine_lemma.ml).
+4. **Fixed 2026-12-21.** A scalar return contract such as
+   `{Bool | _ == is_Some(opt)}` can test a generic `Option(a)` parameter.
+   The checker uses the constructor facts from each match arm and makes the
+   proved contract available to callers. [Regression](../../test/test_refine_stdlib_sweep.ml).
+5. **Fixed 2026-12-21.** Predicates can use `if` expressions, including
    `{Unit | len(to_list(opt)) == (if is_some(opt) do 1 else 0 end)}`.
+   The [regression](../../test/test_refine_stdlib_sweep.ml) checks both constructors,
+   conditional caller contracts, and division in the selected branch.
 
 6. (Fixed 2026-12-16, `specs/progress/2026-12-16-refine-audit-qualified-call-in-theorem.md`:
    a lemma whose theorem calls another module is no longer an unenforced refinement to the
    coverage audit. The six laws dropped for it have not been put back.)
-7. **A tag test on a reflected call's result is `unreflectable-subject` inside a lemma**:
-   `{Unit | is_Some(checked_div(a, b)) == (b != 0)}` and `is_None(Range.first(r))` do not
-   prove, while the same fact through `Option.is_some(...)` does.
+7. **Fixed 2026-12-21 for reflected calls.** A lemma can test
+   `is_Some(checked_div(a, b))` directly. For a generic return type, the checker
+   infers the datatype from the call before resolving the constructor.
+   [Regression](../../test/test_refine_stdlib_sweep.ml).
+   **Resolved for nonzero steps.** `Range.first` and `Range.size` reflect
+   under their nonzero-step preconditions. The checker verifies the leading
+   zero guard against that precondition. See the [Range laws](../../stdlib/range.march)
+   and [strict descending caller](../../test/test_refine_stdlib_list.ml).
 8. (Already fixed, `specs/progress/2026-12-16-stdlib-sweep-unwrap-or-laws.md`: the
    `unwrap_or` laws of `Option` and `Result` are proved when the module is checked as its
    own entry.)
 
-9. **A return contract whose return expression is a builtin call is `unreflectable-subject`.**
-   `fn abs(x : Float) : {Float | is_nan(x) || _ >= 0.0} do float_abs(x) end` and the same for
-   `math_sqrt` do not check, although `float_abs`/`math_sqrt` reflect inside other functions
-   (`fp.abs`/`fp.sqrt`). `Math.abs` and `Math.sqrt` state those facts as lemmas instead.
+9. **Fixed 2026-12-21 for `float_abs` and `math_sqrt`.** A direct builtin
+   return uses the same IEEE operation as a reflected function body. The
+   [regression](../../test/test_refine_stdlib_list.ml) checks NaN, negative
+   inputs, composition, false contracts, and a shadowing callback.
 10. **`fp.sqrt` next to an uninterpreted function is `unknown` at any rlimit tried.**
     `sqrt(x) >= 0.0` for `x >= 0.0` is unsat in 0.2 s as a bare query, but the stage-2 form
     (`(= (sq x) (fp.sqrt RNE x))` with `sq` declared) stays `unknown` at 3M and 30M steps.

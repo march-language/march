@@ -120,4 +120,11 @@ mod MlDsa do
     mldsa65_verify(public_key, msg, signature)
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | MlDsa.public_key_bytes() == 1952 &&
+              MlDsa.secret_key_bytes() == 4032 &&
+              MlDsa.signature_bytes() == 3309} do () end
+
 end

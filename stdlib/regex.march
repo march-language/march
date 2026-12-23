@@ -1244,4 +1244,71 @@ mod Regex do
     end end
   end
 
+  -- Invalid patterns never enter a search or consume any input.
+
+  @[lemma]
+  @[symbolic]
+  fn matches_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(matches(pattern, text),
+                compile(pattern), Err(reason), false)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn matches_linear_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(matches_linear(pattern, text),
+                compile(pattern), Err(reason), false)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn find_backtracking_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(find_backtracking(pattern, text),
+                compile(pattern), Err(reason), None)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn find_linear_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(find_linear(pattern, text),
+                compile(pattern), Err(reason), None)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn matches_backtracking_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(matches_backtracking(pattern, text),
+                compile(pattern), Err(reason), false)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn find_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(find(pattern, text),
+                compile(pattern), Err(reason), None)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn find_all_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(find_all(pattern, text),
+                compile(pattern), Err(reason), Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn replace_invalid_pattern(pattern : String, replacement : String, text : String, reason : String)
+    : {Unit | on_result(replace(pattern, replacement, text),
+                compile(pattern), Err(reason), text)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn replace_all_invalid_pattern(pattern : String, replacement : String, text : String, reason : String)
+    : {Unit | on_result(replace_all(pattern, replacement, text),
+                compile(pattern), Err(reason), text)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn split_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(split(pattern, text),
+                compile(pattern), Err(reason), [text])} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn search_steps_invalid_pattern(pattern : String, text : String, reason : String)
+    : {Unit | on_result(search_steps(pattern, text),
+                compile(pattern), Err(reason), 0)} do () end
 end

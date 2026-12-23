@@ -522,4 +522,85 @@ mod Socket do
     if handle_close(l) do Ok(()) else Err(SocketError.Closed) end
   end
 
+
+  -- If entry is refused, return immediately without invoking a raw
+  -- operation, a callback or a release for an unacquired handle.
+
+  @[lemma]
+  @[symbolic]
+  fn write_closed(s : Socket needs c, data : String)
+    : {Unit | on_result(write(s, data),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_closed(s : Socket needs c, max_bytes : Int)
+    : {Unit | on_result(recv(s, max_bytes),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_timeout_closed(s : Socket needs c, max_bytes : Int, timeout_ms : Int)
+    : {Unit | on_result(recv_timeout(s, max_bytes, timeout_ms),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn set_recv_timeout_closed(s : Socket needs c, timeout_ms : Int)
+    : {Unit | on_result(set_recv_timeout(s, timeout_ms),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_deadline_closed(s : Socket needs c, max_bytes : Int, timeout_ms : Int)
+    : {Unit | on_result(recv_deadline(s, max_bytes, timeout_ms),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_exact_closed(s : Socket needs c, n : Int)
+    : {Unit | on_result(recv_exact(s, n),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn peer_addr_closed(s : Socket needs c)
+    : {Unit | on_result(peer_addr(s),
+                handle_enter(s, 3), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_closed(l : Listener needs c)
+    : {Unit | on_result(accept(l),
+                handle_enter(l, 5), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_timeout_closed(l : Listener needs c, timeout_ms : Int)
+    : {Unit | on_result(accept_timeout(l, timeout_ms),
+                handle_enter(l, 5), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn local_port_closed(l : Listener needs c)
+    : {Unit | on_result(local_port(l),
+                handle_enter(l, 5), -1, Err(SocketError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_result(s : Socket needs c, closed : Bool)
+    : {Unit | on_result(close(s),
+                handle_close(s), closed, if closed do Ok(()) else Err(SocketError.Closed) end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_listener_result(l : Listener needs c, closed : Bool)
+    : {Unit | on_result(close_listener(l),
+                handle_close(l), closed, if closed do Ok(()) else Err(SocketError.Closed) end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn raw_fd_closed(s : Socket needs c)
+    : {Unit | on_result(raw_fd(s),
+                handle_enter(s, 3), -1, -1)} do () end
 end

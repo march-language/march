@@ -1,7 +1,7 @@
 -- Lazy lowering (lib/tir/lower.ml, `~lazy_bodies`) lowers a stdlib fn's body
 -- after every declaration, the entry file's imports included, but must resolve
--- its names as they stood at its declaration. `Result.collect` calls the
--- prelude's `reverse` by its bare name; this program imports a library module
+-- its names as they stood at its declaration. The prelude's `map` calls
+-- `reverse` by its bare name; this program imports a library module
 -- (lib/shadow_lib.march, on MARCH_LIB_PATH) whose `reverse` does not reverse.
 -- Lowered late against the live alias table, the stdlib body would call
 -- `ShadowLib.reverse` and collect the list backwards. The entry module's
@@ -22,7 +22,7 @@ mod LazyLowerShadow do
   end
 
   fn main() needs IO.Console do
-    match Result.collect([Ok(1), Ok(2), Ok(3)]) do
+    match Result.collect(map([1, 2, 3], fn x -> Ok(x))) do
       Ok(xs) -> println("collected: " ++ show_list(xs))
       Err(e) -> println("error: " ++ e)
     end

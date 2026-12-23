@@ -765,4 +765,83 @@ mod HashMap do
     go(entries(b), a)
   end
 
+  -- Response laws quantify over every outcome of exactly one dependency call.
+
+  @[lemma]
+  @[symbolic]
+  fn map_fallback(m : HashMap(Int, String), key : Int, fallback : String, reply : Option(String))
+    : {Unit | on_result(get_or(m, key, fallback),
+                get(m, key), reply,
+                Option.unwrap_or(reply, fallback))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn map_membership(m : HashMap(Int, String), key : Int, reply : Option(String))
+    : {Unit | on_result(has(m, key),
+                get(m, key), reply,
+                Option.is_some(reply))} do () end
+
+
+  -- The collector must prepend the specified projection on each visit.
+  -- Reverse exactly once to restore the original traversal order.
+
+  @[lemma]
+  @[symbolic]
+  fn keys_in_fold_order(m : HashMap(k, v), collected : List(k))
+    : {Unit | on_result(keys(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons(key, acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn values_in_fold_order(m : HashMap(k, v), collected : List(v))
+    : {Unit | on_result(values(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons(value, acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn entries_in_fold_order(m : HashMap(k, v), collected : List((k, v)))
+    : {Unit | on_result(entries(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn to_list_in_fold_order(m : HashMap(k, v), collected : List((k, v)))
+    : {Unit | on_result(to_list(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
+                collected, List.reverse(collected))} do () end
+
+  -- The trie traversal starts at depth zero with the original key.
+  -- These laws specify the hash and equality arguments of that traversal.
+
+  @[lemma]
+  @[symbolic]
+  fn empty_root(m : HashMap(Int, v))
+    : {Unit | is_empty(m) == (match m do HamtHashMap(HEmpty) -> true | _ -> false end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn get_root_arguments(m : HashMap(Int, v), key : Int, reply : Option(v))
+    : {Unit | on_result(get(m, key),
+                node_get(match m do HamtHashMap(node) -> node end, key,
+                  int_and(hash(key), 1073741823), 0),
+                reply, reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn put_root_arguments(m : HashMap(Int, v), key : Int, value : v, reply : HEntry(Int, v))
+    : {Unit | on_result(put(m, key, value),
+                node_insert(match m do HamtHashMap(node) -> node end, key, value,
+                  int_and(hash(key), 1073741823), 0),
+                reply, HamtHashMap(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn delete_root_arguments(m : HashMap(Int, v), key : Int, reply : HEntry(Int, v))
+    : {Unit | on_result(delete(m, key),
+                node_remove(match m do HamtHashMap(node) -> node end, key,
+                  int_and(hash(key), 1073741823), 0),
+                reply, HamtHashMap(reply))} do () end
 end

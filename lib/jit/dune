@@ -5,7 +5,7 @@
 ; link against -lLLVM so the symbols are resolved at link time.
 (library
  (name march_jit)
- (libraries unix march_tir march_ast march_typecheck march_cas)
+ (libraries unix march_tir march_ast march_typecheck march_desugar march_cas)
  (foreign_stubs
   (language c)
   (names jit_stubs jit_orc_stubs jit_emit_stubs)

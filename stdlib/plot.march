@@ -1025,4 +1025,224 @@ mod Plot do
     new() |> add_series(histogram_series(values, bins)) |> to_svg
   end
 
+  -- Proof-only views expose record fields to refinement predicates.
+  ghost fn plot_title(p : Plot) : Option(String) do p.title end
+  ghost fn plot_series(p : Plot) : List(Series) do p.series end
+  ghost fn plot_x_axis(p : Plot) : Axis do p.x_axis end
+  ghost fn plot_y_axis(p : Plot) : Axis do p.y_axis end
+  ghost fn plot_width(p : Plot) : Int do p.width end
+  ghost fn plot_height(p : Plot) : Int do p.height end
+  ghost fn plot_margin(p : Plot) : Int do p.margin end
+  ghost fn plot_grid(p : Plot) : Bool do p.show_grid end
+  ghost fn plot_legend(p : Plot) : Bool do p.show_legend end
+  ghost fn plot_axis_label(ax : Axis) : Option(String) do ax.label end
+  ghost fn plot_lower(ax : Axis) : Option(Float) do ax.data_min end
+  ghost fn plot_upper(ax : Axis) : Option(Float) do ax.data_max end
+  ghost fn plot_ticks(ax : Axis) : Int do ax.tick_count end
+  ghost fn plot_label_value(text : String) : Option(String) do Some(text) end
+  ghost fn plot_bound_value(value : Float) : Option(Float) do Some(value) end
+  ghost fn plot_kind(s : Series) : SeriesKind do s.kind end
+  ghost fn plot_x_values(s : Series) : List(Float) do s.xs end
+  ghost fn plot_y_values(s : Series) : List(Float) do s.ys end
+  ghost fn plot_label(s : Series) : Option(String) do s.label end
+  ghost fn plot_categories(s : Series) : List(String) do s.categories end
+
+  doc "A new plot starts empty with two default axes, a 60 pixel margin and no grid or legend."
+  @[lemma]
+  fn new_fields()
+    : {Unit | plot_title(Plot.new()) == None &&
+              plot_series(Plot.new()) == Nil &&
+              plot_axis_label(plot_x_axis(Plot.new())) == None && plot_lower(plot_x_axis(Plot.new())) == None &&
+              plot_upper(plot_x_axis(Plot.new())) == None && plot_ticks(plot_x_axis(Plot.new())) == 5 &&
+              plot_axis_label(plot_y_axis(Plot.new())) == None && plot_lower(plot_y_axis(Plot.new())) == None &&
+              plot_upper(plot_y_axis(Plot.new())) == None && plot_ticks(plot_y_axis(Plot.new())) == 5 &&
+              plot_width(Plot.new()) == 640 &&
+              plot_height(Plot.new()) == 480 &&
+              plot_margin(Plot.new()) == 60 &&
+              plot_grid(Plot.new()) == false &&
+              plot_legend(Plot.new()) == false} do () end
+
+  doc "A sized plot starts with the requested dimensions and all other defaults."
+  @[lemma]
+  fn new_sized_fields(w : Int, h : Int)
+    : {Unit | new_sized(w, h) == set_size(Plot.new(), w, h)} do () end
+
+  doc "Resizing changes only the width and height."
+  @[lemma]
+  fn set_size_fields(p : Plot, w : Int, h : Int)
+    : {Unit | plot_title(set_size(p, w, h)) == plot_title(p) &&
+              plot_series(set_size(p, w, h)) == plot_series(p) &&
+              plot_x_axis(set_size(p, w, h)) == plot_x_axis(p) &&
+              plot_y_axis(set_size(p, w, h)) == plot_y_axis(p) &&
+              plot_width(set_size(p, w, h)) == w &&
+              plot_height(set_size(p, w, h)) == h &&
+              plot_margin(set_size(p, w, h)) == plot_margin(p) &&
+              plot_grid(set_size(p, w, h)) == plot_grid(p) &&
+              plot_legend(set_size(p, w, h)) == plot_legend(p)} do () end
+
+  doc "Setting the title preserves every other plot field."
+  @[lemma]
+  fn set_title_fields(p : Plot, text : String)
+    : {Unit | plot_title(set_title(p, text)) == plot_label_value(text) &&
+              plot_series(set_title(p, text)) == plot_series(p) &&
+              plot_x_axis(set_title(p, text)) == plot_x_axis(p) &&
+              plot_y_axis(set_title(p, text)) == plot_y_axis(p) &&
+              plot_width(set_title(p, text)) == plot_width(p) &&
+              plot_height(set_title(p, text)) == plot_height(p) &&
+              plot_margin(set_title(p, text)) == plot_margin(p) &&
+              plot_grid(set_title(p, text)) == plot_grid(p) &&
+              plot_legend(set_title(p, text)) == plot_legend(p)} do () end
+
+  doc "Setting the x label preserves both ranges, tick counts and all other plot fields."
+  @[lemma]
+  fn set_xlabel_fields(p : Plot, text : String)
+    : {Unit | plot_title(set_xlabel(p, text)) == plot_title(p) &&
+              plot_series(set_xlabel(p, text)) == plot_series(p) &&
+              plot_axis_label(plot_x_axis(set_xlabel(p, text))) == plot_label_value(text) &&
+              plot_lower(plot_x_axis(set_xlabel(p, text))) == plot_lower(plot_x_axis(p)) &&
+              plot_upper(plot_x_axis(set_xlabel(p, text))) == plot_upper(plot_x_axis(p)) &&
+              plot_ticks(plot_x_axis(set_xlabel(p, text))) == plot_ticks(plot_x_axis(p)) &&
+              plot_y_axis(set_xlabel(p, text)) == plot_y_axis(p) &&
+              plot_width(set_xlabel(p, text)) == plot_width(p) &&
+              plot_height(set_xlabel(p, text)) == plot_height(p) &&
+              plot_margin(set_xlabel(p, text)) == plot_margin(p) &&
+              plot_grid(set_xlabel(p, text)) == plot_grid(p) &&
+              plot_legend(set_xlabel(p, text)) == plot_legend(p)} do () end
+
+  doc "Setting the x range changes only its two bounds."
+  @[lemma]
+  fn set_x_range_fields(p : Plot, lo : Float, hi : Float)
+    : {Unit | plot_title(set_x_range(p, lo, hi)) == plot_title(p) &&
+              plot_series(set_x_range(p, lo, hi)) == plot_series(p) &&
+              plot_axis_label(plot_x_axis(set_x_range(p, lo, hi))) == plot_axis_label(plot_x_axis(p)) &&
+              plot_lower(plot_x_axis(set_x_range(p, lo, hi))) == plot_bound_value(lo) &&
+              plot_upper(plot_x_axis(set_x_range(p, lo, hi))) == plot_bound_value(hi) &&
+              plot_ticks(plot_x_axis(set_x_range(p, lo, hi))) == plot_ticks(plot_x_axis(p)) &&
+              plot_y_axis(set_x_range(p, lo, hi)) == plot_y_axis(p) &&
+              plot_width(set_x_range(p, lo, hi)) == plot_width(p) &&
+              plot_height(set_x_range(p, lo, hi)) == plot_height(p) &&
+              plot_margin(set_x_range(p, lo, hi)) == plot_margin(p) &&
+              plot_grid(set_x_range(p, lo, hi)) == plot_grid(p) &&
+              plot_legend(set_x_range(p, lo, hi)) == plot_legend(p)} do () end
+
+  doc "Setting the y label preserves both ranges, tick counts and all other plot fields."
+  @[lemma]
+  fn set_ylabel_fields(p : Plot, text : String)
+    : {Unit | plot_title(set_ylabel(p, text)) == plot_title(p) &&
+              plot_series(set_ylabel(p, text)) == plot_series(p) &&
+              plot_x_axis(set_ylabel(p, text)) == plot_x_axis(p) &&
+              plot_axis_label(plot_y_axis(set_ylabel(p, text))) == plot_label_value(text) &&
+              plot_lower(plot_y_axis(set_ylabel(p, text))) == plot_lower(plot_y_axis(p)) &&
+              plot_upper(plot_y_axis(set_ylabel(p, text))) == plot_upper(plot_y_axis(p)) &&
+              plot_ticks(plot_y_axis(set_ylabel(p, text))) == plot_ticks(plot_y_axis(p)) &&
+              plot_width(set_ylabel(p, text)) == plot_width(p) &&
+              plot_height(set_ylabel(p, text)) == plot_height(p) &&
+              plot_margin(set_ylabel(p, text)) == plot_margin(p) &&
+              plot_grid(set_ylabel(p, text)) == plot_grid(p) &&
+              plot_legend(set_ylabel(p, text)) == plot_legend(p)} do () end
+
+  doc "Setting the y range changes only its two bounds."
+  @[lemma]
+  fn set_y_range_fields(p : Plot, lo : Float, hi : Float)
+    : {Unit | plot_title(set_y_range(p, lo, hi)) == plot_title(p) &&
+              plot_series(set_y_range(p, lo, hi)) == plot_series(p) &&
+              plot_x_axis(set_y_range(p, lo, hi)) == plot_x_axis(p) &&
+              plot_axis_label(plot_y_axis(set_y_range(p, lo, hi))) == plot_axis_label(plot_y_axis(p)) &&
+              plot_lower(plot_y_axis(set_y_range(p, lo, hi))) == plot_bound_value(lo) &&
+              plot_upper(plot_y_axis(set_y_range(p, lo, hi))) == plot_bound_value(hi) &&
+              plot_ticks(plot_y_axis(set_y_range(p, lo, hi))) == plot_ticks(plot_y_axis(p)) &&
+              plot_width(set_y_range(p, lo, hi)) == plot_width(p) &&
+              plot_height(set_y_range(p, lo, hi)) == plot_height(p) &&
+              plot_margin(set_y_range(p, lo, hi)) == plot_margin(p) &&
+              plot_grid(set_y_range(p, lo, hi)) == plot_grid(p) &&
+              plot_legend(set_y_range(p, lo, hi)) == plot_legend(p)} do () end
+
+  doc "Enabling the grid preserves every other plot field."
+  @[lemma]
+  fn with_grid_fields(p : Plot)
+    : {Unit | plot_title(with_grid(p)) == plot_title(p) &&
+              plot_series(with_grid(p)) == plot_series(p) &&
+              plot_x_axis(with_grid(p)) == plot_x_axis(p) &&
+              plot_y_axis(with_grid(p)) == plot_y_axis(p) &&
+              plot_width(with_grid(p)) == plot_width(p) &&
+              plot_height(with_grid(p)) == plot_height(p) &&
+              plot_margin(with_grid(p)) == plot_margin(p) &&
+              plot_grid(with_grid(p)) == true &&
+              plot_legend(with_grid(p)) == plot_legend(p)} do () end
+
+  doc "Enabling the legend preserves every other plot field."
+  @[lemma]
+  fn with_legend_fields(p : Plot)
+    : {Unit | plot_title(with_legend(p)) == plot_title(p) &&
+              plot_series(with_legend(p)) == plot_series(p) &&
+              plot_x_axis(with_legend(p)) == plot_x_axis(p) &&
+              plot_y_axis(with_legend(p)) == plot_y_axis(p) &&
+              plot_width(with_legend(p)) == plot_width(p) &&
+              plot_height(with_legend(p)) == plot_height(p) &&
+              plot_margin(with_legend(p)) == plot_margin(p) &&
+              plot_grid(with_legend(p)) == plot_grid(p) &&
+              plot_legend(with_legend(p)) == true} do () end
+
+  doc "A line series preserves both coordinate lists and starts unlabeled without categories."
+  @[lemma]
+  fn line_series_fields(xs : List(Float), ys : List(Float))
+    : {Unit | plot_kind(line_series(xs, ys)) == Line &&
+              plot_x_values(line_series(xs, ys)) == xs &&
+              plot_y_values(line_series(xs, ys)) == ys &&
+              plot_label(line_series(xs, ys)) == None &&
+              plot_categories(line_series(xs, ys)) == Nil} do () end
+
+  doc "A scatter series preserves both coordinate lists and starts unlabeled without categories."
+  @[lemma]
+  fn scatter_series_fields(xs : List(Float), ys : List(Float))
+    : {Unit | plot_kind(scatter_series(xs, ys)) == Scatter &&
+              plot_x_values(scatter_series(xs, ys)) == xs &&
+              plot_y_values(scatter_series(xs, ys)) == ys &&
+              plot_label(scatter_series(xs, ys)) == None &&
+              plot_categories(scatter_series(xs, ys)) == Nil} do () end
+
+  ghost fn plot_labeled(s : Series, text : String) : Series do { s with label: Some(text) } end
+
+  doc "The next palette style depends on how many series are already present."
+  ghost fn plot_styled(p : Plot, s : Series) : Series do color_series(s, series_count(p)) end
+
+  doc "Styling changes only the presentation of a series."
+  @[lemma]
+  fn styled_fields(p : Plot, s : Series)
+    : {Unit | plot_kind(plot_styled(p, s)) == plot_kind(s) && plot_x_values(plot_styled(p, s)) == plot_x_values(s) &&
+              plot_y_values(plot_styled(p, s)) == plot_y_values(s) && plot_label(plot_styled(p, s)) == plot_label(s) &&
+              plot_categories(plot_styled(p, s)) == plot_categories(s)} do () end
+
+  doc "Labeling replaces the label and preserves the coordinates, kind and categories."
+  @[lemma]
+  fn labeled_fields(s : Series, text : String)
+    : {Unit | plot_label(plot_labeled(s, text)) == plot_label_value(text) &&
+              plot_kind(plot_labeled(s, text)) == plot_kind(s) && plot_x_values(plot_labeled(s, text)) == plot_x_values(s) &&
+              plot_y_values(plot_labeled(s, text)) == plot_y_values(s) && plot_categories(plot_labeled(s, text)) == plot_categories(s)} do () end
+
+  doc "Adding a series appends it with the next palette style after all existing series."
+  @[lemma]
+  fn add_series_contents(p : Plot, s : Series)
+    : {Unit | plot_series(add_series(p, s)) == List.append(plot_series(p), Cons(plot_styled(p, s), Nil))} do () end
+
+  doc "Adding a labeled series appends it with the supplied label and next palette style."
+  @[lemma]
+  fn add_labeled_series_contents(p : Plot, s : Series, text : String)
+    : {Unit | plot_series(add_labeled_series(p, s, text)) ==
+              List.append(plot_series(p), Cons(plot_styled(p, plot_labeled(s, text)), Nil))} do () end
+
+  doc "The title, axes, dimensions, margin and visibility flags, in that order."
+  ghost fn plot_layout(p : Plot) : (Option(String), Axis, Axis, Int, Int, Int, Bool, Bool) do
+    (p.title, p.x_axis, p.y_axis, p.width, p.height, p.margin, p.show_legend, p.show_grid)
+  end
+
+  doc "Adding a series preserves the layout."
+  @[lemma]
+  fn add_series_layout(p : Plot, s : Series)
+    : {Unit | plot_layout(add_series(p, s)) == plot_layout(p)} do () end
+
+  doc "Adding a labeled series preserves the layout."
+  @[lemma]
+  fn add_labeled_series_layout(p : Plot, s : Series, text : String)
+    : {Unit | plot_layout(add_labeled_series(p, s, text)) == plot_layout(p)} do () end
 end

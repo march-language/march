@@ -37,9 +37,9 @@
     }
   },
   "generated": {
-    "commit": "e5da0a630",
+    "commit": "a6d0471e8",
     "compiler": "march 0.10.0",
-    "date": "2026-12-21",
+    "date": "2026-12-22",
     "inputs_sha256": "098e5d8919d1ed54a03f876e7af036cd1ec7834f4f31bdbeab311c08be8c4d9e"
   },
   "linear": {
@@ -163,9 +163,9 @@
         "build": 31,
         "inc_leaves": 0,
         "main": 1,
-        "plumbing": 13,
+        "plumbing": 12,
         "tasks": 2,
-        "total": 53
+        "total": 52
       },
       "excerpt": "fn inc_parallel(t : Tree) : Tree do\n  match t do\n  Leaf(n)    -> Leaf(n + 1)\n  Node(l, r) ->\n    match List.pmap_n([l, r], fn half -> inc_leaves(half), 2) do\n    [left, right] -> Node(left, right)\n    _ -> panic(\"two halves\")\n    end\n  end\nend\n",
       "exit": 0,

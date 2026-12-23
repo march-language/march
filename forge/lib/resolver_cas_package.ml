@@ -4,7 +4,8 @@
     global CAS at:  ~/.march/cas/packages/<sha256-hex>/
 
     Canonical archive format (Nix-inspired, reproducible):
-      1. Walk all source files, excluding .git/, .march/, build artifacts.
+      1. Walk all source files, excluding .git/, .march/, build artifacts
+         and macOS AppleDouble `._*` files (see [is_appledouble]).
       2. Sort entries by path (lexicographic UTF-8 byte order).
       3. For each file:
            <path_length : uint32-le> <path_bytes>
@@ -42,12 +43,31 @@
 let skip_dirs  = [".git"; ".march"; "_build"; "node_modules"; ".DS_Store"]
 let skip_files = [".DS_Store"; "forge.lock"]
 
-let should_skip name =
+(** A macOS AppleDouble file: `._NAME`, the extended attributes and resource
+    fork of `NAME`. macOS tar packs one next to each file that has such
+    metadata, and bsdtar on macOS folds it back into the file on extraction,
+    so there it is never a file. GNU tar on Linux extracts it as a regular
+    file. It is metadata of the packing machine, not package source, so the
+    tree hash never counts it: the same tarball then hashes the same on both
+    platforms, to the value macOS has always computed. Nothing else may treat
+    it as source either: the compiler's module discovery skips every dotfile
+    ([March_resolver.Resolver.collect_lib_files]), and [Offline_deps.extract]
+    does not write it to disk in the first place. *)
+let is_appledouble name =
+  String.length name >= 2 && name.[0] = '.' && name.[1] = '_'
+
+let should_skip ~appledouble name =
   List.mem name skip_dirs || List.mem name skip_files
+  || (not appledouble && is_appledouble name)
 
 (** Recursively collect all file paths under [root_dir].
-    Returns paths relative to [root_dir], sorted lexicographically. *)
-let collect_files root_dir =
+    Returns paths relative to [root_dir], sorted lexicographically.
+
+    [~appledouble:true] also counts AppleDouble `._*` files. That is what
+    forge did before 2026-12-23, and it exists only so an old lockfile written
+    on Linux can be recognised ([Offline_deps.appledouble_lock_note]); nothing
+    should record a hash computed that way. *)
+let collect_files ?(appledouble = false) root_dir =
   let files = ref [] in
   let rec walk ancestors rel_dir abs_dir =
     match March_fswalk.Fswalk.enter ancestors abs_dir with
@@ -56,7 +76,7 @@ let collect_files root_dir =
     (try
        let entries = Sys.readdir abs_dir in
        Array.iter (fun name ->
-           if not (should_skip name) then begin
+           if not (should_skip ~appledouble name) then begin
              let rel_path = if rel_dir = "" then name
                else rel_dir ^ "/" ^ name in
              let abs_path = Filename.concat abs_dir name in
@@ -94,8 +114,8 @@ let read_file path =
   buf
 
 (** Build the canonical archive bytes for a source directory. *)
-let canonical_archive root_dir =
-  let files = collect_files root_dir in
+let canonical_archive ?appledouble root_dir =
+  let files = collect_files ?appledouble root_dir in
   let parts = List.concat_map (fun rel_path ->
       let abs_path = Filename.concat root_dir rel_path in
       let path_bytes    = Bytes.of_string rel_path in
@@ -127,8 +147,8 @@ let hash_archive (archive : bytes) =
   "sha256:" ^ Digestif.SHA256.to_hex digest
 
 (** Compute the content hash of a source directory. *)
-let hash_directory root_dir =
-  let archive = canonical_archive root_dir in
+let hash_directory ?appledouble root_dir =
+  let archive = canonical_archive ?appledouble root_dir in
   hash_archive archive
 
 (* ------------------------------------------------------------------ *)

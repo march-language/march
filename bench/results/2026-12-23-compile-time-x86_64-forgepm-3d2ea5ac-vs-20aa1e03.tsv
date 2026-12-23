@@ -1,0 +1,115 @@
+compiler	round	corpus	scenario	run	opt	status	total_ms	front_ms	tir_ms	back_ms	cpu_ms	post_opt_ms	driver	step	rc	start_ms	rss_kb	stamps
+3d2ea5ac	1	forgepm	cold	1	0	miss	97949	47072	18543	31355	97359	1472	forge-build	compile	0	172	1682948	parse=1;desugar=1;resolve-imports=580;stdlib-load=714;infer=29969;refine=46816;div-overflow=46908;panic-surface=46909;typecheck=47072;lower=49708;mono=50520;fusion=50971;defun=51561;perceus=55394;drop=57344;escape=57818;opt=64143;alloc-contract=64552;cas-hash=65615;llvm-emit=76094;clang=96970
+3d2ea5ac	1	forgepm	cold	1		ok	57331				57120		forge-build	check	0	196	653228	
+3d2ea5ac	1	forgepm	cold	1	0	ok	98170						forge-build	total	0	0		
+3d2ea5ac	1	forgepm	cold	1	0	miss	102429	62340	12113	27294	102122	1141	forge-test	compile	0	109	1342532	parse=1;desugar=1;resolve-imports=570;stdlib-load=989;infer=48175;refine=62030;div-overflow=62105;panic-surface=62106;typecheck=62340;lower=64808;dce-pre-mono=65146;mono=65381;fusion=65557;defun=65748;perceus=67680;drop=68117;escape=68255;opt=73312;alloc-contract=73794;cas-hash=74453;llvm-emit=79839;clang=101747
+3d2ea5ac	1	forgepm	cold	1	0	tests-fail	102813						forge-test	total	1	0		
+3d2ea5ac	1	forgepm	edit_body	1	0	miss	79518	35112	17819	25695	79302	1848	forge-build	compile	0	138	1531676	parse=1;desugar=1;resolve-imports=511;stdlib-load=640;infer=24265;refine=34973;div-overflow=34979;panic-surface=34980;typecheck=35112;lower=37186;mono=37940;fusion=38308;defun=38784;perceus=42306;drop=44290;escape=44782;opt=51083;alloc-contract=51663;cas-hash=52931;llvm-emit=63327;clang=78626
+3d2ea5ac	1	forgepm	edit_body	1		ok	47375				47239		forge-build	check	0	163	647644	
+3d2ea5ac	1	forgepm	edit_body	1	0	ok	79736						forge-build	total	0	0		
+3d2ea5ac	1	forgepm	edit_body	1	0	miss	97720	56007	15258	25721	97600	1574	forge-test	compile	0	111	1340760	parse=1;desugar=1;resolve-imports=456;stdlib-load=530;infer=44010;refine=55773;div-overflow=55783;panic-surface=55784;typecheck=56007;lower=59057;dce-pre-mono=59528;mono=59787;fusion=60024;defun=60270;perceus=62893;drop=63431;escape=63580;opt=69691;alloc-contract=70347;cas-hash=71265;llvm-emit=78055;clang=96986
+3d2ea5ac	1	forgepm	edit_body	1	0	tests-fail	98122						forge-test	total	1	0		
+3d2ea5ac	1	forgepm	edit_type	1	0	miss	72469	34573	15559	21316	72075	1377	forge-build	compile	0	122	1566856	parse=0;desugar=1;resolve-imports=410;stdlib-load=535;infer=24593;refine=34447;div-overflow=34453;panic-surface=34454;typecheck=34573;lower=36378;mono=37217;fusion=37677;defun=38204;perceus=41550;drop=43073;escape=43375;opt=48755;alloc-contract=49092;cas-hash=50132;llvm-emit=59487;clang=71448
+3d2ea5ac	1	forgepm	edit_type	1		ok	52869				52777		forge-build	check	0	151	646948	
+3d2ea5ac	1	forgepm	edit_type	1	0	ok	72670						forge-build	total	0	0		
+3d2ea5ac	1	forgepm	edit_type	1	0	miss	97357	55117	15614	25883	97127	1675	forge-test	compile	0	152	1341024	parse=0;desugar=1;resolve-imports=469;stdlib-load=559;infer=45220;refine=54888;div-overflow=54897;panic-surface=54898;typecheck=55117;lower=58087;dce-pre-mono=58529;mono=58828;fusion=59087;defun=59387;perceus=62080;drop=62549;escape=62742;opt=69056;alloc-contract=69728;cas-hash=70731;llvm-emit=76839;clang=96614
+3d2ea5ac	1	forgepm	edit_type	1	0	tests-fail	97885						forge-test	total	1	0		
+3d2ea5ac	1	forgepm	noop	1	0	src-hit	267				266		forge-build	compile	0	156	185752	
+3d2ea5ac	1	forgepm	noop	1	0	ok	493						forge-build	total	0	0		
+3d2ea5ac	1	forgepm	noop	1	0	src-hit	223				209		forge-test	compile	0	103	197088	
+3d2ea5ac	1	forgepm	noop	1	0	tests-fail	656						forge-test	total	1	0		
+20aa1e03	1	forgepm	cold	1	default	miss	93893	24328	20836	47833	93552	3168	forge-build	compile	0	135	1627632	parse=1;desugar=1;resolve-imports=405;stdlib-load=497;infer=8731;refine=24137;div-overflow=24146;panic-surface=24147;typecheck=24328;lower=26375;mono=27166;fusion=27561;defun=28140;perceus=32715;drop=34825;escape=35342;opt=41996;alloc-contract=42022;cas-hash=45164;llvm-emit=56081;clang=92997
+20aa1e03	1	forgepm	cold	1		ok	29520				29383		forge-build	check	0	171	667636	
+20aa1e03	1	forgepm	cold	1	default	ok	94076						forge-build	total	0	0		
+20aa1e03	1	forgepm	cold	1	default	miss	89362	26403	15234	47091	89036	2763	forge-test	compile	0	139	1420268	parse=1;desugar=1;resolve-imports=599;stdlib-load=1014;infer=11154;refine=26060;div-overflow=26143;panic-surface=26145;typecheck=26403;lower=28925;dce-pre-mono=29290;mono=29527;fusion=29719;defun=29925;perceus=31897;drop=32450;escape=32719;opt=38874;alloc-contract=38891;cas-hash=41637;llvm-emit=47990;clang=88728
+20aa1e03	1	forgepm	cold	1	default	tests-fail	89657						forge-test	total	1	0		
+20aa1e03	1	forgepm	edit_body	1	default	miss	57497	14467	17246	24994	57396	3307	forge-build	compile	0	150	1580472	parse=0;desugar=1;resolve-imports=381;stdlib-load=466;infer=4780;refine=14322;div-overflow=14329;panic-surface=14329;typecheck=14467;lower=16198;mono=16902;fusion=17195;defun=17569;perceus=20375;drop=21662;escape=21992;opt=28406;alloc-contract=28428;cas-hash=31713;llvm-emit=40739;clang=56707
+20aa1e03	1	forgepm	edit_body	1		ok	18873				18856		forge-build	check	0	170	643212	
+20aa1e03	1	forgepm	edit_body	1	default	ok	57730						forge-build	total	0	0		
+20aa1e03	1	forgepm	edit_body	1	default	miss	62974	19444	15586	27338	62814	2774	forge-test	compile	0	116	1341868	parse=1;desugar=1;resolve-imports=542;stdlib-load=712;infer=8448;refine=19269;div-overflow=19277;panic-surface=19277;typecheck=19444;lower=21752;dce-pre-mono=22080;mono=22299;fusion=22483;defun=22698;perceus=25117;drop=25580;escape=25790;opt=32256;alloc-contract=32282;cas-hash=35030;llvm-emit=41614;clang=62368
+20aa1e03	1	forgepm	edit_body	1	default	tests-fail	63260						forge-test	total	1	0		
+20aa1e03	1	forgepm	edit_type	1	default	miss	60896	17168	20706	22287	60788	3011	forge-build	compile	0	135	1581396	parse=0;desugar=1;resolve-imports=356;stdlib-load=451;infer=5161;refine=16962;div-overflow=16973;panic-surface=16974;typecheck=17168;lower=19380;mono=20390;fusion=20824;defun=21441;perceus=25808;drop=27818;escape=28331;opt=34863;alloc-contract=34885;cas-hash=37874;llvm-emit=48327;clang=60161
+20aa1e03	1	forgepm	edit_type	1		ok	21681				21590		forge-build	check	0	160	642848	
+20aa1e03	1	forgepm	edit_type	1	default	ok	61102						forge-build	total	0	0		
+20aa1e03	1	forgepm	edit_type	1	default	miss	50592	16136	12953	20897	50381	2263	forge-test	compile	0	117	1344120	parse=0;desugar=1;resolve-imports=637;stdlib-load=802;infer=6699;refine=15967;div-overflow=15974;panic-surface=15975;typecheck=16136;lower=18341;dce-pre-mono=18665;mono=18870;fusion=19035;defun=19214;perceus=21148;drop=21523;escape=21692;opt=26826;alloc-contract=26847;cas-hash=29089;llvm-emit=34829;clang=49986
+20aa1e03	1	forgepm	edit_type	1	default	tests-fail	50858						forge-test	total	1	0		
+20aa1e03	1	forgepm	noop	1	default	src-hit	235				233		forge-build	compile	0	156	185700	
+20aa1e03	1	forgepm	noop	1	default	ok	469						forge-build	total	0	0		
+20aa1e03	1	forgepm	noop	1	default	src-hit	252				236		forge-test	compile	0	106	174180	
+20aa1e03	1	forgepm	noop	1	default	tests-fail	562						forge-test	total	1	0		
+3d2ea5ac	2	forgepm	cold	1	0	miss	101424	50512	19131	30896	100946	1609	forge-build	compile	0	153	1683280	parse=1;desugar=1;resolve-imports=414;stdlib-load=505;infer=33070;refine=50187;div-overflow=50292;panic-surface=50294;typecheck=50512;lower=52993;mono=53829;fusion=54284;defun=54910;perceus=58987;drop=61261;escape=61731;opt=68034;alloc-contract=68452;cas-hash=69643;llvm-emit=80492;clang=100539
+3d2ea5ac	2	forgepm	cold	1		ok	58296				58106		forge-build	check	0	181	654080	
+3d2ea5ac	2	forgepm	cold	1	0	ok	101626						forge-build	total	0	0		
+3d2ea5ac	2	forgepm	cold	1	0	miss	112526	65079	15455	31424	112227	1716	forge-test	compile	0	125	1343324	parse=1;desugar=1;resolve-imports=662;stdlib-load=1073;infer=50477;refine=64780;div-overflow=64864;panic-surface=64865;typecheck=65079;lower=68077;dce-pre-mono=68547;mono=68794;fusion=69021;defun=69272;perceus=71828;drop=72225;escape=72403;opt=78818;alloc-contract=79557;cas-hash=80534;llvm-emit=87793;clang=111958
+3d2ea5ac	2	forgepm	cold	1	0	tests-fail	112888						forge-test	total	1	0		
+3d2ea5ac	2	forgepm	edit_body	1	0	miss	86420	39528	20235	25731	86297	1828	forge-build	compile	0	145	1553440	parse=1;desugar=1;resolve-imports=441;stdlib-load=549;infer=26393;refine=39320;div-overflow=39328;panic-surface=39329;typecheck=39528;lower=41933;mono=42877;fusion=43360;defun=44032;perceus=48321;drop=50555;escape=51088;opt=57935;alloc-contract=58501;cas-hash=59763;llvm-emit=70903;clang=85494
+3d2ea5ac	2	forgepm	edit_body	1		ok	53950				53898		forge-build	check	0	170	647268	
+3d2ea5ac	2	forgepm	edit_body	1	0	ok	86645						forge-build	total	0	0		
+3d2ea5ac	2	forgepm	edit_body	1	0	miss	98750	60623	16486	20951	98488	1614	forge-test	compile	0	98	1341368	parse=1;desugar=1;resolve-imports=540;stdlib-load=651;infer=47116;refine=60409;div-overflow=60417;panic-surface=60418;typecheck=60623;lower=63628;dce-pre-mono=64106;mono=64384;fusion=64623;defun=64889;perceus=67632;drop=68165;escape=68399;opt=75495;alloc-contract=76145;cas-hash=77109;llvm-emit=82527;clang=98060
+3d2ea5ac	2	forgepm	edit_body	1	0	tests-fail	99147						forge-test	total	1	0		
+3d2ea5ac	2	forgepm	edit_type	1	0	miss	78419	36027	17352	24139	78177	1435	forge-build	compile	0	144	1563068	parse=1;desugar=1;resolve-imports=382;stdlib-load=471;infer=24575;refine=35864;div-overflow=35871;panic-surface=35871;typecheck=36027;lower=38404;mono=39203;fusion=39594;defun=40121;perceus=43803;drop=45458;escape=45856;opt=51944;alloc-contract=52392;cas-hash=53379;llvm-emit=62074;clang=77518
+3d2ea5ac	2	forgepm	edit_type	1		ok	51776				51712		forge-build	check	0	163	649592	
+3d2ea5ac	2	forgepm	edit_type	1	0	ok	78636						forge-build	total	0	0		
+3d2ea5ac	2	forgepm	edit_type	1	0	miss	101053	60129	15313	24986	100760	1370	forge-test	compile	0	118	1340260	parse=1;desugar=1;resolve-imports=557;stdlib-load=673;infer=48185;refine=59881;div-overflow=59891;panic-surface=59892;typecheck=60129;lower=63317;dce-pre-mono=63758;mono=64007;fusion=64236;defun=64489;perceus=67092;drop=67593;escape=67822;opt=74072;alloc-contract=74623;cas-hash=75442;llvm-emit=81750;clang=100428
+3d2ea5ac	2	forgepm	edit_type	1	0	tests-fail	101458						forge-test	total	1	0		
+3d2ea5ac	2	forgepm	noop	1	0	src-hit	252				251		forge-build	compile	0	148	185580	
+3d2ea5ac	2	forgepm	noop	1	0	ok	469						forge-build	total	0	0		
+3d2ea5ac	2	forgepm	noop	1	0	src-hit	266				251		forge-test	compile	0	118	197252	
+3d2ea5ac	2	forgepm	noop	1	0	tests-fail	773						forge-test	total	1	0		
+20aa1e03	2	forgepm	cold	1	default	miss	92872	25273	19820	46936	92585	2958	forge-build	compile	0	144	1602424	parse=1;desugar=1;resolve-imports=520;stdlib-load=634;infer=9046;refine=25090;div-overflow=25097;panic-surface=25098;typecheck=25273;lower=27630;mono=28612;fusion=29051;defun=29572;perceus=33532;drop=35465;escape=35929;opt=42135;alloc-contract=42158;cas-hash=45093;llvm-emit=56284;clang=92029
+20aa1e03	2	forgepm	cold	1		ok	29775				29670		forge-build	check	0	171	651768	
+20aa1e03	2	forgepm	cold	1	default	ok	93060						forge-build	total	0	0		
+20aa1e03	2	forgepm	cold	1	default	miss	90022	23475	16471	49452	89746	2739	forge-test	compile	0	116	1420104	parse=0;desugar=1;resolve-imports=539;stdlib-load=975;infer=10300;refine=23201;div-overflow=23269;panic-surface=23270;typecheck=23475;lower=26167;dce-pre-mono=26571;mono=26848;fusion=27011;defun=27214;perceus=29430;drop=29924;escape=30172;opt=37207;alloc-contract=37237;cas-hash=39946;llvm-emit=46398;clang=89398
+20aa1e03	2	forgepm	cold	1	default	tests-fail	90361						forge-test	total	1	0		
+20aa1e03	2	forgepm	edit_body	1	default	miss	63911	19042	19535	24493	63796	2920	forge-build	compile	0	153	1580844	parse=1;desugar=1;resolve-imports=439;stdlib-load=567;infer=6289;refine=18857;div-overflow=18865;panic-surface=18866;typecheck=19042;lower=21127;mono=22191;fusion=22622;defun=23210;perceus=27315;drop=29295;escape=29728;opt=35657;alloc-contract=35680;cas-hash=38577;llvm-emit=49370;clang=63070
+20aa1e03	2	forgepm	edit_body	1		ok	23614				23546		forge-build	check	0	186	642868	
+20aa1e03	2	forgepm	edit_body	1	default	ok	64136						forge-build	total	0	0		
+20aa1e03	2	forgepm	edit_body	1	default	miss	58559	18572	16221	23021	58507	2882	forge-test	compile	0	103	1345736	parse=1;desugar=1;resolve-imports=711;stdlib-load=815;infer=7644;refine=18325;div-overflow=18336;panic-surface=18337;typecheck=18572;lower=21624;dce-pre-mono=22111;mono=22362;fusion=22581;defun=22829;perceus=25059;drop=25409;escape=25587;opt=31911;alloc-contract=31938;cas-hash=34793;llvm-emit=42077;clang=57814
+20aa1e03	2	forgepm	edit_body	1	default	tests-fail	58847						forge-test	total	1	0		
+20aa1e03	2	forgepm	edit_type	1	default	miss	63737	17738	21057	24041	63660	3116	forge-build	compile	0	139	1589400	parse=1;desugar=1;resolve-imports=391;stdlib-load=486;infer=5319;refine=17530;div-overflow=17542;panic-surface=17542;typecheck=17738;lower=20120;mono=21260;fusion=21656;defun=22194;perceus=26411;drop=28722;escape=29204;opt=35679;alloc-contract=35695;cas-hash=38795;llvm-emit=48017;clang=62836
+20aa1e03	2	forgepm	edit_type	1		ok	23508				23484		forge-build	check	0	170	642836	
+20aa1e03	2	forgepm	edit_type	1	default	ok	63954						forge-build	total	0	0		
+20aa1e03	2	forgepm	edit_type	1	default	miss	55861	16927	17425	20897	55751	3435	forge-test	compile	0	98	1341164	parse=0;desugar=1;resolve-imports=462;stdlib-load=551;infer=6742;refine=16692;div-overflow=16702;panic-surface=16704;typecheck=16927;lower=19700;dce-pre-mono=20090;mono=20323;fusion=20547;defun=20803;perceus=23431;drop=23934;escape=24173;opt=30917;alloc-contract=30946;cas-hash=34352;llvm-emit=39892;clang=55249
+20aa1e03	2	forgepm	edit_type	1	default	tests-fail	56147						forge-test	total	1	0		
+20aa1e03	2	forgepm	noop	1	default	src-hit	240				239		forge-build	compile	0	142	185760	
+20aa1e03	2	forgepm	noop	1	default	ok	457						forge-build	total	0	0		
+20aa1e03	2	forgepm	noop	1	default	src-hit	209				194		forge-test	compile	0	115	174140	
+20aa1e03	2	forgepm	noop	1	default	tests-fail	489						forge-test	total	1	0		
+3d2ea5ac	3	forgepm	cold	1	0	miss	88923	44704	15318	28033	88647	1454	forge-build	compile	0	123	1679960	parse=1;desugar=1;resolve-imports=393;stdlib-load=507;infer=28611;refine=44430;div-overflow=44501;panic-surface=44502;typecheck=44704;lower=47007;mono=47729;fusion=48127;defun=48613;perceus=51711;drop=53350;escape=53736;opt=58568;alloc-contract=58916;cas-hash=60022;llvm-emit=69452;clang=88055
+3d2ea5ac	3	forgepm	cold	1		ok	52298				52205		forge-build	check	0	157	654788	
+3d2ea5ac	3	forgepm	cold	1	0	ok	89094						forge-build	total	0	0		
+3d2ea5ac	3	forgepm	cold	1	0	miss	106994	62251	15732	28396	106704	1523	forge-test	compile	0	107	1343584	parse=0;desugar=1;resolve-imports=665;stdlib-load=1097;infer=48286;refine=61912;div-overflow=61994;panic-surface=61995;typecheck=62251;lower=65304;dce-pre-mono=65749;mono=65962;fusion=66160;defun=66402;perceus=68683;drop=69243;escape=69473;opt=76460;alloc-contract=77105;cas-hash=77983;llvm-emit=84620;clang=106379
+3d2ea5ac	3	forgepm	cold	1	0	tests-fail	107330						forge-test	total	1	0		
+3d2ea5ac	3	forgepm	edit_body	1	0	miss	80700	36914	18504	24241	80574	1604	forge-build	compile	0	133	1526596	parse=1;desugar=1;resolve-imports=449;stdlib-load=586;infer=25724;refine=36715;div-overflow=36724;panic-surface=36724;typecheck=36914;lower=39373;mono=40497;fusion=41071;defun=41780;perceus=45563;drop=47474;escape=47951;opt=53814;alloc-contract=54280;cas-hash=55418;llvm-emit=65872;clang=79659
+3d2ea5ac	3	forgepm	edit_body	1		ok	57073				56961		forge-build	check	0	159	647972	
+3d2ea5ac	3	forgepm	edit_body	1	0	ok	80918						forge-build	total	0	0		
+3d2ea5ac	3	forgepm	edit_body	1	0	miss	89571	50087	13934	24874	89468	1636	forge-test	compile	0	112	1340060	parse=1;desugar=1;resolve-imports=483;stdlib-load=570;infer=40554;refine=49926;div-overflow=49933;panic-surface=49934;typecheck=50087;lower=52712;dce-pre-mono=53085;mono=53281;fusion=53422;defun=53609;perceus=55810;drop=56322;escape=56566;opt=62385;alloc-contract=63093;cas-hash=64021;llvm-emit=70166;clang=88895
+3d2ea5ac	3	forgepm	edit_body	1	0	tests-fail	89945						forge-test	total	1	0		
+3d2ea5ac	3	forgepm	edit_type	1	0	miss	74803	33313	18104	22608	74619	1461	forge-build	compile	0	161	1562212	parse=1;desugar=1;resolve-imports=516;stdlib-load=633;infer=22695;refine=33171;div-overflow=33177;panic-surface=33178;typecheck=33313;lower=35554;mono=36531;fusion=36978;defun=37588;perceus=41635;drop=43757;escape=44298;opt=49956;alloc-contract=50387;cas-hash=51417;llvm-emit=60635;clang=74025
+3d2ea5ac	3	forgepm	edit_type	1		ok	52581				52457		forge-build	check	0	190	649220	
+3d2ea5ac	3	forgepm	edit_type	1	0	ok	75043						forge-build	total	0	0		
+3d2ea5ac	3	forgepm	edit_type	1	0	miss	102639	57306	16306	28374	102524	1692	forge-test	compile	0	103	1340548	parse=1;desugar=1;resolve-imports=648;stdlib-load=784;infer=45885;refine=57096;div-overflow=57105;panic-surface=57106;typecheck=57306;lower=60387;dce-pre-mono=60870;mono=61152;fusion=61395;defun=61658;perceus=64220;drop=64752;escape=64990;opt=71920;alloc-contract=72583;cas-hash=73612;llvm-emit=80132;clang=101986
+3d2ea5ac	3	forgepm	edit_type	1	0	tests-fail	103017						forge-test	total	1	0		
+3d2ea5ac	3	forgepm	noop	1	0	src-hit	235				233		forge-build	compile	0	123	185688	
+3d2ea5ac	3	forgepm	noop	1	0	ok	425						forge-build	total	0	0		
+3d2ea5ac	3	forgepm	noop	1	0	src-hit	229				214		forge-test	compile	0	107	197328	
+3d2ea5ac	3	forgepm	noop	1	0	tests-fail	714						forge-test	total	1	0		
+20aa1e03	3	forgepm	cold	1	default	miss	82710	22309	15049	44486	82520	1867	forge-build	compile	0	143	1605948	parse=0;desugar=1;resolve-imports=420;stdlib-load=508;infer=7672;refine=22137;div-overflow=22146;panic-surface=22147;typecheck=22309;lower=24485;mono=25275;fusion=25617;defun=26085;perceus=29338;drop=30749;escape=31054;opt=35491;alloc-contract=35504;cas-hash=37358;llvm-emit=46955;clang=81844
+20aa1e03	3	forgepm	cold	1		ok	26256				26167		forge-build	check	0	186	651276	
+20aa1e03	3	forgepm	cold	1	default	ok	82894						forge-build	total	0	0		
+20aa1e03	3	forgepm	cold	1	default	miss	77090	22119	12412	42001	76833	2030	forge-test	compile	0	93	1402812	parse=0;desugar=1;resolve-imports=470;stdlib-load=813;infer=9381;refine=21886;div-overflow=21958;panic-surface=21959;typecheck=22119;lower=24411;dce-pre-mono=24693;mono=24900;fusion=25054;defun=25234;perceus=26924;drop=27226;escape=27376;opt=32501;alloc-contract=32531;cas-hash=34531;llvm-emit=39491;clang=76532
+20aa1e03	3	forgepm	cold	1	default	tests-fail	77348						forge-test	total	1	0		
+20aa1e03	3	forgepm	edit_body	1	default	miss	63875	19252	21106	22703	63781	3179	forge-build	compile	0	145	1581288	parse=1;desugar=1;resolve-imports=491;stdlib-load=617;infer=6597;refine=19047;div-overflow=19056;panic-surface=19057;typecheck=19252;lower=21600;mono=22552;fusion=22952;defun=23532;perceus=27930;drop=30145;escape=30708;opt=37179;alloc-contract=37200;cas-hash=40358;llvm-emit=50377;clang=63061
+20aa1e03	3	forgepm	edit_body	1		ok	23107				23084		forge-build	check	0	174	643328	
+20aa1e03	3	forgepm	edit_body	1	default	ok	64094						forge-build	total	0	0		
+20aa1e03	3	forgepm	edit_body	1	default	miss	61826	19965	16555	24654	61779	2543	forge-test	compile	0	108	1346124	parse=1;desugar=1;resolve-imports=721;stdlib-load=871;infer=8134;refine=19702;div-overflow=19713;panic-surface=19714;typecheck=19965;lower=23164;dce-pre-mono=23706;mono=23979;fusion=24208;defun=24442;perceus=27055;drop=27589;escape=27826;opt=33977;alloc-contract=33997;cas-hash=36520;llvm-emit=43008;clang=61174
+20aa1e03	3	forgepm	edit_body	1	default	tests-fail	62080						forge-test	total	1	0		
+20aa1e03	3	forgepm	edit_type	1	default	miss	54190	16842	14645	21869	54106	2023	forge-build	compile	0	132	1571528	parse=1;desugar=1;resolve-imports=388;stdlib-load=484;infer=5223;refine=16714;div-overflow=16720;panic-surface=16720;typecheck=16842;lower=18470;mono=19233;fusion=19534;defun=20005;perceus=22855;drop=24167;escape=24567;opt=29464;alloc-contract=29478;cas-hash=31487;llvm-emit=39474;clang=53356
+20aa1e03	3	forgepm	edit_type	1		ok	21982				21973		forge-build	check	0	163	643044	
+20aa1e03	3	forgepm	edit_type	1	default	ok	54398						forge-build	total	0	0		
+20aa1e03	3	forgepm	edit_type	1	default	miss	64460	19950	17121	26703	64328	2892	forge-test	compile	0	88	1345552	parse=1;desugar=1;resolve-imports=566;stdlib-load=734;infer=8343;refine=19703;div-overflow=19714;panic-surface=19715;typecheck=19950;lower=22844;dce-pre-mono=23233;mono=23472;fusion=23663;defun=23912;perceus=26710;drop=27247;escape=27500;opt=34179;alloc-contract=34207;cas-hash=37071;llvm-emit=43499;clang=63774
+20aa1e03	3	forgepm	edit_type	1	default	tests-fail	64750						forge-test	total	1	0		
+20aa1e03	3	forgepm	noop	1	default	src-hit	223				223		forge-build	compile	0	150	185552	
+20aa1e03	3	forgepm	noop	1	default	ok	448						forge-build	total	0	0		
+20aa1e03	3	forgepm	noop	1	default	src-hit	231				216		forge-test	compile	0	118	174024	
+20aa1e03	3	forgepm	noop	1	default	tests-fail	537						forge-test	total	1	0		

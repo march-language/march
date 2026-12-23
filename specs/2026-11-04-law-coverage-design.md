@@ -104,6 +104,15 @@ admitted coverage only.
   (like `--reflect-report`: user spans only, unless the file is a stdlib file).
   `--law-coverage-json` gives one record per function: `{module, fn, public, file, line, covered_by:
   [..], unproved_by: [..]}` (plus a `strength` field, §5, when that ran).
+- `--law-coverage-stdlib` selects the loaded library and counts only its own admitted laws.
+  It omits ghost helpers and includes functions outside reflection as `not-reflected`.
+  Each such JSON row includes a `blocker` object with the first reflection `rule`,
+  `reason`, `file`, `line`, `column`, `end_line` and `end_column`. These coordinates
+  locate the blocker, which can differ from the function declaration. A null
+  `blocker` means the function has no reflection verdict. Other statuses omit the field.
+  The text summary retains the pure-function count. Use the JSON rows for the
+  [public API denominator](plans/stdlib-law-coverage-80.md). This scope takes precedence
+  over `--law-coverage-all`.
 - `forge audit --laws` runs it over the package's own sources (not its dependencies) and prints the
   same blocks. The user settled that it lives in `forge audit`. `--laws` runs **only** the law
   report: no capability audit, no `forge.caps.lock` needed, and it always exits 0 unless the check

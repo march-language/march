@@ -787,4 +787,76 @@ mod BigInt do
     fn show(n) do to_string(n) end
   end
 
+  -- The empty magnitude represents zero regardless of its stored sign.
+  @[lemma]
+  @[symbolic]
+  fn is_zero_by_magnitude(n : BigInt)
+    : {Unit | match n do
+                BigInt(_, Nil) -> is_zero(n) == true
+                BigInt(sign, _) -> is_zero(n) == false
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn is_negative_by_magnitude(n : BigInt)
+    : {Unit | match n do
+                BigInt(_, Nil) -> is_negative(n) == false
+                BigInt(sign, _) -> is_negative(n) == not sign
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn is_positive_by_magnitude(n : BigInt)
+    : {Unit | match n do
+                BigInt(_, Nil) -> is_positive(n) == false
+                BigInt(sign, _) -> is_positive(n) == sign
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn abs_preserves_magnitude(n : BigInt)
+    : {Unit | match n do BigInt(_, digits) -> same_value(abs(n), BigInt(true, digits)) end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn negate_sign_and_magnitude(n : BigInt)
+    : {Unit | match n do
+                BigInt(_, Nil) -> same_value(negate(n), BigInt(true, Nil))
+                BigInt(sign, digits) -> same_value(negate(n), BigInt(!sign, digits))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn compare_across_signs(a : BigInt, b : BigInt)
+    : {Unit | if is_zero(a) do
+                compare(a, b) == (if is_zero(b) do 0 else if is_negative(b) do 1 else 0 - 1 end end)
+              else if is_zero(b) || is_negative(a) != is_negative(b) do
+                compare(a, b) == (if is_negative(a) do 0 - 1 else 1 end)
+              else true end end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn eq_comparison(a : BigInt, b : BigInt, ordering : Int)
+    : {Unit | on_result(eq(a, b), bigint_cmp_core(a, b), ordering, ordering == 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn lt_comparison(a : BigInt, b : BigInt, ordering : Int)
+    : {Unit | on_result(lt(a, b), bigint_cmp_core(a, b), ordering, ordering < 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn gt_comparison(a : BigInt, b : BigInt, ordering : Int)
+    : {Unit | on_result(gt(a, b), bigint_cmp_core(a, b), ordering, ordering > 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn lte_comparison(a : BigInt, b : BigInt, ordering : Int)
+    : {Unit | on_result(lte(a, b), bigint_cmp_core(a, b), ordering, ordering <= 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn gte_comparison(a : BigInt, b : BigInt, ordering : Int)
+    : {Unit | on_result(gte(a, b), bigint_cmp_core(a, b), ordering, ordering >= 0)} do () end
+
 end

@@ -68,6 +68,7 @@ type rctx = {
   uses : (string * A.use_selector * string) list;
   locals : string list;
   binds : (string * A.span) list;
+  actor_facts : (A.span, A.expr list) Hashtbl.t option;
 }
 
 (** The empty context — module path [""], nothing aliased, used or shadowed. *)

@@ -636,7 +636,7 @@ decl_list_r:
 (* ---- Declarations ---- *)
 
 (* An attribute is its name (or `name:value` for a one-identifier payload)
-   plus, for `@[decreases(e, ...)]` only, its expression payload.  The
+   plus an expression payload for proof attributes that take one.  The
    bracketed payload is parsed as an expression list (termination design
    §2.1): a single bare identifier keeps today's `name:value` string, so
    `@[no_alloc(warn)]` and friends are unchanged; `decreases` always keeps
@@ -652,6 +652,10 @@ fn_attr:
   | AT; name = LOWER_IDENT; LPAREN; value = LOWER_IDENT; RPAREN { (name ^ ":" ^ value, []) }
   | AT; LBRACKET; name = LOWER_IDENT; LPAREN; args = separated_nonempty_list(COMMA, expr); RPAREN; RBRACKET
       { if name = "decreases" then (name, args)
+        else if name = "local_delivery" then
+          (match args with
+           | [_] -> (name, args)
+           | _ -> error_raise "`@[local_delivery(...)]` takes one expected result expression." None $startpos(args))
         else if name = "deprecated" then
           (* The message is the one string literal; it stays an expression
              payload, like `decreases`, so the formatter prints it back. *)
@@ -669,8 +673,7 @@ fn_attr:
           | _ ->
             error_raise
               (Printf.sprintf
-                 "`@[%s(...)]` takes a single name as its argument. Only \
-                  `@[decreases(...)]` takes expressions." name)
+                 "`@[%s(...)]` takes a single name as its argument." name)
               None $startpos(args) }
   (* `transient` is a KEYWORD (a supervisor restart type), so it never reaches
      the LOWER_IDENT rules above.  @[no_alloc(transient)] is the one attribute
@@ -2325,6 +2328,11 @@ lambda_stmts:
 proof_stmt:
   | ASSERT; e = expr; BY; h = proof_hint
     { EProof (PAssertBy (e, h), mk_span ($loc)) }
+  | ASSERT; e = expr; BY; name = LOWER_IDENT; EQUALS; value = expr
+    { if name <> "witness" then
+        error_raise "I was expecting `by witness = expression` here."
+          None $startpos(name);
+      EProof (PExistsBy (e, value), mk_span ($loc)) }
   | REVEAL; f = expr_field
     { EProof (PReveal f, mk_span ($loc)) }
   | WITH; fuel = LOWER_IDENT; LPAREN; f = expr_field; COMMA; n = INT; RPAREN; DO; body = block_body; END

@@ -684,4 +684,46 @@ mod Seq do
     )
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn fold_consumer(xs : Seq(b -> (b -> a -> b) -> b), seed : b, f : b -> a -> b, reply : b)
+    : {Unit | on_result(fold(xs, seed, f),
+                match xs do Seq(produce) -> produce(seed, f) end, reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn count_consumer(xs : Seq(Int -> (Int -> a -> Int) -> Int), reply : Int)
+    : {Unit | on_result(count(xs),
+                match xs do Seq(produce) -> produce(0, fn (total, x) -> total + 1) end, reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn to_list_consumer(xs : Seq(List(a) -> (List(a) -> a -> List(a)) -> List(a)), reply : List(a))
+    : {Unit | on_result(to_list(xs),
+                match xs do Seq(produce) -> produce(Nil, fn (acc, x) -> Cons(x, acc)) end, reply,
+                rev(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn find_short_circuit(xs : Seq(Step(Option(a)) -> (Step(Option(a)) -> a -> Step(Option(a))) -> Step(Option(a))), pred : a -> Bool, reply : Option(a))
+    : {Unit | on_result(find(xs, pred),
+                fold_while(xs, None, fn (acc, x) -> if pred(x) do Halt(Some(x)) else Continue(None) end), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn any_short_circuit(xs : Seq(Step(Bool) -> (Step(Bool) -> a -> Step(Bool)) -> Step(Bool)), pred : a -> Bool, reply : Bool)
+    : {Unit | on_result(any(xs, pred),
+                fold_while(xs, false, fn (acc, x) -> if pred(x) do Halt(true) else Continue(false) end), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn all_short_circuit(xs : Seq(Step(Bool) -> (Step(Bool) -> a -> Step(Bool)) -> Step(Bool)), pred : a -> Bool, reply : Bool)
+    : {Unit | on_result(all(xs, pred),
+                fold_while(xs, true, fn (acc, x) -> if pred(x) do Continue(true) else Halt(false) end), reply,
+                reply)} do () end
 end

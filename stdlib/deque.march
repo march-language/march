@@ -197,14 +197,17 @@ mod Deque do
       (None, 0)
   """
   fn pop_front(d : Deque(a)) : (Option(a), Deque(a)) do
+    -- Both pops determine emptiness from the lists, as to_list does.
     match d do
-    Deque(0, _, _) -> (None, empty())
-    Deque(n, Cons(x, rest), b) -> (Some(x), Deque(n - 1, rest, b))
-    Deque(n, Nil, b) ->
-      match List.reverse(b) do
-      Nil -> (None, empty())
-      Cons(x, rest) -> (Some(x), Deque(n - 1, rest, Nil))
-      end
+    Deque(n, Cons(x, rest), other) -> (Some(x), Deque(n - 1, rest, other))
+    Deque(n, Nil, other) -> pop_reversed_front(n, List.reverse(other))
+    end
+  end
+
+  pfn pop_reversed_front(n : Int, xs : List(a)) : (Option(a), Deque(a)) do
+    match xs do
+    Nil -> (None, Deque.empty())
+    Cons(x, rest) -> (Some(x), Deque(n - 1, rest, Nil))
     end
   end
 
@@ -222,13 +225,15 @@ mod Deque do
   """
   fn pop_back(d : Deque(a)) : (Deque(a), Option(a)) do
     match d do
-    Deque(0, _, _) -> (empty(), None)
-    Deque(n, f, Cons(x, rest)) -> (Deque(n - 1, f, rest), Some(x))
-    Deque(n, f, Nil) ->
-      match List.reverse(f) do
-      Nil -> (empty(), None)
-      Cons(x, rest) -> (Deque(n - 1, Nil, rest), Some(x))
-      end
+    Deque(n, other, Cons(x, rest)) -> (Deque(n - 1, other, rest), Some(x))
+    Deque(n, other, Nil) -> pop_reversed_back(n, List.reverse(other))
+    end
+  end
+
+  pfn pop_reversed_back(n : Int, xs : List(a)) : (Deque(a), Option(a)) do
+    match xs do
+    Nil -> (Deque.empty(), None)
+    Cons(x, rest) -> (Deque(n - 1, Nil, rest), Some(x))
     end
   end
 
@@ -259,7 +264,15 @@ mod Deque do
       0
   """
   fn from_list(xs : List(a)) : Deque(a) do
-    List.fold_left(xs, empty(), fn (acc, x) -> push_back(acc, x))
+    push_all(xs, Deque.empty())
+  end
+
+  -- The shared left fold used by construction and concatenation.
+  pfn push_all(xs : List(a), d : Deque(a)) : Deque(a) do
+    match xs do
+    Nil           -> d
+    Cons(x, rest) -> push_all(rest, push_back(d, x))
+    end
   end
 
   doc """
@@ -355,7 +368,7 @@ mod Deque do
       [1]
   """
   fn concat(d1 : Deque(a), d2 : Deque(a)) : Deque(a) do
-    List.fold_left(to_list(d2), d1, fn (acc, x) -> push_back(acc, x))
+    push_all(to_list(d2), d1)
   end
 
   doc """
@@ -402,4 +415,292 @@ mod Deque do
   @[lemma]
   fn is_empty_size(d : Deque(a)) : {Unit | is_empty(d) == (size(d) == 0)} do () end
 
+  doc "Peeking at the front of a singleton deque returns its only element."
+  @[lemma]
+  fn peek_front_singleton(x : a) : {Unit | peek_front(Deque.singleton(x)) == Some(x)} do () end
+
+  doc "A singleton deque has one element."
+  @[lemma]
+  fn size_singleton(x : a) : {Unit | size(Deque.singleton(x)) == 1} do () end
+
+  doc "The empty deque contains no elements."
+  @[lemma]
+  fn to_list_empty() : {Unit | to_list(Deque.empty()) == Nil} do
+    assert List.reverse(Nil) == Nil
+    assert List.append(Nil, Nil) == Nil
+  end
+
+  doc "A singleton deque contains exactly its one element."
+  @[lemma]
+  fn to_list_singleton(x : a) : {Unit | to_list(Deque.singleton(x)) == Cons(x, Nil)} do
+    List.append_nil(Cons(x, Nil))
+    assert List.reverse(Nil) == Nil
+  end
+
+  doc "Peeking at the back of a singleton deque returns its only element."
+  @[lemma]
+  fn peek_back_singleton(x : a) : {Unit | peek_back(Deque.singleton(x)) == Some(x)} do
+    List.reverse_snoc(Nil, x)
+    assert List.append(Nil, Cons(x, Nil)) == Cons(x, Nil)
+    assert List.reverse(Nil) == Nil
+    assert List.reverse(Cons(x, Nil)) == Cons(x, Nil)
+  end
+
+  doc "Pushing at the front prepends the value to the contents."
+  @[lemma]
+  fn to_list_push_front(d : Deque(a), x : a)
+    : {Unit | to_list(push_front(d, x)) == Cons(x, to_list(d))} do
+    match d do
+    Deque(_, front, back) ->
+      assert List.append(Cons(x, front), List.reverse(back)) == Cons(x, List.append(front, List.reverse(back)))
+    end
+  end
+
+  @[lemma]
+  pfn push_back_lists(n : Int, front : List(a), back : List(a), x : a)
+    : {Unit | to_list(push_back(Deque(n, front, back), x)) ==
+        List.append(to_list(Deque(n, front, back)), Cons(x, Nil))} do
+    List.reverse_cons(x, back)
+    List.append_assoc(front, List.reverse(back), Cons(x, Nil))
+  end
+
+  doc "Pushing at the back appends the value after all existing elements."
+  @[lemma]
+  fn to_list_push_back(d : Deque(a), x : a)
+    : {Unit | to_list(push_back(d, x)) == List.append(to_list(d), Cons(x, Nil))} do
+    match d do
+    Deque(n, front, back) -> push_back_lists(n, front, back, x)
+    end
+  end
+
+  @[lemma]
+  pfn push_all_contents(xs : List(a), d : Deque(a))
+    : {Unit | to_list(push_all(xs, d)) == List.append(to_list(d), xs)} do
+    match xs do
+    Nil -> List.append_nil(to_list(d))
+    Cons(x, rest) ->
+      push_all_contents(rest, push_back(d, x))
+      to_list_push_back(d, x)
+      List.append_assoc(to_list(d), Cons(x, Nil), rest)
+      assert List.append(Cons(x, Nil), rest) == xs
+    end
+  end
+
+  @[lemma]
+  pfn push_all_size(xs : List(a), d : Deque(a))
+    : {Unit | size(push_all(xs, d)) == size(d) + len(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(x, rest) ->
+      push_all_size(rest, push_back(d, x))
+      size_push_back(d, x)
+    end
+  end
+
+  doc "Building a deque from a list preserves every element in order."
+  @[lemma]
+  fn to_list_from_list(xs : List(a)) : {Unit | to_list(from_list(xs)) == xs} do
+    push_all_contents(xs, Deque.empty())
+    to_list_empty()
+    assert List.append(Nil, xs) == xs
+  end
+
+  doc "A deque built from a list has the length of that list."
+  @[lemma]
+  fn size_from_list(xs : List(a)) : {Unit | size(from_list(xs)) == len(xs)} do
+    push_all_size(xs, Deque.empty())
+  end
+
+  doc "Concatenation keeps every element of the left deque followed by every element of the right."
+  @[lemma]
+  fn to_list_concat(left : Deque(a), right : Deque(a))
+    : {Unit | to_list(concat(left, right)) == List.append(to_list(left), to_list(right))} do
+    push_all_contents(to_list(right), left)
+  end
+
+  doc "Concatenation adds the number of elements read from the right deque to the stored size."
+  @[lemma]
+  fn size_concat(left : Deque(a), right : Deque(a))
+    : {Unit | size(concat(left, right)) == size(left) + len(to_list(right))} do
+    push_all_size(to_list(right), left)
+  end
+
+  doc """
+  Reconstruct the contents before a front pop. An empty pop must leave an empty
+  deque, and a successful pop must reduce the stored size by one. Return
+  `None` if either check fails.
+  """
+  ghost fn pop_front_contents(before : Int, popped : (Option(a), Deque(a))) : Option(List(a)) do
+    let (item, rest) = popped
+    match item do
+    None ->
+      match rest do
+      Deque(0, Nil, Nil) -> Some(Nil)
+      _ -> None
+      end
+    Some(x) -> if size(rest) == before - 1 do Some(Cons(x, to_list(rest))) else None end
+    end
+  end
+
+  @[lemma]
+  pfn pop_front_direct(n : Int, x : a, rest : List(a), other : List(a))
+    : {Unit | pop_front_contents(n, pop_front(Deque(n, Cons(x, rest), other))) == Some(to_list(Deque(n, Cons(x, rest), other)))} do
+    ()
+  end
+
+  @[lemma]
+  pfn pop_front_reversed(n : Int, xs : List(a))
+    : {Unit | pop_front_contents(n, pop_reversed_front(n, xs)) == Some(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(x, rest) ->
+      List.append_nil(rest)
+      assert List.reverse(Nil) == Nil
+      assert to_list(Deque(n - 1, rest, Nil)) == rest
+    end
+  end
+
+  doc "Popping the front removes exactly that element and decrements the size, or returns None and an empty deque."
+  @[lemma]
+  fn to_list_pop_front(d : Deque(a))
+    : {Unit | pop_front_contents(size(d), pop_front(d)) == Some(to_list(d))} do
+    match d do
+    Deque(n, xs, other) ->
+      match xs do
+      Cons(x, rest) -> pop_front_direct(n, x, rest, other)
+      Nil ->
+        assert to_list(Deque(n, Nil, other)) == List.reverse(other)
+        pop_front_reversed(n, List.reverse(other))
+      end
+    end
+  end
+
+  doc """
+  Reconstruct the contents before a back pop. An empty pop must leave an empty
+  deque, and a successful pop must reduce the stored size by one. Return
+  `None` if either check fails.
+  """
+  ghost fn pop_back_contents(before : Int, popped : (Deque(a), Option(a))) : Option(List(a)) do
+    let (rest, item) = popped
+    match item do
+    None ->
+      match rest do
+      Deque(0, Nil, Nil) -> Some(Nil)
+      _ -> None
+      end
+    Some(x) -> if size(rest) == before - 1 do Some(List.append(to_list(rest), Cons(x, Nil))) else None end
+    end
+  end
+
+  @[lemma]
+  pfn pop_back_direct(n : Int, x : a, rest : List(a), other : List(a))
+    : {Unit | pop_back_contents(n, pop_back(Deque(n, other, Cons(x, rest)))) == Some(to_list(Deque(n, other, Cons(x, rest))))} do
+    List.reverse_cons(x, rest)
+    List.append_assoc(other, List.reverse(rest), Cons(x, Nil))
+  end
+
+  @[lemma]
+  pfn pop_back_reversed(n : Int, xs : List(a))
+    : {Unit | pop_back_contents(n, pop_reversed_back(n, xs)) == Some(List.reverse(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(x, rest) ->
+      List.reverse_cons(x, rest)
+      assert to_list(Deque(n - 1, Nil, rest)) == List.reverse(rest)
+    end
+  end
+
+  doc "Popping the back removes exactly that element and decrements the size, or returns None and an empty deque."
+  @[lemma]
+  fn to_list_pop_back(d : Deque(a))
+    : {Unit | pop_back_contents(size(d), pop_back(d)) == Some(to_list(d))} do
+    match d do
+    Deque(n, other, xs) ->
+      match xs do
+      Cons(x, rest) -> pop_back_direct(n, x, rest, other)
+      Nil ->
+        List.append_nil(other)
+        List.reverse_reverse(other)
+        assert List.reverse(Nil) == Nil
+        assert to_list(Deque(n, other, Nil)) == other
+        pop_back_reversed(n, List.reverse(other))
+      end
+    end
+  end
+
+  doc "Both groupings of three concatenated deques have the same contents."
+  @[lemma]
+  fn to_list_concat_assoc(left : Deque(a), middle : Deque(a), right : Deque(a))
+    : {Unit | to_list(concat(left, concat(middle, right))) ==
+              to_list(concat(concat(left, middle), right))} do
+    to_list_concat(middle, right)
+    to_list_concat(left, middle)
+    to_list_concat(left, concat(middle, right))
+    to_list_concat(concat(left, middle), right)
+    List.append_assoc(to_list(left), to_list(middle), to_list(right))
+  end
+  -- Both halves can have arbitrary length, independently of the cached count.
+
+  @[lemma]
+  @[symbolic]
+  fn peek_front_order(d : Deque(Int))
+    : {Unit | match d do
+                Deque(n, front, back) -> peek_front(d) ==
+                  (if n == 0 do None else List.head_opt(
+                     if List.is_empty(front) do List.reverse(back) else front end) end)
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn peek_back_order(d : Deque(Int))
+    : {Unit | match d do
+                Deque(n, front, back) -> peek_back(d) ==
+                  (if n == 0 do None else List.head_opt(
+                     if List.is_empty(back) do List.reverse(front) else back end) end)
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn map_both_halves(d : Deque(Int), f : Int -> Int)
+    : {Unit | match d do
+                Deque(n, front, back) -> map(d, f) ==
+                  Deque(n, List.map(front, f), List.map(back, f))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn filter_both_halves(d : Deque(Int), p : Int -> Bool)
+    : {Unit | match d do
+                Deque(_, front, back) -> filter(d, p) ==
+                  Deque(List.length(List.filter(front, p)) + List.length(List.filter(back, p)),
+                        List.filter(front, p), List.filter(back, p))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn fold_in_queue_order(d : Deque(Int), seed : Int, f : Int -> Int -> Int)
+    : {Unit | match d do
+                Deque(_, front, back) -> fold_left(d, seed, f) ==
+                  List.fold_left(List.append(front, List.reverse(back)), seed, f)
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn any_half(d : Deque(Int), p : Int -> Bool)
+    : {Unit | match d do
+                Deque(_, front, back) -> any(d, p) == (List.any(front, p) || List.any(back, p))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn all_halves(d : Deque(Int), p : Int -> Bool)
+    : {Unit | match d do
+                Deque(_, front, back) -> all(d, p) == (List.all(front, p) && List.all(back, p))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn fold_from_back(d : Deque(Int), seed : Int, f : Int -> Int -> Int)
+    : {Unit | fold_right(d, seed, f) ==
+                List.fold_left(List.reverse(to_list(d)), seed, fn (a, x) -> f(x, a))} do () end
 end

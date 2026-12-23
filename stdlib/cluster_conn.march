@@ -286,4 +286,41 @@ mod ClusterConn do
     end
   end
 
+  -- Stop before opening a second channel or registering a partial peer.
+
+  @[lemma]
+  @[symbolic]
+  fn connect_split_failure(registry : PeerRegistry.Registry, host : String, port : Int, identity : NodeIdentity.Identity, secret : String, reason : String)
+    : {Unit | on_result(connect_split(registry, host, port, identity, secret),
+                connect_split_auth(registry, host, port, identity, Secret(secret), 0), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn connect_split_within_failure(registry : PeerRegistry.Registry, host : String, port : Int, identity : NodeIdentity.Identity, secret : String, timeout : Int, reason : String)
+    : {Unit | on_result(connect_split_within(registry, host, port, identity, secret, timeout),
+                connect_split_auth(registry, host, port, identity, Secret(secret), timeout), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn connect_split_auth_failure(registry : PeerRegistry.Registry, host : String, port : Int, identity : NodeIdentity.Identity, auth : ClusterAuth.Auth needs c, timeout : Int, reason : String)
+    : {Unit | on_result(connect_split_auth(registry, host, port, identity, auth, timeout),
+                dial(host, port, identity, auth, "control", timeout), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_split_failure(registry : PeerRegistry.Registry, fd : Int, identity : NodeIdentity.Identity, secret : String, reason : String)
+    : {Unit | on_result(accept_split(registry, fd, identity, secret),
+                accept_split_auth(registry, fd, identity, Secret(secret), 0), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_split_within_failure(registry : PeerRegistry.Registry, fd : Int, identity : NodeIdentity.Identity, secret : String, timeout : Int, reason : String)
+    : {Unit | on_result(accept_split_within(registry, fd, identity, secret, timeout),
+                accept_split_auth(registry, fd, identity, Secret(secret), timeout), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_split_auth_failure(registry : PeerRegistry.Registry, fd : Int, identity : NodeIdentity.Identity, auth : ClusterAuth.Auth needs c, timeout : Int, reason : String)
+    : {Unit | on_result(accept_split_auth(registry, fd, identity, auth, timeout),
+                take(fd, identity, auth, timeout), Err(reason), Err(reason))} do () end
 end

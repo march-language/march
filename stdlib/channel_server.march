@@ -353,4 +353,14 @@ mod ChannelServer do
     end
   end
 
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn handle_broadcast_delivery(cfg : ChannelConfig(ChannelSocket, a, b, c, d), event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(handle_broadcast(cfg, event, payload),
+                send(pid_of_int(match cfg do ChannelConfig(ChannelSocket(_, _, transport, _, _), _, _, _, _, _) -> transport end), ChannelPush(event, payload)),
+                sent, ())} do () end
 end

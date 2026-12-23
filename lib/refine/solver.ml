@@ -607,6 +607,11 @@ let parse_core (s : string) : string list =
    limits were measured (scripts/z3-rlimit-measure.sh).  Off by default: it
    costs a round trip per query. *)
 let last_rlimit_count : int ref = ref 0
+let proof_diagnostics = ref false
+let capture_query_details = ref false
+let last_resource_count : int option ref = ref None
+let last_unknown_reason : string option ref = ref None
+let diagnostics_channel_lost = ref false
 
 let parse_rlimit_info (s : string) : int option =
   (* `(:rlimit 12345)` *)
@@ -641,13 +646,19 @@ let uses_fp_ops (preamble : string) : bool =
   let rec at i = i + n <= h && (String.sub preamble i n = needle || at (i + 1)) in
   at 0
 
+let query_limit ~preamble ~assume =
+  if assume = [] || uses_fp_ops preamble then !default_rlimit else !stage2_rlimit
+
 let check ?(preamble = "") ?(assume : string list = []) ?rlimit (t : t) (vc : Smt.vc) : result =
   let rlimit =
     match rlimit with
     | Some n -> n
-    | None -> if assume = [] || uses_fp_ops preamble then !default_rlimit else !stage2_rlimit
+    | None -> query_limit ~preamble ~assume
   in
   last_core := [];
+  last_resource_count := None;
+  last_unknown_reason := None;
+  diagnostics_channel_lost := false;
   let b = Buffer.create 1024 in
   Buffer.add_string b "(reset)\n";
   Buffer.add_string b init_options;
@@ -692,8 +703,10 @@ let check ?(preamble = "") ?(assume : string list = []) ?rlimit (t : t) (vc : Sm
   if saw_error then
     record_malformed ~query:(preamble ^ "\n" ^ Smt.assertion_block vc) (List.rev !errors);
   let rlimit_log = env_file "MARCH_REFINE_RLIMIT_LOG" in
-  if rlimit_log <> None && not saw_error then
-    last_rlimit_count := Option.value ~default:0 (parse_rlimit_info (ask "(get-info :rlimit)\n"));
+  if rlimit_log <> None && not saw_error then begin
+    last_resource_count := parse_rlimit_info (ask "(get-info :rlimit)\n");
+    last_rlimit_count := Option.value ~default:0 !last_resource_count
+  end;
   let result =
     if saw_error then
       (* Malformed VC: the verdict is untrustworthy (see [read_verdict]).  We
@@ -724,6 +737,31 @@ let check ?(preamble = "") ?(assume : string list = []) ?rlimit (t : t) (vc : Sm
          Raising here is correct: Refine reaps and respawns it. *)
       | other -> failwith ("refine: unexpected z3 verdict: " ^ other)
   in
+  (* Optional metadata is collected after the verdict and any required
+     model/core. A failed diagnostic read must not replace that verdict. *)
+  if !capture_query_details && not saw_error then begin
+    let info name =
+      deadline := Unix.gettimeofday () +. (float_of_int (backstop_ms ()) /. 1000.);
+      output_string t.oc ("(get-info " ^ name ^ ")\n");
+      flush t.oc;
+      let first = String.trim (input_line t.ic) in
+      let rec finish depth in_string lines =
+        if depth <= 0 then String.concat " " (List.rev lines)
+        else
+          let line = input_line t.ic in
+          let depth, in_string = scan_sexp ~depth ~in_string line in
+          finish depth in_string (line :: lines)
+      in
+      let depth, in_string = scan_sexp ~depth:0 ~in_string:false first in
+      let answer = finish depth in_string [first] in
+      if String.starts_with ~prefix:("(" ^ name ^ " ") answer then Some answer else None
+    in
+    try
+      if rlimit_log = None then
+        last_resource_count := Option.bind (info ":rlimit") parse_rlimit_info;
+      if result = Unknown then last_unknown_reason := info ":reason-unknown"
+    with Hung | End_of_file | Sys_error _ | Unix.Unix_error _ -> diagnostics_channel_lost := true
+  end;
   Option.iter
     (fun p ->
       append_file p

@@ -838,4 +838,11 @@ mod Array do
     go(xs, empty())
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn to_list_in_fold_order(v : PVec(a), collected : List(a))
+    : {Unit | on_result(to_list(v),
+                fold_left(v, Nil, fn (acc, x) -> Cons(x, acc)),
+                collected, List.reverse(collected))} do () end
 end

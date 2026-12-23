@@ -82,8 +82,10 @@ let return_refine_ext (fd : A.fn_def) : (string * A.expr * string option) option
    its VC already gives a meaning to (`Cons(h2, t)` inside the arm that bound
    `t` from the scrutinee) must not be checked as if its `t` were the outer
    one — see [check_tails] there. *)
-let rec tails_bound (path : (A.expr * bool) list) (bound : string list) (e : A.expr) :
+let rec tails_bound ?(checked_fact = fun (_ : A.expr) -> false)
+    (path : (A.expr * bool) list) (bound : string list) (e : A.expr) :
     ((A.expr * bool) list * A.expr * string list) list =
+  let tails_bound = tails_bound ~checked_fact in
   match e with
   | A.EBlock (es, _) ->
     (match List.rev es with
@@ -99,6 +101,7 @@ let rec tails_bound (path : (A.expr * bool) list) (bound : string list) (e : A.e
                let ns = pat_binders b.A.bind_pat in
                (path_shadow p ns, ns @ bd)
              | A.ELetFn (n, _, _, _, _) -> (p, n.A.txt :: bd)
+             | A.EAssert (claim, _) when checked_fact e -> ((claim, false) :: p, bd)
              | _ -> (p, bd))
            (path, bound) es
        in
@@ -226,7 +229,7 @@ let inner_name (n : string) : string = n ^ "$in"
    flag is false when a form this does not know still mentions a renamed name:
    that occurrence was NOT renamed and must not be read ([rename_path] drops
    such a fact; a tail with one gets no scalar demand hook). *)
-let rename_free_checked (env : (string * string) list) (e : A.expr) : A.expr * bool =
+let rename_free_checked ?(proof_scope = false) (env : (string * string) list) (e : A.expr) : A.expr * bool =
   let complete = ref true in
   let drop env ns = List.filter (fun (n, _) -> not (List.mem n ns)) env in
   let pnames (ps : A.param list) = List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps in
@@ -241,15 +244,25 @@ let rename_free_checked (env : (string * string) list) (e : A.expr) : A.expr * b
       | A.ECon (c, es, sp) -> A.ECon (c, List.map (go env) es, sp)
       | A.EAtom (a, es, sp) -> A.EAtom (a, List.map (go env) es, sp)
       | A.EField (r, n, sp) -> A.EField (go env r, n, sp)
-      | A.EAnnot (x, t, sp) -> A.EAnnot (go env x, t, sp)
+      | A.EAnnot (x, t, sp) -> A.EAnnot (go env x, ty env t, sp)
       | A.EIf (c, t, el, sp) -> A.EIf (go env c, go env t, go env el, sp)
+      | A.EAssert (p, sp) when proof_scope -> A.EAssert (go env p, sp)
+      | A.EProof (A.PAssertBy (p, hints), sp) when proof_scope ->
+        let inner = match March_ast.Bounded_pred.forall_view p with
+          | Some q -> drop env [q.binder.txt]
+          | None -> env
+        in
+        A.EProof (A.PAssertBy (go env p, List.map (go inner) hints), sp)
+      | A.EProof (p, sp) when proof_scope -> A.EProof (A.map_proof (go env) p, sp)
       | A.ERestrict (es, b, sp) -> A.ERestrict (List.map (go env) es, go env b, sp)
       | A.EMock (es, h, b, sp) -> A.EMock (List.map (go env) es, go env h, go env b, sp)
       | A.ECond (arms, sp) -> A.ECond (List.map (fun (c, b) -> (go env c, go env b)) arms, sp)
       | A.ERecord (fs, sp) -> A.ERecord (List.map (fun (n, v) -> (n, go env v)) fs, sp)
       | A.ERecordUpdate (r, fs, sp) ->
         A.ERecordUpdate (go env r, List.map (fun (n, v) -> (n, go env v)) fs, sp)
-      | A.ELam (ps, body, sp) -> A.ELam (ps, go (drop env (pnames ps)) body, sp)
+      | A.ELam (ps, body, sp) ->
+        let local, ps = params env ps in
+        A.ELam (ps, go local body, sp)
       | A.EMatch (x, brs, sp) ->
         A.EMatch
           ( go env x
@@ -267,22 +280,45 @@ let rename_free_checked (env : (string * string) list) (e : A.expr) : A.expr * b
             (fun (env, acc) e ->
               match e with
               | A.ELet (b, lsp) ->
-                let b' = { b with A.bind_expr = go env b.A.bind_expr } in
-                (drop env (pat_binders b.A.bind_pat), A.ELet (b', lsp) :: acc)
+                (drop env (pat_binders b.A.bind_pat), A.ELet (binding env b, lsp) :: acc)
               | A.ELetFn (n, ps, rt, body, lsp) ->
                 (* The name is in scope in its own body (recursion). *)
                 let env = drop env [ n.A.txt ] in
-                (env, A.ELetFn (n, ps, rt, go (drop env (pnames ps)) body, lsp) :: acc)
+                let local, ps = params env ps in
+                (env, A.ELetFn (n, ps, Option.map (ty local) rt, go local body, lsp) :: acc)
               | e -> (env, go env e :: acc))
             (env, []) es
         in
         A.EBlock (List.rev es', sp)
-      | A.ELet (b, sp) -> A.ELet ({ b with A.bind_expr = go env b.A.bind_expr }, sp)
+      | A.ELet (b, sp) -> A.ELet (binding env b, sp)
       | A.ELetQ (p, e1, e2, sp) -> A.ELetQ (p, go env e1, go (drop env (pat_binders p)) e2, sp)
       | A.ELetStar (p, e1, e2, sp) -> A.ELetStar (p, go env e1, go (drop env (pat_binders p)) e2, sp)
       | _ ->
         if expr_mentions (List.map fst env) e then complete := false;
         e
+  and binding env (b : A.binding) =
+    { b with A.bind_ty = Option.map (ty env) b.A.bind_ty; bind_expr = go env b.A.bind_expr }
+  and params env ps =
+    List.fold_left_map (fun env (p : A.param) ->
+      let p = { p with A.param_ty = Option.map (ty env) p.A.param_ty } in
+      drop env (pnames [p]), p) env ps
+  and ty env t =
+    if not proof_scope || env = [] then t
+    else match t with
+    | A.TyRefine (base, binder, p) ->
+      let inner = match binder with Some n -> drop env [n.A.txt] | None -> env in
+      A.TyRefine (ty env base, binder, go inner p)
+    | A.TyArrow (a, b) ->
+      let inner = match a with A.TyRefine (_, Some n, _) -> drop env [n.A.txt] | _ -> env in
+      A.TyArrow (ty env a, ty inner b)
+    | A.TyCon (n, args) -> A.TyCon (n, List.map (ty env) args)
+    | A.TyTuple ts -> A.TyTuple (List.map (ty env) ts)
+    | A.TyRecord fs -> A.TyRecord (List.map (fun (n, t) -> n, ty env t) fs)
+    | A.TyLinear (l, t) -> A.TyLinear (l, ty env t)
+    | A.TyScoped t -> A.TyScoped (ty env t)
+    | A.TyNeeds (t, needs) -> A.TyNeeds (ty env t, needs)
+    | A.TyNatOp (op, a, b) -> A.TyNatOp (op, ty env a, ty env b)
+    | A.TyVar _ | A.TyNat _ | A.TyChan _ -> t
   in
   let e' = go env e in
   (e', !complete)
@@ -438,12 +474,23 @@ let scope_facts ?(env : (string * Smt.sort) list = []) (sc : scope)
         let c = Smt.Const name in
         let ds = (name, adt_sort sort_name) :: ds in
         let rv n = if n = b || n = "_" then Some c else free_const n in
-        let rf = make_field_resolver b sort_name c in
+        let sort_of_var n =
+          if n = name then Some (adt_sort sort_name) else List.assoc_opt n env
+        in
+        let rf n field =
+          if n = b || n = "_" then select_record_field sort_name c field
+          else
+            match sort_of_var n with
+            | Some (Smt.SData (sort, [])) when is_record_sort sort ->
+              Option.bind (free_const n) (fun term -> select_record_field sort term field)
+            | _ -> None
+        in
+        let project_field = project_record_field sort_of_var in
         let rma m arg =
           if is_axiom_measure m then Some (Smt.App (m, [ arg ])) else None
         in
         (match smt_of ~resolve_var:rv ~resolve_measure:(fun _ _ -> None)
-                 ~resolve_field:rf ~resolve_measure_app:rma q with
+                 ~resolve_field:rf ~project_field ~resolve_measure_app:rma q with
          | Some qa -> (ds, qa :: asm, true)
          (* Predicate untranslatable: declare the const but don't set has_rec.
             Without a loaded assumption, scope_has_record would trigger the
@@ -485,6 +532,11 @@ let with_post_lookup lookup (f : unit -> 'a) : 'a =
   let saved = !post_lookup in
   post_lookup := lookup;
   Fun.protect ~finally:(fun () -> post_lookup := saved) f
+
+(* Opaque record results use the call site's resolved declaration. The
+   module walk installs this lookup over the gated signatures. *)
+let record_post_lookup : (A.span -> A.expr list -> (string * A.expr * string) option) ref =
+  ref (fun _ _ -> None)
 
 (* ── The induction hypothesis (termination design §4.2, phase 3) ─────────
    A recursive call's own contract, assumed at that call while its function
@@ -694,6 +746,8 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
      with [emit = true]; both calls are threaded here as [~record:emit] by the
      caller, so only the emitting (reporting) run ever records, and the same
      postcondition is never counted twice. *)
+  let proof_query = ref None and replay = ref None and contract_facts = ref [] in
+  let capture = record && !March_refine.Solver.proof_diagnostics && not (is_stdlib_source_file span.A.file) in
   let note verdict =
     (* `@[trusted]` accepts a SKIP as an assertion rather than escalating it —
        mirrors [check_call]'s [note] exactly, including running before the
@@ -706,10 +760,19 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
       | Obligation.Skipped _ when !trusted_fn -> Obligation.Trusted
       | _ -> verdict
     in
-    if record then
-      Obligation.record
+    if record then begin
+      let detail =
+        if capture || Proof_trust.probing () then
+          Some { Obligation.subject = Some (March_typecheck.Typecheck_types.span_of_expr
+                   (Option.value ~default:tail_e shown));
+                 facts = (if capture then proof_source_facts sc path @ List.rev !contract_facts else []);
+                 queries = Option.to_list !proof_query; replay = !replay }
+        else None
+      in
+      Obligation.record ?detail
         { Obligation.span; callee = Option.value ~default:"" fn_name
-        ; predicate = pred_str ret_pred; verdict; kind = Obligation.Postcondition; inst = None };
+        ; predicate = pred_str ret_pred; verdict; kind = Obligation.Postcondition; inst = None }
+    end;
     (* `cap verified` escalates an undischarged POSTCONDITION exactly as
        [check_call] escalates an undischarged precondition — the last place a
        fact was granted without obliging anyone.  Gated on [record] (which
@@ -756,6 +819,7 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
          | Some (args, ret) ->
            (match Witness.render_call fname args, Witness.render_value ret with
             | Some call, Some ret_str ->
+              replay := Some (Printf.sprintf "%s returns %s" call ret_str);
               let pred = pred_str ret_pred in
               let msg, notes =
                 post_violation ~fn_name:(Some fname) ~pred
@@ -914,6 +978,15 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
       Some (Smt.Const nm)
     end
   in
+  let ordinary_field varname field =
+    match List.assoc_opt varname sc with
+    | Some (_, _, Some sort) when is_record_sort sort ->
+      select_record_field sort (Smt.Const varname) field
+    | _ -> env_field_resolver varname field
+  in
+  let sort_of_var name = List.assoc_opt name !decls in
+  let project_field = project_record_field sort_of_var in
+  let record_results = Hashtbl.create 4 in
   (* C1's let form ([tails_let_calls]): a body name bound by `let r =
      f(args)` and still in force at this tail is a fresh `f$let<N>` carrying
      [f]'s PROVED (or `@[assume]`d) return, instantiated at [args] in this
@@ -948,6 +1021,9 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
          let t =
            match rhs with
            | A.EApp (A.EVar { A.txt = f; _ }, cargs, csp) when not (is_measure_app f) -> (
+             match record_call_const csp f cargs with
+             | Some _ as result -> result
+             | None ->
              match call_post csp f cargs with
              | Some (b, q, m) -> (
                match scalar_sort_of_marker m with
@@ -980,6 +1056,41 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
          let_in_progress := List.filter (fun n -> n <> name) !let_in_progress;
          Hashtbl.replace let_memo name t;
          t)
+  and body_field name field =
+    match let_call_const name with
+    | Some t -> project_field t field
+    | None -> ordinary_field name field
+  and record_call_const span callee args =
+    match Hashtbl.find_opt record_results span with
+    | Some term -> Some term
+    | None ->
+      match !record_post_lookup span args with
+      | None -> None
+      | Some (binder, predicate, sort) ->
+        incr let_ret_ctr;
+        let name = "$record_result$" ^ string_of_int !let_ret_ctr in
+        let term = Smt.Const name in
+        let is_result name = name = binder || name = "_" in
+        Hashtbl.add record_results span term;
+        decls := (name, adt_sort sort) :: !decls;
+        env_record_used := true;
+        let resolve_var name = if is_result name then Some term else var_const name in
+        let resolve_field name field =
+          if is_result name then select_record_field sort term field else body_field name field
+        in
+        let measure m name = if is_result name then None else resolve_measure m name in
+        List.iter
+          (fun conjunct ->
+            match smt_of ~resolve_var ~resolve_measure:measure ~resolve_measure_app
+                    ~resolve_field ~project_field ~resolve_str_lit:str_lit_const conjunct with
+            | Some fact ->
+              assume := fact :: !assume;
+              if capture then
+                contract_facts := Printf.sprintf "%s(%s) returns a result satisfying {%s | %s}"
+                  callee (String.concat ", " (List.map pred_str args)) binder (pred_str conjunct) :: !contract_facts
+            | None -> ())
+          (pred_conjuncts predicate);
+        Some term
   in
   (* A built-in list measure of a CALL: a constant carrying the callee's
      proved contract, conjunct by conjunct; a nested call in that contract
@@ -1015,25 +1126,43 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
   in
   (* Field resolver covering record-typed scope params: resolves `old.field` in
      the return expression via the SMT selector for the opaque param const. *)
-  let scope_field_resolver : string -> string -> Smt.term option =
-    List.fold_left
-      (fun rf (name, (_b, _q, sort)) ->
-        match sort with
-        (* `Str` is opaque — it has no fields and no selectors; nor is a
-           scalar (`$Bool`) a declared record sort. *)
-        | None -> rf
-        | Some s when s = str_sort || is_scalar_sort s -> rf
-        | Some sort_name ->
-          let rf_param = make_field_resolver name sort_name (Smt.Const name) in
-          fun varname fname ->
-            match rf varname fname with
-            | Some _ as r -> r
-            | None -> rf_param varname fname)
-      env_field_resolver sc
-  in
+  let scope_field_resolver = body_field in
   let scalar e =
     smt_of ~resolve_var:var_const ~resolve_measure ~resolve_measure_app
-      ~resolve_field:scope_field_resolver ~resolve_str_lit:str_lit_const e
+      ~resolve_field:scope_field_resolver ~project_field ~resolve_str_lit:str_lit_const e
+  in
+  let rec projected_result = function
+    | A.EApp (A.EVar f, args, span) -> record_call_const span f.A.txt args
+    | A.EField (receiver, field, _) ->
+      Option.bind (projected_result receiver) (fun term -> project_field term field.A.txt)
+    | _ -> None
+  in
+  let rec record_field sort e =
+    match sort, e with
+    | Smt.SData (name, []), A.ERecord (fields, _) when is_record_sort name ->
+      reflect_record_literal name fields record_field
+    | _ ->
+      match scalar e with
+      | Some t when term_fits_sort sort t -> Some t
+      | Some t ->
+        (match sort with
+         | Smt.SData ("Elem", []) when record_term_sort sort_of_var t = Some sort -> Some t
+         | Smt.SData (name, []) when is_record_sort name && record_term_sort sort_of_var t = Some sort -> Some t
+         | Smt.SData (name, _) when !Reflect_state.arm_on ->
+           (* The enclosing record fixes the instance of a reflected result
+              such as `Queue.empty()`. Resolve the type arguments together
+              with the call's signature when the query is sorted. *)
+           let reflected_result =
+             match t with
+             | Smt.App (f, _) ->
+               (match Reflect_state.sig_of f with
+                | Some { fs_ret = Smt.SData (actual, _); _ } -> actual = name
+                | _ -> false)
+             | _ -> false
+           in
+           if reflected_result || record_term_sort sort_of_var t = Some sort then Some t else None
+         | _ -> None)
+      | None -> None
   in
   (* ── A CALL tail at a scalar return (C1, demand chains 2026-10-24) ──────
      `fn b(x : {Int | _ > 0}) : {Int | _ > 0} do a(x) end`: the tail is a
@@ -1167,7 +1296,7 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
     match record_sort with
     | Some sort_name ->
       (match tail_e with
-       | A.ERecord (fields, _) -> reflect_record_literal sort_name fields scalar
+       | A.ERecord (fields, _) -> reflect_record_literal sort_name fields record_field
        (* `{ r with f: e }` over a NAMED record [r]: the literal whose
           unnamed fields are `r.g`, so an actor handler's usual tail (and a
           plain function's) reflects.  Only a variable base: a call base
@@ -1190,10 +1319,13 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
                        (n, A.EField (base, n, usp)))
                    names
                in
-               reflect_record_literal sort_name fields scalar
+               reflect_record_literal sort_name fields record_field
              | _ -> None)
           | _ -> None)
-       | _ -> scalar tail_e)
+       | _ ->
+         (match scalar tail_e with
+          | Some _ as result -> result
+          | None -> projected_result tail_e))
     (* A LIST tail is represented by its SET OF ELEMENTS, never by itself: a
        literal folds to a concrete set, a returned body name to that name's
        `elts$x` constant (the same symbol its own contract and `elts(x)` in
@@ -1237,7 +1369,10 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
     | None ->
       (match scalar tail_e with
        | Some t -> Some t
-       | None -> (match scalar_call tail_e with Some t -> Some t | None -> scalar_nested tail_e))
+       | None ->
+         (match tail_e with
+          | A.EField _ -> projected_result tail_e
+          | _ -> (match scalar_call tail_e with Some t -> Some t | None -> scalar_nested tail_e)))
   in
   match tail_term_opt with
   | None when diverging_tail tail_e ->
@@ -1322,7 +1457,7 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
       (fun (cond, negated) ->
         match
           smt_of ~vocab:(is_pattern_fact cond) ~resolve_var:path_resolve_var ~resolve_measure
-            ~resolve_field:path_resolve_field ~resolve_measure_app cond
+            ~resolve_field:path_resolve_field ~project_field ~resolve_measure_app cond
         with
         | Some t -> assume := (if negated then Smt.Not t else t) :: !assume
         | None -> (
@@ -1366,7 +1501,7 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
       else resolve_measure m name
     in
     (match
-       smt_of_r ~resolve_var ~resolve_measure:goal_resolve_measure ~resolve_field
+       smt_of_r ~resolve_var ~resolve_measure:goal_resolve_measure ~resolve_field ~project_field
          ~resolve_measure_app ~resolve_str_lit:str_lit_const ret_pred
      with
      | Error e ->
@@ -1444,7 +1579,9 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
           design §3a): refused, like any other sort conflict. *)
        if abs_sort_conflict vc then (note (Obligation.Skipped Obligation.Sort_conflict); false)
        else
-       (match Refine.discharge ~root ~preamble vc with
+       let first = Refine.discharge_reported ~capture ~root ~preamble vc in
+       proof_query := !Refine.last_proof_query;
+       (match first with
         | Refine.Verified -> note Obligation.Proved; true
         | first ->
           let emit_error () =
@@ -1483,6 +1620,7 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
               | Some fname, Some ret_str ->
                 (match Witness.render_call fname args with
                  | Some call ->
+                   replay := Some (Printf.sprintf "%s returns %s" call ret_str);
                    let msg, notes =
                      post_violation ~fn_name ~pred
                        (Printf.sprintf "\n\nbut %s returns %s." call ret_str)
@@ -1503,7 +1641,10 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
                bound that this query does not constrain (a `let` the walk did
                not inline), so a model is free to pick it and is no
                counterexample; only the all-inputs refutation below counts. *)
-            if scope_has_record && scope_complete && not opaque_tail then
+            (* An incompletely unfolded call can likewise take arbitrary
+               values in a SAT model, even when the input record is concrete. *)
+            if scope_has_record && scope_complete && not opaque_tail && Hashtbl.length record_results = 0
+               && not (!Reflect_state.arm_on && !Reflect_state.fuel_pending) then
               (* With concrete record preconditions in scope, a SAT counterexample
                  satisfying those preconditions IS a real violation — report it.
                  Only when ALL of them were loaded ([scope_complete]): a model
@@ -1753,7 +1894,7 @@ let rec expr_vars (acc : string list) (e : A.expr) : string list option =
   | A.ELit _ -> Some acc
   | A.EApp (f, args, _) -> fold acc (f :: args)
   | A.ECon (_, es, _) | A.ETuple (es, _) | A.EAtom (_, es, _) | A.EBlock (es, _) -> fold acc es
-  | A.EField (r, _, _) | A.EAnnot (r, _, _) -> expr_vars acc r
+  | A.EField (r, _, _) | A.EAnnot (r, _, _) | A.EAssert (r, _) -> expr_vars acc r
   (* Record literals and updates: a record-returning body (an actor handler,
      a state builder) binds a field's value in a `let` as often as a scalar
      one does.  Unmodelled, [inline_lets] gave up and the tail was checked
@@ -1792,6 +1933,7 @@ let subst_let (x : string) (rhs : A.expr) (e : A.expr) : A.expr option =
       | A.EAtom (a, es, sp) -> Option.map (fun es -> A.EAtom (a, es, sp)) (all es)
       | A.EField (r, n, sp) -> Option.map (fun r -> A.EField (r, n, sp)) (go r)
       | A.EAnnot (r, t, sp) -> Option.map (fun r -> A.EAnnot (r, t, sp)) (go r)
+      | A.EAssert (claim, sp) -> Option.map (fun p -> A.EAssert (p, sp)) (go claim)
       | A.ERecord (fs, sp) ->
         Option.map (fun vs -> A.ERecord (List.combine (List.map fst fs) vs, sp)) (all (List.map snd fs))
       | A.ERecordUpdate (r, fs, sp) -> (
@@ -1856,16 +1998,23 @@ let rec inline_lets (e : A.expr) : A.expr option =
 (* A record-returning body with its simple lets inlined ([inline_lets]), a
    call in statement position (`Actor.reply(to, x)`, `println(…)`) dropped
    first: it binds nothing, and the value the body returns does not depend
-   on it.  As written when inlining does not apply. *)
-let record_body (e : A.expr) : A.expr =
+   on it. The actor walk can supply a lemma's checked theorem at its call
+   site. Use a synthetic assertion to carry that fact through the same
+   capture-avoiding substitution as the returned fields. [tails_bound]
+   reads these assertions only at sites confirmed by that walk. *)
+let record_body ~statement_claims (e : A.expr) : A.expr =
   let rec drop_stmts (e : A.expr) : A.expr =
     match e with
     | A.EBlock (es, sp) ->
       let rec go = function
         | [] -> []
         | [ last ] -> [ drop_stmts last ]
-        | A.EApp _ :: rest -> go rest
-        | st :: rest -> st :: go rest
+        | st :: rest ->
+          (match statement_claims st with
+           | Some claims ->
+             let span = March_typecheck.Typecheck.span_of_expr st in
+             List.map (fun claim -> A.EAssert (claim, span)) claims @ go rest
+           | None -> match st with A.EApp _ -> go rest | _ -> st :: go rest)
       in
       A.EBlock (go es, sp)
     | A.EIf (c, t, f, sp) -> A.EIf (c, drop_stmts t, drop_stmts f, sp)
@@ -1884,7 +2033,7 @@ let record_body (e : A.expr) : A.expr =
     | A.EApp (f, args, _) -> List.fold_left (fun n a -> n + size a) (1 + size f) args
     | A.ECon (_, es, _) | A.ETuple (es, _) | A.EAtom (_, es, _) | A.EBlock (es, _) ->
       List.fold_left (fun n a -> n + size a) 1 es
-    | A.EField (r, _, _) | A.EAnnot (r, _, _) -> 1 + size r
+    | A.EField (r, _, _) | A.EAnnot (r, _, _) | A.EAssert (r, _) -> 1 + size r
     | A.ERecord (fs, _) -> List.fold_left (fun n (_, v) -> n + size v) 1 fs
     | A.ERecordUpdate (r, fs, _) -> List.fold_left (fun n (_, v) -> n + size v) (1 + size r) fs
     | A.EIf (c, t, f, _) -> 1 + size c + size t + size f
@@ -1897,10 +2046,12 @@ let record_body (e : A.expr) : A.expr =
   in
   let rec bounded (e : A.expr) : A.expr option =
     match e with
-    | A.EBlock (es, _) ->
+    | A.EBlock (es, sp) ->
       let rec block = function
         | [] -> None
         | [ last ] -> bounded last
+        | (A.EAssert _ as st) :: rest ->
+          Option.map (fun tail -> A.EBlock ([st; tail], sp)) (block rest)
         | A.ELetFn _ :: rest -> block rest
         | A.ELet ({ A.bind_pat = A.PatVar { A.txt = x; _ }; bind_expr = rhs; _ }, _) :: rest -> (
           let rest' =
@@ -2918,8 +3069,8 @@ let rec binder_occurrences (acc : string list) (e : A.expr) : string list =
    module path is the gate's ([checking_prefix]). *)
 let lemma_verdict : (root:string -> Err.ctx -> A.fn_def -> bool) ref = ref (fun ~root:_ _ _ -> false)
 
-(* The same walk for an `Int` result contract the tail engine below left
-   unproved (todo 2026-11-03-return-contract-ignores-block-facts): the
+(* The same walk for a result contract that needs the facts in its body
+   (todo 2026-11-03-return-contract-ignores-block-facts): the
    predicate is checked at each tail as a call's precondition is, under the
    facts the walk has there (earlier `let`s, lemma calls, `assert`s, and the
    unfolding of a reflected call).  Installed by [Refine_check] at module
@@ -2928,9 +3079,39 @@ let post_walk_verdict : (root:string -> Err.ctx -> A.fn_def -> bool) ref = ref (
 
 (* The per-tail verdicts of the last [post_walk_verdict] run, a tail the walk
    never reached as a [Skipped].  Empty when the walk did not check the
-   contract at all (a local or several clauses).  Read by [check_tuple_post]
-   to tell a violated tuple result from an unproved one. *)
+   contract at all (a local or several clauses). Read by [check_walk_post]
+   to tell a violated result from an unproved one. *)
 let post_walk_verdicts : Obligation.verdict list ref = ref []
+
+(* At a walked tail, parameter names still have to denote their entry values. *)
+let post_walk_parameters_unshadowed (c : A.fn_clause) : bool =
+  let params = List.concat_map fnparam_binders c.A.fc_params in
+  not (List.exists (fun n -> List.mem n params) (binder_occurrences [] c.A.fc_body))
+
+(* The walk already has typed constructor testers and the tag facts from
+   match arms. Use it for scalar contracts that test a parameter's tag. *)
+let parameter_tag_post_walk (fd : A.fn_def) binder pred marker : bool =
+  match scalar_sort_of_marker marker, fd.A.fn_clauses with
+  | Some _, [c] ->
+    let param_adts =
+      List.filter_map
+        (fun fp ->
+          Option.map (fun adt -> param_name_of fp, adt)
+            (Option.bind (param_ty_of fp) adt_of_decl_ty))
+        c.A.fc_params
+    in
+    let tests_parameter = ref false in
+    iter_all
+      (function
+        | A.EApp (A.EVar f, [A.EVar x], _) when x.A.txt <> binder && x.A.txt <> "_" ->
+          (match ctor_of_tester f.A.txt, List.assoc_opt x.A.txt param_adts with
+           | Some ctor, Some adt when resolve_tested_ctor (Some adt) ctor <> None ->
+             tests_parameter := true
+           | _ -> ())
+        | _ -> ())
+      pred;
+    !tests_parameter && post_walk_parameters_unshadowed c
+  | _ -> false
 
 (* Does [fd]'s body have something the tail engine does not read, so the walk
    could prove what the engine could not: a statement before a tail, or a tail
@@ -2940,19 +3121,29 @@ let post_walk_verdicts : Obligation.verdict list ref = ref []
 let post_walk_candidate (fd : A.fn_def) : bool =
   match fd.A.fn_clauses with
   | [ c ] ->
-    let params = List.concat_map fnparam_binders c.A.fc_params in
     let rec blind (e : A.expr) =
       match e with
       | A.EBlock (_ :: _ :: _, _) -> true
       | A.EBlock ([ x ], _) -> blind x
       | A.EIf (_, a, b, _) -> blind a || blind b
       | A.EMatch (_, brs, _) -> List.exists (fun (br : A.branch) -> blind br.A.branch_body) brs
+      | A.EProof ((A.PAssertBy _ | A.PExistsBy _), _) -> true
       | A.EApp (A.EVar { A.txt = f; _ }, _, _) -> not (List.mem f predicate_operators)
       | _ -> false
     in
     blind c.A.fc_body
-    && not (List.exists (fun n -> List.mem n params) (binder_occurrences [] c.A.fc_body))
+    && post_walk_parameters_unshadowed c
   | _ -> false
+
+(* An input-only universal contract on Unit needs the proof facts at each
+   return, but does not need an SMT representation of the returned value. *)
+let unit_forall_post (fd : A.fn_def) =
+  match fd.A.fn_ret_ty with
+  | Some (A.TyRefine (A.TyCon ({ A.txt = "Unit"; _ }, []), binder, pred))
+    when March_ast.Bounded_pred.forall_view pred <> None
+         && not (expr_mentions_free (binder_name binder) pred)
+         && post_walk_candidate fd -> Some pred
+  | _ -> None
 
 let assumed_return (fd : A.fn_def) : A.expr option =
   match Option.map unlinear fd.A.fn_ret_ty with
@@ -2972,6 +3163,7 @@ let assumed_return (fd : A.fn_def) : A.expr option =
 let return_refinement_checked (fd : A.fn_def) : bool =
   List.mem "lemma" fd.A.fn_attrs
   || (is_assumed fd && assumed_return fd <> None)
+  || unit_forall_post fd <> None
   ||
   match return_refine_ext fd with
   | None -> post_induction_shape fd <> None
@@ -2979,7 +3171,8 @@ let return_refinement_checked (fd : A.fn_def) : bool =
     post_induction_shape fd <> None
   | Some _ -> true
 
-let rec check_fn_post_verdict ~root errctx ?(emit = true) (fd : A.fn_def) : bool =
+let rec check_fn_post_verdict ~root errctx ?(emit = true)
+    ?(statement_claims = fun (_ : A.expr) -> None) (fd : A.fn_def) : bool =
   (* A local `fn` with a refined return, defined in a clause's top-level block
      (`reverse`'s `go`), is proved first; each one proved joins the contract
      lookup for the functions after it and for the enclosing body (plan step
@@ -2999,7 +3192,7 @@ let rec check_fn_post_verdict ~root errctx ?(emit = true) (fd : A.fn_def) : bool
         | _ -> [])
       fd.A.fn_clauses
   in
-  if locals = [] then check_fn_post_verdict_core ~root errctx ~emit fd
+  if locals = [] then check_fn_post_verdict_core ~root errctx ~emit ~statement_claims fd
   else
     let lookup =
       List.fold_left
@@ -3019,9 +3212,9 @@ let rec check_fn_post_verdict ~root errctx ?(emit = true) (fd : A.fn_def) : bool
           else fun f args -> if f = n then None else lookup f args)
         !post_lookup locals
     in
-    with_post_lookup lookup (fun () -> check_fn_post_verdict_core ~root errctx ~emit fd)
+    with_post_lookup lookup (fun () -> check_fn_post_verdict_core ~root errctx ~emit ~statement_claims fd)
 
-and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : bool =
+and check_fn_post_verdict_core ~root errctx ~emit ~statement_claims (fd : A.fn_def) : bool =
   if List.mem "lemma" fd.A.fn_attrs then !lemma_verdict ~root errctx fd
   else
   match assumed_return fd with
@@ -3033,6 +3226,11 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
         ; kind = Obligation.Postcondition; inst = None };
     true
   | _ ->
+  match unit_forall_post fd with
+  | Some pred ->
+    check_walk_post ~root errctx ~emit fd pred
+      ~unavailable:"a universal Unit contract needs a proof walk for this function"
+  | None ->
   match return_refine_ext fd with
   | None -> check_post_induction ~root errctx ~record:emit fd
   (* A LIST return takes the elts path ONLY when its predicate uses `elts`;
@@ -3056,7 +3254,12 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
         ; predicate = pred_str ret_pred; verdict = Obligation.Proved
         ; kind = Obligation.Postcondition; inst = None };
     true
-  | Some (_, ret_pred, Some marker) when is_tuple_adt marker -> check_tuple_post ~root errctx ~emit fd ret_pred
+  | Some (_, ret_pred, Some marker) when is_tuple_adt marker ->
+    check_walk_post ~root errctx ~emit fd ret_pred
+      ~unavailable:"a tuple result is checked only for a module-level function with one clause"
+  | Some (binder, ret_pred, marker) when parameter_tag_post_walk fd binder ret_pred marker ->
+    check_walk_post ~root errctx ~emit fd ret_pred
+      ~unavailable:"a return contract that tests a parameter's constructor needs a module-level proof walk"
   | Some (binder, ret_pred, marker) ->
     (* [record_sort] must carry only a DECLARED sort name.  A scalar marker
        (`$Bool`) is not one: handing it here would send the return value down
@@ -3081,7 +3284,10 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
             (param_name_of fp,
              match record_sort_of_param_ty t with
              | Some n -> adt_sort n
-             | None -> scalar_sort_of_param_ty t))
+             | None ->
+               match t with
+               | Some (A.TyCon ({ txt = "Pid"; _ }, [_])) when record_sort <> None -> Smt.sdata "Elem"
+               | _ -> scalar_sort_of_param_ty t))
           c.A.fc_params
       in
       let base = match c.A.fc_guard with Some g -> [ (g, false) ] | None -> [] in
@@ -3094,8 +3300,8 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
          no scalar demand hook ([demand] below) connects a let-bound field
          value to its definition there, so `let next = c + n` ahead of
          `{ count: next }` would otherwise leave `next` free. *)
-      let body = if record_sort <> None then record_body c.A.fc_body else c.A.fc_body in
-      let tails = tails_bound base [] body in
+      let body = if record_sort <> None then record_body ~statement_claims c.A.fc_body else c.A.fc_body in
+      let tails = tails_bound ~checked_fact:(fun e -> statement_claims e <> None) base [] body in
       (* C1's let form: the `let r = f(args)` bindings in force at each tail
          (same walk, same order), moved by the tail's own clash renaming so a
          binding named like a parameter, or a call over an inner binding
@@ -3189,12 +3395,12 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
     end
     else emit && engine ~emit:true
 
-(* A tuple result contract (`{(Int, Int) | Tuple.first(_) == x}`), checked by
-   the walk alone: proved iff every tail is.  Otherwise a violated tail is
+(* A contract checked by the walk alone is proved iff every tail is.
+   Otherwise a violated tail is
    reported with an interpreter witness when one confirms it, else as a
    violation without one; anything else is a skip (the walk's own reason when
    it has one). *)
-and check_tuple_post ~root errctx ~emit (fd : A.fn_def) (ret_pred : A.expr) : bool =
+and check_walk_post ~root errctx ~emit (fd : A.fn_def) (ret_pred : A.expr) ~unavailable : bool =
   post_walk_verdicts := [];
   let ok = !post_walk_verdict ~root errctx fd in
   let vs = !post_walk_verdicts in
@@ -3205,10 +3411,7 @@ and check_tuple_post ~root errctx ~emit (fd : A.fn_def) (ret_pred : A.expr) : bo
       else
         match List.find_opt (function Obligation.Skipped _ -> true | _ -> false) vs with
         | Some v -> v
-        | None ->
-          Obligation.Skipped
-            (Obligation.Unreflectable_subject
-               "a tuple result is checked only for a module-level function with one clause")
+        | None -> Obligation.Skipped (Obligation.Unreflectable_subject unavailable)
     in
     if verdict = Obligation.Violated then begin
       let span = match fd.A.fn_clauses with c :: _ -> c.A.fc_span | [] -> fd.A.fn_name.A.span in
@@ -3287,7 +3490,8 @@ type ih_group = { ig_items : gate_item list; ig_at : (A.span, A.span) Hashtbl.t 
 let fn_files (fd : A.fn_def) : string list =
   fd.A.fn_name.A.span.A.file :: List.map (fun (c : A.fn_clause) -> c.A.fc_span.A.file) fd.A.fn_clauses
 
-let gate_unverified_posts_ih ~root ?(ih : (gate_item list -> ih_group list) option) errctx
+let gate_unverified_posts_ih ~root ?(allow = fun _ _ -> true)
+    ?(ih : (gate_item list -> ih_group list) option) errctx
     (defs : (string, fn_sig option) Hashtbl.t) (decls : A.decl list) : unit =
   let pending = ref [] in
   (* The cleared signature [defs] holds for each pending key, so the IH can
@@ -3312,7 +3516,7 @@ let gate_unverified_posts_ih ~root ?(ih : (gate_item list -> ih_group list) opti
              let c = { sg with ret = None } in
              Hashtbl.replace defs key (Some c);
              Hashtbl.replace cleared key c;
-             pending := (key, prefix, fd, sg) :: !pending
+             if allow key fd then pending := (key, prefix, fd, sg) :: !pending
            | _ -> ())
         | A.DMod (name, _, ds, _) ->
           collect (if prefix = "" then name.A.txt else prefix ^ "." ^ name.A.txt) ds

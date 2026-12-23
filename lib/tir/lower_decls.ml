@@ -612,16 +612,14 @@ let () = Lower_state._ensure_module_lowered := (fun env mod_name ->
             `@[lemma]` bodies either.  Those bodies call the module's
             polymorphic helpers at an unconstrained type variable
             (`reverse_onto(xs, Nil)`), which then survives monomorphisation. *)
-         let ast =
-           { ast with
-             mod_decls =
-               March_desugar.Lemma_erase.erase_module
-                 ~reserved:
-                   (March_desugar.Lemma_erase.reserved_by
-                      (List.map fst March_typecheck.Typecheck_builtins.builtin_bindings
-                       @ List.map fst March_typecheck.Typecheck_builtins.builtin_interface_bindings))
-                 ast.mod_decls }
+         let reserved =
+           March_desugar.Lemma_erase.reserved_by
+             (List.map fst March_typecheck.Typecheck_builtins.builtin_bindings
+              @ List.map fst March_typecheck.Typecheck_builtins.builtin_interface_bindings)
          in
+         let decls = March_desugar.Lemma_erase.erase_module ~reserved ast.mod_decls in
+         (* Mirror the driver's second erasure pass for ghost helpers and arguments. *)
+         let decls = March_desugar.Ghost.erase ~reserved ~top:mod_name ~whole:ast.mod_decls decls in
          (* Lazily lowered from inside whatever body referenced it, possibly
             an entry fn's: a stdlib module's bare builtin name is the
             builtin, never the entry's same-named fn. *)
@@ -631,6 +629,6 @@ let () = Lower_state._ensure_module_lowered := (fun env mod_name ->
          Lower_state._in_entry_file := false;
          Fun.protect ~finally:(fun () -> Lower_state._in_entry_file := in_entry) (fun () ->
          Lower_state.with_builtin_shadows (Hashtbl.create 0) (fun () ->
-             lower_stdlib_mod_decls env (mod_name ^ ".") ast.mod_decls))
+             lower_stdlib_mod_decls env (mod_name ^ ".") decls))
        with _ -> ())
   end)

@@ -1130,4 +1130,35 @@ mod JsonStream do
     Json.DecodeError(err_to_string(e), Nil, stream_err_offset(e))
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn start_with_initial_state(limits : JsonLimits)
+    : {Unit | match limits do
+                JsonLimits(d, t) -> same_value(start_with(limits), StOk(JsCfg(d, t, false, false), MTop, Nil, 0, PNone, 0))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn start_ndjson_with_initial_state(limits : JsonLimits)
+    : {Unit | match limits do
+                JsonLimits(d, t) -> same_value(start_ndjson_with(limits), StOk(JsCfg(d, t, true, false), MTop, Nil, 0, PNone, 0))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn raw_keeps_position(state0 : JsState)
+    : {Unit | match state0 do
+                StOk(JsCfg(d, t, nd, _), mode, stack, depth, pending, off) -> same_value(with_raw_numbers(state0), StOk(JsCfg(d, t, nd, true), mode, stack, depth, pending, off))
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn error_offsets(e : JsonStreamError)
+    : {Unit | match e do
+                EMalformed(msg, off) -> err_to_string(e) == msg ++ " at byte " ++ to_string(off)
+                EDepthLimit(off) -> err_to_string(e) == "nesting deeper than max_depth at byte " ++ to_string(off)
+                ETokenLimit(off) -> err_to_string(e) == "token longer than max_token_bytes starting at byte " ++ to_string(off)
+                ETruncated(off) -> err_to_string(e) == "input truncated at byte " ++ to_string(off)
+              end} do () end
 end

@@ -1105,4 +1105,52 @@ mod Xml do
     end
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn document_root(docval : XmlDoc)
+    : {Unit | match docval do
+                XmlDoc(_, n) -> same_value(root(docval), n)
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn child_nodes(node : XmlNode)
+    : {Unit | match node do
+                Element(_, _, kids) -> same_value(children(node), kids)
+                _ -> same_value(children(node), Nil)
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn element_fields(name : String, attrs : List((String, String)), kids : List(XmlNode))
+    : {Unit | same_value(elem(name, attrs, kids), Element(name, attrs, kids))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn parse_document(src : String, reply : Result(XmlNode, XmlError))
+    : {Unit | on_result(parse(src),
+                xml_loop((src, 0, 1, 0), Nil, 0), reply,
+                match reply do Err(e) -> Err(e) | Ok(node) -> Ok(XmlDoc(None, node)) end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn parse_success(src : String, reply : XmlDoc)
+    : {Unit | on_result(parse_exn(src),
+                parse(src), Ok(reply),
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn render_root(d : XmlDoc, reply : String)
+    : {Unit | on_result(to_string(d),
+                node_to_string(match d do XmlDoc(_, n) -> n end), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn render_root_pretty(d : XmlDoc, reply : String)
+    : {Unit | on_result(to_string_pretty(d),
+                node_to_string_pretty(match d do XmlDoc(_, n) -> n end, 0), reply,
+                reply)} do () end
 end

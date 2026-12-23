@@ -299,6 +299,7 @@ let actor_msg_alias_target (name : string) : string option =
     Some (actor_msg_type_name actor)
 
 type env = {
+  in_symbolic_predicate : bool;
   in_logical_predicate : bool;
   in_proof_hints : bool;
   vars    : scheme StrMap.t;               (** Term variable → scheme *)
@@ -908,6 +909,7 @@ type env = {
 }
 
 let make_env errors type_map = {
+  in_symbolic_predicate = false;
   in_logical_predicate = false;
   in_proof_hints = false;
   vars = StrMap.empty; types = StrMap.empty; ctors = StrMap.empty; records = StrMap.empty;
@@ -2136,10 +2138,13 @@ let public_fns_for ~(use : [ `Build | `Match ]) (m : string) (t : string) (env :
         let params, r = split [] ty in
         let ok = not (String.contains f '.') && match use with
           | `Build -> makes r && not (List.exists is_t params)
-          | `Match -> 
-            (match params with
-             | p :: rest -> is_t p && not (makes r) && not (List.exists is_t rest)
-             | [] -> false) in
+          | `Match ->
+            (* Lemmas and other Unit-returning functions give the caller
+               no value to read in place of a constructor pattern. *)
+            (match params, repr r with
+             | _, (TTuple [] | TCon ("Unit", [])) -> false
+             | p :: rest, _ -> is_t p && not (makes r) && not (List.exists is_t rest)
+             | [], _ -> false) in
         if ok then (rank f, k) :: acc else acc) env.vars []
   |> List.sort compare |> List.filteri (fun i _ -> i < 3) |> List.map snd
 

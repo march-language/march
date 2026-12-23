@@ -190,11 +190,21 @@ let actor_lines ~(user : A.span -> bool) ~(fns : (string * A.span) list)
           let m = h.A.ah_msg.A.txt in
           let what = Printf.sprintf "ensures on %s" m in
           let mine (o : O.t) = o.O.kind = O.Postcondition && o.O.callee = name ^ "." ^ m ^ ".ensures" in
-          Some
-            (match summarise ~where:"across the handler's return paths" (List.filter mine obs) with
-             | Some s -> line what s
-             | None -> line what (Not_checked, "the handler's guarantee was not checked")))
+          match summarise ~where:"across the handler's return paths" (List.filter mine obs) with
+          | Some s -> Some (line what s)
+          | None when List.exists (fun (o : O.t) -> o.O.callee = name ^ "." ^ m ^ ".effects") obs -> None
+          | None -> Some (line what (Not_checked, "the handler's guarantee was not checked")))
       ad.A.actor_handlers
+  in
+  let effect_lines =
+    List.filter_map
+      (fun handler ->
+        let mine (o : O.t) =
+          o.O.kind = O.Postcondition && o.O.callee = name ^ "." ^ handler ^ ".effects"
+        in
+        Option.map (line ("actor_effects on " ^ handler))
+          (summarise ~where:"in the handler's reply and cast trace" (List.filter mine obs)))
+      handlers
   in
   let msg_line =
     match summarise ~where:"where a message is built" msgs with
@@ -257,7 +267,7 @@ let actor_lines ~(user : A.span -> bool) ~(fns : (string * A.span) list)
          itself is [Refine_call.lemma_refuted] (the build's error). *)
       let refuted =
         Hashtbl.fold
-          (fun name at acc ->
+          (fun (_, name) (_, at) acc ->
             if acc = None && (name = rt || String.ends_with ~suffix:("." ^ rt) name) then Some at
             else acc)
           March_refinecheck.Refine_call.lemma_refuted None
@@ -286,7 +296,7 @@ let actor_lines ~(user : A.span -> bool) ~(fns : (string * A.span) list)
       let module S = March_desugar.Desugar_simulation in
       let lemma_refuted name =
         Hashtbl.fold
-          (fun n at acc ->
+          (fun (_, n) (_, at) acc ->
             if acc = None && (n = name || String.ends_with ~suffix:("." ^ name) n) then Some at else acc)
           March_refinecheck.Refine_call.lemma_refuted None
       in
@@ -329,7 +339,7 @@ let actor_lines ~(user : A.span -> bool) ~(fns : (string * A.span) list)
           (Assumed, "a remote sender's message is not checked against the handler contracts") ]
     else []
   in
-  state_line @ invariant_line @ ensures_lines @ msg_line @ migrate_state_line @ migrate_msg_line @ rollback_line
+  state_line @ invariant_line @ ensures_lines @ effect_lines @ msg_line @ migrate_state_line @ migrate_msg_line @ rollback_line
   @ simulation_line @ remote_line
 
 (* The protocol's lines from its translation-validation rows
@@ -453,6 +463,19 @@ let print ?(oc = stdout) ~filename ~user_files ~(surface : A.decl list) (desugar
     (fun (name, ad, _) ->
       print_block oc ("actor " ^ name) (actor_lines ~user ~fns ~deploy_known name ad))
     acts;
+  let deliveries =
+    O.all () |> List.filter_map (fun (o : O.t) ->
+      if user o.span && o.predicate = March_refinecheck.Refine_actor_delivery.obligation_predicate then
+        let label, detail =
+          match o.verdict with
+          | O.Proved -> (Proved_model, "correlated replies and FIFO sink receipts on successful calls")
+          | O.Skipped reason -> (Not_proved, O.reason_detail reason)
+          | _ -> (Not_checked, "no local delivery proof")
+        in
+        Some { what = o.callee; label; detail }
+      else None)
+  in
+  if deliveries <> [] then print_block oc "local actor delivery" deliveries;
   let rows = Session_validate.run surface in
   List.iter
     (fun (name, pd) ->

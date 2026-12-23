@@ -75,9 +75,15 @@ mod Range do
     {start: start, stop: stop, step: step}
   end
 
+  ghost fn range_start(r : IntRange) : Int do r.start end
+  ghost fn range_stop(r : IntRange) : Int do r.stop end
+  ghost fn range_stride(r : IntRange) : Int do r.step end
+
   -- True when `i` is at or past the range's stop in the direction of its step.
+  -- A single Boolean formula lets callers unfold the test before the
+  -- solver has decided the sign of a symbolic step.
   pfn past_stop(r : {start: Int, stop: Int, step: Int}, i : Int) : Bool do
-    if r.step > 0 do i >= r.stop else i <= r.stop end
+    (r.step > 0 && i >= r.stop) || (r.step <= 0 && i <= r.stop)
   end
 
   -- True when `i + step` would not fit in an Int, so `i` is the last element a
@@ -154,9 +160,9 @@ mod Range do
       march> Range.size(Range.new(5, 2))
       0
   """
-  fn size(r : {start: Int, stop: Int, step: Int}) : Int do
+  fn size(r : {v : IntRange | v.step != 0}) : Int do
     if r.step == 0 do panic("Range.size: step must be non-zero")
-    else if is_empty(r) do 0
+    else if past_stop(r, r.start) do 0
     else
       -- The size is `(e - start) / step + 1` (rounded down) for the bound
       -- `e` nearest the stop. `e - start` can overflow when the size fits
@@ -182,10 +188,11 @@ mod Range do
       march> Range.is_empty(Range.new_step(2, 0, -1))
       false
   """
-  fn is_empty(r : {start: Int, stop: Int, step: Int}) : Bool do
-    if r.step == 0 do panic("Range.is_empty: step must be non-zero")
-    else if r.step > 0 do r.stop <= r.start
-    else r.stop >= r.start end end
+  fn is_empty(r : IntRange)
+    : {Bool | _ == (if range_stride(r) > 0 do range_start(r) >= range_stop(r)
+                    else range_start(r) <= range_stop(r) end)} do
+    let _ = if r.step == 0 do panic("Range.is_empty: step must be non-zero") else () end
+    past_stop(r, r.start)
   end
 
   -- ---- Higher-order operations ----
@@ -323,8 +330,9 @@ mod Range do
       march> Range.first(Range.new(6, 3))
       None
   """
-  fn first(r : {start: Int, stop: Int, step: Int}) : Option(Int) do
-    if is_empty(r) do None else Some(r.start) end
+  fn first(r : {v : IntRange | v.step != 0}) : Option(Int) do
+    if r.step == 0 do panic("Range.is_empty: step must be non-zero")
+    else if past_stop(r, r.start) do None else Some(r.start) end end
   end
 
   doc """
@@ -398,5 +406,41 @@ mod Range do
   fn sum(r : {v : IntRange | v.step != 0}) : Int do
     reduce(r, 0, fn (acc, x) -> acc + x)
   end
+
+  doc "The default range retains both endpoints and uses a unit step."
+  @[lemma]
+  fn new_endpoints(lo : Int, hi : Int)
+    : {Unit | range_start(Range.new(lo, hi)) == lo &&
+              range_stop(Range.new(lo, hi)) == hi &&
+              range_stride(Range.new(lo, hi)) == 1} do () end
+
+  doc "The stop is exclusive in both directions for every nonzero step."
+  @[lemma]
+  fn stop_boundary(r : IntRange, i : Int)
+    : {Unit | range_stride(r) == 0 ||
+              past_stop(r, i) == (if range_stride(r) > 0 do i >= range_stop(r) else i <= range_stop(r) end)} do () end
+
+  doc "The first element is the start exactly when it lies before the exclusive stop."
+  @[lemma]
+  fn first_nonzero(r : {v : IntRange | v.step != 0})
+    : {Unit | Range.first(r) == (if past_stop(r, range_start(r)) do None else Some(range_start(r)) end)} do () end
+
+  ghost fn range_quotient(x : Int, d : {Int | _ != 0}) : Int do int_div_floor(x, d) end
+  ghost fn range_remainder(x : Int, d : {Int | _ != 0}) : Int do int_mod_floor(x, d) end
+  ghost fn range_inclusive_bound(r : IntRange) : Int do
+    if r.step > 0 do r.stop - 1 else r.stop + 1 end
+  end
+
+  doc "The size counts whole steps between the endpoint buckets plus the final partial bucket when included."
+  @[lemma]
+  fn size_nonzero(r : {v : IntRange | v.step != 0})
+    : {Unit | if past_stop(r, range_start(r)) do Range.size(r) == 0
+              else Range.size(r) ==
+                range_quotient(range_inclusive_bound(r), range_stride(r)) - range_quotient(range_start(r), range_stride(r)) +
+                (if range_stride(r) > 0 do
+                   if range_remainder(range_inclusive_bound(r), range_stride(r)) >= range_remainder(range_start(r), range_stride(r)) do 1 else 0 end
+                 else
+                   if range_remainder(range_inclusive_bound(r), range_stride(r)) <= range_remainder(range_start(r), range_stride(r)) do 1 else 0 end
+                 end) end} do () end
 
 end

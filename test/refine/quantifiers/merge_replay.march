@@ -1,0 +1,264 @@
+-- A merge consumes the left or right head according to a supplied choice.
+-- Proving the multiset invariant for every choice stream isolates the
+-- permutation argument from the comparator's ordering laws.
+mod MergeModel do
+  cap verified
+  @[lemma]
+  fn take_left(x : a, rest : List(a), right : List(a), acc : List(a))
+    : {Unit | multiset_sum(multiset(acc), multiset_sum(multiset(Cons(x, rest)), multiset(right))) == multiset_sum(multiset(Cons(x, acc)), multiset_sum(multiset(rest), multiset(right)))} do
+    List.multiset_cons(x, rest)
+    List.multiset_cons(x, acc)
+  end
+  @[lemma]
+  fn take_right(y : a, left : List(a), rest : List(a), acc : List(a))
+    : {Unit | multiset_sum(multiset(acc), multiset_sum(multiset(left), multiset(Cons(y, rest)))) == multiset_sum(multiset(Cons(y, acc)), multiset_sum(multiset(left), multiset(rest)))} do
+    List.multiset_cons(y, rest)
+    List.multiset_cons(y, acc)
+  end
+  fn finish(acc : List(a), suffix : List(a)) : List(a) do
+    match acc do
+      Nil -> suffix
+      Cons(h, t) -> finish(t, Cons(h, suffix))
+    end
+  end
+  @[lemma]
+  fn finish_bag(acc : List(a), suffix : List(a))
+    : {Unit | multiset(finish(acc, suffix)) == multiset_sum(multiset(acc), multiset(suffix))} do
+    match acc do
+      Nil -> List.multiset_append(Nil, suffix)
+      Cons(h, t) ->
+        finish_bag(t, Cons(h, suffix))
+        List.multiset_cons(h, t)
+        List.multiset_cons(h, suffix)
+    end
+  end
+  fn pick(choices : List(Bool)) : Bool do
+    match choices do
+      Nil -> false
+      Cons(h, _) -> h
+    end
+  end
+  fn remaining(choices : List(a)) : List(a) do
+    match choices do
+      Nil -> Nil
+      Cons(_, t) -> t
+    end
+  end
+  @[decreases(len(left) + len(right))]
+  fn replay(left : List(a), right : List(a), acc : List(a), choices : List(Bool)) : List(a) do
+    match left do
+      Nil -> finish(acc, right)
+      Cons(x, xl) -> do
+        match right do
+          Nil -> finish(acc, left)
+          Cons(y, yl) ->
+            if pick(choices) do replay(left, yl, Cons(y, acc), remaining(choices))
+            else replay(xl, right, Cons(x, acc), remaining(choices)) end
+        end
+      end
+    end
+  end
+  @[lemma]
+  @[decreases(len(left) + len(right))]
+  fn replay_bag(left : List(a), right : List(a), acc : List(a), choices : List(Bool))
+    : {Unit | multiset(replay(left, right, acc, choices)) == multiset_sum(multiset(acc), multiset_sum(multiset(left), multiset(right)))} do
+    match left do
+      Nil ->
+        finish_bag(acc, right)
+        List.multiset_append(Nil, right)
+      Cons(x, xl) -> do
+        match right do
+          Nil ->
+            finish_bag(acc, left)
+            List.multiset_append(left, Nil)
+          Cons(y, yl) ->
+            if pick(choices) do
+              assert replay(left, right, acc, choices) == replay(left, yl, Cons(y, acc), remaining(choices))
+              replay_bag(left, yl, Cons(y, acc), remaining(choices))
+              take_right(y, left, yl, acc)
+            else
+              assert replay(left, right, acc, choices) == replay(xl, right, Cons(x, acc), remaining(choices))
+              replay_bag(xl, right, Cons(x, acc), remaining(choices))
+              take_left(x, xl, right, acc)
+            end
+        end
+      end
+    end
+  end
+  @[lemma]
+  fn finish_length(acc : List(a), suffix : List(a)) : {Unit | len(finish(acc, suffix)) == len(acc) + len(suffix)} do
+    match acc do
+      Nil -> ()
+      Cons(h, t) -> finish_length(t, Cons(h, suffix))
+    end
+  end
+
+  fn stream(schedules : List(List(a))) : List(a) do
+    match schedules do
+      Nil -> Nil
+      Cons(h, _) -> h
+    end
+  end
+
+  fn round(groups : List(List(a)), acc : List(List(a)), choices : List(List(Bool))) : List(List(a)) do
+    match groups do
+      Nil -> finish(acc, Nil)
+      Cons(g1, tail) -> do
+        match tail do
+          Nil -> finish(Cons(g1, acc), Nil)
+          Cons(g2, rest) -> round(rest, Cons(replay(g1, g2, Nil, stream(choices)), acc), remaining(choices))
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  fn round_bound(groups : List(List(a)), acc : List(List(a)), choices : List(List(Bool)))
+    : {Unit | len(round(groups, acc, choices)) <= len(groups) + len(acc)} do
+    match groups do
+      Nil -> finish_length(acc, Nil)
+      Cons(g1, tail) -> do
+        match tail do
+          Nil -> finish_length(Cons(g1, acc), Nil)
+          Cons(g2, rest) ->
+            assert round(groups, acc, choices) == round(rest, Cons(replay(g1, g2, Nil, stream(choices)), acc), remaining(choices))
+            round_bound(rest, Cons(replay(g1, g2, Nil, stream(choices)), acc), remaining(choices))
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  fn round_decreases(groups : {List(List(a)) | len(_) > 1}, choices : List(List(Bool)))
+    : {Unit | len(round(groups, Nil, choices)) < len(groups)} do
+    match groups do
+      Nil -> ()
+      Cons(g1, tail) -> do
+        match tail do
+          Nil -> ()
+          Cons(g2, rest) ->
+            assert round(groups, Nil, choices) == round(rest, Cons(replay(g1, g2, Nil, stream(choices)), Nil), remaining(choices))
+            round_bound(rest, Cons(replay(g1, g2, Nil, stream(choices)), Nil), remaining(choices))
+        end
+      end
+    end
+  end
+  fn flatten(groups : List(List(a))) : List(a) do
+    match groups do
+      Nil -> Nil
+      Cons(g, rest) -> List.append(g, flatten(rest))
+    end
+  end
+
+  @[lemma]
+  fn flatten_cons(g : List(a), rest : List(List(a)))
+    : {Unit | multiset(flatten(Cons(g, rest))) == multiset_sum(multiset(g), multiset(flatten(rest)))} do
+    List.multiset_append(g, flatten(rest))
+  end
+
+  @[lemma]
+  fn flatten_finish(acc : List(List(a)), suffix : List(List(a)))
+    : {Unit | multiset(flatten(finish(acc, suffix))) == multiset_sum(multiset(flatten(acc)), multiset(flatten(suffix)))} do
+    match acc do
+      Nil -> List.multiset_append(Nil, flatten(suffix))
+      Cons(g, rest) ->
+        assert finish(acc, suffix) == finish(rest, Cons(g, suffix))
+        flatten_finish(rest, Cons(g, suffix))
+        flatten_cons(g, rest)
+        flatten_cons(g, suffix)
+    end
+  end
+
+  @[lemma]
+  fn round_bag(groups : List(List(a)), acc : List(List(a)), choices : List(List(Bool)))
+    : {Unit | multiset(flatten(round(groups, acc, choices))) == multiset_sum(multiset(flatten(acc)), multiset(flatten(groups)))} do
+    match groups do
+      Nil ->
+        flatten_finish(acc, Nil)
+        List.multiset_append(flatten(acc), Nil)
+      Cons(g1, tail) -> do
+        match tail do
+          Nil ->
+            flatten_finish(Cons(g1, acc), Nil)
+            flatten_cons(g1, acc)
+            flatten_cons(g1, Nil)
+            List.multiset_append(flatten(Cons(g1, acc)), Nil)
+            List.multiset_append(g1, Nil)
+          Cons(g2, rest) ->
+            let merged = replay(g1, g2, Nil, stream(choices))
+            assert round(groups, acc, choices) == round(rest, Cons(merged, acc), remaining(choices))
+            replay_bag(g1, g2, Nil, stream(choices))
+            List.multiset_append(Nil, List.append(g1, g2))
+            List.multiset_append(g1, g2)
+            round_bag(rest, Cons(merged, acc), remaining(choices))
+            flatten_cons(merged, acc)
+            flatten_cons(g2, rest)
+            flatten_cons(g1, tail)
+        end
+      end
+    end
+  end
+  @[decreases(fuel)]
+  fn sort_runs(groups : List(List(a)), schedule : List(List(List(Bool))), fuel : Int) : List(a) do
+    if fuel <= 0 do flatten(groups) else
+      match groups do
+        Nil -> Nil
+        Cons(g, tail) -> do
+          match tail do
+            Nil -> g
+            Cons(_, _) -> sort_runs(round(groups, Nil, stream(schedule)), remaining(schedule), fuel - 1)
+          end
+        end
+      end
+    end
+  end
+
+  @[lemma]
+  @[decreases(fuel)]
+  fn sort_runs_bag(groups : List(List(a)), schedule : List(List(List(Bool))), fuel : Int)
+    : {Unit | multiset(sort_runs(groups, schedule, fuel)) == multiset(flatten(groups))} do
+    if fuel <= 0 do () else
+      match groups do
+        Nil -> ()
+        Cons(g, tail) -> do
+          match tail do
+            Nil ->
+              List.multiset_append(g, Nil)
+              flatten_cons(g, Nil)
+            Cons(_, _) ->
+              assert sort_runs(groups, schedule, fuel) == sort_runs(round(groups, Nil, stream(schedule)), remaining(schedule), fuel - 1)
+              round_bag(groups, Nil, stream(schedule))
+              List.multiset_append(Nil, flatten(groups))
+              sort_runs_bag(round(groups, Nil, stream(schedule)), remaining(schedule), fuel - 1)
+          end
+        end
+      end
+    end
+  end
+
+  fn singleton_runs(xs : List(a)) : List(List(a)) do
+    match xs do
+      Nil -> Nil
+      Cons(h, t) -> Cons(Cons(h, Nil), singleton_runs(t))
+    end
+  end
+
+  @[lemma]
+  fn singleton_runs_bag(xs : List(a)) : {Unit | multiset(flatten(singleton_runs(xs))) == multiset(xs)} do
+    match xs do
+      Nil -> ()
+      Cons(h, t) ->
+        singleton_runs_bag(t)
+        flatten_cons(Cons(h, Nil), singleton_runs(t))
+        List.multiset_cons(h, t)
+        List.multiset_cons(h, Nil)
+    end
+  end
+
+  @[lemma]
+  fn merge_sort_bag(xs : List(a), schedule : List(List(List(Bool))))
+    : {Unit | multiset(sort_runs(singleton_runs(xs), schedule, List.length(xs))) == multiset(xs)} do
+    sort_runs_bag(singleton_runs(xs), schedule, List.length(xs))
+    singleton_runs_bag(xs)
+  end
+end

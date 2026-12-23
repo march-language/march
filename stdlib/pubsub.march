@@ -360,4 +360,35 @@ mod PubSub do
     ()
   end
 
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn subscribe_in_shard_delivery(shard : Int, topic : String, pid : Int, sent : Option(Unit))
+    : {Unit | on_result(subscribe_in_shard(shard, topic, pid),
+                send(pid_of_int(shard), PubSubSubscribe(topic, pid)),
+                sent, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn unsubscribe_in_shard_delivery(shard : Int, topic : String, pid : Int, sent : Option(Unit))
+    : {Unit | on_result(unsubscribe_in_shard(shard, topic, pid),
+                send(pid_of_int(shard), PubSubUnsubscribe(topic, pid)),
+                sent, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn broadcast_in_shard_delivery(shard : Int, topic : String, excluded : a, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(broadcast_in_shard(shard, topic, excluded, event, payload),
+                send(pid_of_int(shard), PubSubBroadcast(topic, excluded, event, payload)),
+                sent, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn missing_topic_is_empty(ps : PubSubState, topic : String, reply : Option(List(Int)))
+    : {Unit | on_result(get_subscribers(ps, topic),
+                Map.get(match ps do PubSubState(m) -> m end, topic, str_cmp), reply,
+                match reply do None -> Nil | Some(members) -> members end)} do () end
 end

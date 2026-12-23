@@ -1,0 +1,120 @@
+# Callback inputs, invocations, and captured arguments.
+
+Actor.list(_c) => $0=@actor_pid_indices(); $1=@List.map($0,fn(n)[$1=@pid_of_int(n); $1]); $1
+
+Array.to_list(v) => $0=@fold_left(v,Nil,fn(acc,x)[Cons(x,acc)]); $1=@lst_rev($0); $1
+
+CRDT.GCounter.value(c) => case c [GCounter(m) -> $0=@Map.fold(m,0,fn(acc,_k,v)[$0=@+(acc,v); $0]); $0]
+
+Cluster.from_list(pairs) => $0=@List.map(pairs,fn(pair)[case pair [(h,p) -> {host=h,port=p}]]); $0
+
+ClusterNode.core_revocations(st) => $0=@List.map(st.revs,fn(r)[r.rev]); $0
+
+Config.atom() => Codec("Atom",fn(a)[CfgAtom(a)],@decode_atom)
+Config.bool() => Codec("Bool",fn(b)[CfgBool(b)],@decode_bool)
+Config.float() => Codec("Float",fn(f)[CfgFloat(f)],@decode_float)
+Config.int() => Codec("Int",fn(n)[CfgInt(n)],@decode_int)
+Config.string() => Codec("String",fn(s)[CfgString(s)],@decode_string)
+
+Control.answer_lines(resp) => $0=@String.split(resp,"\n"); $1=@List.filter($0,fn(l)[$1=@!=(l,""); $1]); $1
+Control.missing(ops,o) => $0=@order_artifacts(o); $1=@List.filter($0,fn(h)[$1=ops.has(h); $2=@not($1); $2]); $1
+Control.order_lines(o) => $0=@String.split(o.lines,"\n"); $1=@List.filter($0,fn(l)[$1=@!=(l,""); $1]); $1
+
+Enum.zip(xs,ys) => $0=@zip_with(xs,ys,fn(x)[fn(y)[(x,y)]]); $0
+
+File.list_in(d,rel) => $0=@with_dir(d,fn(fd)[$0=@dir_list_at(fd,rel); $0]); $0
+File.open_in(d,rel) => $0=@with_dir(d,fn(fd)[$0=@open_at(fd,rel,0); $0]); $0
+File.read_chunk(h,size) => $0=@with_raw(h,fn(fd)[$0=@file_read_chunk(fd,size); Ok($0)]); $0
+File.read_line(h) => $0=@with_raw(h,fn(fd)[$0=@file_read_line(fd); Ok($0)]); $0
+File.seek(h,offset) => $0=@with_raw(h,fn(fd)[$0=@file_seek(fd,offset); $0]); $0
+File.write_to(h,data) => $0=@with_raw(h,fn(fd)[$0=@file_write_handle(fd,data); $0]); $0
+
+Flow.run(stage) => case stage [Stage(seq) -> $0=@Seq.each(seq,fn(_)[()]); $0]
+
+Gen.bytes() => $0=@byte(); $1=@list($0); $2=@map($1,fn(xs)[$2=@bytes_from_list(xs); $2]); $2
+Gen.constant(x) => Generator(fn(rng,_size)[$0=@tree_singleton(x); ($0,rng)])
+Gen.filter(g,pred) => Generator(fn(rng,size)[$0=@filter_attempt(g,pred,rng,size,100); $0])
+Gen.sized(f) => Generator(fn(rng,size)[$0=f(size); $1=@run($0,rng,size); $1])
+Gen.tuple2(ga,gb) => $0=@bind(ga,fn(a)[$0=@map(gb,fn(b)[(a,b)]); $0]); $0
+Gen.tuple3(ga,gb,gc) => $0=@bind(ga,fn(a)[$0=@bind(gb,fn(b)[$0=@map(gc,fn(c)[(a,b,c)]); $0]); $0]); $0
+
+Hamt.get(node,key,hash_fn,eq_fn) => $0=hash_fn(key); $1=@hamt_get(node,key,$0,eq_fn,0); $1
+Hamt.insert(node,key,val,hash_fn,eq_fn) => $0=hash_fn(key); $1=@hamt_insert(node,key,val,$0,eq_fn,0); $1
+Hamt.remove(node,key,hash_fn,eq_fn) => $0=hash_fn(key); $1=@hamt_remove(node,key,$0,eq_fn,0); $1
+
+HashMap.entries(m) => $0=@fold(m,Nil,fn(acc,k,v)[Cons((k,v),acc)]); $1=@lst_rev($0); $1
+HashMap.keys(m) => $0=@fold(m,Nil,fn(acc,k,_v)[Cons(k,acc)]); $1=@lst_rev($0); $1
+HashMap.values(m) => $0=@fold(m,Nil,fn(acc,_k,v)[Cons(v,acc)]); $1=@lst_rev($0); $1
+
+Html.render_partial(partial_fn,arg) => $0=partial_fn(arg); $0
+
+List.member(xs,x) => $0=@any(xs,fn(y)[$0=@==(y,x); $0]); $0
+
+Map.entries(m) => $0=@fold(m,Nil,fn(acc,k,v)[Cons((k,v),acc)]); $1=@lst_rev($0); $1
+Map.int_cmp(a) => fn(b)[$0=@<(a,b); $0]
+Map.keys(m) => $0=@fold(m,Nil,fn(acc,k,_v)[Cons(k,acc)]); $1=@lst_rev($0); $1
+Map.str_cmp(a) => fn(b)[$0=@<(a,b); $0]
+Map.values(m) => $0=@fold(m,Nil,fn(acc,_k,v)[Cons(v,acc)]); $1=@lst_rev($0); $1
+
+NodeCert.is_revoked(c,rs) => $0=@List.any(rs,fn(r)[$0=@revokes(r,c); $0]); $0
+
+OrderedMap.keys(m) => $0=@tree_to_list(m.tree,Nil); $1=@List.map($0,fn(pair)[case pair [(k,_) -> k]]); $1
+OrderedMap.values(m) => $0=@tree_to_list(m.tree,Nil); $1=@List.map($0,fn(pair)[case pair [(_,v) -> v]]); $1
+
+Parallel.pall(v,pred) => $0=@preduce(v,true,pred,fn(a,b)[case a [true -> b | false -> false]]); $0
+Parallel.pany(v,pred) => $0=@preduce(v,false,pred,fn(a,b)[case a [true -> true | false -> b]]); $0
+Parallel.psum(v) => $0=@preduce(v,0,fn(n)[n],fn(a,b)[$0=@+(a,b); $0]); $0
+Parallel.psum_float(v) => $0=@preduce(v,0.0,fn(n)[n],fn(a,b)[$0=@+.(a,b); $0]); $0
+
+Parser.delay(thunk) => Parser(fn(input,i)[$0=thunk(); case $0 [Parser(f) -> $1=f(input,i); $1]])
+Parser.many(p) => case p [Parser(pf) -> Parser(fn(input,i)[$0=@many_go(pf,input,i,Nil,i); $0])]
+Parser.many1(p) => $0=@many(p); $1=@and_then(p,$0); $2=@map($1,fn(pr)[case pr [(x,xs) -> Cons(x,xs)]]); $2
+Parser.pure(x) => Parser(fn(_input,i)[ROk(x,i,i)])
+Parser.repeat(p,n) => case p [Parser(pf) -> Parser(fn(input,i)[$0=@repeat_go(pf,input,i,n,Nil,i); $0])]
+Parser.skip_first(p,q) => $0=@and_then(p,q); $1=@map($0,fn(pr)[case pr [(_,y) -> y]]); $1
+Parser.skip_then(p,q) => $0=@and_then(p,q); $1=@map($0,fn(pr)[case pr [(x,_) -> x]]); $1
+
+Process.kill(p) => $0=@with_live(p,fn(lp)[$0=@process_kill_proc(lp); Ok(())]); $0
+Process.os_pid(p) => $0=@with_live(p,fn(lp)[case lp [LiveProcess(pid,_) -> Ok(pid)]]); $0
+Process.read_line(p) => $0=@with_live(p,fn(lp)[$0=@process_read_line(lp); Ok($0)]); $0
+Process.write(p,data) => $0=@with_live(p,fn(lp)[$0=@process_write(lp,data); Ok(())]); $0
+
+RRB.concat(l,r) => case r [Vec(arr_r) -> $0=@Array.fold_left(arr_r,l,fn(acc,x)[$0=@push(acc,x); $0]); $0]
+RRB.each(v,f) => $0=@fold_left(v,(),fn(_,x)[$0=f(x); $0]); $0
+RRB.range(lo,hi) => $0=@-(hi,lo); $1=@imax($0,0); $2=@tabulate($1,fn(i)[$2=@+(lo,i); $2]); $2
+
+Range.reduce(r,acc,f) => $0=@to_list(r); $1=@List.fold_left($0,acc,fn(a,x)[$1=f(a,x); $1]); $1
+Range.sum(r) => $0=@reduce(r,0,fn(acc,x)[$0=@+(acc,x); $0]); $0
+
+Seq.count(seq) => case seq [Seq(folder) -> $0=folder(0,fn(n,ig)[$0=@+(n,1); $0]); $0]
+Seq.each(seq,f) => case seq [Seq(folder) -> $0=folder(:ok,fn(acc,x)[$0=f(x); acc]); :ok]
+Seq.empty() => Seq(fn(acc,ig)[acc])
+Seq.map(seq,f) => case seq [Seq(fold) -> Seq(fn(acc,g)[$0=fold(acc,fn(a,x)[$0=f(x); $1=g(a,$0); $1]); $0])]
+Seq.to_list(seq) => case seq [Seq(fold) -> $0=fold(Nil,fn(acc,x)[Cons(x,acc)]); $1=@rev($0); $1]
+
+Session.in_process() => $0=@in_process_with(fn(_)[()]); $0
+
+SessionNode.accepts(my_role,peers) => $0=@List.filter(peers,fn(r)[$0=@>(r,my_role); $0]); $0
+SessionNode.addr_of(addrs,role) => $0=@List.find(addrs,fn(a)[$0=@==(a.role,role); $0]); $0
+SessionNode.run_error_message(e) => $0=@run_error_message_named(e,fn(i)[$0=@int_to_string(i); $0]); $0
+
+Socket.peer_addr(s) => $0=@with_raw(s,fn(fd)[$0=@tcp_peer_addr(fd); Ok($0)]); $0
+
+SortedSet.difference(a,b) => $0=@to_list(b); $1=@List.fold_left($0,a,fn(s,v)[$1=@remove(s,v); $1]); $1
+SortedSet.from_list(items,cmp) => $0=@new(cmp); $1=@List.fold_left(items,$0,fn(s,v)[$1=@add(s,v); $1]); $1
+SortedSet.subset(a,b) => $0=@to_list(a); $1=@List.all($0,fn(v)[$1=@tree_member(b.tree,b.cmp,v); $1]); $1
+SortedSet.union(a,b) => $0=@to_list(b); $1=@List.fold_left($0,a,fn(s,v)[$1=@add(s,v); $1]); $1
+
+Stats.sum(xs) => $0=@List.fold_left(xs,0.0,fn(acc,x)[$0=@+.(acc,x); $0]); $0
+
+Task.all_settled(tasks) => $0=@List.map(tasks,fn(t)[$0=@task_await(t); $0]); $0
+Task.await_many(tasks) => $0=@List.map(tasks,fn(t)[$0=@task_await(t); $0]); $0
+
+Tls.accept(s,ctx) => $0=@handshake(s,ctx,fn(fd,h)[$0=@tls_accept(fd,h); $0]); $0
+Tls.connect(s,ctx,hostname) => $0=@handshake(s,ctx,fn(fd,h)[$0=@tls_connect(fd,h,hostname); $0]); $0
+
+Topology.actor_role(name,place,mk,open) => $0=@offer_actor_role(name,place,0,mk,fn(a,_)[$0=open(a); $0]); $0
+
+Vault.clear(table) => $0=@vault_keys(table); $1=@List.each($0,fn(k)[$1=@drop(table,k); $1]); $1
+
+VectorClock.sum(vc) => case vc [VectorClock(m) -> $0=@Map.fold(m,0,fn(acc,_k,v)[$0=@+(acc,v); $0]); $0]

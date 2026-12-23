@@ -165,15 +165,15 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, shard: codegen }
-          - { os: ubuntu-24.04, shard: refinecheck }
+          - { os: ubuntu-24.04, shard: refinecheck, test_minutes: 150, job_minutes: 200 }
           - { os: ubuntu-24.04, shard: compiler }
-          - { os: ubuntu-24.04, shard: rest }
+          - { os: ubuntu-24.04, shard: rest, test_minutes: 105, job_minutes: 155 }
           - { os: ubuntu-24.04, shard: forge }
           - { os: ubuntu-24.04, shard: captures }
-          - { os: macos-26,     shard: all }
+          - { os: macos-26,     shard: all, test_minutes: 120, job_minutes: 170 }
     runs-on: ${{ matrix.os }}
-    # Must stay above the Test step's 75 plus setup (20) and build (10).
-    timeout-minutes: 108
+    # Allow the test budget plus setup and build on a cold runner.
+    timeout-minutes: ${{ matrix.job_minutes || 108 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -221,16 +221,10 @@ jobs:
         run: scripts/ci-evidence.sh setup
 
       - name: Test (${{ matrix.shard }})
-        # Sized for the unsharded macOS run: 37-49 min on main in late
-        # September 2026 (run_codegen alone took 28-29 min on a slow macOS
-        # runner; the ubuntu shards are well under it). 45 was hit on main
-        # itself; 75 leaves ~50% over the worst run seen. By late October the
-        # macOS run had grown to 73-79 min and timed out on most runs; the
-        # fix was to run less there (OS-independent groups now Linux-only,
-        # 2026-11-02), not a higher timeout. Don't split the macOS shard to
-        # get under a timeout either: that doubled its runner-minutes (see
-        # README.md, "Runner budget").
-        timeout-minutes: 75
+        # macOS took 74m39s on main (51143385989) before the stdlib law
+        # expansion. Keep it on one runner. The Linux refinement and rest
+        # suites also repeatedly load the larger proof corpus in fresh processes.
+        timeout-minutes: ${{ matrix.test_minutes || 75 }}
         # The braces are not indented so the tee costs no diff in the body.
         run: |
           set -o pipefail
@@ -1473,7 +1467,7 @@ jobs:
   lazy-lower-gate:
     runs-on: ubuntu-24.04
     needs: [ocaml-build]
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
 
@@ -1508,7 +1502,7 @@ jobs:
         run: scripts/lazy-lower-gate.sh --self-test
 
       - name: Lazy-lowering identity gate (whole IR corpus)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: scripts/lazy-lower-gate.sh -w "$RUNNER_TEMP/lazy-lower-gate"
 
       # demo/*.march are built with --stdlib-source (demo/dune), which makes
@@ -1541,7 +1535,7 @@ jobs:
     needs: [ocaml-build, refine-agreement-gate]
     if: needs.refine-agreement-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -1599,7 +1593,7 @@ jobs:
         run: scripts/refine-skip-gate.sh --self-test
 
       - name: Refinement-skip identity gate (shard ${{ matrix.shard }}/3)
-        timeout-minutes: 40
+        timeout-minutes: 60
         run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/3 -w "$RUNNER_TEMP/refine-skip-gate"
 
       - name: Cancel the rest of this run (pull request, first failure)
@@ -1778,7 +1772,7 @@ jobs:
     name: property-oracle (${{ matrix.shard }}/2)
     needs: ocaml-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 42
+    timeout-minutes: 69
     strategy:
       fail-fast: false
       matrix:
@@ -1868,15 +1862,9 @@ jobs:
           fi
 
       - name: Differential oracle (shard ${{ matrix.shard }}/2, cases ${{ matrix.cases }})
-        # Sized from measured runs, not the case split: on 2026-10-21 every
-        # list on one main runner took 17-25 min (cases 0,20: 1480 s, the step
-        # finishing at 24:59 of a 25 min cap) while the same lists took 11-16
-        # min on the other runner, and the next PR run timed out at 25 with no
-        # case failing. The slow runner flips between shards from run to run
-        # (shard 2 was the slower one on 2026-10-20), so re-balancing the lists
-        # does not help: it is per-runner speed. 33 leaves ~30% headroom over
-        # the slowest observed list; the job cap below covers setup on top.
-        timeout-minutes: 33
+        # Both shards exceeded 33 minutes in run 51256265714 with the
+        # expanded stdlib. Keep all four case lists running in parallel.
+        timeout-minutes: 60
         run: |
           # One process per case list, all at once, each with its own alcotest
           # log dir. Every process is waited for and every log printed, so one
@@ -2190,7 +2178,7 @@ jobs:
           - { os: ubuntu-24.04, platform: linux-x86_64 }
           - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
 
@@ -2206,7 +2194,7 @@ jobs:
           dune build --root . bin/main.exe
 
       - name: Refinement verdicts (${{ matrix.platform }})
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           z3 --version
           scripts/refine-verdicts.sh "$RUNNER_TEMP/verdicts"

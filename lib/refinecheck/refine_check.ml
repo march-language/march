@@ -73,6 +73,9 @@
    far end of this file, so the SAME ref cell must be in scope here. *)
 include Refine_param
 
+let check_fn_post_verdict ~root errctx ?emit fd =
+  Refine_post.check_fn_post_verdict ~root errctx ?emit fd
+
 (* =================================================================
    §19 The visit traversal
    ================================================================= *)
@@ -5179,15 +5182,15 @@ let calls_only_walk : bool ref = ref false
    the `assert`s that were proved.  [lemma_walk] is set while [visit_fn] walks
    a valid lemma; [visit] checks a tail when it has walked it, so a tail that
    is itself a lemma call contributes that call's fact. *)
+type proof_goal = Theorem | Return_value | Return_fact
+
 type lemma_walk = {
   lw_name : string;
   lw_sig : fn_sig;  (** "$t" :: the parameters; one refined parameter, [P] *)
   lw_args : A.expr list;
   mutable lw_tails : A.expr list;  (** not walked yet (physical identity) *)
   mutable lw_verdicts : Obligation.verdict list;
-  lw_ret : bool;
-      (** A function's own result contract ([Refine_post.post_walk_verdict]):
-          ["$t"] is the tail itself, not [0]. *)
+  lw_goal : proof_goal;
 }
 
 let lemma_walk : lemma_walk option ref = ref None
@@ -5227,6 +5230,21 @@ let proof_depth = ref 0
 let proof_assertions : (A.span, bool) Hashtbl.t = Hashtbl.create 16
 let proof_results : (A.span, (A.expr * bool) list) Hashtbl.t = Hashtbl.create 16
 
+let in_static_proof () =
+  !proof_depth > 0
+  || (match !lemma_walk with Some lw -> lw.lw_goal = Theorem | None -> false)
+
+let with_assert_proof f =
+  let saved_depth = !proof_depth and saved_walk = !lemma_walk and saved_body = !lemma_body in
+  Fun.protect ~finally:(fun () ->
+    proof_depth := saved_depth;
+    lemma_walk := saved_walk;
+    lemma_body := saved_body) @@ fun () ->
+  proof_depth := saved_depth + 1;
+  lemma_walk := None;
+  lemma_body := true;
+  f ()
+
 (* Speculative walks must not publish proof facts into their caller's walk. *)
 let with_proof_scratch f =
   let facts = Hashtbl.copy proof_results and assertions = Hashtbl.copy proof_assertions in
@@ -5241,6 +5259,9 @@ let with_proof_scratch f =
 
 (** Lemmas that passed L1-L3 and L5 in this module, by declaring span. *)
 let lemma_valid : (A.span, unit) Hashtbl.t = Hashtbl.create 16
+
+(** Well-formed lemmas whose theorem the completed proof gate did not admit. *)
+let lemma_unadmitted : (A.span, unit) Hashtbl.t = Hashtbl.create 16
 
 (* ── The stdlib lemma manifest (reflection design §10 phase 3, I10) ──────
    `stdlib/lemmas.verified` lists each shipped lemma that proved, with a
@@ -5342,11 +5363,42 @@ let stmt_call (e : A.expr) : A.expr option =
   | A.ELet ({ A.bind_pat = A.PatWild _; bind_expr = A.EApp (A.EVar _, _, _) as c; _ }, _) -> Some c
   | _ -> None
 
-let rec lemma_tails (e : A.expr) : A.expr list =
+(* An input-only universal postcondition is a fact about the actuals even
+   when the returned value is never read by the next contract. Use stable
+   actuals so the instantiated fact cannot re-evaluate an argument. *)
+let quantified_call_fact ctx defs = function
+  | A.EApp (A.EVar f, args, sp)
+    when List.for_all (function A.EVar _ | A.ELit _ -> true | _ -> false) args
+         && not (Hashtbl.mem lemma_call_sites sp) ->
+    (match resolve_call_arity ctx defs f.A.txt (List.length args) with
+     | Some (Some sg) ->
+       (match sg.ret with
+        | Some (b, p) when input_only_forall b p ->
+          Option.map (fun (_, pred, _) -> (pred, sp, List.length sg.refined)) (instantiate_ret sg args)
+        | _ -> None)
+     | _ -> None)
+  | _ -> None
+
+let checked_call_fact checkpoint = function
+  | None -> []
+  | Some (pred, span, required) ->
+    let obligations = Obligation.since checkpoint in
+    let preconditions = List.filter (fun (o : Obligation.t) ->
+      o.span = span && o.kind = Obligation.Precondition) obligations in
+    if List.length preconditions >= required
+       && List.for_all (fun (o : Obligation.t) -> o.verdict = Obligation.Proved) obligations
+    then [(pred, false)]
+    else []
+
+let rec lemma_tails goal (e : A.expr) : A.expr list =
+  let tails = lemma_tails goal in
+  let block es = match List.rev es with last :: _ -> tails last | [] -> [e] in
   match e with
-  | A.EBlock (es, _) -> ( match List.rev es with last :: _ -> lemma_tails last | [] -> [ e ])
-  | A.EIf (_, a, b, _) -> lemma_tails a @ lemma_tails b
-  | A.EMatch (_, brs, _) -> List.concat_map (fun (br : A.branch) -> lemma_tails br.A.branch_body) brs
+  | A.EBlock (es, _) -> block es
+  (* Check the theorem before the block's fuel and path facts go out of scope. *)
+  | A.EProof (A.PWithFuel (_, _, es), _) when goal = Theorem -> block es
+  | A.EIf (_, a, b, _) -> tails a @ tails b
+  | A.EMatch (_, brs, _) -> List.concat_map (fun (br : A.branch) -> tails br.A.branch_body) brs
   | _ -> [ e ]
 
 (* Check a scoped goal at each normal exit of its hint body, retaining the
@@ -5365,6 +5417,25 @@ let rec proof_body (goal : A.expr) (span : A.span) (hints : A.expr) : A.expr =
   | A.EMatch (e, brs, sp) ->
     A.EMatch (e, List.map (fun (b : A.branch) -> { b with branch_body = finish b.branch_body }) brs, sp)
   | e -> A.EBlock ([e; A.EAssert (goal, span)], span)
+
+(* Only bindings in scope at the assertions synthesized by [proof_body]
+   can change what a free name in the goal denotes. A nested proof used
+   as a hint keeps its own binders even if it is the final hint. *)
+let rec proof_exit_binders hints =
+  let statement = function
+    | A.ELet (b, _) -> pat_binders b.A.bind_pat
+    | A.ELetFn (n, _, _, _, _) -> [n.A.txt]
+    | _ -> []
+  in
+  match hints with
+  | A.EBlock (es, _) | A.EProof (A.PWithFuel (_, _, es), _) ->
+    (match List.rev es with
+     | [] -> []
+     | last :: rest -> proof_exit_binders last @ List.concat_map statement rest)
+  | A.EIf (_, t, f, _) -> proof_exit_binders t @ proof_exit_binders f
+  | A.EMatch (_, branches, _) ->
+    List.concat_map (fun (b : A.branch) -> pat_binders b.branch_pat @ proof_exit_binders b.branch_body) branches
+  | e -> statement e
 
 (* A goal as a call to a synthetic signature (the [Decreases] device): one
    refined parameter ["$t"], applied to [0], whose predicate is [goal] over the
@@ -5441,7 +5512,7 @@ let rec visit ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
     let cx = cx_of ~root errctx defs ctx (lemma_call_facts ~root errctx defs ctx path lets sc re cb ce e @ path)
         lets sc re cb ce in
     let out = ref None in
-    let args = if lw.lw_ret then e :: List.tl lw.lw_args else lw.lw_args in
+    let args = if lw.lw_goal = Return_value then e :: List.tl lw.lw_args else lw.lw_args in
     check_call cx ~span:(T.span_of_expr e) ~callee:lw.lw_name ~subject:Lemma_goal ~kind:Obligation.Postcondition
       ~verdict_out:out lw.lw_sig args (List.hd lw.lw_sig.refined);
     lw.lw_verdicts <- Option.value ~default:(Obligation.Skipped Obligation.Solver_undecided) !out :: lw.lw_verdicts
@@ -5459,7 +5530,11 @@ and lemma_call_facts ~root errctx defs (ctx : rctx) ?(quiet = false) path lets s
     (A.expr * bool) list =
   ignore (root, path, lets, sc, re, cb, ce);
   match e with
-  | A.EProof (A.PAssertBy _, sp) -> (match Hashtbl.find_opt proof_results sp with Some facts -> facts | None -> [])
+  (* A tail assertion has already run its static check in [visit_inner]. *)
+  | A.EAssert (p, sp) when in_static_proof () && Hashtbl.find_opt proof_assertions sp = Some true ->
+    [(p, false)]
+  | A.EProof ((A.PAssertBy _ | A.PExistsBy _ | A.PCalc _), sp) ->
+    (match Hashtbl.find_opt proof_results sp with Some facts -> facts | None -> [])
   | _ -> (match stmt_call e with
     | Some (A.EApp (A.EVar f, args, sp)) -> (
       match Hashtbl.find_opt lemma_call_sites sp with
@@ -5499,7 +5574,12 @@ and lemma_call_facts ~root errctx defs (ctx : rctx) ?(quiet = false) path lets s
                 else Err.warning ~code:Err.Code.lemma_unproved_call errctx ~span:sp msg;
                 []
               end)
-          | _ -> [])))
+          | _ ->
+            if not quiet && Hashtbl.mem lemma_unadmitted lfd.A.fn_name.A.span then
+              Err.warning ~code:Err.Code.lemma_unproved_call errctx ~span:sp
+                (Printf.sprintf "this call of the lemma `%s` gives no facts: its theorem was not admitted"
+                   f.A.txt);
+            [])))
     | _ -> [])
 
 (* The facts of the lemma calls [e] always evaluates, wherever they sit in it
@@ -5517,7 +5597,7 @@ and inner_lemma_facts ~root errctx defs (ctx : rctx) ?(quiet = false) ?(extra = 
      statement-position call is warned by that block's own walk. *)
   let rec calls ~stmt acc (e : A.expr) =
     match e with
-    | A.EProof (A.PAssertBy _, _) -> (e, false) :: acc
+    | A.EProof ((A.PAssertBy _ | A.PExistsBy _), _) -> (e, false) :: acc
     | A.EApp (A.EVar { A.txt = "&&" | "||"; _ }, a :: _, _) -> calls ~stmt:false acc a
     | A.EApp (A.EVar _, args, sp) ->
       let acc = List.fold_left (calls ~stmt:false) acc args in
@@ -5578,7 +5658,7 @@ and hint_path ~root errctx defs (ctx : rctx) path lets sc re cb ce (hints : A.ex
         lemma_call_facts ~root errctx defs ctx path lets sc re cb ce h @ path
       | A.EAssert (q, sp) ->
         if lemma_assert ~root errctx defs ctx path lets sc re cb ce q sp then (q, false) :: path else path
-      | A.EProof (A.PAssertBy _, sp) ->
+      | A.EProof ((A.PAssertBy _ | A.PExistsBy _), sp) ->
         (match Hashtbl.find_opt proof_results sp with Some facts -> facts @ path | None -> path)
       | A.ELet (b, _) -> path_shadow path (pat_binders b.A.bind_pat)
       | A.ELetFn (n, _, _, _, _) -> path_shadow path [ n.A.txt ]
@@ -5645,33 +5725,105 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
        verdict := false
    | _ -> ());
   match e with
-  | A.EAssert (p, sp) when !proof_depth > 0 ->
-    go p;
+  | A.EAssert (p, sp) when in_static_proof () ->
+    (match March_ast.Bounded_pred.opening p with
+     | Some (March_ast.Bounded_pred.Claim, goal, A.EVar point) ->
+       (match March_ast.Bounded_pred.forall_view goal with
+        | Some q ->
+          let body, complete =
+            Refine_post.rename_free_checked ~proof_scope:true [q.binder.txt, point.txt] q.body in
+          if complete then go body
+        | None -> ())
+     | _ -> go p);
     Hashtbl.replace proof_assertions sp (lemma_assert ~root errctx defs ctx path lets sc re cb ce p sp)
+  | A.EProof (A.PExistsBy (goal, witness), sp) ->
+    let module Q = March_ast.Bounded_pred in
+    Hashtbl.remove proof_results sp;
+    (match Q.exists_view goal, Hashtbl.find_opt Refine_reflect.proof_blocks sp with
+     | Some q, Some None ->
+       with_assert_proof (fun () ->
+         let checkpoint = !Obligation.log in
+         go witness;
+         List.iter go (Q.domain_exprs q.domain);
+         let claim = Q.open_at Q.Witness goal witness sp in
+         let proved = lemma_assert ~callee:"exists witness" ~root errctx defs ctx path lets sc re cb ce claim sp in
+         if proved && List.for_all (fun (o : Obligation.t) -> o.verdict = Obligation.Proved)
+                        (Obligation.since checkpoint)
+         then Hashtbl.replace proof_results sp [(mark_multiset_ops goal, false)]
+         else
+           let report = if !strict_verified then Err.error else Err.warning in
+           report ~code:Err.Code.lemma_unproved errctx ~span:sp
+             "Could not prove that the supplied witness is in the domain and satisfies the claim.")
+     | Some _, evidence ->
+       let reason = match evidence with
+         | Some (Some why) -> why
+         | _ -> "witness proofs must be inside a checked function body"
+       in
+       Err.error ~code:Err.Code.invalid_lemma errctx ~span:sp ("Invalid witness proof: " ^ reason)
+     | None, _ -> ())
   | A.EProof (A.PAssertBy (goal, hint_list), sp) ->
+    let module Q = March_ast.Bounded_pred in
     let hints = A.EBlock (hint_list, sp) in
     Hashtbl.remove proof_results sp;
     let invalid why =
       ignore (lemma_assert ~root errctx defs ctx path lets sc re cb ce goal sp);
       Err.error ~code:Err.Code.invalid_lemma errctx ~span:sp
         ("This proof block is invalid: " ^ why) in
-    let bound = Refine_param.binder_occurrences [] hints in
-    if expr_mentions bound goal then
+    let bound = match Q.forall_view goal with
+      | Some _ -> proof_exit_binders hints
+      | None -> Refine_param.binder_occurrences [] hints
+    in
+    if List.exists (fun name -> expr_mentions_free name goal) bound then
       invalid "a hint binds a name used by the goal; rename the hint-local binding"
     else (match Hashtbl.find_opt Refine_reflect.proof_blocks sp with
     | None -> invalid "proof blocks must be inside a checked function body"
     | Some (Some why) -> invalid (why ^ "; proof hints must be total, pure, and use only reflected functions or lemmas")
     | Some None ->
-      let saved_depth = !proof_depth and saved_walk = !lemma_walk and saved_body = !lemma_body in
-      Fun.protect ~finally:(fun () -> proof_depth := saved_depth; lemma_walk := saved_walk; lemma_body := saved_body)
+      let opened =
+        match Q.forall_view goal with
+        | None -> Some (ctx, path, goal, hints, None)
+        | Some q ->
+          let stem = Printf.sprintf "%s$forall$%d$%d" q.binder.txt sp.A.start_line sp.A.start_col in
+          let rec fresh i =
+            let n = stem ^ "$" ^ string_of_int i in
+            if List.mem n ctx.locals then fresh (i + 1) else n
+          in
+          let name = fresh 0 in
+          let point = A.EVar { q.binder with txt = name } in
+          let rename = Refine_post.rename_free_checked ~proof_scope:true [q.binder.txt, name] in
+          let hints, hints_scoped = rename hints in
+          let _, claim_scoped = rename q.body in
+          if not (hints_scoped && claim_scoped) then None
+          else
+            let domain = Q.make { q with body = A.ELit (A.LitBool true, q.span) } in
+            let guard = Q.open_at Q.Guard domain point sp in
+            let claim = Q.open_at Q.Claim goal point sp in
+            let inner = local_shadow ~spans:[name, q.binder.span] ctx [name] in
+            Some (inner, (guard, false) :: path, claim, hints, Some (q.domain, domain))
+      in
+      match opened with
+      | None -> invalid "the arbitrary value occurs in a hint the checker cannot scope"
+      | Some (inner, inner_path, claim, hints, domain) ->
+      with_assert_proof
         (fun () ->
-          proof_depth := saved_depth + 1;
-          lemma_walk := None;
-          lemma_body := true;
-          go (proof_body goal sp hints);
-          let obs = List.filter (fun (o : Obligation.t) -> Refine_reflect.span_within o.span sp) (Obligation.all ()) in
-          if obs <> [] && List.for_all (fun (o : Obligation.t) -> o.verdict = Obligation.Proved) obs
-          then Hashtbl.replace proof_results sp [(goal, false)]
+          let checkpoint = !Obligation.log in
+          (* Prove domain definedness before adding membership to the local
+             path. An undefined bound must not make the proof vacuous. *)
+          let domain_ok = match domain with
+            | None -> true
+            | Some (bounds, defined) ->
+              List.iter go (Q.domain_exprs bounds);
+              lemma_assert ~callee:"forall domain" ~root errctx defs ctx path lets sc re cb ce defined sp
+          in
+          if domain_ok then
+            visit ~root errctx defs inner inner_path lets sc re cb ce (proof_body claim sp hints);
+          let obs = Obligation.since checkpoint in
+          let reached_goal (o : Obligation.t) =
+            o.span = sp && o.kind = Obligation.Assertion && o.callee = "assert"
+          in
+          if domain_ok && List.exists reached_goal obs
+             && List.for_all (fun (o : Obligation.t) -> o.verdict = Obligation.Proved) obs
+          then Hashtbl.replace proof_results sp [(mark_multiset_ops goal, false)]
           else begin
             Hashtbl.remove proof_results sp;
             let msg = "this proof block is not proved; its goal gives no facts after the block"
@@ -5714,8 +5866,20 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
       | _ ->
       match resolved with Some (Some sg) -> Some sg | _ -> List.assoc_opt fname cb
     in
+    let argument_facts =
+      match callee, fname with
+      | _, ("&&" | "||") -> []
+      | Some sg, _ when sg.refined <> [] ->
+        List.filter_map (fun a ->
+          Option.map (fun fact ->
+            let checkpoint = !Obligation.log in
+            go a;
+            (a, checked_call_fact checkpoint (Some fact))) (quantified_call_fact ctx defs a)) args
+      | _ -> []
+    in
     (match callee with
      | Some sg ->
+       let path = List.concat_map snd argument_facts @ path in
        let cx = cx_of ~root errctx defs ctx path lets sc re cb ce in
        let mark = errctx.Err.diagnostics in
        (* An argument naming a `let`-bound tuple or record literal is
@@ -5796,7 +5960,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
           (match lambda_domain_params ctx defs cb ce fname csg args i with
            | Some ps' -> visit_lambda ~root errctx defs ctx path lets sc re cb ce ~assume:true ps' body
            | None -> go a)
-        | a, _ -> go a)
+        | a, _ -> if not (List.exists (fun (visited, _) -> visited == a) argument_facts) then go a)
       args
   | A.EApp (f, args, _) -> go f; List.iter go args
   (* Constructing an actor MESSAGE is the obligation site for its handler's
@@ -5870,6 +6034,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
     let rec loop (ctx, path, lets, sc, re, cb, ce) = function
       | [] -> ()
       | e :: rest ->
+           let checkpoint = !Obligation.log in
            (* A block-level `fn` is walked by [visit_local_fn], which also
               returns the [cbenv] entry that obliges the calls after it (or
               [None] when it carries no contract at all).  Everything else
@@ -5936,15 +6101,19 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
              | _ when (match stmt_call e with
                        | Some (A.EApp (_, _, sp)) -> Hashtbl.mem lemma_call_sites sp
                        | _ -> false) ->
-               lemma_call_facts ~root errctx defs ctx path lets sc re cb ce e @ path
+               let facts = lemma_call_facts ~root errctx defs ctx path lets sc re cb ce e in
+               Option.iter
+                 (fun table ->
+                   let claims = List.filter_map (fun (p, neg) -> if neg then None else Some p) facts in
+                   Hashtbl.replace table (T.span_of_expr e) claims)
+                 ctx.actor_facts;
+               facts @ path
              (* A lemma is never run, so its `assert` is a fact only once
                 proved; a function's runs, also in its result walk. *)
-             | A.EAssert (p, sp) when !proof_depth > 0 ->
+             | A.EAssert (p, sp) when in_static_proof () ->
                if Hashtbl.find_opt proof_assertions sp = Some true then (p, false) :: path else path
-             | A.EAssert (p, sp) when (match !lemma_walk with Some lw -> not lw.lw_ret | None -> false) ->
-               if lemma_assert ~root errctx defs ctx path lets sc re cb ce p sp then (p, false) :: path else path
              | A.EAssert (p, _) -> (p, false) :: path
-             | A.EProof ((A.PAssertBy _ | A.PCalc _), sp) ->
+             | A.EProof ((A.PAssertBy _ | A.PExistsBy _ | A.PCalc _), sp) ->
                (match Hashtbl.find_opt proof_results sp with Some facts -> facts @ path | None -> path)
              (* A `let` REBINDS its names: retire any fact about them first
                 (the shadow discipline every other channel obeys), then, for
@@ -6056,6 +6225,14 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
              | _ ->
                let extra = match e with A.ELet (b, _) -> pat_binders b.A.bind_pat | _ -> [] in
                inner_lemma_facts ~root errctx defs ctx ~extra path lets sc re cb ce e @ path'
+           in
+           let path' =
+             let rhs, bound = match e with
+               | A.ELet (b, _) -> b.A.bind_expr, pat_binders b.A.bind_pat
+               | _ -> e, []
+             in
+             let facts = checked_call_fact checkpoint (quantified_call_fact ctx defs rhs) in
+             List.filter (fun (p, _) -> not (expr_mentions bound p)) facts @ path'
            in
            (* The laundering channel: retire first (both the key and any entry
               whose RHS mentions a rebound name — see [launder]), then record a
@@ -6378,12 +6555,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
           | A.EVar s, A.PatCon (ctor, _)
             when arm_ctor ctor.A.txt <> None && not (List.mem s.A.txt binders) ->
             let sp = s.A.span in
-            let tester =
-              A.EApp
-                ( A.EVar { A.txt = "is_" ^ ctor.A.txt; A.span = sp }
-                , [ A.EVar { A.txt = s.A.txt; A.span = sp } ]
-                , sp )
-            in
+            let tester = pattern_tester s ctor.A.txt in
             let links =
               (* Inside a lemma (§4.3): each component bound by name, as a
                  selector of the scrutinee, for stage 2. *)
@@ -6479,14 +6651,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
               (fun p (prev : A.branch) ->
                 match arm_excludes_tag prev with
                 | Some ctor when arm_ctor ctor <> None ->
-                  let sp = s.A.span in
-                  let tester =
-                    A.EApp
-                      ( A.EVar { A.txt = "is_" ^ ctor; A.span = sp }
-                      , [ A.EVar { A.txt = s.A.txt; A.span = sp } ]
-                      , sp )
-                  in
-                  (tester, true) :: p
+                  (pattern_tester s ctor, true) :: p
                 | _ -> p)
               p earlier
           | _ -> p
@@ -6578,14 +6743,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                   (match List.nth_opt cur_subs i with
                    | Some (A.PatVar t)
                      when resolve_tested_ctor (tc_adt_at t.A.span) d <> None ->
-                     let sp = t.A.span in
-                     let tester =
-                       A.EApp
-                         ( A.EVar { A.txt = "is_" ^ d; A.span = sp }
-                         , [ A.EVar { A.txt = t.A.txt; A.span = sp } ]
-                         , sp )
-                     in
-                     (tester, true) :: p
+                     (pattern_tester t d, true) :: p
                    | _ -> p)
                 | _ -> p)
               p earlier
@@ -7253,6 +7411,7 @@ let warn_predicate_expr ?(abstract_refs : string list = []) ?(in_scope : scope_f
        | None -> ());
       go fhd;
       List.iter go args
+    | A.EIf (c, t, f, _) -> go c; go t; go f
     | A.EApp (f, args, _) -> go f; List.iter go args
     | A.ETuple (es, _) | A.ECon (_, es, _) | A.EAtom (_, es, _) -> List.iter go es
     | A.EAnnot (e, _, _) -> go e
@@ -7412,6 +7571,7 @@ let set_element_type_errors ~(env : (string * A.ty) list) ~(set_fns : (string * 
        clash ~span (elems_of a) (set_elem a) (elems_of b) (set_elem b)
      | _ -> ());
     match e with
+    | A.EIf (c, t, f, _) -> go c; go t; go f
     | A.EApp (f, args, _) -> go f; List.iter go args
     | A.ETuple (es, _) | A.ECon (_, es, _) | A.EAtom (_, es, _) -> List.iter go es
     | A.EAnnot (x, _, _) -> go x
@@ -7644,7 +7804,8 @@ let rec warn_predicate_decls ?(path = "") ?(in_scope : scope_fn list = []) (errc
     Refine_abstract.check ~entry_shaped:(fun ~name_of c s -> entry_shaped ~name_of c s) errctx
       ~is_known:known_predicate_fn fd;
     let abstract_refs = Refine_abstract.names ~is_known:known_predicate_fn fd in
-    Option.iter (warn_predicate_ty ~abstract_refs ~in_scope errctx) fd.A.fn_ret_ty;
+    if not (is_lemma fd && (Lemma_reduce.requested fd || Lemma_symbolic.requested fd)) then
+      Option.iter (warn_predicate_ty ~abstract_refs ~in_scope errctx) fd.A.fn_ret_ty;
     List.iter
       (fun (c : A.fn_clause) ->
         List.iter
@@ -7875,8 +8036,44 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
         { Obligation.span = fd.A.fn_name.A.span; callee = fd.A.fn_name.A.txt
         ; predicate = (match Refine_post.assumed_return fd with Some p -> pred_str p | None -> "?")
         ; verdict = Obligation.Trusted; kind = Obligation.Postcondition; inst = None };
-    let lemma = lemma && not manifest_lemma in
+    let symbolic = Lemma_symbolic.requested fd in
+    let compute = lemma && not manifest_lemma && (symbolic || Lemma_reduce.requested fd) in
+    (if compute then
+       match Refine_post.assumed_return fd with
+       | None -> assert false
+       | Some p ->
+         let span = fd.A.fn_name.A.span and callee = fd.A.fn_name.A.txt in
+         let verdict = match (if symbolic then Lemma_symbolic.prove else Lemma_reduce.prove) fd p with
+           | Ok () -> Obligation.Proved
+           | Error why ->
+             Err.error ~code:Err.Code.lemma_unproved errctx ~span
+               (Printf.sprintf "cannot prove lemma `%s` by %s: %s" callee (if symbolic then "symbolic evaluation" else "reduction") why);
+             Obligation.Skipped Obligation.Solver_undecided
+         in
+         Obligation.record { span; callee; predicate = pred_str p; verdict;
+                             kind = Obligation.Postcondition; inst = None });
+    let lemma = lemma && not manifest_lemma && not compute in
     let post_walk = !post_walk_span = Some fd.A.fn_name.A.span in
+    if not !calls_only_walk && not post_walk && List.mem "local_delivery" fd.A.fn_attrs then begin
+      let name = fd.A.fn_name.A.txt in
+      let span = fd.A.fn_name.A.span in
+      let result =
+        match List.filter (String.equal "local_delivery") fd.A.fn_attrs,
+              List.assoc_opt "local_delivery" fd.A.fn_attr_args with
+        | [_], Some [expected] -> Refine_actor_delivery.check fd expected
+        | _ -> Error (Refine_actor_effect.Unsupported (span, "specify one expected observation"))
+      in
+      let verdict = match result with
+        | Ok () -> Obligation.Proved
+        | Error (Unsupported (sp, why) | Mismatch (sp, why)) ->
+          if !strict_verified then
+            Err.error ~code:Err.Code.refinement_unverified errctx ~span:sp
+              (Printf.sprintf "cannot verify local_delivery on `%s`: %s" name why);
+          Obligation.Skipped (Obligation.Actor_effect_unproved why)
+      in
+      Obligation.record { span; callee = name ^ ".delivery"; predicate = Refine_actor_delivery.obligation_predicate;
+                          verdict; kind = Obligation.Postcondition; inst = None }
+    end;
     if (not !calls_only_walk) && (not (is_lemma fd)) && not post_walk then begin
       let saved_prefix = !Refine_post.lemma_prefix in
       Refine_post.lemma_prefix := ctx.modpath;
@@ -7888,15 +8085,23 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
     lemma_body := is_lemma fd && Hashtbl.mem lemma_valid fd.A.fn_name.A.span;
     lemma_walk :=
       (if post_walk then
-         match Refine_post.return_refine_ext fd, fd.A.fn_ret_ty, fd.A.fn_clauses with
-         | Some (binder, p, m), Some (A.TyRefine (base_ty, _, _)), [ c ]
-           when (match m with None -> true | Some s -> is_tuple_adt s) ->
+         match Refine_post.unit_forall_post fd, Refine_post.return_refine_ext fd, fd.A.fn_ret_ty, fd.A.fn_clauses with
+         | Some p, _, _, [ c ] ->
            let base = sig_of_fn fd in
            let sg, args = goal_sig ~base base.param_names p in
-           let rp = { (List.hd sg.refined) with Refine_encode.binder } in
-           let sg = { sg with refined = [ rp ]; param_tys = Some base_ty :: List.tl sg.param_tys } in
-           Some { lw_name = fd.A.fn_name.A.txt; lw_sig = sg; lw_args = args; lw_tails = lemma_tails c.A.fc_body;
-                  lw_verdicts = []; lw_ret = true }
+           Some { lw_name = fd.A.fn_name.A.txt; lw_sig = sg; lw_args = args; lw_tails = lemma_tails Return_fact c.A.fc_body;
+                  lw_verdicts = []; lw_goal = Return_fact }
+         | None, Some (binder, p, m), Some (A.TyRefine (base_ty, _, _)), [ c ]
+           when (match m with None -> true | Some s -> is_tuple_adt s)
+                || Refine_post.parameter_tag_post_walk fd binder p m ->
+           let base = sig_of_fn fd in
+           let sg, args = goal_sig ~base base.param_names p in
+           let sort = if scalar_sort_of_marker m <> None then m else None in
+           let rp = { (List.hd sg.refined) with Refine_encode.binder; sort } in
+           let sg = { sg with refined = [ rp ]; param_tys = Some base_ty :: List.tl sg.param_tys;
+                              param_scalar = scalar_sort_or_int sort :: List.tl sg.param_scalar } in
+           Some { lw_name = fd.A.fn_name.A.txt; lw_sig = sg; lw_args = args; lw_tails = lemma_tails Return_value c.A.fc_body;
+                  lw_verdicts = []; lw_goal = Return_value }
          | _ -> None
        else if not lemma then None
        else
@@ -7904,8 +8109,8 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
          | Some p, [ c ] ->
            let base = sig_of_fn fd in
            let sg, args = goal_sig ~base base.param_names p in
-           Some { lw_name = fd.A.fn_name.A.txt; lw_sig = sg; lw_args = args; lw_tails = lemma_tails c.A.fc_body;
-                  lw_verdicts = []; lw_ret = false }
+           Some { lw_name = fd.A.fn_name.A.txt; lw_sig = sg; lw_args = args; lw_tails = lemma_tails Theorem c.A.fc_body;
+                  lw_verdicts = []; lw_goal = Theorem }
          | _ -> None);
     Fun.protect ~finally:(fun () -> lemma_walk := saved_lemma_walk; lemma_body := saved_lemma_body) @@ fun () ->
     let walked =
@@ -8044,7 +8249,7 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
          | None -> ()))
       walked.A.fn_clauses;
     match !lemma_walk with
-    | Some lw when lw.lw_ret ->
+    | Some lw when lw.lw_goal <> Theorem ->
       post_walk_ok := lw.lw_tails = [] && lw.lw_verdicts <> []
                       && List.for_all (( = ) Obligation.Proved) lw.lw_verdicts;
       Refine_post.post_walk_verdicts :=
@@ -8063,8 +8268,8 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
             k n
           ^ (match Refine_post.assumed_return fd with Some p -> March_ast.Bounded_pred.witness_hint p | None -> "")
         in
-        match Hashtbl.find_opt Refine_call.lemma_refuted lw.lw_name with
-        | Some at ->
+        match Hashtbl.find_opt Refine_call.lemma_refuted (fd.A.fn_name.A.span, lw.lw_name) with
+        | Some (_, at) ->
           (* The solver's model, run in the interpreter, makes the theorem
              false: a definite failure, not an unproved one. *)
           Err.error ~code:Err.Code.refinement_violated errctx ~span:fd.A.fn_name.A.span
@@ -8095,7 +8300,7 @@ let rec lemma_scratch_verdict ~root defs (fd : A.fn_def) : bool =
               (Err.sorted errs)))
 
 (* [Refine_post.post_walk_verdict]: the same silent walk, checking [fd]'s
-   `Int` result contract at every tail ([lw_ret]).  Only for a module-level
+   result contract at every tail. Only for a module-level
    function: a block-local `fn` walked on its own would resolve its calls at
    module level, so a sibling local `uor` shadowing the module's `uor` would
    be read as the module's (its own check, [visit_local_fn], has the block's
@@ -8246,6 +8451,9 @@ and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
        handler's tails — and (3) assumed of the incoming `state` in every
        handler body.  (1)+(2) establish the invariant for every state value
        that can exist; (3) is the hypothesis they justify. *)
+    let actor_facts = Hashtbl.create 8 in
+    let ctx = { ctx with actor_facts = Some actor_facts } in
+    let statement_claims e = Hashtbl.find_opt actor_facts (T.span_of_expr e) in
     let actor_sig = Hashtbl.find_opt !ctor_sigs.by_ctor aname.A.txt in
     let actor_sort = adt_sort_name aname.A.txt in
     let state_re = [ ("state", actor_sort) ] in
@@ -8406,7 +8614,7 @@ and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
            (fun () ->
              with_tail_demand (tail_demand_impl ~root ctx defs) (fun () ->
                  with_post_lookup (postcond_of ctx defs) (fun () ->
-                     ignore (check_fn_post_verdict ~root errctx fd))))
+                     ignore (Refine_post.check_fn_post_verdict ~root errctx ~statement_claims fd))))
        in
        let init_sp = March_typecheck.Typecheck.span_of_expr ad.A.actor_init in
        check
@@ -8493,6 +8701,29 @@ and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
            | None -> ()
            | Some ens ->
              let m = h.A.ah_msg.A.txt in
+             let effects, state_guarantees = Refine_actor_effect.split ens in
+             List.iter (fun clause ->
+               let span = March_typecheck.Typecheck.span_of_expr clause in
+               let verdict =
+                 match Refine_actor_effect.check h.A.ah_params ~body:h.A.ah_body clause with
+                 | Ok () -> Obligation.Proved
+                 | Error (Unsupported (sp, why) | Mismatch (sp, why)) ->
+                   if !strict_verified then
+                     Err.error ~code:Err.Code.refinement_unverified errctx ~span:sp
+                       (Printf.sprintf "cannot verify actor_effects on `%s.%s`: %s" a m why);
+                   Obligation.Skipped (Obligation.Actor_effect_unproved why)
+               in
+               Obligation.record { span; callee = a ^ "." ^ m ^ ".effects"; predicate = "actor_effects";
+                                   verdict; kind = Obligation.Postcondition; inst = None }) effects;
+             match state_guarantees with
+             | [] -> ()
+             | first :: rest ->
+             let ens_sp = March_typecheck.Typecheck.span_of_expr ens in
+             let ens =
+               if effects = [] then ens
+               else List.fold_left (fun lhs rhs ->
+                 A.EApp (A.EVar (nm ens_sp "&&"), [lhs; rhs], ens_sp)) first rest
+             in
              let enforced =
                Hashtbl.mem !handler_sigs m
                || Hashtbl.mem !handler_sigs (Refine_scope.handler_key a m) in
@@ -8506,7 +8737,6 @@ and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
              in
              let after = fresh 0 in
              let sp = h.A.ah_msg.A.span in
-             let ens_sp = March_typecheck.Typecheck.span_of_expr ens in
              (* A parameter named like a field: in a refinement over the
                 state record a bare field name reads the field, so the
                 parameter is renamed apart (`count` -> `count_arg`), in the
@@ -8596,7 +8826,7 @@ and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
                (fun () ->
                  with_tail_demand (tail_demand_impl ~root ctx defs) (fun () ->
                      with_post_lookup (postcond_of ctx defs) (fun () ->
-                         ignore (check_fn_post_verdict ~root errctx fd)))))
+                     ignore (Refine_post.check_fn_post_verdict ~root errctx ~statement_claims fd)))))
          ad.A.actor_handlers);
     (* The @invariant predicate is evaluated at run time like any other
        expression, so obligations inside it count. *)
@@ -9542,7 +9772,10 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
           let key = if ctx.modpath = "" then fd.A.fn_name.A.txt else ctx.modpath ^ "." ^ fd.A.fn_name.A.txt in
           (* An `@[assume]`d element return is taken on trust (§7.2), never
              proved: its body is not walked for it. *)
-          if is_assumed fd then Hashtbl.replace elem_ret_assumed key ()
+          if is_assumed fd then begin
+            if Proof_trust.allow Proof_trust.Assumed_return key fd.A.fn_name.A.span then
+              Hashtbl.replace elem_ret_assumed key ()
+          end
           else candidates := (key, ctx, fd) :: !candidates
         | A.DMod (name, _, ds, _) ->
           collect { ctx with modpath = (if ctx.modpath = "" then name.A.txt else ctx.modpath ^ "." ^ name.A.txt) } ds
@@ -9594,7 +9827,7 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
    so `@[decrease(n)]` would look like a metric that found nothing.  These are
    every `fn` attribute some pass reads (the name before a `:` payload). *)
 let known_fn_attributes =
-  [ "abstraction"; "assume"; "decreases"; "deprecated"; "diverges"; "ghost"; "kernel"; "lemma"; "measure"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
+  [ "abstraction"; "assume"; "by_reduction"; "symbolic"; "decreases"; "deprecated"; "diverges"; "ghost"; "kernel"; "lemma"; "local_delivery"; "measure"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
     "trusted_linear"; "vectorize" ]
 
 (* Levenshtein distance, for the did-you-mean. *)
@@ -10484,10 +10717,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      Witness.set_module m;
      Witness.restart ()
    | _ -> Witness.set_module m);
+  Lemma_reduce.reset m;
   (* The ledger is per-module: without this, counts accumulate across every
      compilation in one process (the test binary today, an LSP session
      tomorrow) and a report would describe every module ever checked. *)
   Obligation.reset ();
+  Proof_trust.reset ();
   (* Hygiene: [visit_decls] sets this per decl list, but a prior module must
      never be able to leave it on. *)
   strict_verified := false;
@@ -10746,7 +10981,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     reflection_off && Array.exists (fun (u : Refine_term.unit_) ->
       List.exists (fun (c : Refine_term.owner) ->
         let found = ref false in
-        Refine_encode.iter_all (function A.EProof (A.PAssertBy _, _) -> found := true | _ -> ()) c.o_body;
+        Refine_encode.iter_all (function
+          | A.EProof ((A.PAssertBy _ | A.PExistsBy _), _) -> found := true
+          | _ -> ()) c.o_body;
         !found) u.u_clauses) (Lazy.force term).graph.units
   in
   Hashtbl.reset Refine_reflect.proof_blocks;
@@ -10859,6 +11096,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* `@[lemma]` (§4.2): L1, L2, L3 and L5; L4 needs the induction
      certificates, so it is decided where they are ([invalid_lemma_l4]). *)
   Hashtbl.reset lemma_valid;
+  Hashtbl.reset lemma_unadmitted;
   Hashtbl.reset lemma_call_sites;
   Hashtbl.reset proof_results;
   Hashtbl.reset proof_assertions;
@@ -10870,6 +11108,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      let by_span = Hashtbl.create 16 in
      List.iter (fun (fd : A.fn_def) -> Hashtbl.replace by_span fd.A.fn_name.A.span fd) lemmas;
      let g = (Lazy.force term).Refine_term.graph in
+     Lemma_symbolic.reset g m;
      List.iter
        (fun (st : Refine_term.site) ->
          match st.Refine_term.s_target with
@@ -10895,6 +11134,10 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
       | None -> (
         match lemma_post fd with
         | Error why -> lemma_err fd 1 why
+        | Ok _ when Lemma_symbolic.requested fd && not (Lemma_symbolic.valid_shape fd) ->
+          lemma_err fd 1 "a symbolic proof needs parameters and a single unit body"
+        | Ok _ when Lemma_reduce.requested fd && not (Lemma_reduce.valid_shape fd) ->
+          lemma_err fd 1 "a reduction proof needs a closed theorem and a single unit body"
         | Ok _ when lemma_rebound_param fd <> None ->
           lemma_err fd 2
             (Printf.sprintf
@@ -10925,14 +11168,17 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
    | [] -> ()
    | lemmas ->
      let g = (Lazy.force term).Refine_term.graph in
-     let file_text = Hashtbl.create 8 in
-     let text f =
-       match Hashtbl.find_opt file_text f with
-       | Some t -> t
+     (* Thousands of lemmas share source files. Hash each file once per
+        pass, then bind its name and digest into every dependent entry. *)
+     let file_digests = Hashtbl.create 128 in
+     let file_digest f =
+       match Hashtbl.find_opt file_digests f with
+       | Some d -> d
        | None ->
-         let t = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "<unreadable " ^ f ^ ">" in
-         Hashtbl.replace file_text f t;
-         t
+         let d = try Digest.file f with Sys_error _ -> Digest.string ("<unreadable " ^ f ^ ">") in
+         let entry = Filename.basename f ^ "\x00" ^ Digest.to_hex d in
+         Hashtbl.replace file_digests f entry;
+         entry
      in
      (* The call sites by source unit and the predicate sites by file, indexed
         once: each lemma used to filter both whole lists.  Filled back to
@@ -10961,7 +11207,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        match Hashtbl.find_opt manifests path with
        | Some m -> m
        | None ->
-         let m = read_manifest path in
+         let m = Hashtbl.create 4096 in
+         List.iter (fun row -> Hashtbl.replace m row ()) (read_manifest path);
          Hashtbl.replace manifests path m;
          m
      in
@@ -10999,18 +11246,22 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                   (fun si -> List.map (fun v -> g.Refine_term.units.(v).Refine_term.u_span.A.file) g.Refine_term.sccs.(si))
                   sccs
              |> List.sort_uniq compare
+             (* An entry path can be relative while its dependencies
+                use the compiler's absolute stdlib root. Order by the
+                same filenames we encode, retaining every distinct path. *)
+             |> List.stable_sort (fun a b -> String.compare (Filename.basename a) (Filename.basename b))
            in
            let digest =
              Digest.to_hex
                (Digest.string
                   (String.concat "\x00"
-                     (qname :: List.map (fun f -> Filename.basename f ^ "\x00" ^ text f) files)))
+                     ("files-v2" :: qname :: List.map file_digest files)))
            in
            Hashtbl.replace lemma_digest sp digest;
            if (not !manifest_off)
               && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file
               && Hashtbl.mem lemma_valid sp
-              && List.mem (qname, digest) (manifest_for sp.A.file)
+              && Hashtbl.mem (manifest_for sp.A.file) (qname, digest)
            then Hashtbl.replace lemma_manifest_ok sp ())
        lemmas);
   (* §4.5: erasing a lemma call erases its arguments, so each must be a
@@ -11226,8 +11477,45 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   Hashtbl.reset ih_spans;
   Refine_post.lemma_verdict := (fun ~root _ fd -> lemma_scratch_verdict ~root defs fd);
   Refine_post.post_walk_verdict := (fun ~root _ fd -> post_scratch_verdict ~root defs fd);
+  (* Resolve the original call site before consulting the live postcondition
+     gate. A shadowing local or a dispatch may have the same spelling as a
+     proved module function and must not borrow its contract. *)
+  let opaque_record_calls = lazy (
+    let module RT = Refine_term in
+    let graph = (Lazy.force term).RT.graph in
+    let sites = Hashtbl.create 32 in
+    let top_names = Hashtbl.create 32 in
+    Array.iter (fun (unit : RT.unit_) ->
+      if unit.u_kind = RT.Top then Hashtbl.add top_names unit.u_name ()) graph.units;
+    List.iter (fun (site : RT.site) ->
+      if site.s_call then Hashtbl.add sites site.s_span site.s_target) graph.sites;
+    graph, sites, top_names)
+  in
+  Refine_post.record_post_lookup := (fun span args ->
+    let module RT = Refine_term in
+    let graph, sites, top_names = Lazy.force opaque_record_calls in
+    match Hashtbl.find_all sites span with
+    | [RT.S_unit id] when not (Hashtbl.mem graph.ambiguous span) ->
+      let unit = graph.units.(id) in
+      (match Hashtbl.find_opt defs unit.u_name with
+       | Some (Some sg)
+         when unit.u_kind = RT.Top && List.mem "opaque" unit.u_attrs
+              && not (List.mem "assume" unit.u_attrs)
+              && Hashtbl.find_all top_names unit.u_name = [()]
+              && sg.ret_ty = unit.u_ret
+              && List.length unit.u_clauses = 1
+              && List.length sg.param_tys = List.length args
+              (* This path does not discharge any callee preconditions. *)
+              && sg.refined = []
+              && List.for_all (function Some ty -> not (ty_has_refinement ty) | None -> false) sg.param_tys ->
+         (match instantiate_ret sg args with
+          | Some (binder, predicate, Some sort) when is_record_sort sort -> Some (binder, predicate, sort)
+          | _ -> None)
+       | _ -> None)
+    | _ -> None);
   Fun.protect ~finally:(fun () ->
       Hashtbl.reset ih_spans;
+      Refine_post.record_post_lookup := (fun _ _ -> None);
       Refine_post.lemma_verdict := (fun ~root:_ _ _ -> false);
       Refine_post.post_walk_verdict := fun ~root:_ _ _ -> false) @@ fun () ->
   let ih_eligible : (A.span, unit) Hashtbl.t = Hashtbl.create 8 in
@@ -11238,17 +11526,20 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   let lemmas_q = lemma_fns_q m.A.mod_decls in
   Hashtbl.reset Refine_call.lemma_refuted;
   Refine_call.lemma_counterexample :=
-    (fun name model ->
-      match List.find_opt (fun (q, (fd : A.fn_def)) -> q = name || fd.A.fn_name.A.txt = name) lemmas_q with
-      | None -> None
-      | Some (_, fd) -> (
+    (fun (fd : A.fn_def) model ->
         match fd.A.fn_clauses, lemma_post fd with
         | [ c ], Ok (_, p) -> (
           match Witness.annotated_params (List.map Witness.clause_param c.A.fc_params) with
           | Some params when List.for_all Witness.witness_safe_param params -> (
             match Witness.decode_model ~params ~model with
             | Some args when Witness.admissible ~params args -> (
-              match Witness.eval_classified ~bindings:args p with
+              let scope =
+                List.find_map (fun (q, def) ->
+                  if def != fd then None
+                  else Option.map (fun i -> String.sub q 0 (i + 1)) (String.rindex_opt q '.'))
+                  lemmas_q
+              in
+              match Witness.eval_classified ?scope ~bindings:args p with
               | Witness.C_ret (March_eval.Eval_types.VBool false) ->
                 Some
                   (String.concat ", "
@@ -11258,10 +11549,16 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
               | _ -> None)
             | _ -> None)
           | _ -> None)
-        | _ -> None));
+        | _ -> None);
   lemma_called := [];
   manifest_rows := [];
   gate_unverified_posts_ih ~root
+    ~allow:(fun name (fd : A.fn_def) ->
+      let span = fd.A.fn_name.A.span in
+      if Hashtbl.mem lemma_manifest_ok span then Proof_trust.allow Proof_trust.Cached_lemma name span
+      else if is_assumed fd && not (List.mem "lemma" fd.A.fn_attrs) then
+        Proof_trust.allow Proof_trust.Assumed_return name span
+      else true)
     ~ih:(fun pending ->
       let groups = ih_prepare ~root ?type_map term defs m.A.mod_decls pending in
       List.iter
@@ -11317,8 +11614,11 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     List.filter_map
       (fun (q, (fd : A.fn_def)) ->
         let sp = fd.A.fn_name.A.span in
-        if Hashtbl.mem lemma_valid sp then
-          Some (q, fd, List.exists (fun (f, n, _, a) -> a && f = sp.A.file && n = q) !lemma_rows)
+        if Hashtbl.mem lemma_valid sp then begin
+          let admitted = List.exists (fun (f, n, _, a) -> a && f = sp.A.file && n = q) !lemma_rows in
+          if not admitted then Hashtbl.replace lemma_unadmitted sp ();
+          Some (q, fd, admitted)
+        end
         else None)
       lemmas_q;
   ret_elem_demand := None;
@@ -11429,7 +11729,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   Fun.protect ~finally:(fun () ->
       term_sites := Hashtbl.create 1;
       report_metrics := None) (fun () ->
-      walk_final ~root errctx defs ~hidden m.A.mod_decls);
+      Refine_actor_effect.with_graph (Lazy.force term).Refine_term.graph
+        (fun () -> Refine_actor_delivery.with_definitions m.A.mod_decls
+          (fun () -> walk_final ~root errctx defs ~hidden m.A.mod_decls)));
   let finish t pl =
     Refine_term.finish t pl ~verdicts:(fun sp ->
         Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
@@ -11581,19 +11883,20 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
    walk, and a metric certificate is decided after it, so a function whose
    only blocker was the missing certificate is left out of the logic.  When
    the walk certifies one, the module is checked again with that certificate
-   known to the encoder ([Refine_reflect.seed_certs]); the first pass's
-   diagnostics are dropped.  The certificate is a proof on its own (the first
-   pass decided it without the function's equation), so the second pass may
-   rely on it.  Only a module whose walk planned metrics (`@[decreases]`,
+   known to the encoder ([Refine_reflect.seed_certs]). Drop diagnostics from
+   superseded passes. A newly reflected helper can unlock another metric
+   proof, so repeat while each pass adds a certificate. Each certificate
+   was proved without the new function's equation. Only a module whose walk
+   planned metrics (`@[decreases]`,
    `cap total`, the termination report) can need it, and never for an
    `@[opaque]` function, whose body stays out of the logic whatever its
    certificate: the stdlib is checked with every program, so one opaque
    stdlib function with a metric would otherwise check every program twice. *)
-let rec opaque_spans acc (ds : A.decl list) =
+let rec nonreflecting_spans acc (ds : A.decl list) =
   List.fold_left
     (fun acc -> function
-      | A.DFn (fd, _) when List.mem "opaque" fd.A.fn_attrs -> fd.A.fn_name.A.span :: acc
-      | A.DMod (_, _, inner, _) -> opaque_spans acc inner
+      | A.DFn (fd, _) when List.mem "opaque" fd.A.fn_attrs || is_lemma fd -> fd.A.fn_name.A.span :: acc
+      | A.DMod (_, _, inner, _) -> nonreflecting_spans acc inner
       | _ -> acc)
     acc ds
 
@@ -11849,32 +12152,33 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
   Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
+  (* Every pass after the first reads the first one's [pass_memo]. *)
   let memo = ref None in
-  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m
-   with Nothing_to_check -> ());
-  let opaque = lazy (opaque_spans [] m.A.mod_decls) in
-  let late =
-    Hashtbl.fold
-      (fun sp c acc ->
-        match Hashtbl.find_opt Refine_reflect.encoder_blocked sp with
-        | Some txt when c = "metric" && String.starts_with ~prefix:"R2:" txt && not (List.mem sp (Lazy.force opaque)) ->
-          (sp, c) :: acc
-        | _ -> acc)
-      Refine_term.last_certs []
+  let nonreflecting = lazy (nonreflecting_spans [] m.A.mod_decls) in
+  let rec check () =
+    (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map
+           ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m
+     with Nothing_to_check -> ());
+    let late =
+      Hashtbl.fold
+        (fun sp c acc ->
+          match Hashtbl.find_opt Refine_reflect.encoder_blocked sp with
+          | Some txt when c = "metric" && String.starts_with ~prefix:"R2:" txt
+                          && not (Hashtbl.mem Refine_reflect.seed_certs sp || List.mem sp (Lazy.force nonreflecting)) ->
+            (sp, c) :: acc
+          | _ -> acc)
+        Refine_term.last_certs []
+    in
+    if late <> [] then begin
+      if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+        List.iter
+          (fun ((sp : A.span), _) ->
+            Printf.eprintf "reflect-recheck: %s:%d: a late metric certificate re-runs the whole check\n%!"
+              sp.A.file sp.A.start_line)
+          late;
+      List.iter (fun (sp, c) -> Hashtbl.replace Refine_reflect.seed_certs sp c) late;
+      errctx.Err.diagnostics <- before;
+      check ()
+    end
   in
-  if late <> [] then begin
-    (* MARCH_REFLECT_DEBUG names what forced the second pass: a stdlib span
-       here means every program's check runs twice (test_refine_reflect,
-       "one pass"). *)
-    (if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
-       List.iter
-         (fun ((sp : A.span), _) ->
-           Printf.eprintf "reflect-recheck: %s:%d: a late metric certificate re-runs the whole check\n%!" sp.A.file
-             sp.A.start_line)
-         late);
-    List.iter (fun (sp, c) -> Hashtbl.replace Refine_reflect.seed_certs sp c) late;
-    errctx.Err.diagnostics <- before;
-    Fun.protect
-      ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs)
-      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m)
-  end
+  Fun.protect ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs) check

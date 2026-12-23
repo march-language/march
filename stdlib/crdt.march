@@ -171,6 +171,27 @@ mod CRDT do
       end
     end
 
+
+    @[lemma]
+    @[symbolic]
+    fn entries_in_fold_order(x : T, reply : List((String, Int)))
+      : {Unit | on_result(entries(x),
+                  Map.fold(match x do GCounter(m) -> m end, Nil, fn (acc, key, value) -> Cons((key, value), acc)), reply,
+                  List.reverse(reply))} do () end
+
+    @[lemma]
+    @[symbolic]
+    fn sum_of_components(c : T, reply : Int)
+      : {Unit | on_result(value(c),
+                  Map.fold(match c do GCounter(m) -> m end, 0, fn (total, key, count) -> total + count), reply,
+                  reply)} do () end
+
+    @[lemma]
+    @[symbolic]
+    fn pointwise_max(a : T, b : T, reply : Map(String, Int))
+      : {Unit | on_result(merge(a, b),
+                  Map.merge_with(match a do GCounter(x) -> x end, match b do GCounter(y) -> y end, fn left -> fn right -> Math.max_int(left, right), Map.str_cmp), reply,
+                  GCounter(reply))} do () end
   end
 
   -- ── PNCounter ─────────────────────────────────────────────────────────────
@@ -292,6 +313,20 @@ mod CRDT do
       end
     end
 
+
+    @[lemma]
+    @[symbolic]
+    fn increment_component(c : T, node : String, reply : Map(String, Int))
+      : {Unit | on_result(increment(c, node),
+                  map_inc(match c do PNCounter(p, n) -> p end, node), reply,
+                  match c do PNCounter(p, n) -> PNCounter(reply, n) end)} do () end
+
+    @[lemma]
+    @[symbolic]
+    fn decrement_component(c : T, node : String, reply : Map(String, Int))
+      : {Unit | on_result(decrement(c, node),
+                  map_inc(match c do PNCounter(p, n) -> n end, node), reply,
+                  match c do PNCounter(p, n) -> PNCounter(p, reply) end)} do () end
   end
 
   -- ── LWWRegister ───────────────────────────────────────────────────────────
@@ -433,6 +468,13 @@ mod CRDT do
       end
     end
 
+
+    @[lemma]
+    @[symbolic]
+    fn later_wins(a : T(x), b : T(x), reply : Bool)
+      : {Unit | on_result(merge(a, b),
+                  later(b, a), reply,
+                  if reply do b else a end)} do () end
   end
 
   -- ── ORSet ─────────────────────────────────────────────────────────────────
@@ -663,6 +705,13 @@ mod CRDT do
       List.length(elements(s))
     end
 
+
+    @[lemma]
+    @[symbolic]
+    fn count_live_elements(s : T(a), reply : List(a))
+      : {Unit | on_result(size(s),
+                  elements(s), reply,
+                  List.length(reply))} do () end
   end
 
 end
