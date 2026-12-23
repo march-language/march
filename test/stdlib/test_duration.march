@@ -2,6 +2,17 @@
 -- Run with: dune exec march -- test test/stdlib/test_duration.march
 
 mod TestDuration do
+-- Check.all reads the clock and environment to choose a seed.
+needs IO.Clock
+needs IO.Process
+
+describe "scaling" do
+  test "multiply scales signed milliseconds, including zero" do
+    let d = Duration.milliseconds(-375)
+    assert (Duration.to_milliseconds(Duration.multiply(d, -3)) == 1125)
+    assert (Duration.to_milliseconds(Duration.multiply(d, 0)) == 0)
+  end
+end
 
 describe "format" do
   test "good paths are unchanged" do

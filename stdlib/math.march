@@ -564,6 +564,13 @@ mod Math do
     if b == 0 do None else Some(a / b) end
   end
 
+  doc "`checked_div` returns `Some` exactly when the divisor is nonzero."
+  @[lemma]
+  fn checked_div_is_some(a : Int, b : Int)
+    : {Unit | is_Some(checked_div(a, b)) == (b != 0)} do
+    ()
+  end
+
   doc """
   Compute `a % b`, returning `None` if `b` is zero. The remainder takes the
   sign of `a`.
@@ -632,4 +639,18 @@ mod Math do
   @[lemma]
   fn sqrt_neg_nan(x : {Float | is_nan(_) || _ < 0.0}) : {Unit | is_nan(sqrt(x))} do () end
 
+  doc "The checked remainder exists exactly when the divisor is nonzero."
+  @[lemma]
+  fn checked_mod_is_some(a : Int, b : Int)
+    : {Unit | is_Some(checked_mod(a, b)) == (b != 0)} do () end
+
+  doc "Clamping leaves a value inside the closed interval unchanged."
+  @[lemma]
+  fn clamp_int_identity(low : Int, high : Int, x : {Int | low <= _ && _ <= high})
+    : {Unit | clamp_int(x, low, high) == x} do () end
+
+  doc "Taking the minimum with a larger value or the maximum with a smaller value preserves x."
+  @[lemma]
+  fn min_max_absorption(x : Int, y : Int)
+    : {Unit | min_int(x, max_int(x, y)) == x && max_int(x, min_int(x, y)) == x} do () end
 end

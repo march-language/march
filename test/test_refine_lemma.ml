@@ -834,12 +834,27 @@ let lemma_tests =
         expect_refuted out "mm" ~at:"n = -";
         (* A refuted lemma is not admitted: its callers get no fact from it.
            `need_nn(k)` after `mm(k)` must not be proved (k = -1 refutes it). *)
-        let out =
-          run
-            "mod N do\n  fn need_nn(n : {Int | _ + _ >= _}) : Int do n end\n  @[lemma]\n  fn mm(n : Int) : {Unit | n + n >= n} do\n    ()\n  end\n  fn f(k : Int) : Int do\n    mm(k)\n    need_nn(k)\n  end\nend\n"
+        let src input =
+          Printf.sprintf
+            "mod N do\n  fn need_nn(n : {Int | _ + _ >= _}) : Int do n end\n  @[lemma]\n  fn mm(n : %s) : {Unit | n + n >= n} do\n    ()\n  end\n  fn f(k : %s) : Int do\n    mm(k)\n    need_nn(k)\n  end\nend\n"
+            input input
         in
+        let admission_diagnostics out =
+          List.filter
+            (fun l -> contains l "[lemma_unproved_call]"
+                      && contains l "the lemma `mm` gives no facts: its theorem was not admitted")
+            (lines out)
+        in
+        let out = run (src "Int") in
         expect_refuted out "mm" ~at:"n = -";
         U.not_proved out ~line:9 ~callee:"need_nn";
+        if List.length (admission_diagnostics out) <> 1 then
+          Alcotest.failf "expected one diagnostic on the call to the refuted lemma:\n%s" out;
+        let out = run (src "{Int | _ >= 0}") in
+        expect_admitted out "mm";
+        U.expect out ~line:9 ~callee:"need_nn" "proved";
+        if admission_diagnostics out <> [] then
+          Alcotest.failf "an admitted lemma should not get an admission diagnostic:\n%s" out;
         (* Control: true but needing induction stays unproved, not refuted. *)
         let out = run ("mod N do\n" ^ defs4_6 ^ count_fn ^ count_cat ^ "end\n") in
         expect_unproved out "count_cat";
@@ -1671,6 +1686,22 @@ let string_body =
         expect_admitted out "l_lit";
         expect_admitted out "l_tag";
         expect_admitted out "l_same");
+    gated "string_body: constructor getters distinguish String fields and nested Option types" (fun () ->
+        let out = run {|mod Fields do
+  type StringFields = StringFields(String, String, Option(Int), Option(String))
+  fn key(e : StringFields) : String do match e do StringFields(k, _, _, _) -> k end end
+  fn note(e : StringFields) : Option(String) do match e do StringFields(_, _, _, n) -> n end end
+  @[lemma]
+  fn reads(k : String, v : String, i : Option(Int), n : Option(String))
+    : {Unit | key(StringFields(k, v, i, n)) == k && note(StringFields(k, v, i, n)) == n} do () end
+  @[lemma]
+  fn swapped(k : String, v : String, i : Option(Int), n : Option(String))
+    : {Unit | key(StringFields(k, v, i, n)) == v} do () end
+end
+|} in
+        expect_admitted out "reads";
+        if not (unproved out "swapped" || refuted out "swapped") then
+          Alcotest.failf "a sibling string is not interchangeable with the key:\n%s" out);
     gated "string_body_red: a false theorem about a literal is not proved" (fun () ->
         let out =
           run
@@ -1744,6 +1775,22 @@ let scalar_fields =
            ^ "  @[lemma]\n  fn l_un(x : Int) : {Unit | un(mk(x)) == x} do () end\n  @[lemma]\n  fn l_label(x : Int) : {Unit | label(mk(x)) == \"v2\"} do () end\n  @[lemma]\n  fn l_unf(x : Int) : {Unit | unf(mkf(x)) == x} do () end\n  @[lemma]\n  fn l_num(x : Int) : {Unit | num(named(x)) == x} do () end\n  @[lemma]\n  fn l_rename(x : Int, t : String) : {Unit | label(rename(mk(x), t)) == t && un(rename(mk(x), t)) == x} do () end\nend\n")
         in
         List.iter (expect_admitted out) [ "l_un"; "l_label"; "l_unf"; "l_num"; "l_rename" ]);
+    gated "Float containers retain their element sort inside variants" (fun () ->
+        let out = run {|mod Samples do
+  type Reading = Reading(Option(Float), List(Float))
+  fn limit(r : Reading) : Option(Float) do match r do Reading(a, _) -> a end end
+  fn values(r : Reading) : List(Float) do match r do Reading(_, xs) -> xs end end
+  @[lemma]
+  fn fields(a : Option(Float), xs : List(Float))
+    : {Unit | limit(Reading(a, xs)) == a && values(Reading(a, xs)) == xs} do () end
+  @[lemma]
+  fn changed(a : Option(Float), xs : List(Float))
+    : {Unit | limit(Reading(a, xs)) != a} do () end
+end
+|} in
+        expect_admitted out "fields";
+        if not (contains out "postcondition\tchanged\t" && contains out "[refinement_violated]") then
+          Alcotest.failf "expected a violation for the changed bound:\n%s" out);
     gated "scalar_fields_red: false theorems over String and Float fields are not proved" (fun () ->
         let out =
           run
@@ -2040,6 +2087,7 @@ end
         "mod Main do"; "  needs IO.Console";
         "  fn main() needs IO.Console do";
         (if proof then "    assert 1 == 1 by do let x = 40 + 2 end" else "");
+        (if proof then "    assert (exists i in 0..3, i * i == 4) by witness = 2" else "");
         "    println(\"42\")"; "  end"; "end"; ""] in
       List.iter (fun mode -> Alcotest.(check string) "runtime output" "42\n" (output mode (src true)))
         [`Interp; `Compiled; `Jit];
@@ -2200,7 +2248,73 @@ end
 end
 |} in
         U.expect out ~line:5 ~callee:"assert" "proved";
-        U.not_proved out ~line:6 ~callee:"assert") ]
+        U.not_proved out ~line:6 ~callee:"assert");
+    gated "lemma: a trailing fuel block keeps proved facts through the postcondition" (fun () ->
+      let out = run {|mod N do
+  @[decreases(n)]
+  fn cnt(n : {Int | _ >= 0}) : Int do if n == 0 do 0 else cnt(n - 1) + 1 end end
+
+  @[lemma]
+  fn proved_inside() : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 5) do
+      assert cnt(3) == 3
+      with fuel(cnt, 1) do () end
+    end
+  end
+
+  @[lemma]
+  fn no_fact() : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 5) do
+      with fuel(cnt, 1) do () end
+    end
+  end
+
+  @[lemma]
+  fn unchecked_fact() : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 1) do
+      assert cnt(3) == 3
+    end
+  end
+
+  @[lemma]
+  fn next_statement() : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 5) do
+      assert cnt(3) == 3
+    end
+    ()
+  end
+
+  @[lemma]
+  fn missing_branch(take_left : Bool) : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 5) do
+      if take_left do
+        assert cnt(3) == 3
+        with fuel(cnt, 1) do () end
+      else
+        with fuel(cnt, 1) do () end
+      end
+    end
+  end
+
+  @[lemma]
+  fn final_calc() : {Unit | cnt(3) == 3} do
+    with fuel(cnt, 1) do
+      calc do
+        cnt(3)
+        == 3 by proved_inside()
+      end
+    end
+  end
+end
+|} in
+      U.expect out ~line:8 ~callee:"assert" "proved";
+      U.not_proved out ~line:23 ~callee:"assert";
+      expect_admitted out "proved_inside";
+      expect_admitted out "final_calc";
+      List.iter (expect_unproved out) ["no_fact"; "unchecked_fact"; "next_statement"; "missing_branch"];
+      if not (List.exists (fun l -> contains l "lemma `missing_branch`"
+                                    && contains l "shown on 1 of the 2 paths") (lines out))
+      then Alcotest.failf "expected exactly one proved branch:\n%s" out) ]
 
 (* Two `let` quirks in lemma bodies (todo 2026-11-06-lemma-checker-let-quirks).
 

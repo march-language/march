@@ -221,7 +221,11 @@ let stdlib_file_list = [
   "control.march";
   (* the remote shell's result renderer (bin/shell_render_gen.ml generates
      calls to it): after map, set and array, whose to_list it uses. *)
-  "shell_render.march"
+  "shell_render.march";
+  "value_laws.march";
+  "general_laws.march";
+  "unrestricted_laws.march";
+  "denial_laws.march"
 ]
 
 let js_only_stdlib_file_list = ["dom.march"; "canvas.march"; "audio.march"]

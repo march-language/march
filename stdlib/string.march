@@ -266,7 +266,7 @@ mod String do
     if j >= stop do true
     else
       let c = string_byte_at(s, j)
-      c >= 128 && c <= 191 && continuations_ok(s, j + 1, stop)
+      if c >= 128 && c <= 191 do continuations_ok(s, j + 1, stop) else false end
     end
   end
 
@@ -759,5 +759,20 @@ mod String do
     let b = Bytes.from_string(s)
     decode_go(b, Bytes.length(b), 0, Nil)
   end
+
+  doc "Concatenation adds byte sizes, including for multibyte text."
+  @[lemma]
+  fn concat_byte_size(a : String, b : String)
+    : {Unit | String.byte_size(String.concat(a, b)) == String.byte_size(a) + String.byte_size(b)} do () end
+
+  doc "Appending or prepending the empty string preserves the original string."
+  @[lemma]
+  fn concat_empty(s : String)
+    : {Unit | String.concat("", s) == s && String.concat(s, "") == s} do () end
+
+  doc "A concatenation is empty exactly when both inputs are empty."
+  @[lemma]
+  fn concat_is_empty(a : String, b : String)
+    : {Unit | String.is_empty(String.concat(a, b)) == (String.is_empty(a) && String.is_empty(b))} do () end
 
 end

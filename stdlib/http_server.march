@@ -1202,4 +1202,15 @@ mod HttpServer do
     http_server_wait(handle)
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn closed_descriptor(conn : Conn)
+    : {Unit | on_result(fd(conn), handle_enter(socket(conn), 3), -1, -1)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn peer_address_fallback(conn : Conn, reply : Result(String, SocketError))
+    : {Unit | on_result(peer_addr(conn), Socket.peer_addr(socket(conn)), reply,
+                match reply do Ok(ip) -> ip | Err(_) -> "" end)} do () end
 end

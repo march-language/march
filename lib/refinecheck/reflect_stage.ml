@@ -205,7 +205,13 @@ let two_stage ?(ok : ('a -> bool) option) ~(errctx : Err.ctx) (run : unit -> 'a)
         in
         March_refine.Refine.last_core := [];
         March_refine.Refine.last_assumed := [];
-        List.iter (fun o -> Obligation.record (override o)) o1;
+        List.iter (fun (original : Obligation.t) ->
+          let kept = override original in
+          if !March_refine.Solver.proof_diagnostics && kept.verdict <> Obligation.Proved then begin
+            let retry = List.find_map (fun (a, b, _) -> if a == original then Some b else None) verdicts in
+            Obligation.carry_proof_detail ?retry original kept
+          end;
+          Obligation.record kept) o1;
         (* A `refinement_unverified` hint stage 1 emitted for a skip the
            override re-labels names stage 1's reason; give it the new one
            (phase 1b, the 1a ruling 8 mismatch).  The first line (what was

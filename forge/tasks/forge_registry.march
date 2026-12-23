@@ -2,7 +2,8 @@
 -- HTTP/TLS (no curl, no cohttp). Run by the OCaml shims (cmd_publish.ml /
 -- cmd_retire.ml), which COMPILE this file (native TLS only works compiled) and run
 -- it with env:
---   FORGE_ACTION    "publish" | "retire" | "request" | "fetch"  (default publish)
+--   FORGE_ACTION    "publish" | "retire" | "request" | "fetch" | "pack"  (default publish)
+--   FORGE_OUT       tarball path to write          (pack)
 --   FORGE_REGISTRY  registry base URL              (default https://forgepm.org)
 --   FORGE_PKG_DIR   package dir (has forge.toml)   (publish; default ".")
 --   FORGE_VERSION   version to retire              (retire)
@@ -585,13 +586,25 @@ end
 -- compiled .ll IR — bloating it past the registry/CDN body limit (HTTP 413).
 -- Bare-name patterns match a dir at any depth in both BSD and GNU tar; excluding
 -- a directory drops its whole subtree.
-pfn make_tarball(pkg_dir, out_path) do
-  match Authority.must(Process.run("tar", ["czf", out_path,
+--
+-- AppleDouble: on macOS, tar writes a `._NAME` entry next to each file that has
+-- extended attributes (com.apple.provenance, quarantine, ...). GNU tar on Linux
+-- extracts those as regular files, so the package's tree differed per platform.
+-- COPYFILE_DISABLE=1 tells macOS tar not to write them; it is set through
+-- `env` because Process.run passes this process's environment through as is.
+-- `--exclude=._*` also drops a `._NAME` that is a real file on disk (a tree
+-- copied from a non-HFS volume, or unpacked on Linux).
+pfn tarball_command(pkg_dir, out_path) do
+  ["COPYFILE_DISABLE=1", "tar", "czf", out_path,
     "--exclude=.git", "--exclude=.claude", "--exclude=.march", "--exclude=_build",
     "--exclude=node_modules", "--exclude=.forge", "--exclude=.DS_Store", "--exclude=*.ll",
     "--exclude=trace", "--exclude=march-phases", "--exclude=playwright-report",
-    "--exclude=*.bak",
-    "-C", Path.dirname(pkg_dir), Path.basename(pkg_dir)])) do
+    "--exclude=*.bak", "--exclude=._*",
+    "-C", Path.dirname(pkg_dir), Path.basename(pkg_dir)]
+end
+
+pfn make_tarball(pkg_dir, out_path) do
+  match Authority.must(Process.run("env", tarball_command(pkg_dir, out_path))) do
   Err(e)  -> Err("tar failed: " ++ e)
   Ok(res) ->
     match res do
@@ -813,6 +826,26 @@ pfn run_fetch_many() do
   end
 end
 
+-- Build the publish tarball and stop: FORGE_PKG_DIR -> FORGE_OUT. No network,
+-- no key, nothing on stdin. It is how the test suite checks what `forge
+-- publish` packs (test_registry_fetch "publish tarball"). Exit 0 ok, 1 usage,
+-- 2 tar failed.
+pfn run_pack() do
+  let pkg_dir = Authority.must(Env.get("FORGE_PKG_DIR", "."))
+  let out     = Authority.must(Env.get("FORGE_OUT", ""))
+  if String.byte_size(out) == 0 do
+    do println("error: FORGE_OUT is required") Process.exit(1) end
+  else
+    do
+      println("packaging " ++ pkg_dir ++ "...")
+      match make_tarball(pkg_dir, out) do
+      Ok(_)  -> Process.exit(0)
+      Err(e) -> do println("error: " ++ e) Process.exit(2) end
+      end
+    end
+  end
+end
+
 -- One HTTP request for the OCaml side (`forge login`, `forge logout`), whose
 -- response it parses itself. stdin: line 1 = API key or "", line 2 = body.
 -- stdout (a pipe the caller reads, never a terminal): the status line, then
@@ -847,6 +880,7 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetConnect, IO.Process
   -- Proof that a kept binary still starts (its shared libraries are there).
   "selfcheck"  -> Process.exit(0)
   "request" -> run_request()
+  "pack"    -> run_pack()
   _        -> run_publish()
   end)
 end

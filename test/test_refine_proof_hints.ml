@@ -279,6 +279,7 @@ let review =
            \      let n = 2\n\
            \      assert n == 2\n\
            \    end\n\
+           \    assert (exists i in 0..3, i * i == 4) by witness = 2\n\
            \    assert 2 == 2 by do\n\
            \      assert 1 == 1\n\
            \    end\n\
@@ -308,7 +309,7 @@ let review =
         let formatted = In_channel.with_open_bin f In_channel.input_all in
         List.iter
           (fun frag -> if not (contains formatted frag) then Alcotest.failf "lost %S:\n%s" frag formatted)
-          [ "let n = 2"; "assert n == 2"; "reveal dbl"; "with fuel(dbl, 4) do"; "let y = dbl(2)";
+          [ "let n = 2"; "assert n == 2"; "by witness = 2"; "reveal dbl"; "with fuel(dbl, 4) do"; "let y = dbl(2)";
             "with fuel(dbl, 3) do"; "calc do"; "by List.sum_int_append(xs, ys)"; "assert 0 == 0" ];
         if contains formatted "..." then Alcotest.failf "elided code:\n%s" formatted;
         let out = U.run_in ~dir "--check" "m.march" in

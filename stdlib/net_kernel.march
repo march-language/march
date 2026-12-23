@@ -890,4 +890,47 @@ mod NetKernel do
     end
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | NetKernel.mac_failure_limit() == 3} do () end
+
+
+  @[lemma]
+  @[symbolic]
+  fn raw_allowed_lookup(fd : Int, first : Vault(Int), second : Option(Int))
+    : {Unit | on_results(raw_allowed(fd),
+                raw_table(), first,
+                Vault.get(first, int_to_string(fd)), second,
+                match second do None -> true | Some(x) -> x == 1 end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn sealed_lookup(fd : Int, first : Vault(MacKeys), second : Option(MacKeys))
+    : {Unit | on_results(sealed(fd),
+                mac_table(), first,
+                Vault.get(first, int_to_string(fd)), second,
+                match second do None -> false | Some(_) -> true end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn link_binding_lookup(fd : Int, first : Vault(Bytes), second : Option(Bytes))
+    : {Unit | on_results(link_binding(fd),
+                binding_table(), first,
+                Vault.get(first, int_to_string(fd)), second,
+                match second do None -> Bytes.empty() | Some(x) -> x end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn unsubscribe_rejection_hook(id : Int, first : Vault(Int -> Int -> Unit), second : Unit)
+    : {Unit | on_results(off_frame_rejected(id),
+                mac_hooks(), first,
+                Vault.drop(first, int_to_string(id)), second,
+                second)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_frame_until_read_failure(fd : Int, arg : Int, reason : String)
+    : {Unit | on_result(recv_frame_until(fd, arg),
+                recv_exact_until(fd, 4, arg, Nil), Err(reason), Err(reason))} do () end
 end

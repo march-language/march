@@ -631,4 +631,10 @@ mod SwimDriver do
       dispatch_with_load(action, peers, my_id, my_load))
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | SwimDriver.tag_member_gossip() == 13 &&
+              SwimDriver.tag_members_sync() == 14} do () end
+
 end

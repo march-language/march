@@ -599,7 +599,7 @@ the JIT.
 |---|---|
 | `MARCH_REPL_INTERP=1` | Evaluate REPL inputs with the interpreter instead of the JIT. |
 | `MARCH_JIT_PRELUDE_SYNC=1` | On a cold start, compile the optimized standard library before the session starts. |
-| `MARCH_BUILD_JOBS=N` | Compile the runtime library with at most `N` parallel jobs (default: the CPU count). |
+| `MARCH_BUILD_JOBS=N` | Compile the runtime's C sources with at most `N` parallel jobs (default: the CPU count). Applies to the REPL's runtime library and to the runtime objects `march --compile` builds on a cold cache. |
 | `MARCH_TOOLCHAIN_NO_WARMUP=1` | `forge toolchain install`/`use` do not build the REPL caches. |
 
 ---

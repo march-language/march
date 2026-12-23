@@ -31,7 +31,11 @@ type unit_ir = {
 }
 
 (** Emit [fns], and the mutual-TCO groups whose members they are, through a
-    fresh [Llvm_ctx.unit_ctx] over the prepass facts. *)
+    fresh [Llvm_ctx.unit_ctx] over the prepass facts.  [multi] (default
+    false): the program has other units, so on-demand helpers are
+    [linkonce_odr] and a mutual-TCO group is emitted only with its first
+    member. *)
 val emit_unit :
+  ?multi:bool ->
   emit_expr:(Llvm_ctx.ctx -> Tir.expr -> string * string) ->
   Llvm_prepass.t -> Tir.fn_def list -> unit_ir

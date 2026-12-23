@@ -645,4 +645,44 @@ mod HttpTransport do
     end
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn simple_get_invalid_url(url : String, reason : UrlError)
+    : {Unit | on_result(HttpTransport.simple_get(url),
+                Http.get(url), Err(reason), match reason do
+                  InvalidScheme(s) -> Err(ConnParseError("invalid scheme: " ++ s))
+                  MissingHost -> Err(ConnParseError("missing host"))
+                  InvalidPort(s) -> Err(ConnParseError("invalid port: " ++ s))
+                  MalformedUrl(s) -> Err(ConnParseError("malformed url: " ++ s))
+                end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn simple_get_scoped_invalid_url(url : String, scope : String, reason : UrlError)
+    : {Unit | on_result(HttpTransport.simple_get_scoped(url, scope),
+                Http.get(url), Err(reason), match reason do
+                  InvalidScheme(s) -> Err(ConnParseError("invalid scheme: " ++ s))
+                  MissingHost -> Err(ConnParseError("missing host"))
+                  InvalidPort(s) -> Err(ConnParseError("invalid port: " ++ s))
+                  MalformedUrl(s) -> Err(ConnParseError("malformed url: " ++ s))
+                end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn connect_scheme_error(req : Request(String), reason : TransportError)
+    : {Unit | on_result(connect(req),
+                require_plain_http(req), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn request_on_scheme_error(sock : Socket needs c, req : Request(String), reason : TransportError)
+    : {Unit | on_result(request_on(sock, req),
+                require_plain_http(req), Err(reason), Err(reason))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn stream_request_on_scheme_error(sock : Socket needs c, req : Request(String), on_chunk : String -> Unit, reason : TransportError)
+    : {Unit | on_result(stream_request_on(sock, req, on_chunk),
+                require_plain_http(req), Err(reason), Err(reason))} do () end
 end

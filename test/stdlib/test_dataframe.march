@@ -253,6 +253,19 @@ describe "add_column and drop_column" do
     end
   end
 
+  test "drop_column removes repeated names and keeps the other columns in order" do
+    let df = DataFrame.make_df([
+      IntCol("a", native_int_arr_from_list([1])),
+      IntCol("b", native_int_arr_from_list([2])),
+      IntCol("a", native_int_arr_from_list([3])),
+      IntCol("c", native_int_arr_from_list([4]))
+    ])
+    let kept = DataFrame.drop_column(df, "a")
+    assert (DataFrame.schema(kept) == ["b", "c"])
+    assert (DataFrame.get_int_col(kept, "b") == Ok([2]))
+    assert (DataFrame.get_int_col(kept, "c") == Ok([4]))
+  end
+
   test "drop_column removes a column" do
     let df = DataFrame.make_df([
       IntCol("a", native_int_arr_from_list([1])),

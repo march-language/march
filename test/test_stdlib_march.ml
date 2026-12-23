@@ -98,6 +98,7 @@ let all_stdlib_decls =
     "option.march";
     "result.march";
     "list.march";
+    "tuple.march";
     "hamt.march";
     "map.march";
     "linear_map.march";
@@ -210,6 +211,7 @@ let all_stdlib_decls =
        no constructors, so it cannot steal a bare-name lookup. Loaded for
        test_native_array_send.march (Part C, Phase C1). *)
     "native_array.march";
+    "simd.march";
     "gpu.march";
     "task.march";
     "shell_render.march";
@@ -851,6 +853,10 @@ let () =
     ("rrb_vec", [
       Alcotest.test_case "RRB.Vec and Parallel modules"
         `Quick (run_stdlib_test "test_rrb_vec.march" "TestRRBVec");
+    ]);
+    ("operation_laws", [
+      Alcotest.test_case "Operation laws"
+        `Quick (run_stdlib_test "test_operation_laws.march" "TestOperationLaws");
     ]);
     ("list", [
       Alcotest.test_case "List module"

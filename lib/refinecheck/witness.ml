@@ -41,7 +41,16 @@ let record_fields : (string, (string * A.ty) list) Hashtbl.t = Hashtbl.create 64
 (* Lazily built interpreter environment for [current_module].  [`Failed]
    latches: a module whose decls cannot even be evaluated is not going to
    start working on the next obligation. *)
-let env_state : [ `Unset | `Ready of V.env | `Failed ] ref = ref `Unset
+let env_state : [ `Unset | `Ready of V.env | `Failed | `Replay of V.env option * (int * int) ] ref = ref `Unset
+
+(* What building [env_state] took: the fuel the build was given and what it
+   charged to [wall_budget].  [None] when no build ran (the budget was
+   already spent).  [restart] reads it. *)
+let env_cost : (int * int) option ref = ref None
+
+(* Interpreter environments built since the process started (tests observe
+   that a second pass builds none). *)
+let env_builds = ref 0
 
 (* Per-module wall budget across ALL witness executions, so a pathological
    module cannot stall the compile.  Reset by [set_module]. *)
@@ -96,6 +105,7 @@ let set_module (m : A.module_) : unit =
    | _ ->
      current_module := Some m;
      env_state := `Unset;
+     env_cost := None;
      wall_budget := initial_wall_budget;
      Hashtbl.reset type_ctors;
      Hashtbl.reset record_fields;
@@ -481,17 +491,49 @@ let with_harness (f : unit -> 'a) : ('a, exec_result) result =
 
 (* The interpreter environment for [current_module], built on first use under
    the harness (module initialisation itself must be inert and bounded). *)
-let module_env () : V.env option =
+let rec module_env () : V.env option =
   match !env_state with
   | `Ready env -> Some env
   | `Failed -> None
+  | `Replay (built, (fuel, charge)) ->
+    (* [restart]: the environment of this same module, built earlier in this
+       check.  It is used again exactly when building it now would go the
+       same way, and then at the same charge: with no budget left nothing is
+       built, and under another fuel the build runs for real. *)
+    if !wall_budget <= 0 then begin env_state := `Failed; None end
+    else if min per_call_fuel !wall_budget = fuel then begin
+      wall_budget := !wall_budget - charge;
+      env_state := (match built with Some env -> `Ready env | None -> `Failed);
+      built
+    end
+    else begin
+      env_state := `Unset;
+      module_env ()
+    end
   | `Unset ->
     (match !current_module with
      | None -> env_state := `Failed; None
      | Some m ->
-       (match with_harness (fun () -> March_eval.Eval.eval_module_env m) with
+       let before = !wall_budget in
+       incr env_builds;
+       let built = with_harness (fun () -> March_eval.Eval.eval_module_env m) in
+       env_cost := if before > 0 then Some (min per_call_fuel before, before - !wall_budget) else None;
+       (match built with
         | Ok env -> env_state := `Ready env; Some env
         | Error _ -> env_state := `Failed; None))
+
+(* [set_module] again for the module it already holds, as a second pass of
+   one check needs it ([Refine_check.check_module]): everything [set_module]
+   resets for a new module, except that the interpreter environment is kept
+   for [module_env] to use again at its first cost.  Evaluating the whole
+   program a second time was half a second of a large application's check. *)
+let restart () : unit =
+  wall_budget := initial_wall_budget;
+  match !env_state, !env_cost with
+  | `Ready env, Some cost -> env_state := `Replay (Some env, cost)
+  | `Failed, Some cost -> env_state := `Replay (None, cost)
+  | (`Unset | `Replay _), _ -> ()
+  | (`Ready _ | `Failed), None -> env_state := `Unset
 
 (* Find a function value by bare name: an exact binding wins; otherwise a
    single qualified "Mod.name" binding is unambiguous; several such bindings
@@ -558,10 +600,23 @@ let rec call_fn_classified ~(name : string) ~(args : V.value list) : classified 
 (* An arbitrary expression [e] under [bindings] (innermost first) over the
    module environment, classified as [call_fn_classified] classifies a call:
    [Lemma_test] evaluates a lemma's theorem on generated inputs. *)
-and eval_classified ~(bindings : (string * V.value) list) (e : A.expr) : classified =
+and eval_classified ?scope ~(bindings : (string * V.value) list) (e : A.expr) : classified =
   match module_env () with
   | None -> C_not_run "the interpreter environment could not be built"
-  | Some env -> classified_run (fun () -> March_eval.Eval.eval_expr (bindings @ env) e)
+  | Some env ->
+    (* A theorem is written inside its declaring module. The interpreter
+       exports its siblings under qualified keys, including private helpers.
+       Restore that prefix's bindings beneath the theorem parameters. *)
+    let locals =
+      match scope with
+      | None -> []
+      | Some prefix ->
+        let n = String.length prefix in
+        List.filter_map (fun (k, v) ->
+          if String.starts_with ~prefix k then Some (String.sub k n (String.length k - n), v)
+          else None) env
+    in
+    classified_run (fun () -> March_eval.Eval.eval_expr (bindings @ locals @ env) e)
 
 and classified_run (run : unit -> V.value) : classified =
   March_eval.Eval_prim.builtin_guard :=

@@ -1,0 +1,44 @@
+mod HamtCollision do
+  needs IO.Console
+
+  pfn before(a: Int) : Int -> Bool do fn b -> a < b end
+
+  fn main() : Unit needs IO.Console do
+    -- These keys also collide after the JS backend folds the hash to 53 bits.
+    let first = 450624
+    let second = 1682295
+    let other_branch = 0
+    let mask = 1073741823
+    Test.assert_true(first != second && int_and(hash(first), mask) == int_and(hash(second), mask),
+                     "two distinct keys share a HAMT hash")
+    Test.assert_true(int_and(hash(first), 31) != int_and(hash(other_branch), 31),
+                     "the third key uses a different root slot")
+
+    let map = Map.insert(Map.insert(Map.insert(Map.empty(), first, 1, before), second, 2, before),
+                         other_branch, 3, before)
+    let overwritten = Map.insert(map, first, 4, before)
+    Test.assert_true(Map.size(overwritten) == 3 && Map.get(overwritten, first, before) == Some(4) &&
+                     Map.get(overwritten, second, before) == Some(2) &&
+                     Map.get(overwritten, other_branch, before) == Some(3), "map overwrite preserves distinct lookups")
+    let removed = Map.remove(overwritten, first, before)
+    Test.assert_true(Map.size(removed) == 2 && Map.get(removed, first, before) == None &&
+                     Map.get(removed, second, before) == Some(2), "removing one colliding key preserves the other")
+    let collapsed = Map.remove(Map.remove(removed, first, before), second, before)
+    Test.assert_true(Map.size(collapsed) == 1 && Map.get(collapsed, other_branch, before) == Some(3),
+                     "absent removal and removal of the last colliding key preserve the other branch")
+
+    let set = Set.insert(Set.insert(Set.insert(Set.empty(), first, before), second, before), other_branch, before)
+    let duplicate = Set.insert(set, first, before)
+    Test.assert_true(Set.size(duplicate) == 3 && Set.contains(duplicate, first, before) &&
+                     Set.contains(duplicate, second, before) && Set.contains(duplicate, other_branch, before),
+                     "set duplicate preserves each member")
+    let reduced = Set.remove(duplicate, first, before)
+    Test.assert_true(Set.size(reduced) == 2 && !Set.contains(reduced, first, before) &&
+                     Set.contains(reduced, second, before), "set keeps the other colliding member")
+    let singleton = Set.remove(Set.remove(reduced, first, before), second, before)
+    Test.assert_true(Set.size(singleton) == 1 && Set.contains(singleton, other_branch, before),
+                     "set keeps the other branch as a singleton")
+    println("HAMT collision and branch edits passed")
+    ()
+  end
+end

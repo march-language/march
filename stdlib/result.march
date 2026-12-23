@@ -220,18 +220,19 @@ mod Result do
       Ok([])
   """
   fn collect(results : List(Result(a, e))) : Result(List(a), e) do
-    fn go(xs : List(Result(a, e)), acc : List(a)) : Result(List(a), e) do
-      match xs do
-      Nil -> Ok(reverse(acc))
-      Cons(r, rest) -> do
-        match r do
-        Err(e) -> Err(e)
-        Ok(x)  -> go(rest, Cons(x, acc))
-        end
-      end
+    collect_onto(results, Nil)
+  end
+
+  pfn collect_onto(xs : List(Result(a, e)), acc : List(a)) : Result(List(a), e) do
+    match xs do
+    Nil -> Ok(List.reverse(acc))
+    Cons(r, rest) -> do
+      match r do
+      Err(e) -> Err(e)
+      Ok(x)  -> collect_onto(rest, Cons(x, acc))
       end
     end
-    go(results, Nil)
+    end
   end
 
   doc """
@@ -272,6 +273,51 @@ mod Result do
     end
   end
 
+  doc "The proof model for a successful head of `collect`. It prepends the value or propagates the error."
+  ghost fn collect_prepend(x : a, rest : Result(List(a), e)) : Result(List(a), e) do
+    match rest do
+    Err(err) -> Err(err)
+    Ok(xs)   -> Ok(Cons(x, xs))
+    end
+  end
+
+  @[lemma]
+  pfn collect_onto_snoc(xs : List(Result(a, e)), acc : List(a), x : a)
+    : {Unit | collect_onto(xs, List.append(acc, Cons(x, Nil))) == collect_prepend(x, collect_onto(xs, acc))} do
+    match xs do
+    Nil ->
+      List.reverse_snoc(acc, x)
+      assert collect_onto(xs, acc) == Ok(List.reverse(acc))
+    Cons(r, rest) ->
+      match r do
+      Err(_) -> ()
+      Ok(y) ->
+        collect_onto_snoc(rest, Cons(y, acc), x)
+        assert List.append(Cons(y, acc), Cons(x, Nil)) == Cons(y, List.append(acc, Cons(x, Nil)))
+      end
+    end
+  end
+
+  doc "A leading success contributes its value in order, unless the remaining list contains an error."
+  @[lemma]
+  fn collect_ok_cons(x : a, rest : List(Result(a, e)))
+    : {Unit | collect(Cons(Ok(x), rest)) == collect_prepend(x, collect(rest))} do
+    collect_onto_snoc(rest, Nil, x)
+    assert collect_onto(Cons(Ok(x), rest), Nil) == collect_onto(rest, Cons(x, Nil))
+  end
+
+  doc "Collecting an empty list succeeds with an empty list."
+  @[lemma]
+  fn collect_nil() : {Unit | collect(Nil) == Ok(Nil)} do
+    assert List.reverse(Nil) == Nil
+    assert collect_onto(Nil, Nil) == Ok(Nil)
+  end
+
+  doc "A leading error determines the result of `collect`, regardless of the remaining inputs."
+  @[lemma]
+  fn collect_first_err(err : e, rest : List(Result(a, e)))
+    : {Unit | collect(Cons(Err(err), rest)) == Err(err)} do () end
+
   doc "Converting a successful result to an option preserves its value."
   @[lemma]
   fn to_option_ok(value : a) : {Unit | to_option(Ok(value)) == Some(value)} do
@@ -290,4 +336,17 @@ mod Result do
     ()
   end
 
+  doc "Converting an error to an option yields None."
+  @[lemma]
+  fn to_option_err(err : e) : {Unit | to_option(Err(err)) == None} do () end
+
+  doc "Converting an option to a result and back recovers the original option for any error."
+  @[lemma]
+  fn to_option_to_result(opt : Option(a), err : e)
+    : {Unit | to_option(Option.to_result(opt, err)) == opt} do
+    match opt do
+    Some(x) -> Option.to_result_some(x, err)
+    None -> Option.to_result_none(err)
+    end
+  end
 end

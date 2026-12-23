@@ -1,0 +1,56 @@
+# Authorization order, exact target and one request on success.
+# A failed check returns the original error without any subsequent call.
+File.read(path) => allow IO.FileRead:path file_read(path)
+File.exists(path) => allow IO.FileRead:path file_exists(path)
+File.stat(path) => allow IO.FileRead:path file_stat(path)
+File.write(path,data) => allow IO.FileWrite:path file_write(path,data)
+File.append(path,data) => allow IO.FileWrite:path file_append(path,data)
+File.append_sync(path,data) => allow IO.FileWrite:path file_append_sync(path,data)
+File.delete(path) => allow IO.FileWrite:path file_delete(path)
+File.copy(src,dest) => allow IO.FileRead:src IO.FileWrite:dest file_copy(src,dest)
+File.rename(src,dest) => allow IO.FileWrite:src IO.FileWrite:dest file_rename(src,dest)
+File.open(path) => allow IO.FileRead:path open_raw(path)
+File.open_write(path,mode) => allow IO.FileWrite:path open_write_raw(path,mode)
+File.open_dir(path) => allow IO.FileRead:path open_dir_raw(path)
+File.open_dir_write(path) => allow IO.FileWrite:path open_dir_write_raw(path)
+Dir.list(path) => allow IO.FileRead:path dir_list(path)
+Dir.mkdir(path) => allow IO.FileWrite:path dir_mkdir(path)
+Dir.mkdir_p(path) => allow IO.FileWrite:path dir_mkdir_p(path)
+Dir.rmdir(path) => allow IO.FileWrite:path dir_rmdir(path)
+Dir.rm_rf(path) => allow IO.FileWrite:path dir_rm_rf(path)
+Dir.exists(path) => allow IO.FileRead:path dir_exists(path)
+
+# Console selection and process/environment boundaries. ! discards the reply.
+IO.write(s) => allow IO.Console:"stdout" print(s)!
+IO.puts(s) => allow IO.Console:"stdout" print_line(s)!
+IO.read_line() => allow IO.Console:"stdin" io_read_line()
+IO.read_line_opt() => allow IO.Console:"stdin" io_read_line_opt()
+IO.read_byte() => allow IO.Console:"stdin" io_read_byte()
+Process.run(command,args) => allow IO.Process:command process_spawn_sync(command,args)
+Process.env(name) => allow IO.Process:name process_env(name)
+Process.set_env(name,value) => allow IO.Process:name process_set_env(name,value)!
+Process.argv() => allow IO.Process:"" process_argv()
+Process.cwd() => allow IO.Process:"" process_cwd()
+Process.pid() => allow IO.Process:"" process_pid()
+Process.exit(code) => allow IO.Process:"" process_exit(code)!
+System.cmd(command,args) => allow IO.Process:command process_spawn_sync(command,args)
+System.env(name) => allow IO.Process:name process_env(name)
+System.put_env(name,value) => allow IO.Process:name process_set_env(name,value)!
+System.argv() => allow IO.Process:"" process_argv()
+System.cwd() => allow IO.Process:"" process_cwd()
+System.pid() => allow IO.Process:"" process_pid()
+System.exit(code) => allow IO.Process:"" process_exit(code)!
+System.now() => allow IO.Clock:"" unix_time(())
+System.now_ms() => allow IO.Clock:"" unix_time_ms(())
+
+# Only a successful capability check may mint a handle or touch the registry.
+Actor.debug() => allow Actor.Debug:"" mint_cap()
+Actor.introspect() => allow Actor.Introspect:"" mint_cap()
+Actor.pid_from_int(n) => allow Actor.Introspect:"" pid_of_int(n)
+Actor.register(pid,name) => allow IO.Registry:name actor_register(pid,name)
+Actor.unregister(name) => allow IO.Registry:name actor_unregister(name)
+Actor.whereis(_c,name) => allow IO.Registry:name actor_whereis(name)
+Actor.registered(_c) => allow IO.Registry:"" actor_registered()
+SessionNode.drain_epochs(soft_ms,hard_ms) => allow IO.Cluster:"" epoch_drain(soft_ms,hard_ms)
+Crypto.random_bytes(n) => allow IO.Random:"" stdlib_random_bytes(n)
+Random.int(lo,hi) => allow IO.Random:"" random_int(lo,hi)

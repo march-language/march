@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
+  (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
+  each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
+  `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
+  (`--compile-so`) and WASM/JS targets always stay one unit.
 - **`forge deps` is faster with registry packages.** The registry client is compiled once per
   toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
   lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
@@ -120,6 +125,22 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
+  macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
+  the dependency's tree hash differed, the lock from one platform failed on the other, and
+  `forge deps` rewrote it each time. forge no longer extracts or hashes those entries; the hash
+  everywhere is the one macOS computed. A lock written on Linux by an older forge stops with a
+  message that says so: run `forge deps` once and commit the result. `forge publish` no longer
+  packs the entries.
+
+- **The first build on a cold cache is about three times faster.** `march --compile` compiles
+  the runtime's C sources once and caches the objects under `~/.march/cache/runtime-objs`. It
+  compiled them one after another; it now runs one clang per CPU. On a 4-core machine the first
+  build of a small program goes from 20.3 s to 7.0 s. A default dev build paid this in full since
+  it started to use a `-O2` runtime; a cold `--opt 0` build goes from 4.2 s to 1.3 s. The objects
+  are the same bytes, and builds after the first are unchanged. `MARCH_BUILD_JOBS=N` sets the
+  number of jobs (`1` is the old serial build).
 
 - **Killing a parked actor no longer leaks what its handler held (compiled).** An actor killed
   while its handler waited in `receive()` left everything that turn held in memory: its state's
@@ -546,6 +567,18 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **Refinement checking is faster on programs that are checked in two passes.** A reflected
+  function whose termination metric is proved late (for example a `@[decreases]` function in
+  a dependency such as bastion) makes the checker run its pass twice. The second pass now
+  reuses the termination graph and the interpreter environment of the first, and two
+  per-query scans are gone. On the forgepm application the refinement stage of a compile
+  after an edit drops from 7.9 s to 4.7 s, and `march check` from 15.9 s to 12.4 s.
+  Diagnostics are unchanged.
+
+- **`march repl`, `march run` and `march test` start faster.** Loading a module in the
+  interpreter compared every inherited binding with every name the module declares. It is a
+  set lookup now: a warm `march repl` session starts in 0.9 s, down from 1.75 s.
 
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can

@@ -11,7 +11,7 @@
 (library
  (name march_test_compiler)
  (wrapped false)
- (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
+ (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_units test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
  (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_refinecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_format march_ctxesc march_modules march_resolver march_forge march_lint march_jit yojson alcotest str unix threads.posix))
 
 (library
@@ -1843,7 +1843,7 @@
  (enabled_if
   (and (<> %{env:MARCH_CI_RUNTEST_SPLIT=} 1)
        (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1)))
- (modules test_refinecheck test_refine_quantifier test_refine_ghost test_refine_alias test_refine_two_state test_refine_term test_refine_reflect test_refine_unfold test_refine_reflect1b test_refine_lemma test_refine_fuel test_refine_overflow test_refine_spec test_refine_stdlib_list test_refine_infer_lemma test_refine_return_facts test_refine_law_coverage test_refine_stdlib_sweep test_refine_record_vars test_refine_pred_names test_refine_proof_hints test_refine_nested_measure)
+ (modules test_refinecheck test_refine_quantifier test_refine_ghost test_refine_alias test_refine_two_state test_refine_business_workflow test_refine_term test_refine_reflect test_refine_unfold test_refine_reflect1b test_refine_lemma test_refine_fuel test_refine_overflow test_refine_spec test_refine_stdlib_list test_refine_infer_lemma test_refine_return_facts test_refine_law_coverage test_refine_stdlib_sweep test_refine_record_vars test_refine_pred_names test_refine_proof_hints test_refine_nested_measure)
  ; march_typecheck: the `no-panic-by-proof` group runs the REAL pipeline
  ; (typecheck -> refine_check -> division_safety -> panic_surface_by_proof),
  ; because the question it asks — "does a guarded call still error?" — spans
@@ -1865,7 +1865,14 @@
  ; the sandbox, per its own require_repo_root check).
  (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib)
    (source_tree ../test/native) (source_tree refine_audit) (source_tree refine/reflect) (source_tree refine/quantifiers)
-   (source_tree refine/aliases)
+   (source_tree refine/aliases) (source_tree refine/actors)
+   ../scripts/check-map-lookup.py ../scripts/operation_laws.py
+   ../scripts/stdlib-law-coverage.py ../scripts/test-operation-laws.py
+   ../examples/verified_purchase_request/src/approval.march
+   ../examples/verified_purchase_request/src/approval_policy.march
+   ../examples/verified_purchase_request/src/issuance_policy.march
+   ../examples/verified_purchase_request/src/workflow.march
+   ../examples/verified_purchase_request/src/main.march
    (source_tree refine/ghost)))
 
 ; An (executable), NOT a (test): deliberately OUT of the `runtest` alias.
@@ -2856,7 +2863,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 ; A stdlib body lowered late still resolves names as of its declaration: the
 ; entry's `import ShadowLib` (whose `reverse` does not reverse) must not
-; reach `Result.collect`'s bare `reverse`. The import wins over the prelude
+; reach the prelude `map`'s bare `reverse`. The import wins over the prelude
 ; in the entry module, and a transitive import leaves the prelude visible.
 (rule
  (targets native_lazy_lower_shadow native_lazy_lower_shadow.out)

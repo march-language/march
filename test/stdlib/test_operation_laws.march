@@ -1,0 +1,28 @@
+mod TestOperationLaws do
+  needs IO.Clock
+  needs IO.Process
+
+  describe "Public operation boundaries" do
+    test "vector lane order and replacement" do
+      let v = Simd.make_f32x4(1.0, 2.0, 3.0, 4.0)
+      let updated = Simd.replace_f32x4(v, 2, 7.0)
+      assert (Simd.extract_f32x4(updated, 0) == 1.0)
+      assert (Simd.extract_f32x4(updated, 1) == 2.0)
+      assert (Simd.extract_f32x4(updated, 2) == 7.0)
+      assert (Simd.extract_f32x4(updated, 3) == 4.0)
+    end
+
+    test "array updates preserve the source and folds preserve order" do
+      let a = NativeArray.from_list_int([1, 2, 3])
+      let b = NativeArray.set_int(a, 1, 4)
+      assert (NativeArray.to_list_int(a) == [1, 2, 3])
+      assert (NativeArray.fold_int(b, 5, fn (n, x) -> n * 10 + x) == 5143)
+    end
+
+    test "option map calls its callback only on a present value" do
+      let absent : Option(Int) = None
+      assert (Option.map(absent, fn _x -> panic("unexpected callback")) == absent)
+      assert (Option.map(Some(7), fn x -> x + 1) == Some(8))
+    end
+  end
+end

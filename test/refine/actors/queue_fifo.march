@@ -1,0 +1,82 @@
+mod QueueFifo do
+  cap verified
+  needs IO.Console
+
+  pfn remainder(popped: Option((Int, Queue(Int)))) : Queue(Int) do
+    match popped do
+    None -> Queue.empty()
+    Some((_, rest)) -> rest
+    end
+  end
+
+  pfn model_tail(xs: List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(_, rest) -> rest
+    end
+  end
+
+  @[lemma]
+  pfn remainder_contents(popped: Option((Int, Queue(Int)))) :
+    {Unit | Queue.to_list(remainder(popped)) == model_tail(Queue.pop_front_contents(popped))} do
+    match popped do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
+  -- The fixture keeps a list snapshot so the read handler can expose the
+  -- contents while the checker relates the snapshot to the actual queue.
+  @invariant(Queue.to_list(items) == model)
+  actor Fifo do
+    state { items: Queue(Int), model: List(Int) }
+    init { items: Queue.empty(), model: Nil }
+
+    on ReadContents(reply_to: Reply(List(Int)))
+      ensures state == old(state) &&
+              actor_effects(Actor.reply(reply_to, state.model))
+    do
+      Actor.reply(reply_to, state.model)
+      state
+    end
+
+    on Dequeue()
+      ensures Queue.to_list(items) == model_tail(old(Queue.to_list(items)))
+    do
+      let before = state.items
+      let popped = Queue.pop_front(before)
+      Queue.to_list_pop_front(before)
+      remainder_contents(popped)
+      { items: remainder(popped), model: model_tail(state.model) }
+    end
+
+    on Enqueue(item: Int)
+      ensures Queue.to_list(items) == List.append(old(Queue.to_list(items)), Cons(item, Nil))
+    do
+      let before = state.items
+      Queue.to_list_push_back(before, item)
+      { items: Queue.push_back(before, item), model: List.append(state.model, Cons(item, Nil)) }
+    end
+  end
+
+
+  fn main() : Unit needs IO.Console do
+    let fifo = spawn(Fifo)
+    Test.assert_true(Actor.call(fifo, ReadContents, 5000) == Ok(Nil), "empty queue")
+    Actor.cast(fifo, Dequeue())
+    Actor.cast(fifo, Enqueue(11))
+    Actor.cast(fifo, Enqueue(22))
+    Actor.cast(fifo, Enqueue(11))
+    run_until_idle()
+    Test.assert_true(Actor.call(fifo, ReadContents, 5000) == Ok([11, 22, 11]), "queue retains insertion order")
+    Actor.cast(fifo, Dequeue())
+    run_until_idle()
+    Test.assert_true(Actor.call(fifo, ReadContents, 5000) == Ok([22, 11]), "dequeue removes the first insertion")
+    Actor.cast(fifo, Enqueue(33))
+    Actor.cast(fifo, Dequeue())
+    run_until_idle()
+    Test.assert_true(Actor.call(fifo, ReadContents, 5000) == Ok([11, 33]), "mixed front and back retain FIFO order")
+    println("queue actor preserved FIFO order")
+    ()
+  end
+end
