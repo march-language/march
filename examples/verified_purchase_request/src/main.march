@@ -1,0 +1,189 @@
+mod Main do
+  import Approval
+  import ApprovalPolicy
+  import IssuancePolicy
+  import Workflow
+  cap verified
+  needs IO.Console
+
+  fn eligible(requester: Int, amount: {Int | _ > 0}, limit: {Int | _ >= amount},
+              who: {Int | _ != requester}) : {Int | _ == 1} do
+    ApprovalPolicy.approval_decision(1, requester, amount, limit, who, true)
+  end
+
+  fn self_approval(requester: Int, amount: Int, limit: Int) : {Int | _ == 0} do
+    ApprovalPolicy.approval_decision(1, requester, amount, limit, requester, true)
+  end
+
+  fn zero_amount(requester: Int, limit: Int, who: Int) : {Int | _ == 0} do
+    ApprovalPolicy.approval_decision(1, requester, 0, limit, who, true)
+  end
+
+  fn checked_approval_decision(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {Int | _ == ApprovalPolicy.table_decision(before.status, before.requester, before.amount, before.limit,
+                                                principal.identity, principal.approver)} do
+    let result = Workflow.approve(before, principal)
+    result.decision
+  end
+
+  fn checked_approval_next(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {WorkflowRequest | _ == Workflow.next_from_approval_table(before, principal)} do
+    (Workflow.approve(before, principal)).next
+  end
+
+  fn checked_eligible_approval(before: {WorkflowRequest | _.status == 1 && _.amount > 0 && _.amount <= _.limit},
+                              principal: {WorkflowPrincipal | _.approver && _.identity != before.requester})
+    : {Int | _ == 1} do
+    (Workflow.approve(before, principal)).decision
+  end
+
+  fn checked_self_approval(before: WorkflowRequest, principal: {WorkflowPrincipal | _.identity == before.requester})
+    : {WorkflowRequest | _ == before} do
+    let result = Workflow.approve(before, principal)
+    result.next
+  end
+
+  fn eligible_issuance(request_id: Int) : {List(Int) | len(_) == 1 && nth(_, 0) == request_id} do
+    IssuancePolicy.issue_intents(request_id, 2, true)
+  end
+
+  fn blocked_issuance(request_id: Int, status: {Int | _ != 2}) : {List(Int) | len(_) == 0} do
+    IssuancePolicy.issue_intents(request_id, status, true)
+  end
+
+  pfn check_approval_rows() : Unit do
+    let draft = ApprovalPolicy.approval_rows(0, 17, 50001, 50000, 23, false)
+    Test.assert_true(draft.wrong_status, "wrong status takes precedence over missing role and over-limit amount")
+    let viewer = ApprovalPolicy.approval_rows(1, 17, 50000, 50000, 23, false)
+    Test.assert_true(viewer.missing_role, "caller lacks the approver role")
+    let own = ApprovalPolicy.approval_rows(1, 17, 50000, 50000, 17, true)
+    Test.assert_true(own.self_approval, "requester has the role and attempts self-approval")
+    let zero = ApprovalPolicy.approval_rows(1, 17, 0, 50000, 23, true)
+    Test.assert_true(zero.nonpositive_amount, "a submitted zero amount is denied by the policy")
+    let over = ApprovalPolicy.approval_rows(1, 17, 50001, 50000, 23, true)
+    Test.assert_true(over.over_limit, "one unit over the frozen limit")
+    let allowed = ApprovalPolicy.approval_rows(1, 17, 50000, 50000, 23, true)
+    Test.assert_true(allowed.approved, "eligible at the frozen limit")
+  end
+
+  pfn check_case(name: String, request: ApprovalRequest, session: DemoSession,
+                 expected_decision: Int, expected_status: Int, retry: Bool) : Unit do
+    let (reply, repeated, status, emitted) = Approval.observe_approval(request, session, retry)
+    Test.assert_true(reply == Ok(expected_decision), name ++ " reply")
+    let expected_repeat = if retry do Some(Ok(0)) else None end
+    Test.assert_true(repeated == expected_repeat, name ++ " repeat reply")
+    Test.assert_true(status == Ok(expected_status), name ++ " status")
+    Test.assert_true(emitted == Ok(Nil), name ++ " unexpected effects")
+  end
+
+  pfn check_step(draft: PurchaseDraft, observed, declined) : Unit do
+    let requester : WorkflowPrincipal = { identity: draft.requester, approver: true, issuer: false }
+    let approver : WorkflowPrincipal = { identity: 23, approver: true, issuer: false }
+    let issuer : WorkflowPrincipal = { identity: 31, approver: false, issuer: true }
+    let start = Workflow.draft(draft.request_id, draft.requester, draft.amount)
+    let edited = Workflow.step(start, requester, EditAmount(50000))
+    let submitted = Workflow.step(edited.next, requester, SubmitUnder(1, 50000))
+    let frozen = Workflow.step(submitted.next, requester, EditAmount(draft.amount))
+    let resubmitted = Workflow.step(frozen.next, requester, SubmitUnder(2, 40000))
+    let early = Workflow.step(resubmitted.next, issuer, IssueRequest)
+    let approved = Workflow.approve(early.next, approver)
+    let self = Workflow.approve(early.next, requester)
+    let issued = Workflow.step(approved.next, issuer, IssueRequest)
+    let retried = Workflow.step(issued.next, issuer, IssueRequest)
+
+    Test.assert_true(approved.next == Workflow.next_from_approval_table(early.next, approver) && approved.intents == Nil,
+                     "opaque approval returns the whole expected request and no intents")
+    Test.assert_true(self.decision == 0 && self.next == early.next && self.intents == Nil,
+                     "opaque self-approval is denied without changing the request or emitting intents")
+    Test.assert_true(observed.submitted == Ok(submitted.decision) &&
+                     observed.resubmitted == Ok(resubmitted.decision) && observed.early_issue == Ok(early.decision) &&
+                     observed.approved == Ok(approved.decision) && observed.issued == Ok(issued.decision) &&
+                     observed.retried == Ok(retried.decision), "pure step decisions agree")
+    Test.assert_true(observed.early_intents == Ok(early.intents) &&
+                     observed.emitted == Ok(List.append(issued.intents, retried.intents)), "pure step issuance intents agree")
+    let after = retried.next
+    Test.assert_true(observed.snapshot == Ok((after.request_id, after.status, after.amount,
+                     after.policy_version, after.limit, 2, 40000)), "pure step issued state agrees")
+    Test.assert_true(observed.witness == Ok(Some((after.approved_by, after.approved_amount,
+                     after.approved_version, after.approved_limit))), "pure step approval witness agrees")
+
+    let submitted_for_review = Workflow.step(start, requester, SubmitUnder(1, 50000))
+    let rejected = Workflow.step(submitted_for_review.next, approver, DeclineRequest)
+    let blocked = Workflow.step(rejected.next, issuer, IssueRequest)
+    let rejected_state = blocked.next
+    Test.assert_true(declined.declined == Ok(rejected.decision) && declined.issued == Ok(blocked.decision) &&
+                     declined.status == Ok(rejected_state.status) && declined.emitted == Ok(blocked.intents),
+                     "pure step rejection agrees")
+  end
+
+  pfn check_workflow() : Unit do
+    let draft : PurchaseDraft = { request_id: 7001, requester: 17, amount: 49000 }
+    let initial = { version: 1, limit: 50000 }
+    let revised = { version: 2, limit: 40000 }
+    let accepted = Approval.observe_workflow(draft, RequesterSession, IssuerSession, 50000, initial, revised)
+    Test.assert_true(accepted.submitted == Ok(1), "requester submit reply")
+    Test.assert_true(accepted.resubmitted == Ok(0), "repeat submit reply")
+    Test.assert_true(accepted.early_issue == Ok(0), "early issue reply")
+    Test.assert_true(accepted.early_intents == Ok(Nil), "early issue effects")
+    Test.assert_true(accepted.approved == Ok(1), "approval after policy change uses the frozen limit")
+    Test.assert_true(accepted.issued == Ok(1), "authorized issue reply")
+    Test.assert_true(accepted.retried == Ok(0), "retry issue reply")
+    Test.assert_true(accepted.snapshot == Ok((7001, 3, 50000, 1, 50000, 2, 40000)), "frozen issuance snapshot")
+    Test.assert_true(accepted.witness == Ok(Some((23, 50000, 1, 50000))), "issued request keeps its approval witness")
+    Test.assert_true(accepted.emitted == Ok([7001]), "exactly one intent for request 7001")
+
+    let no_authority = Approval.observe_workflow(draft, RequesterSession, ViewerSession, 50000, initial, revised)
+    Test.assert_true(no_authority.approved == Ok(1) && no_authority.issued == Ok(0), "issuer role required")
+    Test.assert_true(no_authority.snapshot == Ok((7001, 2, 50000, 1, 50000, 2, 40000)), "denied issue preserves approval")
+    Test.assert_true(no_authority.emitted == Ok(Nil), "denied issue effects")
+
+    let denied = Approval.observe_workflow(draft, ViewerSession, IssuerSession, 50000, initial, revised)
+    Test.assert_true(denied.submitted == Ok(0) && denied.approved == Ok(0), "non-requester submit reply")
+    Test.assert_true(denied.issued == Ok(0), "draft cannot issue")
+    Test.assert_true(denied.snapshot == Ok((7001, 0, 49000, 0, 0, 2, 40000)), "denied edit and submission preserve draft")
+    Test.assert_true(denied.witness == Ok(None), "draft has no approval witness")
+    Test.assert_true(denied.emitted == Ok(Nil), "denied submission effects")
+
+    let declined = Approval.observe_decline(draft, ApproverSession, initial)
+    Test.assert_true(declined.submitted == Ok(1) && declined.declined == Ok(1), "independent approver can decline")
+    Test.assert_true(declined.repeated == Ok(0) && declined.approved == Ok(0) && declined.issued == Ok(0),
+                     "rejected request is terminal")
+    Test.assert_true(declined.status == Ok(4) && declined.witness == Ok(None), "decline does not create an approval")
+    Test.assert_true(declined.emitted == Ok(Nil), "declined request has no effects")
+    check_step(draft, accepted, declined)
+    let self_decline = Approval.observe_decline(draft, RequesterSession, initial)
+    Test.assert_true(self_decline.declined == Ok(0) && self_decline.status == Ok(1), "requester cannot decline own request")
+  end
+
+  pfn check_receipt(draft: PurchaseDraft, policy: ApprovalPolicySnapshot, role: Int,
+                     decision: Int, intents: List(Int)) : Unit do
+    match Approval.receive_workflow(draft, policy, 23, role) do
+      Ok(receipt) ->
+        Test.assert_true(receipt.submitted == 1 && receipt.approved == 1 && receipt.issued == decision && receipt.retried == 0,
+                         "checked caller receives the workflow replies")
+        Test.assert_true(receipt.received == intents, "local sink receives exactly the modeled intents")
+      Err(reason) -> Test.assert_true(false, "local delivery call failed: " ++ Actor.CallFailure.to_string(reason))
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    check_approval_rows()
+    let submitted : ApprovalRequest = { request_id: 7001, requester: 17, amount: 50000, limit: 50000,
+                                policy_version: 1, status: 1 }
+    check_case("at the frozen limit", submitted, ApproverSession, 1, 2, true)
+    check_case("self-approval", submitted, RequesterSession, 0, 1, false)
+    check_case("missing role", submitted, ViewerSession, 0, 1, false)
+    check_case("one unit over", { submitted with amount: 50001 }, ApproverSession, 0, 1, false)
+    check_case("zero amount", { submitted with amount: 0 }, ApproverSession, 0, 0, false)
+    check_case("draft", { submitted with status: 0 }, ApproverSession, 0, 0, false)
+    check_case("draft, missing role, and over limit", { submitted with status: 0, amount: 50001 },
+               ViewerSession, 0, 0, false)
+    check_workflow()
+    let draft : PurchaseDraft = { request_id: 7001, requester: 17, amount: 50000 }
+    let policy = { version: 1, limit: 50000 }
+    check_receipt(draft, policy, 1, 1, [7001])
+    check_receipt(draft, policy, 0, 0, [])
+    println("purchase workflow replies, state, and effects passed")
+    ()
+  end
+end

@@ -20,6 +20,33 @@ pfn above(kv : (Int, Int), t : Int) : Bool do
   end
 end
 
+type BucketKey = BucketKey(Int)
+
+impl Hash(BucketKey) do
+  fn hash(_key) do 0 end
+end
+
+pfn bucket_cmp(a : BucketKey) : BucketKey -> Bool do
+  fn b -> match (a, b) do
+    (BucketKey(x), BucketKey(y)) -> x < y
+  end
+end
+
+describe "lookup routing" do
+  test "a hash miss never calls the comparator" do
+    let m = Map.insert(Map.empty(), 1, "one", int_cmp)
+    assert (Map.get(m, 2, fn _a -> fn _b -> panic("unexpected comparison")) == None)
+  end
+
+  test "colliding keys return their own values and an absent key misses" do
+    let m = Map.insert(Map.empty(), BucketKey(1), "one", bucket_cmp)
+    let both = Map.insert(m, BucketKey(2), "two", bucket_cmp)
+    assert (Map.get(both, BucketKey(1), bucket_cmp) == Some("one"))
+    assert (Map.get(both, BucketKey(2), bucket_cmp) == Some("two"))
+    assert (Map.get(both, BucketKey(3), bucket_cmp) == None)
+  end
+end
+
 describe "empty and is_empty" do
   test "empty map is empty" do
     let m = Map.empty()

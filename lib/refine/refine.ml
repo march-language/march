@@ -90,7 +90,13 @@ let try_check ?(assume = []) ~preamble (s : Solver.t) (vc : Smt.vc)
     Error why
   in
   match Solver.check ~preamble ~assume s vc with
-  | r -> consecutive_hangs := 0; Ok r
+  | r ->
+    consecutive_hangs := 0;
+    if !Solver.diagnostics_channel_lost then begin
+      shared_solver := None;
+      Solver.close s
+    end;
+    Ok r
   | exception Solver.Model_hung ->
       (* An answer, without its counterexample: z3 is healthy but stuck
          building the model, so it is replaced and nothing is reported. *)
@@ -271,9 +277,16 @@ let global_root ~root : string option =
     | Some h when h <> "" && Vc_cache.cache_dir ~root:h <> Vc_cache.cache_dir ~root -> Some h
     | _ -> None
 
+type proof_query =
+  { stage : string; status : string; limit : int; resources : int option;
+    cache : string; unknown_reason : string option }
+
+let last_proof_query : proof_query option ref = ref None
+
 let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   last_core := [];
   last_assumed := [];
+  last_proof_query := None;
   if ground_verified vc then Verified else
   if not (!well_formed preamble vc) then Unverified else
   let assume = stage2_literals vc in
@@ -283,7 +296,7 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
     if assume = [] then ""
     else key (* already carries the z3 version and the limits *)
   in
-  if assume <> [] && Hashtbl.mem stage2_unknown neg_key
+  if assume <> [] && not !Solver.capture_query_details && Hashtbl.mem stage2_unknown neg_key
      && Sys.getenv_opt "MARCH_REFLECT_PERTURB" <> Some "no-negcache" then begin
     incr stage2_unknown_hits;
     Unverified
@@ -298,9 +311,10 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
     Vc_cache.store ~root key r;
     Option.iter (fun g -> Vc_cache.store ~root:g key r) global
   in
+  let cache = ref "miss" in
   let cached =
     match Vc_cache.lookup ~root key with
-    | Some r -> served root r; Some r
+    | Some r -> cache := "project-hit"; served root r; Some r
     | None -> (
         match global with
         | None -> None
@@ -308,6 +322,7 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
             match Vc_cache.lookup ~root:g key with
             | None -> None
             | Some r ->
+                cache := "shared-hit";
                 incr global_hits;
                 served g r;
                 (* Into the project tier too, exactly as a fresh answer is
@@ -317,6 +332,15 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
                   Option.iter (Vc_cache.store_core ~root key) (Vc_cache.lookup_core ~root:g key);
                 Some r))
   in
+  (* Cached unknowns have no reason. Ask the same VC with the same budget
+     when a diagnostic needs to distinguish resource exhaustion from unknown. *)
+  let cached =
+    if !Solver.capture_query_details && cached = Some Solver.Unknown then begin
+      cache := "retry-cached-unknown";
+      None
+    end else cached
+  in
+  let answered = ref true in
   let result =
     match cached with
     | Some r -> r
@@ -373,8 +397,19 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
               end
             end;
             r
-        | None -> Solver.Rejected)
+        | None -> answered := false; Solver.Rejected)
   in
+  if !Solver.capture_query_details then begin
+    let observed = !answered && cached = None in
+    last_proof_query := Some {
+      stage = (if assume = [] then "main" else "reflection");
+      status = (if !answered then Solver.string_of_verdict result else "no-answer");
+      limit = Solver.query_limit ~preamble ~assume;
+      resources = (if observed then !Solver.last_resource_count else None);
+      cache = !cache;
+      unknown_reason = (if observed then !Solver.last_unknown_reason else None);
+    }
+  end;
   match result with
   | Solver.Unsat -> Verified
   | Solver.Sat model -> Refuted model
@@ -387,3 +422,12 @@ let discharge ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   else match discharge_raw ~root ~preamble {vc with goal} with
     | Verified -> Verified
     | Refuted _ | Unverified -> Unverified
+
+let discharge_reported ~capture ~root ~preamble vc =
+  if not capture then discharge ~root ~preamble vc
+  else begin
+    let saved = !Solver.capture_query_details in
+    Solver.capture_query_details := true;
+    Fun.protect ~finally:(fun () -> Solver.capture_query_details := saved)
+      (fun () -> discharge ~root ~preamble vc)
+  end

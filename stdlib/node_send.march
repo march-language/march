@@ -494,4 +494,11 @@ mod NodeSend do
     end
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | NodeSend.tag_actor_msg() == 9 &&
+              NodeSend.tag_delivery_failed() == 10 &&
+              NodeSend.pending_window() == 65536} do () end
+
 end

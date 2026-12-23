@@ -1,0 +1,18 @@
+mod IssuancePolicy do
+  cap verified
+
+  fn can_issue(status: Int, is_issuer: Bool) : Bool do
+    status == 2 && is_issuer
+  end
+
+  -- Each integer in the result is the request ID of one issuance intent.
+  fn issue_intents(request_id: Int, status: Int, is_issuer: Bool)
+    : {List(Int) | (status == 2 && is_issuer && len(_) == 1 && nth(_, 0) == request_id) ||
+                   (!(status == 2 && is_issuer) && len(_) == 0)} do
+    if status == 2 && is_issuer do
+      Cons(request_id, Nil)
+    else
+      Nil
+    end
+  end
+end

@@ -175,7 +175,7 @@ let strength_tests =
         Alcotest.(check bool) "not run" true v.LS.v_no_gen;
         let e =
           { LC.e_module = "M"; e_name = "first"; e_public = true; e_span = fd.March_ast.Ast.fn_name.March_ast.Ast.span;
-            e_status = LC.Covered [ "law" ]; e_impl = None; e_qname = "first"; e_fd = fd; e_laws = [ "law" ] }
+            e_status = LC.Covered [ "law" ]; e_reflection = LC.Uncovered; e_general_by = []; e_reduced_by = []; e_impl = None; e_qname = "first"; e_fd = fd; e_laws = [ "law" ] }
         in
         let ls = LC.report_lines ~strength:(fun _ -> Some v) [ e ] in
         if not (List.mem "    strength: not run (no input generator)" ls) then
@@ -209,7 +209,11 @@ let strength_tests =
         let b = U.run ~args:"--check --law-strength --lemma-test" weak_reverse in
         Alcotest.(check (list string)) "lemma-test lines" (lt a) (lt b));
     gated "strength_deterministic: two runs agree" (fun () ->
-        let a = strength weak_reverse and b = strength weak_reverse in
+        (* The default budget is 5 s of wall clock per function, so on a loaded
+           machine two runs judge different numbers of edits. *)
+        let run () = strength ~env:"MARCH_LAW_STRENGTH_MS=600000" weak_reverse in
+        let a = run () in
+        let b = run () in
         Alcotest.(check (list string)) "same report"
           (List.filter (fun l -> String.starts_with ~prefix:"law coverage" l || String.starts_with ~prefix:"  " l) (lines a))
           (List.filter (fun l -> String.starts_with ~prefix:"law coverage" l || String.starts_with ~prefix:"  " l) (lines b)));
@@ -305,6 +309,17 @@ end
         | Some j ->
           Alcotest.(check string) "status" "unproved-only" (member "status" j |> to_string);
           if member "impl" j = `Null then Alcotest.fail "the impl is named");
+    gated "qualified calls in an entry module count towards its own laws" (fun () ->
+        let out = coverage
+          {|mod Sample do
+  fn singleton(x : Int) : List(Int) do Cons(x, Nil) end
+  @[lemma]
+  fn contents(x : Int) : {Unit | Sample.singleton(x) == Cons(x, Nil)} do () end
+end
+|}
+        in
+        expect out "law coverage: Sample: 1 of 1 pure functions have a law";
+        ends_with out "  covered  singleton  " "(contents)");
     gated "imported_module_named_by_its_own_path: --law-coverage-all names a library module by its own path" (fun () ->
         let lib = [ ("a.march", "mod A do\n" ^ "  fn cat(xs : List(a), ys : List(a)) : List(a) do\n    match xs do\n      Nil -> ys\n      Cons(h, t) -> Cons(h, cat(t, ys))\n    end\n  end\nend\n") ] in
         let src =
@@ -380,6 +395,32 @@ let tests =
         ends_with out "  covered  f  " "(f_id)";
         expect_no out "  covered  append";
         expect_no out "  uncovered (public)  append");
+    gated "stdlib coverage excludes caller declarations and caller laws" (fun () ->
+        let src = m {|  fn caller_only(x : Int) : Int do x end
+  @[lemma]
+  fn caller_law(xs : List(Int)) : {Unit | List.append(xs, Nil) == xs} do
+    List.append_nil(xs)
+  end
+|} in
+        let out =
+          coverage ~args:"--check --law-coverage-stdlib --law-coverage-json" src
+          |> lines |> List.filter (String.starts_with ~prefix:"{\"kind\":\"law-coverage\"")
+          |> String.concat "\n"
+        in
+        expect out "{\"kind\":\"law-coverage\",\"module\":\"Queue\",\"fn\":\"pop_back\"";
+        let range_blocker name rule reason =
+          let prefix = Printf.sprintf {|{"kind":"law-coverage","module":"Range","fn":"%s"|} name in
+          match List.find_opt (String.starts_with ~prefix) (lines out) with
+          | Some row when contains row (Printf.sprintf {|"blocker":{"rule":"%s","reason":"%s"|} rule reason)
+                          && contains row {|"column":|} && contains row {|"end_line":|}
+                          && contains row {|"end_column":|} -> ()
+          | _ -> Alcotest.failf "missing blocker or source span for Range.%s" name
+        in
+        range_blocker "contains" "R4" "calls panic";
+        range_blocker "map" "R6" "calls Range.to_list, which is not reflected";
+        if not (contains out "\"status\":\"not-reflected\"") || not (contains out "\"to_list_pop_back\"") || contains out "caller_only" || contains out "caller_law"
+           || contains out "\"fn\":\"pop_back_contents\"" then
+          Alcotest.fail "expected only library functions and their library laws");
     gated "warm_cache: a second run still prints the report" (fun () ->
         let dir = Filename.temp_dir "lawcov" "" in
         let f = Filename.concat dir "m.march" in
@@ -432,5 +473,59 @@ let tests =
           Alcotest.(check (list string)) "covered_by" [ "cat_nil" ] (member "covered_by" j |> to_list |> List.map to_string);
           Alcotest.(check string) "module" "M" (member "module" j |> to_string);
           Alcotest.(check bool) "public" true (member "public" j |> to_bool);
-          if member "impl" j <> `Null then Alcotest.fail "impl is null for a plain function") ]
+          if member "impl" j <> `Null then Alcotest.fail "impl is null for a plain function");
+    gated "general coverage excludes fixed arguments within a parameterized theorem" (fun () ->
+        let out = coverage ~args:"--check --law-coverage-json" (m {|
+  fn left(n : Int) : Int do n end
+  fn right(n : Int) : Int do n end
+  fn restricted(xs : List(Int)) : List(Int) do xs end
+  fn pair(x : Int, y : Int) : (Int, Int) do (x, y) end
+  fn whole(xs : List(Int)) : List(Int) do xs end
+  fn lookup(x : Int) : Result(Int, String) do Ok(x) end
+  fn recover(x : Int) : Int do
+    match lookup(x) do Ok(v) -> v | Err(_) -> 0 end
+  end
+  @[lemma]
+  @[symbolic]
+  fn recovery(x : Int, e : String)
+    : {Unit | on_result(recover(x), lookup(x), Err(e), 0)} do () end
+  fn advance(x : Int) : Int do x + 1 end
+  fn finish_at(x : Int) : Int do x end
+  fn pipeline(x : Int) : Int do finish_at(advance(x)) end
+  @[lemma]
+  @[symbolic]
+  fn uses_intermediate(x : Int, a : Int, b : Int)
+    : {Unit | on_results(pipeline(x), advance(x), a, finish_at(a), b, b)} do () end
+  fn vacuous(x : Int) : Int do x end
+  fn fixed(xs : List(Int)) : List(Int) do xs end
+  @[lemma]
+  @[symbolic]
+  fn exactly_two(xs : {List(Int) | len(_) == 2})
+    : {Unit | fixed(xs) == xs} do () end
+  @[lemma]
+  @[symbolic]
+  fn mixed(x : Int, xs : List(Int), b : Bool)
+    : {Unit | left(x) == x && right(3) == 3 && List.map([3], fn x -> right(x)) == [3] &&
+              restricted(if b do [x] else [x, x] end) == (if b do [x] else [x, x] end) &&
+              vacuous(x) == vacuous(x) && pair(x, x) == (x, x) && pair(x, 1) == (x, 1) && whole(xs) == xs} do () end
+|}) in
+        let open Yojson.Safe.Util in
+        let rows = lines out |> List.filter (String.starts_with ~prefix:"{\"kind\":\"law-coverage\"")
+                             |> List.map Yojson.Safe.from_string in
+        let count name =
+          match List.find_opt (fun r -> member "fn" r = `String name) rows with
+          | None -> Alcotest.failf "missing %s" name
+          | Some r -> List.length (member "general_by" r |> to_list) in
+        Alcotest.(check int) "response subject" 1 (count "recover");
+        Alcotest.(check int) "intercepted dependency" 0 (count "lookup");
+        Alcotest.(check int) "ordered subject" 1 (count "pipeline");
+        Alcotest.(check int) "first dependency" 0 (count "advance");
+        Alcotest.(check int) "second dependency" 0 (count "finish_at");
+        Alcotest.(check int) "variable" 1 (count "left");
+        Alcotest.(check int) "ground" 0 (count "right");
+        Alcotest.(check int) "finite shapes" 0 (count "restricted");
+        Alcotest.(check int) "aliased or fixed input" 0 (count "pair");
+        Alcotest.(check int) "reflexive equation" 0 (count "vacuous");
+        Alcotest.(check int) "length fixed by refinement" 0 (count "fixed");
+        Alcotest.(check int) "arbitrary length" 1 (count "whole")) ]
   @ edit_tests @ strength_tests @ review_fix_tests

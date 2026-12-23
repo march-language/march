@@ -101,7 +101,71 @@ let verify_tree ~format (e : LF.entry) dir =
     let actual = Resolver_cas_package.hash_directory dir in
     if actual = h then Verified else Mismatch { expected = h; actual }
 
+(** The `tar` exclude pattern for AppleDouble files. Both GNU tar and bsdtar
+    match an exclude pattern at the start of any path component, so this
+    drops `._x` at every depth and leaves `a._b` alone
+    (test_offline "appledouble"). *)
+let appledouble_exclude = "--exclude=._*"
+
+(** The shell command [extract] runs. AppleDouble `._*` entries are not
+    extracted ([Resolver_cas_package.is_appledouble]): GNU tar on Linux would
+    write them as regular files, which bsdtar on macOS never does.
+    [~keep_appledouble:true] is the old behaviour, kept only for
+    [appledouble_lock_note]. *)
+let extract_command ?(tar = "tar") ?(keep_appledouble = false) ~tarball ~dest () =
+  Printf.sprintf "%s xzf %s -C %s --strip-components=1%s"
+    tar (Filename.quote tarball) (Filename.quote dest)
+    (if keep_appledouble then "" else " " ^ Filename.quote appledouble_exclude)
+
+let rm_rf p = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote p)))
+
+let appledouble_note =
+  "forge.lock records the hash an older forge computed on Linux, which \
+   counted the macOS AppleDouble `._*` files in the published tarball. forge \
+   no longer extracts or counts them, so the hash is now the same on macOS \
+   and Linux. Nothing was tampered with: run `forge deps` (online) to rewrite \
+   forge.lock with the new hash, and commit it."
+
+(** [Some appledouble_note] when [expected], a lockfile hash that did not
+    verify, is the hash an older forge computed on Linux for this very
+    package: the tree hash with AppleDouble `._*` files counted. Checked
+    against the cached tree [dir] (an old Linux extract still holds the
+    files) and, for a registry entry, against a fresh extract of its cached
+    tarball that keeps them. On macOS neither can reproduce that hash (bsdtar
+    never writes the files), so this is [None] there and the caller's general
+    message, which also says to run `forge deps`, stands. *)
+let appledouble_lock_note ?(entry : LF.entry option) ?dir ~expected () =
+  let legacy d =
+    (try Resolver_cas_package.hash_directory ~appledouble:true d = expected
+     with _ -> false) in
+  let from_dir = match dir with Some d -> legacy d | None -> false in
+  let from_tarball () =
+    match entry with
+    | Some { LF.source = "registry:forge"; checksum = Some cs; _ } ->
+      (match Tarball_cache.lookup cs with
+       | Tarball_cache.Hit tarball ->
+         let tmp = Filename.temp_dir "forge_appledouble_" "" in
+         let same =
+           Sys.command (extract_command ~keep_appledouble:true ~tarball ~dest:tmp ()
+                        ^ " 2>/dev/null") = 0
+           && legacy tmp in
+         rm_rf tmp; same
+       | Tarball_cache.Miss | Tarball_cache.Corrupt _ -> false)
+    | _ -> false
+  in
+  if from_dir || from_tarball () then Some appledouble_note else None
+
 let mismatch_error ~name ~label ~dir ~expected ~actual =
+  match appledouble_lock_note ~dir ~expected () with
+  | Some note ->
+    Printf.sprintf
+      "dependency `%s` (%s) does not match forge.lock:\n  \
+       cached tree: %s\n  \
+       expected (forge.lock): %s\n  \
+       actual:                %s\n  \
+       %s"
+      name label dir expected actual note
+  | None ->
   Printf.sprintf
     "dependency `%s` (%s) failed its integrity check:\n  \
      cached tree: %s\n  \
@@ -111,17 +175,10 @@ let mismatch_error ~name ~label ~dir ~expected ~actual =
      without --offline: an online build re-fetches it."
     name label dir expected actual
 
-(* ------------------------------------------------------------------ *)
-(*  Restoring registry trees from the tarball cache (§2.4)             *)
-(* ------------------------------------------------------------------ *)
-
 let extract ~tarball ~dest =
   ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote dest)));
-  Sys.command
-    (Printf.sprintf "tar xzf %s -C %s --strip-components=1"
-       (Filename.quote tarball) (Filename.quote dest))
+  Sys.command (extract_command ~tarball ~dest ())
 
-let rm_rf p = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote p)))
 
 (** For every registry entry of the lockfile whose tree is absent but whose
     published tarball is in [Tarball_cache], re-extract it — no network. The

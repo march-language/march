@@ -461,4 +461,21 @@ mod Presence do
     end
   end
 
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn track_delivery(sock : ChannelSocket, key : String, meta : String, sent : Option(Unit))
+    : {Unit | on_result(track(sock, key, meta),
+                send(pid_of_int(match sock do ChannelSocket(_, channel, _, _, _) -> channel end), ChannelBroadcast(match sock do ChannelSocket(topic, _, _, _, _) -> topic end, "presence_diff", join_diff_json(key, meta))),
+                sent, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn untrack_delivery(sock : ChannelSocket, key : String, meta : String, sent : Option(Unit))
+    : {Unit | on_result(untrack(sock, key, meta),
+                send(pid_of_int(match sock do ChannelSocket(_, channel, _, _, _) -> channel end), ChannelBroadcast(match sock do ChannelSocket(topic, _, _, _, _) -> topic end, "presence_diff", leave_diff_json(key, meta))),
+                sent, ())} do () end
 end

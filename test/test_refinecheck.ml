@@ -5143,7 +5143,7 @@ end|}
 
     (* Fix loop 1, finding 3: [pred_str] falls back to the literal
        `<predicate>` placeholder for an actual it cannot render as source
-       syntax (an `if`, among others).  Naming the argument `<predicate>` in
+       syntax (a `match`, among others).  Naming the argument `<predicate>` in
        the message reads as if that were the user's own spelling; it must
        fall back to the PARAMETER's name instead.
 
@@ -5160,7 +5160,12 @@ end|}
           {|mod US3 do
   cap verified
   fn at(i : {Int | 0 <= _ && _ < 4}) : Int do i end
-  fn go(b : Bool) : Int do at(if b do 1 else 2 end) end
+  fn go(b : Bool) : Int do
+    at(match b do
+      true -> 1
+      false -> 2
+    end)
+  end
 end|}
         in
         Alcotest.(check (list string)) "slug" [ "unreflectable-subject" ] (skip_reasons src);
@@ -14337,6 +14342,126 @@ let run_march_on (args : string list) (path : string) : int * string * string =
   run_march_on_env [] args path
 
 
+(* ── A second pass reuses the first pass's module-only work ──────────────
+   A late metric certificate (reflection R2) makes [Refine_check.check_module]
+   run its pass twice.  The second pass takes the prepared module, the
+   termination graph and the witness environment from the first
+   ([Refine_check.pass_memo], [Witness.restart]) instead of building them
+   again.  These pin that the reuse engages, that it changes no diagnostic
+   (MARCH_REFINE_PASS_MEMO=0 is the reference), and that nothing a warm build
+   reuses can hide a dependency that stopped meeting its contract. *)
+let pass_memo_src =
+  "mod PassMemo do\n\
+  \  @[decreases(n)]\n\
+  \  fn count(n : {Int | _ >= 0}) : Int do\n\
+  \    if n == 0 do 0 else count(n - 1) + 1 end\n\
+  \  end\n\
+  \  fn pos(n : {Int | _ > 0}) : Int do n end\n\
+  \  fn half(xs : {List(Int) | len(_) > 1}) : Int do List.length(xs) / 2 end\n\
+  \  fn ok() : Int do pos(3) + count(2) end\n\
+  \  fn bad(k : Int) : Int do pos(k) end\n\
+  \  fn worse(xs : List(Int)) : Int do half(Cons(1, xs)) + half(Nil) end\n\
+   end\n"
+
+type pass_memo_run = { pr_diags : string list; pr_passes : int; pr_terms : int; pr_envs : int }
+
+let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
+  let m = March_desugar.Desugar.desugar_module (parse src) in
+  let listmod, list_path = Lazy.force stdlib_list_mod in
+  let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
+  let m = { m with March_ast.Ast.mod_decls = (listmod :: prelude_decls) @ m.March_ast.Ast.mod_decls } in
+  let errors, type_map = March_typecheck.Typecheck.check_module m in
+  let module RC = March_refinecheck.Refine_check in
+  let module W = March_refinecheck.Witness in
+  let p0 = !RC.passes_run and t0 = !RC.term_builds and e0 = !W.env_builds in
+  let saved = Sys.getenv_opt "MARCH_REFINE_PASS_MEMO" in
+  Unix.putenv "MARCH_REFINE_PASS_MEMO" (if memo then "1" else "0");
+  Fun.protect
+    ~finally:(fun () -> Unix.putenv "MARCH_REFINE_PASS_MEMO" (Option.value ~default:"1" saved))
+    (fun () -> RC.check_module ~stdlib_files:[ list_path; prelude_path ] ~type_map errors m);
+  let show (d : March_errors.Errors.diagnostic) =
+    let sp = d.March_errors.Errors.span in
+    Printf.sprintf "%s:%d:%d: %s\n%s" sp.March_ast.Ast.file sp.March_ast.Ast.start_line sp.March_ast.Ast.start_col
+      d.March_errors.Errors.message
+      (String.concat "\n" d.March_errors.Errors.notes)
+  in
+  { pr_diags = List.map show (March_errors.Errors.sorted errors);
+    pr_passes = !RC.passes_run - p0; pr_terms = !RC.term_builds - t0; pr_envs = !W.env_builds - e0 }
+
+let pass_memo_suite =
+  (* The dependency of the warm-build tests: [three] meets [positive]'s
+     contract with [arg], and [count]'s late metric certificate makes every
+     check of a program that loads it run two passes. *)
+  let dep arg =
+    "mod Tally do\n\
+    \  @[decreases(n)]\n\
+    \  fn count(n : {Int | _ >= 0}) : Int do\n\
+    \    if n == 0 do 0 else count(n - 1) + 1 end\n\
+    \  end\n\
+    \  fn positive(n : {Int | _ > 0}) : Int do n end\n\
+    \  fn three() : Int do positive(" ^ arg ^ ") end\n\
+     end\n"
+  in
+  let app =
+    "mod App do\n\
+    \  fn half(n : {Int | _ > 1}) : Int do n / 2 end\n\
+    \  fn main() : Int do Tally.three() + Tally.count(2) + half(4) end\n\
+     end\n"
+  in
+  let write path text = Out_channel.with_open_bin path (fun oc -> output_string oc text) in
+  let warm_dependency args () =
+    let d = Filename.temp_dir "pass_memo" "" in
+    let lib = Filename.concat d "dep" in
+    Sys.mkdir lib 0o755;
+    let dep_p = Filename.concat lib "tally.march" and app_p = Filename.concat d "app.march" in
+    write app_p app;
+    let check () =
+      run_march_on_env ~cwd:d [ ("HOME", d); ("MARCH_LIB_PATH", lib); ("MARCH_REFLECT_DEBUG", "1") ] args app_p
+    in
+    write dep_p (dep "3");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("cold: accepted; stderr:\n" ^ err) 0 rc;
+    Alcotest.(check bool) ("the fixture takes the second pass; stderr:\n" ^ err) true (contains err "reflect-recheck:");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("warm: accepted; stderr:\n" ^ err) 0 rc;
+    (* The dependency stops meeting its own contract.  Everything the warm
+       build could reuse (the VC cache, the stdlib caches, the artifact
+       cache) is in place. *)
+    write dep_p (dep "0");
+    let rc, _, err = check () in
+    Alcotest.(check bool) ("warm, broken dependency: rejected; stderr:\n" ^ err) true (rc <> 0);
+    Alcotest.(check bool) ("the violation is named; stderr:\n" ^ err) true
+      (contains err "argument `n` of `positive` does not satisfy precondition `_ > 0`");
+    Alcotest.(check bool) "at the dependency's line" true (contains err "fn three() : Int do positive(0) end");
+    write dep_p (dep "3");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("fixed again: accepted; stderr:\n" ^ err) 0 rc
+  in
+  [ gated "the second pass builds no termination graph and no witness environment" (fun () ->
+        let r = pass_memo_run ~memo:true pass_memo_src in
+        Alcotest.(check int) "two passes (the fixture has a late metric certificate)" 2 r.pr_passes;
+        Alcotest.(check int) "one termination graph" 1 r.pr_terms;
+        Alcotest.(check bool) "a witness ran (the fixture has a refuted call)" true (r.pr_envs >= 1);
+        Alcotest.(check int) "one witness environment" 1 r.pr_envs;
+        let ref_ = pass_memo_run ~memo:false pass_memo_src in
+        Alcotest.(check int) "reference: two passes" 2 ref_.pr_passes;
+        Alcotest.(check int) "reference: a graph per pass" 2 ref_.pr_terms;
+        Alcotest.(check int) "reference: an environment per pass" 2 ref_.pr_envs)
+  ; gated "the second pass's diagnostics are the ones it gives without the reuse" (fun () ->
+        let r = pass_memo_run ~memo:true pass_memo_src in
+        let ref_ = pass_memo_run ~memo:false pass_memo_src in
+        Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
+        Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "a one-pass program is untouched" (fun () ->
+        let r = pass_memo_run ~memo:true skip_src in
+        Alcotest.(check int) "one pass" 1 r.pr_passes;
+        Alcotest.(check bool) "at most one graph" true (r.pr_terms <= 1))
+  ; gated "a dependency changed to break its contract is rejected on a warm build (--check)"
+      (warm_dependency [ "--check" ])
+  ; gated "a dependency changed to break its contract is rejected on a warm build (--check --hot-reload)"
+      (warm_dependency [ "--check"; "--hot-reload"; "App" ])
+  ]
+
 (* Convenience for a single-run test: writes [src_text] to a fresh temp file,
    runs the compiler on it once, and hands back the file's own path too -- a
    caller building an EXACT expected line (one naming the source file) needs
@@ -19486,6 +19611,8 @@ let post_inner_binders_suite =
         Alcotest.check t3 "ap(5, fn n -> 1) proves" (2, 0, 0) (l3 (q "ap(5, fn n -> 1)"));
         Alcotest.check t3 "ap(1, fn z -> z) proves" (2, 0, 0) (l3 (q "ap(1, fn z -> z)"));
         Alcotest.check t3 "ap(0, fn z -> z): violated" (1, 1, 0) (l3 (q "ap(0, fn z -> z)"));
+        Alcotest.check t3 "ap(0 - 5, fn n -> n): violated" (1, 1, 0) (l3 (q "ap(0 - 5, fn n -> n)"));
+        Alcotest.check t3 "ap(n, fn n -> n): not proved" (1, 0, 1) (l3 (q "ap(n, fn n -> n)"));
         (* An arm inside the lambda rebinding `n` again: its body's `n` is
            that arm's. *)
         Alcotest.check t3 "a match in the lambda rebinding n: not proved" (1, 0, 1)
@@ -22292,14 +22419,11 @@ let abstract_phase3_suite =
     gated "q02: a named predicate with no contract instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
           (sumpos "  fn is_pos(n : Int) : Bool do n > 0 end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
-    (* r5: a return the definition does NOT prove never reaches a caller, so
-       it must not instantiate either. *)
+    (* An opaque helper leaves the wrapper's postcondition unproved, so the
+       wrapper cannot instantiate the abstract refinement at the caller. *)
     gated "r5: an unproved return instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
-          (* `helper` returns `n >= 0`, so `is_pos`'s return really is unproved.
-             (With `n > 0` it now PROVES, by unfolding `helper` (2026-12-14),
-             and then instantiating is right.) *)
-          (sumpos "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
+          (sumpos "  @[opaque]\n  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
     gated "q04: a callback parameter passes its contract through" (fun () ->
         Alcotest.check ps "proved" proved
           (sumpos "  fn go(ys : List(Int), k : ({x : Int | true}) -> {Bool | _ == (x > 0)}) : Int do sum_pos(filt(ys, k)) end\n"));
@@ -22462,8 +22586,7 @@ let abstract_leftovers_a_suite =
              (fun (v, r, _) -> (v, r))
              (sum_pos_of
                 ("mod LB do\n" ^ ar2_filt
-               (* `n >= 0`: `is_pos`'s contract is really unproved (see r5). *)
-               ^ "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
+               ^ "  @[opaque]\n  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
     gated "A14: a lambda parameter shadowing a predicate is the parameter" (fun () ->
         Alcotest.check ps "proved" proved (slugs (go "fn is_pos -> is_pos > 0")));
     gated "A15: a let-bound lambda shadows the top-level helper inside a body" (fun () ->
@@ -24114,17 +24237,27 @@ let element_entries_suite =
 
 let z3_wellformed_suite =
   [ gated "the rejection counter sees a malformed query" (fun () ->
+        let module Solver = March_refine.Solver in
+        let module Smt = March_refine.Smt in
+        let before = !Solver.malformed_count and msgs = !Solver.malformed_messages in
+        match Solver.create () with
+        | None -> Alcotest.fail "could not start z3"
+        | Some solver ->
+          Fun.protect
+            ~finally:(fun () ->
+              Solver.close solver;
+              Solver.malformed_count := before;
+              Solver.malformed_messages := msgs)
+            (fun () ->
+              let vc = { Smt.decls = []; assumptions = []; goal = Smt.Const "undeclared" } in
+              Alcotest.(check bool) "rejected" true (Solver.check solver vc = Solver.Rejected);
+              Alcotest.(check bool) "counted" true (!Solver.malformed_count > before)));
+
+    gated "a record refinement can name its parameter without a malformed query" (fun () ->
         let before = !March_refine.Solver.malformed_count in
-        let msgs = !March_refine.Solver.malformed_messages in
-        (* A record refinement spelled with the parameter's own name declares
-           the parameter at the record sort without the datatype preamble. *)
-        ignore
-          (has_refine_error_d
-             "mod M do\n  type Rec = { n : Int }\n  fn f(r : {Rec | r.n > 0}) : {Int | _ > 0} do 0 end\nend\n");
-        let seen = !March_refine.Solver.malformed_count - before in
-        March_refine.Solver.malformed_count := before;
-        March_refine.Solver.malformed_messages := msgs;
-        Alcotest.(check bool) "counted" true (seen > 0));
+        let src = "mod M do\n  type Rec = { n : Int }\n  fn f(r : {Rec | r.n > 0}) : {Int | _ > 0} do 0 end\nend\n" in
+        Alcotest.(check bool) "rejected bad return" true (has_refine_error_d src);
+        Alcotest.(check int) "no malformed query" before !March_refine.Solver.malformed_count);
 
     gated "no query in this run was rejected by z3" (fun () ->
         let n = !March_refine.Solver.malformed_count in
@@ -31780,6 +31913,7 @@ let () =
       ("fn-local-counters", fn_local_counter_suite);
       ("stdlib-body-skip", stdlib_skip_suite);
       ("refine-whole-skip", whole_skip_suite);
+      ("refine-pass-memo", pass_memo_suite);
       ("vc-global-tier", global_tier_suite);
       ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);
@@ -31859,6 +31993,10 @@ let () =
       ("reflect-parity", Test_refine_reflect1b.parity);
       ("reflect-fuel", Test_refine_fuel.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
+      ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
+      ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);
+      ("reflect-stdlib-fields", Test_refine_stdlib_list.field_tests);
+      ("reflect-stdlib-http", Test_refine_stdlib_list.http_tests);
       ("reflect-stdlib-laws", Test_refine_stdlib_list.laws_pass_tests);
       ("reflect-stdlib-float-laws", Test_refine_stdlib_list.float_laws_tests);
       ("reflect-stdlib-wave2-laws", Test_refine_stdlib_list.wave2_laws_tests);
@@ -31873,13 +32011,14 @@ let () =
          @ Test_refine_stdlib_sweep.encoder_gaps @ Test_refine_stdlib_sweep.subjects
          @ Test_refine_stdlib_sweep.ctor_args
          @ Test_refine_stdlib_sweep.acc_recursion
-         @ Test_refine_stdlib_sweep.let_literals);
+         @ Test_refine_stdlib_sweep.let_literals @ Test_refine_stdlib_sweep.operation_tests);
       ("pred-names", Test_refine_pred_names.suite);
       ("reflect-spec", Test_refine_spec.tests);
       ("reflect-overflow", Test_refine_overflow.tests);
       ("quantifiers", Test_refine_quantifier.tests);
       ("aliases", Test_refine_alias.tests);
       ("two-state", Test_refine_two_state.tests);
+      ("business-workflow", Test_refine_business_workflow.tests);
       ("ghost", Test_refine_ghost.tests);
       ("reflect-lemma", Test_refine_lemma.scoped_asserts @ Test_refine_lemma.scoped_hint_bindings @ Test_refine_lemma.scoped_directives @ Test_refine_lemma.rules @ Test_refine_lemma.posts @ Test_refine_lemma.calls @ Test_refine_lemma.l4 @ Test_refine_lemma.erase @ Test_refine_lemma.drop_unreferenced_cases @ Test_refine_lemma.lemma_tests @ Test_refine_lemma.iface_laws @ Test_refine_lemma.hypotheses @ Test_refine_lemma.lemma_positions @ Test_refine_lemma.name_clashes @ Test_refine_lemma.let_match @ Test_refine_lemma.div_nonliteral @ Test_refine_lemma.lemma_test_len @ Test_refine_lemma.metric_cert @ Test_refine_lemma.match_value @ Test_refine_lemma.div_solver @ Test_refine_lemma.guard_call @ Test_refine_lemma.float_body @ Test_refine_lemma.float_ieee @ Test_refine_lemma.string_body @ Test_refine_lemma.record_body @ Test_refine_lemma.scalar_fields @ Test_refine_lemma.tuple_body @ Test_refine_lemma.derived_eq @ Test_refine_lemma.let_quirks);
       ("reflect-ctor", Test_refine_reflect1b.ctor_registry @ Test_refine_reflect1b.ctor_review @ Test_refine_reflect1b.ctor_review2 @ Test_refine_reflect1b.ctor_review3 @ Test_refine_reflect1b.ctor_review4 @ Test_refine_reflect1b.ctor_review5 @ Test_refine_reflect1b.builtin_names_cover_signatures);

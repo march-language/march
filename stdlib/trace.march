@@ -509,4 +509,36 @@ mod Trace do
       int_to_string(e.at_ns) ++ "ns pid " ++ int_to_string(e.caller) ++ " " ++ e.fn_name
         ++ " epoch " ++ int_to_string(e.epoch)), "\n")
   end
+
+  @[lemma]
+  @[symbolic]
+  fn change_calls_only(o : Options, names : List(String))
+    : {Unit | same_value((with_calls(o, names)).fns, names) &&
+              same_value((with_calls(o, names)).events, o.events) &&
+              same_value((with_calls(o, names)).pids, o.pids)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn only_requested_calls(capability : Cap(Actor.Debug), names : List(String), limit : Limit, reply : Result(TraceId, TraceError))
+    : {Unit | on_result(start(capability, names, limit),
+                start_with(capability, {fns: names, events: Nil, pids: Nil}, limit), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn stop_failure(capability : Cap(Actor.Debug), trace : TraceId, reason : String)
+    : {Unit | on_result(stop(capability, trace),
+                ask("TRACE_STOP local session:" ++ int_to_string(session_id(trace))), Err(reason), Err(error_of(reason)))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn drain_failure(capability : Cap(Actor.Debug), trace : TraceId, reason : String)
+    : {Unit | on_result(drain(capability, trace),
+                ask("TRACE_DRAIN local session:" ++ int_to_string(session_id(trace))), Err(reason), Err(error_of(reason)))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn drain_max_failure(capability : Cap(Actor.Debug), trace : TraceId, max : Int, reason : String)
+    : {Unit | on_result(drain_max(capability, trace, max),
+                ask("TRACE_DRAIN local session:" ++ int_to_string(session_id(trace)) ++ " max:" ++ int_to_string(max)), Err(reason), Err(error_of(reason)))} do () end
 end

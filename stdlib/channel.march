@@ -759,4 +759,79 @@ mod Channel do
     ChannelMsg(join_ref, "", topic, "close", "{}")
   end
 
+  -- Message construction and socket state
+
+  doc "A message stores both references, topic, event and payload in protocol order."
+  @[lemma]
+  fn make_msg_fields(jr : String, r : String, t : String, e : String, p : String)
+    : {Unit | make_msg(jr, r, t, e, p) == ChannelMsg(jr, r, t, e, p) &&
+              msg_join_ref(make_msg(jr, r, t, e, p)) == jr &&
+              msg_ref(make_msg(jr, r, t, e, p)) == r &&
+              msg_topic(make_msg(jr, r, t, e, p)) == t &&
+              msg_event(make_msg(jr, r, t, e, p)) == e &&
+              msg_payload(make_msg(jr, r, t, e, p)) == p} do () end
+
+  doc "Reading the five fields and rebuilding the message recovers the original."
+  @[lemma]
+  fn msg_round_trip(m : ChannelMsg)
+    : {Unit | make_msg(msg_join_ref(m), msg_ref(m), msg_topic(m), msg_event(m), msg_payload(m)) == m} do () end
+
+  doc "A close message keeps the join reference and topic, clears the message reference and carries an empty object."
+  @[lemma]
+  fn close_msg_fields(jr : String, t : String)
+    : {Unit | close_msg(jr, t) == make_msg(jr, "", t, "close", "{}")} do () end
+
+  doc "A new socket stores its routing fields and starts with no assignments."
+  @[lemma]
+  fn new_socket_fields(t : String, channel : Int, transport : Int, jr : String)
+    : {Unit | socket_topic(new_socket(t, channel, transport, jr)) == t &&
+              socket_channel_pid(new_socket(t, channel, transport, jr)) == channel &&
+              socket_transport_pid(new_socket(t, channel, transport, jr)) == transport &&
+              socket_join_ref(new_socket(t, channel, transport, jr)) == jr &&
+              socket_assigns(new_socket(t, channel, transport, jr)) == Nil} do () end
+
+  doc "The proof model of a socket assignment adds one binding at the front."
+  ghost fn socket_push_binding(key : String, value : String, bindings : List((String, String))) : List((String, String)) do
+    Cons((key, value), bindings)
+  end
+
+  doc "An assignment prepends one binding and preserves the socket's routing fields and earlier bindings."
+  @[lemma]
+  fn assign_fields(sock : ChannelSocket, key : String, value : String)
+    : {Unit | socket_assigns(assign(sock, key, value)) == socket_push_binding(key, value, socket_assigns(sock)) &&
+              socket_topic(assign(sock, key, value)) == socket_topic(sock) &&
+              socket_channel_pid(assign(sock, key, value)) == socket_channel_pid(sock) &&
+              socket_transport_pid(assign(sock, key, value)) == socket_transport_pid(sock) &&
+              socket_join_ref(assign(sock, key, value)) == socket_join_ref(sock)} do () end
+
+  doc "A reply carries the supplied status, payload and next state."
+  @[lemma]
+  fn reply_fields(status : String, payload : String, st : a)
+    : {Unit | reply(status, payload, st) == Reply(status, payload, st)} do () end
+
+  doc "Continuing without a reply keeps the supplied next state."
+  @[lemma]
+  fn noreply_state(st : a) : {Unit | noreply(st) == NoReply(st)} do () end
+
+  doc "Stopping carries the reason and final state."
+  @[lemma]
+  fn stop_fields(reason : String, st : a)
+    : {Unit | stop(reason, st) == Stop(reason, st)} do () end
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn broadcast_delivery(sock : ChannelSocket, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(broadcast(sock, event, payload),
+                send(pid_of_int(socket_channel_pid(sock)), ChannelBroadcast(socket_topic(sock), event, payload)),
+                sent, ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn broadcast_from_delivery(sock : ChannelSocket, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(broadcast_from(sock, event, payload),
+                send(pid_of_int(socket_channel_pid(sock)), ChannelBroadcastFrom(socket_topic(sock), socket_channel_pid(sock), event, payload)),
+                sent, ())} do () end
 end

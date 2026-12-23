@@ -1764,7 +1764,7 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
      pinned by typecheck (which validated `M.flat_map` exists and has the
      right shape) and available here via [ty_of_expr]/[env.type_map]. *)
   | Ast.ELetStar (p, result_expr, cont, sp) ->
-    let dsp = Ast.dummy_span in
+    let callee_sp, callback_sp, param_sp = Ast.let_star_spans sp in
     let head_name = match ty_of_expr env result_expr with
       | Tir.TCon (name, _) -> name
       | _ ->
@@ -1773,7 +1773,7 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
            side's type constructor (should have been caught by typecheck)"
           sp.Ast.file sp.Ast.start_line)
     in
-    let tmp : Ast.name = { txt = "$letstar_tmp"; span = dsp } in
+    let tmp : Ast.name = { txt = "$letstar_tmp"; span = param_sp } in
     let match_branch : Ast.branch = {
       branch_pat   = p;
       branch_guard = None;
@@ -1781,14 +1781,14 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
     } in
     let callback = Ast.ELam (
         [ { Ast.param_name = tmp; param_ty = None; param_lin = Ast.Unrestricted } ],
-        Ast.EMatch (Ast.EVar tmp, [match_branch], dsp),
-        dsp)
+        Ast.EMatch (Ast.EVar tmp, [match_branch], sp),
+        callback_sp)
     in
     let flat_map_call =
       Ast.EApp (
-        Ast.EVar { txt = head_name ^ ".flat_map"; span = dsp },
+        Ast.EVar { txt = head_name ^ ".flat_map"; span = callee_sp },
         [ result_expr; callback ],
-        dsp)
+        sp)
     in
     lower_expr env flat_map_call
 

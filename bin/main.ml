@@ -1098,12 +1098,21 @@ let print_reflect_report ~filename ~user_files ~type_map ~certs ~recheck m =
    is read BEFORE [reflect_rows], whose fallback can rebuild it. *)
 let print_law_coverage ~filename ~user_files ~type_map ~certs ~recheck ~file_mod m =
   let module LC = March_refinecheck.Law_coverage in
+  let in_stdlib sp = March_typecheck.Typecheck_builtins.file_is_stdlib sp.March_ast.Ast.file in
   let lemmas = !March_refinecheck.Refine_check.lemma_defs in
+  (* User lemmas may mention library functions. Keep the library baseline
+     independent of the caller chosen as the entry point. *)
+  let lemmas =
+    if !law_coverage_stdlib then
+      List.filter (fun (_, (fd : March_ast.Ast.fn_def), _) -> in_stdlib fd.fn_name.span) lemmas
+    else lemmas
+  in
   let rows = reflect_rows ~type_map ~certs ~recheck m in
   let entries =
-    LC.entries ~file_mod ~entry_file:filename ~rows ~lemmas ~decls:m.March_ast.Ast.mod_decls
+    LC.entries ~stdlib_inventory:!law_coverage_stdlib ~file_mod ~entry_file:filename ~rows ~lemmas ~decls:m.March_ast.Ast.mod_decls
       ~is_user:
-        (if !law_coverage_all then user_span ~filename ~user_files
+        (if !law_coverage_stdlib then in_stdlib
+         else if !law_coverage_all then user_span ~filename ~user_files
          else fun sp -> sp.March_ast.Ast.file = filename)
   in
   (* --law-strength (§5): an edit typechecks when each pair of sites it puts
@@ -1137,7 +1146,9 @@ let print_law_coverage ~filename ~user_files ~type_map ~certs ~recheck ~file_mod
       fun e -> List.assq_opt e verdicts
     end
   in
-  if !law_coverage_json then List.iter print_endline (LC.json_lines ~strength entries)
+  if !law_coverage_core then
+    List.iter print_endline (LC.json_lines ~strength ~core:(March_dump.Ast_json.function_to_json ~types:type_map) entries)
+  else if !law_coverage_json then List.iter print_endline (LC.json_lines ~strength entries)
   else List.iter prerr_endline (LC.report_lines ~strength entries)
 
 (* --reflect-deps (reflection §7.2): the D17 hash of every reflected user
@@ -2416,6 +2427,20 @@ let rc_trace_enabled () =
 (** Every post-emission text rewrite, in order: site ids first (they tag the
     runtime calls by name), then the inline refcount twins (which rename
     those calls). *)
+(* MARCH_UNITS=1|<n>|module (experimental, default 1): emit the program as
+   that many LLVM units and compile them separately
+   (lib/tir/llvm_units.ml; specs/plans/2026-12-21-compiler-speed-parallel-plan.md,
+   B3).  Unset, empty or 1 is one unit: nothing changes. *)
+let units_request : unit -> March_tir.Llvm_units.spec option =
+  let v = lazy (
+    match Sys.getenv_opt "MARCH_UNITS" with
+    | None -> None
+    | Some s ->
+      (match March_tir.Llvm_units.spec_of_string s with
+       | Ok spec -> spec
+       | Error msg -> Printf.eprintf "march: %s\n%!" msg; exit 2)) in
+  fun () -> Lazy.force v
+
 let finish_ir target ir =
   let ir =
     if rc_trace_enabled ()
@@ -2692,6 +2717,12 @@ let codegen_cas_tags () =
      call and a site table; a release artifact must never satisfy it (the
      report would then show every event at site -1) nor the reverse. *)
   @ (if rc_trace_enabled () then ["rctrace"] else [])
+  (* MARCH_UNITS (experimental): the program is emitted as several LLVM
+     units, a different binary from the same source.  Tagged by the request,
+     so a build that falls back to one unit ([effective_units]) has its own
+     entry too and never shares one with a default build. *)
+  @ (match units_request () with
+     | Some s -> ["units=" ^ March_tir.Llvm_units.string_of_spec s] | None -> [])
   (* MARCH_NO_HOF_SPEC=1 turns off Hof_spec, which changes the emitted code
      without changing the compiler binary: without this tag an A/B run reuses
      whichever variant was cached first. *)
@@ -2778,6 +2809,73 @@ let effective_opt () =
     build gains nothing from an -O0 runtime and its programs would run with an
     unoptimised allocator.  An explicit [--opt N] still applies to the runtime
     too, as it always has (an -O0 runtime is what you want under a debugger). *)
+(* The unit split a build actually uses.  One unit, whatever MARCH_UNITS
+   says, for: an optimised build (the plan's Global constraints: release
+   keeps single-unit emission), --debug-info (its metadata ids are one
+   program-wide sequence), --rc-trace (site ids restart per unit), a
+   --compile-so patch (its slot cells and epoch are private to one module)
+   and every non-native target. *)
+let effective_units target : March_tir.Llvm_units.spec option =
+  match units_request () with
+  | None -> None
+  | Some _ when effective_opt () >= 2 || !debug_info || rc_trace_enabled ()
+                || !compile_so
+                || March_tir.Llvm_emit.is_wasm_target target
+                || target = March_tir.Llvm_emit.Js -> None
+  | Some s -> Some s
+
+(* How many unit compiles run at once (B3p, experimental): MARCH_UNITS_JOBS,
+   else one per CPU, never more than there are units.  1 is serial. *)
+let units_jobs (n_units : int) : int =
+  let wanted =
+    match Option.bind (Sys.getenv_opt "MARCH_UNITS_JOBS") int_of_string_opt with
+    | Some j when j >= 1 -> j
+    | Some _ | None -> Domain.recommended_domain_count () in
+  max 1 (min wanted n_units)
+
+(* Run each (unit, shell command, log file) with its output in the log, at
+   most [jobs] at a time, in the order given.  The result pairs each unit
+   with its exit status ([None]: never started, because an earlier unit had
+   already failed).  A command killed by a signal counts as 128 + the signal
+   number, as a shell reports it. *)
+let run_unit_compiles ~(jobs : int) (cmds : (int * string * string) list)
+  : (int * int option) list =
+  let results : (int, int) Hashtbl.t = Hashtbl.create 16 in
+  let running : (int * int) list ref = ref [] in      (* pid, unit *)
+  let failed = ref false in
+  let reap ~block =
+    let still = ref [] in
+    List.iter (fun (pid, k) ->
+        match Unix.waitpid [ Unix.WNOHANG ] pid with
+        | 0, _ -> still := (pid, k) :: !still
+        | _, st ->
+          let rc = match st with
+            | Unix.WEXITED c -> c
+            | Unix.WSIGNALED sg | Unix.WSTOPPED sg -> 128 + abs sg in
+          if rc <> 0 then failed := true;
+          Hashtbl.replace results k rc
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> still := (pid, k) :: !still)
+      !running;
+    let progressed = List.length !still < List.length !running in
+    running := List.rev !still;
+    if block && not progressed && !running <> [] then Unix.sleepf 0.002
+  in
+  let start (k, cmd, log) =
+    let fd = Unix.openfile log [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
+    let devnull = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+    let pid =
+      Fun.protect ~finally:(fun () -> Unix.close fd; Unix.close devnull) (fun () ->
+          Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] devnull fd fd) in
+    running := !running @ [ (pid, k) ]
+  in
+  List.iter (fun cmd ->
+      while List.length !running >= jobs do reap ~block:true done;
+      reap ~block:false;
+      if not !failed then start cmd)
+    cmds;
+  while !running <> [] do reap ~block:true done;
+  List.map (fun (k, _, _) -> (k, Hashtbl.find_opt results k)) cmds
+
 let runtime_opt () =
   if explicit_opt () then !opt_level else max 2 (effective_opt ())
 
@@ -4200,6 +4298,8 @@ let compile filename =
       || (verifying_fix && Hashtbl.length March_resolver.Resolver.overlays > 0)
       || refine_suggest_active () || !refine_report || !guarantees || !validate_projections || !refine_report_sites || !refine_audit
       || !termination_report || !reflect_report || !refine_report_sites_all
+      || !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None
+      || !proof_trust_probe
       || !reflect_deps || !reflect_parity || !emit_lemma_manifest || !lemma_test || !law_coverage
       || !report_contracts || !why_copies || !why_copies_json
       (* --dump-role-authority prints from inside the typechecker, which a warm
@@ -4865,6 +4965,19 @@ let compile filename =
     ~after_safety:(fun () ->
       stamp "div-overflow";
       if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
+      if !proof_trust_probe then
+        Proof_diagnostics.print_trust_probe ~input:(Proof_diagnostics.input_id desugared) ~is_user_span:(fun span ->
+          user_diag_file ~filename ~user_files span.March_ast.Ast.file);
+      if !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None then
+        Proof_diagnostics.print ~filename ~is_user_span:(fun span ->
+          user_diag_file ~filename ~user_files span.March_ast.Ast.file)
+          ~input:(lazy (Proof_diagnostics.input_id desugared))
+          ~options:(["--refine-rlimit"; string_of_int !March_refine.Solver.default_rlimit]
+                    @ (if !measure_axioms then [] else ["--no-measure-axioms"])
+                    @ (if !stdlib_source then ["--stdlib-source"] else [])
+                    @ Option.fold ~none:[] ~some:(fun f -> ["--topology"; f]) !topology_file
+                    @ Option.fold ~none:[] ~some:(fun f -> ["--dep-grants"; f]) !dep_grants_flag)
+          ~json:!proof_diagnostics_json ~selector:!recheck_proof;
       if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
       if !emit_lemma_manifest then begin
         print_string
@@ -6468,6 +6581,34 @@ let compile filename =
         close_out oc;
         at_exit publish_ll
       in
+      (* MARCH_UNITS: the units after the first, each written to a
+         per-process temp like [ll_tmp] and left beside [ll_file] as
+         `<basename>.u<k>.ll` on every way out.  The temps' names, in unit
+         order.  A `.u<k>.ll` a previous build with more units left is
+         removed, so the files on disk are one build's. *)
+      let write_unit_lls (irs : string list) : string list =
+        let unit_ll k = Printf.sprintf "%s.u%d.ll" basename k in
+        let lls = List.mapi (fun i ir ->
+            let k = i + 1 in
+            let tmp = Printf.sprintf "%s.%d.u%d.tmp.ll" basename (Unix.getpid ()) k in
+            if Sys.file_exists tmp then Sys.remove tmp;
+            let oc = open_out tmp in
+            output_string oc ir;
+            close_out oc;
+            at_exit (fun () ->
+                if Sys.file_exists tmp then
+                  try Sys.rename tmp (unit_ll k)
+                  with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ()));
+            tmp) irs in
+        if irs <> [] then begin
+          let k = ref (List.length irs + 1) in
+          while Sys.file_exists (unit_ll !k) do
+            (try Sys.remove (unit_ll !k) with Sys_error _ -> ());
+            incr k
+          done
+        end;
+        lls
+      in
       if !do_compile then begin
         let is_wasm = March_tir.Llvm_emit.is_wasm_target target in
         let out_bin =
@@ -6742,8 +6883,17 @@ let compile filename =
              only this assignment in the else branch and run emission +
              clang on every cache hit too. *)
           let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
-          let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
-            ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+          let ir, unit_irs =
+            match effective_units target with
+            | None ->
+              March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
+            | Some units ->
+              (* The shared unit first; [unit_irs] are the others. *)
+              (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                       ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
+               | first :: rest -> first, rest
+               | [] -> assert false) in
           let ir = embed_hcr_metadata (hcr_manifest ch) ir in
           let ir = match !shell_ident_decls with
             | Some decls ->
@@ -6756,15 +6906,19 @@ let compile filename =
               ir ^ March_jit.Shell_ident.ir_global
                 { March_jit.Shell_ident.decls;
                   tags = March_jit.Shell_ident.tags_of_types tir.March_tir.Tir.tm_types;
-                  fns = March_jit.Shell_ident.node_fns ~ir ~is_slot
+                  fns = March_jit.Shell_ident.node_fns
+                      ~ir:(if unit_irs = [] then ir else String.concat "\n" (ir :: unit_irs))
+                      ~is_slot
                       ~modes:March_tir.Clo_flags.borrowed_params }
             | None -> ir in
           let ir = finish_ir target ir in
+          let unit_irs = List.map (finish_ir target) unit_irs in
           stamp "llvm-emit";
           (* clang reads the per-process temp, never the shared [ll_file]
              another concurrent compile of this source may be rewriting; see
              [ll_tmp] above. *)
           write_ll_tmp ir;
+          let unit_lls = write_unit_lls unit_irs in
           if is_wasm then begin
             (* ── WASM compilation path ──────────────────────────────────── *)
             let wasm_runtime = match find_runtime_file "march_runtime_wasm.c" with
@@ -7600,10 +7754,67 @@ let compile filename =
                  && Sys.getenv_opt "MARCH_NO_LLD" = None
                  && Lazy.force ld_lld_on_path
               then " -fuse-ld=lld" else "" in
+            (* MARCH_UNITS: each unit is compiled to an object first, with
+               the flags the one-unit command compiles the IR under, and the
+               objects take the IR file's place on the link line, the shared
+               unit first.  A unit that fails to compile fails the build,
+               after clang's diagnostics for it. *)
+            let program_inputs =
+              if unit_lls = [] then Filename.quote ll_tmp
+              else begin
+                let pairs = List.mapi (fun k ll ->
+                    (k, ll, Printf.sprintf "%s.%d.u%d.tmp.o" basename (Unix.getpid ()) k))
+                    (ll_tmp :: unit_lls) in
+                at_exit (fun () ->
+                    List.iter (fun (_, _, o) ->
+                        if Sys.file_exists o then (try Sys.remove o with Sys_error _ -> ()))
+                      pairs);
+                let unit_cmd ll o = Printf.sprintf
+                    "%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv -c %s -o %s"
+                    cc_driver opt_flag dbg_flag san_flag arch_cflags section_cflags
+                    (Filename.quote ll) (Filename.quote o) in
+                (* B3p (experimental): the unit compiles run side by side,
+                   [units_jobs] at a time.  Each clang writes to its own log,
+                   and the logs are printed in unit order once all have
+                   stopped, so the diagnostics read the same whatever order
+                   the compiles finished in.  One failure fails the build:
+                   no further unit is started, the running ones finish, and
+                   every failed unit is named. *)
+                let jobs = units_jobs (List.length pairs) in
+                let cmds = List.map (fun (k, ll, o) ->
+                    let ucmd = unit_cmd ll o in
+                    (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
+                       Printf.eprintf "MARCH_CC_CMD: %s\n%!" ucmd);
+                    let log = Printf.sprintf "%s.%d.u%d.tmp.log" basename (Unix.getpid ()) k in
+                    at_exit (fun () ->
+                        if Sys.file_exists log then (try Sys.remove log with Sys_error _ -> ()));
+                    (k, ucmd, log)) pairs in
+                let results = run_unit_compiles ~jobs cmds in
+                List.iter (fun (_, _, log) ->
+                    (try
+                       let ic = open_in_bin log in
+                       let text = really_input_string ic (in_channel_length ic) in
+                       close_in ic;
+                       prerr_string text
+                     with Sys_error _ -> ())) cmds;
+                let failed = List.filter (fun (_, rc) -> rc <> Some 0) results in
+                if failed <> [] then begin
+                  List.iter (fun (k, rc) ->
+                      match rc with
+                      | Some rc ->
+                        Printf.eprintf "march: clang failed (exit %d) on unit %d of %d\n"
+                          rc k (List.length pairs)
+                      | None -> ()) failed;
+                  flush stderr;
+                  exit 1
+                end;
+                stamp "clang-units";
+                String.concat " " (List.map (fun (_, _, o) -> Filename.quote o) pairs)
+              end in
             let cmd = Printf.sprintf
               "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s%s"
               cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define (cap_sandbox_define ^ unwind_define) hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
-              (Filename.quote ll_tmp) (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
+              program_inputs (post_ll_libs ^ unwind_libs) ffi_link (Filename.quote out_bin)
               math_flag ucontext_flag reload_ldl strip_flag lld_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
@@ -7747,13 +7958,24 @@ let compile filename =
         let hr_sig_hashes = hr_sig_table hr_abi in
         let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
-        let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
-            ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+        let ir, unit_irs =
+          match effective_units target with
+          | None ->
+            March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+              ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
+          | Some units ->
+            (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+                     ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
+             | first :: rest -> first, rest
+             | [] -> assert false) in
         let ir = embed_hcr_metadata (hcr_manifest "") ir in
           let ir = finish_ir target ir in
         (* Same temp-then-rename as --compile, so a concurrent reader never
            sees a half-written file. *)
         write_ll_tmp ir;
+        (* MARCH_UNITS: the other units go beside it as <basename>.u<k>.ll
+           (renamed from their temps at exit). *)
+        ignore (write_unit_lls (List.map (finish_ir target) unit_irs));
         publish_ll ();
         Printf.eprintf "wrote %s\n" ll_file
       end
@@ -8970,7 +9192,6 @@ let () =
   end;
   let files = ref [] in
   let prog_args = ref None in
-  let dep_grants_flag = ref None in
   let specs = [
     ("--dep-grants", Arg.String (fun f -> dep_grants_flag := Some f),
      "<file>  Dependency grants file (ocap phase 6; forge writes it); overrides MARCH_DEP_GRANTS");
@@ -9106,6 +9327,17 @@ let () =
      " Print one line per skipped refinement obligation: file:line:col, reason, callee, predicate");
     ("--refine-report-sites=all", Arg.Set refine_report_sites_all,
      " Print one line per refinement obligation of any verdict (proved, skip, violated, trusted): file:line:col, kind, callee, predicate");
+    ("--proof-diagnostics", Arg.Unit (fun () -> proof_diagnostics := true; do_check := true),
+     " Show failed user proof obligations, their source facts, and a focused recheck command");
+    ("--proof-diagnostics-json", Arg.Unit (fun () -> proof_diagnostics_json := true; do_check := true),
+     " Emit user proof obligations as NDJSON on stdout, with solver and recheck details");
+    ("--recheck-proof", Arg.String (fun id -> recheck_proof := Some id; do_check := true),
+     "SELECTOR Run the full entry-file check and focus the proof report on this exact obligation");
+    ("--proof-trust-probe", Arg.String (fun ids ->
+        proof_trust_probe := true;
+        do_check := true;
+        March_refinecheck.Proof_trust.set_allowlist (String.split_on_char ',' ids)),
+     "IDS (internal) Recheck with only the selected trusted proof declarations available");
     ("--emit-lemma-manifest",
      Arg.Unit (fun () -> emit_lemma_manifest := true; March_refinecheck.Refine_check.manifest_off := true),
      " Prove every stdlib lemma (ignoring stdlib/lemmas.verified) and print the manifest of those that proved (scripts/gen-lemma-manifest.sh)");
@@ -9115,10 +9347,14 @@ let () =
      " Compare each reflected user function's logic definition with the interpreter on generated inputs (boundary Ints included); exit 1 on a mismatch or an interpreter failure");
     ("--lemma-test", Arg.Set lemma_test,
      " Evaluate each lemma's theorem on generated inputs: an unproved lemma in the interpreter (a property test: exit 1 on a counterexample), an admitted one in the interpreter and a compiled program (exit 1 if it is false in either: a compiler or runtime bug)");
+    ("--law-coverage-core", Arg.Unit (fun () -> law_coverage := true; law_coverage_core := true),
+     " Include each checked function's core AST in the JSON law inventory");
     ("--law-coverage-json", Arg.Unit (fun () -> law_coverage := true; law_coverage_json := true),
      " As --law-coverage, one JSON object per function on stdout");
     ("--law-strength", Arg.Unit (fun () -> law_coverage := true; law_strength := true),
      " With --law-coverage, the body edits each covered function's laws still accept (MARCH_LAW_STRENGTH_MS budget per function, default 5000)");
+    ("--law-coverage-stdlib", Arg.Unit (fun () -> law_coverage := true; law_coverage_stdlib := true),
+     " Report law coverage for the loaded standard library, excluding user code and proof-only functions");
     ("--law-coverage-all", Arg.Unit (fun () -> law_coverage := true; law_coverage_all := true),
      " As --law-coverage, for every user file the check loaded, not only the entry file");
     ("--law-coverage", Arg.Set law_coverage,
@@ -9231,6 +9467,18 @@ let () =
      Arg.parse specs add_input "Usage: march [options] [file.march]");
   (* Once, before any pass runs: a module is never numbered half each way. *)
   March_tir.Tir_names.fn_local_counters := fn_local_counters_requested ();
+  let proof_report = !proof_diagnostics || !proof_diagnostics_json || !recheck_proof <> None in
+  if proof_report || !proof_trust_probe then begin
+    if List.length !files <> 1 || !check_json || !do_compile then begin
+      prerr_endline "march: proof diagnostics require one entry file in --check mode";
+      exit 2
+    end;
+    if proof_report && !proof_trust_probe then begin
+      prerr_endline "march: a proof trust probe cannot request a proof report";
+      exit 2
+    end;
+    March_refine.Solver.proof_diagnostics := proof_report
+  end;
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

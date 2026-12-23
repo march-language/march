@@ -1,7 +1,16 @@
 (** Emit what exists once per program around [units]' text: the target
     preamble and extern declares, the entry point and its registrations, the
-    atom table, capability markers and the function table. *)
-let emit_shared (p : Llvm_prepass.t) (units : Llvm_unit.unit_ir list) : string =
+    atom table, capability markers and the function table.
+
+    [foreign] is the units of the program emitted into OTHER LLVM modules
+    ([Llvm_units], MARCH_UNITS): their text is not placed here, but what the
+    program-wide tables are built from is read from them too (the C symbols
+    they call, their atoms).  With [foreign] empty, the default, the text is
+    what it always was. *)
+let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
+    (units : Llvm_unit.unit_ir list) : string =
+  let multi = foreign <> [] in
+  let every = units @ foreign in
   let m = p.Llvm_prepass.p_module and target = p.Llvm_prepass.p_target and emit_main = p.Llvm_prepass.p_emit_main in
   let hot_reload = p.Llvm_prepass.p_hot_reload and hr_names = p.Llvm_prepass.p_hr_names in
   let impl_hashes = p.Llvm_prepass.p_impl_hashes and hr_sig_hashes = p.Llvm_prepass.p_hr_sig_hashes in
@@ -15,11 +24,11 @@ let emit_shared (p : Llvm_prepass.t) (units : Llvm_unit.unit_ir list) : string =
   (* Symbols the units resolved, and those this function resolves itself
      (entry points, registrations). *)
   let is_called c =
-    List.exists (fun u -> List.mem c u.Llvm_unit.u_called_c_symbols) units
+    List.exists (fun u -> List.mem c u.Llvm_unit.u_called_c_symbols) every
     || Llvm_builtins.called_c_symbol c in
   let called_c_symbols () =
     List.sort_uniq String.compare
-      (List.concat_map (fun u -> u.Llvm_unit.u_called_c_symbols) units
+      (List.concat_map (fun u -> u.Llvm_unit.u_called_c_symbols) every
        @ Llvm_builtins.called_c_symbols ()) in
   (* Globals of the shared part that precede the units' own. *)
   let shared_globals = Buffer.create 1024 in
@@ -495,17 +504,21 @@ let emit_shared (p : Llvm_prepass.t) (units : Llvm_unit.unit_ir list) : string =
   (* The @march_atom_to_string reverse table, after the units' on-demand
      helpers (a no-op unless the program calls one of the table's callers).
      Every body has been emitted, so the atom names are complete. *)
-  List.iter (fun u -> Buffer.add_string out u.Llvm_unit.u_extra_fns) units;
+  (* With more than one unit the on-demand helpers are `linkonce_odr`, and the
+     linker may keep another unit's copy: they go after the function table's
+     end marker instead (below), outside this unit's bounds. *)
+  if not multi then
+    List.iter (fun u -> Buffer.add_string out u.Llvm_unit.u_extra_fns) units;
   (let wanted =
      if Llvm_toplevel.atom_table_scans ~jit:false facts.Llvm_ctx.extern_map
-     then List.exists (fun u -> u.Llvm_unit.u_atom_table_scan) units
+     then List.exists (fun u -> u.Llvm_unit.u_atom_table_scan) every
      else List.exists is_called Llvm_toplevel.atom_table_callers in
    let wasm32 = facts.Llvm_ctx.wasm32 in
    if wanted || wasm32 then begin
      let names : (int64, string) Hashtbl.t = Hashtbl.create 64 in
      List.iter (fun u ->
          List.iter (fun (h, n) -> Hashtbl.replace names h n) u.Llvm_unit.u_atom_names)
-       units;
+       every;
      if wasm32 then Llvm_toplevel.check_wasm32_atoms names;
      if wanted then
        Buffer.add_string out
@@ -690,6 +703,8 @@ let emit_shared (p : Llvm_prepass.t) (units : Llvm_unit.unit_ir list) : string =
     Buffer.add_string out
       (Llvm_toplevel.fn_table_block (Buffer.contents out) (Hashtbl.find_opt tir_names))
   end;
+  if multi then
+    List.iter (fun u -> Buffer.add_string out u.Llvm_unit.u_extra_fns) units;
   Llvm_ctx.repr_audit_report ();
   (if Tir_verify.enabled () then
      match Llvm_toplevel.check4_findings facts m with

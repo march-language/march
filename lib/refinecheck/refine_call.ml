@@ -150,18 +150,18 @@ let enclosing_fn_probe : (A.fn_def -> unit) option ref = ref None
 let promoted_sites : (A.span * string * A.fn_def) list ref = ref []
 
 (* A lemma whose theorem the solver refuted (reflection design §4.3): set by
-   [Refine_check].  Given the lemma's name and the solver's model, it decodes
+     [Refine_check].  Given the lemma definition and the solver's model, it decodes
    the model onto the lemma's parameters and evaluates the theorem in the
    interpreter; [Some input] (rendered `n = -1`) when the theorem is false
    there.  A lemma claims its theorem for every input inside its parameters'
    refinements, so one such input is a definite failure, wherever in the body
    the model came from. *)
-let lemma_counterexample : (string -> (string * string) list -> string option) ref = ref (fun _ _ -> None)
+let lemma_counterexample : (A.fn_def -> (string * string) list -> string option) ref = ref (fun _ _ -> None)
 
-(* Lemmas a confirmed counterexample refutes (name -> rendered input).  Only
+(* Lemmas a confirmed counterexample refutes (declaration -> failing tail and input).  Only
    recorded here; the verdict is left as it was, so the gate's rounds and L4
    are unchanged, and the lemma pass reports it ([Refine_check]). *)
-let lemma_refuted : (string, string) Hashtbl.t = Hashtbl.create 8
+let lemma_refuted : (A.span * string, A.span * string) Hashtbl.t = Hashtbl.create 8
 
 (* Does [e] ever APPLY the function spelled [name]?  Applications only: a bare
    mention (`let f = List.length`) is not a guard, and counting it would let an
@@ -920,6 +920,8 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
      never hold is reported); silent to the LEDGER is what this fixes, so a
      contract that checks nothing is distinguishable from one that passes.
      Recording is observation-only — it must never alter control flow. *)
+  let proof_query = ref None and replay = ref None in
+  let capture = !March_refine.Solver.proof_diagnostics && not (is_stdlib_source_file span.A.file) in
   let note_plain verdict =
     (* Re-attribute BEFORE recording, not just in the error text: the ledger is
        what `--refine-report` prints, and a ledger that disagrees with the
@@ -976,7 +978,13 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         Some (pred_str (subst_params (List.filter_map Fun.id env) rp.pred))
       else None
     in
-    Obligation.record
+    let detail =
+      if capture then
+        Some { Obligation.subject = None; facts = proof_source_facts sc path;
+               queries = Option.to_list !proof_query; replay = !replay }
+      else None
+    in
+    Obligation.record ?detail
       { Obligation.span; callee; predicate = pred_str rp.pred; verdict
       ; kind; inst };
     Option.iter (fun r -> r := Some verdict) verdict_out;
@@ -1062,6 +1070,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                | Obligation.Unconstrained_subject _
                | Obligation.Message_unresolved _
                | Obligation.Opaque_application _
+               | Obligation.Actor_effect_unproved _
                | Obligation.Partial_conjunct _
                | Obligation.Parametric_source_unproved _
                | Obligation.Accumulator_base_unproved _
@@ -1098,6 +1107,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
        | Obligation.Message_unresolved _
        | Obligation.Unconstrained_subject _
        | Obligation.Opaque_application _
+               | Obligation.Actor_effect_unproved _
        | Obligation.Partial_conjunct _
        | Obligation.Parametric_source_unproved _
        | Obligation.Accumulator_base_unproved _
@@ -1114,6 +1124,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         | Obligation.Unconstrained_subject _
         | Obligation.Message_unresolved _
         | Obligation.Opaque_application _
+               | Obligation.Actor_effect_unproved _
         | Obligation.Partial_conjunct _
         | Obligation.Parametric_source_unproved _
         | Obligation.Accumulator_base_unproved _
@@ -1589,7 +1600,8 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
     let rec record_term sort_name (actual : A.expr) : Smt.term option =
       match actual with
       | A.ERecord (fields, _) ->
-        reflect_record_literal ~opaque:opaque_field sort_name fields scalar_arg
+        reflect_record_literal ~opaque:opaque_field sort_name fields (fun sort e ->
+          match scalar_arg e with Some t when term_fits_sort sort t -> Some t | _ -> None)
       | A.EVar { A.txt = x; _ } ->
         (match List.assoc_opt x sc with
          | Some (b, q, Some s) when s = sort_name ->
@@ -1644,7 +1656,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
          logic symbol over its arguments, a record argument through this same
          function and a scalar one through [reflect_scalar]; any other
          argument declines.  Stage 1 only notes the frontier. *)
-      | A.EApp (A.EVar _, (_ :: _ as cargs), csp) when Reflect_state.stage2_call_at csp -> (
+      | A.EApp (A.EVar _, (_ :: _ as cargs), csp) when Reflect_state.stage2_call_at ~args:cargs csp -> (
         let sym = Option.get (Reflect_state.resolve_site csp) in
         match Reflect_state.sig_of sym with
         | Some fs when fs.Reflect_state.fs_ret = adt_sort sort_name ->
@@ -2460,7 +2472,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
       (* Reflection stage 2 (§3.7): a reflected call at this datatype sort is
          its logic symbol over its reflected arguments. *)
       | A.EApp (A.EVar _, (_ :: _ as cargs), csp)
-        when Reflect_state.stage2_call_at csp -> (
+        when Reflect_state.stage2_call_at ~args:cargs csp -> (
         let sym = Option.get (Reflect_state.resolve_site csp) in
         let fs = Option.get (Reflect_state.sig_of sym) in
         let cargs = Reflect_state.args_at csp cargs in
@@ -2767,8 +2779,8 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                  (* Reflection stage 2: `len` of a REFLECTED call is the
                     list measure over its logic term, which its unfolding
                     and `$len`'s own equations then meet. *)
-                 | A.EApp (A.EVar _, _ :: _, csp)
-                   when m = "len" && Reflect_state.stage2_call_at csp ->
+                 | A.EApp (A.EVar _, (_ :: _ as cargs), csp)
+                   when m = "len" && Reflect_state.stage2_call_at ~args:cargs csp ->
                    (match reflect_dt list_adt a with
                     | Some t -> Some (Smt.App (list_len_measure, [ t ]))
                     | None -> if is_self name then measure_of_var m self_dt_sym else None)
@@ -3232,7 +3244,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         match
           smt_of ~vocab:false ~resolve_var:path_resolve_var ~resolve_measure:path_resolve_measure
             ~resolve_field:path_resolve_field
-            ~resolve_measure_app ~resolve_tester:path_resolve_tester
+            ~term_decls:(fun () -> !decls) ~resolve_measure_app ~resolve_tester:path_resolve_tester
             ~resolve_str_lit:str_lit_const cond
         with
         | Some t ->
@@ -3283,7 +3295,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         | `Skip -> None
         | `Other | `Record _ ->
           (match
-             smt_of_r ~resolve_var ~resolve_measure ~resolve_field ~resolve_measure_app
+             smt_of_r ~term_decls:(fun () -> !decls) ~resolve_var ~resolve_measure ~resolve_field ~resolve_measure_app
                ~resolve_tester ~resolve_str_lit:str_lit_const rp.pred
            with
            | Ok t -> Some t
@@ -3567,7 +3579,9 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
           design §3a): refused, like any other sort conflict. *)
        if abs_sort_conflict vc then note (Obligation.Skipped Obligation.Sort_conflict)
        else
-       (match Refine.discharge ~root ~preamble vc with
+       let first = Refine.discharge_reported ~capture ~root ~preamble vc in
+       proof_query := !Refine.last_proof_query;
+       (match first with
         | Refine.Verified -> note Obligation.Proved
         (* A termination metric is proved or not; there is no "definite
            failure" to look for, no witness to run and no diagnosis to give
@@ -4048,11 +4062,19 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                 same predicate the measure-alias gates use — an identity
                 supplied by the caller, never a path pattern; see its comment in
                 [Refine_encode]. *)
-             (match subject, model_of first with
-              | Lemma_goal, (_ :: _ as model) when callee <> "assert" && not (Hashtbl.mem lemma_refuted callee) -> (
-                match !lemma_counterexample callee model with
-                | Some at -> Hashtbl.replace lemma_refuted callee at
-                | None -> ())
+             (match subject, !enclosing_fn, model_of first with
+              | Lemma_goal, Some fd, (_ :: _ as model)
+                when callee = fd.A.fn_name.A.txt && List.mem "lemma" fd.A.fn_attrs ->
+                let declaration = (fd.A.fn_name.A.span, callee) in
+                let witness =
+                  match Hashtbl.find_opt lemma_refuted declaration with
+                  | Some (site, at) -> if site = span then Some at else None
+                  | None ->
+                    let witness = !lemma_counterexample fd model in
+                    Option.iter (fun at -> Hashtbl.replace lemma_refuted declaration (span, at)) witness;
+                    witness
+                in
+                replay := witness
               | _ -> ());
              let promoted =
                match subject, !enclosing_fn, model_of first with
@@ -4073,7 +4095,6 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                    [Skipped], so a promotion flows through neither — the
                    severity choice below is the only report, made exactly
                    once. *)
-                note Obligation.Violated;
                 (* Rendered in source syntax: the reader has to be able to
                    paste the call back into their program. *)
                 let call =
@@ -4081,6 +4102,8 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                   | Some c -> c
                   | None -> "this call"
                 in
+                replay := Some (Printf.sprintf "%s panics: %s" call panic_msg);
+                note Obligation.Violated;
                 (* What is DEMONSTRATED is that the enclosing function panics
                    on an input violating the callee's requirement, and that
                    repairing that input removes the panic — NOT that the callee

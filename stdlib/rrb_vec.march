@@ -406,4 +406,47 @@ mod RRB do
     fold(s, zero, f)
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn to_list_in_fold_order(v : Vec(a), collected : List(a))
+    : {Unit | on_result(to_list(v),
+                Array.fold_left(to_array(v), Nil, fn (acc, x) -> Cons(x, acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn slice_clamps_both_ends(v : Vec(a), lo : Int, hi : Int)
+    : {Unit | same_value(slice(v, lo, hi),
+                Slice(to_array(v), imax(0, imin(lo, length(v))),
+                      imax(imax(0, imin(lo, length(v))), imin(hi, length(v)))))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn retain_all_elements(xs : List(a), built : Array.PVec(a))
+    : {Unit | on_result(from_list(xs), Array.from_list(xs), built, Vec(built))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn push_backing_array(v : Vec(a), x : a, updated : Array.PVec(a))
+    : {Unit | on_result(push(v, x),
+                Array.push(to_array(v), x), updated, Vec(updated))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn map_backing_array(v : Vec(a), f : a -> b, updated : Array.PVec(b))
+    : {Unit | on_result(map(v, f),
+                Array.map(to_array(v), f), updated, Vec(updated))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn sort_by_backing_array(v : Vec(a), le : a -> a -> Bool, updated : Array.PVec(a))
+    : {Unit | on_result(sort_by(v, le),
+                Array.sort_by(to_array(v), le), updated, Vec(updated))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn sort_by_key_backing_array(v : Vec(a), key : a -> Int, updated : Array.PVec(a))
+    : {Unit | on_result(sort_by_key(v, key),
+                Array.sort_by_key(to_array(v), key), updated, Vec(updated))} do () end
 end

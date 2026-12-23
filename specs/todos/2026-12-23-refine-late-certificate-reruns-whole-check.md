@@ -1,0 +1,29 @@
+# A late metric certificate still runs the whole refinement pass twice
+
+**Filed:** 2026-12-23, from the A2 profile (`specs/progress/2026-12-23-refine-second-pass-reuse.md`).
+
+A reflected function whose only blocker is a metric certificate (reflection R2) is certified by
+the final walk, after the encoder was built, so `Refine_check.check_module` runs
+`check_module_pass` a second time with the certificate seeded (`Refine_reflect.seed_certs`).
+bastion has ten such functions (`pubsub_model.march`, `topic_subs.march`, `pubsub.march`,
+`json_escape.march`), so every program that depends on bastion pays two passes:
+`MARCH_REFLECT_DEBUG=1` prints one `reflect-recheck:` line per function.
+
+After the 2026-12-23 change the second pass no longer rebuilds the prepared module, the
+termination graph or the witness environment, but it still repeats the rest. On forgepm
+(body edit, warm VC cache, zero solver queries) each pass is about 2.3 s:
+registration 0.4 s, `Refine_reflect.install` 0.4 s, the lemma and element-return gates 0.5 s,
+`collect_all_defs` and the induction-hypothesis walk 0.4 s, the final walk 0.65 s.
+
+Ideas, none measured:
+- Decide the metric certificates of R2-blocked functions before `Refine_reflect.install`, by
+  walking only the decls that hold their metric sites, so one pass is enough. The certificate
+  must still be proved without the function's own equation.
+- Keep the first pass but limit its final walk to the decls holding metric sites. This changes
+  what a cold second pass reads from the VC cache (a cached counterexample loses a model value
+  that contains a newline, `Vc_cache.result_of_string`), so compare diagnostics cold and warm.
+- Share more between the passes: everything before `Refine_reflect.install` that reads only
+  the module (the measure and sort registration).
+
+Guard: `scripts/oracle-base.sh refine`, `scripts/run-tests.sh refinecheck` (group
+`refine-pass-memo`), the error corpus.

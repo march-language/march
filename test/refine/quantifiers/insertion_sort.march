@@ -1,4 +1,5 @@
 mod Q do
+  cap verified
   fn insert(lo : Int, x : {Int | _ >= lo}, xs : {List(Int) | (forall i in 0..len(_), nth(_, i) >= lo) && (forall i in 0..len(_), forall j in i..len(_), nth(_, i) <= nth(_, j))}) : {List(Int) | (forall i in 0..len(_), nth(_, i) >= lo) && (forall i in 0..len(_), forall j in i..len(_), nth(_, i) <= nth(_, j))} do
     match xs do
       Nil -> Cons(x, Nil)
@@ -9,6 +10,28 @@ mod Q do
     match xs do
       Nil -> Nil
       Cons(h, t) -> insert(lo, h, sort(lo, t))
+    end
+  end
+
+  @[lemma]
+  fn insert_counts(lo : Int, x : {Int | _ >= lo},
+                   xs : {List(Int) | (forall i in 0..len(_), nth(_, i) >= lo) && (forall i in 0..len(_), forall j in i..len(_), nth(_, i) <= nth(_, j))},
+                   value : Int)
+    : {Unit | List.occurrences(insert(lo, x, xs), value) == List.occurrences(xs, value) + List.occurrences(Cons(x, Nil), value)} do
+    match xs do
+      Nil -> ()
+      Cons(h, t) -> if x <= h do () else insert_counts(h, x, t, value) end
+    end
+  end
+
+  @[lemma]
+  fn sort_counts(lo : Int, xs : {List(Int) | forall i in 0..len(_), nth(_, i) >= lo}, value : Int)
+    : {Unit | List.occurrences(sort(lo, xs), value) == List.occurrences(xs, value)} do
+    match xs do
+      Nil -> ()
+      Cons(h, t) ->
+        sort_counts(lo, t, value)
+        insert_counts(lo, h, sort(lo, t), value)
     end
   end
 end

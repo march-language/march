@@ -720,4 +720,61 @@ mod File do
     Ok(performed)
   end
 
+
+  -- If entry is refused, return immediately without invoking a raw
+  -- operation, a callback or a release for an unacquired handle.
+
+  @[lemma]
+  @[symbolic]
+  fn read_line_closed(h : File.Handle needs c)
+    : {Unit | on_result(read_line(h),
+                handle_enter(h, 1), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn read_chunk_closed(h : File.Handle needs c, size : Int)
+    : {Unit | on_result(read_chunk(h, size),
+                handle_enter(h, 1), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn write_to_closed(h : File.Handle needs c, data : String)
+    : {Unit | on_result(write_to(h, data),
+                handle_enter(h, 1), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn seek_closed(h : File.Handle needs c, offset : Int)
+    : {Unit | on_result(seek(h, offset),
+                handle_enter(h, 1), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_already_closed(h : File.Handle needs c)
+    : {Unit | on_result(close(h),
+                handle_enter(h, 1), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_in_closed(d : File.Dir needs c, rel : String)
+    : {Unit | on_result(open_in(d, rel),
+                handle_enter(d, 2), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_write_in_closed(d : File.Dir needs c, rel : String, mode : WriteMode)
+    : {Unit | on_result(open_write_in(d, rel, mode),
+                handle_enter(d, 2), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn list_in_closed(d : File.Dir needs c, rel : String)
+    : {Unit | on_result(list_in(d, rel),
+                handle_enter(d, 2), -1, Err(Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_dir_result(d : File.Dir needs c, closed : Bool)
+    : {Unit | on_result(close_dir(d),
+                handle_close(d), closed, if closed do Ok(()) else Err(Closed) end)} do () end
 end

@@ -1,0 +1,102 @@
+mod Workflow do
+  import ApprovalPolicy
+  import IssuancePolicy
+  cap verified
+
+  type WorkflowRequest = { request_id: Int, requester: Int, amount: Int, limit: Int, policy_version: Int,
+                           status: Int, approved_by: Int, approved_amount: Int, approved_limit: Int, approved_version: Int }
+  derive Eq for WorkflowRequest
+  type WorkflowPrincipal = { identity: Int, approver: Bool, issuer: Bool }
+  type WorkflowCommand = EditAmount(Int) | SubmitUnder(Int, Int) | ApproveRequest | DeclineRequest | IssueRequest
+  type WorkflowResult = { decision: Int, next: WorkflowRequest, intents: List(Int) }
+
+  fn draft(request_id: Int, requester: Int, amount: Int) : WorkflowRequest do
+    { request_id: request_id, requester: requester, amount: amount, limit: 0, policy_version: 0,
+      status: 0, approved_by: 0, approved_amount: 0, approved_limit: 0, approved_version: 0 }
+  end
+
+  fn may_edit_draft(status: Int, who: Int, requester: Int, amount: Int) : Bool do
+    status == 0 && who == requester && amount > 0
+  end
+
+  fn may_decline(status: Int, who: Int, requester: Int, approver: Bool) : Bool do
+    status == 1 && approver && who != requester
+  end
+
+  pfn outcome(allowed: Bool, before: WorkflowRequest, accepted: WorkflowRequest, intents: List(Int)) : WorkflowResult do
+    { decision: if allowed do 1 else 0 end, next: if allowed do accepted else before end, intents: intents }
+  end
+
+  -- The caller supplies the authenticated principal and the trusted live policy for SubmitUnder.
+  fn step(before: WorkflowRequest, principal: WorkflowPrincipal, command: WorkflowCommand) : WorkflowResult do
+    match command do
+      EditAmount(amount) ->
+        let allowed = may_edit_draft(before.status, principal.identity, before.requester, amount)
+        outcome(allowed, before, { before with amount: amount }, Nil)
+      SubmitUnder(version, limit) ->
+        let allowed = may_edit_draft(before.status, principal.identity, before.requester, before.amount)
+        outcome(allowed, before, { before with status: 1, policy_version: version, limit: limit }, Nil)
+      ApproveRequest ->
+        let allowed = ApprovalPolicy.can_approve(before.status, before.requester, before.amount, before.limit,
+                                                principal.identity, principal.approver)
+        let accepted = { before with status: 2, approved_by: principal.identity, approved_amount: before.amount,
+                                     approved_limit: before.limit, approved_version: before.policy_version }
+        outcome(allowed, before, accepted, Nil)
+      DeclineRequest ->
+        let allowed = may_decline(before.status, principal.identity, before.requester, principal.approver)
+        outcome(allowed, before, { before with status: 4 }, Nil)
+      IssueRequest ->
+        let allowed = IssuancePolicy.can_issue(before.status, principal.issuer)
+        let intents = IssuancePolicy.issue_intents(before.request_id, before.status, principal.issuer)
+        outcome(allowed, before, { before with status: 3 }, intents)
+    end
+  end
+
+  pfn decision_of(result: WorkflowResult) : Int do result.decision end
+
+  @[lemma]
+  fn approval_step_matches_table(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {Unit | decision_of(step(before, principal, ApproveRequest)) ==
+              ApprovalPolicy.table_decision(before.status, before.requester, before.amount, before.limit,
+                                            principal.identity, principal.approver)} do
+    ()
+  end
+
+  pfn next_of(result: WorkflowResult) : WorkflowRequest do result.next end
+
+  fn next_from_approval_table(before: WorkflowRequest, principal: WorkflowPrincipal) : WorkflowRequest do
+    let rows = ApprovalPolicy.approval_rows(before.status, before.requester, before.amount, before.limit,
+                                           principal.identity, principal.approver)
+    if rows.approved do
+      { request_id: before.request_id, requester: before.requester, amount: before.amount,
+        limit: before.limit, policy_version: before.policy_version, status: 2,
+        approved_by: principal.identity, approved_amount: before.amount,
+        approved_limit: before.limit, approved_version: before.policy_version }
+    else
+      before
+    end
+  end
+
+  @[lemma]
+  fn approval_step_matches_next_state(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {Unit | next_of(step(before, principal, ApproveRequest)) == next_from_approval_table(before, principal)} do
+    ()
+  end
+
+  pfn intents_of(result: WorkflowResult) : List(Int) do result.intents end
+
+  @[lemma]
+  fn approval_step_has_no_intents(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {Unit | List.is_empty(intents_of(step(before, principal, ApproveRequest)))} do
+    ()
+  end
+
+  @[opaque]
+  fn approve(before: WorkflowRequest, principal: WorkflowPrincipal)
+    : {WorkflowResult |
+        _.decision == ApprovalPolicy.table_decision(before.status, before.requester, before.amount, before.limit,
+                                                    principal.identity, principal.approver) &&
+        _.next == next_from_approval_table(before, principal) && List.is_empty(_.intents)} do
+    step(before, principal, ApproveRequest)
+  end
+end

@@ -995,8 +995,131 @@ let test_impl_hash_isolated_from_unreferenced_type () =
    Runner
    ────────────────────────────────────────────────────────────────────────── *)
 
+
+(* ── Runtime_archive: the parallel runtime-object build ───────────────────── *)
+
+module RA = March_cas.Runtime_archive
+
+let ra_tmp_dir prefix =
+  let d = Filename.temp_file prefix "" in
+  Sys.remove d; Unix.mkdir d 0o755; d
+
+let ra_read path =
+  let ic = open_in_bin path in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic; s
+
+let ra_write path contents =
+  let oc = open_out_bin path in
+  output_string oc contents; close_out oc
+
+let test_run_pool_runs_every_command () =
+  let d = ra_tmp_dir "ra_pool" in
+  let files = List.init 9 (fun i -> Filename.concat d (string_of_int i)) in
+  let cmds = List.map (fun f -> "touch " ^ Filename.quote f) files in
+  Alcotest.(check (option string)) "no failure" None (RA.run_pool ~jobs:4 cmds);
+  List.iter (fun f -> Alcotest.(check bool) f true (Sys.file_exists f)) files
+
+let test_run_pool_reports_the_failed_command () =
+  Alcotest.(check (option string)) "the failing command"
+    (Some "exit 3") (RA.run_pool ~jobs:2 [ "true"; "exit 3"; "true" ]);
+  (* jobs:1 is the old serial loop: nothing after the failure starts. *)
+  let d = ra_tmp_dir "ra_pool_fail" in
+  let after = Filename.concat d "after" in
+  Alcotest.(check (option string)) "serial failure"
+    (Some "false") (RA.run_pool ~jobs:1 [ "false"; "touch " ^ Filename.quote after ]);
+  Alcotest.(check bool) "nothing started after the failure" false (Sys.file_exists after)
+
+(* Each command waits (up to 20 s) until it sees [n] marker files, so the pool
+   passes only if it really runs [n] commands at once. *)
+let test_run_pool_runs_jobs_at_once () =
+  let d = ra_tmp_dir "ra_pool_par" in
+  let q = Filename.quote d in
+  let cmd i =
+    Printf.sprintf
+      "touch %s/%d; n=0; while [ $(ls %s | wc -l) -lt 3 ] && [ $n -lt 2000 ]; \
+       do sleep 0.01; n=$((n+1)); done; [ $(ls %s | wc -l) -ge 3 ]" q i q q in
+  Alcotest.(check (option string)) "three at once" None
+    (RA.run_pool ~jobs:3 (List.init 3 cmd))
+
+(* Each command fails if another one's marker is present: jobs:1 never overlaps. *)
+let test_run_pool_respects_the_bound () =
+  let d = ra_tmp_dir "ra_pool_bound" in
+  let q = Filename.quote d in
+  let cmd i =
+    Printf.sprintf "[ $(ls %s | wc -l) -eq 0 ] && touch %s/%d && sleep 0.05 && rm %s/%d"
+      q q i q i in
+  Alcotest.(check (option string)) "one at a time" None
+    (RA.run_pool ~jobs:1 (List.init 4 cmd))
+
+let test_largest_first_orders_by_size () =
+  let d = ra_tmp_dir "ra_sizes" in
+  let mk name n = let p = Filename.concat d name in ra_write p (String.make n 'x'); p in
+  let small = mk "small.c" 10 and big = mk "big.c" 1000 and mid = mk "mid.c" 100 in
+  let static = mk "static.c" 1 in
+  Alcotest.(check (list string)) "slow_first, then by size"
+    [ static; big; mid; small ] (RA.largest_first [ small; static; big; mid ])
+
+(* [ensure] end to end with a fake compiler: objects come back in SOURCE order
+   whatever order they were built in, one compile per source, none on a second
+   call, and a failed compile publishes nothing and returns [Error]. *)
+let test_ensure_with_fake_cc () =
+  let d = ra_tmp_dir "ra_ensure" in
+  let home = Filename.concat d "home" in
+  Unix.mkdir home 0o755;
+  let log = Filename.concat d "cc.log" in
+  let cc = Filename.concat d "fakecc" in
+  ra_write cc (Printf.sprintf
+    "#!/bin/sh\n\
+     if [ \"$1\" = --version ]; then echo fakecc 1.0; exit 0; fi\n\
+     src=; out=\n\
+     while [ $# -gt 0 ]; do case \"$1\" in\n\
+       -o) out=$2; shift;; *.c) src=$1;; esac; shift; done\n\
+     echo \"$src\" >> %s\n\
+     case \"$src\" in *bad.c) exit 1;; esac\n\
+     printf 'obj:%%s' \"$(basename \"$src\")\" > \"$out\"\n" (Filename.quote log));
+  Unix.chmod cc 0o755;
+  let src name n = let p = Filename.concat d name in ra_write p (String.make n 'x'); p in
+  let sources = [ src "a.c" 5; src "static.c" 1; src "c.c" 500; src "b.c" 50 ] in
+  let old_home = Sys.getenv_opt "HOME" in
+  Unix.putenv "HOME" home;
+  Fun.protect ~finally:(fun () ->
+      match old_home with Some h -> Unix.putenv "HOME" h | None -> ())
+    (fun () ->
+       let lines () = String.split_on_char '\n' (ra_read log) |> List.filter (fun l -> l <> "") in
+       (match RA.ensure ~cc ~cflags:" -O2" ~sources with
+        | Error e -> Alcotest.fail e
+        | Ok objs ->
+          Alcotest.(check (list string)) "objects in source order"
+            [ "a.o"; "static.o"; "c.o"; "b.o" ] (List.map Filename.basename objs);
+          List.iter2 (fun s o ->
+              Alcotest.(check string) o ("obj:" ^ Filename.basename s) (ra_read o))
+            sources objs);
+       Alcotest.(check int) "one compile per source" 4 (List.length (lines ()));
+       (match RA.ensure ~cc ~cflags:" -O2" ~sources with
+        | Ok _ -> () | Error e -> Alcotest.fail e);
+       Alcotest.(check int) "second call compiles nothing" 4 (List.length (lines ()));
+       (* Other flags are another cache entry; one bad source fails it all. *)
+       let bad = sources @ [ src "bad.c" 5 ] in
+       (match RA.ensure ~cc ~cflags:" -O0" ~sources:bad with
+        | Ok _ -> Alcotest.fail "a failed compile must be an Error"
+        | Error msg ->
+          Alcotest.(check bool) "error names the failed command" true
+            (let needle = "bad.c" in
+             let n = String.length needle and m = String.length msg in
+             let rec go i = i + n <= m && (String.sub msg i n = needle || go (i + 1)) in
+             go 0)))
+
 let () =
   Alcotest.run "cas" [
+    ("runtime_archive", [
+      Alcotest.test_case "run_pool runs every command"     `Quick test_run_pool_runs_every_command;
+      Alcotest.test_case "run_pool reports the failure"    `Quick test_run_pool_reports_the_failed_command;
+      Alcotest.test_case "run_pool runs jobs at once"      `Quick test_run_pool_runs_jobs_at_once;
+      Alcotest.test_case "run_pool respects the bound"     `Quick test_run_pool_respects_the_bound;
+      Alcotest.test_case "largest_first orders by size"    `Quick test_largest_first_orders_by_size;
+      Alcotest.test_case "ensure with a fake compiler"     `Quick test_ensure_with_fake_cc;
+    ]);
     ("serialize", [
       Alcotest.test_case "TInt serializes deterministically"  `Quick test_serialize_int_is_deterministic;
       Alcotest.test_case "distinct types → distinct bytes"    `Quick test_serialize_distinct_types_produce_distinct_bytes;

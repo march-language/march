@@ -51,6 +51,26 @@ val emit_module :
   ?cap_manifest:string ->
   ?k_table:Kind.table -> Tir.tir_module -> string
 
+(** [emit_module] for a program split into LLVM units (MARCH_UNITS,
+    [Llvm_units]): one IR text per unit, to be compiled separately and linked.
+    The first is the shared unit (entry point and program-wide tables).  A
+    partition with a single part gives [emit_module]'s text, alone. *)
+val emit_module_units :
+  units:Llvm_units.spec ->
+  ?fast_math:bool ->
+  ?pmap_threshold:int ->
+  ?target:target_config ->
+  ?hot_reload:Hot_reload.config option ->
+  ?impl_hashes:(string, string) Hashtbl.t ->
+  ?remote_impl_hashes:(string, string) Hashtbl.t ->
+  ?remote_sig_hashes:(string, string) Hashtbl.t ->
+  ?hr_sig_hashes:(string, string) Hashtbl.t ->
+  ?emit_main:bool ->
+  ?cap_attrib:(String.t * string) list ->
+  ?cap_decls:(string * string) list ->
+  ?cap_manifest:string ->
+  ?k_table:Kind.table -> Tir.tir_module -> string list
+
 val emit_preamble : ?target:target_config -> ?repl:bool -> Buffer.t -> unit
 
 (** Symbol name an [extern] declaration links against. *)

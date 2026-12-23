@@ -14,48 +14,12 @@ module Smt = March_refine.Smt
 (* Every symbol a term mentions, as [Const] names and [App] heads kept apart:
    a `Const` is a value the VC declares, an `App` head is a FUNCTION symbol
    that the preamble either axiomatised or did not. *)
-let rec consts (t : Smt.term) : string list =
-  match t with
-  | Smt.Quant (_, n, _, g, b) -> List.filter ((<>) n) (consts g @ consts b)
-  | Smt.Const n -> [ n ]
-  | Smt.IntLit _ | Smt.BoolLit _ | Smt.FloatLit _ -> []
-  | Smt.App (_, ts) | Smt.Ctor (_, _, ts) -> List.concat_map consts ts
-  | Smt.IsCtor (_, a) | Smt.IsCtorAt (_, _, _, a) | Smt.Neg a | Smt.Not a | Smt.FpNaN a | Smt.FpInf a -> consts a
-  | Smt.MulLit (_, a) -> consts a
-  | Smt.DivLit (a, _) | Smt.ModLit (a, _) -> consts a
-  | Smt.Ite (c, a, b) -> consts c @ consts a @ consts b
-  | Smt.Add (a, b) | Smt.Sub (a, b) | Smt.Mul (a, b) | Smt.Div (a, b) | Smt.Mod (a, b)
-  | Smt.And (a, b) | Smt.Or (a, b) | Smt.Implies (a, b)
-  | Smt.Eq (a, b) | Smt.Ne (a, b)
-  | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b)
-  | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b)
-  | Smt.FpGt (a, b) | Smt.FpGe (a, b) -> consts a @ consts b
-  | Smt.SetEmpty _ -> []
-  | Smt.SetSng (_, a) -> consts a
-  | Smt.SetMem (a, b) | Smt.SetUnion (a, b) | Smt.SetInter (a, b) | Smt.SetDiff (a, b)
-  | Smt.SetSub (a, b) -> consts a @ consts b
-  | Smt.SetCard (_, a) -> consts a
+let consts = Smt.free_names
 
 let rec app_heads (t : Smt.term) : string list =
   match t with
-  | Smt.Quant (_, _, _, g, b) -> app_heads g @ app_heads b
-  | Smt.Const _ | Smt.IntLit _ | Smt.BoolLit _ | Smt.FloatLit _ -> []
   | Smt.App (f, ts) | Smt.Ctor (f, _, ts) -> f :: List.concat_map app_heads ts
-  | Smt.IsCtor (_, a) | Smt.IsCtorAt (_, _, _, a) | Smt.Neg a | Smt.Not a | Smt.FpNaN a | Smt.FpInf a -> app_heads a
-  | Smt.MulLit (_, a) -> app_heads a
-  | Smt.DivLit (a, _) | Smt.ModLit (a, _) -> app_heads a
-  | Smt.Ite (c, a, b) -> app_heads c @ app_heads a @ app_heads b
-  | Smt.Add (a, b) | Smt.Sub (a, b) | Smt.Mul (a, b) | Smt.Div (a, b) | Smt.Mod (a, b)
-  | Smt.And (a, b) | Smt.Or (a, b) | Smt.Implies (a, b)
-  | Smt.Eq (a, b) | Smt.Ne (a, b)
-  | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b)
-  | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b)
-  | Smt.FpGt (a, b) | Smt.FpGe (a, b) -> app_heads a @ app_heads b
-  | Smt.SetEmpty _ -> []
-  | Smt.SetSng (_, a) -> app_heads a
-  | Smt.SetMem (a, b) | Smt.SetUnion (a, b) | Smt.SetInter (a, b) | Smt.SetDiff (a, b)
-  | Smt.SetSub (a, b) -> app_heads a @ app_heads b
-  | Smt.SetCard (_, a) -> app_heads a
+  | _ -> List.concat_map app_heads (Smt.children t)
 
 (* Function symbols the PREAMBLE — a raw SMT-LIB string assembled alongside
    [vc], not part of it — already declares and axiomatises: the string-length
@@ -116,28 +80,8 @@ let known_head (f : string) : bool =
    it there would send them to rewrite a guard that is doing its job. *)
 let rec nonlinear (t : Smt.term) : bool =
   match t with
-  | Smt.Quant (_, _, _, g, b) -> nonlinear g || nonlinear b
-  | Smt.Mul (_, _) -> true
-  (* Division by a NON-literal divisor is non-linear in the same way. *)
-  | Smt.Div (_, _) | Smt.Mod (_, _) -> true
-  | Smt.Const _ | Smt.IntLit _ | Smt.BoolLit _ | Smt.FloatLit _ -> false
-  | Smt.App (_, ts) | Smt.Ctor (_, _, ts) -> List.exists nonlinear ts
-  | Smt.IsCtor (_, a) | Smt.IsCtorAt (_, _, _, a) | Smt.Neg a | Smt.Not a | Smt.FpNaN a | Smt.FpInf a -> nonlinear a
-  | Smt.MulLit (_, a) -> nonlinear a
-  (* Division by a literal keeps the query linear, like [MulLit]. *)
-  | Smt.DivLit (a, _) | Smt.ModLit (a, _) -> nonlinear a
-  | Smt.Ite (c, a, b) -> nonlinear c || nonlinear a || nonlinear b
-  | Smt.Add (a, b) | Smt.Sub (a, b)
-  | Smt.And (a, b) | Smt.Or (a, b) | Smt.Implies (a, b)
-  | Smt.Eq (a, b) | Smt.Ne (a, b)
-  | Smt.Lt (a, b) | Smt.Le (a, b) | Smt.Gt (a, b) | Smt.Ge (a, b)
-  | Smt.FpEq (a, b) | Smt.FpLt (a, b) | Smt.FpLe (a, b)
-  | Smt.FpGt (a, b) | Smt.FpGe (a, b) -> nonlinear a || nonlinear b
-  | Smt.SetEmpty _ -> false
-  | Smt.SetSng (_, a) -> nonlinear a
-  | Smt.SetMem (a, b) | Smt.SetUnion (a, b) | Smt.SetInter (a, b) | Smt.SetDiff (a, b)
-  | Smt.SetSub (a, b) -> nonlinear a || nonlinear b
-  | Smt.SetCard (_, a) -> nonlinear a
+  | Smt.Mul _ | Smt.Div _ | Smt.Mod _ -> true
+  | _ -> List.exists nonlinear (Smt.children t)
 
 (* Ordered most-specific-first.
 
