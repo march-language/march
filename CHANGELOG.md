@@ -528,6 +528,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
+  that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
+  reach before reference counting, as other builds already did, instead of carrying the whole
+  standard library through it. On `examples/topology_app` the compile is about 15% faster
+  (the middle-end about 30%). The `.hcr_manifest` lists only the functions that are kept,
+  and a node and its `--compile-so` patch keep the same ones. `--disable-pass dce-early`
+  turns it off.
 - **Breaking: modules are typechecked in dependency order, and a call checked before its
   callee's module is now checked against the callee's real type.** Before, a function whose
   module happened to be checked after one of its callers was seen there as an unconstrained

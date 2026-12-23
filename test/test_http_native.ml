@@ -277,8 +277,25 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false) 
 
   (* ── Start, with bounded readiness wait and port-collision retry ─────── *)
   let port = ref 0 in
+  (* Ports the caller already handed the server in [extra_env]
+     (`MARCH_TEST_<NAME>_PORT=<n>`): the main port must not be one of them.
+     Each was picked by binding port 0 and closing, so the kernel can hand the
+     same number out again here, and the server then refuses to start ("port
+     N is given to more than one listener"), which is not a clash the retry
+     below can see (CI run 51159193661). *)
+  let reserved =
+    Array.to_list extra_env
+    |> List.filter_map (fun kv ->
+        match String.index_opt kv '=' with
+        | Some i when String.starts_with ~prefix:"MARCH_TEST_" kv
+                      && String.ends_with ~suffix:"_PORT" (String.sub kv 0 i) ->
+          int_of_string_opt (String.sub kv (i + 1) (String.length kv - i - 1))
+        | _ -> None) in
+  let rec fresh_port () =
+    let p = pick_free_port () in
+    if List.mem p reserved then fresh_port () else p in
   let start_once () =
-    port := pick_free_port ();
+    port := fresh_port ();
     let log_fd =
       Unix.openfile log_path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
     (* Select the implementation AT RUN TIME, explicitly, for BOTH variants.

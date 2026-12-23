@@ -218,20 +218,39 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
      hashes those from the pre-opt TIR although nothing calls them), so this
      keeps a superset of what that DCE keeps;
      [tm_exports] is restored because it is also an ABI fact other passes
-     read.  Off under hot reload and for JS (both have their own reachability
-     rules) and when the optimizer is off. *)
+     read.  Off for JS (it has its own reachability rules) and when the
+     optimizer is off.
+
+     Under hot reload (C3a, specs/plans/2026-12-21-compiler-speed-parallel-plan.md
+     §4.1) it runs too, with every hot-reload slot function ([Hot_reload.is_slot_fn])
+     added to the roots.  The driver reads [pre_opt] for the hot-reload
+     tables (slot hashes, the .hcr_manifest, the callers scan), and a deploy
+     compares a node with its --compile-so patch function by function, so the
+     kept set must not depend on which of the two is being built: it is
+     decided by the roots alone (entry points, exports, tests, the extra
+     roots, the remote_ref targets and the slots), which the two builds of
+     the same source share.  Rooting the slots keeps every slot, and what it
+     reaches, in [pre_opt] as before, whether or not the entry reaches it.
+     What is dropped is what neither an entry nor a slot can reach: the final
+     DCE drops it anyway, and today it only cost Borrow, Perceus, Drop,
+     Escape and the first optimiser round their time (Drop alone built
+     4,850 drop functions for it on forgepm). *)
   let tir =
-    if not (opt && hot_reload = None && (not is_js) && Pass_switch.on "dce-early")
+    if not (opt && (not is_js) && Pass_switch.on "dce-early")
     then tir
     else begin
       let wanted = Hashtbl.create 16 in
       List.iter (fun n -> Hashtbl.replace wanted n ())
         (extra_roots @ Dce.remote_ref_targets tir);
+      let is_slot = match hot_reload with
+        | Some cfg -> Hot_reload.is_slot_fn cfg
+        | None -> fun _ -> false in
       let pins = List.filter_map (fun (fn : Tir.fn_def) ->
           let n = fn.Tir.fn_name in
           if Hashtbl.mem wanted n
              || Hashtbl.mem wanted (Tir_names.strip_specialization_suffix n)
              || Alloc_contract.has_noalloc_policy fn
+             || is_slot n
           then Some n else None) tir.Tir.tm_fns in
       (* [dce_fail_open:false] for analysis: a program whose roots
          are all gone, e.g. a file whose only function is polymorphic and
