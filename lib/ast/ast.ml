@@ -18,6 +18,13 @@ type span = {
 let dummy_span =
   { file = "<none>"; start_line = 0; start_col = 0; end_line = 0; end_col = 0 }
 
+(* The synthesized flat_map reference, callback and callback parameter have
+   distinct inferred types. Keep the source location of this particular let*
+   while reserving negative end columns outside the parser's span space. *)
+let let_star_spans sp =
+  let key tag = { sp with end_col = -((3 * sp.end_col) + tag) } in
+  key 1, key 2, key 3
+
 type name = { txt : string; span : span }
 
 (** Linearity qualifiers for the linear/affine type system. *)

@@ -6183,6 +6183,10 @@ let rec infer_expr env (e : Ast.expr) : ty =
                          "The code after `let*` must also produce `%s`."
                          head_name)))
                     body_ty m_b2;
+                  let callee, callback, param = Ast.let_star_spans sp in
+                  Hashtbl.replace env.type_map callee flat_map_ty;
+                  Hashtbl.replace env.type_map callback (TArrow (a_ty, m_b1));
+                  Hashtbl.replace env.type_map param a_ty;
                   body_ty
                 | _ ->
                   Err.error ~code:Err.Code.let_star_bad_flat_map env'.errors ~span:sp
