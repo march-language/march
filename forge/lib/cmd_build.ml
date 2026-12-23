@@ -41,7 +41,8 @@ let find_march_files dir =
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk ancestors acc path
+          if Resolver_cas_package.is_appledouble name then acc
+          else if Sys.is_directory path then walk ancestors acc path
           else if Filename.check_suffix name ".march" && not (is_test_file name)
           then path :: acc
           else acc)

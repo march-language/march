@@ -121,6 +121,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
+  macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
+  the dependency's tree hash differed, the lock from one platform failed on the other, and
+  `forge deps` rewrote it each time. forge no longer extracts or hashes those entries; the hash
+  everywhere is the one macOS computed. A lock written on Linux by an older forge stops with a
+  message that says so: run `forge deps` once and commit the result. `forge publish` no longer
+  packs the entries.
+
 - **Killing a parked actor no longer leaks what its handler held (compiled).** An actor killed
   while its handler waited in `receive()` left everything that turn held in memory: its state's
   fields, its bindings, an unanswered reply channel. They are now released. Programs whose

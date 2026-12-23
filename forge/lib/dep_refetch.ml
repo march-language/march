@@ -224,6 +224,15 @@ let refetch ~format (e : LF.entry) ~dest ~cached_actual =
     match Offline_deps.verify_tree ~format e staging with
     | Offline_deps.Mismatch { expected; actual = fresh } ->
       Offline_deps.rm_rf staging;
+      (match Offline_deps.appledouble_lock_note ~entry:e ~dir:dest ~expected () with
+       | Some note ->
+         Error (Printf.sprintf
+                  "dependency `%s` (%s) does not match forge.lock:\n  \
+                   expected (forge.lock): %s\n  \
+                   fresh copy:            %s\n  \
+                   %s"
+                  name label expected fresh note)
+       | None ->
       Error (Printf.sprintf
                "dependency `%s` (%s) does not match forge.lock, and neither \
                 does a freshly fetched copy:\n  \
@@ -234,7 +243,7 @@ let refetch ~format (e : LF.entry) ~dest ~cached_actual =
                 source has changed. If the upstream change is expected, run \
                 `forge deps` to re-lock it; otherwise find out why before \
                 trusting it."
-               name label expected fresh cached_actual dest)
+               name label expected fresh cached_actual dest))
     | Offline_deps.Verified | Offline_deps.Unverifiable _ ->
       match swap_in ~staging ~dest with
       | Ok () -> Ok ()
