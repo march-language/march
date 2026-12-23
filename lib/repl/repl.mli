@@ -70,6 +70,7 @@ val save_cached_tc_env :
 
 (** Precompile stdlib to a cached .so via the JIT context. *)
 val maybe_precompile_stdlib :
+  ?content_hash:string ->
   March_jit.Repl_jit.t option ->
   stdlib_decls:March_ast.Ast.decl list ->
   type_map:(March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t ->

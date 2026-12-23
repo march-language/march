@@ -126,6 +126,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
+  binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
+  made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole
+  stdlib twice per start. A warm session that evaluates `1 + 1` takes about 1.25 s, down from
+  2.25 s, and less than the 1.5 s it took before the lemmas landed.
+
 - **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
   macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
   the dependency's tree hash differed, the lock from one platform failed on the other, and
