@@ -1592,6 +1592,26 @@
  (deps    (file test_tls_server_runner))
  (action  (run ./test_tls_server_runner)))
 
+; ── QUIC: the vendored ngtcp2 over OpenSSL ──────────────────────────────
+; A client and a server on a simulated lossy link.  The script finds an
+; OpenSSL 3.5 or later and prints SKIP on a host without one; the quic-tls job
+; in ci.yml runs it with sanitizers and QUIC_REQUIRE=1.
+(rule
+ (alias   runtest-quic-tls)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_tls.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (run bash ../scripts/quic-tls-test.sh)))
+
+(alias
+ (name runtest)
+ (deps (alias runtest-quic-tls)))
+
 ; ── Event-loop connection state: buffers and free list ──────────────────
 ; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
 ; stubs g_march_tls_ops and never takes the TLS path).

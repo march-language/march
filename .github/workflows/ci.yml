@@ -20,6 +20,7 @@
 #   conformance   (ubuntu)              @types-check, @grammar-check, @vault-scale, docs, @demo
 #   tree-sitter   (ubuntu)              tree-sitter-march/ parses what the compiler accepts
 #   h2spec        (gate ubuntu) ── ubuntu  HTTP/2 conformance, when HTTP code changed
+#   quic-tls      (same gate) ── ubuntu    vendored ngtcp2 under ASAN, when it changed
 #   refine-agreement (gate ubuntu) ── × darwin-arm64 | linux-x86_64 | linux-aarch64
 #                                       ── compare: refinement verdicts agree across platforms
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
@@ -2054,6 +2055,7 @@ jobs:
   # the gate reads the PR's file list (on a push to main, the pushed range)
   # and the h2spec job runs only if it touched the HTTP server, HTTP/2, TLS,
   # the h2spec server program or the script.  A manual run always runs it.
+  # The gate also decides for quic-tls (below), to save a runner slot.
   # The same job attacks a server with the HTTP/2 floods (test/test_h2_floods.sh).
   h2spec-gate:
     if: github.event.pull_request.draft != true
@@ -2061,6 +2063,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      quic: ${{ steps.decide.outputs.quic }}
     steps:
       # The file list from the API, not a checkout (see refine-agreement-gate).
       - id: decide
@@ -2073,11 +2076,11 @@ jobs:
             push)
               before="${{ github.event.before }}"
               if [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ]; then
-                echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+                printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0
               fi
               files=$(gh api "repos/${{ github.repository }}/compare/$before...${{ github.sha }}" --jq '.files[].filename') ;;
             *)
-              echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           changed=$(printf '%s\n' "$files" \
             | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|test/(test_)?h2_floods|scripts/h2spec\.sh)' || true)
@@ -2087,6 +2090,15 @@ jobs:
           else
             echo "no HTTP change; skipping h2spec"
             echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          changed=$(printf '%s\n' "$files" \
+            | grep -E '^(runtime/third_party/ngtcp2/|test/(test_quic_tls\.c|quic_sim\.)|scripts/quic-tls-test\.sh)' || true)
+          if [ -n "$changed" ]; then
+            echo "QUIC files changed:"; echo "$changed"
+            echo "quic=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no QUIC change; skipping quic-tls"
+            echo "quic=false" >> "$GITHUB_OUTPUT"
           fi
 
   h2spec:
@@ -2129,6 +2141,35 @@ jobs:
         with:
           job-status: ${{ job.status }}
           name: h2spec
+
+  # The vendored ngtcp2 over OpenSSL (scripts/quic-tls-test.sh): a client and a
+  # server on a simulated lossy link, ngtcp2 itself built with ASAN and UBSan,
+  # then once more with the free/realloc defines march --compile uses.  Plain C:
+  # no March toolchain.  On ubuntu-26.04 because it needs OpenSSL 3.5 (24.04 has
+  # 3.0, where runtest prints SKIP).  Only when those files changed; the
+  # h2spec-gate job decides.
+  quic-tls:
+    needs: [h2spec-gate]
+    if: needs.h2spec-gate.outputs.quic == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      QUIC_REQUIRE: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Under ASAN and UBSan
+        run: scripts/quic-tls-test.sh --sanitize -- --seeds 2000
+
+      - name: With the runtime's allocator defines
+        run: scripts/quic-tls-test.sh --runtime-flags -- --seeds 200
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: quic-tls
 
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its
