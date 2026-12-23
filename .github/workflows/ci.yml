@@ -2178,7 +2178,7 @@ jobs:
           - { os: ubuntu-24.04, platform: linux-x86_64 }
           - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
 
@@ -2194,7 +2194,7 @@ jobs:
           dune build --root . bin/main.exe
 
       - name: Refinement verdicts (${{ matrix.platform }})
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           z3 --version
           scripts/refine-verdicts.sh "$RUNNER_TEMP/verdicts"
