@@ -2518,20 +2518,46 @@ let debug_registered = ref false
    ([Refine_encode.query_instance_preamble] declares the ones [resolve_sorts]
    named).  A discharge path that skips that step would send z3 an undeclared
    symbol; [Refine.discharge] refuses such a query instead (sound: it is not
-   proved). *)
+   proved).
+
+   The answer for one symbol depends on the preamble's text alone, and a
+   run sends few distinct preambles, each with many queries, so it is kept
+   per symbol for the last preamble seen ([declared_memo]): the substring
+   search over a preamble of tens of kilobytes, once per application, was
+   most of [Refine.discharge]'s time on a warm cache. *)
+let declared_memo : (string * (string, bool) Hashtbl.t) ref = ref ("", Hashtbl.create 1)
+
 let declared_logic_symbols (preamble : string) (vc : Smt.vc) : bool =
   let ok = ref true in
+  (* Substring search without an allocation per position. *)
   let contains hay needle =
     let n = String.length needle and h = String.length hay in
-    let rec at i = i + n <= h && (String.sub hay i n = needle || at (i + 1)) in
+    let rec same i j = j >= n || (String.unsafe_get hay (i + j) = String.unsafe_get needle j && same i (j + 1)) in
+    let rec at i = i + n <= h && (same i 0 || at (i + 1)) in
     at 0
+  in
+  let memo =
+    let last, tbl = !declared_memo in
+    if last == preamble || String.equal last preamble then tbl
+    else begin
+      let tbl = Hashtbl.create 16 in
+      declared_memo := (preamble, tbl);
+      tbl
+    end
+  in
+  let declared f =
+    match Hashtbl.find_opt memo f with
+    | Some b -> b
+    | None ->
+      let b = contains preamble ("(declare-fun " ^ f ^ " ") || contains preamble ("(define-fun " ^ f ^ " ") in
+      Hashtbl.replace memo f b;
+      b
   in
   let rec walk (t : Smt.term) =
     if !ok then begin
       (match t with
        | Smt.App (f, _) when String.length f > 3 && String.sub f 0 3 = "|r:" ->
-         if not (contains preamble ("(declare-fun " ^ f ^ " ") || contains preamble ("(define-fun " ^ f ^ " "))
-         then ok := false
+         if not (declared f) then ok := false
        | _ -> ());
       List.iter walk (Smt.children t)
     end

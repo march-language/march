@@ -358,3 +358,13 @@ val nothing_to_check : is_user:(string -> bool) -> A.decl list -> string option
     [?skip_stdlib_bodies] (0 without it).  For the test that pins that the
     skip engages. *)
 val skipped_bodies : int ref
+
+(** Passes [check_module] ran and termination graphs it built
+    ([Refine_term.analyze]) since the process started.  A late metric
+    certificate makes [check_module] run its pass twice; the second pass uses
+    the first one's prepared module, termination graph and witness
+    environment again, so it builds none ([MARCH_REFINE_PASS_MEMO=0] turns
+    that off).  Tests observe both. *)
+val passes_run : int ref
+
+val term_builds : int ref
