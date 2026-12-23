@@ -129,6 +129,14 @@ git log is authoritative for exact commits.
   message that says so: run `forge deps` once and commit the result. `forge publish` no longer
   packs the entries.
 
+- **The first build on a cold cache is about three times faster.** `march --compile` compiles
+  the runtime's C sources once and caches the objects under `~/.march/cache/runtime-objs`. It
+  compiled them one after another; it now runs one clang per CPU. On a 4-core machine the first
+  build of a small program goes from 20.3 s to 7.0 s. A default dev build paid this in full since
+  it started to use a `-O2` runtime; a cold `--opt 0` build goes from 4.2 s to 1.3 s. The objects
+  are the same bytes, and builds after the first are unchanged. `MARCH_BUILD_JOBS=N` sets the
+  number of jobs (`1` is the old serial build).
+
 - **Killing a parked actor no longer leaks what its handler held (compiled).** An actor killed
   while its handler waited in `receive()` left everything that turn held in memory: its state's
   fields, its bindings, an unanswered reply channel. They are now released. Programs whose
