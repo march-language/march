@@ -1,0 +1,453 @@
+# Ordered requests and results for public adapters.
+
+Actor.ack(reply_to) => $0=@actor_reply(reply_to,()); $0
+
+Array.sort_by(v,le) => $0=@to_list(v); $1=@list_stable_sort_by($0,le); $2=@from_list($1); $2
+Array.sort_by_key(v,key) => $0=@to_list(v); $1=@list_sort_by_int_key($0,key); $2=@from_list($1); $2
+
+Authority.admits(scopes,kind,target,cwd) => $0=@kind_chain(kind); $1=@admits_in(scopes,$0,kind,target,cwd); $1
+Authority.check_unmocked(kind,target) => $0=@cap_layers(); $1=@drop_mocks($0); $2=@check_layers(kind,target,$1); $2
+
+Base64.mime_encode(data) => $0=@base64_encode(data); $1=@to_mime_lines($0); $1
+Base64.url_encode(data) => $0=@base64_encode(data); $1=@to_url_alphabet($0); $1
+
+BigInt.eq(a,b) => $0=@bigint_cmp_core(a,b); $1=@==($0,0); $1
+BigInt.gt(a,b) => $0=@bigint_cmp_core(a,b); $1=@>($0,0); $1
+BigInt.gte(a,b) => $0=@bigint_cmp_core(a,b); $1=@>=($0,0); $1
+BigInt.lt(a,b) => $0=@bigint_cmp_core(a,b); $1=@<($0,0); $1
+BigInt.lte(a,b) => $0=@bigint_cmp_core(a,b); $1=@<=($0,0); $1
+
+Bytes.decode_utf8(b) => $0=@to_string(b); Ok($0)
+
+CRDT.GCounter.new() => $0=@Map.empty(); GCounter($0)
+CRDT.ORSet.new() => $0=@Map.empty(); $1=@Map.empty(); ORSet($0,$1)
+CRDT.ORSet.size(s) => $0=@CRDT.ORSet.elements(s); $1=@List.length($0); $1
+CRDT.PNCounter.new() => $0=@Map.empty(); $1=@Map.empty(); PNCounter($0,$1)
+
+Channel.push(sock,event,payload) => $0=@socket_channel_pid(sock); $1=@ChannelSocket.push($0,event,payload); ()
+
+ChannelSocket.empty_channels() => $0=@Map.empty(); ActiveChannels($0)
+
+Char.is_ascii(c) => $0=@char_to_int(c); $1=@<($0,128); $1
+Char.is_lower(c) => $0=@char_to_int(c); $1=@>=($0,97); case $1 [true -> $2=@<=($0,122); $2 | false -> false]
+Char.is_printable(c) => $0=@char_to_int(c); $1=@>=($0,32); case $1 [true -> $2=@<=($0,126); $2 | false -> false]
+Char.is_upper(c) => $0=@char_to_int(c); $1=@>=($0,65); case $1 [true -> $2=@<=($0,90); $2 | false -> false]
+Char.to_string(c) => $0=@string_from_chars(Cons(c,Nil)); $0
+
+Check.all(g,prop) => $0=@default_config(); $1=@all_with(g,prop,$0); $1
+Check.all_with(g,prop,config) => $0=@all_reported(g,prop,config,"",Nil); $0
+
+Cli.parse(specs,argv) => $0=@parse_loop(specs,argv,Nil,Nil); $0
+
+ClusterAuth.offers_mac(nonce) => $0=@mac_suffix(); $1=@String.ends_with(nonce,$0); $1
+ClusterAuth.prove(secret,nonce) => $0=@Crypto.hmac(:sha256,secret,nonce); $0
+ClusterAuth.verify(secret,nonce,proof) => $0=@prove(secret,nonce); $1=@Crypto.secure_compare($0,proof); $1
+
+ClusterConn.accept_split(reg,listen_fd,my_id,secret) => $0=@accept_split_within(reg,listen_fd,my_id,secret,0); $0
+ClusterConn.connect_split(reg,host,port,my_id,secret) => $0=@connect_split_within(reg,host,port,my_id,secret,0); $0
+ClusterConn.peer_cert(node_id) => $0=@certs(); $1=@Vault.get($0,node_id); $1
+
+ClusterLoad.spare_cpu_milli(nl) => $0=@*(nl.cpu_count,1000); $1=@-($0,nl.cpu_load_milli); $1
+
+ClusterNode.addr_of(c,node_id) => $0=@ops(c); $1=$0.addr_of(node_id); $1
+ClusterNode.all_members(c) => $0=@ops(c); $1=$0.all_members(()); $1
+ClusterNode.certified(c) => $0=@own_cert(c); $1=@!=($0,None); $1
+ClusterNode.core_lookup(st,name) => $0=@Map.get(st.vis,name,@Map.str_cmp); $0
+ClusterNode.core_member(st,id) => $0=@Membership.get(st.driver.swim.members,id); $0
+ClusterNode.core_members(st) => $0=@Membership.members(st.driver.swim.members); $0
+ClusterNode.creation(c) => $0=@ops(c); $1=$0.creation(()); $1
+ClusterNode.demonitor_remote(c,target,r) => $0=@ops(c); $1=$0.demonitor_remote(target,r); $1
+ClusterNode.frames_rejected(c) => $0=@ops(c); $1=$0.frames_rejected(()); $1
+ClusterNode.global_pid(c,pid) => $0=@ops(c); $1=$0.creation(()); $2=@GlobalPid.make($0.node_id,pid,$1); $2
+ClusterNode.handshake(c,fd,role,timeout_ms) => $0=@ops(c); $1=$0.handshake(fd,role,timeout_ms); $1
+ClusterNode.link_count(c) => $0=@ops(c); $1=$0.link_count(()); $1
+ClusterNode.lookup(c,name) => $0=@ops(c); $1=$0.lookup(name); $1
+ClusterNode.members(c) => $0=@ops(c); $1=$0.members(()); $1
+ClusterNode.monitor_remote(c,target,on_down) => $0=@ops(c); $1=$0.monitor_remote(target,on_down); $1
+ClusterNode.name_of(c,node_id) => $0=@ops(c); $1=$0.name_of(node_id); $1
+ClusterNode.names(c) => $0=@ops(c); $1=$0.names(()); $1
+ClusterNode.next_id(c,key) => $0=@ops(c); $1=$0.next_id(key); $1
+ClusterNode.node_id(c) => $0=@ops(c); $0.node_id
+ClusterNode.off_peer_closed(c,id) => $0=@ops(c); $1=$0.off_peer_closed(id); $1
+ClusterNode.off_security_event(c,id) => $0=@ops(c); $1=$0.off_security_event(id); $1
+ClusterNode.off_session_failed(c,key) => $0=@ops(c); $1=$0.off_session_failed(key); $1
+ClusterNode.on_delivery_failed(c,f) => $0=@ops(c); $1=$0.on_delivery_failed(f); $1
+ClusterNode.on_peer_closed(c,f) => $0=@ops(c); $1=$0.on_peer_closed(f); $1
+ClusterNode.on_security_event(c,f) => $0=@ops(c); $1=$0.on_security_event(f); $1
+ClusterNode.on_session_failed(c,key,f) => $0=@ops(c); $1=$0.on_session_failed(key,f); $1
+ClusterNode.own_cert(c) => $0=@ops(c); $1=$0.own_cert(()); $1
+ClusterNode.peer_cert(c,node_id) => $0=@ops(c); $1=$0.peer_cert(node_id); $1
+ClusterNode.queue_for(c,node_id) => $0=@ops(c); $1=$0.queue_for(node_id); $1
+ClusterNode.raw_refused(c) => $0=@ops(c); $1=$0.raw_refused(()); $1
+ClusterNode.register(c,name,pid) => $0=@ops(c); $1=@pid_to_int(pid); $2=$0.register(name,$1); $2
+ClusterNode.registrant(c,name) => $0=@ops(c); $1=$0.registrant(name); $1
+ClusterNode.registry_synced(c) => $0=@ops(c); $1=$0.registry_synced(()); $1
+ClusterNode.rejoined_at(c) => $0=@ops(c); $1=$0.rejoined_at(()); $1
+ClusterNode.replace_cert(c,cert_text,key_hex) => $0=@ops(c); $1=$0.replace_cert(cert_text,key_hex); $1
+ClusterNode.revocations(c) => $0=@ops(c); $1=$0.revocations(()); $1
+ClusterNode.revoke(c,token) => $0=@ops(c); $1=$0.revoke(token); $1
+ClusterNode.route(c,pid,deliver) => $0=@ops(c); $1=$0.route(pid,deliver); $1
+ClusterNode.route_session(c,pid,deliver) => $0=@ops(c); $1=$0.route_session(pid,deliver); $1
+ClusterNode.route_type(c,type_tag,deliver) => $0=@ops(c); $1=$0.route_type(type_tag,deliver); $1
+ClusterNode.send_msg(c,to,type_tag,payload,policy) => $0=@ops(c); $1=$0.send_msg(to,type_tag,payload,policy); $1
+ClusterNode.session_queue_for(c,node_id) => $0=@ops(c); $1=$0.session_queue_for(node_id); $1
+ClusterNode.session_seq_key(seq) => $0=@-(0,seq); $1=@session_seq_span(); $2=@/($0,$1); $2
+ClusterNode.stale_bindings(c) => $0=@ops(c); $1=$0.stale_bindings(()); $1
+ClusterNode.stop(c) => $0=@ops(c); $1=$0.stop(()); $1
+ClusterNode.subscribe(c,on_event) => $0=@ops(c); $1=$0.subscribe(on_event); $1
+ClusterNode.unregister(c,name) => $0=@ops(c); $1=$0.unregister(name); $1
+ClusterNode.unroute(c,key) => $0=@ops(c); $1=$0.unroute(key); $1
+ClusterNode.unsubscribe(c,id) => $0=@ops(c); $1=$0.unsubscribe(id); $1
+ClusterNode.unwatch(c,id) => $0=@ops(c); $1=$0.unwatch(id); $1
+ClusterNode.watch(c,name,on_event) => $0=@ops(c); $1=$0.watch(name,on_event); $1
+ClusterNode.with_session(c,sops,body) => $0=@ops(c); $1=$0.attach_session(sops); $2=body($1); $2
+
+Compress.Brotli.decode(data) => $0=@stdlib_brotli_decode(data); $1=@lift_decode_error($0); $1
+Compress.Brotli.encode(data) => $0=@stdlib_brotli_encode(data,0,6); $1=@lift_encode_error($0); $1
+Compress.Deflate.decode(data) => $0=@stdlib_deflate_decode(data); $1=@lift_decode_error($0); $1
+Compress.Deflate.encode(data) => $0=@stdlib_deflate_encode(data); $1=@lift_encode_error($0); $1
+Compress.Gzip.decode(data) => $0=@stdlib_gzip_decode(data); $1=@lift_decode_error($0); $1
+Compress.Gzip.encode(data) => $0=@negate(1); $1=@stdlib_gzip_encode(data,$0); $2=@lift_encode_error($1); $2
+Compress.Zstd.decode(data) => $0=@stdlib_zstd_decode(data); $1=@lift_decode_error($0); $1
+Compress.Zstd.encode(data) => $0=@stdlib_zstd_encode(data,3); $1=@lift_encode_error($0); $1
+
+Config.endpoint_host(default_host) => $0=@endpoint_host_key(); $1=@get_with_default($0,default_host); $1
+Config.endpoint_host_key() => $0=@string(); $1=@key(:bastion,:host,$0); $1
+Config.endpoint_port(default_port) => $0=@endpoint_port_key(); $1=@get_with_default($0,default_port); $1
+Config.endpoint_port_key() => $0=@int(); $1=@key(:bastion,:port,$0); $1
+Config.fetch(k) => $0=@global_table(); $1=@table_fetch($0,k); $1
+Config.get(k) => $0=@global_table(); $1=@table_fetch($0,k); $2=@result_to_option($1); $2
+Config.key(ns,name,c) => $0=@to_string(ns); $1=@to_string(name); $2=@string_concat3($0,"/",$1); Key($2,c)
+Config.put(k,value) => $0=@global_table(); $1=@table_put($0,k,value); $1
+Config.secret_key_base() => $0=@secret_key_base_key(); $1=@get_with_default($0,""); $1
+Config.secret_key_base_key() => $0=@string(); $1=@key(:bastion,:secret_key_base,$0); $1
+Config.store_get(store,k) => $0=@table_fetch(store,k); $1=@result_to_option($0); $1
+
+ConsistentHash.new(replicas) => $0=@Map.empty(); HashRing(Nil,$0,replicas)
+
+Control.agent_apply(ops,o) => $0=@agent_apply_ticked(ops,o,200); $0
+Control.digest(r) => $0=@signed_text(r); $1=@Bytes.from_string($0); $2=@sha256($1); $2
+Control.order_artifacts(o) => $0=@words(o.artifacts); $0
+
+Crypto.base64_url_decode(s) => $0=@from_url_safe_b64(s); $1=@base64_decode($0); $1
+Crypto.base64_url_encode(data) => $0=@base64_encode(data); $1=@to_url_safe_b64($0); $1
+
+Csv.each_csv_row(path,callback) => $0=@each_row(path,",",:rfc4180,callback); $0
+Csv.read_csv(path) => $0=@read_all(path,",",:rfc4180); $0
+
+DataFrame.to_csv_string(df) => $0=@default_csv_opts(); $1=@to_csv_string_opts(df,$0); $1
+
+DateTime.add_days(dt,n) => $0=@to_timestamp(dt); $1=@*(n,86400); $2=@+($0,$1); $3=@from_timestamp($2); $3
+DateTime.add_hours(dt,n) => $0=@to_timestamp(dt); $1=@*(n,3600); $2=@+($0,$1); $3=@from_timestamp($2); $3
+DateTime.add_ms(dt,n) => $0=@int_div(n,1000); $1=@add_seconds(dt,$0); $1
+DateTime.add_seconds(dt,n) => $0=@to_timestamp(dt); $1=@+($0,n); $2=@from_timestamp($1); $2
+DateTime.diff_seconds(a,b) => $0=@to_timestamp(a); $1=@to_timestamp(b); $2=@-($0,$1); $2
+DateTime.format(dt,fmt) => $0=@format_with(dt,fmt,None); $0
+DateTime.local_from_utc(utc_dt,tz) => $0=@to_timestamp(utc_dt); $1=@local_from_timestamp($0,tz); $1
+DateTime.local_to_timestamp(ldt) => $0=@local_to_utc(ldt); $1=@to_timestamp($0); $1
+DateTime.local_with_zone(ldt,new_tz) => $0=@local_to_timestamp(ldt); $1=@local_from_timestamp($0,new_tz); $1
+
+Decimal.div_round(a,b,precision) => $0=@+(precision,1); $1=@div(a,b,$0); $2=@round($1,precision); $2
+Decimal.eq(a,b) => $0=@cmp(a,b); $1=@==($0,0); $1
+Decimal.gt(a,b) => $0=@cmp(a,b); $1=@>($0,0); $1
+Decimal.lt(a,b) => $0=@cmp(a,b); $1=@<($0,0); $1
+
+Deque.all(d,f) => $0=@to_list(d); $1=@List.all($0,f); $1
+Deque.any(d,f) => $0=@to_list(d); $1=@List.any($0,f); $1
+Deque.fold_left(d,acc,f) => $0=@to_list(d); $1=@List.fold_left($0,acc,f); $1
+Deque.fold_right(d,acc,f) => $0=@to_list(d); $1=@List.fold_right($0,acc,f); $1
+
+DistLink.empty_table() => $0=@Map.empty(); MonitorTable($0)
+
+DistSupervisor.child_count(s) => $0=@List.length(s.children); $0
+DistSupervisor.find_child_by_ref(children,ref) => $0=@find_child_by_ref_go(children,ref,0); $0
+DistSupervisor.update_child(children,idx,new_child) => $0=@update_child_go(children,idx,new_child,0); $0
+
+Flow.from_list(xs) => $0=@Seq.from_list(xs); Stage($0)
+Flow.unfold(seed,next) => $0=@Seq.unfold(seed,next); Stage($0)
+
+Gen.byte() => $0=@int(0,255); $0
+Gen.lowercase_string() => $0=@lowercase_char(); $1=@list($0); $2=@map($1,@chars_to_string); $2
+Gen.string() => $0=@ascii_char(); $1=@list($0); $2=@map($1,@chars_to_string); $2
+Gen.string_of(char_gen) => $0=@list(char_gen); $1=@map($0,@chars_to_string); $1
+Gen.tree_singleton(v) => $0=@no_children(); GenTree(v,$0)
+
+GlobalPid.encode(p) => $0=@to_value(p); $1=@Msgpack.encode($0); $1
+
+GlobalRegistry.empty() => $0=@Map.empty(); Names($0)
+GlobalRegistry.register(reg,name,node_id,pid,clock) => $0=@register_at(reg,name,node_id,0,pid,clock); $0
+GlobalRegistry.size(reg) => $0=@names(reg); $1=@List.length($0); $1
+
+Hamt.fold(node,acc,f) => $0=@hamt_fold(acc,node,f); $0
+
+Handshake.make_hello(identity,nonce) => $0=@role_control(); {addr="",cert=None,identity=identity,nonce=nonce,role=$0}
+
+Html.join(items,sep) => $0=@IOList.empty(); $1=@join_acc(items,sep,$0,true); $1
+Html.list(items,render_fn) => $0=@IOList.empty(); $1=@list_acc(items,render_fn,$0); $1
+
+HttpClient.delete(client,url) => $0=@delete_scoped(client,url,""); $0
+HttpClient.get(client,url) => $0=@get_scoped(client,url,""); $0
+HttpClient.handle_redirects(req,resp,max,count) => $0=@handle_redirects_scoped(req,resp,max,count,""); $0
+HttpClient.hc_scope_permits(spec,host,port) => $0=@Http.scope_permits_request(spec,host,port,"",""); $0
+HttpClient.hc_scope_permits_method(spec,host,port,meth) => $0=@Http.scope_permits_request(spec,host,port,meth,""); $0
+HttpClient.post(client,url,bdy) => $0=@post_scoped(client,url,bdy,""); $0
+HttpClient.put_request(client,url,bdy) => $0=@put_request_scoped(client,url,bdy,""); $0
+HttpClient.reconnect_and_retry(req,retries_left) => $0=@reconnect_backoff(req,retries_left,0); $0
+HttpClient.run(client,req) => $0=@run_scoped(client,req,""); $0
+HttpClient.stream_get(client,url,on_chunk) => $0=@stream_get_scoped(client,url,on_chunk,""); $0
+HttpClient.transport_keepalive(s,req,retries_left) => $0=@keepalive_backoff(s,req,retries_left,0); $0
+HttpClient.transport_with_retry(req,retries_left) => $0=@transport_with_backoff(req,retries_left,0); $0
+HttpClient.with_connection(client,url,callback) => $0=@with_connection_scoped(client,url,callback,""); $0
+
+HttpServer.fd(conn) => $0=@socket(conn); $1=@Socket.raw_fd($0); $1
+HttpServer.http2(server) => $0=@protocols(server,Cons(Http2,Cons(Http1,Nil))); $0
+HttpServer.redirect(conn,url) => $0=@put_resp_header(conn,"location",url); $1=@send_resp($0,302,""); $1
+
+HttpTransport.simple_get(url) => $0=@simple_get_scoped(url,""); $0
+
+IOList.prepend(s,iol) => $0=@from_string(s); $1=@append($0,iol); $1
+IOList.push(iol,s) => $0=@from_string(s); $1=@append(iol,$0); $1
+
+Json.encode_int(n) => $0=@int_to_float(n); Number($0)
+Json.parse(s) => $0=@default_max_depth(); $1=@parse_with_max_depth(s,$0); $1
+
+JsonStream.start() => $0=@default_limits(); $1=@cfg_of($0,false); StOk($1,MTop,Nil,0,PNone,0)
+JsonStream.start_ndjson() => $0=@default_limits(); $1=@cfg_of($0,true); StOk($1,MTop,Nil,0,PNone,0)
+JsonStream.start_ndjson_with(l) => $0=@cfg_of(l,true); StOk($0,MTop,Nil,0,PNone,0)
+JsonStream.start_with(l) => $0=@cfg_of(l,false); StOk($0,MTop,Nil,0,PNone,0)
+
+LinearMap.empty(cmp) => $0=@Map.empty(); LinearMapRep(0,cmp,$0)
+LinearMap.empty_int() => $0=@empty(@Map.int_cmp); $0
+LinearMap.empty_string() => $0=@empty(@Map.str_cmp); $0
+
+List.flat_map(xs,f) => $0=@flat_map_go(Nil,xs,f); $0
+List.partition(xs,pred) => $0=@partition_go(xs,pred,Nil,Nil); $0
+List.strict_before(x,y,cmp) => $0=cmp(x,y); case $0 [true -> $1=cmp(y,x); $2=@not($1); $2 | false -> false]
+
+Logger.current_span_id() => $0=@current_fields(); $1=@find_field_value($0,"span_id"); $2=@log_value_as_string($1); $2
+Logger.debug(msg) => $0=@do_log(Debug,msg,Nil); $0
+Logger.error(msg) => $0=@do_log(Error,msg,Nil); $0
+Logger.format_entry(level,msg) => $0=@level_to_string(level); $1=@string_concat_n("[",$0,"] ",msg); $1
+Logger.get_level() => $0=@logger_get_level(); $1=@int_to_level($0); $1
+Logger.info(msg) => $0=@do_log(Info,msg,Nil); $0
+Logger.level_for(module) => $0=@logger_module_level(module); $1=@int_to_level($0); $1
+Logger.log(level,msg) => $0=@do_log(level,msg,Nil); $0
+Logger.set_level(level) => $0=@level_to_int(level); $1=@logger_set_level($0); $1
+Logger.set_module_level(module,l) => $0=@level_to_int(l); $1=@logger_set_module_level(module,$0); $1
+Logger.warn(msg) => $0=@do_log(Warn,msg,Nil); $0
+
+Map.from_list_int(pairs) => $0=@from_list(pairs,@int_cmp); $0
+Map.from_list_string(pairs) => $0=@from_list(pairs,@str_cmp); $0
+
+Math.lerp(a,b,t) => $0=@-.(b,a); $1=@*.(t,$0); $2=@+.(a,$1); $2
+
+Membership.empty() => $0=@Map.empty(); Members($0)
+Membership.with_status(m,status,incarnation) => $0=@member(m.node_id,m.name,m.addr,m.creation,status,incarnation); $0
+
+Merkle.branch(l,r) => $0=@root_hash(l); $1=@root_hash(r); $2=@++($0,$1); $3=@Crypto.sha256($2); MBranch($3,l,r)
+Merkle.diff(t1,t2) => $0=@diff_work(Cons((t1,t2),Nil),Nil); $0
+Merkle.leaf(x,to_bytes) => $0=to_bytes(x); $1=@Crypto.sha256($0); MLeaf($1,x)
+
+Msgpack.array_header_bytes(len) => $0=@encode_array_header(len); $1=@bytes_of_list($0); $2=@Bytes.from_string($1); $2
+Msgpack.bin_header_bytes(len) => $0=@encode_bin_header(len); $1=@bytes_of_list($0); $2=@Bytes.from_string($1); $2
+Msgpack.decode_all(bs) => $0=@decode_all_loop(bs,Nil); $0
+Msgpack.int_bytes(n) => $0=@encode_int(n); $1=@bytes_of_list($0); $2=@Bytes.from_string($1); $2
+Msgpack.read_array_header(b,pos) => $0=@Bytes.to_string(b); $1=@negate(1); $2=@read_len($0,pos,144,159,$1,220,221); $2
+
+NetFrame.encode(payload) => $0=@List.length(payload); $1=@len4($0); $2=@List.append($1,payload); $2
+NetFrame.mac_tag(key,seq,payload) => $0=@Bytes.concat(seq,payload); $1=@hmac_sha256_bytes(key,$0); $1
+
+NetKernel.bytes_to_str(b) => $0=@Bytes.from_list(b); $1=@Bytes.to_string($0); $1
+NetKernel.frames_rejected() => $0=@mac_counts(); $1=@Vault.get_or($0,"bad_total",0); $1
+NetKernel.fresh_nonce() => $0=@Crypto.random_hex(16); $1=@Authority.must($0); $1
+NetKernel.note_raw_refused(_fd) => $0=@mac_counts(); $1=@Vault.incr($0,"raw_refused_total",1); ()
+NetKernel.off_frame_rejected(id) => $0=@mac_hooks(); $1=@int_to_string(id); $2=@Vault.drop($0,$1); $2
+NetKernel.raw_allowed(fd) => $0=@raw_table(); $1=@fk(fd); $2=@Vault.get_or($0,$1,1); $3=@==($2,1); $3
+NetKernel.raw_refused() => $0=@mac_counts(); $1=@Vault.get_or($0,"raw_refused_total",0); $1
+NetKernel.sealed(fd) => $0=@mac_table(); $1=@fk(fd); $2=@Vault.get($0,$1); $3=@Option.is_some($2); $3
+NetKernel.str_to_bytes(s) => $0=@Bytes.from_string(s); $1=@Bytes.to_list($0); $1
+NetKernel.to_wire(payload) => $0=@NetFrame.encode(payload); $1=@bytes_to_str($0); $1
+
+Node.payload(d) => $0=@Bytes.from_list(d.payload); $1=@Bytes.to_string($0); $2=@Json.parse($1); $2
+Node.schema_is(d,schema) => $0=@==(d.schema,schema); $0
+Node.tag_is(d,tag) => $0=@==(d.type_tag,tag); $0
+
+NodeCert.expired(c,now) => $0=@>(now,c.not_after); $0
+NodeCert.has_flag(c,flag) => $0=@List.member(c.flags,flag); $0
+NodeCert.has_role(c,role) => $0=@List.member(c.roles,role); $0
+NodeCert.ordered_serial(issued_ms,rest) => $0=@int_to_string(issued_ms); $1=@string_concat3($0,"-",rest); $1
+NodeCert.public_key(sk) => $0=@Bytes.slice(sk,32,32); $0
+NodeCert.revocation_to_text(s) => $0=@revocation_to_bytes(s); $1=@Bytes.from_list($0); $2=@Bytes.encode_base64($1); $2
+NodeCert.to_text(s) => $0=@to_bytes(s); $1=@Bytes.from_list($0); $2=@Bytes.encode_base64($1); $2
+
+NodeIdentity.make(name,pubkey,incarnation) => $0=@derive_id(pubkey); {incarnation=incarnation,name=name,node_id=$0}
+NodeIdentity.name_id(name) => $0=@++("pk-",name); $1=@derive_id($0); $1
+
+NodeQueue.cast(q,seq,to,type_tag,payload,policy) => $0=@cast_schema(q,seq,to,type_tag,"",payload,policy); $0
+NodeQueue.local_sinks() => $0=@sinks(); $1=@Vault.keys($0); $2=@List.length($1); $2
+
+NodeRpc.empty() => $0=@Map.empty(); Targets($0)
+NodeRpc.matches(req,reply) => $0=@==(req.correlation,reply.correlation); $0
+NodeRpc.timed_out(now,deadline) => $0=@>=(now,deadline); $0
+
+NodeSend.cast(fd,seq,to,type_tag,payload) => $0=@cast_schema(fd,seq,to,type_tag,"",payload); $0
+NodeSend.encode_msg(seq,to,type_tag,payload) => $0=@encode_msg_schema(seq,to,type_tag,"",payload); $0
+NodeSend.serve_one(fd,my_creation,dispatch) => $0=@serve_one_reply(fd,fd,my_creation,dispatch); $0
+
+OrderedMap.delete(m,k) => $0=@tree_delete(m.tree,m.cmp,k); {cmp=m.cmp,tree=$0}
+OrderedMap.filter(m,f) => $0=@tree_filter(m.tree,m.cmp,f); {cmp=m.cmp,tree=$0}
+OrderedMap.fold(m,acc,f) => $0=@tree_fold(m.tree,acc,f); $0
+OrderedMap.get(m,k) => $0=@tree_get(m.tree,m.cmp,k); $0
+OrderedMap.map(m,f) => $0=@tree_map(m.tree,f); {cmp=m.cmp,tree=$0}
+OrderedMap.put(m,k,v) => $0=@tree_insert(m.tree,m.cmp,k,v); {cmp=m.cmp,tree=$0}
+OrderedMap.size(m) => $0=@tree_size(m.tree); $0
+OrderedMap.to_list(m) => $0=@tree_to_list(m.tree,Nil); $0
+
+Parallel.pmap(input,f) => $0=@System.cpu_count(); $1=@pmap_n(input,f,$0); $1
+Parallel.preduce(input,zero,f,merge) => $0=@System.cpu_count(); $1=@preduce_n(input,zero,f,merge,$0); $1
+
+Parser.line_col(input,pos) => $0=@line_col_go(input,pos,0,1,1); $0
+Parser.run_all(p,input) => $0=@eof(); $1=@skip_then(p,$0); $2=@run($1,input); $2
+Parser.sep_by(p,sep) => $0=@sep_by1(p,sep); $1=@pure(Nil); $2=@alt($0,$1); $2
+Parser.then_commit(p,q) => $0=@commit(q); $1=@and_then(p,$0); $1
+
+Path.is_absolute(path) => $0=@String.starts_with(path,"/"); $0
+
+PeerReader.untagged() => $0=@negate(1); $0
+
+PeerRegistry.empty() => $0=@Map.empty(); Registry($0)
+PeerRegistry.has_data(p) => $0=@raw_data_fd(p); $1=@no_fd(); $2=@!=($0,$1); $2
+PeerRegistry.no_fd() => $0=@negate(1); $0
+
+Plot.quick_bar(labels,values) => $0=@new(); $1=@bar_series(labels,values); $2=@add_series($0,$1); $3=@to_svg($2); $3
+Plot.quick_line(xs,ys) => $0=@new(); $1=@line_series(xs,ys); $2=@add_series($0,$1); $3=@to_svg($2); $3
+Plot.quick_scatter(xs,ys) => $0=@new(); $1=@scatter_series(xs,ys); $2=@add_series($0,$1); $3=@to_svg($2); $3
+Plot.save(p,path) => $0=@to_svg(p); $1=@File.write(path,$0); $1
+
+Presence.count_presences(pst,topic) => $0=@list_state(pst,topic); $1=@Map.size($0); $1
+Presence.entry_count(e) => $0=@entry_metas(e); $1=@list_len_pr($0); $1
+Presence.new_state() => $0=@Map.empty(); PresenceState($0)
+
+PubSub.new_state() => $0=@Map.empty(); PubSubState($0)
+PubSub.subscriber_count(ps,topic) => $0=@get_subscribers(ps,topic); $1=@list_length($0); $1
+PubSub.topic_shard(topic,num_shards) => $0=@hash(topic); $1=@int_and($0,2147483647); $2=@%($1,num_shards); $2
+
+RRB.empty() => $0=@Array.empty(); Vec($0)
+RRB.fold_left(v,zero,f) => $0=@length(v); $1=@slice(v,0,$0); $2=@fold($1,zero,f); $2
+RRB.from_list(xs) => $0=@Array.from_list(xs); Vec($0)
+RRB.singleton(x) => $0=@Array.empty(); $1=@Array.push($0,x); Vec($1)
+
+Range.all(r,f) => $0=@to_list(r); $1=@List.all($0,f); $1
+Range.any(r,f) => $0=@to_list(r); $1=@List.any($0,f); $1
+Range.filter(r,f) => $0=@to_list(r); $1=@filter_list($0,f); $1
+Range.map(r,f) => $0=@to_list(r); $1=@List.map($0,f); $1
+
+Recon.print_top(c,attr,n) => $0=@top(c,attr,n); $1=@format_top($0); $2=@println($1); ()
+
+Regex.matches(pattern,string) => $0=@default_opts(); $1=@matches_opts(pattern,string,$0); $1
+Regex.matches_linear(pattern,s) => $0=@matches_linear_ml(pattern,s,false); $0
+
+Scheduler.dropped_messages() => $0=@sched_stat(4); $0
+Scheduler.live_procs() => $0=@sched_stat(0); $0
+Scheduler.runq_depth() => $0=@sched_stat(2); $0
+Scheduler.total_spawned() => $0=@sched_stat(1); $0
+
+Session.crash_payload(cause) => $0=@crash_marker(); $1=@++($0,cause); $2=@Bytes.from_string($1); $2
+Session.hold_epoch(c) => $0=@epoch_hold(); $0
+Session.release_epoch(c) => $0=@epoch_release(); $0
+
+SessionAP.permission(proto,role,mode) => $0=@role_label(proto,role); $1=@string_concat3($0,":",mode); $1
+SessionAP.role_label(proto,role) => $0=@string_concat3(proto,".",role); $0
+
+SessionNode.finish(p) => $0=@finish_links(p); $1=@close_party(p); $1
+SessionNode.initiated(node) => $0=@initiated_table(node); $1=@Vault.get_or($0,"n",0); $1
+SessionNode.refuse_initiations(node) => $0=@initiated_table(node); $1=@Vault.set($0,"refuse",1); $1
+SessionNode.refusing_initiations(node) => $0=@initiated_table(node); $1=@Vault.get($0,"refuse"); $2=@!=($1,None); $2
+
+Set.from_list(xs,cmp) => $0=@empty(); $1=@insert_list($0,xs,cmp); $1
+Set.singleton(x) => $0=@key_hash(x); HamtSet(1,SLeaf($0,x))
+
+ShellRender.array(v,limit,f) => $0=@Array.to_list(v); $1=@items($0,limit,f); $2=@string_concat3("Array[",$1,"]"); $2
+ShellRender.ctor(name,args) => $0=@string_join(args,", "); $1=@string_concat_n(name,"(",$0,")"); $1
+ShellRender.deque(d,limit,f) => $0=@Deque.to_list(d); $1=@items($0,limit,f); $2=@string_concat3("Deque[",$1,"]"); $2
+ShellRender.list(xs,limit,f) => $0=@items(xs,limit,f); $1=@string_concat3("[",$0,"]"); $1
+ShellRender.native_array(xs,limit,f) => $0=@items(xs,limit,f); $1=@string_concat3("NativeArray[",$0,"]"); $1
+ShellRender.queue(q,limit,f) => $0=@Queue.to_list(q); $1=@items($0,limit,f); $2=@string_concat3("Queue[",$1,"]"); $2
+ShellRender.quote(s) => $0=@string_byte_length(s); $1=@escape_go(s,0,$0,0,Nil); $2=@string_concat3("\"",$1,"\""); $2
+ShellRender.record(name,fields) => $0=@string_join(fields,", "); $1=@string_concat_n(name," { ",$0," }"); $1
+ShellRender.rrb_vec(v,limit,f) => $0=@RRB.to_list(v); $1=@items($0,limit,f); $2=@string_concat3("RRB.Vec[",$1,"]"); $2
+ShellRender.set(s,limit,f) => $0=@Set.to_list(s); $1=@items($0,limit,f); $2=@string_concat3("Set{",$1,"}"); $2
+ShellRender.tuple(parts) => $0=@string_join(parts,", "); $1=@string_concat3("(",$0,")"); $1
+
+Signal.unwatch(s) => $0=@code_of(s); $1=@signal_unwatch($0); $1
+
+Socket.adopt(fd) => $0=@kind_tcp(); $1=@handle_new($0,fd,0); $1
+Socket.borrow(fd) => $0=@kind_tcp_borrowed(); $1=@handle_new($0,fd,1); $1
+
+Sort.heapsort_by(xs,cmp) => $0=@heap_build(xs,cmp); $1=@heap_drain($0,cmp,Nil); $1
+Sort.introsort_by(xs,cmp) => $0=@list_len(xs); $1=@log2_floor($0); $2=@*(2,$1); $3=@introsort_go(xs,$0,$2,cmp); $3
+
+SortedSet.add(s,v) => $0=@tree_insert(s.tree,s.cmp,v); {cmp=s.cmp,tree=$0}
+SortedSet.fold(s,acc,f) => $0=@tree_fold(s.tree,acc,f); $0
+SortedSet.max(s) => $0=@tree_max(s.tree); $0
+SortedSet.member(s,v) => $0=@tree_member(s.tree,s.cmp,v); $0
+SortedSet.min(s) => $0=@tree_min(s.tree); $0
+SortedSet.remove(s,v) => $0=@tree_delete(s.tree,s.cmp,v); {cmp=s.cmp,tree=$0}
+SortedSet.size(s) => $0=@tree_size(s.tree); $0
+SortedSet.to_list(s) => $0=@tree_to_list(s.tree,Nil); $0
+
+Stats.iqr_default(xs) => $0=@iqr(xs,Linear); $0
+Stats.median(xs) => $0=@percentile(xs,50.0); $0
+Stats.quantile_default(xs,q) => $0=@quantile(xs,q,Linear); $0
+Stats.std_dev(xs) => $0=@variance(xs); $1=@math_sqrt($0); $1
+Stats.std_dev_pop(xs) => $0=@variance_pop(xs); $1=@math_sqrt($0); $1
+
+String.to_codepoints(s) => $0=@Bytes.from_string(s); $1=@Bytes.length($0); $2=@decode_go($0,$1,0,Nil); $2
+
+SwimDriver.bump_anti_entropy(s,now) => $0=@anti_entropy_period_ms(); $1=@+(now,$0); {s with anti_entropy_next=$1}
+
+Topology.marker(role_name,node_id) => $0=@string_concat_n("topo:",role_name,"/",node_id); $0
+Topology.node_labels() => $0=@Env.get("MARCH_NODE_LABELS",""); $1=@Authority.must($0); $2=@labels_of($1); $2
+Topology.offering(node,role_name) => $0=@offered(node); $1=@List.member($0,role_name); $1
+Topology.reconcile_now(node) => $0=@state_of(node); $1=@reconcile(node,$0); $1
+Topology.reoffer(node) => $0=@state_of(node); $1=@reoffer_with(node,$0); $1
+Topology.score(role_name,node_id) => $0=@string_concat3(role_name,"\n",node_id); $1=@Crypto.sha256($0); $1
+
+Trace.start(c,names,limit) => $0=@calls(names); $1=@start_with(c,$0,limit); $1
+
+Tuple.apply(t,f) => $0=f(t); $0
+
+UUID.v7_at(unix_ms) => $0=@uuid_v7_at(unix_ms); UUID($0)
+
+Udp.open(host,port) => $0=@defaults(); $1=@open_with(host,port,$0); $1
+
+Uri.decode(s) => $0=@string_length(s); $1=@decode_scan(s,$0,0,0,Nil,false); $1
+
+Vault.close(table) => $0=@vault_close(table); ()
+Vault.drop(table,key) => $0=@vault_drop(table,key); $1=@reap(table,key); $1
+Vault.fresh_table(name) => $0=@create_table(name,"",2,true); $0
+Vault.incr(table,key,delta) => $0=@vault_incr(table,key,delta); $1=@reap(table,key); $0
+Vault.new(name) => $0=@typed_open(name,""); $0
+Vault.ns_get(ns,key) => $0=@typed_ns_get(ns,key,""); $0
+Vault.ns_set(ns,key,value) => $0=@typed_ns_set(ns,key,value,""); $0
+Vault.open(name) => $0=@typed_open(name,""); $0
+Vault.push_capped(table,key,value,max) => $0=@vault_push_capped(table,key,value,max); $1=@reap(table,key); $1
+Vault.put_new(table,key,value) => $0=@vault_put_new(table,key,value,0); $1=@reap(table,key); $0
+Vault.put_new_ttl(table,key,value,ttl_secs) => $0=@vault_put_new(table,key,value,ttl_secs); $1=@reap(table,key); $0
+Vault.reserved_new(name) => $0=@reserved_typed_open(name,""); $0
+Vault.reserved_open(name) => $0=@reserved_typed_open(name,""); $0
+Vault.reserved_typed_open(name,stamp) => $0=@create_table(name,stamp,1,true); $0
+Vault.reserved_typed_whereis(name,stamp) => $0=@acquire(name,stamp,0,true); $0
+Vault.reserved_whereis(name) => $0=@reserved_typed_whereis(name,""); $0
+Vault.set(table,key,value) => $0=@vault_set(table,key,value); $1=@reap(table,key); $1
+Vault.set_ttl(table,key,value,ttl_secs) => $0=@vault_set_ttl(table,key,value,ttl_secs); $1=@reap(table,key); $1
+Vault.typed_open(name,stamp) => $0=@create_table(name,stamp,1,false); $0
+Vault.typed_whereis(name,stamp) => $0=@acquire(name,stamp,0,false); $0
+Vault.update(table,key,f) => $0=@vault_update(table,key,f); $1=@reap(table,key); $1
+Vault.whereis(name) => $0=@typed_whereis(name,""); $0
+
+VectorClock.new() => $0=@Map.empty(); VectorClock($0)
+
+WebSocket.close(socket,code,reason) => $0=@send_frame(socket,Close(code,reason)); $0
+
+Xml.find(node,path) => $0=@string_split(path,"/"); $1=@find_path(node,$0); $1

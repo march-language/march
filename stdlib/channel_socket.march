@@ -93,7 +93,7 @@ mod ChannelSocket do
       let cfg = ChannelSocket.make_config("/socket", [Channel.channel_route("room:*", "RoomChannel", room)], connect_fn)
       ChannelSocket.config_shards(cfg)   -- []
   """
-  fn make_config(path, routes, connect_fn) do
+  fn make_config(path : String, routes : List(ChannelRoute), connect_fn : a) : SocketConfig(a) do
     SocketConfig(path, routes, connect_fn, Nil)
   end
 
@@ -103,7 +103,7 @@ mod ChannelSocket do
 
       let cfg = ChannelSocket.make_config_with_shards("/socket", routes, connect_fn, [shard1, shard2])
   """
-  fn make_config_with_shards(path, routes, connect_fn, shards) do
+  fn make_config_with_shards(path : String, routes : List(ChannelRoute), connect_fn : a, shards : List(Int)) : SocketConfig(a) do
     SocketConfig(path, routes, connect_fn, shards)
   end
 
@@ -112,17 +112,17 @@ mod ChannelSocket do
 
       ChannelSocket.config_path(ChannelSocket.make_config("/socket", [], connect_fn))   -- "/socket"
   """
-  fn config_path(cfg) do
+  fn config_path(cfg : SocketConfig(a)) : String do
     match cfg do | SocketConfig(p, _, _, _) -> p end
   end
 
   doc "The ChannelRoute list of a SocketConfig, in the order given."
-  fn config_routes(cfg) do
+  fn config_routes(cfg : SocketConfig(a)) : List(ChannelRoute) do
     match cfg do | SocketConfig(_, r, _, _) -> r end
   end
 
   doc "The PubSub shard pids of a SocketConfig (`[]` from `make_config`)."
-  fn config_shards(cfg) do
+  fn config_shards(cfg : SocketConfig(a)) : List(Int) do
     match cfg do | SocketConfig(_, _, _, s) -> s end
   end
 
@@ -619,4 +619,42 @@ mod ChannelSocket do
     end
   end
 
+
+  -- Each wrapper attempts one enqueue. Check destination, message
+  -- and caller-visible result on both acceptance and rejection.
+
+  @[lemma]
+  @[symbolic]
+  fn push_delivery(pid : Int, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(push(pid, event, payload),
+                send(pid_of_int(pid), ChanProcPush(event, payload)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn info_delivery(pid : Int, event : String, payload : String, sent : Option(Unit))
+    : {Unit | on_result(info(pid, event, payload),
+                send(pid_of_int(pid), ChanProcInfo(event, payload)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_delivery(pid : Int, reason : String, sent : Option(Unit))
+    : {Unit | on_result(close(pid, reason),
+                send(pid_of_int(pid), ChanProcClose(reason)),
+                sent, Option.is_some(sent))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn register_by_topic(active : ActiveChannels, topic : String, pid : Int, reply : Map(String, Int))
+    : {Unit | on_result(register_channel(active, topic, pid),
+                Map.insert(match active do ActiveChannels(m) -> m end, topic, pid, str_cmp_cs), reply,
+                ActiveChannels(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn deregister_by_topic(active : ActiveChannels, topic : String, reply : Map(String, Int))
+    : {Unit | on_result(deregister_channel(active, topic),
+                Map.remove(match active do ActiveChannels(m) -> m end, topic, str_cmp_cs), reply,
+                ActiveChannels(reply))} do () end
 end

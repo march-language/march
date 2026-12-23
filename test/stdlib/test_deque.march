@@ -23,13 +23,17 @@ mod TestDeque do
     end
 
     test "pop_front on empty returns None" do
-      let (v, _) = Deque.pop_front(Deque.empty())
+      let (v, rest) = Deque.pop_front(Deque.empty())
       assert (v == None)
+      assert (Deque.size(rest) == 0)
+      assert (Deque.to_list(rest) == Nil)
     end
 
     test "pop_back on empty returns None" do
-      let (_, v) = Deque.pop_back(Deque.empty())
+      let (rest, v) = Deque.pop_back(Deque.empty())
       assert (v == None)
+      assert (Deque.size(rest) == 0)
+      assert (Deque.to_list(rest) == Nil)
     end
 
   end
@@ -126,6 +130,16 @@ mod TestDeque do
       assert (v == Some(3))
     end
 
+    test "alternating pops rebalance in both directions without losing duplicates" do
+      let (first, front) = Deque.pop_front(Deque.from_list([1, 2, 2, 3, 4]))
+      assert (first == Some(1))
+      assert (Deque.to_list(front) == [2, 2, 3, 4])
+      let (back, last) = Deque.pop_back(front)
+      assert (last == Some(4))
+      assert (Deque.to_list(back) == [2, 2, 3])
+      assert (Deque.size(back) == 3)
+    end
+
     test "sequential pop_back gives elements in reverse order" do
       let d = Deque.from_list(Cons(10, Cons(20, Cons(30, Nil))))
       let (d1, v1) = Deque.pop_back(d)
@@ -185,6 +199,14 @@ mod TestDeque do
       let d2 = Deque.from_list(Cons(3, Cons(4, Nil)))
       let d = Deque.concat(d1, d2)
       assert (Deque.to_list(d) == Cons(1, Cons(2, Cons(3, Cons(4, Nil)))))
+    end
+
+    test "concat preserves both halves of mixed deques and repeated values" do
+      let left = Deque.push_front(Deque.from_list([2, 3]), 1)
+      let right = Deque.push_back(Deque.push_front(Deque.singleton(4), 3), 5)
+      let joined = Deque.concat(left, right)
+      assert (Deque.to_list(joined) == [1, 2, 3, 3, 4, 5])
+      assert (Deque.size(joined) == 6)
     end
 
     test "concat preserves total size" do

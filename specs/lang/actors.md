@@ -1568,9 +1568,8 @@ actor Account: proved
 
 What a guarantee does not cover:
 
-- **Replies and sends.** The guarantee is about the returned state. A call handler's
-  `Actor.reply(reply_to, v)` is an effect, not part of the claim; `ensures state ==
-  old(state)` on a read-only call handler is the usual use.
+- **Replies and sends.** Use an `actor_effects` conjunct for the handler's reply
+  and cast trace. The ordinary state conjuncts read the returned state.
 - **Sequences of messages.** A guarantee is about one message; an order across messages
   is a protocol's job.
 - **Running it.** The predicate is proof-only: it is erased, and nothing evaluates it at
@@ -1581,6 +1580,65 @@ field's type, a message parameter's type or a function's type is an `old_misuse`
 as is `old` without exactly one argument in a guarantee. Elsewhere `old` and `ensures`
 are ordinary names, and a program that defines its own function `old` can call it in
 refinements.
+
+### Handler effect guarantees
+
+An `actor_effects` conjunct specifies the ordered reply and cast attempts made
+by a handler that returns normally. Its block reads the incoming `state` and
+the message arguments. The checker compares it with the handler body at
+compile time. To specify an empty trace, write `actor_effects(())`.
+
+```march
+fn deposit_total(balance: Int, amount: Int) : Int do balance + amount end
+
+on Deposit(n: Int, reply_to: Pid(Int))
+  ensures balance == old(balance) + n && actor_effects(do
+    let total = deposit_total(state.balance, n)
+    Actor.reply(reply_to, total)
+  end)
+do
+  let total = deposit_total(state.balance, n)
+  Actor.reply(reply_to, total)
+  { state with balance: total }
+end
+```
+
+The checker follows straight-line pure bindings, compares destinations and payloads,
+and matches calls to the same reflected, monomorphic pure function at equal
+arguments. It checks calls to the standard `Actor.reply` and `Actor.cast`, and
+models `List.each(items, fn item -> Actor.cast(dest, Message(item)))` as one
+cast attempt per item in list order. Unmodeled expressions and traces the
+checker cannot match are unverified. A module with `cap verified` rejects
+either outcome. The report lists effect guarantees separately from state
+guarantees.
+
+The trace describes operations issued by the handler. Mailbox admission,
+delivery and processing are governed by the actor runtime and mailbox policy.
+
+### Local delivery proofs
+
+`@[local_delivery(expected)]` checks the successful observation of a
+straight-line local client against a pure expression, which can be a
+`do … end` block. The client uses `let?` for each `Actor.call` and returns
+`Ok(observation)`, a record whose fields come from received replies. The
+checker resolves the typed request constructor to its handler,
+checks the reply payload type, and uses the single reply to the injected
+correlation reference from the handler's checked `actor_effects` trace.
+
+The model admits freshly spawned, isolated actors with default unbounded
+mailboxes and normally completing handlers. The client drains its intent
+casts with `run_until_idle()` before querying the sink. For a single
+producer's ordered `List.each` casts, the checker checks the actual receiver
+body prepends one item per message. Its query must preserve the receipt log
+and return it in delivery order. The model composes those operations to
+prove one receipt per list entry, including repeated entries. The
+observation must include the final reply from each intent sink.
+
+`march --check --guarantees` reports these as local model proofs. A timeout
+or other call failure follows the client's `Err` return. The checker
+requires isolation from other tasks and covers local delivery on successful
+calls. The workflow's native conformance test checks the same observation
+on the runtime.
 
 ---
 

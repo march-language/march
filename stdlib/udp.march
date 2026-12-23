@@ -522,4 +522,43 @@ mod Udp do
       ()
     end
   end
+
+  -- If entry is refused, return immediately without invoking a raw
+  -- operation, a callback or a release for an unacquired handle.
+
+  @[lemma]
+  @[symbolic]
+  fn local_addr_closed(sock : UdpSocket)
+    : {Unit | on_result(local_addr(sock),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, Err(UdpError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn connect_closed(sock : UdpSocket, a : UdpAddr)
+    : {Unit | on_result(connect(sock, a),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, Err(UdpError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn send_batch_closed(sock : UdpSocket, a : UdpAddr, payloads : List(String))
+    : {Unit | on_result(send_batch(sock, a, payloads),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, Err(UdpError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn send_batch_connected_closed(sock : UdpSocket, payloads : List(String))
+    : {Unit | on_result(send_batch_connected(sock, payloads),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, Err(UdpError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn recv_batch_closed(sock : UdpSocket, max_msgs : Int, max_size : Int, timeout_ms : Int)
+    : {Unit | on_result(recv_batch(sock, max_msgs, max_size, timeout_ms),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, Err(UdpError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn stats_closed(sock : UdpSocket)
+    : {Unit | on_result(stats(sock),
+                handle_enter(match sock do UdpSocket(raw) -> raw end, 6), -1, { rx_dropped: -1, tx_stalls: 0 })} do () end
 end

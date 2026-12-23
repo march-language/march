@@ -436,4 +436,20 @@ mod SortedSet do
     List.all(to_list(a), fn v -> tree_member(b.tree, b.cmp, v))
   end
 
+
+  -- Every update must use the original comparator and retain it in the result.
+
+  @[lemma]
+  @[symbolic]
+  fn add_preserves_ordering(m : {cmp: k -> k -> Int, tree: AvlTree(k)}, key : k, updated : AvlTree(k))
+    : {Unit | on_result(add(m, key),
+                tree_insert(m.tree, m.cmp, key), updated,
+                {cmp: m.cmp, tree: updated})} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn remove_preserves_ordering(m : {cmp: k -> k -> Int, tree: AvlTree(k)}, key : k, updated : AvlTree(k))
+    : {Unit | on_result(remove(m, key),
+                tree_delete(m.tree, m.cmp, key), updated,
+                {cmp: m.cmp, tree: updated})} do () end
 end

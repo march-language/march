@@ -558,10 +558,23 @@ let rec call_fn_classified ~(name : string) ~(args : V.value list) : classified 
 (* An arbitrary expression [e] under [bindings] (innermost first) over the
    module environment, classified as [call_fn_classified] classifies a call:
    [Lemma_test] evaluates a lemma's theorem on generated inputs. *)
-and eval_classified ~(bindings : (string * V.value) list) (e : A.expr) : classified =
+and eval_classified ?scope ~(bindings : (string * V.value) list) (e : A.expr) : classified =
   match module_env () with
   | None -> C_not_run "the interpreter environment could not be built"
-  | Some env -> classified_run (fun () -> March_eval.Eval.eval_expr (bindings @ env) e)
+  | Some env ->
+    (* A theorem is written inside its declaring module. The interpreter
+       exports its siblings under qualified keys, including private helpers.
+       Restore that prefix's bindings beneath the theorem parameters. *)
+    let locals =
+      match scope with
+      | None -> []
+      | Some prefix ->
+        let n = String.length prefix in
+        List.filter_map (fun (k, v) ->
+          if String.starts_with ~prefix k then Some (String.sub k n (String.length k - n), v)
+          else None) env
+    in
+    classified_run (fun () -> March_eval.Eval.eval_expr (bindings @ locals @ env) e)
 
 and classified_run (run : unit -> V.value) : classified =
   March_eval.Eval_prim.builtin_guard :=

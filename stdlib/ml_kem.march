@@ -139,4 +139,12 @@ mod MlKem do
     end end
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | MlKem.public_key_bytes() == 1184 &&
+              MlKem.secret_key_bytes() == 2400 &&
+              MlKem.ciphertext_bytes() == 1088 &&
+              MlKem.shared_secret_bytes() == 32} do () end
+
 end

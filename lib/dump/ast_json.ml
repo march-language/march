@@ -527,7 +527,7 @@ let rec expr_to_json (e : expr) : string =
     ]
   | EProof (p, span) ->
     let sub = match p with
-      | PAssertBy _ -> "assert_by" | PReveal _ -> "reveal"
+      | PAssertBy _ -> "assert_by" | PExistsBy _ -> "exists_by" | PReveal _ -> "reveal"
       | PWithFuel _ -> "with_fuel" | PCalc _ -> "calc" in
     Dump.json_obj [
       ("kind", Dump.json_string "EProof");
@@ -1135,3 +1135,8 @@ let module_to_json ~(types : (span, T.ty) Hashtbl.t) (m : module_) : string =
     ("name", name_to_json m.mod_name);
     ("decls", Dump.json_list (List.map decl_to_json m.mod_decls));
   ]
+
+let function_to_json ~types fd =
+  let saved = !current_types in
+  current_types := Some types;
+  Fun.protect ~finally:(fun () -> current_types := saved) (fun () -> fn_def_to_json fd)

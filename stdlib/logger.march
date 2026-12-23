@@ -143,7 +143,7 @@ mod Logger do
       march> Logger.level_to_int(Logger.Warn)
       2
   """
-  fn level_to_int(l) do
+  fn level_to_int(l : Logger.Level) : Int do
     match l do
     Debug -> 0
     Info  -> 1
@@ -161,7 +161,7 @@ mod Logger do
       march> Logger.level_to_string(Logger.Warn)
       "WARN"
   """
-  fn level_to_string(l) do
+  fn level_to_string(l : Logger.Level) : String do
     match l do
     Debug -> "DEBUG"
     Info  -> "INFO"
@@ -183,7 +183,7 @@ mod Logger do
       march> Logger.int_to_level(-1)
       Debug
   """
-  fn int_to_level(n) do
+  fn int_to_level(n : Int) : Logger.Level do
     if n <= 0 do Debug
     else if n == 1 do Info
     else if n == 2 do Warn
@@ -228,7 +228,7 @@ mod Logger do
       march> Logger.level_rank(Logger.Error)
       3
   """
-  fn level_rank(l) do
+  fn level_rank(l : Logger.Level) : Int do
     match l do
     Debug -> 0
     Info  -> 1
@@ -247,7 +247,7 @@ mod Logger do
       march> Logger.level_enabled(Logger.Debug, Logger.Info)
       false
   """
-  fn level_enabled(level, min_level) do
+  fn level_enabled(level : Logger.Level, min_level : Logger.Level) : Bool do
     level_rank(level) >= level_rank(min_level)
   end
 
@@ -495,7 +495,7 @@ mod Logger do
 
   -- A log entry built and passed to every registered appender.  Fields
   -- are in stack order — most recently pushed at the head.
-  type LogEntry = LogEntry(Level, String, Int, String, List(LogField))
+  type LogEntry = LogEntry(Logger.Level, String, Int, String, List(LogField))
 
   -- Field accessors so users / appenders don't depend on positional layout.
   doc """
@@ -506,7 +506,7 @@ mod Logger do
       march> Logger.entry_level(Logger.LogEntry(Logger.Warn, "slow", 0, "", []))
       Warn
   """
-  fn entry_level(e)   do match e do LogEntry(l, _, _, _, _) -> l end end
+  fn entry_level(e : LogEntry) : Logger.Level do match e do LogEntry(l, _, _, _, _) -> l end end
   doc """
   The entry's message text.
 
@@ -1243,4 +1243,104 @@ mod Logger do
       thunk)
   end
 
+  doc "Each severity has a fixed numeric rank and uppercase display name."
+  @[lemma]
+  fn level_codes()
+    : {Unit | level_to_int(Debug) == 0 && level_to_string(Debug) == "DEBUG" &&
+              level_to_int(Info) == 1 && level_to_string(Info) == "INFO" &&
+              level_to_int(Warn) == 2 && level_to_string(Warn) == "WARN" &&
+              level_to_int(Error) == 3 && level_to_string(Error) == "ERROR"} do () end
+
+  doc "The rank agrees with the numeric code, which decodes to the original level."
+  @[lemma]
+  fn level_round_trip(l : Logger.Level)
+    : {Unit | level_rank(l) == level_to_int(l) && int_to_level(level_to_int(l)) == l} do
+    match l do
+    Debug -> ()
+    Info -> ()
+    Warn -> ()
+    Error -> ()
+    end
+  end
+
+  doc "Decoding and re-encoding clamps every integer to the range from zero to three."
+  @[lemma]
+  fn int_to_level_clamps(n : Int)
+    : {Unit | level_to_int(int_to_level(n)) == (if n < 0 do 0 else if n > 3 do 3 else n end end)} do () end
+
+  doc "A message passes the threshold exactly when its code is at least the minimum code."
+  @[lemma]
+  fn level_enabled_order(l : Logger.Level, minimum : Logger.Level)
+    : {Unit | level_enabled(l, minimum) == (level_to_int(l) >= level_to_int(minimum))} do
+    level_round_trip(l)
+    level_round_trip(minimum)
+  end
+
+  doc "An entry preserves the severity, message, timestamp, source and ordered list of fields."
+  @[lemma]
+  fn log_entry_fields(l : Logger.Level, msg : String, ts : Int, src : String, fields : List(LogField))
+    : {Unit | entry_level(LogEntry(l, msg, ts, src, fields)) == l &&
+              entry_message(LogEntry(l, msg, ts, src, fields)) == msg &&
+              entry_ts_ms(LogEntry(l, msg, ts, src, fields)) == ts &&
+              entry_source(LogEntry(l, msg, ts, src, fields)) == src &&
+              entry_fields(LogEntry(l, msg, ts, src, fields)) == fields} do () end
+
+  doc "The value helpers retain their tags and payloads."
+  @[lemma]
+  fn log_values(text : String, number : Int, flag : Bool)
+    : {Unit | s(text) == LStr(text) && i(number) == LInt(number) &&
+              b(flag) == LBool(flag) && nul() == LNull} do () end
+
+  doc "A floating-point field stores its supplied value."
+  @[lemma]
+  fn float_value(x : Float) : {Unit | f(x) == LFloat(x)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn debug_severity(msg : String, reply : Unit)
+    : {Unit | on_result(debug(msg),
+                do_log(Debug, msg, Nil), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn info_severity(msg : String, reply : Unit)
+    : {Unit | on_result(info(msg),
+                do_log(Info, msg, Nil), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn warn_severity(msg : String, reply : Unit)
+    : {Unit | on_result(warn(msg),
+                do_log(Warn, msg, Nil), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn error_severity(msg : String, reply : Unit)
+    : {Unit | on_result(error(msg),
+                do_log(Error, msg, Nil), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn log_severity(level : Logger.Level, msg : String, reply : Unit)
+    : {Unit | on_result(log(level, msg),
+                do_log(level, msg, Nil), reply,
+                reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn parse_severity(text : String)
+    : {Unit | level_from_string(text) == (
+                if text == "INFO" do Some(Info)
+                else if text == "DEBUG" do Some(Debug)
+                else if text == "WARN" do Some(Warn)
+                else if text == "ERROR" do Some(Error)
+                else if string_to_lowercase(text) == "debug" do Some(Debug)
+                else if string_to_lowercase(text) == "info" do Some(Info)
+                else if string_to_lowercase(text) == "warn" || string_to_lowercase(text) == "warning" do Some(Warn)
+                else if string_to_lowercase(text) == "error" do Some(Error)
+                else None end end end end end end end end)} do () end
 end

@@ -1,0 +1,165 @@
+mod TokenHandoff do
+  cap verified
+  needs IO.Console
+
+  -- One local, crash-free transfer. A pending token stays in flight until received.
+  type TokenState = { sender: Int, pending: Int, receiver: Int }
+  type Move = SendToken | ReceiveToken
+
+  fn start() : {TokenState | _.sender == 1 && _.pending == 0 && _.receiver == 0} do
+    { sender: 1, pending: 0, receiver: 0 }
+  end
+
+  fn step(before: {TokenState | _.sender >= 0 && _.pending >= 0 && _.receiver >= 0 &&
+                                _.sender + _.pending + _.receiver == 1},
+          move: Move)
+    : {TokenState | _.sender >= 0 && _.pending >= 0 && _.receiver >= 0 &&
+                    _.sender + _.pending + _.receiver == 1} do
+    match move do
+      SendToken ->
+        if before.sender == 1 do
+          { before with sender: 0, pending: 1 }
+        else
+          before
+        end
+      ReceiveToken ->
+        if before.pending == 1 do
+          { before with pending: 0, receiver: 1 }
+        else
+          before
+        end
+    end
+  end
+
+  fn receive_without_pending(before: {TokenState | _.sender >= 0 && _.pending == 0 &&
+                                                   _.receiver >= 0 && _.sender + _.receiver == 1})
+    : {TokenState | _ == before} do
+    step(before, ReceiveToken)
+  end
+
+  fn send_without_token(before: {TokenState | _.sender == 0 && _.pending >= 0 &&
+                                              _.receiver >= 0 && _.pending + _.receiver == 1})
+    : {TokenState | _ == before} do
+    step(before, SendToken)
+  end
+
+  pfn check_paths(before: {TokenState | _.sender >= 0 && _.pending >= 0 && _.receiver >= 0 &&
+                                      _.sender + _.pending + _.receiver == 1}, depth: Int) : Unit do
+    Test.assert_true(before.sender + before.pending + before.receiver == 1, "unique token")
+    if depth > 0 do
+      check_paths(step(before, SendToken), depth - 1)
+      check_paths(step(before, ReceiveToken), depth - 1)
+    else
+      ()
+    end
+  end
+
+  pfn handoff_intents(owns: Int, token: Int) : List(Int) do
+    if owns == 1 do Cons(token, Nil) else Nil end
+  end
+
+  @[lemma]
+  pfn sends_one(token: Int) : {Unit | handoff_intents(1, token) == Cons(token, Nil)} do
+    ()
+  end
+
+  @[lemma]
+  pfn sends_none(token: Int) : {Unit | handoff_intents(0, token) == Nil} do
+    ()
+  end
+
+  @[lemma]
+  pfn exact_receipt(token: Int)
+    : {Unit | List.append(handoff_intents(1, token), handoff_intents(0, token)) == Cons(token, Nil)} do
+    sends_one(token)
+    sends_none(token)
+  end
+
+  pfn in_flight(status: TokenState) : Int do status.pending end
+  pfn held_by_receiver(status: TokenState) : Int do status.receiver end
+
+  @[lemma]
+  pfn dispatch_matches_model(before: {TokenState | _.sender >= 0 && _.pending >= 0 && _.receiver >= 0 &&
+                                                 _.sender + _.pending + _.receiver == 1}, token: Int)
+    : {Unit | List.length(handoff_intents(before.sender, token)) ==
+              in_flight(step(before, SendToken)) - before.pending} do
+    if before.sender == 1 do sends_one(token) else sends_none(token) end
+  end
+
+  @[lemma]
+  pfn delivery_matches_model(before: {TokenState | _.sender >= 0 && _.pending >= 0 && _.receiver >= 0 &&
+                                                 _.sender + _.pending + _.receiver == 1})
+    : {Unit | in_flight(step(before, ReceiveToken)) == 0 &&
+              held_by_receiver(step(before, ReceiveToken)) == before.receiver + before.pending} do
+    ()
+  end
+
+  type TransferObservation = { transferred: Int, repeated: Int, received: List(Int) }
+
+  actor TokenReceiver do
+    state { received: List(Int) }
+    init { received: Nil }
+
+    on ReadReceipt(reply_to: Reply(List(Int)))
+      ensures state == old(state) && actor_effects(Actor.reply(reply_to, List.reverse(state.received)))
+    do
+      Actor.reply(reply_to, List.reverse(state.received))
+      state
+    end
+
+    on DeliverToken(id: Int) ensures actor_effects(()) do
+      { received: Cons(id, state.received) }
+    end
+  end
+
+  @invariant(owns == 0 || owns == 1)
+  actor Sender do
+    state { owns: Int, token: Int, receiver: Pid({ received: List(Int) }) }
+    init(token: Int, receiver: Pid({ received: List(Int) }))
+      { owns: 1, token: token, receiver: receiver }
+
+    on Handoff(reply_to: Reply(Int))
+      ensures owns == 0 && token == old(token) && receiver == old(receiver) &&
+              actor_effects(do
+                List.each(handoff_intents(state.owns, state.token), fn id -> Actor.cast(state.receiver, DeliverToken(id)))
+                Actor.reply(reply_to, state.owns)
+              end)
+    do
+      List.each(handoff_intents(state.owns, state.token), fn id -> Actor.cast(state.receiver, DeliverToken(id)))
+      Actor.reply(reply_to, state.owns)
+      { state with owns: 0 }
+    end
+  end
+
+  -- This client owns both actors and drains the default unbounded local mailbox.
+  @[local_delivery({ transferred: 1, repeated: 0,
+                     received: List.append(handoff_intents(1, id), handoff_intents(0, id)) })]
+  fn check_actors(id: Int) : Result(TransferObservation, Actor.CallFailure) do
+    let receiver = spawn(TokenReceiver)
+    let sender = spawn(Sender, id, receiver)
+    let? transferred = Actor.call(sender, Handoff, 5000)
+    let? repeated = Actor.call(sender, Handoff, 5000)
+    run_until_idle()
+    let? received = Actor.call(receiver, ReadReceipt, 5000)
+    Ok({ transferred: transferred, repeated: repeated, received: received })
+  end
+
+  fn main() : Unit needs IO.Console do
+    check_paths(start(), 6)
+    let sent = step(start(), SendToken)
+    let received = step(sent, ReceiveToken)
+    Test.assert_true(sent.pending == 1 && received.receiver == 1, "one transfer")
+    let replayed_receive = step(received, ReceiveToken)
+    let replayed_send = step(sent, SendToken)
+    Test.assert_true(replayed_receive.receiver == 1 && replayed_receive.pending == 0, "receive replay")
+    Test.assert_true(replayed_send.pending == 1 && replayed_send.sender == 0, "send replay")
+    match check_actors(7) do
+      Ok(observed) ->
+        Test.assert_true(observed.transferred == 1 && observed.repeated == 0 && observed.received == [7],
+                         "the receiver observes exactly one token after the repeated send")
+      Err(_) -> Test.assert_true(false, "local token call failed")
+    end
+    println("token handoff model and local actors passed")
+    ()
+  end
+end

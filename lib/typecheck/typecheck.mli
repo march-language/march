@@ -258,6 +258,7 @@ type grant_owner = {
 }
 type fn_bound = { fb_caps : string list; fb_span : Ast.span; fb_site : Ast.span; fb_origin : bound_origin }
 type env = {
+  in_symbolic_predicate : bool;
   in_logical_predicate : bool;
   in_proof_hints : bool;
   vars : scheme StrMap.t;

@@ -550,4 +550,31 @@ mod Hamt do
     hamt_size(node)
   end
 
+
+  -- The trie traversal starts at depth zero with the original key.
+  -- These laws specify the hash and equality arguments of that traversal.
+
+  @[lemma]
+  @[symbolic]
+  fn get_root_arguments(m : HEntry(Int, v), key : Int, digest : Int -> Int, same : Int -> Int -> Bool, reply : Option(v))
+    : {Unit | on_result(get(m, key, digest, same),
+                hamt_get(m, key,
+                  digest(key), same, 0),
+                reply, reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn insert_root_arguments(m : HEntry(Int, v), key : Int, value : v, digest : Int -> Int, same : Int -> Int -> Bool, reply : HEntry(Int, v))
+    : {Unit | on_result(insert(m, key, value, digest, same),
+                hamt_insert(m, key, value,
+                  digest(key), same, 0),
+                reply, reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn remove_root_arguments(m : HEntry(Int, v), key : Int, digest : Int -> Int, same : Int -> Int -> Bool, reply : HEntry(Int, v))
+    : {Unit | on_result(remove(m, key, digest, same),
+                hamt_remove(m, key,
+                  digest(key), same, 0),
+                reply, reply)} do () end
 end

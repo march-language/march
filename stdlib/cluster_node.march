@@ -3990,4 +3990,10 @@ mod ClusterNode do
     d.replace_cert(cert_text, key_hex)
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | ClusterNode.tag_revocations() == 15 &&
+              ClusterNode.tag_cert_update() == 16} do () end
+
 end

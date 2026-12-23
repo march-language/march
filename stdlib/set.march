@@ -136,21 +136,22 @@ mod Set do
     int_and(bitmap, int_not(int_shl(1, idx)))
   end
 
-  pfn insert_at(lst : List(SEntry(a)), idx : Int, e : SEntry(a)) : {List(SEntry(a)) | sentries_elts(_) == union(sentries_elts(lst), sentry_elts(e))} do
+  pfn insert_at(lst : List(SEntry(a)), idx : Int, e : SEntry(a))
+    : {List(SEntry(a)) | sentries_elts(_) == union(sentries_elts(lst), sentry_elts(e)) && len(_) == len(lst) + 1} do
     match lst do
     Nil -> Cons(e, Nil)
     Cons(h, t) -> if idx == 0 do Cons(e, lst) else Cons(h, insert_at(t, idx - 1, e)) end
     end
   end
 
-  pfn list_replace_at(lst, idx, elem) do
-    fn rev_onto(rev_xs, ys) do
+  pfn list_replace_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst)} do
+    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(xs, i, acc) do
+    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc)} do
       match xs do
       Nil -> rev_onto(acc, Nil)
       Cons(h, t) -> do
@@ -162,14 +163,16 @@ mod Set do
     go(lst, idx, Nil)
   end
 
-  pfn list_delete_at(lst, idx) do
-    fn rev_onto(rev_xs, ys) do
+  pfn list_delete_at(lst : List(a), idx : Int)
+    : {List(a) | !(0 <= idx && idx < len(lst)) || len(_) == len(lst) - 1} do
+    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(xs, i, acc) do
+    fn go(xs : List(a), i : Int, acc : List(a))
+      : {List(a) | !(0 <= i && i < len(xs)) || len(_) == len(xs) + len(acc) - 1} do
       match xs do
       Nil -> rev_onto(acc, Nil)
       Cons(h, t) -> do
@@ -208,14 +211,18 @@ mod Set do
     if coll_mem(elems, x, cmp) do elems else Cons(x, elems) end
   end
 
-  pfn coll_remove_elem(elems, x, eq) do
-    fn rev_onto(rev_xs, ys) do
+  -- Remove at most one element, regardless of the comparator's result.
+  pfn coll_remove_elem(elems : List(a), x : a, eq : a -> a -> Bool needs c)
+    : {List(a) | len(_) == len(elems) || len(_) + 1 == len(elems)} needs c do
+    fn rev_onto(rev_xs : List(a), ys : List(a))
+      : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(es, acc) do
+    fn go(es : List(a), acc : List(a))
+      : {List(a) | len(_) == len(es) + len(acc) || len(_) + 1 == len(es) + len(acc)} do
       match es do
       Nil -> rev_onto(acc, Nil)
       Cons(e, rest) -> do
@@ -849,4 +856,15 @@ mod Set do
     end
   end
 
+
+  -- The trie traversal starts at depth zero with the original key.
+  -- These laws specify the hash and equality arguments of that traversal.
+
+  @[lemma]
+  @[symbolic]
+  fn contains_root_arguments(m : Set(Int), key : Int, cmp : Int -> Int -> Bool, reply : Bool)
+    : {Unit | on_result(contains(m, key, cmp),
+                node_contains(match m do HamtSet(_, node) -> node end, key,
+                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                reply, reply)} do () end
 end

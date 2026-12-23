@@ -5143,7 +5143,7 @@ end|}
 
     (* Fix loop 1, finding 3: [pred_str] falls back to the literal
        `<predicate>` placeholder for an actual it cannot render as source
-       syntax (an `if`, among others).  Naming the argument `<predicate>` in
+       syntax (a `match`, among others).  Naming the argument `<predicate>` in
        the message reads as if that were the user's own spelling; it must
        fall back to the PARAMETER's name instead.
 
@@ -5160,7 +5160,12 @@ end|}
           {|mod US3 do
   cap verified
   fn at(i : {Int | 0 <= _ && _ < 4}) : Int do i end
-  fn go(b : Bool) : Int do at(if b do 1 else 2 end) end
+  fn go(b : Bool) : Int do
+    at(match b do
+      true -> 1
+      false -> 2
+    end)
+  end
 end|}
         in
         Alcotest.(check (list string)) "slug" [ "unreflectable-subject" ] (skip_reasons src);
@@ -19486,6 +19491,8 @@ let post_inner_binders_suite =
         Alcotest.check t3 "ap(5, fn n -> 1) proves" (2, 0, 0) (l3 (q "ap(5, fn n -> 1)"));
         Alcotest.check t3 "ap(1, fn z -> z) proves" (2, 0, 0) (l3 (q "ap(1, fn z -> z)"));
         Alcotest.check t3 "ap(0, fn z -> z): violated" (1, 1, 0) (l3 (q "ap(0, fn z -> z)"));
+        Alcotest.check t3 "ap(0 - 5, fn n -> n): violated" (1, 1, 0) (l3 (q "ap(0 - 5, fn n -> n)"));
+        Alcotest.check t3 "ap(n, fn n -> n): not proved" (1, 0, 1) (l3 (q "ap(n, fn n -> n)"));
         (* An arm inside the lambda rebinding `n` again: its body's `n` is
            that arm's. *)
         Alcotest.check t3 "a match in the lambda rebinding n: not proved" (1, 0, 1)
@@ -22292,14 +22299,11 @@ let abstract_phase3_suite =
     gated "q02: a named predicate with no contract instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
           (sumpos "  fn is_pos(n : Int) : Bool do n > 0 end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
-    (* r5: a return the definition does NOT prove never reaches a caller, so
-       it must not instantiate either. *)
+    (* An opaque helper leaves the wrapper's postcondition unproved, so the
+       wrapper cannot instantiate the abstract refinement at the caller. *)
     gated "r5: an unproved return instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
-          (* `helper` returns `n >= 0`, so `is_pos`'s return really is unproved.
-             (With `n > 0` it now PROVES, by unfolding `helper` (2026-12-14),
-             and then instantiating is right.) *)
-          (sumpos "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
+          (sumpos "  @[opaque]\n  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
     gated "q04: a callback parameter passes its contract through" (fun () ->
         Alcotest.check ps "proved" proved
           (sumpos "  fn go(ys : List(Int), k : ({x : Int | true}) -> {Bool | _ == (x > 0)}) : Int do sum_pos(filt(ys, k)) end\n"));
@@ -22462,8 +22466,7 @@ let abstract_leftovers_a_suite =
              (fun (v, r, _) -> (v, r))
              (sum_pos_of
                 ("mod LB do\n" ^ ar2_filt
-               (* `n >= 0`: `is_pos`'s contract is really unproved (see r5). *)
-               ^ "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
+               ^ "  @[opaque]\n  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
     gated "A14: a lambda parameter shadowing a predicate is the parameter" (fun () ->
         Alcotest.check ps "proved" proved (slugs (go "fn is_pos -> is_pos > 0")));
     gated "A15: a let-bound lambda shadows the top-level helper inside a body" (fun () ->
@@ -24114,17 +24117,27 @@ let element_entries_suite =
 
 let z3_wellformed_suite =
   [ gated "the rejection counter sees a malformed query" (fun () ->
+        let module Solver = March_refine.Solver in
+        let module Smt = March_refine.Smt in
+        let before = !Solver.malformed_count and msgs = !Solver.malformed_messages in
+        match Solver.create () with
+        | None -> Alcotest.fail "could not start z3"
+        | Some solver ->
+          Fun.protect
+            ~finally:(fun () ->
+              Solver.close solver;
+              Solver.malformed_count := before;
+              Solver.malformed_messages := msgs)
+            (fun () ->
+              let vc = { Smt.decls = []; assumptions = []; goal = Smt.Const "undeclared" } in
+              Alcotest.(check bool) "rejected" true (Solver.check solver vc = Solver.Rejected);
+              Alcotest.(check bool) "counted" true (!Solver.malformed_count > before)));
+
+    gated "a record refinement can name its parameter without a malformed query" (fun () ->
         let before = !March_refine.Solver.malformed_count in
-        let msgs = !March_refine.Solver.malformed_messages in
-        (* A record refinement spelled with the parameter's own name declares
-           the parameter at the record sort without the datatype preamble. *)
-        ignore
-          (has_refine_error_d
-             "mod M do\n  type Rec = { n : Int }\n  fn f(r : {Rec | r.n > 0}) : {Int | _ > 0} do 0 end\nend\n");
-        let seen = !March_refine.Solver.malformed_count - before in
-        March_refine.Solver.malformed_count := before;
-        March_refine.Solver.malformed_messages := msgs;
-        Alcotest.(check bool) "counted" true (seen > 0));
+        let src = "mod M do\n  type Rec = { n : Int }\n  fn f(r : {Rec | r.n > 0}) : {Int | _ > 0} do 0 end\nend\n" in
+        Alcotest.(check bool) "rejected bad return" true (has_refine_error_d src);
+        Alcotest.(check int) "no malformed query" before !March_refine.Solver.malformed_count);
 
     gated "no query in this run was rejected by z3" (fun () ->
         let n = !March_refine.Solver.malformed_count in
@@ -31859,6 +31872,10 @@ let () =
       ("reflect-parity", Test_refine_reflect1b.parity);
       ("reflect-fuel", Test_refine_fuel.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
+      ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
+      ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);
+      ("reflect-stdlib-fields", Test_refine_stdlib_list.field_tests);
+      ("reflect-stdlib-http", Test_refine_stdlib_list.http_tests);
       ("reflect-stdlib-laws", Test_refine_stdlib_list.laws_pass_tests);
       ("reflect-stdlib-float-laws", Test_refine_stdlib_list.float_laws_tests);
       ("reflect-stdlib-wave2-laws", Test_refine_stdlib_list.wave2_laws_tests);
@@ -31873,13 +31890,14 @@ let () =
          @ Test_refine_stdlib_sweep.encoder_gaps @ Test_refine_stdlib_sweep.subjects
          @ Test_refine_stdlib_sweep.ctor_args
          @ Test_refine_stdlib_sweep.acc_recursion
-         @ Test_refine_stdlib_sweep.let_literals);
+         @ Test_refine_stdlib_sweep.let_literals @ Test_refine_stdlib_sweep.operation_tests);
       ("pred-names", Test_refine_pred_names.suite);
       ("reflect-spec", Test_refine_spec.tests);
       ("reflect-overflow", Test_refine_overflow.tests);
       ("quantifiers", Test_refine_quantifier.tests);
       ("aliases", Test_refine_alias.tests);
       ("two-state", Test_refine_two_state.tests);
+      ("business-workflow", Test_refine_business_workflow.tests);
       ("ghost", Test_refine_ghost.tests);
       ("reflect-lemma", Test_refine_lemma.scoped_asserts @ Test_refine_lemma.scoped_hint_bindings @ Test_refine_lemma.scoped_directives @ Test_refine_lemma.rules @ Test_refine_lemma.posts @ Test_refine_lemma.calls @ Test_refine_lemma.l4 @ Test_refine_lemma.erase @ Test_refine_lemma.drop_unreferenced_cases @ Test_refine_lemma.lemma_tests @ Test_refine_lemma.iface_laws @ Test_refine_lemma.hypotheses @ Test_refine_lemma.lemma_positions @ Test_refine_lemma.name_clashes @ Test_refine_lemma.let_match @ Test_refine_lemma.div_nonliteral @ Test_refine_lemma.lemma_test_len @ Test_refine_lemma.metric_cert @ Test_refine_lemma.match_value @ Test_refine_lemma.div_solver @ Test_refine_lemma.guard_call @ Test_refine_lemma.float_body @ Test_refine_lemma.float_ieee @ Test_refine_lemma.string_body @ Test_refine_lemma.record_body @ Test_refine_lemma.scalar_fields @ Test_refine_lemma.tuple_body @ Test_refine_lemma.derived_eq @ Test_refine_lemma.let_quirks);
       ("reflect-ctor", Test_refine_reflect1b.ctor_registry @ Test_refine_reflect1b.ctor_review @ Test_refine_reflect1b.ctor_review2 @ Test_refine_reflect1b.ctor_review3 @ Test_refine_reflect1b.ctor_review4 @ Test_refine_reflect1b.ctor_review5 @ Test_refine_reflect1b.builtin_names_cover_signatures);

@@ -58,9 +58,12 @@ type rctx = {
      not record a span leaves the name unknown (the `Int` default), never
      pointing at the outer binder's type. *)
   binds : (string * A.span) list;
+  (* Checked statement facts collected while visiting an actor body, for
+     the separate invariant and handler postcondition checks. *)
+  actor_facts : (A.span, A.expr list) Hashtbl.t option;
 }
 
-let rctx0 = { modpath = ""; aliases = []; uses = []; locals = []; binds = [] }
+let rctx0 = { modpath = ""; aliases = []; uses = []; locals = []; binds = []; actor_facts = None }
 
 (* ── The FOURTH fact channel: callee resolution ────────────────────────────
    [scope], [path], [recenv] and [cbenv] each carry facts keyed by a variable
@@ -310,6 +313,7 @@ let instantiate_ret (sg : fn_sig) (args : A.expr list) : (string * A.expr * stri
     (match sg.ret with
      | Some (b, p) ->
        let srt = sg.ret_sort in
+       let p = mark_multiset_ops p in
        (match classify_pred b sg.param_names p with
         | Closed -> Some (b, p, srt)
         | Unusable -> None
@@ -410,28 +414,53 @@ let with_fn_counters (f : unit -> 'a) : 'a =
    checks, so both sides map a record value and its field projections into SMT
    exactly the same way. *)
 
-(* Build a resolve_field closure for a known record binder: v.fname becomes the
-   SMT selector applied to the term representing v. *)
+let record_ctor sort_name =
+  match Hashtbl.find_opt adt_ctors sort_name with
+  | Some [ctor] when Hashtbl.mem ctor_field_names ctor -> Some ctor
+  | _ -> None
+
+let record_selector ctor index = Printf.sprintf "%s_%d" ctor index
+
+let select_record_field sort_name receiver field =
+  let open Option in
+  bind (record_ctor sort_name) (fun ctor ->
+    bind (Hashtbl.find_opt ctor_field_names ctor) (fun names ->
+      map (fun i -> Smt.App (record_selector ctor i, [receiver]))
+        (List.find_index (String.equal field) names)))
+
+(* v.fname becomes the selector applied to the term representing v. *)
 let make_field_resolver (binder : string) (sort_name : string) (binder_term : Smt.term)
     : string -> string -> Smt.term option =
   fun varname fname ->
     if varname <> binder && varname <> "_" then None
-    else
-      match Hashtbl.find_opt adt_ctors sort_name with
-      | Some [ ctor ] ->
-        (match Hashtbl.find_opt ctor_field_names ctor with
-         | None -> None
-         | Some names ->
-           let rec find_idx i = function
-             | [] -> None
-             | n :: _ when n = fname -> Some i
-             | _ :: rest -> find_idx (i + 1) rest
-           in
-           (match find_idx 0 names with
-            | None -> None
-            | Some idx ->
-              Some (Smt.App (Printf.sprintf "%s_%d" ctor idx, [ binder_term ]))))
-      | _ -> None
+    else select_record_field sort_name binder_term fname
+
+(* Infer only the sorts needed to select a field from an already-encoded
+   record. A selector is resolved relative to its receiver's constructor. *)
+let rec record_term_sort sort_of_var = function
+  | Smt.Const name -> sort_of_var name
+  | Smt.Ctor (_, sort, _) -> Some sort
+  | Smt.App (f, args) ->
+    (match Reflect_state.sig_of f with
+     | Some sg when sg.fs_nvars = 0 -> Some sg.fs_ret
+     | _ ->
+       match args with
+       | [receiver] ->
+         let open Option in
+         (match record_term_sort sort_of_var receiver with
+          | Some (Smt.SData (sort_name, [])) ->
+            bind (record_ctor sort_name) (fun ctor ->
+              bind (Hashtbl.find_opt ctor_field_sorts ctor) (fun sorts ->
+                List.find_mapi (fun i sort ->
+                  if f = record_selector ctor i then Some sort else None) sorts))
+          | _ -> None)
+       | _ -> None)
+  | _ -> None
+
+let project_record_field sort_of_var receiver field =
+  match record_term_sort sort_of_var receiver with
+  | Some (Smt.SData (sort_name, [])) -> select_record_field sort_name receiver field
+  | _ -> None
 
 (* Evaluate a field-selector application on a concrete constructor term.
    <ctor>_<idx>(App(ctor, args)) → args[idx] — enables concrete len evaluation
@@ -518,9 +547,8 @@ let rec term_fits_sort (sort : Smt.sort) (t : Smt.term) : bool =
      the field becomes.  Refusing the fit is the safe direction: the record is
      unreflectable rather than mis-sorted. *)
   | Smt.SFloat -> false
-  (* No record field is a set: a set-sorted field never arises from
-     [smt_sort_of_field], so nothing fits it. *)
-  | Smt.SSet _ -> false
+  (* These predicate-only sorts cannot occur in a runtime record field. *)
+  | Smt.SSet _ | Smt.SMultiset _ -> false
   (* An uninstantiated type parameter never reaches a fit check. *)
   | Smt.SParam _ -> false
   | Smt.SData (s, _) ->
@@ -541,7 +569,8 @@ let rec term_fits_sort (sort : Smt.sort) (t : Smt.term) : bool =
 
 (* Reflect an ERecord literal as a constructor application in SMT.
    Fields are reordered to match the declaration order stored in ctor_field_names.
-   Returns None if any field is MISSING.
+   Returns None if any field is MISSING. [reflect_field] checks the expression
+   against its declared field sort before returning a term.
 
    [opaque] decides what happens to a field that is untranslatable, or that
    reflects to a term not WELL-SORTED at its declared sort (`history:
@@ -566,7 +595,7 @@ let rec term_fits_sort (sort : Smt.sort) (t : Smt.term) : bool =
    argument is optional and the return side never passes it. *)
 let reflect_record_literal ?(opaque : (Smt.sort -> Smt.term) option)
     (sort_name : string) (fields : (A.name * A.expr) list)
-    (reflect_scalar : A.expr -> Smt.term option) : Smt.term option =
+    (reflect_field : Smt.sort -> A.expr -> Smt.term option) : Smt.term option =
   match Hashtbl.find_opt adt_ctors sort_name with
   | Some [ ctor ] ->
     (match Hashtbl.find_opt ctor_field_names ctor, Hashtbl.find_opt ctor_field_sorts ctor with
@@ -580,9 +609,9 @@ let reflect_record_literal ?(opaque : (Smt.sort -> Smt.term) option)
          let reflected =
            List.map2
              (fun e s ->
-               match reflect_scalar e with
-               | Some t when term_fits_sort s t -> Some t
-               | _ -> Option.map (fun mk -> mk s) opaque)
+               match reflect_field s e with
+               | Some _ as t -> t
+               | None -> Option.map (fun mk -> mk s) opaque)
              in_order fsorts
          in
          if List.exists Option.is_none reflected then None
@@ -662,7 +691,7 @@ let rec reflect_scalar
         Some t
       | None -> None
     in
-    match smt_of ~resolve_var:(fun _ -> None) ~resolve_measure:(fun _ _ -> None)
+    match smt_of ~vocab:false ~resolve_var:(fun _ -> None) ~resolve_measure:(fun _ _ -> None)
             ~resolve_field e with
     | Some t -> Some (t, !extra, [])
     | None -> None
@@ -793,7 +822,7 @@ let rec reflect_scalar
      parameter it fills (a type variable left open for [resolve_sorts]).
      Stage 1 never reaches this arm. *)
   | A.EApp (A.EVar _, (_ :: _ as cargs), csp)
-    when Reflect_state.stage2_call_at csp ->
+    when Reflect_state.stage2_call_at ~args:cargs csp ->
     let sym = Option.get (Reflect_state.resolve_site csp) in
     let fs = Option.get (Reflect_state.sig_of sym) in
     let cargs = Reflect_state.args_at csp cargs in
@@ -851,8 +880,23 @@ let rec reflect_scalar
              Some t
            | None -> None
        in
+       (* The contract has already been instantiated with the caller's
+          actuals. Read their tags using those expressions' own datatypes. *)
+       let resolve_tester ctor arg =
+         let adt = tc_adt_at (March_typecheck.Typecheck.span_of_expr arg) in
+         let resolved = Option.bind adt (fun name -> resolve_tested_ctor (Some name) ctor) in
+         match resolved, arg with
+         | Some (adt, tested), A.ECon (constructor, _, _) ->
+           Option.map (fun actual -> Smt.BoolLit (actual = tested))
+             (ctor_of_adt adt constructor.A.txt)
+         | Some (adt, tested), A.EVar x when x.A.txt <> b && x.A.txt <> "_" ->
+           extra := (x.A.txt, adt_sort adt) :: !extra;
+           Some (Smt.IsCtor (tested, Smt.Const x.A.txt))
+         | _ -> None
+       in
        let assumptions =
-         match smt_of ~resolve_var:rv ~resolve_measure:foreign_measure ~resolve_measure_call:foreign_measure_call q with
+         match smt_of ~resolve_var:rv ~resolve_measure:foreign_measure
+                 ~resolve_measure_call:foreign_measure_call ~resolve_tester q with
          | Some qa -> [ qa ]
          | None -> []
        in

@@ -219,4 +219,10 @@ mod Handshake do
     end
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | Handshake.role_control() == "control" &&
+              Handshake.role_data() == "data"} do () end
+
 end

@@ -1,0 +1,226 @@
+# Constructor cases and response handling.
+
+Actor.Theory.is_down(e) => case e [EnvDown(_) -> true | _ -> false]
+Actor.Theory.qlen(q) => case q [QEnd -> 0 | QThen(_,rest) -> $0=@qlen(rest); $1=@+(1,$0); $1]
+
+Array.is_empty(v) => case v [PVec(n,_,_,_) -> $0=@==(n,0); $0]
+Array.length(v) => case v [PVec(n,_,_,_) -> n]
+
+Authority.subset(a,b) => $0=@first_outside(a,b); case $0 [None -> true | Some(_) -> false]
+
+Base64.decode(s) => $0=@base64_decode(s); case $0 [Ok(b) -> Ok(b) | Err(_) -> Err(:invalid)]
+
+BigInt.abs(n) => case n [BigInt(_,d) -> BigInt(true,d)]
+BigInt.is_positive(n) => case n [BigInt(_,Nil) -> false | BigInt(sign,_) -> sign]
+BigInt.is_zero(n) => case n [BigInt(_,Nil) -> true | _ -> false]
+BigInt.sub(a,b) => case b [BigInt(sb,db) -> $0=@not(sb); $1=@add(a,BigInt($0,db)); $1]
+
+Bytes.concat(b1,b2) => case (b1,b2) [(Bytes(x),Bytes(y)) -> $0=@string_concat(x,y); Bytes($0)]
+Bytes.is_empty(b) => case b [Bytes(s) -> $0=@string_is_empty(s); $0]
+Bytes.length(b) => case b [Bytes(s) -> $0=@string_byte_length(s); $0]
+Bytes.slice(b,start,len) => case b [Bytes(s) -> $0=@string_slice(s,start,len); Bytes($0)]
+Bytes.to_string(b) => case b [Bytes(s) -> s]
+
+CRDT.GCounter.entries(c) => case c [GCounter(m) -> $0=@Map.to_list(m); $0]
+CRDT.LWWRegister.clock(r) => case r [LWWRegister(_,vc) -> vc]
+CRDT.LWWRegister.get(r) => case r [LWWRegister(v,_) -> v]
+CRDT.LWWRegister.merge(a,b) => $0=@CRDT.LWWRegister.later(b,a); case $0 [true -> b | false -> a]
+
+Channel.route_channel(r) => case r [ChannelRoute(_,_,h) -> h]
+Channel.route_handler(r) => case r [ChannelRoute(_,n,_) -> n]
+Channel.route_pattern(r) => case r [ChannelRoute(p,_,_) -> p]
+Channel.step(s,ev) => case s [ChanStep(f) -> $0=f(ev); $0]
+
+ChannelServer.config_shard(cfg) => case cfg [ChannelConfig(_,_,_,_,_,sp) -> sp]
+ChannelServer.config_socket(cfg) => case cfg [ChannelConfig(s,_,_,_,_,_) -> s]
+
+ChannelSocket.all_channels(ac) => case ac [ActiveChannels(m) -> $0=@Map.entries(m); $0]
+ChannelSocket.config_path(cfg) => case cfg [SocketConfig(p,_,_,_) -> p]
+ChannelSocket.config_routes(cfg) => case cfg [SocketConfig(_,r,_,_) -> r]
+ChannelSocket.config_shards(cfg) => case cfg [SocketConfig(_,_,_,s) -> s]
+
+ClusterAuth.mode_name(a) => case a [Secret(_) -> "shared-secret" | Certified(_) -> "certificate"]
+
+ClusterConn.listen(port) => $0=@tcp_listen(port); case $0 [Ok(fd) -> Ok(fd) | Err(e) -> Err(e)]
+
+Config.get_with_default(k,default_val) => $0=@get(k); case $0 [Some(x) -> x | None -> default_val]
+Config.is_dev() => $0=@env(); case $0 [Ok(e) -> $1=@==(e,:dev); Ok($1) | Err(_) -> $0]
+Config.is_prod() => $0=@env(); case $0 [Ok(e) -> $1=@==(e,:prod); Ok($1) | Err(_) -> $0]
+Config.is_test() => $0=@env(); case $0 [Ok(e) -> $1=@==(e,:test); Ok($1) | Err(_) -> $0]
+Config.path(k) => case k [Key(p,_) -> p]
+
+ConsistentHash.nodes(ring) => case ring [HashRing(_,name_map,_) -> $0=@Map.values(name_map); $0]
+ConsistentHash.size(ring) => case ring [HashRing(_,name_map,_) -> $0=@Map.size(name_map); $0]
+
+DataFrame.collect(lf) => case lf [LazyFrame(plan) -> $0=@eval_plan(plan); $0]
+
+DateTime.local_datetime(ldt) => case ldt [LocalDateTime(dt,_) -> dt]
+DateTime.local_zone(ldt) => case ldt [LocalDateTime(_,tz) -> tz]
+DateTime.zone_name(tz) => case tz [Tz(n,_) -> n]
+DateTime.zone_offset_seconds(tz) => case tz [Tz(_,o) -> o]
+
+Diagnostics.unobserve(handle) => case handle [ObserverHandle(id) -> $0=@diag_unobserve(id); $0]
+
+Duration.to_seconds(d) => case d [Duration(ms) -> $0=@int_to_float(ms); $1=@/($0,1000.0); $1]
+
+Enum.each(xs,f) => case xs [Nil -> () | Cons(h,t) -> $0=f(h); $1=@each(t,f); $1]
+
+File.close_dir(d) => $0=@handle_close(d); case $0 [true -> Ok(()) | false -> Err(Closed)]
+
+Flow.all(stage,pred) => case stage [Stage(seq) -> $0=@Seq.all(seq,pred); $0]
+Flow.any(stage,pred) => case stage [Stage(seq) -> $0=@Seq.any(seq,pred); $0]
+Flow.batch(stage,n) => case stage [Stage(seq) -> $0=@Seq.batch(seq,n); Stage($0)]
+Flow.collect(stage) => case stage [Stage(seq) -> $0=@Seq.to_list(seq); $0]
+Flow.count(stage) => case stage [Stage(seq) -> $0=@Seq.count(seq); $0]
+Flow.drop(stage,n) => case stage [Stage(seq) -> $0=@Seq.drop(seq,n); Stage($0)]
+Flow.each(stage,f) => case stage [Stage(seq) -> $0=@Seq.each(seq,f); $0]
+Flow.filter(stage,pred) => case stage [Stage(seq) -> $0=@Seq.filter(seq,pred); Stage($0)]
+Flow.find(stage,pred) => case stage [Stage(seq) -> $0=@Seq.find(seq,pred); $0]
+Flow.map(stage,f) => case stage [Stage(seq) -> $0=@Seq.map(seq,f); Stage($0)]
+Flow.reduce(stage,start,f) => case stage [Stage(seq) -> $0=@Seq.fold(seq,start,f); $0]
+Flow.take(stage,n) => case stage [Stage(seq) -> $0=@Seq.take(seq,n); Stage($0)]
+
+Gen.force(th) => case th [Thunk(f) -> $0=f(true); $0]
+Gen.run(g,rng,size) => case g [Generator(f) -> $0=f(rng,size); $0]
+Gen.tree_children(t) => case t [GenTree(_,th) -> $0=@force(th); $0]
+Gen.tree_root(t) => case t [GenTree(v,_) -> v]
+
+GlobalRegistry.all_entries(reg) => case reg [Names(m) -> $0=@Map.entries(m); $0]
+GlobalRegistry.entry(reg,name) => case reg [Names(m) -> $0=@Map.get(m,name,@Map.str_cmp); $0]
+
+HashMap.fold(m,acc,f) => case m [HamtHashMap(node) -> $0=@node_fold(acc,node,f); $0]
+HashMap.is_empty(m) => case m [HamtHashMap(HEmpty) -> true | _ -> false]
+HashMap.size(m) => case m [HamtHashMap(node) -> $0=@node_size(node); $0]
+
+HttpServer.assigns(conn) => case conn [Conn(_,_,_,_,_,_,_,_,_,_,_,a,_) -> a]
+HttpServer.conn_upgrade(conn) => case conn [Conn(_,_,_,_,_,_,_,_,_,_,_,_,u) -> u]
+HttpServer.halted(conn) => case conn [Conn(_,_,_,_,_,_,_,_,_,_,h,_,_) -> h]
+HttpServer.method(conn) => case conn [Conn(_,m,_,_,_,_,_,_,_,_,_,_,_) -> m]
+HttpServer.path(conn) => case conn [Conn(_,_,p,_,_,_,_,_,_,_,_,_,_) -> p]
+HttpServer.path_info(conn) => case conn [Conn(_,_,_,pi,_,_,_,_,_,_,_,_,_) -> pi]
+HttpServer.query_string(conn) => case conn [Conn(_,_,_,_,qs,_,_,_,_,_,_,_,_) -> qs]
+HttpServer.req_body(conn) => case conn [Conn(_,_,_,_,_,_,rb,_,_,_,_,_,_) -> rb]
+HttpServer.req_headers(conn) => case conn [Conn(_,_,_,_,_,rh,_,_,_,_,_,_,_) -> rh]
+HttpServer.resp_body(conn) => case conn [Conn(_,_,_,_,_,_,_,_,_,rb,_,_,_) -> rb]
+HttpServer.resp_headers(conn) => case conn [Conn(_,_,_,_,_,_,_,_,rh,_,_,_,_) -> rh]
+HttpServer.status(conn) => case conn [Conn(_,_,_,_,_,_,_,s,_,_,_,_,_) -> s]
+
+IO.gets(prompt) => $0=@write(prompt); case $0 [Ok(_) -> $1=@read_line(); $1 | Err(_) -> $0]
+
+IOList.from_list(xs) => case xs [Nil -> Empty | _ -> Segments(xs)]
+IOList.from_string(s) => $0=@string_is_empty(s); case $0 [true -> Empty | false -> Str(s)]
+
+LinearMap.drain(m,acc,f) => case m [LinearMapRep(_,_,inner) -> $0=@Map.fold(inner,acc,f); $0]
+LinearMap.size(m) => case m [LinearMapRep(n,cmp,inner) -> (n,LinearMapRep(n,cmp,inner))]
+LinearMap.to_list(m) => case m [LinearMapRep(_,_,inner) -> $0=@Map.to_list(inner); $0]
+LinearMap.vacate(s) => case s [LinearSlotRep(_,n,cmp,inner) -> LinearMapRep(n,cmp,inner)]
+
+List.map(xs,f) => case xs [Nil -> Nil | Cons(h,t) -> $0=f(h); $1=@map(t,f); Cons($0,$1)]
+
+Map.fold(m,acc,f) => case m [HamtMap(node) -> $0=@node_fold(acc,node,f); $0]
+Map.is_empty(m) => case m [HamtMap(HEmpty) -> true | _ -> false]
+Map.size(m) => case m [HamtMap(node) -> $0=@node_size(node); $0]
+
+Membership.get(ms,node_id) => case ms [Members(m) -> $0=@Map.get(m,node_id,@Map.str_cmp); $0]
+Membership.members(ms) => case ms [Members(m) -> $0=@Map.values(m); $0]
+Membership.size(ms) => case ms [Members(m) -> $0=@Map.size(m); $0]
+
+Merkle.root_hash(t) => case t [MLeaf(h,_) -> h | MBranch(h,_,_) -> h]
+
+Option.flat_map(opt,f) => case opt [Some(x) -> $0=f(x); $0 | None -> None]
+Option.map(opt,f) => case opt [Some(x) -> $0=f(x); Some($0) | None -> None]
+Option.or_else(opt,f) => case opt [Some(_) -> opt | None -> $0=f(); $0]
+Option.unwrap_or_else(opt,f) => case opt [Some(x) -> x | None -> $0=f(); $0]
+
+OrderedMap.is_empty(m) => case m.tree [Leaf -> true | _ -> false]
+OrderedMap.max_key(m) => $0=@tree_max(m.tree); case $0 [Some((k,_)) -> Some(k) | None -> None]
+OrderedMap.member(m,k) => $0=@tree_get(m.tree,m.cmp,k); case $0 [Some(_) -> true | None -> false]
+OrderedMap.min_key(m) => $0=@tree_min(m.tree); case $0 [Some((k,_)) -> Some(k) | None -> None]
+
+PeerRegistry.peers(reg) => case reg [Registry(m) -> $0=@Map.values(m); $0]
+PeerRegistry.raw_data_fd(p) => case p.data_fd [Fd(n) -> n]
+PeerRegistry.raw_fd(p) => case p.fd [Fd(n) -> n]
+PeerRegistry.size(reg) => case reg [Registry(m) -> $0=@Map.size(m); $0]
+PeerRegistry.unwrap_fd(f) => case f [Fd(n) -> n]
+
+Presence.entry_metas(e) => case e [PresenceEntry(ms) -> ms]
+Presence.meta_data(m) => case m [PresenceMeta(_,d) -> d]
+Presence.meta_pid(m) => case m [PresenceMeta(p,_) -> p]
+
+Process.exit_code(r) => case r [ProcessResult(code,_,_) -> code]
+Process.ok(r) => case r [ProcessResult(code,_,_) -> $0=@==(code,0); $0]
+Process.stderr(r) => case r [ProcessResult(_,_,err) -> err]
+Process.stdout(r) => case r [ProcessResult(_,out,_) -> out]
+
+RRB.is_empty(v) => case v [Vec(arr) -> $0=@Array.is_empty(arr); $0]
+RRB.length(v) => case v [Vec(arr) -> $0=@Array.length(arr); $0]
+RRB.map(v,f) => case v [Vec(arr) -> $0=@Array.map(arr,f); Vec($0)]
+RRB.push(v,x) => case v [Vec(arr) -> $0=@Array.push(arr,x); Vec($0)]
+RRB.sort_by(v,le) => case v [Vec(arr) -> $0=@Array.sort_by(arr,le); Vec($0)]
+RRB.sort_by_key(v,key) => case v [Vec(arr) -> $0=@Array.sort_by_key(arr,key); Vec($0)]
+RRB.to_array(v) => case v [Vec(arr) -> arr]
+RRB.to_list(v) => case v [Vec(arr) -> $0=@Array.to_list(arr); $0]
+
+RemoteCall.is_accept(v) => case v [Accept -> true | Reject(_) -> false]
+
+Result.flat_map(res,f) => case res [Ok(x) -> $0=f(x); $0 | Err(e) -> Err(e)]
+Result.map(res,f) => case res [Ok(x) -> $0=f(x); Ok($0) | Err(e) -> Err(e)]
+Result.map_err(res,f) => case res [Ok(x) -> Ok(x) | Err(e) -> $0=f(e); Err($0)]
+Result.or_else(res,f) => case res [Ok(x) -> Ok(x) | Err(e) -> $0=f(e); $0]
+
+Scope.text(s) => case s [ScopeText(t) -> t]
+Scope.to_string(s) => case s [ScopeText(t) -> t]
+
+Seq.fold(seq,start,f) => case seq [Seq(folder) -> $0=folder(start,f); $0]
+
+Set.fold(s,acc,f) => case s [HamtSet(_,node) -> $0=@node_fold(acc,node,f); $0]
+Set.is_empty(s) => case s [HamtSet(n,_) -> $0=@==(n,0); $0]
+Set.size(s) => case s [HamtSet(n,_) -> n]
+Set.union(a,b,cmp) => case b [HamtSet(_,node) -> $0=@insert_node(a,node,cmp); $0]
+
+SortedSet.is_empty(s) => case s.tree [AvlLeaf -> true | _ -> false]
+
+System.exit_code(r) => case r [ProcessResult(code,_,_) -> code]
+System.ok(r) => case r [ProcessResult(code,_,_) -> $0=@==(code,0); $0]
+System.stderr(r) => case r [ProcessResult(_,_,err) -> err]
+System.stdout(r) => case r [ProcessResult(_,out,_) -> out]
+
+Tls.close(conn) => case conn [TlsConn(b) -> $0=@handle_close(b); ()]
+Tls.ctx_free(ctx) => case ctx [TlsCtx(b) -> $0=@handle_close(b); ()]
+
+Toml.get(v,key) => case v [TTable(pairs) -> $0=@table_get(pairs,key); $0 | _ -> None]
+Toml.get_array(v,key) => $0=@get(v,key); case $0 [Some(TArray(xs)) -> Some(xs) | _ -> None]
+Toml.get_bool(v,key) => $0=@get(v,key); case $0 [Some(TBool(b)) -> Some(b) | _ -> None]
+Toml.get_float(v,key) => $0=@get(v,key); case $0 [Some(TFloat(f)) -> Some(f) | _ -> None]
+Toml.get_int(v,key) => $0=@get(v,key); case $0 [Some(TInt(n)) -> Some(n) | _ -> None]
+Toml.get_str(v,key) => $0=@get(v,key); case $0 [Some(TStr(s)) -> Some(s) | _ -> None]
+
+Topology.count_of(p) => case p [PlaceCount(n) -> n | PlaceCountOn(_,n) -> n | _ -> 0]
+Topology.ranked(p) => case p [PlaceCount(_) -> true | PlaceCountOn(_,_) -> true | _ -> false]
+
+UUID.to_string(uuid) => case uuid [UUID(s) -> s]
+
+Udp.addr_to_string(a) => case a [UdpAddr(raw) -> $0=@udp_addr_to_string(raw); $0]
+Udp.close(sock) => case sock [UdpSocket(b) -> $0=@handle_close(b); ()]
+
+Uri.fragment(uri) => case uri [URI(_,_,_,_,_,f) -> f]
+Uri.host(uri) => case uri [URI(_,h,_,_,_,_) -> h]
+Uri.merge(base,relative) => $0=@resolve_reference(base,relative); case $0 [(target,_) -> target]
+Uri.path(uri) => case uri [URI(_,_,_,p,_,_) -> p]
+Uri.port(uri) => case uri [URI(_,_,p,_,_,_) -> p]
+Uri.query(uri) => case uri [URI(_,_,_,_,q,_) -> q]
+Uri.scheme(uri) => case uri [URI(s,_,_,_,_,_) -> s]
+
+Vault.get_or(table,key,default) => $0=@get(table,key); case $0 [Some(v) -> v | None -> default]
+Vault.has(table,key) => $0=@get(table,key); case $0 [Some(_) -> true | None -> false]
+
+VectorClock.concurrent(a,b) => $0=@compare(a,b); case $0 [Concurrent -> true | _ -> false]
+VectorClock.entries(vc) => case vc [VectorClock(m) -> $0=@Map.to_list(m); $0]
+VectorClock.happens_before(a,b) => $0=@compare(a,b); case $0 [Before -> true | _ -> false]
+
+Xml.children(node) => case node [Element(_,_,kids) -> kids | _ -> Nil]
+Xml.root(xdoc) => case xdoc [XmlDoc(_,r) -> r]
+Xml.tag(node) => case node [Element(t,_,_) -> Some(t) | _ -> None]
+Xml.to_string(xdoc) => case xdoc [XmlDoc(_,root_node) -> $0=@node_to_string(root_node); $0]
+
+Yaml.get_seq(v) => case v [YSeq(xs) -> Some(xs) | _ -> None]

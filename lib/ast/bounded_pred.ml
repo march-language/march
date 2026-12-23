@@ -27,6 +27,28 @@ let view = function
           binder = p.param_name; domain = Elements s; body; span}
   | _ -> None
 
+let forall_view e =
+  match view e with Some ({ kind = Forall; _ } as q) -> Some q | _ -> None
+
+let exists_view e =
+  match view e with Some ({ kind = Exists; _ } as q) -> Some q | _ -> None
+
+(* Internal formulas used only while checking a scoped universal proof.
+   Both projections use the same translation as the exported quantifier. *)
+type projection = Guard | Claim | Witness
+
+let open_at projection quantifier point span =
+  let txt = match projection with
+    | Guard -> "$forall_guard" | Claim -> "$forall_claim" | Witness -> "$exists_witness"
+  in
+  EApp (EVar { txt; span }, [quantifier; point], span)
+
+let opening = function
+  | EApp (EVar { txt = "$forall_guard"; _ }, [q; point], _) -> Some (Guard, q, point)
+  | EApp (EVar { txt = "$forall_claim"; _ }, [q; point], _) -> Some (Claim, q, point)
+  | EApp (EVar { txt = "$exists_witness"; _ }, [q; point], _) -> Some (Witness, q, point)
+  | _ -> None
+
 let map_domain f = function
   | Range (lo, hi) -> Range (f lo, f hi)
   | Elements s -> Elements (f s)

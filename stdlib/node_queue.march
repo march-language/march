@@ -723,4 +723,45 @@ mod NodeQueue do
       total
     end
   end
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | NodeQueue.tag_credit() == 11} do () end
+
+
+  @[lemma]
+  @[symbolic]
+  fn close_delivery(q : (Pid(a), Int), reply : Option(Unit))
+    : {Unit | on_result(close(q),
+                send(match q do (w, _) -> w end, Close), reply,
+                ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn close_fd_delivery(q : (Pid(a), Int), reply : Option(Unit))
+    : {Unit | on_result(close_fd(q),
+                send(match q do (w, _) -> w end, CloseFd()), reply,
+                ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn credit_delivery(q : (Pid(a), Int), total : Int, reply : Option(Unit))
+    : {Unit | on_result(credit(q, total),
+                send(match q do (w, _) -> w end, Credit(total)), reply,
+                ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn depth_counter(q : (Pid(a), Int), first : Vault(Int), second : Option(Int))
+    : {Unit | on_results(depth(q),
+                table(), first,
+                Vault.get(first, "q" ++ int_to_string(match q do (_, fd) -> fd end)), second,
+                match second do None -> 0 | Some(x) -> x end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn eviction_timeout(q : (Pid(a), Int), reply : Result(List(Int), CallFailure))
+    : {Unit | on_result(take_evicted(q),
+                Actor.call(match q do (w, _) -> w end, TakeEvicted, 5000), reply,
+                match reply do Ok(xs) -> xs | Err(_) -> Nil end)} do () end
 end

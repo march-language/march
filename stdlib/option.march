@@ -311,6 +311,14 @@ mod Option do
     end
   end
 
+  doc "Converting a present option preserves its value in `Ok`."
+  @[lemma]
+  fn to_result_some(x : a, err : e) : {Unit | to_result(Some(x), err) == Ok(x)} do () end
+
+  doc "Converting an empty option returns the supplied error."
+  @[lemma]
+  fn to_result_none(err : e) : {Unit | to_result(None, err) == Err(err)} do () end
+
   doc "The fallback is selected when the option is empty."
   @[lemma]
   fn unwrap_or_none(fallback : a) : {Unit | unwrap_or(None, fallback) == fallback} do
@@ -323,4 +331,24 @@ mod Option do
     ()
   end
 
+  doc "Zipping two present values preserves both in argument order."
+  @[lemma]
+  fn zip_some_some(x : a, y : b)
+    : {Unit | zip(Some(x), Some(y)) == Some((x, y))} do () end
+
+  doc "A missing left value makes the pair absent."
+  @[lemma]
+  fn zip_none_left(right : Option(b)) : {Unit | zip(None, right) == None} do () end
+
+  doc "A present left value cannot form a pair without a right value."
+  @[lemma]
+  fn zip_some_none(x : a) : {Unit | zip(Some(x), None) == None} do () end
+
+  doc "A present value becomes a singleton list containing that value."
+  @[lemma]
+  fn to_list_some(x : a) : {Unit | to_list(Some(x)) == Cons(x, Nil)} do () end
+
+  doc "An absent value becomes the empty list."
+  @[lemma]
+  fn to_list_none() : {Unit | to_list(None) == Nil} do () end
 end

@@ -426,9 +426,14 @@ inside the hint must also be proved, even if the final goal is independently tru
 
 Hints follow the same purity and termination restrictions as lemmas: effectful,
 panicking, divergent, and unreflectable calls are rejected. This validation also runs
-when reflection is disabled. Hint bindings have their own lexical scope; a binding
-that shadows a name used in `P` is rejected, so rename that local binding. A final
+when reflection is disabled. Hint bindings have their own lexical scope. A binding
+that shadows a free name used in `P` is rejected. A final
 `if` or `match` in the hint must establish `P` at every branch exit.
+
+For an outermost bounded `forall`, the binder is available in the hints as
+an arbitrary value. The proof may use the domain bounds or membership and
+must establish the body for that value. The enclosing scope gets the
+universal fact after the block. See [bounded quantifiers](refinement-types.md#bounded-quantifiers).
 
 **`calc`** writes a proof as a chain. Each step compares the previous term with the next
 (`==`, `<`, `<=`, `>`, `>=`) and may have its own hint; each step is proved on its own, so a
@@ -462,8 +467,10 @@ keeping out of the logic, and that does not call itself: a recursive `@[opaque]`
 stays opaque.
 
 **`with fuel(f, N) do … end`** runs its body with `f`'s fuel set to `N` (1 to 8; a value outside
-that range is taken as the nearest bound) for the checks inside, instead of raising `@[reflect(fuel: N)]` for every caller. A `reflect-fuel`
-skip says which function ran out.
+that range is taken as the nearest bound) for the checks inside. When a lemma ends with a
+fuel block, the checker proves its theorem at each exit from the block, using the fuel
+and proved facts in scope at that exit. Statements after a fuel block use the surrounding
+proof scope. A `reflect-fuel` skip says which function ran out.
 
 ## Ghost code: proof-only parameters, bindings and functions
 

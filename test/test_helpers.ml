@@ -2226,8 +2226,10 @@ let eval_with_flow src =
 let actor_decl () = load_stdlib_file_for_test "actor.march"
 
 let eval_with_queue src =
+  (* Queue's peeks call List.head_opt. *)
+  let list_decl  = load_stdlib_file_for_test "list.march" in
   let queue_decl = load_stdlib_file_for_test "queue.march" in
-  eval_with_stdlib [queue_decl] src
+  eval_with_stdlib [list_decl; queue_decl] src
 
 let eval_with_datetime src =
   let dt_decl = load_stdlib_file_for_test "datetime.march" in

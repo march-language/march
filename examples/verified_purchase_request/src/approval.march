@@ -1,0 +1,320 @@
+mod Approval do
+  import ApprovalPolicy
+  import Workflow
+  cap verified
+
+  -- Status 0 is draft, 1 is submitted, 2 is approved, 3 is issued, and 4 is rejected.
+  type ApprovalRequest = { request_id: Int, requester: Int, amount: Int, limit: Int,
+                           policy_version: Int, status: Int }
+  type PurchaseDraft = { request_id: Int, requester: Int, amount: Int }
+  type ApprovalPrincipal = { identity: Int, approver: Bool }
+  type ApprovalPolicySnapshot = { version: Int, limit: Int }
+
+  fn approve(request: ApprovalRequest, principal: ApprovalPrincipal) : (Int, ApprovalRequest) do
+    let decision = ApprovalPolicy.approval_decision(request.status, request.requester, request.amount,
+                                                    request.limit, principal.identity, principal.approver)
+    (decision, if decision == 1 do { request with status: 2 } else request end)
+  end
+
+  type DemoSession = RequesterSession | ApproverSession | ViewerSession | IssuerSession
+
+  actor EffectSink do
+    state { request_ids: List(Int) }
+    init { request_ids: Nil }
+
+    on InspectEffects(reply_to: Reply(List(Int)))
+      ensures actor_effects(do Actor.reply(reply_to, List.reverse(state.request_ids)) end)
+    do
+      Actor.reply(reply_to, List.reverse(state.request_ids))
+      state
+    end
+
+    on RecordIssue(request_id: Int) ensures actor_effects(()) do
+      { request_ids: Cons(request_id, state.request_ids) }
+    end
+  end
+
+  pfn requester_principal(identity: Int) : WorkflowPrincipal do
+    { identity: identity, approver: false, issuer: false }
+  end
+
+  pfn reviewer_principal(identity: Int, role: Int) : WorkflowPrincipal do
+    { identity: identity, approver: role == 1, issuer: false }
+  end
+
+  pfn issuing_principal(identity: Int, role: Int) : WorkflowPrincipal do
+    { identity: identity, approver: false, issuer: role == 1 }
+  end
+
+  @invariant((request.status != 2 && request.status != 3) ||
+    (request.approved_by == who && approver_role == 1 && request.approved_by != request.requester &&
+     request.approved_amount == request.amount && request.approved_amount > 0 && request.approved_amount <= request.approved_limit &&
+     request.approved_limit == request.limit && request.approved_version == request.policy_version))
+  actor PurchaseRequest do
+    state { request: WorkflowRequest, who: Int, approver_role: Int, issuer_role: Int, submitter: Int,
+            live_version: Int, live_limit: Int, effects: Pid({ request_ids: List(Int) }) }
+    init(draft: PurchaseDraft, who: Int, approver_role: Int, submitter: Int, issuer_role: Int,
+         policy: ApprovalPolicySnapshot, effects: Pid({ request_ids: List(Int) }))
+      { request: { request_id: draft.request_id, requester: draft.requester, amount: draft.amount,
+                   limit: 0, policy_version: 0, status: 0,
+                   approved_by: 0, approved_amount: 0, approved_limit: 0, approved_version: 0 },
+        who: who, approver_role: approver_role,
+        submitter: submitter, issuer_role: issuer_role, live_version: policy.version, live_limit: policy.limit,
+        effects: effects }
+
+    -- The caller's principal is bound when the local adapter is constructed.
+    -- ApplyApproval has no message fields for identity, role, or limits.
+    on ApplyApproval(reply_to: Reply(Int))
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) && request.amount == old(request.amount) &&
+        request.limit == old(request.limit) && request.policy_version == old(request.policy_version) &&
+        who == old(who) && approver_role == old(approver_role) && issuer_role == old(issuer_role) &&
+        submitter == old(submitter) && live_version == old(live_version) &&
+        live_limit == old(live_limit) && effects == old(effects) &&
+        (request.status != old(request.status) || (request.approved_by == old(request.approved_by) &&
+          request.approved_amount == old(request.approved_amount) && request.approved_limit == old(request.approved_limit) &&
+          request.approved_version == old(request.approved_version))) &&
+        (request.status == old(request.status) || (old(request.status) == 1 && request.status == 2 && old(approver_role) == 1 &&
+          old(who) != old(request.requester) && old(request.amount) > 0 && old(request.amount) <= old(request.limit))) &&
+        (!(old(request.status) == 1 && old(approver_role) == 1 && old(who) != old(request.requester) &&
+          old(request.amount) > 0 && old(request.amount) <= old(request.limit)) || request.status == 2) &&
+        actor_effects(do
+          let expected = Workflow.step(state.request,
+            reviewer_principal(state.who, state.approver_role), ApproveRequest)
+          List.each(expected.intents, fn id -> Actor.cast(state.effects, RecordIssue(id)))
+          Actor.reply(reply_to, expected.decision)
+        end)
+    do
+      let approval = Workflow.step(state.request,
+        reviewer_principal(state.who, state.approver_role), ApproveRequest)
+      List.each(approval.intents, fn id -> Actor.cast(state.effects, RecordIssue(id)))
+      Actor.reply(reply_to, approval.decision)
+      { state with request: approval.next }
+    end
+
+    on InspectStatus(reply_to: Reply(Int)) ensures request.status == old(request.status) do
+      Actor.reply(reply_to, state.request.status)
+      state
+    end
+
+    on ApplySubmission(reply_to: Reply(Int))
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) && request.amount == old(request.amount) &&
+        submitter == old(submitter) && who == old(who) && approver_role == old(approver_role) &&
+        issuer_role == old(issuer_role) && request.approved_by == old(request.approved_by) &&
+        request.approved_amount == old(request.approved_amount) && request.approved_limit == old(request.approved_limit) &&
+        request.approved_version == old(request.approved_version) &&
+        live_version == old(live_version) && live_limit == old(live_limit) && effects == old(effects) &&
+        ((request.status == old(request.status) && request.policy_version == old(request.policy_version) && request.limit == old(request.limit)) ||
+          (old(request.status) == 0 && old(submitter) == old(request.requester) && old(request.amount) > 0 &&
+           request.status == 1 && request.policy_version == old(live_version) && request.limit == old(live_limit))) &&
+        (!(old(request.status) == 0 && old(submitter) == old(request.requester) && old(request.amount) > 0) || request.status == 1) &&
+        actor_effects(do
+          let expected = Workflow.step(state.request,
+            requester_principal(state.submitter), SubmitUnder(state.live_version, state.live_limit))
+          Actor.reply(reply_to, expected.decision)
+        end)
+    do
+      let result = Workflow.step(state.request,
+        requester_principal(state.submitter), SubmitUnder(state.live_version, state.live_limit))
+      Actor.reply(reply_to, result.decision)
+      { state with request: result.next }
+    end
+
+    on InspectSnapshot(reply_to: Reply((Int, Int, Int, Int, Int, Int, Int))) ensures state == old(state) do
+      Actor.reply(reply_to, (state.request.request_id, state.request.status, state.request.amount, state.request.policy_version, state.request.limit,
+                            state.live_version, state.live_limit))
+      state
+    end
+
+    on ApplyIssue(reply_to: Reply(Int))
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) && request.amount == old(request.amount) &&
+        request.limit == old(request.limit) && request.policy_version == old(request.policy_version) &&
+        who == old(who) && approver_role == old(approver_role) && issuer_role == old(issuer_role) &&
+        request.approved_by == old(request.approved_by) && request.approved_amount == old(request.approved_amount) &&
+        request.approved_limit == old(request.approved_limit) && request.approved_version == old(request.approved_version) &&
+        submitter == old(submitter) && live_version == old(live_version) && live_limit == old(live_limit) && effects == old(effects) &&
+        (request.status == old(request.status) || (old(request.status) == 2 && old(issuer_role) == 1 && request.status == 3)) &&
+        (!(old(request.status) == 2 && old(issuer_role) == 1) || request.status == 3) &&
+        actor_effects(do
+          let expected = Workflow.step(state.request,
+            issuing_principal(state.who, state.issuer_role), IssueRequest)
+          List.each(expected.intents, fn id -> Actor.cast(state.effects, RecordIssue(id)))
+          Actor.reply(reply_to, expected.decision)
+        end)
+    do
+      let issuance = Workflow.step(state.request,
+        issuing_principal(state.who, state.issuer_role), IssueRequest)
+      List.each(issuance.intents, fn id -> Actor.cast(state.effects, RecordIssue(id)))
+      Actor.reply(reply_to, issuance.decision)
+      { state with request: issuance.next }
+    end
+
+    on InspectApprovalWitness(reply_to: Reply(Option((Int, Int, Int, Int)))) ensures state == old(state) do
+      if state.request.status == 2 || state.request.status == 3 do
+        Actor.reply(reply_to, Some((state.request.approved_by, state.request.approved_amount, state.request.approved_version, state.request.approved_limit)))
+      else
+        Actor.reply(reply_to, None)
+      end
+      state
+    end
+
+    on ApplyDecline(reply_to: Reply(Int))
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) && request.amount == old(request.amount) &&
+        request.limit == old(request.limit) && request.policy_version == old(request.policy_version) &&
+        who == old(who) && approver_role == old(approver_role) && issuer_role == old(issuer_role) &&
+        request.approved_by == old(request.approved_by) && request.approved_amount == old(request.approved_amount) &&
+        request.approved_limit == old(request.approved_limit) && request.approved_version == old(request.approved_version) &&
+        submitter == old(submitter) && live_version == old(live_version) && live_limit == old(live_limit) && effects == old(effects) &&
+        (request.status == old(request.status) || (old(request.status) == 1 && old(approver_role) == 1 &&
+          old(who) != old(request.requester) && request.status == 4)) &&
+        (!(old(request.status) == 1 && old(approver_role) == 1 && old(who) != old(request.requester)) || request.status == 4) &&
+        actor_effects(do
+          let expected = Workflow.step(state.request,
+            reviewer_principal(state.who, state.approver_role), DeclineRequest)
+          Actor.reply(reply_to, expected.decision)
+        end)
+    do
+      let result = Workflow.step(state.request,
+        reviewer_principal(state.who, state.approver_role), DeclineRequest)
+      Actor.reply(reply_to, result.decision)
+      { state with request: result.next }
+    end
+
+    on AmendDraft(new_amount: Int)
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) && request.status == old(request.status) &&
+        request.limit == old(request.limit) && request.policy_version == old(request.policy_version) &&
+        who == old(who) && approver_role == old(approver_role) && issuer_role == old(issuer_role) &&
+        request.approved_by == old(request.approved_by) && request.approved_amount == old(request.approved_amount) &&
+        request.approved_limit == old(request.approved_limit) && request.approved_version == old(request.approved_version) &&
+        submitter == old(submitter) && live_version == old(live_version) && live_limit == old(live_limit) && effects == old(effects) &&
+        (request.amount == old(request.amount) || (old(request.status) == 0 && old(submitter) == old(request.requester) &&
+          new_amount > 0 && request.amount == new_amount)) &&
+        (!(old(request.status) == 0 && old(submitter) == old(request.requester) && new_amount > 0) || request.amount == new_amount) && actor_effects(())
+    do
+      let result = Workflow.step(state.request,
+        requester_principal(state.submitter), EditAmount(new_amount))
+      { state with request: result.next }
+    end
+
+    on UpdateLivePolicy(version: Int, new_limit: Int)
+      ensures request.request_id == old(request.request_id) && request.requester == old(request.requester) &&
+        request.amount == old(request.amount) && request.status == old(request.status) &&
+        request.policy_version == old(request.policy_version) && request.limit == old(request.limit) &&
+        submitter == old(submitter) && who == old(who) && approver_role == old(approver_role) &&
+        issuer_role == old(issuer_role) && request.approved_by == old(request.approved_by) &&
+        request.approved_amount == old(request.approved_amount) && request.approved_limit == old(request.approved_limit) &&
+        request.approved_version == old(request.approved_version) && live_version == version && live_limit == new_limit && effects == old(effects)
+    do
+      { state with live_version: version, live_limit: new_limit }
+    end
+  end
+
+  pfn demo_principal(session: DemoSession) : ApprovalPrincipal do
+    match session do
+      RequesterSession -> { identity: 17, approver: true }
+      ApproverSession -> { identity: 23, approver: true }
+      ViewerSession -> { identity: 29, approver: false }
+      IssuerSession -> { identity: 31, approver: false }
+    end
+  end
+
+  type DeliveryObservation = { submitted: Int, approved: Int, issued: Int, retried: Int, received: List(Int) }
+
+  @[local_delivery(do
+    let draft_state = { request_id: draft.request_id, requester: draft.requester, amount: draft.amount,
+                        limit: 0, policy_version: 0, status: 0,
+                        approved_by: 0, approved_amount: 0, approved_limit: 0, approved_version: 0 }
+    let submitted = Workflow.step(draft_state,
+      requester_principal(draft.requester), SubmitUnder(policy.version, policy.limit))
+    let approved = Workflow.step(submitted.next, reviewer_principal(reviewer, 1), ApproveRequest)
+    let issued = Workflow.step(approved.next, issuing_principal(reviewer, issuer_role), IssueRequest)
+    let retried = Workflow.step(issued.next, issuing_principal(reviewer, issuer_role), IssueRequest)
+    { submitted: submitted.decision, approved: approved.decision, issued: issued.decision, retried: retried.decision,
+      received: List.append(List.append(approved.intents, issued.intents), retried.intents) }
+  end)]
+  fn receive_workflow(draft: PurchaseDraft, policy: ApprovalPolicySnapshot, reviewer: Int, issuer_role: Int)
+    : Result(DeliveryObservation, Actor.CallFailure) do
+    let sink = spawn(EffectSink)
+    let request = spawn(PurchaseRequest, draft, reviewer, 1, draft.requester, issuer_role, policy, sink)
+    let? submitted = Actor.call(request, ApplySubmission, 5000)
+    let? approved = Actor.call(request, ApplyApproval, 5000)
+    let? issued = Actor.call(request, ApplyIssue, 5000)
+    let? retried = Actor.call(request, ApplyIssue, 5000)
+    run_until_idle() -- Drain this client's intent casts before reading the sink.
+    let? received = Actor.call(sink, InspectEffects, 5000)
+    Ok({ submitted: submitted, approved: approved, issued: issued, retried: retried, received: received })
+  end
+
+  fn observe_approval(request: ApprovalRequest, session: DemoSession, retry: Bool) do
+    let effects = spawn(EffectSink)
+    let draft : PurchaseDraft = { request_id: request.request_id, requester: request.requester, amount: request.amount }
+    let policy = { version: request.policy_version, limit: request.limit }
+    let principal = demo_principal(session)
+    let role = if principal.approver do 1 else 0 end
+    let actor_pid = spawn(PurchaseRequest, draft, principal.identity, role, request.requester, 0, policy, effects)
+    if request.status == 1 do
+      let _ = Actor.call(actor_pid, ApplySubmission, 5000)
+      ()
+    else () end
+    let reply = Actor.call(actor_pid, ApplyApproval, 5000)
+    let repeated = if retry do
+      Some(Actor.call(actor_pid, ApplyApproval, 5000))
+    else
+      None
+    end
+    let status = Actor.call(actor_pid, InspectStatus, 5000)
+    run_until_idle()
+    let emitted = Actor.call(effects, InspectEffects, 5000)
+    (reply, repeated, status, emitted)
+  end
+
+  fn observe_workflow(draft: PurchaseDraft, submitter: DemoSession, issuer: DemoSession, revised_amount: Int,
+                      at_submission: ApprovalPolicySnapshot, revised: ApprovalPolicySnapshot) do
+    let effects = spawn(EffectSink)
+    let submitter_principal = demo_principal(submitter)
+    let issuer_role = match issuer do
+      IssuerSession -> 1
+      _ -> 0
+    end
+    let approver = demo_principal(ApproverSession)
+    let request = spawn(PurchaseRequest, draft, approver.identity, 1,
+                        submitter_principal.identity, issuer_role, at_submission, effects)
+    Actor.cast(request, AmendDraft(revised_amount))
+    run_until_idle()
+    let submitted = Actor.call(request, ApplySubmission, 5000)
+    Actor.cast(request, AmendDraft(draft.amount))
+    Actor.cast(request, UpdateLivePolicy(revised.version, revised.limit))
+    run_until_idle()
+    let resubmitted = Actor.call(request, ApplySubmission, 5000)
+    let early_issue = Actor.call(request, ApplyIssue, 5000)
+    run_until_idle()
+    let early_intents = Actor.call(effects, InspectEffects, 5000)
+    let approved = Actor.call(request, ApplyApproval, 5000)
+    let issued = Actor.call(request, ApplyIssue, 5000)
+    let retried = Actor.call(request, ApplyIssue, 5000)
+    let snapshot = Actor.call(request, InspectSnapshot, 5000)
+    let witness = Actor.call(request, InspectApprovalWitness, 5000)
+    run_until_idle()
+    let emitted = Actor.call(effects, InspectEffects, 5000)
+    { submitted: submitted, resubmitted: resubmitted, approved: approved,
+      early_issue: early_issue, early_intents: early_intents, issued: issued, retried: retried,
+      snapshot: snapshot, witness: witness, emitted: emitted }
+  end
+
+  fn observe_decline(draft: PurchaseDraft, reviewer_session: DemoSession, policy: ApprovalPolicySnapshot) do
+    let effects = spawn(EffectSink)
+    let reviewer = demo_principal(reviewer_session)
+    let reviewer_role = if reviewer.approver do 1 else 0 end
+    let request = spawn(PurchaseRequest, draft, reviewer.identity, reviewer_role, draft.requester, 1, policy, effects)
+    let submitted = Actor.call(request, ApplySubmission, 5000)
+    let declined = Actor.call(request, ApplyDecline, 5000)
+    let repeated = Actor.call(request, ApplyDecline, 5000)
+    let approved = Actor.call(request, ApplyApproval, 5000)
+    let issued = Actor.call(request, ApplyIssue, 5000)
+    let status = Actor.call(request, InspectStatus, 5000)
+    let witness = Actor.call(request, InspectApprovalWitness, 5000)
+    run_until_idle()
+    let emitted = Actor.call(effects, InspectEffects, 5000)
+    { submitted: submitted, declined: declined, repeated: repeated, approved: approved,
+      issued: issued, status: status, witness: witness, emitted: emitted }
+  end
+end

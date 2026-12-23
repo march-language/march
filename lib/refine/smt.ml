@@ -47,6 +47,9 @@ type sort =
      term in a VC and replaces the placeholder before rendering.  A term that
      still carries it at render time renders at the opaque `Elem` sort. *)
   | SSet of sort
+  (* Finite multiplicities are arrays with a zero default. Array equality
+     compares the multiplicity at every key. *)
+  | SMultiset of sort
 
 let set_unknown_elem = SData ("?", [])
 
@@ -59,6 +62,7 @@ let rec instantiate (args : sort list) (s : sort) : sort =
   | SParam i -> (match List.nth_opt args i with Some a -> a | None -> SData ("Elem", []))
   | SData (n, xs) -> SData (n, List.map (instantiate args) xs)
   | SSet e -> SSet (instantiate args e)
+  | SMultiset e -> SMultiset (instantiate args e)
   | SInt | SBool | SFloat -> s
 
 type term =
@@ -167,6 +171,9 @@ type term =
      are theorems of finite sets, and congruence gives `a == b => card a ==
      card b` for free. *)
   | SetCard of sort * term
+  | MultisetCount of term * term
+  | MultisetAdd of term * term
+  | MultisetSum of term * term
 
 type vc = {
   decls : (string * sort) list;   (* free symbols to declare *)
@@ -186,7 +193,7 @@ let children (t : term) : term list =
   | Add (a, b) | Sub (a, b) | Mul (a, b) | Div (a, b) | Mod (a, b) | And (a, b) | Or (a, b) | Implies (a, b) | Eq (a, b)
   | Ne (a, b) | Lt (a, b) | Le (a, b) | Gt (a, b) | Ge (a, b) | FpEq (a, b) | FpLt (a, b)
   | FpLe (a, b) | FpGt (a, b) | FpGe (a, b) | SetMem (a, b) | SetUnion (a, b) | SetInter (a, b)
-  | SetDiff (a, b) | SetSub (a, b) -> [ a; b ]
+  | SetDiff (a, b) | SetSub (a, b) | MultisetCount (a, b) | MultisetAdd (a, b) | MultisetSum (a, b) -> [ a; b ]
 
 (* The `define-sort` name of a set sort.  `$` cannot occur in a March
    identifier, so no user symbol can collide with one of these. *)
@@ -198,6 +205,7 @@ let rec string_of_sort = function
   | SData (n, args) -> instance_name n args
   | SParam i -> "T" ^ string_of_int i
   | SSet e -> "MSet$" ^ set_elem_tag e
+  | SMultiset e -> Printf.sprintf "(Array %s Int)" (string_of_sort e)
 
 (* The declared name of datatype [n]'s instance at [args]: the bare name when
    every argument is the opaque `Elem`, else `n$arg1$…`.  Arities are fixed per
@@ -222,6 +230,7 @@ and set_elem_tag = function
   | SData (n, args) -> instance_name n args
   | SParam i -> "T" ^ string_of_int i
   | SSet e -> "Set" ^ set_elem_tag e
+  | SMultiset e -> "Multiset" ^ set_elem_tag e
 
 (* The uninterpreted cardinality function over sets of [e]. *)
 let card_fn (e : sort) : string = "card$" ^ set_elem_tag e
@@ -362,6 +371,12 @@ let rec render = function
     Printf.sprintf "(store ((as const %s) false) %s true)"
       (string_of_sort (SSet (render_elem_sort e))) (render x)
   | SetMem (x, s) -> Printf.sprintf "(select %s %s)" (render s) (render x)
+  | MultisetCount (bag, x) -> Printf.sprintf "(select %s %s)" (render bag) (render x)
+  | MultisetAdd (bag, x) ->
+    Printf.sprintf
+      "(let (($bag %s) ($item %s)) (store $bag $item (+ (select $bag $item) 1)))"
+      (render bag) (render x)
+  | MultisetSum (a, b) -> Printf.sprintf "((_ map (+ (Int Int) Int)) %s %s)" (render a) (render b)
   | SetUnion (a, b) -> Printf.sprintf "((_ map or) %s %s)" (render a) (render b)
   | SetInter (a, b) -> Printf.sprintf "((_ map and) %s %s)" (render a) (render b)
   | SetDiff (a, b) ->
@@ -471,6 +486,9 @@ let map_term (f : term -> term) (t : term) : term =
   | SetInter (a, b) -> SetInter (f a, f b)
   | SetDiff (a, b) -> SetDiff (f a, f b)
   | SetSub (a, b) -> SetSub (f a, f b)
+  | MultisetCount (a, b) -> MultisetCount (f a, f b)
+  | MultisetAdd (a, b) -> MultisetAdd (f a, f b)
+  | MultisetSum (a, b) -> MultisetSum (f a, f b)
 
 
 let rec free_names = function

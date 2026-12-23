@@ -127,6 +127,14 @@ mod Queue do
     end
   end
 
+  -- Pop the front list after rebalancing moved the back list into it.
+  pfn pop_reversed_front(front : List(a)) : Option((a, Queue(a))) do
+    match front do
+    Nil -> None
+    Cons(h, t) -> Some((h, Queue(t, Nil)))
+    end
+  end
+
   doc """
   Remove and return the front element.
   Returns `Some((element, new_queue))` if non-empty, or `None` if empty.
@@ -143,13 +151,7 @@ mod Queue do
   fn pop_front(q : Queue(a)) : Option((a, Queue(a))) do
     match q do
     Queue(Nil, Nil) -> None
-    Queue(Nil, back) -> do
-      let front2 = rev(back, Nil)
-      match front2 do
-      Nil -> None
-      Cons(h, t) -> Some((h, Queue(t, Nil)))
-      end
-    end
+    Queue(Nil, back) -> pop_reversed_front(rev(back, Nil))
     Queue(Cons(h, t), back) -> Some((h, Queue(t, back)))
     end
   end
@@ -169,15 +171,15 @@ mod Queue do
   """
   fn pop_back(q : Queue(a)) : Option((a, Queue(a))) do
     match q do
-    Queue(Nil, Nil) -> None
-    Queue(front, Nil) -> do
-      let back2 = rev(front, Nil)
-      match back2 do
-      Nil -> None
-      Cons(h, t) -> Some((h, Queue(Nil, t)))
-      end
-    end
+    Queue(front, Nil) -> pop_reversed_back(rev(front, Nil))
     Queue(front, Cons(h, t)) -> Some((h, Queue(front, t)))
+    end
+  end
+
+  pfn pop_reversed_back(back : List(a)) : Option((a, Queue(a))) do
+    match back do
+    Nil -> None
+    Cons(h, t) -> Some((h, Queue(Nil, t)))
     end
   end
 
@@ -194,15 +196,8 @@ mod Queue do
   """
   fn peek_front(q : Queue(a)) : Option(a) do
     match q do
-    Queue(Nil, Nil) -> None
+    Queue(Nil, back) -> List.head_opt(rev(back, Nil))
     Queue(Cons(h, _), _) -> Some(h)
-    Queue(Nil, back) -> do
-      let front2 = rev(back, Nil)
-      match front2 do
-      Nil -> None
-      Cons(h, _) -> Some(h)
-      end
-    end
     end
   end
 
@@ -219,15 +214,8 @@ mod Queue do
   """
   fn peek_back(q : Queue(a)) : Option(a) do
     match q do
-    Queue(Nil, Nil) -> None
+    Queue(front, Nil) -> List.head_opt(rev(front, Nil))
     Queue(_, Cons(h, _)) -> Some(h)
-    Queue(front, Nil) -> do
-      let back2 = rev(front, Nil)
-      match back2 do
-      Nil -> None
-      Cons(h, _) -> Some(h)
-      end
-    end
     end
   end
 
@@ -272,13 +260,7 @@ mod Queue do
       []
   """
   fn from_list(xs : List(a)) : Queue(a) do
-    fn go(lst, q) do
-      match lst do
-      Nil -> q
-      Cons(h, t) -> go(t, push_back(q, h))
-      end
-    end
-    go(xs, empty())
+    Queue(Nil, rev(xs, Nil))
   end
 
   -- ---- Laws (2026-11-16) ----
@@ -344,6 +326,15 @@ mod Queue do
     end
   end
 
+  doc "Pushing at the front prepends the element to the queue's list."
+  @[lemma]
+  fn to_list_push_front(q : Queue(a), x : a)
+    : {Unit | to_list(push_front(q, x)) == Cons(x, to_list(q))} do
+    match q do
+    Queue(_, _) -> ()
+    end
+  end
+
   doc "A queue is empty exactly when its size is 0."
   @[lemma]
   fn is_empty_size(q : Queue(a)) : {Unit | is_empty(q) == (size(q) == 0)} do
@@ -362,4 +353,218 @@ mod Queue do
     end
   end
 
+  @[lemma]
+  pfn list_append_is_append(xs : List(a), ys : List(a))
+    : {Unit | list_append(xs, ys) == List.append(xs, ys)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> list_append_is_append(t, ys)
+    end
+  end
+
+  @[lemma]
+  pfn rev_append_acc(xs : List(a), acc : List(a), suffix : List(a))
+    : {Unit | rev(xs, List.append(acc, suffix)) == List.append(rev(xs, acc), suffix)} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) -> rev_append_acc(t, Cons(h, acc), suffix)
+    end
+  end
+
+  @[lemma]
+  pfn rev_cons_nil(x : a, back : List(a))
+    : {Unit | rev(Cons(x, back), Nil) == rev(back, Cons(x, Nil))} do
+    ()
+  end
+
+  @[lemma]
+  pfn push_back_lists(front : List(a), back : List(a), x : a)
+    : {Unit | to_list(push_back(Queue(front, back), x)) ==
+              List.append(to_list(Queue(front, back)), Cons(x, Nil))} do
+    rev_cons_nil(x, back)
+    rev_append_acc(back, Nil, Cons(x, Nil))
+    list_append_is_append(front, rev(back, Nil))
+    list_append_is_append(front, rev(back, Cons(x, Nil)))
+    List.append_assoc(front, rev(back, Nil), Cons(x, Nil))
+  end
+
+  doc "Pushing at the back appends the element to the queue's list."
+  @[lemma]
+  fn to_list_push_back(q : Queue(a), x : a)
+    : {Unit | to_list(push_back(q, x)) == List.append(to_list(q), Cons(x, Nil))} do
+    match q do
+    Queue(front, back) -> push_back_lists(front, back, x)
+    end
+  end
+
+  doc "Reconstruct the original list from a front pop. An empty pop represents an empty list."
+  fn pop_front_contents(popped : Option((a, Queue(a)))) : List(a) do
+    match popped do
+    None -> Nil
+    Some((x, rest)) -> Cons(x, to_list(rest))
+    end
+  end
+
+  @[lemma]
+  pfn pop_from_front(h : a, t : List(a), back : List(a))
+    : {Unit | pop_front_contents(pop_front(Queue(Cons(h, t), back))) == to_list(Queue(Cons(h, t), back))} do
+    ()
+  end
+
+  @[lemma]
+  pfn pop_reversed_cons(x : a, rest : List(a))
+    : {Unit | pop_front_contents(pop_reversed_front(Cons(x, rest))) == Cons(x, rest)} do
+    list_append_is_append(rest, Nil)
+    List.append_nil(rest)
+    assert to_list(Queue(rest, Nil)) == rest
+    assert pop_front_contents(Some((x, Queue(rest, Nil)))) == Cons(x, to_list(Queue(rest, Nil)))
+  end
+
+  @[lemma]
+  pfn pop_reversed_contents(front : List(a))
+    : {Unit | pop_front_contents(pop_reversed_front(front)) == front} do
+    match front do
+    Nil -> ()
+    Cons(x, rest) -> pop_reversed_cons(x, rest)
+    end
+  end
+
+  @[lemma]
+  pfn pop_from_back(x : a, back : List(a))
+    : {Unit | pop_front_contents(pop_front(Queue(Nil, Cons(x, back)))) == to_list(Queue(Nil, Cons(x, back)))} do
+    assert to_list(Queue(Nil, Cons(x, back))) == rev(Cons(x, back), Nil)
+    pop_reversed_contents(rev(Cons(x, back), Nil))
+  end
+
+  @[lemma]
+  pfn pop_from_empty()
+    : {Unit | pop_front_contents(pop_front(Queue(Nil, Nil))) == to_list(Queue(Nil, Nil))} do
+    ()
+  end
+
+  doc "A front pop returns the first element and the remaining queue, or None exactly when the queue is empty."
+  @[lemma]
+  fn to_list_pop_front(q : Queue(a)) : {Unit | pop_front_contents(pop_front(q)) == to_list(q)} do
+    match q do
+    Queue(front, back) ->
+      match front do
+      Cons(h, t) -> pop_from_front(h, t, back)
+      Nil ->
+        match back do
+        Nil -> pop_from_empty()
+        Cons(h, t) -> pop_from_back(h, t)
+        end
+      end
+    end
+  end
+
+  doc "An empty queue has no elements."
+  @[lemma]
+  fn to_list_empty() : {Unit | to_list(Queue.empty()) == Nil} do () end
+
+  @[lemma]
+  pfn rev_is_reverse(xs : List(a)) : {Unit | rev(xs, Nil) == List.reverse(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(x, rest) ->
+      rev_cons_nil(x, rest)
+      rev_append_acc(rest, Nil, Cons(x, Nil))
+      rev_is_reverse(rest)
+      List.reverse_cons(x, rest)
+    end
+  end
+
+  doc "Converting a list to a queue and back preserves every element in order."
+  @[lemma]
+  fn to_list_from_list(xs : List(a)) : {Unit | to_list(from_list(xs)) == xs} do
+    rev_is_reverse(xs)
+    rev_is_reverse(rev(xs, Nil))
+    List.reverse_reverse(xs)
+    assert to_list(Queue(Nil, rev(xs, Nil))) == rev(rev(xs, Nil), Nil)
+  end
+
+  doc "A queue built from a list has the length of that list."
+  @[lemma]
+  fn size_from_list(xs : List(a)) : {Unit | size(from_list(xs)) == len(xs)} do
+    size_to_list(from_list(xs))
+    to_list_from_list(xs)
+  end
+
+  doc "Reconstruct the original contents by appending the removed back element to the remaining queue."
+  ghost fn pop_back_contents(popped : Option((a, Queue(a)))) : List(a) do
+    match popped do
+    None -> Nil
+    Some((x, rest)) -> List.append(to_list(rest), Cons(x, Nil))
+    end
+  end
+
+  @[lemma]
+  pfn pop_back_direct(front : List(a), x : a, rest : List(a))
+    : {Unit | pop_back_contents(pop_back(Queue(front, Cons(x, rest)))) == to_list(Queue(front, Cons(x, rest)))} do
+    to_list_push_back(Queue(front, rest), x)
+  end
+
+  @[lemma]
+  pfn pop_back_reversed(back : List(a))
+    : {Unit | pop_back_contents(pop_reversed_back(back)) == List.reverse(back)} do
+    match back do
+    Nil -> ()
+    Cons(x, rest) ->
+      rev_is_reverse(rest)
+      List.reverse_cons(x, rest)
+      assert to_list(Queue(Nil, rest)) == List.reverse(rest)
+    end
+  end
+
+  @[lemma]
+  pfn front_only(front : List(a)) : {Unit | to_list(Queue(front, Nil)) == front} do
+    list_append_is_append(front, Nil)
+    List.append_nil(front)
+    assert rev(Nil, Nil) == Nil
+  end
+
+  doc "A back pop removes exactly the last element and preserves the preceding elements, or returns None for an empty queue."
+  @[lemma]
+  fn to_list_pop_back(q : Queue(a)) : {Unit | pop_back_contents(pop_back(q)) == to_list(q)} do
+    match q do
+    Queue(front, back) ->
+      match back do
+      Nil ->
+        front_only(front)
+        rev_is_reverse(front)
+        List.reverse_reverse(front)
+        pop_back_reversed(rev(front, Nil))
+      Cons(x, rest) -> pop_back_direct(front, x, rest)
+      end
+    end
+  end
+
+  doc "Peeking at the front returns the first element of the contents, or None when empty."
+  @[lemma]
+  fn peek_front_to_list(q : Queue(a)) : {Unit | peek_front(q) == List.head_opt(to_list(q))} do
+    match q do
+    Queue(front, back) ->
+      match front do
+      Nil -> assert to_list(Queue(Nil, back)) == rev(back, Nil)
+      Cons(x, rest) ->
+        assert to_list(Queue(Cons(x, rest), back)) == Cons(x, to_list(Queue(rest, back)))
+      end
+    end
+  end
+
+  doc "Peeking at the back returns the last element of the contents, or None when empty."
+  @[lemma]
+  fn peek_back_to_list(q : Queue(a)) : {Unit | peek_back(q) == List.head_opt(List.reverse(to_list(q)))} do
+    match q do
+    Queue(front, back) ->
+      match back do
+      Nil ->
+        front_only(front)
+        rev_is_reverse(front)
+      Cons(x, rest) ->
+        to_list_push_back(Queue(front, rest), x)
+        List.reverse_snoc(to_list(Queue(front, rest)), x)
+      end
+    end
+  end
 end
