@@ -1,0 +1,13 @@
+`[P3]` QUIC layer: `stdlib/quic.march`, then HTTP/3 in `HttpServer`
+
+March has UDP sockets and an HTTP/2 server but no QUIC. The plan is
+`specs/plans/2026-12-22-quic-layer-plan.md` (ngtcp2 is chosen; the rest awaits the
+owner's review), with slice 1 in steps in `specs/plans/2026-12-22-quic-slice1-ngtcp2.md`:
+vendored ngtcp2 over OpenSSL 3.5 or later, an engine that does no I/O, a `Quic`
+module for March programs, and HTTP/3 on the event-loop server.
+
+One finding stands on its own: `HttpServer.peer_addr`, `scheme` and `http_version`
+look the connection up by its TCP descriptor, so they cannot be right for a
+connection without one (slice 5).
+
+Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.
