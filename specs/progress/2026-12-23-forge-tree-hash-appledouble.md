@@ -67,4 +67,10 @@ The registry's tarball `checksum` is not affected: it is the sha256 of the tarba
 
 Each new test fails with the skip and the exclude turned off.
 
+On macOS the `appledouble` fixtures cannot be plain `._x` files packed by name: bsdtar reads an
+`._x` entry that precedes `x` as x's metadata and hands it to copyfile(3), which rejects a
+hand-made blob (`Failed to restore metadata: File exists`, exit 1; seen in CI on the first push).
+There the fixture sets an extended attribute on each file and lets tar write real AppleDouble
+entries. The publish test passes on macOS as is.
+
 Follow-up for the registry side: `specs/todos/2026-12-23-forgepm-flag-appledouble-tarballs.md`.

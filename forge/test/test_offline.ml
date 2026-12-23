@@ -803,10 +803,28 @@ let appledouble_bytes = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x0
 
 let have cmd = Sys.command (Printf.sprintf "command -v %s >/dev/null 2>&1" cmd) = 0
 
-(** [gadget-1.2.0/] under a fresh staging dir; with [~appledouble], also the
-    `._*` entries a macOS-published tarball holds. Returns (pkg dir, tarball).
-    COPYFILE_DISABLE keeps a macOS tar from treating the `._*` files, which
-    are plain files here, as metadata of their neighbours. *)
+let appledouble_names = [ "._README.md"; "._forge.toml"; "._lib"; "lib/._gadget.march" ]
+
+(** What GNU tar on Linux leaves on disk from a macOS-published tarball:
+    each AppleDouble entry as a regular file. *)
+let add_appledouble_files dir =
+  List.iter (fun rel -> write_file (Filename.concat dir rel) appledouble_bytes)
+    appledouble_names
+
+let on_macos =
+  lazy (let ic = Unix.open_process_in "uname -s" in
+        let s = try String.trim (input_line ic) with End_of_file -> "" in
+        ignore (Unix.close_process_in ic); s = "Darwin")
+
+(** [gadget-1.2.0/] under a fresh staging dir, and its tarball; with
+    [~appledouble], a tarball like one published from macOS. Returns
+    (pkg dir, tarball); [pkg] itself never holds `._*` files.
+
+    Off macOS the `._*` entries are plain files packed by name. On macOS that
+    does not work: bsdtar reads an `._x` entry before `x` as x's metadata and
+    hands it to copyfile(3), which rejects a hand-made blob ("Failed to
+    restore metadata", seen in CI). So there each file gets an extended
+    attribute and tar writes real AppleDouble entries itself. *)
 let gadget_tarball ~appledouble =
   let staging = fresh_dir "pkg" in
   let pkg = Filename.concat staging "gadget-1.2.0" in
@@ -815,12 +833,27 @@ let gadget_tarball ~appledouble =
   write_file (Filename.concat pkg "README.md") "# gadget\n";
   write_file (Filename.concat pkg "lib/gadget.march")
     "mod Gadget do\n  fn answer() : Int do\n    7\n  end\nend\n";
-  if appledouble then
-    List.iter (fun rel -> write_file (Filename.concat pkg rel) appledouble_bytes)
-      [ "._README.md"; "._forge.toml"; "._lib"; "lib/._gadget.march" ];
   let tgz = Filename.concat staging "gadget.tar.gz" in
-  shell_ok "COPYFILE_DISABLE=1 tar czf %s -C %s gadget-1.2.0"
-    (Filename.quote tgz) (Filename.quote staging);
+  let pack ~env src =
+    shell_ok "%star czf %s -C %s gadget-1.2.0" env (Filename.quote tgz) (Filename.quote src) in
+  if not appledouble then pack ~env:"COPYFILE_DISABLE=1 " staging
+  else if Lazy.force on_macos then begin
+    List.iter (fun rel ->
+        ignore (Sys.command (Printf.sprintf "xattr -w com.example.forge-test 1 %s"
+                               (Filename.quote (Filename.concat pkg rel)))))
+      [ "README.md"; "forge.toml"; "lib"; "lib/gadget.march" ];
+    pack ~env:"" staging;
+    (* For the CI log: whether this tar really wrote AppleDouble entries. *)
+    Printf.printf "macOS fixture tarball: AppleDouble entries %s\n%!"
+      (if Sys.command (Printf.sprintf "gzip -dc %s | grep -a -q '\\._gadget.march'"
+                         (Filename.quote tgz)) = 0
+       then "present" else "ABSENT (this run checks less)")
+  end else begin
+    let dirty = fresh_dir "dirty" in
+    shell_ok "cp -R %s %s" (Filename.quote pkg) (Filename.quote dirty);
+    add_appledouble_files (Filename.concat dirty "gadget-1.2.0");
+    pack ~env:"" dirty
+  end;
   (pkg, tgz)
 
 let rec files_under dir =
@@ -836,8 +869,9 @@ let test_appledouble_extract () =
   let (clean_pkg, clean_tgz) = gadget_tarball ~appledouble:false in
   let (_, dirty_tgz) = gadget_tarball ~appledouble:true in
   let clean_hash = Resolver_cas_package.hash_directory clean_pkg in
-  Alcotest.(check bool) "the two tarballs differ (the registry checksum is of the bytes)"
-    true (Tarball_cache.sha256_file clean_tgz <> Tarball_cache.sha256_file dirty_tgz);
+  if not (Lazy.force on_macos) then
+    Alcotest.(check bool) "the two tarballs differ (the registry checksum is of the bytes)"
+      true (Tarball_cache.sha256_file clean_tgz <> Tarball_cache.sha256_file dirty_tgz);
   let expected = [ "README.md"; "forge.toml"; "lib/gadget.march" ] in
   let dest = fresh_dir "x" in
   Alcotest.(check int) "extract ok" 0 (Offline_deps.extract ~tarball:dirty_tgz ~dest);
@@ -872,16 +906,16 @@ let test_appledouble_extract () =
     locked, tarball checksum); the tarball is in the tarball cache. *)
 let old_linux_install env =
   let app = make_app ~body:(app_using "Gadget") ~deps:[ "gadget = \"~> 1.0\"" ] () in
-  let (clean_pkg, _) = gadget_tarball ~appledouble:false in
-  let (dirty_pkg, tgz) = gadget_tarball ~appledouble:true in
+  let (clean_pkg, tgz) = gadget_tarball ~appledouble:true in
   let cs = Tarball_cache.sha256_file tgz in
   write_file (Filename.concat env.home
                 (Printf.sprintf ".march/cas/tarballs/%s.tar.gz" cs)) (read_file tgz);
   let tree = Filename.concat (deps_dir env "gadget") "1.2.0" in
   shell_ok "mkdir -p %s" (Filename.quote tree);
-  shell_ok "cp -R %s/. %s" (Filename.quote dirty_pkg) (Filename.quote tree);
+  shell_ok "cp -R %s/. %s" (Filename.quote clean_pkg) (Filename.quote tree);
+  add_appledouble_files tree;
   (app, tree, Resolver_cas_package.hash_directory clean_pkg,
-   Resolver_cas_package.hash_directory ~appledouble:true dirty_pkg, cs)
+   Resolver_cas_package.hash_directory ~appledouble:true tree, cs)
 
 (** A lockfile written on macOS verifies on Linux against a cache an older
     forge filled, `._*` files and all, and `lib/._gadget.march` (binary, not
@@ -930,14 +964,17 @@ let test_e2e_appledouble_old_linux_lock_explained () =
   explained "build --offline" (run_forge env ~dir:app [ "build"; "--offline" ]);
   explained "build" (run_forge env ~dir:app [ "build" ]);
   (* Also when the cache was filled by this forge (no ._ files on disk): the
-     old hash is recognised from the cached tarball. *)
-  ignore (Sys.command ("rm -rf " ^ Filename.quote tree));
-  shell_ok "mkdir -p %s" (Filename.quote tree);
-  Alcotest.(check int) "extract" 0
-    (Offline_deps.extract
-       ~tarball:(Filename.concat env.home (Printf.sprintf ".march/cas/tarballs/%s.tar.gz" cs))
-       ~dest:tree);
-  explained "build, clean cache" (run_forge env ~dir:app [ "build" ]);
+     old hash is recognised from the cached tarball. Not on macOS, where no
+     extract can reproduce it; the general message stands there. *)
+  if not (Lazy.force on_macos) then begin
+    ignore (Sys.command ("rm -rf " ^ Filename.quote tree));
+    shell_ok "mkdir -p %s" (Filename.quote tree);
+    Alcotest.(check int) "extract" 0
+      (Offline_deps.extract
+         ~tarball:(Filename.concat env.home (Printf.sprintf ".march/cas/tarballs/%s.tar.gz" cs))
+         ~dest:tree);
+    explained "build, clean cache" (run_forge env ~dir:app [ "build" ])
+  end;
   Alcotest.(check string) "lockfile untouched" legacy (lock_hash app "gadget");
   check_no_network env
 
