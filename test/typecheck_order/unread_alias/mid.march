@@ -1,5 +1,5 @@
--- Root cause 3: `Mid` reaches `Zed` only through an alias, which today's
--- ordering does not expand.  `Aaa` depends on `Mid`, so `Mid` is pulled ahead
+-- Root cause 3: `Mid` reaches `Zed` only through an alias, which the old
+-- ordering did not expand.  `Aaa` depends on `Mid`, so `Mid` is pulled ahead
 -- of `Zed`.
 mod Mid do
   alias Zed as Z

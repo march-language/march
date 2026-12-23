@@ -528,6 +528,26 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: modules are typechecked in dependency order, and a call checked before its
+  callee's module is now checked against the callee's real type.** Before, a function whose
+  module happened to be checked after one of its callers was seen there as an unconstrained
+  placeholder, so the caller came out too general and an ill-typed call through it compiled.
+  Modules are now checked one strongly connected group at a time, callees first, and inside a
+  cycle of modules each early use is compared with the definition when the group is done. About
+  30 public functions get a more specific type, among them `HttpStatic.serve`,
+  `HttpStatic.serve_indexed`, `HttpStatic.serve_with_prefix`, `HttpCompress.response`,
+  `HttpCompress.wrap`, `HttpAcme.webroot`, `Node.enqueue_tagged` and
+  `Node.enqueue_tagged_schema` in the standard library, and bastion's `CSRF.tag` family. A
+  program that passed one of them a wrong argument now stops with an ordinary type mismatch:
+
+  ```march
+  let static = HttpStatic.serve("public")   -- was forall a. a -> a, now Conn -> Conn
+  static(42)                                -- compiled before; now: expected `Conn` but got `Int`
+  ```
+
+  A function used at two different types by other modules in its own module cycle now needs a
+  type annotation. The scratch switch `MARCH_TC_DEP_ORDER` is gone.
+
 - **HTTP/2 uses less CPU on connections with many streams.** Streams are found by id
   instead of by walking a list, and a response header by name instead of by comparing the
   whole HPACK table: 24% less CPU per request at 100 streams, 14% less at 32.

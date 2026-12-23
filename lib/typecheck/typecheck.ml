@@ -8709,7 +8709,7 @@ include Typecheck_session
    ================================================================= *)
 include Typecheck_reorder
 
-(* ── E2 audit scratch switch, the typechecker side (see [Typecheck_reorder]) ── *)
+(* ── Dependency-ordered module groups, the typechecker side (see [Typecheck_reorder]) ── *)
 
 let order_decl_label (d : Ast.decl) : string =
   match d with
@@ -8722,50 +8722,61 @@ let order_decl_label (d : Ast.decl) : string =
   | _ -> "decl"
 
 (** The boundary of a strongly connected group of sibling modules, reached
-    once its last member is checked (MARCH_TC_DEP_ORDER, top level only).
+    once its last member is checked (top level only;
+    [check_decls_with_callarity]).
 
-    Mode 2 first unifies every placeholder of the group that a use site
-    linked before its definition was checked with one instance of the scheme
-    the definition was given, so the group behaves as one monomorphic binding
-    group; today that placeholder is dropped unreconciled (the qualified key
-    is simply rebound, see [reconcile_qkey]).
+    1. Every pass-1 placeholder of the group is unified with one instance of
+       the scheme its definition was given, so the group is one monomorphic
+       binding group: a use checked before the definition (always the case
+       for one member of a module cycle) is checked against it.  A mismatch
+       is an ordinary type error at the definition's name.  [reconcile_qkey]
+       only rebinds the key; this is what compares the two.
+    2. The group's exported schemes are closed: an [Unbound] variable left
+       free in one (a [Mono] a later module could still fix, or a free
+       variable beside a [Poly]'s quantified ones) is quantified.  No
+       variable of the group is then reachable from a later module through
+       its interface.
+    3. Stale qualified placeholder keys are dropped: a key bound to ANOTHER
+       key's placeholder.  A module whose public type is named like a
+       sibling module re-exports, under `Mod.Sibling.f`, the placeholder
+       `Sibling.f` had while `Mod` was checked (`Channel.ChannelSocket.*` in
+       the stdlib).  No such function exists, and the key would otherwise
+       keep an unreconciled variable in the environment.
 
-    Both modes then close the group's exported schemes: an [Unbound] variable
-    left free in one (a [Mono] a later module could still fix, or a free
-    variable beside a [Poly]'s quantified ones) is quantified, and the event
-    traced.  No variable of the group is then reachable from a later module
-    through its interface. *)
-let close_dep_group (env : env) ~(siblings : string list) (members : string list) : env =
+    Cost: each step walks only the group's own keys (a range of the sorted
+    [vars] map per member) and placeholders, not the whole environment. *)
+let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list) : env =
   (* A key belongs to the sibling whose name is its LONGEST dotted prefix:
      `Actor.Theory.f` is `Actor.Theory`'s, not `Actor`'s. *)
   let owner_of k =
-    List.fold_left (fun best m ->
-        let n = String.length m in
-        if String.length k > n && String.sub k 0 n = m && k.[n] = '.'
-           && (match best with Some b -> n > String.length b | None -> true)
-        then Some m else best) None siblings in
+    let best = ref None in
+    String.iteri (fun i c ->
+        if c = '.' && i > 0 then
+          let pre = String.sub k 0 i in
+          if StringSet.mem pre siblings then best := Some pre) k;
+    !best in
+  let member_set = List.fold_left (fun s m -> StringSet.add m s) StringSet.empty members in
   let owned k =
-    match owner_of k with Some m -> List.mem m members | None -> false in
-  if dep_order_mode () = 2 then
-    List.iter (fun p ->
-        if owned p.ph_qname then
-          match StrMap.find_opt p.ph_qname env.vars with
-          | Some (Mono t) when t == p.ph_var -> ()   (* never defined under this key *)
-          | Some sch ->
-            let linked = match p.ph_var with
-              | TVar { contents = Link _ } -> true | _ -> false in
-            let used = if linked then pp_ty (repr p.ph_var) else "" in
-            let inst = instantiate env.level env sch in
-            if linked then
-              order_trace [ "reconcile"; p.ph_qname; used; pp_ty (repr inst) ];
-            (* An unlinked placeholder is unified too: a use that only
-               aliased another variable to it left it [Unbound]. *)
-            unify env ~span:p.ph_span ~reason:None p.ph_var inst
-          | None -> ())
-      (List.rev !order_placeholders);
-  (* The reconciliation above links every placeholder of the group; they are
-     not "fixed by a use site" for the trace. *)
-  if dep_order_mode () = 2 then
+    match owner_of k with Some m -> StringSet.mem m member_set | None -> false in
+  (* 1. Reconcile. *)
+  List.iter (fun p ->
+      if owned p.ph_qname then
+        match StrMap.find_opt p.ph_qname env.vars with
+        | Some (Mono t) when t == p.ph_var -> ()   (* never defined under this key *)
+        | Some sch ->
+          let linked = match p.ph_var with
+            | TVar { contents = Link _ } -> true | _ -> false in
+          let inst = instantiate env.level env sch in
+          if linked && order_trace_file () <> None then
+            order_trace [ "reconcile"; p.ph_qname; pp_ty (repr p.ph_var); pp_ty (repr inst) ];
+          (* An unlinked placeholder is unified too: a use that only
+             aliased another variable to it left it [Unbound]. *)
+          unify env ~span:p.ph_span ~reason:None p.ph_var inst
+        | None -> ())
+    (List.rev !order_placeholders);
+  (* The reconciliation links every placeholder of the group; they are not
+     "fixed by a use site" for the trace. *)
+  if !order_active <> [] then
     order_active := List.filter (fun p -> not (owned p.ph_qname)) !order_active;
   let free_outside ids t =
     let found = ref false in
@@ -8781,23 +8792,40 @@ let close_dep_group (env : env) ~(siblings : string list) (members : string list
       | TChan _ | TNat _ | TError -> ()
     in
     go t; !found in
-  let vars = StrMap.mapi (fun k sch ->
-      if not (owned k) then sch
-      else match sch with
-        | Mono t when List.exists (fun p -> p.ph_var == t) !order_placeholders ->
-          (* A key still bound to a pass-1 placeholder itself: a function
-             that was never defined under this key (a public type named like
-             a sibling module re-exports that sibling's placeholders, as
-             `Channel.ChannelSocket.*`).  Not a scheme; left alone. *)
-          order_trace [ "stale-placeholder"; k ];
-          sch
-        | Mono t when free_outside [] t ->
-          order_trace [ "close"; k; pp_ty (repr t) ];
-          generalize (-1) t
-        | Poly (ids, cs, t) when free_outside ids t ->
-          order_trace [ (if cs = [] then "close-poly" else "close-poly-skipped"); k; pp_ty (repr t) ];
-          if cs = [] then generalize (-1) t else sch
-        | _ -> sch) env.vars in
+  (* The placeholder a key is still bound to, if any. *)
+  let placeholder_of k t =
+    List.find_opt (fun p -> p.ph_var == t)
+      (Option.value ~default:[]
+         (Hashtbl.find_opt order_ph_by_short (short_of_qname k))) in
+  (* 2 and 3, over the keys each member owns. *)
+  let vars = List.fold_left (fun vars m ->
+      let pre = m ^ "." in
+      let n = String.length pre in
+      let keys =
+        StrMap.to_seq_from pre vars
+        |> Seq.take_while (fun (k, _) ->
+            String.length k > n && String.sub k 0 n = pre)
+        |> Seq.filter (fun (k, _) -> owner_of k = Some m)
+        |> List.of_seq in
+      List.fold_left (fun vars (k, sch) ->
+          match sch with
+          | Mono t when (match placeholder_of k t with
+              | Some p -> p.ph_qname <> k | None -> false) ->
+            order_trace [ "stale-placeholder"; k ];
+            StrMap.remove k vars
+          | Mono t when placeholder_of k t <> None ->
+            (* A fn's own key never rebound by its definition: left alone. *)
+            order_trace [ "unbound-placeholder"; k ];
+            vars
+          | Mono t when free_outside [] t ->
+            order_trace [ "close"; k; pp_ty (repr t) ];
+            StrMap.add k (generalize (-1) t) vars
+          | Poly (ids, cs, t) when free_outside ids t ->
+            order_trace [ (if cs = [] then "close-poly" else "close-poly-skipped"); k;
+                          pp_ty (repr t) ];
+            if cs = [] then StrMap.add k (generalize (-1) t) vars else vars
+          | _ -> vars) vars keys)
+      env.vars members in
   { env with vars }
 
 (* =================================================================
@@ -9659,7 +9687,7 @@ let rec check_decl env (d : Ast.decl) : env =
        scheme.  desugar's [qualify_module_refs] (lib/desugar/desugar.ml) rewrites
        every intra-nested-module reference to the qualified form (e.g. `App.id`),
        and [prebind_mod_members] seeds that name with either a fresh
-       `Mono (fresh_var 1)` placeholder (UNANNOTATED fn — [prebind_fn_scheme]
+       `Mono (fresh_var 0)` placeholder (UNANNOTATED fn — [prebind_fn_scheme]
        returned None) or a scheme built purely from annotation SYNTAX
        (ANNOTATED fn — never unified against the body, so `fn launder(x:a):b do x`
        keeps a decoupled `a -> b` that erases through every call).  Either way the
@@ -9675,7 +9703,12 @@ let rec check_decl env (d : Ast.decl) : env =
        placeholder to its own decoupled use — are handled UPSTREAM by
        [dependency_order_dfn_run]: its [deps_of]/[local_of] now sees the qualified
        reference (`App.id`) as a dependency on the local `id`, so `id` is checked
-       (and this rebind runs) BEFORE any caller.
+       (and this rebind runs) BEFORE any caller.  Across sibling modules the
+       same job falls to [Typecheck_reorder.dependency_order_dmod_run]
+       (callees' groups first), and a placeholder a use in the SAME group
+       pinned before this rebind is unified with an instance of [sch] at the
+       group boundary ([close_dep_group]): this rebind alone never compares
+       the two.
 
        [prebind_mod_members] seeds a fn's qualified key under TWO prefixes,
        reconcile BOTH so no qualified key retains a decoupled scheme:
@@ -11441,14 +11474,16 @@ and check_decls_with_callarity env decls =
           List.fold_left (fun m (n, e) -> StrMap.add n e m)
             env.param_call_arities entries } in
   let ordered = reorder_decls decls in
-  (* E2 audit scratch switch (MARCH_TC_DEP_ORDER, MARCH_TC_ORDER_TRACE; see
-     [Typecheck_reorder]).  [groups] is empty with the switch off. *)
+  (* The strongly connected groups [reorder_decls] chose for the sibling
+     modules ([Typecheck_reorder]); each is closed after its last member. *)
   let groups = !last_dep_groups in
-  let audit = order_audit_on () in
+  let siblings =
+    List.fold_left (fun s (m, _, _, _) -> StringSet.add m s) StringSet.empty groups in
+  let tracing = order_trace_file () <> None in
   let top_level = env.cap_qual_prefix = "" in
   List.fold_left (fun env d ->
       let env = check_decl env d in
-      if audit then
+      if tracing then
         scan_order_placeholders
           ~by:((if env.cap_qual_prefix <> "" then env.cap_qual_prefix
                 else env.current_module) ^ ":" ^ order_decl_label d);
@@ -11458,8 +11493,7 @@ and check_decls_with_callarity env decls =
           if not top_level then env
           else match List.find_opt (fun (m, _, _, _) -> m = n.Ast.txt) groups with
             | Some (_, _, true, members) ->
-              close_dep_group env
-                ~siblings:(List.map (fun (m, _, _, _) -> m) groups) members
+              close_dep_group env ~siblings members
             | _ -> env in
         refresh env
       | _ -> env)
@@ -15073,8 +15107,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     | Some (se : env) -> se.type_map
     | None -> Hashtbl.create 256
   in
-  (* E2 audit (MARCH_TC_DEP_ORDER / MARCH_TC_ORDER_TRACE): a fresh placeholder
-     registry per check. *)
+  (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   (* Helper: recursively collect qualified "Mod.fn" names from nested DMod
      declarations so that cross-module forward references are pre-bound in
@@ -15102,20 +15135,20 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
           else
             let sch = match prebind_fn_scheme def with
               | Some s ->
-                (* E2 audit trace only; a no-op unless MARCH_TC_ORDER_TRACE. *)
+                (* Trace only; a no-op unless MARCH_TC_ORDER_TRACE. *)
                 if order_trace_file () <> None then begin
                   order_prebound := qname :: !order_prebound;
                   order_trace [ "prebind"; qname; prefix; "annotated" ]
                 end;
                 s
               | None ->
-                (* Level 1 today: a caller checked before the definition
-                   generalises over whatever it took from the placeholder
-                   (`fn h() do A.f("x") end` gets `forall a. a`).  Mode 2 of
-                   the audit switch pre-binds at level 0 instead, so such a
-                   caller stays monomorphic in it until the group boundary
-                   reconciles the placeholder ([close_dep_group]). *)
-                let tv = fresh_var (if dep_order_mode () = 2 then 0 else 1) in
+                (* Level 0: a caller checked before the definition must
+                   not generalise over whatever it took from the placeholder
+                   (at level 1, `fn h() do A.f("x") end` got `forall a. a`
+                   and accepted any use).  It stays monomorphic in it until
+                   the group boundary unifies the placeholder with the
+                   definition ([close_dep_group]). *)
+                let tv = fresh_var 0 in
                 register_order_placeholder ~qname ~owner:prefix
                   ~span:def.fn_name.span tv;
                 Mono tv
@@ -15369,7 +15402,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
          else pre_env.enclosing_package) } in
   let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
-  (* E2 audit trace: the scheme every pre-bound public fn ended with, one
+  (* MARCH_TC_ORDER_TRACE: the scheme every pre-bound public fn ended with, one
      line each, variables lettered afresh per line so two runs compare. *)
   if order_trace_file () <> None then begin
     List.iter (fun qname ->
@@ -15954,6 +15987,10 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
   Hashtbl.reset stdlib_only_call_spans;
   let errors = env.errors in
   let type_map = env.type_map in
+  (* A fresh placeholder registry, as [check_module_core] does: the sibling
+     modules of this check are closed group by group too ([close_dep_group]),
+     and must reconcile this check's placeholders, not an earlier one's. *)
+  reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   let rec prebind_mod_members_inc ?(opaque = StringSet.empty) prefix e decls =
     (* See [prebind_mod_members]: suppress bare-constructor seeding for types a
        sibling `sig` exports opaquely. *)
@@ -15969,7 +16006,17 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
         | Ast.DFn (def, _) when def.fn_vis = Ast.Public ->
           let qname = prefix ^ "." ^ def.fn_name.txt in
           if StrMap.mem qname e.vars then e
-          else bind_var qname (Mono (fresh_var 0)) e
+          else begin
+            let tv = fresh_var 0 in
+            (* Reconciled at the group boundary like [prebind_mod_members]'s
+               own placeholders: an unannotated fn's only.  (This path binds
+               an annotated fn to a placeholder too, where the full check
+               uses its declared scheme; a use of one at two types inside
+               its module cycle stays allowed here, as before.) *)
+            if prebind_fn_scheme def = None then
+              register_order_placeholder ~qname ~owner:prefix ~span:def.fn_name.span tv;
+            bind_var qname (Mono tv) e
+          end
         | Ast.DType (vis, name, params, typedef, _)
         | Ast.DAlwaysLinearType (_, vis, name, params, typedef, _) when vis = Ast.Public ->
           let qname = prefix ^ "." ^ name.txt in
