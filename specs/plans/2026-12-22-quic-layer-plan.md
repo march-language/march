@@ -1,6 +1,7 @@
 # QUIC layer: plan
 
-Status: ngtcp2 chosen by the owner, 2026-12-22; the rest is a draft for review. Nothing is built.
+Status: ngtcp2 chosen by the owner, 2026-12-22; the rest is a draft for review. Slice 1 is
+built (`specs/progress/2026-12-22-quic-ngtcp2-vendored.md`); nothing after it is.
 Slice 1 in steps: `2026-12-22-quic-slice1-ngtcp2.md`.
 Written against `origin/main` at `20aa1e034`.
 Replaces the sketch in Part 3 of `http2-http3-udp-plan.md`.
@@ -66,10 +67,10 @@ as this is written, but it is the right one: it carries two OpenSSL-backend fixe
 and 2449). Two security advisories have been published, both in qlog, both fixed before it. We do not
 turn qlog on. nghttp3 (v1.20.0 today) is pinned when slice 6 starts.
 
-**Rules the spike taught us.** The engine must follow these; each has a test in slice 1.
+**Rules slice 1 taught us.** The engine must follow these; `test/test_quic_tls.c` exercises each.
 
-1. Drop empty datagrams before ngtcp2 sees them. `ngtcp2_pkt_decode_version_cid` asserts a non-zero
-   length, and the runtime is built with assertions on, so one empty UDP packet would stop a server.
+1. Drop empty datagrams before ngtcp2 sees them. 1.27.0 refuses them, but 1.25 asserted, and the
+   runtime is built with assertions on, so one empty UDP packet would have stopped a server.
 2. Stream data must stay unchanged until acknowledged. Reusing a buffer early corrupts only
    retransmissions, so it shows up only under loss.
 3. `NGTCP2_ERR_RETRY` and `NGTCP2_ERR_DROP_CONN` from a new server connection mean "forget this
@@ -77,7 +78,11 @@ turn qlog on. nghttp3 (v1.20.0 today) is pinned when slice 6 starts.
 4. Call `SSL_set_shutdown(ssl, SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)` before `SSL_free`. QUIC
    has no TLS close_notify, and without this OpenSSL marks the session unusable, so resumption
    silently never happens.
-5. Tear down in this order: clear the SSL app data, `ngtcp2_conn_del`, `ngtcp2_crypto_ossl_ctx_del`,
+5. Hold an early second half of a ClientHello for a moment. A post-quantum ClientHello fills two
+   packets, and ngtcp2 answers `NGTCP2_ERR_RETRY` to the second one alone. Dropping it, as the test
+   does, is correct but slow: with loss or reordering the client waits out its probe timer (about a
+   second, then doubling) to send it again. Slice 2 buffers it, within the half-open limits.
+6. Tear down in this order: clear the SSL app data, `ngtcp2_conn_del`, `ngtcp2_crypto_ossl_ctx_del`,
    `SSL_free`. ngtcp2's README requires the first step or an equivalent.
 
 ### D2. TLS comes from OpenSSL 3.5 or later
@@ -96,6 +101,12 @@ Fallbacks, in order:
 
 The probe must look for `openssl@3` before asking pkg-config, as `openssl_probe_flags` does. On a Mac
 with Homebrew's `openssl@4`, pkg-config answers 4.1.0, which nothing here has been tested with.
+
+**Slice 1's result: go, so far.** All 15 cases of `scripts/quic-tls-test.sh` pass on ngtcp2 1.27.0,
+unmodified, built with ASAN and UBSan, at 2,000 seeds per case: macOS arm64 with OpenSSL 3.6.3, and
+Linux arm64 (Debian 13) with OpenSSL 3.5.10. No leaks on either. They also pass with the runtime's
+`free`/`realloc` defines. Linux x86-64 is the CI job `quic-tls`, which has not run yet; the decision
+is final when it is green.
 
 ### D3. The engine does no I/O and never touches the March heap
 
@@ -357,7 +368,7 @@ Order: 1, 2, 3 in sequence, then 4 and 6 in either order. 5 any time before 6. 7
 | Coarse deadlines limit fast connections | Measure in slice 4; the poller can take microseconds |
 | UDP 443 is blocked on some networks | HTTP/1.1 and HTTP/2 stay on; `Http3` is never offered alone |
 | Following upstream security fixes | `UPSTREAM.md` and a one-command update script; a scheduled check for new releases before slice 3 ships |
-| Reachable `assert`s in ngtcp2 stop the process | Rule 1 above; the slice 2 fuzzer runs with assertions on |
+| Reachable `assert`s in ngtcp2 stop the process (1.25 had one) | Rule 1 above; the slice 2 fuzzer runs with assertions on |
 
 ## Questions for the owner
 

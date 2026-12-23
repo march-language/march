@@ -10,4 +10,7 @@ One finding stands on its own: `HttpServer.peer_addr`, `scheme` and `http_versio
 look the connection up by its TCP descriptor, so they cannot be right for a
 connection without one (slice 5).
 
+Slice 1 (ngtcp2 vendored and tested) is done:
+`specs/progress/2026-12-22-quic-ngtcp2-vendored.md`.
+
 Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.
