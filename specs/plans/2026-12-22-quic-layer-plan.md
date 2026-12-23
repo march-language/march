@@ -204,6 +204,8 @@ end
   until acknowledged.
 - **Reading is what grants credit.** Flow-control windows open as the program reads, so a slow
   reader slows its peer instead of growing memory.
+  The connection's window is shared, so a program that never reads some streams in the end stalls
+  them all; the docs must say so.
 - **Dropped handles are defined.** An unfinished `SendStream` resets, an unread `RecvStream` sends
   STOP_SENDING, a `Connection` closes with code 0.
 - Four new handle kinds (10-13) join `march_handle.c`; `MARCH_HANDLE_MAX_KIND` and
@@ -278,7 +280,7 @@ its context on each reload.
 | Using us to amplify traffic | At most 3x the bytes received until the address is validated (ngtcp2 enforces; test it) |
 | Many streams opened and reset | Stream limits, plus a reset budget as in HTTP/2 (`max_resets`) |
 | Memory held by slow or silent peers | Per-stream and per-connection windows, an endpoint-wide buffer cap, idle timeout |
-| Tiny or overlapping fragments | Cap on out-of-order ranges per stream |
+| Tiny or overlapping fragments | Cap on out-of-order ranges per stream (ngtcp2's own, about 1,000) |
 | Connection ID and path-change churn | Cap on active IDs; rate limit on path validation |
 | Forged stateless resets | Tokens derived from a per-process secret |
 | Header bombs (QPACK) | Same decoded-size limits as HPACK; small dynamic table; cap on blocked streams |

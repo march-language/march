@@ -12,6 +12,7 @@
 #include <string.h>
 
 #define CID_LEN 16
+#define TOKEN_KEY (NGTCP2_MAX_CIDLEN + 1) /* a length no ID has: see token_key */
 #define OUT_MAX 64               /* answers waiting that belong to no connection */
 #define CHUNK_MIN 1024
 #define CHUNK_MAX 16384
@@ -52,7 +53,7 @@ typedef struct stream {
 typedef struct cid_entry {
     struct cid_entry *hnext, *cnext;
     mq_conn_t *conn;
-    uint8_t len, data[NGTCP2_MAX_CIDLEN];
+    uint8_t len, data[TOKEN_KEY];
 } cid_entry;
 
 typedef struct { uint32_t used; uint64_t since; } allowance;
@@ -66,8 +67,6 @@ struct mq_conn {
     SSL *ssl;
     ngtcp2_crypto_ossl_ctx *octx;
     ngtcp2_crypto_conn_ref ref;
-    ngtcp2_mem mem;
-    size_t mem_used, mem_max;
     uint64_t now;                         /* of the call in progress */
     uint64_t deadline; size_t hidx;       /* the endpoint's heap; hidx 0: not in it */
     void *user;
@@ -112,43 +111,6 @@ static void conn_unlock(mq_conn_t *c) { if (c->ep->cfg.conn_unlock) c->ep->cfg.c
 static int allow(allowance *a, uint32_t max, uint64_t window, uint64_t now) {
     if (now - a->since >= window) { a->since = now; a->used = 0; }
     return ++a->used <= max;
-}
-
-/* ── ngtcp2's memory: a budget for each connection ────────────────────── */
-
-/* ngtcp2 bounds received data by the windows, but not its bookkeeping: a peer
- * that sends every other byte makes it keep a record for each gap. */
-typedef union { size_t n; max_align_t align; } mem_head;
-
-static void *mem_alloc(size_t n, void *ud) {
-    mq_conn_t *c = ud;
-    if (n > c->mem_max || c->mem_used > c->mem_max - n) return NULL;
-    mem_head *h = malloc(sizeof *h + n);
-    if (!h) return NULL;
-    h->n = n;
-    c->mem_used += n;
-    return h + 1;
-}
-static void mem_free(void *p, void *ud) {
-    if (!p) return;
-    mem_head *h = (mem_head *)p - 1;
-    ((mq_conn_t *)ud)->mem_used -= h->n;
-    free(h);
-}
-static void *mem_calloc(size_t k, size_t n, void *ud) {
-    if (n && k > SIZE_MAX / n) return NULL;
-    void *p = mem_alloc(k * n, ud);
-    if (p) memset(p, 0, k * n);
-    return p;
-}
-static void *mem_realloc(void *p, size_t n, void *ud) {
-    if (!p) return mem_alloc(n, ud);
-    void *q = mem_alloc(n, ud);
-    if (!q) return NULL;
-    size_t old = ((mem_head *)p - 1)->n;
-    memcpy(q, p, old < n ? old : n);
-    mem_free(p, ud);
-    return q;
 }
 
 /* ── Byte queues, charged to the endpoint ─────────────────────────────── */
@@ -213,7 +175,6 @@ static cid_entry **cid_slot(mq_endpoint_t *ep, const uint8_t *p, size_t n) {
     return e;
 }
 static mq_conn_t *cid_find(mq_endpoint_t *ep, const uint8_t *p, size_t n) {
-    if (n > NGTCP2_MAX_CIDLEN) return NULL;
     lock(ep);
     cid_entry *e = *cid_slot(ep, p, n);
     mq_conn_t *c = e ? e->conn : NULL;
@@ -233,12 +194,12 @@ static void cid_grow(mq_endpoint_t *ep) { /* under the lock; staying small is no
         }
     free(was);
 }
-static int cid_add(mq_conn_t *c, const ngtcp2_cid *cid) { /* -1: taken, or out of memory */
+static int key_add(mq_conn_t *c, const uint8_t *p, size_t n) { /* -1: taken, or out of memory */
     mq_endpoint_t *ep = c->ep;
     cid_entry *e = malloc(sizeof *e);
     if (!e) return -1;
-    e->conn = c; e->len = (uint8_t)cid->datalen; e->hnext = NULL;
-    memcpy(e->data, cid->data, cid->datalen);
+    e->conn = c; e->len = (uint8_t)n; e->hnext = NULL;
+    memcpy(e->data, p, n);
     lock(ep);
     if (ep->ncids >= ep->cid_buckets) cid_grow(ep);
     cid_entry **s = cid_slot(ep, e->data, e->len);
@@ -249,6 +210,7 @@ static int cid_add(mq_conn_t *c, const ngtcp2_cid *cid) { /* -1: taken, or out o
     e->cnext = c->cids; c->cids = e;
     return 0;
 }
+static int cid_add(mq_conn_t *c, const ngtcp2_cid *cid) { return key_add(c, cid->data, cid->datalen); }
 static void cid_remove(mq_conn_t *c, const uint8_t *p, size_t n) {
     for (cid_entry **k = &c->cids; *k; k = &(*k)->cnext) {
         cid_entry *e = *k;
@@ -261,6 +223,13 @@ static void cid_remove(mq_conn_t *c, const uint8_t *p, size_t n) {
         free(e);
         return;
     }
+}
+
+/* A stateless reset carries a random ID, so it is found by the token at its
+ * end.  Those the peer gave us are in the same table, under this key. */
+static void token_key(uint8_t key[TOKEN_KEY], const uint8_t *token) {
+    memset(key, 0, TOKEN_KEY);
+    memcpy(key, token, NGTCP2_STATELESS_RESET_TOKENLEN);
 }
 
 /* ── Deadlines: a binary heap ─────────────────────────────────────────── */
@@ -435,6 +404,17 @@ static int on_remove_cid(ngtcp2_conn *q, const ngtcp2_cid *cid, void *ud) {
     cid_remove(ud, cid->data, cid->datalen);
     return 0;
 }
+/* The peer's ID [cid], and its reset token, came into use or went out of it. */
+static int on_peer_cid(ngtcp2_conn *q, ngtcp2_connection_id_status_type type, uint64_t seq, const ngtcp2_cid *cid,
+                       const ngtcp2_stateless_reset_token *token, void *ud) {
+    (void)q; (void)seq; (void)cid;
+    if (!token) return 0;
+    uint8_t key[TOKEN_KEY];
+    token_key(key, token->data);
+    if (type == NGTCP2_CONNECTION_ID_STATUS_TYPE_DEACTIVATE) cid_remove(ud, key, TOKEN_KEY);
+    else key_add(ud, key, TOKEN_KEY); /* failing costs only the quick end a reset gives */
+    return 0;
+}
 static int on_handshake(ngtcp2_conn *q, void *ud) {
     (void)q;
     mq_conn_t *c = ud;
@@ -575,6 +555,7 @@ static const ngtcp2_callbacks *callbacks(int server) {
         .get_path_challenge_data = ngtcp2_crypto_get_path_challenge_data_cb, \
         .version_negotiation = ngtcp2_crypto_version_negotiation_cb, .update_key = ngtcp2_crypto_update_key_cb, \
         .rand = on_rand, .get_new_connection_id = on_new_cid, .remove_connection_id = on_remove_cid, \
+        .dcid_status2 = on_peer_cid, \
         .handshake_completed = on_handshake, .recv_stateless_reset = on_reset_packet, \
         .begin_path_validation = on_path, .stream_open = on_stream_open, .recv_stream_data = on_stream_data, \
         .acked_stream_data_offset = on_acked, .stream_close = on_stream_close, .stream_reset = on_stream_reset, \
@@ -625,7 +606,6 @@ static void conn_teardown(mq_conn_t *c) {
     if (c->octx) ngtcp2_crypto_ossl_ctx_del(c->octx);
     if (c->ssl) SSL_free(c->ssl);
     c->q = NULL; c->octx = NULL; c->ssl = NULL;
-    assert(c->mem_used == 0);
 }
 static void half_open_done(mq_conn_t *c) { if (c->half_open) { c->half_open = 0; c->ep->half_open--; } }
 
@@ -738,8 +718,6 @@ static mq_conn_t *conn_alloc(mq_endpoint_t *ep, int server, uint64_t now) {
     mq_conn_t *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     c->ep = ep; c->server = server ? 1 : 0; c->now = now;
-    c->mem = (ngtcp2_mem){c, mem_alloc, mem_free, mem_calloc, mem_realloc};
-    c->mem_max = (size_t)ep->cfg.conn_window * 2 + (2u << 20);
     c->resets.since = c->paths.since = now;
     c->next = ep->conns;
     if (ep->conns) ep->conns->prev = c;
@@ -794,7 +772,7 @@ mq_conn_t *mq_connect(mq_endpoint_t *ep, SSL *ssl, const mq_path_t *path, uint64
     ngtcp2_path ng = to_ng(path);
     conn_settings(ep, &st, &p, now);
     if (random_cid(&dcid) != 0 || random_cid(&scid) != 0 || cid_add(c, &scid) != 0 ||
-        ngtcp2_conn_client_new(&c->q, &dcid, &scid, &ng, NGTCP2_PROTO_VER_V1, callbacks(0), &st, &p, &c->mem, c) != 0 ||
+        ngtcp2_conn_client_new(&c->q, &dcid, &scid, &ng, NGTCP2_PROTO_VER_V1, callbacks(0), &st, &p, NULL, c) != 0 ||
         conn_tls(c) != 0) {
         conn_destroy(c);
         ERR_clear_error();
@@ -931,7 +909,7 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
     if (random_cid(&scid) != 0 ||
         ngtcp2_crypto_generate_stateless_reset_token(tp.stateless_reset_token, ep->cfg.secret, sizeof ep->cfg.secret, &scid) != 0 ||
         cid_add(c, &scid) != 0 || cid_add(c, &hd.dcid) != 0 ||
-        ngtcp2_conn_server_new(&c->q, &hd.scid, &scid, &ng, hd.version, callbacks(1), &st, &tp, &c->mem, c) != 0 ||
+        ngtcp2_conn_server_new(&c->q, &hd.scid, &scid, &ng, hd.version, callbacks(1), &st, &tp, NULL, c) != 0 ||
         !(c->ssl = SSL_new(ep->cfg.server_ctx)) || conn_tls(c) != 0) {
         conn_destroy(c);
         ERR_clear_error();
@@ -958,11 +936,16 @@ mq_conn_t *mq_feed(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn, const 
     if (n == 0) return NULL; /* rule 1 */
     int rv = ngtcp2_pkt_decode_version_cid(&vc, p, n, CID_LEN);
     if (rv == NGTCP2_ERR_VERSION_NEGOTIATION) {
-        if (ep->cfg.server_ctx && n >= NGTCP2_MAX_UDP_PAYLOAD_SIZE) send_version_negotiation(ep, path, &vc);
+        if (ep->cfg.server_ctx) send_version_negotiation(ep, path, &vc); /* ngtcp2 checked it is 1,200 bytes */
         return NULL;
     }
     if (rv != 0) return NULL;
-    mq_conn_t *c = cid_find(ep, vc.dcid, vc.dcidlen);
+    mq_conn_t *c = vc.dcidlen <= NGTCP2_MAX_CIDLEN ? cid_find(ep, vc.dcid, vc.dcidlen) : NULL;
+    if (!c && !(p[0] & 0x80) && n >= NGTCP2_STATELESS_RESET_TOKENLEN + NGTCP2_MIN_STATELESS_RESET_RANDLEN) {
+        uint8_t key[TOKEN_KEY];
+        token_key(key, p + n - NGTCP2_STATELESS_RESET_TOKENLEN);
+        c = cid_find(ep, key, TOKEN_KEY);
+    }
     if (!c) {
         if (vc.version != 0) return feed_new(ep, path, ecn, p, n, now);
         if (ep->cfg.server_ctx && !(p[0] & 0x80)) send_stateless_reset(ep, path, &vc, n);
@@ -1060,7 +1043,7 @@ int mq_config_default(mq_config_t *g) {
     g->max_streams_bidi = g->max_streams_uni = 100;
     g->stream_window = 256u << 10; g->conn_window = 1u << 20;
     g->max_send_buffer = 256u << 10; g->max_buffered = 256u << 20;
-    g->max_resets = 1000; g->max_paths = 16; g->flood_window = 30000 * MQ_MS;
+    g->max_resets = 1000; g->max_paths = 32; g->flood_window = 30000 * MQ_MS;
     g->max_early = 64; g->early_hold = 100 * MQ_MS;
     g->handshake_timeout = 10000 * MQ_MS; g->idle_timeout = 30000 * MQ_MS; g->retry_timeout = 10000 * MQ_MS;
     return RAND_bytes(g->secret, sizeof g->secret) == 1 ? 0 : -1;
@@ -1090,7 +1073,7 @@ void mq_endpoint_free(mq_endpoint_t *ep) {
 }
 void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *o) {
     lock(ep);
-    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->buffered, ep->retries, ep->dropped, ep->stateless_resets};
+    *o = (mq_endpoint_stats_t){ep->nconns, ep->half_open, ep->ncids, ep->buffered, ep->retries, ep->dropped, ep->stateless_resets};
     unlock(ep);
 }
 

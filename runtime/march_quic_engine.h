@@ -86,6 +86,7 @@ mq_conn_t *mq_connect(mq_endpoint_t *ep, SSL *ssl, const mq_path_t *path, uint64
 
 typedef struct {
     uint32_t conns, half_open;
+    size_t   ids;                 /* connection IDs that lead to a connection */
     size_t   buffered;
     uint64_t retries, dropped, stateless_resets;
 } mq_endpoint_stats_t;

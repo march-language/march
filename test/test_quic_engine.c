@@ -35,7 +35,7 @@ typedef struct { /* one stream, as the test's program sees it */
 
 typedef struct { /* one connection's program */
   mq_conn_t *c;
-  int side, connected, closed, opened, writable, stopped, no_read;
+  int side, connected, closed, opened, writable, stopped, no_read; /* 1: nothing; 2: every other stream */
   mq_close_kind why;
   uint64_t code;
   char reason[64];
@@ -53,6 +53,7 @@ static struct {
   int nq;
   long sent[2];
   size_t bytes[2];
+  uint8_t last[2][1500]; size_t last_n[2]; /* the last datagram each side sent */
   size_t peak;          /* most bytes the server endpoint ever buffered */
   int swap_first;       /* deliver the client's second datagram before its first */
   app *cl, *sv;         /* the connections under test */
@@ -96,6 +97,7 @@ static void put(const uint8_t *b, size_t n, int to, const mq_path_t *path, uint6
 static void transmit(int from, const mq_path_t *sent, const uint8_t *b, size_t n) {
   net.sent[from]++;
   net.bytes[from] += n;
+  memcpy(net.last[from], b, n); net.last_n[from] = n;
   if (net.cut & (1 << from) || chance(net.loss)) return;
   mq_path_t p = path_from(!from);
   if (from == CLIENT) set_addr(&p.remote, &p.remote_len, net.nat_port);
@@ -105,6 +107,32 @@ static void transmit(int from, const mq_path_t *sent, const uint8_t *b, size_t n
   if (net.swap_first && from == CLIENT && net.sent[CLIENT] == 1) at += 5 * MQ_MS;
   put(b, n, !from, &p, at);
   if (chance(net.dup)) put(b, n, !from, &p, at + 3 * MQ_MS);
+}
+
+/* The engine is built to seal packets through this.  While [forge] is set, a
+ * full-sized 1-RTT packet goes out with frames of the test's choosing: what a
+ * hostile client, which has the keys, can do.  [forge] fills exactly n bytes. */
+static void (*forge)(uint8_t *frames, size_t n);
+static int forge_long; /* Initial and Handshake packets too */
+int mq_test_encrypt(uint8_t *dest, const ngtcp2_crypto_aead *aead, const ngtcp2_crypto_aead_ctx *ctx,
+                    const uint8_t *plain, size_t n, const uint8_t *nonce, size_t noncelen,
+                    const uint8_t *aad, size_t aadlen);
+int mq_test_encrypt(uint8_t *dest, const ngtcp2_crypto_aead *aead, const ngtcp2_crypto_aead_ctx *ctx,
+                    const uint8_t *plain, size_t n, const uint8_t *nonce, size_t noncelen,
+                    const uint8_t *aad, size_t aadlen) {
+  uint8_t mine[1500];
+  if (forge && n >= 1000 && n <= sizeof mine && (forge_long || !(aad[0] & 0x80))) {
+    memset(mine, 0, n); /* PADDING */
+    forge(mine, n);
+    plain = mine;
+  }
+  return ngtcp2_crypto_encrypt_cb(dest, aead, ctx, plain, n, nonce, noncelen, aad, aadlen);
+}
+static size_t varint(uint8_t *p, uint64_t v) { /* always 8 bytes, or 1 */
+  if (v < 64) { p[0] = (uint8_t)v; return 1; }
+  for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));
+  p[0] |= 0xc0;
+  return 8;
 }
 
 /* ── The program at each end ──────────────────────────────────────────── */
@@ -138,7 +166,7 @@ static void pull(app *a, strm *s) {
   uint8_t b[3000];
   size_t got;
   mq_rc rc;
-  if (a->no_read) return;
+  if (a->no_read == 1 || (a->no_read == 2 && (s->id >> 2) & 1)) return;
   while ((rc = mq_stream_read(a->c, s->id, b, sizeof b, &got, &s->code)) == MQ_OK) {
     MUST(got > 0);
     for (size_t i = 0; i < got; i++) MUST(b[i] == pat(s->id, s->rx + i));
@@ -179,6 +207,8 @@ static void collect(app *a) {
   }
 }
 
+static void (*collector)(app *a) = collect;
+
 static app *accept_one(mq_conn_t *c) {
   if (net.sv->c) return NULL;
   net.sv->c = c;
@@ -203,7 +233,7 @@ static void settle(void) {
     while ((c = mq_accept(net.ep[SERVER])))
       MUST(net.on_accept(c));
   app *as[2] = {net.cl, net.sv};
-  for (int i = 0; i < 2; i++) if (as[i] && as[i]->c) { collect(as[i]); flush_conn(i, as[i]->c); }
+  for (int i = 0; i < 2; i++) if (as[i] && as[i]->c) { collector(as[i]); flush_conn(i, as[i]->c); }
   for (int i = 0; i < 2; i++)
     if (net.ep[i]) while ((n = mq_endpoint_send(net.ep[i], &p, b)) > 0) transmit(i, &p, b, n);
   if (net.ep[SERVER]) {
@@ -551,13 +581,35 @@ static int case_slow_reader(uint64_t seed) {
   return teardown();
 }
 
+/* Reading some streams earns credit for those bytes only: what is held for the
+ * others stays within the connection's window. */
+static int case_partial_reader(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  the_server.no_read = 2;
+  for (int i = 0; i < 20; i++) CHECK(client_stream(1, 200000) != NULL);
+  RUN_UNTIL(0, 10000);
+  uint64_t rx = 0;
+  for (int i = 0; i < the_server.ns; i++) rx += the_server.s[i].rx;
+  CHECK(rx > 500000 && net.peak < (1 << 20) + (1 << 18));
+  /* The unread streams have used up the shared window, so all wait; reading
+   * them sets everything going again. */
+  the_server.no_read = 0;
+  for (int i = 0; i < the_server.ns; i++) pull(&the_server, &the_server.s[i]);
+  int all = 0;
+  RUN_UNTIL(({ all = the_server.ns == 20;
+               for (int i = 0; i < the_server.ns; i++) all &= the_server.s[i].fin_rx; all; }), 60000);
+  CHECK(all);
+  return teardown();
+}
+
 /* The second packet of a post-quantum ClientHello first (design, rule 5). */
 static int case_early_half(uint64_t seed) {
   setup(seed, NULL, NULL);
   net.swap_first = 1;
   uint64_t from = net.now;
   CHECK(open_pair() == 0);
-  CHECK(net.now - from < 200 * MQ_MS); /* no probe timeout, which is near 1 s */
+  CHECK(net.now - from < 60 * MQ_MS); /* about 36; 114 when the client has to send it again */
   return teardown();
 }
 
@@ -574,6 +626,288 @@ static int case_freed_early(uint64_t seed) {
   return teardown();
 }
 
+/* ── Cases: limits (design, "Security limits") ────────────────────────── */
+
+#define CFG(name) mq_config_t name; MUST(mq_config_default(&name) == 0)
+static mq_endpoint_stats_t stats(int side) {
+  mq_endpoint_stats_t st;
+  mq_endpoint_stats(net.ep[side], &st);
+  return st;
+}
+static app extra[16];
+static int nextra;
+static app *accept_many(mq_conn_t *c) {
+  MUST(nextra < 16);
+  memset(&extra[nextra], 0, sizeof *extra);
+  extra[nextra].c = c;
+  return &extra[nextra++];
+}
+
+static int case_retry(uint64_t seed) {
+  CFG(cfg);
+  cfg.retry_half_open = 0;
+  setup(seed, &cfg, NULL);
+  CHECK(open_pair() == 0);
+  /* One for each packet of the ClientHello: the server remembers neither. */
+  CHECK(stats(SERVER).retries >= 1 && stats(SERVER).retries <= 2);
+  return teardown();
+}
+static int token_refused(uint64_t seed, int move, uint64_t timeout) {
+  CFG(cfg);
+  cfg.retry_half_open = 0;
+  if (timeout) cfg.retry_timeout = timeout;
+  setup(seed, &cfg, NULL);
+  dial_main();
+  RUN_UNTIL(stats(SERVER).retries == 1, 1000);
+  if (move) net.nat_port = 1001;
+  RUN_UNTIL(the_client.closed, 60000);
+  CHECK(the_client.why == MQ_CLOSED_TRANSPORT && the_client.code == NGTCP2_INVALID_TOKEN);
+  CHECK(!the_server.c && stats(SERVER).conns == 0);
+  return teardown();
+}
+static int case_retry_wrong_addr(uint64_t seed) { return token_refused(seed, 1, 0); }
+static int case_retry_expired(uint64_t seed) { return token_refused(seed, 0, 5 * MQ_MS); }
+
+/* Clients that never finish: only so many are held, and room comes back. */
+static int case_half_open_cap(uint64_t seed) {
+  CFG(cfg);
+  cfg.max_half_open = 3;
+  setup(seed, &cfg, NULL);
+  net.cut = 1 << SERVER;
+  mq_conn_t *c[10];
+  for (int i = 0; i < 10; i++) { MUST((c[i] = dial())); flush_conn(CLIENT, c[i]); }
+  RUN_UNTIL(0, 15);
+  CHECK(stats(SERVER).half_open == 3 && stats(SERVER).conns == 3 && stats(SERVER).dropped >= 7);
+  for (int i = 0; i < 10; i++) mq_conn_free(c[i], net.now);
+  RUN_UNTIL(0, 30000);
+  CHECK(stats(SERVER).half_open == 0);
+  net.cut = 0;
+  CHECK(open_pair() == 0);
+  return teardown();
+}
+static int case_conn_cap(uint64_t seed) {
+  CFG(cfg);
+  cfg.max_conns = 2;
+  setup(seed, &cfg, NULL);
+  net.on_accept = accept_many;
+  nextra = 0;
+  mq_conn_t *c[5];
+  for (int i = 0; i < 5; i++) { MUST((c[i] = dial())); flush_conn(CLIENT, c[i]); }
+  RUN_UNTIL(0, 5000);
+  CHECK(nextra == 2 && stats(SERVER).conns == 2);
+  for (int i = 0; i < 5; i++) mq_conn_free(c[i], net.now);
+  for (int i = 0; i < nextra; i++) mq_conn_free(extra[i].c, net.now);
+  return teardown();
+}
+
+/* A large certificate, and a client that falls silent after its first flight. */
+static int case_amplification(uint64_t seed) {
+  static SSL_CTX *big;
+  if (!big) big = qs_server_ctx(300, NULL);
+  SSL_CTX *was = sctx;
+  sctx = big;
+  setup(seed, NULL, NULL);
+  sctx = was;
+  dial_main();
+  settle();
+  net.cut = 1 << CLIENT;
+  RUN_UNTIL(0, 9000);
+  size_t got = 0;
+  got = 2 * 1200; /* the two packets that arrived */
+  CHECK(net.bytes[SERVER] > 0 && net.bytes[SERVER] <= 3 * got + 3 * 104);
+  net.cut = 0;
+  return teardown();
+}
+
+static int case_version_negotiation(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  uint8_t b[1200] = {0xc0, 0x1a, 0x2a, 0x3a, 0x4a, 8, 1, 2, 3, 4, 5, 6, 7, 8, 2, 9, 9};
+  mq_path_t p = path_from(SERVER);
+  put(b, 1199, SERVER, &p, net.now); /* too short to be worth an answer */
+  RUN_UNTIL(0, 5);
+  CHECK(net.sent[SERVER] == 0);
+  put(b, 1200, SERVER, &p, net.now);
+  RUN_UNTIL(0, 5);
+  CHECK(net.sent[SERVER] == 1 && net.last_n[SERVER] < 100);
+  const uint8_t *r = net.last[SERVER];
+  CHECK((r[0] & 0x80) && r[1] == 0 && r[2] == 0 && r[3] == 0 && r[4] == 0);
+  CHECK(r[5] == 2 && r[6] == 9 && r[8] == 8 && r[9] == 1); /* the IDs, swapped */
+  CHECK(memcmp(r + 17, "\0\0\0\1", 4) == 0);
+  net.nq = 0;
+  return teardown();
+}
+
+/* The server process restarts and knows nothing of the connection. */
+static int restart(uint64_t seed, int same_secret) {
+  CFG(cfg);
+  setup(seed, &cfg, NULL);
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 500);
+  mq_endpoint_free(net.ep[SERVER]);
+  the_server.c = NULL;
+  if (!same_secret) cfg.secret[0] ^= 1;
+  cfg.server_ctx = sctx;
+  MUST((net.ep[SERVER] = mq_endpoint_new(&cfg)));
+  uint64_t from = net.now;
+  CHECK(client_stream(0, 5000) != NULL);
+  RUN_UNTIL(the_client.closed, 120000);
+  CHECK(stats(SERVER).stateless_resets > 0 && net.last_n[SERVER] <= 42);
+  if (same_secret) CHECK(the_client.why == MQ_CLOSED_RESET && net.now - from < 1000 * MQ_MS);
+  else CHECK(the_client.why == MQ_CLOSED_IDLE); /* a reset that is not ours means nothing */
+  return teardown();
+}
+static int case_stateless_reset(uint64_t seed) { return restart(seed, 1); }
+static int case_forged_reset(uint64_t seed) { return restart(seed, 0); }
+
+static int case_reset_flood(uint64_t seed) {
+  CFG(cfg);
+  cfg.max_resets = 50;
+  setup(seed, &cfg, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  int made = 0;
+  for (int round = 0; round < 40 && !the_server.closed; round++) {
+    int64_t id; size_t took; uint64_t code;
+    for (int i = 0; i < 5 && mq_stream_open(the_client.c, 0, &id) == MQ_OK; i++, made++) {
+      mq_stream_write(the_client.c, id, (const uint8_t *)"\0", 0, &took, &code);
+      mq_stream_reset(the_client.c, id, 1);
+      mq_stream_stop(the_client.c, id, 1);
+    }
+    RUN_UNTIL(the_server.closed, 50);
+    for (int i = 0; i < the_server.ns; i++) mq_stream_reset(the_server.c, the_server.s[i].id, 0);
+  }
+  CHECK(the_server.closed && the_server.why == MQ_CLOSED_TRANSPORT && the_server.code == NGTCP2_INTERNAL_ERROR);
+  CHECK(made >= 25 && made <= 60);
+  return teardown();
+}
+
+static int case_migration(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  for (int i = 0; i < ECHO_STREAMS; i++) CHECK(client_stream(0, ECHO_BYTES) != NULL);
+  RUN_UNTIL(the_client.s[0].rx > 0, 60000);
+  net.nat_port = 2000;
+  RUN_UNTIL(echo_done() || the_client.closed, 60000);
+  CHECK(echo_done() && !the_client.closed);
+  mq_path_t p;
+  mq_conn_path(the_server.c, &p);
+  CHECK(port_of(&p.remote) == 2000);
+  return teardown();
+}
+static int case_path_flood(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 500);
+  int moves = 0;
+  for (; moves < 60 && !the_server.closed; moves++) {
+    net.nat_port = 2000 + moves;
+    CHECK(client_stream(1, 10) != NULL || moves > 0);
+    RUN_UNTIL(the_server.closed, 200);
+  }
+  CHECK(the_server.closed && the_server.why == MQ_CLOSED_TRANSPORT && moves >= 8 && moves <= 20);
+  return teardown();
+}
+
+/* The endpoint's own buffer cap, shared by every connection. */
+static int case_buffer_cap(uint64_t seed) {
+  CFG(cfg);
+  cfg.max_buffered = 100000;
+  setup(seed, NULL, &cfg);
+  CHECK(open_pair() == 0);
+  for (int i = 0; i < 8; i++) CHECK(client_stream(1, 100000) != NULL);
+  CHECK(stats(CLIENT).buffered >= 90000 && stats(CLIENT).buffered <= 100000 + 8 * 16384);
+  int all = 0;
+  RUN_UNTIL(({ all = the_server.ns == 8;
+               for (int i = 0; i < the_server.ns; i++) all &= the_server.s[i].fin_rx; all; }), 60000);
+  CHECK(all);
+  return teardown();
+}
+
+/* Hostile frames, one full packet at a time. */
+static uint64_t forged; /* frames so far */
+static int forge_packets(int n) {
+  int64_t id;
+  strm *s = the_client.ns ? &the_client.s[0] : NULL;
+  if (!s) { CHECK(mq_stream_open(the_client.c, 1, &id) == MQ_OK); s = find(&the_client, id); }
+  s->want_tx = UINT64_MAX;
+  for (long until = net.sent[CLIENT] + n; net.sent[CLIENT] < until && !the_server.closed && !the_client.closed;) {
+    push(&the_client, s);
+    if (!step(net.now + 1000 * MQ_MS)) break;
+  }
+  return 0;
+}
+/* One byte at every other offset, over four streams. */
+static void forge_fragments(uint8_t *f, size_t n) {
+  while (n >= 20) {
+    uint64_t at = 1 + forged / 4 % 131071 * 2, k = 0;
+    f[k++] = 0x0e; /* STREAM, with offset and length */
+    k += varint(f + k, 4 * (forged % 4));
+    k += varint(f + k, at);
+    f[k++] = 1; f[k++] = 'x';
+    forged++; f += k; n -= k;
+  }
+}
+static int case_fragments(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  forged = 0; forge = forge_fragments;
+  forge_packets(9000);
+  forge = NULL;
+  settle();
+  CHECK(the_server.closed && the_server.why == MQ_CLOSED_TRANSPORT);
+  CHECK(forged < 50000);
+  return teardown();
+}
+/* New IDs for the server to use, each retiring the last. */
+static void forge_new_ids(uint8_t *f, size_t n) {
+  while (n >= 50) {
+    size_t k = 0;
+    uint64_t seq = ++forged;
+    f[k++] = 0x18;
+    k += varint(f + k, seq);
+    k += varint(f + k, seq);
+    f[k++] = 8;
+    for (int i = 0; i < 8; i++) f[k++] = (uint8_t)(seq >> (8 * i));
+    for (int i = 0; i < 16; i++) f[k++] = (uint8_t)(seq * 7 + (uint64_t)i);
+    f += k; n -= k;
+  }
+}
+static int case_cid_churn(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 500);
+  forged = 0; forge = forge_new_ids;
+  forge_packets(2000);
+  forge = NULL;
+  settle();
+  CHECK(the_server.closed && the_server.why == MQ_CLOSED_TRANSPORT);
+  CHECK(forged < 20000 && stats(SERVER).ids <= 32);
+  return teardown();
+}
+/* Retiring ours makes the server issue more: never more than a few at a time. */
+static void forge_retire(uint8_t *f, size_t n) {
+  size_t k = 0;
+  (void)n;
+  f[k++] = 0x19;
+  varint(f + k, forged++);
+}
+static int case_cid_retire(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 500);
+  forged = 1; forge = forge_retire;
+  size_t most = 0;
+  for (int i = 0; i < 200 && !the_server.closed; i++) {
+    forge_packets(1);
+    if (stats(SERVER).ids > most) most = stats(SERVER).ids;
+  }
+  forge = NULL;
+  CHECK(most <= 32);
+  return teardown();
+}
+
+#ifndef QUIC_ENGINE_NO_MAIN
 /* ── Main ─────────────────────────────────────────────────────────────── */
 
 static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases[] = {
@@ -591,8 +925,25 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"bad_alpn", case_bad_alpn, 2},
   {"backpressure", case_backpressure, 3},
   {"slow_reader", case_slow_reader, 2},
+  {"partial_reader", case_partial_reader, 2},
   {"early_half", case_early_half, 5},
   {"freed_early", case_freed_early, 200},
+  {"retry", case_retry, 3},
+  {"retry_wrong_addr", case_retry_wrong_addr, 2},
+  {"retry_expired", case_retry_expired, 2},
+  {"half_open_cap", case_half_open_cap, 2},
+  {"conn_cap", case_conn_cap, 2},
+  {"amplification", case_amplification, 2},
+  {"version_negotiation", case_version_negotiation, 2},
+  {"stateless_reset", case_stateless_reset, 2},
+  {"forged_reset", case_forged_reset, 2},
+  {"reset_flood", case_reset_flood, 2},
+  {"migration", case_migration, 3},
+  {"path_flood", case_path_flood, 2},
+  {"buffer_cap", case_buffer_cap, 2},
+  {"fragments", case_fragments, 1},
+  {"cid_churn", case_cid_churn, 1},
+  {"cid_retire", case_cid_retire, 1},
 };
 
 int main(int argc, char **argv) {
@@ -622,3 +973,4 @@ int main(int argc, char **argv) {
   if (!ran) { fprintf(stderr, "no such case\n"); return 2; }
   return failed;
 }
+#endif

@@ -38,11 +38,11 @@ deadline and events. One endpoint owns an ID table and its connections; each con
 | `max_send_buffer` | 256 KiB a stream | a write takes only what fits |
 | `max_buffered` | 256 MiB an endpoint | writes take nothing; no new connections |
 | `max_resets` | 1,000 per 30 s | the connection closes (transport code `INTERNAL_ERROR`) |
-| `max_paths` | 16 path validations per 30 s | the connection closes |
+| `max_paths` | 32 path validations per 30 s, about 10 changes of address | the connection closes |
 | `max_early` | 64 datagrams an endpoint, 100 ms | an early second half of a ClientHello is dropped |
 | `handshake_ms`, `idle_ms` | 10 s, 30 s | the connection ends |
 
-Out-of-order ranges and active IDs are bounded by ngtcp2; the tests check that they are.
+ngtcp2 bounds out-of-order ranges (about 1,000 a stream) and active IDs itself; tests check both.
 
 ## Review focus
 
