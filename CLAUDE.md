@@ -241,6 +241,7 @@ scripts/ir-oracle.sh     baseline|check <dir>   # hashes --emit-llvm over ~240 p
 scripts/refine-oracle.sh baseline|check <dir>   # refinement diagnostics over ~297 fixtures
 scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference results + diagnostic text
 scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
+scripts/units-oracle.sh [--units "2 4 module"] [--corpus bench|native|all]  # MARCH_UNITS split vs one unit: same exit status and stdout
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -362,7 +363,8 @@ lib/tir/                    typed IR: lower (+lower_state/types/match/decls/expr
                              perceus (+perceus_core/liveness/elide/fbip/scrut), borrow, fusion,
                              provenance (fn_name -> origin side table; --debug-info / !march.provenance),
                              llvm_emit (+llvm_ctx/builtins/eq/data/case/calls/tco/toplevel/repl,
-                             the program emitter llvm_{prepass,unit,shared} that emit_module composes,
+                             the program emitter llvm_{prepass,unit,shared} that emit_module composes
+                             (llvm_units: the MARCH_UNITS split into several LLVM modules),
                              and the per-arm bodies in llvm_emit_{arith,alloc,call,data,html,task,tcoarm,simd,nmap}),
                              builtin_name (closed variant for builtin dispatch),
                              tir_names (cross-pass name contracts), kind (per-type table: needs_rc_of/borrowable_of, repr)

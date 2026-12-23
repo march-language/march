@@ -1,0 +1,321 @@
+(** A program emitted as more than one LLVM module (MARCH_UNITS; package B3 of
+    specs/plans/2026-12-21-compiler-speed-parallel-plan.md).
+
+    {!emit} partitions the program's functions, emits each part with
+    {!Llvm_unit.emit_unit}, and returns one IR text per part.  The first text
+    is the program's SHARED unit: {!Llvm_shared.emit_shared}'s output (entry
+    point, hot-reload slot tables, the atom table, capability markers, test
+    table) around the first part's functions.  Every other text is one part's
+    functions and what only they need.  The texts are compiled separately and
+    linked.
+
+    What crosses a unit boundary:
+    - A top-level function is defined in one unit with the linkage it always
+      had (external); a unit that mentions it gets a [declare] with the
+      definition's own signature ({!fn_declare}).
+    - `$clo_wrap`, `__march_eq_*` and `__march_ifdispatch$*` are
+      [linkonce_odr] in every unit that asks for one ([Llvm_ctx.multi_unit]).
+    - [@march_atom_to_string] is defined once, in the shared unit, from every
+      unit's atoms, with hidden visibility instead of internal linkage.
+    - Each unit other than the first has an init function,
+      [@march_unit_init.<k>], that registers its own function table
+      (runtime: one [march_fn_unit] per registration) and its own record
+      drops (they point at globals private to the unit).  The shared unit's
+      [main] calls them right after its own registrations.
+    - Closure and actor drop pairs stay one table in the shared unit.
+
+    A program with one part goes through {!Llvm_emit.emit_module} instead;
+    nothing here runs for it. *)
+
+type spec =
+  | Count of int      (* this many units, balanced by TIR size, in [tm_fns] order *)
+  | By_module         (* one unit per source file *)
+
+(** MARCH_UNITS's value: [Ok None] is one unit, the default. *)
+let spec_of_string (s : string) : (spec option, string) result =
+  match String.trim s with
+  | "" | "1" -> Ok None
+  | "module" -> Ok (Some By_module)
+  | n ->
+    (match int_of_string_opt n with
+     | Some k when k >= 2 && k <= 4096 -> Ok (Some (Count k))
+     | _ -> Error (Printf.sprintf
+                     "MARCH_UNITS must be 1, a unit count from 2 to 4096, or `module` (got %S)" s))
+
+let string_of_spec = function
+  | Count n -> string_of_int n
+  | By_module -> "module"
+
+(* ── Partition ───────────────────────────────────────────────────────── *)
+
+let rec expr_weight (e : Tir.expr) : int =
+  match e with
+  | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> 1 + expr_weight a + expr_weight b
+  | Tir.ELetRec (fns, b) ->
+    List.fold_left (fun acc (f : Tir.fn_def) -> acc + expr_weight f.Tir.fn_body)
+      (1 + expr_weight b) fns
+  | Tir.ECase (_, brs, def) ->
+    List.fold_left (fun acc (br : Tir.branch) -> acc + expr_weight br.Tir.br_body)
+      (1 + (match def with Some d -> expr_weight d | None -> 0)) brs
+  | _ -> 1
+
+(* The source file a function came from, else its module prefix: the key
+   [By_module] groups on.  Compiler glue with neither goes with the first
+   unit. *)
+let module_key (fn : Tir.fn_def) : string =
+  match Provenance.effective_span fn.Tir.fn_name with
+  | Some sp when sp.March_ast.Ast.file <> "" -> sp.March_ast.Ast.file
+  | _ ->
+    (match String.index_opt fn.Tir.fn_name '.' with
+     | Some i when i > 0 && fn.Tir.fn_name.[0] <> '$' -> String.sub fn.Tir.fn_name 0 i
+     | _ -> "")
+
+(** The parts, each in [tm_fns] order, none empty.  Deterministic: a function
+    of the TIR module and [spec] alone. *)
+let partition (spec : spec) (fns : Tir.fn_def list) : Tir.fn_def list list =
+  match spec with
+  | Count n ->
+    let weights = List.map (fun (f : Tir.fn_def) -> 8 + expr_weight f.Tir.fn_body) fns in
+    let total = List.fold_left ( + ) 0 weights in
+    let parts = Array.make n [] in
+    let cum = ref 0 in
+    List.iter2 (fun fn w ->
+        let k = if total = 0 then 0 else min (n - 1) (!cum * n / total) in
+        parts.(k) <- fn :: parts.(k);
+        cum := !cum + w)
+      fns weights;
+    Array.to_list parts |> List.filter (fun l -> l <> []) |> List.map List.rev
+  | By_module ->
+    let order = ref [] in
+    let groups : (string, Tir.fn_def list ref) Hashtbl.t = Hashtbl.create 64 in
+    List.iter (fun fn ->
+        let k = module_key fn in
+        match Hashtbl.find_opt groups k with
+        | Some l -> l := fn :: !l
+        | None -> Hashtbl.replace groups k (ref [ fn ]); order := k :: !order)
+      fns;
+    (* Glue with no key joins the first unit, wherever it first appeared. *)
+    let keys = List.rev !order in
+    let keys = match keys with
+      | first :: rest when first <> "" && List.mem "" rest ->
+        (match Hashtbl.find_opt groups "", Hashtbl.find_opt groups first with
+         | Some glue, Some g -> g := !glue @ !g; Hashtbl.remove groups ""
+         | _ -> ());
+        first :: List.filter (fun k -> k <> "") rest
+      | ks -> ks in
+    List.map (fun k -> List.rev !(Hashtbl.find groups k)) keys
+
+(* ── Cross-unit declares ─────────────────────────────────────────────── *)
+
+(** [fn]'s [declare], with the return and parameter types of its definition
+    ([Llvm_toplevel.emit_fn_body]'s header: the real kind table, and the
+    uniform pointer ABI of a closure apply function). *)
+let fn_declare (facts : Llvm_ctx.ctx) (fn : Tir.fn_def) : string =
+  let name = Llvm_builtins.mangle_extern fn.Tir.fn_name in
+  if Llvm_toplevel.memoized_module_let facts fn then
+    Printf.sprintf "declare ptr @%s()\n" name
+  else begin
+    let apply = Tir_names.is_apply_fn fn.Tir.fn_name in
+    let ret =
+      let base = Llvm_ctx.llvm_ret_ty facts fn.Tir.fn_ret_ty in
+      if apply && base <> "void" then "ptr" else base in
+    let params = List.map (fun (v : Tir.var) ->
+        let base = Llvm_ctx.llvm_param_ty ~k_table:facts.Llvm_ctx.k_table v.Tir.v_ty in
+        if apply && (base = "double" || base = "i64") then "ptr" else base)
+        fn.Tir.fn_params in
+    Printf.sprintf "declare %s @%s(%s)\n" ret name (String.concat ", " params)
+  end
+
+let is_ident_char c =
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+  || c = '_' || c = '.' || c = '$' || c = '-'
+
+(** Walk [text] once.  [on_def name] for the symbol a top-level line defines
+    or declares ([define], [declare], [@x = …]); [on_ref name] for every other
+    [@name].  A name inside a string constant counts as a reference, which
+    can only add a declare nobody uses. *)
+let scan_symbols (text : string) ~(on_def : string -> unit) ~(on_ref : string -> unit) : unit =
+  let n = String.length text in
+  let starts i s =
+    let l = String.length s in
+    i + l <= n && String.sub text i l = s in
+  let i = ref 0 in
+  let bol = ref true and def_line = ref false and first_at = ref true in
+  while !i < n do
+    if !bol then begin
+      def_line := starts !i "define " || starts !i "declare " || text.[!i] = '@';
+      first_at := true;
+      bol := false
+    end;
+    let c = String.unsafe_get text !i in
+    if c = '\n' then (bol := true; incr i)
+    else if c = '@' then begin
+      let j = !i + 1 in
+      let name, next =
+        if j < n && text.[j] = '"' then
+          (match String.index_from_opt text (j + 1) '"' with
+           | Some q -> String.sub text (j + 1) (q - j - 1), q + 1
+           | None -> "", n)
+        else begin
+          let k = ref j in
+          while !k < n && is_ident_char (String.unsafe_get text !k) do incr k done;
+          String.sub text j (!k - j), !k
+        end in
+      if name <> "" then begin
+        if !def_line && !first_at then on_def name else on_ref name
+      end;
+      first_at := false;
+      i := max next (!i + 1)
+    end else incr i
+  done
+
+let clo_wrap_suffix = "$clo_wrap"
+
+(** The declares [text] needs for what other units define. *)
+let cross_declares (p : Llvm_prepass.t) (by_llvm_name : (string, Tir.fn_def) Hashtbl.t)
+    (text : string) : string =
+  let present : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
+  let refs : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
+  scan_symbols text
+    ~on_def:(fun n -> Hashtbl.replace present n ())
+    ~on_ref:(fun n -> Hashtbl.replace refs n ());
+  let facts = p.Llvm_prepass.p_facts in
+  let b = Buffer.create 4096 in
+  let done_ : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  (* Functions, in program order. *)
+  List.iter (fun (fn : Tir.fn_def) ->
+      let n = Llvm_builtins.mangle_extern fn.Tir.fn_name in
+      if Hashtbl.mem refs n && not (Hashtbl.mem present n) && not (Hashtbl.mem done_ n)
+         && (match Hashtbl.find_opt by_llvm_name n with
+             | Some f -> f == fn | None -> false)
+      then begin
+        Hashtbl.replace done_ n ();
+        Buffer.add_string b (fn_declare facts fn)
+      end)
+    p.Llvm_prepass.p_module.Tir.tm_fns;
+  (* The rest, by name: a trampoline another unit defines (only its address
+     is taken here, by the drop-pair table), and the atom table. *)
+  let quoted n =
+    if String.for_all is_ident_char n then "@" ^ n else Printf.sprintf "@\"%s\"" n in
+  Hashtbl.fold (fun n () acc ->
+      if Hashtbl.mem present n || Hashtbl.mem done_ n then acc else n :: acc) refs []
+  |> List.sort String.compare
+  |> List.iter (fun n ->
+      if String.ends_with ~suffix:clo_wrap_suffix n then
+        Printf.bprintf b "declare ptr %s(ptr)\n" (quoted n)
+      else if n = "march_atom_to_string" then
+        Buffer.add_string b "declare ptr @march_atom_to_string(ptr)\n");
+  Buffer.contents b
+
+(* ── Assembly ────────────────────────────────────────────────────────── *)
+
+(* Replace the first [needle] in [s] by [by]; [s] itself when absent. *)
+let replace_first (s : string) ~(needle : string) ~(by : string) : string =
+  let n = String.length needle and l = String.length s in
+  let rec find i =
+    if i + n > l then None
+    else if String.unsafe_get s i = String.unsafe_get needle 0 && String.sub s i n = needle
+    then Some i else find (i + 1) in
+  if n = 0 then s else
+  match find 0 with
+  | None -> s
+  | Some i -> String.sub s 0 i ^ by ^ String.sub s (i + n) (l - i - n)
+
+let init_name (k : int) = Printf.sprintf "march_unit_init.%d" k
+
+(** Unit [k]'s text, [k] >= 1. *)
+let foreign_text (p : Llvm_prepass.t) ~(want_fn_table : bool)
+    ~(tir_name_of : string -> string option) ~(defined : (string, unit) Hashtbl.t)
+    (k : int) (u : Llvm_unit.unit_ir) : string =
+  let m = p.Llvm_prepass.p_module and target = p.Llvm_prepass.p_target in
+  let out = Buffer.create (String.length u.Llvm_unit.u_body + 65536) in
+  Llvm_toplevel.emit_preamble ~target out;
+  ignore (Llvm_toplevel.emit_extern_declares ~target p.Llvm_prepass.p_facts out m.Tir.tm_externs);
+  Buffer.add_string out p.Llvm_prepass.p_type_decls;
+  Buffer.add_string out u.Llvm_unit.u_preamble;
+  Buffer.add_string out u.Llvm_unit.u_body;
+  (* This unit's record drops, as [Llvm_toplevel.clo_drop_registration]
+     registers the first unit's. *)
+  let rec_drops =
+    List.filter (fun (_, _, d) -> Hashtbl.mem defined d) u.Llvm_unit.u_rec_drops
+    |> List.sort compare in
+  let nr = List.length rec_drops in
+  let init = Buffer.create 256 in
+  if nr > 0 then begin
+    let elems = String.concat ", " (List.concat_map (fun (dg, cg, drop) ->
+        [ "ptr " ^ dg; "ptr " ^ cg; "ptr @" ^ Llvm_builtins.mangle_extern drop ]) rec_drops) in
+    Printf.bprintf out
+      "@march_rec_drop_triples = private constant [%d x ptr] [%s]\n\
+       declare void @march_record_register_drops(ptr, i64)\n" (3 * nr) elems;
+    Printf.bprintf init
+      "  call void @march_record_register_drops(ptr @march_rec_drop_triples, i64 %d)\n" nr
+  end;
+  let suffix = Printf.sprintf ".%d" k in
+  if want_fn_table then begin
+    Buffer.add_string out "declare void @march_fn_table_register(ptr, ptr, ptr)\n";
+    Printf.bprintf init
+      "  call void @march_fn_table_register(ptr @march_fn_table%s, \
+       ptr @march_fn_table_len%s, ptr @march_text_end%s)\n" suffix suffix suffix
+  end;
+  (* The init function is `noinline nounwind` glue: before the table is
+     built, so it is one of the unit's (unnamed) entries. *)
+  Printf.bprintf out "\ndefine hidden void @%s() noinline nounwind {\nentry:\n%s  ret void\n}\n"
+    (init_name k) (Buffer.contents init);
+  if want_fn_table then
+    Buffer.add_string out
+      (Llvm_toplevel.fn_table_block ~suffix (Buffer.contents out) tir_name_of);
+  (* After the end marker: see [Llvm_shared.emit_shared]. *)
+  Buffer.add_string out u.Llvm_unit.u_extra_fns;
+  Buffer.add_string out u.Llvm_unit.u_ctor_desc;
+  Buffer.contents out
+
+(** Emit [p]'s program as the units [parts] (two or more).  The first text
+    is the shared unit. *)
+let emit ~emit_expr (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string list =
+  let m = p.Llvm_prepass.p_module in
+  let units = List.map (Llvm_unit.emit_unit ~multi:true ~emit_expr p) parts in
+  let first, foreign = match units with
+    | u :: rest -> u, rest
+    | [] -> invalid_arg "Llvm_units.emit: no units" in
+  let by_llvm_name : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 4096 in
+  let tir_names : (string, string) Hashtbl.t = Hashtbl.create 4096 in
+  let defined : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
+  List.iter (fun (fn : Tir.fn_def) ->
+      let n = Llvm_builtins.mangle_extern fn.Tir.fn_name in
+      if not (Hashtbl.mem by_llvm_name n) then Hashtbl.replace by_llvm_name n fn;
+      Hashtbl.replace tir_names n fn.Tir.fn_name;
+      Hashtbl.replace defined fn.Tir.fn_name ())
+    m.Tir.tm_fns;
+  let shared = Llvm_shared.emit_shared ~foreign p [ first ] in
+  (* The function table: where [emit_shared] builds one (a native program
+     with a `main`, not a test runner), every unit has its own. *)
+  let want_fn_table =
+    let needle = "call void @march_fn_table_register(ptr @march_fn_table," in
+    replace_first shared ~needle ~by:"" != shared in
+  (* The shared unit: call the other units' init functions from [main], and
+     give the atom table a linkage they can reach. *)
+  let shared =
+    (* [main]'s prologue, in either entry point (the program's or the test
+       runner's); a library with no `main` has a stub that runs nothing. *)
+    let reg = "call void @march_clo_drops_register()\n" in
+    let calls = String.concat "" (List.mapi (fun i _ ->
+        Printf.sprintf "  call void @%s()\n" (init_name (i + 1))) foreign) in
+    let s = replace_first shared ~needle:reg ~by:(reg ^ calls) in
+    if s == shared
+       && replace_first shared ~needle:"define i32 @main(i32 %argc, ptr %argv_ptr) {\nentry:\n  ret i32 0\n}" ~by:"" == shared
+    then failwith "Llvm_units.emit: no registration call in main to attach the units' init calls to";
+    let s =
+      replace_first s ~needle:"define internal ptr @march_atom_to_string("
+        ~by:"define hidden ptr @march_atom_to_string(" in
+    s ^ String.concat "" (List.mapi (fun i _ ->
+        Printf.sprintf "declare void @%s()\n" (init_name (i + 1))) foreign) in
+  let texts =
+    shared
+    :: List.mapi (fun i u ->
+        foreign_text p ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined
+          (i + 1) u)
+      foreign in
+  List.map (fun t ->
+      let t = t ^ cross_declares p by_llvm_name t in
+      if !Unwind.active then t ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else t)
+    texts

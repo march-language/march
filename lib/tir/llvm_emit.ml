@@ -189,6 +189,7 @@ type ctx = Llvm_ctx.ctx = {
   remote_impl_hashes : (string, string) Hashtbl.t;
   remote_sig_hashes  : (string, string) Hashtbl.t;
   hr_sig_hashes : (string, string) Hashtbl.t;
+  multi_unit : bool;
   compile_so : bool;
   atom_names : (int64, string) Hashtbl.t;
 }
@@ -536,14 +537,14 @@ let emit_atom_raw ctx (atom : Tir.atom) : string * string =
         (match wrap_kind with
          | `Declare -> Llvm_calls.clo_wrap_declare wrap_name param_tys
          | `Define  ->
-           clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx v.Tir.v_name)
+           Llvm_ctx.odr_wrap ctx (clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx v.Tir.v_name)
              ~frame_epoch:(closure_epoch_needed ctx v.Tir.v_name)
              ~borrowed:(clo_wrap_borrowed v.Tir.v_name (List.length param_tys))
              ~own_float:(not (clo_wrap_runtime_owned v.Tir.v_name))
              ~deep_drops:(List.map
                             (Llvm_calls.deep_drop_name ~has_fn:(Hashtbl.mem ctx.top_fns))
                             ps_tirs)
-             wrap_name param_tys target_ret fn_name));
+             wrap_name param_tys target_ret fn_name)));
     (* Allocate closure: header(16) + fn_ptr(8) = 24 bytes *)
     if static_closure_ok ctx v.Tir.v_name then
       ("ptr", Llvm_ctx.intern_static_closure ctx fn_name wrap_name)
@@ -681,12 +682,12 @@ let emit_atom_raw ctx (atom : Tir.atom) : string * string =
         (match wrap_kind with
          | `Declare -> Llvm_calls.clo_wrap_declare wrap_name param_ltys
          | `Define  ->
-           clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx v.Tir.v_name)
+           Llvm_ctx.odr_wrap ctx (clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx v.Tir.v_name)
              ~frame_epoch:(closure_epoch_needed ctx v.Tir.v_name)
              ~borrowed:(clo_wrap_borrowed v.Tir.v_name (List.length param_ltys))
              ~own_float:(not (clo_wrap_runtime_owned v.Tir.v_name))
              ~deep_drops
-             wrap_name param_ltys target_ret fn_name));
+             wrap_name param_ltys target_ret fn_name)));
     if static_closure_ok ctx v.Tir.v_name then
       ("ptr", Llvm_ctx.intern_static_closure ctx fn_name wrap_name)
     else begin
@@ -751,14 +752,14 @@ let emit_atom_raw ctx (atom : Tir.atom) : string * string =
             (match wrap_kind with
              | `Declare -> Llvm_calls.clo_wrap_declare wrap_name param_tys
              | `Define  ->
-               clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx resolved)
+               Llvm_ctx.odr_wrap ctx (clo_wrap_define ~wasm32:ctx.wasm32 ~drop_clo:(ctx.repl || closure_epoch_needed ctx resolved)
                  ~frame_epoch:(closure_epoch_needed ctx resolved)
                  ~borrowed:(clo_wrap_borrowed resolved (List.length param_tys))
                  ~own_float:(not (clo_wrap_runtime_owned resolved))
                  ~deep_drops:(List.map
                                 (Llvm_calls.deep_drop_name ~has_fn:(Hashtbl.mem ctx.top_fns))
                                 ps)
-                 wrap_name param_tys target_ret fn_name));
+                 wrap_name param_tys target_ret fn_name)));
        if static_closure_ok ctx resolved then
          ("ptr", Llvm_ctx.intern_static_closure ctx fn_name wrap_name)
        else begin
@@ -3035,6 +3036,25 @@ let emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
       ?cap_manifest ?k_table m in
   let ir = Llvm_shared.emit_shared p [ Llvm_unit.emit_unit ~emit_expr p m.Tir.tm_fns ] in
   if !Unwind.active then ir ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else ir
+
+(** [emit_module] for a program split into LLVM units ([Llvm_units]): one IR
+    text per unit, the shared unit first.  A partition with one part is
+    [emit_module]'s text, alone. *)
+let emit_module_units ~(units : Llvm_units.spec) ?fast_math ?pmap_threshold ?target ?hot_reload
+    ?impl_hashes ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib
+    ?cap_decls ?cap_manifest ?k_table (m : Tir.tir_module) : string list =
+  match Llvm_units.partition units m.Tir.tm_fns with
+  | [] | [ _ ] ->
+    [ emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+        ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+        ?cap_manifest ?k_table m ]
+  | parts ->
+    let p =
+      Llvm_prepass.prepass
+        ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+        ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+        ?cap_manifest ?k_table m in
+    Llvm_units.emit ~emit_expr p parts
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {
