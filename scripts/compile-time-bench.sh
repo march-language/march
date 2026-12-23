@@ -11,7 +11,7 @@
 #
 #   front end           parse … typecheck            (t[typecheck])
 #   whole-program TIR   lower … opt, alloc-contract,  (t[cas-hash] - t[typecheck])
-#                       cas-hash
+#                       unwind, cas-hash
 #   back end            llvm-emit + clang            (t[clang] - t[cas-hash])
 #
 # The back end is exactly LLVM emission plus clang, the work B3-B5 would split.

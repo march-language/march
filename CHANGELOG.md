@@ -547,6 +547,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Compiles of large programs are faster again.** The pass that plans cleanup for a handler killed
+  in `receive()` (new in this cycle) analysed every function of the program several times, also in
+  a program where no call can be skipped that way. It now looks only at the functions that can need
+  cleanup and the functions they call. On a large web application this takes 1.3 to 1.5 s off
+  every compile. `--timings` shows the pass as its own line, `unwind`.
+
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
   reach before reference counting, as other builds already did, instead of carrying the whole

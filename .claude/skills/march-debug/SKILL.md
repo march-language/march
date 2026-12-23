@@ -179,7 +179,8 @@ IR (specs/progress/2026-11-26-lazy-stdlib-lowering.md).
 
 A crash or refcount abort that needs a `kill` of an actor parked in `receive()`: build with
 `MARCH_UNWIND=off`. If that fixes it, a cleanup pad (`lib/tir/unwind.ml`) released something its
-frame did not own. `MARCH_DEBUG_UNWIND=2` prints what each pad releases. Reproduce with
+frame did not own. `MARCH_DEBUG_UNWIND=2` prints what each pad releases. `MARCH_UNWIND_CHECK=1`
+makes the pass also run its plain fixpoint loop and exit 3 if the fast one disagrees. Reproduce with
 `MARCH_MALLOC=libc` or `MARCH_SANITIZE=1`: the bundled allocator hides these.
 
 Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
@@ -274,8 +275,8 @@ something that does (`dune build --root .`) or the edit is not in the build.
 
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
 pass's line also carries its counts: `fns allocs stack inc dec reuse jp`), including
-`alloc-contract` (the `@[no_alloc]` analyses) and `cas-hash` (SCC build + Merkle
-hashing before the post-TIR lookup).
+`alloc-contract` (the `@[no_alloc]` analyses), `unwind` (cleanup pads,
+`Unwind.plan`) and `cas-hash` (SCC build + Merkle hashing before the post-TIR lookup).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
