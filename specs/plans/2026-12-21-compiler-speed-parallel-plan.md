@@ -203,7 +203,7 @@ Known collision points, each with a rule:
 | 1 | Stdlib-module shadowing rule | Now: a forge task module (`mod Forge.Seed`) does not replace the stdlib's `Forge`, and a stdlib environment without the replaced modules is cached when no stdlib module depends on them. Next release: an undeclared replacement warns. | A1 |
 | 2 | `feat/compile-dev-default-opt0` (one local commit, 2026-12-14, not pushed: plain `--compile` is `-O0`, `--release` is `-O2`) | Land it, before M1, since it edits the bench script. Its commit message reports 3.8 s → 2.1 s for a bare `march --compile`. | Q1 |
 | 3 | First unit partition | Two units (stdlib-derived, everything else) to prove the store, then per source module. On forgepm two units save little (§5, B5); the value is per-module. | B5, B7 |
-| 4 | Hot-reload builds and the back-end lane (new, from C1 and E1) | forgepm builds under `--hot-reload` every time, and the Global constraints and B2a leave hot-reload builds on whole-program numbering and the uncached path, so B5 and B7 as scoped do not reach forgepm. Recommendation: B-lane work proves itself on non-hot-reload builds first (`forge test`, `topology_app`, plain `--compile`); B4 adds hot reload as its own partition question once the node/patch identity rules (slot hashes, `dlsym` names) are written down for split units; meanwhile C3a cuts hot reload's TIR excess directly. The alternative, a dev build without hot reload when nothing is deploying, is a forge behaviour change for the forgepm owner to decide. | B4, B5, B7 for forgepm |
+| 4 | Hot-reload builds and the back-end lane (new, from C1 and E1) | forgepm builds under `--hot-reload` every time, and the Global constraints and B2a leave hot-reload builds on whole-program numbering and the uncached path, so B5 and B7 as scoped do not reach forgepm. Recommendation: B-lane work proves itself on non-hot-reload builds first (`forge test`, `topology_app`, plain `--compile`); B4 adds hot reload as its own partition question once the node/patch identity rules (slot hashes, `dlsym` names) are written down for split units; meanwhile C3a cuts hot reload's TIR excess directly. The alternative, a dev build without hot reload when nothing is deploying, is a forge behaviour change for the forgepm owner to decide. **Decided 2026-12-23: the back-end lane supports hot deploys.** B3, B5 and B7 must work under `--hot-reload` (§13); the dev-build-without-hot-reload alternative is not taken. | B4, B5, B7 for forgepm |
 
 `lld` is already used on Linux when `ld.lld` is on `PATH`; macOS is a measurement (B6), not a
 decision. Of the source plans' later decisions, E2 settled two: dependency-ordered typechecking
@@ -223,6 +223,10 @@ replace a stdlib module.
 **Status, 2026-12-22.** Merged: B1 (#1614), B2a (#1616). Auto-merge armed: Q1 (#1617), B0
 (#1618). Done: M0, and the three audits E1 (#1612), C1 (#1613) and E2 (#1615), whose reports are
 under `specs/plans/audits/`. M1's harness is pushed and waits for Q1.
+
+**Status, 2026-12-23.** Merged since: Q1 (#1617), B0 (#1618), the harness (#1646), A7 (#1640,
+numbers in #1650), A8 (#1637), A9 (#1651), C3a (#1649), C3c (#1635). forgepm builds on March
+`20aa1e03` (ForgePM/forgepm#107). §13 has the first measured comparison and the next phase.
 
 **Q1. Land `feat/compile-dev-default-opt0`** (decision 2): rebase, full suite, PR. It edits
 `scripts/compile-time-bench.sh`, `forge/lib/cmd_build.ml` and `bin/main.ml`, so it goes before M1
@@ -979,3 +983,101 @@ baseline; their shares and counts are what this draft uses.
   on forgepm; rounds 4–5 change 3 and 1 functions of 5,641.
 - C2 named the smallest of three hash walks; it is re-scoped to all three, plus a dead table.
 - Phase 6 needs three corrections before it is re-planned (§5, C3).
+
+## 13. Next phase (2026-12-23): measured after A7, A8 and C3c
+
+### 13.1 The measurement
+
+forgepm through `scripts/compile-time-bench.sh --corpus forgepm --opt default`, March
+`3d2ea5ac` (the 21 December baseline, forgepm `6379f35`) against `20aa1e03` (forgepm `8b3ca15`;
+the two forgepm commits differ in two files and silo, none of them a file the harness edits).
+Three rounds, the two compilers alternating, on a 4-core x86-64 Linux cloud machine with load
+about 1.0. Rows: `bench/results/2026-12-23-compile-time-x86_64-forgepm-3d2ea5ac-vs-20aa1e03.tsv`.
+These seconds are not comparable with the 27.6 s quiet-machine edit of §1; the ratios are.
+`20aa1e03` has A7, A8, C3c, Q1, B0, B1 and B2a. It does not have A9 or C3a.
+
+Medians of 3 (CPU seconds for one compiler call; wall for `forge build`):
+
+| scenario | step | `3d2ea5ac` | `20aa1e03` | change |
+|---|---|---|---|---|
+| body edit | `forge build` wall | 80.9 | 64.1 | −21% |
+| body edit | check | 53.9 | 23.1 | −57% |
+| body edit | compile | 80.6 | 63.8 | −21% |
+| body edit | `forge test` compile | 97.6 | 61.8 | −37% |
+| type edit | `forge build` wall | 75.0 | 61.1 | −19% |
+| type edit | check | 52.5 | 22.0 | −58% |
+| type edit | `forge test` compile | 100.8 | 55.8 | −45% |
+| cold | `forge build` wall | 98.2 | 93.1 | −5% |
+| cold | check | 57.1 | 29.4 | −49% |
+| cold | `forge test` compile | 106.7 | 89.0 | −17% |
+| no change | `forge build` wall | 0.5 | 0.5 | none |
+
+The compile's stages on a body edit under `forge build` (median seconds between `--timings`
+stamps; the check runs beside it, so these are wall-clock on a shared machine):
+
+| stage | `3d2ea5ac` | `20aa1e03` | share of `20aa1e03` |
+|---|---|---|---|
+| clang | 14.6 | 13.7 | 22% |
+| refine | 11.0 | 12.4 | 20% |
+| llvm-emit | 10.5 | 10.0 | 16% |
+| opt | 6.3 | 6.4 | 10% |
+| perceus + drop | 5.8 | 6.1 | 10% |
+| infer | 25.1 | 5.7 | 9% |
+| cas-hash | 1.3 | 3.2 | 5% |
+| lower, mono, fusion, defun, escape | 5.0 | 4.5 | 7% |
+| alloc-contract | 0.6 | 0.0 | 0% |
+
+What it shows:
+- A7 did what E1 predicted: inference 25.1 → 5.7 s in the compile, 43.5 → 7.3 s in the
+  `forge test` compile. The check more than halved (A7 and A8).
+- `forge build`'s wall time follows the compile, which fell only 21%: the back end (clang and
+  llvm-emit, 38%) and refinement (20%) are untouched.
+- Refinement is now the largest front-end stage and no merged package has reduced it.
+- Two regressions, both absent from the 21 December baseline:
+  - `cas-hash` 1.3 → 3.2 s on every compile (also 0.9 → 2.7 s under `forge test`).
+  - Cold `clang` 20.0 → 35.7 s (`forge test`: 23.0 → 41.9 s as a mean). A warm edit's clang
+    is unchanged, so the extra is paid once per cold cache: most likely the runtime compile.
+
+### 13.2 Decisions taken 2026-12-23
+
+- **Decision 4: support hot deploys.** The back-end lane (B3, B5, B7) must work for hot-reload
+  builds, since forgepm always builds that way. This replaces the earlier recommendation to prove
+  the lane on non-hot-reload builds only. The node/patch identity rules for split units (slot
+  hashes, `dlsym` names, `--compile-so` patches) are part of B3's design, not a later question.
+- **`forge build` keeps its separate check beside the compile, for now.** Both run the full
+  inference and refinement. It costs no wall time on four or more cores; it doubles front-end
+  CPU. Revisit when the resident compiler (lane D) can share one front end.
+
+### 13.3 First wave (started 2026-12-23, one session each)
+
+| package | what | expected on a forgepm body edit |
+|---|---|---|
+| R1 | Bisect `3d2ea5ac..20aa1e03` for the `cas-hash` regression and fix it | about −2 s |
+| R2 | Bisect the cold `clang` regression and fix or reduce it | none on edits; about −16 s per cold build |
+| A2 | Profile the compile's refinement (stdlib, dependency and project bodies; solver against OCaml side; VC-cache hits), then take the largest saving that keeps every diagnostic | up to −12 s; the split is not measured yet |
+| B3, B3p | More than one unit behind `MARCH_UNITS` (default `1`, byte-identical IR), then parallel `clang -c`; designed for hot-reload builds | clang 13.7 s → perhaps 5 s on four cores (estimate) |
+
+R1 and R2 go first in merge order: they restore the baseline the other packages are measured
+against.
+
+### 13.4 Second wave (after the first reports)
+
+- **B5, the object store**, now scoped to include hot-reload builds: skips emit and clang for
+  unchanged units, so it addresses the 24 s back end on an edit. Needs B3, B4 and C2.
+- **An emit audit.** `llvm-emit` is 10 s and no package covers it. One session, as E1 and C1
+  did for typecheck and TIR: where the time goes, and whether emission can run per unit.
+- **C3b and C3d**: the optimiser worklist (about 3%) and the hot-reload tables (2.4%).
+- **A3 stays at PR 1.** Inference is 5.7 s; cached dependency layers would recover little.
+- **Measurement.** Rerun §13.1 on a `main` that has A9 and C3a. Add `--timings` to
+  `march check` (`specs/todos/2026-12-21-march-check-has-no-timings.md`) so the check gets
+  stage numbers.
+
+### 13.5 Found along the way
+
+- forge's dependency tree hash depends on the extracting platform: registry tarballs published
+  from macOS carry AppleDouble `._*` entries, which GNU tar extracts as files and macOS's tar
+  does not. A lock written on Linux does not verify on macOS and the reverse
+  (ForgePM/forgepm#108 has the evidence). A fix in forge is in progress.
+- `Uri.URI`'s `Option(String)` fields (#1625, #1630) broke forgepm and silo 0.1.0; fixed in
+  ForgePM/forgepm#107 and silo 0.1.1.
+
