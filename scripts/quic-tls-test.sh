@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Build and run test/test_quic_tls.c: the vendored ngtcp2 over OpenSSL.
+# Build and run test/test_quic_tls.c, the vendored ngtcp2 over OpenSSL, or with
+# --engine test/test_quic_engine.c, March's QUIC engine on top of it.
 #
 #   scripts/quic-tls-test.sh                        # as runtest does
+#   scripts/quic-tls-test.sh --engine               # the engine's test
 #   scripts/quic-tls-test.sh --sanitize             # ASAN and UBSan, ngtcp2 included
 #   scripts/quic-tls-test.sh --runtime-flags        # with march --compile's free/realloc defines
 #   scripts/quic-tls-test.sh -- --seeds 2000        # arguments for the test
@@ -16,11 +18,12 @@
 # CI: the `quic-tls` job, and runtest on hosts that have it.
 set -euo pipefail
 
-sanitize=0 runtime_flags=0
+sanitize=0 runtime_flags=0 test=test_quic_tls
 while [ $# -gt 0 ]; do
   case "$1" in
     --sanitize) sanitize=1; shift ;;
     --runtime-flags) runtime_flags=1; shift ;;
+    --engine) test=test_quic_engine; shift ;;
     --) shift; break ;;
     -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "quic-tls-test.sh: unknown argument $1 (test arguments go after --)" >&2; exit 2 ;;
@@ -123,8 +126,10 @@ compile() { # SRC FLAGS...
 for f in "$ng"/lib/*.c; do compile "$f" -DBUILDING_NGTCP2 ${alloc[@]+"${alloc[@]}"}; done
 compile "$ng/crypto/shared.c" ${alloc[@]+"${alloc[@]}"}
 compile "$ng/crypto/ossl/ossl.c" ${alloc[@]+"${alloc[@]}"}
-for f in "$root/test/quic_sim.c" "$root/test/test_quic_tls.c"; do
-  compile "$f" -Wall -Wextra ${alloc[@]+"${alloc[@]}"}
+srcs=("$root/test/quic_sim.c" "$root/test/$test.c")
+[ $test = test_quic_engine ] && srcs+=("$root/runtime/march_quic_engine.c")
+for f in "${srcs[@]}"; do
+  compile "$f" -Wall -Wextra -I"$root/runtime" ${alloc[@]+"${alloc[@]}"}
 done
 if [ $runtime_flags = 1 ]; then
   # Stands in for runtime/march_alloc.h's pair; compiled without the defines.
@@ -139,5 +144,5 @@ C
 fi
 reap
 [ $ok = 1 ] || { echo "quic-tls-test.sh: compile failed" >&2; exit 1; }
-"${cc[@]}" "${flags[@]}" -o "$work/test_quic_tls" "${objs[@]}" "${ssl_libs[@]}"
-"$work/test_quic_tls" "$@"
+"${cc[@]}" "${flags[@]}" -o "$work/$test" "${objs[@]}" "${ssl_libs[@]}"
+"$work/$test" "$@"
