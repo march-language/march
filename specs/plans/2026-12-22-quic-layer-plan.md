@@ -2,7 +2,7 @@
 
 Status: ngtcp2 chosen by the owner, 2026-12-22; the rest is a draft for review. Slice 1 is
 built (`specs/progress/2026-12-22-quic-ngtcp2-vendored.md`); nothing after it is.
-Slice 1 in steps: `2026-12-22-quic-slice1-ngtcp2.md`.
+Slice 1 in steps: `2026-12-22-quic-slice1-ngtcp2.md`; slice 2: `2026-12-23-quic-slice2-engine.md`.
 Written against `origin/main` at `20aa1e034`.
 Replaces the sketch in Part 3 of `http2-http3-udp-plan.md`.
 Tracking: `specs/todos/2026-12-22-quic-layer.md`.
@@ -103,11 +103,11 @@ Fallbacks, in order:
 The probe must look for `openssl@3` before asking pkg-config, as `openssl_probe_flags` does. On a Mac
 with Homebrew's `openssl@4`, pkg-config answers 4.1.0, which nothing here has been tested with.
 
-**Slice 1's result: go, so far.** All 15 cases of `scripts/quic-tls-test.sh` pass on ngtcp2 1.27.0,
+**Slice 1's result: go.** All 15 cases of `scripts/quic-tls-test.sh` pass on ngtcp2 1.27.0,
 unmodified, built with ASAN and UBSan, at 2,000 seeds per case: macOS arm64 with OpenSSL 3.6.3, and
 Linux arm64 (Debian 13) with OpenSSL 3.5.10. No leaks on either. They also pass with the runtime's
-`free`/`realloc` defines. Linux x86-64 is the CI job `quic-tls`, which has not run yet; the decision
-is final when it is green.
+`free`/`realloc` defines. Linux x86-64 (Ubuntu 26.04, OpenSSL 3.5.5) passes in the CI job `quic-tls`,
+which runs fewer seeds.
 
 ### D3. The engine does no I/O and never touches the March heap
 
@@ -138,6 +138,10 @@ This is also what makes it testable: loss, reordering and time are inputs.
 - Readers and blocked writers park on per-stream waiter lists and are woken with
   `march_sched_wake`, whose wake permit already closes the check-then-park race.
 - Under a connection lock: no March allocation, no March code, no park, no syscall.
+
+ngtcp2 issues and retires connection IDs in the middle of reads and writes, so a write under one
+connection's lock also changes the endpoint's ID table. The table and the endpoint's counters have
+one lock of their own, taken last and held for a few instructions; the host supplies it.
 
 The event loop needs no locks: a connection belongs to one loop thread, as HTTP/2 connections do.
 
