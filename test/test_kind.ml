@@ -37,7 +37,7 @@ let rc_truth_table : (string * Tir.ty * bool * bool) list =
     "TBool",               TBool,                       false, false;
     "TString",             TString,                     true,  true;
     "TUnit",               TUnit,                       false, false;
-    "TTuple []",           TTuple [],                   true,  false; (* diverges *)
+    "TTuple []",           TTuple [],                   false, false; (* unit: no cell *)
     "TTuple [Int]",        TTuple [TInt],               true,  false; (* diverges *)
     "TTuple [String]",     TTuple [TString],            true,  false; (* diverges *)
     "TRecord []",          TRecord [],                  true,  true;
@@ -68,6 +68,7 @@ let test_divergence_set_exact () =
      loudly here even if the truth-table rows above were edited in sync. *)
   let expected_divergent (ty : Tir.ty) : bool =
     match ty with
+    | Tir.TTuple [] -> false  (* unit *)
     | Tir.TFn _ | Tir.TTuple _ -> true
     | Tir.TVar "_" -> false
     | Tir.TVar _ -> true

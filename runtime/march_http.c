@@ -2361,23 +2361,106 @@ void *march_conn_from_parsed(const march_http_request_t *req,
     );
 }
 
+/* What Conns made from one kept request head (march_h2_head_t.user) share:
+ * the method atom, the header list, and the parts of the last path asked for
+ * with it.  This holds a reference to each value, so a handler never finds
+ * one uniquely owned and never writes to it in place; the counts are touched
+ * with the atomic calls only, because handlers drop theirs on other threads. */
+typedef struct {
+    int64_t method;
+    void   *headers;
+    char   *path;          /* the request path these three came from; NULL: none */
+    size_t  path_len;
+    void   *path_str, *query_str, *path_info;
+} h2_shared_t;
+
+/* Release a List(String), or with [headers] a List(Header): cells are
+ * counted one by one, so stop at the first that something else still holds. */
+static void drop_list(void *list, int headers) {
+    while (*(int32_t *)((char *)list + 8) != 0) {
+        void *item = *(void **)((char *)list + 16);
+        void *tail = *(void **)((char *)list + 24);
+        if (!march_decrc_freed(list)) return;
+        if (headers) {
+            void *name  = *(void **)((char *)item + 16);
+            void *value = *(void **)((char *)item + 24);
+            if (march_decrc_freed(item)) { march_decrc(name); march_decrc(value); }
+        } else {
+            march_decrc(item);
+        }
+        list = tail;
+    }
+}
+
+static void h2_shared_drop_path(h2_shared_t *u) {
+    if (!u->path) return;
+    march_decrc(u->path_str);
+    march_decrc(u->query_str);
+    drop_list(u->path_info, 0);
+    free(u->path);
+    u->path = NULL;
+}
+
+static void h2_shared_free(void *p) {
+    h2_shared_t *u = p;
+    h2_shared_drop_path(u);
+    drop_list(u->headers, 1);
+    free(u);
+}
+
+/* Paths longer than this are not worth remembering. */
+#define H2_SHARED_PATH_MAX 1024u
+
 /* The same Conn from an HTTP/2 request (march_h2_conn.c): method and path
  * from the pseudo-headers, the fields already lowercase (:authority is the
- * host field), the body whole.  Strings are copied; [r] may be freed after. */
+ * host field), the body whole.  Strings are copied; [r] may be freed after.
+ * Runs on the connection's thread. */
 void *march_conn_from_h2(const march_h2_request_t *r, void *sock) {
-    int64_t method = method_string_to_atom(r->method, r->method_len);
-    const char *qmark = memchr(r->path, '?', r->path_len);
-    size_t path_len = qmark ? (size_t)(qmark - r->path) : r->path_len;
-    void *path_str  = march_string_lit(r->path, (int64_t)path_len);
-    void *query_str = qmark ? march_string_lit(qmark + 1, (int64_t)(r->path_len - path_len - 1))
-                            : CONN_EMPTY_STR;
-    void *path_info = split_path_info(r->path, path_len);
-    void *headers = CONN_NIL;
-    for (size_t i = 0; i < r->nfields; i++) {
-        const march_h2_field_t *f = &r->fields[i];
-        void *hname = conn_header_name(f->name, f->name_len);
-        void *hval  = march_string_lit(f->value, (int64_t)f->value_len);
-        headers     = make_cons(make_header(hname, hval), headers);
+    march_h2_head_t *h = r->shared;
+    h2_shared_t *u = h->user;
+    int64_t method;
+    void *headers;
+    if (u) {
+        method  = u->method;
+        headers = u->headers;
+    } else {
+        method  = method_string_to_atom(r->method, r->method_len);
+        headers = CONN_NIL;
+        for (size_t i = 0; i < r->nfields; i++) {
+            const march_h2_field_t *f = &r->fields[i];
+            void *hname = conn_header_name(f->name, f->name_len);
+            void *hval  = march_string_lit(f->value, (int64_t)f->value_len);
+            headers     = make_cons(make_header(hname, hval), headers);
+        }
+        if (h->kept && (u = calloc(1, sizeof *u)) != NULL) {
+            u->method    = method;
+            u->headers   = headers;
+            h->user      = u;
+            h->user_free = h2_shared_free;
+        }
+    }
+    void *path_str, *query_str, *path_info;
+    if (u && u->path && u->path_len == r->path_len && memcmp(u->path, r->path, r->path_len) == 0) {
+        path_str = u->path_str; query_str = u->query_str; path_info = u->path_info;
+    } else {
+        const char *qmark = memchr(r->path, '?', r->path_len);
+        size_t path_len = qmark ? (size_t)(qmark - r->path) : r->path_len;
+        path_str  = march_string_lit(r->path, (int64_t)path_len);
+        query_str = qmark ? march_string_lit(qmark + 1, (int64_t)(r->path_len - path_len - 1))
+                          : CONN_EMPTY_STR;
+        path_info = split_path_info(r->path, path_len);
+        char *copy = u && r->path_len <= H2_SHARED_PATH_MAX ? malloc(r->path_len) : NULL;
+        if (copy) {
+            memcpy(copy, r->path, r->path_len);
+            h2_shared_drop_path(u);
+            u->path = copy; u->path_len = r->path_len;
+            u->path_str = path_str; u->query_str = query_str; u->path_info = path_info;
+        }
+    }
+    /* What the shared record holds keeps its own reference. */
+    if (u) march_incrc(headers);
+    if (u && u->path && u->path_str == path_str) {
+        march_incrc(path_str); march_incrc(query_str); march_incrc(path_info);
     }
     void *req_body = r->body_len > 0 ? march_string_lit((const char *)r->body, (int64_t)r->body_len)
                                      : CONN_EMPTY_STR;

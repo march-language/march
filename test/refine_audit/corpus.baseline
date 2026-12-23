@@ -134,6 +134,8 @@ native_call_died_in_pass: coverage audit (user + stdlib): 415 enforced, 0 inert 
 native_call_died_in_pass: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_killed: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_died_killed: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_many_callers: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_many_callers: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_queued: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_died_queued: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_died_supervised_panic: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -1058,6 +1060,8 @@ native_unboxed_join_slot: coverage audit (user + stdlib): 415 enforced, 0 inert 
 native_unboxed_join_slot: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_unit_callback_zero_arg: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_unit_callback_zero_arg: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_unit_lambda_param: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_unit_lambda_param: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_unit_to_string: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_unit_to_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_unused_owned_param_direct_call_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

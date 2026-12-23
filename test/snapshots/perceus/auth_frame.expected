@@ -128,7 +128,6 @@ fn main() : () =
   let $t1 : Result((), CapError) = probe() in
 case $t1 of
   Ok($f3) -> dec_rc $t1;
-dec_rc $f3;
 let $t2 : Int = count_in(5, 0) in
 println($t2)
   Err($f4) -> dec_rc $t1;

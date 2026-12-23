@@ -499,6 +499,9 @@ march_value march_call(march_value closure, int32_t nargs, const march_value *ar
         a[1 + i] = (int64_t)args[i];
         march_clo_arg_retain((void *)(intptr_t)args[i]);
     }
+    /* A () -> R closure may be `fn _ -> ...`, which declares a parameter: pass
+     * unit rather than leave it a garbage register.  `fn -> ...` ignores it. */
+    if (nargs == 0) { a[1] = 1; nargs = 1; }
     return (march_value)blk_call_i(fn, a, nargs + 1);
 }
 

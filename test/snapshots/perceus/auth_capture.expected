@@ -186,7 +186,6 @@ call_ptr shout("c");
 let $t5 : Result((), CapError) = probe() in
 case $t5 of
   Ok($f6) -> dec_rc $t5;
-dec_rc $f6;
 ()
   Err($f7) -> dec_rc $t5;
 dec_rc $f7;

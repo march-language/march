@@ -3642,6 +3642,39 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/unboxed_capture_leak_probe.expected native_unboxed_capture_leak_probe.out)))
 
+; ── A `fn _ -> e` thunk called with no argument: its unit parameter must not
+; be released (it was, from whatever the argument register held) and must read
+; as unit. Red before the fix on the first line, an "RC underflow" abort.
+(rule
+ (targets native_unit_lambda_param native_unit_lambda_param.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/unit_lambda_param.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_unit_lambda_param
+        native/unit_lambda_param.march)
+   (with-stdout-to native_unit_lambda_param.out
+        (system "./native_unit_lambda_param")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/unit_lambda_param.expected native_unit_lambda_param.out)))
+
+(rule
+ (targets interp_unit_lambda_param.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/unit_lambda_param.march))
+ (action
+  (with-stdout-to interp_unit_lambda_param.out
+   (run %{exe:../bin/main.exe} native/unit_lambda_param.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/unit_lambda_param.expected interp_unit_lambda_param.out)))
+
 ; ── Leak guard: a closure call consumes its arguments on both sides. A
 ; read-only apply-fn parameter was borrow-classified while every caller
 ; transferred a reference, leaking one fresh argument per call; also a lambda
@@ -19269,6 +19302,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/call_died_killed.expected native_call_died_killed.out)))
+
+; ── A call whose holder dies returns Err("actor died") at once (call_died_many_callers)
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_call_died_many_callers native_call_died_many_callers.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_many_callers.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_many_callers
+        native/call_died_many_callers.march)
+   (with-stdout-to native_call_died_many_callers.out
+        (system "./native_call_died_many_callers")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_many_callers.expected native_call_died_many_callers.out)))
 
 ; ── A call whose holder dies returns Err("actor died") at once (call_died_queued)
 ; Compiled only: the interpreter cannot park a caller while a task acts on
