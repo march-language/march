@@ -174,6 +174,72 @@ let system_header_identity (cflags : string) : string =
   in
   String.concat ";" (List.map fingerprint representative_system_headers)
 
+(** How many runtime sources to compile at once: [MARCH_BUILD_JOBS] when it is
+    a positive number (the same switch [Toolchain.parallel_jobs] reads for the
+    REPL's runtime .so), else the CPU count.  1 gives the old serial build. *)
+let compile_jobs () =
+  match Sys.getenv_opt "MARCH_BUILD_JOBS" with
+  | Some s when (try int_of_string s > 0 with _ -> false) -> int_of_string s
+  | _ -> max 1 (Domain.recommended_domain_count ())
+
+(** [sources] with the slowest compiles first, so that the last worker is not
+    left running a long compile alone.  File size is the estimate, except for
+    [slow_first]: mimalloc's static.c is a 1 KB file of #includes that takes
+    the second longest of all (2.5 s at -O2, where march_runtime.c takes 4.4 s
+    and the median file 0.1 s).  The order has no other effect: each object is
+    published under its own name, and a stale name here costs nothing. *)
+let slow_first = [ "static.c" ]
+
+let largest_first (sources : string list) : string list =
+  let weight s =
+    if List.mem (Filename.basename s) slow_first then max_int
+    else try (Unix.stat s).Unix.st_size with Unix.Unix_error _ -> 0 in
+  List.stable_sort (fun (a, _) (b, _) -> compare b a)
+    (List.map (fun s -> (weight s, s)) sources)
+  |> List.map snd
+
+(** Run the shell [cmds] with at most [jobs] at a time.  [None] when all of
+    them exited 0, else [Some cmd] for the first one seen to fail; after a
+    failure no new command starts, and the ones already running are waited
+    for.  Each child is reaped by its own pid ([waitpid], never [wait]), so a
+    child some other part of the driver started is left alone. *)
+let run_pool ~(jobs : int) (cmds : string list) : string option =
+  let jobs = max 1 jobs in
+  let running : (int * string) list ref = ref [] in
+  let failed = ref None in
+  let reap_one () =
+    (* Poll our own pids; sleep a little when none has finished. *)
+    let rec go () =
+      let done_ =
+        List.find_map (fun (pid, cmd) ->
+          match Unix.waitpid [ Unix.WNOHANG ] pid with
+          | 0, _ -> None
+          | _, st -> Some (pid, cmd, st)
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> None
+          | exception Unix.Unix_error (Unix.ECHILD, _, _) ->
+            Some (pid, cmd, Unix.WEXITED 127))
+          !running
+      in
+      match done_ with
+      | None -> Unix.sleepf 0.002; go ()
+      | Some (pid, cmd, st) ->
+        running := List.filter (fun (p, _) -> p <> pid) !running;
+        if st <> Unix.WEXITED 0 && !failed = None then failed := Some cmd
+    in
+    go ()
+  in
+  List.iter (fun cmd ->
+    while List.length !running >= jobs do reap_one () done;
+    if !failed = None then begin
+      let pid =
+        Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |]
+          Unix.stdin Unix.stdout Unix.stderr in
+      running := (pid, cmd) :: !running
+    end)
+    cmds;
+  while !running <> [] do reap_one () done;
+  !failed
+
 (** Compile [sources] to objects once per (runtime, toolchain, flags) triple
     and return the object paths in the same order as [sources].
 
@@ -235,19 +301,14 @@ let ensure_exn ~(cc : string) ~(cflags : string) ~(sources : string list)
         List.filter (fun s -> not (Sys.file_exists (Filename.concat dir (obj_name s))))
           sources
       in
-      let failure =
-        List.fold_left (fun acc src ->
-          match acc with
-          | Some _ -> acc   (* already failed: stop compiling *)
-          | None ->
-            let out = Filename.concat tmp (obj_name src) in
-            let cmd =
-              Printf.sprintf "%s -c%s %s -o %s"
-                cc cflags (Filename.quote src) (Filename.quote out) in
-            if Sys.command cmd = 0 then None
-            else Some cmd
-        ) None missing
+      let cmds =
+        List.map (fun src ->
+          Printf.sprintf "%s -c%s %s -o %s"
+            cc cflags (Filename.quote src)
+            (Filename.quote (Filename.concat tmp (obj_name src))))
+          (largest_first missing)
       in
+      let failure = run_pool ~jobs:(compile_jobs ()) cmds in
       match failure with
       | Some cmd ->
         rm_rf tmp;
