@@ -1022,7 +1022,23 @@ let stdlib_source_files : string list ref = ref []
    [Refine_call], which must decline a span the user can never see a
    diagnostic for.  Two copies of this test would be two things to keep in
    agreement; there is one. *)
-let is_stdlib_source_file (f : string) : bool = List.mem f !stdlib_source_files
+let stdlib_source_set : (string list * (string, unit) Hashtbl.t) ref = ref ([], Hashtbl.create 1)
+
+(* A set lookup, not [List.mem]: asked per resolved name, over about 150
+   files.  Rebuilt whenever [stdlib_source_files] holds another list. *)
+let is_stdlib_source_file (f : string) : bool =
+  let files = !stdlib_source_files in
+  let cached, set = !stdlib_source_set in
+  let set =
+    if cached == files then set
+    else begin
+      let set = Hashtbl.create (2 * List.length files + 1) in
+      List.iter (fun x -> Hashtbl.replace set x ()) files;
+      stdlib_source_set := (files, set);
+      set
+    end
+  in
+  Hashtbl.mem set f
 
 (* ── Why an alias was withdrawn ────────────────────────────────────────────
    The three gates above are unit-global, syntactic, and default to

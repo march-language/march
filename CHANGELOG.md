@@ -547,6 +547,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Refinement checking is faster on programs that are checked in two passes.** A reflected
+  function whose termination metric is proved late (for example a `@[decreases]` function in
+  a dependency such as bastion) makes the checker run its pass twice. The second pass now
+  reuses the termination graph and the interpreter environment of the first, and two
+  per-query scans are gone. On the forgepm application the refinement stage of a compile
+  after an edit drops from 7.9 s to 4.7 s, and `march check` from 15.9 s to 12.4 s.
+  Diagnostics are unchanged.
+
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
   reach before reference counting, as other builds already did, instead of carrying the whole

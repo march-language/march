@@ -14337,6 +14337,126 @@ let run_march_on (args : string list) (path : string) : int * string * string =
   run_march_on_env [] args path
 
 
+(* ── A second pass reuses the first pass's module-only work ──────────────
+   A late metric certificate (reflection R2) makes [Refine_check.check_module]
+   run its pass twice.  The second pass takes the prepared module, the
+   termination graph and the witness environment from the first
+   ([Refine_check.pass_memo], [Witness.restart]) instead of building them
+   again.  These pin that the reuse engages, that it changes no diagnostic
+   (MARCH_REFINE_PASS_MEMO=0 is the reference), and that nothing a warm build
+   reuses can hide a dependency that stopped meeting its contract. *)
+let pass_memo_src =
+  "mod PassMemo do\n\
+  \  @[decreases(n)]\n\
+  \  fn count(n : {Int | _ >= 0}) : Int do\n\
+  \    if n == 0 do 0 else count(n - 1) + 1 end\n\
+  \  end\n\
+  \  fn pos(n : {Int | _ > 0}) : Int do n end\n\
+  \  fn half(xs : {List(Int) | len(_) > 1}) : Int do List.length(xs) / 2 end\n\
+  \  fn ok() : Int do pos(3) + count(2) end\n\
+  \  fn bad(k : Int) : Int do pos(k) end\n\
+  \  fn worse(xs : List(Int)) : Int do half(Cons(1, xs)) + half(Nil) end\n\
+   end\n"
+
+type pass_memo_run = { pr_diags : string list; pr_passes : int; pr_terms : int; pr_envs : int }
+
+let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
+  let m = March_desugar.Desugar.desugar_module (parse src) in
+  let listmod, list_path = Lazy.force stdlib_list_mod in
+  let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
+  let m = { m with March_ast.Ast.mod_decls = (listmod :: prelude_decls) @ m.March_ast.Ast.mod_decls } in
+  let errors, type_map = March_typecheck.Typecheck.check_module m in
+  let module RC = March_refinecheck.Refine_check in
+  let module W = March_refinecheck.Witness in
+  let p0 = !RC.passes_run and t0 = !RC.term_builds and e0 = !W.env_builds in
+  let saved = Sys.getenv_opt "MARCH_REFINE_PASS_MEMO" in
+  Unix.putenv "MARCH_REFINE_PASS_MEMO" (if memo then "1" else "0");
+  Fun.protect
+    ~finally:(fun () -> Unix.putenv "MARCH_REFINE_PASS_MEMO" (Option.value ~default:"1" saved))
+    (fun () -> RC.check_module ~stdlib_files:[ list_path; prelude_path ] ~type_map errors m);
+  let show (d : March_errors.Errors.diagnostic) =
+    let sp = d.March_errors.Errors.span in
+    Printf.sprintf "%s:%d:%d: %s\n%s" sp.March_ast.Ast.file sp.March_ast.Ast.start_line sp.March_ast.Ast.start_col
+      d.March_errors.Errors.message
+      (String.concat "\n" d.March_errors.Errors.notes)
+  in
+  { pr_diags = List.map show (March_errors.Errors.sorted errors);
+    pr_passes = !RC.passes_run - p0; pr_terms = !RC.term_builds - t0; pr_envs = !W.env_builds - e0 }
+
+let pass_memo_suite =
+  (* The dependency of the warm-build tests: [three] meets [positive]'s
+     contract with [arg], and [count]'s late metric certificate makes every
+     check of a program that loads it run two passes. *)
+  let dep arg =
+    "mod Tally do\n\
+    \  @[decreases(n)]\n\
+    \  fn count(n : {Int | _ >= 0}) : Int do\n\
+    \    if n == 0 do 0 else count(n - 1) + 1 end\n\
+    \  end\n\
+    \  fn positive(n : {Int | _ > 0}) : Int do n end\n\
+    \  fn three() : Int do positive(" ^ arg ^ ") end\n\
+     end\n"
+  in
+  let app =
+    "mod App do\n\
+    \  fn half(n : {Int | _ > 1}) : Int do n / 2 end\n\
+    \  fn main() : Int do Tally.three() + Tally.count(2) + half(4) end\n\
+     end\n"
+  in
+  let write path text = Out_channel.with_open_bin path (fun oc -> output_string oc text) in
+  let warm_dependency args () =
+    let d = Filename.temp_dir "pass_memo" "" in
+    let lib = Filename.concat d "dep" in
+    Sys.mkdir lib 0o755;
+    let dep_p = Filename.concat lib "tally.march" and app_p = Filename.concat d "app.march" in
+    write app_p app;
+    let check () =
+      run_march_on_env ~cwd:d [ ("HOME", d); ("MARCH_LIB_PATH", lib); ("MARCH_REFLECT_DEBUG", "1") ] args app_p
+    in
+    write dep_p (dep "3");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("cold: accepted; stderr:\n" ^ err) 0 rc;
+    Alcotest.(check bool) ("the fixture takes the second pass; stderr:\n" ^ err) true (contains err "reflect-recheck:");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("warm: accepted; stderr:\n" ^ err) 0 rc;
+    (* The dependency stops meeting its own contract.  Everything the warm
+       build could reuse (the VC cache, the stdlib caches, the artifact
+       cache) is in place. *)
+    write dep_p (dep "0");
+    let rc, _, err = check () in
+    Alcotest.(check bool) ("warm, broken dependency: rejected; stderr:\n" ^ err) true (rc <> 0);
+    Alcotest.(check bool) ("the violation is named; stderr:\n" ^ err) true
+      (contains err "argument `n` of `positive` does not satisfy precondition `_ > 0`");
+    Alcotest.(check bool) "at the dependency's line" true (contains err "fn three() : Int do positive(0) end");
+    write dep_p (dep "3");
+    let rc, _, err = check () in
+    Alcotest.(check int) ("fixed again: accepted; stderr:\n" ^ err) 0 rc
+  in
+  [ gated "the second pass builds no termination graph and no witness environment" (fun () ->
+        let r = pass_memo_run ~memo:true pass_memo_src in
+        Alcotest.(check int) "two passes (the fixture has a late metric certificate)" 2 r.pr_passes;
+        Alcotest.(check int) "one termination graph" 1 r.pr_terms;
+        Alcotest.(check bool) "a witness ran (the fixture has a refuted call)" true (r.pr_envs >= 1);
+        Alcotest.(check int) "one witness environment" 1 r.pr_envs;
+        let ref_ = pass_memo_run ~memo:false pass_memo_src in
+        Alcotest.(check int) "reference: two passes" 2 ref_.pr_passes;
+        Alcotest.(check int) "reference: a graph per pass" 2 ref_.pr_terms;
+        Alcotest.(check int) "reference: an environment per pass" 2 ref_.pr_envs)
+  ; gated "the second pass's diagnostics are the ones it gives without the reuse" (fun () ->
+        let r = pass_memo_run ~memo:true pass_memo_src in
+        let ref_ = pass_memo_run ~memo:false pass_memo_src in
+        Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
+        Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "a one-pass program is untouched" (fun () ->
+        let r = pass_memo_run ~memo:true skip_src in
+        Alcotest.(check int) "one pass" 1 r.pr_passes;
+        Alcotest.(check bool) "at most one graph" true (r.pr_terms <= 1))
+  ; gated "a dependency changed to break its contract is rejected on a warm build (--check)"
+      (warm_dependency [ "--check" ])
+  ; gated "a dependency changed to break its contract is rejected on a warm build (--check --hot-reload)"
+      (warm_dependency [ "--check"; "--hot-reload"; "App" ])
+  ]
+
 (* Convenience for a single-run test: writes [src_text] to a fresh temp file,
    runs the compiler on it once, and hands back the file's own path too -- a
    caller building an EXACT expected line (one naming the source file) needs
@@ -31780,6 +31900,7 @@ let () =
       ("fn-local-counters", fn_local_counter_suite);
       ("stdlib-body-skip", stdlib_skip_suite);
       ("refine-whole-skip", whole_skip_suite);
+      ("refine-pass-memo", pass_memo_suite);
       ("vc-global-tier", global_tier_suite);
       ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);

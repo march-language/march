@@ -294,6 +294,10 @@ Since then the 12-05 skip took programs with nothing to check to about 0.03 s.
   `--hot-reload`, does not. Add to the profile: what the compile's refinement spends on stdlib
   bodies, and why hot reload turns the skip off. If nothing a hot-reload build consumes needs the
   stdlib walk, letting the skip apply is its own PR with the refine oracle as guard.
+- Done 2026-12-23 (`specs/progress/2026-12-23-refine-second-pass-reuse.md`): the pass runs twice
+  on forgepm (bastion's late metric certificates), the VC cache answers every query on a warm
+  edit, and the stdlib skip engages in neither command, so its share is 0.2 s per pass. Go on
+  the fixed work instead: the stage went from 7.9 s to 4.7 s. Left: the second pass itself.
 
 **A3a. What the check spends outside typecheck.** Done by E1 (§1.1): `resolve_imports` is a third
 of the check (A8); lowering, the pre-opt pipeline and cap-static are 6.2% together.

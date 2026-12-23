@@ -10395,6 +10395,30 @@ let record_inferred (t : Refine_term.t) res =
         g.RT.sccs.(si))
     res
 
+(* What one pass of [check_module] leaves for a second pass over the same
+   module (a late metric certificate re-runs the whole check, see
+   [opaque_spans]): results that are functions of the module and its type map
+   alone, which no pass changes.
+   - [pm_module]: the module as the pass prepared it (markers expanded,
+     migration inputs strengthened, anonymous records lifted).  The same
+     value, not an equal copy: [pm_term] holds its nodes, and
+     [Witness.set_module] knows a module by identity.
+   - [pm_term]: the termination graph ([Refine_term.analyze]), a quarter of
+     a pass on a large application.
+   Keyed on the module the caller passed ([pm_in], by identity) and scoped to
+   one [check_module] call, whose type map and deployed baseline
+   ([Hcr_baseline]) do not change between its passes. *)
+type pass_memo = { pm_in : A.module_; pm_module : A.module_; pm_term : Refine_term.t Lazy.t }
+
+(* [MARCH_REFINE_PASS_MEMO=0] makes every pass compute its own (an A/B switch
+   for the tests and the oracle, not a user setting). *)
+let pass_memo_on () = Sys.getenv_opt "MARCH_REFINE_PASS_MEMO" <> Some "0"
+
+(* Passes run and termination graphs built since the process started (tests
+   observe that a second pass builds none). *)
+let passes_run = ref 0
+let term_builds = ref 0
+
 (* [check_module_pass]'s early return under [check_module]'s whole-pass skip
    ([nothing_to_check]); [check_module] catches it. *)
 exception Nothing_to_check
@@ -10406,7 +10430,13 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option)
     ?reflect_certs
     ?(skip_stdlib_bodies : (string -> bool) option) ?(nothing_to_check = false)
+    ?(memo : pass_memo option ref = ref None)
     (errctx : Err.ctx) (m : A.module_) : unit =
+  let m_in = m in
+  (* A second pass over the same module ([check_module]) reads what the
+     first one computed from the module alone: see [pass_memo]. *)
+  incr passes_run;
+  let again = match !memo with Some pm when pm.pm_in == m_in && pass_memo_on () -> Some pm | _ -> None in
   (* The occurrence sugar `T(k[p], v[p])` of an arity-n abstract refinement is
      its long form before anything reads a signature (multi-arg design
      2026-10-18 §9 phase 3).  The identity on a module with no definer of
@@ -10424,6 +10454,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      (H1/H2): strengthen the old-record parameter before G5 lifts it. *)
   let m = Hcr_baseline.strengthen m in
   let m = Refine_anon.lift m in
+  let m = match again with Some pm -> pm.pm_module | None -> m in
   call_type_map := type_map;
   Hashtbl.reset ghost_fn_names;
   let rec note_ghost (ds : A.decl list) =
@@ -10446,7 +10477,13 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* Register the module with the witness validator so a Refuted model can be
      confirmed by execution before it is reported (its interpreter env is
      built lazily, on the first candidate that needs it). *)
-  Witness.set_module m;
+  (match again with
+   | Some _ when m != m_in ->
+     (* Before the module was kept, this pass prepared a copy of its own,
+        which [Witness.set_module] took for a new module. *)
+     Witness.set_module m;
+     Witness.restart ()
+   | _ -> Witness.set_module m);
   (* The ledger is per-module: without this, counts accumulate across every
      compilation in one process (the test binary today, an LSP session
      tomorrow) and a report would describe every module ever checked. *)
@@ -10656,9 +10693,14 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* The termination graph, built at most once per module: for the measure
      gate below and for phase 2's metric plan (before the walk). *)
   let term =
-    lazy (Refine_term.analyze ?type_map ~entry_file:m.A.mod_name.A.span.A.file
-            ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
+    match again with
+    | Some pm -> pm.pm_term
+    | None ->
+      lazy (incr term_builds;
+            Refine_term.analyze ?type_map ~entry_file:m.A.mod_name.A.span.A.file
+              ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
   in
+  if again = None then memo := Some { pm_in = m_in; pm_module = m; pm_term = term };
   warn_unknown_attributes errctx m.A.mod_decls;
   (* [check_module]'s whole-pass skip ([nothing_to_check]): the registration
      above is cheap, the passes after this one (division and overflow safety
@@ -11807,7 +11849,8 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
   Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
-  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check errctx m
+  let memo = ref None in
+  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m
    with Nothing_to_check -> ());
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in
   let late =
@@ -11833,5 +11876,5 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
     errctx.Err.diagnostics <- before;
     Fun.protect
       ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs)
-      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check errctx m)
+      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m)
   end
