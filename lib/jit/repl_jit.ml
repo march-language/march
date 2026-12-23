@@ -657,6 +657,12 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
    | Some t -> March_tir.Lower_state.repl_use_seed := t
    | None -> ());
   let tir =
+    (* If the stdlib precompile was unavailable its modules arrive inline.
+       Keep their bindings for later prompts, but never lower proof bodies. *)
+    let m =
+      if fragment then { m with mod_decls = March_desugar.Lemma_erase.blank_lemmas m.mod_decls }
+      else m
+    in
     Fun.protect ~finally:(fun () ->
         March_tir.Lower_state.set_fragment_scope "";
         March_tir.Lower_state.repl_use_seed := Hashtbl.create 0)
@@ -1981,6 +1987,8 @@ let precompile_stdlib ctx
     ~(stdlib_decls : March_ast.Ast.decl list)
     ~(type_map     : (March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t) =
   ignore type_map;
+  (* Keep declarations for REPL inputs, but never lower their proof bodies. *)
+  let stdlib_decls = March_desugar.Lemma_erase.blank_lemmas stdlib_decls in
   ctx.stdlib_decls <- stdlib_decls;
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in

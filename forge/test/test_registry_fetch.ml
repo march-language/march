@@ -180,6 +180,67 @@ let test_wrong_bytes_are_not_kept () =
         (List.length (Dep_refetch.prefetch ~binary ~base:url [ ("other", "1.0.0", wrong) ]));
       Alcotest.(check bool) "not cached" true (Tarball_cache.lookup wrong = Tarball_cache.Miss))
 
+(* ------------------------------------------------------- what publish packs *)
+
+(** `forge publish` must not pack macOS AppleDouble `._*` entries: GNU tar on
+    Linux extracts them as files, which changed the package's tree per
+    platform (ForgePM/forgepm#107). The client's "pack" action builds the same
+    tarball publish uploads. A wrapper `tar`, first on PATH, records its
+    environment and arguments and then runs the real one.
+
+    Checked here: tar is started with COPYFILE_DISABLE=1 (what stops macOS
+    tar writing the entries) and `--exclude=._*`, and `._*` files that are
+    really on disk are left out. Not checked: macOS tar itself, which only a
+    macOS run can show. *)
+let test_pack_no_appledouble () =
+  let pkg = at "packme" in
+  let put rel text =
+    let p = Filename.concat pkg rel in
+    ignore (Sys.command ("mkdir -p " ^ Filename.quote (Filename.dirname p)));
+    Out_channel.with_open_bin p (fun oc -> output_string oc text) in
+  put "forge.toml" "[package]\nname = \"packme\"\nversion = \"1.0.0\"\n";
+  put "README.md" "# packme\n";
+  put "lib/packme.march" "mod Packme do end\n";
+  put "lib/a._b.march" "mod AB do end\n";
+  List.iter (fun rel -> put rel "\x00\x05\x16\x07\x00\x02\x00\x00")
+    [ "._README.md"; "._lib"; "lib/._packme.march" ];
+  let real_tar =
+    let ic = Unix.open_process_in "command -v tar" in
+    let p = String.trim (input_line ic) in
+    ignore (Unix.close_process_in ic); p in
+  let wrap = at "tarwrap" and seen = at "tar.seen" in
+  Unix.mkdir wrap 0o755;
+  Out_channel.with_open_bin (Filename.concat wrap "tar") (fun oc ->
+      Printf.fprintf oc
+        "#!/bin/sh\necho \"COPYFILE_DISABLE=${COPYFILE_DISABLE-unset}\" > %s\n\
+         for a in \"$@\"; do echo \"arg $a\" >> %s; done\nexec %s \"$@\"\n"
+        (Filename.quote seen) (Filename.quote seen) (Filename.quote real_tar));
+  Unix.chmod (Filename.concat wrap "tar") 0o755;
+  let out = at "packme.tar.gz" in
+  let rc =
+    Sys.command
+      (Printf.sprintf
+         "env -u COPYFILE_DISABLE PATH=%s FORGE_ACTION=pack FORGE_PKG_DIR=%s FORGE_OUT=%s %s \
+          >/dev/null </dev/null"
+         (Filename.quote (wrap ^ ":" ^ Sys.getenv "PATH"))
+         (Filename.quote pkg) (Filename.quote out) (Filename.quote (client ()))) in
+  Alcotest.(check int) "pack exits 0" 0 rc;
+  let seen = String.split_on_char '\n' (read_file seen) in
+  Alcotest.(check bool) "tar ran with COPYFILE_DISABLE=1" true
+    (List.mem "COPYFILE_DISABLE=1" seen);
+  Alcotest.(check bool) "tar was given --exclude=._*" true (List.mem "arg --exclude=._*" seen);
+  let listing = at "packme.list" in
+  Alcotest.(check int) "tarball lists" 0
+    (Sys.command (Printf.sprintf "%s tzf %s > %s" (Filename.quote real_tar)
+                    (Filename.quote out) (Filename.quote listing)));
+  let files =
+    String.split_on_char '\n' (read_file listing)
+    |> List.filter (fun l -> l <> "" && not (String.ends_with ~suffix:"/" l))
+    |> List.sort compare in
+  Alcotest.(check (list string)) "no ._ entry; a._b.march kept"
+    [ "packme/README.md"; "packme/forge.toml"; "packme/lib/a._b.march";
+      "packme/lib/packme.march" ] files
+
 let () =
   if not (have "python3" && have "openssl") then
     print_endline "skipped: needs python3 and openssl"
@@ -209,7 +270,9 @@ let () =
     at_exit (fun () -> Offline_deps.rm_rf tmp);
     let case name f = Alcotest.test_case name `Quick f in
     Alcotest.run ~and_exit:true "registry fetch"
-      [ ("kept client",
+      [ ("publish tarball",
+         [ case "no AppleDouble entries; COPYFILE_DISABLE=1" test_pack_no_appledouble ]);
+        ("kept client",
          [ case "compiled once" test_kept;
            case "replaced when it no longer runs" test_broken_is_replaced ]);
         ("fetch_many",

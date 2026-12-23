@@ -949,8 +949,8 @@ its `specs/lang/` or stdlib doc update, and its `specs/progress/` file.
 
 ## Part 3 — HTTP/3 / QUIC (Future)
 
-Depends on Part 2. QUIC is TLS 1.3 over UDP; requires a QUIC library such
-as `quiche` (Cloudflare) or `ngtcp2` + `nghttp3`.
+Planned in `specs/plans/2026-12-22-quic-layer-plan.md`: a general QUIC layer
+(vendored `ngtcp2`) with HTTP/3 (`nghttp3`) as its first consumer.
 
 ---
 

@@ -82,6 +82,23 @@ describe "peek_back and pop_back" do
     end
   end
 
+  test "pop_back and peek_back agree after a front pop reverses the queue" do
+    let q = Queue.from_list([1, 2, 2, 3])
+    assert (Queue.to_list(q) == [1, 2, 2, 3])
+    match Queue.pop_front(q) do
+    None -> assert false
+    Some((first, rest)) ->
+      assert (first == 1)
+      assert (Queue.peek_back(rest) == Some(3))
+      match Queue.pop_back(rest) do
+      None -> assert false
+      Some((last, middle)) ->
+        assert (last == 3)
+        assert (Queue.to_list(middle) == [2, 2])
+      end
+    end
+  end
+
   test "pop_back returns last element and remainder" do
     let q = Queue.push_back(Queue.push_back(Queue.empty(), 1), 99)
     match Queue.pop_back(q) do
@@ -98,8 +115,7 @@ describe "to_list and from_list" do
   test "to_list returns elements in front-to-back order" do
     let q = Queue.push_back(Queue.push_back(Queue.push_back(Queue.empty(), 1), 2), 3)
     let lst = Queue.to_list(q)
-    assert (length(lst) == 3)
-    assert (head(lst) == 1)
+    assert (lst == [1, 2, 3])
   end
 
   test "from_list builds queue from list" do

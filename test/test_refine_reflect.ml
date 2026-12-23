@@ -377,6 +377,27 @@ end
             "mod Ff do\n  type Box = Box(Int -> Int)\n  fn run(b : Box) : Int do 0 end\nend\n"
         in
         blocked out "run" "R8:parameter b has type Box, which has no sort");
+    gated "only a constructor update may forward a subtree containing a callback" (fun () ->
+        let out = run {|mod Plans do
+  type Node = Leaf(Int -> Int) | Take(Node, Int)
+  type Pipeline = Pipeline(Node)
+  fn take(p : Pipeline, n : Int) : Pipeline do
+    match p do Pipeline(old) -> Pipeline(Take(old, n)) end
+  end
+  fn inspect(p : Pipeline) : Bool do
+    match p do Pipeline(Leaf(_)) -> true | Pipeline(Take(_, _)) -> false end
+  end
+  fn execute(p : Pipeline, n : Int) : Int do
+    match p do
+      Pipeline(Leaf(f)) -> f(n)
+      Pipeline(Take(_, k)) -> k
+    end
+  end
+end
+|} in
+        reflected out "take";
+        blocked out "inspect" "R8:parameter p has type Pipeline, which has no sort";
+        blocked out "execute" "R7:calls through the value f");
     gated "report_ledger: --reflect-report leaves the ledger as it was" (fun () ->
         let src =
           "mod Lg do\n  fn cnt(n : {Int | _ >= 0}) : Int do\n    if n == 0 do 0 else 1 + cnt(n - 1) end\n  end\n  fn pos(k : {Int | _ > 0}) : Int do k end\n  fn go() : Int do pos(3) + cnt(2) end\nend\n"
@@ -407,6 +428,28 @@ end
         match rechecks cnt with
         | [ l ] when contains l "m.march:3:" -> ()
         | ls -> Alcotest.failf "expected one re-check naming m.march:3, got:\n%s" (String.concat "\n" ls));
+    gated "a late metric certificate can unlock a second reflected function" (fun () ->
+        let out = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check --refine-report-sites=all" {|mod MetricChain do
+  cap verified
+  @[decreases(n)]
+  fn drop_one(n : Int) : Int do
+    if n <= 0 do 0 else
+      if n == 1 do drop_one(0) else n - 1 end
+    end
+  end
+  @[decreases(n)]
+  fn countdown(n : Int) : Int do
+    if n <= 1 do 0 else countdown(drop_one(n)) end
+  end
+  @[lemma]
+  fn countdown_base(n : {Int | _ <= 1}) : {Unit | countdown(n) == 0} do
+    ()
+  end
+end
+|} in
+        let rechecks = List.filter (fun l -> contains l "reflect-recheck:") (lines out) in
+        Alcotest.(check int) "one recheck per unlocked metric" 2 (List.length rechecks);
+        Test_refine_unfold.expect out ~line:15 ~callee:"countdown_base" "proved");
     gated "sites_all: Division obligations are listed (cap no_panic)" (fun () ->
         let out =
           run ~args:"--check --refine-report-sites=all"

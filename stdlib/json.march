@@ -991,4 +991,10 @@ mod Json do
     end
   end
 
+  doc "Adding a path segment or changing the offset preserves the other error fields."
+  @[lemma]
+  fn error_context(msg : String, path : List(JsonPathStep), step : JsonPathStep, off : Int, next : Int)
+    : {Unit | Json.decode_error_under(step, DecodeError(msg, path, off)) == DecodeError(msg, Cons(step, path), off) &&
+              Json.decode_error_at(next, DecodeError(msg, path, off)) == DecodeError(msg, path, next)} do () end
+
 end

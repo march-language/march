@@ -1,0 +1,798 @@
+mod DenialLaws do
+  cap verified
+  needs Actor.Introspect
+  needs ClusterNode.Live
+  needs Session.Live
+
+  -- Each permission in order is a possible denial point. Grant any earlier
+  -- checks and deny this one. The same CapError must reach the caller before
+  -- any application effect, including a user callback, can run.
+
+  @[lemma]
+  @[symbolic]
+  fn file_read_denial(path : String)
+    : {Unit | denial_propagates(File.read(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_read_lines_denial(path : String)
+    : {Unit | denial_propagates(File.read_lines(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_exists_denial(path : String)
+    : {Unit | denial_propagates(File.exists(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_stat_denial(path : String)
+    : {Unit | denial_propagates(File.stat(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_mtime_denial(path : String)
+    : {Unit | denial_propagates(File.mtime(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_open_denial(path : String)
+    : {Unit | denial_propagates(File.open(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_open_dir_denial(path : String)
+    : {Unit | denial_propagates(File.open_dir(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_write_denial(path : String, data : String)
+    : {Unit | denial_propagates(File.write(path, data), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_append_denial(path : String, data : String)
+    : {Unit | denial_propagates(File.append(path, data), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_append_sync_denial(path : String, data : String)
+    : {Unit | denial_propagates(File.append_sync(path, data), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_delete_denial(path : String)
+    : {Unit | denial_propagates(File.delete(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_open_dir_write_denial(path : String)
+    : {Unit | denial_propagates(File.open_dir_write(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_open_write_denial(path : String, mode : WriteMode)
+    : {Unit | denial_propagates(File.open_write(path, mode), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_copy_denial(src : String, dest : String)
+    : {Unit | denial_propagates(File.copy(src, dest), "IO.FileRead", src, "IO.FileWrite", dest)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_rename_denial(src : String, dest : String)
+    : {Unit | denial_propagates(File.rename(src, dest), "IO.FileWrite", src, "IO.FileWrite", dest)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_each_line_denial(path : String, f : String -> ())
+    : {Unit | denial_propagates(File.each_line(path, f), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_each_chunk_denial(path : String, size : Int, f : String -> ())
+    : {Unit | denial_propagates(File.each_chunk(path, size, f), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_list_denial(path : String)
+    : {Unit | denial_propagates(Dir.list(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_list_full_denial(path : String)
+    : {Unit | denial_propagates(Dir.list_full(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_exists_denial(path : String)
+    : {Unit | denial_propagates(Dir.exists(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_mkdir_denial(path : String)
+    : {Unit | denial_propagates(Dir.mkdir(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_mkdir_p_denial(path : String)
+    : {Unit | denial_propagates(Dir.mkdir_p(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_rmdir_denial(path : String)
+    : {Unit | denial_propagates(Dir.rmdir(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dir_rm_rf_denial(path : String)
+    : {Unit | denial_propagates(Dir.rm_rf(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn seq_from_file_lines_denial(path : String)
+    : {Unit | denial_propagates(Seq.from_file_lines(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn seq_from_file_chunks_denial(path : String, size : Int)
+    : {Unit | denial_propagates(Seq.from_file_chunks(path, size), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn csv_read_all_denial(path : String, delimiter : String, mode : Atom)
+    : {Unit | denial_propagates(Csv.read_all(path, delimiter, mode), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn csv_each_row_denial(path : String, delimiter : String, mode : Atom, callback : List(String) -> ())
+    : {Unit | denial_propagates(Csv.each_row(path, delimiter, mode, callback), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn csv_each_row_with_header_denial(path : String, delimiter : String, mode : Atom, callback : List(String) -> List(String) -> ())
+    : {Unit | denial_propagates(Csv.each_row_with_header(path, delimiter, mode, callback), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_env_denial(name : String)
+    : {Unit | denial_propagates(Process.env(name), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_set_env_denial(name : String, value : String)
+    : {Unit | denial_propagates(Process.set_env(name, value), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_exit_denial(code : Int)
+    : {Unit | denial_propagates(Process.exit(code), "IO.Process", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_run_denial(command : String, args : List(String))
+    : {Unit | denial_propagates(Process.run(command, args), "IO.Process", command)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_run_stream_denial(command : String, args : List(String))
+    : {Unit | denial_propagates(Process.run_stream(command, args), "IO.Process", command)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn process_spawn_async_denial(command : String, args : List(String))
+    : {Unit | denial_propagates(Process.spawn_async(command, args), "IO.Process", command)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn system_env_denial(name : String)
+    : {Unit | denial_propagates(System.env(name), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn system_put_env_denial(name : String, value : String)
+    : {Unit | denial_propagates(System.put_env(name, value), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn system_exit_denial(code : Int)
+    : {Unit | denial_propagates(System.exit(code), "IO.Process", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn system_cmd_denial(command : String, args : List(String))
+    : {Unit | denial_propagates(System.cmd(command, args), "IO.Process", command)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn io_write_denial(s : String)
+    : {Unit | denial_propagates(IO.write(s), "IO.Console", "stdout")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn io_puts_denial(s : String)
+    : {Unit | denial_propagates(IO.puts(s), "IO.Console", "stdout")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn io_warn_denial(s : String)
+    : {Unit | denial_propagates(IO.warn(s), "IO.Console", "stderr")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actor_pid_from_int_denial(n : Int)
+    : {Unit | denial_propagates(Actor.pid_from_int(n), "Actor.Introspect", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actor_register_denial(pid : Pid(Int), name : String)
+    : {Unit | denial_propagates(Actor.register(pid, name), "IO.Registry", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actor_unregister_denial(name : String)
+    : {Unit | denial_propagates(Actor.unregister(name), "IO.Registry", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actor_whereis_denial(c : Cap(Actor.Introspect), name : String)
+    : {Unit | denial_propagates(Actor.whereis(c, name), "IO.Registry", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actor_registered_denial(c : Cap(Actor.Introspect))
+    : {Unit | denial_propagates(Actor.registered(c), "IO.Registry", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn task_async_denial(f : () -> Int)
+    : {Unit | denial_propagates(Task.async(f), "IO.Spawn", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn task_async_steal_denial(pool : WorkPool, f : () -> Int)
+    : {Unit | denial_propagates(Task.async_steal(pool, f), "IO.Spawn", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn task_async_stream_denial(xs : List(Int), f : Int -> Int)
+    : {Unit | denial_propagates(Task.async_stream(xs, f), "IO.Spawn", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn task_async_stream_n_denial(xs : List(Int), f : Int -> Int, limit : Int)
+    : {Unit | denial_propagates(Task.async_stream_n(xs, f, limit), "IO.Spawn", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn crypto_random_bytes_denial(n : Int)
+    : {Unit | denial_propagates(Crypto.random_bytes(n), "IO.Random", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn random_int_denial(lo : Int, hi : Int)
+    : {Unit | denial_propagates(Random.int(lo, hi), "IO.Random", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn sessionnode_drain_epochs_denial(soft_ms : Int, hard_ms : Int)
+    : {Unit | denial_propagates(SessionNode.drain_epochs(soft_ms, hard_ms), "IO.Cluster", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_attach_denial(ops : Ops)
+    : {Unit | denial_propagates(Session.attach(ops), "IO.Cluster", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn tls_client_ctx_denial(config : TlsConfig)
+    : {Unit | denial_propagates(Tls.client_ctx(config), "IO.NetConnect.TLS", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn tls_server_ctx_denial(config : TlsConfig)
+    : {Unit | denial_propagates(Tls.server_ctx(config), "IO.NetConnect.TLS", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_ns_drop_denial(ns : String, key : String)
+    : {Unit | denial_propagates(Vault.ns_drop(ns, key), "IO.Mut", ns)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_with_open_denial(path : String, f : scoped File.Handle -> Int)
+    : {Unit | denial_propagates(File.with_open(path, f), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_with_open_write_denial(path : String, mode : WriteMode, f : scoped File.Handle -> Int)
+    : {Unit | denial_propagates(File.with_open_write(path, mode, f), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_with_lines_denial(path : String, f : Seq(Int -> (Int -> String -> Int) -> Int) -> Int)
+    : {Unit | denial_propagates(File.with_lines(path, f), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_with_chunks_denial(path : String, size : Int, f : Seq(Int -> (Int -> String -> Int) -> Int) -> Int)
+    : {Unit | denial_propagates(File.with_chunks(path, size, f), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn socket_connect_denial(host : String, port : Int)
+    : {Unit | denial_propagates(Socket.connect(host, port), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn socket_connect_timeout_denial(host : String, port : Int, timeout_ms : Int)
+    : {Unit | denial_propagates(Socket.connect_timeout(host, port, timeout_ms), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn socket_listen_denial(port : Int)
+    : {Unit | denial_propagates(Socket.listen(port), "IO.NetListen", int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn udp_resolve_denial(host : String, port : Int)
+    : {Unit | denial_propagates(Udp.resolve(host, port), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn udp_open_with_denial(host : String, port : Int, opts : UdpOptions)
+    : {Unit | denial_propagates(Udp.open_with(host, port, opts), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn udp_open_sharded_denial(host : String, port : Int, n : Int, opts : UdpOptions)
+    : {Unit | denial_propagates(Udp.open_sharded(host, port, n, opts), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn httpserver_bind_host_denial(host : String)
+    : {Unit | denial_propagates(HttpServer.bind_host(host), "IO.NetListen", host ++ ":0")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_is_set_denial(name : String)
+    : {Unit | denial_propagates(Env.is_set(name), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_require_denial(name : String)
+    : {Unit | denial_propagates(Env.require(name), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_require_int_denial(name : String)
+    : {Unit | denial_propagates(Env.require_int(name), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_get_denial(name : String, fallback : String)
+    : {Unit | denial_propagates(Env.get(name, fallback), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_get_int_denial(name : String, fallback : Int)
+    : {Unit | denial_propagates(Env.get_int(name, fallback), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn env_get_bool_denial(name : String, fallback : Bool)
+    : {Unit | denial_propagates(Env.get_bool(name, fallback), "IO.Process", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn csv_read_csv_denial(path : String)
+    : {Unit | denial_propagates(Csv.read_csv(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn csv_each_csv_row_denial(path : String, callback : List(String) -> ())
+    : {Unit | denial_propagates(Csv.each_csv_row(path, callback), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn io_gets_denial(prompt : String)
+    : {Unit | denial_propagates(IO.gets(prompt), "IO.Console", "stdout")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn config_from_env_denial(key : Config.Key(String), variable : String, fallback : String)
+    : {Unit | denial_propagates(Config.from_env(key, variable, fallback), "IO.Process", variable)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn config_from_env_int_denial(key : Config.Key(Int), variable : String, fallback : Int)
+    : {Unit | denial_propagates(Config.from_env_int(key, variable, fallback), "IO.Process", variable)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn config_from_env_bool_denial(key : Config.Key(Bool), variable : String, fallback : Bool)
+    : {Unit | denial_propagates(Config.from_env_bool(key, variable, fallback), "IO.Process", variable)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn config_new_store_denial(name : String)
+    : {Unit | denial_propagates(Config.new_store(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_new_denial(name : String)
+    : {Unit | denial_propagates(Vault.new(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_open_denial(name : String)
+    : {Unit | denial_propagates(Vault.open(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_reserved_new_denial(name : String)
+    : {Unit | denial_propagates(Vault.reserved_new(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_reserved_open_denial(name : String)
+    : {Unit | denial_propagates(Vault.reserved_open(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_fresh_table_denial(name : String)
+    : {Unit | denial_propagates(Vault.fresh_table(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_whereis_denial(name : String)
+    : {Unit | denial_propagates(Vault.whereis(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_reserved_whereis_denial(name : String)
+    : {Unit | denial_propagates(Vault.reserved_whereis(name), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_typed_open_denial(name : String, stamp : String)
+    : {Unit | denial_propagates(Vault.typed_open(name, stamp), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_reserved_typed_open_denial(name : String, stamp : String)
+    : {Unit | denial_propagates(Vault.reserved_typed_open(name, stamp), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_typed_whereis_denial(name : String, stamp : String)
+    : {Unit | denial_propagates(Vault.typed_whereis(name, stamp), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_reserved_typed_whereis_denial(name : String, stamp : String)
+    : {Unit | denial_propagates(Vault.reserved_typed_whereis(name, stamp), "IO.Mut", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_ns_set_denial(ns : String, key : String, value : Int)
+    : {Unit | denial_propagates(Vault.ns_set(ns, key, value), "IO.Mut", ns)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_ns_get_denial(ns : String, key : String)
+    : {Unit | denial_propagates(Vault.ns_get(ns, key), "IO.Mut", ns)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_typed_ns_set_denial(ns : String, key : String, value : Int, stamp : String)
+    : {Unit | denial_propagates(Vault.typed_ns_set(ns, key, value, stamp), "IO.Mut", ns)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn vault_typed_ns_get_denial(ns : String, key : String, stamp : String)
+    : {Unit | denial_propagates(Vault.typed_ns_get(ns, key, stamp), "IO.Mut", ns)} do () end
+
+  -- With a dictionary attached, invoke only the requested method, once,
+  -- returning its reply unchanged.
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_stop_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.stop(c), c, "stop", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_subscribe_dispatch(c : Cap(ClusterNode.Live), on_event : NodeEvent -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.subscribe(c, on_event), c, "subscribe", on_event)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_unsubscribe_dispatch(c : Cap(ClusterNode.Live), id : Int)
+    : {Unit | dispatches_attached(ClusterNode.unsubscribe(c, id), c, "unsubscribe", id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_members_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.members(c), c, "members", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_all_members_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.all_members(c), c, "all_members", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_addr_of_dispatch(c : Cap(ClusterNode.Live), node_id : String)
+    : {Unit | dispatches_attached(ClusterNode.addr_of(c, node_id), c, "addr_of", node_id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_name_of_dispatch(c : Cap(ClusterNode.Live), node_id : String)
+    : {Unit | dispatches_attached(ClusterNode.name_of(c, node_id), c, "name_of", node_id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_link_count_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.link_count(c), c, "link_count", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_next_id_dispatch(c : Cap(ClusterNode.Live), key : String)
+    : {Unit | dispatches_attached(ClusterNode.next_id(c, key), c, "next_id", key)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_creation_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.creation(c), c, "creation", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_unregister_dispatch(c : Cap(ClusterNode.Live), name : String)
+    : {Unit | dispatches_attached(ClusterNode.unregister(c, name), c, "unregister", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_lookup_dispatch(c : Cap(ClusterNode.Live), name : String)
+    : {Unit | dispatches_attached(ClusterNode.lookup(c, name), c, "lookup", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_registrant_dispatch(c : Cap(ClusterNode.Live), name : String)
+    : {Unit | dispatches_attached(ClusterNode.registrant(c, name), c, "registrant", name)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_names_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.names(c), c, "names", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_watch_dispatch(c : Cap(ClusterNode.Live), name : String, on_event : NameEvent -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.watch(c, name, on_event), c, "watch", name, on_event)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_unwatch_dispatch(c : Cap(ClusterNode.Live), id : Int)
+    : {Unit | dispatches_attached(ClusterNode.unwatch(c, id), c, "unwatch", id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_registry_synced_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.registry_synced(c), c, "registry_synced", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_rejoined_at_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.rejoined_at(c), c, "rejoined_at", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_stale_bindings_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.stale_bindings(c), c, "stale_bindings", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_queue_for_dispatch(c : Cap(ClusterNode.Live), node_id : String)
+    : {Unit | dispatches_attached(ClusterNode.queue_for(c, node_id), c, "queue_for", node_id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_session_queue_for_dispatch(c : Cap(ClusterNode.Live), node_id : String)
+    : {Unit | dispatches_attached(ClusterNode.session_queue_for(c, node_id), c, "session_queue_for", node_id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_send_msg_dispatch(c : Cap(ClusterNode.Live), to : GlobalPid.Pid, type_tag : String, payload : List(Int), policy : NodeQueue.Policy)
+    : {Unit | dispatches_attached(ClusterNode.send_msg(c, to, type_tag, payload, policy), c, "send_msg", to, type_tag, payload, policy)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_route_dispatch(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String) needs c2)
+    : {Unit | dispatches_attached(ClusterNode.route(c, pid, deliver), c, "route", pid, deliver)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_route_type_dispatch(c : Cap(ClusterNode.Live), type_tag : String, deliver : NodeSend.Delivery -> Result((), String) needs c2)
+    : {Unit | dispatches_attached(ClusterNode.route_type(c, type_tag, deliver), c, "route_type", type_tag, deliver)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_route_session_dispatch(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String) needs c2)
+    : {Unit | dispatches_attached(ClusterNode.route_session(c, pid, deliver), c, "route_session", pid, deliver)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_unroute_dispatch(c : Cap(ClusterNode.Live), key : String)
+    : {Unit | dispatches_attached(ClusterNode.unroute(c, key), c, "unroute", key)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_on_peer_closed_dispatch(c : Cap(ClusterNode.Live), f : String -> String -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.on_peer_closed(c, f), c, "on_peer_closed", f)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_off_peer_closed_dispatch(c : Cap(ClusterNode.Live), id : Int)
+    : {Unit | dispatches_attached(ClusterNode.off_peer_closed(c, id), c, "off_peer_closed", id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_on_delivery_failed_dispatch(c : Cap(ClusterNode.Live), f : Int -> String -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.on_delivery_failed(c, f), c, "on_delivery_failed", f)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_on_session_failed_dispatch(c : Cap(ClusterNode.Live), key : Int, f : String -> String -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.on_session_failed(c, key, f), c, "on_session_failed", key, f)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_off_session_failed_dispatch(c : Cap(ClusterNode.Live), key : Int)
+    : {Unit | dispatches_attached(ClusterNode.off_session_failed(c, key), c, "off_session_failed", key)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_monitor_remote_dispatch(c : Cap(ClusterNode.Live), target : GlobalPid.Pid, on_down : DistLink.DownReason -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.monitor_remote(c, target, on_down), c, "monitor_remote", target, on_down)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_demonitor_remote_dispatch(c : Cap(ClusterNode.Live), target : GlobalPid.Pid, r : Int)
+    : {Unit | dispatches_attached(ClusterNode.demonitor_remote(c, target, r), c, "demonitor_remote", target, r)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_peer_cert_dispatch(c : Cap(ClusterNode.Live), node_id : String)
+    : {Unit | dispatches_attached(ClusterNode.peer_cert(c, node_id), c, "peer_cert", node_id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_own_cert_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.own_cert(c), c, "own_cert", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_handshake_dispatch(c : Cap(ClusterNode.Live), fd : Int, role : String, timeout_ms : Int)
+    : {Unit | dispatches_attached(ClusterNode.handshake(c, fd, role, timeout_ms), c, "handshake", fd, role, timeout_ms)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_on_security_event_dispatch(c : Cap(ClusterNode.Live), f : SecurityEvent -> Unit needs c2)
+    : {Unit | dispatches_attached(ClusterNode.on_security_event(c, f), c, "on_security_event", f)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_off_security_event_dispatch(c : Cap(ClusterNode.Live), id : Int)
+    : {Unit | dispatches_attached(ClusterNode.off_security_event(c, id), c, "off_security_event", id)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_frames_rejected_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.frames_rejected(c), c, "frames_rejected", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_raw_refused_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.raw_refused(c), c, "raw_refused", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_revoke_dispatch(c : Cap(ClusterNode.Live), token : String)
+    : {Unit | dispatches_attached(ClusterNode.revoke(c, token), c, "revoke", token)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_revocations_dispatch(c : Cap(ClusterNode.Live))
+    : {Unit | dispatches_attached(ClusterNode.revocations(c), c, "revocations", ())} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn cluster_replace_cert_dispatch(c : Cap(ClusterNode.Live), cert_text : String, key_hex : String)
+    : {Unit | dispatches_attached(ClusterNode.replace_cert(c, cert_text, key_hex), c, "replace_cert", cert_text, key_hex)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_register_dispatch(c : Cap(Session.Live), ap : Int, role : Int)
+    : {Unit | dispatches_attached(Session.register(c, ap, role), c, "register", ap, role)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_emit_dispatch(c : Cap(Session.Live), ep : Int, to : Int, msg : Bytes)
+    : {Unit | dispatches_attached(Session.emit(c, ep, to, msg), c, "emit", ep, to, msg)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_suspend_dispatch(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int needs c2)
+    : {Unit | dispatches_attached(Session.suspend(c, ep, from, handler), c, "suspend", ep, from, handler)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_suspend_at_boundary_dispatch(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int needs c2)
+    : {Unit | dispatches_attached(Session.suspend_at_boundary(c, ep, from, handler), c, "suspend_at_boundary", ep, from, handler)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_on_drain_dispatch(c : Cap(Session.Live), ep : Int, handler : Int -> List(Bytes) -> Int -> Int needs c2)
+    : {Unit | dispatches_attached(Session.on_drain(c, ep, handler), c, "on_drain", ep, handler)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_close_dispatch(c : Cap(Session.Live), ep : Int)
+    : {Unit | dispatches_attached(Session.close(c, ep), c, "close", ep)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_on_cancel_dispatch(c : Cap(Session.Live), ep : Int, handler : Int -> String -> Int -> Int needs c2)
+    : {Unit | dispatches_attached(Session.on_cancel(c, ep, handler), c, "on_cancel", ep, handler)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_on_crash_dispatch(c : Cap(Session.Live), ep : Int, role : Int, handler : Int -> String -> Int -> Int needs c2)
+    : {Unit | dispatches_attached(Session.on_crash(c, ep, role, handler), c, "on_crash", ep, role, handler)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_leave_dispatch(c : Cap(Session.Live), ep : Int, why : String)
+    : {Unit | dispatches_attached(Session.leave(c, ep, why), c, "leave", ep, why)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn session_fail_dispatch(c : Cap(Session.Live), ep : Int, why : String)
+    : {Unit | dispatches_attached(Session.fail(c, ep, why), c, "fail", ep, why)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn clusternode_attach_denial(dictionary : ClusterOps)
+    : {Unit | denial_propagates(ClusterNode.attach(dictionary), "IO.Cluster", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dns_resolve_denial(host : String)
+    : {Unit | denial_propagates(Dns.resolve(host), "IO.Network", host)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn dns_resolve_one_denial(host : String)
+    : {Unit | denial_propagates(Dns.resolve_one(host), "IO.Network", host)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn crypto_hash_password_denial(plain : String)
+    : {Unit | denial_propagates(Crypto.hash_password(plain), "IO.Random", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn crypto_random_hex_denial(n : Int)
+    : {Unit | denial_propagates(Crypto.random_hex(n), "IO.Random", "")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn socket_with_connection_denial(host : String, port : Int, f : scoped Socket -> Result(Int, SocketError))
+    : {Unit | denial_propagates(Socket.with_connection(host, port, f), "IO.NetConnect", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn datetime_local_now_denial(tz : Tz)
+    : {Unit | denial_propagates(DateTime.local_now(tz), "IO.Clock", "")} do () end
+end

@@ -95,6 +95,59 @@ let test_hash_ignores_git_dir () =
       let h2 = Resolver_cas_package.hash_directory d in
       Alcotest.(check string) ".git excluded from hash" h1 h2)
 
+(* macOS AppleDouble `._*` files. GNU tar on Linux extracts them from a
+   tarball packed on macOS as regular files; bsdtar on macOS never does. The
+   tree hash must not see them, or the same tarball hashes differently per
+   platform (ForgePM/forgepm#107). *)
+let appledouble_bytes = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x00"
+
+let clean_files = [
+  ("forge.toml", "[package]\nname = \"pkg\"\nversion = \"1.0.0\"\n");
+  ("README.md", "# pkg\n");
+  ("lib/pkg.march", "mod Pkg do end");
+]
+
+let dirty_files = clean_files @ [
+  ("._README.md", appledouble_bytes);
+  ("._forge.toml", appledouble_bytes);
+  ("._lib", appledouble_bytes);
+  ("lib/._pkg.march", appledouble_bytes);
+]
+
+let test_appledouble_not_collected () =
+  with_temp_dir (fun d ->
+      make_package d dirty_files;
+      Alcotest.(check (list string)) "no ._ files"
+        ["README.md"; "forge.toml"; "lib/pkg.march"]
+        (Resolver_cas_package.collect_files d))
+
+let test_appledouble_hash_equals_clean () =
+  with_temp_dir (fun clean ->
+      with_temp_dir (fun dirty ->
+          make_package clean clean_files;
+          make_package dirty dirty_files;
+          Alcotest.(check string) "tree with ._ files hashes like the tree without"
+            (Resolver_cas_package.hash_directory clean)
+            (Resolver_cas_package.hash_directory dirty)))
+
+(* A name that merely contains "._" is an ordinary file and is counted. *)
+let test_appledouble_only_prefix () =
+  with_temp_dir (fun d ->
+      make_package d [ ("a._b", "x"); ("lib/c._d.march", "mod C do end") ];
+      Alcotest.(check (list string)) "kept" ["a._b"; "lib/c._d.march"]
+        (Resolver_cas_package.collect_files d))
+
+(* The old hash (files counted) is still computable, to recognise a lockfile
+   an older forge wrote on Linux; it differs from the real one. *)
+let test_appledouble_legacy_hash () =
+  with_temp_dir (fun d ->
+      make_package d dirty_files;
+      Alcotest.(check int) "legacy walk counts them" 7
+        (List.length (Resolver_cas_package.collect_files ~appledouble:true d));
+      Alcotest.(check bool) "legacy hash differs" true
+        (Resolver_cas_package.hash_directory ~appledouble:true d
+         <> Resolver_cas_package.hash_directory d))
+
 (* ------------------------------------------------------------------ *)
 (*  CAS store / retrieve / verify                                      *)
 (* ------------------------------------------------------------------ *)
@@ -250,6 +303,10 @@ let () =
       Alcotest.test_case "different content → diff hash"   `Quick test_hash_changes_with_content;
       Alcotest.test_case "add order irrelevant (sorted)"   `Quick test_hash_stable_across_order;
       Alcotest.test_case ".git excluded from hash"         `Quick test_hash_ignores_git_dir;
+      Alcotest.test_case "AppleDouble ._* not collected"   `Quick test_appledouble_not_collected;
+      Alcotest.test_case "AppleDouble ._* not hashed"      `Quick test_appledouble_hash_equals_clean;
+      Alcotest.test_case "._ only as a name prefix"        `Quick test_appledouble_only_prefix;
+      Alcotest.test_case "legacy hash counts ._*"          `Quick test_appledouble_legacy_hash;
     ];
     "cas-store", [
       Alcotest.test_case "store and lookup"                `Quick test_store_and_lookup;

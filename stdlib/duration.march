@@ -329,4 +329,14 @@ mod Duration do
   fn compare_zero(a : Duration, b : Duration)
     : {Unit | (compare(a, b) == 0) == (to_milliseconds(a) == to_milliseconds(b))} do () end
 
+  doc "Constructing a duration from milliseconds retains the exact signed count."
+  @[lemma]
+  fn milliseconds_round_trip(n : Int)
+    : {Unit | to_milliseconds(milliseconds(n)) == n} do () end
+
+  doc "Multiplication scales the millisecond count by the signed factor when the product fits."
+  @[lemma]
+  fn multiply_milliseconds(d : Duration, factor : Int)
+    : {Unit | to_milliseconds(multiply(d, factor)) == to_milliseconds(d) * factor} do () end
+
 end

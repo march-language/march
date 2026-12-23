@@ -576,7 +576,13 @@ let ctor_registry =
         if ds = [] then Alcotest.failf "no Option datatype declaration in the z3 log (vacuous)";
         List.iter
           (fun (suffix, field) ->
-            let want = if suffix = "" then "Elem" else if suffix = "$Int" then "Int" else String.sub suffix 1 (String.length suffix - 1) in
+            let want =
+              match suffix with
+              | "" -> "Elem"
+              | "$Str" -> March_refine.Smt.str_sort
+              | "$Float" -> March_refine.Smt.(string_of_sort SFloat)
+              | _ -> String.sub suffix 1 (String.length suffix - 1)
+            in
             if field <> want then
               Alcotest.failf "M_Option%s declares Some's payload as %s (want %s): the user type lent its fields"
                 suffix field want)

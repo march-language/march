@@ -25,14 +25,14 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "2c1e7a64e",
-    "date": "2026-12-21",
+    "commit": "a6d0471e8",
+    "date": "2026-12-22",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
-      "inside": 20,
-      "none": 117,
+      "inside": 21,
+      "none": 120,
       "outside": 28
     },
     "list": [
@@ -285,6 +285,12 @@
       {
         "cls": "none",
         "name": "Gen",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
+        "name": "GeneralLaws",
         "needs": [],
         "own": false
       },
@@ -704,7 +710,19 @@
       },
       {
         "cls": "none",
+        "name": "UnrestrictedLaws",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
         "name": "Uri",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
+        "name": "ValueLaws",
         "needs": [],
         "own": false
       },
@@ -759,6 +777,16 @@
         "name": "Crypto",
         "needs": [
           "IO.Random"
+        ],
+        "own": false
+      },
+      {
+        "cls": "inside",
+        "name": "DenialLaws",
+        "needs": [
+          "Actor.Introspect",
+          "ClusterNode.Live",
+          "Session.Live"
         ],
         "own": false
       },
@@ -1221,7 +1249,7 @@
         "own": true
       }
     ],
-    "total": 165
+    "total": 169
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",

@@ -189,8 +189,14 @@ val check_wasm32_atoms : (int64, string) Hashtbl.t -> unit
 
 (** The function table's globals and end marker for the functions the given
     IR text defines; the second argument maps an LLVM name back to its TIR
-    function. *)
-val fn_table_block : string -> (string -> string option) -> string
+    function.  [suffix] (default none) names the table of a unit other than
+    the program's first: [@march_fn_table<suffix>], its length and a hidden
+    [@march_text_end<suffix>]. *)
+val fn_table_block : ?suffix:string -> string -> (string -> string option) -> string
+
+(** Whether [fn] is a String module-level [let] emitted as a memoising
+    accessor ([ptr @name()]) over [@name$init]. *)
+val memoized_module_let : Llvm_ctx.ctx -> Tir.fn_def -> bool
 
 (** The three checks above over what the emission just finished recorded
     (the representation audit) and the ctx's constructor tags. *)

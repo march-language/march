@@ -35,6 +35,7 @@ expect dune "@forge/test/runtest" -- test/hcr_stub_so.c
 expect dune "@test/runtest-h2-codec" -- runtime/march_hpack.c test/test_h2_codec.c scripts/gen-hpack-tables.py
 expect suites "stdlib" -- runtime/march_hpack.c runtime/march_h2_frame.h runtime/march_h2_conn.c
 expect dune "@test/runtest-h2-conn" -- runtime/march_h2_conn.c test/test_h2_conn.c
+expect dune "@test/runtest-quic-tls" -- runtime/third_party/ngtcp2/lib/ngtcp2_conn.c test/quic_sim.h test/test_quic_tls.c scripts/quic-tls-test.sh
 expect checks "scripts/h2spec.sh" -- runtime/march_h2_conn.c
 expect checks "scripts/h2spec.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/h2spec.sh" -- runtime/march_tls_session.c

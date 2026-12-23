@@ -332,6 +332,11 @@ type ctx = {
   remote_impl_hashes : (string, string) Hashtbl.t;
   remote_sig_hashes  : (string, string) Hashtbl.t;
   hr_sig_hashes : (string, string) Hashtbl.t;
+  (* When true, this context emits one of SEVERAL units of a program
+     (MARCH_UNITS, [Llvm_units]): the helpers it generates on demand
+     ([session_helper_linkage], [odr_wrap]) are `linkonce_odr`, because another unit can define the
+     same one.  False for every program emitted as one unit. *)
+  multi_unit : bool;
   (* When true, non-exported function definitions in the patch .so get hidden
      ELF visibility so intra-.so PLT calls resolve to the .so's own definitions
      instead of looking up the global symbol table.  Without this, a v2 patch's
@@ -481,6 +486,7 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   remote_impl_hashes = Hashtbl.create 0;
   remote_sig_hashes  = Hashtbl.create 0;
   hr_sig_hashes = Hashtbl.create 0;
+  multi_unit = false;
   compile_so = false;
   atom_names = Hashtbl.create 16;
 }
@@ -1369,7 +1375,28 @@ let wrap_emit_kind ctx (wrap_name : string) : [ `Skip | `Define | `Declare ] =
     clang backend's per-fragment .so tolerates them as before.  The bodies
     are identical by construction — the name encodes the whole type. *)
 let session_helper_linkage ctx =
-  match ctx.session_wraps with Some _ -> "linkonce_odr " | None -> ""
+  match ctx.session_wraps with
+  | Some _ -> "linkonce_odr "
+  | None -> if ctx.multi_unit then "linkonce_odr " else ""
+
+(** [define_text], a `$clo_wrap` trampoline's definition
+    ([Llvm_calls.clo_wrap_define]), with the linkage a unit of a multi-unit
+    program needs: every unit that takes the function's value defines the
+    trampoline, and the linker keeps one.  Unchanged for a one-unit program. *)
+let odr_wrap ctx (define_text : string) : string =
+  if not ctx.multi_unit then define_text
+  else
+    let needle = "define ptr @" in
+    let n = String.length needle and l = String.length define_text in
+    let rec find i =
+      if i + n > l then None
+      else if String.sub define_text i n = needle then Some i
+      else find (i + 1) in
+    match find 0 with
+    | None -> define_text
+    | Some i ->
+      String.sub define_text 0 i ^ "define linkonce_odr ptr @"
+      ^ String.sub define_text (i + n) (l - i - n)
 
 (* ── Repr-consistency audit (MARCH_REPR_AUDIT=1) ─────────────────────────
    Every site that COMMITS to a value representation (EAlloc, EReuse,

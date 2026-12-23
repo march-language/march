@@ -198,13 +198,7 @@ mod Tuple do
       ([], [])
   """
   fn unzip(pairs : List((a, b))) : (List(a), List(b)) do
-    fn go(ps : List((a, b)), as_ : List(a), bs : List(b)) : (List(a), List(b)) do
-      match ps do
-      Nil -> (List.reverse(as_), List.reverse(bs))
-      Cons((x, y), rest) -> go(rest, Cons(x, as_), Cons(y, bs))
-      end
-    end
-    go(pairs, Nil, Nil)
+    List.unzip(pairs)
   end
 
   -- ---- Laws (2026-11-16) ----
@@ -240,6 +234,35 @@ mod Tuple do
       Cons(_, yt) -> len_zip(xt, yt)
       end
     end
+  end
+
+  doc "Converting a pair to a list preserves both values in order."
+  @[lemma]
+  fn to_list_make(x : a, y : a)
+    : {Unit | to_list(make(x, y)) == Cons(x, Cons(y, Nil))} do () end
+
+  doc "Both zip implementations pair the same prefix, including unequal lengths."
+  @[lemma]
+  fn zip_agrees(xs : List(a), ys : List(b))
+    : {Unit | zip(xs, ys) == List.zip(xs, ys)} do
+    match xs do
+    Nil -> List.len_zip(xs, ys)
+    Cons(x, xt) ->
+      match ys do
+      Nil -> List.len_zip(xs, ys)
+      Cons(y, yt) ->
+        List.zip_cons(x, xt, y, yt)
+        zip_agrees(xt, yt)
+      end
+    end
+  end
+
+  doc "Unzipping a zip of equal-length lists recovers both inputs in order."
+  @[lemma]
+  fn unzip_zip(xs : List(a), ys : {List(b) | len(_) == len(xs)})
+    : {Unit | unzip(zip(xs, ys)) == (xs, ys)} do
+    zip_agrees(xs, ys)
+    List.unzip_zip(xs, ys)
   end
 
 end

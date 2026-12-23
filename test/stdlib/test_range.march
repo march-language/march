@@ -16,6 +16,17 @@ pfn opaque_int(s : String) : Int do
   end
 end
 
+describe "exclusive endpoints" do
+  test "descending, empty and single-element ranges respect the stop" do
+    let down = Range.new_step(5, 1, -2)
+    assert (Range.first(down) == Some(5) && Range.size(down) == 2)
+    assert (Range.to_list(down) == [5, 3])
+    assert (Range.is_empty(Range.new_step(1, 1, -1)))
+    assert (Range.is_empty(Range.new_step(1, 5, -1)))
+    assert (Range.to_list(Range.new(4, 5)) == [4])
+  end
+end
+
 describe "to_list" do
   test "good paths are unchanged" do
     assert (Range.to_list(Range.new(1, 4)) == [1, 2, 3])
@@ -49,9 +60,10 @@ describe "to_list" do
 
   -- size, contains and is_empty used to stop with a bare `division by zero`
   -- or `modulo by zero`; they now name the problem too.
-  test "size, contains and is_empty name a zero step" do
+  test "first, size, contains and is_empty name a zero step" do
     let zero = opaque_int("0")
     let r = {start: 5, stop: 0, step: zero}
+    assert (__try_call_val(fn _ -> Range.first(r)) == Err("panic: Range.is_empty: step must be non-zero"))
     assert (__try_call_val(fn _ -> Range.size(r)) == Err("panic: Range.size: step must be non-zero"))
     assert (__try_call_val(fn _ -> Range.contains(r, 3)) == Err("panic: Range.contains: step must be non-zero"))
     assert (__try_call_val(fn _ -> Range.is_empty(r)) == Err("panic: Range.is_empty: step must be non-zero"))

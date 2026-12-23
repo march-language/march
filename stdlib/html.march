@@ -568,4 +568,48 @@ mod Html do
     IOList.hash(iol)
   end
 
+  -- These laws describe explicit wrappers only. They make no claim about input safety.
+
+  doc "TrustedHtml wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn trust_html_round_trip(s : String, wrapped : TrustedHtml)
+    : {Unit | trust_html(s) == TrustedHtml(s) &&
+              untrust_html(trust_html(s)) == s &&
+              trust_html(untrust_html(wrapped)) == wrapped} do () end
+
+  doc "TrustedAttr wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn trust_attr_round_trip(s : String, wrapped : TrustedAttr)
+    : {Unit | trust_attr(s) == TrustedAttr(s) &&
+              untrust_attr(trust_attr(s)) == s &&
+              trust_attr(untrust_attr(wrapped)) == wrapped} do () end
+
+  doc "TrustedUrl wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn trust_url_round_trip(s : String, wrapped : TrustedUrl)
+    : {Unit | trust_url(s) == TrustedUrl(s) &&
+              untrust_url(trust_url(s)) == s &&
+              trust_url(untrust_url(wrapped)) == wrapped} do () end
+
+  doc "TrustedCss wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn trust_css_round_trip(s : String, wrapped : TrustedCss)
+    : {Unit | trust_css(s) == TrustedCss(s) &&
+              untrust_css(trust_css(s)) == s &&
+              trust_css(untrust_css(wrapped)) == wrapped} do () end
+
+  doc "TrustedJs wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn trust_js_round_trip(s : String, wrapped : TrustedJs)
+    : {Unit | trust_js(s) == TrustedJs(s) &&
+              untrust_js(trust_js(s)) == s &&
+              trust_js(untrust_js(wrapped)) == wrapped} do () end
+
+  doc "Safe wraps and unwraps strings verbatim in both directions without validation or escaping."
+  @[lemma]
+  fn raw_round_trip(s : String, wrapped : Safe)
+    : {Unit | raw(s) == Safe(s) &&
+              safe_to_string(raw(s)) == s &&
+              raw(safe_to_string(wrapped)) == wrapped} do () end
+
 end

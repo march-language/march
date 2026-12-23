@@ -142,8 +142,28 @@ let file_under_stdlib_root (f : string) : bool =
        Hashtbl.replace under_root_memo key b;
        b)
 
+(* [List.mem f !stdlib_source_files] as a set lookup.  The list holds every
+   stdlib file (about 150) and the refinement checker asks per resolved name;
+   on a large program the linear scan was a tenth of the refinement stage.
+   The set is rebuilt whenever the ref holds another list. *)
+let stdlib_source_set : (string list * (string, unit) Hashtbl.t) ref = ref ([], Hashtbl.create 1)
+
+let in_stdlib_source_files (f : string) : bool =
+  let files = !stdlib_source_files in
+  let cached, set = !stdlib_source_set in
+  let set =
+    if cached == files then set
+    else begin
+      let set = Hashtbl.create (2 * List.length files + 1) in
+      List.iter (fun x -> Hashtbl.replace set x ()) files;
+      stdlib_source_set := (files, set);
+      set
+    end
+  in
+  Hashtbl.mem set f
+
 let file_is_stdlib (f : string) : bool =
-  List.mem f !stdlib_source_files || file_under_stdlib_root f
+  in_stdlib_source_files f || file_under_stdlib_root f
 
 (* A stdlib file named by its path under the stdlib root, `stdlib/<rel>`, so
    what a test-failure header prints (and a compiled `assert` embeds) does

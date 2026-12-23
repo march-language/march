@@ -1,0 +1,88 @@
+mod ApprovalPolicy do
+  cap verified
+
+  fn can_approve(status: Int, requester: Int, amount: Int, limit: Int, who: Int, is_approver: Bool) : Bool do
+    status == 1 && is_approver && who != requester && amount > 0 && amount <= limit
+  end
+
+  -- Status 1 is submitted. Decision 1 is approved and 0 is denied.
+  fn approval_status_decision(status: Int, requester: Int, amount: Int, limit: Int, who: Int, approver_role: Int)
+    : {Int | (_ == 0 || _ == 1) &&
+        (_ == 0 || (status == 1 && approver_role == 1 && who != requester && amount > 0 && amount <= limit)) &&
+        (!(status == 1 && approver_role == 1 && who != requester && amount > 0 && amount <= limit) || _ == 1)} do
+    if can_approve(status, requester, amount, limit, who, approver_role == 1) do
+      1
+    else
+      0
+    end
+  end
+
+  @[opaque]
+  fn approval_decision(status: Int, requester: Int, amount: Int, limit: Int,
+                       who: Int, is_approver: Bool)
+    : {Int | (_ == 0 || _ == 1) &&
+        (_ == 0 || (status == 1 && is_approver && who != requester && amount > 0 && amount <= limit)) &&
+        (!(status == 1 && is_approver && who != requester && amount > 0 && amount <= limit) || _ == 1)} do
+    if is_approver do
+      approval_status_decision(status, requester, amount, limit, who, 1)
+    else
+      0
+    end
+  end
+
+  type ApprovalRows = { wrong_status: Bool, missing_role: Bool, self_approval: Bool,
+                        nonpositive_amount: Bool, over_limit: Bool, approved: Bool }
+
+  -- Each denial row names the first failed check. The approved row requires all checks to pass.
+  fn approval_rows(status: Int, requester: Int, amount: Int, limit: Int, who: Int,
+                   is_approver: Bool) : ApprovalRows do
+    let submitted = status == 1
+    let authorized = submitted && is_approver
+    let independent = authorized && who != requester
+    let positive = independent && amount > 0
+    { wrong_status: !submitted,
+      missing_role: submitted && !is_approver,
+      self_approval: authorized && who == requester,
+      nonpositive_amount: independent && amount <= 0,
+      over_limit: positive && amount > limit,
+      approved: positive && amount <= limit }
+  end
+
+  fn matching_rows(rows: ApprovalRows) : Int do
+    (if rows.wrong_status do 1 else 0 end) +
+    (if rows.missing_role do 1 else 0 end) +
+    (if rows.self_approval do 1 else 0 end) +
+    (if rows.nonpositive_amount do 1 else 0 end) +
+    (if rows.over_limit do 1 else 0 end) +
+    (if rows.approved do 1 else 0 end)
+  end
+
+  fn table_approves(rows: ApprovalRows) : Bool do rows.approved end
+
+  fn table_decision(status: Int, requester: Int, amount: Int, limit: Int, who: Int, is_approver: Bool) : Int do
+    let rows = approval_rows(status, requester, amount, limit, who, is_approver)
+    if rows.approved do 1 else 0 end
+  end
+
+  @[lemma]
+  fn approval_table_coverage(status: Int, requester: Int, amount: Int, limit: Int,
+                             who: Int, is_approver: Bool)
+    : {Unit | matching_rows(approval_rows(status, requester, amount, limit, who, is_approver)) >= 1} do
+    ()
+  end
+
+  @[lemma]
+  fn approval_table_exclusivity(status: Int, requester: Int, amount: Int, limit: Int,
+                                who: Int, is_approver: Bool)
+    : {Unit | matching_rows(approval_rows(status, requester, amount, limit, who, is_approver)) <= 1} do
+    ()
+  end
+
+  @[lemma]
+  fn approval_table_agrees(status: Int, requester: Int, amount: Int, limit: Int,
+                           who: Int, is_approver: Bool)
+    : {Unit | table_approves(approval_rows(status, requester, amount, limit, who, is_approver))
+              == can_approve(status, requester, amount, limit, who, is_approver)} do
+    ()
+  end
+end

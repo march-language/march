@@ -885,4 +885,15 @@ mod Msgpack do
     read_len(Bytes.to_string(b), pos, 144, 159, -1, 220, 221)
   end
 
+
+  @[lemma]
+  @[symbolic]
+  fn reject_trailing_bytes(bs : List(Int), reply : Result((Value, List(Int)), String))
+    : {Unit | on_result(decode(bs),
+                decode_one(bs), reply,
+                match reply do
+                  Err(e) -> Err(e)
+                  Ok((v, Nil)) -> Ok(v)
+                  Ok((_, Cons(_, _))) -> Err("trailing bytes after value")
+                end)} do () end
 end

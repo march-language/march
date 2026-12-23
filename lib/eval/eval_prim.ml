@@ -161,3 +161,7 @@ let diag_dispatch ~(kind : int) ~(msg : string) ~(frames : value)
         List.iter (fun (_, cb) ->
             try ignore (!apply_hook cb [report]) with _ -> ()) snapshot)
   end
+
+(* Tighter than witness execution. Reduction proofs must fail closed on
+   foreign calls and effect syntax as well as on unknown primitives. *)
+let reduction_guard : (string -> value list -> unit) option ref = ref None

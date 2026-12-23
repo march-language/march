@@ -12,4 +12,10 @@
     debug-info metadata ids and [attach_call_dbg]'s text pass, the
     representation audit, and the symbols this function itself resolves
     through [Llvm_builtins.mangle_extern]. *)
-val emit_shared : Llvm_prepass.t -> Llvm_unit.unit_ir list -> string
+val emit_shared :
+  ?foreign:Llvm_unit.unit_ir list -> Llvm_prepass.t -> Llvm_unit.unit_ir list -> string
+(** [foreign]: the program's units emitted into other LLVM modules
+    ([Llvm_units]).  Their text is not placed in the result; the program-wide
+    tables (capability markers, the atom table) still cover them, and the
+    given units' on-demand helpers move after the function table's end
+    marker.  Empty by default, and then the text is unchanged. *)

@@ -175,6 +175,12 @@ classify() {
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
       reason "$f" "h2spec, h2 floods, runtime suites" ;;
+    runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
+      # Nothing links ngtcp2 yet, so no runtime suite can notice it.  When the
+      # driver compiles it (QUIC slice 3), third_party/ngtcp2 needs those too.
+      add DUNE @test/runtest-quic-tls
+      note "quic: sanitizers not run (scripts/quic-tls-test.sh --sanitize; CI's quic-tls job runs them)"
+      reason "$f" "@test/runtest-quic-tls" ;;
     test/test_h2_codec.c|test/hpack_rfc7541_vectors.h|scripts/gen-hpack-tables.py)
       add DUNE @test/runtest-h2-codec; reason "$f" "@test/runtest-h2-codec" ;;
     test/test_h2_conn.c)

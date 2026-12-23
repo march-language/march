@@ -558,4 +558,10 @@ mod NodeCert do
     String.slice(sha256(Bytes.from_list(encode_revocation(r))), 0, 16)
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | NodeCert.cert_version() == "march-node-cert-v1" &&
+              NodeCert.revocation_version() == "march-revocation-v1"} do () end
+
 end

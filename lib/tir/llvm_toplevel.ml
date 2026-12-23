@@ -1574,7 +1574,9 @@ let check4_findings ctx (m : Tir.tir_module) : (string * string) list =
    body alive after it was inlined everywhere. *)
 
 (* The defined function names of [ir], in definition order, with whether the
-   definition is alwaysinline. *)
+   definition is left out of the table: alwaysinline, or `linkonce_odr` (an
+   on-demand helper of a multi-unit program, [Llvm_ctx.odr_wrap]: the
+   linker may keep another unit's copy, whose address is outside this unit). *)
 let fn_table_defines (ir : string) : (string * bool) list =
   let acc = ref [] in
   List.iter (fun line ->
@@ -1599,7 +1601,7 @@ let fn_table_defines (ir : string) : (string * bool) list =
                let ls = String.length line and lsub = String.length sub in
                let rec go i = i + lsub <= ls && (String.sub line i lsub = sub || go (i + 1)) in
                go 0 in
-             acc := (n, contains "alwaysinline") :: !acc
+             acc := (n, contains "alwaysinline" || contains " linkonce_odr ") :: !acc
            | None -> ()))
     (String.split_on_char '\n' ir);
   List.rev !acc
@@ -1618,8 +1620,10 @@ let fn_table_display (fn_name : string) : string =
   else base fn_name
 
 (* The table's globals and the end marker, for the functions [ir] defines;
-   [tir_name_of] maps an LLVM name back to its TIR function. *)
-let fn_table_block (ir : string) (tir_name_of : string -> string option) : string =
+   [tir_name_of] maps an LLVM name back to its TIR function.  [suffix] names
+   the table of a unit other than the program's first ([Llvm_units]): each
+   unit has its own, and the end markers are distinct hidden symbols. *)
+let fn_table_block ?(suffix = "") (ir : string) (tir_name_of : string -> string option) : string =
   let b = Buffer.create 4096 in
   let strings : (string, string) Hashtbl.t = Hashtbl.create 64 in
   let n_str = ref 0 in
@@ -1662,10 +1666,11 @@ let fn_table_block (ir : string) (tir_name_of : string -> string option) : strin
       (fn_table_defines ir)
   in
   Printf.bprintf b
-    "@march_fn_table = private constant [%d x { ptr, ptr, i64, ptr }] [\n  %s\n]\n\
-     @march_fn_table_len = private constant i64 %d\n\
-     define void @march_text_end() noinline nounwind {\nentry:\n  ret void\n}\n"
-    (List.length entries) (String.concat ",\n  " entries) (List.length entries);
+    "@march_fn_table%s = private constant [%d x { ptr, ptr, i64, ptr }] [\n  %s\n]\n\
+     @march_fn_table_len%s = private constant i64 %d\n\
+     define %svoid @march_text_end%s() noinline nounwind {\nentry:\n  ret void\n}\n"
+    suffix (List.length entries) (String.concat ",\n  " entries) suffix (List.length entries)
+    (if suffix = "" then "" else "hidden ") suffix;
   Buffer.contents b
 
 (** An Int is 63 bits, a C [int64_t] 64: an extern that returns [Int] can

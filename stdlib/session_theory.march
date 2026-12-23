@@ -1403,4 +1403,63 @@ mod Session.Theory do
         pairwise_bs(rest, rs, multiparty, p, q)
     end
   end
+
+  doc "Messages and picks identify the same sender and receiver regardless of payload or label."
+  @[lemma]
+  fn action_endpoints(f : Int, t : Int, lab : Int, p : Int)
+    : {Unit | act_from(ActMsg(f, t, p)) == f && act_to(ActMsg(f, t, p)) == t &&
+              act_from(ActPick(f, t, lab, p)) == f && act_to(ActPick(f, t, lab, p)) == t} do () end
+
+  doc "A send step advances exactly on the expected peer and payload and rejects the opposite direction."
+  @[lemma]
+  fn send_step_exact(peer : Int, payload : Int, k : SessionLocal, x : Int, y : Int)
+    : {Unit | send_step(LSend(peer, payload, k), x, y) == (if x == peer && y == payload do StepOk(k) else StepBad end) &&
+              send_step(LRecv(peer, payload, k), x, y) == StepBad} do () end
+
+  doc "A recv step advances exactly on the expected peer and payload and rejects the opposite direction."
+  @[lemma]
+  fn recv_step_exact(peer : Int, payload : Int, k : SessionLocal, x : Int, y : Int)
+    : {Unit | recv_step(LRecv(peer, payload, k), x, y) == (if x == peer && y == payload do StepOk(k) else StepBad end) &&
+              recv_step(LSend(peer, payload, k), x, y) == StepBad} do () end
+
+  doc "A matching first label checks the first message in its branch. A merged receive checks the message directly."
+  @[lemma]
+  fn choice_first_message(lab : Int, peer : Int, p : Int, k : SessionLocal, rest : SessionLBranches, x : Int, y : Int)
+    : {Unit | choose_step(LChoose(LBCons(lab, LSend(peer, p, k), rest)), lab, x, y) == send_step(LSend(peer, p, k), x, y) &&
+              offer_step(LOffer(LBCons(lab, LRecv(peer, p, k), rest)), lab, x, y) == recv_step(LRecv(peer, p, k), x, y) &&
+              offer_step(LRecv(peer, p, k), lab, x, y) == recv_step(LRecv(peer, p, k), x, y)} do () end
+
+  doc "An absent label rejects both a choice and an explicit offer."
+  @[lemma]
+  fn missing_choice_rejected(bs : SessionLBranches, lab : Int, x : Int, y : Int)
+    : {Unit | find(bs, lab) != StepBad ||
+              (choose_step(LChoose(bs), lab, x, y) == StepBad && offer_step(LOffer(bs), lab, x, y) == StepBad)} do () end
+
+  doc "With no pick or an unknown label, a nonempty choice defaults to its first label."
+  @[lemma]
+  fn choice_fallback(lab : Int, k : SessionGlobal, rest : SessionGBranches, requested : Int, more : SessionPicks)
+    : {Unit | first_label(GBCons(lab, k, rest)) == lab &&
+              pick(GBCons(lab, k, rest), PickEnd) == lab &&
+              (has_label(GBCons(lab, k, rest), requested) || pick(GBCons(lab, k, rest), PickThen(requested, more)) == lab)} do () end
+
+  doc "Receiving from the chooser at the head of every branch suffices to learn the choice."
+  @[lemma]
+  fn told_by_receive(lab : Int, c : Int, p : Int, k : SessionLocal, rest : SessionLBranches)
+    : {Unit | !heads_from(rest, c) || told(LBCons(lab, LRecv(c, p, k), rest), c)} do () end
+
+  doc "A multiparty bystander must be told the choice as well as informed in every branch. The chooser and two-party roles need only branch information."
+  @[lemma]
+  fn choice_informed(c : Int, bs : SessionGBranches, r : Int)
+    : {Unit | informed(GChoice(c, bs), r, false) == informed_bs(bs, r, false) &&
+              informed(GChoice(c, bs), c, true) == informed_bs(bs, c, true) &&
+              (r == c || informed(GChoice(c, bs), r, true) ==
+               (told(project_bs(bs, r, true), c) && informed_bs(bs, r, true)))} do () end
+
+  doc "Every protocol in the supported fragment composes for any sequence of picks."
+  @[lemma]
+  fn fragment_composes(g : SessionGlobal, rs : SessionRoles, multiparty : Bool, picks : SessionPicks)
+    : {Unit | !in_fragment(g, rs, multiparty) || composes(g, rs, multiparty, picks)} do
+    projections_compose(g, rs, multiparty, picks)
+  end
+
 end

@@ -581,4 +581,55 @@ mod Decimal do
     fn show(d) do to_string(d) end
   end
 
+  doc "An integer has its original coefficient and scale zero."
+  @[lemma]
+  fn from_int_fields(n : Int)
+    : {Unit | coefficient(from_int(n)) == n && scale(from_int(n)) == 0} do () end
+
+  doc "Setting a scale preserves the coefficient and clamps negative places to zero."
+  @[lemma]
+  fn scaled_fields(n : Int, places : Int)
+    : {Unit | coefficient(from_int_scaled(n, places)) == n &&
+              scale(from_int_scaled(n, places)) == (if places < 0 do 0 else places end)} do () end
+
+  doc "Only the coefficient determines whether a decimal is zero."
+  @[lemma]
+  fn zero_coefficient(d : Decimal)
+    : {Unit | is_zero(d) == (coefficient(d) == 0)} do () end
+
+  doc "Absolute value keeps the scale and takes the magnitude of the coefficient when representable."
+  @[lemma]
+  fn abs_fields(d : Decimal)
+    : {Unit | scale(Decimal.abs(d)) == scale(d) &&
+              coefficient(Decimal.abs(d)) == (if coefficient(d) < 0 do 0 - coefficient(d) else coefficient(d) end)} do () end
+
+  doc "Multiplication multiplies coefficients and adds scales when both results fit."
+  @[lemma]
+  fn mul_fields(a : Decimal, b : Decimal)
+    : {Unit | coefficient(mul(a, b)) == coefficient(a) * coefficient(b) &&
+              scale(mul(a, b)) == scale(a) + scale(b)} do () end
+
+
+  @[lemma]
+  @[symbolic]
+  fn eq_by_order(a : Decimal, b : Decimal, order : Int)
+    : {Unit | on_result(eq(a, b), cmp(a, b), order, order == 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn lt_by_order(a : Decimal, b : Decimal, order : Int)
+    : {Unit | on_result(lt(a, b), cmp(a, b), order, order < 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn gt_by_order(a : Decimal, b : Decimal, order : Int)
+    : {Unit | on_result(gt(a, b), cmp(a, b), order, order > 0)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn compare_aligned(a : Decimal, b : Decimal, aligned : (Int, Int, Int))
+    : {Unit | on_result(compare(a, b), align(a, b), aligned,
+                match aligned do (x, y, _) ->
+                  if x < y do -1 else if x > y do 1 else 0 end end
+                end)} do () end
 end

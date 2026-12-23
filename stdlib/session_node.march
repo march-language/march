@@ -3809,4 +3809,28 @@ mod SessionNode do
                                 ap_holder_check(node, proto, roles))
     end
   end
+
+  @[lemma]
+  @[symbolic]
+  fn initiated_policy(node : Cap(ClusterNode.Live), first : Vault(Int), second : Int)
+    : {Unit | on_results(initiated(node),
+                initiated_table(node), first,
+                Vault.get_or(first, "n", 0), second,
+                second)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn refuse_initiations_policy(node : Cap(ClusterNode.Live), first : Vault(Int), second : Unit)
+    : {Unit | on_results(refuse_initiations(node),
+                initiated_table(node), first,
+                Vault.set(first, "refuse", 1), second,
+                second)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn refusing_initiations_policy(node : Cap(ClusterNode.Live), first : Vault(Int), second : Option(Int))
+    : {Unit | on_results(refusing_initiations(node),
+                initiated_table(node), first,
+                Vault.get(first, "refuse"), second,
+                match second do None -> false | Some(_) -> true end)} do () end
 end

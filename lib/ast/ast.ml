@@ -18,6 +18,13 @@ type span = {
 let dummy_span =
   { file = "<none>"; start_line = 0; start_col = 0; end_line = 0; end_col = 0 }
 
+(* The synthesized flat_map reference, callback and callback parameter have
+   distinct inferred types. Keep the source location of this particular let*
+   while reserving negative end columns outside the parser's span space. *)
+let let_star_spans sp =
+  let key tag = { sp with end_col = -((3 * sp.end_col) + tag) } in
+  key 1, key 2, key 3
+
 type name = { txt : string; span : span }
 
 (** Linearity qualifiers for the linear/affine type system. *)
@@ -156,6 +163,8 @@ and proof =
   | PAssertBy of expr * expr list
       (** `assert P by do hints end` / `assert P by hint(…)`: [P] proved with the
           hints' facts in scope, then assumed; the hints' facts do not leak. *)
+  | PExistsBy of expr * expr
+      (** A bounded existential assertion with a particular witness. *)
   | PReveal of expr
       (** `reveal f`: an [@[opaque]] function's definition is usable by the
           obligations after it in the enclosing block. *)
@@ -704,6 +713,7 @@ let rec show_ty = function
 let proof_children (p : proof) : expr list =
   match p with
   | PAssertBy (e, hints) -> e :: hints
+  | PExistsBy (e, witness) -> [e; witness]
   | PReveal f -> [ f ]
   | PWithFuel (f, _, body) -> f :: body
   | PCalc (e0, steps) -> e0 :: List.concat_map (fun s -> s.cs_rhs :: s.cs_hint) steps
@@ -712,6 +722,7 @@ let proof_children (p : proof) : expr list =
 let map_proof (f : expr -> expr) (p : proof) : proof =
   match p with
   | PAssertBy (e, hints) -> PAssertBy (f e, List.map f hints)
+  | PExistsBy (e, witness) -> PExistsBy (f e, f witness)
   | PReveal e -> PReveal (f e)
   | PWithFuel (e, n, body) -> PWithFuel (f e, n, List.map f body)
   | PCalc (e0, steps) ->

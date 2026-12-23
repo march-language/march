@@ -15,7 +15,7 @@ closure $Clo_$jp7_method_words$0_Authority_method_words(Ptr(Unit), '_, '_, List(
 closure $Clo_$jp3_method_words$1_Authority_method_words(Ptr(Unit))
 closure $Clo_go$0_List_range(Ptr(Unit), Int)
 closure $Clo_$lam0_list$0_Actor_list(Ptr(Unit))
--- fns (46) --
+-- fns (49) --
 ## $jp1_parse$apply$0_Authority_parse
 fn $jp1_parse$apply$0_Authority_parse($clo : Ptr(Unit)) : '_ =
   let toks : '_ = $clo.$fv1 in
@@ -353,6 +353,57 @@ let $rc_176 : Ptr(Unit) = $spawned in
 dec_rc $init_state;
 $rc_176
 
+## List.insert_int
+fn List.insert_int(x : Int, xs : List(Int)) : List(Int) =
+  case xs of
+  Nil() -> dec_rc xs;
+let $t1 : '_ = alloc Nil() in
+alloc Cons(x, $t1)
+  Cons($f4, $f5) -> inc_rc $f4;
+inc_rc $f5;
+let t : '_ = $f5 in
+let h : '_ = $f4 in
+let $t2 : '_ = <=(x, h) in
+case $t2 of
+  True() -> dec_rc $t2;
+dec_rc t;
+dec_rc h;
+alloc Cons(x, xs)
+  _ -> dec_rc $t2;
+dec_rc xs;
+let $trmc5 : Cons = alloc_hole Cons(h, _) in
+List.insert_int$dps(x, t, $trmc5);
+$trmc5
+  _ -> dec_rc xs;
+panic("non-exhaustive pattern match")
+
+## List.insert_int$dps
+fn List.insert_int$dps(x : Int, xs : List(Int), $dst : List(Int)) : Unit =
+  case xs of
+  Nil() -> dec_rc xs;
+let $t1 : '_ = alloc Nil() in
+let $trmc2 : List(Int) = alloc Cons(x, $t1) in
+$dst.1 <- $trmc2
+  Cons($f4, $f5) -> inc_rc $f4;
+inc_rc $f5;
+let t : '_ = $f5 in
+let h : '_ = $f4 in
+let $t2 : '_ = <=(x, h) in
+case $t2 of
+  True() -> dec_rc $t2;
+dec_rc t;
+dec_rc h;
+let $trmc4 : List(Int) = alloc Cons(x, xs) in
+$dst.1 <- $trmc4
+  _ -> dec_rc $t2;
+dec_rc xs;
+let $trmc3 : Cons = alloc_hole Cons(h, _) in
+$dst.1 <- $trmc3;
+List.insert_int$dps(x, t, $trmc3)
+  _ -> dec_rc xs;
+let $trmc1 : List(Int) = panic("non-exhaustive pattern match") in
+$dst.1 <- $trmc1
+
 ## List.map$List_V_0$Fn_V_0_V_0
 fn List.map$List_V_0$Fn_V_0_V_0(xs : List('_), f : ('_) -> '_) : List('_) =
   case xs of
@@ -407,7 +458,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1253, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -433,7 +484,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1230, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -552,6 +603,17 @@ let next : '_ = +(i, step) in
 let $trmc1 : Cons = alloc_hole Cons(i, _) in
 $dst.1 <- $trmc1;
 List.range_step_go$dps(next, stop, step, $trmc1)
+
+## List.sort
+fn List.sort(xs : List(Int)) : List(Int) =
+  case xs of
+  Nil() -> alloc Nil()
+  Cons($f2, $f3) -> let t : '_ = $f3 in
+let h : '_ = $f2 in
+let $t1 : '_ = List.sort(t) in
+inc_rc h;
+List.insert_int(h, $t1)
+  _ -> panic("non-exhaustive pattern match")
 
 ## List.spawn_allowed
 fn List.spawn_allowed() : Bool =

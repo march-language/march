@@ -164,4 +164,9 @@ mod ClusterAuth do
     ed25519_verify(pubkey, cert_proof_message(challenge, th), proof)
   end
 
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | ClusterAuth.mac_suffix() == "~mac1"} do () end
+
 end

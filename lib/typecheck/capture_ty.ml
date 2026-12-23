@@ -42,7 +42,8 @@ let new_hole () = Hole { h_ty = None; h_in = []; h_out = []; h_hm = None }
 (* Builtin types with no constructors that hold no function value. *)
 let pure_builtins =
   [ "Int"; "Float"; "String"; "Bool"; "Char"; "Byte"; "Bytes"; "Atom"; "Unit"; "Never"; "Scope";
-    "Cap"; "Nat"; "BigInt"; "Decimal"; "Ordering"; "Regex"; "Duration"; "Instant"; "$LogicSet" ]
+    "Cap"; "Nat"; "BigInt"; "Decimal"; "Ordering"; "Regex"; "Duration"; "Instant";
+    "$LogicSet"; "$LogicMultiset" ]
 
 (* Builtin types with no declaration that hold a function value themselves
    (their type arguments carry their own sets either way). *)

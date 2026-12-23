@@ -1,0 +1,220 @@
+# One request, parameters in declaration order, unchanged reply or failure.
+
+Actor.abandon(reply_to,reason) => via actor_abandon
+Actor.call(pid,msg,timeout_ms) => via actor_call
+Actor.call_untyped(pid,msg,timeout_ms) => via actor_call_untyped
+Actor.cancel_timer(ref) => via actor_cancel_timer
+Actor.cast(pid,msg) => via actor_cast
+Actor.is_draining(pid) => via actor_is_draining
+Actor.reply(reply_to,result) => via actor_reply
+Actor.reply_untyped(reply_to,result) => via actor_reply_untyped
+Actor.send_after(pid,msg,delay_ms) => via actor_send_after
+Actor.set_queue_limit(pid,limit,policy) => via actor_set_mailbox_limit
+Actor.stop(pid,timeout_ms) => via actor_stop
+
+Base64.encode(data) => via base64_encode
+
+BigInt.compare(a,b) => via bigint_cmp_core
+
+Bytes.encode_utf8(s) => via from_string
+Bytes.from_list(xs) => via bytes_from_list
+Bytes.from_u8_arr(a) => via u8_arr_to_bytes
+Bytes.to_u8_arr(b) => via bytes_to_u8_arr
+
+ChannelServer.shard_handle_subscribe(ps_state,topic,pid) => via PubSub.subscribe_state
+ChannelServer.shard_handle_unsubscribe(ps_state,topic,pid) => via PubSub.unsubscribe_state
+
+ChannelSocket.parse_frame(frame_text) => via Channel.parse
+ChannelSocket.serialize_msg(msg) => via Channel.serialize
+
+Char.from_int(n) => via char_from_int
+Char.is_alphanumeric(c) => via char_is_alphanumeric
+Char.is_digit(c) => via char_is_digit
+Char.is_whitespace(c) => via char_is_whitespace
+Char.to_int(c) => via char_to_int
+
+ClusterAuth.hkdf_extract(salt,ikm) => via hmac_sha256_bytes
+
+ClusterNode.is_session_tag(type_tag) => via NodeSend.is_session_tag
+ClusterNode.node_id_of(name) => via NodeIdentity.name_id
+ClusterNode.session_tags() => via NodeSend.session_tags
+
+Config.new_store(name) => via Vault.open
+Config.store_fetch(store,k) => via table_fetch
+Config.store_put(store,k,value) => via table_put
+
+Control.relay_line(line) => via reload_request
+
+Crypto.base64_decode(s) => via stdlib_base64_decode
+Crypto.base64_encode(data) => via stdlib_base64_encode
+Crypto.sha256(data) => via stdlib_sha256
+Crypto.sha512(data) => via stdlib_sha512
+
+DataFrame.reorder_col(col,indices) => via filter_col_by_indices
+
+DateTime.add(dt,dur) => via add_ms
+
+Decimal.compare(a,b) => via cmp
+
+Diagnostics.current_context() => via diag_context_get
+
+DistLink.decode_req(bytes) => via NetKernel.decode_monitor_req
+DistLink.encode_req(watcher_node,watcher_pid,target_pid) => via NetKernel.encode_monitor_req
+
+Enum.chunk_by(xs,key) => via group_by
+Enum.introsort_by(xs,cmp) => via Sort.introsort_by
+Enum.sort_by(xs,cmp) => via Sort.sort
+Enum.sort_small_by(xs,cmp) => via Sort.sort_small_by
+Enum.timsort_by(xs,cmp) => via Sort.timsort_by
+
+Flow.into(stage,start,f) => via reduce
+
+Gpu.map(input,f) => via NativeArray.map_f32
+Gpu.reduce(input,initial,combine) => via NativeArray.fold_f32
+
+Hamt.size(node) => via hamt_size
+
+HashMap.to_list(m) => via entries
+
+Html.content_hash(iol) => via IOList.hash
+Html.escape_attr(s) => via escape
+Html.render_collection(items,partial_fn) => via list
+
+Http.get(url) => via parse_url
+
+HttpClient.close(conn) => via conn_close
+HttpClient.hc_scope_forbids_redirects(spec,host,port) => via Http.scope_forbids_redirects
+HttpClient.request_on(conn,req) => via conn_request
+
+HttpServer.wait_for(handle) => via http_server_wait
+
+IO.iodata_to_string(iodata) => via IOList.to_string
+
+IOList.hash(iol) => via iolist_hash_fnv1a
+IOList.html_template(xs) => via from_list
+
+Json.number_to_string(f) => via number_string
+
+Logger.clear_appenders() => via logger_clear_appenders
+Logger.clear_context() => via logger_clear_context
+Logger.clear_module_level(module) => via logger_clear_module_level
+Logger.current_fields() => via logger_get_fields
+Logger.field_count() => via logger_field_count
+Logger.list_appenders() => via logger_appender_names
+Logger.log_in(module,level,msg,fields) => via do_log_in
+Logger.log_with(level,msg,metadata) => via do_log
+Logger.remove_appender(name) => via logger_remove_appender
+Logger.with_context(key,value) => via logger_add_context
+Logger.with_field(key,value) => via logger_add_field
+
+Map.to_list(m) => via entries
+
+Math.acos(x) => via math_acos
+Math.asin(x) => via math_asin
+Math.atan(x) => via math_atan
+Math.atan2(y,x) => via math_atan2
+Math.cbrt(x) => via math_cbrt
+Math.cos(x) => via math_cos
+Math.cosh(x) => via math_cosh
+Math.exp(x) => via math_exp
+Math.exp2(x) => via math_exp2
+Math.infinity() => via float_infinity
+Math.log(x) => via math_log
+Math.log10(x) => via math_log10
+Math.log2(x) => via math_log2
+Math.nan() => via float_nan
+Math.neg_infinity() => via float_neg_infinity
+Math.pow(base,exp) => via math_pow
+Math.sin(x) => via math_sin
+Math.sinh(x) => via math_sinh
+Math.tan(x) => via math_tan
+Math.tanh(x) => via math_tanh
+
+MlDsa.verify(public_key,msg,signature) => via mldsa65_verify
+
+Msgpack.encode(v) => via encode_val
+
+NodeCert.keypair_from_seed(seed) => via ed25519_seed_keypair
+
+NodeIdentity.derive_id(pubkey) => via Crypto.sha256
+
+RingBuf.cap(rb) => via ring_buf_cap
+RingBuf.clear(rb) => via ring_buf_clear
+RingBuf.drop(rb) => via ring_buf_drop
+RingBuf.get(rb,i) => via ring_buf_get
+RingBuf.make(cap) => via ring_buf_make
+RingBuf.peek_newest(rb) => via ring_buf_peek_newest
+RingBuf.peek_oldest(rb) => via ring_buf_peek_oldest
+RingBuf.pop(rb) => via ring_buf_pop
+RingBuf.push(rb,x) => via ring_buf_push
+RingBuf.size(rb) => via ring_buf_size
+RingBuf.snapshot(rb) => via ring_buf_snapshot
+RingBuf.to_list(rb) => via ring_buf_to_list
+
+Scheduler.stat(i) => via sched_stat
+
+Seq.batched(seq,n) => via batch
+
+Session.epoch_holds_here() => via epoch_holds
+
+SessionNode.offer_work_role(node,proto,fingerprint,roles,compat,my_role,capacity,start) => via offer_with
+
+Sigil.h(content) => via IOList.from_string
+Sigil.toml(content) => via Toml.parse_exn
+Sigil.xml(content) => via Xml.parse_exn
+Sigil.yaml(content) => via Yaml.parse_exn
+
+Stats.count(xs) => via List.length
+
+String.codepoint_count(s) => via string_grapheme_count
+String.contains(s,substring) => via string_contains
+String.ends_with(s,suffix) => via string_ends_with
+String.from_float(f) => via float_to_string
+String.from_int(n) => via int_to_string
+String.grapheme_count(s) => via codepoint_count
+String.index_of(s,substring) => via string_index_of
+String.index_of_from(s,substring,start) => via string_index_of_from
+String.join(xs,sep) => via string_join
+String.last_index_of(s,sub) => via string_last_index_of
+String.pad_left(s,width,fill) => via string_pad_left
+String.pad_right(s,width,fill) => via string_pad_right
+String.repeat(s,n) => via string_repeat
+String.replace(s,old,new) => via string_replace
+String.replace_all(s,old,new) => via string_replace_all
+String.reverse(s) => via string_reverse
+String.slice(s,start,len) => via string_slice
+String.slice_bytes(s,start,len) => via string_slice
+String.split(s,sep) => via string_split
+String.split_first(s,sep) => via string_split_first
+String.starts_with(s,prefix) => via string_starts_with
+String.to_lowercase(s) => via string_to_lowercase
+String.to_uppercase(s) => via string_to_uppercase
+String.trim(s) => via string_trim
+String.trim_end(s) => via string_trim_end
+String.trim_start(s) => via string_trim_start
+
+System.arch() => via sys_arch
+System.cpu_count() => via sys_cpu_count
+System.cpu_load_milli() => via sys_cpu_load_milli
+System.mem_available_bytes() => via sys_mem_available_bytes
+System.mem_peak_bytes() => via peak_rss_bytes
+System.mem_total_bytes() => via sys_mem_total_bytes
+System.monotonic_time() => via sys_uptime_ms
+System.os() => via sys_os
+System.version() => via march_version
+
+Task.await(task) => via task_await
+Task.await_unwrap(task) => via task_await_unwrap
+Task.poll(task) => via task_poll
+
+Tls.post_quantum_available() => via tls_pq_available
+
+Topology.node_name(node) => via label
+
+UUID.is_valid(s) => via validate_format
+
+Vault.delete(table,key) => via drop
+Vault.keys(table) => via vault_keys
+Vault.live_tables() => via vault_live_tables
+Vault.put(table,key,value) => via set
+Vault.size(table) => via vault_size

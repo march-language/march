@@ -734,6 +734,7 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
       | A.EProof (p, _) ->
         (match p with
          | A.PAssertBy (e, hs) -> ex e; List.iter ex hs
+         | A.PExistsBy (e, witness) -> ex e; ex witness
          | A.PReveal e -> ex e
          | A.PWithFuel (e, _, b) -> ex e; List.iter ex b
          | A.PCalc (e, steps) ->

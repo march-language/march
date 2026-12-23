@@ -230,13 +230,13 @@ are legal. `elts(xs)` and `keys(m)` bound a variable by membership in the
 collection's elements or map keys. Current collection-domain support targets
 `Int` and `Bool` elements; unsupported element sorts must remain unverified.
 
-Binders are lexical: bounds use the outer scope, and the new name is in scope
-only in the body. Quantifiers may nest. Parenthesize a quantified predicate
-when combining it with another predicate using `&&` or `||`; the comma starts
-the quantifier's body. `forall` and `exists` are contextual in binder syntax;
-ordinary calls such as `forall(...)` remain identifier uses. Unbounded forms
-are unsupported. Quantifiers are allowed in refinements and proof assertions,
-not as executable expressions.
+Binders are lexical. Bounds use the outer scope, and the new name is in scope
+in the predicate body and its scoped proof block, if present. Quantifiers may
+nest. The comma starts the quantifier's body. Parenthesize a quantified predicate
+when combining it with another predicate using `&&` or `||`. `forall` and `exists`
+are contextual in binder syntax. Ordinary calls such as `forall(...)` remain
+identifier uses. Unbounded forms are unsupported. Quantifiers are allowed in
+refinements and proof assertions.
 
 `nth(xs, i)` is a logical list-indexing operation at the list's element sort.
 Every reached access must satisfy `0 <= i && i < len(xs)`. Boolean
@@ -255,18 +255,59 @@ A sorted-list predicate can compare adjacent positions:
 {List(Int) | forall i in 0..len(_) - 1, nth(_, i) <= nth(_, i + 1)}
 ```
 
-An existential goal requires checked candidates. The checker tries a
-deterministic bounded set of well-sorted terms from the obligation and proof
-facts (at most 32); a candidate must establish domain membership and the body.
-An unknown result or a missing candidate does not prove the predicate. Proof
-assertions can supply candidate facts; establish the candidate's bounds as
-well as its desired property. This search is incomplete, so an unproved goal
-may need a witness even when it is mathematically true.
+Use `assert (forall value in domain, claim) by do … end` to prove a bounded
+universal claim with hints.
+
+```march
+fn checked_counts(xs : List(Int))
+  : {Unit | forall v in elts(xs), List.occurrences(List.sort(xs), v) == List.occurrences(xs, v)} do
+  assert (forall v in elts(xs), List.occurrences(List.sort(xs), v) == List.occurrences(xs, v)) by do
+    List.sort_preserves_occurrences(xs, v)
+  end
+end
+```
+
+The checker first proves the domain is defined. It introduces one fresh,
+arbitrary value, assumes membership in that domain, and checks the claim
+at every exit of the proof body. In `forall i in i..i+1, P(i)`, the bounds refer
+to the outer `i` and the claim and hints refer to the arbitrary `i`. A successful
+proof exports the quantified fact to the enclosing scope. The arbitrary value
+and the facts learned about it are local to the proof block.
+
+The function above uses the quantified fact to establish a return contract
+about its input. In a lemma, the same postcondition becomes a fact callers can
+use after invoking the lemma.
+
+An ordinary function call can also supply a bounded universal postcondition
+about its inputs. After checking the call's preconditions, the checker can use
+that fact after a standalone call or a `let`, and in the precondition of an
+enclosing call. This rule applies to variable and literal arguments.
+
+Use `by witness = expression` to supply a particular value for a bounded
+existential assertion.
+
+```march
+assert (exists i in 0..3, i * i == 4) by witness = 2
+```
+
+The checker verifies membership and the claim at the supplied value. The
+witness expression uses the enclosing scope. The predicate must be defined
+throughout the domain. A successful proof exports the existential fact.
+
+Without an explicit witness, the checker tries at most 32 well-sorted terms
+from the obligation and proof facts. Each candidate must establish membership
+and the body. A previously proved existential fact can be reused directly.
 
 Quantified reasoning retains the usual warning-by-default policy and strict
 `cap verified` checks. Solver limits and unsupported formulas never supply
 proved facts. Bounded quantification does not make Z3 complete for quantified
 arithmetic or recursive list properties.
+
+A predicate can use `if` as a value or as the entire condition. For example,
+`{Unit | len(Option.to_list(opt)) == (if Option.is_some(opt) do 1 else 0 end)}`
+specifies the exact list length for either constructor. Both arms must be
+expressions the checker can translate. Only the selected arm must be defined,
+so `{Int | if d == 0 do _ == 0 else _ / d == 0 end}` safely handles zero.
 
 Multiplication by a literal keeps a query in linear arithmetic, where the
 solver is complete and fast. A product of two non-constant terms is accepted
@@ -310,7 +351,8 @@ rather than as a violation.
 
 That side condition needs a Boolean predicate to attach to, so it applies
 where the predicate (or path guard) is a comparison or a `&&`/`||`/`not` of
-comparisons, which is every ordinary refinement. A division in a bare
+comparisons, or an `if` with two such Boolean branches (including Boolean
+literals). A division in a bare
 `Int`-valued position, such as a call's argument `f(n / d)`, is translated only
 when its divisor is a non-zero literal or is syntactically positive
 (`len(xs) + 1`).
@@ -1541,6 +1583,11 @@ change and callers' proofs should not depend on it, or when unfolding it slows
 checking. `@[opaque]` on a function that would not be reflected anyway draws
 an `attribute_no_effect` warning.
 
+A return proof can use an opaque call's proved return refinement to project
+an `Int`, `Bool`, or record field, including a field of a nested record. The
+projection can be direct or read a let-bound call. This applies to single-clause
+module functions with explicitly typed, unrefined parameters.
+
 **A parameter refinement may call a reflected function.** The function is then
 reflected too, and its definition is used where the call in its refinement
 holds:
@@ -2762,13 +2809,10 @@ renders its model as a set literal: `Set.insert() can return {4}`,
   no general axiom; each query gets the finite-set facts about the set terms
   it contains (see "Cardinality" above). A property that needs a quantifier,
   such as "this list has no duplicates" (`card(elts(xs)) == len(xs)` after
-  `List.dedup`), is not provable, and a permutation contract still writes
-  both halves: `{List(Int) | elts(_) == elts(xs) && len(_) == len(xs)}`.
-  Once proved, a caller gets both halves (since 2026-10-26): every conjunct of
-  a proved return is lent on its own, so `f(xs)` meets a `len(_) == len(xs)`
-  demand and a `subset(elts(_), elts(xs))` demand alike. Before, a call site
-  asking about one measure dropped the whole conjunction and got neither half.
-  A return whose proof fails lends nothing, not even a true conjunct.
+  `List.dedup`), is outside those facts. To express a permutation, use
+  [multiset equality](#multiset-refinements), which tracks each element's
+  multiplicity. Callers can use each conjunct of a proved return contract
+  separately.
 - **List structure is followed only inside a proof by recursion.** A
   contract on a function that recurses over a list (see "Proved list
   contracts" above) is proved through its `Cons` cells. Everywhere else `elts`
@@ -2789,6 +2833,36 @@ renders its model as a set literal: `Set.insert() can return {4}`,
   ordinary code, including an `if` guard, they are just names: a module's own
   `fn keys(r)` or `fn member(xs, x)` is treated like any other function.
 - **A rebound name loses its set promise**, exactly as it loses a `len` one.
+
+---
+
+## Multiset refinements
+
+`multiset(xs)` converts a list to a proof-only multiset of its elements.
+`multiset_count(bag, x)` gives the multiplicity of `x`, including zero for
+an absent element. `multiset_add(bag, x)` adds one copy of `x`, and
+`multiset_sum(a, b)` adds the counts of the two multisets. Equality compares
+the count at every element. The elements use their logical identity in the
+checker, independent of a runtime comparator.
+
+`List.multiset_cons` and `List.multiset_append` relate list construction to
+multiset addition. For integer lists, `List.multiset_count_matches_occurrences`
+relates a multiset lookup to `List.occurrences`. A strict caller can use the
+whole-multiset sorting theorem directly.
+
+```march
+mod SortClient do
+  cap verified
+
+  fn check(xs : List(Int)) : Unit do
+    assert multiset(List.sort(xs)) == multiset(xs) by List.sort_preserves_multiset(xs)
+  end
+end
+```
+
+These operations belong in refinements and erased proof assertions. The
+input to `multiset` is a materialized list. For a sequence producer, pass
+the list produced by `Seq.to_list`.
 
 ---
 
@@ -2901,6 +2975,19 @@ proved lemmas such as `abs_nonneg` (`is_nan(x) || abs(x) >= 0.0`) and `sqrt_neg_
 
 ### Float operations in a function body
 
+A return contract can reason directly about `float_abs` and `math_sqrt`.
+The checker uses the IEEE absolute value and round-to-nearest-even square
+root when the call resolves to the builtin. A callback with the same name
+gets no such guarantee.
+
+```march
+fn magnitude(x : Float) : {Float | is_nan(x) || _ >= 0.0} do float_abs(x) end
+fn root(x : {Float | _ >= 0.0}) : {Float | _ >= 0.0} do math_sqrt(x) end
+```
+
+A negative input to `math_sqrt` produces NaN. To accept every input, the
+return contract can instead say `{Float | is_nan(_) || _ >= 0.0}`.
+
 A reflected function's Float operations mean exactly what the running program computes:
 `+.`, `-.`, `*.` and `/.` are IEEE-754 binary64 with round-to-nearest-even, unary minus is
 negation, and `<`, `<=`, `>`, `>=` are IEEE comparisons, false whenever either side is NaN.
@@ -2978,7 +3065,22 @@ rather than silently meaning something else:
 checked. Annotate the function `@[measure]`, or use a supported predicate.
 ```
 
-There are two sources of tag facts.
+A lemma can test the result of a reflected call directly.
+
+```march
+@[lemma]
+fn division_present(a : Int, b : Int)
+  : {Unit | is_Some(Math.checked_div(a, b)) == (b != 0)} do
+  ()
+end
+```
+
+If a reflected function returns a type parameter, the arguments must determine
+the result datatype. For example, `is_Ok(Option.unwrap_or(None, Ok(x)))`
+can use the fallback's `Result` type. A tester alone cannot establish that an
+unconstrained value has that type.
+
+Two other sources of tag facts are constructor literals and match arms.
 
 **A constructor literal at the call site**, as above: the argument's tag is
 known exactly, so the tester determines the answer.
@@ -2991,6 +3093,18 @@ fn f(x : Option(Int)) : Int do
   match x do
     None    -> unwrap(x)   -- error: inside this arm, `x` is definitely `None`
     Some(v) -> unwrap(x)   -- fine: inside this arm, `x` is definitely `Some`
+  end
+end
+```
+
+A scalar return contract can test the tag of a generic variant parameter.
+The checker uses the tag established by each match arm to verify the returned value.
+
+```march
+fn has_value(opt : Option(a)) : {Bool | _ == is_Some(opt)} do
+  match opt do
+    Some(_) -> true
+    None -> false
   end
 end
 ```
@@ -5593,12 +5707,11 @@ The rules, in the order the report checks them:
 - **R8**: every parameter and the result have a solver sort; a function
   returning `Unit` is not reflected.
 - **R9**: not marked `@[trusted]`, `@[assume]` or `@[opaque]`.
-- **R11**: its name is not predicate vocabulary (`len`, `elts`, `keys`, the
-  set operators, `is_<Ctor>`): inside a predicate such a name always means the
-  built-in. When your own `len`, `elts`, `keys` or `is_<Ctor>` is in scope where
-  a predicate uses that name, the checker warns that the predicate means the
-  built-in (`predicate_vocabulary_shadowed`); rename the function to use it in
-  a predicate.
+- **R11**: bare `len`, `elts`, `keys`, set operators, and `is_<Ctor>` denote
+  the built-in predicate vocabulary. The checker warns about a shadowing
+  declaration (`predicate_vocabulary_shadowed`). A fully qualified call such
+  as `Deque.singleton(x)` resolves to its visible declaration and follows
+  the usual reflection rules, including inside the module's own source file.
 
 A recursive group is reflected as a whole or not at all. A reflected function
 whose parameters are refined shows the guard each use will carry, for example
@@ -5615,6 +5728,31 @@ line per obligation of any verdict, not just the skipped ones:
 proved	user	prog.march:12:12	precondition	need	_ < 10
 skip	user	prog.march:13:12	unconstrained-subject	precondition	need	_ < 10
 ```
+
+Use `march --proof-diagnostics prog.march` to see failed user proof obligations
+with their expected conditions, source spans, and the refinements and path
+conditions in scope. Each report includes an interpreter replay when March
+confirmed one. Paste its `Recheck` command to focus the proof report on that
+selector. The command checks the same entry and imports and keeps the full
+check's exit status. A selector uses the obligation's kind, name, source
+location, and path order at that site.
+
+`--proof-diagnostics-json` emits one NDJSON row per user obligation, or one row
+when paired with `--recheck-proof`. It includes the solver's reason for a query
+that returned unknown, budgets, resource counts when measured, and cache status.
+Source facts describe the proof context. Reflected definitions and transitive
+trusted dependencies have separate fields.
+
+For proved obligations, `trusted_dependencies` lists the named `@[assume]`
+return contracts and stdlib manifest entries left available in a successful
+recheck. March withholds candidates at contract admission, so the test also
+follows dependencies through intermediate proofs. `[]` means the obligation
+proved with all of these facts withheld. The check shares replay results across
+obligations, with a limit of 24 rechecks per report. `null` means the report did
+not establish a set, for example when the obligation was unproved or the
+recheck limit was exhausted. The result describes a sufficient proof under the
+checker and solver budget in that run. The checker still uses its built-in logic
+and the source facts about the current function's inputs.
 
 ---
 

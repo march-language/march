@@ -124,14 +124,14 @@ mod Map do
 
   -- ── Dense-list helpers ─────────────────────────────────────────────────────
 
-  pfn list_insert_at(lst, idx, elem) do
-    fn rev_onto(rev_xs, ys) do
+  pfn list_insert_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst) + 1} do
+    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(xs, i, acc) do
+    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc) + 1} do
       if i == 0 do rev_onto(acc, Cons(elem, xs))
       else match xs do
         Nil        -> rev_onto(acc, Cons(elem, Nil))
@@ -141,14 +141,14 @@ mod Map do
     go(lst, idx, Nil)
   end
 
-  pfn list_replace_at(lst, idx, elem) do
-    fn rev_onto(rev_xs, ys) do
+  pfn list_replace_at(lst : List(a), idx : Int, elem : a) : {List(a) | len(_) == len(lst)} do
+    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(xs, i, acc) do
+    fn go(xs : List(a), i : Int, acc : List(a)) : {List(a) | len(_) == len(xs) + len(acc)} do
       match xs do
       Nil -> rev_onto(acc, Nil)
       Cons(h, t) -> do
@@ -160,14 +160,16 @@ mod Map do
     go(lst, idx, Nil)
   end
 
-  pfn list_delete_at(lst, idx) do
-    fn rev_onto(rev_xs, ys) do
+  pfn list_delete_at(lst : List(a), idx : Int)
+    : {List(a) | !(0 <= idx && idx < len(lst)) || len(_) == len(lst) - 1} do
+    fn rev_onto(rev_xs : List(a), ys : List(a)) : {List(a) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(xs, i, acc) do
+    fn go(xs : List(a), i : Int, acc : List(a))
+      : {List(a) | !(0 <= i && i < len(xs)) || len(_) == len(xs) + len(acc) - 1} do
       match xs do
       Nil -> rev_onto(acc, Nil)
       Cons(h, t) -> do
@@ -220,14 +222,18 @@ mod Map do
     go(pairs, Nil)
   end
 
-  pfn coll_remove(pairs, key, eq) do
-    fn rev_onto(rev_xs, ys) do
+  -- Remove at most one entry, regardless of the comparator's result.
+  pfn coll_remove(pairs : List((k, v)), key : k, eq : k -> k -> Bool needs c)
+    : {List((k, v)) | len(_) == len(pairs) || len(_) + 1 == len(pairs)} needs c do
+    fn rev_onto(rev_xs : List((k, v)), ys : List((k, v)))
+      : {List((k, v)) | len(_) == len(rev_xs) + len(ys)} do
       match rev_xs do
       Nil -> ys
       Cons(h, t) -> rev_onto(t, Cons(h, ys))
       end
     end
-    fn go(ps, acc) do
+    fn go(ps : List((k, v)), acc : List((k, v)))
+      : {List((k, v)) | len(_) == len(ps) + len(acc) || len(_) + 1 == len(ps) + len(acc)} do
       match ps do
       Nil -> rev_onto(acc, Nil)
       Cons(pair, rest) -> do
@@ -242,18 +248,25 @@ mod Map do
 
   -- ── HAMT core ─────────────────────────────────────────────────────────────
 
+  -- Check the hash before calling a possibly effectful comparator.
+  pfn lookup_hash(stored : Int, h : Int) : Bool do stored == h end
+
+  pfn lookup_bucket(stored : Int, h : Int, pairs : List((k, v))) : List((k, v)) do
+    if lookup_hash(stored, h) do pairs else Nil end
+  end
+
+  pfn leaf_result(equal : Bool, value : v) : Option(v) do
+    if equal do Some(value) else None end
+  end
+
   pfn node_get(node, key, h, eq, level) do
     match node do
     HEmpty -> None
     HLeaf(lh, lk, lv) -> do
-      if lh == h do
-        if eq(lk, key) do Some(lv) else None end
-      else None end
+      let equal = if lookup_hash(lh, h) do eq(lk, key) else false end
+      leaf_result(equal, lv)
     end
-    HCollision(ch, pairs) -> do
-      if ch == h do coll_find(pairs, key, eq)
-      else None end
-    end
+    HCollision(ch, pairs) -> coll_find(lookup_bucket(ch, h, pairs), key, eq)
     HBranch(bitmap, children) -> do
       let slot = hash_slot(h, level)
       if bitmap_has(bitmap, slot) do
@@ -997,4 +1010,78 @@ mod Map do
     go(entries(b), a)
   end
 
+  doc "A leaf returns its value exactly when both hash and key match."
+  @[lemma]
+  fn lookup_leaf(stored : Int, h : Int, equal : Bool, value : v)
+    : {Unit | leaf_result((if lookup_hash(stored, h) do equal else false end), value) ==
+              (if stored == h && equal do Some(value) else None end)} do () end
+
+  doc "A matching collision retains every pair in order. A hash miss skips the bucket."
+  @[lemma]
+  fn lookup_collision(stored : Int, h : Int, pairs : List((k, v)))
+    : {Unit | lookup_bucket(stored, h, pairs) == (if stored == h do pairs else Nil end)} do () end
+
+
+  -- The collector must prepend the specified projection on each visit.
+  -- Reverse exactly once to restore the original traversal order.
+
+  @[lemma]
+  @[symbolic]
+  fn keys_in_fold_order(m : Map(k, v), collected : List(k))
+    : {Unit | on_result(keys(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons(key, acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn values_in_fold_order(m : Map(k, v), collected : List(v))
+    : {Unit | on_result(values(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons(value, acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn entries_in_fold_order(m : Map(k, v), collected : List((k, v)))
+    : {Unit | on_result(entries(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
+                collected, List.reverse(collected))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn to_list_in_fold_order(m : Map(k, v), collected : List((k, v)))
+    : {Unit | on_result(to_list(m),
+                fold(m, Nil, fn (acc, key, value) -> Cons((key, value), acc)),
+                collected, List.reverse(collected))} do () end
+
+  -- The trie traversal starts at depth zero with the original key.
+  -- These laws specify the hash and equality arguments of that traversal.
+
+  @[lemma]
+  @[symbolic]
+  fn empty_root(m : Map(Int, v))
+    : {Unit | is_empty(m) == (match m do HamtMap(HEmpty) -> true | _ -> false end)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn get_root_arguments(m : Map(Int, v), key : Int, cmp : Int -> Int -> Bool, reply : Option(v))
+    : {Unit | on_result(get(m, key, cmp),
+                node_get(match m do HamtMap(node) -> node end, key,
+                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                reply, reply)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn insert_root_arguments(m : Map(Int, v), key : Int, value : v, cmp : Int -> Int -> Bool, reply : HEntry(Int, v))
+    : {Unit | on_result(insert(m, key, value, cmp),
+                node_insert(match m do HamtMap(node) -> node end, key, value,
+                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                reply, HamtMap(reply))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn remove_root_arguments(m : Map(Int, v), key : Int, cmp : Int -> Int -> Bool, reply : HEntry(Int, v))
+    : {Unit | on_result(remove(m, key, cmp),
+                node_remove(match m do HamtMap(node) -> node end, key,
+                  int_and(hash(key), 1073741823), fn (a, b) -> cmp_eq(cmp, a, b), 0),
+                reply, HamtMap(reply))} do () end
 end

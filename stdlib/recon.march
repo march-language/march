@@ -595,4 +595,77 @@ mod Recon do
       Err(code) -> Err(code)
     end
   end
+
+  -- A rejected query cannot produce fabricated measurements, retry or
+  -- enter a sampling delay. Preserve diagnostic codes for named lookups.
+
+  @[lemma]
+  @[symbolic]
+  fn info_on_error(c : Cap(Actor.Introspect), pid : Int, code : String)
+    : {Unit | on_result(info(c, pid),
+                ask("ACTOR " ++ int_to_string(pid)), Err(code),
+                None)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn actors_on_error(c : Cap(Actor.Introspect), code : String)
+    : {Unit | on_result(actors(c),
+                ask("ACTORS mbox 10000"), Err(code),
+                Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn proc_count_on_error(c : Cap(Actor.Introspect), attr : String, n : Int, code : String)
+    : {Unit | on_result(proc_count(c, attr, n),
+                ask("TOP " ++ attr ++ " " ++ int_to_string(n) ++ counter_window(attr)), Err(code),
+                Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn tree_on_error(c : Cap(Actor.Introspect), code : String)
+    : {Unit | on_result(tree(c),
+                ask("TREE"), Err(code),
+                Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn node_stats_on_error(c : Cap(Actor.Introspect), code : String)
+    : {Unit | on_result(node_stats(c),
+                ask("SNAPSHOT mem,sched,crashes"), Err(code),
+                { actors: 0, queued: 0, rss_bytes: None, live_objects: None, schedulers: 0, crashes_total: 0 })} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn crashes_on_error(c : Cap(Actor.Introspect), n : Int, code : String)
+    : {Unit | on_result(crashes(c, n),
+                ask("CRASHES " ++ int_to_string(n)), Err(code),
+                Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn epochs_on_error(c : Cap(Actor.Introspect), code : String)
+    : {Unit | on_result(epochs(c),
+                ask("EPOCHS"), Err(code),
+                { current: 0, pins: Nil })} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn scheduler_usage_on_error(c : Cap(Actor.Introspect), window_ms : Int, code : String)
+    : {Unit | on_result(scheduler_usage(c, window_ms),
+                ask("SCHED 0"), Err(code),
+                Nil)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn which_on_error(c : Cap(Actor.Introspect), name : String, code : String)
+    : {Unit | on_result(which(c, name),
+                ask("WHICH " ++ name), Err(code),
+                Err(code))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn source_on_error(c : Cap(Actor.Debug), name : String, code : String)
+    : {Unit | on_result(source(c, name),
+                ask("SOURCE local name:" ++ name), Err(code),
+                Err(code))} do () end
 end

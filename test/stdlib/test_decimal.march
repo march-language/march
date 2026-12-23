@@ -7,6 +7,17 @@ describe "Decimal" do
 
   describe "construction" do
 
+    test "clamping, multiplication and absolute value preserve decimal representation" do
+      let a = Decimal.from_int_scaled(-120, 2)
+      let b = Decimal.from_int_scaled(3, -1)
+      assert (Decimal.scale(b) == 0 && Decimal.coefficient(b) == 3)
+      let product = Decimal.mul(a, Decimal.from_int_scaled(5, 1))
+      assert (Decimal.coefficient(product) == -600 && Decimal.scale(product) == 3)
+      let mag = Decimal.abs(product)
+      assert (Decimal.coefficient(mag) == 600 && Decimal.scale(mag) == 3)
+      assert (Decimal.is_zero(Decimal.from_int_scaled(0, 4)))
+    end
+
     test "from_int basic" do
       let d = Decimal.from_int(42)
       assert (Decimal.to_string(d) == "42")

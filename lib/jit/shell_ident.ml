@@ -672,7 +672,7 @@ let not_read_only ?(closure_lets = []) ~(caps : string list) ~(syms : string lis
    The declaration's source is checked equal by [skew] first. *)
 
 (* Linkage words that may precede a function's return type. *)
-let linkage_words = [ "internal"; "private"; "dso_local"; "fastcc"; "ccc"; "tailcc";
+let linkage_words = [ "linkonce_odr"; "internal"; "private"; "dso_local"; "fastcc"; "ccc"; "tailcc";
                       "linkonce_odr"; "weak_odr"; "hidden"; "protected"; "noundef";
                       "noalias"; "nonnull"; "zeroext"; "signext"; "inreg" ]
 

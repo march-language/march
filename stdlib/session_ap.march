@@ -128,4 +128,10 @@ mod SessionAP do
       None -> int_to_string(i)
     end
   end
+  doc "Fixed protocol values used by peers and callers."
+  @[lemma]
+  fn protocol_constants()
+    : {Unit | SessionAP.offer_mode() == "offer" &&
+              SessionAP.initiate_mode() == "initiate"} do () end
+
 end
