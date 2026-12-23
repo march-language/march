@@ -121,6 +121,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
+  macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
+  the dependency's tree hash differed, the lock from one platform failed on the other, and
+  `forge deps` rewrote it each time. forge no longer extracts or hashes those entries; the hash
+  everywhere is the one macOS computed. A lock written on Linux by an older forge stops with a
+  message that says so: run `forge deps` once and commit the result. `forge publish` no longer
+  packs the entries.
+
 - **The first build on a cold cache is about three times faster.** `march --compile` compiles
   the runtime's C sources once and caches the objects under `~/.march/cache/runtime-objs`. It
   compiled them one after another; it now runs one clang per CPU. On a 4-core machine the first
