@@ -3039,8 +3039,9 @@ let emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
 
 (** [emit_module] for a program split into LLVM units ([Llvm_units]): one IR
     text per unit, the shared unit first.  A partition with one part is
-    [emit_module]'s text, alone. *)
-let emit_module_units ~(units : Llvm_units.spec) ?fast_math ?pmap_threshold ?target ?hot_reload
+    [emit_module]'s text, alone.  [fork_map], [jobs] and [finish]: see
+    [Llvm_units.emit]. *)
+let emit_module_units ~(units : Llvm_units.spec) ?fork_map ?jobs ?finish ?fast_math ?pmap_threshold ?target ?hot_reload
     ?impl_hashes ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib
     ?cap_decls ?cap_manifest ?k_table (m : Tir.tir_module) : string list =
   match Llvm_units.partition units m.Tir.tm_fns with
@@ -3054,7 +3055,7 @@ let emit_module_units ~(units : Llvm_units.spec) ?fast_math ?pmap_threshold ?tar
         ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
         ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
         ?cap_manifest ?k_table m in
-    Llvm_units.emit ~emit_expr p parts
+    Llvm_units.emit ~emit_expr ?fork_map ?jobs ?finish p parts
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {

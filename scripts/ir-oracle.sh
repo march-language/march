@@ -27,6 +27,15 @@
 # Manifests recorded before 2026-10-30 hashed IR compiled from an ABSOLUTE
 # path and are not comparable with this version's; re-record them.
 #
+# MARCH_ORACLE_FLAGS adds compiler flags to every emit.  With none the corpus
+# is emitted as a default DEV build (-O0), which numbers its names per
+# function and is allowed to change.  The release gate is
+#   MARCH_ORACLE_FLAGS="--opt 2" scripts/ir-oracle.sh ...
+# (a release build's IR must stay byte-identical: plan
+# specs/plans/2026-12-21-compiler-speed-parallel-plan.md, Global constraints).
+# A baseline and its check must use the same flags; the manifest's first line
+# records them and a check with other flags is refused.
+#
 # For the usual "did my branch move any IR" question, scripts/oracle-base.sh
 # records the baseline from the merge-base once and caches it by commit.
 #
@@ -57,7 +66,8 @@ JOBS="${MARCH_ORACLE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}"
 export HOME="$DIR/home"
 mkdir -p "$HOME/.cache"
 export MARCH_STDLIB="${MARCH_STDLIB:-$ROOT/stdlib}"
-export EXE WORK
+ORACLE_FLAGS="${MARCH_ORACLE_FLAGS:-}"
+export EXE WORK ORACLE_FLAGS
 
 # A fixture that is stdlib plumbing says so in a header line within its first
 # five lines (`-- compile-flags: --stdlib-source`); without the flag it is
@@ -81,7 +91,7 @@ emit_one() {
   # as given (panic locations, string literals and their lengths), so an
   # absolute one would make every hash depend on where <dir> is, and a baseline
   # recorded in one directory could never be checked from another.
-  if (cd "$WORK" && "$EXE" --emit-llvm $(header_flags "$f") "$tag.march") >"$WORK/$tag.log" 2>&1 && [ -f "$WORK/$tag.ll" ]; then
+  if (cd "$WORK" && "$EXE" --emit-llvm $ORACLE_FLAGS $(header_flags "$f") "$tag.march") >"$WORK/$tag.log" 2>&1 && [ -f "$WORK/$tag.ll" ]; then
     printf '%s  %s\n' "$(shasum -a 256 <"$WORK/$tag.ll" | cut -d' ' -f1)" "$tag" > "$WORK/parts/$tag"
   else
     # A fixture that does not compile is EXPECTED for some corpus entries
@@ -111,7 +121,7 @@ emitted=$(grep -vc '^SKIP' "$WORK/manifest.tmp")
 skipped=$(grep -c '^SKIP' "$WORK/manifest.tmp")
 echo "jobs=$JOBS elapsed=$(( $(date +%s) - start_s ))s"
 
-sort "$WORK/manifest.tmp" > "$WORK/manifest.sorted"
+{ printf 'FLAGS  %s\n' "$ORACLE_FLAGS"; sort "$WORK/manifest.tmp"; } > "$WORK/manifest.sorted"
 echo "emitted=$emitted skipped=$skipped"
 
 if [ "$emitted" -lt 100 ]; then
@@ -129,6 +139,13 @@ case "$MODE" in
     ;;
   check)
     [ -f "$MANIFEST" ] || { echo "FATAL: no baseline at $MANIFEST"; exit 2; }
+    if [ "$(head -1 "$MANIFEST")" != "$(head -1 "$WORK/manifest.sorted")" ]; then
+      echo "FATAL: the baseline was recorded with other flags:"
+      echo "  baseline: $(head -1 "$MANIFEST")"
+      echo "  check:    $(head -1 "$WORK/manifest.sorted")"
+      echo "(a baseline from before 2026-12-24 has no FLAGS line; record it again)"
+      exit 2
+    fi
     if diff -u "$MANIFEST" "$WORK/manifest.sorted" > "$DIR/ir.diff"; then
       echo "IR IDENTICAL across $emitted programs"
       exit 0

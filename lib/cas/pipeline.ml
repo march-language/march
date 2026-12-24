@@ -121,9 +121,18 @@ let tycons_of_type_def acc = function
     references types by name, so without this a layout change would leave the
     user's serialized bytes (and hash) unchanged while its GEP offsets moved.
     Types defined outside this module (stdlib, deps) have no base hash here and
-    are simply not folded, mirroring the cross-SCC callee rule. *)
-let hash_module (m : tir_module) : hashed_scc list =
+    are simply not folded, mirroring the cross-SCC callee rule.
+
+    Also returns each definition's BASE hash (its own [Hash.hash_fn_def],
+    before the fold), by function name. *)
+let hash_module_with_base (m : tir_module)
+  : hashed_scc list * (string, Hash.hashed_fn) Hashtbl.t =
   let sccs = Scc.compute_sccs m.tm_fns in
+  (* name → the definition's own (non-transitive) [Hash.hash_fn_def], kept so
+     a caller that needs it (reload slots, RPC admission: [Hash_tables]) does
+     not serialize and hash every definition a second time. *)
+  let base_hashes : (string, Hash.hashed_fn) Hashtbl.t =
+    Hashtbl.create (List.length m.tm_fns) in
   (* Build a name → fn_def lookup table *)
   let fn_table = Hashtbl.create (List.length m.tm_fns) in
   List.iter (fun fd -> Hashtbl.replace fn_table fd.fn_name fd) m.tm_fns;
@@ -163,6 +172,7 @@ let hash_module (m : tir_module) : hashed_scc list =
      it transitively references. *)
   let merkle_hash_fn (fd : fn_def) : Hash.hashed_fn =
     let base = Hash.hash_fn_def fd in
+    Hashtbl.replace base_hashes fd.fn_name base;
     let dep_hashes =
       Scc.deps_of known fd
       |> List.filter_map (fun n -> Hashtbl.find_opt resolved n)
@@ -176,7 +186,7 @@ let hash_module (m : tir_module) : hashed_scc list =
       in
       { base with Hash.impl_hash }
   in
-  List.map (fun scc ->
+  let hashed = List.map (fun scc ->
     match scc with
     | Scc.Single name ->
       let fd = Hashtbl.find fn_table name in
@@ -206,7 +216,12 @@ let hash_module (m : tir_module) : hashed_scc list =
       let group_hash = Blake3.hash_string
         (String.concat "" (List.map (fun hd -> hd.Cas.hd_impl_hash) hdefs)) in
       HGroup { hg_hash = group_hash; hg_hdefs = hdefs }
-  ) sccs
+  ) sccs in
+  (hashed, base_hashes)
+
+(** [hash_module_with_base] without the base-hash table. *)
+let hash_module (m : tir_module) : hashed_scc list =
+  fst (hash_module_with_base m)
 
 (* ── compile_scc ────────────────────────────────────────────────────────── *)
 

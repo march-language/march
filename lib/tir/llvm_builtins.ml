@@ -2677,6 +2677,9 @@ let reset_called_syms () = Hashtbl.reset called_syms
 let called_c_symbols () =
   Hashtbl.fold (fun k () acc -> k :: acc) called_syms []
 let called_c_symbol c = Hashtbl.mem called_syms c
+(* Symbols a unit emitted in another process resolved ([Llvm_units.emit]). *)
+let note_called_c_symbols (cs : string list) =
+  List.iter (fun c -> Hashtbl.replace called_syms c ()) cs
 
 (* C symbols a bare user function name must not be emitted as.
 
