@@ -1,0 +1,86 @@
+-- forge, in March.  The commands that have moved: `tree` and `why`.
+--
+-- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+--
+-- OCaml forge still owns the command line (see forge/march/README.md), so
+-- this takes only the plain forms:
+--
+--   forge-march tree [--cycles]
+--   forge-march why [--explain] PACKAGE
+--
+-- It exits 0 on success, 1 with `error: ...` on stderr when the command
+-- fails, and 2 when it does not understand the arguments.
+mod ForgeMain do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmUsage
+
+  pfn tree_args(args : List(String), cycles : Bool) : FmCommand do
+    match args do
+      Nil -> FmTree(cycles)
+      Cons("--cycles", rest) -> tree_args(rest, true)
+      Cons(_, _) -> FmUsage
+    end
+  end
+
+  pfn why_args(args : List(String), explain : Bool, name : Option(String)) : FmCommand do
+    match args do
+      Nil ->
+        match name do
+          Some(n) -> FmWhy(explain, n)
+          None -> FmUsage
+        end
+      Cons("--explain", rest) -> why_args(rest, true, name)
+      Cons(arg, rest) ->
+        if string_starts_with(arg, "-") || is_some(name) do FmUsage else why_args(rest, explain, Some(arg)) end
+    end
+  end
+
+  pfn is_some(o : Option(String)) : Bool do
+    match o do
+      Some(_) -> true
+      None -> false
+    end
+  end
+
+  doc "Read the arguments after the program name."
+  fn command(args : List(String)) : FmCommand do
+    match args do
+      Cons("tree", rest) -> tree_args(rest, false)
+      Cons("why", rest) -> why_args(rest, false, None)
+      _ -> FmUsage
+    end
+  end
+
+  pfn finish(r : Result((), String)) : Unit do
+    match r do
+      Ok(_) -> ()
+      Err(m) ->
+        IO.warn("error: " ++ m)
+        Authority.ignore(Process.exit(1))
+    end
+  end
+
+  fn main() do
+    let args = match Authority.must(Process.argv()) do
+      Cons(_, rest) -> rest
+      Nil -> Nil
+    end
+    let offline = match Authority.must(Process.env("FORGE_OFFLINE")) do
+      Some(v) -> ForgeProject.offline_value(v)
+      None -> false
+    end
+    let world = { home: Authority.must(Process.env("HOME")), offline: offline }
+    let cwd = Authority.must(Process.cwd())
+    match command(args) do
+      FmTree(cycles) -> finish(ForgeCmdTree.run_tree(world, cwd, cycles))
+      FmWhy(explain, name) -> finish(ForgeCmdTree.run_why(world, cwd, explain, name))
+      FmUsage ->
+        IO.warn("usage: forge-march tree [--cycles]")
+        IO.warn("       forge-march why [--explain] PACKAGE")
+        Authority.ignore(Process.exit(2))
+    end
+  end
+end

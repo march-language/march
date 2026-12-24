@@ -386,8 +386,9 @@ lsp/test/                   test_lsp (Alcotest registration only) + the test bod
 stdlib/                     149 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
-forge/march/                the parts of forge already written in March (deptree, depgraph); each is held equal to
-                             its OCaml module by forge/test/test_forge_march.ml. forge/march/README.md says how a module moves
+forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader,
+                             and `forge tree` / `forge why` as a program (forge.march). Each is held equal to its OCaml
+                             module by forge/test/test_forge_march.ml. forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml
 specs/                      design specs, progress tracking, feature plans

@@ -106,7 +106,8 @@
    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
-      (run %{exe:test_forge_march.exe})))))))
+      (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+       (run %{exe:test_forge_march.exe}))))))))
 
 ; test_notebook_render.ml: `forge notebook FILE` renders examples/intro_notebook.mnb
 ; with every cell evaluated. It runs the real forge, which runs the real march
