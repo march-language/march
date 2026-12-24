@@ -192,6 +192,32 @@ jobs:
           name: fuzz-h2-crash
           path: ${{ runner.temp }}/fuzz-h2
 
+  # The same for the QUIC engine and the ngtcp2 under it (test/fuzz_quic.c).
+  # ubuntu-26.04 for its OpenSSL 3.5.
+  fuzz-quic:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Clang with libFuzzer
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang
+
+      - name: Fuzz
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz-quic
+        run: scripts/fuzz-quic.sh 600
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-quic-crash
+          path: ${{ runner.temp }}/fuzz-quic
+
   # Smoke-test the stdlib doc generator against the current compiler. The
   # external march_doc tool (auto-cloned by the script) is compiled by THIS
   # repo's compiler, so a language-rule change here can break it silently:

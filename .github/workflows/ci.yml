@@ -2092,7 +2092,7 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
           changed=$(printf '%s\n' "$files" \
-            | grep -E '^(runtime/third_party/ngtcp2/|test/(test_quic_tls\.c|quic_sim\.)|scripts/quic-tls-test\.sh)' || true)
+            | grep -E '^(runtime/(third_party/ngtcp2/|march_quic_)|test/(test_quic_|fuzz_quic\.|quic_sim\.)|scripts/(quic-tls-test|fuzz-quic)\.sh)' || true)
           if [ -n "$changed" ]; then
             echo "QUIC files changed:"; echo "$changed"
             echo "quic=true" >> "$GITHUB_OUTPUT"
@@ -2163,6 +2163,15 @@ jobs:
 
       - name: With the runtime's allocator defines
         run: scripts/quic-tls-test.sh --runtime-flags -- --seeds 200
+
+      - name: The engine, under ASAN and UBSan
+        run: |
+          scripts/quic-tls-test.sh --engine --sanitize
+          scripts/quic-tls-test.sh --fuzz --sanitize
+          scripts/quic-tls-test.sh --threads --tsan
+
+      - name: The engine, many lossy seeds
+        run: scripts/quic-tls-test.sh --engine --runtime-flags -- --only echo_loss --seeds 2000
 
       - name: Cancel the rest of this run (pull request, first failure)
         if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')

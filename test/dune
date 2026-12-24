@@ -1608,9 +1608,33 @@
           (env_var QUIC_REQUIRE))
  (action  (run bash ../scripts/quic-tls-test.sh)))
 
+; March's QUIC engine on it (runtime/march_quic_engine.c): two endpoints on a
+; simulated network, its locking contract with threads, then the fuzz target
+; over seeded inputs.  The real fuzzing
+; is scripts/fuzz-quic.sh, nightly.
+(rule
+ (alias   runtest-quic-engine)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_engine.c
+          test_quic_threads.c
+          fuzz_quic.c
+          ../runtime/march_quic_engine.h
+          ../runtime/march_quic_engine.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (progn
+           (run bash ../scripts/quic-tls-test.sh --engine)
+           (run bash ../scripts/quic-tls-test.sh --threads)
+           (run bash ../scripts/quic-tls-test.sh --fuzz))))
+
 (alias
  (name runtest)
- (deps (alias runtest-quic-tls)))
+ (deps (alias runtest-quic-tls)
+       (alias runtest-quic-engine)))
 
 ; ── Event-loop connection state: buffers and free list ──────────────────
 ; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
