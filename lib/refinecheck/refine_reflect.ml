@@ -150,16 +150,21 @@ let span_within (a : A.span) (b : A.span) =
 (* Builtins with a z3 meaning (§2.3).  [/] and [%] are R4's (the ledger),
    comparisons are checked at their argument's type, and [==] / [!=] by the
    reachable [eq]s (§3.5). *)
+(* Int builtins that are arithmetic or bit operations (2026-12-24).  None can
+   give a wrong value: `int_shl` / `int_shr` stop the program on a shift
+   outside 0..62, as `+` does on overflow. *)
+let bit_ops = List.map fst Reflect_state.int_ops
+
 let float_builtins = [ "float_abs", Reflect_state.float_sym "fabs"; "math_sqrt", Reflect_state.float_sym "fsqrt" ]
 
 let table_ops =
   [ "+"; "-"; "*"; "negate"; "not"; "&&"; "||"; "+."; "-."; "*."; "/."; "<."; "<=."; ">."; ">=.";
     "string_byte_length"; "string_is_empty"; "++"; "string_concat"; "string_concat3"; "string_concat_n";
-    "float_is_nan"; "float_is_infinite" ] @ List.map fst float_builtins
+    "float_is_nan"; "float_is_infinite" ] @ List.map fst float_builtins @ bit_ops
 
 let comparison_ops = [ "<"; "<="; ">"; ">=" ]
 let eq_ops = [ "=="; "!=" ]
-let div_ops = [ "/"; "%"; "int_div_floor"; "int_mod_floor" ]
+let div_ops = [ "/"; "%"; "int_div"; "int_mod"; "int_div_floor"; "int_mod_floor" ]
 
 (* Set vocabulary, meaningful only inside a set-valued function. *)
 let set_ops = [ "union"; "inter"; "diff"; "singleton"; "member"; "subset"; "empty"; "card"; "elts" ]
@@ -1494,6 +1499,7 @@ module Smt = March_refine.Smt
 module RS = Reflect_state
 module RE = Refine_encode
 
+
 exception Decline
 
 (* The template of one reflected function: guarded cases over the parameter
@@ -1897,12 +1903,14 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
      in this query. Never lift an application out of its quantifier. *)
   let cats = ref [] in
   let keyed = ref [] in
+  let bits = ref [] in
   let strs =
     let acc = ref [] in
     let rec walk ground (t : Smt.term) =
       (match t with
        | Smt.App (f, [ a; b ]) when ground && f = RS.concat_sym -> cats := (t, a, b) :: !cats
        | Smt.App (f, [ a ]) when ground && f = RS.key_sym -> if not (List.mem a !keyed) then keyed := a :: !keyed
+       | Smt.App (f, _) when ground && List.mem_assoc f RS.bit_syms -> if not (List.mem t !bits) then bits := t :: !bits
        | Smt.App (f, []) when Hashtbl.mem RS.str_lits f && not (List.mem f !acc) -> acc := f :: !acc
        | _ -> ());
       let ground = match t with Smt.Quant _ -> false | _ -> ground in
@@ -1949,7 +1957,37 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
           strs
     end
   in
-  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts)
+  (* Int bit operations: what holds of each ground application, for 63-bit
+     two's-complement values.  `&` with a non-negative operand is between 0
+     and that operand; of two negatives it is negative and at most each;
+     the order of the operands does not matter and `a & a == a`.  A right
+     shift moves toward zero from either side and never past it.  A
+     popcount is in 0..63 and is 0 only for 0. *)
+  let bit_facts =
+    let open Smt in
+    let zero = IntLit 0 in
+    List.concat_map
+      (fun t ->
+        match t with
+        | App (f, [ a; b ]) when f = RS.and_sym ->
+          [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
+            Implies (Ge (b, zero), And (Ge (t, zero), Le (t, b)));
+            Implies (And (Lt (a, zero), Lt (b, zero)), And (Lt (t, zero), And (Le (t, a), Le (t, b))));
+            Eq (t, App (f, [ b; a ]));
+            Implies (Eq (a, b), Eq (t, a));
+            Implies (Eq (a, zero), Eq (t, zero));
+            Implies (Eq (a, IntLit (-1)), Eq (t, b)) ]
+        | App (f, [ a; n ]) when f = RS.shr_sym ->
+          [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
+            Implies (Lt (a, zero), And (Lt (t, zero), Ge (t, a)));
+            Implies (Eq (n, zero), Eq (t, a)) ]
+        | App (f, [ a; n ]) when f = RS.shl_sym -> [ Implies (Eq (n, zero), Eq (t, a)) ]
+        | App (f, [ a ]) when f = RS.pop_sym ->
+          [ Ge (t, zero); Le (t, IntLit 63); Implies (Eq (a, zero), Eq (t, zero)); Implies (Eq (t, zero), Eq (a, zero)) ]
+        | _ -> [])
+      (List.sort_uniq compare !bits)
+  in
+  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts @ bit_facts)
 
 (* ── Sorts of a signature (§3.2, §3.3) ──────────────────────────────────── *)
 
@@ -2417,12 +2455,18 @@ and builtin c env nm args =
     let adjust = And (Lt (y, IntLit 0), Ne (r, IntLit 0)) in
     if op = "int_div_floor" then Ite (adjust, Sub (q, IntLit 1), q)
     else Ite (adjust, Add (r, y), r)
-  | (("/" | "%") as op), [ a; d ] when RE.nonzero_int_literal d <> None ->
-    Refine_scope.truncating_division ~op ~nonneg_dividend:false (v a) (`Lit (Option.get (RE.nonzero_int_literal d)))
-  | (("/" | "%") as op), [ a; d ] ->
-    (* A non-literal divisor: [divisions_defined] proves it non-zero from the
-       function's own facts before the template is kept (R4). *)
-    Refine_scope.truncating_division ~op ~nonneg_dividend:false (v a) (`Term (v d))
+  | (("/" | "%" | "int_div" | "int_mod") as op), [ a; d ] ->
+    (* `int_div` and `int_mod` are the operators under another name: both
+       backends run the same truncating division for them. *)
+    let op = match op with "int_div" -> "/" | "int_mod" -> "%" | o -> o in
+    (match RE.nonzero_int_literal d with
+     | Some k -> Refine_scope.truncating_division ~op ~nonneg_dividend:false (v a) (`Lit k)
+     | None ->
+       (* A non-literal divisor: [divisions_defined] proves it non-zero from the
+          function's own facts before the template is kept (R4). *)
+       Refine_scope.truncating_division ~op ~nonneg_dividend:false (v a) (`Term (v d)))
+  | name, args when List.mem_assoc name RS.int_ops && RS.int_term name (List.map v args) <> None ->
+    Option.get (RS.int_term name (List.map v args))
   | "&&", [ a; b ] -> Smt.And (v a, v b)
   | "||", [ a; b ] -> Smt.Or (v a, v b)
   | "not", [ a ] -> Smt.Not (v a)
@@ -3031,10 +3075,17 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
          Only a resolved builtin may supply it, never a same-named binding. *)
       | RT.S_builtin when s.RT.s_call && not (Hashtbl.mem g.RT.ambiguous s.RT.s_span) ->
         Option.iter (Hashtbl.replace RS.call_sym s.RT.s_span)
-          (List.assoc_opt s.RT.s_name float_builtins)
+          (match List.assoc_opt s.RT.s_name float_builtins with
+           | Some f -> Some f
+           | None when List.mem_assoc s.RT.s_name RS.int_ops -> Some (RS.int_sym s.RT.s_name)
+           | None -> None)
       | _ -> ())
     g.RT.sites;
   List.iter (fun (sp, tgt) -> match tgt with RT.S_unit v -> note sp v | _ -> ()) g.RT.pred_sites;
+  (* An Int builtin called directly in a predicate (2026-12-24). *)
+  Hashtbl.iter
+    (fun sp nm -> if List.mem_assoc nm RS.int_pred_ops then Hashtbl.replace RS.call_sym sp (RS.int_sym nm))
+    RT.pred_builtins;
   (* A call of a local `fn` with captures passes them after its own
      arguments, as each reader of the site sees it ([RS.args_at]).  The
      analysis checked that every captured name means, at this call, the

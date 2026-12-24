@@ -14,7 +14,9 @@ Found while adding proofs for bug-prone stdlib loops
 
 ## Wanted
 
-1. **Bitwise builtins in the logic.** `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr`, and
+1. **Bitwise builtins in the logic.** *Done 2026-12-24*
+   (`specs/progress/2026-12-24-refine-int-builtins-in-logic.md`; what remains is in
+   `2026-12-24-refine-int-builtins-limits.md`). The original note: `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr`, and
    `int_mod` / `int_div` with a non-zero divisor. Even bounds-only axioms would do
    (`0 <= int_and(x, m) <= m` for `m >= 0`). That opens `Random`: `mask32` stays below 2^32,
    `next_int` is in `[0, 2^52)`, and `Random.range(rng, lo, hi)` returns a value in `[lo, hi]`
@@ -113,7 +115,8 @@ Found while adding proofs for bug-prone stdlib loops
     through `add_days` (skipped as `reflect-fuel`), and `format`/`parse`, which need string
     contents in the logic.
 
-17. **`int_mod`, `int_div` and `int_abs` as logic builtins: what is sound.** The reflector's
+17. **`int_mod`, `int_div` and `int_abs` as logic builtins: what is sound.** *Done
+    2026-12-24*, as written here. The reflector's
     table (`div_ops` in `lib/refinecheck/refine_reflect.ml`) has `/`, `%`, `int_div_floor` and
     `int_mod_floor` only. `int_mod(a, b)` is the same operation as `a % b` and can be added
     with the same non-zero-divisor rule (R4). `int_div(a, b)` is `a / b` except at

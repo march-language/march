@@ -804,6 +804,30 @@ let string_order_tests =
       ~module_file:"membership.march" ~lemma:"supersedes_total"
       ~target:"    else if b.addr != a.addr do b.addr > a.addr"
       ~replacement:"    else if b.addr != a.addr do b.name > a.name";
+    order_mutation "Random: a 21-bit mask in join52 lets next_int reach 2^53, breaking join52_range"
+      ~module_file:"random.march" ~lemma:"join52_range"
+      ~target:"    int_and(hi, 1048575) * (65536 * 65536) + lo"
+      ~replacement:"    int_and(hi, 2097151) * (65536 * 65536) + lo";
+    order_mutation "Random: a range that forgets the + 1 never returns hi, breaking span_pick_small"
+      ~module_file:"random.march" ~lemma:"span_pick_small"
+      ~target:"    lo + int_mod(raw, hi - lo + 1)"
+      ~replacement:"    lo + int_mod(raw, hi - lo + 2) - int_mod(raw, hi - lo + 2) / (hi - lo + 1)";
+    order_mutation "Random: a remainder taken past the span overshoots hi, breaking span_pick_range"
+      ~module_file:"random.march" ~lemma:"span_pick_range"
+      ~target:"    lo + int_mod(raw, hi - lo + 1)"
+      ~replacement:"    lo + int_mod(raw, hi - lo + 2)";
+    order_mutation "Random: an output word cut to 33 bits breaks out_word_range"
+      ~module_file:"random.march" ~lemma:"out_word_range"
+      ~target:"    mask32(s0 + s1 + s3)"
+      ~replacement:"    int_and(s0 + s1 + s3, 8589934591)";
+    order_mutation "Random: a sign bit read with a two-bit mask breaks sign_bit_is_a_bit"
+      ~module_file:"random.march" ~lemma:"sign_bit_is_a_bit"
+      ~target:"    int_and(int_shr(a, 31), 1)"
+      ~replacement:"    int_and(int_shr(a, 31), 3)";
+    order_mutation "Random: a mask that stops one bit short does not cover the span, breaking smear_right_covers"
+      ~module_file:"random.march" ~lemma:"smear_right_covers"
+      ~target:"    let x = int_or(x, int_shr(x, 1))\n"
+      ~replacement:"    let x = int_and(x, int_shr(x, 1))\n";
     order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
       ~module_file:"datetime.march" ~lemma:"is_leap_bit"
       ~target:"    else if y % 100 == 0 do false"
@@ -1405,6 +1429,11 @@ end
             "verdict_same_creation"; "supersedes_reflexive"; "supersedes_total"; "supersedes_transitive";
             "supersedes_antisymmetric"; "supersedes_follows_key" ];
         check_file "consistent_hash.march" [ "ring_insert_length" ];
+        check_file "random.march"
+          [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
+            "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
+            "sign_bit_reads_bit_31"; "smear_right_covers"; "smear_right_zero"; "span_pick_range";
+            "span_pick_single"; "span_pick_small" ];
         check_file "datetime.march"
           (* Lemmas whose proof passes a call of a calendar loop to another
              lemma (`days_round_trip`, `add_days_exact`, …) have no row in a

@@ -26,6 +26,18 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
+  `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
+  `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a
+  function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
+  shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
+  keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
+  multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
+  in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
+  the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
+  the span unchanged.
+
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
   `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them

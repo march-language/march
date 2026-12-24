@@ -428,6 +428,10 @@ let ty_keys ~(reaches_any : string -> string list) (t : March_typecheck.Typechec
   go t;
   !acc
 
+(** The predicate call sites of the last graph that resolved to a builtin,
+    with the builtin's name ([pred_sites] carries the target only). *)
+let pred_builtins : (A.span, string) Hashtbl.t = Hashtbl.create 16
+
 (** Build the graph over [decls].  [file_mod] is the name the file declares
     (the module's [mod_name]); see the module comment for why both naming
     conventions are registered.
@@ -450,6 +454,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   let unresolved = ref [] in
   let sites = ref [] in
   let pred_sites = ref [] in
+  Hashtbl.reset pred_builtins;
   let qualified_pred_units = Hashtbl.create 16 in
   let ambiguous = Hashtbl.create 16 in
   (* Set by [lookup] when the name it resolved could denote more than one
@@ -984,6 +989,9 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
       note_qualified_pred_call n.A.txt t;
       if !ambig then Hashtbl.replace ambiguous sp ();
       pred_sites := (sp, site_of_target n.A.txt t) :: !pred_sites;
+      (match site_of_target n.A.txt t with
+       | S_builtin when not !ambig -> Hashtbl.replace pred_builtins sp n.A.txt
+       | _ -> ());
       List.iter (pred_expr env) args
     | e -> List.iter (pred_expr env) (Refine_encode.children e)
   in

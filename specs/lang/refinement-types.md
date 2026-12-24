@@ -2490,6 +2490,48 @@ and it is false.
 A comparison written directly in a predicate or as the condition of an `if` in a lemma body is
 not read yet (`{String | _ <= low}` is skipped). Put it in a small function and call that.
 
+### Int builtins: remainders, shifts and bit operations
+
+`int_mod`, `int_div`, `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`,
+`int_shr` and `int_popcount` have a meaning in a reflected function body and in a predicate.
+A function that calls one is no longer kept out of the logic for it.
+
+```march
+fn mask32(x : Int) : Int do int_and(x, 65536 * 65536 - 1) end
+fn pick(raw : Int, lo : Int, hi : {Int | _ >= lo}) : Int do lo + int_mod(raw, hi - lo + 1) end
+
+@[lemma]
+fn mask_range(x : Int) : {Unit | mask32(x) >= 0 && mask32(x) < 4294967296} do () end
+
+@[lemma]
+fn pick_range(raw : {Int | _ >= 0}, lo : Int, hi : {Int | _ >= lo})
+  : {Unit | pick(raw, lo, hi) >= lo && pick(raw, lo, hi) <= hi} do () end
+```
+
+Each builtin is read as the operation the program runs on a 63-bit two's-complement `Int`.
+Some are exact and some are only bounded:
+
+| Builtin | What the checker knows |
+|---|---|
+| `int_mod(a, b)`, `int_div(a, b)` | Exactly `a % b` and `a / b`. The divisor must be shown non-zero, as for the operators. |
+| `int_abs(a)` | Exact, including the one wrap: `int_abs` of the smallest `Int` is the smallest `Int`. So `int_abs(n) >= 0` is not provable for every `n`, and it is false. |
+| `int_not(a)` | Exactly `-a - 1`. |
+| `int_and(a, m)` with `m` a constant `2^k - 1` | Exactly `a` modulo `2^k`, never negative, for a negative `a` too. The constant may be written as arithmetic (`65536 * 65536 - 1`). |
+| `int_and(a, b)` otherwise | Bounds only: between 0 and a non-negative operand; negative and at most each operand when both are negative; the same in either order; `int_and(a, a) == a`. |
+| `int_or(a, b)`, `int_xor(a, b)` | Defined from `int_and`: `a + b - (a & b)` and `a + b - 2 * (a & b)`. Exact when the `int_and` is. |
+| `int_shr(a, n)` with `n` a constant in 0..61 | Exactly `a` divided by `2^n`, rounded down (so `int_shr(-7, 3) == -1`). |
+| `int_shl(a, n)` with `n` a constant in 0..61 | Exactly `a * 2^n` when that fits in 63 bits. Nothing is known when it does not fit. |
+| a shift by an amount that is not a constant | `int_shr` of a non-negative value stays between 0 and that value; of a negative value it stays negative and not below it. Nothing else. |
+| `int_popcount(a)` | Between 0 and 63, and 0 only for 0. |
+
+"Bounds only" means the solver may not prove a true fact about bits, never that it proves a
+false one. `int_and(a, b) == b` for two unknown non-negative values is not provable, and it
+is false. To prove a fact that needs the bits themselves, mask with a constant.
+
+A record value is still a limit here. A function that builds a record whose field names
+another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
+is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
