@@ -113,5 +113,18 @@ Found while adding proofs for bug-prone stdlib loops
     through `add_days` (skipped as `reflect-fuel`), and `format`/`parse`, which need string
     contents in the logic.
 
+17. **`int_mod`, `int_div` and `int_abs` as logic builtins: what is sound.** The reflector's
+    table (`div_ops` in `lib/refinecheck/refine_reflect.ml`) has `/`, `%`, `int_div_floor` and
+    `int_mod_floor` only. `int_mod(a, b)` is the same operation as `a % b` and can be added
+    with the same non-zero-divisor rule (R4). `int_div(a, b)` is `a / b` except at
+    `(min_int, -1)`, where it wraps and gives `min_int`; it is sound for a literal divisor
+    other than `0` and `-1`. `int_abs` wraps at `min_int` (it returns `min_int`), so it needs
+    the exact encoding `if n == min_int do n else |n| end`, not "the result is non-negative".
+    `DateTime` was rewritten to `%` and `/` instead (20 uses of the three remain in the stdlib).
+18. **`Sort`.** Every function takes a curried comparator (`a -> a -> Bool`, applied as
+    `cmp(x)` then `f(y)`), and `insertion_sort_by`'s helper captures it. A lemma cannot take
+    a function (L2), and the call-site specialisation of rule R7 does not cover a curried
+    lambda applied in two steps. `List.sort` on `Int` has its laws; the generic sorts have none.
+
 Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
 `filter` or `fold` over arbitrary functions.
