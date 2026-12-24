@@ -179,7 +179,8 @@ IR (specs/progress/2026-11-26-lazy-stdlib-lowering.md).
 
 A crash or refcount abort that needs a `kill` of an actor parked in `receive()`: build with
 `MARCH_UNWIND=off`. If that fixes it, a cleanup pad (`lib/tir/unwind.ml`) released something its
-frame did not own. `MARCH_DEBUG_UNWIND=2` prints what each pad releases. Reproduce with
+frame did not own. `MARCH_DEBUG_UNWIND=2` prints what each pad releases. `MARCH_UNWIND_CHECK=1`
+makes the pass also run its plain fixpoint loop and exit 3 if the fast one disagrees. Reproduce with
 `MARCH_MALLOC=libc` or `MARCH_SANITIZE=1`: the bundled allocator hides these.
 
 Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
@@ -274,8 +275,10 @@ something that does (`dune build --root .`) or the edit is not in the build.
 
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
 pass's line also carries its counts: `fns allocs stack inc dec reuse jp`), including
-`alloc-contract` (the `@[no_alloc]` analyses) and `cas-hash` (SCC build + Merkle
-hashing before the post-TIR lookup).
+`alloc-contract` (the `@[no_alloc]` analyses), `unwind` (cleanup pads,
+`Unwind.plan`), `cas-hash` (SCC build + Merkle hashing before the post-TIR lookup) and
+`hash-tables` (the RPC admission and hot-reload hash tables, `lib/cas/hash_tables.ml`;
+near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
@@ -315,7 +318,7 @@ shipped broken and were certified "verified"). Run under a **private `HOME`**.
 
 | Oracle | What it compares | Blind to |
 |---|---|---|
-| `scripts/ir-oracle.sh baseline\|check DIR` | `--emit-llvm` hashes over ~240 programs | the interpreter (`lib/eval/`), `lsp/` |
+| `scripts/ir-oracle.sh baseline\|check DIR` | `--emit-llvm` hashes over ~240 programs, as a dev build (`-O0`); `MARCH_ORACLE_FLAGS="--opt 2"` compares release IR instead | the interpreter (`lib/eval/`), `lsp/` |
 | `scripts/refine-oracle.sh baseline\|check DIR` | refinement diagnostics over ~297 fixtures | its corpus has no violation programs: perturb a verdict, not a message |
 | `scripts/types-oracle.sh baseline\|check DIR` | core-AST inference results + diagnostic text (two tiers) | programs it doesn't contain |
 | `scripts/determinism-oracle.sh [--corpus small\|all] [--self-test]` | same source under cold/warm `HOME` × two cwds: `.ll` and `--dump-impl-hashes` identical | needs no baseline; proves environment-independence, not correctness |

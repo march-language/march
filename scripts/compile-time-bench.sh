@@ -11,7 +11,7 @@
 #
 #   front end           parse … typecheck            (t[typecheck])
 #   whole-program TIR   lower … opt, alloc-contract,  (t[cas-hash] - t[typecheck])
-#                       cas-hash
+#                       unwind, cas-hash
 #   back end            llvm-emit + clang            (t[clang] - t[cas-hash])
 #
 # The back end is exactly LLVM emission plus clang, the work B3-B5 would split.
@@ -78,7 +78,8 @@
 #                         (Email.new and lib/forgepm/mail/email_json.march)
 #            Each is timed under both drivers, interleaved within a run
 #            (scenario by scenario, build then test), so the two share the
-#            machine's drift.  --scenarios cold,noop,... limits the set.
+#            machine's drift.  --scenarios cold,noop,... limits the set, and
+#            --drivers build (or test; default build,test) the drivers.
 #            `--opt 0` is the dev build, `--opt 2` adds `--release`.
 #
 # Rows for these corpora use the columns after post_opt_ms: `driver` (march,
@@ -126,6 +127,7 @@ FORGE="${MARCH_BENCH_FORGE:-$ROOT/_build/default/forge/bin/main.exe}"
 FORGEPM_DIR=""
 DEPS_FROM="${HOME:-}/.march/cas/deps"
 SCENARIOS=""
+DRIVERS="build,test"
 # Per-corpus extra compiler flags (topology_app needs its --topology digest).
 EXTRA_FLAGS=()
 OPT=2
@@ -144,6 +146,7 @@ while [ $# -gt 0 ]; do
     --forgepm-dir) FORGEPM_DIR="$2"; shift 2 ;;
     --deps-from)   DEPS_FROM="$2"; shift 2 ;;
     --scenarios)   SCENARIOS="$2"; shift 2 ;;
+    --drivers)     DRIVERS="$2"; shift 2 ;;
     --runs)   RUNS="$2"; shift 2 ;;
     --out)    OUT="$2"; shift 2 ;;
     --march)  EXE="$2"; shift 2 ;;
@@ -156,6 +159,8 @@ done
 
 [ -x "$EXE" ] || { echo "FATAL: $EXE not built. Run: dune build --root . bin/main.exe" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "FATAL: python3 is required (timestamps, medians)" >&2; exit 2; }
+case "$DRIVERS" in build|test|build,test) ;; *) echo "FATAL: --drivers must be build, test or build,test" >&2; exit 2 ;; esac
+DRIVER_LIST="${DRIVERS//,/ }"
 case "$CORPUS" in small|bench|topology|test|forgepm|all) ;; *) echo "FATAL: --corpus must be small|bench|topology|test|forgepm|all" >&2; exit 2 ;; esac
 # OPT_ARGS is what every compile passes: nothing for `--opt default`.
 case "$OPT" in
@@ -706,7 +711,7 @@ $name/stage"; return; }
   local h="$w/home" p="$w/root$rel" wp="$w/warmup-root"
   if has noop || has edit_body || has edit_sig || has edit_type; then
     cp -R "$w/root" "$wp"
-    for drv in build test; do
+    for drv in $DRIVER_LIST; do
       forge_quiet "$h" "$wp$rel" "$drv" "$base/warmup.$drv.log" || [ "$drv" = test ] \
         || { echo "  FAIL: forge build of $name does not succeed, see $base/warmup.build.log" >&2
              tail -n 15 "$base/warmup.build.log" >&2
@@ -714,7 +719,7 @@ $name/stage"; return; }
 $name/warm-up (forge build)"; return; }
     done
     [ "$KEEP" = 1 ] || rm -rf "$wp"
-    for drv in build test; do
+    for drv in $DRIVER_LIST; do
       forge_quiet "$h" "$p" "$drv" "$base/prime.$drv.log" || [ "$drv" = test ] \
         || { SETUP_FAILED="$SETUP_FAILED
 $name/prime (forge build)"; return; }
@@ -734,7 +739,7 @@ $name/prime (forge build)"; return; }
   local r scen k=0
   for r in $(seq 1 "$RUNS"); do
     if has cold; then
-      for drv in build test; do
+      for drv in $DRIVER_LIST; do
         local c="$base/cold-$drv-$r"
         fresh "$c"
         forge_once "$c/home" "$c/root$rel" "$drv" "$name" cold "$r"
@@ -743,7 +748,7 @@ $name/prime (forge build)"; return; }
     fi
     for scen in edit_body edit_sig edit_type; do
       has "$scen" || continue
-      for drv in build test; do
+      for drv in $DRIVER_LIST; do
         k=$((k + 1))
         if "forgepm_$scen" "$p" "$k"; then
           forge_once "$h" "$p" "$drv" "$name" "$scen" "$r"
@@ -756,7 +761,7 @@ $name/$scen/forge-$drv run $r (edit recipe did not apply)"
       done
     done
     if has noop; then
-      for drv in build test; do
+      for drv in $DRIVER_LIST; do
         # The edits above left the caches holding edited programs; build the
         # pristine tree once more so the timed run really has nothing to do.
         forge_quiet "$h" "$p" "$drv" "$base/settle.$drv.log" || true

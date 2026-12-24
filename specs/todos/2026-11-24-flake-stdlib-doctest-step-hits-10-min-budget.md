@@ -47,3 +47,17 @@ Killed at 15 minutes on PR 1538 (run 49705150115): 654 s of sessions, then the 1
 programs PR 1529 added (~240 s). `scripts/check-stdlib-doctests.py` now runs the sessions one
 per core after the first (601 s summed, 174 s wall locally at 4). Left open for the closing
 rule: 10 clean runs on the leg.
+
+## 2026-12-23: the step is cut, the budget stays at 15 minutes
+
+After PR #1639 (2,700 stdlib lemmas) the step took 909 s on `main` and was killed. Commit
+`4e0390b6` brought it back to 642 s, and the next PR run (#1663, run 51421253509) was killed
+again at 15 minutes on a runner where untouched steps took 1.3 to 1.55 times as long.
+
+`specs/progress/2026-12-23-repl-startup-lemma-modules.md` cuts the work, as this item asked: the
+150 example programs share one warmed stdlib cache and do not each typecheck the stdlib cold
+(327 to 338 s down to 140 to 153 s on a 4-core container), and a REPL session starts about 0.9 s
+faster. The whole step measured 315 to 392 s there, against 530 s for `main`. A runner 1.55
+times slower than that still finishes well inside 15 minutes.
+
+Still open by the closing rule: 10 clean CI runs on the leg.

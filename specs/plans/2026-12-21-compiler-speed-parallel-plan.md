@@ -355,6 +355,11 @@ written and never read.
 - Guard: a leaf-only body edit in a non-inlined caller chain changes only the leaf reload slot
   while the caller's Merkle hash changes. Check `march query key` and `why-miss` against the old
   compiler, run `test_cas`, `test_cas_b7` and the RPC-constant test.
+- Done 2026-12-24 (`specs/progress/2026-12-24-hash-walks-around-cas-hash.md`): the tables are
+  built by `lib/cas/hash_tables.ml`, not at all without an RPC reader or hot reload, and from
+  `hash_module`'s own hashes otherwise; a hot-reload build with no RPC reader also skips the
+  pre-opt walk. forgepm: 0.27 s off the `forge build` compile, 0.77 s off the `forge test`
+  compile. `MARCH_VERIFY_HASH_TABLES=1` runs the old walks beside the new path.
 
 **D2. Make request initialization explicit.** Pass `main ~argv ~cwd` and use `Arg.parse_argv`.
 - Audit eager environment reads in the driver and linked libraries, including values forced

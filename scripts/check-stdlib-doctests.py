@@ -210,8 +210,50 @@ def extract_programs(src):
         yield (start, _dedent(body), want, target)
 
 
-def run_program(bin_path, code, want, target):
-    """Run a native example or compile a browser example."""
+# What a failed run looks like: a non-zero exit, or an error diagnostic's
+# category header, which the compiler can print and still exit 0. Warnings
+# and hints are permitted.
+ERROR_HEADER_RE = re.compile(r"^-- (?!WARNING|HINT)[A-Z][A-Z :]* --", re.M)
+
+WARMUP_PROGRAM = "mod DocExample do\n  needs IO\n\n  fn main() do\n    println(\"ok\")\n  end\nend\n"
+
+
+def warm_stdlib_cache(bin_path, home):
+    """Fill `home`/.cache/march by running one trivial program; return (cache_dir, error).
+
+    Every example program has its own cwd and HOME, so each used to parse and
+    typecheck the whole stdlib again: about 5 of the 6.5 s a small example
+    takes, 150 times over, the larger half of this script's run time. That
+    cache is keyed by the compiler's identity and the stdlib's content, so the
+    examples can share one copy and still not see each other's files. The
+    warm-up is checked like any example: a stdlib that no longer typechecks
+    fails here, where its diagnostics are printed, not silently behind a
+    cache hit.
+    """
+    cwd = os.path.join(home, "cwd")
+    os.makedirs(cwd)
+    src = os.path.join(cwd, "doc_example.march")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(WARMUP_PROGRAM)
+    try:
+        proc = subprocess.run([os.path.abspath(bin_path), src], cwd=cwd,
+                              capture_output=True, text=True, timeout=180,
+                              env={**os.environ, "HOME": home})
+    except subprocess.TimeoutExpired as exc:
+        return None, f"timed out after {exc.timeout}s"
+    out = proc.stdout + proc.stderr
+    if proc.returncode != 0 or ERROR_HEADER_RE.search(out) or proc.stdout.strip() != "ok":
+        return None, f"exited {proc.returncode}: " + " | ".join(out.strip().splitlines()[:6])
+    cache = os.path.join(home, ".cache", "march")
+    return (cache if os.path.isdir(cache) else None), None
+
+
+def run_program(bin_path, code, want, target, stdlib_cache=None):
+    """Run a native example or compile a browser example.
+
+    `stdlib_cache` is a warmed `.cache/march` directory (`warm_stdlib_cache`)
+    to link into the example's private HOME, or None for an empty HOME.
+    """
     import tempfile
     if not re.search(r"^\s*mod\s", code, re.M):
         code = ("mod DocExample do\n  needs IO\n\n"
@@ -222,6 +264,9 @@ def run_program(bin_path, code, want, target):
         output = os.path.join(d, "doc_example.mjs")
         with open(src, "w", encoding="utf-8") as f:
             f.write(code)
+        if stdlib_cache:
+            os.makedirs(os.path.join(d, ".cache"))
+            os.symlink(stdlib_cache, os.path.join(d, ".cache", "march"))
         cmd = [os.path.abspath(bin_path)]
         if target == "js":
             cmd += ["--target", "js", "-o", output]
@@ -230,8 +275,7 @@ def run_program(bin_path, code, want, target):
                               env={**os.environ, "HOME": d})
         # Error diagnostics have a category header, including when the
         # compiler exits successfully. Warnings and hints are permitted.
-        if proc.returncode != 0 or re.search(r"^-- (?!WARNING|HINT)[A-Z][A-Z :]* --",
-                                             proc.stdout + proc.stderr, re.M):
+        if proc.returncode != 0 or ERROR_HEADER_RE.search(proc.stdout + proc.stderr):
             detail = (proc.stdout + proc.stderr).strip().splitlines()
             return f"exited {proc.returncode}: " + " | ".join(detail[:6])
         if target == "js":
@@ -364,21 +408,32 @@ def main():
                     f"        expected: {expected!r}\n"
                     f"        actual:   {shown!r}")
 
+    stdlib_cache = None
+
     def check_program(program):
         path, lineno, code, want, target = program
         try:
-            error = run_program(bin_path, code, want, target)
+            error = run_program(bin_path, code, want, target, stdlib_cache)
         except subprocess.TimeoutExpired as exc:
             error = f"timed out after {exc.timeout}s"
         if error:
             return f"  FAIL {path}:{lineno}  runnable March program\n        {error}"
         return None
 
-    # Each program has its own cwd and HOME. Run a few in parallel to keep
-    # the growing set of examples within the conformance job's time budget.
+    # Each program has its own cwd and HOME, which shares only the stdlib
+    # cache one warm-up run filled (see warm_stdlib_cache). Run a few in
+    # parallel to keep the growing set of examples within the conformance
+    # job's time budget.
+    import tempfile
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=4) as workers:
-        failures.extend(error for error in workers.map(check_program, programs) if error)
+    with tempfile.TemporaryDirectory() as warm_home:
+        if programs:
+            stdlib_cache, warm_error = warm_stdlib_cache(bin_path, warm_home)
+            if warm_error:
+                failures.append("  FAIL example programs: the stdlib warm-up program\n"
+                                f"        {warm_error}")
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            failures.extend(error for error in workers.map(check_program, programs) if error)
     if programs:
         js_count = sum(program[-1] == "js" for program in programs)
         print(f"  Ran {len(programs) - js_count} native example programs and compiled "

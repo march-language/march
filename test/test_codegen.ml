@@ -22001,6 +22001,35 @@ let test_unwinder_linked_only_with_pads () =
       Alcotest.(check bool) (sym ^ " present with pads") true (ir_contains on sym))
     [ "_Unwind_ForcedUnwind"; "gcc_personality_v0" ]
 
+(* Unwind.plan settles "what does each function do with its parameters" by
+   walking only the functions that can get a pad, and a function again only
+   when one it calls changed.  MARCH_UNWIND_CHECK=1 makes the compiler also run
+   the plain loop (every function, until a round changes nothing) and exit 3
+   if the two disagree on any function.  kill_shapes and handler_unwind are the
+   fixtures where both shortcuts matter: with either one broken on purpose
+   (callers not marked for another walk; callees of a kept function not kept)
+   the check fails on kill_shapes. *)
+let test_unwind_plan_matches_plain_loop () =
+  let root = march_project_root () in
+  List.iter (fun fixture ->
+      let text = read_file_contents
+          (Filename.concat root (Filename.concat "test/native" (fixture ^ ".march"))) in
+      let (project_root, main_exe, src, _) =
+        write_march_source ~name:("march_unwind_check_" ^ fixture) text in
+      List.iter (fun (mode, opt) ->
+          let out = read_cmd_output (Printf.sprintf
+            "cd %s && MARCH_UNWIND=%s MARCH_UNWIND_CHECK=1 %s --emit-llvm --opt %d %s 2>&1; echo EXIT:$?"
+            (Filename.quote project_root) mode (Filename.quote main_exe) opt
+            (Filename.quote src)) in
+          let label = Printf.sprintf "%s, MARCH_UNWIND=%s, --opt %d" fixture mode opt in
+          Alcotest.(check bool)
+            (Printf.sprintf "%s: the check ran and agreed; got:\n%s" label
+               (String.sub out 0 (min 2000 (String.length out))))
+            true
+            (ir_contains out "[unwind-check] ok" && ir_contains out "EXIT:0"))
+        [ ("stop", 0); ("stop", 2); ("all", 2) ])
+    [ "kill_shapes"; "handler_unwind" ]
+
 (* ── Cross-compile: TLS (OpenSSL) + gzip (zlib) for linux/amd64 (P3) ────────
    Cross-compile a program that references BOTH the TLS runtime
    (march_tls_write / march_tls_close) AND the gzip runtime (march_gzip_encode /
@@ -24021,6 +24050,8 @@ let codegen_suites =
       ( "cross_compile", [
           Alcotest.test_case "an unwinder is linked only for a program with cleanup pads" `Quick
             test_unwinder_linked_only_with_pads;
+          Alcotest.test_case "the pad analysis agrees with the plain fixpoint loop" `Quick
+            test_unwind_plan_matches_plain_loop;
           Alcotest.test_case
             "linux/amd64 TLS+gzip links to valid ELF w/ libssl/libcrypto/libz NEEDED (P3)"
             `Quick test_cross_tls_gzip_linux_amd64_elf;

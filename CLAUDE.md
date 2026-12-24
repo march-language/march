@@ -242,6 +242,7 @@ scripts/refine-oracle.sh baseline|check <dir>   # refinement diagnostics over ~2
 scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference results + diagnostic text
 scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
 scripts/units-oracle.sh [--units "2 4 module"] [--corpus bench|native|all]  # MARCH_UNITS split vs one unit: same exit status and stdout
+scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -255,6 +256,10 @@ skip the manual baseline dance:
 scripts/oracle-base.sh ir refine       # baseline at merge-base(HEAD, origin/main), cached; then check this tree
 scripts/oracle-base.sh all --base REF  # ir + refine + types against another base
 ```
+
+`ir-oracle.sh` emits the default dev build (`-O0`), whose names are numbered per function and may
+move on purpose. To prove a change left RELEASE IR alone, add `MARCH_ORACLE_FLAGS="--opt 2"`
+(either script; a baseline and its check must use the same flags).
 
 It exports the base commit with `git archive`, builds it, records the baseline with THIS tree's
 oracle script, and caches only the manifests under `~/.cache/march-oracle-base/<sha>-<script-hash>/`.

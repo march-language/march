@@ -175,10 +175,15 @@ classify() {
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
       reason "$f" "h2spec, h2 floods, runtime suites" ;;
+    runtime/march_quic_engine.*|test/test_quic_engine.c|test/test_quic_threads.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
+      add DUNE @test/runtest-quic-engine
+      note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
+      reason "$f" "@test/runtest-quic-engine" ;;
     runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
       # Nothing links ngtcp2 yet, so no runtime suite can notice it.  When the
       # driver compiles it (QUIC slice 3), third_party/ngtcp2 needs those too.
       add DUNE @test/runtest-quic-tls
+      add DUNE @test/runtest-quic-engine
       note "quic: sanitizers not run (scripts/quic-tls-test.sh --sanitize; CI's quic-tls job runs them)"
       reason "$f" "@test/runtest-quic-tls" ;;
     test/test_h2_codec.c|test/hpack_rfc7541_vectors.h|scripts/gen-hpack-tables.py)
@@ -301,6 +306,8 @@ classify() {
     scripts/refine-oracle.sh) add ORACLES refine; reason "$f" "refine oracle" ;;
     scripts/types-oracle.sh) add ORACLES types; reason "$f" "types oracle" ;;
     scripts/check-*.sh) add CHECKS "$f"; reason "$f" "itself" ;;
+    # The unit-stability test's fixture (test/test_unit_stability.ml, package M2).
+    examples/topology_app/src/*) add SUITES compiler; reason "$f" "compiler (unit-stability fixture)" ;;
     scripts/*|.github/*|.claude/*|editors/*|tools/*|share/*|examples/*|demo/*|demo_app/*)
       note "$f: no local suite covers it; review by hand (CI covers .github/demo/examples)"
       reason "$f" "none (note)" ;;

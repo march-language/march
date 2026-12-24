@@ -57,6 +57,9 @@ expect oracles "(none)" -- lsp/lib/analysis.ml
 expect suites "(none)" -- docs/types.md specs/todos/2026-01-01-x.md
 expect checks "scripts/check-docs.sh" -- docs/types.md
 expect checks "scripts/check-explainer.sh" -- examples/lab_app/src/lab_app.march
+expect suites "compiler" -- examples/topology_app/src/topology_app.march
+expect suites "compiler" -- test/test_unit_stability.ml
+expect suites "compiler" -- lib/tir/llvm_units.ml
 expect checks "scripts/check-docs.sh" -- examples/lab_app/src/lab_app.march
 expect checks "scripts/check-explainer.sh" -- docs/assets/explainer/scroll.js
 expect checks "scripts/check-explainer.sh" -- docs/protocol-to-cluster.md

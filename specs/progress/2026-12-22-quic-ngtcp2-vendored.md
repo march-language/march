@@ -14,7 +14,7 @@ Plan: `specs/plans/2026-12-22-quic-slice1-ngtcp2.md`. Design:
 No March program changes: the compiler does not build or link ngtcp2 until slice 3.
 
 Result, at 2,000 seeds per case under ASAN and UBSan: all pass on macOS arm64 (OpenSSL 3.6.3) and
-Linux arm64 (Debian 13, OpenSSL 3.5.10), no leaks. Linux x86-64 is the CI job's to answer.
+Linux arm64 (Debian 13, OpenSSL 3.5.10), no leaks. Linux x86-64 (Ubuntu 26.04, OpenSSL 3.5.5) passes in CI at the default seed count.
 
 Three expectations in the plan were wrong, and the tests differ from it there:
 

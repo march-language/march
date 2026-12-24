@@ -42,6 +42,10 @@ git log is authoritative for exact commits.
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **Experimental: the units of a `MARCH_UNITS` build are emitted in parallel.** The units after
+  the first are written by forked child processes (`MARCH_UNITS_EMIT_JOBS`, default one per CPU;
+  `1` is the old serial order) and are byte for byte what one process writes. On a 4-core machine
+  a body edit of a large application spends 4.9 s in `llvm-emit` with 4 units, down from 6.1 s.
 - **`forge deps` is faster with registry packages.** The registry client is compiled once per
   toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
   lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
@@ -141,6 +145,11 @@ git log is authoritative for exact commits.
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
   from 23 s to 0.02 s. An array that is a direct field was already handled.
+- **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
+  binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
+  made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole
+  stdlib twice per start. A warm session that evaluates `1 + 1` takes about 1.25 s, down from
+  2.25 s, and less than the 1.5 s it took before the lemmas landed.
 
 - **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
   macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so
@@ -590,6 +599,13 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **A dev build's LLVM IR names are numbered per function.** Below `-O2`, registers and labels
+  restart in every function, and a `--hot-reload` server build numbers the compiler's own
+  temporaries per function too, as other dev builds already did. Under the experimental
+  `MARCH_UNITS` split, a hot-reload call site reads its slot id from a constant in the shared
+  unit. Together: an edit to one function no longer changes the IR text of units it is not in
+  (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
+  builds emit the same IR as before.
 
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
@@ -602,6 +618,19 @@ git log is authoritative for exact commits.
 - **`march repl`, `march run` and `march test` start faster.** Loading a module in the
   interpreter compared every inherited binding with every name the module declares. It is a
   set lookup now: a warm `march repl` session starts in 0.9 s, down from 1.75 s.
+
+- **Compiles of large programs are faster again.** The pass that plans cleanup for a handler killed
+  in `receive()` (new in this cycle) analysed every function of the program several times, also in
+  a program where no call can be skipped that way. It now looks only at the functions that can need
+  cleanup and the functions they call. On a large web application this takes 1.3 to 1.5 s off
+  every compile. `--timings` shows the pass as its own line, `unwind`.
+
+- **Less hashing in every compile.** Besides the cache key, the compiler hashed every function up
+  to three more times for two features: remote calls between nodes and hot reload. A program that
+  uses neither now skips that work, and one that does reuses the hashes it already has. On a large
+  web application this takes 0.3 s off a `forge build` compile and 0.8 s off a `forge test`
+  compile. No cache key, hot-reload manifest or emitted code changes. `--timings` shows what is
+  left as its own line, `hash-tables`.
 
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
