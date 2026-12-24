@@ -22,7 +22,7 @@ let compiler_exe =
   Filename.concat exe_dir "../bin/main.exe"
 
 (* The settings every behavioural case is run under. *)
-let modes = [ "2"; "3"; "module" ]
+let modes = [ "2"; "3"; "module"; "provenance" ]
 
 let read_file path =
   try
@@ -370,7 +370,9 @@ let fallback_case flags () =
   let forced = single_unit_ir ~flags ~dir (Some "2") in
   Alcotest.(check bool) (flags ^ ": MARCH_UNITS=2 changes nothing") true (unset = forced);
   let forced = single_unit_ir ~flags ~dir (Some "module") in
-  Alcotest.(check bool) (flags ^ ": MARCH_UNITS=module changes nothing") true (unset = forced)
+  Alcotest.(check bool) (flags ^ ": MARCH_UNITS=module changes nothing") true (unset = forced);
+  let forced = single_unit_ir ~flags ~dir (Some "provenance") in
+  Alcotest.(check bool) (flags ^ ": MARCH_UNITS=provenance changes nothing") true (unset = forced)
 
 let test_bad_value_is_refused () =
   with_scratch @@ fun dir ->
@@ -495,7 +497,225 @@ let test_hot_reload_slots () =
       Alcotest.(check int) (Printf.sprintf "MARCH_UNITS=%s: the hot-reload build runs" u) 0 rc;
       Alcotest.(check bool) (Printf.sprintf "MARCH_UNITS=%s: and prints the total" u) true
         (contains out "total 24"))
-    [ "2"; "module" ]
+    [ "2"; "module"; "provenance" ]
+
+(* ── The provenance partition (package B4) ──────────────────────────── *)
+
+(* The functions each unit defines, by LLVM name, in the order of the text.
+   A [linkonce_odr] helper is defined by every unit that asks for one, and
+   the tables' end markers and init functions are per unit by construction:
+   none of them is a function the partition places. *)
+let unit_members file =
+  List.filter_map (fun line ->
+      if String.length line > 7 && String.sub line 0 7 = "define "
+         && not (contains line "linkonce_odr") then
+        match String.index_opt line '@' with
+        | None -> None
+        | Some i ->
+          let rest = String.sub line (i + 1) (String.length line - i - 1) in
+          let name =
+            if rest <> "" && rest.[0] = '"' then
+              (match String.index_from_opt rest 1 '"' with
+               | Some q -> String.sub rest 1 (q - 1) | None -> rest)
+            else (match String.index_opt rest '(' with
+                | Some q -> String.sub rest 0 q | None -> rest) in
+          if contains name "march_unit_init." || contains name "march_text_end"
+             || contains name "__march_rc_" || contains name "..march_i63" then None
+          else Some name
+      else None)
+    (lines (read_file file))
+
+(* name -> unit index, over every unit of a build. *)
+let membership files =
+  let tbl = Hashtbl.create 256 in
+  List.iteri (fun k f -> List.iter (fun n -> Hashtbl.replace tbl n k) (unit_members f)) files;
+  tbl
+
+(* Where the partition puts things: the program's own code and everything
+   made for it in the first (shared) unit, stdlib-only code in the second. *)
+let test_provenance_placement () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let files = emit_units ~dir (Some "provenance") in
+  Alcotest.(check int) "two units: the program's and the stdlib's" 2 (List.length files);
+  let program = unit_members (List.nth files 0) and stdlib = unit_members (List.nth files 1) in
+  let in_program what pred =
+    Alcotest.(check bool) (what ^ " is in the program's unit") true (List.exists pred program);
+    Alcotest.(check bool) (what ^ " is not in the stdlib's unit") false (List.exists pred stdlib) in
+  in_program "a library function" (fun n -> n = "Helper.total");
+  in_program "an entry-file function" (fun n -> n = "own_fresh");
+  in_program "a lambda of the library" (fun n -> contains n "$apply$" && contains n "Helper_adder");
+  in_program "a library generic's instance" (fun n -> contains n "Helper.count_keep$");
+  (* `List.map` is the stdlib's, but this instance is specialised for a
+     lambda of `main`. *)
+  in_program "a stdlib generic specialised for a program lambda"
+    (fun n -> contains n "List.map" && contains n "main");
+  in_program "the drop of a program type" (fun n -> contains n "__drop" && contains n "Shape");
+  (* A record shape nobody declared: it exists because the program uses it. *)
+  in_program "the drop of an anonymous record" (fun n -> contains n "__drop$R3_");
+  Alcotest.(check bool) "the stdlib's unit has functions" true (stdlib <> []);
+  List.iter (fun n ->
+      List.iter (fun mark ->
+          if contains n mark then
+            Alcotest.failf "%s is in the stdlib's unit but names the program's %s" n mark)
+        [ "Helper"; "Shape"; "Bx"; "own_"; "_main" ])
+    stdlib;
+  Alcotest.(check bool) "a stdlib function used by the program is in the stdlib's unit" true
+    (List.exists (fun n -> contains n "println") stdlib);
+  Alcotest.(check bool) "a stdlib lambda is in the stdlib's unit" true
+    (List.exists (fun n -> contains n "$apply$") stdlib)
+
+(* An actor's glue (handlers, dispatch, spawn, the state drop) follows the
+   actor's declaration: a program actor's is the program's. *)
+let actor_entry_src = {|mod UnitsActor do
+  needs IO.Console
+
+  actor Tally do
+    state { seen : List(String) }
+    init  { seen: Nil }
+    on Note(s : String) do
+      { seen: Cons(s, state.seen) }
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    let t = spawn(Tally)
+    send(t, Note("a"))
+    println("total " ++ int_to_string(Helper.total(Cons(Helper.Circle(2), Nil), 0)))
+    ()
+  end
+end
+|}
+
+let test_provenance_actor_glue () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:actor_entry_src;
+  let files = emit_units ~dir (Some "provenance") in
+  Alcotest.(check int) "two units" 2 (List.length files);
+  let program = unit_members (List.nth files 0) and stdlib = unit_members (List.nth files 1) in
+  let tally l = List.filter (fun n -> contains n "Tally") l in
+  Alcotest.(check bool) "the actor's dispatch is in the program's unit" true
+    (List.mem "Tally_dispatch" program);
+  Alcotest.(check bool) "so is the rest of its glue" true (List.length (tally program) > 1);
+  Alcotest.(check (list string)) "nothing of the actor is in the stdlib's unit" [] (tally stdlib);
+  must_build ~units:"provenance" ~dir "actor_p";
+  let (rc, out, _) = run ~dir "actor_p" in
+  Alcotest.(check int) "it runs" 0 rc;
+  Alcotest.(check bool) "and prints" true (contains out "total 12")
+
+(* Replace the first [needle] of [s]; fails when it is absent, so an edit
+   recipe cannot silently stop editing. *)
+let replace_once s ~needle ~by =
+  let n = String.length needle and l = String.length s in
+  let rec find i =
+    if i + n > l then Alcotest.failf "edit recipe: %S not found" needle
+    else if String.sub s i n = needle then i else find (i + 1) in
+  let i = find 0 in
+  String.sub s 0 i ^ by ^ String.sub s (i + n) (l - i - n)
+
+(* Three edits of lib/helper.march (the recipes of M2,
+   test/test_unit_stability.ml: a body edit, a new string, a new function). *)
+let helper_edits = [
+  "body edit",
+  (fun s -> replace_once s ~needle:"Circle(r) -> 3 * r * r" ~by:"Circle(r) -> 3 * r * r + 1");
+  "new string",
+  (fun s -> replace_once s ~needle:{|name: "ann" ++ int_to_string(i)|}
+      ~by:{|name: "ann" ++ "-zed-" ++ int_to_string(i)|});
+  "new function",
+  (fun s ->
+     let s = replace_once s ~needle:"  fn tag_of(n : Int) do"
+         ~by:"  fn widen(n : Int, k : Int) : Int do
+    if k <= 0 do n else widen(n + k, k - 1) end
+  end
+
+  fn tag_of(n : Int) do" in
+     replace_once s ~needle:"Rect(w, h) -> w * h" ~by:"Rect(w, h) -> widen(w * h, w)");
+]
+
+let sorted_members file = List.sort String.compare (unit_members file)
+
+(* Membership is a function of where code came from: after an edit to one
+   module no function is in another unit than before, and the other unit's
+   function list is the same. *)
+let test_provenance_membership_is_stable () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let helper = Filename.concat (Filename.concat dir "lib") "helper.march" in
+  let base_files = emit_units ~dir (Some "provenance") in
+  Alcotest.(check int) "two units" 2 (List.length base_files);
+  let base = membership base_files in
+  let base_stdlib = sorted_members (List.nth base_files 1) in
+  let base_program = sorted_members (List.nth base_files 0) in
+  List.iter (fun (what, edit) ->
+      write_file helper (edit helper_src);
+      let files = emit_units ~dir (Some "provenance") in
+      Alcotest.(check int) (what ^ ": two units") 2 (List.length files);
+      Hashtbl.iter (fun name k ->
+          match Hashtbl.find_opt base name with
+          | Some k0 when k0 <> k ->
+            Alcotest.failf "%s: %s moved from unit %d to unit %d" what name k0 k
+          | _ -> ())
+        (membership files);
+      Alcotest.(check (list string)) (what ^ ": the stdlib unit's functions are the same")
+        base_stdlib (sorted_members (List.nth files 1));
+      let program = sorted_members (List.nth files 0) in
+      if what = "new function" then
+        Alcotest.(check bool) (what ^ ": the new function is in the program's unit") true
+          (List.mem "Helper.widen" program)
+      else
+        Alcotest.(check (list string)) (what ^ ": the program unit's functions are the same")
+          base_program program)
+    helper_edits
+
+(* The count partition is the contrast: it cuts by position, so one new
+   function moves others across the cut.  Pinned so the stability case above
+   cannot pass for a reason that has nothing to do with provenance. *)
+let test_count_membership_moves () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let helper = Filename.concat (Filename.concat dir "lib") "helper.march" in
+  let base = membership (emit_units ~dir (Some "3")) in
+  let (_, edit) = List.nth helper_edits 2 in
+  write_file helper (edit helper_src);
+  let moved = ref 0 in
+  Hashtbl.iter (fun name k ->
+      match Hashtbl.find_opt base name with
+      | Some k0 when k0 <> k -> incr moved
+      | _ -> ())
+    (membership (emit_units ~dir (Some "3")));
+  Alcotest.(check bool) "MARCH_UNITS=3: a new function moves other functions" true (!moved > 0)
+
+(* Hot reload identity does not depend on the partition: the slot manifest a
+   server build writes (slot names, impl and ABI hashes) is byte for byte the
+   one-unit build's, so a `--compile-so` patch (always one unit) that loads
+   into one loads into the other. *)
+let test_provenance_hot_reload_manifest () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let flags = "--hot-reload Helper" in
+  (* Every line but the artifact key, which says how the binary was built
+     (it carries `units=provenance`), not what a patch must match. *)
+  let identity m =
+    String.concat "\n" (List.filter (fun l -> not (contains l "# cas_hash ")) (lines m)) in
+  let manifest units out =
+    must_build ?units ~dir ~flags out;
+    let m = read_file (Filename.concat dir (out ^ ".hcr_manifest")) in
+    Alcotest.(check bool) (out ^ ": the server build wrote a slot manifest") true (m <> "");
+    identity m in
+  let unset = manifest None "srv_one" in
+  let split = manifest (Some "provenance") "srv_prov" in
+  Alcotest.(check string) "the provenance build's manifest is the one-unit build's" unset split;
+  (* The patch: one unit whatever the switch says, and the same manifest. *)
+  let patch units out =
+    let log = Filename.concat dir (out ^ ".log") in
+    let rc = march ?units ~dir ~log
+        (Printf.sprintf "--compile --compile-so %s -o %s prog.march" flags out) in
+    if rc <> 0 then Alcotest.failf "patch build failed (rc=%d):\n%s" rc (read_file log);
+    identity (read_file (Filename.concat dir (out ^ ".hcr_manifest"))) in
+  let p_unset = patch None "patch_one.so" in
+  let p_split = patch (Some "provenance") "patch_prov.so" in
+  Alcotest.(check bool) "the patch wrote a manifest" true (p_unset <> "");
+  Alcotest.(check string) "a patch built under the switch has the same manifest" p_unset p_split
 
 (* ── A unit that fails to compile ───────────────────────────────────── *)
 
@@ -783,6 +1003,15 @@ let tests = [
   Alcotest.test_case "module split: caller and callee in different units" `Quick
     test_module_split_places_files_apart;
   Alcotest.test_case "count split is deterministic" `Quick test_count_split_is_deterministic;
+  Alcotest.test_case "provenance: the program's code and the stdlib's are apart" `Quick
+    test_provenance_placement;
+  Alcotest.test_case "provenance: actor glue follows the actor" `Slow test_provenance_actor_glue;
+  Alcotest.test_case "provenance: membership is stable under edits" `Quick
+    test_provenance_membership_is_stable;
+  Alcotest.test_case "count split: membership moves under an edit" `Quick
+    test_count_membership_moves;
+  Alcotest.test_case "provenance: hot-reload manifest is the one-unit build's" `Slow
+    test_provenance_hot_reload_manifest;
   Alcotest.test_case "unset and MARCH_UNITS=1 emit the same IR" `Quick
     test_unset_and_one_are_the_same;
   Alcotest.test_case "release build ignores the switch" `Quick (fallback_case "--opt 2");

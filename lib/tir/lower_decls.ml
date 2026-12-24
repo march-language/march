@@ -467,6 +467,7 @@ let lower_fn_def (env : Lower_state.env) (def : Ast.fn_def) : Tir.fn_def =
 
 (** Lower a type definition. *)
 let lower_type_def (name : Ast.name) (_params : Ast.name list) (td : Ast.type_def) : Tir.type_def option =
+  Provenance.note_type name.Ast.txt name.Ast.span;
   Hashtbl.replace Lower_types.type_params name.txt
     (List.map (fun (p : Ast.name) -> p.txt) _params);
   (match td with

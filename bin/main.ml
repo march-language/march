@@ -2427,15 +2427,17 @@ let rc_trace_enabled () =
 (** Every post-emission text rewrite, in order: site ids first (they tag the
     runtime calls by name), then the inline refcount twins (which rename
     those calls). *)
-(* MARCH_UNITS=1|<n>|module: emit the program as that many LLVM units and
-   compile them separately (lib/tir/llvm_units.ml;
-   specs/plans/2026-12-21-compiler-speed-parallel-plan.md, B3).  Unset or
-   empty, a dev `--compile` build chooses the count from the program's size
-   ([default_units]); 1 is one unit, always. *)
+(* MARCH_UNITS=1|<n>|module|provenance: emit the program as that many LLVM
+   units and compile them separately (lib/tir/llvm_units.ml;
+   specs/plans/2026-12-21-compiler-speed-parallel-plan.md, B3).  `provenance`
+   (B4) is two units, the program's and the stdlib's, by where each
+   function's code came from.  Unset or empty, a dev `--compile` build
+   chooses the count from the program's size ([default_units]); 1 is one
+   unit, always. *)
 type units_req =
   | Units_auto                                   (* unset: [default_units] *)
   | Units_one                                    (* MARCH_UNITS=1, the opt-out *)
-  | Units_spec of March_tir.Llvm_units.spec      (* MARCH_UNITS=<n>|module *)
+  | Units_spec of March_tir.Llvm_units.spec      (* MARCH_UNITS=<n>|module|provenance *)
 
 let units_request : unit -> units_req =
   let v = lazy (
