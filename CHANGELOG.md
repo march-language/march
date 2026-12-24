@@ -26,9 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
-- **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
+- **`MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
-  each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
+  each with its own `clang -c` and links the objects. `MARCH_UNITS=1` is one unit; unset, the
+  compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
@@ -581,6 +582,17 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
+  `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
+  its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function
+  plus its IR expression nodes), at most 8; a program under 5,000 stays one unit and builds as
+  before. On forgepm (4 cores) a `forge build` after a body edit went from 44.1 s to 38.6 s and a
+  `forge test` from 58.4 s to 39.0 s; the clang step went from 12.5 s to 3.2 s.
+  `--hot-reload` server builds split too. `MARCH_UNITS=1` turns the split off; release builds,
+  `--debug-info`, `--rc-trace`, `--compile-so` patches and WASM/JS targets always build one unit,
+  and `--emit-llvm` alone still writes one file. A split build leaves `<file>.u<k>.ll` beside
+  `<file>.ll`.
 
 - **A dev build's LLVM IR names are numbered per function.** Below `-O2`, registers and labels
   restart in every function, and a `--hot-reload` server build numbers the compiler's own

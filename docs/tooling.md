@@ -196,6 +196,27 @@ code; outside a project it runs standalone. Arguments after `--` reach the
 program as `System.argv()`, with `argv[0]` the script path when interpreted and
 the binary path when compiled. Passing arguments requires naming a FILE.
 
+#### Dev builds compile in parallel
+
+A dev build (`forge build`, `forge test`, `march --compile` without `--release`
+or `--opt 2`) of a larger program is emitted as several LLVM units. Each unit
+gets its own `clang -c`, the compiles run side by side (one per CPU), and the
+objects are linked. The program behaves the same; only the build is faster.
+
+- The unit count comes from the program's size: one unit per 2,500 of the
+  compiler's size measure (8 per function plus one per expression node of its
+  IR), at most 8. A program below 5,000 stays one unit, so a small program
+  builds as it always did. The count does not depend on the machine: the same
+  source gives the same binary on a laptop and on a build server.
+- `MARCH_UNITS=1` turns the split off. `MARCH_UNITS=<n>` (2 to 4096) asks for
+  `n` units and `MARCH_UNITS=module` for one unit per source file.
+  `MARCH_UNITS_JOBS=<n>` limits how many compiles run at once.
+- Release builds (`--release`, `--opt 2` and up), `--debug-info`, `--rc-trace`,
+  hot-reload patches (`--compile-so`) and the WASM and JS targets always build
+  one unit. A `--hot-reload` server build splits like any other dev build.
+- `march --emit-llvm` alone still writes one `.ll` file unless `MARCH_UNITS`
+  asks for more. A split `--compile` leaves `<file>.ll` and `<file>.u<k>.ll`.
+
 #### GUI apps: `main` on the process main thread
 
 Cocoa and GLFW only create windows from the process main thread. Setting
