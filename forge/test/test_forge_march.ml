@@ -636,10 +636,18 @@ let test_handover () =
       ("--offline tree", "tree offline=1"); ("why pkg", "why -- pkg offline=unset");
       ("why --explain pkg --offline", "why --explain -- pkg offline=1"); ("why -- -x", "why -- -x offline=unset") ];
   (* With nothing set, forge finds the program dune built next to it. *)
-  let beside = Filename.concat (Filename.dirname (resolve "MARCH_TEST_FORGE_BIN")) "forge-march" in
+  (* realpath: under dune the forge path is `.../forge/test/../bin/main.exe`, and forge names
+     the program by its own resolved path. *)
+  let beside = Filename.concat (Filename.dirname (Unix.realpath (resolve "MARCH_TEST_FORGE_BIN"))) "forge-march" in
   let status, out, err = run_in t ("plain", "FORGE_MARCH_TRACE=1 " ^ home, forge ^ " tree") in
   Alcotest.(check int) "forge tree, nothing set: exit status" 0 status;
-  Alcotest.(check string) "forge tree, nothing set: runs the program beside it" ("forge: running " ^ beside ^ "\n") err;
+  let named =
+    let prefix = "forge: running " in
+    let n = String.length prefix in
+    if String.length err > n && String.sub err 0 n = prefix then Unix.realpath (String.trim (String.sub err n (String.length err - n)))
+    else err
+  in
+  Alcotest.(check string) "forge tree, nothing set: runs the program beside it" beside named;
   let _, ocaml_out, _ = run_in t ("plain", "FORGE_MARCH_BIN=off " ^ home, forge ^ " tree") in
   Alcotest.(check string) "forge tree, nothing set: what it prints" ocaml_out out;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
