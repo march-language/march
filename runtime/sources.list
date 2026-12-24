@@ -48,6 +48,7 @@ march_hpack.c                http            -
 march_h2_frame.c             http            -
 march_h2_conn.c              http            -
 march_udp.c                  http            -
+march_quic_engine.c          unit-test-only  -
 march_tls.c                  http            -
 march_tls_session.c          http            -
 march_tls_server.c           http            -

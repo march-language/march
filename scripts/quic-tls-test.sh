@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Build and run test/test_quic_tls.c: the vendored ngtcp2 over OpenSSL.
+# Build and run test/test_quic_tls.c, the vendored ngtcp2 over OpenSSL, or with
+# --engine test/test_quic_engine.c, March's QUIC engine on top of it.
 #
 #   scripts/quic-tls-test.sh                        # as runtest does
+#   scripts/quic-tls-test.sh --engine               # the engine's test
+#   scripts/quic-tls-test.sh --threads [--tsan]    # test/test_quic_threads.c: its locking contract
+#   scripts/quic-tls-test.sh --fuzz                 # test/fuzz_quic.c, seeded inputs
+#   scripts/quic-tls-test.sh --libfuzzer -- ARGS    # the same under libFuzzer (scripts/fuzz-quic.sh)
 #   scripts/quic-tls-test.sh --sanitize             # ASAN and UBSan, ngtcp2 included
 #   scripts/quic-tls-test.sh --runtime-flags        # with march --compile's free/realloc defines
 #   scripts/quic-tls-test.sh -- --seeds 2000        # arguments for the test
@@ -16,11 +21,16 @@
 # CI: the `quic-tls` job, and runtest on hosts that have it.
 set -euo pipefail
 
-sanitize=0 runtime_flags=0
+sanitize=0 tsan=0 runtime_flags=0 libfuzzer=0 test=test_quic_tls
 while [ $# -gt 0 ]; do
   case "$1" in
     --sanitize) sanitize=1; shift ;;
     --runtime-flags) runtime_flags=1; shift ;;
+    --engine) test=test_quic_engine; shift ;;
+    --fuzz) test=fuzz_quic; shift ;;
+    --threads) test=test_quic_threads; shift ;;
+    --tsan) tsan=1; shift ;;
+    --libfuzzer) test=fuzz_quic libfuzzer=1 sanitize=1; shift ;;
     --) shift; break ;;
     -h|--help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "quic-tls-test.sh: unknown argument $1 (test arguments go after --)" >&2; exit 2 ;;
@@ -70,7 +80,7 @@ fi
 
 # Apple's clang can hang in any ASAN program (seen on macOS 26); Homebrew's works.
 read -r -a cc <<<"${CC:-cc}"   # CC may carry arguments ("ccache clang")
-if [ $sanitize = 1 ] && [ -z "${CC:-}" ] && [ "$(uname -s)" = Darwin ]; then
+if [ $((sanitize + tsan)) -gt 0 ] && [ -z "${CC:-}" ] && [ "$(uname -s)" = Darwin ]; then
   for c in /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
     if [ -x "$c" ]; then cc=("$c"); break; fi
   done
@@ -104,6 +114,12 @@ fi
 # NDEBUG stays unset, as in the runtime.
 flags=(-std=gnu11 -g -O1 -fno-strict-aliasing -fwrapv -DHAVE_CONFIG_H -DNGTCP2_STATICLIB)
 [ $sanitize = 1 ] && flags+=(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+[ $tsan = 1 ] && flags+=(-fsanitize=thread)
+link=() quiet=()
+[ $test = test_quic_threads ] && quiet=(-Wno-unused-function) link=(-lpthread)
+if [ $libfuzzer = 1 ]; then flags+=(-fsanitize=fuzzer-no-link); link=(-fsanitize=fuzzer); fi
+[ $test = fuzz_quic ] && quiet=(-Wno-unused-function) # it includes the engine test
+[ $test = fuzz_quic ] && [ $libfuzzer = 0 ] && flags+=(-DFUZZ_QUIC_STANDALONE)
 alloc=()
 [ $runtime_flags = 1 ] && alloc=(-Dfree=march_free_any -Drealloc=march_realloc_any)
 incs=(-I"$ng" -I"$ng/lib/includes" -I"$ng/lib" -I"$ng/crypto/includes" -I"$ng/crypto")
@@ -123,9 +139,13 @@ compile() { # SRC FLAGS...
 for f in "$ng"/lib/*.c; do compile "$f" -DBUILDING_NGTCP2 ${alloc[@]+"${alloc[@]}"}; done
 compile "$ng/crypto/shared.c" ${alloc[@]+"${alloc[@]}"}
 compile "$ng/crypto/ossl/ossl.c" ${alloc[@]+"${alloc[@]}"}
-for f in "$root/test/quic_sim.c" "$root/test/test_quic_tls.c"; do
-  compile "$f" -Wall -Wextra ${alloc[@]+"${alloc[@]}"}
+srcs=("$root/test/quic_sim.c" "$root/test/$test.c")
+for f in "${srcs[@]}"; do
+  compile "$f" -Wall -Wextra ${quiet[@]+"${quiet[@]}"} -I"$root/runtime" ${alloc[@]+"${alloc[@]}"}
 done
+# The test seals frames of its own choosing: see mq_test_encrypt.
+[ $test != test_quic_tls ] && compile "$root/runtime/march_quic_engine.c" -Wall -Wextra \
+  -Dngtcp2_crypto_encrypt_cb=mq_test_encrypt ${alloc[@]+"${alloc[@]}"}
 if [ $runtime_flags = 1 ]; then
   # Stands in for runtime/march_alloc.h's pair; compiled without the defines.
   cat > "$work/alloc_shim.c" <<'C'
@@ -139,5 +159,5 @@ C
 fi
 reap
 [ $ok = 1 ] || { echo "quic-tls-test.sh: compile failed" >&2; exit 1; }
-"${cc[@]}" "${flags[@]}" -o "$work/test_quic_tls" "${objs[@]}" "${ssl_libs[@]}"
-"$work/test_quic_tls" "$@"
+"${cc[@]}" "${flags[@]}" ${link[@]+"${link[@]}"} -o "$work/$test" "${objs[@]}" "${ssl_libs[@]}"
+"$work/$test" "$@"
