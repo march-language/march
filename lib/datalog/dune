@@ -1,0 +1,5 @@
+; A small Datalog engine: stratified negation, semi-naive evaluation,
+; derivation provenance.  Pure OCaml, no dependencies.  First client: forge's
+; dependency graph (forge/lib/depgraph.ml).
+(library
+ (name march_datalog))

@@ -375,6 +375,7 @@ lib/refinecheck/            refinement/contract checking (SMT): refine_check (or
 lib/jit/                    REPL JIT compiler
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
 lib/search/search.ml        Hoogle-style type/name search engine
+lib/datalog/datalog.ml      Datalog engine (stratified negation, semi-naive, provenance); client: forge/lib/depgraph.ml
 lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,util},
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in

@@ -226,6 +226,10 @@ classify() {
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
     lib/format/*|lib/lint/*|lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
+    lib/datalog/*)
+      # The Datalog engine; its suite (test_datalog) and its one client
+      # (forge/lib/depgraph.ml) both live under forge.
+      add DUNE @forge/test/runtest; reason "$f" "forge tests" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.
       add DUNE @forge/test/runtest; add SUITES compiler dep_grants
