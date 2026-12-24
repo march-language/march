@@ -1,4 +1,4 @@
-`[P2]` What stops lemmas on SIMD, Random, UUID and the rest of BigInt (2026-12-24)
+`[P2]` What stops lemmas on SIMD, Random, UUID, CRDTs and the rest of BigInt (2026-12-24)
 
 Found while adding proofs for bug-prone stdlib loops
 (`specs/progress/2026-12-24-stdlib-proofs-for-risky-loops.md`). Measured with
@@ -46,6 +46,28 @@ Found while adding proofs for bug-prone stdlib loops
    `value(a) > value(b)` for normalized well-formed lists, and the public law
    `to_integer(add(a, b)) == to_integer(a) + to_integer(b)` follows from `value_add_digits` and
    `value_sub_digits`.
+
+## Concurrency modules (same survey)
+
+| Module | Reflected | First blocker |
+|---|---|---|
+| `CRDT` | 3 of 44 | `Map.empty`, `Map.get_or`, `Map.merge_with`, `Map.fold` are not reflected |
+| `VectorClock` | 0 of 10 | the same `Map` functions |
+| `RingBuf`, `Scheduler`, `Task`, `Parallel` | 0 | builtins and effects |
+| `Swim` | 5 of 12 | `Membership.get`, `Map.entries` |
+
+8. **`Map` in the logic.** The laws that matter most for convergence are the merge laws of
+   `GCounter`, `PNCounter`, `ORSet`, `LWWRegister` and `VectorClock.merge`: commutative,
+   associative, idempotent. All go through `Map.merge_with`. They need `Map` modelled in
+   predicates (a finite map with `get_or` and a pointwise `merge_with`), not only its `keys` set.
+9. **A type name declared in more than one module cannot appear in a predicate.** `Swim.State`
+   clashes with `DistSupervisor.State` and `SwimDriver.State`, so `on_ack(on_ack(s, a), a) ==
+   on_ack(s, a)` is `refinement_unchecked`. The Swim laws are stated on `Option(Probe)` for this
+   reason. The checker should resolve the type by module.
+10. **A `let` bound to a record field is not linked.** `let owed = l.owed` then
+    `Deque.size_push_back(owed, ok)` gives the lemma nothing, and `l.owed` as a lemma argument is
+    `lemma_argument_impure`. This blocks `line_size(line_answer(l, ok)) == line_size(l)` in
+    `NodeQueue`. Field access on a call result (`f(x).n`) is also a syntax error in a predicate.
 
 Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
 `filter` or `fold` over arbitrary functions.

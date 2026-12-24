@@ -59,4 +59,4 @@ passes unchanged.
 
 ## Not done, and why
 
-Filed as `specs/todos/2026-12-24-lemma-blockers-bitwise-simd-bigint.md`.
+Filed as `specs/todos/2026-12-24-lemma-blockers-bitwise-simd-map.md`.

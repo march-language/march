@@ -675,6 +675,14 @@ let impl_mutation_tests =
       ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
       ~target:"    Nil -> count_extra(bcs, diff)"
       ~replacement:"    Nil -> diff";
+    order_mutation "Swim: an ack from any node acknowledging the probe breaks stale_ack_ignored"
+      ~module_file:"swim.march" ~lemma:"stale_ack_ignored"
+      ~target:"      Some(p) -> if p.target == from do Some({ p with acked: true }) else probe end"
+      ~replacement:"      Some(p) -> if p.target == from do Some({ p with acked: true }) else Some({ p with acked: true }) end";
+    order_mutation "Swim: an acked probe that can still time out breaks acked_never_overdue"
+      ~module_file:"swim.march" ~lemma:"acked_never_overdue"
+      ~target:"      Some(p) -> if p.acked do false else now - p.sent_at >= timeout_ms end"
+      ~replacement:"      Some(p) -> now - p.sent_at >= timeout_ms";
     order_mutation "Merkle: a size that counts branches breaks size_leaves"
       ~module_file:"merkle.march" ~lemma:"size_leaves"
       ~target:"    MBranch(_, l, r) -> size(l) + size(r)"
@@ -1247,6 +1255,10 @@ end
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
             "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
         check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
+        check_file "swim.march"
+          [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
+            "ack_never_makes_overdue"; "overdue_is_stable" ];
+        check_file "node_queue.march" [ "line_size_join"; "line_answer_waiting"; "fits_when_empty"; "fits_monotone" ];
         check_file "merkle.march" [ "size_leaves"; "size_leaf_hashes"; "size_positive"; "contains_root_hash" ];
         check_file "option.march" [ "zip_some_some"; "zip_none_left"; "zip_some_none"; "to_list_some"; "to_list_none" ];
         check_file "result.march" [ "to_option_err"; "to_option_to_result" ];

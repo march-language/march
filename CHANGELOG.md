@@ -38,6 +38,10 @@ git log is authoritative for exact commits.
   its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
   inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
   changes at run time.
+- **Proofs for message handling under duplication and reordering.** `Swim`'s probe logic is
+  proved to give the same result when an ack arrives twice or two acks arrive in either order,
+  to ignore an ack from a node the probe does not target, and never to time out a probe that
+  was acked. `NodeQueue` has laws for its line of blocked callers and its admission rule.
 - **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
