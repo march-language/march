@@ -256,6 +256,10 @@ scripts/oracle-base.sh ir refine       # baseline at merge-base(HEAD, origin/mai
 scripts/oracle-base.sh all --base REF  # ir + refine + types against another base
 ```
 
+`ir-oracle.sh` emits the default dev build (`-O0`), whose names are numbered per function and may
+move on purpose. To prove a change left RELEASE IR alone, add `MARCH_ORACLE_FLAGS="--opt 2"`
+(either script; a baseline and its check must use the same flags).
+
 It exports the base commit with `git archive`, builds it, records the baseline with THIS tree's
 oracle script, and caches only the manifests under `~/.cache/march-oracle-base/<sha>-<script-hash>/`.
 Later runs on the same base only do the check. Editing an oracle script invalidates its cache

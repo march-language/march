@@ -21,7 +21,8 @@ type unit_ir = {
   u_atom_table_scan : bool;
   (* Record shapes stamped with a deep drop ([Llvm_data.shape_drop_registrations]). *)
   u_rec_drops : (string * string * string) list;
-  (* A hot patch's slot-id cells, name and global ([Llvm_ctx.hr_slot_id]). *)
+  (* Slot-id globals the unit reads, name and global ([Llvm_ctx.hr_slot_id]):
+     a hot patch's private cells, or a split program's shared constants. *)
   u_hr_so_slots : (string * string) list;
   (* The C symbols resolved through [Llvm_builtins.mangle_extern] by the
      time the unit was emitted, sorted. *)

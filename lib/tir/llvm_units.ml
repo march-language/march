@@ -23,6 +23,9 @@
       drops (they point at globals private to the unit).  The shared unit's
       [main] calls them right after its own registrations.
     - Closure and actor drop pairs stay one table in the shared unit.
+    - A hot-reload slot id is a hidden constant [@<fn>$hr_slot] in the shared
+      unit; call sites in every unit load it ([Llvm_ctx.hr_slot_id]), so a
+      slot added elsewhere does not change this unit's text.
 
     A program with one part goes through {!Llvm_emit.emit_module} instead;
     nothing here runs for it. *)
@@ -309,11 +312,26 @@ let emit ~emit_expr (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string
         ~by:"define hidden ptr @march_atom_to_string(" in
     s ^ String.concat "" (List.mapi (fun i _ ->
         Printf.sprintf "declare void @%s()\n" (init_name (i + 1))) foreign) in
+  (* Hot-reload slot ids ([Llvm_ctx.hr_slot_id]): one hidden constant per
+     slot some unit calls through, defined here in the shared unit and
+     declared by each other unit that reads it. *)
+  let slot_cells (u : Llvm_unit.unit_ir) = List.sort compare u.Llvm_unit.u_hr_so_slots in
+  let shared =
+    let all = List.sort_uniq compare (List.concat_map slot_cells units) in
+    let names = p.Llvm_prepass.p_facts.Llvm_ctx.hr_names in
+    shared ^ String.concat "" (List.map (fun (n, g) ->
+        match Hot_reload.Name_table.id_of names n with
+        | Some id0 -> Printf.sprintf "%s = hidden constant i32 %d\n" g (id0 + 1)
+        | None -> failwith ("Llvm_units.emit: no hot-reload slot for " ^ n))
+        all) in
+  let slot_declares (u : Llvm_unit.unit_ir) =
+    String.concat "" (List.map (fun (_, g) ->
+        Printf.sprintf "%s = external hidden constant i32\n" g) (slot_cells u)) in
   let texts =
     shared
     :: List.mapi (fun i u ->
         foreign_text p ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined
-          (i + 1) u)
+          (i + 1) u ^ slot_declares u)
       foreign in
   List.map (fun t ->
       let t = t ^ cross_declares p by_llvm_name t in
