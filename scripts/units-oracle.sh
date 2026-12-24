@@ -20,10 +20,12 @@
 # --stability (package B4) adds a second check for the `provenance` setting,
 # whose promise is that a function's unit depends on where its code came from
 # and on nothing else.  Each program is emitted twice with --emit-llvm, as it
-# is and with one new function holding one new string added to its entry file,
-# and the two builds must agree: no function is defined in another unit than
+# is and with one new function holding one new string added to its entry file
+# and called from `main` (an uncalled function is removed before emission, so
+# it would change nothing), and the two builds must agree: no function is defined in another unit than
 # before, and the stdlib unit defines the same functions.  A program the edit
-# breaks is counted as "edit not buildable".  The count partition fails this
+# breaks, or whose `main` does not open on a line of its own, is counted as
+# "edit not buildable".  The count partition fails this
 # check by design (`--stability --stability-units 3` shows it red).
 #
 # Exit 0 only when no program differs.  Runs MARCH_ORACLE_JOBS programs at
@@ -112,14 +114,21 @@ stability() {
   # The new function goes before the entry module's closing `end`; a file
   # with no module wrapper gets it at the end.
   last_end="$(grep -n '^end[[:space:]]*$' "$f" | tail -1 | cut -d: -f1)"
-  probe='  fn units_oracle_probe(n : Int) : String do
-    if n > 0 do "units-oracle-probe-string" else units_oracle_probe(n + 1) end
+  probe='  fn units_oracle_probe(n : Int) : Int do
+    if n > 3 do panic("units-oracle-probe-string") else if n > 2 do n else units_oracle_probe(n + 1) end end
   end'
   if [ -n "$last_end" ]; then
-    { head -n $((last_end - 1)) "$f"; printf '\n%s\n' "$probe"; tail -n +"$last_end" "$f"; } >"$d/se/prog.march"
+    { head -n $((last_end - 1)) "$f"; printf '\n%s\n' "$probe"; tail -n +"$last_end" "$f"; } >"$d/se/base.march"
   else
-    { cat "$f"; printf '\n%s\n' "$probe"; } >"$d/se/prog.march"
+    { cat "$f"; printf '\n%s\n' "$probe"; } >"$d/se/base.march"
   fi
+  # The call, as the first line of `main`'s body.  It uses builtins only: a
+  # call that made the compiler instantiate a stdlib function the program did
+  # not have (`println` at String) would itself add a function to the
+  # stdlib's unit, which is a different edit from the one tested here.
+  awk '!done && /^[[:space:]]*p?fn main\(.*[[:space:]]do[[:space:]]*$/ { print; print "    if units_oracle_probe(1) < 0 do panic(\"units-oracle-probe\") else () end"; done = 1; next } { print }
+       END { exit done ? 0 : 3 }' "$d/se/base.march" >"$d/se/prog.march" \
+    || { echo "skip-edit $tag stability" >"$WORK/res/$tag.stab"; return 0; }
   if ! emit se; then echo "skip-edit $tag stability" >"$WORK/res/$tag.stab"; return 0; fi
   for l in sb se; do
     unit_members "$d/$l/prog.ll" >"$d/$l/u0.txt"
@@ -129,6 +138,9 @@ stability() {
   moved="$( { LC_ALL=C comm -12 "$d/sb/u0.txt" "$d/se/u1.txt"; LC_ALL=C comm -12 "$d/sb/u1.txt" "$d/se/u0.txt"; } | head -3 | tr '\n' ' ')"
   if [ -n "$moved" ]; then
     echo "DIFF $tag stability units=$STABILITY_UNITS: moved unit after a new function: $moved" >"$WORK/res/$tag.stab"
+  elif ! grep -qx 'units_oracle_probe' "$d/se/u0.txt" "$d/se/u1.txt"; then
+    # Inlined away or removed: the edit added no function, so it proves nothing.
+    echo "skip-edit $tag stability" >"$WORK/res/$tag.stab"
   elif [ "$STABILITY_UNITS" = provenance ] && ! cmp -s "$d/sb/u1.txt" "$d/se/u1.txt"; then
     echo "DIFF $tag stability units=$STABILITY_UNITS: the stdlib unit's functions changed: $(LC_ALL=C comm -3 "$d/sb/u1.txt" "$d/se/u1.txt" | head -3 | tr '\n\t' '  ')" >"$WORK/res/$tag.stab"
   else
