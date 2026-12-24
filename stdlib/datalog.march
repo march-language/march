@@ -1882,6 +1882,33 @@ mod Datalog do
     ()
   end
 
+  -- Every comparison reads only the sign of `c`: doubling it changes nothing.
+  @[lemma]
+  fn order_reads_sign(op : DlCmp, c : Int) : {Unit | order(op, c) == order(op, c + c)} do
+    ()
+  end
+
+  -- The four builders are the constructors.
+  @[lemma]
+  fn sym_builds(s : String) : {Unit | sym(s) == DlSym(s)} do
+    ()
+  end
+
+  @[lemma]
+  fn int_builds(n : Int) : {Unit | int(n) == DlInt(n)} do
+    ()
+  end
+
+  @[lemma]
+  fn fact_builds(pred : String, args : List(DlConst)) : {Unit | fact(pred, args) == DlFact(pred, args)} do
+    ()
+  end
+
+  @[lemma]
+  fn atom_builds(pred : String, args : List(DlTerm)) : {Unit | atom(pred, args) == DlAtom(pred, args)} do
+    ()
+  end
+
   -- An ordering between a symbol and an integer never holds.
   pfn test(names : DlNames, op : DlCmp, lk : Int, lv : Int, rk : Int, rv : Int) : Bool do
     match op do

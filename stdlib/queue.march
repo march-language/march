@@ -567,4 +567,15 @@ mod Queue do
       end
     end
   end
+
+  doc "A front pop that found nothing reconstructs to the empty list."
+  @[lemma]
+  fn pop_front_contents_none(popped : Option((Int, Queue(Int))))
+    : {Unit | is_Some(popped) || pop_front_contents(popped) == Nil} do
+    match popped do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
 end
