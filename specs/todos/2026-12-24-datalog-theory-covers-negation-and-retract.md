@@ -9,3 +9,7 @@ relations. Three parts of the engine have property tests but no model:
 
 Each needs a model of rules, not only of stores, so it is a larger piece of
 work than the first 23 lemmas.
+
+The March engine (`stdlib/datalog.march`) proves the integer lattice laws about
+its own `int_join`. Laws about whole relations cannot be stated about its code
+yet: a relation is a `Map` keyed by `String`, and the checker reflects neither.

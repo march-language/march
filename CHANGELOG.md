@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Datalog` in the standard library.** A Datalog engine a March program can call: rules with
+  stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
+  `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;
+  `explain` for a proof tree; `demand` to derive only what one query needs. It is the engine forge
+  uses, ported from OCaml, and a test holds the two equal. It is correct but not yet fast: about 18
+  times slower than the OCaml engine on a 125,000-fact closure.
 - **`forge why --explain` and `forge tree --cycles`.** `forge why --explain <package>` prints one
   proof that the project depends on the package, step by step: each fact indented under the fact
   it supports. `forge tree --cycles` lists the packages that depend on themselves through some

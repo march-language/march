@@ -376,12 +376,14 @@ lib/jit/                    REPL JIT compiler
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
 lib/search/search.ml        Hoogle-style type/name search engine
 lib/datalog/datalog.ml      Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
-                             provenance); its laws as lemmas about a model: theory.march; client: forge/lib/depgraph.ml
+                             provenance); its laws as lemmas about a model: theory.march; client: forge/lib/depgraph.ml.
+                             stdlib/datalog.march is the same engine in March; forge/test/test_datalog_port.ml holds
+                             the two equal, so a change to one is a change to both
 lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,util},
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in
                              test_lsp_{harness,analysis,actions,perf,features,refactor,html,depot}
-stdlib/                     148 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
+stdlib/                     149 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)

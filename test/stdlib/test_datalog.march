@@ -1,0 +1,299 @@
+-- Tests for the Datalog stdlib module
+-- Run with: dune exec march -- test test/stdlib/test_datalog.march
+--
+-- The same engine exists in OCaml (lib/datalog/datalog.ml).  The two are
+-- compared on generated programs by forge/test/test_datalog.ml; the cases
+-- here pin the behaviour a reader can check by hand.
+
+mod TestDatalog do
+
+-- Run `text` over no extra facts and give every fact back as text, or the
+-- error as one line starting with "ERR".
+fn eval(text : String) : String do
+  match Datalog.of_string(text) do
+    Err(e) -> "ERR " ++ Datalog.error_to_string(e)
+    Ok(prog) ->
+      match Datalog.run(prog, Nil) do
+        Err(e) -> "ERR " ++ Datalog.error_to_string(e)
+        Ok(db) -> string_join(Datalog.dump(db), " ")
+      end
+  end
+end
+
+fn db_of(text : String, prov : Datalog.DlProvenance) : Datalog.DlDb do
+  match Datalog.of_string(text) do
+    Err(e) -> panic(Datalog.error_to_string(e))
+    Ok(prog) ->
+      match Datalog.run_with(prog, Nil, prov, 1000) do
+        Err(e) -> panic(Datalog.error_to_string(e))
+        Ok(db) -> db
+      end
+  end
+end
+
+fn rows(db : Datalog.DlDb, pred : String) : String do
+  string_join(List.map(Datalog.facts(db, pred), fn row ->
+    string_join(List.map(row, Datalog.const_to_string), ",")), " ")
+end
+
+fn edge(a : String, b : String) : Datalog.DlFact do
+  Datalog.fact("edge", [Datalog.sym(a), Datalog.sym(b)])
+end
+
+fn changed(c : Datalog.DlChange) : String do
+  match c do
+    Datalog.DlChange(added, removed) ->
+      "+" ++ string_join(List.map(added, Datalog.fact_to_string), " ")
+      ++ " -" ++ string_join(List.map(removed, Datalog.fact_to_string), " ")
+  end
+end
+
+fn closure() : String do
+  "path(X, Y) :- edge(X, Y). [step] path(X, Z) :- edge(X, Y), path(Y, Z)."
+end
+
+describe "evaluation" do
+  test "transitive closure" do
+    assert (eval("edge(a, b). edge(b, c). " ++ closure())
+            == "edge(a, b) edge(b, c) path(a, b) path(a, c) path(b, c)")
+  end
+
+  test "a cycle terminates" do
+    let db = db_of("edge(a, b). edge(b, a). " ++ closure(), Datalog.DlFirst)
+    assert (rows(db, "path") == "a,a a,b b,a b,b")
+  end
+
+  test "rule order does not change the result" do
+    let one = eval("edge(a, b). edge(b, c). path(X, Y) :- edge(X, Y). path(X, Z) :- edge(X, Y), path(Y, Z).")
+    let two = eval("path(X, Z) :- edge(X, Y), path(Y, Z). edge(b, c). path(X, Y) :- edge(X, Y). edge(a, b).")
+    assert (one == two)
+  end
+
+  test "stratified negation" do
+    let db = db_of("node(a). node(b). edge(a, b). leaf(X) :- node(X), not edge(X, _).", Datalog.DlFirst)
+    assert (rows(db, "leaf") == "b")
+  end
+
+  test "comparisons and arithmetic" do
+    let db = db_of("n(0). n(M) :- n(N), M := N + 1, M < 5. big(N) :- n(N), N >= 3. twice(M) :- n(N), M := (N + 1) * 2 - 2.", Datalog.DlFirst)
+    assert (rows(db, "n") == "0 1 2 3 4")
+    assert (rows(db, "big") == "3 4")
+    assert (rows(db, "twice") == "0 2 4 6 8")
+  end
+
+  test "a repeated variable joins a row with itself" do
+    let db = db_of("edge(a, a). edge(a, b). loop(X) :- edge(X, X).", Datalog.DlFirst)
+    assert (rows(db, "loop") == "a")
+  end
+
+  test "quoted symbols round-trip" do
+    assert (eval("p(\"two words\"). q(X) :- p(X).") == "p(\"two words\") q(\"two words\")")
+  end
+end
+
+describe "lattices" do
+  test "min keeps the shortest distance" do
+    let db = db_of("lattice dist min. dist(a, 0). edge(a, b, 4). edge(a, c, 1). edge(c, b, 1). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W.", Datalog.DlFirst)
+    assert (rows(db, "dist") == "a,0 b,2 c,1")
+  end
+
+  test "max keeps the largest value" do
+    let db = db_of("lattice top max. score(a, 3). score(a, 7). score(b, 2). top(X, S) :- score(X, S).", Datalog.DlFirst)
+    assert (rows(db, "top") == "a,7 b,2")
+  end
+
+  test "join is the smaller value under min and the larger under max" do
+    assert (Datalog.join(Datalog.DlMin, Datalog.int(3), Datalog.int(5)) == Datalog.int(3))
+    assert (Datalog.join(Datalog.DlMax, Datalog.int(3), Datalog.int(5)) == Datalog.int(5))
+    assert (Datalog.join(Datalog.DlMax, Datalog.int(3), Datalog.sym("a")) == Datalog.sym("a"))
+    assert (Datalog.join(Datalog.DlMin, Datalog.sym("b"), Datalog.sym("a")) == Datalog.sym("a"))
+    assert (Datalog.int_join(Datalog.DlMin, -2, 7) == -2)
+    assert (Datalog.int_join(Datalog.DlMax, -2, 7) == 7)
+  end
+
+  test "every integer is below every symbol" do
+    assert Datalog.const_le(Datalog.int(99), Datalog.sym("a"))
+    assert !Datalog.const_le(Datalog.sym("a"), Datalog.int(99))
+    assert Datalog.const_le(Datalog.sym("a"), Datalog.sym("b"))
+    assert Datalog.const_le(Datalog.int(2), Datalog.int(2))
+  end
+end
+
+describe "rejected programs" do
+  test "an unbound head variable" do
+    assert (eval("p(X, Y) :- q(X).") == "ERR rule `p#1`: variable `Y` is not bound by a positive atom in the body")
+  end
+
+  test "two arities for one relation" do
+    assert (eval("p(a, b). p(a).") == "ERR `p` is used with 1 argument(s) here and 2 elsewhere")
+  end
+
+  test "negation through recursion" do
+    assert string_starts_with(eval("q(a). p(X) :- q(X), not p(X)."), "ERR `p` depends on its own negation")
+  end
+
+  test "a lattice value compared while it still changes" do
+    assert string_starts_with(
+      eval("lattice dist min. dist(a, 0). edge(a, b, 1). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W, D < 10."),
+      "ERR `dist` depends on its own negation")
+  end
+
+  test "arithmetic that never stops is reported" do
+    match Datalog.of_string("n(0). n(M) :- n(N), M := N + 1.") do
+      Err(_) -> assert false
+      Ok(prog) ->
+        match Datalog.run_with(prog, Nil, Datalog.DlOff, 50) do
+          Err(e) -> assert (e == Datalog.DlDiverged(50))
+          Ok(_) -> assert false
+        end
+    end
+  end
+
+  test "a parse error names its line" do
+    assert (eval("p(a).\nq(X) :- p(X)") == "ERR line 2: expected `.`")
+  end
+end
+
+describe "queries" do
+  test "bindings are sorted and wildcards are hidden" do
+    let db = db_of("edge(a, b). edge(a, c). edge(b, c).", Datalog.DlFirst)
+    let found = Datalog.query(db, Datalog.atom("edge", [Datalog.DlVal(Datalog.sym("a")), Datalog.DlVar("Y")]))
+    assert (found == [[("Y", Datalog.sym("b"))], [("Y", Datalog.sym("c"))]])
+    let froms = Datalog.query(db, Datalog.atom("edge", [Datalog.DlVar("X"), Datalog.DlVar("_")]))
+    assert (froms == [[("X", Datalog.sym("a"))], [("X", Datalog.sym("b"))]])
+  end
+
+  test "mem" do
+    let db = db_of("edge(a, b). " ++ closure(), Datalog.DlFirst)
+    assert Datalog.mem(db, Datalog.fact("path", [Datalog.sym("a"), Datalog.sym("b")]))
+    assert !Datalog.mem(db, Datalog.fact("path", [Datalog.sym("b"), Datalog.sym("a")]))
+  end
+end
+
+describe "add and retract" do
+  test "add derives only what is new" do
+    let db = db_of("edge(a, b). " ++ closure(), Datalog.DlFirst)
+    match Datalog.add(db, [edge("b", "c")]) do
+      Err(_) -> assert false
+      Ok(pair) ->
+        let (db2, change) = pair
+        assert (changed(change) == "+edge(b, c) path(a, c) path(b, c) -")
+        assert (rows(db2, "path") == "a,b a,c b,c")
+        -- the old database is a value and has not changed
+        assert (rows(db, "path") == "a,b")
+    end
+  end
+
+  test "retract keeps what is still derived another way" do
+    let db = db_of("edge(a, b). edge(b, c). edge(a, c). " ++ closure(), Datalog.DlFirst)
+    match Datalog.retract(db, [edge("a", "c")]) do
+      Err(_) -> assert false
+      Ok(pair) ->
+        let (db2, change) = pair
+        assert (changed(change) == "+ -edge(a, c)")
+        assert (rows(db2, "path") == "a,b a,c b,c")
+    end
+  end
+
+  test "retract removes what depended on the fact" do
+    let db = db_of("edge(a, b). edge(b, c). " ++ closure(), Datalog.DlFirst)
+    match Datalog.retract(db, [edge("b", "c")]) do
+      Err(_) -> assert false
+      Ok(pair) ->
+        let (db2, change) = pair
+        assert (changed(change) == "+ -edge(b, c) path(a, c) path(b, c)")
+        assert (rows(db2, "path") == "a,b")
+    end
+  end
+
+  test "under negation an added fact can take a conclusion back" do
+    let db = db_of("node(a). node(b). leaf(X) :- node(X), not edge(X, _).", Datalog.DlFirst)
+    match Datalog.add(db, [edge("a", "b")]) do
+      Err(_) -> assert false
+      Ok(pair) ->
+        let (db2, change) = pair
+        assert (changed(change) == "+edge(a, b) -leaf(a)")
+        assert (rows(db2, "leaf") == "b")
+    end
+  end
+end
+
+describe "provenance" do
+  test "explain gives a proof tree that ends at given facts" do
+    let db = db_of("edge(a, b). edge(b, c). " ++ closure(), Datalog.DlFirst)
+    match Datalog.explain(db, Datalog.fact("path", [Datalog.sym("a"), Datalog.sym("c")])) do
+      None -> assert false
+      Some(proof) ->
+        assert (Datalog.proof_to_string(proof)
+                == "path(a, c)  [step]\n  edge(a, b)\n  path(b, c)  [path#1]\n    edge(b, c)\n")
+    end
+  end
+
+  test "a fact that does not hold has no proof" do
+    let db = db_of("edge(a, b). " ++ closure(), Datalog.DlFirst)
+    match Datalog.explain(db, Datalog.fact("path", [Datalog.sym("b"), Datalog.sym("a")])) do
+      None -> assert true
+      Some(_) -> assert false
+    end
+  end
+
+  test "DlAll records every rule instance" do
+    let db = db_of("edge(a, b). edge(b, d). edge(a, c). edge(c, d). " ++ closure(), Datalog.DlAll)
+    assert (List.length(Datalog.derivations(db, Datalog.fact("path", [Datalog.sym("a"), Datalog.sym("d")]))) == 2)
+  end
+
+  test "a negated atom is part of the proof" do
+    let db = db_of("node(a). leaf(X) :- node(X), not edge(X, _).", Datalog.DlFirst)
+    match Datalog.explain(db, Datalog.fact("leaf", [Datalog.sym("a")])) do
+      None -> assert false
+      Some(proof) -> assert (Datalog.proof_to_string(proof) == "leaf(a)  [leaf#1]\n  node(a)\n  not edge(a, _)\n")
+    end
+  end
+end
+
+describe "demand" do
+  test "same answers, fewer facts" do
+    let text = "edge(a, b). edge(b, c). edge(x, y). edge(y, z). " ++ closure()
+    let q = Datalog.atom("path", [Datalog.DlVal(Datalog.sym("a")), Datalog.DlVar("Y")])
+    match Datalog.parse(text) do
+      Err(_) -> assert false
+      Ok(src) ->
+        let (src2, q2) = Datalog.demand(src, q)
+        match (Datalog.compile(src), Datalog.compile(src2)) do
+          (Ok(full), Ok(small)) ->
+            match (Datalog.run(full, Nil), Datalog.run(small, Nil)) do
+              (Ok(db), Ok(db2)) ->
+                assert (Datalog.query(db, q) == Datalog.query(db2, q2))
+                assert (List.length(Datalog.query(db2, q2)) == 2)
+                -- a asks about b, and b about c; nothing about x, y, z is derived
+                assert (rows(db2, "path@bf") == "a,b a,c b,c")
+                assert (List.length(Datalog.facts(db, "path")) == 6)
+              _ -> assert false
+            end
+          _ -> assert false
+        end
+    end
+  end
+
+  test "rewritten names map back to the relation" do
+    assert (Datalog.base_pred("path@bf") == "path")
+    assert (Datalog.base_pred("m@path@bf") == "path")
+    assert (Datalog.base_pred("edge") == "edge")
+    assert Datalog.is_demand_pred("m@path@bf")
+    assert !Datalog.is_demand_pred("path@bf")
+  end
+end
+
+describe "printing" do
+  test "a parsed rule prints back to text that parses to the same rule" do
+    let text = "[r1] p(X, N) :- q(X, \"a b\", 3), not r(X, _), X != y, N := (X + 2) * 3."
+    match Datalog.parse(text) do
+      Err(_) -> assert false
+      Ok(Datalog.DlSource(rules, _)) ->
+        let printed = string_join(List.map(rules, Datalog.rule_to_string), " ")
+        assert (printed == text)
+    end
+  end
+end
+
+end

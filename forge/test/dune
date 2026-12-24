@@ -69,6 +69,24 @@
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (run %{exe:test_entry_rule.exe}))))))
 
+; test_datalog_port.ml: the March Datalog engine (stdlib/datalog.march) against
+; the OCaml one (lib/datalog) on generated scenarios. It compiles and runs a
+; March program, so it takes the hermetic shape above.
+(executable
+ (name test_datalog_port)
+ (modules test_datalog_port)
+ (libraries march_datalog alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (run %{exe:test_datalog_port.exe}))))))
+
 ; test_notebook_render.ml: `forge notebook FILE` renders examples/intro_notebook.mnb
 ; with every cell evaluated. It runs the real forge, which runs the real march
 ; twice (the renderer, then the generated cell program; both interpreted, so no

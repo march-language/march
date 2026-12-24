@@ -241,6 +241,12 @@ classify() {
       reason "$f" "compiler, codegen, errors, jit, test_reports, dep_grants, captures" ;;
 
     # ── stdlib: every program reads it ────────────────────────────────────
+    stdlib/datalog.march)
+      # Also the port test: forge/test/test_datalog_port.ml holds this engine
+      # equal to the OCaml one in lib/datalog and checks its lemmas.
+      add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
+      add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
+      reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog port test)" ;;
     stdlib/*)
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh
