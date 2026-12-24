@@ -88,7 +88,38 @@ let laws_pass_tests =
                "  fn e(x : Int, lo : Int, hi : {Int | _ >= lo}) : Int do\n    Math.clamp_int_idem(x, lo, hi)\n    need_eqi(Math.clamp_int(x, lo, hi), Math.clamp_int(Math.clamp_int(x, lo, hi), lo, hi))\n  end\n")
         in
         expect out ~line:8 ~callee:"Math.clamp_int_idem" "proved";
-        expect out ~line:9 ~callee:"need_eqi" "proved") ]
+        expect out ~line:9 ~callee:"need_eqi" "proved");
+    (* The 2026-12-24 inductive laws: take/drop composition and sort. *)
+    gated "std_drop_drop: dropping twice drops the sum" (fun () ->
+        with_and_without ~fn_head:"  fn f(xs : List(Int), m : {Int | _ >= 0}, n : {Int | _ >= 0}) : Int do"
+          ~setup:[ "let ys = List.drop(xs, m)" ]
+          ~lemma:"List.drop_drop(xs, m, n)" ~need:"need_eq(List.drop(xs, m + n), List.drop(ys, n))" ~callee:"need_eq" ());
+    gated "std_take_take: a second, shorter take is that take" (fun () ->
+        with_and_without ~fn_head:"  fn g(xs : List(Int), m : {Int | _ >= 0}, n : {Int | _ >= 0 && _ <= m}) : Int do"
+          ~setup:[ "let ys = List.take(xs, m)" ]
+          ~lemma:"List.take_take(xs, m, n)" ~need:"need_eq(List.take(xs, n), List.take(ys, n))" ~callee:"need_eq" ());
+    gated "std_take_beyond: taking past the end returns the list" (fun () ->
+        with_and_without ~fn_head:"  fn h(xs : List(Int), n : {Int | _ >= len(xs)}) : Int do"
+          ~lemma:"List.take_beyond(xs, n)" ~need:"need_eq(xs, List.take(xs, n))" ~callee:"need_eq" ());
+    gated "std_sort_idempotent: sorting a sorted result changes nothing" (fun () ->
+        with_and_without ~fn_head:"  fn i(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.sort(xs)" ]
+          ~lemma:"List.sort_idempotent(xs)" ~need:"need_eq(ys, List.sort(ys))" ~callee:"need_eq" ());
+    gated "std_sort_reverse: sort does not see the input's order" (fun () ->
+        with_and_without ~fn_head:"  fn j(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.reverse(xs)" ]
+          ~lemma:"List.sort_reverse(xs)" ~need:"need_eq(List.sort(xs), List.sort(ys))" ~callee:"need_eq" ());
+    gated "std_sort_append_comm: sort of a concatenation ignores the order of the halves" (fun () ->
+        with_and_without ~fn_head:"  fn k(xs : List(Int), zs : List(Int)) : Int do"
+          ~setup:[ "let ab = List.append(xs, zs)"; "let ba = List.append(zs, xs)" ]
+          ~lemma:"List.sort_append_comm(xs, zs)" ~need:"need_eq(List.sort(ab), List.sort(ba))" ~callee:"need_eq" ());
+    gated "std_sum_int_sort: sorting keeps the sum" (fun () ->
+        with_and_without ~fn_head:"  fn l(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.sort(xs)" ]
+          ~lemma:"List.sum_int_sort(xs)" ~need:"need_eqi(List.sum_int(xs), List.sum_int(ys))" ~callee:"need_eqi" ());
+    gated "std_len_sort: sorting keeps the length" (fun () ->
+        with_and_without ~fn_head:"  fn m(xs : {List(Int) | len(_) == 3}) : Int do"
+          ~lemma:"List.len_sort(xs)" ~need:"need3(List.sort(xs))" ~callee:"need3" ()) ]
 
 (* The Math Float contracts and laws (2026-11-15), as a caller sees them.
    Header lines 1-4, so a test's first function starts at 5. *)
@@ -615,6 +646,39 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
           if not (List.exists (fun (v, fn) ->
               fn = lemma && (v = "skip" || v = "violated")) rows) then
             Alcotest.failf "%s survived the mutation:\n%s" lemma out))
+
+(* 2026-12-24: proofs about loops where an implementation bug is likely.  Each
+   mutant is a plausible slip (a dropped carry, a missing borrow, a comparison
+   that ignores a mismatch or a longer input) and must break its lemma. *)
+let impl_mutation_tests =
+  [ order_mutation "BigInt: dropping the carry breaks the addition proof"
+      ~module_file:"bigint.march" ~lemma:"value_add_carry"
+      ~target:"    Cons(y, yr) -> add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))"
+      ~replacement:"    Cons(y, yr) -> add_carry(yr, 0, Cons(limb_low(y + carry), acc))";
+    order_mutation "BigInt: a carry taken at the wrong base breaks limb_split"
+      ~module_file:"bigint.march" ~lemma:"limb_split"
+      ~target:"  pfn limb_carry(sum : Int) : Int do sum / 10000 end"
+      ~replacement:"  pfn limb_carry(sum : Int) : Int do sum / 1000 end";
+    order_mutation "BigInt: a missing borrow breaks the subtraction proof"
+      ~module_file:"bigint.march" ~lemma:"value_sub_go"
+      ~target:"        sub_go(xr, limb_tail(ys), 1, Cons(x - limb_head(ys) - borrow + 10000, acc))"
+      ~replacement:"        sub_go(xr, limb_tail(ys), 0, Cons(x - limb_head(ys) - borrow + 10000, acc))";
+    order_mutation "BigInt: multiplying without the carry breaks the single-limb product proof"
+      ~module_file:"bigint.march" ~lemma:"value_mul_go"
+      ~target:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))"
+      ~replacement:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d), Cons(limb_low(x * d + carry), acc))";
+    order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
+      ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
+      ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
+      ~replacement:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff end)";
+    order_mutation "Crypto.secure_compare: accepting a longer second input breaks the equality proof"
+      ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
+      ~target:"    Nil -> count_extra(bcs, diff)"
+      ~replacement:"    Nil -> diff";
+    order_mutation "Merkle: a size that counts branches breaks size_leaves"
+      ~module_file:"merkle.march" ~lemma:"size_leaves"
+      ~target:"    MBranch(_, l, r) -> size(l) + size(r)"
+      ~replacement:"    MBranch(_, l, r) -> 1 + size(l) + size(r)" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1174,7 +1238,16 @@ end
             "reverse_onto_append"; "reverse_append"; "reverse_reverse"; "len_reverse_onto";
             "len_reverse"; "len_take_onto"; "len_take"; "len_drop"; "take_onto_drop"; "take_drop";
             "is_empty_len"; "head_opt_nth_opt"; "head_opt_append"; "reverse_onto_single";
-            "drop_last_snoc"; "len_drop_last" ];
+            "drop_last_snoc"; "len_drop_last"; "drop_drop"; "drop_beyond"; "take_beyond";
+            "nth_opt_drop"; "nth_opt_take"; "nth_opt_reverse"; "take_nil"; "take_cons"; "take_take";
+            "drop_take"; "len_sort"; "sort_sorted"; "sort_idempotent"; "multiset_reverse";
+            "sort_append_comm"; "sort_reverse"; "sort_append_sort"; "sum_int_sort";
+            "occurrences_append"; "occurrences_reverse" ];
+        check_file "bigint.march"
+          [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
+            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
+        check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
+        check_file "merkle.march" [ "size_leaves"; "size_leaf_hashes"; "size_positive"; "contains_root_hash" ];
         check_file "option.march" [ "zip_some_some"; "zip_none_left"; "zip_some_none"; "to_list_some"; "to_list_none" ];
         check_file "result.march" [ "to_option_err"; "to_option_to_result" ];
         check_file "math.march" [ "checked_mod_is_some"; "clamp_int_identity"; "min_max_absorption" ];
@@ -1247,7 +1320,7 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

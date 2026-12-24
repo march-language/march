@@ -876,7 +876,12 @@ The standard library proves lemmas about `List`: `List.append_nil`, `List.append
 `List.len_take`, `List.len_drop`, `List.take_drop`, `List.take_append`, `List.drop_append`,
 `List.nth_opt_append`, `List.sum_int_append`, `List.sum_int_reverse`, `List.product_int_append`,
 `List.product_int_reverse`, `List.is_empty_len`, `List.head_opt_nth_opt`, `List.head_opt_append`,
-`List.drop_last_snoc` and `List.len_drop_last`; about `Option` (`is_none_not_some`,
+`List.drop_last_snoc` and `List.len_drop_last`, laws that compose `take` and `drop`
+(`List.drop_drop`, `List.take_take`, `List.drop_take`, `List.take_cons`, `List.take_beyond`,
+`List.drop_beyond`, `List.nth_opt_drop`, `List.nth_opt_take`, `List.nth_opt_reverse`) and laws
+about `List.sort` (`List.len_sort`, `List.sort_sorted`, `List.sort_idempotent`,
+`List.sort_reverse`, `List.sort_append_comm`, `List.sort_append_sort`, `List.sum_int_sort`);
+about `Option` (`is_none_not_some`,
 `zip_is_some`, `len_to_list`, `to_list_is_some`), `Result` (`is_err_not_ok`) and
 `Math` (`min_int_comm`, `max_int_comm`, `min_plus_max`, `clamp_int_within`,
 `clamp_int_idem`, and for Floats `min_float_comm`, `max_float_comm`, `clamp_float_within`,

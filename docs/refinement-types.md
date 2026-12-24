@@ -1912,6 +1912,26 @@ are already proved, so a check does not prove them again (see below).
 | `List.sum_int_reverse(xs)` | `sum_int(reverse(xs)) == sum_int(xs)` |
 | `List.product_int_append(xs, ys)` | `product_int(append(xs, ys)) == product_int(xs) * product_int(ys)` |
 | `List.product_int_reverse(xs)` | `product_int(reverse(xs)) == product_int(xs)` |
+| `List.drop_drop(xs, m, n)`, for `m >= 0`, `n >= 0` | `drop(drop(xs, m), n) == drop(xs, m + n)` |
+| `List.take_take(xs, m, n)`, for `0 <= n <= m` | `take(take(xs, m), n) == take(xs, n)` |
+| `List.drop_take(xs, m, n)`, for `m >= 0`, `n >= 0` | `drop(take(xs, m + n), m) == take(drop(xs, m), n)` |
+| `List.take_cons(x, xs, n)`, for `n > 0` | `take(Cons(x, xs), n) == Cons(x, take(xs, n - 1))` |
+| `List.take_nil(n)` | `take(Nil, n) == Nil` |
+| `List.take_beyond(xs, n)`, for `n >= len(xs)` | `take(xs, n) == xs` |
+| `List.drop_beyond(xs, n)`, for `n >= len(xs)` | `drop(xs, n) == Nil` |
+| `List.nth_opt_drop(xs, n, i)`, for `n >= 0`, `i >= 0` | `nth_opt(drop(xs, n), i) == nth_opt(xs, n + i)` |
+| `List.nth_opt_take(xs, n, i)`, for `0 <= i < n <= len(xs)` | `nth_opt(take(xs, n), i) == nth_opt(xs, i)` |
+| `List.nth_opt_reverse(xs, i, j)`, for `0 <= i < len(xs)`, `j == len(xs) - 1 - i` | `nth_opt(reverse(xs), i) == nth_opt(xs, j)` |
+| `List.len_sort(xs)` | `len(sort(xs)) == len(xs)` |
+| `List.sort_sorted(xs)`, for `nondecreasing(xs)` | `sort(xs) == xs` |
+| `List.sort_idempotent(xs)` | `sort(sort(xs)) == sort(xs)` |
+| `List.sort_reverse(xs)` | `sort(reverse(xs)) == sort(xs)` |
+| `List.sort_append_comm(xs, ys)` | `sort(append(xs, ys)) == sort(append(ys, xs))` |
+| `List.sort_append_sort(xs, ys)` | `sort(append(sort(xs), ys)) == sort(append(xs, ys))` |
+| `List.sum_int_sort(xs)` | `sum_int(sort(xs)) == sum_int(xs)` |
+| `List.multiset_reverse(xs)` | `multiset(reverse(xs)) == multiset(xs)` |
+| `List.occurrences_append(xs, ys, v)` | `occurrences(append(xs, ys), v) == occurrences(xs, v) + occurrences(ys, v)` |
+| `List.occurrences_reverse(xs, v)` | `occurrences(reverse(xs), v) == occurrences(xs, v)` |
 
 ```march
 fn need3(xs : {List(Int) | len(_) == 3}) : Int do 0 end

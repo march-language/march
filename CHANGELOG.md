@@ -26,6 +26,18 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
+  could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
+  `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them
+  (`nth_opt_drop`, `nth_opt_take`, `nth_opt_reverse`), and `List.sort` depends only on the
+  elements, not their order (`sort_idempotent`, `sort_sorted`, `sort_reverse`,
+  `sort_append_comm`, `sort_append_sort`, `len_sort`, `sum_int_sort`). The table is in the
+  refinement types reference.
+- **Proofs for code where a bug is likely.** `BigInt`'s digit loops are now proved to compute
+  the right integer: addition with its carries, multiplication by one limb, and subtraction with
+  its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
+  inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
+  changes at run time.
 - **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.

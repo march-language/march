@@ -1,0 +1,51 @@
+`[P2]` What stops lemmas on SIMD, Random, UUID and the rest of BigInt (2026-12-24)
+
+Found while adding proofs for bug-prone stdlib loops
+(`specs/progress/2026-12-24-stdlib-proofs-for-risky-loops.md`). Measured with
+`march --check --stdlib-source --reflect-report stdlib/<m>.march`.
+
+| Module | Reflected | First blocker |
+|---|---|---|
+| `Simd` | 0 of 142 | every function is a wrapper over a `simd_*` builtin the logic does not know (R6); 15 are `impl` methods (R1) |
+| `Random` | 0 of 29 | `int_and`, `int_or`, `int_shr`, `int_shl`, `int_xor` are not in the logic (R6) |
+| `UUID` | 7 of 30 | `char_to_int`, `string_slice`, bitwise builtins |
+| `Crypto` | 2 of 25 (before this work) | string builtins, `stdlib_sha256` / `stdlib_sha512` |
+| `Base64` | 2 of 12 | `base64_encode` / `base64_decode` builtins |
+
+## Wanted
+
+1. **Bitwise builtins in the logic.** `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr`, and
+   `int_mod` / `int_div` with a non-zero divisor. Even bounds-only axioms would do
+   (`0 <= int_and(x, m) <= m` for `m >= 0`). That opens `Random`: `mask32` stays below 2^32,
+   `next_int` is in `[0, 2^52)`, and `Random.range(rng, lo, hi)` returns a value in `[lo, hi]`
+   on all three branches. `lo + int_mod(raw, hi - lo + 1)` in `[lo, hi]` for `raw >= 0` was
+   tried and is `unreflectable-predicate` today.
+2. **SIMD.** A lemma cannot say anything about a lane operation. The honest check for these is a
+   differential test of each `Simd` function against a scalar reference, not a proof. If proofs
+   are wanted, the lane builtins need a model (a vector as a fixed-length list).
+3. **A reflected function may not call `panic`** (R4), even on a branch its precondition rules
+   out. This blocks `List.last`, `List.minimum_int`, `List.maximum_int`, `Random.remove_nth`
+   (and with it "`shuffle` returns a permutation").
+4. **Int-recursive functions in predicates.** `base_pow(n) = if n <= 0 do 1 else 10000 *
+   base_pow(n - 1) end` reports `reflected unfold`, but a theorem that names it is
+   `unreflectable-predicate`, and a lemma that calls it is `invalid_lemma` (L3, "not
+   reflected"). The two reports disagree. This blocks `BigInt.mul_digits`
+   (`value(shift_left(a, n)) == value(a) * base_pow(n)`), and so the public law
+   `to_integer(mul(a, b)) == to_integer(a) * to_integer(b)`.
+5. **A lemma's recursive call with an argument bound by `let` to arithmetic gives no fact.**
+   `let c = (y + carry) / 10000` then `lemma(yr, c, …)`: the call is accepted, `assert c ==
+   (y + carry) / 10000` proves, but the induction hypothesis is not available. Worked around
+   with the reflected helpers `limb_carry` / `limb_low`. A `/` directly in a lemma argument is
+   `lemma_argument_impure`.
+6. **A parameter refinement that relates two list parameters through a reflected call is not
+   assumed.** `b : {List(Int) | value_above(_, 0) <= value_above(a, 0)}` did not give the
+   hypothesis inside the lemma; the same condition on an `Int` parameter did
+   (`borrow : {Int | _ == 0 && value_above(a, 0) >= value_above(b, 0) + _}`).
+7. **`BigInt.add` / `sub` / `compare`.** `compare_digits` still loops in nested functions
+   (`length`, `reverse`, `cmp_lists`). Lift them, prove `compare_digits(a, b) > 0` implies
+   `value(a) > value(b)` for normalized well-formed lists, and the public law
+   `to_integer(add(a, b)) == to_integer(a) + to_integer(b)` follows from `value_add_digits` and
+   `value_sub_digits`.
+
+Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
+`filter` or `fold` over arbitrary functions.

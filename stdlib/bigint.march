@@ -42,22 +42,29 @@ mod BigInt do
 
   pfn base() : Int do 10000 end
 
+  -- The digit loops below are top-level and structurally recursive so the
+  -- refinement checker can reflect them: the lemmas at the end of this module
+  -- prove that each one computes the right integer, carries and borrows
+  -- included.  A nested `go` cannot be named by a lemma.
+
+  -- Reverse `xs` onto `acc`.
+  pfn rev_onto(xs : List(Int), acc : List(Int)) : List(Int) do
+    match xs do
+    Nil -> acc
+    Cons(h, t) -> rev_onto(t, Cons(h, acc))
+    end
+  end
+
+  pfn drop_leading_zeros(xs : List(Int)) : List(Int) do
+    match xs do
+    Nil -> Nil
+    Cons(h, rest) -> if h == 0 do drop_leading_zeros(rest) else xs end
+    end
+  end
+
   -- Remove trailing zeros (leading zeros in little-endian) from a digit list.
   pfn normalize(digits : List(Int)) : List(Int) do
-    fn drop_leading_zeros(xs) do
-      match xs do
-      Nil -> Nil
-      Cons(0, rest) -> drop_leading_zeros(rest)
-      _ -> xs
-      end
-    end
-    fn rev(xs, acc) do
-      match xs do
-      Nil -> acc
-      Cons(h, t) -> rev(t, Cons(h, acc))
-      end
-    end
-    rev(drop_leading_zeros(rev(digits, Nil)), Nil)
+    rev_onto(drop_leading_zeros(rev_onto(digits, Nil)), Nil)
   end
 
   -- Compare two magnitude digit lists. Returns -1, 0, or 1.
@@ -88,98 +95,84 @@ mod BigInt do
     end
   end
 
+  -- The carry out of a limb sum, and the limb that stays.  The divisor is
+  -- the literal base: the checker reflects a division only when it can see
+  -- that the divisor is not zero.
+  pfn limb_carry(sum : Int) : Int do sum / 10000 end
+  pfn limb_low(sum : Int) : Int do sum - (sum / 10000) * 10000 end
+
+  -- Add a carry into one digit list, most significant limb first onto `acc`.
+  pfn add_carry(ys : List(Int), carry : Int, acc : List(Int)) : List(Int) do
+    match ys do
+    Nil ->
+      if carry == 0 do rev_onto(acc, Nil)
+      else rev_onto(Cons(carry, acc), Nil) end
+    Cons(y, yr) -> add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))
+    end
+  end
+
+  -- Add limb by limb while both lists have limbs, then carry into the rest.
+  pfn add_go(xs : List(Int), ys : List(Int), carry : Int, acc : List(Int)) : List(Int) do
+    match xs do
+    Nil -> add_carry(ys, carry, acc)
+    Cons(x, xr) ->
+      match ys do
+      Nil -> add_carry(xs, carry, acc)
+      Cons(y, yr) -> add_go(xr, yr, limb_carry(x + y + carry), Cons(limb_low(x + y + carry), acc))
+      end
+    end
+  end
+
   -- Add two digit lists (unsigned). Returns normalized digit list.
   pfn add_digits(a : List(Int), b : List(Int)) : List(Int) do
-    fn rev(xs, acc) do
-      match xs do
-      Nil -> acc
-      Cons(h, t) -> rev(t, Cons(h, acc))
+    normalize(add_go(a, b, 0, Nil))
+  end
+
+  -- The lowest limb of a digit list (0 when it has none), and the rest.
+  pfn limb_head(ys : List(Int)) : Int do
+    match ys do
+    Nil -> 0
+    Cons(y, _) -> y
+    end
+  end
+
+  pfn limb_tail(ys : List(Int)) : List(Int) do
+    match ys do
+    Nil -> Nil
+    Cons(_, t) -> t
+    end
+  end
+
+  pfn sub_go(xs : List(Int), ys : List(Int), borrow : Int, acc : List(Int)) : List(Int) do
+    match xs do
+    Nil -> rev_onto(acc, Nil)
+    Cons(x, xr) ->
+      if x - limb_head(ys) - borrow < 0 do
+        sub_go(xr, limb_tail(ys), 1, Cons(x - limb_head(ys) - borrow + 10000, acc))
+      else
+        sub_go(xr, limb_tail(ys), 0, Cons(x - limb_head(ys) - borrow, acc))
       end
     end
-    fn go(xs : List(Int), ys : List(Int), carry : Int, acc : List(Int)) : List(Int) do
-      match xs do
-      Nil -> do
-        match ys do
-        Nil ->
-          if carry == 0 do rev(acc, Nil)
-          else rev(Cons(carry, acc), Nil) end
-        Cons(y, yr) -> do
-          let sum = y + carry
-          go(Nil, yr, sum / base(), Cons(sum - (sum / base()) * base(), acc))
-        end
-        end
-      end
-      Cons(x, xr) -> do
-        match ys do
-        Nil -> do
-          let sum = x + carry
-          go(xr, Nil, sum / base(), Cons(sum - (sum / base()) * base(), acc))
-        end
-        Cons(y, yr) -> do
-          let sum = x + y + carry
-          go(xr, yr, sum / base(), Cons(sum - (sum / base()) * base(), acc))
-        end
-        end
-      end
-      end
-    end
-    normalize(go(a, b, 0, Nil))
   end
 
   -- Subtract smaller magnitude b from larger magnitude a (a >= b assumed).
   -- Returns normalized digit list.
   pfn sub_digits(a : List(Int), b : List(Int)) : List(Int) do
-    fn rev(xs, acc) do
-      match xs do
-      Nil -> acc
-      Cons(h, t) -> rev(t, Cons(h, acc))
-      end
+    normalize(sub_go(a, b, 0, Nil))
+  end
+
+  pfn mul_go(xs : List(Int), d : Int, carry : Int, acc : List(Int)) : List(Int) do
+    match xs do
+    Nil ->
+      if carry == 0 do rev_onto(acc, Nil)
+      else rev_onto(Cons(carry, acc), Nil) end
+    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))
     end
-    fn go(xs : List(Int), ys : List(Int), borrow : Int, acc : List(Int)) : List(Int) do
-      match xs do
-      Nil -> rev(acc, Nil)
-      Cons(x, xr) -> do
-        let y = match ys do
-          Nil        -> 0
-          Cons(y, _) -> y
-          end
-        let yr = match ys do
-          Nil        -> Nil
-          Cons(_, t) -> t
-          end
-        let diff = x - y - borrow
-        if diff < 0 do
-          go(xr, yr, 1, Cons(diff + base(), acc))
-        else
-          go(xr, yr, 0, Cons(diff, acc))
-        end
-      end
-      end
-    end
-    normalize(go(a, b, 0, Nil))
   end
 
   -- Multiply a digit list by a single limb.
   pfn mul_digit(a : List(Int), d : Int) : List(Int) do
-    fn rev(xs, acc) do
-      match xs do
-      Nil -> acc
-      Cons(h, t) -> rev(t, Cons(h, acc))
-      end
-    end
-    fn go(xs : List(Int), carry : Int, acc : List(Int)) : List(Int) do
-      match xs do
-      Nil -> do
-        if carry == 0 do rev(acc, Nil)
-        else rev(Cons(carry, acc), Nil) end
-      end
-      Cons(x, rest) -> do
-        let prod = x * d + carry
-        go(rest, prod / base(), Cons(prod - (prod / base()) * base(), acc))
-      end
-      end
-    end
-    normalize(go(a, 0, Nil))
+    normalize(mul_go(a, d, 0, Nil))
   end
 
   -- Shift a digit list left by n limbs (multiply by base^n).
@@ -858,5 +851,285 @@ mod BigInt do
   @[symbolic]
   fn gte_comparison(a : BigInt, b : BigInt, ordering : Int)
     : {Unit | on_result(gte(a, b), bigint_cmp_core(a, b), ordering, ordering >= 0)} do () end
+
+
+  -- ---- What the digit loops compute ----
+  --
+  -- `value_above(ds, 0)` is the integer a little-endian digit list stands
+  -- for.  The lemmas prove that `add_digits`, `mul_digit` and `sub_digits`
+  -- compute the sum, the product and the difference of those integers, and
+  -- that sums of well-formed digit lists stay well-formed (`limbs_ok`).  The
+  -- addition and multiplication laws hold for every digit list: a limb and
+  -- its carry always add back to the limb sum (`limb_split`).
+
+  ghost fn value_above(ds : List(Int), top : Int) : Int do
+    match ds do
+    Nil -> top
+    Cons(d, rest) -> d + 10000 * value_above(rest, top)
+    end
+  end
+
+  ghost fn value_onto(acc : List(Int), v : Int) : Int do
+    match acc do
+    Nil -> v
+    Cons(h, t) -> value_onto(t, h + 10000 * v)
+    end
+  end
+
+  @[lemma]
+  pfn value_rev_onto(acc : List(Int), tl : List(Int), top : Int)
+    : {Unit | value_above(rev_onto(acc, tl), top) == value_onto(acc, value_above(tl, top))} do
+    match acc do
+    Nil -> ()
+    Cons(h, t) -> value_rev_onto(t, Cons(h, tl), top)
+    end
+  end
+
+  @[lemma]
+  pfn value_onto_rev(ds : List(Int), acc : List(Int), v : Int)
+    : {Unit | value_onto(rev_onto(ds, acc), v) == value_onto(acc, value_above(ds, v))} do
+    match ds do
+    Nil -> ()
+    Cons(h, t) -> value_onto_rev(t, Cons(h, acc), v)
+    end
+  end
+
+  @[lemma]
+  pfn value_drop_leading_zeros(xs : List(Int))
+    : {Unit | value_onto(drop_leading_zeros(xs), 0) == value_onto(xs, 0)} do
+    match xs do
+    Nil -> ()
+    Cons(h, rest) -> if h == 0 do value_drop_leading_zeros(rest) else () end
+    end
+  end
+
+  @[lemma]
+  pfn value_normalize(ds : List(Int)) : {Unit | value_above(normalize(ds), 0) == value_above(ds, 0)} do
+    value_rev_onto(drop_leading_zeros(rev_onto(ds, Nil)), Nil, 0)
+    value_drop_leading_zeros(rev_onto(ds, Nil))
+    value_onto_rev(ds, Nil, 0)
+  end
+
+  @[lemma]
+  pfn limb_split(sum : Int) : {Unit | limb_low(sum) + 10000 * limb_carry(sum) == sum} do () end
+
+  @[lemma]
+  pfn value_add_carry(ys : List(Int), carry : Int, acc : List(Int))
+    : {Unit | value_above(add_carry(ys, carry, acc), 0) == value_onto(acc, value_above(ys, 0) + carry)} do
+    match ys do
+    Nil ->
+      if carry == 0 do value_rev_onto(acc, Nil, 0)
+      else value_rev_onto(Cons(carry, acc), Nil, 0) end
+    Cons(y, yr) ->
+      value_add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))
+      limb_split(y + carry)
+    end
+  end
+
+  @[lemma]
+  pfn value_add_go(xs : List(Int), ys : List(Int), carry : Int, acc : List(Int))
+    : {Unit | value_above(add_go(xs, ys, carry, acc), 0)
+              == value_onto(acc, value_above(xs, 0) + value_above(ys, 0) + carry)} do
+    match xs do
+    Nil -> value_add_carry(ys, carry, acc)
+    Cons(x, xr) ->
+      match ys do
+      Nil -> value_add_carry(xs, carry, acc)
+      Cons(y, yr) ->
+        value_add_go(xr, yr, limb_carry(x + y + carry), Cons(limb_low(x + y + carry), acc))
+        limb_split(x + y + carry)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn value_add_digits(a : List(Int), b : List(Int))
+    : {Unit | value_above(add_digits(a, b), 0) == value_above(a, 0) + value_above(b, 0)} do
+    value_normalize(add_go(a, b, 0, Nil))
+    value_add_go(a, b, 0, Nil)
+  end
+
+  @[lemma]
+  pfn value_mul_go(xs : List(Int), d : Int, carry : Int, acc : List(Int))
+    : {Unit | value_above(mul_go(xs, d, carry, acc), 0) == value_onto(acc, value_above(xs, 0) * d + carry)} do
+    match xs do
+    Nil ->
+      if carry == 0 do value_rev_onto(acc, Nil, 0)
+      else value_rev_onto(Cons(carry, acc), Nil, 0) end
+    Cons(x, rest) ->
+      value_mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))
+      limb_split(x * d + carry)
+      assert value_above(xs, 0) == x + 10000 * value_above(rest, 0)
+      assert (x + 10000 * value_above(rest, 0)) * d == x * d + 10000 * (value_above(rest, 0) * d)
+    end
+  end
+
+  @[lemma]
+  pfn value_mul_digit(a : List(Int), d : Int)
+    : {Unit | value_above(mul_digit(a, d), 0) == value_above(a, 0) * d} do
+    value_normalize(mul_go(a, d, 0, Nil))
+    value_mul_go(a, d, 0, Nil)
+  end
+
+  ghost fn limbs_ok(ds : List(Int)) : Bool do
+    match ds do
+    Nil -> true
+    Cons(d, rest) -> d >= 0 && d < 10000 && limbs_ok(rest)
+    end
+  end
+
+  @[lemma]
+  pfn limbs_rev_onto(xs : {List(Int) | limbs_ok(_)}, acc : {List(Int) | limbs_ok(_)})
+    : {Unit | limbs_ok(rev_onto(xs, acc))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) -> limbs_rev_onto(t, Cons(h, acc))
+    end
+  end
+
+  @[lemma]
+  pfn limbs_drop_leading_zeros(xs : {List(Int) | limbs_ok(_)}) : {Unit | limbs_ok(drop_leading_zeros(xs))} do
+    match xs do
+    Nil -> ()
+    Cons(h, rest) -> if h == 0 do limbs_drop_leading_zeros(rest) else () end
+    end
+  end
+
+  @[lemma]
+  pfn limbs_normalize(ds : {List(Int) | limbs_ok(_)}) : {Unit | limbs_ok(normalize(ds))} do
+    limbs_rev_onto(ds, Nil)
+    limbs_drop_leading_zeros(rev_onto(ds, Nil))
+    limbs_rev_onto(drop_leading_zeros(rev_onto(ds, Nil)), Nil)
+  end
+
+  @[lemma]
+  pfn limbs_add_carry(ys : {List(Int) | limbs_ok(_)}, carry : {Int | _ >= 0 && _ <= 1}, acc : {List(Int) | limbs_ok(_)})
+    : {Unit | limbs_ok(add_carry(ys, carry, acc))} do
+    match ys do
+    Nil ->
+      if carry == 0 do limbs_rev_onto(acc, Nil)
+      else limbs_rev_onto(Cons(carry, acc), Nil) end
+    Cons(y, yr) -> limbs_add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))
+    end
+  end
+
+  @[lemma]
+  pfn limbs_add_go(xs : {List(Int) | limbs_ok(_)}, ys : {List(Int) | limbs_ok(_)}, carry : {Int | _ >= 0 && _ <= 1}, acc : {List(Int) | limbs_ok(_)})
+    : {Unit | limbs_ok(add_go(xs, ys, carry, acc))} do
+    match xs do
+    Nil -> limbs_add_carry(ys, carry, acc)
+    Cons(x, xr) ->
+      match ys do
+      Nil -> limbs_add_carry(xs, carry, acc)
+      Cons(y, yr) -> limbs_add_go(xr, yr, limb_carry(x + y + carry), Cons(limb_low(x + y + carry), acc))
+      end
+    end
+  end
+
+  @[lemma]
+  pfn limbs_add_digits(a : {List(Int) | limbs_ok(_)}, b : {List(Int) | limbs_ok(_)})
+    : {Unit | limbs_ok(add_digits(a, b))} do
+    limbs_add_go(a, b, 0, Nil)
+    limbs_normalize(add_go(a, b, 0, Nil))
+  end
+
+  @[lemma]
+  pfn value_nonneg(ds : {List(Int) | limbs_ok(_)}) : {Unit | value_above(ds, 0) >= 0} do
+    match ds do
+    Nil -> ()
+    Cons(_, rest) -> value_nonneg(rest)
+    end
+  end
+
+  @[lemma]
+  pfn value_head_tail(ys : List(Int))
+    : {Unit | value_above(ys, 0) == limb_head(ys) + 10000 * value_above(limb_tail(ys), 0)} do
+    match ys do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn limbs_head_tail(ys : {List(Int) | limbs_ok(_)})
+    : {Unit | limb_head(ys) >= 0 && limb_head(ys) < 10000 && limbs_ok(limb_tail(ys))} do
+    match ys do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  @[lemma]
+  pfn value_sub_go(xs : {List(Int) | limbs_ok(_)}, ys : {List(Int) | limbs_ok(_)},
+                   borrow : {Int | _ >= 0 && _ <= 1 && value_above(xs, 0) >= value_above(ys, 0) + _},
+                   acc : List(Int))
+    : {Unit | value_above(sub_go(xs, ys, borrow, acc), 0)
+              == value_onto(acc, value_above(xs, 0) - value_above(ys, 0) - borrow)} do
+    match xs do
+    Nil ->
+      value_nonneg(ys)
+      value_rev_onto(acc, Nil, 0)
+    Cons(x, xr) ->
+      value_head_tail(ys)
+      limbs_head_tail(ys)
+      value_nonneg(xr)
+      value_nonneg(limb_tail(ys))
+      if x - limb_head(ys) - borrow < 0 do
+        value_sub_go(xr, limb_tail(ys), 1, Cons(x - limb_head(ys) - borrow + 10000, acc))
+      else
+        value_sub_go(xr, limb_tail(ys), 0, Cons(x - limb_head(ys) - borrow, acc))
+      end
+    end
+  end
+
+  @[lemma]
+  pfn value_sub_digits(a : {List(Int) | limbs_ok(_)}, b : {List(Int) | limbs_ok(_)},
+                       borrow : {Int | _ == 0 && value_above(a, 0) >= value_above(b, 0) + _})
+    : {Unit | value_above(sub_digits(a, b), 0) == value_above(a, 0) - value_above(b, 0)} do
+    value_sub_go(a, b, borrow, Nil)
+    value_normalize(sub_go(a, b, borrow, Nil))
+  end
+
+
+  -- ---- The integer a BigInt stands for ----
+
+  doc "The mathematical integer a `BigInt` stands for. For predicates and lemmas only."
+  ghost fn to_integer(n : BigInt) : Int do
+    match n do
+    BigInt(sign, digits) -> if sign do value_above(digits, 0) else 0 - value_above(digits, 0) end
+    end
+  end
+
+  doc "The stored sign: true for a non-negative value. For predicates and lemmas only."
+  ghost fn sign_bit(n : BigInt) : Bool do
+    match n do
+    BigInt(sign, _) -> sign
+    end
+  end
+
+  doc "`zero()` stands for 0 and `one()` for 1."
+  @[lemma]
+  fn to_integer_zero_one() : {Unit | to_integer(BigInt.zero()) == 0 && to_integer(BigInt.one()) == 1} do () end
+
+  doc "`negate` negates the integer."
+  @[lemma]
+  fn to_integer_negate(a : BigInt) : {Unit | to_integer(negate(a)) == 0 - to_integer(a)} do
+    match a do
+    BigInt(s, d) ->
+      match d do
+      Nil ->
+        assert negate(a) == BigInt(true, Nil)
+        if s do () else () end
+      Cons(h, t) ->
+        if s do
+          assert negate_sign(s) == false
+          assert negate(a) == BigInt(false, Cons(h, t))
+        else
+          assert negate_sign(s) == true
+          assert negate(a) == BigInt(true, Cons(h, t))
+        end
+      end
+    end
+  end
 
 end
