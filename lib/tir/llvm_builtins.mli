@@ -80,6 +80,10 @@ val called_c_symbols : unit -> string list
 val called_c_symbol : string -> bool
 (** [called_c_symbol c]: [c] is in the [called_c_symbols] set (no list built). *)
 
+(** Add symbols a unit emitted in another process resolved
+    ([Llvm_units.emit]). *)
+val note_called_c_symbols : string list -> unit
+
 (** Declaration from the runtime signature table, keyed by C symbol. *)
 val c_declare_signature : string -> string option
 val mangle_extern : string -> string

@@ -2449,6 +2449,14 @@ let finish_ir target ir =
     then March_tir.Llvm_rc_trace.rewrite ir else ir in
   maybe_inline_rc target ir
 
+(* [finish_ir] for the units of a split build other than the shared one,
+   handed to the emitter so that it runs where the unit is emitted (in a
+   child process when units are emitted in parallel).  [None] when the driver
+   must see those units' text as emitted first: a shell node's identity table
+   is built from it. *)
+let units_finish target : (string -> string) option =
+  if !shell_ident_decls <> None then None else Some (finish_ir target)
+
 (* -DMARCH_RC_CHECKS turns on the runtime's checked extras (a march_free of a
    shared object aborts; the TRMC hole fill is verified, see
    Llvm_toplevel.rc_checks); it rides on the sanitize flag so the runtime
@@ -2832,6 +2840,100 @@ let units_jobs (n_units : int) : int =
     | Some j when j >= 1 -> j
     | Some _ | None -> Domain.recommended_domain_count () in
   max 1 (min wanted n_units)
+
+(* How many processes emit a split build's units (experimental):
+   MARCH_UNITS_EMIT_JOBS, else [MARCH_UNITS_JOBS], else one per CPU.  1 is
+   serial emission in this process.  [Llvm_units.emit] never starts more
+   children than there are units to give them. *)
+let units_emit_jobs () : int =
+  match Option.bind (Sys.getenv_opt "MARCH_UNITS_EMIT_JOBS") int_of_string_opt with
+  | Some j when j >= 1 -> j
+  | Some _ | None -> units_jobs max_int
+
+(* [March_tir.Llvm_units.fork_map]: each thunk in a forked child, its result
+   read back over a pipe; [meanwhile] here while they run.
+
+   A child is this process at the moment of the fork, so it needs no
+   arguments and shares nothing afterwards.  It leaves with [Unix._exit]: the
+   parent's [at_exit] actions (publishing the IR file, removing temporaries)
+   and its buffered output are not the child's to run or flush.  Any failure
+   (fork refused, a child that raised, exited non-zero or was killed, a short
+   read) gives [None], and the caller does the work in this process, where an
+   exception is raised as it always was.  An exception in [meanwhile] is
+   re-raised once the children are gone.
+
+   MARCH_UNITS_EMIT_DEBUG, for the tests: any value prints one line saying
+   how many children ran and whether their results were used; [fail] also
+   makes every child exit before it emits, to exercise the fall-back. *)
+let units_fork_map ~(meanwhile : unit -> unit) (thunks : (unit -> string) list)
+  : string list option =
+  let debug = Sys.getenv_opt "MARCH_UNITS_EMIT_DEBUG" in
+  let report ok =
+    if debug <> None then
+      Printf.eprintf "[units] emit: %d children, %s\n%!" (List.length thunks)
+        (if ok then "ok" else "failed; emitting in this process") in
+  flush stdout; flush stderr;
+  let started : (int * Unix.file_descr) list ref = ref [] in     (* newest first *)
+  let abandon () =
+    List.iter (fun (pid, fd) ->
+        (try Unix.close fd with Unix.Unix_error _ -> ());
+        (try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ());
+        (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ()))
+      !started;
+    started := [] in
+  let spawn (thunk : unit -> string) =
+    let r, w = Unix.pipe () in
+    match Unix.fork () with
+    | 0 ->
+      (try
+         Unix.close r;
+         (* The child's own allocation is small beside the heap it shares
+            with the parent copy-on-write; a major collection would mark, and
+            so copy, all of it.  Let the heap grow instead. *)
+         Gc.set { (Gc.get ()) with Gc.space_overhead = 1000 };
+         if debug = Some "fail" then Unix._exit 3;
+         let s = thunk () in
+         let oc = Unix.out_channel_of_descr w in
+         output_string oc s;
+         flush oc;
+         Unix._exit 0
+       with _ -> Unix._exit 3)
+    | pid -> Unix.close w; started := (pid, r) :: !started
+    | exception e -> Unix.close r; Unix.close w; raise e in
+  match List.iter spawn thunks with
+  | exception (Unix.Unix_error _ | Failure _ | Invalid_argument _) -> abandon (); report false; None
+  | () ->
+    (match meanwhile () with
+     | exception e -> abandon (); raise e
+     | () ->
+       let chunk = Bytes.create 65536 in
+       let read_all fd =
+         let b = Buffer.create (1 lsl 20) in
+         let rec go () =
+           match Unix.read fd chunk 0 (Bytes.length chunk) with
+           | 0 -> ()
+           | n -> Buffer.add_subbytes b chunk 0 n; go ()
+           | exception Unix.Unix_error (Unix.EINTR, _, _) -> go () in
+         go ();
+         Buffer.contents b in
+       (* In start order.  A later child that finishes first waits with its
+          pipe full; it has done its work by then. *)
+       let results =
+         List.map (fun (pid, fd) ->
+             let s = try Some (read_all fd) with Unix.Unix_error _ -> None in
+             (try Unix.close fd with Unix.Unix_error _ -> ());
+             let rec wait () =
+               match Unix.waitpid [] pid with
+               | _, Unix.WEXITED 0 -> true
+               | _ -> false
+               | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+               | exception Unix.Unix_error _ -> false in
+             if wait () then s else None)
+           (List.rev !started) in
+       started := [];
+       let ok = List.for_all (function Some s -> s <> "" | None -> false) results in
+       report ok;
+       if ok then Some (List.filter_map Fun.id results) else None)
 
 (* Run each (unit, shell command, log file) with its output in the log, at
    most [jobs] at a time, in the order given.  The result pairs each unit
@@ -6896,7 +6998,7 @@ let compile filename =
                 ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
             | Some units ->
               (* The shared unit first; [unit_irs] are the others. *)
-              (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+              (match March_tir.Llvm_emit.emit_module_units ~units ~fork_map:units_fork_map ~jobs:(units_emit_jobs ()) ?finish:(units_finish target) ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
                        ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
                | first :: rest -> first, rest
                | [] -> assert false) in
@@ -6918,7 +7020,9 @@ let compile filename =
                       ~modes:March_tir.Clo_flags.borrowed_params }
             | None -> ir in
           let ir = finish_ir target ir in
-          let unit_irs = List.map (finish_ir target) unit_irs in
+          let unit_irs =
+            if units_finish target <> None then unit_irs
+            else List.map (finish_ir target) unit_irs in
           stamp "llvm-emit";
           (* clang reads the per-process temp, never the shared [ll_file]
              another concurrent compile of this source may be rewriting; see
@@ -7970,7 +8074,7 @@ let compile filename =
             March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
               ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
           | Some units ->
-            (match March_tir.Llvm_emit.emit_module_units ~units ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+            (match March_tir.Llvm_emit.emit_module_units ~units ~fork_map:units_fork_map ~jobs:(units_emit_jobs ()) ?finish:(units_finish target) ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
                      ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
              | first :: rest -> first, rest
              | [] -> assert false) in
@@ -7981,7 +8085,9 @@ let compile filename =
         write_ll_tmp ir;
         (* MARCH_UNITS: the other units go beside it as <basename>.u<k>.ll
            (renamed from their temps at exit). *)
-        ignore (write_unit_lls (List.map (finish_ir target) unit_irs));
+        ignore (write_unit_lls
+                  (if units_finish target <> None then unit_irs
+                   else List.map (finish_ir target) unit_irs));
         publish_ll ();
         Printf.eprintf "wrote %s\n" ll_file
       end

@@ -596,6 +596,66 @@ let test_jobs_same_output () =
   Alcotest.(check string) "stdout" out0 out;
   Alcotest.(check int) "and it is 0" 0 rc
 
+(* ── Units emitted in parallel ─────────────────────────────────────── *)
+
+(* The unit files of `--emit-llvm` under [units], emitted by [jobs] processes,
+   and the compiler's log. *)
+let emit_with_jobs ?(flags = "") ?(debug = "trace") ~dir ~jobs units =
+  List.iter (fun f -> Sys.remove f) (unit_files dir);
+  let log = Filename.concat dir "emit_jobs.log" in
+  let env = Printf.sprintf "MARCH_UNITS_EMIT_JOBS=%d MARCH_UNITS_EMIT_DEBUG=%s" jobs debug in
+  let rc = march ~env ~units ~dir ~log (Printf.sprintf "--emit-llvm %s prog.march" flags) in
+  if rc <> 0 then
+    Alcotest.failf "MARCH_UNITS=%s, %d emit jobs: --emit-llvm failed (rc=%d):\n%s"
+      units jobs rc (read_file log);
+  (List.map read_file (unit_files dir), read_file log)
+
+(* Serial emission is the reference: with several emit jobs every unit file
+   must be the same bytes.  Also checks that the children really ran (the
+   comparison is empty if emission quietly stayed in one process). *)
+let test_parallel_emit_same_text () =
+  List.iter (fun (flags, entry, settings) ->
+      with_scratch @@ fun dir ->
+      project dir ~entry;
+      List.iter (fun u ->
+          let what = Printf.sprintf "MARCH_UNITS=%s %s" u flags in
+          let serial, serial_log = emit_with_jobs ~flags ~dir ~jobs:1 u in
+          Alcotest.(check bool) (what ^ ": split") true (List.length serial > 1);
+          Alcotest.(check bool) (what ^ ": one job starts no child") false
+            (contains serial_log "[units] emit:");
+          List.iter (fun jobs ->
+              let par, log = emit_with_jobs ~flags ~dir ~jobs u in
+              Alcotest.(check bool)
+                (Printf.sprintf "%s, %d jobs: the units were emitted in children" what jobs)
+                true (contains log "children, ok");
+              Alcotest.(check int) (Printf.sprintf "%s, %d jobs: unit count" what jobs)
+                (List.length serial) (List.length par);
+              List.iteri (fun i (a, b) ->
+                  if not (String.equal a b) then
+                    Alcotest.failf "%s, %d jobs: unit %d differs from serial emission" what jobs i)
+                (List.combine serial par))
+            [ 2; 4 ])
+        settings)
+    (* The test module's functions all come from one file. *)
+    [ "", entry_src, modes; "--hot-reload Helper", entry_src, modes;
+      "--test", test_entry_src, [ "2"; "3" ] ]
+
+(* A child that dies: the build still succeeds, from this process, with the
+   same text. *)
+let test_parallel_emit_falls_back () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  let serial, _ = emit_with_jobs ~dir ~jobs:1 "3" in
+  let par, log = emit_with_jobs ~debug:"fail" ~dir ~jobs:4 "3" in
+  Alcotest.(check bool) "the failure was noticed" true
+    (contains log "children, failed; emitting in this process");
+  Alcotest.(check bool) "same units as serial emission" true (serial = par);
+  (* --verify-tir keeps emission in one process: its findings accumulate
+     there as units are emitted. *)
+  let verified, vlog = emit_with_jobs ~flags:"--verify-tir" ~dir ~jobs:4 "3" in
+  Alcotest.(check bool) "--verify-tir starts no child" false (contains vlog "[units] emit:");
+  Alcotest.(check bool) "--verify-tir: same units" true (serial = verified)
+
 let tests = [
   Alcotest.test_case "module split: caller and callee in different units" `Quick
     test_module_split_places_files_apart;
@@ -619,4 +679,8 @@ let tests = [
   Alcotest.test_case "parallel unit compiles: every failure reported, in unit order" `Slow
     test_parallel_failures;
   Alcotest.test_case "serial and parallel unit compiles agree" `Slow test_jobs_same_output;
+  Alcotest.test_case "units emitted in parallel are the serial text" `Slow
+    test_parallel_emit_same_text;
+  Alcotest.test_case "parallel emission falls back to this process" `Slow
+    test_parallel_emit_falls_back;
 ]
