@@ -38,6 +38,20 @@ git log is authoritative for exact commits.
   its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
   inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
   changes at run time.
+- **Loops in predicates without annotations.** The refinement checker now finds the
+  termination metric of a recursive function that counts with an `Int` when one of your
+  predicates or lemmas uses it, so `@[decreases]` is no longer needed for the common cases
+  (`f(n - 1)` under `n > 0`, `go(i + 1)` under `i < n`). A recursive lemma over an `Int` gets
+  its induction the same way. A helper `fn` nested at the start of a function may now read
+  that function's parameters and still be used in predicates. `MARCH_REFLECT_INFER=0` turns
+  the search off. See "Loops the checker certifies by itself" in the refinement reference.
+- **Proved calendar arithmetic in `DateTime`.** `DateTime.to_timestamp(DateTime.from_timestamp(ts)) == ts`
+  is proved for every `Int`, with leap years and dates before 1970. `from_timestamp` is proved
+  to give a real date and time (month 1 to 12, a day the month has, hour 0 to 23), `add_seconds`
+  and `add_days` are proved exact, and `day_of_week` is proved to be 0 to 6. The laws are public
+  lemmas (`DateTime.timestamp_round_trip`, `from_timestamp_date_valid`, `from_timestamp_time_valid`,
+  `add_seconds_exact`, `add_days_exact`, `diff_after_add`, `compare_antisymmetric`,
+  `day_of_week_range`) that your own proofs can call.
 - **String order in the refinement logic.** `<`, `<=`, `>` and `>=` on strings are now
   understood inside a reflected function, so a function that orders by a string field can be
   used in a lemma. `Membership`'s merge order and `GlobalRegistry`'s tiebreak are proved total,

@@ -804,6 +804,26 @@ let string_order_tests =
       ~module_file:"membership.march" ~lemma:"supersedes_total"
       ~target:"    else if b.addr != a.addr do b.addr > a.addr"
       ~replacement:"    else if b.addr != a.addr do b.name > a.name";
+    order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
+      ~module_file:"datetime.march" ~lemma:"is_leap_bit"
+      ~target:"    else if y % 100 == 0 do false"
+      ~replacement:"    else if y % 100 == 0 do true";
+    order_mutation "DateTime: a month search that counts days from 0 breaks find_month_keeps"
+      ~module_file:"datetime.march" ~lemma:"find_month_keeps"
+      ~target:"    if rem < dm do (m, rem + 1)"
+      ~replacement:"    if rem < dm do (m, rem)";
+    order_mutation "DateTime: a backward year search off by one day breaks find_year_bwd_keeps"
+      ~module_file:"datetime.march" ~lemma:"find_year_bwd_keeps"
+      ~target:"    if need <= diy do (prev, diy - need)"
+      ~replacement:"    if need < diy do (prev, diy - need)";
+    order_mutation "DateTime: minutes taken from the whole day break timestamp_round_trip"
+      ~module_file:"datetime.march" ~lemma:"timestamp_round_trip"
+      ~target:"    let min  = (secs % 3600) / 60"
+      ~replacement:"    let min  = secs / 60";
+    order_mutation "DateTime: a truncating day split breaks split_day before 1970"
+      ~module_file:"datetime.march" ~lemma:"split_day"
+      ~target:"  pfn day_secs(ts : Int) : Int do int_mod_floor(ts, 86400) end"
+      ~replacement:"  pfn day_secs(ts : Int) : Int do ts % 86400 end";
     order_mutation "GlobalRegistry: a node id step that orders neither way breaks tiebreak_total"
       ~module_file:"global_registry.march" ~lemma:"tiebreak_total"
       ~target:"      b.node_id > a.node_id"
@@ -1385,6 +1405,15 @@ end
             "verdict_same_creation"; "supersedes_reflexive"; "supersedes_total"; "supersedes_transitive";
             "supersedes_antisymmetric"; "supersedes_follows_key" ];
         check_file "consistent_hash.march" [ "ring_insert_length" ];
+        check_file "datetime.march"
+          (* Lemmas whose proof passes a call of a calendar loop to another
+             lemma (`days_round_trip`, `add_days_exact`, …) have no row in a
+             program that does not use them: the loops are reflected on
+             demand.  `reflect-loops` checks a caller of those. *)
+          [ "leap_count_step"; "year_step"; "find_year_fwd_keeps"; "find_year_bwd_keeps";
+            "find_month_keeps"; "months_fill_year"; "split_day";
+            "timestamp_round_trip"; "from_timestamp_time_valid"; "from_timestamp_date_valid";
+            "diff_after_add"; "compare_antisymmetric" ];
         check_file "global_registry.march"
           [ "tiebreak_reflexive"; "tiebreak_total"; "tiebreak_transitive"; "earliest_stamp_commutes"; "earliest_stamp_associates"; "earliest_stamp_idempotent";
             "earliest_stamp_unstamped"; "earliest_stamp_never_later" ];

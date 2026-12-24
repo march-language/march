@@ -107,5 +107,11 @@ Found while adding proofs for bug-prone stdlib loops
     without strings. One level of calls in a guard works. `Membership.supersedes` repeats the
     comparisons for this reason.
 
+16. **`DateTime`.** The calendar core is proved
+    (`specs/progress/2026-12-24-stdlib-datetime-laws.md`). Open: the round trip in the other
+    direction (`from_timestamp(to_timestamp(dt)) == dt` for a valid `dt`), the weekday step
+    through `add_days` (skipped as `reflect-fuel`), and `format`/`parse`, which need string
+    contents in the logic.
+
 Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
 `filter` or `fold` over arbitrary functions.

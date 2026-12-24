@@ -5281,6 +5281,11 @@ let lemma_digest : (A.span, string) Hashtbl.t = Hashtbl.create 16
     manifest. *)
 let manifest_off = ref false
 
+(** The stdlib lemmas this run has to prove itself: those whose digest the
+    manifest does not hold (every one when the manifest is being written, the
+    lemmas of an edited stdlib file otherwise). *)
+let lemma_unvouched : (A.span, unit) Hashtbl.t = Hashtbl.create 16
+
 let manifest_name = "lemmas.verified"
 
 (** The stdlib lemmas the last module admitted, with their digests: the
@@ -10373,6 +10378,28 @@ let term_scratch_walk ~root defs (decls : A.decl list)
           after ();
           Hashtbl.copy term_verdicts))
 
+(** Reflection demand: the cycles already searched for a metric in this
+    module's check (every pass shares it), and the metric each proved one
+    was certified with, by member. *)
+let reflect_searched : (A.span, unit) Hashtbl.t = Hashtbl.create 16
+
+let reflect_metrics : (A.span, A.expr list) Hashtbl.t = Hashtbl.create 16
+
+(** Set when the search certified a recursive lemma: the module is checked
+    once more, and the induction gate then plans the metric found
+    ([found_metric]) as it plans a written `@[decreases]`. *)
+let reflect_rerun = ref false
+
+(** The metric the search found for every member of SCC [si], if it found
+    one: [Refine_term.plan_metrics]' [~override]. *)
+let found_metric (g : Refine_term.graph) (si : int) : (int * A.expr list) list option =
+  if Hashtbl.length reflect_metrics = 0 then None
+  else
+    let ms = g.Refine_term.sccs.(si) in
+    let per = List.map (fun u -> (u, Hashtbl.find_opt reflect_metrics g.Refine_term.units.(u).Refine_term.u_span)) ms in
+    if ms <> [] && List.for_all (fun (_, m) -> m <> None) per then Some (List.map (fun (u, m) -> (u, Option.get m)) per)
+    else None
+
 (* ── Termination phase 3: the certificate that licenses the IH (§4.2) ─────
    Called by [gate_unverified_posts_ih] once the IH-free rounds have stalled,
    with the items still pending.  It decides, over the contracts proved so
@@ -10432,7 +10459,7 @@ let ih_prepare ~root ?type_map (term : Refine_term.t Lazy.t) defs (decls : A.dec
     let demand = Hashtbl.copy d0 in
     List.iter (fun (_, rs) -> List.iter (fun r -> if recursive r then Hashtbl.replace demand r ()) rs) reach;
     let pl =
-      RT.plan_metrics ?type_map ~is_measure
+      RT.plan_metrics ?type_map ~is_measure ~override:(found_metric g)
         ~demanded:(fun u -> Hashtbl.mem demand (scc_of u))
         t
     in
@@ -11163,6 +11190,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* The manifest (above): digests of every lemma, admission of the stdlib
      ones whose entry matches. *)
   Hashtbl.reset lemma_manifest_ok;
+  Hashtbl.reset lemma_unvouched;
   Hashtbl.reset lemma_digest;
   (match lemma_fns_q m.A.mod_decls with
    | [] -> ()
@@ -11258,6 +11286,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                      ("files-v2" :: qname :: List.map file_digest files)))
            in
            Hashtbl.replace lemma_digest sp digest;
+           if March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file
+              && (!manifest_off || not (Hashtbl.mem (manifest_for sp.A.file) (qname, digest)))
+           then Hashtbl.replace lemma_unvouched sp ();
            if (not !manifest_off)
               && March_typecheck.Typecheck_builtins.file_is_stdlib sp.A.file
               && Hashtbl.mem lemma_valid sp
@@ -11835,6 +11866,153 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* Vocabulary warning: runs last so [registered_measures] (set at the top of
      this function) is already populated — otherwise a user `@[measure]`
      would look unrecognized and warn spuriously. *)
+  (* Reflection demand (2026-12-24).  A recursive function that only lacks a
+     termination proof to be reflected ([Refine_reflect.termination_wanted])
+     gets the metric search of [infer_metrics]: its first Int parameter, then
+     the other candidates, each checked exactly as a written `@[decreases]`
+     is, in a scratch walk of that function alone.  A cycle whose metric
+     proves is recorded as [metric] here, and [check_module] then checks the
+     module again with the certificate seeded, as it does for a written
+     metric.  Each cycle is searched once per module. *)
+  (let module RT = Refine_term in
+   if Sys.getenv_opt "MARCH_REFLECT_INFER" <> Some "0" then begin
+     let t = Lazy.force term in
+     let g = t.RT.graph in
+     let span_of u = g.RT.units.(u).RT.u_span in
+     (* Only what a predicate or a proof can reach is searched: a function
+        nothing reasons about gains nothing from an equation, and the stdlib
+        comes with every program.  Roots: the calls inside refinement
+        predicates of the program's own files, its lemmas, and every lemma it
+        calls.  From a
+        root, everything it calls and everything its own signature's
+        predicates call (a predicate call belongs to the declaration that
+        precedes it in its file). *)
+     (* The program's own files: the entry file and everything that is not
+        the stdlib.  Not [hidden], which depends on the flags of the run: the
+        same program must reflect the same functions under every flag. *)
+     let entry = m.A.mod_name.A.span.A.file in
+     let visible (sp : A.span) = sp.A.file = entry || not (is_stdlib_source_file sp.A.file) in
+     let needed =
+       lazy
+         (
+         let n = Array.length g.RT.units in
+         let by_file : (string, (int * int * int) list) Hashtbl.t = Hashtbl.create 64 in
+         Array.iter
+           (fun (u : RT.unit_) ->
+             let sp = u.RT.u_span in
+             Hashtbl.replace by_file sp.A.file
+               ((sp.A.start_line, sp.A.start_col, u.RT.u_id)
+                :: Option.value ~default:[] (Hashtbl.find_opt by_file sp.A.file)))
+           g.RT.units;
+         let sorted : (string, (int * int * int) array) Hashtbl.t = Hashtbl.create 64 in
+         Hashtbl.iter (fun f l -> Hashtbl.replace sorted f (Array.of_list (List.sort compare l))) by_file;
+         let owner_of (sp : A.span) : int option =
+           match Hashtbl.find_opt sorted sp.A.file with
+           | None -> None
+           | Some a ->
+             let key = (sp.A.start_line, sp.A.start_col, max_int) in
+             let lo = ref 0 and hi = ref (Array.length a) in
+             while !lo < !hi do
+               let mid = (!lo + !hi) / 2 in
+               if compare a.(mid) key <= 0 then lo := mid + 1 else hi := mid
+             done;
+             if !lo = 0 then None else (let _, _, id = a.(!lo - 1) in Some id)
+         in
+         let out = Array.make n [] in
+         let add src = function
+           | RT.S_unit v -> out.(src) <- v :: out.(src)
+           | RT.S_impls vs -> out.(src) <- vs @ out.(src)
+           | _ -> ()
+         in
+         let roots = ref [] in
+         List.iter
+           (fun (st : RT.site) ->
+             add st.RT.s_src st.RT.s_target;
+             (* A lemma the program calls, wherever the lemma is written. *)
+             match st.RT.s_target with
+             | RT.S_unit v when visible st.RT.s_span && List.mem "lemma" g.RT.units.(v).RT.u_attrs -> roots := v :: !roots
+             | _ -> ())
+           g.RT.sites;
+         List.iter
+           (fun (sp, tgt) ->
+             Option.iter (fun o -> add o tgt) (owner_of sp);
+             if visible sp then (match tgt with RT.S_unit v -> roots := v :: !roots | _ -> ()))
+           g.RT.pred_sites;
+         Array.iter
+           (fun (u : RT.unit_) ->
+             (* A stdlib lemma this run has to prove is a root too: every one
+                when the manifest is being written, and the lemmas of a
+                stdlib file edited since the manifest was written.  A lemma
+                the manifest vouches for is not: a program that does not use
+                it must not pay for it. *)
+             let proved_here = Hashtbl.mem lemma_unvouched u.RT.u_span in
+             if List.mem "lemma" u.RT.u_attrs && (visible u.RT.u_span || proved_here) then roots := u.RT.u_id :: !roots)
+           g.RT.units;
+         let needed = Array.make n false in
+         let rec reach v =
+           if not needed.(v) then begin
+             needed.(v) <- true;
+             List.iter reach out.(v)
+           end
+         in
+         List.iter reach !roots;
+          needed)
+     in
+     (* A recursive lemma this run walks and found invalid for want of a
+        termination proof (L4) is searched too: an induction over an Int
+        needs its metric as much as a function does. *)
+     let lemma_wants u =
+       let un = g.RT.units.(u) in
+       List.mem "lemma" un.RT.u_attrs && RT.is_recursive g u
+       && (visible un.RT.u_span || Hashtbl.mem lemma_unvouched un.RT.u_span)
+       && (match hidden with Some h -> not (h un.RT.u_span.A.file) | None -> true)
+       && (not (Hashtbl.mem lemma_valid un.RT.u_span))
+       && (match t.RT.certs.(g.RT.scc_of.(u)) with
+           | RT.Unproved r -> not (List.mem r [ "reference"; "non-positive"; "unresolved" ])
+           | _ -> false)
+     in
+     let targets =
+       List.filter
+         (fun si ->
+           let ms = g.RT.sccs.(si) in
+           List.exists
+             (fun u -> (Hashtbl.mem Refine_reflect.termination_wanted (span_of u) && (Lazy.force needed).(u)) || lemma_wants u)
+             ms
+           && List.for_all
+                (fun u ->
+                  g.RT.units.(u).RT.u_decreases = None
+                  && (not (Hashtbl.mem reflect_searched (span_of u)))
+                  && Hashtbl.find_opt RT.last_certs (span_of u) <> Some "metric")
+                ms)
+         (List.init (Array.length g.RT.sccs) Fun.id)
+     in
+     if targets <> [] then begin
+       List.iter (fun si -> List.iter (fun u -> Hashtbl.replace reflect_searched (span_of u) ()) g.RT.sccs.(si)) targets;
+       let found = infer_metrics ~root ?type_map t defs m.A.mod_decls ~targets ~tried:(fun _ -> None) in
+       List.iter
+         (fun (si, (c, _, _)) ->
+           if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+             List.iter
+               (fun u ->
+                 Printf.eprintf "reflect-infer: %s: %s\n%!" g.RT.units.(u).RT.u_name
+                   (match c with
+                    | Some c -> (match List.assoc_opt u c with
+                                 | Some es -> "decreases " ^ String.concat ", " (List.map Refine_scope.pred_str es)
+                                 | None -> "?")
+                    | None -> "no metric"))
+               g.RT.sccs.(si);
+           match c with
+           | Some c ->
+             if List.exists (fun u -> List.mem "lemma" g.RT.units.(u).RT.u_attrs) g.RT.sccs.(si) then reflect_rerun := true;
+             List.iter
+               (fun u ->
+                 Hashtbl.replace RT.last_certs (span_of u) "metric";
+                 Option.iter (Hashtbl.replace reflect_metrics (span_of u)) (List.assoc_opt u c))
+               g.RT.sccs.(si)
+           | None -> ())
+         found
+     end
+   end);
   warn_predicate_decls ~path:m.A.mod_name.A.txt errctx ~strict:(decls_declare_verified m.A.mod_decls) m.A.mod_decls;
   (* Coverage audit: runs last, only when asked, and touches neither [errctx]
      nor the obligation ledger; it is a read-only classification of every
@@ -12143,6 +12321,9 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
     (errctx : Err.ctx) (m : A.module_) : unit =
   Option.iter (fun out -> out := None) reflect_certs;
   Hashtbl.reset Refine_reflect.seed_certs;
+  Hashtbl.reset reflect_searched;
+  Hashtbl.reset reflect_metrics;
+  reflect_rerun := false;
   (* The whole-pass skip needs every condition the stdlib-body skip does
      ([final_hidden]; the driver decides the rest: no report, audit or debug
      switch reads what the walk produced, z3 is healthy, no hot reload);
@@ -12184,7 +12365,9 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
           | _ -> acc)
         Refine_term.last_certs []
     in
-    if late <> [] then begin
+    let rerun = !reflect_rerun in
+    reflect_rerun := false;
+    if late <> [] || rerun then begin
       if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
         List.iter
           (fun ((sp : A.span), _) ->

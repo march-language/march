@@ -76,7 +76,10 @@ let fuel_override : (string * int) list ref = ref []
 (** Does a spelling (`f`, `Inner.f`) name the function displayed [display]
     (`f`, `Inner.f`, `M.Inner.f`)? *)
 let names_fn ~(display : string) (spelled : string) : bool =
-  display = spelled || String.ends_with ~suffix:("." ^ spelled) display
+  let own d = d = spelled || String.ends_with ~suffix:("." ^ spelled) d in
+  (* A local `fn` (`M.f/go`) has no name a hint can spell: the function it
+     is written in stands for it, so `with fuel(f, n)` covers f's helpers. *)
+  own display || (match String.index_opt display '/' with Some i -> own (String.sub display 0 i) | None -> false)
 
 (** The fuel of the function displayed [display], under any `with fuel`
     in scope, else [default]. *)

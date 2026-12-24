@@ -100,7 +100,7 @@ chapter has the reference summary.
 |---|---|---|
 | **Refinement types** | A lemma's theorem is a refinement on `Unit`. A proved lemma gives the checker a fact it can use to prove other contracts. | [Refinement Types]({{ site.baseurl }}/docs/refinement-types/) |
 | **Reflection** | A theorem can call your own functions because the checker reflects them: pure, total, terminating functions become definitions the solver can unfold. | [Reflection]({{ site.baseurl }}/docs/refinement-types/#reflection-your-functions-in-predicates) |
-| **Termination** | A recursive lemma is an induction only if its recursion terminates. The checker uses the same termination check as `--termination-report`. | [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report) |
+| **Termination** | A recursive lemma is an induction only if its recursion terminates. The checker uses the same termination check as `--termination-report`, and searches for an `Int` metric itself when the recursion is not structural; write `@[decreases(e)]` when it finds none. | [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report) |
 | **Pattern matching** | A `match` in a lemma splits the proof into cases; each arm proves the theorem for its shape. | [Pattern Matching]({{ site.baseurl }}/docs/pattern-matching/) |
 | **Capabilities** | `cap verified` turns an unproved lemma, or a lemma call whose hypothesis is not proved, into an error. | [Capabilities]({{ site.baseurl }}/docs/capabilities/) |
 | **Testing** | `forge test` runs each lemma's theorem on generated inputs, as a property test or as a check of the compiler. | [Tooling](https://github.com/march-language/march/blob/main/docs/tooling.md) |
@@ -258,7 +258,8 @@ end
 The checker accepts the recursive call as a hypothesis only when two things hold:
 
 - the recursion terminates. Here it is structural: `t` is part of the matched `xs`. A lemma
-  that recurses on something else needs a termination metric, as any function does
+  that recurses on something else needs a termination metric, as any function does. For a
+  recursion over an `Int` (`lemma(n - 1)` under `n > 0`) the checker finds the metric itself
   (see [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report));
 - the call meets the lemma's own hypotheses, if its parameters are refined
   ([below](#hypotheses-refined-parameters)).

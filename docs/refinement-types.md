@@ -5342,7 +5342,10 @@ them. A name the checker cannot resolve is never assumed to terminate; the
 When neither the structural certificate nor the first `Int` parameter works,
 `march --refine-infer` (and `forge refine --infer`) search for a metric and
 propose it as an `@[decreases(...)]` to add. `--termination-report` runs the
-same search and lists what it found. A plain `--check` never searches.
+same search and lists what it found.
+
+A plain `--check` runs the search too, but only where a proof needs it (see
+[Loops the checker certifies by itself](#loops-the-checker-certifies-by-itself)).
 
 For each cycle the checker could not certify, it tries at most 8 candidate
 metrics, in this order:
@@ -5715,14 +5718,19 @@ reflect	prog.march:9:5	ratio	no	R4:divides by a value nothing shows is non-zero 
 
 The rules, in the order the report checks them:
 
-- **R1**: a top-level `fn`, or a local `fn` that captures no variable (a local
-  is named `outer/go`). `main`, `impl` methods and actor handlers are not
-  reflected.
+- **R1**: a top-level `fn`, or a local `fn` (a local is named `outer/go`). A
+  local `fn` that reads a variable of the function around it qualifies only
+  in the loop-helper shape described under
+  [Loops the checker certifies by itself](#loops-the-checker-certifies-by-itself);
+  any other capture is reported as `R1:captures <name>`. `main`, `impl`
+  methods and actor handlers are not reflected.
 - **R2**: it terminates. A recursive function needs a `structural` or `metric`
   certificate, the same one `--termination-report` prints; `trusted`,
   `diverges` and `unproved` do not count. A `metric` certificate comes from
-  `@[decreases]`, and the checker only knows it once it has walked the module,
-  so a module with one is checked twice: the second time with the certificate.
+  `@[decreases]`, or from a metric the checker finds itself when a proof needs
+  the function. Either way the checker only knows it once it has walked the
+  module, so such a module is checked twice: the second time with the
+  certificate.
 - **R3**: no effect: no `spawn`, `send`, `dbg`, or effectful builtin such as
   `println`.
 - **R4**: it cannot fail: no `panic`, no runtime `assert`, and every `/` or `%`
@@ -5756,6 +5764,83 @@ The rules, in the order the report checks them:
   declaration (`predicate_vocabulary_shadowed`). A fully qualified call such
   as `Deque.singleton(x)` resolves to its visible declaration and follows
   the usual reflection rules, including inside the module's own source file.
+
+### Loops the checker certifies by itself
+
+Two common ways to write a loop used to keep a function out of predicates.
+Both are now handled without an annotation.
+
+**A loop that counts with an `Int`.** A recursive function whose recursion is
+not structural needs a metric (rule R2). When one of your predicates or lemmas
+uses such a function, the checker searches for the metric itself, with the
+candidates listed under [Inferring a metric](#inferring-a-metric), and proves
+it at every recursive call exactly as if you had written `@[decreases]`:
+
+```march
+mod Sums do
+  fn tri(n : Int) : Int do
+    if n <= 0 do 0 else n + tri(n - 1) end
+  end
+
+  @[lemma]
+  fn tri_closed(n : {Int | _ >= 0}) : {Unit | 2 * tri(n) == n * (n + 1)} do
+    if n == 0 do () else tri_closed(n - 1) end
+  end
+end
+```
+
+`tri` is reflected with the metric `n`. The lemma `tri_closed` is recursive
+too, and its recursion is over an `Int`, so it gets the same search: its
+recursive call is an induction hypothesis only once a metric is proved. A
+recursion that does not get closer to a base case finds no metric, and stays
+out of the logic (a function) or is rejected as `invalid_lemma` (a lemma).
+
+The search runs only for what a proof needs: a function that a predicate or a
+lemma in your own files uses (directly or through other functions), one that
+a lemma your code calls uses, or a recursive lemma in your own files. A program that reasons about none of this
+pays nothing. Each certificate found costs one more check of the module, as a
+written `@[decreases]` does. If the search is slow or picks nothing, write the
+metric: `@[decreases(e)]` is tried first and stops the search for that
+function. `MARCH_REFLECT_INFER=0` turns the search off.
+
+**A helper nested in a function.** A local `fn` may read the parameters of the
+function it is written in. The checker passes them to the helper as extra
+arguments:
+
+```march
+fn repeat_sum(x : Int, n : Int) : Int do
+  fn go(i : Int, acc : Int) : Int do
+    if i >= n do acc else go(i + 1, acc + x) end
+  end
+  go(0, 0)
+end
+
+@[lemma]
+fn repeat_sum_example() : {Unit | repeat_sum(2, 3) == 6} do
+  with fuel(repeat_sum, 8) do () end
+end
+```
+
+`repeat_sum` and `repeat_sum/go` are both reflected (`go` with the metric
+`n - i`), so the lemma's statement is a predicate the checker can prove. The
+function has to appear in a predicate or a lemma for this to happen: a call in
+ordinary code alone does not start the search.
+The shape is narrow on purpose:
+
+- the helpers are the first things in the body of a top-level function with
+  one clause, no guard and no refined parameter;
+- a helper reads only plain parameters of that function, of type `Int`,
+  `Bool`, `String` or a list of those, and does not rebind them;
+- every use of the helper is a call (it is not passed as a value).
+
+A helper that reads a `let`-bound value, a helper nested in another helper, or
+one defined after the first statement is still reported as `R1:captures`.
+`with fuel(f, N)` also applies to the helpers nested in `f`.
+
+A helper has no name you can write in a lemma, so it can be used through its
+function (`repeat_sum(2, 3)`) but not reasoned about by induction. To prove an
+inductive law about a loop, write the loop as a top-level function, private if
+you like, and state the lemma about that.
 
 A recursive group is reflected as a whole or not at all. A reflected function
 whose parameters are refined shows the guard each use will carry, for example

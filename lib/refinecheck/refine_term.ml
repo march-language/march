@@ -1633,6 +1633,17 @@ let certify g ~(nonpos_call : int -> bool) (scc : int list) : cert =
 
 (* ── Metrics and SMT obligations (§3.3-§3.5), phase 2 ──────────────────── *)
 
+(** A local `fn` -> the names it captures that the reflection analysis
+    accepted ([Refine_reflect.fn_captures]): simple parameters of the enclosing
+    top-level function, never rebound inside the local `fn`.  Such a name
+    holds one value for the whole run of the loop, so a metric may read it
+    the way it reads a parameter every call passes unchanged.  Filled by
+    [Refine_reflect.analyze]; empty for every other unit. *)
+let capture_params : (A.span, string list) Hashtbl.t = Hashtbl.create 16
+
+let captures_of (u : unit_) : string list =
+  if u.u_kind = Local then Option.value ~default:[] (Hashtbl.find_opt capture_params u.u_span) else []
+
 (* What a parameter position holds, for the metric fragment (§2.1): an Int,
    a Float, another type (by name), or unknown (no declaration and no type
    recorded).  An unknown is treated as an Int by the fragment check and
@@ -1696,6 +1707,7 @@ let metric_errors ?type_map ~(is_measure : string -> bool) (u : unit_) (es : A.e
     | A.ELit (_, sp) -> err sp "a metric component is an Int expression; this literal is not an Int"
     | A.EVar n -> (
       match pos n.A.txt with
+      | None when List.mem n.A.txt (captures_of u) -> ()
       | None ->
         err n.A.span
           (Printf.sprintf
@@ -2042,7 +2054,8 @@ let plan_metrics ?type_map ?(override : int -> (int * A.expr list) list option =
           if !fail = None then begin
             let mf = Option.get metric.(e.e_src) and mg = Option.get metric.(e.e_dst) in
             let fresh n =
-              (not (List.mem n e.e_shadowed)) && List.mem (Some n) e.e_owner.o_params
+              ((not (List.mem n e.e_shadowed)) && List.mem (Some n) e.e_owner.o_params)
+              || (List.mem n (captures_of g.units.(e.e_src)) && List.mem n (captures_of g.units.(e.e_dst)))
             in
             if not (List.for_all fresh (List.concat_map free_names mf)) then
               fail := Some "shadowed"
@@ -2413,6 +2426,9 @@ let candidates ?type_map ~(is_measure : string -> bool) ~(tried : int -> A.expr 
       | A.EVar n -> (
         match pos_of n.A.txt with
         | Some k when k <> avoid && unchanged k -> Some (A.EVar { n with A.txt = pos_var k })
+        (* A captured parameter of the enclosing function: the same value at
+           every call of the loop, under its own name in every member. *)
+        | None when List.for_all (fun u -> List.mem n.A.txt (captures_of g.units.(u))) members -> Some e
         | _ -> None)
       | A.EApp ((A.EVar { A.txt = "+" | "-" | "*"; _ } as f), [ a; b ], sp) -> (
         match (bound ~pos_of ~avoid a, bound ~pos_of ~avoid b) with

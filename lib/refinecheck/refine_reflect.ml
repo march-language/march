@@ -253,7 +253,23 @@ let lemma_blocked : (A.span, int * string) Hashtbl.t = Hashtbl.create 16
     the lemma's name. *)
 let lemma_value_uses : (A.span * string) list ref = ref []
 
-type bind = { k_var : bool;  (** a value ([false]: a local [fn]) *) k_owner : A.span  (** the unit that bound it *) }
+type bind = {
+  k_var : bool;  (** a value ([false]: a local [fn]) *)
+  k_owner : A.span;  (** the unit that bound it *)
+  k_id : int;  (** this binder, apart from every other binder of the name *)
+  k_param : int option;  (** its position, for a simple parameter of a one-clause top-level [fn] *)
+}
+
+(** One captured name of a local `fn` the analysis accepted: a simple
+    parameter of the enclosing top-level function.  [cap_use] is one read of
+    it inside the local `fn`, an expression with its own recorded type, which
+    is what a call site passes for it ([Reflect_state.site_args]). *)
+type capture = { cap_name : string; cap_pos : int; cap_parent : A.span; cap_use : A.expr }
+
+(** A local `fn` -> its captures, in order of first use.  A local `fn` here
+    is reflected with one extra parameter per capture, after its own; every
+    call of it passes the captured names.  Filled by [analyze]. *)
+let fn_captures : (A.span, capture list) Hashtbl.t = Hashtbl.create 16
 
 (* `reveal f` (todo 2026-11-06-proof-reveal-and-local-fuel): the [@[opaque]]
    units that are blocked by R9 alone (every other rule passes, every callee is
@@ -338,24 +354,43 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   in
   scan_eq decls;
   let proof_depth = ref 0 in
+  (* Captures (2026-12-24): every binder gets an id, every read of an outer
+     value is recorded, and the verdict on each local `fn` is taken after the
+     walk ([settle_captures]), when all its reads and call sites are known. *)
+  let next_bind = ref 0 in
+  let bound_in : (A.span, string) Hashtbl.t = Hashtbl.create 256 in
+  let fresh_bind ?param ~var owner = incr next_bind; { k_var = var; k_owner = owner; k_id = !next_bind; k_param = param } in
+  let add_var owner env x =
+    Hashtbl.add bound_in owner x;
+    SM.add x (fresh_bind ~var:true owner) env
+  in
+  let cap_uses : (A.span, string * bind * A.expr) Hashtbl.t = Hashtbl.create 16 in
+  let local_site_env : (A.span, bind SM.t) Hashtbl.t = Hashtbl.create 16 in
+  let leading_local : (A.span, A.span) Hashtbl.t = Hashtbl.create 16 in
+  let plain_top : (A.span, unit) Hashtbl.t = Hashtbl.create 64 in
   let rec walk ~(owner : A.span) ~(local : bool) (env : bind SM.t) (e : A.expr) : unit =
     let w = walk ~owner ~local env in
     match March_ast.Bounded_pred.view e with
     | Some q ->
       List.iter w (March_ast.Bounded_pred.domain_exprs q.domain);
-      let env = SM.add q.binder.txt {k_var = true; k_owner = owner} env in
+      let env = add_var owner env q.binder.txt in
       walk ~owner ~local env q.body
     | None -> match e with
     | A.EVar v -> (
       match SM.find_opt v.A.txt env with
-      | Some { k_var = true; k_owner } when local && k_owner <> owner ->
-        emit owner 1 (Printf.sprintf "captures %s" v.A.txt) v.A.span
+      | Some ({ k_var = true; k_owner; _ } as b) when local && k_owner <> owner ->
+        Hashtbl.add cap_uses owner (v.A.txt, b, e)
       | _ -> ())
+    | A.EApp (A.EVar f, _, sp)
+      when (match SM.find_opt f.A.txt env with Some { k_var = false; _ } -> true | _ -> false) ->
+      (* A call of a local `fn`: what each name means here, for its captures. *)
+      Hashtbl.replace local_site_env sp env;
+      List.iter w (Refine_encode.children e)
     | A.ELam (ps, body, sp) ->
       emit owner 7 "contains a lambda" sp;
       let env' =
         List.fold_left
-          (fun env (p : A.param) -> SM.add p.A.param_name.A.txt { k_var = true; k_owner = owner } env)
+          (fun env (p : A.param) -> add_var owner env p.A.param_name.A.txt)
           env ps
       in
       walk ~owner ~local env' body
@@ -376,7 +411,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
           proof_depth := saved + 1;
           w p;
           let env = match March_ast.Bounded_pred.forall_view p with
-            | Some q -> SM.add q.binder.txt { k_var = true; k_owner = owner } env
+            | Some q -> add_var owner env q.binder.txt
             | None -> env
           in
           walk ~owner ~local env (A.EBlock (hs, sp)))
@@ -398,7 +433,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
         (fun (br : A.branch) ->
           let env' =
             List.fold_left
-              (fun env x -> SM.add x { k_var = true; k_owner = owner } env)
+              (fun env x -> add_var owner env x)
               env (RT.pat_vars br.A.branch_pat)
           in
           Option.iter (walk ~owner ~local env') br.A.branch_guard;
@@ -421,7 +456,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
       walk ~owner ~local (bind_pat ~owner env p) c
     | e -> List.iter w (Refine_encode.children e)
   and bind_pat ~owner env p =
-    List.fold_left (fun env x -> SM.add x { k_var = true; k_owner = owner } env) env (RT.pat_vars p)
+    List.fold_left (fun env x -> add_var owner env x) env (RT.pat_vars p)
   and item ~owner ~local env (e : A.expr) =
     match e with
     | A.ELet (b, _) ->
@@ -430,10 +465,11 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     | A.ELetFn (name, ps, _, body, _) ->
       let lspan = name.A.span in
       Hashtbl.replace origin lspan O_fn;
-      let env = SM.add name.A.txt { k_var = false; k_owner = owner } env in
+      let env = SM.add name.A.txt (fresh_bind ~var:false owner) env in
       let inner =
         List.fold_left
-          (fun env (p : A.param) -> SM.add p.A.param_name.A.txt { k_var = true; k_owner = lspan } env)
+          (fun env (p : A.param) ->
+            add_var lspan env p.A.param_name.A.txt)
           env ps
       in
       walk ~owner:lspan ~local:true inner body;
@@ -447,11 +483,25 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     Hashtbl.replace origin owner o;
     List.iter
       (fun (c : A.fn_clause) ->
+        let plain = o = O_fn && List.length fd.A.fn_clauses = 1 && c.A.fc_guard = None in
+        let simple = if plain then fst (RT.clause_params c) else [] in
         let env =
           List.fold_left
-            (fun env x -> SM.add x { k_var = true; k_owner = owner } env)
+            (fun env x ->
+              let param = List.find_index (fun p -> p = Some x) simple in
+              SM.add x (fresh_bind ?param ~var:true owner) env)
             SM.empty (RT.clause_binders c)
         in
+        if plain then begin
+          Hashtbl.replace plain_top owner ();
+          (* The helpers a body opens with, before any statement that could
+             put a fact about a parameter in scope. *)
+          let rec leading = function
+            | A.ELetFn (nm, _, _, _, _) :: rest -> Hashtbl.replace leading_local nm.A.span owner; leading rest
+            | _ -> ()
+          in
+          match c.A.fc_body with A.EBlock (es, _) -> leading es | _ -> ()
+        end;
         Option.iter (walk ~owner ~local:false env) c.A.fc_guard;
         walk ~owner ~local:false env c.A.fc_body)
       fd.A.fn_clauses
@@ -496,6 +546,91 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
       ds
   in
   walk_decls decls;
+  (* ── Captures: which local `fn`s can take their captured names as extra
+     parameters.  The rule is narrow on purpose (specs/lang, "Loop helpers
+     inside a function"):
+     - every capture is a simple parameter of the enclosing top-level `fn`,
+       which has one clause, no guard and no refined parameter;
+     - the local `fn` is one of the helpers the body opens with, so no path
+       condition and no earlier statement's fact is in scope where it is
+       defined: its termination proof holds for every value of a capture,
+       which is what its equation is stated for;
+     - the capture's type carries no hidden fact (Int, Bool, String, lists
+       of them);
+     - nothing inside the local `fn` rebinds the name, and every call of it
+       sees the captured binder itself under that name.
+     Anything else keeps the R1 blocker. ── *)
+  Hashtbl.reset fn_captures;
+  Hashtbl.reset RT.capture_params;
+  let ty_at0 sp = match inp.type_map with Some tm -> Hashtbl.find_opt tm sp | None -> None in
+  let rec plain_capture_ty (t : T.ty) =
+    match T.repr t with
+    | T.TCon (("Int" | "Bool" | "String"), []) -> true
+    | T.TCon ("List", [ a ]) -> plain_capture_ty a
+    | _ -> false
+  in
+  let local_calls : (int, RT.site) Hashtbl.t = Hashtbl.create 64 in
+  List.iter
+    (fun (s : RT.site) ->
+      match s.RT.s_target with
+      | RT.S_unit v when g.RT.units.(v).RT.u_kind = RT.Local -> Hashtbl.add local_calls v s
+      | _ -> ())
+    g.RT.sites;
+  Array.iter
+    (fun (u : RT.unit_) ->
+      if u.RT.u_kind = RT.Local then
+        match List.rev (Hashtbl.find_all cap_uses u.RT.u_span) with
+        | [] -> ()
+        | uses ->
+          let firsts =
+            List.fold_left (fun acc ((nm, _, _) as x) -> if List.exists (fun (n, _, _) -> n = nm) acc then acc else acc @ [ x ]) [] uses
+          in
+          let rebound = Hashtbl.find_all bound_in u.RT.u_span in
+          let parent = Hashtbl.find_opt leading_local u.RT.u_span in
+          let parent_ok p =
+            Hashtbl.mem plain_top p
+            &&
+            match Hashtbl.find_opt units_at p with
+            | Some pid ->
+              let pu = g.RT.units.(pid) in
+              pu.RT.u_kind = RT.Top
+              && not (List.exists (function Some t -> has_refine t | None -> false) pu.RT.u_param_tys)
+            | None -> false
+          in
+          let use_ok p (nm, (b : bind), e) =
+            b.k_owner = p && b.k_param <> None
+            && (not (List.mem nm rebound))
+            && (match ty_at0 (T.span_of_expr e) with Some t -> plain_capture_ty t | None -> false)
+          in
+          let site_ok (s : RT.site) =
+            s.RT.s_call
+            &&
+            match Hashtbl.find_opt local_site_env s.RT.s_span with
+            | Some env ->
+              List.for_all
+                (fun (nm, (b : bind), _) ->
+                  match SM.find_opt nm env with Some b' -> b'.k_id = b.k_id | None -> false)
+                firsts
+            | None -> false
+          in
+          let ok =
+            match parent with
+            | Some p ->
+              parent_ok p && List.for_all (use_ok p) uses
+              && List.for_all site_ok (Hashtbl.find_all local_calls u.RT.u_id)
+            | None -> false
+          in
+          if ok && Sys.getenv_opt "MARCH_REFLECT_PERTURB" <> Some "no-captures" then begin
+            let p = Option.get parent in
+            Hashtbl.replace fn_captures u.RT.u_span
+              (List.map
+                 (fun (nm, (b : bind), e) ->
+                   { cap_name = nm; cap_pos = Option.get b.k_param; cap_parent = p; cap_use = e })
+                 firsts);
+            Hashtbl.replace RT.capture_params u.RT.u_span (List.map (fun (nm, _, _) -> nm) firsts)
+          end
+          else List.iter (fun (nm, _, e) -> emit u.RT.u_span 1 (Printf.sprintf "captures %s" nm) (T.span_of_expr e)) uses)
+    g.RT.units;
   let unit_ i = g.RT.units.(i) in
   let origin_of (u : RT.unit_) =
     match u.RT.u_kind with
@@ -2598,6 +2733,12 @@ let declared_logic_symbols (preamble : string) (vc : Smt.vc) : bool =
     pass of [Refine_check.check_module] decided (R2). *)
 let seed_certs : (A.span, string) Hashtbl.t = Hashtbl.create 8
 
+(** The recursive functions whose only missing piece is a termination proof:
+    every other reflection rule passes, for them and for what they call.
+    Filled by [install]; read by the checker, which searches for a metric for
+    each one and seeds the certificate it proves. *)
+let termination_wanted : (A.span, unit) Hashtbl.t = Hashtbl.create 16
+
 let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t option) (t : RT.t)
     (decls : A.decl list) : unit =
   RS.reset ();
@@ -2621,7 +2762,55 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
                          || List.mem s RE.multiset_vocabulary || RE.ctor_of_tester s <> None);
       pred_fn = (fun s -> s = "len" || RE.known_predicate_fn s) }
   in
+  (* Which recursive functions a termination proof alone would reflect
+     ([termination_wanted]): the analysis run once with every unproved,
+     unannotated cycle taken as proved.  What that run reflects and the real
+     one blocks on R2 is the demand; the checker then searches for a metric
+     for exactly those ([Refine_check]'s reflection demand).  Run first, so
+     the tables [analyze] fills are the real run's. *)
+  Hashtbl.reset termination_wanted;
+  let optimistic =
+    if Sys.getenv_opt "MARCH_REFLECT_INFER" = Some "0" then None
+    else begin
+      let cand = Hashtbl.create 16 in
+      Array.iter
+        (fun (u : RT.unit_) ->
+          if u.RT.u_decreases = None && (not (RT.is_diverges u)) && (not (Hashtbl.mem seed_certs u.RT.u_span))
+             && RT.is_recursive g u.RT.u_id
+          then
+            match t.RT.certs.(g.RT.scc_of.(u.RT.u_id)) with
+            | RT.Unproved r when not (List.mem r [ "reference"; "non-positive"; "unresolved" ]) ->
+              Hashtbl.replace cand u.RT.u_span ()
+            | _ -> ())
+        g.RT.units;
+      if Hashtbl.length cand = 0 then None
+      else begin
+        let certs sp =
+          match Hashtbl.find_opt seed_certs sp with
+          | Some c -> Some c
+          | None -> if Hashtbl.mem cand sp then Some "metric" else None
+        in
+        let would = Hashtbl.create 16 in
+        List.iter
+          (fun r ->
+            match r.r_verdict with
+            | Reflected _ when Hashtbl.mem cand r.r_span -> Hashtbl.replace would r.r_span ()
+            | _ -> ())
+          (analyze { inputs with certs } t decls);
+        Some would
+      end
+    end
+  in
   let rows = analyze inputs t decls in
+  Option.iter
+    (fun would ->
+      List.iter
+        (fun r ->
+          match r.r_verdict with
+          | Blocked { b_rule = 2; _ } when Hashtbl.mem would r.r_span -> Hashtbl.replace termination_wanted r.r_span ()
+          | _ -> ())
+        rows)
+    optimistic;
   let refl_spans = Hashtbl.create 64 in
   reflected_fns :=
     List.filter_map
@@ -2797,6 +2986,14 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
               (fun sp -> match Option.bind sp ty_at with Some t -> poly_sort vars t | None -> raise Decline)
               u.RT.u_param_spans
           in
+          (* A local `fn`'s captures: one more parameter each, after its own. *)
+          let ptys =
+            ptys
+            @ List.map
+                (fun (c : capture) ->
+                  match ty_at (T.span_of_expr c.cap_use) with Some t -> poly_sort vars t | None -> raise Decline)
+                (Option.value ~default:[] (Hashtbl.find_opt fn_captures u.RT.u_span))
+          in
           let body = match u.RT.u_clauses with [ c ] -> c.RT.o_body | _ -> raise Decline in
           let ret = match ty_at (T.span_of_expr body) with Some t -> poly_sort vars t | None -> raise Decline in
           let fs = { RS.fs_sym = sym; fs_name = u.RT.u_name; fs_params = ptys; fs_ret = ret; fs_nvars = List.length !vars } in
@@ -2838,6 +3035,20 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
       | _ -> ())
     g.RT.sites;
   List.iter (fun (sp, tgt) -> match tgt with RT.S_unit v -> note sp v | _ -> ()) g.RT.pred_sites;
+  (* A call of a local `fn` with captures passes them after its own
+     arguments, as each reader of the site sees it ([RS.args_at]).  The
+     analysis checked that every captured name means, at this call, the
+     binder the local `fn` captured. *)
+  List.iter
+    (fun (s : RT.site) ->
+      match s.RT.s_target with
+      | RT.S_unit v when s.RT.s_call && Hashtbl.mem RS.call_sym s.RT.s_span -> (
+        match Hashtbl.find_opt fn_captures g.RT.units.(v).RT.u_span with
+        | Some (_ :: _ as caps) ->
+          Hashtbl.replace RS.site_args s.RT.s_span (s.RT.s_args @ List.map (fun (c : capture) -> c.cap_use) caps)
+        | _ -> ())
+      | _ -> ())
+    g.RT.sites;
   (* Phase 5: one symbol per specialised call site.  Its parameters are the
      callee's non-function parameters, then the lambdas' captures; its sorts
      are the call's own (§3.2).  Registered before any template, since a
@@ -2969,6 +3180,13 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
           (* Two parameters of one name (`fn two(a, a)`): which one the
              body reads is the binder order's business, not the
              translator's guess.  No definition. *)
+          let own = List.length names in
+          let names =
+            names
+            @ List.mapi
+                (fun j (c : capture) -> (c.cap_name, Smt.Const (param_const (own + j))))
+                (Option.value ~default:[] (Hashtbl.find_opt fn_captures u.RT.u_span))
+          in
           if List.length (List.sort_uniq compare (List.map fst names)) <> List.length names then raise Decline;
           eq_seen := [];
           let guard, body =
@@ -2988,7 +3206,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
             RS.active := true;
             Fun.protect
               ~finally:(fun () -> RS.arm_on := saved; RS.active := saved_active)
-              (fun () -> pre_of u ptys)
+              (fun () -> pre_of u (List.filteri (fun i _ -> i < own) ptys))
           in
           (match guard with
            | None -> ()
