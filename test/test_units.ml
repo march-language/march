@@ -515,7 +515,7 @@ let unit_members file =
             else (match String.index_opt rest '(' with
                 | Some q -> String.sub rest 0 q | None -> rest) in
           if contains name "march_unit_init." || contains name "march_text_end"
-             || contains name "__march_rc_" then None
+             || contains name "__march_rc_" || contains name "..march_i63" then None
           else Some name
       else None)
     (lines (read_file file))

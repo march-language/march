@@ -89,13 +89,14 @@ header_flags() {
 export -f header_flags
 
 # The functions a unit's IR defines, sorted: what the partition placed.  A
-# linkonce_odr helper is in every unit that asks for one, and the end markers
-# and init functions are per unit by construction.
+# linkonce_odr helper is in every unit that asks for one, an extern's internal
+# range-check shim (`<c name>..march_i63`) is in every unit, and the end
+# markers and init functions are per unit by construction.
 unit_members() {
   [ -f "$1" ] || return 0
   grep -h '^define ' "$1" | grep -v linkonce_odr \
     | sed -E 's/^define [^@]*@("([^"]*)"|([^(]*))\(.*/\2\3/' \
-    | grep -vE 'march_unit_init\.|march_text_end|^__march_rc_' | LC_ALL=C sort -u
+    | grep -vE 'march_unit_init\.|march_text_end|^__march_rc_|\.\.march_i63$' | LC_ALL=C sort -u
 }
 export -f unit_members
 
