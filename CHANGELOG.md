@@ -32,6 +32,10 @@ git log is authoritative for exact commits.
   compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **Experimental: the units of a `MARCH_UNITS` build are emitted in parallel.** The units after
+  the first are written by forked child processes (`MARCH_UNITS_EMIT_JOBS`, default one per CPU;
+  `1` is the old serial order) and are byte for byte what one process writes. On a 4-core machine
+  a body edit of a large application spends 4.9 s in `llvm-emit` with 4 units, down from 6.1 s.
 - **`forge deps` is faster with registry packages.** The registry client is compiled once per
   toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
   lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
