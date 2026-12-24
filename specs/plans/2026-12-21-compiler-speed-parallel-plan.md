@@ -514,6 +514,11 @@ changed units. Decide separately whether to adopt parallel scheduling. B4 and B5
 **B4. Partition by provenance.** Needs B3. Acceptance requires M2. Drop and actor lowering record
 provenance for their glue. Assign each function to its source module by provenance and keep
 stdlib-derived code together until B7. Lower M2's pins to the prototype's.
+- Done 2026-12-24 (`specs/progress/2026-12-24-units-by-provenance.md`): `MARCH_UNITS=provenance`,
+  two units (the program's, which is the shared one, and the stdlib's). M2 under `provenance`:
+  each of its three edits changes one unit of two, the program's; the stdlib's unit text is the
+  base build's. M2's `module` pins are B2b's, unchanged. On forgepm the stdlib's unit is 17% of the
+  IR, so two units take about a quarter off clang; the balance comes with B7.
 
 **B5. The object store.** Needs decision 3 and B2a, B2b, B3, B4 and C2 merged. Review-focus items 1–4.
 - PR 1 (code motion): the emit, clang and link region of `compile` into `bin/stage_backend.ml`

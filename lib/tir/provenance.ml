@@ -72,7 +72,42 @@ let displaced_locals : (string, locals) Hashtbl.t = Hashtbl.create 16
 let module_file : string option ref = ref None
 let current_host : string option ref = ref None
 
+(* Where compiler-made glue came from (package B4 of
+   specs/plans/2026-12-21-compiler-speed-parallel-plan.md).  Drop glue and the
+   functions actor lowering writes have no span and no host in [table], and
+   giving them one would change what a crash report and the function table
+   print for them.  So their origin lives here, read only by [origin_files]
+   (the unit partition), never by [effective_span]. *)
+type glue =
+  | Glue_span of March_ast.Ast.span   (* actor lowering: the actor declaration *)
+  | Glue_of_fn of string              (* a closure's drop: its apply function *)
+  | Glue_of_types of Tir.ty list      (* a type's drop: the types it releases *)
+
+let glue : (string, glue) Hashtbl.t = Hashtbl.create 1024
+
+(* Declared types, by TIR name and by bare name (a [TCon] may carry either).
+   Two declarations can share a bare name, so every span is kept. *)
+let type_spans : (string, March_ast.Ast.span) Hashtbl.t = Hashtbl.create 256
+
+let note_glue name (g : glue) =
+  if not (Hashtbl.mem glue name) then Hashtbl.replace glue name g
+
+let note_type name (sp : March_ast.Ast.span) =
+  (* A declaration with no location (a type the desugarer wrote for a
+     protocol or a topology) belongs to no file: the program's. *)
+  let sp =
+    if sp.March_ast.Ast.start_line > 0 then sp
+    else { March_ast.Ast.dummy_span with March_ast.Ast.file = "" } in
+  let add k =
+    if not (List.mem sp (Hashtbl.find_all type_spans k)) then Hashtbl.add type_spans k sp in
+  add name;
+  (match String.rindex_opt name '.' with
+   | Some i -> add (String.sub name (i + 1) (String.length name - i - 1))
+   | None -> ())
+
 let reset () =
+  Hashtbl.reset glue;
+  Hashtbl.reset type_spans;
   Hashtbl.reset table;
   Hashtbl.reset pending;
   Hashtbl.reset locals;
@@ -233,6 +268,115 @@ let effective_span name =
        | _ -> None)
   in
   go [] name
+
+(* ── Origins: every source file a function's code depends on ─────────── *)
+
+(** The origin of code that belongs to no source file: the program as a
+    whole.  Glue nobody recorded, and code that exists only because some
+    caller asked for it (an owned clone), carry it. *)
+let program_origin = ""
+
+(* The declaring files of every named type in [tys].  A type with no
+   declaration on record (a builtin, a closure struct, an anonymous record)
+   adds nothing. *)
+let type_origin_files (tys : Tir.ty list) : string list =
+  let acc = ref [] in
+  let rec go (t : Tir.ty) =
+    match t with
+    | Tir.TInt | Tir.TFloat | Tir.TBool | Tir.TString | Tir.TUnit | Tir.TVar _ -> ()
+    | Tir.TTuple ts -> List.iter go ts
+    | Tir.TRecord fs -> List.iter (fun (_, t) -> go t) fs
+    | Tir.TFn (ps, r) -> List.iter go ps; go r
+    | Tir.TPtr t -> go t
+    | Tir.TCon (n, args) ->
+      let spans = match Hashtbl.find_all type_spans n with
+        | [] ->
+          (match String.rindex_opt n '.' with
+           | Some i ->
+             Hashtbl.find_all type_spans (String.sub n (i + 1) (String.length n - i - 1))
+           | None -> [])
+        | l -> l in
+      List.iter (fun (sp : March_ast.Ast.span) -> acc := sp.March_ast.Ast.file :: !acc) spans;
+      List.iter go args in
+  List.iter go tys;
+  List.sort_uniq String.compare !acc
+
+(** A function from a TIR function name to its origins: the sorted set of
+    source files its code depends on, [program_origin] among them when part
+    of it belongs to no file.  The rule (the classifier of
+    specs/plans/backend-object-cache-prototype/split_ll.py, on the tables
+    instead of their dump):
+
+    - its own span's file; without a span, its host's origins; without a
+      host, those of the function its first derivation names; without any
+      of them, [program_origin];
+    - plus its host's origins;
+    - plus, per derivation: the declaring files of the types a
+      monomorphisation instantiated it at; the origins of the functions a
+      fusion or a higher-order specialisation combined; [program_origin]
+      for an owned clone (it exists when some call site hands an argument
+      over, which the callee's own source does not decide);
+    - glue: an actor function has its actor declaration's file, a closure's
+      drop the origins of its apply function, a type's drop the declaring
+      files of the types it names (none, for builtin types only).
+
+    The result depends on the function's own derivation and on nothing
+    else: not on how many functions the program has, nor on their order.
+    The returned function memoises, so make one per use of the tables. *)
+let origin_resolver () : string -> string list =
+  let memo : (string, string list) Hashtbl.t = Hashtbl.create 4096 in
+  let union a b = List.sort_uniq String.compare (List.rev_append a b) in
+  (* Chains can loop (a host that names its own clone).  A walk that met a
+     function already on its path dropped that edge, so only the answer of
+     the walk's root is complete then; nothing below it is remembered. *)
+  let cuts = ref 0 in
+  let rec go seen name =
+    match Hashtbl.find_opt memo name with
+    | Some r -> r
+    | None ->
+      if List.mem name seen then (incr cuts; []) else begin
+        let cuts_before = !cuts in
+        let is_root = seen = [] in
+        let seen = name :: seen in
+        let known n = Hashtbl.mem table n || Hashtbl.mem glue n || Hashtbl.mem pending n in
+        let r =
+          match Hashtbl.find_opt glue name with
+          | Some (Glue_span sp) -> [ sp.March_ast.Ast.file ]
+          | Some (Glue_of_fn f) -> if known f then go seen f else [ program_origin ]
+          | Some (Glue_of_types tys) -> type_origin_files tys
+          | None ->
+            (match Hashtbl.find_opt table name with
+             | None ->
+               (match Hashtbl.find_opt pending name with
+                | Some sp -> [ sp.March_ast.Ast.file ]
+                | None -> [ program_origin ])
+             | Some o ->
+               let source_of = function
+                 | Mono_of (f, _) | Fusion_of (f, _) | Hof_spec_of (f, _) | Defun_of f
+                 | Join_point_of f | Inlined_from f | Clone_of (f, _) -> f in
+               let base =
+                 match (match o.src_span with Some sp -> Some sp
+                                            | None -> Hashtbl.find_opt pending name) with
+                 | Some sp -> [ sp.March_ast.Ast.file ]
+                 | None ->
+                   (match o.host, o.derived with
+                    | Some _, _ -> []
+                    | None, d :: _ when source_of d <> name && known (source_of d) ->
+                      go seen (source_of d)
+                    | None, _ -> [ program_origin ]) in
+               let from_host = match o.host with Some h -> go seen h | None -> [] in
+               let from_derived = List.concat_map (function
+                   | Mono_of (_, tys) -> type_origin_files tys
+                   | Clone_of (_, "owned") -> [ program_origin ]
+                   | Fusion_of (a, b) | Hof_spec_of (a, b) ->
+                     List.concat_map (fun f -> if known f then go seen f else []) [ a; b ]
+                   | Defun_of _ | Join_point_of _ | Inlined_from _ | Clone_of _ -> [])
+                   o.derived in
+               union base (union from_host from_derived)) in
+        if is_root || !cuts = cuts_before then Hashtbl.replace memo name r;
+        r
+      end in
+  go []
 
 (** How a crash report names a source file: a stdlib file (one whose
     directory is literally named "stdlib", the rule bin/main.ml's backtrace

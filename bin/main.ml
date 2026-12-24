@@ -2431,10 +2431,12 @@ let rc_trace_enabled () =
 (** Every post-emission text rewrite, in order: site ids first (they tag the
     runtime calls by name), then the inline refcount twins (which rename
     those calls). *)
-(* MARCH_UNITS=1|<n>|module (experimental, default 1): emit the program as
-   that many LLVM units and compile them separately
+(* MARCH_UNITS=1|<n>|module|provenance (experimental, default 1): emit the
+   program as that many LLVM units and compile them separately
    (lib/tir/llvm_units.ml; specs/plans/2026-12-21-compiler-speed-parallel-plan.md,
-   B3).  Unset, empty or 1 is one unit: nothing changes. *)
+   B3).  `provenance` (B4) is two units, the program's and the stdlib's, by
+   where each function's code came from.  Unset, empty or 1 is one unit:
+   nothing changes. *)
 let units_request : unit -> March_tir.Llvm_units.spec option =
   let v = lazy (
     match Sys.getenv_opt "MARCH_UNITS" with

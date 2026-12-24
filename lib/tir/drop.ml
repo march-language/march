@@ -787,6 +787,13 @@ let nest_ops (env : env) (parent_ty : Tir.ty) (depth : Tir.var option)
    [__drop$T]. *)
 let finish_drop_fn (env : env) (fname : string) (ty : Tir.ty) (x : Tir.var)
     (depth : Tir.var option) (body : Tir.expr) : Tir.fn_def list =
+  (* A type's drop comes from where the types it names are declared (the
+     unit partition reads this; [Provenance.origin_resolver]). *)
+  let noted (fns : Tir.fn_def list) =
+    List.iter (fun (fd : Tir.fn_def) ->
+        Provenance.note_glue fd.Tir.fn_name (Provenance.Glue_of_types [ty])) fns;
+    fns in
+  noted @@
   match depth with
   | None ->
     [ { Tir.fn_name = fname; fn_params = [x]; fn_ret_ty = Tir.TUnit;
@@ -2137,6 +2144,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
                let releases = chain (List.map (fun (v, _) -> drop_op env v) caps) in
                let body = List.fold_right (fun (v, field) acc ->
                    Tir.ELet (v, Tir.EField (Tir.AVar clo_var, field), acc)) caps releases in
+               Provenance.note_glue (Tir_names.clo_drop_fn_name clo) (Provenance.Glue_of_fn apply);
                Some { Tir.fn_name = Tir_names.clo_drop_fn_name clo; fn_params = [clo_var];
                       fn_ret_ty = Tir.TUnit; fn_body = body; fn_kind = Tir.FnNormal }
              end

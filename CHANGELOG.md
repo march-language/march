@@ -73,6 +73,10 @@ git log is authoritative for exact commits.
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
+  units: the standard library's code, and the program's with its dependencies'. A function's unit
+  depends on its own origin alone, so an edit to the program never moves a function into or out
+  of the standard library's unit.
 - **Experimental: the units of a `MARCH_UNITS` build are emitted in parallel.** The units after
   the first are written by forked child processes (`MARCH_UNITS_EMIT_JOBS`, default one per CPU;
   `1` is the old serial order) and are byte for byte what one process writes. On a 4-core machine

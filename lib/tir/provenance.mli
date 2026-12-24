@@ -85,6 +85,35 @@ val span_of : string -> March_ast.Ast.span option
 val effective_span : string -> March_ast.Ast.span option
 (** Own span, else the host chain's, else [None]. *)
 
+(** {2 Origins, for the unit partition (package B4)}
+
+    Kept apart from [origin] and never read by [effective_span]: what a
+    crash report and the function table print for glue does not change. *)
+
+type glue =
+  | Glue_span of March_ast.Ast.span   (** actor lowering: the actor declaration *)
+  | Glue_of_fn of string              (** a closure's drop: its apply function *)
+  | Glue_of_types of Tir.ty list      (** a type's drop: the types it releases *)
+
+val note_glue : string -> glue -> unit
+(** Where compiler-made glue [name] came from.  The first note wins. *)
+
+val note_type : string -> March_ast.Ast.span -> unit
+(** A type declaration, under its TIR name (and its bare name). *)
+
+val program_origin : string
+(** [""]: the origin of code that belongs to no source file. *)
+
+val type_origin_files : Tir.ty list -> string list
+(** The declaring files of the named types in a list of types. *)
+
+val origin_resolver : unit -> string -> string list
+(** A memoising function from a TIR function name to the sorted set of
+    source files its code depends on ([program_origin] among them when part
+    of it belongs to no file).  The rule is in the implementation's comment
+    and in specs/progress/2026-12-24-units-by-provenance.md.  Make one per
+    use of the tables. *)
+
 val module_file : string option ref
 (** The lowered module's source file (set by [seed_from_lowering]). *)
 
