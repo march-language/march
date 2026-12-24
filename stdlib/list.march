@@ -2493,7 +2493,6 @@ mod List do
         nth_opt_reverse(t, i, j - 1)
       else
         nth_opt_append_right(reverse(t), Cons(h, Nil), i)
-        assert nth_opt(Cons(h, Nil), 0) == Some(h)
       end
     end
   end
