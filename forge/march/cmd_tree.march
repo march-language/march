@@ -15,35 +15,74 @@ mod ForgeCmdTree do
     ()
   end
 
+  -- The graph so far, and the warnings already printed.
+  type FcState = FcState(ForgeGraph.FgGraph, List(String))
+
+  -- Print, on stderr, each warning of the file at `path` that was not
+  -- printed before.  One manifest can be loaded more than once, and OCaml
+  -- forge may have printed a file's warnings before it ran this program.
+  pfn warn_new(world : ForgeProject.FpWorld, printed : List(String), path : String, ws : List(String)) : List(String) do
+    if List.any(world.warned, fn p -> p == path) do printed else warn_each(printed, path, ws) end
+  end
+
+  pfn warn_each(printed : List(String), path : String, ws : List(String)) : List(String) do
+    match ws do
+      Nil -> printed
+      Cons(w, rest) ->
+        let key = path ++ "\n" ++ w
+        if List.any(printed, fn k -> k == key) do warn_each(printed, path, rest)
+        else
+          IO.warn(w)
+          warn_each(Cons(key, printed), path, rest)
+        end
+    end
+  end
+
   -- Visit `name` once: read the manifest in `dir`, record its dependencies'
   -- names, then visit each of them.
   @[no_warn_recursion]
-  pfn visit(world : ForgeProject.FpWorld, g : ForgeGraph.FgGraph, dir : String, name : String) : ForgeGraph.FgGraph do
-    if ForgeGraph.has(g, name) do g
-    else
-      let deps = match ForgeProject.load_from_dir(dir) do
-        Ok(p) -> p.deps
-        Err(_) -> Nil
-      end
-      let names = List.map(deps, fn d -> match d do (n, _) -> n end)
-      visit_all(world, ForgeGraph.add(g, name, names), dir, deps)
+  pfn visit(world : ForgeProject.FpWorld, st : FcState, dir : String, name : String) : FcState do
+    match st do
+      FcState(g, printed) ->
+        if ForgeGraph.has(g, name) do st
+        else
+          match ForgeProject.load_from_dir(dir) do
+            (path, ws, loaded) ->
+              let deps = match loaded do
+                Ok(p) -> p.deps
+                Err(_) -> Nil
+              end
+              let names = List.map(deps, fn d -> match d do (n, _) -> n end)
+              visit_all(world, FcState(ForgeGraph.add(g, name, names), warn_new(world, printed, path, ws)), dir, deps)
+          end
+        end
     end
   end
 
   -- `base` is the directory of the project that declared `deps`.
   @[no_warn_recursion]
-  pfn visit_all(world : ForgeProject.FpWorld, g : ForgeGraph.FgGraph, base : String,
-                deps : List((String, ForgeProject.FpDep))) : ForgeGraph.FgGraph do
+  pfn visit_all(world : ForgeProject.FpWorld, st : FcState, base : String, deps : List((String, ForgeProject.FpDep))) : FcState do
     match deps do
-      Nil -> g
+      Nil -> st
       Cons((name, dep), rest) ->
-        visit_all(world, visit(world, g, ForgeProject.dep_dir(world, base, name, dep), name), base, rest)
+        visit_all(world, visit(world, st, ForgeProject.dep_dir(world, base, name, dep), name), base, rest)
     end
   end
 
-  doc "The dependency graph of a project, read from the installed manifests."
-  fn graph(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject) : ForgeGraph.FgGraph do
-    visit(world, ForgeGraph.empty(), proj.root, proj.name)
+  -- Load the project `cwd` is in and read its dependency graph from the
+  -- installed manifests.  Gives the project's name and the graph.
+  pfn load_graph(world : ForgeProject.FpWorld, cwd : String) : Result((String, ForgeGraph.FgGraph), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = warn_new(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            match visit(world, FcState(ForgeGraph.empty(), printed), proj.root, proj.name) do
+              FcState(g, _) -> Ok((proj.name, g))
+            end
+        end
+    end
   end
 
   pfn each_line(lines : List(String)) : Unit do
@@ -57,36 +96,36 @@ mod ForgeCmdTree do
 
   doc "`forge tree`: the dependency tree, or with `cycles` the packages that depend on themselves."
   fn run_tree(world : ForgeProject.FpWorld, cwd : String, cycles : Bool) : Result((), String) do
-    match ForgeProject.load(cwd) do
+    match load_graph(world, cwd) do
       Err(e) -> Err(e)
-      Ok(proj) ->
-        let deps_of = ForgeGraph.deps_of(graph(world, proj))
+      Ok((root, g)) ->
+        let deps_of = ForgeGraph.deps_of(g)
         if cycles do
-          match ForgeDepgraph.cyclic(proj.name, deps_of) do
+          match ForgeDepgraph.cyclic(root, deps_of) do
             Nil -> out("no dependency cycles")
             names ->
               out("packages on a dependency cycle:")
               each_line(List.map(names, fn n -> "  " ++ n))
           end
-        else each_line(ForgeDeptree.render_tree(proj.name, deps_of)) end
+        else each_line(ForgeDeptree.render_tree(root, deps_of)) end
         Ok(())
     end
   end
 
   doc "`forge why NAME`: every path from the project to the package, or with `explain` one proof."
   fn run_why(world : ForgeProject.FpWorld, cwd : String, explain : Bool, name : String) : Result((), String) do
-    match ForgeProject.load(cwd) do
+    match load_graph(world, cwd) do
       Err(e) -> Err(e)
-      Ok(proj) ->
-        let deps_of = ForgeGraph.deps_of(graph(world, proj))
-        let absent = name ++ " is not a dependency of " ++ proj.name
+      Ok((root, g)) ->
+        let deps_of = ForgeGraph.deps_of(g)
+        let absent = name ++ " is not a dependency of " ++ root
         if explain do
-          match ForgeDepgraph.explain(proj.name, deps_of, proj.name, name) do
+          match ForgeDepgraph.explain(root, deps_of, root, name) do
             None -> out(absent)
             Some(proof) -> Authority.must(IO.write(proof))
           end
         else
-          match ForgeDeptree.why(proj.name, deps_of, name) do
+          match ForgeDeptree.why(root, deps_of, name) do
             Nil -> out(absent)
             paths -> each_line(List.map(paths, fn p -> string_join(p, " -> ")))
           end

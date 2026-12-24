@@ -8,8 +8,7 @@
 -- fail in `Project.load_from` is here, in the same order.
 -- forge/test/test_forge_march.ml holds the two equal.
 --
--- Not ported yet: the other fields of a project, and the warnings about
--- unknown keys (they go to stderr and change no result).
+-- Not ported yet: the other fields of a project.
 mod ForgeProject do
   needs IO.FileRead
 
@@ -19,8 +18,9 @@ mod ForgeProject do
 
   type FpProject = { name : String, root : String, deps : List((String, FpDep)) }
 
-  -- What the outside world says: $HOME, and whether forge is offline.
-  type FpWorld = { home : Option(String), offline : Bool }
+  -- What the outside world says: $HOME, whether forge is offline, and the
+  -- manifests whose warnings the caller has already printed.
+  type FpWorld = { home : Option(String), offline : Bool, warned : List(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
   pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
@@ -299,6 +299,83 @@ mod ForgeProject do
     end
   end
 
+  -- ── Unknown keys ──────────────────────────────────────────────────────
+  --
+  -- Every key the loader reads, per section it owns.  A key outside these is
+  -- a misspelling or a key this forge does not understand.  It is a warning,
+  -- not an error.  Sections whose keys are names ([deps], [preprocessors])
+  -- are not checked.
+
+  pfn dep_table_keys() : List(String) do
+    ["git", "path", "registry", "version", "tag", "branch", "rev"]
+  end
+
+  pfn starts(name : String, prefix : String) : Bool do
+    len(name) > len(prefix) && string_slice(name, 0, len(prefix)) == prefix
+  end
+
+  pfn known_keys(name : String) : Option(List(String)) do
+    if name == "package" || name == "project" do
+      Some(["name", "version", "type", "description", "author", "entrypoint", "js_entrypoint", "march", "license",
+            "repository", "homepage", "pin_main"])
+    else if name == "ffi" do Some(["os", "dependencies", "sources", "inputs", "link"])
+    else if name == "ffi.rust" do Some(["crate", "lib"])
+    else if name == "hot-reload" do
+      Some(["socket", "ssh_host", "public_key", "health_check_url", "strategy", "target", "module_prefix", "compact_after"])
+    else if name == "hot-reload.env" do Some(["name", "ssh_host", "socket", "public_key"])
+    else if name == "contracts" do Some(["no_alloc"])
+    else if name == "refine" do Some(["rlimit"])
+    else if starts(name, "archive.task.") do Some(["command", "module", "doc"])
+    else if starts(name, "patch.") do Some(dep_table_keys())
+    else if starts(name, "deps.") || starts(name, "dev-deps.") || starts(name, "dev-only-deps.") || starts(name, "test-deps.") do
+      Some(Cons("grant", dep_table_keys()))
+    else if starts(name, "archive-deps.") do Some(dep_table_keys())
+    else None end end end end end end end end end end end
+  end
+
+  pfn member(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  -- The warnings for every section with this name, in file order.
+  pfn section_warnings(toml : List(ForgeToml.FtSection), name : String, known : List(String)) : List(String) do
+    List.flat_map(ForgeToml.sections_named(toml, name), fn sec ->
+      List.filter_map(ForgeToml.located(sec), fn t ->
+        match t do
+          (k, _, line) ->
+            if member(known, k) do None
+            else Some("forge.toml:" ++ int_to_string(line) ++ ": warning: unknown key '" ++ k ++ "' in [" ++ name ++ "]") end
+        end))
+  end
+
+  pfn warnings_go(toml : List(ForgeToml.FtSection), rest : List(ForgeToml.FtSection), seen : List(String),
+                  out : List(List(String))) : List(String) do
+    match rest do
+      Nil -> List.concat(List.reverse(out))
+      Cons(sec, more) ->
+        let name = ForgeToml.name_of(sec)
+        if member(seen, name) do warnings_go(toml, more, seen, out)
+        else
+          match known_keys(name) do
+            None -> warnings_go(toml, more, Cons(name, seen), out)
+            Some(known) -> warnings_go(toml, more, Cons(name, seen), Cons(section_warnings(toml, name, known), out))
+          end
+        end
+    end
+  end
+
+  doc """
+  The warnings for a manifest's unknown keys, as
+  `forge.toml:<line>: warning: unknown key '<k>' in [<section>]`.  None for a
+  manifest the reader rejects.
+  """
+  fn warnings(text : String) : List(String) do
+    match ForgeToml.parse(text) do
+      Err(_) -> Nil
+      Ok(toml) -> warnings_go(toml, toml, Nil, Nil)
+    end
+  end
+
   -- ── Loading ───────────────────────────────────────────────────────────
 
   doc """
@@ -324,13 +401,18 @@ mod ForgeProject do
     end
   end
 
-  doc "Load the project whose forge.toml is in `dir`."
-  fn load_from_dir(dir : String) : Result(FpProject, String) do
+  doc """
+  Load the project whose forge.toml is in `dir`.  Also gives the path of the
+  file and the warnings for its unknown keys, which the caller prints (once
+  per file and warning, on stderr).  A manifest that is rejected after it is
+  read still has its warnings.
+  """
+  fn load_from_dir(dir : String) : (String, List(String), Result(FpProject, String)) do
     let path = concat(dir, "forge.toml")
     match File.read(path) do
-      Ok(Ok(text)) -> of_text(dir, text)
-      Ok(Err(_)) -> Err(path ++ ": cannot be read")
-      Err(refused) -> Err(Authority.describe(refused))
+      Ok(Ok(text)) -> (path, warnings(text), of_text(dir, text))
+      Ok(Err(_)) -> (path, Nil, Err(path ++ ": cannot be read"))
+      Err(refused) -> (path, Nil, Err(Authority.describe(refused)))
     end
   end
 
@@ -357,10 +439,10 @@ mod ForgeProject do
     end
   end
 
-  doc "Load the project that `cwd` is in."
-  fn load(cwd : String) : Result(FpProject, String) do
+  doc "Load the project that `cwd` is in.  The result is as for `load_from_dir`."
+  fn load(cwd : String) : (String, List(String), Result(FpProject, String)) do
     match find_root(cwd) do
-      None -> Err("no forge.toml found in current directory or any parent")
+      None -> ("", Nil, Err("no forge.toml found in current directory or any parent"))
       Some(root) -> load_from_dir(root)
     end
   end

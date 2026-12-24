@@ -1,37 +1,40 @@
-# forge in March: hand `forge tree` and `forge why` over to the March program
+# forge in March: ship `forge-march`, then delete the OCaml side of `tree` and `why`
 
-The goal is a forge written largely in March. Done so far (2026-12-24):
+The goal is a forge written largely in March, and later parts of the compiler.
+Done so far (2026-12-24):
 
 - the Datalog engine (`stdlib/datalog.march`);
 - the tree and graph modules (`specs/progress/2026-12-24-forge-march-first-modules.md`);
-- the `forge.toml` reader, the project loader, the two commands and a program,
-  `forge/march/forge.march` (`specs/progress/2026-12-24-forge-march-tree-why-program.md`).
+- the manifest reader, the project loader and the two commands as a program
+  (`specs/progress/2026-12-24-forge-march-tree-why-program.md`);
+- the handover: forge runs that program for `forge tree` and `forge why` when
+  it finds it (`specs/progress/2026-12-24-forge-march-handover.md`).
 
-The March program prints what OCaml forge prints for `tree` and `why`, and
-`forge/test/test_forge_march.ml` holds that. forge itself still runs the OCaml
-code. What is left:
+A forge built with `dune build` in this repository runs the March program. A
+released forge does not, because nothing ships the program yet. What is left:
 
-1. **Hand over.** OCaml forge parses the command line as now, then runs the
-   March program with the plain form (`tree [--cycles]`, `why [--explain]
-   NAME`), setting `FORGE_OFFLINE=1` when `--offline` was given. Decide how
-   the program is built and found. Building it with dune next to `forge.exe`
-   (a rule that runs `march --compile`) is the simple choice; it makes the
-   forge build depend on the March compiler and a C toolchain, which the
-   repo's build already has but an `opam install` of forge alone may not.
-   Running the March source through the interpreter per call (as
-   `forge notebook` does) is too slow for a command.
-2. **Unknown-key warnings.** OCaml forge warns on stderr about a key it does
-   not know in any manifest it loads. Port `unknown_key_warnings` and its
-   key tables to `ForgeProject` before the handover, or the warnings stop for
-   these two commands.
-3. **Delete the OCaml side** of what moved: `deptree.ml`, `depgraph.ml`,
-   `cmd_tree.ml`, and, once no OCaml code calls it, `lib/datalog` (move
-   `theory.march` next to the March engine, and replace
-   `forge/test/test_datalog_port.ml` with tests of the March engine alone).
-   `toml.ml` and `project.ml` stay until every command that reads a manifest
-   has moved.
+1. **Release archives** (`.github/workflows/build.yml`). Build
+   `forge/bin/forge-march`, copy it to `_dist/libexec/forge-march` (forge
+   already looks in `../libexec`), add it to the "both binaries" check and to
+   the strip step. The Linux archives are static and are run in
+   `alpine:3.21` and `debian:stable-slim` to prove it. A March program links
+   libc and libm dynamically today, so this needs a static link for a
+   compiled March program (a `march --compile` switch, or the musl leg
+   building it) before the Linux archive can carry it.
+2. **opam.** `opam install forge` builds package `forge` alone. The rule that
+   builds `forge-march` needs the `march` binary, which is package `march`.
+   Either make `forge` depend on `march` and install `forge-march` to
+   `libexec`, or leave opam installs on the OCaml code.
+3. **Delete the OCaml side** once 1 and 2 are decided: `deptree.ml`,
+   `depgraph.ml`, `cmd_tree.ml`, the fallback in `March_program.run_or`, and,
+   once no OCaml code calls it, `lib/datalog` (move `theory.march` next to
+   the March engine, and replace `forge/test/test_datalog_port.ml` with tests
+   of the March engine alone). `toml.ml` and `project.ml` stay until every
+   command that reads a manifest has moved.
+4. **Windows.** The dune rule is off there (`enabled_if`). Check whether a
+   March program can be compiled on Windows at all before forge depends on
+   one there.
 
-After that the same steps apply to the next command. Good candidates are the
-ones that are mostly logic over files the project loader already reads:
-`forge licenses`, `forge audit`, `forge outdated` (which also needs the
-registry client).
+The next commands to move, by the steps in `forge/march/README.md`: the ones
+that are mostly logic over files the project loader already reads, such as
+`forge licenses` and `forge audit`.

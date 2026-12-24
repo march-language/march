@@ -100,7 +100,7 @@
  (alias runtest)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
-       (source_tree %{workspace_root}/forge/march))
+       (source_tree %{workspace_root}/forge/march) ../bin/forge-march)
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime

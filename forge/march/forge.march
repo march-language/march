@@ -6,7 +6,10 @@
 -- this takes only the plain forms:
 --
 --   forge-march tree [--cycles]
---   forge-march why [--explain] PACKAGE
+--   forge-march why [--explain] [--] PACKAGE
+--
+-- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
+-- by `:`, whose unknown-key warnings OCaml forge has already printed.
 --
 -- It exits 0 on success, 1 with `error: ...` on stderr when the command
 -- fails, and 2 when it does not understand the arguments.
@@ -33,6 +36,9 @@ mod ForgeMain do
           None -> FmUsage
         end
       Cons("--explain", rest) -> why_args(rest, true, name)
+      -- After `--` the next argument is the package, whatever it looks like.
+      Cons("--", Cons(arg, Nil)) -> if is_some(name) do FmUsage else FmWhy(explain, arg) end
+      Cons("--", _) -> FmUsage
       Cons(arg, rest) ->
         if string_starts_with(arg, "-") || is_some(name) do FmUsage else why_args(rest, explain, Some(arg)) end
     end
@@ -72,7 +78,11 @@ mod ForgeMain do
       Some(v) -> ForgeProject.offline_value(v)
       None -> false
     end
-    let world = { home: Authority.must(Process.env("HOME")), offline: offline }
+    let warned = match Authority.must(Process.env("FORGE_MARCH_WARNED")) do
+      Some(v) -> string_split(v, ":")
+      None -> Nil
+    end
+    let world = { home: Authority.must(Process.env("HOME")), offline: offline, warned: warned }
     let cwd = Authority.must(Process.cwd())
     match command(args) do
       FmTree(cycles) -> finish(ForgeCmdTree.run_tree(world, cwd, cycles))

@@ -584,6 +584,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
+  now runs these two commands in a program written in March, `forge-march`, which sits next to the forge
+  executable. forge still reads the command line and the output is the same, byte for byte.
+  `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
+  `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
+  keep running the OCaml code.
+
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now
