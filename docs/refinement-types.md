@@ -2467,15 +2467,39 @@ a 1.5 s `unknown`.
 The then-branch proves nothing: the fact is conditional on `s != ""`, so a
 call guarded the wrong way round stays skipped, as it should.
 
+### String order inside a reflected function
+
+`<`, `<=`, `>` and `>=` on two strings are understood when they appear in the body of a
+[reflected function](#reflection-your-functions-in-predicates). A function that orders records by a string field is then
+reflectable, and its order laws are provable:
+
+```march
+fn later(b : String, a : String) : Bool do b >= a end
+
+@[lemma]
+fn later_total(a : String, b : String) : {Unit | later(a, b) || later(b, a)} do () end
+```
+
+The logic gives each string an integer key and compares the keys. The key is uninterpreted, so
+the solver knows only what is true of every byte-wise order: the order is transitive and
+irreflexive, two different strings are never level (so it is total), the string literals in
+the query are in their byte order, and no string is below `""`. Nothing ties the order to
+`len` or to `++`. A statement such as "no string lies between `"a"` and `"b"`" is not provable,
+and it is false.
+
+A comparison written directly in a predicate or as the condition of an `if` in a lemma body is
+not read yet (`{String | _ <= low}` is skipped). Put it in a small function and call that.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
 function, intentionally outside any SMT string theory, so queries stay decidable
 and cheap. The consequence worth spelling out clearly:
 
-- **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`
-  and `==`/`!=` against literals are understood. Any other string operation in a
-  predicate makes the obligation unreflectable, and unreflectable means skipped.
+- **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`,
+  `==`/`!=` against literals, and the order comparisons described above are understood. Any
+  other string operation in a predicate makes the obligation unreflectable, and unreflectable
+  means skipped.
 
 ### The measure soundness gate
 

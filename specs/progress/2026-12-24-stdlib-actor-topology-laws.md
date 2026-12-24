@@ -11,9 +11,9 @@ them gives a split view or a role offered twice. A lemma can state what each mus
 ### `stdlib/membership.march`
 
 `supersedes` compared (creation, incarnation, severity) and then two strings. The numeric part
-is now a private function `key_cmp(b, a)` returning 1, 0 or -1, and `supersedes` calls it and
-keeps the string tiebreak. Same result as before. String order is not in the logic, so the laws
-are about `key_cmp`:
+is also available as a private function `key_cmp(b, a)` returning 1, 0 or -1. These laws are
+about `key_cmp`; the laws about `supersedes` itself, strings included, are in
+`2026-12-24-refine-string-order.md`:
 
 - `key_cmp_reflexive`, `key_cmp_antisymmetric`, `key_cmp_transitive`,
   `key_cmp_strict_transitive`: a total preorder, so the maximum `observe` keeps does not depend

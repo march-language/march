@@ -722,6 +722,93 @@ let impl_mutation_tests =
       ~target:"    let cc = nth_or(xs, 0, 0)"
       ~replacement:"    let cc = nth_or(xs, 1, 0)" ]
 
+(* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
+   String inside a reflected function compare an uninterpreted Int key
+   (Reflect_state.key_sym).  The first list must prove; the second states
+   things that are false of byte-wise string order and must not. *)
+let string_order_src =
+  {|mod StrOrd do
+  type P = { addr : String, tag : String, n : Int }
+  fn wins(b : P, a : P) : Bool do
+    if b.n != a.n do b.n > a.n
+    else if b.addr != a.addr do b.addr > a.addr
+    else b.tag >= a.tag end end
+  end
+  fn smax(a : String, b : String) : String do if a >= b do a else b end end
+  fn lt(a : String, b : String) : Bool do a < b end
+  fn le(a : String, b : String) : Bool do a <= b end
+  @[lemma]
+  fn lt_irreflexive(a : String) : {Unit | !lt(a, a)} do () end
+  @[lemma]
+  fn lt_transitive(a : String, b : String, c : String) : {Unit | !lt(a, b) || !lt(b, c) || lt(a, c)} do () end
+  @[lemma]
+  fn trichotomy(a : String, b : String) : {Unit | lt(a, b) || a == b || lt(b, a)} do () end
+  @[lemma]
+  fn le_antisymmetric(a : String, b : String) : {Unit | !le(a, b) || !le(b, a) || a == b} do () end
+  @[lemma]
+  fn literals() : {Unit | lt("a", "b") && lt("a", "ab") && lt("", "a") && !lt("b", "a") && lt("Z", "a") && lt("ab", "b")} do () end
+  @[lemma]
+  fn empty_least(a : String) : {Unit | le("", a)} do () end
+  @[lemma]
+  fn through_equality(x : {String | _ == "a"}, y : {String | _ == "b"}) : {Unit | lt(x, y)} do () end
+  @[lemma]
+  fn wins_total(a : P, b : P) : {Unit | wins(a, b) || wins(b, a)} do () end
+  @[lemma]
+  fn wins_reflexive(a : P) : {Unit | wins(a, a)} do () end
+  @[lemma]
+  fn wins_transitive(a : P, b : P, c : P) : {Unit | !wins(a, b) || !wins(b, c) || wins(a, c)} do () end
+  @[lemma]
+  fn smax_commutes(a : String, b : String) : {Unit | smax(a, b) == smax(b, a)} do () end
+  @[lemma]
+  fn smax_associates(a : String, b : String, c : String) : {Unit | smax(smax(a, b), c) == smax(a, smax(b, c))} do () end
+  @[lemma]
+  fn false_any_two_ordered(a : String, b : String) : {Unit | lt(a, b)} do () end
+  @[lemma]
+  fn false_nothing_between(a : String) : {Unit | !(lt("a", a) && lt(a, "b"))} do () end
+  @[lemma]
+  fn false_literals_reversed() : {Unit | lt("b", "a")} do () end
+  @[lemma]
+  fn false_order_follows_length(a : String, b : String) : {Unit | !lt(a, b) || len(a) <= len(b)} do () end
+  @[lemma]
+  fn false_empty_strictly_least(a : String) : {Unit | lt("", a)} do () end
+  @[lemma]
+  fn false_le_always(a : String, b : String) : {Unit | le(a, b)} do () end
+end
+|}
+
+let string_order_tests =
+  [ gated "string order: order laws prove, false statements do not" (fun () ->
+        let out = run string_order_src in
+        let proved name =
+          List.exists
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | "proved" :: "user" :: _ :: "postcondition" :: c :: _ -> c = name
+              | _ -> false)
+            (lines out)
+        in
+        List.iter
+          (fun n -> if not (proved n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "lt_irreflexive"; "lt_transitive"; "trichotomy"; "le_antisymmetric"; "literals"; "empty_least";
+            "through_equality"; "wins_total"; "wins_reflexive"; "wins_transitive"; "smax_commutes";
+            "smax_associates" ];
+        List.iter
+          (fun n -> if proved n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_any_two_ordered"; "false_nothing_between"; "false_literals_reversed";
+            "false_order_follows_length"; "false_empty_strictly_least"; "false_le_always" ]);
+    order_mutation "Membership: a name tiebreak that drops equality breaks supersedes_reflexive"
+      ~module_file:"membership.march" ~lemma:"supersedes_reflexive"
+      ~target:"    else b.name >= a.name end end end end"
+      ~replacement:"    else b.name > a.name end end end end";
+    order_mutation "Membership: an address step that compares names leaves two members unordered, breaking supersedes_total"
+      ~module_file:"membership.march" ~lemma:"supersedes_total"
+      ~target:"    else if b.addr != a.addr do b.addr > a.addr"
+      ~replacement:"    else if b.addr != a.addr do b.name > a.name";
+    order_mutation "GlobalRegistry: a node id step that orders neither way breaks tiebreak_total"
+      ~module_file:"global_registry.march" ~lemma:"tiebreak_total"
+      ~target:"      b.node_id > a.node_id"
+      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid" ]
+
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
         let out = run ~expect_success:true {|mod Values do
@@ -1295,9 +1382,11 @@ end
         check_file "membership.march"
           [ "key_cmp_reflexive"; "key_cmp_antisymmetric"; "key_cmp_transitive"; "key_cmp_strict_transitive";
             "refutation_wins"; "severity_breaks_ties"; "stale_alive_loses"; "restart_outranks";
-            "verdict_same_creation" ];
+            "verdict_same_creation"; "supersedes_reflexive"; "supersedes_total"; "supersedes_transitive";
+            "supersedes_antisymmetric"; "supersedes_follows_key" ];
+        check_file "consistent_hash.march" [ "ring_insert_length" ];
         check_file "global_registry.march"
-          [ "earliest_stamp_commutes"; "earliest_stamp_associates"; "earliest_stamp_idempotent";
+          [ "tiebreak_reflexive"; "tiebreak_total"; "tiebreak_transitive"; "earliest_stamp_commutes"; "earliest_stamp_associates"; "earliest_stamp_idempotent";
             "earliest_stamp_unstamped"; "earliest_stamp_never_later" ];
         check_file "topology.march"
           [ "may_open_unranked"; "may_open_waits_for_sync"; "may_open_waits_after_rejoin";
@@ -1379,7 +1468,7 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

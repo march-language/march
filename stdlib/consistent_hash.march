@@ -233,4 +233,17 @@ mod ConsistentHash do
     : {Unit | on_result(node_names(x),
                 Map.fold(match x do HashRing(_, m, _) -> m end, Nil, fn (acc, key, value) -> Cons(key, acc)), reply,
                 List.reverse(reply))} do () end
+
+  -- ── Laws: the ring (2026-12-24) ───────────────────────────────────
+
+  -- Inserting adds exactly one virtual node.
+  @[lemma]
+  pfn ring_insert_length(lst : List((String, a)), h : String, node : a)
+    : {Unit | List.length(ring_insert(lst, h, node)) == List.length(lst) + 1} do
+    match lst do
+    Nil -> ()
+    Cons(_, rest) -> ring_insert_length(rest, h, node)
+    end
+  end
+
 end

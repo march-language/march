@@ -380,4 +380,20 @@ mod GlobalRegistry do
   pfn earliest_stamp_never_later(a : {Int | _ > 0}, b : {Int | _ >= 0})
     : {Unit | earliest_stamp(a, b) > 0 && earliest_stamp(a, b) <= a} do () end
 
+  -- ── Laws: the tiebreak for concurrent bindings (2026-12-24) ───────
+  -- Equal and Concurrent clocks fall to `tiebreak`. Replicas converge
+  -- only if it is a total preorder: any two bindings are ordered, and the
+  -- order has no cycle.
+
+  @[lemma]
+  pfn tiebreak_reflexive(a : Entry) : {Unit | tiebreak(a, a)} do () end
+
+  @[lemma]
+  pfn tiebreak_total(a : Entry, b : Entry)
+    : {Unit | tiebreak(a, b) || tiebreak(b, a)} do () end
+
+  @[lemma]
+  pfn tiebreak_transitive(a : Entry, b : Entry, c : Entry)
+    : {Unit | !tiebreak(a, b) || !tiebreak(b, c) || tiebreak(a, c)} do () end
+
 end

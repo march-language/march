@@ -197,6 +197,15 @@ let str_lits : (string, string) Hashtbl.t = Hashtbl.create 16
 let str_sort = Smt.sdata "$Str"
 let concat_sym = "$strcat"
 
+(* String order (2026-12-24).  `<`, `<=`, `>`, `>=` at String compare the
+   Int keys [key_sym] gives the two strings.  The key is uninterpreted.  Any
+   finite set of strings embeds in Int by its order, so every fact the
+   solver derives from key comparisons is true of byte-wise string order.
+   The order itself is transitive and irreflexive for free; the facts
+   [Refine_reflect.unfold] adds make it total (different strings have
+   different keys) and pin the order of the literals in the query. *)
+let key_sym = "$strkey"
+
 let str_lit_sym (s : string) : string =
   let f = "|r:str:" ^ Digest.to_hex (Digest.string s) ^ "|" in
   Hashtbl.replace str_lits f s;
@@ -401,7 +410,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -414,6 +423,8 @@ let is_instance (f : string) = Hashtbl.mem instances f
 let sig_of (f : string) : fsig option =
   if f = concat_sym then
     Some { fs_sym = f; fs_name = "string_concat"; fs_params = [ str_sort; str_sort ]; fs_ret = str_sort; fs_nvars = 0 }
+  else if f = key_sym then
+    Some { fs_sym = f; fs_name = "string order key"; fs_params = [ str_sort ]; fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
   else

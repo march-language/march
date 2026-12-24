@@ -643,7 +643,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
               match arg_ty s with
               | Some ty -> (
                 match T.repr ty with
-                | T.TCon (("Int" | "Float"), []) -> ()
+                | T.TCon (("Int" | "Float" | "String"), []) -> ()
                 | _ -> add 6 (Printf.sprintf "calls %s at %s" nm (pp_ty ty)) sp)
               | None -> add 6 (Printf.sprintf "calls %s at a type the checker did not record" nm) sp
             end
@@ -1761,11 +1761,13 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
   (* Instantiate byte length and empty identities only for concatenations
      in this query. Never lift an application out of its quantifier. *)
   let cats = ref [] in
+  let keyed = ref [] in
   let strs =
     let acc = ref [] in
     let rec walk ground (t : Smt.term) =
       (match t with
        | Smt.App (f, [ a; b ]) when ground && f = RS.concat_sym -> cats := (t, a, b) :: !cats
+       | Smt.App (f, [ a ]) when ground && f = RS.key_sym -> if not (List.mem a !keyed) then keyed := a :: !keyed
        | Smt.App (f, []) when Hashtbl.mem RS.str_lits f && not (List.mem f !acc) -> acc := f :: !acc
        | _ -> ());
       let ground = match t with Smt.Quant _ -> false | _ -> ground in
@@ -1790,7 +1792,29 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
         Implies (Eq (len b, IntLit 0), Eq (t, a)) ])
       (List.sort_uniq compare !cats)
   in
-  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts)
+  (* String order, only when the query compares strings.  Ground instances,
+     as above: two compared strings with one key are one string (so the
+     order is total), the literals are in their byte order, and no string
+     is below the empty one. *)
+  let key_facts =
+    if !keyed = [] then []
+    else begin
+      let open Smt in
+      let key x = App (RS.key_sym, [ x ]) in
+      let lit f = App (f, []) in
+      let content f = Hashtbl.find RS.str_lits f in
+      let terms = List.sort_uniq compare (!keyed @ List.map lit strs) in
+      let rec pairs = function [] -> [] | x :: rest -> List.map (fun y -> (x, y)) rest @ pairs rest in
+      List.map (fun (a, b) -> Implies (Eq (key a, key b), Eq (a, b))) (pairs terms)
+      @ List.concat_map
+          (fun f -> List.filter_map (fun g -> if content f < content g then Some (Lt (key (lit f), key (lit g))) else None) strs)
+          strs
+      @ List.concat_map
+          (fun f -> if content f = "" then List.map (fun t -> Le (key (lit f), key t)) terms else [])
+          strs
+    end
+  in
+  (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts)
 
 (* ── Sorts of a signature (§3.2, §3.3) ──────────────────────────────────── *)
 
@@ -2010,6 +2034,7 @@ let sentinel p = Smt.Const ("$fn:" ^ p)
 let is_sentinel = function Smt.Const k -> String.starts_with ~prefix:"$fn:" k | _ -> false
 
 let is_int_ty = function Some t -> (match T.repr t with T.TCon ("Int", []) -> true | _ -> false) | None -> false
+let is_string_ty = function Some t -> (match T.repr t with T.TCon ("String", []) -> true | _ -> false) | None -> false
 
 let is_float_ty = function Some t -> (match T.repr t with T.TCon ("Float", []) -> true | _ -> false) | None -> false
 
@@ -2268,6 +2293,10 @@ and builtin c env nm args =
   | "not", [ a ] -> Smt.Not (v a)
   | (("<" | "<=" | ">" | ">=") as op), [ a; b ] when is_int_ty (ty_of a) ->
     let x = v a and y = v b in
+    (match op with "<" -> Smt.Lt (x, y) | "<=" -> Smt.Le (x, y) | ">" -> Smt.Gt (x, y) | _ -> Smt.Ge (x, y))
+  | (("<" | "<=" | ">" | ">=") as op), [ a; b ] when is_string_ty (ty_of a) ->
+    (* String order: compare the two order keys ([RS.key_sym]). *)
+    let x = Smt.App (RS.key_sym, [ v a ]) and y = Smt.App (RS.key_sym, [ v b ]) in
     (match op with "<" -> Smt.Lt (x, y) | "<=" -> Smt.Le (x, y) | ">" -> Smt.Gt (x, y) | _ -> Smt.Ge (x, y))
   | (("==" | "!=") as op), [ a; b ] ->
     (* §3.5: the program's equality.  SMT [=] at a type whose [Eq] is derived

@@ -38,6 +38,11 @@ git log is authoritative for exact commits.
   its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
   inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
   changes at run time.
+- **String order in the refinement logic.** `<`, `<=`, `>` and `>=` on strings are now
+  understood inside a reflected function, so a function that orders by a string field can be
+  used in a lemma. `Membership`'s merge order and `GlobalRegistry`'s tiebreak are proved total,
+  reflexive and transitive with their string steps included. A string comparison written
+  directly in a predicate is still skipped; wrap it in a function.
 - **Proofs for cluster membership, role placement and supervision.** `Membership` has laws for
   the order its merge keeps the maximum of: it is a total preorder, an Alive one incarnation
   higher refutes a Suspect or Dead, and a restarted node outranks every verdict about its
