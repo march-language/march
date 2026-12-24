@@ -242,6 +242,7 @@ scripts/refine-oracle.sh baseline|check <dir>   # refinement diagnostics over ~2
 scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference results + diagnostic text
 scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
 scripts/units-oracle.sh [--units "2 4 module"] [--corpus bench|native|all]  # MARCH_UNITS split vs one unit: same exit status and stdout
+scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
