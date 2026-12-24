@@ -241,6 +241,39 @@ default.
   (`linol` and `lwt` are not in the container's switch) were left to CI, where
   every Linux job passed on the PR.
 
+## Re-validation after merging `main` at `6a6d4446`
+
+`main` gained per-function IR numbering (#1668), the hash-walk change (#1666)
+and parallel unit emission (#1669) while this was open. With #1669 a split
+build emits its units in forked child processes, so together with this change
+that is the path of every large dev build. The runs above predate that merge;
+these were repeated on the merged tree (same machine):
+
+- Release IR: `MARCH_ORACLE_FLAGS="--opt 2" scripts/ir-oracle.sh`, baseline
+  from an export of `main` at `6a6d4446`, check on this tree: identical across
+  656 programs. Proven red with a compiler perturbed on purpose (no `-O2`
+  guard, the default applied to `--emit-llvm`, floor 100): 543 of 656
+  manifests changed. `scripts/oracle-base.sh` could not record this baseline
+  itself: `main` at that commit has two `(modules ...)` fields in one library
+  of `test/dune` (#1666 and #1668 each added a module on the same line), so
+  dune rejects the tree. The export was built with this branch's `test/dune`,
+  which joins the two lists; nothing else in it differs from `main`.
+- `scripts/determinism-oracle.sh --corpus small`: deterministic, 35 programs
+  and 4 conditions, unset and with `MARCH_UNITS=8`.
+- `scripts/units-oracle.sh --units "auto 8"`: 629 programs, 1,087 builds the
+  same, 37 status-only, 34 link-only, 50 not buildable, 0 different.
+- Two-node: the same 19 scenarios pass with `MARCH_UNITS=8` on every node.
+- `units` group of `compiler`: 21 cases pass, with #1669's two parallel-emit
+  cases.
+- forgepm, medians of 2, seconds, `MARCH_UNITS=1` against unset:
+
+  | scenario | driver | 1 unit | default | clang step, 1 unit | clang step, default |
+  |---|---|---|---|---|---|
+  | cold | `forge build` | 66.4 | 62.7 | 22.1 | 12.6 |
+  | cold | `forge test` | 66.6 | 64.2 | 24.4 | 13.4 |
+  | body edit | `forge build` | 48.1 | 43.8 | 13.2 | 3.5 |
+  | body edit | `forge test` | 54.0 | 40.5 | 18.3 | 4.6 |
+
 ## Not covered
 
 - A cross build (`--target`, `zig cc`) of a program large enough to split: the
