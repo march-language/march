@@ -38,6 +38,13 @@ git log is authoritative for exact commits.
   its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
   inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
   changes at run time.
+- **Proofs for cluster membership, role placement and supervision.** `Membership` has laws for
+  the order its merge keeps the maximum of: it is a total preorder, an Alive one incarnation
+  higher refutes a Suspect or Dead, and a restarted node outranks every verdict about its
+  previous life. `GlobalRegistry`'s tombstone stamp merge is proved commutative, associative and
+  idempotent. `Topology` gains eight laws about `may_open`: a node waits while unsynced or just
+  rejoined, and the wait ends. `DistSupervisor.find_child_by_ref` is proved to return a valid
+  index, and `ClusterLoad`'s wire form is proved to keep the fields its scores read.
 - **Proofs for message handling under duplication and reordering.** `Swim`'s probe logic is
   proved to give the same result when an ack arrives twice or two acks arrive in either order,
   to ignore an ack from a node the probe does not target, and never to time out a probe that

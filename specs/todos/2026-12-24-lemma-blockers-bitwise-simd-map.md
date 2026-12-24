@@ -69,5 +69,32 @@ Found while adding proofs for bug-prone stdlib loops
     `lemma_argument_impure`. This blocks `line_size(line_answer(l, ok)) == line_size(l)` in
     `NodeQueue`. Field access on a call result (`f(x).n`) is also a syntax error in a predicate.
 
+## Actor and topology modules (same survey)
+
+| Module | Reflected | First blocker |
+|---|---|---|
+| `Actor` | 1 of ~40 | spawn, send and monitor are effects |
+| `Topology` | 11 of 91 | `List.member`, `List.dedup`, `Crypto.sha256`, `ClusterNode.*` |
+| `Membership` | 7 of 16 | `Map.*`; `>` at String |
+| `GlobalRegistry` | 2 of 25 | `Map.*`, `VectorClock.compare`; `>` at String |
+| `ConsistentHash` | 0 of 13 | `Map.*`, `<` at String, `Crypto.sha256` |
+| `DistSupervisor` | 8 of 9 | see item 12 |
+
+11. **String order is not in the logic.** `Membership.supersedes` and `GlobalRegistry.tiebreak`
+    end in a `>` on strings, and `ConsistentHash.ring_insert` and `successor` compare hash
+    strings. Only the numeric part of the membership order could be proved (`key_cmp`). With a
+    total order on String in predicates, `supersedes` itself is provably total and transitive,
+    and the ring is provably sorted after `ring_insert`.
+12. **A value of a record type that holds a `RemoteRef` cannot be built in a predicate.**
+    `List.length(Cons(c, rest))` with `c : DistSupervisor.ChildState` is
+    `unreflectable-predicate`, so `length(update_child(cs, i, c)) == length(cs)` is not provable.
+    `should_restart(Permanent, reason)` is also unreflectable as a predicate although the
+    function is reported reflected: `Normal`, `Killed` and `Crash` are also constructors of the
+    local monitor's `DownReason` (the duplicate-name problem of item 9, for constructors).
+13. **`Topology.rank` and `wants`.** The law that matters is that exactly `count` of the
+    eligible nodes want a `count(n)` role, and that all nodes agree on which. It needs
+    `List.member`, `List.dedup`, `List.sort_by` and the hash in the logic (the hash can stay
+    uninterpreted).
+
 Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
 `filter` or `fold` over arbitrary functions.

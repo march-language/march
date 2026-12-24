@@ -1352,4 +1352,61 @@ mod Topology do
   fn settled_without_rejoin(now : Int, delay : Int)
     : {Unit | Topology.settled(now, None, delay)} do () end
 
+
+  -- ── Laws: when a node may open a ranked role (2026-12-24) ─────────
+  -- `may_open` is the settle rule a node applies to itself. The safety
+  -- laws say when it must wait; the liveness laws say the wait ends.
+
+  doc "A role with no `count` is never held back by the settle rule."
+  @[lemma]
+  fn may_open_unranked(label : String, others : Int, now : Int, started : Int, synced : Bool,
+                       rejoined_at : Option(Int), settle_ms : Int)
+    : {Unit | Topology.may_open(Topology.everywhere(), others, now, started, synced, rejoined_at, settle_ms) &&
+              Topology.may_open(Topology.on_label(label), others, now, started, synced, rejoined_at, settle_ms)} do () end
+
+  doc "A node that has not merged a peer's registry opens no ranked role before the settle period has passed."
+  @[lemma]
+  fn may_open_waits_for_sync(n : Int, others : Int, started : Int, settle_ms : Int,
+                             now : {Int | _ - started < settle_ms}, rejoined_at : Option(Int))
+    : {Unit | !Topology.may_open(Topology.count(n), others, now, started, false, rejoined_at, settle_ms)} do () end
+
+  doc "A node that just rejoined does not open a ranked role its peers already fill."
+  @[lemma]
+  fn may_open_waits_after_rejoin(n : Int, others : {Int | _ >= n}, started : Int, synced : Bool,
+                                 t : Int, settle_ms : Int, now : {Int | _ - t < settle_ms})
+    : {Unit | !Topology.may_open(Topology.count(n), others, now, started, synced, Some(t), settle_ms)} do () end
+
+  doc "A node that just rejoined still opens a ranked role its peers cannot fill without it."
+  @[lemma]
+  fn may_open_fills_shortfall(n : Int, others : {Int | _ < n}, now : Int, started : Int,
+                              t : Int, settle_ms : Int)
+    : {Unit | Topology.may_open(Topology.count(n), others, now, started, true, Some(t), settle_ms)} do () end
+
+  doc "Once the settle period has passed since both the start and the rejoin, the node may open every role."
+  @[lemma]
+  fn may_open_after_settle(p : TopoPlacement, others : Int, started : Int, synced : Bool, t : Int,
+                           settle_ms : Int, now : {Int | _ - started >= settle_ms && _ - t >= settle_ms})
+    : {Unit | Topology.may_open(p, others, now, started, synced, Some(t), settle_ms) &&
+              Topology.may_open(p, others, now, started, synced, None, settle_ms)} do () end
+
+  doc "Time passing never takes the permission away: if a node may open at [now] it may at any [later] time."
+  @[lemma]
+  fn may_open_stays(p : TopoPlacement, others : Int, started : Int, synced : Bool,
+                    rejoined_at : Option(Int), settle_ms : Int, now : Int, later : {Int | _ >= now})
+    : {Unit | !Topology.may_open(p, others, now, started, synced, rejoined_at, settle_ms) ||
+              Topology.may_open(p, others, later, started, synced, rejoined_at, settle_ms)} do () end
+
+  doc "Fewer eligible peers never takes the permission away."
+  @[lemma]
+  fn may_open_fewer_others(p : TopoPlacement, others : Int, fewer : {Int | _ <= others}, now : Int,
+                           started : Int, synced : Bool, rejoined_at : Option(Int), settle_ms : Int)
+    : {Unit | !Topology.may_open(p, others, now, started, synced, rejoined_at, settle_ms) ||
+              Topology.may_open(p, fewer, now, started, synced, rejoined_at, settle_ms)} do () end
+
+  doc "A member that is settled stays settled as time passes."
+  @[lemma]
+  fn settled_stays(now : Int, later : {Int | _ >= now}, rejoined_at : Option(Int), settle_ms : Int)
+    : {Unit | !Topology.settled(now, rejoined_at, settle_ms) ||
+              Topology.settled(later, rejoined_at, settle_ms)} do () end
+
 end

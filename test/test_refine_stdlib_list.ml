@@ -686,7 +686,41 @@ let impl_mutation_tests =
     order_mutation "Merkle: a size that counts branches breaks size_leaves"
       ~module_file:"merkle.march" ~lemma:"size_leaves"
       ~target:"    MBranch(_, l, r) -> size(l) + size(r)"
-      ~replacement:"    MBranch(_, l, r) -> 1 + size(l) + size(r)" ]
+      ~replacement:"    MBranch(_, l, r) -> 1 + size(l) + size(r)";
+    (* Actors and topology: the membership merge order, the tombstone stamp
+       join, the settle rule, supervisor child lookup, the load wire form. *)
+    order_mutation "Membership: an older creation that wins breaks restart_outranks"
+      ~module_file:"membership.march" ~lemma:"restart_outranks"
+      ~target:"      if b.creation > a.creation do 1 else -1 end"
+      ~replacement:"      if b.creation > a.creation do -1 else 1 end";
+    order_mutation "Membership: Suspect ranked level with Alive breaks severity_breaks_ties"
+      ~module_file:"membership.march" ~lemma:"severity_breaks_ties"
+      ~target:"      Suspect -> 1"
+      ~replacement:"      Suspect -> 0";
+    order_mutation "GlobalRegistry: a stamp that takes the later time breaks earliest_stamp_never_later"
+      ~module_file:"global_registry.march" ~lemma:"earliest_stamp_never_later"
+      ~target:"    if a == 0 do b else if b == 0 do a else if a < b do a else b end end end"
+      ~replacement:"    if a == 0 do b else if b == 0 do a else if a < b do b else a end end end";
+    order_mutation "GlobalRegistry: a stamp that an unstamped copy clears breaks earliest_stamp_unstamped"
+      ~module_file:"global_registry.march" ~lemma:"earliest_stamp_unstamped"
+      ~target:"    if a == 0 do b else if b == 0 do a else if a < b do a else b end end end"
+      ~replacement:"    if a == 0 do b else if b == 0 do 0 else if a < b do a else b end end end";
+    order_mutation "Topology: a rejoined node that opens while peers fill the role breaks may_open_waits_after_rejoin"
+      ~module_file:"topology.march" ~lemma:"may_open_waits_after_rejoin"
+      ~target:"        Some(t) -> if now - t < settle_ms do others < count_of(p) else true end"
+      ~replacement:"        Some(t) -> if now - t < settle_ms do others <= count_of(p) else true end";
+    order_mutation "Topology: an unsynced node that opens at once breaks may_open_waits_for_sync"
+      ~module_file:"topology.march" ~lemma:"may_open_waits_for_sync"
+      ~target:"    else if not(synced) && now - started < settle_ms do false"
+      ~replacement:"    else if not(synced) && now - started > settle_ms do false";
+    order_mutation "DistSupervisor: an index that does not advance breaks find_child_go_in_range"
+      ~module_file:"dist_supervisor.march" ~lemma:"find_child_go_in_range"
+      ~target:"          find_child_by_ref_go(rest, ref, idx + 1)"
+      ~replacement:"          find_child_by_ref_go(rest, ref, idx - 1)";
+    order_mutation "ClusterLoad: decoding a field from the wrong position breaks wire_keeps_scores"
+      ~module_file:"cluster_load.march" ~lemma:"wire_keeps_scores"
+      ~target:"    let cc = nth_or(xs, 0, 0)"
+      ~replacement:"    let cc = nth_or(xs, 1, 0)" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1258,6 +1292,19 @@ end
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
+        check_file "membership.march"
+          [ "key_cmp_reflexive"; "key_cmp_antisymmetric"; "key_cmp_transitive"; "key_cmp_strict_transitive";
+            "refutation_wins"; "severity_breaks_ties"; "stale_alive_loses"; "restart_outranks";
+            "verdict_same_creation" ];
+        check_file "global_registry.march"
+          [ "earliest_stamp_commutes"; "earliest_stamp_associates"; "earliest_stamp_idempotent";
+            "earliest_stamp_unstamped"; "earliest_stamp_never_later" ];
+        check_file "topology.march"
+          [ "may_open_unranked"; "may_open_waits_for_sync"; "may_open_waits_after_rejoin";
+            "may_open_fills_shortfall"; "may_open_after_settle"; "may_open_stays"; "may_open_fewer_others";
+            "settled_stays" ];
+        check_file "dist_supervisor.march" [ "find_child_go_in_range"; "find_child_in_range" ];
+        check_file "cluster_load.march" [ "nth_or_head"; "nth_or_tail"; "wire_positions"; "wire_keeps_scores" ];
         check_file "node_queue.march" [ "line_size_join"; "line_answer_waiting"; "fits_when_empty"; "fits_monotone" ];
         check_file "merkle.march" [ "size_leaves"; "size_leaf_hashes"; "size_positive"; "contains_root_hash" ];
         check_file "option.march" [ "zip_some_some"; "zip_none_left"; "zip_some_none"; "to_list_some"; "to_list_none" ];

@@ -171,4 +171,36 @@ mod DistSupervisor do
   doc "The supervised children, in start order (every child the state tracks; no liveness check is made)."
   fn live_children(s : State) : List(ChildState) do s.children end
 
+  -- ── Laws: restart policy and child bookkeeping (2026-12-24) ───────
+
+  -- The index a `find_child_by_ref` result carries, or -1 for `None`.
+  ghost fn found_index(r : Option((Int, ChildState))) : Int do
+    match r do
+      None -> -1
+      Some((i, _)) -> i
+    end
+  end
+
+  -- The index found is a position in the list: at least the start
+  -- offset and below offset + length. -1 only when nothing matched.
+  @[lemma]
+  pfn find_child_go_in_range(children : List(ChildState), ref : DistLink.MonitorRef, idx : {Int | _ >= 0})
+    : {Unit | found_index(find_child_by_ref_go(children, ref, idx)) == -1 ||
+              (found_index(find_child_by_ref_go(children, ref, idx)) >= idx &&
+               found_index(find_child_by_ref_go(children, ref, idx)) < idx + List.length(children))} do
+    match children do
+      Nil -> ()
+      Cons(_, rest) -> find_child_go_in_range(rest, ref, idx + 1)
+    end
+  end
+
+  doc "The index `find_child_by_ref` returns is a valid position in the list it searched."
+  @[lemma]
+  fn find_child_in_range(children : List(ChildState), ref : DistLink.MonitorRef)
+    : {Unit | found_index(find_child_by_ref(children, ref)) == -1 ||
+              (found_index(find_child_by_ref(children, ref)) >= 0 &&
+               found_index(find_child_by_ref(children, ref)) < List.length(children))} do
+    find_child_go_in_range(children, ref, 0)
+  end
+
 end
