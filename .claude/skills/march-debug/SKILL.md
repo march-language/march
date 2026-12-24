@@ -276,7 +276,9 @@ something that does (`dune build --root .`) or the edit is not in the build.
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
 pass's line also carries its counts: `fns allocs stack inc dec reuse jp`), including
 `alloc-contract` (the `@[no_alloc]` analyses), `unwind` (cleanup pads,
-`Unwind.plan`) and `cas-hash` (SCC build + Merkle hashing before the post-TIR lookup).
+`Unwind.plan`), `cas-hash` (SCC build + Merkle hashing before the post-TIR lookup) and
+`hash-tables` (the RPC admission and hot-reload hash tables, `lib/cas/hash_tables.ml`;
+near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
