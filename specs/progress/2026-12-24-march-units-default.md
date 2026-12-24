@@ -209,10 +209,37 @@ real binaries):
 "unset", which is no longer one unit) and accepts the setting `auto` for the
 default.
 
-## Validation
+## Validation (2026-12-24, 4-core Linux x86-64, clang 18, z3 4.16.0)
 
-See the PR description for the runs made on the final commit (suites, the
-three oracles and the two-node hot-reload scenarios).
+- `scripts/oracle-base.sh ir` against the merge-base `cb9d617d`: identical
+  across 656 programs. Proven red first with a compiler perturbed on purpose
+  (the default made to apply to `--emit-llvm` too, with a floor of 100): 544
+  of the 656 manifests changed.
+- `scripts/determinism-oracle.sh --corpus small`: deterministic across 35
+  programs and 4 conditions, with the switch unset and again with
+  `MARCH_UNITS=8` (the oracle builds with `--emit-llvm`, which the default
+  does not split, so the second run is the one that emits units).
+- `scripts/units-oracle.sh --units "auto 8"` over the 629 programs of
+  `bench/` and `test/native/`, reference `MARCH_UNITS=1`: 1,087 builds with
+  the same stdout and exit status, 37 compared on status only, 34 linked but
+  not compared (run over the time limit), 50 programs the one-unit build
+  cannot build alone, 0 different.
+- Two-node: the 19 scenarios whose `scenario.sh` builds a `--hot-reload`
+  server or a `--compile-so` patch pass with the switch unset, and all 19
+  pass again with `MARCH_UNITS=8` on every node. The second run matters:
+  these nodes are small (`hot_new_slot`'s node is one unit under the
+  default), so only a forced count makes them split servers. A hot-reload
+  server that the default does split is covered by `test/test_units.ml` and
+  by forgepm's `forge build` above.
+- Suites run here: `eval`, `codegen`, `stdlib`, `stdlib_march`, `test_jit`
+  and the `units` group of `compiler` pass. One `stdlib` case
+  (`MARCH_SANITIZE binary exits 0`) failed first because the container had no
+  sanitizer headers and passed once `libclang-rt-18-dev` was installed. The
+  whole `compiler` suite did not finish inside the script's 40-minute limit on
+  this machine (no failure before the cut); `refinecheck`, `errors`,
+  `test_reports`, `captures`, the rest of `compiler` and the LSP suites
+  (`linol` and `lwt` are not in the container's switch) were left to CI, where
+  every Linux job passed on the PR.
 
 ## Not covered
 
