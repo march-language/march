@@ -586,6 +586,14 @@ git log is authoritative for exact commits.
   and `--emit-llvm` alone still writes one file. A split build leaves `<file>.u<k>.ll` beside
   `<file>.ll`.
 
+- **A dev build's LLVM IR names are numbered per function.** Below `-O2`, registers and labels
+  restart in every function, and a `--hot-reload` server build numbers the compiler's own
+  temporaries per function too, as other dev builds already did. Under the experimental
+  `MARCH_UNITS` split, a hot-reload call site reads its slot id from a constant in the shared
+  unit. Together: an edit to one function no longer changes the IR text of units it is not in
+  (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
+  builds emit the same IR as before.
+
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now
@@ -603,6 +611,13 @@ git log is authoritative for exact commits.
   a program where no call can be skipped that way. It now looks only at the functions that can need
   cleanup and the functions they call. On a large web application this takes 1.3 to 1.5 s off
   every compile. `--timings` shows the pass as its own line, `unwind`.
+
+- **Less hashing in every compile.** Besides the cache key, the compiler hashed every function up
+  to three more times for two features: remote calls between nodes and hot reload. A program that
+  uses neither now skips that work, and one that does reuses the hashes it already has. On a large
+  web application this takes 0.3 s off a `forge build` compile and 0.8 s off a `forge test`
+  compile. No cache key, hot-reload manifest or emitted code changes. `--timings` shows what is
+  left as its own line, `hash-tables`.
 
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can

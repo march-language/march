@@ -549,6 +549,25 @@ let fresh_block ctx pfx =
   ctx.blk <- ctx.blk + 1;
   Printf.sprintf "%s%d" pfx ctx.blk
 
+(** Emit one LLVM function under [f].  With [Tir_names.fn_local_counters] (a
+    dev build, below -O2) the register and label counters start at 0 for it
+    and get their values back afterwards, so a function's text does not depend
+    on what was emitted before it (package B2b of
+    specs/plans/2026-12-21-compiler-speed-parallel-plan.md).  With the switch
+    off this is [f ()]: a release build numbers the whole unit, as it always
+    has.
+
+    Every numbered global ([@.str7], [@.strcell8], [@.recshape9], ...) comes
+    from [str_ctr], which this leaves alone: those names are unit-wide. *)
+let fn_scope ctx (f : unit -> 'a) : 'a =
+  if not !Tir_names.fn_local_counters then f ()
+  else begin
+    let ctr = ctx.ctr and blk = ctx.blk in
+    ctx.ctr <- 0;
+    ctx.blk <- 0;
+    Fun.protect ~finally:(fun () -> ctx.ctr <- ctr; ctx.blk <- blk) f
+  end
+
 let emit_raw ctx line =
   Buffer.add_string ctx.buf "  ";
   Buffer.add_string ctx.buf line;
@@ -1535,7 +1554,8 @@ let emit_reduction_check ctx =
     into the current block.  [id0] is its 0-based id in [ctx.hr_names].
 
     In the program binary that is the constant [id0 + 1]: the binary's own
-    table is the one it sized and published.  A patch .so must not use its
+    table is the one it sized and published.  (A binary split into units
+    reads the same constant from a global; see below.)  A patch .so must not use its
     own table's ids: they are dense in sorted-name order over the PATCH's
     slot set, so a slot added or removed by the new version shifts every id
     after it, and a call by constant lands in another function's slot of the
@@ -1548,7 +1568,26 @@ let emit_reduction_check ctx =
     slot for (a function new in this version) stays 0, a slot never
     published: the call takes the direct path to the .so's own definition. *)
 let hr_slot_id ctx (name : string) (id0 : int) : string =
-  if not ctx.compile_so then string_of_int (id0 + 1)
+  if ctx.multi_unit && not ctx.compile_so then begin
+    (* A program split into units ([Llvm_units]): the id is read from a
+       constant the shared unit defines, [@<fn>$hr_slot].  Ids are dense in
+       sorted-name order, so a function added or removed anywhere shifts
+       every id after it; as an immediate, that changed the text of every
+       unit with a call to a later slot (on forgepm, 62 of 235 units for one
+       new function).  The name is the same in every build. *)
+    let g =
+      match Hashtbl.find_opt ctx.hr_so_slots name with
+      | Some g -> g
+      | None ->
+        let g = Printf.sprintf "@%s$hr_slot" (llvm_name name) in
+        Hashtbl.replace ctx.hr_so_slots name g;
+        g
+    in
+    let r = fresh ctx "hrid" in
+    emit ctx (Printf.sprintf "%s = load i32, ptr %s, align 4" r g);
+    r
+  end
+  else if not ctx.compile_so then string_of_int (id0 + 1)
   else begin
     let cell =
       match Hashtbl.find_opt ctx.hr_so_slots name with

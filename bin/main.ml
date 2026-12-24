@@ -2924,23 +2924,29 @@ let opt_cas_tag () =
   let p = effective_opt () and r = runtime_opt () in
   if p = r then Printf.sprintf "O%d" p else Printf.sprintf "O%d-rtO%d" p r
 
-(** Should the TIR passes number their fresh names per function
-    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
-    [-O2]: the builds whose objects are worth caching per unit, where an edit
-    to one function must not rename another's temporaries.  No for a release
-    build ([-O2] and up), whose IR must stay the bytes it was before the
-    switch existed; and no for the builds that never take the per-unit path
-    (hot reload, [--compile-so], the JS target), which keep the numbering
-    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
-    forces it either way, for A/B comparison of the two numberings; the
-    setting is part of the CAS key ([fnlocal]). *)
+(** Should a build number its fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  The switch covers the TIR
+    passes' names (package B2a) and the emitter's registers and labels
+    (package B2b, [Llvm_ctx.fn_scope]).  Yes for a native build below [-O2]:
+    the builds whose objects are worth caching per unit, where an edit to one
+    function must not rename another's temporaries.  That includes a
+    [--hot-reload] server build, which splits into units like any other dev
+    build (plan decision 4); its slot hashes are alpha-normalised
+    ([March_cas.Serialize]), so they do not see the numbering.  No for a
+    release build ([-O2] and up), whose IR must stay the bytes it was before
+    the switch existed; and no for the builds that never take the per-unit
+    path: a [--compile-so] patch, which `forge` builds at the default level
+    against a server built at any level and which therefore keeps one
+    numbering, and the JS target.  [MARCH_FN_LOCAL_COUNTERS=0|1] forces it
+    either way, for A/B comparison of the two numberings; the setting is part
+    of the CAS key ([fnlocal]). *)
 let fn_local_counters_requested () =
   match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
   | Some "1" -> true
   | Some "0" -> false
   | _ ->
     effective_opt () < 2
-    && !hot_reload_prefix = None && not !compile_so
+    && not !compile_so
     && parse_target !target_str <> March_tir.Llvm_emit.Js
 
 (** Stable string name for a target, used as the CAS key's [~target] component.
@@ -6078,23 +6084,10 @@ let compile filename =
         cands;
       exit 0
     end;
-    (* RPC admission hashes (remote_ref_hashes constant-folding + the @main
-       march_remote_register calls) must be IDENTICAL across SEPARATE client and
-       server compilations of the same source.  Derive them uniformly from the
-       PRE-opt TIR via hash_fn_def for ALL functions — never from the post-opt
-       SCC hashes, which only a live (server-side) function receives while a
-       caller-side function is usually dead-code-eliminated, so the two binaries
-       would disagree.  Combined with alpha-normalized serialization this makes
-       each hash a pure function of the function's normalized body + its callees'
-       stable names, so a non-trivial body (one that calls stdlib functions)
-       matches across binaries just like a trivial leaf does. *)
-    let rpc_impl_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
-    let rpc_sig_hashes  : (string, string) Hashtbl.t = Hashtbl.create 16 in
-    List.iter (fun (fn : March_tir.Tir.fn_def) ->
-      let h = March_cas.Hash.hash_fn_def fn in
-      Hashtbl.replace rpc_impl_hashes fn.March_tir.Tir.fn_name h.March_cas.Hash.impl_hash;
-      Hashtbl.replace rpc_sig_hashes  fn.March_tir.Tir.fn_name h.March_cas.Hash.sig_hash
-    ) pre_opt_tir.March_tir.Tir.tm_fns;
+    (* The RPC admission and hot-reload hash tables are built after the
+       post-TIR hash, by [March_cas.Hash_tables], and only for a build that
+       reads them.  The RPC impl hashes still come from the PRE-opt TIR for
+       every function (see that module for why). *)
     (* Write all collected phases to march-phases/phases.json *)
     (if !dump_phases then
        March_dump.Dump.write_phases ~source_file:filename (List.rev !phases));
@@ -6728,7 +6721,7 @@ let compile filename =
         (* CAS: check for a cached binary before running clang *)
         let target_label = cas_target_label target in
         let store = March_cas.Cas.create ~project_root:(Sys.getcwd ()) () in
-        let h_sccs = March_cas.Pipeline.hash_module tir in
+        let (h_sccs, h_base) = March_cas.Pipeline.hash_module_with_base tir in
         (* Its own stamp so --timings does not fold the SCC build + Merkle
            hashing into the next stamp (llvm-emit, or nothing on a cache hit). *)
         stamp "cas-hash";
@@ -6780,72 +6773,20 @@ let compile filename =
                    | March_cas.Cas.TypeDef _ -> "<type>") hg_hdefs) ^ "}" in
              Printf.eprintf "MARCH_SCC: %s %s\n" (March_cas.Pipeline.scc_impl_hash sc) nm)
              h_sccs);
-        (* Hot Code Reload: per-function impl_hash map (qualified fn name →
-           64-char hex Merkle root) so the baseline dispatch-table publish can
-           carry real hashes instead of null. Built from the same CAS hashing
-           that keys the artifact cache; only consulted when --hot-reload is on. *)
-        let hr_impl_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
-        (* L4 remote registry: sig_hash map for remote_ref_hashes constant folding. *)
-        let remote_sig_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
-        (* HCR reload-identity hash is NON-TRANSITIVE, unlike the CAS key.
-           hd.hd_impl_hash is the transitive Merkle root (folds in callees' and
-           types' hashes) used to key the compilation cache — correct for
-           incremental builds.  But it is WRONG as a hot-reload slot identity:
-           changing one leaf function changes the transitive hash of every
-           caller up to `main`, so a leaf-only hot deploy would flag (and try to
-           swap) the whole caller chain, including the running entry point.
-           For the reloadable-slot baseline we instead publish the per-function
-           hash (sig+body only, via Hash.hash_fn_def) so a leaf change touches
-           only that leaf's slot.  This matches the fallback passes below, which
-           already hash leftover functions non-transitively. *)
-        let add_hdef (hd : March_cas.Cas.hashed_def) =
-          match hd.March_cas.Cas.hd_def with
-          | March_cas.Cas.FnDef fd ->
-            let h = March_cas.Hash.hash_fn_def fd in
-            Hashtbl.replace hr_impl_hashes fd.March_tir.Tir.fn_name
-              h.March_cas.Hash.impl_hash;
-            Hashtbl.replace remote_sig_hashes fd.March_tir.Tir.fn_name
-              h.March_cas.Hash.sig_hash
-          | March_cas.Cas.TypeDef _ -> ()
-        in
-        List.iter (function
-          | March_cas.Pipeline.HSingle { hs_hdef } -> add_hdef hs_hdef
-          | March_cas.Pipeline.HGroup { hg_hdefs; _ } -> List.iter add_hdef hg_hdefs)
-          h_sccs;
-        (* For __rpc_stub base functions inlined by opt (no post-opt entry),
-           fall back to pre-opt hashes so stub_setup can emit register calls. *)
-        let () =
-          let stub_suffix = "__rpc_stub" in
-          let slen = String.length stub_suffix in
-          let pre_fns = pre_opt_tir.March_tir.Tir.tm_fns in
-          let pre_fn_tbl = Hashtbl.create 16 in
-          List.iter (fun fd -> Hashtbl.replace pre_fn_tbl fd.March_tir.Tir.fn_name fd) pre_fns;
-          List.iter (fun (fn : March_tir.Tir.fn_def) ->
-            let n = fn.March_tir.Tir.fn_name in
-            let nl = String.length n in
-            if nl > slen && String.sub n (nl - slen) slen = stub_suffix then begin
-              let base = String.sub n 0 (nl - slen) in
-              if not (Hashtbl.mem hr_impl_hashes base) then
-                match Hashtbl.find_opt pre_fn_tbl base with
-                | Some base_fn ->
-                  let h = March_cas.Hash.hash_fn_def base_fn in
-                  Hashtbl.replace hr_impl_hashes base h.March_cas.Hash.impl_hash;
-                  Hashtbl.replace remote_sig_hashes base h.March_cas.Hash.sig_hash
-                | None -> ()
-            end
-          ) pre_fns;
-          (* Pass 2: hash all remaining pre-opt functions so remote_ref_hashes
-             constant-folding works even when the optimizer eliminated them
-             (e.g. a pfn only referenced from the caller side, not the server). *)
-          List.iter (fun (fn : March_tir.Tir.fn_def) ->
-            let n = fn.March_tir.Tir.fn_name in
-            if not (Hashtbl.mem hr_impl_hashes n) then begin
-              let h = March_cas.Hash.hash_fn_def fn in
-              Hashtbl.replace hr_impl_hashes n h.March_cas.Hash.impl_hash;
-              Hashtbl.replace remote_sig_hashes n h.March_cas.Hash.sig_hash
-            end
-          ) pre_fns
-        in
+        (* The per-function hash tables emission reads (RPC admission, hot
+           reload).  NON-transitive hashes, unlike the Merkle hashes in
+           [h_sccs] that key the artifact: a leaf-only hot deploy must change
+           only the leaf's slot.  Built only when this build reads them, and
+           from hashes already computed where there is one
+           ([March_cas.Hash_tables]). *)
+        let hash_tables =
+          March_cas.Hash_tables.for_build
+            ~hot_reload:(!hot_reload_prefix <> None || !compile_so)
+            ~base:h_base ~pre_opt:pre_opt_tir tir h_sccs in
+        let hr_impl_hashes = hash_tables.March_cas.Hash_tables.impl_hashes in
+        let remote_sig_hashes = hash_tables.March_cas.Hash_tables.sig_hashes in
+        let rpc_impl_hashes = hash_tables.March_cas.Hash_tables.rpc_impl_hashes in
+        stamp "hash-tables";
         (match hr_config () with
          | None -> ()
          | Some cfg ->
@@ -7933,58 +7874,17 @@ let compile filename =
       end (* else begin: non-JS LLVM/clang path *)
       end else begin
         (* --emit-llvm only: write IR and exit *)
-        (* Mirror the compile path's per-fn impl_hash map so --emit-llvm
-           --hot-reload also publishes real baseline hashes (only built/used
-           when --hot-reload is active). *)
-        let hr_impl_hashes : (string, string) Hashtbl.t = Hashtbl.create 16 in
-        let remote_sig_hashes2 : (string, string) Hashtbl.t = Hashtbl.create 16 in
-        let h_sccs = March_cas.Pipeline.hash_module tir in
+        (* The same hash tables as the compile path, so --emit-llvm
+           --hot-reload publishes the hashes a build does. *)
+        let (h_sccs, h_base) = March_cas.Pipeline.hash_module_with_base tir in
         if !dump_impl_hashes then write_impl_hashes basename h_sccs;
-        (* Non-transitive reload-identity hash — see the compile path above for
-           why HCR slots must NOT use the transitive Merkle root. *)
-        (let add_hdef (hd : March_cas.Cas.hashed_def) =
-           match hd.March_cas.Cas.hd_def with
-           | March_cas.Cas.FnDef fd ->
-             let h = March_cas.Hash.hash_fn_def fd in
-             Hashtbl.replace hr_impl_hashes fd.March_tir.Tir.fn_name
-               h.March_cas.Hash.impl_hash;
-             Hashtbl.replace remote_sig_hashes2 fd.March_tir.Tir.fn_name
-               h.March_cas.Hash.sig_hash
-           | March_cas.Cas.TypeDef _ -> ()
-         in
-         List.iter (function
-           | March_cas.Pipeline.HSingle { hs_hdef } -> add_hdef hs_hdef
-           | March_cas.Pipeline.HGroup { hg_hdefs; _ } -> List.iter add_hdef hg_hdefs)
-           h_sccs);
-        let () =
-          let stub_suffix = "__rpc_stub" in
-          let slen = String.length stub_suffix in
-          let pre_fns = pre_opt_tir.March_tir.Tir.tm_fns in
-          let pre_fn_tbl = Hashtbl.create 16 in
-          List.iter (fun fd -> Hashtbl.replace pre_fn_tbl fd.March_tir.Tir.fn_name fd) pre_fns;
-          List.iter (fun (fn : March_tir.Tir.fn_def) ->
-            let n = fn.March_tir.Tir.fn_name in
-            let nl = String.length n in
-            if nl > slen && String.sub n (nl - slen) slen = stub_suffix then begin
-              let base = String.sub n 0 (nl - slen) in
-              if not (Hashtbl.mem hr_impl_hashes base) then
-                match Hashtbl.find_opt pre_fn_tbl base with
-                | Some base_fn ->
-                  let h = March_cas.Hash.hash_fn_def base_fn in
-                  Hashtbl.replace hr_impl_hashes base h.March_cas.Hash.impl_hash;
-                  Hashtbl.replace remote_sig_hashes2 base h.March_cas.Hash.sig_hash
-                | None -> ()
-            end
-          ) pre_fns;
-          List.iter (fun (fn : March_tir.Tir.fn_def) ->
-            let n = fn.March_tir.Tir.fn_name in
-            if not (Hashtbl.mem hr_impl_hashes n) then begin
-              let h = March_cas.Hash.hash_fn_def fn in
-              Hashtbl.replace hr_impl_hashes n h.March_cas.Hash.impl_hash;
-              Hashtbl.replace remote_sig_hashes2 n h.March_cas.Hash.sig_hash
-            end
-          ) pre_fns
-        in
+        let hash_tables =
+          March_cas.Hash_tables.for_build
+            ~hot_reload:(!hot_reload_prefix <> None || !compile_so)
+            ~base:h_base ~pre_opt:pre_opt_tir tir h_sccs in
+        let hr_impl_hashes = hash_tables.March_cas.Hash_tables.impl_hashes in
+        let remote_sig_hashes2 = hash_tables.March_cas.Hash_tables.sig_hashes in
+        let rpc_impl_hashes = hash_tables.March_cas.Hash_tables.rpc_impl_hashes in
         (match hr_config () with
          | None -> ()
          | Some cfg -> hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes);
