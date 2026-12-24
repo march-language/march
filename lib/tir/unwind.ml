@@ -118,6 +118,32 @@ let rec iter_calls f (e : Tir.expr) =
     Option.iter (iter_calls f) d
   | _ -> ()
 
+(* The function a call names, where it names one. *)
+let called_name = function
+  | Tir.EApp (v, _) | Tir.ECallPtr (Tir.AVar v, _) -> Some v.Tir.v_name
+  | _ -> None
+
+(* The functions of [fns] that hold a call that can be jumped over, and every
+   function those reach by a direct call, in the order of [fns].  Only these
+   can get a pad, and the walk of one reads the callee table only at the
+   functions it calls, so the rest need no analysis at all. *)
+let reaching_a_jump (jumps : Tir.expr -> bool) (fns : Tir.fn_def list) : Tir.fn_def list =
+  let by_name = Hashtbl.create 1024 in
+  List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace by_name f.Tir.fn_name f) fns;
+  let live = Hashtbl.create 256 in
+  let rec mark (f : Tir.fn_def) =
+    if not (Hashtbl.mem live f.Tir.fn_name) then begin
+      Hashtbl.replace live f.Tir.fn_name ();
+      iter_calls (fun e ->
+          Option.iter mark (Option.bind (called_name e) (Hashtbl.find_opt by_name)))
+        f.Tir.fn_body
+    end in
+  List.iter (fun (f : Tir.fn_def) ->
+      let hit = ref false in
+      iter_calls (fun e -> if not !hit && jumps e then hit := true) f.Tir.fn_body;
+      if !hit then mark f) fns;
+  List.filter (fun (f : Tir.fn_def) -> Hashtbl.mem live f.Tir.fn_name) fns
+
 (* [jumps e]: the call node [e] can be jumped over.  A fixpoint over the
    module: a function does if a call in it does; a call through a closure does
    if any apply function in the program does. *)
@@ -534,9 +560,8 @@ let analyze_fn (an : analysis) (fd : Tir.fn_def)
       | _ -> None) fd.Tir.fn_params) in
   (modes, List.rev !notes)
 
-(* The greatest fixpoint: start from "every owned parameter is released" and
-   weaken until each function's body agrees. *)
-let settle_callees (an : analysis) (fns : Tir.fn_def list) : unit =
+(* Where the fixpoint starts: every owned parameter is released. *)
+let assume_released (an : analysis) (fns : Tir.fn_def list) : unit =
   List.iter (fun (f : Tir.fn_def) ->
       let has_modes = Borrow.StringMap.mem f.Tir.fn_name an.borrow_map in
       Hashtbl.replace an.callees f.Tir.fn_name
@@ -545,9 +570,16 @@ let settle_callees (an : analysis) (fns : Tir.fn_def list) : unit =
              (* A function a later pass created: its modes are unknown. *)
              else if not has_modes
                   || Borrow.is_borrowed an.borrow_map f.Tir.fn_name i then None
-             else Some Deep) f.Tir.fn_params))) fns;
-  let meet a b = match a, b with
-    | Some x, Some y -> Some (weaker x y) | _ -> None in
+             else Some Deep) f.Tir.fn_params))) fns
+
+let meet a b = match a, b with
+  | Some x, Some y -> Some (weaker x y) | _ -> None
+
+(* The fixpoint as first written: walk every function until a whole round
+   changes nothing.  Only [MARCH_UNWIND_CHECK] runs it, to compare against
+   {!settle_callees}. *)
+let settle_plain (an : analysis) (fns : Tir.fn_def list) : unit =
+  assume_released an fns;
   let changed = ref true in
   while !changed do
     changed := false;
@@ -560,6 +592,84 @@ let settle_callees (an : analysis) (fns : Tir.fn_def list) : unit =
           end
         end) fns
   done
+
+(* The greatest fixpoint: start from "every owned parameter is released" and
+   weaken until each function's body agrees.  Returns, per function, the
+   second half of [analyze_fn] against the settled table. *)
+let settle_callees (an : analysis) (fns : Tir.fn_def list)
+  : Tir.fn_def -> (Tir.expr * (Tir.var * kind) list) list =
+  assume_released an fns;
+  (* [analyze_fn] reads the table only at the functions [f] calls, so a
+     function is walked again only after one of those entries changed.  The
+     sweeps keep the order of the loop this replaces ("walk every function
+     until nothing changes"), and a walk that is skipped would have returned
+     what it returned last time, so the table comes out the same.  That loop
+     cost forgepm 1.6 s of every compile. *)
+  let callers : (string, string) Hashtbl.t = Hashtbl.create 1024 in
+  List.iter (fun (f : Tir.fn_def) ->
+      let seen = Hashtbl.create 16 in
+      iter_calls (fun e ->
+          match called_name e with
+          | Some n when Hashtbl.mem an.callees n && not (Hashtbl.mem seen n) ->
+            Hashtbl.replace seen n (); Hashtbl.add callers n f.Tir.fn_name
+          | _ -> ()) f.Tir.fn_body) fns;
+  let stale : (string, unit) Hashtbl.t = Hashtbl.create 1024 in
+  List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace stale f.Tir.fn_name ()) fns;
+  let needs = Hashtbl.create 1024 in
+  let changed = ref true in
+  while !changed do
+    changed := false;
+    List.iter (fun (f : Tir.fn_def) ->
+        let name = f.Tir.fn_name in
+        let cur = Hashtbl.find an.callees name in
+        if Hashtbl.mem stale name && Array.exists Option.is_some cur then begin
+          (* Before the walk: a function that calls itself goes stale again. *)
+          Hashtbl.remove stale name;
+          let modes, calls = analyze_fn an f in
+          Hashtbl.replace needs name calls;
+          let next = Array.map2 meet cur modes in
+          if next <> cur then begin
+            Hashtbl.replace an.callees name next; changed := true;
+            List.iter (fun c -> Hashtbl.replace stale c ()) (Hashtbl.find_all callers name)
+          end
+        end) fns
+  done;
+  fun (f : Tir.fn_def) ->
+    match Hashtbl.find_opt needs f.Tir.fn_name with
+    | Some calls when not (Hashtbl.mem stale f.Tir.fn_name) -> calls
+    | _ -> snd (analyze_fn an f)
+
+(* [MARCH_UNWIND_CHECK=1]: settle every function of the module with the plain
+   loop and require what {!plan} is about to use to be the same, function by
+   function: the parameter modes, and each call with what the frame owes at
+   it.  A function {!reaching_a_jump} dropped must have no such call. *)
+let cross_check (an : analysis) ~(all : Tir.fn_def list) ~(kept : Tir.fn_def list)
+    (needs_of : Tir.fn_def -> (Tir.expr * (Tir.var * kind) list) list) : unit =
+  let plain = { an with callees = Hashtbl.create 256 } in
+  settle_plain plain all;
+  let is_kept = Hashtbl.create 64 in
+  List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace is_kept f.Tir.fn_name ()) kept;
+  let bad = ref 0 in
+  List.iter (fun (f : Tir.fn_def) ->
+      let name = f.Tir.fn_name in
+      let want = snd (analyze_fn plain f) in
+      let got = if Hashtbl.mem is_kept name then needs_of f else [] in
+      let same_calls =
+        List.length want = List.length got
+        && List.for_all2 (fun (e, owed) (e', owed') -> e == e' && owed = owed') want got in
+      let same_modes =
+        not (Hashtbl.mem is_kept name)
+        || Hashtbl.find plain.callees name = Hashtbl.find an.callees name in
+      if not (same_calls && same_modes) then begin
+        incr bad; Printf.eprintf "[unwind-check] %s differs\n" name
+      end) all;
+  if !bad > 0 then begin
+    Printf.eprintf "[unwind-check] FAILED: %d of %d functions differ from the plain loop\n%!"
+      !bad (List.length all);
+    exit 3
+  end;
+  Printf.eprintf "[unwind-check] ok: %d functions, %d kept\n%!"
+    (List.length all) (List.length kept)
 
 (** Fill the table for [m] and return [m] with the drop functions its pads
     need and nothing else called.  Identity when the mode is [Off]. *)
@@ -579,7 +689,10 @@ let plan ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
     let release, glue = Drop.releaser ~k_table m in
     let an = { k_table; borrow_map; penv; externs; jumps; callees = Hashtbl.create 256 } in
     let fns = List.filter (fun (f : Tir.fn_def) -> not (is_glue f.Tir.fn_name)) m.Tir.tm_fns in
-    settle_callees an fns;
+    let all = fns in
+    let fns = reaching_a_jump jumps all in
+    let needs_of = settle_callees an fns in
+    if Sys.getenv_opt "MARCH_UNWIND_CHECK" <> None then cross_check an ~all ~kept:fns needs_of;
     let pads = ref 0 in
     let record (fd : Tir.fn_def) (e, owed) =
       let ops = List.map (fun ((v : Tir.var), k) ->
@@ -601,7 +714,7 @@ let plan ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
         Hashtbl.replace fns_with_pads fd.Tir.fn_name ()
       end in
     List.iter (fun fd ->
-        let needs = snd (analyze_fn an fd) in
+        let needs = needs_of fd in
         if List.exists (fun (_, owed) -> owed <> []) needs then
           holdings an fd (fun e held ->
               let owed = Option.value ~default:[]

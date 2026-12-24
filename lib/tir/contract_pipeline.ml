@@ -426,6 +426,9 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     portable_diags @ Alloc_contract.check ~decls ~allocating ~retaining ~opt tir in
   stamp_tir "alloc-contract" tir;
   let tir = if is_js then tir else Unwind.plan ~k_table ~borrow_map tir in
+  (* Its own stamp: without one this pass's time read as `cas-hash`, the next
+     stamp, and a 2 s regression in it was looked for in the hashing. *)
+  stamp "unwind";
   { pre_opt; final = tir; vectorize_diags; contract_diags; allocating; retaining; k_table;
     borrow_map }
 
