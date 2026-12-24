@@ -149,9 +149,28 @@ it as it is and with one new function holding one new string added to the
 entry file, and compare. `--stability-units 3` runs the same check on the
 count partition (it must fail: that is the red proof).
 
-M2 (`test/test_unit_stability.ml`, unit stability over IR text) had not
-merged when this was written, so acceptance is the membership check above.
-Text stability of a unit also needs B2b's per-unit counters.
+### M2: the units' IR text
+
+M2 (`test/test_unit_stability.ml`) and B2b merged while this was in review,
+so acceptance is M2's: it gained two cases that emit `examples/topology_app`
+under `MARCH_UNITS=provenance`, as written and after its three edits, and
+count the unit texts that differ from the base build's.
+
+| build | edit | units changed | functions changed |
+|---|---|---|---|
+| dev | body | 1 of 2 | 87 |
+| dev | string | 1 of 2 | 82 |
+| dev | fn | 1 of 2 | 4 |
+| `--hot-reload` | body | 1 of 2 | 29 |
+| `--hot-reload` | string | 1 of 2 | 60 |
+| `--hot-reload` | fn | 1 of 2 | 62 |
+
+One unit changes in every case: the program's. The stdlib's unit is byte for
+byte the base build's, which is the object B5 reuses. The functions that
+change are all in the program's unit, more of them than under `module` (9
+and 4 in the dev build) because string constants number per unit and this
+unit holds the whole program. M2's `module` pins are unchanged by this
+package.
 
 ## Measured on forgepm
 
@@ -236,27 +255,40 @@ With the switch **unset**:
 With **`MARCH_UNITS=provenance`**:
 
 - `test/test_units.ml`: every case passes (list above).
-- `scripts/units-oracle.sh --units provenance --stability`: see the PR for the
-  corpus-wide result. Proven red first on the count partition
+- `test/test_unit_stability.ml`: the table above; its `module` cases pass
+  with their pins as they were.
+- `scripts/units-oracle.sh --units provenance --stability` over the 629
+  programs of `bench/` and `test/native/`: 543 builds with the same stdout
+  and exit status, 19 compared on status only, 17 linked but not compared
+  (the run passed the time limit), 50 programs the one-unit build cannot
+  build alone, 0 different. Stability: 589 programs keep every function in
+  its unit and the stdlib unit's function list after the new function, 6
+  where the edit does not build or adds no function, 34 that `--emit-llvm`
+  cannot build alone, 0 different. Proven red first on the count partition
   (`--stability-units 3`, 15 bench programs): 5 programs have functions that
-  change unit after the new function.
+  change unit.
 
-Two things the red proofs of the stability check found in the check itself:
+Three things the runs of the stability check found in the check itself:
 a probe function nobody calls is removed before emission, so the edit
 changed nothing and the count partition passed; and a probe that calls
 `println` on a String makes the compiler instantiate `println$String` where
 the program had not, which adds a function to the stdlib's unit (the
 "new stdlib specialisation" limit below, not a move). The probe is now
 called from `main` and uses builtins only, and a run where it was inlined
-away counts as "edit not buildable", not as stable.
+away counts as "edit not buildable", not as stable. Third, the first whole
+run reported 19 programs, all with an `extern`: the internal range-check shim
+of an extern (`<c name>..march_i63`) is emitted in every unit (B3), so it
+looked like a function in two units. The check now leaves those out, as it
+does `linkonce_odr` helpers; the 19 pass.
 
 ## Known limits
 
 - Two units only. The program's unit holds the dependencies too, so it is
   most of a large application (83% of forgepm) and is rebuilt on every edit.
-- Membership is stable; unit text is not yet. String and SSA numbering is
-  per unit and shifts with an edit (B2b), and the units' IR is not compared
-  here (M2).
+- Not run here: the two-node hot-deploy scenarios with every node built
+  under `MARCH_UNITS=provenance` (B3 ran them under `MARCH_UNITS=2`), and the
+  determinism oracle. Hot reload is covered by the slot-publish and manifest
+  tests above, not by a live deploy.
 - Three kinds of program edit still change the stdlib unit's function list:
   a call that needs a stdlib generic at a new builtin or stdlib type (a new
   member); an edit that changes whether a stdlib function is inlined away
