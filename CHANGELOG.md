@@ -30,8 +30,9 @@ git log is authoritative for exact commits.
   stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
   `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;
   `explain` for a proof tree; `demand` to derive only what one query needs. It is the engine forge
-  uses, ported from OCaml, and a test holds the two equal. It is correct but not yet fast: about 18
-  times slower than the OCaml engine on a 125,000-fact closure.
+  uses, ported from OCaml, and a test holds the two equal. It keeps facts as integers in flat
+  arrays that it updates in place: a 125,000-fact closure takes 0.23 s compiled, against 0.18 s
+  for the OCaml engine, and it is the faster of the two when it records derivations.
 - **`forge why --explain` and `forge tree --cycles`.** `forge why --explain <package>` prints one
   proof that the project depends on the package, step by step: each fact indented under the fact
   it supports. `forge tree --cycles` lists the packages that depend on themselves through some
@@ -135,6 +136,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **A record that holds a native array, kept as a field of another record, is now updated in
+  place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
+  every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
+  from 23 s to 0.02 s. An array that is a direct field was already handled.
 
 - **A `forge.lock` now verifies on both macOS and Linux.** A registry package published from
   macOS carries AppleDouble `._*` entries. Linux extracted them as files and macOS did not, so

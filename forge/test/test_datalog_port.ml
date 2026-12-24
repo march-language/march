@@ -72,6 +72,8 @@ let statics =
   [ (* accepted programs *)
     "edge(a, b). edge(b, c). path(X, Y) :- edge(X, Y). [step] path(X, Z) :- edge(X, Y), path(Y, Z).";
     "node(a). node(b). edge(a, b). leaf(X) :- node(X), not edge(X, _).";
+    (* The order of `facts`: integers by value below symbols by text, over more rows than one merge run. *)
+    "v(b, 2). v(10, a). v(2, b). v(a, 10). v(1, c). v(ab, 1). v(b, 10). v(a, 2). v(9, z). v(b, a). w(Y, X) :- v(X, Y).";
     "a(x). b(X) :- a(X). c(X) :- a(X), not b(X). d(X) :- a(X), not c(X).";
     "n(0). n(M) :- n(N), M := N + 1, M < 6. big(N) :- n(N), N >= 3. calc(M) :- n(N), M := (N + 1) * 2 - (N - 1).";
     "even(0). odd(M) :- even(N), M := N + 1, M < 9. even(M) :- odd(N), M := N + 1, M < 9.";
@@ -187,6 +189,15 @@ let preds_of (src : D.source) (facts : D.fact list) =
 let all_facts db preds : D.fact list = List.concat_map (fun p -> List.map (fun t -> (p, t)) (D.facts db p)) preds
 let dump db preds = sorted (List.map D.string_of_fact (all_facts db preds))
 
+(* Each relation's rows in the order `facts` gives them: not sorted again here. *)
+let ordered db preds =
+  List.filter_map
+    (fun p ->
+      match D.facts db p with
+      | [] -> None
+      | rows -> Some (String.concat "|" (List.map (fun t -> D.string_of_fact (p, t)) rows)))
+    preds
+
 let string_of_derivation (d : D.derivation) =
   Printf.sprintf "%s<%s|%s>" d.rule
     (String.concat ";" (List.map D.string_of_fact d.premises))
@@ -219,14 +230,16 @@ let expected = function
             | Error e -> [ "error: " ^ D.string_of_error e ]
             | Ok db ->
               let preds = preds_of src [] in
-              [ line "facts" (dump db preds); line "derivations" (derivation_lines db preds); "proofs: ok" ]))
+              [ line "facts" (dump db preds); line "ordered" (ordered db preds);
+                line "derivations" (derivation_lines db preds); "proofs: ok" ]))
   | Steps { rules; given; ops; queries } ->
     let src = source_of rules in
     let prog = match D.compile src with Ok p -> p | Error e -> failwith (D.string_of_error e) in
     let db = match D.run ~provenance:D.All prog (facts_of given) with Ok db -> db | Error e -> failwith (D.string_of_error e) in
     let preds = preds_of src (facts_of (given @ List.map snd ops)) in
     let state () =
-      [ line "facts" (dump db preds); line "derivations" (derivation_lines db preds); "proofs: ok" ]
+      [ line "facts" (dump db preds); line "ordered" (ordered db preds);
+        line "derivations" (derivation_lines db preds); "proofs: ok" ]
       @ List.map (fun q -> line ("query " ^ q) (answers db (atom_of q))) queries
     in
     (* The database is mutable and OCaml evaluates the operands of `@` right
@@ -386,8 +399,20 @@ let driver =
     end
   end
 
+  fn pred_of_text(text : String) : String do
+    match fact_of_text(text) do
+      Datalog.DlFact(p, _) -> p
+    end
+  end
+
+  fn ordered(db : Datalog.DlDb) : List(String) do
+    List.map(List.dedup(sorted(List.map(Datalog.dump(db), pred_of_text))), fn p ->
+      string_join(List.map(Datalog.facts(db, p), fn row -> Datalog.fact_to_string(Datalog.DlFact(p, row))), "|"))
+  end
+
   fn show_state(db : Datalog.DlDb, queries : List(String)) do
     out(line("facts", Datalog.dump(db)))
+    out(line("ordered", ordered(db)))
     out(line("derivations", derivation_lines(db)))
     out(proofs(db))
     List.fold_left(queries, (), fn (_, q) -> out(line("query " ++ q, answers(db, atom_of(q)))))
@@ -556,9 +581,9 @@ let test_transcript_has_content () =
     (fun (prefix, at_least) ->
       if count prefix < at_least then Alcotest.failf "only %d `%s` lines, expected at least %d" (count prefix) prefix at_least)
     [ ("== static", 30); ("== steps", 24); ("== demand", 30); ("error: ", 15); ("add ", 40); ("retract ", 40);
-      ("derivations: ", 60); ("query ", 100); ("asks: ", 30) ];
+      ("derivations: ", 60); ("query ", 100); ("asks: ", 30); ("ordered: ", 50) ];
   let nonempty prefix = List.exists (fun l -> String.length l > String.length prefix + 4 && String.sub l 0 (String.length prefix) = prefix) want in
-  List.iter (fun p -> if not (nonempty p) then Alcotest.failf "every `%s` line is empty" p) [ "facts: "; "derivations: "; "demand: "; "full: " ]
+  List.iter (fun p -> if not (nonempty p) then Alcotest.failf "every `%s` line is empty" p) [ "facts: "; "ordered: "; "derivations: "; "demand: "; "full: " ]
 
 let () =
   Alcotest.run "datalog_port"

@@ -123,6 +123,24 @@ let const_le a b =
   | Int _, Sym _ -> true
   | Sym _, Int _ -> false
 
+(* The same order as a comparison.  Every sorted result uses it (rows, facts,
+   bindings), so the order does not depend on how OCaml lays out [const]. *)
+let compare_const a b =
+  match (a, b) with
+  | Int x, Int y -> Int.compare x y
+  | Sym x, Sym y -> String.compare x y
+  | Int _, Sym _ -> -1
+  | Sym _, Int _ -> 1
+
+let compare_row (a : const list) b = List.compare compare_const a b
+
+let compare_fact ((p, a) : fact) ((q, b) : fact) =
+  let c = String.compare p q in
+  if c <> 0 then c else compare_row a b
+
+let compare_binding (a : (string * const) list) b =
+  List.compare (fun (v, c) (w, d) -> let k = String.compare v w in if k <> 0 then k else compare_const c d) a b
+
 let join lat a b =
   match lat with
   | Min -> if const_le a b then a else b
@@ -728,7 +746,7 @@ let run ?(provenance = First) ?(max_rounds = 1_000_000) prog facts =
 let rel_rows r =
   let out = ref [] in
   rel_scan r [] [] (fun row -> out := Array.to_list row :: !out);
-  List.sort_uniq compare !out
+  List.sort_uniq compare_row !out
 
 let facts db pred =
   match Hashtbl.find_opt db.st.rels pred with None -> [] | Some r -> rel_rows r
@@ -748,17 +766,17 @@ let query db a =
         match match_row [] a.args row with
         | Some env -> out := List.sort compare (List.filter (fun (v, _) -> not (is_wild v)) env) :: !out
         | None -> ());
-    List.sort_uniq compare !out
+    List.sort_uniq compare_binding !out
 
 let all_facts st =
   Hashtbl.fold (fun p r acc -> List.map (fun t -> (p, t)) (rel_rows r) @ acc) st.rels []
-  |> List.sort compare
+  |> List.sort compare_fact
 
 (* ── Incremental add and retract ──────────────────────────────────────── *)
 
 let sorted_rows (rels : rels) =
   Hashtbl.fold (fun p r acc -> List.map (fun t -> (p, t)) (rel_rows r) @ acc) rels []
-  |> List.sort compare
+  |> List.sort compare_fact
 
 (* The slow path: evaluate again from nothing and report the difference. *)
 let rebuild_and_diff db =
@@ -862,7 +880,7 @@ let retract db fs =
           end)
         marked_in_order;
       resume db seed;
-      Ok { added = []; removed = List.sort compare (List.filter (fun f -> not (mem db f)) marked_in_order) }
+      Ok { added = []; removed = List.sort compare_fact (List.filter (fun f -> not (mem db f)) marked_in_order) }
     end
   with E e -> Error e
 

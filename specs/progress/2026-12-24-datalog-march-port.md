@@ -78,5 +78,5 @@ keyed by strings. Those remain laws of the model.
 ## Speed
 
 Compiled with `--opt 2`, transitive closure of a 500-node chain (125,250
-facts): 4.6 s, against 0.25 s for the OCaml engine. See
-`specs/todos/2026-12-24-datalog-march-engine-speed.md`.
+facts): 4.6 s at the time of the port, against 0.25 s for the OCaml engine.
+Since brought within 2x: `specs/progress/2026-12-24-datalog-march-engine-speed.md`.
