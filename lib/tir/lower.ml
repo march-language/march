@@ -122,7 +122,21 @@ let builtin_type_defs : Tir.type_def list = [
     actor's dispatch fn gets no hot-reload slot.  The control plane's wiring,
     spliced into a topology app's entry module, counts as the stdlib's
     ([Hot_reload.control_wiring_file]). *)
-let note_actor_provenance (span : Ast.span) (fns : Tir.fn_def list) : unit =
+let note_actor_provenance ?(types : Tir.type_def list = []) (span : Ast.span)
+    (fns : Tir.fn_def list) : unit =
+  (* The unit partition's record of where this glue came from: the handler,
+     dispatch, spawn and inspect functions, the actor's struct and message
+     types, and the state drop [Drop] writes for the struct later. *)
+  List.iter (fun (fd : Tir.fn_def) ->
+      Provenance.note_glue fd.Tir.fn_name (Provenance.Glue_span span)) fns;
+  List.iter (fun (td : Tir.type_def) ->
+      match td with
+      | Tir.TDVariant (n, _) | Tir.TDClosure (n, _) -> Provenance.note_type n span
+      | Tir.TDRecord (n, _) ->
+        Provenance.note_type n span;
+        if Tir_names.is_actor_struct_name n then
+          Provenance.note_glue (Tir_names.actor_drop_fn_name n) (Provenance.Glue_span span))
+    types;
   Hot_reload.note_actor_fns
     ~stdlib:(March_typecheck.Typecheck_builtins.span_is_stdlib span
              || String.equal span.Ast.file Hot_reload.control_wiring_file)
@@ -1235,7 +1249,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
          | _ -> ())
       | Ast.DActor (_, name, actor_def, span) ->
         let (new_types, new_fns) = Lower_actor.lower_actor env ~hot_reload name.txt actor_def in
-        note_actor_provenance span new_fns;
+        note_actor_provenance ~types:new_types span new_fns;
         List.iter (fun (fd : Tir.fn_def) ->
             seed_if (not (March_typecheck.Typecheck_builtins.span_is_stdlib span)) fd.Tir.fn_name)
           new_fns;
@@ -1434,7 +1448,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    the linker can resolve them (e.g. close_all → Pool.close_all). *)
                 let (new_types, new_fns) = Lower_actor.lower_actor mod_env ~hot_reload name.txt actor_def in
                 let renamed_fns = List.map (Lower_decls.rename_scoped_vars scopes) new_fns in
-                note_actor_provenance span renamed_fns;
+                note_actor_provenance ~types:new_types span renamed_fns;
                 (* The synthesized fn names above are BARE by contract (the
                    spawn symbol and the HCR manifest both assert the short
                    spelling), so the name cannot say which module declared the

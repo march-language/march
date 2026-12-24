@@ -15,6 +15,16 @@
 #   scripts/units-oracle.sh --corpus bench        # bench | native | all
 #   scripts/units-oracle.sh --only 'atom|panic'   # programs whose path matches
 #   scripts/units-oracle.sh --extra "--hot-reload X"  # extra compiler flags, both sides
+#   scripts/units-oracle.sh --units provenance --stability   # and membership stability
+#
+# --stability (package B4) adds a second check for the `provenance` setting,
+# whose promise is that a function's unit depends on where its code came from
+# and on nothing else.  Each program is emitted twice with --emit-llvm, as it
+# is and with one new function holding one new string added to its entry file,
+# and the two builds must agree: no function is defined in another unit than
+# before, and the stdlib unit defines the same functions.  A program the edit
+# breaks is counted as "edit not buildable".  The count partition fails this
+# check by design (`--stability --stability-units 3` shows it red).
 #
 # Exit 0 only when no program differs.  Runs MARCH_ORACLE_JOBS programs at
 # once (default: CPU count) under a private HOME, and bypasses the binary
@@ -31,6 +41,8 @@ UNITS="2"
 CORPUS="all"
 ONLY=""
 EXTRA=""
+STABILITY=0
+STABILITY_UNITS="provenance"
 WORK="${MARCH_UNITS_ORACLE_DIR:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,8 +50,10 @@ while [ $# -gt 0 ]; do
     --corpus) CORPUS="$2"; shift 2 ;;
     --only)   ONLY="$2"; shift 2 ;;
     --extra)  EXTRA="$2"; shift 2 ;;
+    --stability) STABILITY=1; shift ;;
+    --stability-units) STABILITY_UNITS="$2"; shift 2 ;;
     --dir)    WORK="$2"; shift 2 ;;
-    *) echo "usage: units-oracle.sh [--units \"2 4 module\"] [--corpus bench|native|all] [--only REGEX] [--extra FLAGS] [--dir DIR]"; exit 2 ;;
+    *) echo "usage: units-oracle.sh [--units \"2 4 module\"] [--corpus bench|native|all] [--only REGEX] [--extra FLAGS] [--stability [--stability-units U]] [--dir DIR]"; exit 2 ;;
   esac
 done
 [ -x "$EXE" ] || { echo "FATAL: $EXE not built. Run: dune build --root . bin/main.exe"; exit 2; }
@@ -51,7 +65,7 @@ RUN_TIMEOUT="${MARCH_UNITS_ORACLE_TIMEOUT:-60}"
 export HOME="$WORK/home"
 export MARCH_STDLIB="${MARCH_STDLIB:-$ROOT/stdlib}"
 export MARCH_RUNTIME_DIR="${MARCH_RUNTIME_DIR:-$ROOT/_build/default/runtime}"
-export EXE WORK UNITS EXTRA RUN_TIMEOUT ROOT
+export EXE WORK UNITS EXTRA RUN_TIMEOUT ROOT STABILITY STABILITY_UNITS
 
 files=()
 case "$CORPUS" in
@@ -72,12 +86,64 @@ header_flags() {
 }
 export -f header_flags
 
+# The functions a unit's IR defines, sorted: what the partition placed.  A
+# linkonce_odr helper is in every unit that asks for one, and the end markers
+# and init functions are per unit by construction.
+unit_members() {
+  [ -f "$1" ] || return 0
+  grep -h '^define ' "$1" | grep -v linkonce_odr \
+    | sed -E 's/^define [^@]*@("([^"]*)"|([^(]*))\(.*/\2\3/' \
+    | grep -vE 'march_unit_init\.|march_text_end|^__march_rc_' | LC_ALL=C sort -u
+}
+export -f unit_members
+
+# $1 = fixture, $2 = tag, $3 = work dir, $4 = flags: emit the program as it is
+# and with a new function, and compare where every function was defined.
+stability() {
+  f="$1"; tag="$2"; d="$3"; flags="$4"
+  emit() { # $1 = label
+    ( cd "$d/$1" && export MARCH_UNITS="$STABILITY_UNITS" &&
+      # shellcheck disable=SC2086
+      timeout 600 "$EXE" --emit-llvm $flags prog.march >emit.log 2>&1 )
+  }
+  mkdir -p "$d/sb" "$d/se"
+  cp "$f" "$d/sb/prog.march"
+  if ! emit sb; then echo "skip-nobuild $tag stability" >"$WORK/res/$tag.stab"; return 0; fi
+  # The new function goes before the entry module's closing `end`; a file
+  # with no module wrapper gets it at the end.
+  last_end="$(grep -n '^end[[:space:]]*$' "$f" | tail -1 | cut -d: -f1)"
+  probe='  fn units_oracle_probe(n : Int) : String do
+    if n > 0 do "units-oracle-probe-string" else units_oracle_probe(n + 1) end
+  end'
+  if [ -n "$last_end" ]; then
+    { head -n $((last_end - 1)) "$f"; printf '\n%s\n' "$probe"; tail -n +"$last_end" "$f"; } >"$d/se/prog.march"
+  else
+    { cat "$f"; printf '\n%s\n' "$probe"; } >"$d/se/prog.march"
+  fi
+  if ! emit se; then echo "skip-edit $tag stability" >"$WORK/res/$tag.stab"; return 0; fi
+  for l in sb se; do
+    unit_members "$d/$l/prog.ll" >"$d/$l/u0.txt"
+    cat "$d/$l"/prog.u*.ll 2>/dev/null >"$d/$l/rest.ll"
+    unit_members "$d/$l/rest.ll" >"$d/$l/u1.txt"
+  done
+  moved="$( { LC_ALL=C comm -12 "$d/sb/u0.txt" "$d/se/u1.txt"; LC_ALL=C comm -12 "$d/sb/u1.txt" "$d/se/u0.txt"; } | head -3 | tr '\n' ' ')"
+  if [ -n "$moved" ]; then
+    echo "DIFF $tag stability units=$STABILITY_UNITS: moved unit after a new function: $moved" >"$WORK/res/$tag.stab"
+  elif [ "$STABILITY_UNITS" = provenance ] && ! cmp -s "$d/sb/u1.txt" "$d/se/u1.txt"; then
+    echo "DIFF $tag stability units=$STABILITY_UNITS: the stdlib unit's functions changed: $(LC_ALL=C comm -3 "$d/sb/u1.txt" "$d/se/u1.txt" | head -3 | tr '\n\t' '  ')" >"$WORK/res/$tag.stab"
+  else
+    echo "stable $tag units=$STABILITY_UNITS" >"$WORK/res/$tag.stab"
+  fi
+}
+export -f stability
+
 one() {
   f="$1"
   tag="$(basename "$(dirname "$f")")_$(basename "$f" .march)"
   d="$WORK/p/$tag"
   rm -rf "$d"; mkdir -p "$d"
   flags="$(header_flags "$f") $EXTRA"
+  if [ "$STABILITY" = 1 ]; then stability "$f" "$tag" "$d" "$flags"; fi
   # Compile from the fixture's own directory (some read sibling files), with
   # outputs in $d.  A fresh -o path per build; the IR goes beside the source
   # otherwise, so each build copies the source into its own directory.
@@ -154,6 +220,12 @@ n_status=$(grep -c '^ok-status ' "$WORK/summary.txt" || true)
 n_link=$(grep -c '^ok-link ' "$WORK/summary.txt" || true)
 n_skip=$(grep -c '^skip-nobuild ' "$WORK/summary.txt" || true)
 n_diff=$(grep -c '^DIFF ' "$WORK/summary.txt" || true)
+n_stable=$(grep -c '^stable ' "$WORK/summary.txt" || true)
+n_skip_edit=$(grep -c '^skip-edit ' "$WORK/summary.txt" || true)
 grep '^DIFF ' "$WORK/summary.txt" || true
 echo "units-oracle: units=[$UNITS] programs=${#files[@]}: $n_ok same output and status, $n_status status-only, $n_link link-only (run timed out), $n_skip not buildable, $n_diff DIFFERENT  (work dir $WORK)"
+if [ "$STABILITY" = 1 ]; then
+  echo "units-oracle: stability units=[$STABILITY_UNITS]: $n_stable stable under a new function, $n_skip_edit edit not buildable"
+  [ "$n_stable" -gt 0 ] || exit 1
+fi
 [ "$n_diff" = 0 ] && [ "$n_ok" -gt 0 ]

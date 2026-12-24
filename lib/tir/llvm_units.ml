@@ -25,26 +25,36 @@
     - Closure and actor drop pairs stay one table in the shared unit.
 
     A program with one part goes through {!Llvm_emit.emit_module} instead;
-    nothing here runs for it. *)
+    nothing here runs for it.
+
+    Three partitions ({!spec}).  [Count] and [By_module] are B3's: the first
+    cuts [tm_fns] by position, so one new function moves others to another
+    unit; the second groups by source file, in order of first appearance.
+    [By_provenance] (package B4) assigns each function by where its code
+    came from ({!unit_of_origins}): its membership does not move under an
+    edit to another module, which is what an object store (B5) needs. *)
 
 type spec =
   | Count of int      (* this many units, balanced by TIR size, in [tm_fns] order *)
   | By_module         (* one unit per source file *)
+  | By_provenance     (* the program's unit and the stdlib's unit ({!unit_of_origins}) *)
 
 (** MARCH_UNITS's value: [Ok None] is one unit, the default. *)
 let spec_of_string (s : string) : (spec option, string) result =
   match String.trim s with
   | "" | "1" -> Ok None
   | "module" -> Ok (Some By_module)
+  | "provenance" -> Ok (Some By_provenance)
   | n ->
     (match int_of_string_opt n with
      | Some k when k >= 2 && k <= 4096 -> Ok (Some (Count k))
      | _ -> Error (Printf.sprintf
-                     "MARCH_UNITS must be 1, a unit count from 2 to 4096, or `module` (got %S)" s))
+                     "MARCH_UNITS must be 1, a unit count from 2 to 4096, `module` or `provenance` (got %S)" s))
 
 let string_of_spec = function
   | Count n -> string_of_int n
   | By_module -> "module"
+  | By_provenance -> "provenance"
 
 (* ── Partition ───────────────────────────────────────────────────────── *)
 
@@ -70,6 +80,39 @@ let module_key (fn : Tir.fn_def) : string =
      | Some i when i > 0 && fn.Tir.fn_name.[0] <> '$' -> String.sub fn.Tir.fn_name 0 i
      | _ -> "")
 
+(* ── The provenance partition (package B4) ───────────────────────────── *)
+
+(** The units of [By_provenance], in the order they are emitted.  The
+    program's unit is first, so it is the shared unit: `main`, the slot
+    tables and everything else that changes with the program live with the
+    program's own code. *)
+type unit_id = Program_unit | Stdlib_unit
+
+let unit_ids = [ Program_unit; Stdlib_unit ]
+
+let unit_id_name = function Program_unit -> "program" | Stdlib_unit -> "stdlib"
+
+let file_is_stdlib (file : string) : bool =
+  file <> ""
+  && March_typecheck.Typecheck_builtins.span_is_stdlib
+       { March_ast.Ast.dummy_span with March_ast.Ast.file }
+
+(** The unit of a function with these origins ({!Provenance.origin_resolver}).
+
+    The rule: a function is in the stdlib unit when its code has at least
+    one origin and every origin is a stdlib file.  Everything else is in the
+    program's unit: the program's and its dependencies' own functions, a
+    stdlib generic specialised at one of their types or for one of their
+    lambdas, an owned clone, glue with no recorded origin, and glue that
+    names no declared type at all (the drop of a `List(Int)` or of an
+    anonymous record: it exists because some code uses that shape, and the
+    program's unit is the one that is rebuilt anyway).
+
+    A function's unit therefore depends on its own derivation alone.  Adding,
+    removing or editing another function cannot move it. *)
+let unit_of_origins (origins : string list) : unit_id =
+  if origins <> [] && List.for_all file_is_stdlib origins then Stdlib_unit else Program_unit
+
 (** The parts, each in [tm_fns] order, none empty.  Deterministic: a function
     of the TIR module and [spec] alone. *)
 let partition (spec : spec) (fns : Tir.fn_def list) : Tir.fn_def list list =
@@ -85,6 +128,16 @@ let partition (spec : spec) (fns : Tir.fn_def list) : Tir.fn_def list list =
         cum := !cum + w)
       fns weights;
     Array.to_list parts |> List.filter (fun l -> l <> []) |> List.map List.rev
+  | By_provenance ->
+    let origins = Provenance.origin_resolver () in
+    let of_fn (fn : Tir.fn_def) = unit_of_origins (origins fn.Tir.fn_name) in
+    (* [tm_fns] order within a unit; the units in [unit_ids] order.  A
+       program with no stdlib-only code (or nothing else) is one unit. *)
+    List.filter_map (fun id ->
+        match List.filter (fun fn -> of_fn fn = id) fns with
+        | [] -> None
+        | part -> Some part)
+      unit_ids
   | By_module ->
     let order = ref [] in
     let groups : (string, Tir.fn_def list ref) Hashtbl.t = Hashtbl.create 64 in

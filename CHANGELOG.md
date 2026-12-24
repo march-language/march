@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
+  units: the standard library's code, and the program's with its dependencies'. A function's unit
+  depends on its own origin alone, so an edit to the program never moves a function into or out
+  of the standard library's unit.
 - **`forge deps` is faster with registry packages.** The registry client is compiled once per
   toolchain and kept in `~/.march/cas/registry-client`, not compiled again by every command. All
   lookups go over one HTTP/2 connection, then all downloads over another. A project with eight
