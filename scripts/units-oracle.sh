@@ -4,14 +4,18 @@
 # behave as the one-unit build does.
 #
 # For every bench/*.march and test/native/*.march it builds the program with
-# MARCH_UNITS unset and once per requested setting, runs each binary, and
-# compares exit status and stdout.  A program whose one-unit build prints
+# MARCH_UNITS=1 (one unit, the reference) and once per requested setting, runs
+# each binary, and compares exit status and stdout.  The setting `auto` is the
+# switch unset: the default a dev build gets, which splits a program by its
+# size and leaves a small one whole (so over these corpora it mostly builds
+# one unit; a fixed count is what crosses unit boundaries in every program).  A program whose one-unit build prints
 # different text on two runs (scheduling order, timings, addresses) is
 # compared on exit status only and counted as "status-only".  A program the
 # one-unit build cannot compile is skipped: both builds must then fail.
 #
 #   scripts/units-oracle.sh                       # MARCH_UNITS=2 over both corpora
 #   scripts/units-oracle.sh --units "2 4 module"  # several settings
+#   scripts/units-oracle.sh --units "auto 8"      # the default, and its largest count
 #   scripts/units-oracle.sh --corpus bench        # bench | native | all
 #   scripts/units-oracle.sh --only 'atom|panic'   # programs whose path matches
 #   scripts/units-oracle.sh --extra "--hot-reload X"  # extra compiler flags, both sides
@@ -39,7 +43,7 @@ while [ $# -gt 0 ]; do
     --only)   ONLY="$2"; shift 2 ;;
     --extra)  EXTRA="$2"; shift 2 ;;
     --dir)    WORK="$2"; shift 2 ;;
-    *) echo "usage: units-oracle.sh [--units \"2 4 module\"] [--corpus bench|native|all] [--only REGEX] [--extra FLAGS] [--dir DIR]"; exit 2 ;;
+    *) echo "usage: units-oracle.sh [--units \"2 4 module auto\"] [--corpus bench|native|all] [--only REGEX] [--extra FLAGS] [--dir DIR]"; exit 2 ;;
   esac
 done
 [ -x "$EXE" ] || { echo "FATAL: $EXE not built. Run: dune build --root . bin/main.exe"; exit 2; }
@@ -81,11 +85,11 @@ one() {
   # Compile from the fixture's own directory (some read sibling files), with
   # outputs in $d.  A fresh -o path per build; the IR goes beside the source
   # otherwise, so each build copies the source into its own directory.
-  build() { # $1 = label, $2 = MARCH_UNITS value or ""
+  build() { # $1 = label, $2 = MARCH_UNITS value, or `auto` for unset
     mkdir -p "$d/$1"
     cp "$f" "$d/$1/prog.march"
     ( cd "$d/$1" &&
-      if [ -n "$2" ]; then export MARCH_UNITS="$2"; else unset MARCH_UNITS; fi
+      if [ "$2" = auto ]; then unset MARCH_UNITS; else export MARCH_UNITS="$2"; fi
       # shellcheck disable=SC2086
       timeout 600 "$EXE" --compile $flags prog.march -o prog >build.log 2>&1 )
   }
@@ -102,7 +106,7 @@ one() {
     done
     return 1
   }
-  if ! build ref ""; then
+  if ! build ref 1; then
     # Not a program the one-unit build accepts: the split build must refuse it too.
     for u in $UNITS; do
       if build "u$u" "$u"; then echo "DIFF $tag units=$u: one unit fails to build, the split build succeeds" >"$WORK/res/$tag.$u"; fi

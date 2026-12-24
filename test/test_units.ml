@@ -2,7 +2,12 @@
    and linked (lib/tir/llvm_units.ml; package B3 of
    specs/plans/2026-12-21-compiler-speed-parallel-plan.md).
 
-   Each case builds a small two-file program (an entry module and a `Helper`
+   With the switch unset a dev `--compile` build chooses the count from the
+   program's size ([default_units] in bin/main.ml); the "default:" cases pin
+   that rule's observable ends: a small program whole, a large one split,
+   MARCH_UNITS=1 as the opt-out with its own cache entry.
+
+   Each other case builds a small two-file program (an entry module and a `Helper`
    library module on MARCH_LIB_PATH) with the switch unset and set, and
    compares what a user can observe.  `MARCH_UNITS=module` puts each source
    file in its own unit, so the cases can assert where a function landed
@@ -596,6 +601,124 @@ let test_jobs_same_output () =
   Alcotest.(check string) "stdout" out0 out;
   Alcotest.(check int) "and it is 0" 0 rc
 
+
+(* ── The default split (MARCH_UNITS unset) ──────────────────────────── *)
+
+(* A program large enough for the default rule to split it
+   ([default_units] in bin/main.ml: one unit per 2500 of TIR weight, so two
+   units from 5000).  Each function is recursive, so the dev pipeline keeps
+   it as a function of its own. *)
+let big_src =
+  let n = 280 in
+  let b = Buffer.create 65536 in
+  Buffer.add_string b "mod BigUnits do\n  needs IO.Console\n\n";
+  for i = 1 to n do
+    Printf.bprintf b
+      "  fn g%d(n : Int, acc : Int) : Int do\n\
+      \    if n <= 0 do acc + %d else g%d(n - 1, acc * 3 + n - %d) end\n\
+      \  end\n\n" i i i i
+  done;
+  Buffer.add_string b "  fn main() : Unit needs IO.Console do\n    let t = 0\n";
+  for i = 1 to n do Printf.bprintf b "    let t = t + g%d(2, 1)\n" i done;
+  Buffer.add_string b "    println(\"sum \" ++ int_to_string(t))\n    ()\n  end\nend\n";
+  Buffer.contents b
+
+let clear_units dir = List.iter Sys.remove (unit_files dir)
+
+let cached ~dir out = contains (read_file (Filename.concat dir (out ^ ".build.log"))) "(cached)"
+
+let test_default_keeps_a_small_program_whole () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:entry_src;
+  must_build ~dir "small";
+  Alcotest.(check int) "a small program builds as one unit with the switch unset" 1
+    (List.length (unit_files dir));
+  let ir = read_file (Filename.concat dir "prog.ll") in
+  Alcotest.(check bool) "and has no unit init function" false (contains ir "march_unit_init")
+
+let test_default_splits_a_large_program () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:big_src;
+  must_build ~dir "auto";
+  let n_auto = List.length (unit_files dir) in
+  Alcotest.(check bool)
+    (Printf.sprintf "a large program is split with the switch unset (%d units)" n_auto)
+    true (n_auto >= 2 && n_auto <= 8);
+  Alcotest.(check bool) "a first build is not a cache hit" false (cached ~dir "auto");
+  let (rc0, out0, _) = run ~dir "auto" in
+  Alcotest.(check int) "the split build exits 0" 0 rc0;
+  Alcotest.(check bool) ("and prints its sum: " ^ out0) true (contains out0 "sum ");
+  (* The opt-out: one unit, and not the split build's cached binary. *)
+  clear_units dir;
+  must_build ~units:"1" ~dir "one";
+  Alcotest.(check bool) "MARCH_UNITS=1 is not served the split build's artifact" false
+    (cached ~dir "one");
+  Alcotest.(check int) "MARCH_UNITS=1 builds one unit" 1 (List.length (unit_files dir));
+  let (rc, out, _) = run ~dir "one" in
+  Alcotest.(check int) "MARCH_UNITS=1: exit status" rc0 rc;
+  Alcotest.(check string) "MARCH_UNITS=1: stdout" out0 out;
+  (* Each setting finds its own entry again. *)
+  must_build ~dir "auto2";
+  Alcotest.(check bool) "an unset rebuild is a cache hit" true (cached ~dir "auto2");
+  must_build ~units:"1" ~dir "one2";
+  Alcotest.(check bool) "a MARCH_UNITS=1 rebuild is a cache hit" true (cached ~dir "one2");
+  let same a b = read_file (Filename.concat dir a) = read_file (Filename.concat dir b) in
+  Alcotest.(check bool) "the unset hit is the split binary" true (same "auto" "auto2");
+  Alcotest.(check bool) "the MARCH_UNITS=1 hit is the one-unit binary" true (same "one" "one2");
+  Alcotest.(check bool) "and the two differ" false (same "auto" "one");
+  (* `--emit-llvm` alone still writes one file. *)
+  Alcotest.(check int) "--emit-llvm writes one unit with the switch unset" 1
+    (List.length (emit_units ~dir None))
+
+(* The rest of the default's contract, on one large program in one
+   directory (each scratch directory compiles the runtime again, so the
+   cases share it): the builds that keep one unit keep it with the switch
+   unset, a hot-reload server build is split and behaves as the one-unit
+   server does, and a second directory with its own cache splits the same
+   way and emits the same text. *)
+let test_default_fallbacks_hot_reload_determinism () =
+  with_scratch @@ fun dir ->
+  project dir ~entry:big_src;
+  List.iter (fun flags ->
+      clear_units dir;
+      must_build ~dir ~flags "out";
+      Alcotest.(check int) (flags ^ ": one unit with the switch unset") 1
+        (List.length (unit_files dir)))
+    [ "--opt 2"; "--rc-trace"; "--debug-info" ];
+  (* Hot reload. *)
+  let flags = "--hot-reload BigUnits" in
+  clear_units dir;
+  must_build ~units:"1" ~dir ~flags "hr_one";
+  Alcotest.(check int) "hot reload, MARCH_UNITS=1: one unit" 1 (List.length (unit_files dir));
+  let publishes () =
+    List.filter (fun l -> contains l "call i32 @march_dispatch_publish(")
+      (lines (String.concat "\n" (List.map read_file (unit_files dir))))
+    |> List.sort String.compare in
+  let p_one = publishes () in
+  Alcotest.(check bool) "the module's functions are slots" true (p_one <> []);
+  let (rc0, out0, _) = run ~dir "hr_one" in
+  clear_units dir;
+  must_build ~dir ~flags "hr_auto";
+  Alcotest.(check bool) "a hot-reload build is split with the switch unset" true
+    (List.length (unit_files dir) >= 2);
+  Alcotest.(check (list string)) "the same slot publishes" p_one (publishes ());
+  let (rc, out, _) = run ~dir "hr_auto" in
+  Alcotest.(check int) "hot reload: exit status" rc0 rc;
+  Alcotest.(check int) "and it is 0" 0 rc;
+  Alcotest.(check string) "hot reload: stdout" out0 out;
+  (* Determinism across directories and caches. *)
+  clear_units dir;
+  must_build ~dir "auto";
+  let a = List.map read_file (unit_files dir) in
+  let b =
+    with_scratch @@ fun dir2 ->
+    project dir2 ~entry:big_src;
+    must_build ~dir:dir2 "auto";
+    List.map read_file (unit_files dir2) in
+  Alcotest.(check bool) "split" true (List.length a >= 2);
+  Alcotest.(check int) "two builds: the same number of units" (List.length a) (List.length b);
+  Alcotest.(check bool) "two builds: the same unit texts" true (a = b)
+
 let tests = [
   Alcotest.test_case "module split: caller and callee in different units" `Quick
     test_module_split_places_files_apart;
@@ -608,6 +731,12 @@ let tests = [
   Alcotest.test_case "--compile-so patch stays one unit" `Quick
     (fallback_case "--hot-reload Helper --compile-so");
   Alcotest.test_case "a bad MARCH_UNITS value is refused" `Quick test_bad_value_is_refused;
+  Alcotest.test_case "default: a small program stays one unit" `Slow
+    test_default_keeps_a_small_program_whole;
+  Alcotest.test_case "default: a large program is split, MARCH_UNITS=1 opts out, separate cache entries"
+    `Slow test_default_splits_a_large_program;
+  Alcotest.test_case "default: release, --rc-trace and --debug-info stay one unit; hot reload splits; two builds agree"
+    `Slow test_default_fallbacks_hot_reload_determinism;
   Alcotest.test_case "same output and exit status" `Slow test_same_output;
   Alcotest.test_case "panic report across units" `Slow test_panic_report_across_units;
   Alcotest.test_case "test runner across units" `Slow test_test_runner;

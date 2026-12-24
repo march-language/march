@@ -2427,17 +2427,25 @@ let rc_trace_enabled () =
 (** Every post-emission text rewrite, in order: site ids first (they tag the
     runtime calls by name), then the inline refcount twins (which rename
     those calls). *)
-(* MARCH_UNITS=1|<n>|module (experimental, default 1): emit the program as
-   that many LLVM units and compile them separately
-   (lib/tir/llvm_units.ml; specs/plans/2026-12-21-compiler-speed-parallel-plan.md,
-   B3).  Unset, empty or 1 is one unit: nothing changes. *)
-let units_request : unit -> March_tir.Llvm_units.spec option =
+(* MARCH_UNITS=1|<n>|module: emit the program as that many LLVM units and
+   compile them separately (lib/tir/llvm_units.ml;
+   specs/plans/2026-12-21-compiler-speed-parallel-plan.md, B3).  Unset or
+   empty, a dev `--compile` build chooses the count from the program's size
+   ([default_units]); 1 is one unit, always. *)
+type units_req =
+  | Units_auto                                   (* unset: [default_units] *)
+  | Units_one                                    (* MARCH_UNITS=1, the opt-out *)
+  | Units_spec of March_tir.Llvm_units.spec      (* MARCH_UNITS=<n>|module *)
+
+let units_request : unit -> units_req =
   let v = lazy (
     match Sys.getenv_opt "MARCH_UNITS" with
-    | None -> None
+    | None -> Units_auto
+    | Some s when String.trim s = "" -> Units_auto
     | Some s ->
       (match March_tir.Llvm_units.spec_of_string s with
-       | Ok spec -> spec
+       | Ok (Some spec) -> Units_spec spec
+       | Ok None -> Units_one
        | Error msg -> Printf.eprintf "march: %s\n%!" msg; exit 2)) in
   fun () -> Lazy.force v
 
@@ -2717,12 +2725,17 @@ let codegen_cas_tags () =
      call and a site table; a release artifact must never satisfy it (the
      report would then show every event at site -1) nor the reverse. *)
   @ (if rc_trace_enabled () then ["rctrace"] else [])
-  (* MARCH_UNITS (experimental): the program is emitted as several LLVM
-     units, a different binary from the same source.  Tagged by the request,
-     so a build that falls back to one unit ([effective_units]) has its own
-     entry too and never shares one with a default build. *)
+  (* MARCH_UNITS: the program is emitted as several LLVM units, a different
+     binary from the same source.  Tagged by the request, `units=1` included:
+     the opt-out and an unset switch build different binaries.  Unset has no
+     tag: [default_units] is a function of the program's TIR and of constants
+     in this compiler, never of the machine, and both are in the key already.
+     A build that falls back to one unit ([effective_units]) is tagged by its
+     request too, so it has its own entry. *)
   @ (match units_request () with
-     | Some s -> ["units=" ^ March_tir.Llvm_units.string_of_spec s] | None -> [])
+     | Units_auto -> []
+     | Units_one -> ["units=1"]
+     | Units_spec s -> ["units=" ^ March_tir.Llvm_units.string_of_spec s])
   (* MARCH_NO_HOF_SPEC=1 turns off Hof_spec, which changes the emitted code
      without changing the compiler binary: without this tag an A/B run reuses
      whichever variant was cached first. *)
@@ -2809,20 +2822,44 @@ let effective_opt () =
     build gains nothing from an -O0 runtime and its programs would run with an
     unoptimised allocator.  An explicit [--opt N] still applies to the runtime
     too, as it always has (an -O0 runtime is what you want under a debugger). *)
+(* The unit count a dev build gets when MARCH_UNITS is unset: one unit per
+   [units_default_weight] of TIR weight ([Llvm_units.partition]'s own
+   measure: 8 per function plus its expression nodes), at most
+   [units_default_max], and one unit (the count 1 or 0 gives) for a program
+   below two shares.  A function of the program alone: the CPU count decides
+   how many of the units compile at once ([units_jobs]), not how many there
+   are, so two machines build the same binary from the same source.
+   The numbers behind both constants:
+   specs/progress/2026-12-24-march-units-default.md. *)
+let units_default_weight = 2500
+let units_default_max = 8
+
+let default_units (tir : March_tir.Tir.tir_module) : March_tir.Llvm_units.spec option =
+  let weight = List.fold_left (fun acc (f : March_tir.Tir.fn_def) ->
+      acc + 8 + March_tir.Llvm_units.expr_weight f.March_tir.Tir.fn_body)
+      0 tir.March_tir.Tir.tm_fns in
+  let n = min units_default_max (weight / units_default_weight) in
+  if n >= 2 then Some (March_tir.Llvm_units.Count n) else None
+
 (* The unit split a build actually uses.  One unit, whatever MARCH_UNITS
    says, for: an optimised build (the plan's Global constraints: release
    keeps single-unit emission), --debug-info (its metadata ids are one
    program-wide sequence), --rc-trace (site ids restart per unit), a
    --compile-so patch (its slot cells and epoch are private to one module)
-   and every non-native target. *)
-let effective_units target : March_tir.Llvm_units.spec option =
-  match units_request () with
-  | None -> None
-  | Some _ when effective_opt () >= 2 || !debug_info || rc_trace_enabled ()
-                || !compile_so
-                || March_tir.Llvm_emit.is_wasm_target target
-                || target = March_tir.Llvm_emit.Js -> None
-  | Some s -> Some s
+   and every non-native target.  With the switch unset, a `--compile` build
+   splits by [default_units]; `--emit-llvm` alone still writes one file. *)
+let effective_units target (tir : March_tir.Tir.tir_module)
+  : March_tir.Llvm_units.spec option =
+  if effective_opt () >= 2 || !debug_info || rc_trace_enabled ()
+     || !compile_so
+     || March_tir.Llvm_emit.is_wasm_target target
+     || target = March_tir.Llvm_emit.Js
+  then None
+  else match units_request () with
+    | Units_one -> None
+    | Units_spec s -> Some s
+    | Units_auto ->
+      if !do_compile then default_units tir else None
 
 (* How many unit compiles run at once (B3p, experimental): MARCH_UNITS_JOBS,
    else one per CPU, never more than there are units.  1 is serial. *)
@@ -6884,7 +6921,7 @@ let compile filename =
              clang on every cache hit too. *)
           let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
           let ir, unit_irs =
-            match effective_units target with
+            match effective_units target tir with
             | None ->
               March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
                 ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
@@ -7959,7 +7996,7 @@ let compile filename =
         let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
         let ir, unit_irs =
-          match effective_units target with
+          match effective_units target tir with
           | None ->
             March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
               ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
