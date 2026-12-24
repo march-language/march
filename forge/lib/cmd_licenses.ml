@@ -1,5 +1,10 @@
 (** forge licenses — list each dependency and its declared license.
 
+    Moved to March: forge/march/cmd_licenses.march is what a forge with the
+    forge-march program beside it runs (forge/lib/march_program.ml).  This is
+    the fallback, held equal to it by forge/test/test_forge_march.ml.  A
+    change here is a change there.
+
     Also hosts [frozen_error], the shared `--frozen` gate (a lockfile drift is a
     hard error under --frozen instead of a re-resolve). *)
 

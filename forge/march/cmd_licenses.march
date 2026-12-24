@@ -1,0 +1,189 @@
+-- ForgeCmdLicenses: `forge licenses`.
+--
+-- A port of forge/lib/cmd_licenses.ml (see forge/march/README.md).  It lists
+-- every dependency, direct or not, with the version and license its own
+-- forge.toml declares.  A dependency that is not installed, or whose manifest
+-- is rejected, is listed with neither.  forge/test/test_forge_march.ml holds
+-- the two equal: the pure part on generated rows, the command on projects on
+-- disk.
+mod ForgeCmdLicenses do
+  needs IO.Console
+  needs IO.FileRead
+
+  -- A dependency: its name, its version and its license.
+  type FlRow = FlRow(String, Option(String), Option(String))
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+
+  -- ── The pure part ─────────────────────────────────────────────────────
+
+  doc "A declared license with the blanks at both ends dropped; none when nothing is left."
+  fn license_str(l : Option(String)) : Option(String) do
+    match l do
+      None -> None
+      Some(s) ->
+        let t = ForgeToml.trim(s)
+        if t == "" do None else Some(t) end
+    end
+  end
+
+  doc "Does some row declare no license?"
+  fn any_missing(rows : List(FlRow)) : Bool do
+    List.any(rows, fn r ->
+      match r do
+        FlRow(_, _, l) ->
+          match license_str(l) do
+            None -> true
+            Some(_) -> false
+          end
+      end)
+  end
+
+  pfn digit3(b : Int) : String do
+    int_to_string(b / 100) ++ int_to_string((b / 10) % 10) ++ int_to_string(b % 10)
+  end
+
+  -- One byte the way OCaml's `String.escaped` writes it: a backslash form
+  -- for `"`, `\` and four control characters, printable ASCII as it is, and
+  -- `\ddd` (decimal) for every other byte.
+  pfn escaped_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
+    else
+      let b = at(s, i)
+      let e = if b == 34 do "\\\""
+        else if b == 92 do "\\\\"
+        else if b == 10 do "\\n"
+        else if b == 9 do "\\t"
+        else if b == 13 do "\\r"
+        else if b == 8 do "\\b"
+        else if b >= 32 && b <= 126 do ""
+        else "\\" ++ digit3(b) end end end end end end end
+      if e == "" do escaped_from(s, i + 1, start, acc)
+      else escaped_from(s, i + 1, i + 1, Cons(e, Cons(string_slice(s, start, i - start), acc))) end
+    end
+  end
+
+  doc "The text as OCaml's `%S` prints it: in double quotes, escaped as `String.escaped` does."
+  fn quoted(s : String) : String do
+    "\"" ++ string_join(List.reverse(escaped_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
+  -- `%-Ns`: spaces after the text up to `width` bytes.
+  pfn pad(s : String, width : Int) : String do
+    if len(s) >= width do s else s ++ string_repeat(" ", width - len(s)) end
+  end
+
+  pfn json_item(r : FlRow) : String do
+    match r do
+      FlRow(n, v, l) ->
+        let version = match v do
+          Some(x) -> quoted(x)
+          None -> "null"
+        end
+        let license = match license_str(l) do
+          Some(x) -> quoted(x)
+          None -> "null"
+        end
+        "  {\"name\": " ++ quoted(n) ++ ", \"version\": " ++ version ++ ", \"license\": " ++ license ++ "}"
+    end
+  end
+
+  pfn text_row(r : FlRow) : String do
+    match r do
+      FlRow(n, v, l) ->
+        let version = match v do
+          Some(x) -> x
+          None -> "-"
+        end
+        let license = match license_str(l) do
+          Some(x) -> x
+          None -> "MISSING"
+        end
+        "  " ++ pad(n, 24) ++ " " ++ pad(version, 10) ++ " " ++ license
+    end
+  end
+
+  doc "The rows as a table, or with `json` as a JSON array.  No line break at the end."
+  fn format(rows : List(FlRow), json : Bool) : String do
+    if json do "[\n" ++ string_join(List.map(rows, fn r -> json_item(r)), ",\n") ++ "\n]"
+    else string_join(List.map(rows, fn r -> text_row(r)), "\n") end
+  end
+
+  -- Is `a` before `b`, byte by byte?  This is the order OCaml's `compare`
+  -- gives two strings.
+  pfn before_from(a : String, b : String, i : Int) : Bool do
+    if i >= len(b) do false
+    else if i >= len(a) do true
+    else if at(a, i) == at(b, i) do before_from(a, b, i + 1)
+    else at(a, i) < at(b, i) end end end
+  end
+
+  doc "The rows in the order of their names, byte by byte."
+  fn sorted(rows : List(FlRow)) : List(FlRow) do
+    List.sort_by(rows, fn (p, q) ->
+      match (p, q) do
+        (FlRow(a, _, _), FlRow(b, _, _)) -> before_from(a, b, 0)
+      end)
+  end
+
+  -- ── Reading the dependencies ──────────────────────────────────────────
+
+  -- The rows so far, and the warnings already printed.
+  type FlState = FlState(List(FlRow), List(String))
+
+  pfn listed(rows : List(FlRow), name : String) : Bool do
+    List.any(rows, fn r -> match r do FlRow(n, _, _) -> n == name end)
+  end
+
+  -- Visit `name` once: read the manifest in `dir`, record its version and
+  -- license, then visit each of its dependencies.
+  @[no_warn_recursion]
+  pfn visit(world : ForgeProject.FpWorld, st : FlState, dir : String, name : String) : FlState do
+    match st do
+      FlState(rows, printed) ->
+        if listed(rows, name) do st
+        else
+          match ForgeProject.load_from_dir(dir) do
+            (path, ws, loaded) ->
+              let now = ForgeWarn.fresh(world, printed, path, ws)
+              match loaded do
+                Ok(p) -> visit_all(world, FlState(Cons(FlRow(name, Some(p.version), p.license), rows), now), dir, p.deps)
+                Err(_) -> FlState(Cons(FlRow(name, None, None), rows), now)
+              end
+          end
+        end
+    end
+  end
+
+  -- `base` is the directory of the project that declared `deps`.
+  @[no_warn_recursion]
+  pfn visit_all(world : ForgeProject.FpWorld, st : FlState, base : String, deps : List((String, ForgeProject.FpDep))) : FlState do
+    match deps do
+      Nil -> st
+      Cons((name, dep), rest) ->
+        visit_all(world, visit(world, st, ForgeProject.dep_dir(world, base, name, dep), name), base, rest)
+    end
+  end
+
+  doc "`forge licenses`: each dependency with its version and license.  With `strict`, an error when one declares none."
+  fn run(world : ForgeProject.FpWorld, cwd : String, json : Bool, strict : Bool) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            match visit_all(world, FlState(Nil, printed), proj.root, proj.deps) do
+              FlState(Nil, _) ->
+                println("no dependencies")
+                Ok(())
+              FlState(found, _) ->
+                let rows = sorted(found)
+                println(format(rows, json))
+                if strict && any_missing(rows) do Err("some dependencies declare no license") else Ok(()) end
+            end
+        end
+    end
+  end
+end

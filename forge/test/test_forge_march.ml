@@ -11,11 +11,16 @@
      forge/lib/deptree.ml   and forge/march/deptree.march   (ForgeDeptree)
      forge/lib/toml.ml      and forge/march/toml.march      (ForgeToml)
      forge/lib/project.ml   and forge/march/project.march   (ForgeProject; the
-                            part `forge tree` needs: name, [deps], every
-                            check that rejects a manifest, paths)
-     forge/lib/cmd_tree.ml  and forge/march/cmd_tree.march, forge.march: the
-                            two forge programs are run on the same projects
-                            and must print the same thing
+                            part the moved commands need: name, version,
+                            license, [deps], every check that rejects a
+                            manifest, paths)
+     forge/lib/cmd_licenses.ml and forge/march/cmd_licenses.march
+                            (ForgeCmdLicenses; the table and the JSON for
+                            generated rows, and their order)
+     forge/lib/cmd_tree.ml, cmd_licenses.ml and forge/march/cmd_tree.march,
+                            cmd_licenses.march, forge.march: the two forge
+                            programs are run on the same projects and must
+                            print the same thing
 
    The manifests are a set written by hand plus a few hundred damaged copies
    of them (one character removed, added or changed), so most error paths of
@@ -168,6 +173,13 @@ let manifests =
     "[[ffi]]\nos = \"linux\"\nbad1 = 1\n[package]\nname = \"two ffi\"\n[[ffi]]\nbad2 = 2\n[project]\nbad3 = 3\n[package]\nbad4 = 4\n";
     "[package]\nname = \"w\"\nbad = 1\ntype = \"weird\"\n";
     "[s] \xc3\xa9\n";
+    "[package]\nname = \"lic\"\nversion = \"2.0.0\"\nlicense = \"MIT\"\n";
+    "[project]\nname = \"lic\"\nversion = 3.1\nlicense = ' Apache-2.0 '\n[deps]\na = \"1\"\n";
+    "[package]\nname = \"lic\"\nversion = \"\"\nlicense = \"\"\n";
+    "[package]\nname = \"lic\"\nversion = \"1.0.0-rc.1\"\nlicense = \"MIT OR \\\"x\\\" \\t caf\xc3\xa9\"\n";
+    "[package]\nname = \"lic\"\nversion = true\nlicense = [\"MIT\"]\n";
+    "[package]\nversion = \"9\"\n[project]\nlicense = \"ignored\"\n";
+    "[project]\nversion = \"7.7.7\"\nlicense = \"BSD-3-Clause\"\nlicence = \"typo\"\n";
     "\xc3\xa9\n" ]
 
 (* What [int_of_string] reads decides whether [refine] rlimit is accepted. *)
@@ -238,7 +250,9 @@ let project_line text =
   | Error m -> "project error: " ^ esc m
   | Ok p ->
     let dep (name, d) = esc name ^ (match d with Project.PathDep path -> "=path(" ^ esc path ^ ")" | _ -> "=installed") in
-    "project " ^ esc p.Project.name ^ ": " ^ String.concat " " (List.map dep p.Project.deps) ^ "."
+    let license = match p.Project.license with Some l -> "license(" ^ esc l ^ ")" | None -> "no license" in
+    "project " ^ esc p.Project.name ^ " " ^ esc p.Project.version ^ " " ^ license ^ ": "
+    ^ String.concat " " (List.map dep p.Project.deps) ^ "."
 
 let expected_manifest text = ("== manifest" :: toml_lines text) @ [ project_line text ]
 
@@ -247,6 +261,44 @@ let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "
 let expected_path p =
   Printf.sprintf "path [%s]: dirname [%s] concat [%s] relative %b" p (Filename.dirname p) (Filename.concat p "x")
     (Filename.is_relative p)
+
+(* ── `forge licenses`: rows ───────────────────────────────────────────── *)
+
+(* Names shorter and longer than the column, in an order that differs from
+   the order of their bytes, and with characters JSON output must escape.
+   No NUL byte: a March string literal cannot hold one. *)
+let row_names =
+  [ "a"; "ab"; "a-b"; "a_b"; "A"; "Z"; "b"; "json"; "http"; "exactly-twenty-four-char"; "more-than-twenty-four-chars-long";
+    "d\xc3\xa9p"; "\xc3\xa9"; "with space"; "q\"uote"; "back\\slash"; "tab\there"; "nl\nhere"; "~"; "\x7f"; "\x01"; "0"; "10"; "9" ]
+
+let row_versions =
+  [ None; Some "0.1.0"; Some "1.2.3"; Some ""; Some "10.20.30"; Some "0123456789"; Some "1.0.0-beta.11"; Some "v\"1\"";
+    Some "\xc3\xa9"; Some " 1 " ]
+
+let row_licenses =
+  [ None; Some ""; Some " "; Some "\t\n"; Some "MIT"; Some " MIT "; Some "\012Apache-2.0\r\n"; Some "MIT OR Apache-2.0";
+    Some "a\"b"; Some "c\\d"; Some "e\tf"; Some "g\nh"; Some "bell\b"; Some "caf\xc3\xa9"; Some "\x7f\x01\xff"; Some "LicenseRef-x" ]
+
+let any xs = List.nth xs (pick (List.length xs))
+
+(* Rows with distinct names, as the command has them, in a random order. *)
+let random_rows () =
+  let names = List.filter (fun _ -> pick 3 = 0) row_names in
+  let shuffled = List.map snd (List.sort compare (List.map (fun n -> (pick 1000, n)) names)) in
+  List.map (fun n -> (n, any row_versions, any row_licenses)) shuffled
+
+let row_sets =
+  [ []; [ ("solo", Some "1.0.0", Some "MIT") ]; [ ("none", None, None) ];
+    List.mapi (fun i n -> (n, List.nth row_versions (i mod 10), List.nth row_licenses (i mod 16))) row_names ]
+  @ List.init 40 (fun _ -> random_rows ())
+
+let expected_rows rows =
+  let sorted = List.sort compare rows in
+  [ "== rows " ^ string_of_int (List.length rows);
+    "order: " ^ String.concat " " (List.map (fun (n, _, _) -> esc n) sorted);
+    "table: " ^ esc (Cmd_licenses.format sorted ~json:false);
+    "json: " ^ esc (Cmd_licenses.format sorted ~json:true);
+    Printf.sprintf "missing: %b" (Cmd_licenses.any_missing rows) ]
 
 let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
 let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
@@ -278,6 +330,12 @@ let call g =
   Printf.sprintf "    graph_case(%s, %s)"
     (march_list (fun (name, deps) -> Printf.sprintf "(%s, %s)" (march_string name) (march_list march_string deps)) g.adj)
     (march_list march_string g.targets)
+
+let march_option = function None -> "None" | Some s -> "Some(" ^ march_string s ^ ")"
+
+let rows_call rows =
+  Printf.sprintf "    rows_case(%s)"
+    (march_list (fun (n, v, l) -> Printf.sprintf "FlRow(%s, %s, %s)" (march_string n) (march_option v) (march_option l)) rows)
 
 let driver =
   {|mod ForgeMarchPort do
@@ -401,8 +459,23 @@ let driver =
     lines_out(List.map(ForgeProject.warnings(text), fn w -> "warns: " ++ esc(w)))
     match ForgeProject.of_text("/r", text) do
       Err(m) -> out("project error: " ++ esc(m))
-      Ok(p) -> out("project " ++ esc(p.name) ++ ": " ++ string_join(List.map(p.deps, fn d -> show_dep(d)), " ") ++ ".")
+      Ok(p) ->
+        let license = match p.license do
+          Some(l) -> "license(" ++ esc(l) ++ ")"
+          None -> "no license"
+        end
+        out("project " ++ esc(p.name) ++ " " ++ esc(p.version) ++ " " ++ license ++ ": "
+            ++ string_join(List.map(p.deps, fn d -> show_dep(d)), " ") ++ ".")
     end
+  end
+
+  fn rows_case(rows : List(ForgeCmdLicenses.FlRow)) : Unit do
+    let sorted = ForgeCmdLicenses.sorted(rows)
+    out("== rows " ++ int_to_string(List.length(rows)))
+    out("order: " ++ string_join(List.map(sorted, fn r -> match r do FlRow(n, _, _) -> esc(n) end), " "))
+    out("table: " ++ esc(ForgeCmdLicenses.format(sorted, false)))
+    out("json: " ++ esc(ForgeCmdLicenses.format(sorted, true)))
+    out("missing: " ++ yes(ForgeCmdLicenses.any_missing(rows)))
   end
 
   fn yes(b : Bool) : String do
@@ -434,6 +507,7 @@ let rec chunks n = function
 let calls =
   List.map call graphs
   @ List.map (fun t -> Printf.sprintf "    manifest_case(%s)" (march_string t)) all_manifests
+  @ List.map rows_call row_sets
   @ List.map (fun p -> Printf.sprintf "    path_case(%s)" (march_string p)) paths
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
 
@@ -449,6 +523,7 @@ let program =
 let expected_all () =
   List.concat_map expected graphs
   @ List.concat_map expected_manifest all_manifests
+  @ List.concat_map expected_rows row_sets
   @ List.map expected_path paths @ List.map expected_offline offline_values @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
@@ -525,7 +600,14 @@ let test_transcript_has_content () =
       ("manifests the reader accepts", count (starts "[] at 0"), 150);
       ("manifests rejected after reading", count (fun l -> starts "project error: " l && not (has "forge.toml:" l) || has "grant" l || has "[ffi]" l), 30);
       ("projects with a path dependency", count (fun l -> starts "project " l && has "=path(" l), 20);
-      ("accepted rlimit values", count (fun l -> l = "project r: ."), 8);
+      ("accepted rlimit values", count (fun l -> l = "project r 0.1.0 no license: ."), 8);
+      ("projects with a version of their own", count (fun l -> starts "project " l && not (starts "project error" l) && not (has " 0.1.0 " l)), 5);
+      ("projects with a license", count (fun l -> starts "project " l && has " license(" l), 5);
+      ("sets of rows", count (starts "== rows "), 40);
+      ("sets of rows with a license missing", count (fun l -> l = "missing: true"), 10);
+      ("sets of rows with every license there", count (fun l -> l = "missing: false"), 3);
+      ("tables with a name longer than its column", count (fun l -> starts "table: " l && has "more-than-twenty-four-chars-long " l), 5);
+      ("JSON with an escaped byte", count (fun l -> starts "json: " l && has "\\\\195" l), 5);
       ("warnings for an unknown key", count (starts "warns: "), 40) ]
 
 (* ── The two forge programs on the same projects ──────────────────────── *)
@@ -543,9 +625,10 @@ let make_world t =
   in
   let deps = "home/.march/cas/deps/" in
   mk (deps ^ "alpha/1.2.0/forge.toml")
-    "[package]\nname = \"alpha\"\nlicence = \"MIT\"\n[deps]\nbeta = \"1\"\ngamma = { path = \"../../gamma_src\" }\n";
-  mk (deps ^ "gamma_src/forge.toml") "[package]\nname = \"gamma\"\n";
-  mk (deps ^ "beta/forge.toml") "[package]\nname = \"beta\"\n[deps]\nalpha = \"1\"\ndelta = \"3\"\n";
+    "[package]\nname = \"alpha\"\nlicence = \"MIT\"\nversion = \"1.2.0\"\n[deps]\nbeta = \"1\"\ngamma = { path = \"../../gamma_src\" }\n";
+  mk (deps ^ "gamma_src/forge.toml") "[package]\nname = \"gamma\"\nlicense = \"  \"\n";
+  mk (deps ^ "beta/forge.toml")
+    "[package]\nname = \"beta\"\nversion = \"10.20.30-rc.1\"\nlicense = \" Apache-2.0 \"\n[deps]\nalpha = \"1\"\ndelta = \"3\"\n";
   mk (deps ^ "delta/lib/delta.march") "mod Delta do end\n";
   (* A flat install is its own directory even when lib/ is all it holds. *)
   mk (deps ^ "libonly/lib/forge.toml") "[package]\nname = \"inner\"\n[deps]\nhidden = \"1\"\n";
@@ -561,12 +644,12 @@ let make_world t =
         [deps.far]\npath = \"%s\"\n[deps.far2]\npath = \"%s\"\nbranhc = \"x\"\n"
        (Filename.concat t "far") (Filename.concat t "far"));
   mk "proj/sub/dir/keep" "";
-  mk "local/forge.toml" "[package]\nname = \"local\"\n[deps]\nalpha = \"1\"\napp = { path = \"../proj\" }\nsolo = \"1\"\n";
+  mk "local/forge.toml" "[package]\nname = \"local\"\nlicense = \"MIT OR \\\"x\\\" \\t caf\xc3\xa9\"\n[deps]\nalpha = \"1\"\napp = { path = \"../proj\" }\nsolo = \"1\"\n";
   (* Reached under two names, far and far2: its warning is printed once. *)
-  mk "far/forge.toml" "[package]\nname = \"far\"\nhomepgae = \"x\"\n[deps]\nmissing = \"2\"\n";
+  mk "far/forge.toml" "[package]\nname = \"far\"\nhomepgae = \"x\"\n[deps]\nmissing = \"2\"\na-dependency-with-a-very-long-name = \"1\"\n";
   mk "plain/forge.toml" "[project]\nname = \"plain\"\n[deps]\nleaf = { path = \"leaf\" }\nother = { path = \"./leaf/../other\" }\n";
-  mk "plain/leaf/forge.toml" "[package]\nname = \"leaf\"\n";
-  mk "plain/other/forge.toml" "[package]\nname = \"other\"\n[deps]\nleaf = { path = \"../leaf\" }\n";
+  mk "plain/leaf/forge.toml" "[package]\nname = \"leaf\"\nversion = \"0.3.0\"\nlicense = \"MIT\"\n";
+  mk "plain/other/forge.toml" "[package]\nname = \"other\"\nlicense = \"BSD-2-Clause\"\n[deps]\nleaf = { path = \"../leaf\" }\n";
   mk "empty/keep" "";
   mk "badroot/forge.toml" "[package]\nname = \"badroot\"\npin_main = \"yes\"\nstray = 1\n";
   mk "brokenroot/forge.toml" "[package]\nname = \"x\"\n[deps]\na = { path = \n";
@@ -585,7 +668,17 @@ let invocations t =
     ("plain", home, "why leaf"); ("plain", home, "why --explain nope"); ("local", home, "tree");
     ("local", home, "why --explain solo"); ("proj", home, "why --explain far"); ("proj", home, "why --explain nope");
     ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
-    ("brokenroot", home, "tree --cycles"); ("grantroot", home, "why a") ]
+    ("brokenroot", home, "tree --cycles"); ("grantroot", home, "why a");
+    (* `forge licenses`.  In proj: a version and a license, a blank license, none, a manifest that is
+       not there or is rejected, a package that depends back on the project, and names longer than
+       the column.  In plain: every dependency has a license.  In plain/leaf: no dependencies. *)
+    ("proj", home, "licenses"); ("proj", home, "licenses --json"); ("proj", home, "licenses --strict");
+    ("proj", home, "licenses --json --strict"); ("proj/sub/dir", home, "licenses");
+    ("proj", home ^ " FORGE_OFFLINE=1", "licenses"); ("proj", home ^ " FORGE_OFFLINE=1", "licenses --json --strict");
+    ("plain", home, "licenses"); ("plain", home, "licenses --strict"); ("plain", home, "licenses --json --strict");
+    ("plain/leaf", home, "licenses"); ("plain/leaf", home, "licenses --json --strict"); ("local", home, "licenses");
+    ("local", home, "licenses --json"); ("far", home, "licenses --strict"); ("empty", home, "licenses");
+    ("badroot", home, "licenses --json"); ("brokenroot", home, "licenses --strict"); ("grantroot", home, "licenses") ]
   @ List.map (fun n -> ("proj", home, "why " ^ n)) whys
 
 (* Run a command line in [t]/[dir] with only [env] set: status, stdout, stderr. *)
@@ -673,8 +766,8 @@ let test_programs_agree () =
         Alcotest.(check string) (where ^ ": stderr") want_err got_err
       end)
     (invocations t);
-  if !seen_error < 5 then Alcotest.failf "only %d failing commands were compared" !seen_error;
-  if !seen_lines < 150 then Alcotest.failf "only %d lines of output were compared" !seen_lines;
+  if !seen_error < 10 then Alcotest.failf "only %d failing commands were compared" !seen_error;
+  if !seen_lines < 250 then Alcotest.failf "only %d lines of output were compared" !seen_lines;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The handover: forge runs the March program ───────────────────────── *)
@@ -692,7 +785,9 @@ let test_handover () =
   let extra =
     [ ("proj", home, "--offline tree"); ("proj", home, "tree --offline"); ("proj", home, "why --offline alpha");
       ("proj", home, "why alpha --explain"); ("proj", home, "why --explain -- far"); ("proj", home, "why -- -x");
-      ("proj", home, "why -- --explain"); ("proj", home, "why"); ("proj", home, "tree extra"); ("proj", home, "tree --cycles --cycles") ]
+      ("proj", home, "why -- --explain"); ("proj", home, "why"); ("proj", home, "tree extra"); ("proj", home, "tree --cycles --cycles");
+      ("proj", home, "licenses --strict --json"); ("proj", home, "--offline licenses"); ("proj", home, "licenses --offline --json");
+      ("proj", home, "licenses extra"); ("proj", home, "licenses --json --json"); ("plain", home, "licenses --strict --offline") ]
   in
   let recorded = Buffer.create 4096 in
   List.iter
@@ -736,7 +831,9 @@ let test_handover () =
       Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
     [ ("tree", "tree offline=unset"); ("tree --cycles", "tree --cycles offline=unset");
       ("--offline tree", "tree offline=1"); ("why pkg", "why -- pkg offline=unset");
-      ("why --explain pkg --offline", "why --explain -- pkg offline=1"); ("why -- -x", "why -- -x offline=unset") ];
+      ("why --explain pkg --offline", "why --explain -- pkg offline=1"); ("why -- -x", "why -- -x offline=unset");
+      ("licenses", "licenses offline=unset"); ("licenses --strict --json", "licenses --json --strict offline=unset");
+      ("licenses --json --offline", "licenses --json offline=1") ];
   (* With nothing set, forge finds the program dune built next to it. *)
   (* realpath: under dune the forge path is `.../forge/test/../bin/main.exe`, and forge names
      the program by its own resolved path. *)
@@ -760,4 +857,4 @@ let () =
         [ Alcotest.test_case "the transcript covers every kind of graph" `Quick test_transcript_has_content;
           Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
-          Alcotest.test_case "forge hands tree and why to the March program" `Slow test_handover ] ) ]
+          Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover ] ) ]

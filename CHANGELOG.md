@@ -605,6 +605,9 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge licenses` runs in March.** It is the third command a forge built from this repository runs
+  in `forge-march`. The table, `--json`, `--strict`, the exit status and the warnings are the same,
+  byte for byte, and `FORGE_MARCH_BIN=off` still runs the OCaml code.
 - **A dev build's LLVM IR names are numbered per function.** Below `-O2`, registers and labels
   restart in every function, and a `--hot-reload` server build numbers the compiler's own
   temporaries per function too, as other dev builds already did. Under the experimental

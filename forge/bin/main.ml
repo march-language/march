@@ -1004,7 +1004,10 @@ let watch_cmd =
 let licenses_cmd =
   let json = Arg.(value & flag & info ["json"] ~doc:"Emit as JSON.") in
   let strict = Arg.(value & flag & info ["strict"] ~doc:"Exit non-zero if any dependency has no license.") in
-  let run j s = handle (Cmd_licenses.run ~json:j ~strict:s ()) in
+  let run j s =
+    March_program.run_or ("licenses" :: (if j then [ "--json" ] else []) @ (if s then [ "--strict" ] else []))
+      (fun () -> handle (Cmd_licenses.run ~json:j ~strict:s ()))
+  in
   Cmd.v (Cmd.info "licenses" ~doc:"List each dependency and its declared license")
     Term.(const run $ json $ strict)
 

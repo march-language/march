@@ -18,7 +18,7 @@
     [FORGE_MARCH_TRACE=1] prints `forge: running <program>` on stderr first.
 
     When it is not found, the caller runs the OCaml implementation of the
-    plain forms (`forge tree`, `forge why PKG`), kept until every way of
+    plain forms (`forge tree`, `forge why PKG`, `forge licenses`), kept until every way of
     shipping forge ships the program too; the two are held equal by
     forge/test/test_forge_march.ml.  `tree --cycles` and `why --explain` have
     no OCaml implementation: without the program they report that it is

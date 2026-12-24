@@ -23,12 +23,14 @@ written largely in March. This directory holds the parts that have moved.
 | `deptree.march` | `forge/lib/deptree.ml` | `ForgeDeptree`: the dependency tree as text; the paths from the root to a package |
 | `depgraph.march` | nothing (the OCaml module and its Datalog engine were removed) | `ForgeDepgraph`: reachable packages, packages on a cycle, paths and a proof, on `stdlib/datalog.march` |
 | `toml.march` | `forge/lib/toml.ml` | `ForgeToml`: forge's own reader for `forge.toml`, with the line of every section and key |
-| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name, version, license and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
-| `forge.march` | the two commands in `forge/bin/main.ml` | `ForgeMain`: the program |
+| `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
+| `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
-Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`) because
+Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`) because
 March has one global namespace for modules and one for types, and these files
 are loaded next to the stdlib.
 
@@ -47,10 +49,11 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
+forge-march licenses [--json] [--strict]
 ```
 
 forge still parses the command line (options in any position, `--offline`,
-`--help`, completions). For `tree` and `why` it then runs `forge-march` with
+`--help`, completions). For a moved command it then runs `forge-march` with
 the plain form above and exits with its status
 (`forge/lib/march_program.ml`). The program prints the output and its own
 `error: ...` line.
@@ -73,25 +76,31 @@ warnings it has already printed, so they are not printed twice.
 `forge/test/test_forge_march.ml`, four cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
-2. 490 manifests (57 written by hand, 33 `rlimit` values, 400 damaged copies
+2. 497 manifests (64 written by hand, 33 `rlimit` values, 400 damaged copies
    with one character removed, added or changed): the parsed document with
    its line numbers or the error, the unknown-key warnings, then the project
-   or the reason it is rejected. Also 15 paths and 11 `FORGE_OFFLINE` values.
-3. The two programs on the same projects on disk, 35 runs: what they print,
-   the exit status and stderr.
+   (name, version, license, dependencies) or the reason it is rejected. Also
+   15 paths and 11 `FORGE_OFFLINE` values.
+   44 sets of `forge licenses` rows (4 written by hand, 40 generated): their
+   order, the table, the JSON, and whether a license is missing. The names
+   and values hold quotes, backslashes, control characters and bytes outside
+   ASCII, which the JSON form escapes the way OCaml's `%S` does.
+3. The two programs on the same projects on disk, 54 runs (35 of `tree` and
+   `why`, 19 of `licenses`): what they print, the exit status and stderr.
 4. The handover: `forge` with the March program against `forge` with
-   `FORGE_MARCH_BIN=off`, 45 command lines; what forge passes to the program
+   `FORGE_MARCH_BIN=off`, 70 command lines; what forge passes to the program
    and that its status comes back; and that forge finds the program dune
    built next to it.
 
 Not covered: a run with `HOME` unset (OCaml forge stops at startup without
-it).
+it), and a name or license with a NUL byte in it (the test writes its rows as
+March string literals, which cannot hold one).
 
 ## What comes next
 
 Shipping. The release archives and `opam install forge` carry only `forge`,
 so a released forge still runs the OCaml code for `forge tree` and
-`forge why PKG`, and has no `tree --cycles` or `why --explain`: those two are
+`forge why PKG` and `forge licenses`, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

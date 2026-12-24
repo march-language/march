@@ -1,8 +1,9 @@
--- ForgeProject: what `forge tree` and `forge why` need from a forge.toml.
+-- ForgeProject: what the moved commands (`forge tree`, `forge why`,
+-- `forge licenses`) need from a forge.toml.
 --
 -- A port of part of forge/lib/project.ml (see forge/march/README.md): the
--- project's name, its [deps], whether the manifest is accepted at all, and
--- where an installed dependency lives.  A manifest the OCaml loader rejects
+-- project's name, version and license, its [deps], whether the manifest is
+-- accepted at all, and where an installed dependency lives.  A manifest the OCaml loader rejects
 -- must be rejected here with the same message, because a dependency whose
 -- manifest is rejected shows as a leaf in the tree.  So every check that can
 -- fail in `Project.load_from` is here, in the same order.
@@ -16,7 +17,10 @@ mod ForgeProject do
   -- a path on disk, or the cache under ~/.march/cas/deps.
   type FpDep = FpPath(String) | FpInstalled
 
-  type FpProject = { name : String, root : String, deps : List((String, FpDep)) }
+  -- `version` is "0.1.0" when the manifest has none.  `license` is the text
+  -- as written (an SPDX id such as "MIT"), not trimmed.
+  type FpProject = { name : String, version : String, license : Option(String), root : String,
+                     deps : List((String, FpDep)) }
 
   -- What the outside world says: $HOME, whether forge is offline, and the
   -- manifests whose warnings the caller has already printed.
@@ -397,7 +401,12 @@ mod ForgeProject do
           Some(n) -> n
           None -> "unknown"
         end
-        Ok({ name: name, root: root, deps: deps_in("deps", toml) })
+        let version = match ForgeToml.get_string(pkg, "version") do
+          Some(v) -> v
+          None -> "0.1.0"
+        end
+        Ok({ name: name, version: version, license: ForgeToml.get_string(pkg, "license"), root: root,
+             deps: deps_in("deps", toml) })
     end
   end
 

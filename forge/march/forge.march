@@ -1,4 +1,5 @@
--- forge, in March.  The commands that have moved: `tree` and `why`.
+-- forge, in March.  The commands that have moved: `tree`, `why` and
+-- `licenses`.
 --
 -- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
 --
@@ -7,6 +8,7 @@
 --
 --   forge-march tree [--cycles]
 --   forge-march why [--explain] [--] PACKAGE
+--   forge-march licenses [--json] [--strict]
 --
 -- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
@@ -18,12 +20,21 @@ mod ForgeMain do
   needs IO.FileRead
   needs IO.Process
 
-  type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmUsage
+  type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmUsage
 
   pfn tree_args(args : List(String), cycles : Bool) : FmCommand do
     match args do
       Nil -> FmTree(cycles)
       Cons("--cycles", rest) -> tree_args(rest, true)
+      Cons(_, _) -> FmUsage
+    end
+  end
+
+  pfn licenses_args(args : List(String), json : Bool, strict : Bool) : FmCommand do
+    match args do
+      Nil -> FmLicenses(json, strict)
+      Cons("--json", rest) -> licenses_args(rest, true, strict)
+      Cons("--strict", rest) -> licenses_args(rest, json, true)
       Cons(_, _) -> FmUsage
     end
   end
@@ -56,6 +67,7 @@ mod ForgeMain do
     match args do
       Cons("tree", rest) -> tree_args(rest, false)
       Cons("why", rest) -> why_args(rest, false, None)
+      Cons("licenses", rest) -> licenses_args(rest, false, false)
       _ -> FmUsage
     end
   end
@@ -87,9 +99,11 @@ mod ForgeMain do
     match command(args) do
       FmTree(cycles) -> finish(ForgeCmdTree.run_tree(world, cwd, cycles))
       FmWhy(explain, name) -> finish(ForgeCmdTree.run_why(world, cwd, explain, name))
+      FmLicenses(json, strict) -> finish(ForgeCmdLicenses.run(world, cwd, json, strict))
       FmUsage ->
         IO.warn("usage: forge-march tree [--cycles]")
         IO.warn("       forge-march why [--explain] PACKAGE")
+        IO.warn("       forge-march licenses [--json] [--strict]")
         Authority.ignore(Process.exit(2))
     end
   end
