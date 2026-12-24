@@ -144,8 +144,11 @@ let suites = [
 
 module A = March_ast.Ast
 
-let find_source_dir name =
-  match List.find_opt Sys.file_exists
+(** The repo's [name]/ directory, recognised by [marker], a file it holds.
+    The name alone is not enough: dune runs this from _build/default/test,
+    where "stdlib" can be the staged test/stdlib. *)
+let find_source_dir name ~marker =
+  match List.find_opt (fun d -> Sys.file_exists (Filename.concat d marker))
           [ name; Filename.concat "../../.." name; Filename.concat "../.." name ] with
   | Some d -> d
   | None -> Alcotest.failf "cannot find %s/ from %s" name (Sys.getcwd ())
@@ -181,7 +184,7 @@ let stdlib_type_decls () : (string * (string * A.ty list) list option) list =
       let src = In_channel.with_open_bin file In_channel.input_all in
       let m = Test_helpers.parse_module src in
       walk [ m.A.mod_name.A.txt ] m.A.mod_decls)
-    (files_with_suffix ".march" (find_source_dir "stdlib"));
+    (files_with_suffix ".march" (find_source_dir "stdlib" ~marker:"list.march"));
   List.rev !out
 
 (** The type names runtime/*.c registers a type id for
@@ -195,7 +198,7 @@ let runtime_type_id_names () : string list =
         | i -> go (i + 1) (Str.matched_group 1 src :: acc)
         | exception Not_found -> acc in
       go 0 [])
-    (files_with_suffix ".c" (find_source_dir "runtime"))
+    (files_with_suffix ".c" (find_source_dir "runtime" ~marker:"march_runtime.c"))
   |> List.sort_uniq compare
 
 (** The stdlib variant types the runtime can build or read: every stdlib type
