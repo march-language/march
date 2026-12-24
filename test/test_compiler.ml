@@ -21306,6 +21306,7 @@ let compiler_suites =
       ("compile_ll_race", Test_compile_ll_race.tests);
       ("post_tir_cache", Test_post_tir_cache.tests);
       ("units", Test_units.tests);
+      ("unit-stability", Test_unit_stability.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);

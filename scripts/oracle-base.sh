@@ -78,7 +78,14 @@ manifest_files() {
 }
 
 script_hash() { shasum -a 256 < "$ROOT/scripts/$1-oracle.sh" | cut -c1-12; }
-entry_dir() { echo "$CACHE/$BASE_SHA-$(script_hash "$1")/$1"; }
+# MARCH_ORACLE_FLAGS (ir-oracle.sh: `--opt 2` is the release gate) is part of
+# what a baseline recorded, so it is part of the entry's name.
+flags_tag() {
+  if [ "$1" = ir ] && [ -n "${MARCH_ORACLE_FLAGS:-}" ]; then
+    echo "-$(printf '%s' "$MARCH_ORACLE_FLAGS" | shasum -a 256 | cut -c1-8)"
+  fi
+}
+entry_dir() { echo "$CACHE/$BASE_SHA-$(script_hash "$1")$(flags_tag "$1")/$1"; }
 
 need_record=()
 for o in "${ORACLES[@]}"; do

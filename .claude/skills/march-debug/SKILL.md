@@ -318,7 +318,7 @@ shipped broken and were certified "verified"). Run under a **private `HOME`**.
 
 | Oracle | What it compares | Blind to |
 |---|---|---|
-| `scripts/ir-oracle.sh baseline\|check DIR` | `--emit-llvm` hashes over ~240 programs | the interpreter (`lib/eval/`), `lsp/` |
+| `scripts/ir-oracle.sh baseline\|check DIR` | `--emit-llvm` hashes over ~240 programs, as a dev build (`-O0`); `MARCH_ORACLE_FLAGS="--opt 2"` compares release IR instead | the interpreter (`lib/eval/`), `lsp/` |
 | `scripts/refine-oracle.sh baseline\|check DIR` | refinement diagnostics over ~297 fixtures | its corpus has no violation programs: perturb a verdict, not a message |
 | `scripts/types-oracle.sh baseline\|check DIR` | core-AST inference results + diagnostic text (two tiers) | programs it doesn't contain |
 | `scripts/determinism-oracle.sh [--corpus small\|all] [--self-test]` | same source under cold/warm `HOME` × two cwds: `.ll` and `--dump-impl-hashes` identical | needs no baseline; proves environment-independence, not correctness |

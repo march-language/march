@@ -574,6 +574,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A dev build's LLVM IR names are numbered per function.** Below `-O2`, registers and labels
+  restart in every function, and a `--hot-reload` server build numbers the compiler's own
+  temporaries per function too, as other dev builds already did. Under the experimental
+  `MARCH_UNITS` split, a hot-reload call site reads its slot id from a constant in the shared
+  unit. Together: an edit to one function no longer changes the IR text of units it is not in
+  (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
+  builds emit the same IR as before.
+
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now

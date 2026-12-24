@@ -506,7 +506,12 @@ let rec has_self_tail_call (fn_name : string) (expr : Tir.expr) : bool =
     pattern as [Llvm_case.emit_case] in Task 5): case bodies are [Tir.expr]
     and recurse into the top-level expression emitter, which stays in
     [llvm_emit.ml]. *)
-let emit_mutual_tco_group ~emit_expr ctx (group : Tir.fn_def list) =
+let rec emit_mutual_tco_group ~emit_expr ctx (group : Tir.fn_def list) =
+  (* One counter scope for the combined function and its wrappers: the text
+     of the group depends on the group alone ([Llvm_ctx.fn_scope]). *)
+  Llvm_ctx.fn_scope ctx (fun () -> emit_mutual_tco_group_body ~emit_expr ctx group)
+
+and emit_mutual_tco_group_body ~emit_expr ctx (group : Tir.fn_def list) =
   (* Reset naming state for this combined function — same as emit_fn does at
      the top of each function, but here we do it once for the whole group so
      that local_names accumulates across all case bodies and never resets mid-
