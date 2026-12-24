@@ -54,9 +54,15 @@ val emit_module :
 (** [emit_module] for a program split into LLVM units (MARCH_UNITS,
     [Llvm_units]): one IR text per unit, to be compiled separately and linked.
     The first is the shared unit (entry point and program-wide tables).  A
-    partition with a single part gives [emit_module]'s text, alone. *)
+    partition with a single part gives [emit_module]'s text, alone.
+    [fork_map] and [jobs] emit the units after the first in forked children,
+    and [finish] is applied to every text but the first: see
+    [Llvm_units.emit].  The texts are the same with or without them. *)
 val emit_module_units :
   units:Llvm_units.spec ->
+  ?fork_map:Llvm_units.fork_map ->
+  ?jobs:int ->
+  ?finish:(string -> string) ->
   ?fast_math:bool ->
   ?pmap_threshold:int ->
   ?target:target_config ->

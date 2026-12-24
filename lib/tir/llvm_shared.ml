@@ -1,3 +1,16 @@
+(** Will {!emit_shared} give this program a function table?  The same
+    conditions as the branch of [emit_shared] that asks for one: a native
+    target, not a hot patch, not a test runner, and an entry `main`.
+    [Llvm_units.emit] uses it to finish the other units before the shared
+    unit exists, and compares it with what [emit_shared] then did. *)
+let fn_table_predicted (p : Llvm_prepass.t) : bool =
+  let m = p.Llvm_prepass.p_module in
+  not (Llvm_toplevel.is_wasm_target p.Llvm_prepass.p_target)
+  && not (not p.Llvm_prepass.p_emit_main && p.Llvm_prepass.p_hot_reload <> None)
+  && m.Tir.tm_tests = []
+  && Tir_names.entry_main_of_names
+       (List.map (fun (fn : Tir.fn_def) -> fn.Tir.fn_name) m.Tir.tm_fns) <> None
+
 (** Emit what exists once per program around [units]' text: the target
     preamble and extern declares, the entry point and its registrations, the
     atom table, capability markers and the function table.

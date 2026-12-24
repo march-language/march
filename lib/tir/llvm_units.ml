@@ -23,6 +23,9 @@
       drops (they point at globals private to the unit).  The shared unit's
       [main] calls them right after its own registrations.
     - Closure and actor drop pairs stay one table in the shared unit.
+    - A hot-reload slot id is a hidden constant [@<fn>$hr_slot] in the shared
+      unit; call sites in every unit load it ([Llvm_ctx.hr_slot_id]), so a
+      slot added elsewhere does not change this unit's text.
 
     A program with one part goes through {!Llvm_emit.emit_module} instead;
     nothing here runs for it. *)
@@ -269,14 +272,65 @@ let foreign_text (p : Llvm_prepass.t) ~(want_fn_table : bool)
   Buffer.add_string out u.Llvm_unit.u_ctor_desc;
   Buffer.contents out
 
+(** How {!emit} runs work in other processes.  [fork_map ~meanwhile thunks]
+    runs each thunk in its own forked child and returns what each returned, in
+    order; [meanwhile] runs in the calling process while they work.  [None]
+    when a child could not be started, raised, or died: {!emit} then does all
+    of the work itself.  The driver supplies it ([bin/main.ml]): this library
+    is also linked into the browser build and does not use [Unix]. *)
+type fork_map = meanwhile:(unit -> unit) -> (unit -> string) list -> string list option
+
+(* What a child sends back for one unit: the unit without its text, and the
+   unit's finished text. *)
+type child_unit = Llvm_unit.unit_ir * string
+
+(* [items] cut into at most [n] runs of consecutive items, balanced by
+   [weight], none empty: one item per run when there are no more than [n],
+   otherwise an item goes to the run its midpoint falls in. *)
+let balanced_runs (n : int) (weight : 'a -> int) (items : 'a list) : 'a list list =
+  if List.length items <= n then List.map (fun x -> [ x ]) items
+  else begin
+    let total = List.fold_left (fun acc x -> acc + weight x) 0 items in
+    let runs = Array.make (max 1 n) [] in
+    let cum = ref 0 in
+    List.iter (fun x ->
+        let w = weight x in
+        let k = if total = 0 then 0 else min (n - 1) ((2 * !cum + w) * n / (2 * total)) in
+        runs.(k) <- x :: runs.(k);
+        cum := !cum + w)
+      items;
+    Array.to_list runs |> List.filter (fun l -> l <> []) |> List.map List.rev
+  end
+
 (** Emit [p]'s program as the units [parts] (two or more).  The first text
-    is the shared unit. *)
-let emit ~emit_expr (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string list =
+    is the shared unit.
+
+    [finish], when given, is applied to the text of every unit but the shared
+    one (the driver's post-emission rewrites; it applies them to the shared
+    text itself, after appending to it).
+
+    With [fork_map] and [jobs] > 1 the units after the first are emitted in up
+    to [jobs] forked children, each taking a run of consecutive units, while
+    this process emits the first.  The result is the text serial emission
+    gives, byte for byte:
+    - a child is a copy of this process as the prepass left it, and a unit's
+      text is a function of the prepass facts and its own functions (each
+      unit has its own emitter context, {!Llvm_ctx.unit_ctx});
+    - the one piece of process-wide state emission adds to and later code
+      reads, the set of C symbols resolved ({!Llvm_builtins.called_c_symbols}:
+      capability markers, the driver's link set), comes back with each unit
+      and is merged before the shared unit is built;
+    - a unit needs one fact about the shared unit, whether the program has
+      function tables.  The children use {!Llvm_shared.fn_table_predicted};
+      if the shared unit then says otherwise, everything is emitted again,
+      serially.
+    Emission is serial, as if [jobs] were 1, under [--verify-tir] and
+    [MARCH_REPR_AUDIT]: their findings accumulate in this process as units
+    are emitted.  An exception in a child (a compiler error raised during
+    emission) also ends in serial emission, which raises it here. *)
+let emit ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string -> string) option)
+    (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string list =
   let m = p.Llvm_prepass.p_module in
-  let units = List.map (Llvm_unit.emit_unit ~multi:true ~emit_expr p) parts in
-  let first, foreign = match units with
-    | u :: rest -> u, rest
-    | [] -> invalid_arg "Llvm_units.emit: no units" in
   let by_llvm_name : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 4096 in
   let tir_names : (string, string) Hashtbl.t = Hashtbl.create 4096 in
   let defined : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
@@ -286,36 +340,104 @@ let emit ~emit_expr (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string
       Hashtbl.replace tir_names n fn.Tir.fn_name;
       Hashtbl.replace defined fn.Tir.fn_name ())
     m.Tir.tm_fns;
-  let shared = Llvm_shared.emit_shared ~foreign p [ first ] in
-  (* The function table: where [emit_shared] builds one (a native program
-     with a `main`, not a test runner), every unit has its own. *)
-  let want_fn_table =
-    let needle = "call void @march_fn_table_register(ptr @march_fn_table," in
-    replace_first shared ~needle ~by:"" != shared in
-  (* The shared unit: call the other units' init functions from [main], and
-     give the atom table a linkage they can reach. *)
-  let shared =
-    (* [main]'s prologue, in either entry point (the program's or the test
-       runner's); a library with no `main` has a stub that runs nothing. *)
-    let reg = "call void @march_clo_drops_register()\n" in
-    let calls = String.concat "" (List.mapi (fun i _ ->
-        Printf.sprintf "  call void @%s()\n" (init_name (i + 1))) foreign) in
-    let s = replace_first shared ~needle:reg ~by:(reg ^ calls) in
-    if s == shared
-       && replace_first shared ~needle:"define i32 @main(i32 %argc, ptr %argv_ptr) {\nentry:\n  ret i32 0\n}" ~by:"" == shared
-    then failwith "Llvm_units.emit: no registration call in main to attach the units' init calls to";
-    let s =
-      replace_first s ~needle:"define internal ptr @march_atom_to_string("
-        ~by:"define hidden ptr @march_atom_to_string(" in
-    s ^ String.concat "" (List.mapi (fun i _ ->
-        Printf.sprintf "declare void @%s()\n" (init_name (i + 1))) foreign) in
-  let texts =
-    shared
-    :: List.mapi (fun i u ->
-        foreign_text p ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined
-          (i + 1) u)
-      foreign in
-  List.map (fun t ->
-      let t = t ^ cross_declares p by_llvm_name t in
-      if !Unwind.active then t ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else t)
-    texts
+  (* What every unit's text ends with: the declares for what other units
+     define, and the personality routine. *)
+  let with_declares (t : string) : string =
+    let t = t ^ cross_declares p by_llvm_name t in
+    if !Unwind.active then t ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else t in
+  (* Hot-reload slot ids ([Llvm_ctx.hr_slot_id]): one hidden constant per
+     slot some unit calls through, defined in the shared unit and declared by
+     each other unit that reads it. *)
+  let slot_cells (u : Llvm_unit.unit_ir) = List.sort compare u.Llvm_unit.u_hr_so_slots in
+  let slot_declares (u : Llvm_unit.unit_ir) =
+    String.concat "" (List.map (fun (_, g) ->
+        Printf.sprintf "%s = external hidden constant i32\n" g) (slot_cells u)) in
+  (* Unit [k]'s finished text, [k] >= 1. *)
+  let foreign_final ~(want_fn_table : bool) (k : int) (u : Llvm_unit.unit_ir) : string =
+    let t =
+      foreign_text p ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined k u
+      ^ slot_declares u in
+    let t = with_declares t in
+    match finish with Some f -> f t | None -> t in
+  (* The shared unit's text around [first], and whether the program has
+     function tables.  [foreign] are the other units; only what the
+     program-wide tables are built from is read from them, never their
+     text. *)
+  let shared_of (first : Llvm_unit.unit_ir) (foreign : Llvm_unit.unit_ir list) : string * bool =
+    let shared = Llvm_shared.emit_shared ~foreign p [ first ] in
+    (* The function table: where [emit_shared] builds one (a native program
+       with a `main`, not a test runner), every unit has its own. *)
+    let want_fn_table =
+      let needle = "call void @march_fn_table_register(ptr @march_fn_table," in
+      replace_first shared ~needle ~by:"" != shared in
+    (* Call the other units' init functions from [main], and give the atom
+       table a linkage they can reach. *)
+    let shared =
+      (* [main]'s prologue, in either entry point (the program's or the test
+         runner's); a library with no `main` has a stub that runs nothing. *)
+      let reg = "call void @march_clo_drops_register()\n" in
+      let calls = String.concat "" (List.mapi (fun i _ ->
+          Printf.sprintf "  call void @%s()\n" (init_name (i + 1))) foreign) in
+      let s = replace_first shared ~needle:reg ~by:(reg ^ calls) in
+      if s == shared
+         && replace_first shared ~needle:"define i32 @main(i32 %argc, ptr %argv_ptr) {\nentry:\n  ret i32 0\n}" ~by:"" == shared
+      then failwith "Llvm_units.emit: no registration call in main to attach the units' init calls to";
+      let s =
+        replace_first s ~needle:"define internal ptr @march_atom_to_string("
+          ~by:"define hidden ptr @march_atom_to_string(" in
+      s ^ String.concat "" (List.mapi (fun i _ ->
+          Printf.sprintf "declare void @%s()\n" (init_name (i + 1))) foreign) in
+    let shared =
+      let all = List.sort_uniq compare (List.concat_map slot_cells (first :: foreign)) in
+      let names = p.Llvm_prepass.p_facts.Llvm_ctx.hr_names in
+      shared ^ String.concat "" (List.map (fun (n, g) ->
+          match Hot_reload.Name_table.id_of names n with
+          | Some id0 -> Printf.sprintf "%s = hidden constant i32 %d\n" g (id0 + 1)
+          | None -> failwith ("Llvm_units.emit: no hot-reload slot for " ^ n))
+          all) in
+    (with_declares shared, want_fn_table) in
+  let serial () : string list =
+    let units = List.map (Llvm_unit.emit_unit ~multi:true ~emit_expr p) parts in
+    let first, foreign = match units with
+      | u :: rest -> u, rest
+      | [] -> invalid_arg "Llvm_units.emit: no units" in
+    let shared, want_fn_table = shared_of first foreign in
+    shared :: List.mapi (fun i u -> foreign_final ~want_fn_table (i + 1) u) foreign in
+  let parallel (fork_map : fork_map) : string list =
+    let part0, rest = match parts with
+      | x :: rest -> x, rest
+      | [] -> invalid_arg "Llvm_units.emit: no units" in
+    let predicted = Llvm_shared.fn_table_predicted p in
+    let weight (_, part) =
+      List.fold_left (fun acc (f : Tir.fn_def) -> acc + 8 + expr_weight f.Tir.fn_body) 0 part in
+    let runs = balanced_runs (min jobs (List.length rest)) weight
+        (List.mapi (fun i part -> (i + 1, part)) rest) in
+    let child run () : string =
+      let out : child_unit list =
+        List.map (fun (k, part) ->
+            let u = Llvm_unit.emit_unit ~multi:true ~emit_expr p part in
+            let text = foreign_final ~want_fn_table:predicted k u in
+            ({ u with Llvm_unit.u_preamble = ""; u_body = ""; u_extra_fns = ""; u_ctor_desc = "" },
+             text))
+          run in
+      Marshal.to_string out [] in
+    let first = ref None in
+    let meanwhile () = first := Some (Llvm_unit.emit_unit ~multi:true ~emit_expr p part0) in
+    match fork_map ~meanwhile (List.map child runs), !first with
+    | None, _ | _, None -> serial ()
+    | Some blobs, Some first ->
+      let results : child_unit list =
+        List.concat_map (fun b -> (Marshal.from_string b 0 : child_unit list)) blobs in
+      let foreign = List.map fst results in
+      (* As serial emission leaves it: every unit's symbols resolved before
+         the shared unit is built, and for the driver afterwards. *)
+      List.iter (fun (u : Llvm_unit.unit_ir) ->
+          Llvm_builtins.note_called_c_symbols u.Llvm_unit.u_called_c_symbols) foreign;
+      let shared, want_fn_table = shared_of first foreign in
+      if want_fn_table <> predicted || List.length results <> List.length rest then serial ()
+      else shared :: List.map snd results in
+  match fork_map with
+  | Some fm when jobs > 1 && List.length parts > 1
+                 && not (Tir_verify.enabled ()) && not (Llvm_ctx.repr_audit_on_now ()) ->
+    parallel fm
+  | _ -> serial ()

@@ -19,3 +19,8 @@ val emit_shared :
     tables (capability markers, the atom table) still cover them, and the
     given units' on-demand helpers move after the function table's end
     marker.  Empty by default, and then the text is unchanged. *)
+
+val fn_table_predicted : Llvm_prepass.t -> bool
+(** Whether [emit_shared] will give this program a function table, known
+    before any unit is emitted.  [Llvm_units.emit] checks it against what
+    [emit_shared] did. *)
