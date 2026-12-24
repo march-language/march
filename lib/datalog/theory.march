@@ -1,0 +1,276 @@
+-- DatalogTheory: a model of the Datalog engine's stores, and laws about it.
+--
+-- The engine is OCaml (lib/datalog/datalog.ml); no March function implements
+-- it, so these laws are about this MODEL.  They are the reasons the engine
+-- may do what it does:
+--
+--   L1  a lattice column's merge is a join: the order and the grouping of
+--       the values offered for a key do not matter, and offering a value
+--       again changes nothing (`Datalog.join`, `rel_add`);
+--   L2  a lattice value only moves one way, so a rule that only adds to it,
+--       subtracts a fixed amount, or scales it by a non-negative literal may
+--       read it while it is still changing (`monotone_use`), and one that
+--       negates it may not;
+--   L3  a relation that is "old rows, then new rows" has exactly the rows of
+--       both, so a join over grown relations is the old join plus the matches
+--       that use a new row on at least one side.  That is semi-naive
+--       evaluation, and it is also why `add` may continue a fixpoint;
+--   L4  the result of merging a stream of offers does not depend on where
+--       the stream is cut into rounds.
+--
+-- Keys and values are `Int`s.  The engine is tied to the model by the
+-- property tests in forge/test/test_datalog.ml, which is what makes a
+-- guarantee `proved (model) · tested (engine)` and never more.
+--
+-- Checked by the "theory" test in that file: `march --check` on this file
+-- must prove every lemma.
+mod DatalogTheory do
+
+  -- Offers to a lattice relation, newest first: (key, value).
+  type DlOffers = DlEnd | DlPut(Int, Int, DlOffers)
+
+  -- A plain relation of one column, as the rows in insertion order.
+  type DlRows = DlNone | DlRow(Int, DlRows)
+
+  -- ── L1: joins ────────────────────────────────────────────────────────
+
+  doc "The `min` join."
+  fn jmin(a : Int, b : Int) : Int do
+    if a <= b do a else b end
+  end
+
+  doc "The `max` join."
+  fn jmax(a : Int, b : Int) : Int do
+    if a <= b do b else a end
+  end
+
+  doc "L1. `min` does not care about the order of two offers."
+  @[lemma]
+  fn jmin_comm(a : Int, b : Int) : {Unit | jmin(a, b) == jmin(b, a)} do
+    ()
+  end
+
+  doc "L1. `min` does not care how three offers are grouped."
+  @[lemma]
+  fn jmin_assoc(a : Int, b : Int, c : Int) : {Unit | jmin(jmin(a, b), c) == jmin(a, jmin(b, c))} do
+    ()
+  end
+
+  doc "L1. Offering the same value again changes nothing."
+  @[lemma]
+  fn jmin_idem(a : Int) : {Unit | jmin(a, a) == a} do
+    ()
+  end
+
+  doc "L1. `max` does not care about the order of two offers."
+  @[lemma]
+  fn jmax_comm(a : Int, b : Int) : {Unit | jmax(a, b) == jmax(b, a)} do
+    ()
+  end
+
+  doc "L1. `max` does not care how three offers are grouped."
+  @[lemma]
+  fn jmax_assoc(a : Int, b : Int, c : Int) : {Unit | jmax(jmax(a, b), c) == jmax(a, jmax(b, c))} do
+    ()
+  end
+
+  doc "L1. Offering the same value again changes nothing."
+  @[lemma]
+  fn jmax_idem(a : Int) : {Unit | jmax(a, a) == a} do
+    ()
+  end
+
+  -- ── L2: a value only moves one way, and what keeps that order ────────
+
+  doc "L2. A `min` value never goes up when another value is offered."
+  @[lemma]
+  fn jmin_lower(a : Int, b : Int) : {Unit | jmin(a, b) <= a && jmin(a, b) <= b} do
+    ()
+  end
+
+  doc "L2. A `max` value never goes down when another value is offered."
+  @[lemma]
+  fn jmax_upper(a : Int, b : Int) : {Unit | jmax(a, b) >= a && jmax(a, b) >= b} do
+    ()
+  end
+
+  doc "L2. Adding a fixed amount commutes with `min`: `D := C + W` is safe on a value that is still improving."
+  @[lemma]
+  fn jmin_shift(a : Int, b : Int, c : Int) : {Unit | jmin(a + c, b + c) == jmin(a, b) + c} do
+    ()
+  end
+
+  doc "L2. The same for `max`."
+  @[lemma]
+  fn jmax_shift(a : Int, b : Int, c : Int) : {Unit | jmax(a + c, b + c) == jmax(a, b) + c} do
+    ()
+  end
+
+  doc "L2. Subtracting a fixed amount commutes with `min`."
+  @[lemma]
+  fn jmin_minus(a : Int, b : Int, c : Int) : {Unit | jmin(a - c, b - c) == jmin(a, b) - c} do
+    ()
+  end
+
+  doc "L2. Doubling commutes with `min`: scaling by a non-negative literal keeps the order."
+  @[lemma]
+  fn jmin_double(a : Int, b : Int) : {Unit | jmin(2 * a, 2 * b) == 2 * jmin(a, b)} do
+    ()
+  end
+
+  doc "L2. Negating does NOT commute: it turns `min` into `max`. This is why `D := 0 - C` on a changing value is rejected."
+  @[lemma]
+  fn jmin_negate(a : Int, b : Int) : {Unit | jmin(0 - a, 0 - b) == 0 - jmax(a, b)} do
+    ()
+  end
+
+  -- ── L1, L4: a lattice relation is the join of its offers ─────────────
+
+  doc "The value a `min` relation holds for `k` after these offers, starting from `d`."
+  fn best(s : DlOffers, k : Int, d : Int) : Int do
+    match s do
+      DlEnd -> d
+      DlPut(k2, v, rest) -> if k2 == k do jmin(v, best(rest, k, d)) else best(rest, k, d) end
+    end
+  end
+
+  doc "`xs` offered after `ys`."
+  fn ocat(xs : DlOffers, ys : DlOffers) : DlOffers do
+    match xs do
+      DlEnd -> ys
+      DlPut(k, v, rest) -> DlPut(k, v, ocat(rest, ys))
+    end
+  end
+
+  doc "An offer for `k` joins its value into what `k` holds."
+  @[lemma]
+  fn best_hit(k : Int, v : Int, s : DlOffers, d : Int)
+    : {Unit | best(DlPut(k, v, s), k, d) == jmin(v, best(s, k, d))} do
+    ()
+  end
+
+  doc "An offer for one key leaves every other key alone."
+  @[lemma]
+  fn best_other(k1 : Int, v : Int, s : DlOffers, k : {Int | _ != k1}, d : Int)
+    : {Unit | best(DlPut(k1, v, s), k, d) == best(s, k, d)} do
+    ()
+  end
+
+  doc "L1. Two offers in either order leave every key with the same value."
+  @[lemma]
+  fn best_swap(k1 : Int, v1 : Int, k2 : Int, v2 : Int, s : DlOffers, k : Int, d : Int)
+    : {Unit | best(DlPut(k1, v1, DlPut(k2, v2, s)), k, d) == best(DlPut(k2, v2, DlPut(k1, v1, s)), k, d)} do
+    if k1 == k do
+      best_hit(k, v1, DlPut(k2, v2, s), d)
+      best_hit(k, v1, s, d)
+      if k2 == k do
+        best_hit(k, v2, s, d)
+        best_hit(k, v2, DlPut(k1, v1, s), d)
+      else
+        best_other(k2, v2, s, k, d)
+        best_other(k2, v2, DlPut(k1, v1, s), k, d)
+      end
+    else
+      best_other(k1, v1, DlPut(k2, v2, s), k, d)
+      best_other(k1, v1, s, k, d)
+      if k2 == k do
+        best_hit(k, v2, s, d)
+        best_hit(k, v2, DlPut(k1, v1, s), d)
+      else
+        best_other(k2, v2, s, k, d)
+        best_other(k2, v2, DlPut(k1, v1, s), k, d)
+      end
+    end
+  end
+
+  doc "L1. The same offer twice is the same as once."
+  @[lemma]
+  fn best_twice(k1 : Int, v : Int, s : DlOffers, k : Int, d : Int)
+    : {Unit | best(DlPut(k1, v, DlPut(k1, v, s)), k, d) == best(DlPut(k1, v, s), k, d)} do
+    if k1 == k do
+      best_hit(k, v, DlPut(k1, v, s), d)
+      best_hit(k, v, s, d)
+    else
+      best_other(k1, v, DlPut(k1, v, s), k, d)
+      best_other(k1, v, s, k, d)
+    end
+  end
+
+  doc "L2. An offer never raises the value held for any key."
+  @[lemma]
+  fn best_lower(k1 : Int, v : Int, s : DlOffers, k : Int, d : Int)
+    : {Unit | best(DlPut(k1, v, s), k, d) <= best(s, k, d)} do
+    if k1 == k do
+      best_hit(k, v, s, d)
+    else
+      best_other(k1, v, s, k, d)
+    end
+  end
+
+  doc "L4. Merging later offers on top of earlier ones is merging the whole stream: where a round ends does not matter."
+  @[lemma]
+  fn best_rounds(xs : DlOffers, ys : DlOffers, k : Int, d : Int)
+    : {Unit | best(ocat(xs, ys), k, d) == best(xs, k, best(ys, k, d))} do
+    match xs do
+      DlEnd -> ()
+      DlPut(_, _, rest) -> best_rounds(rest, ys, k, d)
+    end
+  end
+
+  -- ── L3: old rows, then new rows ──────────────────────────────────────
+
+  doc "Is `x` a row?"
+  fn has_row(x : Int, r : DlRows) : Bool do
+    match r do
+      DlNone -> false
+      DlRow(y, rest) -> if y == x do true else has_row(x, rest) end
+    end
+  end
+
+  doc "The rows of `old`, then the rows of `new`."
+  fn grown(old : DlRows, new : DlRows) : DlRows do
+    match old do
+      DlNone -> new
+      DlRow(y, rest) -> DlRow(y, grown(rest, new))
+    end
+  end
+
+  doc "Do two relations both hold `x`? (A join on one column.)"
+  fn both(x : Int, p : DlRows, q : DlRows) : Bool do
+    has_row(x, p) && has_row(x, q)
+  end
+
+  doc "L3. A grown relation holds exactly the old rows and the new rows."
+  @[lemma]
+  fn grown_rows(x : Int, old : DlRows, new : DlRows)
+    : {Unit | has_row(x, grown(old, new)) == (has_row(x, old) || has_row(x, new))} do
+    match old do
+      DlNone -> ()
+      DlRow(_, rest) -> grown_rows(x, rest, new)
+    end
+  end
+
+  doc "L3. Adding rows never removes a row: a program without negation never takes a conclusion back."
+  @[lemma]
+  fn grown_keeps(x : Int, old : {DlRows | has_row(x, _)}, new : DlRows)
+    : {Unit | has_row(x, grown(old, new))} do
+    grown_rows(x, old, new)
+  end
+
+  doc "L3. Semi-naive evaluation: a join over two grown relations is the old join, plus the matches with a new row on the left, plus the matches with a new row on the right."
+  @[lemma]
+  fn semi_naive(x : Int, p : DlRows, dp : DlRows, q : DlRows, dq : DlRows)
+    : {Unit | both(x, grown(p, dp), grown(q, dq))
+              == (both(x, p, q) || both(x, dp, grown(q, dq)) || both(x, grown(p, dp), dq))} do
+    grown_rows(x, p, dp)
+    grown_rows(x, q, dq)
+  end
+
+  doc "L3. When nothing is new, a round derives nothing new: the fixpoint test."
+  @[lemma]
+  fn no_delta(x : Int, p : DlRows, q : DlRows)
+    : {Unit | both(x, grown(p, DlNone), grown(q, DlNone)) == both(x, p, q)} do
+    grown_rows(x, p, DlNone)
+    grown_rows(x, q, DlNone)
+  end
+end

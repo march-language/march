@@ -43,11 +43,19 @@ let solve ?(provenance = D.First) ~root ~deps_of () =
 
 let names rows = List.filter_map (function [ D.Sym s ] -> Some s | _ -> None) rows
 
+(* Evaluate only what the query [goal] needs (see [Datalog.demand]).  Returns
+   the database and the atom that stands for [goal] in it. *)
+let ask ?(provenance = D.Off) ~root ~deps_of goal =
+  let source = match D.parse rules with Ok s -> s | Error e -> failwith (D.string_of_error e) in
+  let source, goal = D.demand source goal in
+  match Result.bind (D.compile source) (fun p -> D.run ~provenance p (facts ~root ~deps_of)) with
+  | Ok db -> (db, goal)
+  | Error e -> failwith ("Depgraph.ask: " ^ D.string_of_error e)
+
 (* Every package [root] depends on, directly or not, sorted. *)
 let reachable ~root ~deps_of =
-  let db = solve ~provenance:D.Off ~root ~deps_of () in
-  D.query db { pred = "reaches"; args = [ Const (Sym root); Var "X" ] }
-  |> List.filter_map (function [ (_, D.Sym s) ] -> Some s | _ -> None)
+  let db, goal = ask ~root ~deps_of { pred = "reaches"; args = [ Const (Sym root); Var "X" ] } in
+  D.query db goal |> List.filter_map (function [ (_, D.Sym s) ] -> Some s | _ -> None)
 
 (* Packages that depend on themselves through some chain, sorted. *)
 let cyclic ~root ~deps_of =
@@ -56,17 +64,26 @@ let cyclic ~root ~deps_of =
 (* All dependency paths from [root] to [target], root first, as a sorted set.
    Same contract as [Deptree.why]: a path does not repeat a package and stops
    the first time it meets [target].  Each path is one way to prove
-   [reaches(root, target)], read off the recorded derivations. *)
+   [reaches(root, target)], read off the recorded derivations.
+
+   The query is demand-driven: only [reaches(x, target)] for packages [x]
+   below [root] is derived, not the closure of the whole graph. *)
 let why ~root ~deps_of ~target =
   if root = target then [ [ root ] ]
   else begin
-    let db = solve ~provenance:D.All ~root ~deps_of () in
+    let db, goal =
+      ask ~provenance:D.All ~root ~deps_of
+        { pred = "reaches"; args = [ Const (Sym root); Const (Sym target) ] }
+    in
     let rec paths visited x =
-      D.derivations db ("reaches", [ D.Sym x; D.Sym target ])
+      D.derivations db (goal.pred, [ D.Sym x; D.Sym target ])
       |> List.concat_map (fun (d : D.derivation) ->
-             match d.premises with
-             | [ _ ] -> [ [ x; target ] ]
-             | [ (_, [ _; D.Sym y ]); _ ] when y <> target && not (List.mem y visited) ->
+             let next =
+               List.find_map (function "depends", [ _; D.Sym y ] -> Some y | _ -> None) d.premises
+             in
+             match (d.rule, next) with
+             | "direct", _ -> [ [ x; target ] ]
+             | "transitive", Some y when y <> target && not (List.mem y visited) ->
                List.map (fun p -> x :: p) (paths (y :: visited) y)
              | _ -> [])
     in

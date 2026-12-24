@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge why --explain` and `forge tree --cycles`.** `forge why --explain <package>` prints one
+  proof that the project depends on the package, step by step: each fact indented under the fact
+  it supports. `forge tree --cycles` lists the packages that depend on themselves through some
+  chain. Both are answered by a small Datalog engine that forge now carries.
 - **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.
