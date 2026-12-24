@@ -96,7 +96,8 @@ mod Swim do
       -- (s with probe {target: "n2", sent_at: 1000}, SendPing("n2"))
   """
   fn begin_period(s : State, now : Int, target : String) : (State, Action) do
-    let out = ({ s with probe: Some(fresh_probe(target, now)) }, SendPing(target))
+    let p = { target: target, sent_at: now, indirect_sent: false, acked: false }
+    let out = ({ s with probe: Some(p) }, SendPing(target))
     out
   end
 
