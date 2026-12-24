@@ -1,7 +1,6 @@
 (* forge is moving from OCaml to March, one module at a time
    (forge/march/README.md).  A module that exists in both languages is held
-   equal here, the way test_datalog_port.ml holds the two Datalog engines
-   equal.
+   equal here.
 
    The test builds dependency graphs from a fixed random seed, asks the OCaml
    modules every question they answer to get a transcript (lines of text),
@@ -10,7 +9,6 @@
 
    Held equal so far:
      forge/lib/deptree.ml   and forge/march/deptree.march   (ForgeDeptree)
-     forge/lib/depgraph.ml  and forge/march/depgraph.march  (ForgeDepgraph)
      forge/lib/toml.ml      and forge/march/toml.march      (ForgeToml)
      forge/lib/project.ml   and forge/march/project.march   (ForgeProject; the
                             part `forge tree` needs: name, [deps], every
@@ -24,10 +22,15 @@
    the reader are reached.  A few hold text outside ASCII, two of them where
    an error message quotes one byte of it.
 
-   Not compared: which proof `explain` prints when there are several.  Each
-   Datalog engine scans rows in its own order.  The transcript says only
-   whether there is a proof, and the March side checks that the proof it got
-   ends in the fact that was asked for. *)
+   forge/march/depgraph.march (ForgeDepgraph) has no OCaml twin: it asks the
+   Datalog engine, which is a March module.  Its answers are checked against
+   a plain closure written here (`Closure`), and `forge tree --cycles` and
+   `forge why --explain` against output recorded while an OCaml version of
+   them still existed (forge_march/datalog_commands.expected).
+
+   Not compared in the transcript: which proof `explain` prints.  It says
+   only whether there is a proof, and the March side checks that the proof it
+   got ends in the fact that was asked for. *)
 
 open March_forge
 
@@ -71,19 +74,39 @@ let graphs = fixed @ List.init 40 (fun _ -> random_graph ())
 let line tag xs = tag ^ ": " ^ String.concat " " xs
 let path p = String.concat "->" p
 
+(* What the Datalog rules of forge/march/depgraph.march mean, computed with
+   no Datalog: `depends` is every edge that can be reached from the root,
+   `reaches` its transitive closure, `cyclic(x)` is `reaches(x, x)`. *)
+module Closure = struct
+  let nodes ~root ~deps_of =
+    let rec visit seen name = if List.mem name seen then seen else List.fold_left visit (name :: seen) (deps_of name) in
+    visit [] root
+
+  (* Every package [from] reaches in one step or more, sorted. *)
+  let reaches ~deps_of from =
+    let rec grow seen = function
+      | [] -> seen
+      | x :: rest -> if List.mem x seen then grow seen rest else grow (x :: seen) (deps_of x @ rest)
+    in
+    List.sort_uniq compare (grow [] (deps_of from))
+
+  let reachable ~root ~deps_of = reaches ~deps_of root
+  let cyclic ~root ~deps_of = List.sort compare (List.filter (fun x -> List.mem x (reaches ~deps_of x)) (nodes ~root ~deps_of))
+end
+
 let expected g =
   let root = fst (List.hd g.adj) in
   let deps_of name = Option.value ~default:[] (List.assoc_opt name g.adj) in
   [ "== graph " ^ root;
     line "tree" (List.map (fun l -> "[" ^ l ^ "]") (Deptree.render_tree ~root ~deps_of));
-    line "reachable" (Depgraph.reachable ~root ~deps_of);
-    line "cyclic" (Depgraph.cyclic ~root ~deps_of) ]
+    line "reachable" (Closure.reachable ~root ~deps_of);
+    line "cyclic" (Closure.cyclic ~root ~deps_of) ]
   @ List.concat_map
       (fun target ->
         [ line ("walk " ^ target) (List.map path (Deptree.why ~root ~deps_of ~target));
-          line ("why " ^ target) (List.map path (Depgraph.why ~root ~deps_of ~target));
-          line ("explain " ^ target)
-            [ (match Depgraph.explain ~root ~deps_of ~from:root ~target with Some _ -> "proved" | None -> "none") ] ])
+          (* The Datalog `why` is the same set of paths as the walk, sorted. *)
+          line ("why " ^ target) (List.map path (List.sort_uniq compare (Deptree.why ~root ~deps_of ~target)));
+          line ("explain " ^ target) [ (if List.mem target (Closure.reachable ~root ~deps_of) then "proved" else "none") ] ])
       g.targets
 
 (* ── Manifests ────────────────────────────────────────────────────────── *)
@@ -573,6 +596,58 @@ let run_in t (dir, env, command) =
   in
   (status, read (Filename.concat t "out.txt"), read (Filename.concat t "err.txt"))
 
+(* ── `tree --cycles` and `why --explain`: recorded output ─────────────── *)
+
+(* These two are Datalog queries, and only the March program answers them.
+   What they must print was recorded while forge still had an OCaml version of
+   both (the two printed the same, byte for byte, on every command below).
+   The temporary directory is written `$T`.  After an intentional change:
+
+     UPDATE_FORGE_MARCH=1 MARCH_TEST_FORGE_MARCH_GOLDEN=$PWD/forge/test/forge_march ... test_forge_march.exe -e
+
+   then review `git diff forge/test/forge_march/`. *)
+let is_datalog_command args =
+  let words = String.split_on_char ' ' args in
+  let before_dashes =
+    let rec take = function [] -> [] | "--" :: _ -> [] | w :: rest -> w :: take rest in
+    take words
+  in
+  List.mem "--cycles" before_dashes || List.mem "--explain" before_dashes
+
+let golden_file () = Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_GOLDEN") "datalog_commands.expected"
+let updating = Sys.getenv_opt "UPDATE_FORGE_MARCH" = Some "1"
+
+let replace_all ~sub ~by text =
+  let n = String.length sub in
+  let b = Buffer.create (String.length text) in
+  let rec go i =
+    if i + n > String.length text then Buffer.add_string b (String.sub text i (String.length text - i))
+    else if String.sub text i n = sub then (Buffer.add_string b by; go (i + n))
+    else (Buffer.add_char b text.[i]; go (i + 1))
+  in
+  go 0;
+  Buffer.contents b
+
+let golden_key t (dir, env, args) = Printf.sprintf "%s | %s | %s" dir (replace_all ~sub:t ~by:"$T" env) args
+
+let golden_entry t inv (status, out, err) =
+  let mask = replace_all ~sub:t ~by:"$T" in
+  Printf.sprintf "== %s\nstatus: %d\n--- stdout\n%s--- stderr\n%s--- end\n" (golden_key t inv) status (mask out) (mask err)
+
+(* The recorded entry for [inv], whole, or a message that it is missing. *)
+let golden_lookup t inv =
+  let text = read (golden_file ()) in
+  let header = "== " ^ golden_key t inv ^ "\n" in
+  let n = String.length header and m = String.length text in
+  let rec find i = if i + n > m then None else if String.sub text i n = header && (i = 0 || text.[i - 1] = '\n') then Some i else find (i + 1) in
+  match find 0 with
+  | None -> Printf.sprintf "(nothing recorded for `%s`)" (golden_key t inv)
+  | Some i ->
+    let stop = "--- end\n" in
+    let k = String.length stop in
+    let rec upto j = if j + k > m then m else if String.sub text j k = stop then j + k else upto (j + 1) in
+    String.sub text i (upto i - i)
+
 let test_programs_agree () =
   let forge = resolve "MARCH_TEST_FORGE_BIN" in
   let march_forge = compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march") in
@@ -583,14 +658,20 @@ let test_programs_agree () =
   let seen_error = ref 0 and seen_lines = ref 0 in
   List.iter
     (fun ((dir, env, args) as inv) ->
-      let want_status, want_out, want_err = run forge inv in
       let got_status, got_out, got_err = run march_forge inv in
       let where = Printf.sprintf "in %s, `%s forge %s`" dir env args in
-      if want_status <> 0 then incr seen_error;
-      seen_lines := !seen_lines + List.length (String.split_on_char '\n' want_out);
-      Alcotest.(check string) (where ^ ": what it prints") want_out got_out;
-      Alcotest.(check int) (where ^ ": exit status") want_status got_status;
-      Alcotest.(check string) (where ^ ": stderr") want_err got_err)
+      if got_status <> 0 then incr seen_error;
+      seen_lines := !seen_lines + List.length (String.split_on_char '\n' got_out);
+      if is_datalog_command args then begin
+        if not updating then
+          Alcotest.(check string) (where ^ ": the recorded output") (golden_lookup t inv) (golden_entry t inv (got_status, got_out, got_err))
+      end
+      else begin
+        let want_status, want_out, want_err = run forge inv in
+        Alcotest.(check string) (where ^ ": what it prints") want_out got_out;
+        Alcotest.(check int) (where ^ ": exit status") want_status got_status;
+        Alcotest.(check string) (where ^ ": stderr") want_err got_err
+      end)
     (invocations t);
   if !seen_error < 5 then Alcotest.failf "only %d failing commands were compared" !seen_error;
   if !seen_lines < 150 then Alcotest.failf "only %d lines of output were compared" !seen_lines;
@@ -613,16 +694,37 @@ let test_handover () =
       ("proj", home, "why alpha --explain"); ("proj", home, "why --explain -- far"); ("proj", home, "why -- -x");
       ("proj", home, "why -- --explain"); ("proj", home, "why"); ("proj", home, "tree extra"); ("proj", home, "tree --cycles --cycles") ]
   in
+  let recorded = Buffer.create 4096 in
   List.iter
-    (fun (dir, env, args) ->
-      let ocaml = run_in t (dir, "FORGE_MARCH_BIN=off " ^ env, forge ^ " " ^ args) in
+    (fun ((dir, env, args) as inv) ->
       let march = run_in t (dir, "FORGE_MARCH_BIN=" ^ Filename.quote march_forge ^ " " ^ env, forge ^ " " ^ args) in
       let where = Printf.sprintf "in %s, `%s forge %s`" dir env args in
-      let status (s, _, _) = s and out (_, o, _) = o and err (_, _, e) = e in
-      Alcotest.(check string) (where ^ ": what it prints") (out ocaml) (out march);
-      Alcotest.(check int) (where ^ ": exit status") (status ocaml) (status march);
-      Alcotest.(check string) (where ^ ": stderr") (err ocaml) (err march))
+      if is_datalog_command args then begin
+        if updating then Buffer.add_string recorded (golden_entry t inv march)
+        else Alcotest.(check string) (where ^ ": the recorded output") (golden_lookup t inv) (golden_entry t inv march)
+      end
+      else begin
+        let ocaml = run_in t (dir, "FORGE_MARCH_BIN=off " ^ env, forge ^ " " ^ args) in
+        let status (s, _, _) = s and out (_, o, _) = o and err (_, _, e) = e in
+        Alcotest.(check string) (where ^ ": what it prints") (out ocaml) (out march);
+        Alcotest.(check int) (where ^ ": exit status") (status ocaml) (status march);
+        Alcotest.(check string) (where ^ ": stderr") (err ocaml) (err march)
+      end)
     (invocations t @ extra);
+  if updating then Out_channel.with_open_bin (golden_file ()) (fun oc -> Buffer.output_buffer oc recorded);
+  (* Without the program, the two Datalog commands say that it is missing. *)
+  List.iter
+    (fun args ->
+      let status, out, err = run_in t ("plain", "FORGE_MARCH_BIN=off " ^ home, forge ^ " " ^ args) in
+      let has needle =
+        let n = String.length needle and m = String.length err in
+        let rec at i = i + n <= m && (String.sub err i n = needle || at (i + 1)) in
+        at 0
+      in
+      Alcotest.(check string) ("forge " ^ args ^ ", no program: prints nothing") "" out;
+      if status = 0 || not (has "forge-march") then
+        Alcotest.failf "forge %s with no program: status %d, stderr `%s`" args status err)
+    [ "tree --cycles"; "why --explain leaf" ];
   (* A stand-in program shows what forge passes on, and that its status comes back. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\necho \"got: $* offline=${FORGE_OFFLINE:-unset}\"\nexit 7\n";

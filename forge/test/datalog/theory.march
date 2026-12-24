@@ -1,8 +1,8 @@
 -- DatalogTheory: a model of the Datalog engine's stores, and laws about it.
 --
--- The engine exists twice: in OCaml (lib/datalog/datalog.ml) and in March
--- (stdlib/datalog.march).  These laws are about this MODEL of their stores,
--- not about either one.  They are the reasons an engine may do what it does:
+-- The engine is stdlib/datalog.march.  These laws are about this MODEL of its
+-- stores, not about the engine.  They are the reasons an engine may do what
+-- it does:
 --
 --   L1  a lattice column's merge is a join: the order and the grouping of
 --       the values offered for a key do not matter, and offering a value
@@ -18,12 +18,12 @@
 --   L4  the result of merging a stream of offers does not depend on where
 --       the stream is cut into rounds.
 --
--- Keys and values are `Int`s.  The OCaml engine is tied to the model by the
--- property tests in forge/test/test_datalog.ml, and the March engine to the
--- OCaml one by forge/test/test_datalog_port.ml, which is what makes a
--- guarantee `proved (model) · tested (engine)` and never more.
+-- Keys and values are `Int`s.  The engine is tied to the model only by its
+-- tests (test/stdlib/test_datalog.march and the recorded transcript in this
+-- directory), which is what makes a guarantee
+-- `proved (model) · tested (engine)` and never more.
 --
--- The March engine also proves the integer half of L1 and L2 about its own
+-- The engine also proves the integer half of L1 and L2 about its own
 -- `int_join`, the function it runs (the lemmas in stdlib/datalog.march).
 -- L3 and L4 are about whole relations, which are maps keyed by strings
 -- there; the checker does not reflect those, so they stay laws of the model.

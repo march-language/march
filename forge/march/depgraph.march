@@ -1,10 +1,11 @@
 -- ForgeDepgraph: the dependency graph as Datalog facts and rules.
 --
--- A port of forge/lib/depgraph.ml on top of the March Datalog engine
--- (stdlib/datalog.march).  It answers the same question as
--- `ForgeDeptree.why`, plus two that a hand-written walk does not: which
--- packages sit on a dependency cycle, and why one package reaches another.
--- forge/test/test_forge_march.ml holds it equal to the OCaml module.
+-- On the Datalog engine (stdlib/datalog.march).  It answers the same
+-- question as `ForgeDeptree.why`, plus two that a hand-written walk does
+-- not: which packages sit on a dependency cycle, and why one package reaches
+-- another.  It has no OCaml twin.  forge/test/test_forge_march.ml checks its
+-- answers against a plain closure, and the two commands built on it against
+-- recorded output.
 --
 -- Pure: the graph comes in as `deps_of`, like `ForgeDeptree`.
 mod ForgeDepgraph do

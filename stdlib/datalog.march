@@ -9,14 +9,14 @@
 -- values it computes stop growing; `run` gives up with `DlDiverged` after
 -- `max_rounds` rounds otherwise.
 --
--- This is a port of the OCaml engine in lib/datalog/datalog.ml, which forge
--- links.  The two are held equal by forge/test/test_datalog_port.ml: same
--- programs, same facts, same answers, same derivations.  A change to one is
--- a change to both.
+-- The engine was first written in OCaml and ported here.  The OCaml one is
+-- gone; what it printed on about 190 generated scenarios is recorded, and
+-- forge/test/test_datalog_golden.ml holds this engine to that transcript:
+-- same programs, same facts, same answers, same derivations.
 --
 -- Laws of `int_join` and `order` are stated as lemmas next to them and
 -- proved by z3 on `march --check`.  Laws about whole relations are proved
--- about a model in lib/datalog/theory.march.
+-- about a model in forge/test/datalog/theory.march.
 --
 -- A database is a value.  `add` and `retract` return a new one.  Inside, the
 -- facts, their indexes and their derivations are flat arrays of integers

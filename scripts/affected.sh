@@ -231,10 +231,6 @@ classify() {
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
     lib/format/*|lib/lint/*|lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
-    lib/datalog/*)
-      # The Datalog engine; its suite (test_datalog) and its one client
-      # (forge/lib/depgraph.ml) both live under forge.
-      add DUNE @forge/test/runtest; reason "$f" "forge tests" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.
       add DUNE @forge/test/runtest; add SUITES compiler dep_grants
@@ -247,11 +243,11 @@ classify() {
 
     # ── stdlib: every program reads it ────────────────────────────────────
     stdlib/datalog.march)
-      # Also the port test: forge/test/test_datalog_port.ml holds this engine
-      # equal to the OCaml one in lib/datalog and checks its lemmas.
+      # Also forge/test/test_datalog_golden.ml: it holds this engine to a
+      # recorded transcript and checks its lemmas.
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
-      reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog port test)" ;;
+      reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog golden test)" ;;
     stdlib/*)
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh

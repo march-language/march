@@ -380,10 +380,10 @@ lib/refinecheck/            refinement/contract checking (SMT): refine_check (or
 lib/jit/                    REPL JIT compiler
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
 lib/search/search.ml        Hoogle-style type/name search engine
-lib/datalog/datalog.ml      Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
-                             provenance); its laws as lemmas about a model: theory.march; client: forge/lib/depgraph.ml.
-                             stdlib/datalog.march is the same engine in March; forge/test/test_datalog_port.ml holds
-                             the two equal, so a change to one is a change to both
+stdlib/datalog.march        Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
+                             provenance), a March module; client: forge/march/depgraph.march. Held to a recorded
+                             transcript by forge/test/test_datalog_golden.ml (forge/test/datalog/, with theory.march:
+                             its laws as lemmas about a model). There is no OCaml Datalog
 lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,util},
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in

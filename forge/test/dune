@@ -8,14 +8,14 @@
  (names test_forge test_resolver test_solver test_cas_package test_patch
         test_api_surface test_properties test_regression test_cap_binary test_cap_inspect
         test_audit test_audit_inferred test_add_cap_gate test_cap_package test_dep_dir test_dep_cache_versions test_cluster
-        test_observe_client test_diagnose test_observe_cli test_observe_tui test_forge_grants test_notebook test_forge_login test_datalog)
+        test_observe_client test_diagnose test_observe_cli test_observe_tui test_forge_grants test_notebook test_forge_login)
  (modules test_forge test_resolver test_solver test_cas_package test_patch
           test_api_surface test_properties test_regression test_cap_binary test_cap_inspect
           test_audit test_audit_inferred test_add_cap_gate test_cap_package test_dep_dir test_dep_cache_versions test_cluster
-          test_observe_client test_diagnose test_observe_cli test_observe_tui test_forge_grants test_notebook test_forge_login test_datalog)
- (deps ../../bin/main.exe ../../lib/datalog/theory.march (source_tree fixtures/diagnose) (source_tree fixtures/observe_tui))
+          test_observe_client test_diagnose test_observe_cli test_observe_tui test_forge_grants test_notebook test_forge_login)
+ (deps ../../bin/main.exe (source_tree fixtures/diagnose) (source_tree fixtures/observe_tui))
  (libraries march_forge march_search march_caps str alcotest unix qcheck-core qcheck-alcotest march_cas
-            march_ed25519 march_datalog))
+            march_ed25519))
 
 ; test_cap_sandbox.ml's test_scaffolded_app_builds_clean and
 ; test_forge_fix_applies_capability_errors cases shell out to real bare
@@ -69,26 +69,28 @@
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (run %{exe:test_entry_rule.exe}))))))
 
-; test_datalog_port.ml: the March Datalog engine (stdlib/datalog.march) against
-; the OCaml one (lib/datalog) on generated scenarios. It compiles and runs a
-; March program, so it takes the hermetic shape above.
+; test_datalog_golden.ml: the Datalog engine (stdlib/datalog.march) against the
+; transcript recorded in datalog/, and the lemmas of the engine and of its
+; model (datalog/theory.march). It compiles and runs a March program, so it
+; takes the hermetic shape above.
 (executable
- (name test_datalog_port)
- (modules test_datalog_port)
- (libraries march_datalog alcotest unix))
+ (name test_datalog_golden)
+ (modules test_datalog_golden)
+ (libraries alcotest unix))
 
 (rule
  (alias runtest)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
- (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib) (source_tree datalog))
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
-     (run %{exe:test_datalog_port.exe}))))))
+     (setenv MARCH_TEST_DATALOG_DIR datalog
+      (run %{exe:test_datalog_golden.exe})))))))
 
 ; test_forge_march.ml: the parts of forge that exist in March (forge/march/)
-; against the OCaml modules they port (forge/lib/deptree.ml, depgraph.ml), on
+; against the OCaml modules that remain (forge/lib/deptree.ml, project.ml), on
 ; generated dependency graphs. It compiles and runs a March program, so it
 ; takes the hermetic shape above.
 (executable
@@ -100,14 +102,15 @@
  (alias runtest)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
-       (source_tree %{workspace_root}/forge/march) ../bin/forge-march)
+       (source_tree %{workspace_root}/forge/march) (source_tree forge_march) ../bin/forge-march)
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
-      (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
-       (run %{exe:test_forge_march.exe}))))))))
+      (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
+       (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+        (run %{exe:test_forge_march.exe})))))))))
 
 ; test_notebook_render.ml: `forge notebook FILE` renders examples/intro_notebook.mnb
 ; with every cell evaluated. It runs the real forge, which runs the real march

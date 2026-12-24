@@ -11,7 +11,14 @@ Done so far (2026-12-24):
   it finds it (`specs/progress/2026-12-24-forge-march-handover.md`).
 
 A forge built with `dune build` in this repository runs the March program. A
-released forge does not, because nothing ships the program yet. What is left:
+released forge does not, because nothing ships the program yet.
+
+The OCaml Datalog engine and `forge/lib/depgraph.ml` are already gone
+(`specs/progress/2026-12-24-datalog-ocaml-engine-removed.md`). So until 1 and
+2 are done, a released forge has no `forge tree --cycles` and no
+`forge why --explain`: it prints that `forge-march` was not found. The plain
+`forge tree` and `forge why PKG` still fall back to OCaml. That makes shipping
+the program the next step, not an optional one. What is left:
 
 1. **Release archives** (`.github/workflows/build.yml`). Build
    `forge/bin/forge-march`, copy it to `_dist/libexec/forge-march` (forge
@@ -25,12 +32,10 @@ released forge does not, because nothing ships the program yet. What is left:
    builds `forge-march` needs the `march` binary, which is package `march`.
    Either make `forge` depend on `march` and install `forge-march` to
    `libexec`, or leave opam installs on the OCaml code.
-3. **Delete the OCaml side** once 1 and 2 are decided: `deptree.ml`,
-   `depgraph.ml`, `cmd_tree.ml`, the fallback in `March_program.run_or`, and,
-   once no OCaml code calls it, `lib/datalog` (move `theory.march` next to
-   the March engine, and replace `forge/test/test_datalog_port.ml` with tests
-   of the March engine alone). `toml.ml` and `project.ml` stay until every
-   command that reads a manifest has moved.
+3. **Delete the rest of the OCaml side** once 1 and 2 are decided:
+   `deptree.ml`, `cmd_tree.ml` and the fallback in `March_program.run_or`.
+   `toml.ml` and `project.ml` stay until every command that reads a manifest
+   has moved.
 4. **Windows.** The dune rule is off there (`enabled_if`). Check whether a
    March program can be compiled on Windows at all before forge depends on
    one there.

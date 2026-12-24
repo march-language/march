@@ -1100,6 +1100,11 @@ reaches(app, depot)  [transitive]
     depends(bastion, depot)
 ```
 
+`tree --cycles` and `why --explain` run in `forge-march`, the part of forge
+that is written in March. A forge built from the repository has it. The
+release archives do not carry it yet; there, the two commands report that the
+program was not found.
+
 ---
 
 ## Archive Management

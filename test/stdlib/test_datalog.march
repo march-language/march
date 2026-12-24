@@ -1,9 +1,9 @@
 -- Tests for the Datalog stdlib module
 -- Run with: dune exec march -- test test/stdlib/test_datalog.march
 --
--- The same engine exists in OCaml (lib/datalog/datalog.ml).  The two are
--- compared on generated programs by forge/test/test_datalog.ml; the cases
--- here pin the behaviour a reader can check by hand.
+-- forge/test/test_datalog_golden.ml holds the engine to a transcript recorded
+-- on generated programs; the cases here pin the behaviour a reader can check
+-- by hand.
 
 mod TestDatalog do
 

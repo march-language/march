@@ -16700,7 +16700,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps test_http_static_compiled.out)
  (action (progn)))
 
-; Datalog (the March port of lib/datalog): test_datalog.march runs untyped under stdlib_march; these
+; Datalog (stdlib/datalog.march): test_datalog.march runs untyped under stdlib_march; these
 ; rules typecheck it (`march test`) and run it compiled.
 (rule
  (alias runtest)

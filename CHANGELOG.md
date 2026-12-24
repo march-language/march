@@ -30,13 +30,15 @@ git log is authoritative for exact commits.
   stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
   `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;
   `explain` for a proof tree; `demand` to derive only what one query needs. It is the engine forge
-  uses, ported from OCaml, and a test holds the two equal. It keeps facts as integers in flat
-  arrays that it updates in place: a 125,000-fact closure takes 0.23 s compiled, against 0.18 s
-  for the OCaml engine, and it is the faster of the two when it records derivations.
+  uses, and a test holds it to a recorded transcript of about 190 generated scenarios. It keeps
+  facts as integers in flat arrays that it updates in place: a 125,000-fact closure takes 0.23 s
+  compiled.
 - **`forge why --explain` and `forge tree --cycles`.** `forge why --explain <package>` prints one
   proof that the project depends on the package, step by step: each fact indented under the fact
   it supports. `forge tree --cycles` lists the packages that depend on themselves through some
-  chain. Both are answered by a small Datalog engine that forge now carries.
+  chain. Both are Datalog queries, answered by the `forge-march` program (the part of forge written
+  in March) on the standard library's `Datalog`. A forge without that program beside it reports
+  that it is missing; the release archives do not carry it yet.
 - **Experimental: `MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
   each with its own `clang -c` and links the objects. Unset, the default, nothing changes.

@@ -1,6 +1,6 @@
 # Datalog: "which dependency brings in this capability, and by which path"
 
-`Depgraph` holds `depends/2` only. With a `needs(package, capability)` fact
+`ForgeDepgraph` (`forge/march/depgraph.march`) holds `depends/2` only. With a `needs(package, capability)` fact
 per dependency, from the capability baseline `forge audit` already reads, one
 rule answers the question, and `explain` gives the path:
 
