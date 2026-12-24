@@ -291,6 +291,8 @@ classify() {
     scripts/refine-oracle.sh) add ORACLES refine; reason "$f" "refine oracle" ;;
     scripts/types-oracle.sh) add ORACLES types; reason "$f" "types oracle" ;;
     scripts/check-*.sh) add CHECKS "$f"; reason "$f" "itself" ;;
+    # The unit-stability test's fixture (test/test_unit_stability.ml, package M2).
+    examples/topology_app/src/*) add SUITES compiler; reason "$f" "compiler (unit-stability fixture)" ;;
     scripts/*|.github/*|.claude/*|editors/*|tools/*|share/*|examples/*|demo/*|demo_app/*)
       note "$f: no local suite covers it; review by hand (CI covers .github/demo/examples)"
       reason "$f" "none (note)" ;;
