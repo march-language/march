@@ -811,7 +811,7 @@ let string_order_tests =
     order_mutation "Random: a range that forgets the + 1 never returns hi, breaking span_pick_small"
       ~module_file:"random.march" ~lemma:"span_pick_small"
       ~target:"    lo + int_mod(raw, hi - lo + 1)"
-      ~replacement:"    lo + int_mod(raw, hi - lo + 2) - int_mod(raw, hi - lo + 2) / (hi - lo + 1)";
+      ~replacement:"    lo + int_mod(raw, hi - lo)";
     order_mutation "Random: a remainder taken past the span overshoots hi, breaking span_pick_range"
       ~module_file:"random.march" ~lemma:"span_pick_range"
       ~target:"    lo + int_mod(raw, hi - lo + 1)"
@@ -826,8 +826,8 @@ let string_order_tests =
       ~replacement:"    int_and(int_shr(a, 31), 3)";
     order_mutation "Random: a mask that stops one bit short does not cover the span, breaking smear_right_covers"
       ~module_file:"random.march" ~lemma:"smear_right_covers"
-      ~target:"    let x = int_or(x, int_shr(x, 1))\n"
-      ~replacement:"    let x = int_and(x, int_shr(x, 1))\n";
+      ~target:"    let x = int_or(x, int_shr(x, 1))"
+      ~replacement:"    let x = int_and(x, int_shr(x, 1))";
     order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
       ~module_file:"datetime.march" ~lemma:"is_leap_bit"
       ~target:"    else if y % 100 == 0 do false"
