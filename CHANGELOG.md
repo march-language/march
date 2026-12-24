@@ -600,6 +600,13 @@ git log is authoritative for exact commits.
   cleanup and the functions they call. On a large web application this takes 1.3 to 1.5 s off
   every compile. `--timings` shows the pass as its own line, `unwind`.
 
+- **Less hashing in every compile.** Besides the cache key, the compiler hashed every function up
+  to three more times for two features: remote calls between nodes and hot reload. A program that
+  uses neither now skips that work, and one that does reuses the hashes it already has. On a large
+  web application this takes 0.3 s off a `forge build` compile and 0.8 s off a `forge test`
+  compile. No cache key, hot-reload manifest or emitted code changes. `--timings` shows what is
+  left as its own line, `hash-tables`.
+
 - **Hot-reload builds compile faster.** A `--hot-reload` build (every `forge build` of an app
   that deploys hot) now drops the code that neither an entry point nor a hot-reload slot can
   reach before reference counting, as other builds already did, instead of carrying the whole
