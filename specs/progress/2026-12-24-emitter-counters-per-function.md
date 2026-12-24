@@ -148,8 +148,31 @@ cache on it.
 **Unit stability** (`test/test_unit_stability.ml`): passes with the pins
 above. Proven red in M2.
 
-The rest of the validation (suites, IR validity, determinism, hot deploys) is
-in the pull request, which is where a rerun would put it.
+**Suites** (`scripts/run-tests.sh compiler eval codegen stdlib stdlib_march
+test_jit test_reports captures errors`, `MARCH_TEST_PROCS=4`): all pass. One
+`stdlib` case (`MARCH_SANITIZE binary exits`) first failed for want of
+clang's sanitizer headers in the container and passed once they were
+installed. Not run: the five LSP suites (`linol` is not installed in the
+container's switch) and `refinecheck` (nothing here reaches it).
+
+**IR validity.** `llvm_ir_validity_gate` (suite `codegen`) passes: it runs
+`llvm-as` over the corpus as a default build, which is the dev numbering.
+
+**Determinism.** `scripts/determinism-oracle.sh --corpus small`:
+deterministic across 35 programs and 4 conditions, with the switch unset and
+with `MARCH_UNITS=4`.
+
+**Hot deploys.** `scripts/two-node.sh`, 18 scenarios (the eleven hot-deploy
+ones, `hot_new_slot` included, and `protocol_evolve`,
+`protocol_expand_contract`, `drain_hard`, `hosted`, `fan`, `restart`,
+`control_artifact_digest`): 18 of 18 pass with `MARCH_UNITS` unset and 18 of
+18 with `MARCH_UNITS=4`. Their servers are dev builds, so they now run
+per-function numbering against patches that keep the old one, and with 4
+units they read slot ids from the shared constants.
+
+**Timings.** This change does the same work in the same order; it is not
+expected to move compile time. The forgepm numbers are with the next change
+(parallel emission), measured against the same base.
 
 ## Left
 
