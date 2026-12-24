@@ -1,0 +1,185 @@
+-- ForgeDepgraph: the dependency graph as Datalog facts and rules.
+--
+-- A port of forge/lib/depgraph.ml on top of the March Datalog engine
+-- (stdlib/datalog.march).  It answers the same question as
+-- `ForgeDeptree.why`, plus two that a hand-written walk does not: which
+-- packages sit on a dependency cycle, and why one package reaches another.
+-- forge/test/test_forge_march.ml holds it equal to the OCaml module.
+--
+-- Pure: the graph comes in as `deps_of`, like `ForgeDeptree`.
+mod ForgeDepgraph do
+
+  fn rules() : String do
+    "[direct] reaches(X, Y) :- depends(X, Y). "
+    ++ "[transitive] reaches(X, Z) :- depends(X, Y), reaches(Y, Z). "
+    ++ "[cycle] cyclic(X) :- reaches(X, X)."
+  end
+
+  -- The rules are a constant and use no arithmetic, so neither a parse error
+  -- nor `DlDiverged` can happen.
+  pfn must(r : Result(a, Datalog.DlError), what : String) : a do
+    match r do
+      Ok(x) -> x
+      Err(e) -> panic("ForgeDepgraph." ++ what ++ ": " ++ Datalog.error_to_string(e))
+    end
+  end
+
+  pfn has(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  @[no_warn_recursion]
+  pfn visit_deps(deps_of : String -> List(String), name : String, ds : List(String), seen : Map(String, Bool),
+                 out : List(Datalog.DlFact)) : (Map(String, Bool), List(Datalog.DlFact)) do
+    match ds do
+      Nil -> (seen, out)
+      Cons(d, rest) ->
+        let edge = Datalog.fact("depends", [Datalog.sym(name), Datalog.sym(d)])
+        let (seen2, out2) = visit(deps_of, d, seen, Cons(edge, out))
+        visit_deps(deps_of, name, rest, seen2, out2)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn visit(deps_of : String -> List(String), name : String, seen : Map(String, Bool), out : List(Datalog.DlFact))
+    : (Map(String, Bool), List(Datalog.DlFact)) do
+    if Map.contains_key(seen, name, Map.str_cmp) do
+      (seen, out)
+    else
+      visit_deps(deps_of, name, deps_of(name), Map.insert(seen, name, true, Map.str_cmp), out)
+    end
+  end
+
+  doc "One `depends(a, b)` fact per edge that can be reached from `root`."
+  fn facts(root : String, deps_of : String -> List(String)) : List(Datalog.DlFact) do
+    let (_, out) = visit(deps_of, root, Map.empty(), Nil)
+    List.reverse(out)
+  end
+
+  doc "The whole graph evaluated: every `reaches` and `cyclic` fact below `root`."
+  fn solve(root : String, deps_of : String -> List(String), prov : Datalog.DlProvenance) : Datalog.DlDb do
+    let prog = must(Datalog.of_string(rules()), "rules")
+    must(Datalog.run_with(prog, facts(root, deps_of), prov, 1000000), "solve")
+  end
+
+  -- Evaluate only what the query `goal` needs (see `Datalog.demand`).  The
+  -- database, and the atom that stands for `goal` in it.
+  pfn ask(root : String, deps_of : String -> List(String), prov : Datalog.DlProvenance, goal : Datalog.DlAtom)
+    : (Datalog.DlDb, Datalog.DlAtom) do
+    let source = must(Datalog.parse(rules()), "rules")
+    let (source2, goal2) = Datalog.demand(source, goal)
+    let prog = must(Datalog.compile(source2), "ask")
+    (must(Datalog.run_with(prog, facts(root, deps_of), prov, 1000000), "ask"), goal2)
+  end
+
+  pfn val(s : String) : Datalog.DlTerm do Datalog.DlVal(Datalog.sym(s)) end
+
+  doc "Every package `root` depends on, directly or not, sorted."
+  fn reachable(root : String, deps_of : String -> List(String)) : List(String) do
+    let (db, goal) = ask(root, deps_of, Datalog.DlOff, Datalog.atom("reaches", [val(root), Datalog.DlVar("X")]))
+    List.filter_map(Datalog.query(db, goal), fn row ->
+      match row do
+        Cons((_, Datalog.DlSym(s)), Nil) -> Some(s)
+        _ -> None
+      end)
+  end
+
+  doc "Packages that depend on themselves through some chain, sorted."
+  fn cyclic(root : String, deps_of : String -> List(String)) : List(String) do
+    List.filter_map(Datalog.facts(solve(root, deps_of, Datalog.DlOff), "cyclic"), fn row ->
+      match row do
+        Cons(Datalog.DlSym(s), Nil) -> Some(s)
+        _ -> None
+      end)
+  end
+
+  pfn goal_pred(a : Datalog.DlAtom) : String do
+    match a do
+      Datalog.DlAtom(p, _) -> p
+    end
+  end
+
+  -- The package a `depends` premise leads to.
+  pfn next_of(premises : List(Datalog.DlFact)) : Option(String) do
+    match premises do
+      Nil -> None
+      Cons(Datalog.DlFact("depends", Cons(_, Cons(Datalog.DlSym(y), Nil))), _) -> Some(y)
+      Cons(_, rest) -> next_of(rest)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn paths_of(db : Datalog.DlDb, pred : String, target : String, visited : List(String), x : String,
+               ds : List(Datalog.DlDerivation), acc : List(List(String))) : List(List(String)) do
+    match ds do
+      Nil -> acc
+      Cons(Datalog.DlDerivation(rule, premises, _), rest) ->
+        let found = if rule == "direct" do
+          [[x, target]]
+        else
+          match next_of(premises) do
+            None -> Nil
+            Some(y) ->
+              if rule == "transitive" && y != target && !has(visited, y) do
+                List.map(paths(db, pred, target, Cons(y, visited), y), fn p -> Cons(x, p))
+              else
+                Nil
+              end
+          end
+        end
+        paths_of(db, pred, target, visited, x, rest, List.append(acc, found))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn paths(db : Datalog.DlDb, pred : String, target : String, visited : List(String), x : String)
+    : List(List(String)) do
+    let f = Datalog.fact(pred, [Datalog.sym(x), Datalog.sym(target)])
+    paths_of(db, pred, target, visited, x, Datalog.derivations(db, f), Nil)
+  end
+
+  pfn path_lt(a : List(String), b : List(String)) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> false
+      (Nil, _) -> true
+      (_, Nil) -> false
+      (Cons(x, xs), Cons(y, ys)) -> if x == y do path_lt(xs, ys) else x < y end
+    end
+  end
+
+  pfn dedup_sorted(xs : List(List(String)), acc : List(List(String))) : List(List(String)) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) ->
+        match acc do
+          Cons(last, _) -> if last == x do dedup_sorted(rest, acc) else dedup_sorted(rest, Cons(x, acc)) end
+          Nil -> dedup_sorted(rest, Cons(x, acc))
+        end
+    end
+  end
+
+  doc """
+  All dependency paths from `root` to `target`, root first, as a sorted set.
+  The same contract as `ForgeDeptree.why`: a path does not repeat a package
+  and stops the first time it meets `target`. Each path is one way to prove
+  `reaches(root, target)`, read off the recorded derivations.
+
+  The query is demand-driven: only `reaches(x, target)` for packages `x`
+  below `root` is derived, not the closure of the whole graph.
+  """
+  fn why(root : String, deps_of : String -> List(String), target : String) : List(List(String)) do
+    if root == target do
+      [[root]]
+    else
+      let (db, goal) = ask(root, deps_of, Datalog.DlAll, Datalog.atom("reaches", [val(root), val(target)]))
+      dedup_sorted(List.sort_by(paths(db, goal_pred(goal), target, [root], root), fn (a, b) -> path_lt(a, b)), Nil)
+    end
+  end
+
+  doc "One proof that `from` reaches `target`, as an indented tree; `None` when it does not."
+  fn explain(root : String, deps_of : String -> List(String), from : String, target : String) : Option(String) do
+    let db = solve(root, deps_of, Datalog.DlFirst)
+    Option.map(Datalog.explain(db, Datalog.fact("reaches", [Datalog.sym(from), Datalog.sym(target)])),
+               Datalog.proof_to_string)
+  end
+end
