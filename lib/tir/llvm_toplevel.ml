@@ -657,7 +657,7 @@ let emit_fn_body ~emit_expr ctx (fn : Tir.fn_def) =
 let emit_fn_plain ~emit_expr ctx (fn : Tir.fn_def) =
   ctx.Llvm_ctx.hr_cur_fn <- fn.Tir.fn_name;
   Fun.protect ~finally:(fun () -> ctx.Llvm_ctx.hr_cur_fn <- "")
-    (fun () -> emit_fn_body ~emit_expr ctx fn)
+    (fun () -> Llvm_ctx.fn_scope ctx (fun () -> emit_fn_body ~emit_expr ctx fn))
 
 (** A String-typed module-level `let` (lowered to a zero-arg fn, see
     [Lower_state.note_module_let]) whose value is computed once.

@@ -2887,23 +2887,29 @@ let opt_cas_tag () =
   let p = effective_opt () and r = runtime_opt () in
   if p = r then Printf.sprintf "O%d" p else Printf.sprintf "O%d-rtO%d" p r
 
-(** Should the TIR passes number their fresh names per function
-    ([March_tir.Tir_names.fn_local_counters])?  Yes for a native build below
-    [-O2]: the builds whose objects are worth caching per unit, where an edit
-    to one function must not rename another's temporaries.  No for a release
-    build ([-O2] and up), whose IR must stay the bytes it was before the
-    switch existed; and no for the builds that never take the per-unit path
-    (hot reload, [--compile-so], the JS target), which keep the numbering
-    their own tooling was built against.  [MARCH_FN_LOCAL_COUNTERS=0|1]
-    forces it either way, for A/B comparison of the two numberings; the
-    setting is part of the CAS key ([fnlocal]). *)
+(** Should a build number its fresh names per function
+    ([March_tir.Tir_names.fn_local_counters])?  The switch covers the TIR
+    passes' names (package B2a) and the emitter's registers and labels
+    (package B2b, [Llvm_ctx.fn_scope]).  Yes for a native build below [-O2]:
+    the builds whose objects are worth caching per unit, where an edit to one
+    function must not rename another's temporaries.  That includes a
+    [--hot-reload] server build, which splits into units like any other dev
+    build (plan decision 4); its slot hashes are alpha-normalised
+    ([March_cas.Serialize]), so they do not see the numbering.  No for a
+    release build ([-O2] and up), whose IR must stay the bytes it was before
+    the switch existed; and no for the builds that never take the per-unit
+    path: a [--compile-so] patch, which `forge` builds at the default level
+    against a server built at any level and which therefore keeps one
+    numbering, and the JS target.  [MARCH_FN_LOCAL_COUNTERS=0|1] forces it
+    either way, for A/B comparison of the two numberings; the setting is part
+    of the CAS key ([fnlocal]). *)
 let fn_local_counters_requested () =
   match Sys.getenv_opt "MARCH_FN_LOCAL_COUNTERS" with
   | Some "1" -> true
   | Some "0" -> false
   | _ ->
     effective_opt () < 2
-    && !hot_reload_prefix = None && not !compile_so
+    && not !compile_so
     && parse_target !target_str <> March_tir.Llvm_emit.Js
 
 (** Stable string name for a target, used as the CAS key's [~target] component.

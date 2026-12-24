@@ -240,14 +240,19 @@ let measure ~flags : int * (string * counts) list =
 
 (* ── The pins ──────────────────────────────────────────────────────── *)
 
-(* (recipe, units changed, functions changed).  Measured 2026-12-24, before
-   package B2b.  The emitter numbers SSA registers, labels and string
-   constants once per unit, so an edit renames them in every later function
-   of its unit (the functions column).  A `--hot-reload` build also numbers
-   the TIR passes' own names (`$rc_7`) over the whole program, so there an
-   edit reaches other units: 21 of 50 for one new string. *)
-let dev_pins = [ "body", 2, 13; "string", 2, 12; "fn", 1, 4 ]
-let hot_reload_pins = [ "body", 2, 10; "string", 21, 309; "fn", 3, 35 ]
+(* (recipe, units changed, functions changed).  Measured 2026-12-24, after
+   package B2b (specs/progress/2026-12-24-emitter-counters-per-function.md);
+   the counts before it are in specs/progress/2026-12-24-unit-stability-test.md.
+
+   What is left, in each case, is inside the edited source file's own units:
+   the function edited, its lifted lambdas, the callers it is inlined into
+   (their text holds a copy), and the functions of the same unit whose string
+   constants were renumbered (`@.str44`: string constants number per unit).
+   Two units, not one, because the generated `main` and the session glue it
+   calls sit in the first unit, and they inline the edited code.  No unit of
+   another source file changes. *)
+let dev_pins = [ "body", 2, 9; "string", 2, 9; "fn", 1, 4 ]
+let hot_reload_pins = [ "body", 2, 6; "string", 2, 12; "fn", 2, 14 ]
 
 let check_pins ~label ~flags pins () =
   let n_units, got = measure ~flags in
