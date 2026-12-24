@@ -19,10 +19,7 @@
    than `Int`, `Bool`, `String` or a list of those.
 4. **A nested helper has no name in a lemma.** `repeat_sum/go` cannot be written, so an inductive
    law about a loop still needs the loop at top level. `DateTime` was refactored for this reason.
-5. **The reach used for demand is a call graph, so it over-reaches through interface dispatch.**
-   A program with any predicate call can trigger the search for an unrelated stdlib helper
-   (`Decimal.pow10/go` was seen). The result is correct, only slower.
-6. **`--termination-report` does not show a metric the plain check found.** It runs its own
+5. **`--termination-report` does not show a metric the plain check found.** It runs its own
    search and prints its own result; `--reflect-report` shows the function as reflected.
-7. **Candidates.** `0 - x` for a parameter that grows toward zero is not a candidate, so such a
+6. **Candidates.** `0 - x` for a parameter that grows toward zero is not a candidate, so such a
    loop needs `@[decreases]` or a rewrite to count down (`DateTime.find_year_bwd` was rewritten).

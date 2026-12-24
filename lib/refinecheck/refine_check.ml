@@ -11921,7 +11921,10 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
          let out = Array.make n [] in
          let add src = function
            | RT.S_unit v -> out.(src) <- v :: out.(src)
-           | RT.S_impls vs -> out.(src) <- vs @ out.(src)
+           (* An interface call is not followed.  An `impl` method is never
+              reflected (R1), so nothing it calls is needed through it, and
+              following `==` to every `Eq` impl of the stdlib would search
+              loops the program has nothing to do with. *)
            | _ -> ()
          in
          let roots = ref [] in
