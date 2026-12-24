@@ -187,6 +187,14 @@ Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
 (triage.sh tries these). `MARCH_NO_TRMC` **does not exist** (removed
 2026-09-21; TRMC is mandatory).
 
+A dev `--compile` (below `-O2`) of a program of TIR weight 5,000 or more is split
+into up to 8 LLVM units, compiled in parallel (`default_units` in `bin/main.ml`).
+`MARCH_UNITS=1` builds one unit: try it when a dev build misbehaves and the
+interpreter and a `--release` build do not. The split build's IR is `<file>.ll`
+plus `<file>.u<k>.ll`; `--emit-llvm` alone writes one file unless `MARCH_UNITS`
+is set. `scripts/units-oracle.sh --units "auto 8"` compares split builds with
+the one-unit build over `bench/` and `test/native/`.
+
 A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
 reverse: besides clang's level, the TIR passes number their fresh names per
 function below `-O2` and in one sequence over the module from `-O2` up
