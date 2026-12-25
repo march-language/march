@@ -76,6 +76,12 @@ val rctx0 : rctx
 
 (** {1 Entry point} *)
 
+(** Reflection demand: the recursive functions the last [check_module]
+    certified by searching for a termination metric, because a proof was the
+    only thing keeping them out of the logic, with the metric that proved.
+    Keyed by the declaring name's span. *)
+val reflect_metrics : (March_ast.Ast.span, March_ast.Ast.expr list) Hashtbl.t
+
 (** Check one module: register its types and measures, walk every declaration,
     and report violated preconditions, postconditions and division-safety
     obligations through the error context.

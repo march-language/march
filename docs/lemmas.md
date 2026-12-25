@@ -100,7 +100,7 @@ chapter has the reference summary.
 |---|---|---|
 | **Refinement types** | A lemma's theorem is a refinement on `Unit`. A proved lemma gives the checker a fact it can use to prove other contracts. | [Refinement Types]({{ site.baseurl }}/docs/refinement-types/) |
 | **Reflection** | A theorem can call your own functions because the checker reflects them: pure, total, terminating functions become definitions the solver can unfold. | [Reflection]({{ site.baseurl }}/docs/refinement-types/#reflection-your-functions-in-predicates) |
-| **Termination** | A recursive lemma is an induction only if its recursion terminates. The checker uses the same termination check as `--termination-report`. | [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report) |
+| **Termination** | A recursive lemma is an induction only if its recursion terminates. The checker uses the same termination check as `--termination-report`, and searches for an `Int` metric itself when the recursion is not structural; write `@[decreases(e)]` when it finds none. | [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report) |
 | **Pattern matching** | A `match` in a lemma splits the proof into cases; each arm proves the theorem for its shape. | [Pattern Matching]({{ site.baseurl }}/docs/pattern-matching/) |
 | **Capabilities** | `cap verified` turns an unproved lemma, or a lemma call whose hypothesis is not proved, into an error. | [Capabilities]({{ site.baseurl }}/docs/capabilities/) |
 | **Testing** | `forge test` runs each lemma's theorem on generated inputs, as a property test or as a check of the compiler. | [Tooling](https://github.com/march-language/march/blob/main/docs/tooling.md) |
@@ -258,7 +258,8 @@ end
 The checker accepts the recursive call as a hypothesis only when two things hold:
 
 - the recursion terminates. Here it is structural: `t` is part of the matched `xs`. A lemma
-  that recurses on something else needs a termination metric, as any function does
+  that recurses on something else needs a termination metric, as any function does. For a
+  recursion over an `Int` (`lemma(n - 1)` under `n > 0`) the checker finds the metric itself
   (see [Termination]({{ site.baseurl }}/docs/refinement-types/#termination---termination-report));
 - the call meets the lemma's own hypotheses, if its parameters are refined
   ([below](#hypotheses-refined-parameters)).
@@ -876,7 +877,12 @@ The standard library proves lemmas about `List`: `List.append_nil`, `List.append
 `List.len_take`, `List.len_drop`, `List.take_drop`, `List.take_append`, `List.drop_append`,
 `List.nth_opt_append`, `List.sum_int_append`, `List.sum_int_reverse`, `List.product_int_append`,
 `List.product_int_reverse`, `List.is_empty_len`, `List.head_opt_nth_opt`, `List.head_opt_append`,
-`List.drop_last_snoc` and `List.len_drop_last`; about `Option` (`is_none_not_some`,
+`List.drop_last_snoc` and `List.len_drop_last`, laws that compose `take` and `drop`
+(`List.drop_drop`, `List.take_take`, `List.drop_take`, `List.take_cons`, `List.take_beyond`,
+`List.drop_beyond`, `List.nth_opt_drop`, `List.nth_opt_take`, `List.nth_opt_reverse`) and laws
+about `List.sort` (`List.len_sort`, `List.sort_sorted`, `List.sort_idempotent`,
+`List.sort_reverse`, `List.sort_append_comm`, `List.sort_append_sort`, `List.sum_int_sort`);
+about `Option` (`is_none_not_some`,
 `zip_is_some`, `len_to_list`, `to_list_is_some`), `Result` (`is_err_not_ok`) and
 `Math` (`min_int_comm`, `max_int_comm`, `min_plus_max`, `clamp_int_within`,
 `clamp_int_idem`, and for Floats `min_float_comm`, `max_float_comm`, `clamp_float_within`,

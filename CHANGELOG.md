@@ -26,6 +26,60 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
+  `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
+  `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a
+  function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
+  shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
+  keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
+  multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
+  in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
+  the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
+  the span unchanged.
+
+- **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
+  could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
+  `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them
+  (`nth_opt_drop`, `nth_opt_take`, `nth_opt_reverse`), and `List.sort` depends only on the
+  elements, not their order (`sort_idempotent`, `sort_sorted`, `sort_reverse`,
+  `sort_append_comm`, `sort_append_sort`, `len_sort`, `sum_int_sort`). The table is in the
+  refinement types reference.
+- **Proofs for code where a bug is likely.** `BigInt`'s digit loops are now proved to compute
+  the right integer: addition with its carries, multiplication by one limb, and subtraction with
+  its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
+  inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
+  changes at run time.
+- **Loops in predicates without annotations.** The refinement checker now finds the
+  termination metric of a recursive function that counts with an `Int` when one of your
+  predicates or lemmas uses it, so `@[decreases]` is no longer needed for the common cases
+  (`f(n - 1)` under `n > 0`, `go(i + 1)` under `i < n`). A recursive lemma over an `Int` gets
+  its induction the same way. A helper `fn` nested at the start of a function may now read
+  that function's parameters and still be used in predicates. `MARCH_REFLECT_INFER=0` turns
+  the search off. See "Loops the checker certifies by itself" in the refinement reference.
+- **Proved calendar arithmetic in `DateTime`.** `DateTime.to_timestamp(DateTime.from_timestamp(ts)) == ts`
+  is proved for every `Int`, with leap years and dates before 1970. `from_timestamp` is proved
+  to give a real date and time (month 1 to 12, a day the month has, hour 0 to 23), `add_seconds`
+  and `add_days` are proved exact, and `day_of_week` is proved to be 0 to 6. The laws are public
+  lemmas (`DateTime.timestamp_round_trip`, `from_timestamp_date_valid`, `from_timestamp_time_valid`,
+  `add_seconds_exact`, `add_days_exact`, `diff_after_add`, `compare_antisymmetric`,
+  `day_of_week_range`) that your own proofs can call.
+- **String order in the refinement logic.** `<`, `<=`, `>` and `>=` on strings are now
+  understood inside a reflected function, so a function that orders by a string field can be
+  used in a lemma. `Membership`'s merge order and `GlobalRegistry`'s tiebreak are proved total,
+  reflexive and transitive with their string steps included. A string comparison written
+  directly in a predicate is still skipped; wrap it in a function.
+- **Proofs for cluster membership, role placement and supervision.** `Membership` has laws for
+  the order its merge keeps the maximum of: it is a total preorder, an Alive one incarnation
+  higher refutes a Suspect or Dead, and a restarted node outranks every verdict about its
+  previous life. `GlobalRegistry`'s tombstone stamp merge is proved commutative, associative and
+  idempotent. `Topology` gains eight laws about `may_open`: a node waits while unsynced or just
+  rejoined, and the wait ends. `DistSupervisor.find_child_by_ref` is proved to return a valid
+  index, and `ClusterLoad`'s wire form is proved to keep the fields its scores read.
+- **Proofs for message handling under duplication and reordering.** `Swim`'s probe logic is
+  proved to give the same result when an ack arrives twice or two acks arrive in either order,
+  to ignore an ack from a node the probe does not target, and never to time out a probe that
+  was acked. `NodeQueue` has laws for its line of blocked callers and its admission rule.
 - **`Datalog` in the standard library.** A Datalog engine a March program can call: rules with
   stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
   `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;

@@ -76,7 +76,10 @@ let fuel_override : (string * int) list ref = ref []
 (** Does a spelling (`f`, `Inner.f`) name the function displayed [display]
     (`f`, `Inner.f`, `M.Inner.f`)? *)
 let names_fn ~(display : string) (spelled : string) : bool =
-  display = spelled || String.ends_with ~suffix:("." ^ spelled) display
+  let own d = d = spelled || String.ends_with ~suffix:("." ^ spelled) d in
+  (* A local `fn` (`M.f/go`) has no name a hint can spell: the function it
+     is written in stands for it, so `with fuel(f, n)` covers f's helpers. *)
+  own display || (match String.index_opt display '/' with Some i -> own (String.sub display 0 i) | None -> false)
 
 (** The fuel of the function displayed [display], under any `with fuel`
     in scope, else [default]. *)
@@ -196,6 +199,104 @@ let str_lits : (string, string) Hashtbl.t = Hashtbl.create 16
 
 let str_sort = Smt.sdata "$Str"
 let concat_sym = "$strcat"
+
+(* String order (2026-12-24).  `<`, `<=`, `>`, `>=` at String compare the
+   Int keys [key_sym] gives the two strings.  The key is uninterpreted.  Any
+   finite set of strings embeds in Int by its order, so every fact the
+   solver derives from key comparisons is true of byte-wise string order.
+   The order itself is transitive and irreflexive for free; the facts
+   [Refine_reflect.unfold] adds make it total (different strings have
+   different keys) and pin the order of the literals in the query. *)
+let key_sym = "$strkey"
+
+(* Int bit operations (2026-12-24).  `int_and` at two non-literal operands,
+   a shift by a non-literal amount and `int_popcount` are uninterpreted Int
+   functions.  [Refine_reflect.unfold] adds the bounds that hold of the
+   63-bit two's-complement operation for each ground application in a
+   query.  Everything else about bits is arithmetic and is translated
+   exactly ([Refine_reflect.builtin]). *)
+let and_sym = "$intand"
+let shl_sym = "$intshl"
+let shr_sym = "$intshr"
+let pop_sym = "$intpop"
+let bit_syms = [ and_sym, 2; shl_sym, 2; shr_sym, 2; pop_sym, 1 ]
+
+(** The Int builtins with an arithmetic meaning, and their arity. *)
+let int_ops =
+  [ "int_abs", 1; "int_not", 1; "int_and", 2; "int_or", 2; "int_xor", 2; "int_shl", 2; "int_shr", 2; "int_popcount", 1 ]
+
+(** The name a DIRECT call of an Int builtin in a predicate carries until
+    its arguments are translated ([Refine_scope]): never sent to the solver. *)
+let int_sym (op : string) : string = "|r:int:" ^ op ^ "|"
+
+(** [int_ops] and the two that are division ([Refine_reflect.div_ops] in a
+    body): in a predicate they are read with a constant non-zero divisor. *)
+let int_pred_ops = int_ops @ [ "int_div", 2; "int_mod", 2 ]
+
+let int_op_of_sym (f : string) : string option =
+  List.find_map (fun (op, _) -> if int_sym op = f then Some op else None) int_pred_ops
+
+(* `a & b`.  Two literals fold.  A literal mask `2^k - 1` keeps the low `k`
+   bits, which is `a mod 2^k` (SMT `mod` is never negative), for a negative
+   `a` too.  Anything else is the uninterpreted [and_sym], whose bounds
+   [Refine_reflect.unfold] adds. *)
+let rec const (t : Smt.term) : int option =
+  (* A constant spelled as arithmetic (`65536 * 65536 - 1`), when no step
+     leaves 63 bits. *)
+  let add a b = let r = a + b in if (a >= 0) = (b >= 0) && (r >= 0) <> (a >= 0) then None else Some r in
+  let mul a b =
+    if a = 0 || b = 0 then Some 0
+    else if a = min_int || b = min_int then None
+    else let r = a * b in if r / b = a && r <> min_int then Some r else None
+  in
+  let neg a = if a = min_int then None else Some (-a) in
+  let bin f a b = match const a, const b with Some x, Some y -> f x y | _ -> None in
+  match t with
+  | Smt.IntLit n -> Some n
+  | Smt.Add (a, b) -> bin add a b
+  | Smt.Sub (a, b) -> bin (fun x y -> Option.bind (neg y) (add x)) a b
+  | Smt.Mul (a, b) -> bin mul a b
+  | Smt.MulLit (k, a) -> Option.bind (const a) (mul k)
+  | Smt.Neg a -> Option.bind (const a) neg
+  | _ -> None
+
+let bit_and (x : Smt.term) (y : Smt.term) : Smt.term =
+  let lit t = match const t with Some n -> Smt.IntLit n | None -> t in
+  let x = lit x and y = lit y in
+  let mask m = m >= 0 && m < max_int && m land (m + 1) = 0 in
+  match x, y with
+  | Smt.IntLit a, Smt.IntLit b -> Smt.IntLit (a land b)
+  | t, Smt.IntLit m | Smt.IntLit m, t when mask m -> if m = 0 then Smt.IntLit 0 else Smt.ModLit (t, m + 1)
+  | Smt.IntLit _, t -> Smt.App (and_sym, [ t; x ])
+  | _ -> Smt.App (and_sym, [ x; y ])
+
+(** The term of Int builtin [op] at translated arguments.  Int is 63 bits
+    in two's complement; `+`, `-`, `*` stop the program on overflow, and the
+    operations here cannot overflow except `int_shl`. *)
+let int_term (op : string) (args : Smt.term list) : Smt.term option =
+  match op, args with
+  | "int_abs", [ x ] ->
+    (* `int_abs` wraps at the smallest Int and returns it. *)
+    Some (Smt.Ite (Smt.Lt (x, Smt.IntLit 0), Smt.Ite (Smt.Eq (x, Smt.IntLit min_int), x, Smt.Neg x), x))
+  | "int_not", [ x ] -> Some (Smt.Sub (Smt.Neg x, Smt.IntLit 1))
+  | "int_and", [ x; y ] -> Some (bit_and x y)
+  (* For two's-complement integers of any width, `a + b == (a | b) + (a & b)`
+     and `a ^ b == (a | b) - (a & b)`. *)
+  | "int_or", [ x; y ] -> Some (Smt.Sub (Smt.Add (x, y), bit_and x y))
+  | "int_xor", [ x; y ] -> Some (Smt.Sub (Smt.Add (x, y), Smt.MulLit (2, bit_and x y)))
+  (* An arithmetic shift rounds down: SMT `div` by a positive literal. *)
+  | "int_shr", [ x; n ] when (match const n with Some n -> n >= 0 && n <= 61 | None -> false) ->
+    Some (Smt.DivLit (x, 1 lsl Option.get (const n)))
+  | "int_shr", [ x; n ] -> Some (Smt.App (shr_sym, [ x; n ]))
+  | "int_shl", [ x; nt ] when (match const nt with Some n -> n >= 0 && n <= 61 | None -> false) ->
+    let n = Option.get (const nt) in
+    (* `a * 2^n` when that fits in 63 bits.  When it does not, the result is
+       whatever the backend gives (a stop or a wrapped value): unknown here. *)
+    let p = Smt.MulLit (1 lsl n, x) in
+    Some (Smt.Ite (Smt.And (Smt.Ge (p, Smt.IntLit min_int), Smt.Le (p, Smt.IntLit max_int)), p, Smt.App (shl_sym, [ x; nt ])))
+  | "int_shl", [ x; n ] -> Some (Smt.App (shl_sym, [ x; n ]))
+  | "int_popcount", [ x ] -> Some (Smt.App (pop_sym, [ x ]))
+  | _ -> None
 
 let str_lit_sym (s : string) : string =
   let f = "|r:str:" ^ Digest.to_hex (Digest.string s) ^ "|" in
@@ -401,7 +502,7 @@ let reset () =
   Hashtbl.reset literal_owner;
   ()
 
-let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
+let is_sym (f : string) = Hashtbl.mem syms f || f = concat_sym || f = key_sym || List.mem_assoc f bit_syms || int_op_of_sym f <> None || f = eq_sym || float_sig f <> None || Hashtbl.mem str_lits f
 
 (** The instance symbol of base [base] at [tag]: [|r:x|] -> [|r:x@tag|]. *)
 let instance_name (base : string) (tag : string) : string =
@@ -414,6 +515,13 @@ let is_instance (f : string) = Hashtbl.mem instances f
 let sig_of (f : string) : fsig option =
   if f = concat_sym then
     Some { fs_sym = f; fs_name = "string_concat"; fs_params = [ str_sort; str_sort ]; fs_ret = str_sort; fs_nvars = 0 }
+  else if f = key_sym then
+    Some { fs_sym = f; fs_name = "string order key"; fs_params = [ str_sort ]; fs_ret = Smt.SInt; fs_nvars = 0 }
+  else if int_op_of_sym f <> None then
+    let n = List.assoc (Option.get (int_op_of_sym f)) int_pred_ops in
+    Some { fs_sym = f; fs_name = f; fs_params = List.init n (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
+  else if List.mem_assoc f bit_syms then
+    Some { fs_sym = f; fs_name = f; fs_params = List.init (List.assoc f bit_syms) (fun _ -> Smt.SInt); fs_ret = Smt.SInt; fs_nvars = 0 }
   else if f = eq_sym then
     Some { fs_sym = eq_sym; fs_name = "=="; fs_params = [ Smt.SParam 0; Smt.SParam 0 ]; fs_ret = Smt.SBool; fs_nvars = 1 }
   else

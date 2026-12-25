@@ -135,20 +135,31 @@ mod Membership do
   -- (Dead > Suspect > Alive), then the larger addr, then the larger name,
   -- so the order is total and merge commutes. >= on a full tie keeps the
   -- merge idempotent (b == a still "wins", harmlessly).
-  pfn supersedes(b : Member, a : Member) : Bool do
+  -- Compare the numeric part of the merge order, (creation, incarnation,
+  -- severity): 1 when [b] is ahead of [a], -1 when behind, 0 on a tie.
+  ghost pfn key_cmp(b : Member, a : Member) : Int do
     if b.creation != a.creation do
-      b.creation > a.creation
+      if b.creation > a.creation do 1 else -1 end
     else
-      if b.incarnation == a.incarnation do
-        let sb = severity(b.status)
-        let sa = severity(a.status)
-        if sb != sa do sb > sa
-        else if b.addr != a.addr do b.addr > a.addr
-        else b.name >= a.name end end
+      if b.incarnation != a.incarnation do
+        if b.incarnation > a.incarnation do 1 else -1 end
       else
-        b.incarnation > a.incarnation
+        if severity(b.status) > severity(a.status) do 1
+        else if severity(b.status) < severity(a.status) do -1
+        else 0 end end
       end
     end
+  end
+
+  -- `key_cmp` first, then the larger addr, then the larger name. The
+  -- numeric steps are written out (not a call to `key_cmp`) so the checker
+  -- can follow them; `supersedes_follows_key` ties the two together.
+  pfn supersedes(b : Member, a : Member) : Bool do
+    if b.creation != a.creation do b.creation > a.creation
+    else if b.incarnation != a.incarnation do b.incarnation > a.incarnation
+    else if severity(b.status) != severity(a.status) do severity(b.status) > severity(a.status)
+    else if b.addr != a.addr do b.addr > a.addr
+    else b.name >= a.name end end end end
   end
 
   doc """
@@ -195,5 +206,104 @@ mod Membership do
         _     -> false
       end)
   end
+
+
+  -- ── Laws: the merge order (2026-12-24) ────────────────────────────
+  -- `key_cmp` is the numeric part of the order `observe` keeps the maximum
+  -- of. These laws say it is a total preorder (so the maximum does not
+  -- depend on arrival order) and state the three SWIM rules it encodes.
+
+  @[lemma]
+  pfn key_cmp_reflexive(a : Member) : {Unit | key_cmp(a, a) == 0} do () end
+
+  @[lemma]
+  pfn key_cmp_antisymmetric(a : Member, b : Member)
+    : {Unit | key_cmp(a, b) == 0 - key_cmp(b, a)} do () end
+
+  @[lemma]
+  pfn key_cmp_transitive(a : Member, b : Member, c : Member)
+    : {Unit | key_cmp(a, b) < 0 || key_cmp(b, c) < 0 || key_cmp(a, c) >= 0} do () end
+
+  @[lemma]
+  pfn key_cmp_strict_transitive(a : Member, b : Member, c : Member)
+    : {Unit | key_cmp(a, b) <= 0 || key_cmp(b, c) < 0 || key_cmp(a, c) > 0} do () end
+
+  -- A node refutes a suspicion or a death by announcing Alive one
+  -- incarnation higher: that announcement is ahead of the verdict.
+  @[lemma]
+  pfn refutation_wins(id : String, inc : Int)
+    : {Unit | key_cmp(alive(id, inc + 1), suspect(id, inc)) == 1 &&
+              key_cmp(alive(id, inc + 1), dead(id, inc)) == 1} do () end
+
+  -- At one incarnation the more severe status is ahead: Dead, Suspect, Alive.
+  @[lemma]
+  pfn severity_breaks_ties(id : String, inc : Int)
+    : {Unit | key_cmp(dead(id, inc), suspect(id, inc)) == 1 &&
+              key_cmp(suspect(id, inc), alive(id, inc)) == 1 &&
+              key_cmp(dead(id, inc), alive(id, inc)) == 1} do () end
+
+  -- A stale Alive never undoes a verdict at the same or a later incarnation.
+  @[lemma]
+  pfn stale_alive_loses(id : String, inc : Int, later : {Int | _ >= inc})
+    : {Unit | key_cmp(alive(id, inc), suspect(id, later)) == -1 &&
+              key_cmp(alive(id, inc), dead(id, later)) == -1} do () end
+
+  -- `member` under another name: in a predicate the word `member` is set
+  -- membership, so the laws below build their observations with `obs`.
+  ghost pfn obs(node_id : String, name : String, addr : String, creation : Int,
+                status : MemberStatus, incarnation : Int) : Member do
+    { node_id: node_id, status: status, incarnation: incarnation, creation: creation, name: name, addr: addr }
+  end
+
+  -- A restarted node (higher creation) is ahead of every verdict about its
+  -- previous life, whatever that verdict's status or incarnation.
+  @[lemma]
+  pfn restart_outranks(id : String, name : String, addr : String, creation : Int,
+                       s1 : MemberStatus, i1 : Int, s2 : MemberStatus, i2 : Int)
+    : {Unit | key_cmp(obs(id, name, addr, creation + 1, s1, i1),
+                      obs(id, name, addr, creation, s2, i2)) == 1} do () end
+
+  -- `with_status` keeps the creation, so a verdict built from a known
+  -- member is compared by incarnation and severity only.
+  @[lemma]
+  pfn verdict_same_creation(id : String, name : String, addr : String, creation : Int,
+                            s : MemberStatus, i : Int, inc : {Int | _ > i})
+    : {Unit | key_cmp(with_status(obs(id, name, addr, creation, s, i), Dead, inc),
+                      obs(id, name, addr, creation, s, i)) == 1 &&
+              key_cmp(with_status(obs(id, name, addr, creation, s, i), Suspect, inc),
+                      obs(id, name, addr, creation, s, i)) == 1} do () end
+
+  -- ── Laws: the whole merge order, strings included (2026-12-24) ────
+  -- `supersedes` is the order `observe` keeps the maximum of. It is a
+  -- total preorder, and two members that each supersede the other agree
+  -- on every field the order reads. So the winner of a set of
+  -- observations does not depend on the order they arrive in.
+
+  -- Whether [a] and [b] agree on every field the merge order reads.
+  ghost fn same_rank(a : Member, b : Member) : Bool do
+    a.creation == b.creation && a.incarnation == b.incarnation &&
+      severity(a.status) == severity(b.status) && a.addr == b.addr && a.name == b.name
+  end
+
+  @[lemma]
+  pfn supersedes_reflexive(a : Member) : {Unit | supersedes(a, a)} do () end
+
+  @[lemma]
+  pfn supersedes_total(a : Member, b : Member)
+    : {Unit | supersedes(a, b) || supersedes(b, a)} do () end
+
+  @[lemma]
+  pfn supersedes_transitive(a : Member, b : Member, c : Member)
+    : {Unit | !supersedes(a, b) || !supersedes(b, c) || supersedes(a, c)} do () end
+
+  @[lemma]
+  pfn supersedes_antisymmetric(a : Member, b : Member)
+    : {Unit | !supersedes(a, b) || !supersedes(b, a) || same_rank(a, b)} do () end
+
+  -- The numeric part decides first: a member ahead on `key_cmp` wins
+  -- whatever the names and addresses are.
+  @[lemma]
+  pfn supersedes_follows_key(a : Member, b : Member)
+    : {Unit | key_cmp(a, b) <= 0 || (supersedes(a, b) && !supersedes(b, a))} do () end
 
 end

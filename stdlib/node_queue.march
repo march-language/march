@@ -764,4 +764,37 @@ mod NodeQueue do
     : {Unit | on_result(take_evicted(q),
                 Actor.call(match q do (w, _) -> w end, TakeEvicted, 5000), reply,
                 match reply do Ok(xs) -> xs | Err(_) -> Nil end)} do () end
+
+  -- ---- Laws: the line of blocked callers ----
+  --
+  -- A blocked caller is either still waiting (`n`) or has an answer decided
+  -- (`owed`).  Joining adds one caller; deciding an answer takes at most one
+  -- caller out of the waiting part.
+
+  @[lemma]
+  pfn line_size_join(l : WaitLine) : {Unit | line_size(line_join(l)) == line_size(l) + 1} do () end
+
+  -- The callers with no answer decided yet.
+  ghost fn line_waiting(l : WaitLine) : Int do l.n end
+
+  -- Deciding an answer takes at most one caller out of the waiting part and
+  -- never leaves a negative number there.
+  @[lemma]
+  pfn line_answer_waiting(l : {v : WaitLine | v.n >= 0}, ok : Bool)
+    : {Unit | line_waiting(line_answer(l, ok)) >= 0
+              && line_waiting(line_answer(l, ok)) <= line_waiting(l)
+              && line_waiting(line_answer(l, ok)) >= line_waiting(l) - 1} do
+    if l.n > 0 do () else () end
+  end
+
+  -- A frame that fits an empty queue is always admitted, whatever its size:
+  -- an oversized frame cannot wait for ever behind a budget it can never fit.
+  @[lemma]
+  pfn fits_when_empty(len : Int, budget : Int) : {Unit | fits(0, len, budget)} do () end
+
+  -- Admission is monotone: a shorter queue admits whatever a longer one does.
+  @[lemma]
+  pfn fits_monotone(queued : {Int | _ >= 0}, less : {Int | _ >= 0 && _ <= queued}, len : Int, budget : Int)
+    : {Unit | !fits(queued, len, budget) || fits(less, len, budget)} do () end
+
 end

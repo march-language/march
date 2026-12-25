@@ -283,8 +283,15 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    store (B5) reuses.  The functions that change are all in the program's
    unit, and more of them than under `module`, because string constants
    number per unit and this unit holds the whole program.  Measured
-   2026-12-24 (specs/progress/2026-12-24-units-by-provenance.md). *)
-let provenance_dev_pins = [ "body", 1, 87; "string", 1, 82; "fn", 1, 4 ]
+   2026-12-24 (specs/progress/2026-12-24-units-by-provenance.md).
+
+   Raised by two the same day (87 to 89, 82 to 84) when `Crypto.secure_compare`
+   lost its nested loop: the lifted `diff_count` and `count_extra` are
+   top-level functions, so each gets an ownership specialization (`$own`),
+   and those are emitted in the program's unit, where their string constants
+   renumber with the edit.  The stdlib's unit is still byte for byte the base
+   build's.  See specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
+let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
 
 let tests =

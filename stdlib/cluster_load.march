@@ -129,4 +129,51 @@ mod ClusterLoad do
     end
   end
 
+  -- ── Laws: the wire form (2026-12-24) ──────────────────────────────
+
+  @[lemma]
+  pfn nth_or_head(x : Int, xs : List(Int), d : Int)
+    : {Unit | nth_or(Cons(x, xs), 0, d) == x} do () end
+
+  @[lemma]
+  pfn nth_or_tail(x : Int, xs : List(Int), i : {Int | _ > 0}, d : Int)
+    : {Unit | nth_or(Cons(x, xs), i, d) == nth_or(xs, i - 1, d)} do
+    assert List.nth_opt(Cons(x, xs), i) == List.nth_opt(xs, i - 1)
+    ()
+  end
+
+  -- The five-element list `to_ints` builds, read at the five positions
+  -- `from_ints` reads.
+  @[lemma]
+  pfn wire_positions(a : Int, b : Int, c : Int, d : Int, e : Int)
+    : {Unit | nth_or(Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))), 0, 0) == a &&
+              nth_or(Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))), 1, 0) == b &&
+              nth_or(Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))), 2, 0) == c &&
+              nth_or(Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))), 3, 0) == d &&
+              nth_or(Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))), 4, 0) == e} do
+    nth_or_head(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil)))), 0)
+    nth_or_tail(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil)))), 1, 0)
+    nth_or_tail(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil)))), 2, 0)
+    nth_or_tail(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil)))), 3, 0)
+    nth_or_tail(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil)))), 4, 0)
+    nth_or_head(b, Cons(c, Cons(d, Cons(e, Nil))), 0)
+    nth_or_tail(b, Cons(c, Cons(d, Cons(e, Nil))), 1, 0)
+    nth_or_tail(b, Cons(c, Cons(d, Cons(e, Nil))), 2, 0)
+    nth_or_tail(b, Cons(c, Cons(d, Cons(e, Nil))), 3, 0)
+    nth_or_head(c, Cons(d, Cons(e, Nil)), 0)
+    nth_or_tail(c, Cons(d, Cons(e, Nil)), 1, 0)
+    nth_or_tail(c, Cons(d, Cons(e, Nil)), 2, 0)
+    nth_or_head(d, Cons(e, Nil), 0)
+    nth_or_tail(d, Cons(e, Nil), 1, 0)
+    nth_or_head(e, Nil, 0)
+  end
+
+  doc "The two ready-made scores survive the wire: encoding and decoding lose and swap no field they read."
+  @[lemma]
+  fn wire_keeps_scores(id : String, a : Int, b : Int, c : Int, d : Int, e : Int)
+    : {Unit | spare_cpu_milli(from_ints(id, Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))))) == a * 1000 - b &&
+              spare_mem_mb(from_ints(id, Cons(a, Cons(b, Cons(c, Cons(d, Cons(e, Nil))))))) == d} do
+    wire_positions(a, b, c, d, e)
+  end
+
 end

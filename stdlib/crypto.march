@@ -294,6 +294,25 @@ mod Crypto do
 
   -- ── Constant-time comparison ──────────────────────────────────────────────
 
+  -- secure_compare's loops.  Top-level and structurally recursive so the
+  -- lemmas at the end of the module can name them.
+  -- The number of elements left in `xs`, added to `diff`.
+  pfn count_extra(xs : List(String), diff : Int) : Int do
+    match xs do
+    Nil -> diff
+    Cons(_, t) -> count_extra(t, diff + 1)
+    end
+  end
+  pfn diff_count(acs : List(String), bcs : List(String), diff : Int) : Int do
+    match acs do
+    Nil -> count_extra(bcs, diff)
+    Cons(x, xr) ->
+      match bcs do
+      Nil -> count_extra(acs, diff)
+      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)
+      end
+    end
+  end
   doc """
   Compare two strings for equality in time proportional to `max(|a|, |b|)`,
   never short-circuiting on the first byte difference or on length mismatch.
@@ -324,21 +343,11 @@ mod Crypto do
     let lb = string_byte_length(b)
     let a_chars = string_chars(a)
     let b_chars = string_chars(b)
-    -- Walk both strings to the end of the longer one.  For each byte pair
-    -- accumulate a 0/1 difference; for every unmatched-length byte accumulate
-    -- a 1.  Never short-circuit.  `diff == 0` iff lengths matched and every
-    -- byte matched.
-    fn go(acs, bcs, diff) do
-      match (acs, bcs) do
-      (Nil, Nil) -> diff
-      (Cons(x, xr), Cons(y, yr)) ->
-        let d = if x == y do 0 else 1 end
-        go(xr, yr, diff + d)
-      (Cons(_, xr), Nil) -> go(xr, Nil, diff + 1)
-      (Nil, Cons(_, yr)) -> go(Nil, yr, diff + 1)
-      end
-    end
-    let total = go(a_chars, b_chars, 0)
+    -- `diff_count` walks both strings to the end of the longer one.  For
+    -- each byte pair it adds a 0/1 difference; for every unmatched-length
+    -- byte it adds a 1.  It never short-circuits.  `total == 0` iff lengths
+    -- matched and every byte matched (lemma `diff_count_zero_equal`).
+    let total = diff_count(a_chars, b_chars, 0)
     total == 0 && la == lb
   end
 
@@ -393,6 +402,57 @@ mod Crypto do
   """
   fn base64_url_decode(s) do
     base64_decode(from_url_safe_b64(s))
+  end
+
+
+  -- ---- Laws: secure_compare's difference count ----
+  --
+  -- The count never goes down, stays where it started for equal inputs, and
+  -- stays there only for equal inputs.  So `secure_compare` cannot accept
+  -- two strings whose characters differ, or reject two that are the same.
+
+  @[lemma]
+  pfn count_extra_len(xs : List(String), d : Int) : {Unit | count_extra(xs, d) == d + len(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> count_extra_len(t, d + 1)
+    end
+  end
+  @[lemma]
+  pfn diff_count_ge(xs : List(String), ys : List(String), d : Int) : {Unit | diff_count(xs, ys, d) >= d} do
+    match xs do
+    Nil -> count_extra_len(ys, d)
+    Cons(x, xr) ->
+      match ys do
+      Nil -> count_extra_len(xs, d)
+      Cons(y, yr) -> if x == y do diff_count_ge(xr, yr, d) else diff_count_ge(xr, yr, d + 1) end
+      end
+    end
+  end
+  @[lemma]
+  pfn diff_count_same(xs : List(String), d : Int) : {Unit | diff_count(xs, xs, d) == d} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> diff_count_same(t, d)
+    end
+  end
+  @[lemma]
+  pfn diff_count_zero_equal(xs : List(String), ys : List(String), d : Int)
+    : {Unit | diff_count(xs, ys, d) != d || xs == ys} do
+    match xs do
+    Nil ->
+      match ys do
+      Nil -> ()
+      Cons(_, _) -> count_extra_len(ys, d)
+      end
+    Cons(x, xr) ->
+      match ys do
+      Nil -> count_extra_len(xs, d)
+      Cons(y, yr) ->
+        if x == y do diff_count_zero_equal(xr, yr, d)
+        else diff_count_ge(xr, yr, d + 1) end
+      end
+    end
   end
 
 end
