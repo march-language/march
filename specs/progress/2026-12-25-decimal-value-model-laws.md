@@ -3,7 +3,7 @@
 **Done:** 2026-12-25.
 
 `stdlib/decimal.march` had 9 lemmas, all of them field readers (`mul_fields`, `abs_fields`, ...)
-or `@[symbolic]` restatements. It now has 34 more, all proved and all in `stdlib/lemmas.verified`.
+or `@[symbolic]` restatements. It now has 41 more, all proved and all in `stdlib/lemmas.verified`.
 They say what the arithmetic computes, not how it is written.
 
 ## The value model
@@ -23,10 +23,10 @@ All laws are about mathematical integers: they hold whenever no intermediate res
 - `pow10`'s nested square-and-multiply loop `go` is the private top-level `pow10_go`, so a
   lemma can name it.
 - The rounding arithmetic of `round` (remainder, first dropped digit, the +1 or -1) is the
-  private `round_coef(coef, divisor, half_divisor)`, with both divisors refined `> 0`. `round`
-  proves that with four lemma calls (`pow10_is_ten_pow`, `ten_pow_positive`), which are erased
-  before the program runs. This made `round` readable by the checker: before, it was refused
-  because it divides by a value nothing showed to be non-zero.
+  private `round_coef(coef, divisor, half_divisor)`. It starts with
+  `if divisor <= 0 || half_divisor <= 0 do coef else ...`: the branch is never taken (both are
+  powers of ten) and is the only new run-time code. It made `round` readable by the checker:
+  before, `round` was refused because it divides by a value nothing showed to be non-zero.
 
 Checked: two scratch programs (19 lines of add/sub/compare/round/mul/div over scales 0 to 15;
 2060 lines of `round` over 41 coefficients, ties, negative values and `places` from -3 to 4,
@@ -73,6 +73,17 @@ Rounding:
 - `round_to_power_of_ten`: the same for `places < 0` and a non-negative scale; the result is a
   whole number.
 
+## Shape of the proofs
+
+When `Decimal` is loaded as a library, the checker still walks the bodies of its lemmas, and an
+obligation whose term reaches an `Int`-recursive function (`ten_pow`, `pow10_go`) is counted as
+skipped there (CI's `conformance` job caps the stdlib's skips). So the proofs create no such
+obligation: the private helper lemmas take their hypotheses in the theorem
+(`if h do ... else true end`) and not as refined parameters, no proof uses `assert ... by`, and a
+public lemma whose operand is itself a sum or product is called through a private `_if` wrapper
+(`add_exact_if`, `mul_exact_if`, `compare_by_value_if`). `--stdlib-source --refine-report
+stdlib/list.march` shows 79 skipped with and without this change.
+
 ## Tests
 
 `test/test_refine_stdlib_list.ml`, group `reflect-stdlib-list`: 16 mutation tests. Each replaces
@@ -81,8 +92,8 @@ a shift taken the wrong way round, a difference taken backwards, a comparison of
 coefficients, a tie that rounds toward zero, ...) and the named lemma must stop proving. The
 admission test lists the Decimal lemmas that show a row in every program.
 
-`test/refine_audit/*.baseline`: every `(user + stdlib)` count is up by 60 (34 theorems and the
-refined parameters of lemmas and of `round_coef`); `stdlib_decimal` user code is 70.
+`test/refine_audit/*.baseline`: every `(user + stdlib)` count is up by 54 (41 theorems and the
+refined parameters of the public lemmas); `stdlib_decimal` user code is 64.
 
 ## Not proved
 

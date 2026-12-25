@@ -52,3 +52,11 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
     `Decimal.to_string`, `Decimal.at_scale` or ...", although a program cannot call it. The
     ghost function is named `scaled_to` so that it sorts after the real readers; the hint should
     skip ghost functions.
+11. **A library's proof obligations that reach an `Int`-recursive function are skipped.** With
+    `stdlib/list.march` as the entry (`--stdlib-source --refine-report`), a precondition or an
+    `assert ... by` goal inside a Decimal lemma was `unreflectable-subject` /
+    `unreflectable-predicate` whenever its term went through `ten_pow` or `pow10_go`, although
+    the same obligation is proved with `decimal.march` as the entry and the lemma is admitted
+    from the manifest. 22 such rows; the proofs were rewritten to have none (see "Shape of the
+    proofs" in the progress note). DateTime's loop lemmas show the same rows. An admitted
+    lemma's body should not be walked, or these loops should be reflected for it.
