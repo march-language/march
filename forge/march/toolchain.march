@@ -1,0 +1,287 @@
+-- ForgeToolchain: which March compiler a project builds with.
+--
+-- A port of the local part of forge/lib/toolchain.ml (see
+-- forge/march/README.md): the layout under ~/.march, the `.march-version`
+-- pin, the active toolchain, the check of forge.toml's `march` constraint,
+-- and the commands `forge toolchain list`, `which`, `pin` and `uninstall`.
+-- Installing a toolchain (the network, tar, the wrapper scripts) is not
+-- ported.  forge/test/test_forge_march.ml holds the two equal.
+--
+-- `home` everywhere is the March home: $MARCH_HOME, or ~/.march.
+mod ForgeToolchain do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- ── Layout ────────────────────────────────────────────────────────────
+
+  doc "The March home: $MARCH_HOME when it is set and not empty, else ~/.march."
+  fn march_home(march_home_env : Option(String), home_env : Option(String)) : Option(String) do
+    match march_home_env do
+      Some("") -> march_home_home(home_env)
+      Some(h) -> Some(h)
+      None -> march_home_home(home_env)
+    end
+  end
+
+  pfn march_home_home(home_env : Option(String)) : Option(String) do
+    match home_env do
+      Some(h) -> Some(join(h, ".march"))
+      None -> None
+    end
+  end
+
+  doc "Where toolchain `tag` is installed."
+  fn version_dir(home : String, tag : String) : String do
+    join(join(home, "versions"), tag)
+  end
+
+  -- ── Pure parts ────────────────────────────────────────────────────────
+
+  pfn tag_bytes(s : String, i : Int) : Bool do
+    if i >= len(s) do true
+    else
+      let c = string_byte_at(s, i)
+      if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 do tag_bytes(s, i + 1)
+      else false end
+    end
+  end
+
+  doc """
+  Is this a safe release tag?  Not empty, not `.` or `..`, at most 128
+  bytes, and only letters, digits, `.`, `_` and `-`.  A tag becomes a
+  directory name and part of a URL.
+  """
+  fn valid_tag(s : String) : Bool do
+    s != "" && s != "." && s != ".." && len(s) <= 128 && tag_bytes(s, 0)
+  end
+
+  doc """
+  What a `.march-version` file pins: its first line, trimmed.  `Ok(None)`
+  for an empty first line, `Err(v)` for a line that is not a safe tag.
+  """
+  fn pin_of_text(text : String) : Result(Option(String), String) do
+    if text == "" do Ok(None)
+    else
+      let line = match ForgeText.split_on(text, 10) do
+        Cons(l, _) -> l
+        Nil -> ""
+      end
+      let v = ForgeToml.trim(line)
+      if v == "" do Ok(None) else if valid_tag(v) do Ok(Some(v)) else Err(v) end end
+    end
+  end
+
+  doc "Does the resolved toolchain satisfy forge.toml's `march` constraint?  A tag that is not a version passes."
+  fn check_constraint(resolved : String, req : String) : Result((), String) do
+    match ForgeConstraint.parse(req) do
+      Err(e) -> Err("invalid `march` constraint " ++ ForgeText.quoted(req) ++ " in forge.toml: " ++ e)
+      Ok(c) ->
+        match ForgeVersion.parse(resolved) do
+          Err(_) -> Ok(())
+          Ok(v) ->
+            if ForgeConstraint.satisfies(v, c) do Ok(())
+            else
+              Err("the active March toolchain " ++ resolved ++ " does not satisfy `march = " ++ ForgeText.quoted(req)
+                  ++ "` in forge.toml. Switch to a compatible version (forge toolchain install/use), or update the constraint.")
+            end
+        end
+    end
+  end
+
+  doc "The warning for a build with another toolchain than forge.lock records, when both are known and differ."
+  fn toolchain_drift(locked : Option(String), resolved : Option(String)) : Option(String) do
+    match (locked, resolved) do
+      (Some(l), Some(r)) ->
+        if l != r do
+          Some("warning: building with March " ++ r ++ ", but forge.lock records " ++ l ++ "; run `forge deps` to update the lock")
+        else None end
+      _ -> None
+    end
+  end
+
+  -- ── The pin and the active toolchain ──────────────────────────────────
+
+  -- A pin that is not a safe tag is ignored, with a warning.
+  pfn read_version_file(path : String) : Option(String) do
+    if !exists(path) do None
+    else
+      match File.read(path) do
+        Ok(Ok(text)) ->
+          match pin_of_text(text) do
+            Ok(pin) -> pin
+            Err(v) ->
+              Authority.ignore(IO.warn("warning: ignoring invalid version " ++ ForgeText.quoted(v) ++ " in " ++ path))
+              None
+          end
+        _ -> None
+      end
+    end
+  end
+
+  doc "The project's pin: the first `.march-version` that holds one, from `dir` up to the root."
+  fn find_pin(dir : String) : Option(String) do
+    match read_version_file(join(dir, ".march-version")) do
+      Some(v) -> Some(v)
+      None ->
+        let parent = ForgeProject.dirname(dir)
+        if parent == dir do None else find_pin(parent) end
+    end
+  end
+
+  -- What a symbolic link points to.  The stdlib has no readlink
+  -- (specs/todos/2026-12-25-no-readlink-in-stdlib.md), so this runs the
+  -- `readlink` program, which prints the target and a line break.
+  pfn link_target(path : String) : Option(String) do
+    match Process.run("readlink", [path]) do
+      Ok(Ok(r)) ->
+        let out = Process.stdout(r)
+        let n = len(out)
+        if Process.exit_code(r) != 0 || n == 0 do None
+        else if string_byte_at(out, n - 1) == 10 do Some(string_slice(out, 0, n - 1)) else Some(out) end end
+      _ -> None
+    end
+  end
+
+  doc "The active toolchain: the last part of what `<home>/current` points to."
+  fn global_version(home : String) : Option(String) do
+    match link_target(join(home, "current")) do
+      Some(target) -> Some(ForgeProject.basename(target))
+      None -> None
+    end
+  end
+
+  doc "The toolchain a build in `cwd` uses: the pin, else the active one."
+  fn resolve_version(home : String, cwd : String) : Option(String) do
+    match find_pin(cwd) do
+      Some(v) -> Some(v)
+      None -> global_version(home)
+    end
+  end
+
+  doc "The `march` to run for a build in `cwd`: the resolved toolchain's, `march` when none is resolved, or why not."
+  fn march_command(home : String, cwd : String) : Result(String, String) do
+    match resolve_version(home, cwd) do
+      None -> Ok("march")
+      Some(tag) ->
+        let bin = join(version_dir(home, tag), "bin/march")
+        if exists(bin) do Ok(bin) else Err("march " ++ tag ++ " is not installed. Run: forge toolchain install " ++ tag) end
+    end
+  end
+
+  -- ── Commands ──────────────────────────────────────────────────────────
+
+  pfn installed_tags(home : String) : List(String) do
+    let dir = join(home, "versions")
+    match Dir.list(dir) do
+      Ok(Ok(names)) ->
+        let dirs = List.filter(names, fn n -> n != "." && n != ".." && is_dir(join(dir, n)))
+        List.sort_by(dirs, fn (a, b) -> ForgeText.order(a, b) < 0)
+      _ -> Nil
+    end
+  end
+
+  pfn print_tags(tags : List(String), active : Option(String)) : Unit do
+    match tags do
+      Nil -> ()
+      Cons(t, more) ->
+        let marker = match active do
+          Some(a) -> if a == t do " (active)" else "" end
+          None -> ""
+        end
+        out("  " ++ t ++ marker)
+        print_tags(more, active)
+    end
+  end
+
+  doc "`forge toolchain list`: the installed toolchains, the active one marked."
+  fn list(home : String) : Result((), String) do
+    let active = global_version(home)
+    match installed_tags(home) do
+      Nil -> out("No toolchains installed. Try: forge toolchain install")
+      tags -> print_tags(tags, active)
+    end
+    Ok(())
+  end
+
+  doc "`forge toolchain which`: the toolchain a build here uses, and where it comes from."
+  fn which(home : String, cwd : String) : Result((), String) do
+    match find_pin(cwd) do
+      Some(v) -> out(v ++ " (pinned via .march-version)")
+      None ->
+        match global_version(home) do
+          Some(v) -> out(v ++ " (global default)")
+          None -> out("none — no pin or active toolchain; `march` resolves via PATH")
+        end
+    end
+    match march_command(home, cwd) do
+      Ok(exe) -> if ForgeProject.is_relative(exe) do () else out("  " ++ exe) end
+      Err(e) -> out("  " ++ e)
+    end
+    Ok(())
+  end
+
+  doc "`forge toolchain pin VERSION`: write `.march-version` in `cwd`."
+  fn pin(home : String, cwd : String, version : String) : Result((), String) do
+    if !valid_tag(version) do Err("invalid version " ++ ForgeText.quoted(version))
+    else
+      let path = join(cwd, ".march-version")
+      -- OCaml forge stops with an uncaught exception when the file cannot
+      -- be written.  This is an ordinary error instead.
+      match File.write(path, version ++ "\n") do
+        Ok(Ok(_)) ->
+          out("Pinned March " ++ version ++ " for this project (" ++ path ++ ")")
+          if exists(join(version_dir(home, version), "bin/march")) do ()
+          else out("note: " ++ version ++ " is not installed yet. Run: forge toolchain install " ++ version) end
+          Ok(())
+        _ -> Err(path ++ ": cannot be written")
+      end
+    end
+  end
+
+  pfn is_active(home : String, version : String) : Bool do
+    match global_version(home) do
+      Some(a) -> a == version
+      None -> false
+    end
+  end
+
+  doc "`forge toolchain uninstall VERSION`: remove an installed toolchain that is not the active one."
+  fn uninstall(home : String, version : String) : Result((), String) do
+    if !valid_tag(version) do Err("invalid version " ++ ForgeText.quoted(version))
+    else
+      let dir = version_dir(home, version)
+      if !exists(dir) do Err("toolchain " ++ version ++ " is not installed")
+      else if is_active(home, version) do
+        Err(version ++ " is the active toolchain; switch with `forge toolchain use` first")
+      else if ForgeRun.status("rm", ["-rf", dir]) == 0 do
+        out("Removed March " ++ version)
+        Ok(())
+      else Err("command failed: rm -rf " ++ ForgeText.shell_quoted(dir)) end end end
+    end
+  end
+end

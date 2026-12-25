@@ -359,6 +359,127 @@ let expected_rows rows =
     "json: " ^ esc (Cmd_licenses.format sorted ~json:true);
     Printf.sprintf "missing: %b" (Cmd_licenses.any_missing rows) ]
 
+(* ── Constraints, lockfiles, toolchains ───────────────────────────────── *)
+
+let constraint_texts =
+  [ "~> 1.2.3"; "~> 1.2"; "~> 1"; "~> 0.2"; "~> 0.2.1"; "~> 0"; "~>1.2"; "~>  1.2 "; "~> v1.2.3"; "~> 1.2.3-rc.1"; "~> 1.2-rc.1"; "~> 1+b";
+    ">= 2.0"; ">=2.0"; ">= "; ">="; "<= 2.5.0"; "<=2.5.0-beta"; "> 1.0.0"; ">1"; "> "; ">"; "< 3.0"; "<3"; "<"; "1.4.2"; "= 1.4.2"; "=1.4.2";
+    "="; "== 1.0"; ">= 1.5, < 2.0"; ">= 1.5,< 2.0"; ">= 1.5, < 2.0, > 1.5.3"; " >= 1.0 , <= 1.0 "; ">= 1.0,"; ",>= 1.0"; ","; ""; " ";
+    "~> 1.x"; ">= one"; "latest"; "*"; "^1.2"; "~ 1.2"; ">= 1.0.0-alpha, < 1.0.0"; "~> 1.0.0-0"; "1.0.0-rc.1"; "> 1.0.0-rc.1"; "<= v2";
+    ">= 1.0 < 2.0"; "~> 1.2.3.4"; ">= 0x10"; "~> 0.0"; "~> 0.0.0"; "\t>= 1.0\n"; ">= 1.0\012, < 2" ]
+
+let expected_constraint s =
+  match Resolver_constraint.parse s with
+  | Error e -> [ Printf.sprintf "constraint [%s]: error %s" (esc s) (esc e) ]
+  | Ok c ->
+    [ Printf.sprintf "constraint [%s]: %s" (esc s) (Resolver_constraint.to_string c);
+      Printf.sprintf "selects [%s]: %s" (esc s)
+        (String.concat "" (List.map (fun v -> if Resolver_constraint.satisfies v c then "1" else "0") parsed_versions)) ]
+
+let tag_texts =
+  [ ""; "."; ".."; "..."; "v1.0.0"; "nightly-20261201"; "a_b-c.d"; "A9"; "a/b"; "a b"; "a\tb"; "v1\n"; "caf\xc3\xa9"; "$x"; "-x"; "~";
+    String.make 128 'a'; String.make 129 'a'; "a;b"; "a'b"; "a\"b" ]
+
+let pin_texts =
+  [ ""; "\n"; "v1.0.0"; "v1.0.0\n"; "  v1.0.0 \r\nnext\n"; "\nv1.0.0\n"; "bad/tag\n"; "..\n"; " \t \n"; "v1 v2\n"; "\012v3\012\nx"; "a\rb\n";
+    String.make 129 'a' ^ "\n"; "nightly-20261201" ]
+
+(* The warning for a pin that is not a safe tag goes to stderr; the runs on
+   disk compare it.  Here only what is pinned. *)
+let expected_pin text =
+  let dir = Lazy.force scratch in
+  let file = Filename.concat dir ".march-version" in
+  write file text;
+  let null = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
+  let saved = Unix.dup Unix.stderr in
+  Unix.dup2 null Unix.stderr;
+  let pin = Toolchain.read_version_file file in
+  flush stderr;
+  Unix.dup2 saved Unix.stderr;
+  Unix.close null;
+  Unix.close saved;
+  Printf.sprintf "pin [%s]: %s" (esc text) (match pin with Some v -> "some " ^ esc v | None -> "none")
+
+let expected_tag s =
+  Printf.sprintf "tag [%s]: %b quoted %s" (esc s) (Toolchain.valid_tag s) (esc (Filename.quote s))
+
+let resolved_tags = [ "1.2.3"; "v1.2.3"; "0.9.0"; "2.0.0-rc.1"; "nightly-20261201"; ""; "1.5" ]
+let march_reqs = [ ">= 1.0"; "~> 1.2"; "< 1.0"; ">= 2.0.0-alpha"; "nonsense"; ""; "= 1.2.3"; ">= 1.0, < 1.2\"x" ]
+
+let expected_march_req resolved req =
+  Printf.sprintf "march [%s] [%s]: %s" (esc resolved) (esc req)
+    (match Toolchain.check_constraint ~resolved ~req with Ok () -> "ok" | Error e -> "error " ^ esc e)
+
+let drift_pairs =
+  [ (None, None); (Some "v1", None); (None, Some "v1"); (Some "v1", Some "v1"); (Some "v1", Some "v2"); (Some "", Some "v2"); (Some "a\"b", Some "") ]
+
+let show_opt = function Some v -> "some " ^ esc v | None -> "none"
+
+let expected_drift (locked, resolved) =
+  Printf.sprintf "drift [%s] [%s]: %s" (show_opt locked) (show_opt resolved) (show_opt (Toolchain.toolchain_drift ~locked ~resolved))
+
+(* Lockfile entries with every field there or not, and values that the
+   writer must escape. *)
+let lock_values = [ "json"; "1.4.7"; "registry:forge"; "git:https://example.com/x.git"; "sha256:aabb"; ""; "a\"b"; "c\\d"; "e = f"; " g "; "caf\xc3\xa9"; "[x]"; "#h"; "pending:1" ]
+
+let random_entry () : Resolver_lockfile.entry =
+  let v () = any lock_values in
+  let opt () = if pick 2 = 0 then None else Some (v ()) in
+  { name = (if pick 6 = 0 then "" else v ()); version = opt (); source = v (); commit = opt (); hash = v (); checksum = opt () }
+
+let lock_sets =
+  [ ([], "sha256:00", None);
+    ( [ { Resolver_lockfile.name = "json"; version = Some "1.4.7"; source = "registry:forge"; commit = None; hash = "sha256:aa"; checksum = Some "sha256:99" };
+        { name = "depot"; version = None; source = "git:https://example.com/depot.git"; commit = Some "f7a3b1c9"; hash = "sha256:11"; checksum = None } ],
+      "sha256:abc", Some "v0.10.0" ) ]
+  @ List.init 25 (fun _ -> (List.init (pick 5) (fun _ -> random_entry ()), any lock_values, (if pick 2 = 0 then None else Some (any lock_values))))
+
+(* What the OCaml writer writes for a set. *)
+let written (entries, manifest_hash, toolchain) =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  Resolver_lockfile.write ~toolchain file entries ~manifest_hash;
+  In_channel.with_open_bin file In_channel.input_all
+
+let lock_texts =
+  let hand =
+    [ ""; "\n"; "# only a comment\n"; "[manifest_hash]\nvalue = \"sha256:x\"\n";
+      (* A lone `[` is not a section header: the package goes on. *)
+      "[[package]]\nname = \"a\"\n[\nhash = \"still a\"\n[manifest_hash]\n[\nvalue = \"still the hash\"\n"; "[manifest_hash]\nvalue = sha256:bare\nvalue = \"second\"\n";
+      "[[package]]\nname = \"a\"\nversion = \"1\"\n[[package]]\nversion = \"kept for the next\"\nhash = \"h\"\n[[package]]\nname = \"b\"\n";
+      "name = \"top\"\n[[package]]\n  name   =   \" spaced \"  \nsource=\"s\"\nunknown = 1\nhash = \"a=b\"\n[other]\nname = \"ignored\"\n";
+      "[lockfile]\nversion = 2\n[toolchain]\nversion = \"v1\"\n[[package]]\nname = \"p\"\n[toolchain]\nversion = \"v2\"\nother = 1\n";
+      "[lockfile]\nversion = \"3\"\n"; "[lockfile]\nversion = two\n"; "[lockfile]\nversion = 0x10\n"; "[lockfile]\nversion = -1\nversion =\n";
+      " [lockfile] \n version = 7 \n[lockfile]x\nversion = 8\n"; "[\nname = \"x\"\n[[package]]\nname = \"one\n[x\nname = \"gone\"\n";
+      "[[package]]\r\nname = \"crlf\"\r\nhash = \"h\"\r\n"; "[[package]]\nname = \"\"\"\nsource = \"\nhash = \"\\\"q\\\"\"\n";
+      "[[package]]\nname\n= \"x\"\nname = \"y\" # c\n"; "[toolchain]\nversion = \"v1\"\n[manifest_hash]\nvalue = \"m\"\n[[package]]\nname = \"z\"" ]
+  in
+  let base = Array.of_list (hand @ List.map written lock_sets) in
+  Array.to_list base @ List.init 150 (fun _ -> damage base.(pick (Array.length base)))
+
+let drift_tomls = [ ""; "[package]\nname = \"app\"\n" ]
+
+let expected_lock text =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  write file text;
+  let entry (e : Resolver_lockfile.entry) =
+    Printf.sprintf "  entry [%s] version %s source [%s] commit %s hash [%s] checksum %s" (esc e.name) (show_opt e.version) (esc e.source)
+      (show_opt e.commit) (esc e.hash) (show_opt e.checksum)
+  in
+  let entries, mhash = match Resolver_lockfile.read file with Ok r -> r | Error e -> failwith e in
+  ("== lock" :: List.map entry entries)
+  @ [ Printf.sprintf "  manifest %s format %d toolchain %s drifted %s" (show_opt mhash) (Resolver_lockfile.read_format_version file)
+        (show_opt (Resolver_lockfile.read_toolchain file))
+        (String.concat " " (List.map (fun t -> string_of_bool (Resolver_lockfile.has_drifted file t)) drift_tomls)) ]
+
+(* A manifest whose hash the lockfile holds has not drifted. *)
+let expected_hash text =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  let h = Resolver_lockfile.compute_manifest_hash text in
+  Resolver_lockfile.write file [] ~manifest_hash:h;
+  Printf.sprintf "hash: %s drifted %b %b" h (Resolver_lockfile.has_drifted file text) (Resolver_lockfile.has_drifted file (text ^ " "))
+
+let expected_written set = "written: " ^ esc (written set)
+
 let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
 let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
 
@@ -391,6 +512,10 @@ let call g =
     (march_list march_string g.targets)
 
 let march_option = function None -> "None" | Some s -> "Some(" ^ march_string s ^ ")"
+
+let march_entry (e : Resolver_lockfile.entry) =
+  Printf.sprintf "{ name: %s, version: %s, source: %s, commit: %s, hash: %s, checksum: %s }" (march_string e.name) (march_option e.version)
+    (march_string e.source) (march_option e.commit) (march_string e.hash) (march_option e.checksum)
 
 let rows_call rows =
   Printf.sprintf "    rows_case(%s)"
@@ -592,6 +717,95 @@ let driver =
     end
   end
 
+  fn bits(c : ForgeConstraint.FcConstraint, versions : List(ForgeVersion.FvVersion)) : String do
+    string_join(List.map(versions, fn v -> if ForgeConstraint.satisfies(v, c) do "1" else "0" end), "")
+  end
+
+  fn constraint_case(s : String, versions : List(ForgeVersion.FvVersion)) : Unit do
+    match ForgeConstraint.parse(s) do
+      Err(e) -> out("constraint [" ++ esc(s) ++ "]: error " ++ esc(e))
+      Ok(c) ->
+        out("constraint [" ++ esc(s) ++ "]: " ++ ForgeConstraint.to_string(c))
+        out("selects [" ++ esc(s) ++ "]: " ++ bits(c, versions))
+    end
+  end
+
+  fn each_constraint(texts : List(String), versions : List(ForgeVersion.FvVersion)) : Unit do
+    match texts do
+      Nil -> ()
+      Cons(s, rest) ->
+        constraint_case(s, versions)
+        each_constraint(rest, versions)
+    end
+  end
+
+  fn constraints_case(texts : List(String), version_texts : List(String)) : Unit do
+    each_constraint(texts, parsed(version_texts))
+  end
+
+  fn show_opt(o : Option(String)) : String do
+    match o do
+      Some(v) -> "some " ++ esc(v)
+      None -> "none"
+    end
+  end
+
+  fn tag_case(s : String) : Unit do
+    out("tag [" ++ esc(s) ++ "]: " ++ yes(ForgeToolchain.valid_tag(s)) ++ " quoted " ++ esc(ForgeText.shell_quoted(s)))
+  end
+
+  fn pin_case(text : String) : Unit do
+    let pin = match ForgeToolchain.pin_of_text(text) do
+      Ok(p) -> p
+      Err(_) -> None
+    end
+    out("pin [" ++ esc(text) ++ "]: " ++ show_opt(pin))
+  end
+
+  fn march_req_case(resolved : String, req : String) : Unit do
+    let shown = match ForgeToolchain.check_constraint(resolved, req) do
+      Ok(_) -> "ok"
+      Err(e) -> "error " ++ esc(e)
+    end
+    out("march [" ++ esc(resolved) ++ "] [" ++ esc(req) ++ "]: " ++ shown)
+  end
+
+  fn drift_case(locked : Option(String), resolved : Option(String)) : Unit do
+    out("drift [" ++ show_opt(locked) ++ "] [" ++ show_opt(resolved) ++ "]: " ++ show_opt(ForgeToolchain.toolchain_drift(locked, resolved)))
+  end
+
+  fn entries_out(entries : List(ForgeLockfile.FkEntry)) : Unit do
+    match entries do
+      Nil -> ()
+      Cons(e, rest) ->
+        out("  entry [" ++ esc(e.name) ++ "] version " ++ show_opt(e.version) ++ " source [" ++ esc(e.source) ++ "] commit "
+            ++ show_opt(e.commit) ++ " hash [" ++ esc(e.hash) ++ "] checksum " ++ show_opt(e.checksum))
+        entries_out(rest)
+    end
+  end
+
+  fn lock_case(text : String, tomls : List(String)) : Unit do
+    out("== lock")
+    match ForgeLockfile.of_text(text) do
+      (entries, mhash) ->
+        entries_out(entries)
+        out("  manifest " ++ show_opt(mhash) ++ " format " ++ int_to_string(ForgeLockfile.format_version(text)) ++ " toolchain "
+            ++ show_opt(ForgeLockfile.toolchain(text)) ++ " drifted "
+            ++ string_join(List.map(tomls, fn t -> yes(ForgeLockfile.has_drifted(Some(text), t))), " "))
+    end
+  end
+
+  fn hash_case(text : String) : Unit do
+    let h = ForgeLockfile.compute_manifest_hash(text)
+    let lock = ForgeLockfile.to_text(Nil, h, None)
+    out("hash: " ++ h ++ " drifted " ++ yes(ForgeLockfile.has_drifted(Some(lock), text)) ++ " "
+        ++ yes(ForgeLockfile.has_drifted(Some(lock), text ++ " ")))
+  end
+
+  fn written_case(entries : List(ForgeLockfile.FkEntry), manifest_hash : String, toolchain : Option(String)) : Unit do
+    out("written: " ++ esc(ForgeLockfile.to_text(entries, manifest_hash, toolchain)))
+  end
+
   fn resolve_case(cur : String, spec : String) : Unit do
     let shown = match ForgeCmdVersion.resolve_new(cur, spec) do
       Ok(v) -> "ok " ++ esc(v)
@@ -635,6 +849,14 @@ let calls =
   @ [ Printf.sprintf "    versions_case(%s)" (march_list march_string version_texts) ]
   @ List.concat_map (fun cur -> List.map (fun spec -> Printf.sprintf "    resolve_case(%s, %s)" (march_string cur) (march_string spec)) bump_specs) bump_currents
   @ List.map (fun t -> Printf.sprintf "    rewrite_case(%s, %s)" (march_string t) (march_list march_string rewrite_versions)) rewrite_texts
+  @ [ Printf.sprintf "    constraints_case(%s, %s)" (march_list march_string constraint_texts) (march_list march_string version_texts) ]
+  @ List.map (fun s -> Printf.sprintf "    tag_case(%s)" (march_string s)) tag_texts
+  @ List.map (fun s -> Printf.sprintf "    pin_case(%s)" (march_string s)) pin_texts
+  @ List.concat_map (fun r -> List.map (fun q -> Printf.sprintf "    march_req_case(%s, %s)" (march_string r) (march_string q)) march_reqs) resolved_tags
+  @ List.map (fun (l, r) -> Printf.sprintf "    drift_case(%s, %s)" (march_option l) (march_option r)) drift_pairs
+  @ List.map (fun t -> Printf.sprintf "    lock_case(%s, %s)" (march_string t) (march_list march_string drift_tomls)) lock_texts
+  @ List.map (fun t -> Printf.sprintf "    hash_case(%s)" (march_string t)) manifests
+  @ List.map (fun (es, h, tc) -> Printf.sprintf "    written_case(%s, %s, %s)" (march_list march_entry es) (march_string h) (march_option tc)) lock_sets
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
 
 let program =
@@ -653,6 +875,10 @@ let expected_all () =
   @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_version version_texts
   @ List.concat_map (fun cur -> List.map (expected_resolve cur) bump_specs) bump_currents
   @ List.concat_map expected_rewrite rewrite_texts
+  @ List.concat_map expected_constraint constraint_texts @ List.map expected_tag tag_texts @ List.map expected_pin pin_texts
+  @ List.concat_map (fun r -> List.map (expected_march_req r) march_reqs) resolved_tags
+  @ List.map expected_drift drift_pairs @ List.concat_map expected_lock lock_texts @ List.map expected_hash manifests
+  @ List.map expected_written lock_sets
   @ List.map expected_offline offline_values @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
@@ -745,6 +971,16 @@ let test_transcript_has_content () =
       ("texts that are not versions", count (fun l -> starts "version [" l && has "]: error" l), 15);
       ("bumps resolved", count (fun l -> starts "resolve [" l && has "]: ok " l), 20);
       ("bumps refused", count (fun l -> starts "resolve [" l && has "]: error " l), 20);
+      ("constraints read", count (fun l -> starts "constraint [" l && not (has "]: error" l)), 30);
+      ("texts that are not constraints", count (fun l -> starts "constraint [" l && has "]: error" l), 15);
+      ("constraints that select some versions and not others", count (fun l -> starts "selects [" l && has "10" l && has "01" l), 20);
+      ("lockfiles", count (fun l -> l = "== lock"), 150);
+      ("lockfile entries", count (starts "  entry ["), 150);
+      ("lockfiles with a manifest hash", count (fun l -> starts "  manifest some" l), 80);
+      ("lockfiles with a toolchain", count (fun l -> starts "  manifest " l && has " toolchain some" l), 30);
+      ("lockfiles in format 1", count (fun l -> starts "  manifest " l && has " format 1 " l), 10);
+      ("manifests that have not drifted", count (fun l -> starts "hash: sha256:" l && has " drifted false true" l), 60);
+      ("`march` requirements refused", count (fun l -> starts "march [" l && has "]: error" l), 10);
       ("manifests with the version rewritten", count (fun l -> starts "rewrite [9.9.9]" l && has "version = \"9.9.9\"" l), 8) ]
 
 (* ── The two forge programs on the same projects ──────────────────────── *)
@@ -1119,6 +1355,87 @@ let test_init_agrees () =
   if !created < 5 then Alcotest.failf "only %d runs created a manifest" !created;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge toolchain list`, `which`, `pin`, `uninstall` ──────────────── *)
+
+(* A March home `mh` with three installed toolchains (one without a `march`
+   in it), a file among them, and v1.2.0 active; and a project. *)
+let toolchain_base =
+  "mkdir -p mh/versions/v1.0.0/bin mh/versions/v1.2.0/bin mh/versions/nightly-20261201 proj/sub/deep && \
+   touch mh/versions/v1.0.0/bin/march mh/versions/v1.2.0/bin/march mh/versions/a-file && ln -s versions/v1.2.0 mh/current"
+
+let toolchain_trees =
+  [ ("three installed, one active", toolchain_base);
+    ("no March home", "mkdir -p proj/sub/deep");
+    ("a pin", toolchain_base ^ " && echo v1.0.0 > proj/.march-version");
+    ("a pin that is not installed", toolchain_base ^ " && echo v9.9.9 > proj/.march-version");
+    ("a pin that is not a tag, a good one above", toolchain_base ^ " && printf 'bad/tag\\n' > proj/sub/.march-version && echo v1.0.0 > proj/.march-version");
+    ( "an empty pin, one with blanks above",
+      toolchain_base ^ " && : > proj/sub/deep/.march-version && printf '  v1.0.0 \\r\\nignored\\n' > proj/.march-version" );
+    ("a pin whose first line is blank", toolchain_base ^ " && printf '\\nv1.0.0\\n' > proj/sub/deep/.march-version");
+    ("the pin file is a directory", toolchain_base ^ " && mkdir proj/sub/deep/.march-version");
+    ("the active link dangles", toolchain_base ^ " && rm mh/current && ln -s versions/gone mh/current");
+    ("the active link is a file", toolchain_base ^ " && rm mh/current && echo v1.0.0 > mh/current");
+    ("the active link is absolute and ends in a slash", toolchain_base ^ " && rm mh/current && ln -s \"$PWD/mh/versions/v1.0.0/\" mh/current");
+    ( "names that sort by byte, and a link to a directory",
+      toolchain_base ^ " && mkdir mh/versions/V2 mh/versions/_x mh/versions/10 mh/versions/9 && ln -s v1.0.0 mh/versions/linked && \
+                        ln -s no-such-target mh/versions/dangling" );
+    ("the home is ~/.march", "mkdir hm && " ^ toolchain_base ^ " && mv mh hm/.march") ]
+
+let toolchain_forms =
+  [ "toolchain which"; "toolchain list"; "toolchain pin v1.0.0"; "toolchain pin v7"; "toolchain pin bad/tag"; "toolchain pin ..";
+    "toolchain uninstall v1.0.0"; "toolchain uninstall v1.2.0"; "toolchain uninstall v3"; "toolchain uninstall ../x";
+    "toolchain uninstall nightly-20261201" ]
+
+let toolchain_inspect =
+  listing ^ "; echo --; cat proj/sub/deep/.march-version; echo --; readlink mh/current hm/.march/current"
+
+let test_toolchain_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_toolchain" "" in
+  let c = Filename.concat t "c" in
+  let failed = ref 0 and removed = ref 0 and pinned = ref 0 and outputs = ref [] in
+  let compare_on ?program (name, setup) form =
+    let where = Printf.sprintf "tree `%s`, `forge %s`" name form in
+    (* MARCH_HOME is empty for the last tree, so that forge goes to $HOME/.march. *)
+    let env =
+      if name = "the home is ~/.march" then "MARCH_HOME= HOME=" ^ Filename.quote (Filename.concat c "hm")
+      else "MARCH_HOME=" ^ Filename.quote (Filename.concat c "mh")
+    in
+    let status, out, _, _ = compare_fresh t ~forge ~march_forge ?program ~setup ~inspect:toolchain_inspect ~dir:"proj/sub/deep" ~env where form in
+    let starts prefix = String.length out >= String.length prefix && String.sub out 0 (String.length prefix) = prefix in
+    if status <> 0 then incr failed;
+    if starts "Removed March" then incr removed;
+    if starts "Pinned March" then incr pinned;
+    if not (List.mem out !outputs) then outputs := out :: !outputs
+  in
+  (* Not compared: writing a pin where `.march-version` is a directory.  OCaml forge stops there with
+     an uncaught exception (status 125); the March program reports that the file cannot be written. *)
+  let unwritable (name, _) form = name = "the pin file is a directory" && (form = "toolchain pin v1.0.0" || form = "toolchain pin v7") in
+  List.iter (fun tree -> List.iter (fun form -> if not (unwritable tree form) then compare_on tree form) toolchain_forms) toolchain_trees;
+  (* Forms of the command line that only forge reads. *)
+  List.iter (compare_on ~program:false (List.hd toolchain_trees))
+    [ "toolchain pin"; "toolchain which extra"; "toolchain pin -- -x"; "toolchain uninstall -- v1.0.0"; "toolchain"; "toolchain list extra";
+      "--offline toolchain which" ];
+  if !failed < 40 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if !removed < 15 then Alcotest.failf "only %d runs removed a toolchain" !removed;
+  if !pinned < 20 then Alcotest.failf "only %d runs wrote a pin" !pinned;
+  if List.length !outputs < 15 then Alcotest.failf "only %d different outputs" (List.length !outputs);
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ =
+        fresh_outcome t ~setup:toolchain_base ~inspect:"true" ~dir:"proj" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " " ^ args)
+      in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("toolchain list", "toolchain list"); ("toolchain which", "toolchain which"); ("toolchain pin v1", "toolchain pin -- v1");
+      ("toolchain uninstall v1", "toolchain uninstall -- v1"); ("toolchain pin -- -x", "toolchain pin -- -x") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -1209,4 +1526,5 @@ let () =
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
-          Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees ] ) ]
+          Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
+          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees ] ) ]

@@ -13,7 +13,13 @@
 
     The wrapper-through-[current] indirection lets march/forge resolve their
     bundled stdlib/ and runtime/ relative to the real version dir on every OS
-    (macOS reports the invoked path; Linux resolves /proc/self/exe). *)
+    (macOS reports the invoked path; Linux resolves /proc/self/exe).
+
+    The local part (the pin, the active toolchain, the `march` constraint, and
+    `list`, `which`, `pin`, `uninstall`) is ported to March as
+    forge/march/toolchain.march (ForgeToolchain), which
+    forge/test/test_forge_march.ml holds equal to this module.  A change here
+    is a change there. *)
 
 let repo = "march-language/march"
 
@@ -348,7 +354,10 @@ let installed_tags () =
   match Sys.readdir (versions_dir ()) with
   | entries ->
     Array.to_list entries
-    |> List.filter (fun e -> Sys.is_directory (Filename.concat (versions_dir ()) e))
+    (* An entry that cannot be looked at (a dangling link) is not a toolchain.
+       [Sys.is_directory] raises on one, and that used to end the command. *)
+    |> List.filter (fun e ->
+        try Sys.is_directory (Filename.concat (versions_dir ()) e) with Sys_error _ -> false)
     |> List.sort compare
   | exception _ -> []
 

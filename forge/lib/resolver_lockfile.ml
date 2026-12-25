@@ -63,6 +63,10 @@
     - `hash`   is the SHA-256 content hash of the canonical package archive of
                the extracted tree, for every dep kind (see above).
     - `checksum` is the upstream artifact digest, registry deps only.
+
+    Ported to March as forge/march/lockfile.march (ForgeLockfile), which
+    forge/test/test_forge_march.ml holds equal to this module.  A change here
+    is a change there.
 *)
 
 (** Lockfile format version this build writes. 1 = the pre-2026-09-12 format,

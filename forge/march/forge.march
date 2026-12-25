@@ -1,6 +1,7 @@
 -- forge, in March.  The commands that have moved: `tree`, `why`, `licenses`,
--- `clean`, `version` and `init`; and the parts of `audit --why` and `facts`
--- that answer from facts.
+-- `clean`, `version`, `init`, and `toolchain list`, `which`, `pin` and
+-- `uninstall`; and the parts of `audit --why` and `facts` that answer from
+-- facts.
 --
 -- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
 --
@@ -16,6 +17,10 @@
 --   forge-march clean [--cas] [--all]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
+--   forge-march toolchain list
+--   forge-march toolchain which
+--   forge-march toolchain pin [--] VERSION
+--   forge-march toolchain uninstall [--] VERSION
 --
 -- It reads $HOME, FORGE_OFFLINE, and FORGE_MARCH_WARNED: the manifests, joined
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
@@ -30,7 +35,8 @@ mod ForgeMain do
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
-                 | FmInit | FmAuditWhy(Bool, String)
+                 | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
+                 | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
 
@@ -96,6 +102,33 @@ mod ForgeMain do
     end
   end
 
+  -- One argument, after an optional `--`.
+  pfn one_arg(args : List(String)) : Option(String) do
+    match args do
+      Cons("--", Cons(arg, Nil)) -> Some(arg)
+      Cons(arg, Nil) -> if string_starts_with(arg, "-") do None else Some(arg) end
+      _ -> None
+    end
+  end
+
+  pfn toolchain_args(args : List(String)) : FmCommand do
+    match args do
+      Cons("list", Nil) -> FmToolList
+      Cons("which", Nil) -> FmToolWhich
+      Cons("pin", rest) ->
+        match one_arg(rest) do
+          Some(v) -> FmToolPin(v)
+          None -> FmUsage
+        end
+      Cons("uninstall", rest) ->
+        match one_arg(rest) do
+          Some(v) -> FmToolUninstall(v)
+          None -> FmUsage
+        end
+      _ -> FmUsage
+    end
+  end
+
   pfn why_args(args : List(String), explain : Bool, name : Option(String)) : FmCommand do
     match args do
       Nil ->
@@ -132,6 +165,7 @@ mod ForgeMain do
       Cons("clean", rest) -> clean_args(rest, false, false)
       Cons("version", rest) -> version_args(rest, false, None)
       Cons("init", Nil) -> FmInit
+      Cons("toolchain", rest) -> toolchain_args(rest)
       _ -> FmUsage
     end
   end
@@ -142,6 +176,15 @@ mod ForgeMain do
       Err(m) ->
         IO.warn("error: " ++ m)
         Authority.ignore(Process.exit(1))
+    end
+  end
+
+  -- A toolchain command needs the March home; forge has none without $HOME.
+  pfn with_home(f : String -> Result((), String)) : Unit do
+    let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
+    match home do
+      Some(h) -> finish(f(h))
+      None -> finish(Err("HOME not set"))
     end
   end
 
@@ -167,6 +210,10 @@ mod ForgeMain do
       FmClean(cas, all) -> finish(ForgeCmdClean.run(world, cwd, cas, all))
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
+      FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
+      FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
+      FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
+      FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmWhyCap(explain, all, from, facts, cap) -> finish(ForgeCmdFacts.run_why_cap(facts, cap, from, all, explain))
@@ -177,6 +224,7 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
+        IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY")
