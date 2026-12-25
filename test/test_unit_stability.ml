@@ -8,8 +8,9 @@
    The program is examples/topology_app (one source file over the stdlib and
    the generated session code), compiled as `forge` compiles it: with its
    topology digest, which makes the compiler generate `main`.  It is emitted
-   with `--emit-llvm` under `MARCH_UNITS=module`, once as written and once
-   after each of three edits:
+   with `--emit-llvm` under `MARCH_UNITS=module` (and, since package B4, under
+   `MARCH_UNITS=provenance`), once as written and once after each of three
+   edits:
 
      body    an expression inside one function changes
      string  one function prints a new string literal
@@ -190,13 +191,13 @@ let compare_builds (base : build) (edited : build) : counts =
 (* Start `march --emit-llvm` on [dir]/topology_app.march; the log goes to a
    file.  Each variant has its own directory and they share a private HOME,
    which only holds the stdlib front-end caches. *)
-let start_emit ~home ~flags dir : int =
+let start_emit ~home ~units ~flags dir : int =
   let log = Filename.concat dir "emit.log" in
   let cmd = Printf.sprintf
       "cd %s && exec env -u MARCH_LIB_PATH -u MARCH_FN_LOCAL_COUNTERS -u MARCH_UNITS_JOBS \
-       HOME=%s MARCH_UNITS=module %s --emit-llvm --topology topology.json %s \
+       HOME=%s MARCH_UNITS=%s %s --emit-llvm --topology topology.json %s \
        topology_app.march > %s 2>&1"
-      (Filename.quote dir) (Filename.quote home) (Filename.quote compiler_exe) flags
+      (Filename.quote dir) (Filename.quote home) units (Filename.quote compiler_exe) flags
       (Filename.quote log) in
   Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] Unix.stdin Unix.stdout Unix.stderr
 
@@ -209,10 +210,10 @@ let wait_ok ~what dir pid =
 
 (* Emit the fixture and its three edits with [flags]; the counts per recipe,
    and the base build's unit count. *)
-let measure ~flags : int * (string * counts) list =
+let measure ~units ~flags : int * (string * counts) list =
   let src = read_file (fixture_path ()) in
   let root = Filename.concat (Filename.get_temp_dir_name ())
-      (Printf.sprintf "march_unit_stability.%d.%d" (Unix.getpid ()) (Hashtbl.hash flags)) in
+      (Printf.sprintf "march_unit_stability.%d.%d" (Unix.getpid ()) (Hashtbl.hash (units, flags))) in
   rm_rf root;
   Unix.mkdir root 0o755;
   Fun.protect ~finally:(fun () -> rm_rf root) @@ fun () ->
@@ -225,14 +226,14 @@ let measure ~flags : int * (string * counts) list =
         Unix.mkdir dir 0o755;
         write_file (Filename.concat dir "topology_app.march") text;
         write_file (Filename.concat dir "topology.json") topology_digest;
-        (name, dir, start_emit ~home ~flags dir))
+        (name, dir, start_emit ~home ~units ~flags dir))
       variants in
   List.iter (fun (name, dir, pid) -> wait_ok ~what:name dir pid) started;
   let builds = List.map (fun (name, dir, _) -> (name, load_build dir)) started in
   let base = List.assoc "base" builds in
   if List.length base.units < 2 then
-    Alcotest.failf "MARCH_UNITS=module emitted %d unit(s); the test needs a split build"
-      (List.length base.units);
+    Alcotest.failf "MARCH_UNITS=%s emitted %d unit(s); the test needs a split build"
+      units (List.length base.units);
   (List.length base.units,
    List.filter_map (fun (name, b) ->
        if name = "base" then None else Some (name, compare_builds base b))
@@ -254,8 +255,8 @@ let measure ~flags : int * (string * counts) list =
 let dev_pins = [ "body", 2, 9; "string", 2, 9; "fn", 1, 4 ]
 let hot_reload_pins = [ "body", 2, 6; "string", 2, 12; "fn", 2, 14 ]
 
-let check_pins ~label ~flags pins () =
-  let n_units, got = measure ~flags in
+let check_pins ?(units = "module") ~label ~flags pins () =
+  let n_units, got = measure ~units ~flags in
   let report =
     String.concat "\n" (List.map (fun (name, c) ->
         Printf.sprintf "  %-6s units changed %d of %d, functions changed %d%s" name
@@ -263,19 +264,43 @@ let check_pins ~label ~flags pins () =
           (if c.fns_changed <= 12 then " (" ^ String.concat ", " c.changed_names ^ ")" else ""))
         got) in
   Printf.printf "unit stability, %s build (%d units):\n%s\n%!" label n_units report;
+  let unit_mode = units in
   List.iter (fun (name, units, fns) ->
       let c = List.assoc name got in
       if c.units_changed <> units || c.fns_changed <> fns then
         Alcotest.failf
           "%s build, `%s` edit: %d unit(s) and %d function(s) changed; the pins are %d and %d.\n\
            More than the pin is a stability regression (find what now depends on the edit: \
-           diff the unit files of two `MARCH_UNITS=module march --emit-llvm` runs).  \
+           diff the unit files of two `MARCH_UNITS=%s march --emit-llvm` runs).  \
            Fewer is an improvement: lower the pin in test/test_unit_stability.ml.\n%s"
-          label name c.units_changed c.fns_changed units fns report)
+          label name c.units_changed c.fns_changed units fns unit_mode report)
     pins
 
+(* The provenance partition (package B4): two units, the program's and the
+   stdlib's.  The fixture's edits are all in the program, so the pin that
+   matters is the first number: ONE unit changes, the program's, and the
+   stdlib's unit is byte for byte the base build's.  That is the object the
+   store (B5) reuses.  The functions that change are all in the program's
+   unit, and more of them than under `module`, because string constants
+   number per unit and this unit holds the whole program.  Measured
+   2026-12-24 (specs/progress/2026-12-24-units-by-provenance.md).
+
+   Raised by two the same day (87 to 89, 82 to 84) when `Crypto.secure_compare`
+   lost its nested loop: the lifted `diff_count` and `count_extra` are
+   top-level functions, so each gets an ownership specialization (`$own`),
+   and those are emitted in the program's unit, where their string constants
+   renumber with the edit.  The stdlib's unit is still byte for byte the base
+   build's.  See specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
+let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
+
 let tests =
-  [ Alcotest.test_case "dev build: units and functions an edit changes" `Slow
+  [ Alcotest.test_case "provenance, dev build: only the program's unit changes" `Slow
+      (check_pins ~units:"provenance" ~label:"provenance dev" ~flags:"" provenance_dev_pins);
+    Alcotest.test_case "provenance, hot-reload build: only the program's unit changes" `Slow
+      (check_pins ~units:"provenance" ~label:"provenance hot-reload"
+         ~flags:"--hot-reload TopologyApp" provenance_hot_reload_pins);
+    Alcotest.test_case "dev build: units and functions an edit changes" `Slow
       (check_pins ~label:"dev" ~flags:"" dev_pins);
     Alcotest.test_case "hot-reload build: units and functions an edit changes" `Slow
       (check_pins ~label:"hot-reload" ~flags:"--hot-reload TopologyApp" hot_reload_pins) ]
