@@ -9,7 +9,7 @@ They say what the arithmetic computes, not how it is written.
 ## The value model
 
 A `Decimal(c, s)` stands for `c / 10^s`. The laws avoid division with one ghost function:
-`at_scale(d, s)` is the coefficient `d` has when it is written with `s` decimal places
+`scaled_to(d, s)` is the coefficient `d` has when it is written with `s` decimal places
 (`s >= scale(d)`), that is `coefficient(d) * ten_pow(s - scale(d))`. Two decimals have the same
 value exactly when they agree at a common scale. `ten_pow(n)` is the recursive power of ten
 (1 for `n <= 0`). The other ghost functions are `common_scale`, `order_of` (the sign of
@@ -45,10 +45,10 @@ Powers of ten:
 Alignment and exact arithmetic:
 
 - `align_keeps_values`: `align(a, b)` is both coefficients at the larger scale, and that scale.
-- `at_scale_rescale`: more places multiply the coefficient by that power of ten.
+- `scaled_to_rescale`: more places multiply the coefficient by that power of ten.
 - `add_exact`, `sub_exact`: at any common scale the coefficient of the sum (difference) is the
   sum (difference) of the coefficients. `add_at_own_scale`, `sub_at_own_scale` give the scale.
-- `mul_exact`: `at_scale(mul(a, b), s + t) == at_scale(a, s) * at_scale(b, t)`.
+- `mul_exact`: `scaled_to(mul(a, b), s + t) == scaled_to(a, s) * scaled_to(b, t)`.
 
 Order:
 

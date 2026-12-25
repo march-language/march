@@ -46,3 +46,9 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
    `march --check stdlib/decimal.march` and `dune build @stdlib/all`; the `ghost_misuse` error
    only appeared when a program that uses the stdlib was run. The check should fire when the
    file is checked.
+10. **The `private_constructor` hint can suggest a ghost function.** `public_fns_for`
+    (`lib/typecheck/typecheck_env.ml`) lists public functions that take the type and return
+    something else; a `ghost fn at_scale(d : Decimal, s : Int) : Int` became "Read one with
+    `Decimal.to_string`, `Decimal.at_scale` or ...", although a program cannot call it. The
+    ghost function is named `scaled_to` so that it sorts after the real readers; the hint should
+    skip ghost functions.
