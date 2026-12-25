@@ -1,0 +1,99 @@
+-- ForgeCapgraph: which dependencies hold a capability, as Datalog.
+--
+-- On the Datalog engine (stdlib/datalog.march), like ForgeDepgraph.  The
+-- facts are the dependency edges, what each package needs, and the
+-- capability lattice (child, parent), which the caller takes from the
+-- compiler's own table.  The rules join the three.  It has no OCaml twin;
+-- forge/test/test_audit_why.ml checks its answers against a plain closure
+-- and the compiler's lattice.
+--
+-- Pure: the graph comes in as `deps_of`.
+mod ForgeCapgraph do
+
+  -- What a package needs: package, the capability as written (it may carry
+  -- a scope), and its kind, the name without the scope.
+  type FcNeed = FcNeed(String, String, String)
+
+  -- How a needed capability stands to the one asked about.
+  type FcRel = FcExact | FcWider | FcPart
+  derive Eq for FcRel
+
+  -- One answer: the package, the capability it needs, and the relation.
+  type FcHolder = FcHolder(String, String, FcRel)
+
+  doc """
+  `under(K, A)`: `A` is above `K` in the lattice. A dependency holds the
+  capability asked about when it needs that kind (`exact`) or a kind above
+  it (`wider`); it holds a part of it when it needs a kind below it (`part`).
+  """
+  fn rules() : String do
+    "[direct] reaches(X, Y) :- depends(X, Y). "
+    ++ "[transitive] reaches(X, Z) :- depends(X, Y), reaches(Y, Z). "
+    ++ "[parent] under(K, P) :- parent(K, P). "
+    ++ "[ancestor] under(K, A) :- parent(K, P), under(P, A). "
+    ++ "[exact] exact(P, C) :- root(R), reaches(R, P), needs(P, C, K), asked(K). "
+    ++ "[wider] wider(P, C) :- root(R), reaches(R, P), needs(P, C, K), asked(Q), under(Q, K). "
+    ++ "[part] part(P, C) :- root(R), reaches(R, P), needs(P, C, K), asked(Q), under(K, Q)."
+  end
+
+  -- The rules are a constant and use no arithmetic, so neither a parse error
+  -- nor `DlDiverged` can happen.
+  pfn must(r : Result(a, Datalog.DlError), what : String) : a do
+    match r do
+      Ok(x) -> x
+      Err(e) -> panic("ForgeCapgraph." ++ what ++ ": " ++ Datalog.error_to_string(e))
+    end
+  end
+
+  pfn s(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  doc "The facts the rules read."
+  fn facts(root : String, deps_of : String -> List(String), parents : List((String, String)), wants : List(FcNeed),
+           asked : String) : List(Datalog.DlFact) do
+    let edges = ForgeDepgraph.facts(root, deps_of)
+    let lattice = List.map(parents, fn pr -> match pr do (k, p) -> Datalog.fact("parent", [s(k), s(p)]) end)
+    let held = List.map(wants, fn n -> match n do FcNeed(p, c, k) -> Datalog.fact("needs", [s(p), s(c), s(k)]) end)
+    let given = [Datalog.fact("root", [s(root)]), Datalog.fact("asked", [s(asked)])]
+    List.append(given, List.append(edges, List.append(lattice, held)))
+  end
+
+  doc "The database for one question. With `DlFirst` each answer keeps one proof."
+  fn solve(root : String, deps_of : String -> List(String), parents : List((String, String)), wants : List(FcNeed),
+           asked : String, prov : Datalog.DlProvenance) : Datalog.DlDb do
+    let prog = must(Datalog.of_string(rules()), "rules")
+    must(Datalog.run_with(prog, facts(root, deps_of, parents, wants, asked), prov, 1000000), "solve")
+  end
+
+  pfn rows(db : Datalog.DlDb, pred : String, rel : FcRel) : List(FcHolder) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(Datalog.DlSym(p), Cons(Datalog.DlSym(c), Nil)) -> Some(FcHolder(p, c, rel))
+        _ -> None
+      end)
+  end
+
+  doc """
+  Every dependency below `root` that needs the capability `asked`, a wider
+  one, or a part of it: exact first, then wider, then parts, each sorted by
+  package and capability.
+  """
+  fn holders(db : Datalog.DlDb) : List(FcHolder) do
+    List.append(rows(db, "exact", FcExact), List.append(rows(db, "wider", FcWider), rows(db, "part", FcPart)))
+  end
+
+  pfn pred_of(rel : FcRel) : String do
+    match rel do
+      FcExact -> "exact"
+      FcWider -> "wider"
+      FcPart -> "part"
+    end
+  end
+
+  doc "One proof of an answer, as an indented tree; `None` when the database was solved without provenance."
+  fn explain(db : Datalog.DlDb, h : FcHolder) : Option(String) do
+    match h do
+      FcHolder(p, c, rel) ->
+        Option.map(Datalog.explain(db, Datalog.fact(pred_of(rel), [s(p), s(c)])), Datalog.proof_to_string)
+    end
+  end
+end

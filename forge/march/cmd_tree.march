@@ -51,7 +51,7 @@ mod ForgeCmdTree do
 
   -- Load the project `cwd` is in and read its dependency graph from the
   -- installed manifests.  Gives the project's name and the graph.
-  pfn load_graph(world : ForgeProject.FpWorld, cwd : String) : Result((String, ForgeGraph.FgGraph), String) do
+  fn load_graph(world : ForgeProject.FpWorld, cwd : String) : Result((String, ForgeGraph.FgGraph), String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
         let printed = ForgeWarn.fresh(world, Nil, path, ws)

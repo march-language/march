@@ -429,6 +429,13 @@ val fn_own_capability_closures : env -> (string * string list) list
     (`Socket.connect` charges [IO.NetConnect]), not counting its own body's
     builtins.  `march caps` unions this with [fn_own_capability_closures]. *)
 val fn_stdlib_mediated_caps : env -> string -> string list
+
+(** [march facts]: the program as sorted fact lines, the schema line first
+    ({!Typecheck_facts}, which documents the relations).  [entry_module] names
+    the module whose functions are keyed bare. *)
+val program_facts :
+  entry_module:string -> ?sites:(string * string * int) list -> ?modules:(string * string) list ->
+  env -> string list
 val fn_transitive_capability_closures : env -> (string * string list) list
 val subst_svar : string -> session_ty -> session_ty -> session_ty
 val dual_session_ty : session_ty -> session_ty
