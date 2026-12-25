@@ -41,6 +41,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
+| `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
 Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`, `Fc...`, `Fk...`) because
@@ -69,6 +70,7 @@ forge-march licenses [--json] [--strict]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
+forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 forge-march toolchain list
 forge-march toolchain which
 forge-march toolchain pin [--] VERSION
@@ -123,7 +125,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, eight cases:
+`forge/test/test_forge_march.ml`, nine cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -187,6 +189,20 @@ plain breadth-first walk.
    `~/.march` in place of `MARCH_HOME`), 11 forms each and 7 more command
    lines, the same three runs.
 
+9. `forge new`: 16 forms of the command (the three kinds, names with a
+   space, a dash and odd underscores, a name that is taken, one inside a
+   missing directory, one under a file), each with and without a syntax
+   reference beside the stdlib. Compared through forge: what is printed, the
+   status, stderr, every file and directory left (the new repository
+   included) and the text of the project's files. The texts themselves
+   (`forge.toml`, the source and test files, the README, `.editorconfig`,
+   `.gitignore`, `.march-lint.toml`) are compared in the transcript for 11
+   names and the three kinds.
+
+forge finds the syntax reference (a file beside the stdlib of forge's own
+install) and gives its path to the program, so `forge new` is compared only
+through forge, not from the bare program.
+
 forge's front end loads the project around the current directory before any
 command runs, and prints its unknown-key warnings. `forge init` reads no
 project, so for a directory inside another project the bare program prints
@@ -205,8 +221,8 @@ nothing; both then report the same failure.
 
 Shipping. The release archives and `opam install forge` carry only `forge`,
 so a released forge still runs the OCaml code for `forge tree` and
-`forge why PKG`, `forge licenses`, `forge clean`, `forge version` and
-`forge init`, and has no `tree --cycles` or `why --explain`: those two are
+`forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
+`forge init`, `forge new` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

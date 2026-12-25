@@ -614,6 +614,23 @@ let expected_hash text =
 
 let expected_written set = "written: " ^ esc (written set)
 
+(* ── `forge new`: the files of a new project ──────────────────────────── *)
+
+let new_names = [ "app"; "my_app"; "__x__y_"; "\xc3\xa9a_b"; "A_b"; "a-b_c"; "1st_2nd"; ""; "a\"b"; "with space"; "z" ]
+
+let expected_scaffold name =
+  let kinds = [ Project.App; Project.Lib; Project.Tool ] in
+  [ Printf.sprintf "pascal [%s]: %s readme %s" (esc name) (esc (Scaffold.snake_to_pascal name)) (esc (Scaffold.readme name));
+    "test: " ^ esc (Scaffold.test_source name) ]
+  @ List.concat_map
+      (fun k ->
+        [ Printf.sprintf "toml %s: %s" (Project.project_type_to_string k) (esc (Scaffold.forge_toml name k));
+          Printf.sprintf "source %s: %s" (Project.project_type_to_string k) (esc (Scaffold.lib_source name k)) ])
+      kinds
+
+let expected_scaffold_fixed =
+  [ "editorconfig: " ^ esc Scaffold.editorconfig; "gitignore: " ^ esc Scaffold.gitignore; "lint: " ^ esc Scaffold.march_lint_toml ]
+
 let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
 let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
 
@@ -1058,6 +1075,28 @@ let driver =
     out("written: " ++ esc(ForgeLockfile.to_text(entries, manifest_hash, toolchain)))
   end
 
+  fn scaffold_kinds(name : String, kinds : List(String)) : Unit do
+    match kinds do
+      Nil -> ()
+      Cons(k, rest) ->
+        out("toml " ++ k ++ ": " ++ esc(ForgeScaffold.forge_toml(name, k)))
+        out("source " ++ k ++ ": " ++ esc(ForgeScaffold.lib_source(name, k)))
+        scaffold_kinds(name, rest)
+    end
+  end
+
+  fn scaffold_case(name : String) : Unit do
+    out("pascal [" ++ esc(name) ++ "]: " ++ esc(ForgeScaffold.snake_to_pascal(name)) ++ " readme " ++ esc(ForgeScaffold.readme(name)))
+    out("test: " ++ esc(ForgeScaffold.test_source(name)))
+    scaffold_kinds(name, ["app", "lib", "tool"])
+  end
+
+  fn scaffold_fixed() : Unit do
+    out("editorconfig: " ++ esc(ForgeScaffold.editorconfig()))
+    out("gitignore: " ++ esc(ForgeScaffold.gitignore()))
+    out("lint: " ++ esc(ForgeScaffold.march_lint_toml()))
+  end
+
   fn resolve_case(cur : String, spec : String) : Unit do
     let shown = match ForgeCmdVersion.resolve_new(cur, spec) do
       Ok(v) -> "ok " ++ esc(v)
@@ -1122,6 +1161,8 @@ let calls =
   @ List.map
       (fun name -> Printf.sprintf "    entry_case(%s, %s)" (march_string (Filename.concat (Lazy.force fixture) ("ent/" ^ name))) (march_string name))
       entry_projects
+  @ List.map (fun n -> Printf.sprintf "    scaffold_case(%s)" (march_string n)) new_names
+  @ [ "    scaffold_fixed()" ]
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
 
 let program =
@@ -1144,6 +1185,7 @@ let expected_all () =
   @ List.concat_map (fun r -> List.map (expected_march_req r) march_reqs) resolved_tags
   @ List.map expected_drift drift_pairs @ List.concat_map expected_lock lock_texts @ List.map expected_hash manifests
   @ List.map expected_written lock_sets @ expected_cache () @ List.map expected_entry entry_projects
+  @ List.concat_map expected_scaffold new_names @ expected_scaffold_fixed
   @ List.map expected_offline offline_values @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
@@ -1713,6 +1755,61 @@ let test_toolchain_agrees () =
       ("toolchain uninstall v1", "toolchain uninstall -- v1"); ("toolchain pin -- -x", "toolchain pin -- -x") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge new` ──────────────────────────────────────────────────────── *)
+
+(* forge finds the syntax reference next to its stdlib and names it to the
+   program, so the two are compared through forge, with MARCH_STDLIB set to a
+   directory in the tree: `std` (no reference beside it) or `ref/std` (one). *)
+let new_setup = "mkdir -p std ref/std taken sub && echo reference > ref/syntax_reference.md && touch afile"
+
+let new_forms =
+  [ "new proj"; "new my_lib --lib"; "new a_tool --tool"; "new both --lib --tool"; "new plain --app"; "new 'with space'"; "new missing/inner";
+    "new sub/inner"; "new taken"; "new afile"; "new afile/x"; "new ."; "new -- -dash"; "new __odd__name_"; "new"; "new one two" ]
+
+let test_new_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_new" "" in
+  let c = Filename.concat t "c" in
+  let created = ref 0 and failed = ref 0 and with_reference = ref 0 in
+  let inspect =
+    listing ^ "; echo --; for d in proj my_lib a_tool both plain 'with space' sub/inner -dash __odd__name_; do ls -ld \"./$d\" | cut -c1-10; \
+               cat \"./$d/forge.toml\" \"./$d\"/lib/*.march \"./$d\"/test/*.march \"./$d/README.md\" \"./$d/syntax_reference.md\"; done 2>&1"
+  in
+  List.iter
+    (fun std ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "MARCH_STDLIB=%s, `forge %s`" std form in
+          let env = git_env ^ " MARCH_STDLIB=" ^ Filename.quote (Filename.concat c std) in
+          let status, out, _, left = compare_fresh t ~forge ~march_forge ~program:false ~setup:new_setup ~inspect ~dir:"." ~env where form in
+          let has needle text =
+            let n = String.length needle and m = String.length text in
+            let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+            at 0
+          in
+          if status <> 0 then incr failed;
+          if has "created " out then incr created;
+          if has "/syntax_reference.md\n" left && has "\nreference\n" left then incr with_reference)
+        new_forms)
+    [ "std"; "ref/std" ];
+  if !created < 14 then Alcotest.failf "only %d runs created a project" !created;
+  if !failed < 10 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if !with_reference < 7 then Alcotest.failf "only %d projects got the syntax reference" !with_reference;
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (std, args, passed) ->
+      let env = "FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " MARCH_STDLIB=" ^ Filename.quote (Filename.concat c std) in
+      let status, out, _, _ = fresh_outcome t ~setup:new_setup ~inspect:"true" ~dir:"." ~env (forge ^ " " ^ args) in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("std", "new p", "new -- p"); ("std", "new p --lib", "new --lib -- p"); ("std", "new --tool -- -p", "new --tool -- -p");
+      ("ref/std", "new p", "new --syntax-reference " ^ Filename.concat c "ref/syntax_reference.md" ^ " -- p") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -1804,4 +1901,5 @@ let () =
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
-          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees ] ) ]
+          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees;
+          Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees ] ) ]

@@ -693,6 +693,8 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge new` runs in March**, in `forge-march`: the same files, the same repository, the same
+  messages. The OCaml code stays as the fallback.
 - **`forge toolchain list`, `which`, `pin` and `uninstall` run in March**, in `forge-march`, with the
   same output, exit status and files as the OCaml code, which stays as the fallback. `forge toolchain
   install`, `use` and `list --remote` are unchanged.
