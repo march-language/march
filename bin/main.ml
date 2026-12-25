@@ -3745,6 +3745,9 @@ let source_cache_bypass () : string option =
     (* The module-order trace (lib/typecheck/typecheck_reorder.ml): a cache
        hit writes no trace. *)
     "MARCH_TC_ORDER_TRACE";
+    (* The object store's verify run has to reach the back end: a binary
+       hit would compile no unit and so compare nothing. *)
+    "MARCH_OBJECT_STORE_VERIFY";
   ] in
   match List.find_opt snd flags with
   | Some (name, _) -> Some name
@@ -3752,7 +3755,7 @@ let source_cache_bypass () : string option =
 
 let post_tir_cache_bypass () : string option =
   if !emit_llvm then Some "--emit-llvm"
-  else List.find_opt env_set [ "MARCH_REPR_AUDIT" ]
+  else List.find_opt env_set [ "MARCH_REPR_AUDIT"; "MARCH_OBJECT_STORE_VERIFY" ]
 
 (* Set by the early cache lookup in [compile]: given a successful run's
    [user_files], also store [artifact] (and its diagnostics) under the

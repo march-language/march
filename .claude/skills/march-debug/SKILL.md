@@ -195,6 +195,14 @@ plus `<file>.u<k>.ll`; `--emit-llvm` alone writes one file unless `MARCH_UNITS`
 is set. `scripts/units-oracle.sh --units "auto 8"` compares split builds with
 the one-unit build over `bench/` and `test/native/`.
 
+A split build links stored objects for the units whose IR text did not change
+(`~/.march/cas/objects-v1/`, `lib/cas/object_store.ml`). `MARCH_NO_OBJECT_STORE=1`
+compiles every unit: try it when a dev build misbehaves only after an edit, or
+only on one machine. If that fixes it, `MARCH_OBJECT_STORE_VERIFY=1` on the same
+build names the unit whose stored object differs from a fresh compile (exit 1,
+both objects kept beside the output). `MARCH_ECHO_CC=1` shows which units were
+hits (`MARCH_OBJ_HIT`) and which went through clang.
+
 A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
 reverse: besides clang's level, the TIR passes number their fresh names per
 function below `-O2` and in one sequence over the module from `-O2` up
