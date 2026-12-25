@@ -32,6 +32,18 @@ git log is authoritative for exact commits.
   function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
   shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
   keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Hamt` bitmap and dense-list laws.** 47 verified lemmas on the hash trie under `Map` and
+  `Set`, the first step of proving `Map` instead of assuming it. A slot is in `[0, 32)` at
+  every depth. Setting a bit makes that slot occupied and changes no other; a rank is at most
+  its slot and at most the number of occupied slots, is unchanged by setting a higher bit and
+  goes up by one after setting a lower one. Insert, replace and delete at an index of the
+  dense child list keep the length and every other element. Together: after a branch puts a
+  new leaf in an empty slot, a lookup of that slot finds the leaf and every other occupied
+  slot finds the child it had.
+- **Induction on a bit position in refinement proofs.** `int_and` of two unknown values, a
+  shift by an unknown amount and `int_popcount` each get one halving step
+  (`int_shr(x, n) == int_shr(int_shr(x, 1), n - 1)` and its companions), so a lemma can
+  recurse on `i - 1` and the halved value. See "Int builtins" in the refinement reference.
 - **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
   multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
