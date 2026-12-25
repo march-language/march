@@ -2497,4 +2497,109 @@ mod List do
     end
   end
 
+  -- ── The checked accessors against their Option twins ──────────────────────
+  -- `head`, `tail`, `nth`, `last`, `minimum_int` and `maximum_int` panic outside
+  -- their contract. The checker knows their value only where they return, so
+  -- each law below takes the contract as its hypothesis. In a predicate a bare
+  -- `nth` is the checker's own; `List.nth` names this module's function.
+
+  doc "On a non-empty list, `head_opt` finds what `head` returns."
+  @[lemma]
+  fn head_opt_is_head(xs : {List(a) | len(_) > 0}) : {Unit | head_opt(xs) == Some(head(xs))} do
+    match xs do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  doc "On a non-empty list, `tail_opt` finds what `tail` returns."
+  @[lemma]
+  fn tail_opt_is_tail(xs : {List(a) | len(_) > 0}) : {Unit | tail_opt(xs) == Some(tail(xs))} do
+    match xs do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  doc "At an index in bounds, `nth_opt` finds what `nth` returns."
+  @[lemma]
+  fn nth_opt_is_nth(xs : List(a), n : {Int | _ >= 0 && _ < len(xs)}) : {Unit | nth_opt(xs, n) == Some(List.nth(xs, n))} do
+    match xs do
+    Nil        -> ()
+    Cons(_, t) -> if n == 0 do () else nth_opt_is_nth(t, n - 1) end
+    end
+  end
+
+  doc "`head` and `tail` take a cons apart."
+  @[lemma]
+  fn head_tail_cons(x : a, xs : List(a)) : {Unit | head(Cons(x, xs)) == x && tail(Cons(x, xs)) == xs} do () end
+
+  doc "`head(xs)` is `nth(xs, 0)`."
+  @[lemma]
+  fn head_is_nth(xs : {List(a) | len(_) > 0}) : {Unit | head(xs) == List.nth(xs, 0)} do
+    match xs do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  doc "`last(xs)` is the element at index `len(xs) - 1`."
+  @[lemma]
+  fn last_is_nth(xs : {List(a) | len(_) > 0})
+    : {Unit | last(xs) == List.nth(xs, len(xs) - 1) && nth_opt(xs, len(xs) - 1) == Some(last(xs))} do
+    match xs do
+    Nil        -> ()
+    Cons(_, t) ->
+      match t do
+      Nil        -> ()
+      Cons(_, _) -> last_is_nth(t)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn min_onto_le(lst : List(Int), m : Int) : {Unit | min_onto(lst, m) <= m} do
+    match lst do
+    Nil        -> ()
+    Cons(x, r) -> if x < m do min_onto_le(r, x) else min_onto_le(r, m) end
+    end
+  end
+
+  @[lemma]
+  pfn max_onto_ge(lst : List(Int), m : Int) : {Unit | max_onto(lst, m) >= m} do
+    match lst do
+    Nil        -> ()
+    Cons(x, r) -> if x > m do max_onto_ge(r, x) else max_onto_ge(r, m) end
+    end
+  end
+
+  doc "The minimum of a non-empty list is at most its head, and the maximum at least."
+  @[lemma]
+  fn minimum_maximum_head(xs : {List(Int) | len(_) > 0})
+    : {Unit | minimum_int(xs) <= head(xs) && maximum_int(xs) >= head(xs)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      min_onto_le(t, h)
+      max_onto_ge(t, h)
+    end
+  end
+
+  doc "The last element of a non-empty list is the head of its reverse."
+  @[lemma]
+  fn head_opt_reverse_is_last(xs : {List(a) | len(_) > 0}) : {Unit | head_opt(reverse(xs)) == Some(last(xs))} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      reverse_cons(h, t)
+      match t do
+      Nil        -> assert reverse(Cons(h, Nil)) == Cons(h, Nil)
+      Cons(_, _) ->
+        len_reverse(t)
+        head_opt_append(reverse(t), Cons(h, Nil))
+        head_opt_reverse_is_last(t)
+      end
+    end
+  end
+
 end

@@ -703,4 +703,27 @@ mod Deque do
   fn fold_from_back(d : Deque(Int), seed : Int, f : Int -> Int -> Int)
     : {Unit | fold_right(d, seed, f) ==
                 List.fold_left(List.reverse(to_list(d)), seed, fn (a, x) -> f(x, a))} do () end
+
+  doc """
+  The front of a deque that holds something is the head of its contents: `List.head` does
+  not panic there. The cached count is not tied to the two lists by the type, so the law
+  asks for both a non-zero count and non-empty contents.
+  """
+  @[lemma]
+  fn peek_front_is_head(d : Deque(a))
+    : {Unit | size(d) == 0 || len(to_list(d)) == 0 || peek_front(d) == Some(List.head(to_list(d)))} do
+    match d do
+    Deque(_, front, back) ->
+      match front do
+      Cons(x, rest) ->
+        assert List.append(Cons(x, rest), List.reverse(back)) == Cons(x, List.append(rest, List.reverse(back)))
+      Nil ->
+        assert List.append(Nil, List.reverse(back)) == List.reverse(back)
+        match List.reverse(back) do
+        Nil -> ()
+        Cons(_, _) -> ()
+        end
+      end
+    end
+  end
 end
