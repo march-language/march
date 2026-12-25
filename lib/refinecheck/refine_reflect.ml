@@ -1962,30 +1962,67 @@ let unfold (decls : (string * Smt.sort) list) (goal : Smt.term) (assumptions : S
      and that operand; of two negatives it is negative and at most each;
      the order of the operands does not matter and `a & a == a`.  A right
      shift moves toward zero from either side and never past it.  A
-     popcount is in 0..63 and is 0 only for 0. *)
+     popcount is in 0..63 and is 0 only for 0.
+
+     One halving step each (2026-12-25), so that a lemma can do induction
+     on a bit position (`stdlib/hamt.march`).  `x div 2` is the arithmetic
+     shift by one, for a negative `x` too:
+     - `x & m == 2 * ((x div 2) & (m div 2)) + (1 when both are odd)`;
+     - `x >> n == (x div 2) >> (n - 1)` for `n` in 1..61;
+     - `1 << n == 2 * (1 << (n - 1))` for `n` in 1..61, and `1 << n >= 1`
+       for `n` in 0..61 (no such shift leaves 63 bits);
+     - `popcount(x) == popcount(x div 2) + x mod 2` for `x >= 0` (a negative
+       `x` keeps its sign bit when halved, so the count does not drop).
+     The halved applications are new terms: they get the bounds above and
+     no further step, so a query grows by one term per application. *)
   let bit_facts =
     let open Smt in
     let zero = IntLit 0 in
-    List.concat_map
-      (fun t ->
-        match t with
-        | App (f, [ a; b ]) when f = RS.and_sym ->
-          [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
-            Implies (Ge (b, zero), And (Ge (t, zero), Le (t, b)));
-            Implies (And (Lt (a, zero), Lt (b, zero)), And (Lt (t, zero), And (Le (t, a), Le (t, b))));
-            Eq (t, App (f, [ b; a ]));
-            Implies (Eq (a, b), Eq (t, a));
-            Implies (Eq (a, zero), Eq (t, zero));
-            Implies (Eq (a, IntLit (-1)), Eq (t, b)) ]
-        | App (f, [ a; n ]) when f = RS.shr_sym ->
-          [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
-            Implies (Lt (a, zero), And (Lt (t, zero), Ge (t, a)));
-            Implies (Eq (n, zero), Eq (t, a)) ]
-        | App (f, [ a; n ]) when f = RS.shl_sym -> [ Implies (Eq (n, zero), Eq (t, a)) ]
-        | App (f, [ a ]) when f = RS.pop_sym ->
-          [ Ge (t, zero); Le (t, IntLit 63); Implies (Eq (a, zero), Eq (t, zero)); Implies (Eq (t, zero), Eq (a, zero)) ]
-        | _ -> [])
-      (List.sort_uniq compare !bits)
+    let one = IntLit 1 in
+    let half x = DivLit (x, 2) in
+    let odd x = Eq (ModLit (x, 2), one) in
+    let in_shift n lo = And (Ge (n, IntLit lo), Le (n, IntLit 61)) in
+    let bounds t =
+      match t with
+      | App (f, [ a; b ]) when f = RS.and_sym ->
+        [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
+          Implies (Ge (b, zero), And (Ge (t, zero), Le (t, b)));
+          Implies (And (Lt (a, zero), Lt (b, zero)), And (Lt (t, zero), And (Le (t, a), Le (t, b))));
+          Eq (t, App (f, [ b; a ]));
+          Implies (Eq (a, b), Eq (t, a));
+          Implies (Eq (a, zero), Eq (t, zero));
+          Implies (Eq (a, IntLit (-1)), Eq (t, b));
+          Implies (Eq (b, IntLit (-1)), Eq (t, a)) ]
+      | App (f, [ a; n ]) when f = RS.shr_sym ->
+        [ Implies (Ge (a, zero), And (Ge (t, zero), Le (t, a)));
+          Implies (Lt (a, zero), And (Lt (t, zero), Ge (t, a)));
+          Implies (Eq (n, zero), Eq (t, a)) ]
+      | App (f, [ a; n ]) when f = RS.shl_sym ->
+        Implies (Eq (n, zero), Eq (t, a)) :: (if a = one then [ Implies (in_shift n 0, Ge (t, one)) ] else [])
+      | App (f, [ a ]) when f = RS.pop_sym ->
+        [ Ge (t, zero); Le (t, IntLit 63); Implies (Eq (a, zero), Eq (t, zero)); Implies (Eq (t, zero), Eq (a, zero)) ]
+      | _ -> []
+    in
+    let step t =
+      match t with
+      | App (f, [ a; b ]) when f = RS.and_sym ->
+        let h = App (f, [ half a; half b ]) in
+        Some (h, Eq (t, Add (MulLit (2, h), Ite (And (odd a, odd b), one, zero))))
+      | App (f, [ a; n ]) when f = RS.shr_sym ->
+        let h = App (f, [ half a; Sub (n, one) ]) in
+        Some (h, Implies (in_shift n 1, Eq (t, h)))
+      | App (f, [ a; n ]) when f = RS.shl_sym && a = one ->
+        let h = App (f, [ a; Sub (n, one) ]) in
+        Some (h, Implies (in_shift n 1, Eq (t, MulLit (2, h))))
+      | App (f, [ a ]) when f = RS.pop_sym ->
+        let h = App (f, [ half a ]) in
+        Some (h, Implies (Ge (a, zero), Eq (t, Add (h, ModLit (a, 2)))))
+      | _ -> None
+    in
+    let terms = List.sort_uniq compare !bits in
+    let steps = List.filter_map step terms in
+    let halved = List.filter (fun h -> not (List.mem h terms)) (List.sort_uniq compare (List.map fst steps)) in
+    List.concat_map bounds (terms @ halved) @ List.map snd steps
   in
   (decls @ List.rev !lits, assumptions @ List.rev !facts @ str_facts @ cat_facts @ key_facts @ bit_facts)
 
