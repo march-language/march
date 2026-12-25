@@ -4,9 +4,9 @@
 -- after the OCaml parser's token (`FN` is `TkFn`, `PIPE_ARROW` is
 -- `TkPipeArrow`).  `name` gives the OCaml spelling back.
 --
--- Not here: the tokens only `lib/parser/token_filter.ml` makes (`MODULE_KW`,
--- `ELIF`, `SCOPED`, `INIT_PAREN`, `LPAREN_STMT`, `CALC`, `REVEAL`, `FORALL`,
--- `EXISTS`, `GHOST`, `ENSURES`).  They belong to the port of the filter.
+-- The last eleven (`TkModuleKw` to `TkEnsures`) are the tokens only the
+-- token filter makes (`lib/parser/token_filter.ml`, selfhost/filter.march):
+-- the lexer never returns one.
 --
 -- A float keeps its source text (`TkFloat("1.5e3")`).  The parser turns it
 -- into a Float; the lexer test compares text, which both lexers have.
@@ -36,6 +36,8 @@ mod MarchToken do
     | TkLt | TkGt | TkEqeq | TkNeq | TkLeq | TkGeq | TkAnd | TkOr | TkBang | TkUnderscore
     | TkQuestion | TkProofcap | TkCapNoPanic | TkCapPure | TkCapNoExtern | TkCapDeterministic
     | TkCapNoAlloc | TkCapVerified | TkCapTotal | TkNl | TkEof
+    | TkModuleKw | TkElif | TkScoped | TkInitParen | TkLparenStmt | TkCalc | TkReveal | TkForall
+    | TkExists | TkGhost | TkEnsures
 
   doc "The token a keyword's text stands for, or `None` for any other identifier."
   fn keyword(text : String) : Option(Tok) do
@@ -266,6 +268,17 @@ mod MarchToken do
       TkCapTotal -> "CAP_TOTAL"
       TkNl -> "NL"
       TkEof -> "EOF"
+      TkModuleKw -> "MODULE_KW"
+      TkElif -> "ELIF"
+      TkScoped -> "SCOPED"
+      TkInitParen -> "INIT_PAREN"
+      TkLparenStmt -> "LPAREN_STMT"
+      TkCalc -> "CALC"
+      TkReveal -> "REVEAL"
+      TkForall -> "FORALL"
+      TkExists -> "EXISTS"
+      TkGhost -> "GHOST"
+      TkEnsures -> "ENSURES"
     end
   end
 end

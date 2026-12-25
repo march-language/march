@@ -17,11 +17,10 @@ bootstrap story; that is a later decision.
 | `token.march` | the token type of `lib/parser/parser.mly`, the keyword table of `lib/lexer/lexer.mll` | `MarchToken`: one constructor per lexer token, `keyword`, `name` |
 | `lexer.march` | `lib/lexer/lexer.mll` | `MarchLexer`: `next` (one token and the state after it), `tokens` (a whole text), `message` (an error as the OCaml lexer words it) |
 | `ast.march` | the types of `lib/ast/ast.ml` and its pure helpers | `MarchAst`: every node type; `show_ty`, `show_needs`, `proof_children`, `inspect_unprintable_ty`, the defaults |
-| `lexdump.march` | nothing | a program that prints a file's tokens, one a line; the test runs it |
+| `filter.march` | `make` in `lib/parser/token_filter.ml` | `MarchFilter`: `next` (the next token the parser sees), `tokens`, `message`, `position` |
+| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter; the test runs it |
 
-Not here yet: the token filter (`lib/parser/token_filter.ml`), the parser,
-and a writer for the AST as JSON (`lib/dump/ast_json.ml`), which is what
-will hold a March parser equal to the OCaml one. See
+Not here yet: the parser. See
 `specs/todos/2026-12-25-selfhost-token-filter-and-parser.md`.
 
 ## Names
@@ -35,6 +34,30 @@ stdlib, so:
 - token constructors are `Tk...` (`TkFn`, `TkPipeArrow`);
 - AST constructors keep their OCaml names (`ELit`, `PatVar`, `DFn`), except
   the few the stdlib already has. The list is at the top of `ast.march`.
+
+## The token filter
+
+The OCaml filter is a closure over a dozen mutable variables: a context
+stack, three stacks of pending depths, a lookahead queue, a stack of match
+states, and the flags of the parenthesis guard. In March they are one
+record, `FilterState`, and every function takes a state and gives the next
+one. `MarchFilter.next(st)` gives one token and the state after it.
+
+The port is 515 lines against 398 lines of OCaml for `make` (comments and
+blank lines left out on both sides). Record update (`{ st with ... }`) keeps
+it readable. One thing is clumsy: a state bound by a tuple pattern
+(`let? (tok, st1) = ...`) cannot be updated in place, because the
+typechecker does not know its record type there, so those updates go
+through small named setters.
+
+The port keeps two things in the OCaml filter that are bugs, because the
+parser sees them. Both are filed: a token put back while the lookahead queue
+is not empty goes behind the queued tokens
+(`specs/todos/2026-12-25-token-filter-requeue-reorders-tokens.md`, which
+rejects a valid program), and a token lexed after the filter restored an
+older position gets a wrong span
+(`specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md`). Fix
+one in both filters or in neither.
 
 ## The lexer
 
@@ -59,7 +82,7 @@ By hand:
 ```bash
 MARCH_LIB_PATH=selfhost march --compile --opt 2 -o lexdump selfhost/lexdump.march
 ls stdlib/*.march > list.txt
-./lexdump list.txt
+./lexdump lex list.txt      # or: ./lexdump filter list.txt
 ```
 
 Compiled with `--opt 2` it lexes and prints the repository's 10.6 MB of

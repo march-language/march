@@ -73,8 +73,9 @@ let name : P.token -> string = function
   | CAP_NO_ALLOC -> "CAP_NO_ALLOC" | CAP_VERIFIED -> "CAP_VERIFIED" | CAP_TOTAL -> "CAP_TOTAL" | NL -> "NL"
   | EOF -> "EOF"
   (* Tokens only Token_filter makes; the lexer never returns one. *)
-  | MODULE_KW | ELIF | SCOPED | INIT_PAREN | LPAREN_STMT | CALC | REVEAL | FORALL | EXISTS | GHOST | ENSURES ->
-    "NOT_A_LEXER_TOKEN"
+  | MODULE_KW -> "MODULE_KW" | ELIF -> "ELIF" | SCOPED -> "SCOPED" | INIT_PAREN -> "INIT_PAREN"
+  | LPAREN_STMT -> "LPAREN_STMT" | CALC -> "CALC" | REVEAL -> "REVEAL" | FORALL -> "FORALL" | EXISTS -> "EXISTS"
+  | GHOST -> "GHOST" | ENSURES -> "ENSURES"
 
 (* A double quote, a backslash and every byte outside printable ASCII are
    written as a backslash and three decimal digits. *)
@@ -89,9 +90,13 @@ let quoted s =
   Buffer.add_char b '"';
   Buffer.contents b
 
-let payload lexbuf : P.token -> string = function
+(* A float prints as its source text, which is what the March token holds.
+   A float token always carries its own position, also after the filter. *)
+let payload src (lexbuf : Lexing.lexbuf) : P.token -> string = function
   | INT n -> Printf.sprintf " %d" n
-  | FLOAT _ -> " " ^ Lexing.lexeme lexbuf
+  | FLOAT _ ->
+    let a = lexbuf.lex_start_p.pos_cnum and b = lexbuf.lex_curr_p.pos_cnum in
+    " " ^ String.sub src a (b - a)
   | BOOL b -> if b then " true" else " false"
   | STRING s | ATOM s | LOWER_IDENT s | UPPER_IDENT s | SIGIL_PREFIX s | INTERP_START s | INTERP_MID s
   | INTERP_END s ->
@@ -100,7 +105,9 @@ let payload lexbuf : P.token -> string = function
 
 let pos (p : Lexing.position) = Printf.sprintf "%d:%d" p.pos_lnum (p.pos_cnum - p.pos_bol)
 
-let ocaml_dump path src =
+(* [filtered]: the tokens after Token_filter, which is what the parser sees.
+   A position is the lexbuf's when the token is returned, as menhir reads it. *)
+let ocaml_dump ~filtered path src =
   let b = Buffer.create (String.length src * 4) in
   Printf.bprintf b "== %s\n" path;
   let lexbuf = Lexing.from_string src in
@@ -108,10 +115,11 @@ let ocaml_dump path src =
   L.interp_depth := 0;
   L.interp_triple := false;
   let error at msg = Printf.bprintf b "ERROR %s %s\n" (pos at) (quoted msg) in
+  let token = if filtered then March_parser.Token_filter.make L.token else L.token in
   let rec go () =
-    match L.token lexbuf with
+    match token lexbuf with
     | tok ->
-      Printf.bprintf b "%s-%s %s%s\n" (pos lexbuf.lex_start_p) (pos lexbuf.lex_curr_p) (name tok) (payload lexbuf tok);
+      Printf.bprintf b "%s-%s %s%s\n" (pos lexbuf.lex_start_p) (pos lexbuf.lex_curr_p) (name tok) (payload src lexbuf tok);
       if tok <> P.EOF then go ()
     | exception L.Lexer_error msg -> error lexbuf.lex_start_p msg
     | exception L.Lexer_error_fix { msg; _ } -> error lexbuf.lex_start_p msg
@@ -177,6 +185,71 @@ let hard_cases =
     "<- <= < -> -. - |> || | == = != ! >= > .. . ++ +. + *. * /. / % @ ? , ( ) [ ] { } : && \\\\";
     "<-<=<->-.-|>|||===!=!>=>...+++.+*.*/./"; "a.b.c(1).d"; "x |> f(_)" ]
 
+(* Inputs for the token filter: each soft keyword where it is a keyword and
+   where it is a name, newlines in every kind of match body, and the
+   parenthesis guard.  They need not parse; only the tokens are compared. *)
+let filter_cases =
+  [ (* soft keywords, kept and demoted *)
+    "role Ledger needs IO\nlet role = 1\nrole.name\nf(role)";
+    "init(env : T) { x: 1 }\ninit { x: 1 }\ninit\n(a)";
+    "may crash C\nlet may = 1\nA -> B : T or crash do\nx or y\nor\ncrash";
+    "test \"a\" do 1 end\ntest(1)\ndescribe \"d\" do end\ndescribe.x\nsetup do 1 end\nsetup()\nsetup_all do end\nsetup_all = 2";
+    "restart permanent\nrestart transient\nrestart temporary\nrestart(x)\nrestart : Int";
+    "backoff base 25 cap 5000 jitter 25\nbackoff(1)\nbackoff = 2\nshutdown 5000\nshutdown infinity\nshutdown brutal\nshutdown(pid)\nshutdown";
+    "on Msg(x) do end\non(x)\nlet on = 1\non x";
+    "loop do end\nloop label do end\nif loop do 1 else 2 end\nmatch loop do\n A -> 1\nend\nloop(1)\nloop atomic do end";
+    "choose by R:\n a -> A -> B : T\n b -> stop\nend\nassert p by lemma(x)\nassert p by do end\nby(1)\nmatch by do\n _ -> 1\nend\nif by do 1 else 2 end\nby Upper";
+    "opaque type T = Int\n@[opaque]\nfn f() do 1 end\nlet opaque = 1\n[opaque]\n@ [opaque]\n@[x, opaque]";
+    "forall x in xs\nforall(x)\nexists y in ys\nexists = 1\nghost let x = 1\nghost fn f() do end\nghost pfn g() do end\nghost s : Set(Int)\nghost(1)\nlet ghost = 2";
+    "on M() ensures state.x > 0 do end\nensures p\nensures 1\nensures !x\nensures(1)\nensures = 2\nensures \"s\"\nensures :a\nensures true\nensures 1.5\nensures X";
+    "calc do\n a\n == b by h\nend\ncalc(1)\nreveal f\nreveal F\nreveal(1)\nlet reveal = 1";
+    "module Foo do end\nmodule = 1\nmodule foo\nfn f(module) do module end";
+    "f : scoped File.Handle -> r\nscoped affine H\nscoped linear H\nscoped x\nscoped(1)\nlet scoped = 1";
+    "if a do 1 elif b do 2 else 3 end\nelsif x\nelif + 1\nelif = 2\nelif(1)\nelif\nelif !x\nelif \"s\"";
+    "not p(n)\nnot(x)\nfn not(b) do b end\nnot, x\n(not)\nnot\nelse not p(n) end\nnot !x\nnot 1\nnot :a";
+    (* a soft keyword at the very end, and before a lexer error *)
+    "role"; "init"; "test"; "loop"; "not"; "ghost"; "x by"; "role #"; "init ;"; "not \"abc"; "match #"; "choose ;";
+    (* match bodies *)
+    "match x do\n  A -> 1\n  B -> 2\nend";
+    "match x do\n\n\n  A ->\n\n    1\n\n\n  B -> 2\n\n\nend";
+    "match x do\n  A ->\n    let y = 1\n    let z = y + 1\n    z\n  B -> 2\nend";
+    "match x do\n  A -> f(1)\n    |> g\n  B -> 2\nend";
+    "match x do\n  A -> a\n    + b\n  B when c + d > 0 -> 2\n  C when f(x) && g -> 3\nend";
+    "match x do\n  | A -> 1\n  | B -> 2\nend";
+    "match x do A -> 1 | B -> 2 end";
+    "match x do\n  A -> 1\n\n  | B -> 2\n  | C -> 3\nend";
+    "match x do\n  A -> 1\n  | B\n    -> 2\n  | C\n\n    when d\n    -> 3\nend";
+    "match do\n  a > b -> 1\n  a + b == c && d -> 2\n  true -> 3\nend";
+    "match do\n  a ->\n    let y = a + 1\n    y\n  b || c -> 2\nend";
+    "match x do\n  A ->\n    match y do\n      C -> 1\n      D -> 2\n    end\n  B -> 2\nend";
+    "match x do\n  A -> fn y -> y\n  B -> fn (a, b) ->\n    let c = a\n    c\n  C -> 3\nend";
+    "match x do\n  A -> if a do 1 else 2 end\n  B -> do\n    1\n    2\n  end\n  { x: 1 } -> 3\n  (a, b) -> 4\n  [h] -> 5\n  -1 -> 6\n  :ok -> 7\n  \"s\" -> 8\n  1.5 -> 9\n  _ -> 10\nend";
+    "match x do\n  A ->\n    foo(1)\n    (bar)\n    state\n    init\n    init(1)\n    loop\n    on\n    protocol\n    app\n    as\n    with\n    when\n    use\n    in\n    for\n    tag\n  B -> 2\nend";
+    "match x do\n  A ->\n    y = 1\n    z do\n    let w = 2\n    if q do 1 else 2 end\n    w\n  B -> 2\nend";
+    "match x do\n  A -> g(\n    1,\n    2\n  )\n  B -> [\n    1\n  ]\n  C -> { a: 1,\n    b: 2 }\nend";
+    "f(match x do\n  A -> 1\n  B -> 2\nend)";
+    "match x do\n  A -> 1\n  B ->\n    let r = foo(match y do\n      C -> 1\n      D -> 2\n    end)\n    r\nend";
+    "match x do\n  A -> 1\n  B ->\n    foo(match y do\n      C -> 1\n      D -> 2\n    end)\n  E -> 3\nend";
+    "match x do\n  A ->\n    bar(\n\n      1)\n  B -> 2\nend";
+    "match x do\n  A ->\n    baz\n    foo(match y do C -> 1 end)\n  B -> 2\nend";
+    "match x do\nend"; "match x do\n\nend"; "match x do end"; "match x do\n  A -> 1 end"; "match\nx do\n A -> 1\nend";
+    "match (a, b) do\n  (A, B) -> 1\nend"; "match f(x) do\n A -> 1\nend"; "match x do\n A -> 1\n B -> 2"; "match x do\n A -> 1\n )";
+    (* with, else arms *)
+    "with a <- f(),\n     b <- g(a) do\n  a + b\nelse\n  Err(e) -> 1\n  None -> 2\nend";
+    "with a <- f() do\n  a\nend\nx";
+    "with a <- f() do\n  match a do\n    A -> 1\n    B -> 2\n  end\nelse\n  _ -> 0\nend";
+    "f(with a <- g() do a else _ -> 1 end)"; "if a do 1 else 2 end"; "a <- b\ndo\n 1\nelse\n A -> 1\n B -> 2\nend";
+    (* choose *)
+    "protocol P do\n  choose by A:\n    go ->\n      A -> B : T\n      B -> A : U\n    tick: A -> B : T\n    stop -> stop\n  end\nend";
+    "Chan.choose(c, x)\nchoose\nby R";
+    "choose by A:\n  a -> A -> B : T\n    tick: A -> B : T\n  b ->\n    B -> A : T\nend";
+    (* the parenthesis guard *)
+    "f(1)(2)"; "f(1)\n(2)"; "(fn x -> x)(5)"; "f()()"; "xs[i](1)"; "f(1)\n\n(g(2))"; "Con(1)(2)"; "(a)(b)"; "((a))(b)"; "f(g(1))(2)";
+    "let _ = a\n()"; "let _ = 1\n()"; "let r = { x: 1 }\n(r.x + 1)"; "let g = do 1 end\n(\"x\")"; "let s = \"a${b}c\"\n(1)";
+    "x = :a\n(1)"; "x = true\n(1)"; "x = 1.5\n(1)"; "x = \"s\"\n(1)"; "x = [1]\n(2)"; "x +\n(1)"; "f(\n(1))"; "x\n(1)(2)"; "f(1) (2)";
+    "f(1) -- c\n(2)"; "f (1)"; "1(2)"; "f(1)[2](3)"; "f(1).g(2)"; "(1)\n(2)\n(3)"; ")(" ; "f(1))(2)";
+    "match x do\n  A -> f(1)\n  (a, b) -> 2\nend"; "match x do\n  A -> 1\n  (a, b) -> 2\nend" ]
+
 (* A damaged copy: a byte removed, added or changed, or the text cut short. *)
 let interesting = "\"\"\\\\$${{}}--;;\r\r\n\n~:..0019eE+ \t&|'_x\xff\xc3<>=!*/"
 
@@ -227,10 +300,11 @@ let inputs =
            let _, _, src = small.(Random.State.int rng (Array.length small)) in
            generated "damaged" i (damage rng src))
      in
-     files @ [ generated "keywords" 0 (keywords_source ()) ] @ List.mapi (generated "hard") hard_cases @ damaged)
+     files @ [ generated "keywords" 0 (keywords_source ()) ] @ List.mapi (generated "hard") hard_cases
+     @ List.mapi (generated "filter") filter_cases @ damaged)
 
-(* The March transcript, split at its `== PATH` lines. *)
-let march_sections =
+(* The compiled dump program. *)
+let lexdump =
   lazy
     (let dir = Lazy.force scratch in
      let source = Filename.concat (resolve "MARCH_TEST_SELFHOST_DIR") "lexdump.march" in
@@ -238,13 +312,20 @@ let march_sections =
        sh dir "%s --compile -o lexdump %s > compile.txt 2>&1" (Filename.quote (resolve "MARCH_TEST_BIN")) (Filename.quote source)
      in
      if status <> 0 then Alcotest.failf "%s did not compile:\n%s" source (read (Filename.concat dir "compile.txt"));
-     write (Filename.concat dir "list.txt") (String.concat "\n" (List.map (fun (_, p, _) -> p) (Lazy.force inputs)) ^ "\n");
-     if sh dir "./lexdump list.txt > out.txt 2> err.txt" <> 0 then
-       Alcotest.failf "lexdump failed:\n%s" (read (Filename.concat dir "err.txt"));
+     write (Filename.concat dir "list.txt") (String.concat "\n" (List.map (fun (_, p, _) -> p) (Lazy.force inputs)) ^ "\n"))
+
+(* The March transcript of one mode (`lex` or `filter`), split at its
+   `== PATH` lines. *)
+let march_sections mode =
+  lazy
+    (let dir = Lazy.force scratch in
+     Lazy.force lexdump;
+     if sh dir "./lexdump %s list.txt > %s.out.txt 2> %s.err.txt" mode mode mode <> 0 then
+       Alcotest.failf "lexdump %s failed:\n%s" mode (read (Filename.concat dir (mode ^ ".err.txt")));
      let table = Hashtbl.create 4096 in
      let current = ref None in
      let flush () = match !current with Some (p, b) -> Hashtbl.replace table p (Buffer.contents b) | None -> () in
-     String.split_on_char '\n' (read (Filename.concat dir "out.txt"))
+     String.split_on_char '\n' (read (Filename.concat dir (mode ^ ".out.txt")))
      |> List.iter (fun line ->
             if String.length line > 3 && String.sub line 0 3 = "== " then begin
               flush ();
@@ -256,6 +337,9 @@ let march_sections =
      flush ();
      table)
 
+let lex_sections = march_sections "lex"
+let filter_sections = march_sections "filter"
+
 (* The first line where two transcripts differ. *)
 let first_difference expected actual =
   let rec go i = function
@@ -266,15 +350,15 @@ let first_difference expected actual =
   in
   go 1 (String.split_on_char '\n' expected, String.split_on_char '\n' actual)
 
-let check_group group () =
-  let table = Lazy.force march_sections in
+let check_group ~filtered group () =
+  let table = Lazy.force (if filtered then filter_sections else lex_sections) in
   let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
   if mine = [] then Alcotest.failf "no input in group %s" group;
   Printf.printf "%d %s inputs\n" (List.length mine) group;
   let bad =
     List.filter_map
       (fun (_, path, src) ->
-        let expected = ocaml_dump path src in
+        let expected = ocaml_dump ~filtered path src in
         match Hashtbl.find_opt table path with
         | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
         | Some actual when actual <> expected -> Some (Printf.sprintf "%s: %s" path (first_difference expected actual))
@@ -286,8 +370,8 @@ let check_group group () =
   | first :: _ ->
     failed := true;
     let dir = Lazy.force scratch in
-    Alcotest.failf "%d of %d %s inputs lex differently (inputs kept in %s). The first:\n%s" (List.length bad)
-      (List.length mine) group dir first
+    Alcotest.failf "%d of %d %s inputs %s differently (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group (if filtered then "filter" else "lex") dir first
 
 (* ── MarchAst: the types, and show_ty ─────────────────────────────────── *)
 
@@ -437,8 +521,14 @@ let () =
   at_exit (fun () -> if (not !failed) && Sys.getenv_opt "MARCH_TEST_KEEP" = None then cleanup ());
   Alcotest.run "selfhost"
     [ ( "lexer",
-        [ Alcotest.test_case "every keyword" `Quick (check_group "keywords");
-          Alcotest.test_case "hard cases" `Quick (check_group "hard");
-          Alcotest.test_case "the corpus" `Quick (check_group "corpus");
-          Alcotest.test_case "damaged copies" `Quick (check_group "damaged") ] );
+        [ Alcotest.test_case "every keyword" `Quick (check_group ~filtered:false "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_group ~filtered:false "hard");
+          Alcotest.test_case "the corpus" `Quick (check_group ~filtered:false "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:false "damaged") ] );
+      ( "filter",
+        [ Alcotest.test_case "every keyword" `Quick (check_group ~filtered:true "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_group ~filtered:true "hard");
+          Alcotest.test_case "filter cases" `Quick (check_group ~filtered:true "filter");
+          Alcotest.test_case "the corpus" `Quick (check_group ~filtered:true "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:true "damaged") ] );
       ("ast", [ Alcotest.test_case "show_ty on generated types" `Quick test_ast ]) ]

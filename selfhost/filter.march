@@ -1,0 +1,702 @@
+-- MarchFilter: the token filter that sits between the lexer and the parser.
+--
+-- A port of `make` in `lib/parser/token_filter.ml`.  It does three things:
+--
+--   1. Soft keywords.  `role`, `test`, `on`, `loop` and others are keywords
+--      only where one token of lookahead says so, and names elsewhere; and
+--      the names `forall`, `ghost`, `calc`, `not`, `elif` and others become
+--      tokens the same way.  This layer runs first, on the lexer's tokens.
+--   2. Newlines.  The lexer gives `NL` for every line end.  The filter drops
+--      all of them except the ones that separate the arms of a `match`, the
+--      `else` arms of a `with`, or the branches of a protocol `choose`.
+--   3. Parentheses.  `f(1)(2)` on one line is an error, and a `(` that opens
+--      a line after an expression becomes `LPAREN_STMT`, so it is not read
+--      as a call of the line above.
+--
+-- The OCaml filter is a closure over a dozen mutable variables that pulls
+-- tokens from the lexer.  Here the variables are one record, `FilterState`,
+-- and every function takes a state and gives the next one.  The lexer is
+-- still pulled a token at a time, so a lexer error stops the filter at the
+-- same point: tokens the OCaml filter had read ahead but not yet handed on
+-- are lost on both sides.
+--
+-- Two things the port keeps because the parser sees them:
+--
+--   * A token's position is the lexbuf's when the filter returns it, which
+--     is the position of the last token READ.  An `NL` that separates two
+--     arms was returned after reading ahead, so it carries the position of
+--     a later token (`cur` below).  Every other token carries its own.
+--   * The lexer takes each token's line and line start from the lexbuf,
+--     which the filter overwrites.  A token read while the lexbuf is on an
+--     older token gets a wrong line or column (`place` below; `on loop(x)`
+--     puts the `(` at column 2).  See
+--     specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md.
+--   * The lookahead buffer is a queue, and a token pushed back goes to its
+--     END.  While the queue holds tokens from an arm lookahead, a `match`
+--     or a blank line inside parentheses pushes back behind them, and the
+--     tokens come out in a different order than they were written.  See
+--     specs/todos/2026-12-25-token-filter-requeue-reorders-tokens.md.
+--
+-- Not ported: `make_with_state`, which watches the filtered tokens to say
+-- which construct a missing `end` belongs to.  It belongs with parse errors.
+--
+-- selfhost/test/test_selfhost.ml holds this equal to the OCaml filter, token
+-- by token and position by position, on the same inputs as the lexer.
+mod MarchFilter do
+
+  -- What encloses the current token: a `match` body (newlines count), a
+  -- `do` block, parentheses of any kind, or the body of a monadic `with`.
+  type FilterCtx = CtxMatch | CtxBlock | CtxParen | CtxWith
+
+  -- One open `match` body.  `suppress_nl`: just after `->`, newlines are
+  -- dropped.  `in_arm_body`: past the first token of an arm's body.
+  -- `is_choose`: a protocol `choose by` block.  `is_cond`: `match do`.
+  type FilterMatch = { suppress_nl : Bool, in_arm_body : Bool, is_choose : Bool, is_cond : Bool }
+
+  type FilterState = {
+    src : String,
+    lex : LexState,
+    -- the soft-keyword layer
+    pending : Option(LexToken),
+    prev1 : Tok,
+    prev2 : Tok,
+    -- the token whose position the lexbuf holds
+    cur : LexToken,
+    -- the newline layer
+    buffer : List(LexToken),
+    stack : List(FilterCtx),
+    match_depths : List(Int),
+    match_conds : List(Bool),
+    with_depths : List(Int),
+    paren_depth : Int,
+    matches : List(FilterMatch),
+    -- the parenthesis guard
+    paren_kinds : List(Bool),
+    last_closed_call : Bool,
+    prev_significant : Option(Tok),
+    saw_nl : Bool
+  }
+
+  -- Why the filter stopped, with the line and column: the lexer's error, or
+  -- `f(...)(...)` on one line.
+  type FilterError = FilterLexError(LexError, Int, Int) | FilterCurriedCall(Int, Int)
+
+  type FilterStep = FilterTok(LexToken, FilterState) | FilterErr(FilterError)
+
+  type FilterResult = FilterDone(List(LexToken)) | FilterFailed(List(LexToken), FilterError)
+
+  doc "The state at the start of a text."
+  fn start(src : String) : FilterState do
+    let none = { tok: TkEof, start_line: 1, start_col: 0, end_line: 1, end_col: 0, start_off: 0, end_off: 0 }
+    { src: src, lex: MarchLexer.start(), pending: None, prev1: TkEof, prev2: TkEof, cur: none,
+      buffer: Nil, stack: Nil, match_depths: Nil, match_conds: Nil, with_depths: Nil, paren_depth: 0,
+      matches: Nil, paren_kinds: Nil, last_closed_call: false, prev_significant: None, saw_nl: false }
+  end
+
+  doc "The error as the OCaml frontend words it."
+  fn message(e : FilterError) : String do
+    match e do
+      FilterLexError(le, _, _) -> MarchLexer.message(le)
+      FilterCurriedCall(_, _) -> "`f(...)(...)` is not a chained call — March functions are not curried."
+    end
+  end
+
+  doc "The error's line (from 1) and column (in bytes, from 0)."
+  fn position(e : FilterError) : (Int, Int) do
+    match e do
+      FilterLexError(_, line, col) -> (line, col)
+      FilterCurriedCall(line, col) -> (line, col)
+    end
+  end
+
+  -- ── token classes ─────────────────────────────────────────────────────
+
+  pfn is_nl(t : Tok) : Bool do
+    match t do
+      TkNl -> true
+      _ -> false
+    end
+  end
+
+  pfn is_lower_ident(t : Tok) : Bool do
+    match t do
+      TkLowerIdent(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn is_upper_ident(t : Tok) : Bool do
+    match t do
+      TkUpperIdent(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn is_do(t : Tok) : Bool do
+    match t do
+      TkDo -> true
+      _ -> false
+    end
+  end
+
+  pfn is_string(t : Tok) : Bool do
+    match t do
+      TkString(_) -> true
+      _ -> false
+    end
+  end
+
+  -- A token that can start a condition but never follows a name in an
+  -- expression: a name, a literal, or `!`.
+  pfn starts_condition(t : Tok) : Bool do
+    match t do
+      TkLowerIdent(_) | TkUpperIdent(_) | TkInt(_) | TkFloat(_) | TkString(_) | TkBool(_) | TkAtom(_) | TkBang -> true
+      _ -> false
+    end
+  end
+
+  pfn is_cond_head(t : Tok) : Bool do
+    match t do
+      TkIf | TkMatch -> true
+      _ -> false
+    end
+  end
+
+  -- ── setters ───────────────────────────────────────────────────────────
+  --
+  -- A state bound by `let? (x, st) = ...` has no known record type at a
+  -- `{ st with ... }` written right there, so those updates go through
+  -- these.
+
+  pfn set_pending(st : FilterState, p : Option(LexToken)) : FilterState do
+    { st with pending: p }
+  end
+
+  pfn set_prev(st : FilterState, tok : Tok) : FilterState do
+    { st with prev2: st.prev1, prev1: tok }
+  end
+
+  pfn set_cur(st : FilterState, t : LexToken) : FilterState do
+    { st with cur: t }
+  end
+
+  pfn retag(t : LexToken, tok : Tok) : LexToken do
+    { t with tok: tok }
+  end
+
+  pfn note_cond(st : FilterState, is_cond : Bool) : FilterState do
+    { st with match_conds: Cons(is_cond, st.match_conds) }
+  end
+
+  pfn open_choose(st : FilterState) : FilterState do
+    { st with stack: Cons(CtxMatch, st.stack),
+      matches: Cons({ suppress_nl: false, in_arm_body: false, is_choose: true, is_cond: false }, st.matches) }
+  end
+
+  -- ── the soft-keyword layer ────────────────────────────────────────────
+
+  -- Where the OCaml lexer says a token is.  ocamllex does not keep its own
+  -- line count: each lexeme starts where the lexbuf's position says the
+  -- last one ended, and only the byte offset is the lexer's own.  The
+  -- filter writes that position (`cur`) whenever it hands on or peeks a
+  -- token.  When it then reads a NEW token while `cur` is an older one, the
+  -- new token takes its line, and its column's line start, from `cur`:
+  --
+  --   * the line is off by as many lines as `cur` is behind;
+  --   * the column is measured from `cur`'s line start, until the lexer
+  --     passes a line end and takes the true one;
+  --   * a token that starts exactly where the lexer stood (nothing skipped
+  --     before it) starts at `cur`'s end, column and all.
+  --
+  -- When `cur` is the last token read, which is nearly always, this is the
+  -- token unchanged.  `lex` is the lexer's state before it read `t`.
+  pfn place(t : LexToken, lex : LexState, cur : LexToken) : LexToken do
+    let bol = cur.end_off - cur.end_col
+    if cur.end_line == lex.line && cur.end_off == lex.pos && bol == lex.bol do t
+    else
+      let behind = cur.end_line - lex.line
+      let end_bol = if t.end_line > lex.line do t.end_off - t.end_col else bol end
+      let start_bol = if t.start_line > lex.line do t.start_off - t.start_col else bol end
+      if t.start_off == lex.pos do
+        { tok: t.tok, start_line: cur.end_line, start_col: cur.end_col, end_line: t.end_line + behind,
+          end_col: t.end_off - end_bol, start_off: cur.end_off, end_off: t.end_off }
+      else
+        { tok: t.tok, start_line: t.start_line + behind, start_col: t.start_off - start_bol,
+          end_line: t.end_line + behind, end_col: t.end_off - end_bol, start_off: t.start_off, end_off: t.end_off }
+      end
+    end
+  end
+
+  -- The same for the position of a lexer error.
+  pfn place_error(line : Int, col : Int, lex : LexState, cur : LexToken) : (Int, Int) do
+    let bol = cur.end_off - cur.end_col
+    let behind = cur.end_line - lex.line
+    if cur.end_line == lex.line && cur.end_off == lex.pos && bol == lex.bol do (line, col)
+    else if line > lex.line do (line + behind, col)
+    else if lex.bol + col == lex.pos do (cur.end_line, cur.end_col)
+    else (line + behind, lex.bol + col - bol) end end end
+  end
+
+  -- One token from the lexer.  `cur` becomes that token.
+  pfn read_lexer(st : FilterState) : Result((LexToken, FilterState), FilterError) do
+    match MarchLexer.next(st.src, st.lex) do
+      LexTok(t, lex2) ->
+        let placed = place(t, st.lex, st.cur)
+        Ok((placed, { st with lex: lex2, cur: placed }))
+      LexErr(e, line, col) ->
+        match place_error(line, col, st.lex, st.cur) do
+          (l, c) -> Err(FilterLexError(e, l, c))
+        end
+    end
+  end
+
+  -- Read the token after this one, keep it for the next call, and give
+  -- `yes` if it passes `pred`, else `no`.
+  pfn decide(st : FilterState, pred : Tok -> Bool, yes : Tok, no : Tok) : Result((Tok, FilterState), FilterError) do
+    let? (nxt, st1) = read_lexer(st)
+    let chosen = if pred(nxt.tok) do yes else no end
+    Ok((chosen, set_pending(st1, Some(nxt))))
+  end
+
+  -- A name that becomes a keyword before the right token.
+  pfn soften_name(name : String, tok : Tok, st : FilterState) : Result((Tok, FilterState), FilterError) do
+    match name do
+      "forall" -> decide(st, fn t -> is_lower_ident(t), TkForall, tok)
+      "exists" -> decide(st, fn t -> is_lower_ident(t), TkExists, tok)
+      "ghost" ->
+        decide(st, fn t -> match t do
+          TkLet | TkFn | TkPfn | TkLowerIdent(_) -> true
+          _ -> false
+        end, TkGhost, tok)
+      "ensures" ->
+        decide(st, fn t -> match t do
+          TkState -> true
+          _ -> starts_condition(t)
+        end, TkEnsures, tok)
+      "calc" -> decide(st, fn t -> is_do(t), TkCalc, tok)
+      "reveal" -> decide(st, fn t -> is_lower_ident(t) || is_upper_ident(t), TkReveal, tok)
+      "module" -> decide(st, fn t -> is_upper_ident(t), TkModuleKw, tok)
+      "scoped" ->
+        decide(st, fn t -> match t do
+          TkUpperIdent(_) | TkAffine | TkLinear -> true
+          _ -> false
+        end, TkScoped, tok)
+      "elif" -> decide(st, fn t -> starts_condition(t), TkElif, tok)
+      "elsif" -> decide(st, fn t -> starts_condition(t), TkElif, tok)
+      "not" -> decide(st, fn t -> starts_condition(t), TkBang, tok)
+      _ -> Ok((tok, st))
+    end
+  end
+
+  -- One token of the lexer as the newline layer sees it: a soft keyword
+  -- kept or turned back into a name, a name promoted to a keyword.
+  pfn soften(tok : Tok, st : FilterState) : Result((Tok, FilterState), FilterError) do
+    let cond_head = is_cond_head(st.prev1)
+    let in_attr = match (st.prev1, st.prev2) do
+      (TkLbracket, TkAt) -> true
+      _ -> false
+    end
+    match tok do
+      TkLowerIdent(name) -> soften_name(name, tok, st)
+      TkRole -> decide(st, fn t -> is_upper_ident(t), tok, TkLowerIdent("role"))
+      TkInit ->
+        decide(st, fn t -> match t do
+          TkLparen -> true
+          _ -> false
+        end, TkInitParen, TkInit)
+      TkMay ->
+        decide(st, fn t -> match t do
+          TkLowerIdent("crash") -> true
+          _ -> false
+        end, tok, TkLowerIdent("may"))
+      TkOrword ->
+        decide(st, fn t -> match t do
+          TkLowerIdent("crash") -> true
+          _ -> false
+        end, tok, TkLowerIdent("or"))
+      TkTest -> decide(st, fn t -> is_string(t), tok, TkLowerIdent("test"))
+      TkDescribe -> decide(st, fn t -> is_string(t), tok, TkLowerIdent("describe"))
+      TkSetup -> decide(st, fn t -> is_do(t), tok, TkLowerIdent("setup"))
+      TkSetupAll -> decide(st, fn t -> is_do(t), tok, TkLowerIdent("setup_all"))
+      TkRestart ->
+        decide(st, fn t -> match t do
+          TkPermanent | TkTransient | TkTemporary -> true
+          _ -> false
+        end, tok, TkLowerIdent("restart"))
+      TkBackoff -> decide(st, fn t -> is_lower_ident(t), tok, TkLowerIdent("backoff"))
+      TkShutdown ->
+        decide(st, fn t -> match t do
+          TkInt(_) | TkLowerIdent(_) -> true
+          _ -> false
+        end, tok, TkLowerIdent("shutdown"))
+      TkOn -> decide(st, fn t -> is_upper_ident(t), tok, TkLowerIdent("on"))
+      TkLoop ->
+        decide(st, fn t -> match t do
+          TkDo | TkLowerIdent(_) -> !cond_head
+          _ -> false
+        end, tok, TkLowerIdent("loop"))
+      TkBy ->
+        decide(st, fn t -> match t do
+          TkLowerIdent(_) | TkUpperIdent(_) -> true
+          TkDo -> !cond_head
+          _ -> false
+        end, tok, TkLowerIdent("by"))
+      TkOpaque ->
+        decide(st, fn t -> match t do
+          TkType -> true
+          TkRbracket -> in_attr
+          _ -> false
+        end, tok, TkLowerIdent("opaque"))
+      _ -> Ok((tok, st))
+    end
+  end
+
+  -- The next token of the soft-keyword layer, with the position the lexer
+  -- gave it.  A token held over from the last call (`pending`) is taken
+  -- without moving `cur`, so a second lookahead from it reads the lexer
+  -- with `cur` still on the token before: see `place`.
+  pfn soft_token(st : FilterState) : Result((LexToken, FilterState), FilterError) do
+    let? (t, st1) = match st.pending do
+      Some(saved) -> Ok((saved, { st with pending: None }))
+      None -> read_lexer(st)
+    end
+    let? (tok, st2) = soften(t.tok, st1)
+    Ok((retag(t, tok), set_prev(st2, tok)))
+  end
+
+  -- ── reading, and the lookahead queue ──────────────────────────────────
+
+  -- The next token: from the queue if it holds one, else from the layer
+  -- below.  Either way `cur` is now that token.
+  pfn raw(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    match st.buffer do
+      Cons(t, rest) -> Ok((t.tok, { st with buffer: rest, cur: t }))
+      Nil ->
+        let? (t, st1) = soft_token(st)
+        Ok((t.tok, set_cur(st1, t)))
+    end
+  end
+
+  -- Put a token at the END of the queue, with the current position.
+  pfn push_back(tok : Tok, st : FilterState) : FilterState do
+    { st with buffer: List.append(st.buffer, Cons({ st.cur with tok: tok }, Nil)) }
+  end
+
+  -- Look at the next token and put it back, leaving `cur` where it was.
+  pfn peek(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    let here = st.cur
+    let? (tok, st1) = raw(st)
+    let st2 = push_back(tok, st1)
+    Ok((tok, set_cur(st2, here)))
+  end
+
+  -- The first token that is not a newline.
+  pfn skip_newlines(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    let? (tok, st1) = raw(st)
+    if is_nl(tok) do skip_newlines(st1) else Ok((tok, st1)) end
+  end
+
+  -- ── is the next line a new arm? ───────────────────────────────────────
+
+  -- Whether a token can start a match arm's pattern.
+  pfn is_pattern_start(t : Tok) : Bool do
+    match t do
+      TkUpperIdent(_) | TkLowerIdent(_) | TkUnderscore | TkInt(_) | TkFloat(_) | TkString(_) | TkBool(_) -> true
+      TkLparen | TkLbracket | TkLbrace | TkMinus | TkAtom(_) -> true
+      TkState | TkInit | TkInitParen | TkLoop | TkOn | TkProtocol | TkApp | TkAs | TkWith -> true
+      TkWhen | TkUse | TkIn | TkFor | TkTag -> true
+      _ -> false
+    end
+  end
+
+  -- The scan's verdict on one token: decided, or carry on with this depth
+  -- and whether a guard's `when` has been seen.
+  type FilterScan = ScanDone(Bool) | ScanMore(Int, Bool)
+
+  pfn scan_token(tok : Tok, depth : Int, seen_when : Bool, is_cond : Bool, is_choose : Bool) : FilterScan do
+    let top = depth == 0
+    let more = ScanMore(depth, seen_when)
+    match tok do
+      TkEof -> ScanDone(false)
+      TkArrow -> if top do ScanDone(true) else more end
+      TkNl -> if top do ScanDone(false) else more end
+      TkEnd -> if top do ScanDone(false) else more end
+      TkLparen | TkLbracket | TkLbrace -> ScanMore(depth + 1, seen_when)
+      TkRparen | TkRbracket | TkRbrace -> if depth > 0 do ScanMore(depth - 1, seen_when) else ScanDone(false) end
+      TkColon -> if top && is_choose do ScanDone(false) else more end
+      TkWhen -> if top do ScanMore(depth, true) else more end
+      TkEquals | TkDo | TkLet | TkIf | TkMatch | TkFn | TkPfn | TkAssert -> if top do ScanDone(false) else more end
+      TkPlus | TkStar | TkSlash | TkPercent | TkPipeArrow | TkLeq | TkGeq | TkEqeq | TkNeq | TkAnd | TkOr | TkPlusplus ->
+        if top && !is_cond && !seen_when do ScanDone(false) else more end
+      _ -> more
+    end
+  end
+
+  -- Read on from the layer below (not from the queue) until the scan is
+  -- decided.  `seen` holds the tokens read, newest first; at the end they
+  -- all go to the END of the queue.
+  pfn scan_ahead(st : FilterState, seen : List(LexToken), verdict : FilterScan, is_cond : Bool, is_choose : Bool)
+      : Result((Bool, FilterState), FilterError) do
+    match verdict do
+      ScanDone(is_new) -> Ok((is_new, { st with buffer: List.append(st.buffer, List.reverse(seen)) }))
+      ScanMore(depth, seen_when) ->
+        let? (t, st1) = soft_token(st)
+        scan_ahead(set_cur(st1, t), Cons(t, seen), scan_token(t.tok, depth, seen_when, is_cond, is_choose),
+                   is_cond, is_choose)
+    end
+  end
+
+  -- `first` was just read at a line start inside an arm's body.  Whether
+  -- the line is a new arm (`pattern ... ->`) or more of the body.
+  pfn is_new_arm(first : Tok, st : FilterState, is_cond : Bool, is_choose : Bool) : Result((Bool, FilterState), FilterError) do
+    scan_ahead(st, Cons({ st.cur with tok: first }, Nil), scan_token(first, 0, false, is_cond, is_choose),
+               is_cond, is_choose)
+  end
+
+  -- ── the newline layer ─────────────────────────────────────────────────
+
+  pfn in_match(st : FilterState) : Bool do
+    match st.stack do
+      Cons(CtxMatch, _) -> true
+      _ -> false
+    end
+  end
+
+  pfn new_match(is_choose : Bool, is_cond : Bool) : FilterMatch do
+    { suppress_nl: false, in_arm_body: false, is_choose: is_choose, is_cond: is_cond }
+  end
+
+  -- Set the two flags of the innermost match, if there is one.
+  pfn set_match(st : FilterState, suppress_nl : Bool, in_arm_body : Bool) : FilterState do
+    match st.matches do
+      Cons(ms, rest) -> { st with matches: Cons({ ms with suppress_nl: suppress_nl, in_arm_body: in_arm_body }, rest) }
+      Nil -> st
+    end
+  end
+
+  pfn leave_arm_body(st : FilterState) : FilterState do
+    match st.matches do
+      Cons(ms, rest) -> { st with matches: Cons({ ms with in_arm_body: false }, rest) }
+      Nil -> st
+    end
+  end
+
+  -- The first token after `->` starts the arm's body.
+  pfn enter_arm_body(st : FilterState) : FilterState do
+    match st.matches do
+      Cons(ms, _) -> if ms.suppress_nl do set_match(st, false, true) else st end
+      Nil -> st
+    end
+  end
+
+  -- `do`: the body of a pending `match`, of a pending `with`, or a block.
+  pfn open_do(st : FilterState) : FilterState do
+    match st.match_depths do
+      Cons(d, rest) ->
+        if d == st.paren_depth do open_match(st, rest) else open_with_or_block(st) end
+      Nil -> open_with_or_block(st)
+    end
+  end
+
+  pfn open_match(st : FilterState, depths : List(Int)) : FilterState do
+    match st.match_conds do
+      Cons(is_cond, conds) ->
+        { st with match_depths: depths, match_conds: conds, stack: Cons(CtxMatch, st.stack),
+          matches: Cons(new_match(false, is_cond), st.matches) }
+      Nil ->
+        { st with match_depths: depths, stack: Cons(CtxMatch, st.stack), matches: Cons(new_match(false, false), st.matches) }
+    end
+  end
+
+  pfn open_with_or_block(st : FilterState) : FilterState do
+    match st.with_depths do
+      Cons(d, rest) ->
+        if d == st.paren_depth do { st with with_depths: rest, stack: Cons(CtxWith, st.stack) }
+        else { st with stack: Cons(CtxBlock, st.stack) } end
+      Nil -> { st with stack: Cons(CtxBlock, st.stack) }
+    end
+  end
+
+  pfn close_end(st : FilterState) : FilterState do
+    match st.stack do
+      Nil -> st
+      Cons(CtxMatch, rest) ->
+        match st.matches do
+          Cons(_, ms) -> { st with stack: rest, matches: ms }
+          Nil -> { st with stack: rest }
+        end
+      Cons(_, rest) -> { st with stack: rest }
+    end
+  end
+
+  pfn close_paren(st : FilterState) : FilterState do
+    match st.stack do
+      Nil -> { st with paren_depth: st.paren_depth - 1 }
+      Cons(_, rest) -> { st with paren_depth: st.paren_depth - 1, stack: rest }
+    end
+  end
+
+  -- `<-` appears only in a `with` binding.  Remember the depth once.
+  pfn note_with(st : FilterState) : FilterState do
+    match st.with_depths do
+      Cons(d, _) ->
+        if d == st.paren_depth do st else { st with with_depths: Cons(st.paren_depth, st.with_depths) } end
+      Nil -> { st with with_depths: Cons(st.paren_depth, st.with_depths) }
+    end
+  end
+
+  -- A newline inside an arm's body: the end of the arm, or not.
+  pfn newline_in_arm(st : FilterState, ms : FilterMatch) : Result((Tok, FilterState), FilterError) do
+    let? (after, st1) = skip_newlines(st)
+    match after do
+      TkEnd -> dispatch(after, leave_arm_body(st1))
+      TkPipe -> Ok((TkPipe, leave_arm_body(st1)))
+      _ ->
+        if ms.is_choose && is_upper_ident(after) do next_token(push_back(after, st1))
+        else if is_pattern_start(after) do
+          let? (is_new, st2) = is_new_arm(after, st1, ms.is_cond, ms.is_choose)
+          if is_new do Ok((TkNl, leave_arm_body(st2))) else next_token(st2) end
+        else next_token(push_back(after, st1)) end end
+    end
+  end
+
+  -- A newline in a match body outside any arm's body: one separator, and
+  -- none before `end`.
+  pfn newline_between_arms(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    let? (after, st1) = skip_newlines(st)
+    match after do
+      TkEnd -> dispatch(after, st1)
+      TkPipe -> Ok((TkPipe, st1))
+      _ -> Ok((TkNl, push_back(after, st1)))
+    end
+  end
+
+  pfn newline(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    if in_match(st) do
+      match st.matches do
+        Cons(ms, _) ->
+          if ms.suppress_nl do next_token(st)
+          else if ms.in_arm_body do newline_in_arm(st, ms)
+          else newline_between_arms(st) end end
+        Nil -> newline_between_arms(st)
+      end
+    else next_token(st) end
+  end
+
+  -- What one token does to the state, and the token handed on.
+  pfn dispatch(tok : Tok, st0 : FilterState) : Result((Tok, FilterState), FilterError) do
+    let st = if is_nl(tok) do { st0 with saw_nl: true } else enter_arm_body(st0) end
+    match tok do
+      TkMatch ->
+        let? (peeked, st1) = peek({ st with match_depths: Cons(st.paren_depth, st.match_depths) })
+        Ok((tok, note_cond(st1, is_do(peeked))))
+      TkGets -> Ok((tok, note_with(st)))
+      TkChoose ->
+        let? (peeked, st1) = peek(st)
+        match peeked do
+          TkBy -> Ok((tok, open_choose(st1)))
+          _ -> Ok((tok, st1))
+        end
+      TkDo -> Ok((tok, open_do(st)))
+      TkEnd -> Ok((tok, close_end(st)))
+      TkLparen | TkLbracket | TkLbrace ->
+        Ok((tok, { st with paren_depth: st.paren_depth + 1, stack: Cons(CtxParen, st.stack) }))
+      TkRparen | TkRbracket | TkRbrace -> Ok((tok, close_paren(st)))
+      TkArrow -> if in_match(st) do Ok((tok, set_match(st, true, false))) else Ok((tok, st)) end
+      TkElse ->
+        match st.stack do
+          Cons(CtxWith, rest) ->
+            Ok((tok, { st with stack: Cons(CtxMatch, rest), matches: Cons(new_match(false, false), st.matches) }))
+          _ -> Ok((tok, st))
+        end
+      TkNl -> newline(st)
+      _ -> Ok((tok, st))
+    end
+  end
+
+  pfn next_token(st : FilterState) : Result((Tok, FilterState), FilterError) do
+    let? (tok, st1) = raw(st)
+    dispatch(tok, st1)
+  end
+
+  -- ── the parenthesis guard ─────────────────────────────────────────────
+
+  -- A token after which `(` on the same line opens a call's arguments.
+  pfn is_value_ending(t : Tok) : Bool do
+    match t do
+      TkLowerIdent(_) | TkUpperIdent(_) | TkRparen | TkRbracket -> true
+      _ -> false
+    end
+  end
+
+  -- A token that can end an expression: after one, `(` on a new line
+  -- starts a statement.
+  pfn ends_expression(t : Tok) : Bool do
+    match t do
+      TkInt(_) | TkFloat(_) | TkString(_) | TkBool(_) | TkAtom(_) | TkRbrace | TkEnd | TkInterpEnd(_) -> true
+      _ -> is_value_ending(t)
+    end
+  end
+
+  pfn hand_on(tok : Tok, st : FilterState) : FilterStep do
+    if is_nl(tok) do FilterTok({ st.cur with tok: tok }, st)
+    else FilterTok({ st.cur with tok: tok }, { st with prev_significant: Some(tok), saw_nl: false }) end
+  end
+
+  pfn open_paren(st : FilterState) : FilterStep do
+    let after_call = match st.prev_significant do
+      Some(TkRparen) -> !st.saw_nl && st.last_closed_call
+      _ -> false
+    end
+    let value_ending = match st.prev_significant do
+      Some(t) -> is_value_ending(t)
+      None -> false
+    end
+    let expr_ending = match st.prev_significant do
+      Some(t) -> ends_expression(t)
+      None -> false
+    end
+    let starts_statement = expr_ending && st.saw_nl
+    if after_call do FilterErr(FilterCurriedCall(st.cur.start_line, st.cur.start_col))
+    else
+      hand_on(if starts_statement do TkLparenStmt else TkLparen end,
+              { st with paren_kinds: Cons(value_ending && !starts_statement, st.paren_kinds) })
+    end
+  end
+
+  pfn close_call(st : FilterState) : FilterState do
+    match st.paren_kinds do
+      Cons(was_call, rest) -> { st with paren_kinds: rest, last_closed_call: was_call }
+      Nil -> { st with last_closed_call: false }
+    end
+  end
+
+  doc "The next token the parser sees and the state after it, or the error that stopped the filter.  At the end of the text it gives `EOF`, again each time it is asked."
+  fn next(st : FilterState) : FilterStep do
+    match next_token(st) do
+      Err(e) -> FilterErr(e)
+      Ok((tok, st1)) ->
+        match tok do
+          TkLparen -> open_paren(st1)
+          TkRparen -> hand_on(tok, close_call(st1))
+          _ -> hand_on(tok, st1)
+        end
+    end
+  end
+
+  pfn collect(st : FilterState, acc : List(LexToken)) : FilterResult do
+    match next(st) do
+      FilterErr(e) -> FilterFailed(List.reverse(acc), e)
+      FilterTok(t, st1) ->
+        match t.tok do
+          TkEof -> FilterDone(List.reverse(Cons(t, acc)))
+          _ -> collect(st1, Cons(t, acc))
+        end
+    end
+  end
+
+  doc "Every token of `src` as the parser sees it, the last one `EOF`; or the tokens before the first error, and that error."
+  fn tokens(src : String) : FilterResult do
+    collect(start(src), Nil)
+  end
+end

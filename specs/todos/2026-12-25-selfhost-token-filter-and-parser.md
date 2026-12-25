@@ -10,13 +10,10 @@ order:
    (1142 lines). This is the oracle for the parser: both parsers dump, the
    test diffs. Until it exists most of `MarchAst`'s node types are
    typechecked but never built.
-2. **The token filter** (`lib/parser/token_filter.ml`, 943 lines): newline
-   handling inside `match` bodies, the contextual keywords (`test`,
-   `describe`, `setup`, `may`, `or`, `role`), and the tokens only it makes
-   (`MODULE_KW`, `ELIF`, `SCOPED`, `INIT_PAREN`, `LPAREN_STMT`, `CALC`,
-   `REVEAL`, `FORALL`, `EXISTS`, `GHOST`, `ENSURES`), which `MarchToken`
-   does not have yet. It can be held equal on its own: dump the filtered
-   token stream on both sides, as the lexer test does.
+2. ~~The token filter~~: done, `selfhost/filter.march`
+   (`specs/progress/2026-12-25-selfhost-token-filter.md`). Not ported:
+   `make_with_state`, which tracks open constructs for parse-error messages.
+   It belongs with the parser's error reporting.
 3. **The parser** (`lib/parser/parser.mly`, 2833 lines; `parse.ml`, 523).
    The grammar is LR and menhir reports 7 shift/reduce conflicts resolved
    arbitrarily; a March parser is recursive descent, so precedence and those

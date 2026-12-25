@@ -1,6 +1,7 @@
 -- lexdump: print the tokens of March source files, one token a line.
 --
---   lexdump LIST_FILE
+--   lexdump lex LIST_FILE      the lexer's tokens (MarchLexer)
+--   lexdump filter LIST_FILE   the tokens the parser sees (MarchFilter)
 --
 -- LIST_FILE names one source file a line.  For each file the program prints
 --
@@ -9,7 +10,8 @@
 --   1:4-1:8 UPPER_IDENT "Main"
 --   ...
 --
--- and, where the lexer stops, a last line `ERROR LINE:COL "message"`.
+-- and, where the lexer or the filter stops, a last line
+-- `ERROR LINE:COL "message"`.
 -- selfhost/test/test_selfhost.ml prints the same thing from the OCaml lexer
 -- and compares.  A payload is quoted with `"` and `\` and every byte
 -- outside printable ASCII written as `\ddd`.
@@ -66,39 +68,55 @@ mod Lexdump do
     end
   end
 
-  pfn dump(path : String, src : String) : String do
+  pfn error_line(line : Int, col : Int, message : String) : String do
+    "ERROR " ++ pos(line, col) ++ " " ++ quoted(message) ++ "\n"
+  end
+
+  pfn dump(filtered : Bool, path : String, src : String) : String do
     let head = Cons("== " ++ path ++ "\n", Nil)
-    let lines = match MarchLexer.tokens(src) do
-      LexDone(ts) -> token_lines(ts, head)
-      LexFailed(ts, e, line, col) ->
-        Cons("ERROR " ++ pos(line, col) ++ " " ++ quoted(MarchLexer.message(e)) ++ "\n", token_lines(ts, head))
+    let lines = if filtered do
+      match MarchFilter.tokens(src) do
+        FilterDone(ts) -> token_lines(ts, head)
+        FilterFailed(ts, e) ->
+          match MarchFilter.position(e) do
+            (line, col) -> Cons(error_line(line, col, MarchFilter.message(e)), token_lines(ts, head))
+          end
+      end
+    else
+      match MarchLexer.tokens(src) do
+        LexDone(ts) -> token_lines(ts, head)
+        LexFailed(ts, e, line, col) -> Cons(error_line(line, col, MarchLexer.message(e)), token_lines(ts, head))
+      end
     end
     string_join(List.reverse(lines), "")
   end
 
-  pfn each(paths : List(String)) : Unit do
+  pfn each(filtered : Bool, paths : List(String)) : Unit do
     match paths do
       Nil -> ()
       Cons(path, rest) ->
-        if path == "" do each(rest)
+        if path == "" do each(filtered, rest)
         else
           match Authority.must(File.read(path)) do
-            Ok(src) -> let _ = IO.write(dump(path, src))
+            Ok(src) -> let _ = IO.write(dump(filtered, path, src))
             Err(_) -> let _ = IO.write("== " ++ path ++ "\nUNREADABLE\n")
           end
-          each(rest)
+          each(filtered, rest)
         end
     end
   end
 
   fn main() : Unit do
     match Authority.must(Process.argv()) do
-      Cons(_, Cons(list_file, Nil)) ->
-        match Authority.must(File.read(list_file)) do
-          Ok(text) -> each(string_split(text, "\n"))
-          Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
+      Cons(_, Cons(mode, Cons(list_file, Nil))) ->
+        if mode != "lex" && mode != "filter" do let _ = IO.warn("usage: lexdump lex|filter LIST_FILE")
+        else
+          match Authority.must(File.read(list_file)) do
+            Ok(text) -> each(mode == "filter", string_split(text, "\n"))
+            Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
+          end
         end
-      _ -> let _ = IO.warn("usage: lexdump LIST_FILE")
+      _ -> let _ = IO.warn("usage: lexdump lex|filter LIST_FILE")
     end
   end
 end
