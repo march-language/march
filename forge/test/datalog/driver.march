@@ -1,0 +1,306 @@
+mod DatalogPort do
+  needs IO.Console
+
+  fn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  fn sorted(xs : List(String)) : List(String) do
+    List.sort_by(xs, fn (a, b) -> a < b)
+  end
+
+  fn line(tag : String, xs : List(String)) : String do
+    tag ++ ": " ++ string_join(xs, " ")
+  end
+
+  fn source_of(text : String) : Datalog.DlSource do
+    match Datalog.parse(text) do
+      Ok(src) -> src
+      Err(e) -> panic(Datalog.error_to_string(e))
+    end
+  end
+
+  fn rules_of(src : Datalog.DlSource) : List(Datalog.DlRule) do
+    match src do
+      Datalog.DlSource(rules, _) -> rules
+    end
+  end
+
+  fn head_fact(r : Datalog.DlRule) : Datalog.DlFact do
+    match r do
+      Datalog.DlRule(_, Datalog.DlAtom(p, args), _) ->
+        Datalog.fact(p, List.filter_map(args, fn t ->
+          match t do
+            Datalog.DlVal(c) -> Some(c)
+            Datalog.DlVar(_) -> None
+          end))
+    end
+  end
+
+  fn facts_of(texts : List(String)) : List(Datalog.DlFact) do
+    List.flat_map(texts, fn text -> List.map(rules_of(source_of(text ++ ".")), head_fact))
+  end
+
+  fn atom_of(text : String) : Datalog.DlAtom do
+    match rules_of(source_of(text ++ ".")) do
+      Cons(Datalog.DlRule(_, head, _), _) -> head
+      Nil -> panic("no atom in " ++ text)
+    end
+  end
+
+  fn derivation_text(d : Datalog.DlDerivation) : String do
+    match d do
+      Datalog.DlDerivation(rule, premises, absent) ->
+        rule ++ "<" ++ string_join(List.map(premises, Datalog.fact_to_string), ";")
+        ++ "|" ++ string_join(List.map(absent, Datalog.atom_to_string), ";") ++ ">"
+    end
+  end
+
+  fn fact_of_text(text : String) : Datalog.DlFact do
+    head_fact(Datalog.DlRule("", atom_of(text), Nil))
+  end
+
+  fn derivation_lines(db : Datalog.DlDb) : List(String) do
+    sorted(List.filter_map(Datalog.dump(db), fn text ->
+      match Datalog.derivations(db, fact_of_text(text)) do
+        Nil -> None
+        ds -> Some(text ++ "=" ++ string_join(sorted(List.map(ds, derivation_text)), ","))
+      end))
+  end
+
+  fn proofs(db : Datalog.DlDb) : String do
+    let missing = List.filter(Datalog.dump(db), fn text ->
+      match Datalog.explain(db, fact_of_text(text)) do
+        Some(_) -> false
+        None -> true
+      end)
+    match missing do
+      Nil -> "proofs: ok"
+      _ -> line("proofs: missing", missing)
+    end
+  end
+
+  fn binding(b : List((String, Datalog.DlConst))) : String do
+    string_join(List.map(b, fn pair ->
+      let (v, c) = pair
+      v ++ "=" ++ Datalog.const_to_string(c)), ",")
+  end
+
+  fn answers(db : Datalog.DlDb, q : Datalog.DlAtom) : List(String) do
+    sorted(List.map(Datalog.query(db, q), binding))
+  end
+
+  fn rules_lines(src : Datalog.DlSource) do
+    match src do
+      Datalog.DlSource(rules, lats) ->
+        out(line("rules", sorted(List.map(rules, Datalog.rule_to_string))))
+        out(line("lattices", List.map(lats, fn pair ->
+          let (p, l) = pair
+          if l == Datalog.DlMin do p ++ ":min" else p ++ ":max" end)))
+    end
+  end
+
+  fn pred_of_text(text : String) : String do
+    match fact_of_text(text) do
+      Datalog.DlFact(p, _) -> p
+    end
+  end
+
+  fn ordered(db : Datalog.DlDb) : List(String) do
+    List.map(List.dedup(sorted(List.map(Datalog.dump(db), pred_of_text))), fn p ->
+      string_join(List.map(Datalog.facts(db, p), fn row -> Datalog.fact_to_string(Datalog.DlFact(p, row))), "|"))
+  end
+
+  fn show_state(db : Datalog.DlDb, queries : List(String)) do
+    out(line("facts", Datalog.dump(db)))
+    out(line("ordered", ordered(db)))
+    out(line("derivations", derivation_lines(db)))
+    out(proofs(db))
+    List.fold_left(queries, (), fn (_, q) -> out(line("query " ++ q, answers(db, atom_of(q)))))
+  end
+
+  fn static_case(text : String, max_rounds : Int) do
+    out("== static")
+    match Datalog.parse(text) do
+      Err(e) -> out("error: " ++ Datalog.error_to_string(e))
+      Ok(src) ->
+        rules_lines(src)
+        match Datalog.compile(src) do
+          Err(e) -> out("error: " ++ Datalog.error_to_string(e))
+          Ok(prog) ->
+            match Datalog.run_with(prog, Nil, Datalog.DlAll, max_rounds) do
+              Err(e) -> out("error: " ++ Datalog.error_to_string(e))
+              Ok(db) -> show_state(db, Nil)
+            end
+        end
+    end
+  end
+
+  fn change_text(c : Datalog.DlChange) : String do
+    match c do
+      Datalog.DlChange(added, removed) ->
+        "+" ++ string_join(sorted(List.map(added, Datalog.fact_to_string)), " ")
+        ++ " -" ++ string_join(sorted(List.map(removed, Datalog.fact_to_string)), " ")
+    end
+  end
+
+  fn run_ops(db : Datalog.DlDb, ops : List((Bool, String)), queries : List(String)) do
+    match ops do
+      Nil -> ()
+      Cons(op, rest) ->
+        let (is_add, f) = op
+        let result = if is_add do Datalog.add(db, facts_of([f])) else Datalog.retract(db, facts_of([f])) end
+        match result do
+          Err(e) ->
+            out("error: " ++ Datalog.error_to_string(e))
+            show_state(db, queries)
+            run_ops(db, rest, queries)
+          Ok(pair) ->
+            let (db2, change) = pair
+            out((if is_add do "add " else "retract " end) ++ f ++ ": " ++ change_text(change))
+            show_state(db2, queries)
+            run_ops(db2, rest, queries)
+        end
+    end
+  end
+
+  fn must_run(src : Datalog.DlSource, facts : List(Datalog.DlFact), prov : Datalog.DlProvenance) : Datalog.DlDb do
+    match Datalog.compile(src) do
+      Err(e) -> panic(Datalog.error_to_string(e))
+      Ok(prog) ->
+        match Datalog.run_with(prog, facts, prov, 1000000) do
+          Err(e) -> panic(Datalog.error_to_string(e))
+          Ok(db) -> db
+        end
+    end
+  end
+
+  fn steps_case(rules : String, given : List(String), ops : List((Bool, String)), queries : List(String)) do
+    out("== steps")
+    let db = must_run(source_of(rules), facts_of(given), Datalog.DlAll)
+    show_state(db, queries)
+    run_ops(db, ops, queries)
+  end
+
+  fn demand_case(rules : String, given : List(String), query : String) do
+    out("== demand " ++ query)
+    let src = source_of(rules)
+    let q = atom_of(query)
+    let (src2, q2) = Datalog.demand(src, q)
+    let facts = facts_of(given)
+    let db = must_run(src, facts, Datalog.DlFirst)
+    let db2 = must_run(src2, facts, Datalog.DlFirst)
+    out("asks: " ++ Datalog.atom_to_string(q2))
+    rules_lines(src2)
+    out(line("full", answers(db, q)))
+    out(line("demand", answers(db2, q2)))
+    out(line("facts", Datalog.dump(db2)))
+  end
+
+  fn main() do
+    static_case("edge(a, b). edge(b, c). path(X, Y) :- edge(X, Y). [step] path(X, Z) :- edge(X, Y), path(Y, Z).", 60)
+    static_case("node(a). node(b). edge(a, b). leaf(X) :- node(X), not edge(X, _).", 60)
+    static_case("v(b, 2). v(10, a). v(2, b). v(a, 10). v(1, c). v(ab, 1). v(b, 10). v(a, 2). v(9, z). v(b, a). w(Y, X) :- v(X, Y).", 60)
+    static_case("a(x). b(X) :- a(X). c(X) :- a(X), not b(X). d(X) :- a(X), not c(X).", 60)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. big(N) :- n(N), N >= 3. calc(M) :- n(N), M := (N + 1) * 2 - (N - 1).", 60)
+    static_case("even(0). odd(M) :- even(N), M := N + 1, M < 9. even(M) :- odd(N), M := N + 1, M < 9.", 60)
+    static_case("edge(a, a). edge(a, b). loop(X) :- edge(X, X). pair(X, Y) :- edge(X, Y), X != Y.", 60)
+    static_case("lattice top max. score(a, 3). score(a, 7). score(b, 2). top(X, S) :- score(X, S). best(X) :- top(X, S), S >= 7.", 60)
+    static_case("lattice low min. v(a, 5). v(a, zed). v(b, 9). low(X, V) :- v(X, V).", 60)
+    static_case("lattice len max. len(a, 0). edge(a, b). edge(b, c). len(Y, D) :- len(X, C), edge(X, Y), D := C + 1.", 60)
+    static_case("size(a, 3). size(b, 12). size(c, x). big(X) :- size(X, N), N > 5. sym(X) :- size(X, N), N >= a.", 60)
+    static_case("p(\"two words\", 1). p(\"Upper\", 2). p(not_reserved, -3). q(X, N) :- p(X, M), N := M * -2.", 60)
+    static_case("% a comment\np(a). % another\nq(X) :- p(X).", 60)
+    static_case("cost(a, 2). cost(b, 3). total(S) :- cost(a, X), cost(b, Y), S := X + Y, S = 5.", 60)
+    static_case("p(X, Y) :- q(X).", 60)
+    static_case("p(X) :- q(X), not r(Y).", 60)
+    static_case("p(X) :- q(X), X < Y.", 60)
+    static_case("p(X) :- q(X), N := M + 1.", 60)
+    static_case("p(a, b). p(a).", 60)
+    static_case("q(a). p(X) :- q(X), not p(X).", 60)
+    static_case("a(X) :- b(X), not c(X). c(X) :- d(X), a(X). b(k). d(k).", 60)
+    static_case("lattice dist min. dist(a, 0). edge(a, b, 1). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W, D < 10.", 60)
+    static_case("lattice dist min. dist(a, 0). edge(a, b, 1). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := W - C.", 60)
+    static_case("lattice dist min. dist(a, 0). edge(a, b, 1). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C * -1.", 60)
+    static_case("lattice d min. lattice e max. d(a, 0). e(X, V) :- d(X, V).", 60)
+    static_case("lattice p min. lattice p max. p(a, 1).", 60)
+    static_case("lattice p min. p().", 60)
+    static_case("p(a). q(N) :- p(X), N := X + 1.", 60)
+    static_case("n(0). n(M) :- n(N), M := N + 1.", 60)
+    static_case("p(a).\nq(X) :- p(X)", 60)
+    static_case("p(a) :- .", 60)
+    static_case("p(a, ).", 60)
+    static_case("p(\"open).", 60)
+    static_case("p(a) & q(b).", 60)
+    static_case("lattice p sum.", 60)
+    static_case("p(X) :- q(X), X.", 60)
+    static_case("[] p(a).", 60)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 0)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 1)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 3)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 4)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 5)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 6)
+    static_case("n(0). n(M) :- n(N), M := N + 1, M < 6. top(N) :- n(N), N >= 5.", 7)
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n4, n5)", "edge(n1, n5)", "edge(n3, n3)", "edge(n1, n4)", "edge(n0, n5)", "edge(n4, n4)", "edge(n4, n0)"], [(true, "edge(n1, n3)"), (false, "edge(n1, n3)"), (false, "edge(n4, n0)"), (true, "edge(n3, n2)"), (false, "edge(n1, n5)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n0, n1)", "edge(n1, n2)", "edge(n5, n5)", "edge(n5, n1)", "edge(n4, n4)", "edge(n0, n4)", "edge(n3, n5)"], [(false, "edge(n3, n5)"), (true, "edge(n3, n4)"), (true, "edge(n0, n2)"), (false, "edge(n0, n1)"), (true, "edge(n0, n3)"), (false, "edge(n5, n1)"), (true, "edge(n1, n5)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n1, n3)", "edge(n0, n0)", "edge(n2, n4)"], [(false, "edge(n2, n4)"), (false, "edge(n0, n0)"), (true, "edge(n5, n4)"), (false, "edge(n1, n3)"), (true, "edge(n5, n2)"), (true, "edge(n3, n3)"), (true, "edge(n3, n2)"), (true, "edge(n5, n3)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n5, n3)", "edge(n2, n4)", "edge(n0, n5)", "edge(n4, n2)", "edge(n4, n4)"], [(false, "edge(n0, n5)"), (true, "edge(n5, n1)"), (false, "edge(n5, n3)"), (false, "edge(n4, n2)"), (false, "edge(n5, n1)"), (true, "edge(n2, n5)"), (true, "edge(n3, n5)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n2, n2)", "edge(n0, n4)", "edge(n3, n2)", "edge(n2, n4)", "edge(n3, n5)"], [(true, "edge(n1, n5)"), (true, "edge(n4, n3)"), (true, "edge(n1, n0)"), (false, "edge(n2, n4)"), (true, "edge(n1, n2)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n5, n3)", "edge(n5, n5)", "edge(n0, n4)", "edge(n4, n4)", "edge(n4, n1)"], [(false, "edge(n4, n1)"), (false, "edge(n4, n4)"), (true, "edge(n5, n0)"), (false, "edge(n5, n5)"), (false, "edge(n5, n3)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n3, n0)", "edge(n4, n3)", "edge(n1, n4)", "edge(n2, n5)", "edge(n3, n1)", "edge(n3, n4)"], [(false, "edge(n1, n4)"), (false, "edge(n3, n1)"), (false, "edge(n4, n3)"), (true, "edge(n1, n3)"), (true, "edge(n1, n4)"), (true, "edge(n1, n5)"), (true, "edge(n3, n5)"), (true, "edge(n5, n0)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z). two(X,Z) :- path(X,Y), path(Y,Z), X != Z.", ["edge(n2, n2)", "edge(n4, n1)", "edge(n3, n1)"], [(false, "edge(n3, n1)"), (false, "edge(n4, n1)"), (false, "edge(n2, n2)"), (true, "edge(n4, n3)"), (true, "edge(n5, n4)")], ["path(X, Y)", "path(n0, Y)", "two(X, n1)", "path(X, X)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n1, n1)", "edge(n4, n1)", "edge(n0, n1)", "edge(n0, n2)", "edge(n1, n5)", "edge(n2, n1)"], [(true, "edge(n5, n2)"), (false, "edge(n2, n1)"), (false, "edge(n0, n2)"), (true, "edge(n5, n2)"), (true, "edge(n1, n2)"), (true, "edge(n2, n0)"), (false, "edge(n5, n2)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n2, n2)", "edge(n5, n0)", "edge(n3, n2)", "edge(n5, n4)", "edge(n3, n3)", "edge(n5, n2)", "edge(n4, n2)"], [(false, "edge(n5, n4)"), (true, "edge(n3, n0)"), (false, "edge(n2, n2)"), (false, "edge(n3, n3)"), (false, "edge(n3, n2)"), (false, "edge(n5, n0)"), (false, "edge(n3, n0)"), (true, "edge(n5, n3)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n0, n2)", "edge(n4, n1)", "edge(n0, n3)", "edge(n3, n4)", "edge(n5, n5)"], [(false, "edge(n4, n1)"), (true, "edge(n0, n3)"), (false, "edge(n3, n4)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n5, n0)", "edge(n1, n3)", "edge(n0, n3)", "edge(n4, n1)", "edge(n0, n5)", "edge(n1, n2)", "edge(n1, n4)"], [(false, "edge(n0, n3)"), (true, "edge(n2, n0)"), (false, "edge(n0, n5)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n5, n2)", "edge(n2, n4)", "edge(n5, n1)", "edge(n3, n2)", "edge(n2, n1)", "edge(n5, n3)", "edge(n3, n5)"], [(true, "edge(n1, n3)"), (false, "edge(n5, n1)"), (false, "edge(n1, n3)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n2, n2)", "edge(n5, n2)", "edge(n1, n3)"], [(true, "edge(n0, n5)"), (true, "edge(n1, n1)"), (false, "edge(n5, n2)"), (true, "edge(n1, n1)"), (true, "edge(n3, n4)"), (false, "edge(n1, n1)"), (true, "edge(n5, n3)"), (true, "edge(n1, n1)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n4, n4)", "edge(n5, n2)", "edge(n2, n1)", "edge(n1, n0)", "edge(n2, n4)", "edge(n4, n3)", "edge(n5, n3)", "edge(n1, n3)"], [(true, "edge(n4, n5)"), (false, "edge(n4, n3)"), (true, "edge(n4, n0)"), (true, "edge(n5, n0)"), (false, "edge(n1, n3)"), (true, "edge(n3, n0)"), (false, "edge(n5, n2)"), (true, "edge(n5, n2)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). cut(X) :- node(X), not path(n0, X).", ["edge(n2, n5)", "edge(n1, n3)", "edge(n5, n0)", "edge(n2, n1)", "edge(n1, n2)", "edge(n0, n5)"], [(true, "edge(n4, n1)"), (true, "edge(n1, n3)"), (false, "edge(n2, n1)"), (false, "edge(n5, n0)"), (false, "edge(n1, n3)"), (false, "edge(n1, n2)"), (true, "edge(n0, n2)"), (true, "edge(n2, n5)")], ["cut(X)", "node(_)", "path(n0, n3)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n5, n3, 4)", "edge(n2, n3, 1)", "edge(n2, n4, 3)", "edge(n1, n3, 4)", "edge(n1, n0, 2)", "edge(n1, n2, 2)"], [(false, "edge(n2, n4, 3)"), (true, "edge(n4, n1, 3)"), (false, "edge(n4, n1, 3)"), (false, "edge(n5, n3, 4)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n3, n3, 2)", "edge(n3, n2, 4)", "edge(n1, n4, 2)", "edge(n4, n4, 1)", "edge(n4, n3, 3)", "edge(n0, n5, 3)"], [(true, "edge(n1, n5, 4)"), (false, "edge(n3, n2, 4)"), (false, "edge(n4, n3, 3)"), (false, "edge(n0, n5, 3)"), (true, "edge(n0, n5, 3)"), (false, "edge(n3, n3, 2)"), (false, "edge(n1, n5, 4)"), (true, "edge(n0, n3, 3)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n0, n0, 1)", "edge(n3, n0, 4)", "edge(n0, n2, 1)"], [(true, "edge(n0, n4, 1)"), (false, "edge(n0, n0, 1)"), (true, "edge(n1, n2, 2)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n1, n0, 2)", "edge(n2, n2, 3)", "edge(n4, n4, 1)"], [(false, "edge(n4, n4, 1)"), (true, "edge(n1, n2, 2)"), (true, "edge(n4, n4, 1)"), (true, "edge(n5, n0, 2)"), (true, "edge(n2, n5, 1)"), (true, "edge(n3, n1, 2)"), (true, "edge(n0, n4, 1)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n2, n4, 3)", "edge(n4, n1, 3)", "edge(n1, n2, 2)"], [(true, "edge(n2, n2, 3)"), (true, "edge(n5, n2, 2)"), (true, "edge(n0, n4, 1)"), (false, "edge(n2, n2, 3)"), (false, "edge(n4, n1, 3)"), (true, "edge(n4, n3, 3)"), (true, "edge(n4, n3, 3)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n2, n0, 3)", "edge(n0, n0, 1)", "edge(n0, n3, 3)", "edge(n5, n0, 2)", "edge(n4, n0, 1)", "edge(n2, n4, 3)"], [(true, "edge(n1, n1, 4)"), (true, "edge(n2, n3, 1)"), (false, "edge(n1, n1, 4)"), (false, "edge(n5, n0, 2)"), (false, "edge(n2, n4, 3)"), (true, "edge(n3, n0, 4)"), (true, "edge(n0, n1, 3)"), (true, "edge(n4, n4, 1)"), (false, "edge(n0, n3, 3)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n3, n1, 2)", "edge(n0, n4, 1)", "edge(n3, n3, 2)", "edge(n1, n0, 2)", "edge(n2, n0, 3)", "edge(n1, n4, 2)"], [(true, "edge(n3, n0, 4)"), (true, "edge(n1, n1, 4)"), (false, "edge(n2, n0, 3)"), (false, "edge(n3, n3, 2)"), (false, "edge(n1, n0, 2)"), (false, "edge(n3, n1, 2)"), (true, "edge(n3, n1, 2)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    steps_case("lattice dist min. dist(n0, 0). dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W. far(X) :- dist(X, D), D > 3.", ["edge(n2, n0, 3)", "edge(n2, n2, 3)", "edge(n2, n1, 1)", "edge(n1, n1, 4)", "edge(n4, n0, 1)", "edge(n5, n4, 2)"], [(false, "edge(n4, n0, 1)"), (true, "edge(n5, n1, 4)"), (false, "edge(n2, n2, 3)"), (true, "edge(n2, n2, 3)"), (true, "edge(n1, n0, 2)"), (true, "edge(n3, n0, 4)"), (true, "edge(n3, n4, 4)")], ["dist(X, D)", "far(X)", "edge(n0, Y, W)"])
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n1, n2)", "edge(n4, n3)", "edge(n3, n0)", "edge(n4, n2)", "edge(n4, n4)", "edge(n2, n5)"], "path(n4, n1)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n3, n0)", "edge(n3, n1)", "edge(n5, n0)", "edge(n4, n3)", "edge(n2, n4)"], "path(n4, n5)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n1, n3)", "edge(n5, n5)", "edge(n1, n5)", "edge(n0, n0)"], "path(X, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n5, n5)"], "path(X, n2)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n2, n0)", "edge(n2, n2)", "edge(n5, n1)", "edge(n4, n4)", "edge(n4, n2)", "edge(n1, n4)", "edge(n2, n5)"], "path(n0, n5)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n2, n3)", "edge(n0, n3)", "edge(n1, n2)", "edge(n1, n1)", "edge(n3, n5)", "edge(n0, n2)", "edge(n2, n0)", "edge(n4, n3)", "edge(n2, n1)"], "path(n1, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z).", ["edge(n3, n3)", "edge(n2, n4)", "edge(n5, n1)", "edge(n1, n1)", "edge(n4, n0)", "edge(n1, n2)", "edge(n0, n1)"], "path(X, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n4, n2)", "edge(n2, n4)", "edge(n1, n5)", "edge(n0, n4)", "edge(n3, n2)", "edge(n2, n2)"], "path(n5, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n5, n3)", "edge(n5, n2)", "edge(n2, n5)", "edge(n2, n4)", "edge(n1, n4)", "edge(n2, n0)"], "path(X, n4)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n4, n5)", "edge(n2, n4)", "edge(n3, n3)", "edge(n3, n4)", "edge(n1, n5)", "edge(n5, n4)", "edge(n5, n2)"], "path(n4, n2)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n4, n5)", "edge(n4, n2)", "edge(n0, n1)"], "path(X, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n1, n2)", "edge(n5, n3)", "edge(n4, n4)", "edge(n3, n0)"], "path(X, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n0, n1)", "edge(n2, n5)", "edge(n0, n5)", "edge(n5, n4)"], "path(n5, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), edge(Y,Z).", ["edge(n2, n4)", "edge(n0, n0)", "edge(n1, n3)", "edge(n3, n1)", "edge(n5, n4)", "edge(n1, n2)", "edge(n1, n5)"], "path(n2, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n4, n0)", "edge(n5, n5)", "edge(n4, n5)"], "path(X, n4)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n3, n3)"], "path(X, n5)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n1, n4)", "edge(n3, n1)", "edge(n5, n0)", "edge(n2, n1)", "edge(n4, n0)", "edge(n1, n3)", "edge(n2, n3)", "edge(n0, n4)", "edge(n4, n2)"], "path(n3, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n1, n0)", "edge(n0, n4)", "edge(n2, n4)"], "path(X, n4)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n2, n4)", "edge(n5, n5)", "edge(n1, n2)", "edge(n3, n1)", "edge(n2, n2)", "edge(n3, n2)", "edge(n5, n4)", "edge(n2, n1)", "edge(n3, n3)"], "path(X, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n1, n2)", "edge(n0, n1)", "edge(n3, n1)", "edge(n0, n4)", "edge(n1, n3)", "edge(n5, n0)", "edge(n4, n0)"], "path(n3, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z).", ["edge(n3, n1)", "edge(n1, n2)", "edge(n4, n2)", "edge(n3, n2)", "edge(n0, n2)", "edge(n4, n5)", "edge(n5, n4)", "edge(n0, n5)", "edge(n1, n1)", "edge(n2, n1)"], "path(n4, n1)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n4, n2)", "edge(n4, n0)", "edge(n3, n5)"], "q(X, n0)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n3, n4)", "edge(n2, n2)", "edge(n5, n2)", "edge(n1, n5)", "edge(n0, n3)", "edge(n5, n5)", "edge(n0, n2)", "edge(n3, n0)", "edge(n5, n4)", "edge(n4, n2)"], "path(n1, Y)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n5, n0)", "edge(n4, n1)", "edge(n5, n3)", "edge(n5, n5)", "edge(n4, n4)"], "far(X, n3)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n1, n2)", "edge(n3, n5)", "edge(n0, n0)", "edge(n0, n4)", "edge(n3, n3)", "edge(n4, n3)", "edge(n0, n2)"], "lone(X)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n5, n0)", "edge(n3, n2)", "edge(n4, n3)"], "q(n0, n5)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n2, n1)", "edge(n1, n3)", "edge(n4, n3)", "edge(n1, n0)", "edge(n5, n3)", "edge(n2, n5)", "edge(n4, n4)"], "lone(X)")
+    demand_case("path(X,Y) :- edge(X,Y). path(X,Z) :- edge(X,Y), path(Y,Z). node(X) :- edge(X,_). node(Y) :- edge(_,Y). lone(X) :- node(X), not path(X, n0). q(X, Y) :- lone(X), edge(Y, X). far(X, Y) :- path(X, Y), not edge(X, Y), X != Y.", ["edge(n1, n5)", "edge(n4, n0)", "edge(n5, n4)", "edge(n5, n5)", "edge(n3, n0)", "edge(n4, n2)", "edge(n4, n4)", "edge(n2, n1)"], "far(X, Y)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n1, n3)", "edge(n0, n1)", "edge(n1, n2)", "edge(n2, n4)", "edge(n5, n1)", "edge(n4, n3)", "edge(n4, n5)", "edge(n3, n5)", "edge(n5, n4)", "edge(n4, n1)"], "path(n0, n4)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n3, n3)", "edge(n1, n1)", "edge(n5, n4)", "edge(n4, n2)", "edge(n5, n0)", "edge(n3, n1)"], "path(X, n5)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n4, n5)", "edge(n2, n4)", "edge(n3, n2)", "edge(n0, n3)", "edge(n3, n5)", "edge(n1, n1)", "edge(n2, n3)", "edge(n2, n5)", "edge(n4, n4)", "edge(n3, n1)"], "hop(n2, Y, N)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n3, n2)", "edge(n4, n0)", "edge(n1, n1)", "edge(n2, n4)", "edge(n0, n0)", "edge(n5, n1)", "edge(n5, n4)", "edge(n0, n4)"], "path(n2, Y)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n3, n2)", "edge(n5, n1)", "edge(n3, n1)", "edge(n2, n3)", "edge(n1, n1)", "edge(n0, n0)", "edge(n5, n0)"], "path(n4, Y)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", ["edge(n4, n1)", "edge(n2, n4)", "edge(n3, n4)", "edge(n2, n2)", "edge(n0, n5)", "edge(n0, n4)"], "hop(X, n1, N)")
+    demand_case("path(n5, n0). path(X,Y) :- edge(X,Y). path(X,Z) :- path(X,Y), path(Y,Z). hop(X, Z, N) :- path(X, Y), edge(Y, Z), N := 1 + 1.", [], "path(X, Y)")
+  end
+end

@@ -38,21 +38,41 @@ let build_adjacency proj =
   visit ~base:root ~name:proj.Project.name ~dep_opt:None;
   (proj.Project.name, fun name -> Option.value ~default:[] (Hashtbl.find_opt tbl name))
 
-let run_tree () =
-  match Project.load () with
-  | Error e -> Error e
-  | Ok proj ->
-    let (root, deps_of) = build_adjacency proj in
-    List.iter print_endline (Deptree.render_tree ~root ~deps_of);
-    Ok ()
+(* `forge tree --cycles` and `forge why --explain` are Datalog queries, and the
+   Datalog engine is a March module (stdlib/datalog.march).  Only the March
+   program (forge/march/, run by March_program) answers them; this OCaml code
+   is the fallback for the plain forms. *)
+let needs_march what =
+  Printf.sprintf
+    "`forge %s` runs in the forge-march program, which was not found next to forge (or FORGE_MARCH_BIN is `off`). Set \
+     FORGE_MARCH_BIN to its path."
+    what
 
-let run_why name =
+(* `forge tree --cycles` lists the packages that depend on themselves through
+   some chain; the tree alone only marks where a walk met one again. *)
+let run_tree ?(cycles = false) () =
   match Project.load () with
   | Error e -> Error e
   | Ok proj ->
     let (root, deps_of) = build_adjacency proj in
-    match Deptree.why ~root ~deps_of ~target:name with
-    | [] -> Printf.printf "%s is not a dependency of %s\n" name root; Ok ()
-    | paths ->
-      List.iter (fun path -> print_endline (String.concat " -> " path)) paths;
+    if cycles then Error (needs_march "tree --cycles")
+    else begin
+      List.iter print_endline (Deptree.render_tree ~root ~deps_of);
       Ok ()
+    end
+
+(* `forge why --explain` prints one proof that the root reaches the package:
+   each line is a fact, indented under the fact it supports, with the rule
+   that derived it. *)
+let run_why ?(explain = false) name =
+  match Project.load () with
+  | Error e -> Error e
+  | Ok proj ->
+    let (root, deps_of) = build_adjacency proj in
+    if explain then Error (needs_march "why --explain")
+    else begin
+      (match Deptree.why ~root ~deps_of ~target:name with
+       | [] -> Printf.printf "%s is not a dependency of %s\n" name root
+       | paths -> List.iter (fun path -> print_endline (String.concat " -> " path)) paths);
+      Ok ()
+    end

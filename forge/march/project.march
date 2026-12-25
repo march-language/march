@@ -1,0 +1,506 @@
+-- ForgeProject: what `forge tree` and `forge why` need from a forge.toml.
+--
+-- A port of part of forge/lib/project.ml (see forge/march/README.md): the
+-- project's name, its [deps], whether the manifest is accepted at all, and
+-- where an installed dependency lives.  A manifest the OCaml loader rejects
+-- must be rejected here with the same message, because a dependency whose
+-- manifest is rejected shows as a leaf in the tree.  So every check that can
+-- fail in `Project.load_from` is here, in the same order.
+-- forge/test/test_forge_march.ml holds the two equal.
+--
+-- Not ported yet: the other fields of a project.
+mod ForgeProject do
+  needs IO.FileRead
+
+  -- Where a dependency comes from, as far as finding its directory goes:
+  -- a path on disk, or the cache under ~/.march/cas/deps.
+  type FpDep = FpPath(String) | FpInstalled
+
+  type FpProject = { name : String, root : String, deps : List((String, FpDep)) }
+
+  -- What the outside world says: $HOME, whether forge is offline, and the
+  -- manifests whose warnings the caller has already printed.
+  type FpWorld = { home : Option(String), offline : Bool, warned : List(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+
+  -- ── Paths, the way OCaml's Filename does them ─────────────────────────
+
+  doc "Join a directory and a name."
+  fn concat(dir : String, name : String) : String do
+    let n = len(dir)
+    if n == 0 || at(dir, n - 1) == 47 do dir ++ name else dir ++ "/" ++ name end
+  end
+
+  doc "True unless the path starts with `/`."
+  fn is_relative(path : String) : Bool do
+    len(path) < 1 || at(path, 0) != 47
+  end
+
+  pfn dir_inner(path : String, n : Int) : String do
+    if n < 0 do "/"
+    else if at(path, n) == 47 do dir_inner(path, n - 1)
+    else string_slice(path, 0, n + 1) end end
+  end
+
+  pfn dir_base(path : String, n : Int) : String do
+    if n < 0 do "."
+    else if at(path, n) == 47 do dir_inner(path, n)
+    else dir_base(path, n - 1) end end
+  end
+
+  pfn dir_trailing(path : String, n : Int) : String do
+    if n < 0 do "/"
+    else if at(path, n) == 47 do dir_trailing(path, n - 1)
+    else dir_base(path, n) end end
+  end
+
+  doc "The directory part of a path: `/a/b` gives `/a`, `/a` gives `/`, `a` gives `.`."
+  fn dirname(path : String) : String do
+    if path == "" do "." else dir_trailing(path, len(path) - 1) end
+  end
+
+  -- ── A dependency entry ────────────────────────────────────────────────
+
+  -- An inline table or a [deps.NAME] section.  `registry` wins, then `git`,
+  -- then `path`; a bare `version` alone is a registry dependency; with none
+  -- of the four it is not a dependency.
+  pfn dep_table(tbl : List((String, ForgeToml.FtValue))) : Option(FpDep) do
+    match ForgeToml.get_string(tbl, "registry") do
+      Some(_) -> Some(FpInstalled)
+      None ->
+        match ForgeToml.get_string(tbl, "git") do
+          Some(_) -> Some(FpInstalled)
+          None ->
+            match ForgeToml.get_string(tbl, "path") do
+              Some(p) -> Some(FpPath(p))
+              None ->
+                match ForgeToml.get_string(tbl, "version") do
+                  Some(_) -> Some(FpInstalled)
+                  None -> None
+                end
+            end
+        end
+    end
+  end
+
+  -- The name after `prefix.` in a section name, if the section has one.
+  pfn dotted(prefix : String, sec_name : String) : Option(String) do
+    let p = prefix ++ "."
+    let n = len(p)
+    if len(sec_name) > n && string_slice(sec_name, 0, n) == p do Some(string_slice(sec_name, n, len(sec_name) - n))
+    else None end
+  end
+
+  pfn inline_deps(pairs : List((String, ForgeToml.FtValue))) : List((String, FpDep)) do
+    List.filter_map(pairs, fn pair ->
+      match pair do
+        (name, FtTable(tbl)) ->
+          match dep_table(tbl) do
+            Some(d) -> Some((name, d))
+            None -> None
+          end
+        (name, FtStr(_)) -> Some((name, FpInstalled))
+        _ -> None
+      end)
+  end
+
+  pfn section_deps(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
+    List.filter_map(toml, fn sec ->
+      match dotted(prefix, ForgeToml.name_of(sec)) do
+        None -> None
+        Some(name) ->
+          match dep_table(ForgeToml.pairs_of(sec)) do
+            Some(d) -> Some((name, d))
+            None -> None
+          end
+      end)
+  end
+
+  -- The inline form first, then the [prefix.NAME] sections.
+  pfn deps_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
+    List.append(inline_deps(ForgeToml.section(toml, prefix)), section_deps(prefix, toml))
+  end
+
+  -- ── The checks that reject a manifest ─────────────────────────────────
+
+  pfn check_pin_main(pkg : List((String, ForgeToml.FtValue))) : Result((), String) do
+    match ForgeToml.find(pkg, "pin_main") do
+      None -> Ok(())
+      Some(FtBool(_)) -> Ok(())
+      Some(_) -> Err("forge.toml: [package] pin_main must be true or false (unquoted)")
+    end
+  end
+
+  pfn has_break(s : String, i : Int) : Bool do
+    if i >= len(s) do false
+    else
+      let b = at(s, i)
+      if b == 9 || b == 10 || b == 13 do true else has_break(s, i + 1) end
+    end
+  end
+
+  pfn grant_items(dep : String, line : Int, items : List(ForgeToml.FtValue)) : Result((), String) do
+    let bad = fn why -> Err("forge.toml:" ++ int_to_string(line) ++ ": the `grant` of dependency '" ++ dep ++ "' " ++ why)
+    match items do
+      Nil -> Ok(())
+      Cons(FtStr(s), rest) ->
+        if has_break(s, 0) do bad("holds a tab or a line break in one of its entries") else grant_items(dep, line, rest) end
+      Cons(_, _) -> bad("must be a list of strings in `needs` syntax, e.g. ['IO.Console']")
+    end
+  end
+
+  pfn check_grant(dep : String, line : Int, v : ForgeToml.FtValue) : Result((), String) do
+    match v do
+      FtArray(items) -> grant_items(dep, line, items)
+      _ ->
+        Err("forge.toml:" ++ int_to_string(line) ++ ": the `grant` of dependency '" ++ dep
+            ++ "' must be a list of strings in `needs` syntax, e.g. ['IO.Console']")
+    end
+  end
+
+  pfn inline_grants(pairs : List((String, ForgeToml.FtValue, Int))) : Result((), String) do
+    match pairs do
+      Nil -> Ok(())
+      Cons((name, FtTable(tbl), line), rest) ->
+        match (dep_table(tbl), ForgeToml.find(tbl, "grant")) do
+          (Some(_), Some(v)) ->
+            let? _ = check_grant(name, line, v)
+            inline_grants(rest)
+          _ -> inline_grants(rest)
+        end
+      Cons(_, rest) -> inline_grants(rest)
+    end
+  end
+
+  pfn section_grants(prefix : String, toml : List(ForgeToml.FtSection)) : Result((), String) do
+    match toml do
+      Nil -> Ok(())
+      Cons(sec, rest) ->
+        match (dotted(prefix, ForgeToml.name_of(sec)), dep_table(ForgeToml.pairs_of(sec)), ForgeToml.find_at(sec, "grant")) do
+          (Some(name), Some(_), Some((v, line))) ->
+            let? _ = check_grant(name, line, v)
+            section_grants(prefix, rest)
+          _ -> section_grants(prefix, rest)
+        end
+    end
+  end
+
+  pfn check_grants(toml : List(ForgeToml.FtSection), prefixes : List(String)) : Result((), String) do
+    match prefixes do
+      Nil -> Ok(())
+      Cons(prefix, rest) ->
+        let? _ = match ForgeToml.section_at(toml, prefix) do
+          Some(sec) -> inline_grants(ForgeToml.located(sec))
+          None -> Ok(())
+        end
+        let? _ = section_grants(prefix, toml)
+        check_grants(toml, rest)
+    end
+  end
+
+  pfn all_names(items : List(ForgeToml.FtValue)) : Bool do
+    List.all(items, fn v ->
+      match v do
+        FtStr(s) -> s != ""
+        _ -> false
+      end)
+  end
+
+  -- An [ffi] key that must be a list of non-empty strings.
+  pfn check_ffi_list(sec : ForgeToml.FtSection, key : String, what : String) : Result((), String) do
+    match ForgeToml.find_at(sec, key) do
+      None -> Ok(())
+      Some((FtArray(items), line)) ->
+        if all_names(items) do Ok(())
+        else Err("forge.toml:" ++ int_to_string(line) ++ ": [ffi] " ++ key ++ " must be an array of " ++ what) end
+      Some((_, line)) -> Err("forge.toml:" ++ int_to_string(line) ++ ": [ffi] " ++ key ++ " must be an array of " ++ what)
+    end
+  end
+
+  pfn check_ffi(secs : List(ForgeToml.FtSection)) : Result((), String) do
+    match secs do
+      Nil -> Ok(())
+      Cons(sec, rest) ->
+        let? _ = match ForgeToml.find_at(sec, "os") do
+          None -> Ok(())
+          Some((FtStr("macos"), _)) -> Ok(())
+          Some((FtStr("linux"), _)) -> Ok(())
+          Some((_, line)) -> Err("forge.toml:" ++ int_to_string(line) ++ ": [ffi] os must be \"macos\" or \"linux\"")
+        end
+        let? _ = check_ffi_list(sec, "dependencies", "package names")
+        let? _ = check_ffi_list(sec, "inputs", "file paths")
+        check_ffi(rest)
+    end
+  end
+
+  -- A digit's value in bases up to 16, or -1.
+  pfn digit(b : Int) : Int do
+    if b >= 48 && b <= 57 do b - 48
+    else if b >= 97 && b <= 102 do b - 87
+    else if b >= 65 && b <= 70 do b - 55
+    else -1 end end end
+  end
+
+  -- Digits and `_` to the end of the text; the value, or -1 when a
+  -- character is not a digit of the base or the value passes OCaml's
+  -- largest int.
+  pfn digits(s : String, i : Int, base : Int, v : Int) : Int do
+    if i >= len(s) do v
+    else if at(s, i) == 95 do digits(s, i + 1, base, v)
+    else
+      let d = digit(at(s, i))
+      if d < 0 || d >= base || v > (4611686018427387903 - d) / base do -1 else digits(s, i + 1, base, v * base + d) end
+    end end
+  end
+
+  pfn base_of(b : Int) : Int do
+    if b == 120 || b == 88 do 16
+    else if b == 111 || b == 79 do 8
+    else if b == 98 || b == 66 do 2
+    else if b == 117 || b == 85 do 10
+    else 0 end end end end
+  end
+
+  doc """
+  Is the text an integer above zero, as OCaml's `int_of_string` reads one?
+  That allows a sign, the prefixes 0x 0o 0b 0u, and `_` between digits.
+  """
+  fn positive_int(s : String) : Bool do
+    let n = len(s)
+    let neg = n > 0 && at(s, 0) == 45
+    let i = if n > 0 && (at(s, 0) == 45 || at(s, 0) == 43) do 1 else 0 end
+    let base = if i + 1 < n && at(s, i) == 48 do base_of(at(s, i + 1)) else 0 end
+    let start = if base == 0 do i else i + 2 end
+    let b = if base == 0 do 10 else base end
+    if start >= n do false
+    else
+      let d = digit(at(s, start))
+      if d < 0 || d >= b do false else !neg && digits(s, start, b, 0) > 0 end
+    end
+  end
+
+  pfn check_refine(toml : List(ForgeToml.FtSection)) : Result((), String) do
+    match ForgeToml.get_string(ForgeToml.section(toml, "refine"), "rlimit") do
+      None -> Ok(())
+      Some(s) ->
+        if positive_int(ForgeToml.trim(s)) do Ok(()) else Err("forge.toml: [refine] rlimit must be a positive integer") end
+    end
+  end
+
+  pfn check_type(pkg : List((String, ForgeToml.FtValue))) : Result((), String) do
+    match ForgeToml.get_string(pkg, "type") do
+      None -> Ok(())
+      Some("app") -> Ok(())
+      Some("lib") -> Ok(())
+      Some("tool") -> Ok(())
+      Some(s) -> Err("unknown project type '" ++ s ++ "'")
+    end
+  end
+
+  -- ── Unknown keys ──────────────────────────────────────────────────────
+  --
+  -- Every key the loader reads, per section it owns.  A key outside these is
+  -- a misspelling or a key this forge does not understand.  It is a warning,
+  -- not an error.  Sections whose keys are names ([deps], [preprocessors])
+  -- are not checked.
+
+  pfn dep_table_keys() : List(String) do
+    ["git", "path", "registry", "version", "tag", "branch", "rev"]
+  end
+
+  pfn starts(name : String, prefix : String) : Bool do
+    len(name) > len(prefix) && string_slice(name, 0, len(prefix)) == prefix
+  end
+
+  pfn known_keys(name : String) : Option(List(String)) do
+    if name == "package" || name == "project" do
+      Some(["name", "version", "type", "description", "author", "entrypoint", "js_entrypoint", "march", "license",
+            "repository", "homepage", "pin_main"])
+    else if name == "ffi" do Some(["os", "dependencies", "sources", "inputs", "link"])
+    else if name == "ffi.rust" do Some(["crate", "lib"])
+    else if name == "hot-reload" do
+      Some(["socket", "ssh_host", "public_key", "health_check_url", "strategy", "target", "module_prefix", "compact_after"])
+    else if name == "hot-reload.env" do Some(["name", "ssh_host", "socket", "public_key"])
+    else if name == "contracts" do Some(["no_alloc"])
+    else if name == "refine" do Some(["rlimit"])
+    else if starts(name, "archive.task.") do Some(["command", "module", "doc"])
+    else if starts(name, "patch.") do Some(dep_table_keys())
+    else if starts(name, "deps.") || starts(name, "dev-deps.") || starts(name, "dev-only-deps.") || starts(name, "test-deps.") do
+      Some(Cons("grant", dep_table_keys()))
+    else if starts(name, "archive-deps.") do Some(dep_table_keys())
+    else None end end end end end end end end end end end
+  end
+
+  pfn member(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  -- The warnings for every section with this name, in file order.
+  pfn section_warnings(toml : List(ForgeToml.FtSection), name : String, known : List(String)) : List(String) do
+    List.flat_map(ForgeToml.sections_named(toml, name), fn sec ->
+      List.filter_map(ForgeToml.located(sec), fn t ->
+        match t do
+          (k, _, line) ->
+            if member(known, k) do None
+            else Some("forge.toml:" ++ int_to_string(line) ++ ": warning: unknown key '" ++ k ++ "' in [" ++ name ++ "]") end
+        end))
+  end
+
+  pfn warnings_go(toml : List(ForgeToml.FtSection), rest : List(ForgeToml.FtSection), seen : List(String),
+                  out : List(List(String))) : List(String) do
+    match rest do
+      Nil -> List.concat(List.reverse(out))
+      Cons(sec, more) ->
+        let name = ForgeToml.name_of(sec)
+        if member(seen, name) do warnings_go(toml, more, seen, out)
+        else
+          match known_keys(name) do
+            None -> warnings_go(toml, more, Cons(name, seen), out)
+            Some(known) -> warnings_go(toml, more, Cons(name, seen), Cons(section_warnings(toml, name, known), out))
+          end
+        end
+    end
+  end
+
+  doc """
+  The warnings for a manifest's unknown keys, as
+  `forge.toml:<line>: warning: unknown key '<k>' in [<section>]`.  None for a
+  manifest the reader rejects.
+  """
+  fn warnings(text : String) : List(String) do
+    match ForgeToml.parse(text) do
+      Err(_) -> Nil
+      Ok(toml) -> warnings_go(toml, toml, Nil, Nil)
+    end
+  end
+
+  -- ── Loading ───────────────────────────────────────────────────────────
+
+  doc """
+  The project a forge.toml describes, or the message forge gives for
+  rejecting it.  `root` is the directory the file is in.
+  """
+  fn of_text(root : String, text : String) : Result(FpProject, String) do
+    match ForgeToml.parse(text) do
+      Err((line, msg)) -> Err("forge.toml:" ++ int_to_string(line) ++ ": " ++ msg)
+      Ok(toml) ->
+        let package = ForgeToml.section(toml, "package")
+        let pkg = if is_nil(package) do ForgeToml.section(toml, "project") else package end
+        let? _ = check_pin_main(pkg)
+        let? _ = check_grants(toml, ["deps", "dev-deps", "dev-only-deps", "test-deps"])
+        let? _ = check_ffi(ForgeToml.sections_named(toml, "ffi"))
+        let? _ = check_refine(toml)
+        let? _ = check_type(pkg)
+        let name = match ForgeToml.get_string(pkg, "name") do
+          Some(n) -> n
+          None -> "unknown"
+        end
+        Ok({ name: name, root: root, deps: deps_in("deps", toml) })
+    end
+  end
+
+  doc """
+  Load the project whose forge.toml is in `dir`.  Also gives the path of the
+  file and the warnings for its unknown keys, which the caller prints (once
+  per file and warning, on stderr).  A manifest that is rejected after it is
+  read still has its warnings.
+  """
+  fn load_from_dir(dir : String) : (String, List(String), Result(FpProject, String)) do
+    let path = concat(dir, "forge.toml")
+    match File.read(path) do
+      Ok(Ok(text)) -> (path, warnings(text), of_text(dir, text))
+      Ok(Err(_)) -> (path, Nil, Err(path ++ ": cannot be read"))
+      Err(refused) -> (path, Nil, Err(Authority.describe(refused)))
+    end
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  doc "The nearest directory at or above `dir` that holds a forge.toml."
+  fn find_root(dir : String) : Option(String) do
+    if exists(concat(dir, "forge.toml")) do Some(dir)
+    else
+      let parent = dirname(dir)
+      if parent == dir do None else find_root(parent) end
+    end
+  end
+
+  doc "Load the project that `cwd` is in.  The result is as for `load_from_dir`."
+  fn load(cwd : String) : (String, List(String), Result(FpProject, String)) do
+    match find_root(cwd) do
+      None -> ("", Nil, Err("no forge.toml found in current directory or any parent"))
+      Some(root) -> load_from_dir(root)
+    end
+  end
+
+  -- ── Where a dependency is installed ───────────────────────────────────
+
+  pfn entries(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> List.filter(names, fn n -> n != "." && n != "..")
+      _ -> Nil
+    end
+  end
+
+  -- The directory in the cache that holds `name`, when it is there and
+  -- there is no doubt which one: a flat install (it has lib/ or a
+  -- forge.toml), or a container with exactly one version in it.  Offline,
+  -- forge picks no version, so the answer is always "not found".
+  pfn cache_dir(world : FpWorld, name : String) : Option(String) do
+    match world.home do
+      None -> None
+      Some(home) ->
+        let base = concat(home, concat(".march", concat("cas", concat("deps", name))))
+        if world.offline || !exists(base) do None
+        else if exists(concat(base, "lib")) || exists(concat(base, "forge.toml")) do Some(base)
+        else
+          match entries(base) do
+            Cons(one, Nil) ->
+              let d = concat(base, one)
+              if is_dir(d) do Some(d) else None end
+            _ -> None
+          end
+        end end
+    end
+  end
+
+  doc """
+  The directory of dependency `name`, declared by the project in
+  `project_root`.  A path dependency is relative to that project.  Any other
+  is in the cache; when it is not installed, this is where it would be.
+  """
+  fn dep_dir(world : FpWorld, project_root : String, name : String, dep : FpDep) : String do
+    match dep do
+      FpPath(rel) -> if is_relative(rel) do concat(project_root, rel) else rel end
+      FpInstalled ->
+        match cache_dir(world, name) do
+          Some(d) -> d
+          None ->
+            match world.home do
+              Some(home) -> concat(home, concat(".march", concat("cas", concat("deps", name))))
+              None -> concat(project_root, name)
+            end
+        end
+    end
+  end
+
+  doc "Does FORGE_OFFLINE's value turn offline mode on?  Empty and the usual negatives do not."
+  fn offline_value(v : String) : Bool do
+    let t = string_to_lowercase(ForgeToml.trim(v))
+    !(t == "" || t == "0" || t == "false" || t == "no" || t == "off")
+  end
+end
