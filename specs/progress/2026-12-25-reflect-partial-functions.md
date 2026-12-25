@@ -139,9 +139,21 @@ Each important one has a mutation test in `test/test_refine_stdlib_list.ml` (6 n
   `MARCH_REFLECT_PARTIAL=0`.
 - `test/test_refine_stdlib_list.ml`, "floor division, guarded panic ...": pinned `wrong` as
   `R4:calls panic`. It is `reflected, unfold (guard: d != 0), where it does not panic` now.
+- `test/test_refine_law_coverage.ml`: pinned `Range.contains`'s blocker as `R4:calls panic`
+  (its `panic` on a zero step). Its blocker is now the next one, `R6:calls int_mod_euclid`.
 - `test/refine/reflect/c3b_measure_effect_callee.expected`: `boom` is reflected; the measure
   `sz2` that calls it is refused with `R4:calls boom, which can panic` instead of
   `R6:calls boom, which is not reflected`. Still `invalid_measure`.
+- `test/refine/reflect/h1_unit_post_panic.expected`: `bogus` returns `Unit` and panics. Its
+  row's first blocker moves from `R4:calls panic` to `R8:returns Unit`; it is still not
+  reflected, and the three verdict rows of the fixture (the call `need_pos(0 - 5)` after it is
+  still `violated`) are unchanged.
+- `test/refine_audit/corpus.baseline`, `holes.baseline`: full sweep
+  (`UPDATE_SNAPSHOTS=1`, group `audit-baseline`). `(user + stdlib)` goes from 3855 to 3876
+  enforced everywhere: the 14 theorems and the 7 refined parameters of the new lemmas. The
+  `(user code)` lines of `stdlib_list` (169 to 186), `stdlib_queue` (29 to 31), `stdlib_deque`
+  (38 to 39) and `stdlib_random` (33 to 34) move by the same lemmas. No other line moved, so
+  the checker change itself changed no audit count.
 - `stdlib/lemmas.verified`: regenerated. No lemma lost, 14 gained. Also regenerated from an
   empty manifest, so every stdlib lemma was re-proved with the new checker: identical file.
 

@@ -5822,8 +5822,8 @@ The editor offers quick fixes on a `termination_unproved` diagnostic that
 ## Which functions are reflected: `--reflect-report`
 
 A predicate can use a function whose body is *reflected*: automatically, every
-function that terminates, has no effects, cannot fail, and calls only such
-functions (see [Reflection](#reflection-your-functions-in-predicates) and
+function that terminates, has no effects, and calls only such functions; one
+that can panic is reflected where it does not (see [Reflection](#reflection-your-functions-in-predicates) and
 `specs/2026-10-29-refinement-reflection-design.md`). `--reflect-report` shows
 which functions qualify, and for each one that does not, the first rule that
 stops it. For this program:
