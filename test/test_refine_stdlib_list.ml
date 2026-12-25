@@ -687,6 +687,41 @@ let impl_mutation_tests =
       ~module_file:"merkle.march" ~lemma:"size_leaves"
       ~target:"    MBranch(_, l, r) -> size(l) + size(r)"
       ~replacement:"    MBranch(_, l, r) -> 1 + size(l) + size(r)";
+    (* Hamt (2026-12-25): the slot, bitmap and dense-list helpers under Map
+       and Set.  A wrong mask, a toggled bit or a lost element must break the
+       law that names it. *)
+    order_mutation "Hamt: a six-bit slot breaks hash_slot_range"
+      ~module_file:"hamt.march" ~lemma:"hash_slot_range"
+      ~target:"    int_and(int_shr(h, level * 5), 31)"
+      ~replacement:"    int_and(int_shr(h, level * 5), 63)";
+    order_mutation "Hamt: toggling the bit instead of setting it breaks bitmap_has_set"
+      ~module_file:"hamt.march" ~lemma:"bitmap_has_set"
+      ~target:"    int_or(bitmap, int_shl(1, idx))"
+      ~replacement:"    int_xor(bitmap, int_shl(1, idx))";
+    order_mutation "Hamt: a clear that forgets to invert the mask breaks bitmap_has_clear_other"
+      ~module_file:"hamt.march" ~lemma:"bitmap_has_clear_other"
+      ~target:"    int_and(bitmap, int_not(int_shl(1, idx)))"
+      ~replacement:"    int_and(bitmap, int_shl(1, idx))";
+    order_mutation "Hamt: a rank that counts its own slot breaks bitmap_rank_set_higher"
+      ~module_file:"hamt.march" ~lemma:"bitmap_rank_set_higher"
+      ~target:"    int_popcount(int_and(bitmap, int_shl(1, idx) - 1))"
+      ~replacement:"    int_popcount(int_and(bitmap, int_shl(1, idx + 1) - 1))";
+    order_mutation "Hamt: an insert that is one place late breaks list_insert_at_hit"
+      ~module_file:"hamt.march" ~lemma:"list_insert_at_hit"
+      ~target:"    if i == 0 do rev_onto(acc, Cons(elem, xs))"
+      ~replacement:"    if i == -1 do rev_onto(acc, Cons(elem, xs))";
+    order_mutation "Hamt: an insert that drops the elements it passed breaks list_insert_at_before"
+      ~module_file:"hamt.march" ~lemma:"list_insert_at_before"
+      ~target:"      Cons(h, t) -> insert_at_go(t, i - 1, Cons(h, acc), elem)"
+      ~replacement:"      Cons(h, t) -> insert_at_go(t, i - 1, acc, elem)";
+    order_mutation "Hamt: a replace that keeps the old element breaks len_list_replace_at"
+      ~module_file:"hamt.march" ~lemma:"len_list_replace_at"
+      ~target:"      if i == 0 do rev_onto(acc, Cons(elem, t))"
+      ~replacement:"      if i == 0 do rev_onto(acc, Cons(elem, xs))";
+    order_mutation "Hamt: a delete that drops the rest of the list breaks list_delete_at_after"
+      ~module_file:"hamt.march" ~lemma:"list_delete_at_after"
+      ~target:"      if i == 0 do rev_onto(acc, t)"
+      ~replacement:"      if i == 0 do rev_onto(acc, Nil)";
     (* Actors and topology: the membership merge order, the tombstone stamp
        join, the settle rule, supervisor child lookup, the load wire form. *)
     order_mutation "Membership: an older creation that wins breaks restart_outranks"
@@ -1506,6 +1541,14 @@ end
             "verdict_same_creation"; "supersedes_reflexive"; "supersedes_total"; "supersedes_transitive";
             "supersedes_antisymmetric"; "supersedes_follows_key" ];
         check_file "consistent_hash.march" [ "ring_insert_length" ];
+        check_file "hamt.march"
+          [ "hash_slot_range"; "bitmap_has_set"; "bitmap_has_set_other"; "bitmap_has_clear"; "bitmap_has_clear_other";
+            "bitmap_rank_range"; "bitmap_rank_le_popcount"; "bitmap_rank_below_popcount"; "bitmap_rank_monotone";
+            "bitmap_rank_strict"; "bitmap_rank_set_higher"; "bitmap_rank_set_lower"; "bitmap_popcount_set";
+            "len_list_insert_at"; "list_insert_at_hit"; "list_insert_at_before"; "list_insert_at_after";
+            "len_list_replace_at"; "list_replace_at_hit"; "list_replace_at_other"; "len_list_delete_at";
+            "list_delete_at_before"; "list_delete_at_after"; "branch_insert_keeps_shape"; "branch_insert_then_get";
+            "branch_insert_keeps_others" ];
         check_file "random.march"
           [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
             "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";

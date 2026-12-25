@@ -1,0 +1,126 @@
+-- ForgeCmdVersion: `forge version`.
+--
+-- A port of forge/lib/cmd_version.ml and of `rewrite_version_line` in
+-- forge/lib/versioning.ml (see forge/march/README.md).  With no argument it
+-- prints the project's version.  With `patch`, `minor`, `major` or an explicit
+-- version it rewrites `version` in forge.toml, and with `tag` it commits that
+-- and makes the git tag `vX.Y.Z`.  forge/test/test_forge_march.ml holds the
+-- two equal.
+mod ForgeCmdVersion do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  -- The lines so far (last first), whether the line is inside [package] or
+  -- [project], and whether the key was already rewritten.
+  type FvState = FvState(List(String), Bool, Bool)
+
+  pfn rewrite(st : FvState, line : String, new_version : String) : FvState do
+    match st do
+      FvState(out, in_pkg, done) ->
+        let t = ForgeToml.trim(line)
+        if len(t) >= 1 && string_byte_at(t, 0) == 91 do
+          FvState(Cons(line, out), t == "[package]" || t == "[project]", done)
+        else if in_pkg && !done && len(t) >= 7 && string_slice(t, 0, 7) == "version" && ForgeText.index_of(t, 61) >= 0 do
+          -- As many bytes from the front of the line as it has blanks at
+          -- both ends: that is what the OCaml code keeps as the indent.
+          let indent = string_slice(line, 0, len(line) - len(t))
+          FvState(Cons(indent ++ "version = " ++ ForgeText.quoted(new_version), out), in_pkg, true)
+        else FvState(Cons(line, out), in_pkg, done) end end
+    end
+  end
+
+  pfn rewrite_all(st : FvState, lines : List(String), new_version : String) : List(String) do
+    match lines do
+      Nil -> match st do FvState(out, _, _) -> List.reverse(out) end
+      Cons(l, rest) -> rewrite_all(rewrite(st, l, new_version), rest, new_version)
+    end
+  end
+
+  doc """
+  A forge.toml with the first `version` key of its [package] (or [project])
+  section set to `new_version`.  Every other line, a dependency's `version`
+  included, is kept as it is.
+  """
+  fn rewrite_version_line(toml : String, new_version : String) : String do
+    string_join(rewrite_all(FvState(Nil, false, false), ForgeText.split_on(toml, 10), new_version), "\n")
+  end
+
+  doc "The version to write: a bump of `cur`, or `spec` itself when it is a version."
+  fn resolve_new(cur : String, spec : String) : Result(String, String) do
+    match ForgeVersion.kind_of_string(spec) do
+      Some(k) ->
+        match ForgeVersion.parse(cur) do
+          Ok(v) -> Ok(ForgeVersion.to_string(ForgeVersion.bump(k, v)))
+          Err(e) -> Err("current version " ++ ForgeText.quoted(cur) ++ " is not semver: " ++ e)
+        end
+      None ->
+        match ForgeVersion.parse(spec) do
+          Ok(v) -> Ok(ForgeVersion.to_string(v))
+          Err(_) -> Err("expected patch|minor|major or X.Y.Z, got " ++ ForgeText.quoted(spec))
+        end
+    end
+  end
+
+  pfn git(root : String, args : List(String)) : Bool do
+    ForgeRun.status("git", Cons("-C", Cons(root, args))) == 0
+  end
+
+  pfn tree_clean(root : String) : Bool do
+    git(root, ["diff", "--quiet"]) && git(root, ["diff", "--cached", "--quiet"])
+  end
+
+  pfn commit_and_tag(root : String, tag : String) : Bool do
+    git(root, ["add", "forge.toml"]) && git(root, ["commit", "-q", "-m", tag]) && git(root, ["tag", "-a", tag, "-m", tag])
+  end
+
+  pfn bump_to(root : String, cur : String, new_v : String, tag : Bool) : Result((), String) do
+    if tag && !tree_clean(root) do Err("working tree is dirty; commit or stash changes before `forge version --tag`")
+    else
+      let toml_path = ForgeProject.concat(root, "forge.toml")
+      let text = match File.read(toml_path) do
+        Ok(Ok(t)) -> t
+        _ -> ""
+      end
+      -- OCaml forge stops with an uncaught exception when the file cannot
+      -- be written.  This is an ordinary error instead.
+      match File.write(toml_path, rewrite_version_line(text, new_v)) do
+        Ok(Ok(_)) ->
+          -- OCaml forge prints this line into a buffer and runs git before the
+          -- buffer is written out, so anything git prints on stdout comes first.
+          let tagged = tag && commit_and_tag(root, "v" ++ new_v)
+          println(cur ++ " -> " ++ new_v)
+          if !tag do Ok(())
+          else if tagged do
+            println("committed + tagged v" ++ new_v)
+            Ok(())
+          else Err("git commit/tag failed (does tag v" ++ new_v ++ " already exist?)") end end
+        _ -> Err(toml_path ++ ": cannot be written")
+      end
+    end
+  end
+
+  doc "`forge version [SPEC]`: print the version (`spec` empty), or set it, and with `tag` commit and tag it."
+  fn run(world : ForgeProject.FpWorld, cwd : String, spec : String, tag : Bool) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            if spec == "" do
+              println(proj.version)
+              Ok(())
+            else
+              match resolve_new(proj.version, spec) do
+                Err(e) -> Err(e)
+                Ok(new_v) -> bump_to(proj.root, proj.version, new_v, tag)
+              end
+            end
+        end
+    end
+  end
+end
