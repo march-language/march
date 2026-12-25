@@ -2121,4 +2121,380 @@ mod List do
     length_matches_len(Cons(x, xs))
   end
 
+
+  -- ---- Laws: take / drop composition, sort (2026-12-24) ----
+  -- Each needs induction, so a caller cannot get it by unfolding.
+
+  doc "Dropping twice drops the sum."
+  @[lemma]
+  fn drop_drop(xs : List(a), m : {Int | _ >= 0}, n : {Int | _ >= 0})
+    : {Unit | drop(drop(xs, m), n) == drop(xs, m + n)} do
+    if m <= 0 do
+      ()
+    else
+      match xs do
+      Nil        -> ()
+      Cons(_, t) -> drop_drop(t, m - 1, n)
+      end
+    end
+  end
+
+  doc "Dropping at least the whole length leaves nothing."
+  @[lemma]
+  fn drop_beyond(xs : List(a), n : {Int | _ >= len(xs)}) : {Unit | drop(xs, n) == Nil} do
+    match xs do
+    Nil        -> if n <= 0 do () else () end
+    Cons(_, t) -> drop_beyond(t, n - 1)
+    end
+  end
+
+  doc "Taking at least the whole length returns the list."
+  @[lemma]
+  fn take_beyond(xs : List(a), n : {Int | _ >= len(xs)}) : {Unit | take(xs, n) == xs} do
+    drop_beyond(xs, n)
+    take_drop(xs, n)
+    append_nil(take(xs, n))
+  end
+
+  doc "Indexing after `drop` shifts the index."
+  @[lemma]
+  fn nth_opt_drop(xs : List(a), n : {Int | _ >= 0}, i : {Int | _ >= 0})
+    : {Unit | nth_opt(drop(xs, n), i) == nth_opt(xs, n + i)} do
+    if n <= 0 do
+      ()
+    else
+      match xs do
+      Nil        -> ()
+      Cons(_, t) -> nth_opt_drop(t, n - 1, i)
+      end
+    end
+  end
+
+  doc "An index below `n` sees the same element in `take(xs, n)`."
+  @[lemma]
+  fn nth_opt_take(xs : List(a), n : {Int | _ >= 0 && _ <= len(xs)}, i : {Int | _ >= 0 && _ < n})
+    : {Unit | nth_opt(take(xs, n), i) == nth_opt(xs, i)} do
+    len_take(xs, n)
+    take_drop(xs, n)
+    nth_opt_append(take(xs, n), drop(xs, n), i)
+  end
+
+  -- ---- Laws: sort ----
+
+  @[lemma]
+  pfn len_insert_int(x : Int, xs : List(Int)) : {Unit | len(insert_int(x, xs)) == len(xs) + 1} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) -> if x <= h do () else len_insert_int(x, t) end
+    end
+  end
+
+  doc "`sort` keeps the length."
+  @[lemma]
+  fn len_sort(xs : List(Int)) : {Unit | len(sort(xs)) == len(xs)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      len_sort(t)
+      len_insert_int(h, sort(t))
+    end
+  end
+
+  @[lemma]
+  pfn insert_int_head(h : Int, t : {List(Int) | head_at_least(h, _)})
+    : {Unit | insert_int(h, t) == Cons(h, t)} do
+    match t do
+    Nil        -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  doc "Sorting a list that is already nondecreasing changes nothing."
+  @[lemma]
+  fn sort_sorted(xs : {List(Int) | nondecreasing(_)}) : {Unit | sort(xs) == xs} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      sort_sorted(t)
+      insert_int_head(h, t)
+    end
+  end
+
+  doc "`sort` is idempotent."
+  @[lemma]
+  fn sort_idempotent(xs : List(Int)) : {Unit | sort(sort(xs)) == sort(xs)} do
+    sort_is_nondecreasing(xs)
+    sort_sorted(sort(xs))
+  end
+
+  @[lemma]
+  pfn multiset_reverse_onto(xs : List(a), acc : List(a))
+    : {Unit | multiset(reverse_onto(xs, acc)) == multiset_sum(multiset(xs), multiset(acc))} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) -> multiset_reverse_onto(t, Cons(h, acc))
+    end
+  end
+
+  doc "Reversing a list keeps its multiset."
+  @[lemma]
+  fn multiset_reverse(xs : List(a)) : {Unit | multiset(reverse(xs)) == multiset(xs)} do
+    multiset_reverse_onto(xs, Nil)
+  end
+
+
+  @[lemma]
+  pfn insert_int_comm(a : Int, b : Int, xs : List(Int))
+    : {Unit | insert_int(a, insert_int(b, xs)) == insert_int(b, insert_int(a, xs))} do
+    match xs do
+    Nil        -> if a <= b do () else () end
+    Cons(h, t) ->
+      if a <= h do
+        if b <= h do
+          if a <= b do () else () end
+        else
+          ()
+        end
+      else
+        if b <= h do () else insert_int_comm(a, b, t) end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn sort_append_cons(xs : List(Int), y : Int, ys : List(Int))
+    : {Unit | sort(append(xs, Cons(y, ys))) == insert_int(y, sort(append(xs, ys)))} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      sort_append_cons(t, y, ys)
+      insert_int_comm(h, y, sort(append(t, ys)))
+    end
+  end
+
+  doc "The order of the two halves does not change the sorted result."
+  @[lemma]
+  fn sort_append_comm(xs : List(Int), ys : List(Int))
+    : {Unit | sort(append(xs, ys)) == sort(append(ys, xs))} do
+    match xs do
+    Nil        -> append_nil(ys)
+    Cons(h, t) ->
+      sort_append_comm(t, ys)
+      sort_append_cons(ys, h, t)
+    end
+  end
+
+  doc "Sorting a reversed list gives the same result as sorting the list."
+  @[lemma]
+  fn sort_reverse(xs : List(Int)) : {Unit | sort(reverse(xs)) == sort(xs)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      sort_reverse(t)
+      reverse_cons(h, t)
+      sort_append_cons(reverse(t), h, Nil)
+      append_nil(reverse(t))
+    end
+  end
+
+  @[lemma]
+  pfn sort_insert_int(x : Int, ys : List(Int))
+    : {Unit | sort(insert_int(x, ys)) == insert_int(x, sort(ys))} do
+    match ys do
+    Nil        -> ()
+    Cons(h, t) ->
+      if x <= h do
+        ()
+      else
+        sort_insert_int(x, t)
+        insert_int_comm(h, x, sort(t))
+      end
+    end
+  end
+
+  @[lemma]
+  pfn sort_append_insert(xs : List(Int), y : Int, ys : List(Int))
+    : {Unit | sort(append(xs, insert_int(y, ys))) == insert_int(y, sort(append(xs, ys)))} do
+    match xs do
+    Nil        -> sort_insert_int(y, ys)
+    Cons(h, t) ->
+      sort_append_insert(t, y, ys)
+      insert_int_comm(h, y, sort(append(t, ys)))
+    end
+  end
+
+  doc "Sorting the first part beforehand does not change the sorted result."
+  @[lemma]
+  fn sort_append_sort(xs : List(Int), ys : List(Int))
+    : {Unit | sort(append(sort(xs), ys)) == sort(append(xs, ys))} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      sort_append_sort(t, ys)
+      sort_append_comm(sort(xs), ys)
+      sort_append_insert(ys, h, sort(t))
+      sort_append_comm(ys, sort(t))
+    end
+  end
+
+  @[lemma]
+  pfn sum_onto_insert_int(x : Int, xs : List(Int))
+    : {Unit | sum_onto(insert_int(x, xs), 0) == sum_onto(xs, 0) + x} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if x <= h do
+        sum_onto_shift(xs, x)
+      else
+        sum_onto_insert_int(x, t)
+        sum_onto_shift(insert_int(x, t), h)
+        sum_onto_shift(t, h)
+      end
+    end
+  end
+
+  doc "Sorting does not change the sum."
+  @[lemma]
+  fn sum_int_sort(xs : List(Int)) : {Unit | sum_int(sort(xs)) == sum_int(xs)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      sum_int_sort(t)
+      sum_onto_insert_int(h, sort(t))
+      sum_onto_shift(t, h)
+    end
+  end
+
+  doc "The occurrence count of a value in `append(xs, ys)` is the sum of its counts."
+  @[lemma]
+  fn occurrences_append(xs : List(Int), ys : List(Int), value : Int)
+    : {Unit | occurrences(append(xs, ys), value) == occurrences(xs, value) + occurrences(ys, value)} do
+    match xs do
+    Nil        -> ()
+    Cons(_, t) -> occurrences_append(t, ys, value)
+    end
+  end
+
+  doc "Reversing a list keeps every occurrence count."
+  @[lemma]
+  fn occurrences_reverse(xs : List(Int), value : Int)
+    : {Unit | occurrences(reverse(xs), value) == occurrences(xs, value)} do
+    multiset_reverse(xs)
+    multiset_count_matches_occurrences(reverse(xs), value)
+    multiset_count_matches_occurrences(xs, value)
+  end
+
+
+  @[lemma]
+  pfn take_onto_acc(xs : List(a), k : Int, acc : List(a))
+    : {Unit | take_onto(xs, k, acc) == append(reverse(acc), take_onto(xs, k, Nil))} do
+    if k <= 0 do
+      assert take_onto(xs, k, Nil) == reverse(Nil)
+      assert reverse(Nil) == Nil
+      append_nil(reverse(acc))
+    else
+      match xs do
+      Nil        ->
+        assert take_onto(xs, k, Nil) == reverse(Nil)
+        assert reverse(Nil) == Nil
+        append_nil(reverse(acc))
+      Cons(h, t) ->
+        assert take_onto(xs, k, acc) == take_onto(t, k - 1, Cons(h, acc))
+        assert take_onto(xs, k, Nil) == take_onto(t, k - 1, Cons(h, Nil))
+        take_onto_acc(t, k - 1, Cons(h, acc))
+        take_onto_acc(t, k - 1, Cons(h, Nil))
+        reverse_cons(h, acc)
+        reverse_cons(h, Nil)
+        assert reverse(Nil) == Nil
+        assert reverse(Cons(h, Nil)) == Cons(h, Nil)
+        append_assoc(reverse(acc), Cons(h, Nil), take_onto(t, k - 1, Nil))
+      end
+    end
+  end
+
+  doc "`take` of a positive count keeps the head and takes one fewer from the tail."
+  @[lemma]
+  fn take_cons(x : a, xs : List(a), n : {Int | _ > 0})
+    : {Unit | take(Cons(x, xs), n) == Cons(x, take(xs, n - 1))} do
+    assert take(Cons(x, xs), n) == take_onto(Cons(x, xs), n, Nil)
+    assert take_onto(Cons(x, xs), n, Nil) == take_onto(xs, n - 1, Cons(x, Nil))
+    assert take(xs, n - 1) == take_onto(xs, n - 1, Nil)
+    take_onto_acc(xs, n - 1, Cons(x, Nil))
+    reverse_cons(x, Nil)
+    assert reverse(Nil) == Nil
+    assert reverse(Cons(x, Nil)) == Cons(x, Nil)
+    assert append(Nil, take_onto(xs, n - 1, Nil)) == take_onto(xs, n - 1, Nil)
+    assert append(Cons(x, Nil), take_onto(xs, n - 1, Nil)) == Cons(x, take_onto(xs, n - 1, Nil))
+  end
+
+  doc "Taking from the empty list gives the empty list."
+  @[lemma]
+  fn take_nil(n : Int) : {Unit | take(Nil, n) == Nil} do
+    assert reverse(Nil) == Nil
+    if n <= 0 do () else () end
+  end
+
+  doc "Taking `m` and then `n <= m` elements is taking `n`."
+  @[lemma]
+  fn take_take(xs : List(a), m : {Int | _ >= 0}, n : {Int | _ >= 0 && _ <= m})
+    : {Unit | take(take(xs, m), n) == take(xs, n)} do
+    if n <= 0 do
+      take_nil(n)
+      assert reverse(Nil) == Nil
+    else
+      match xs do
+      Nil        ->
+        take_nil(m)
+        take_nil(n)
+      Cons(h, t) ->
+        take_cons(h, t, m)
+        take_cons(h, take(t, m - 1), n)
+        take_cons(h, t, n)
+        take_take(t, m - 1, n - 1)
+        assert take(xs, m) == Cons(h, take(t, m - 1))
+        assert take(take(xs, m), n) == Cons(h, take(take(t, m - 1), n - 1))
+        assert take(xs, n) == Cons(h, take(t, n - 1))
+      end
+    end
+  end
+
+  doc "Dropping `m` from the first `m + n` elements is taking `n` after dropping `m`."
+  @[lemma]
+  fn drop_take(xs : List(a), m : {Int | _ >= 0}, n : {Int | _ >= 0})
+    : {Unit | drop(take(xs, m + n), m) == take(drop(xs, m), n)} do
+    if m <= 0 do
+      ()
+    else
+      match xs do
+      Nil        ->
+        take_nil(m + n)
+        take_nil(n)
+      Cons(h, t) ->
+        take_cons(h, t, m + n)
+        drop_take(t, m - 1, n)
+        assert take(xs, m + n) == Cons(h, take(t, m - 1 + n))
+        assert drop(Cons(h, take(t, m - 1 + n)), m) == drop(take(t, m - 1 + n), m - 1)
+        assert drop(xs, m) == drop(t, m - 1)
+      end
+    end
+  end
+
+  doc "Indices `i` and `j` that add up to `len(xs) - 1` name the same element of `reverse(xs)` and `xs`."
+  @[lemma]
+  fn nth_opt_reverse(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, j : {Int | _ == len(xs) - 1 - i})
+    : {Unit | nth_opt(reverse(xs), i) == nth_opt(xs, j)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      reverse_cons(h, t)
+      len_reverse(t)
+      if j > 0 do
+        nth_opt_append(reverse(t), Cons(h, Nil), i)
+        nth_opt_reverse(t, i, j - 1)
+      else
+        nth_opt_append_right(reverse(t), Cons(h, Nil), i)
+      end
+    end
+  end
+
 end

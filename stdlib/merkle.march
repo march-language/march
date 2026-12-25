@@ -235,4 +235,51 @@ mod Merkle do
     end
   end
 
+
+  -- ---- Laws ----
+
+  doc "A tree has as many leaves as `size` reports."
+  @[lemma]
+  fn size_leaves(t : MerkleTree(a)) : {Unit | len(leaves(t)) == size(t)} do
+    match t do
+    MLeaf(_, _)      -> ()
+    MBranch(_, l, r) ->
+      size_leaves(l)
+      size_leaves(r)
+      List.len_append(leaves(l), leaves(r))
+    end
+  end
+
+  doc "There is one leaf hash per leaf."
+  @[lemma]
+  fn size_leaf_hashes(t : MerkleTree(a)) : {Unit | len(leaf_hashes(t)) == size(t)} do
+    match t do
+    MLeaf(_, _)      -> ()
+    MBranch(_, l, r) ->
+      size_leaf_hashes(l)
+      size_leaf_hashes(r)
+      List.len_append(leaf_hashes(l), leaf_hashes(r))
+    end
+  end
+
+  doc "Every tree has at least one leaf."
+  @[lemma]
+  fn size_positive(t : MerkleTree(a)) : {Unit | size(t) >= 1} do
+    match t do
+    MLeaf(_, _)      -> ()
+    MBranch(_, l, r) ->
+      size_positive(l)
+      size_positive(r)
+    end
+  end
+
+  doc "A tree contains its own root hash."
+  @[lemma]
+  fn contains_root_hash(t : MerkleTree(a)) : {Unit | contains_hash(t, root_hash(t))} do
+    match t do
+    MLeaf(_, _)      -> ()
+    MBranch(_, _, _) -> ()
+    end
+  end
+
 end

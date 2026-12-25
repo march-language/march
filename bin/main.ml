@@ -1051,6 +1051,10 @@ let reflect_rows ~type_map ~certs ~(recheck : unit -> unit)
               recheck ();
               Hashtbl.copy RT.last_certs))
   in
+  (* A cycle the checker certified for reflection by searching for a metric
+     ([Refine_check.reflect_metrics]) is certified here too. *)
+  let certs = Hashtbl.copy certs in
+  Hashtbl.iter (fun sp _ -> Hashtbl.replace certs sp "metric") March_refinecheck.Refine_check.reflect_metrics;
   let module O = March_refinecheck.Obligation in
   let module RE = March_refinecheck.Refine_encode in
   let t =

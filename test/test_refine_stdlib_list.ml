@@ -88,7 +88,38 @@ let laws_pass_tests =
                "  fn e(x : Int, lo : Int, hi : {Int | _ >= lo}) : Int do\n    Math.clamp_int_idem(x, lo, hi)\n    need_eqi(Math.clamp_int(x, lo, hi), Math.clamp_int(Math.clamp_int(x, lo, hi), lo, hi))\n  end\n")
         in
         expect out ~line:8 ~callee:"Math.clamp_int_idem" "proved";
-        expect out ~line:9 ~callee:"need_eqi" "proved") ]
+        expect out ~line:9 ~callee:"need_eqi" "proved");
+    (* The 2026-12-24 inductive laws: take/drop composition and sort. *)
+    gated "std_drop_drop: dropping twice drops the sum" (fun () ->
+        with_and_without ~fn_head:"  fn f(xs : List(Int), m : {Int | _ >= 0}, n : {Int | _ >= 0}) : Int do"
+          ~setup:[ "let ys = List.drop(xs, m)" ]
+          ~lemma:"List.drop_drop(xs, m, n)" ~need:"need_eq(List.drop(xs, m + n), List.drop(ys, n))" ~callee:"need_eq" ());
+    gated "std_take_take: a second, shorter take is that take" (fun () ->
+        with_and_without ~fn_head:"  fn g(xs : List(Int), m : {Int | _ >= 0}, n : {Int | _ >= 0 && _ <= m}) : Int do"
+          ~setup:[ "let ys = List.take(xs, m)" ]
+          ~lemma:"List.take_take(xs, m, n)" ~need:"need_eq(List.take(xs, n), List.take(ys, n))" ~callee:"need_eq" ());
+    gated "std_take_beyond: taking past the end returns the list" (fun () ->
+        with_and_without ~fn_head:"  fn h(xs : List(Int), n : {Int | _ >= len(xs)}) : Int do"
+          ~lemma:"List.take_beyond(xs, n)" ~need:"need_eq(xs, List.take(xs, n))" ~callee:"need_eq" ());
+    gated "std_sort_idempotent: sorting a sorted result changes nothing" (fun () ->
+        with_and_without ~fn_head:"  fn i(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.sort(xs)" ]
+          ~lemma:"List.sort_idempotent(xs)" ~need:"need_eq(ys, List.sort(ys))" ~callee:"need_eq" ());
+    gated "std_sort_reverse: sort does not see the input's order" (fun () ->
+        with_and_without ~fn_head:"  fn j(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.reverse(xs)" ]
+          ~lemma:"List.sort_reverse(xs)" ~need:"need_eq(List.sort(xs), List.sort(ys))" ~callee:"need_eq" ());
+    gated "std_sort_append_comm: sort of a concatenation ignores the order of the halves" (fun () ->
+        with_and_without ~fn_head:"  fn k(xs : List(Int), zs : List(Int)) : Int do"
+          ~setup:[ "let ab = List.append(xs, zs)"; "let ba = List.append(zs, xs)" ]
+          ~lemma:"List.sort_append_comm(xs, zs)" ~need:"need_eq(List.sort(ab), List.sort(ba))" ~callee:"need_eq" ());
+    gated "std_sum_int_sort: sorting keeps the sum" (fun () ->
+        with_and_without ~fn_head:"  fn l(xs : List(Int)) : Int do"
+          ~setup:[ "let ys = List.sort(xs)" ]
+          ~lemma:"List.sum_int_sort(xs)" ~need:"need_eqi(List.sum_int(xs), List.sum_int(ys))" ~callee:"need_eqi" ());
+    gated "std_len_sort: sorting keeps the length" (fun () ->
+        with_and_without ~fn_head:"  fn m(xs : {List(Int) | len(_) == 3}) : Int do"
+          ~lemma:"List.len_sort(xs)" ~need:"need3(List.sort(xs))" ~callee:"need3" ()) ]
 
 (* The Math Float contracts and laws (2026-11-15), as a caller sees them.
    Header lines 1-4, so a test's first function starts at 5. *)
@@ -615,6 +646,212 @@ let order_mutation name ~module_file ~target ~replacement ~lemma =
           if not (List.exists (fun (v, fn) ->
               fn = lemma && (v = "skip" || v = "violated")) rows) then
             Alcotest.failf "%s survived the mutation:\n%s" lemma out))
+
+(* 2026-12-24: proofs about loops where an implementation bug is likely.  Each
+   mutant is a plausible slip (a dropped carry, a missing borrow, a comparison
+   that ignores a mismatch or a longer input) and must break its lemma. *)
+let impl_mutation_tests =
+  [ order_mutation "BigInt: dropping the carry breaks the addition proof"
+      ~module_file:"bigint.march" ~lemma:"value_add_carry"
+      ~target:"    Cons(y, yr) -> add_carry(yr, limb_carry(y + carry), Cons(limb_low(y + carry), acc))"
+      ~replacement:"    Cons(y, yr) -> add_carry(yr, 0, Cons(limb_low(y + carry), acc))";
+    order_mutation "BigInt: a carry taken at the wrong base breaks limb_split"
+      ~module_file:"bigint.march" ~lemma:"limb_split"
+      ~target:"  pfn limb_carry(sum : Int) : Int do sum / 10000 end"
+      ~replacement:"  pfn limb_carry(sum : Int) : Int do sum / 1000 end";
+    order_mutation "BigInt: a missing borrow breaks the subtraction proof"
+      ~module_file:"bigint.march" ~lemma:"value_sub_go"
+      ~target:"        sub_go(xr, limb_tail(ys), 1, Cons(x - limb_head(ys) - borrow + 10000, acc))"
+      ~replacement:"        sub_go(xr, limb_tail(ys), 0, Cons(x - limb_head(ys) - borrow + 10000, acc))";
+    order_mutation "BigInt: multiplying without the carry breaks the single-limb product proof"
+      ~module_file:"bigint.march" ~lemma:"value_mul_go"
+      ~target:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))"
+      ~replacement:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d), Cons(limb_low(x * d + carry), acc))";
+    order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
+      ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
+      ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
+      ~replacement:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff end)";
+    order_mutation "Crypto.secure_compare: accepting a longer second input breaks the equality proof"
+      ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
+      ~target:"    Nil -> count_extra(bcs, diff)"
+      ~replacement:"    Nil -> diff";
+    order_mutation "Swim: an ack from any node acknowledging the probe breaks stale_ack_ignored"
+      ~module_file:"swim.march" ~lemma:"stale_ack_ignored"
+      ~target:"      Some(p) -> if p.target == from do Some({ p with acked: true }) else probe end"
+      ~replacement:"      Some(p) -> if p.target == from do Some({ p with acked: true }) else Some({ p with acked: true }) end";
+    order_mutation "Swim: an acked probe that can still time out breaks acked_never_overdue"
+      ~module_file:"swim.march" ~lemma:"acked_never_overdue"
+      ~target:"      Some(p) -> if p.acked do false else now - p.sent_at >= timeout_ms end"
+      ~replacement:"      Some(p) -> now - p.sent_at >= timeout_ms";
+    order_mutation "Merkle: a size that counts branches breaks size_leaves"
+      ~module_file:"merkle.march" ~lemma:"size_leaves"
+      ~target:"    MBranch(_, l, r) -> size(l) + size(r)"
+      ~replacement:"    MBranch(_, l, r) -> 1 + size(l) + size(r)";
+    (* Actors and topology: the membership merge order, the tombstone stamp
+       join, the settle rule, supervisor child lookup, the load wire form. *)
+    order_mutation "Membership: an older creation that wins breaks restart_outranks"
+      ~module_file:"membership.march" ~lemma:"restart_outranks"
+      ~target:"      if b.creation > a.creation do 1 else -1 end"
+      ~replacement:"      if b.creation > a.creation do -1 else 1 end";
+    order_mutation "Membership: Suspect ranked level with Alive breaks severity_breaks_ties"
+      ~module_file:"membership.march" ~lemma:"severity_breaks_ties"
+      ~target:"      Suspect -> 1"
+      ~replacement:"      Suspect -> 0";
+    order_mutation "GlobalRegistry: a stamp that takes the later time breaks earliest_stamp_never_later"
+      ~module_file:"global_registry.march" ~lemma:"earliest_stamp_never_later"
+      ~target:"    if a == 0 do b else if b == 0 do a else if a < b do a else b end end end"
+      ~replacement:"    if a == 0 do b else if b == 0 do a else if a < b do b else a end end end";
+    order_mutation "GlobalRegistry: a stamp that an unstamped copy clears breaks earliest_stamp_unstamped"
+      ~module_file:"global_registry.march" ~lemma:"earliest_stamp_unstamped"
+      ~target:"    if a == 0 do b else if b == 0 do a else if a < b do a else b end end end"
+      ~replacement:"    if a == 0 do b else if b == 0 do 0 else if a < b do a else b end end end";
+    order_mutation "Topology: a rejoined node that opens while peers fill the role breaks may_open_waits_after_rejoin"
+      ~module_file:"topology.march" ~lemma:"may_open_waits_after_rejoin"
+      ~target:"        Some(t) -> if now - t < settle_ms do others < count_of(p) else true end"
+      ~replacement:"        Some(t) -> if now - t < settle_ms do others <= count_of(p) else true end";
+    order_mutation "Topology: an unsynced node that opens at once breaks may_open_waits_for_sync"
+      ~module_file:"topology.march" ~lemma:"may_open_waits_for_sync"
+      ~target:"    else if not(synced) && now - started < settle_ms do false"
+      ~replacement:"    else if not(synced) && now - started > settle_ms do false";
+    order_mutation "DistSupervisor: an index that does not advance breaks find_child_go_in_range"
+      ~module_file:"dist_supervisor.march" ~lemma:"find_child_go_in_range"
+      ~target:"          find_child_by_ref_go(rest, ref, idx + 1)"
+      ~replacement:"          find_child_by_ref_go(rest, ref, idx - 1)";
+    order_mutation "ClusterLoad: decoding a field from the wrong position breaks wire_keeps_scores"
+      ~module_file:"cluster_load.march" ~lemma:"wire_keeps_scores"
+      ~target:"    let cc = nth_or(xs, 0, 0)"
+      ~replacement:"    let cc = nth_or(xs, 1, 0)" ]
+
+(* 2026-12-24: string order in the reflected logic.  `<`, `<=`, `>`, `>=` at
+   String inside a reflected function compare an uninterpreted Int key
+   (Reflect_state.key_sym).  The first list must prove; the second states
+   things that are false of byte-wise string order and must not. *)
+let string_order_src =
+  {|mod StrOrd do
+  type P = { addr : String, tag : String, n : Int }
+  fn wins(b : P, a : P) : Bool do
+    if b.n != a.n do b.n > a.n
+    else if b.addr != a.addr do b.addr > a.addr
+    else b.tag >= a.tag end end
+  end
+  fn smax(a : String, b : String) : String do if a >= b do a else b end end
+  fn lt(a : String, b : String) : Bool do a < b end
+  fn le(a : String, b : String) : Bool do a <= b end
+  @[lemma]
+  fn lt_irreflexive(a : String) : {Unit | !lt(a, a)} do () end
+  @[lemma]
+  fn lt_transitive(a : String, b : String, c : String) : {Unit | !lt(a, b) || !lt(b, c) || lt(a, c)} do () end
+  @[lemma]
+  fn trichotomy(a : String, b : String) : {Unit | lt(a, b) || a == b || lt(b, a)} do () end
+  @[lemma]
+  fn le_antisymmetric(a : String, b : String) : {Unit | !le(a, b) || !le(b, a) || a == b} do () end
+  @[lemma]
+  fn literals() : {Unit | lt("a", "b") && lt("a", "ab") && lt("", "a") && !lt("b", "a") && lt("Z", "a") && lt("ab", "b")} do () end
+  @[lemma]
+  fn empty_least(a : String) : {Unit | le("", a)} do () end
+  @[lemma]
+  fn through_equality(x : {String | _ == "a"}, y : {String | _ == "b"}) : {Unit | lt(x, y)} do () end
+  @[lemma]
+  fn wins_total(a : P, b : P) : {Unit | wins(a, b) || wins(b, a)} do () end
+  @[lemma]
+  fn wins_reflexive(a : P) : {Unit | wins(a, a)} do () end
+  @[lemma]
+  fn wins_transitive(a : P, b : P, c : P) : {Unit | !wins(a, b) || !wins(b, c) || wins(a, c)} do () end
+  @[lemma]
+  fn smax_commutes(a : String, b : String) : {Unit | smax(a, b) == smax(b, a)} do () end
+  @[lemma]
+  fn smax_associates(a : String, b : String, c : String) : {Unit | smax(smax(a, b), c) == smax(a, smax(b, c))} do () end
+  @[lemma]
+  fn false_any_two_ordered(a : String, b : String) : {Unit | lt(a, b)} do () end
+  @[lemma]
+  fn false_nothing_between(a : String) : {Unit | !(lt("a", a) && lt(a, "b"))} do () end
+  @[lemma]
+  fn false_literals_reversed() : {Unit | lt("b", "a")} do () end
+  @[lemma]
+  fn false_order_follows_length(a : String, b : String) : {Unit | !lt(a, b) || len(a) <= len(b)} do () end
+  @[lemma]
+  fn false_empty_strictly_least(a : String) : {Unit | lt("", a)} do () end
+  @[lemma]
+  fn false_le_always(a : String, b : String) : {Unit | le(a, b)} do () end
+end
+|}
+
+let string_order_tests =
+  [ gated "string order: order laws prove, false statements do not" (fun () ->
+        let out = run string_order_src in
+        let proved name =
+          List.exists
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | "proved" :: "user" :: _ :: "postcondition" :: c :: _ -> c = name
+              | _ -> false)
+            (lines out)
+        in
+        List.iter
+          (fun n -> if not (proved n) then Alcotest.failf "%s should prove:\n%s" n out)
+          [ "lt_irreflexive"; "lt_transitive"; "trichotomy"; "le_antisymmetric"; "literals"; "empty_least";
+            "through_equality"; "wins_total"; "wins_reflexive"; "wins_transitive"; "smax_commutes";
+            "smax_associates" ];
+        List.iter
+          (fun n -> if proved n then Alcotest.failf "%s is false and must not prove:\n%s" n out)
+          [ "false_any_two_ordered"; "false_nothing_between"; "false_literals_reversed";
+            "false_order_follows_length"; "false_empty_strictly_least"; "false_le_always" ]);
+    order_mutation "Membership: a name tiebreak that drops equality breaks supersedes_reflexive"
+      ~module_file:"membership.march" ~lemma:"supersedes_reflexive"
+      ~target:"    else b.name >= a.name end end end end"
+      ~replacement:"    else b.name > a.name end end end end";
+    order_mutation "Membership: an address step that compares names leaves two members unordered, breaking supersedes_total"
+      ~module_file:"membership.march" ~lemma:"supersedes_total"
+      ~target:"    else if b.addr != a.addr do b.addr > a.addr"
+      ~replacement:"    else if b.addr != a.addr do b.name > a.name";
+    order_mutation "Random: a 21-bit mask in join52 lets next_int reach 2^53, breaking join52_range"
+      ~module_file:"random.march" ~lemma:"join52_range"
+      ~target:"    int_and(hi, 1048575) * (65536 * 65536) + lo"
+      ~replacement:"    int_and(hi, 2097151) * (65536 * 65536) + lo";
+    order_mutation "Random: a range that forgets the + 1 never returns hi, breaking span_pick_small"
+      ~module_file:"random.march" ~lemma:"span_pick_small"
+      ~target:"    lo + int_mod(raw, hi - lo + 1)"
+      ~replacement:"    lo + int_mod(raw, hi - lo)";
+    order_mutation "Random: a remainder taken past the span overshoots hi, breaking span_pick_range"
+      ~module_file:"random.march" ~lemma:"span_pick_range"
+      ~target:"    lo + int_mod(raw, hi - lo + 1)"
+      ~replacement:"    lo + int_mod(raw, hi - lo + 2)";
+    order_mutation "Random: an output word cut to 33 bits breaks out_word_range"
+      ~module_file:"random.march" ~lemma:"out_word_range"
+      ~target:"    mask32(s0 + s1 + s3)"
+      ~replacement:"    int_and(s0 + s1 + s3, 8589934591)";
+    order_mutation "Random: a sign bit read with a two-bit mask breaks sign_bit_is_a_bit"
+      ~module_file:"random.march" ~lemma:"sign_bit_is_a_bit"
+      ~target:"    int_and(int_shr(a, 31), 1)"
+      ~replacement:"    int_and(int_shr(a, 31), 3)";
+    order_mutation "Random: a mask that stops one bit short does not cover the span, breaking smear_right_covers"
+      ~module_file:"random.march" ~lemma:"smear_right_covers"
+      ~target:"    let x = int_or(x, int_shr(x, 1))"
+      ~replacement:"    let x = int_and(x, int_shr(x, 1))";
+    order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
+      ~module_file:"datetime.march" ~lemma:"is_leap_bit"
+      ~target:"    else if y % 100 == 0 do false"
+      ~replacement:"    else if y % 100 == 0 do true";
+    order_mutation "DateTime: a month search that counts days from 0 breaks find_month_keeps"
+      ~module_file:"datetime.march" ~lemma:"find_month_keeps"
+      ~target:"    if rem < dm do (m, rem + 1)"
+      ~replacement:"    if rem < dm do (m, rem)";
+    order_mutation "DateTime: a backward year search off by one day breaks find_year_bwd_keeps"
+      ~module_file:"datetime.march" ~lemma:"find_year_bwd_keeps"
+      ~target:"    if need <= diy do (prev, diy - need)"
+      ~replacement:"    if need < diy do (prev, diy - need)";
+    order_mutation "DateTime: minutes taken from the whole day break timestamp_round_trip"
+      ~module_file:"datetime.march" ~lemma:"timestamp_round_trip"
+      ~target:"    let min  = (secs % 3600) / 60"
+      ~replacement:"    let min  = secs / 60";
+    order_mutation "DateTime: a truncating day split breaks split_day before 1970"
+      ~module_file:"datetime.march" ~lemma:"split_day"
+      ~target:"  pfn day_secs(ts : Int) : Int do int_mod_floor(ts, 86400) end"
+      ~replacement:"  pfn day_secs(ts : Int) : Int do ts % 86400 end";
+    order_mutation "GlobalRegistry: a node id step that orders neither way breaks tiebreak_total"
+      ~module_file:"global_registry.march" ~lemma:"tiebreak_total"
+      ~target:"      b.node_id > a.node_id"
+      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1174,7 +1411,49 @@ end
             "reverse_onto_append"; "reverse_append"; "reverse_reverse"; "len_reverse_onto";
             "len_reverse"; "len_take_onto"; "len_take"; "len_drop"; "take_onto_drop"; "take_drop";
             "is_empty_len"; "head_opt_nth_opt"; "head_opt_append"; "reverse_onto_single";
-            "drop_last_snoc"; "len_drop_last" ];
+            "drop_last_snoc"; "len_drop_last"; "drop_drop"; "drop_beyond"; "take_beyond";
+            "nth_opt_drop"; "nth_opt_take"; "nth_opt_reverse"; "take_nil"; "take_cons"; "take_take";
+            "drop_take"; "len_sort"; "sort_sorted"; "sort_idempotent"; "multiset_reverse";
+            "sort_append_comm"; "sort_reverse"; "sort_append_sort"; "sum_int_sort";
+            "occurrences_append"; "occurrences_reverse" ];
+        check_file "bigint.march"
+          [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
+            "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
+        check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
+        check_file "swim.march"
+          [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
+            "ack_never_makes_overdue"; "overdue_is_stable" ];
+        check_file "membership.march"
+          [ "key_cmp_reflexive"; "key_cmp_antisymmetric"; "key_cmp_transitive"; "key_cmp_strict_transitive";
+            "refutation_wins"; "severity_breaks_ties"; "stale_alive_loses"; "restart_outranks";
+            "verdict_same_creation"; "supersedes_reflexive"; "supersedes_total"; "supersedes_transitive";
+            "supersedes_antisymmetric"; "supersedes_follows_key" ];
+        check_file "consistent_hash.march" [ "ring_insert_length" ];
+        check_file "random.march"
+          [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
+            "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
+            "sign_bit_reads_bit_31"; "smear_right_covers"; "smear_right_zero"; "span_pick_range";
+            "span_pick_single"; "span_pick_small" ];
+        check_file "datetime.march"
+          (* Lemmas whose proof passes a call of a calendar loop to another
+             lemma (`days_round_trip`, `add_days_exact`, …) have no row in a
+             program that does not use them: the loops are reflected on
+             demand.  `reflect-loops` checks a caller of those. *)
+          [ "leap_count_step"; "year_step"; "find_year_fwd_keeps"; "find_year_bwd_keeps";
+            "find_month_keeps"; "months_fill_year"; "split_day";
+            "timestamp_round_trip"; "from_timestamp_time_valid"; "from_timestamp_date_valid";
+            "diff_after_add"; "compare_antisymmetric" ];
+        check_file "global_registry.march"
+          [ "tiebreak_reflexive"; "tiebreak_total"; "tiebreak_transitive"; "earliest_stamp_commutes"; "earliest_stamp_associates"; "earliest_stamp_idempotent";
+            "earliest_stamp_unstamped"; "earliest_stamp_never_later" ];
+        check_file "topology.march"
+          [ "may_open_unranked"; "may_open_waits_for_sync"; "may_open_waits_after_rejoin";
+            "may_open_fills_shortfall"; "may_open_after_settle"; "may_open_stays"; "may_open_fewer_others";
+            "settled_stays" ];
+        check_file "dist_supervisor.march" [ "find_child_go_in_range"; "find_child_in_range" ];
+        check_file "cluster_load.march" [ "nth_or_head"; "nth_or_tail"; "wire_positions"; "wire_keeps_scores" ];
+        check_file "node_queue.march" [ "line_size_join"; "line_answer_waiting"; "fits_when_empty"; "fits_monotone" ];
+        check_file "merkle.march" [ "size_leaves"; "size_leaf_hashes"; "size_positive"; "contains_root_hash" ];
         check_file "option.march" [ "zip_some_some"; "zip_none_left"; "zip_some_none"; "to_list_some"; "to_list_none" ];
         check_file "result.march" [ "to_option_err"; "to_option_to_result" ];
         check_file "math.march" [ "checked_mod_is_some"; "clamp_int_identity"; "min_max_absorption" ];
@@ -1247,7 +1526,7 @@ end
         let text = In_channel.with_open_bin out In_channel.input_all in
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
-  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests
+  @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

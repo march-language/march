@@ -101,6 +101,31 @@ mod Swim do
     out
   end
 
+  -- The probe logic on its own, apart from the rest of the state, so the
+  -- laws at the end of the module can state it (`State` is also the name of
+  -- a type in other modules, which the refinement checker cannot tell apart).
+
+  -- A probe just sent to [target] at [now].
+  pfn fresh_probe(target : String, now : Int) : Probe do
+    { target: target, sent_at: now, indirect_sent: false, acked: false }
+  end
+
+  -- The in-flight probe after an ack from [from].
+  pfn ack_probe(probe : Option(Probe), from : String) : Option(Probe) do
+    match probe do
+      None -> None
+      Some(p) -> if p.target == from do Some({ p with acked: true }) else probe end
+    end
+  end
+
+  -- Is the probe sent, unacked and at least [timeout_ms] old at [now]?
+  pfn probe_overdue(probe : Option(Probe), now : Int, timeout_ms : Int) : Bool do
+    match probe do
+      None -> false
+      Some(p) -> if p.acked do false else now - p.sent_at >= timeout_ms end
+    end
+  end
+
   doc """
   Record an ack from [from]: when it matches the in-flight probe's target the
   probe is marked acked (it stays in place until `end_period`). An ack from any
@@ -111,7 +136,7 @@ mod Swim do
       None -> s
       Some(p) ->
         if p.target == from do
-          { s with probe: Some({ p with acked: true }) }
+          { s with probe: ack_probe(s.probe, from) }
         else
           s
         end
@@ -120,10 +145,7 @@ mod Swim do
 
   -- Is the direct ping overdue (sent, unacked, past ack_timeout_ms)?
   pfn ack_overdue(s : State, now : Int) : Bool do
-    match s.probe do
-      None -> false
-      Some(p) -> if p.acked do false else now - p.sent_at >= s.config.ack_timeout_ms end
-    end
+    probe_overdue(s.probe, now, s.config.ack_timeout_ms)
   end
 
   doc """
@@ -277,6 +299,82 @@ mod Swim do
                        Some(Gossip(alive_me)))
             out
         end
+    end
+  end
+
+
+  -- ---- Laws: acks under duplication, reordering and delay ----
+  --
+  -- The network may deliver an ack twice, late, or out of order.  These laws
+  -- say the probe does not depend on that.
+
+  @[lemma]
+  pfn ack_probe_idempotent(probe : Option(Probe), from : String)
+    : {Unit | ack_probe(ack_probe(probe, from), from) == ack_probe(probe, from)} do
+    match probe do
+      None -> ()
+      Some(p) -> if p.target == from do () else () end
+    end
+  end
+
+  @[lemma]
+  pfn ack_probe_commutes(probe : Option(Probe), a : String, b : String)
+    : {Unit | ack_probe(ack_probe(probe, a), b) == ack_probe(ack_probe(probe, b), a)} do
+    match probe do
+      None -> ()
+      Some(p) ->
+        if p.target == a do
+          if p.target == b do () else () end
+        else
+          if p.target == b do () else () end
+        end
+    end
+  end
+
+  -- Does the probe target [node]?
+  ghost fn probe_targets(probe : Option(Probe), node : String) : Bool do
+    match probe do
+      None -> false
+      Some(p) -> p.target == node
+    end
+  end
+
+  -- An ack from a node the probe does not target changes nothing: an ack
+  -- left over from an earlier period cannot acknowledge the new probe.
+  @[lemma]
+  pfn stale_ack_ignored(probe : Option(Probe), from : String)
+    : {Unit | probe_targets(probe, from) || ack_probe(probe, from) == probe} do
+    match probe do
+      None -> ()
+      Some(p) -> if p.target == from do () else () end
+    end
+  end
+
+  -- Once the target has acked, the probe is never overdue, however late the
+  -- clock and whatever the timeout.
+  @[lemma]
+  pfn acked_never_overdue(now : Int, target : String, later : Int, timeout_ms : Int)
+    : {Unit | !probe_overdue(ack_probe(Some(fresh_probe(target, now)), target), later, timeout_ms)} do
+    ()
+  end
+
+  -- An ack never makes a probe overdue that was not overdue before.
+  @[lemma]
+  pfn ack_never_makes_overdue(probe : Option(Probe), from : String, now : Int, timeout_ms : Int)
+    : {Unit | probe_overdue(probe, now, timeout_ms) || !probe_overdue(ack_probe(probe, from), now, timeout_ms)} do
+    match probe do
+      None -> ()
+      Some(p) -> if p.target == from do () else () end
+    end
+  end
+
+  -- An unacked probe that is overdue stays overdue as the clock advances.
+  @[lemma]
+  pfn overdue_is_stable(probe : Option(Probe), now : Int, later : {Int | _ >= now}, timeout_ms : Int)
+    : {Unit | !probe_overdue(probe, now, timeout_ms) || probe_overdue(probe, later, timeout_ms)} do
+    match probe do
+      None -> ()
+      Some(p) -> if p.acked do () else () end
     end
   end
 

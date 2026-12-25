@@ -31992,6 +31992,8 @@ let () =
       ("reflect-1b", Test_refine_reflect1b.gaps @ Test_refine_reflect1b.d17 @ Test_refine_reflect1b.hcr @ Test_refine_reflect1b.uses_query_frontier);
       ("reflect-parity", Test_refine_reflect1b.parity);
       ("reflect-fuel", Test_refine_fuel.tests);
+      ("reflect-loops", Test_refine_loops.tests);
+      ("reflect-int-ops", Test_refine_int_ops.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
       ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
       ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);

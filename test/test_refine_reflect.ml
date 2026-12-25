@@ -307,13 +307,28 @@ end
     end
     go(xs)
   end
+  fn addk2(xs : List(Int), k : Int) : List(Int) do
+    let k2 = k + k
+    fn go(ys : List(Int)) : List(Int) do
+      match ys do
+        Nil -> Nil
+        Cons(h, t) -> Cons(h + k2, go(t))
+      end
+    end
+    go(xs)
+  end
 end
 |}
         in
         reflected out "rev2/go";
         reflected out "rev2";
-        blocked out "addk/go" "R1:captures k";
-        blocked out "addk" "R6:calls addk/go, which is not reflected");
+        (* A helper that opens the body and reads a plain parameter of its
+           function is reflected (2026-12-24); one that reads a `let`-bound
+           value is not. *)
+        reflected out "addk/go";
+        reflected out "addk";
+        blocked out "addk2/go" "R1:captures k2";
+        blocked out "addk2" "R6:calls addk2/go, which is not reflected");
     gated "report_sort: a Unit result is R8; a refinement calling a reflected function is not (phase 1b)" (fun () ->
         let out =
           run

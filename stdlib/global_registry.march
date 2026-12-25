@@ -353,4 +353,47 @@ mod GlobalRegistry do
     end
   end
 
+
+  -- ── Laws: tombstone stamps (2026-12-24) ───────────────────────────
+  -- Two copies of one tombstone keep `earliest_stamp` of their stamps.
+  -- For replicas to agree it must be a join: the same result whatever the
+  -- order and grouping of the copies, with 0 ("not stamped") as identity.
+
+  @[lemma]
+  pfn earliest_stamp_commutes(a : Int, b : Int)
+    : {Unit | earliest_stamp(a, b) == earliest_stamp(b, a)} do () end
+
+  @[lemma]
+  pfn earliest_stamp_associates(a : Int, b : Int, c : Int)
+    : {Unit | earliest_stamp(earliest_stamp(a, b), c) == earliest_stamp(a, earliest_stamp(b, c))} do () end
+
+  @[lemma]
+  pfn earliest_stamp_idempotent(a : Int)
+    : {Unit | earliest_stamp(a, a) == a} do () end
+
+  @[lemma]
+  pfn earliest_stamp_unstamped(a : Int)
+    : {Unit | earliest_stamp(a, 0) == a && earliest_stamp(0, a) == a} do () end
+
+  -- A stamp, once set, is never cleared and never moves later.
+  @[lemma]
+  pfn earliest_stamp_never_later(a : {Int | _ > 0}, b : {Int | _ >= 0})
+    : {Unit | earliest_stamp(a, b) > 0 && earliest_stamp(a, b) <= a} do () end
+
+  -- ── Laws: the tiebreak for concurrent bindings (2026-12-24) ───────
+  -- Equal and Concurrent clocks fall to `tiebreak`. Replicas converge
+  -- only if it is a total preorder: any two bindings are ordered, and the
+  -- order has no cycle.
+
+  @[lemma]
+  pfn tiebreak_reflexive(a : Entry) : {Unit | tiebreak(a, a)} do () end
+
+  @[lemma]
+  pfn tiebreak_total(a : Entry, b : Entry)
+    : {Unit | tiebreak(a, b) || tiebreak(b, a)} do () end
+
+  @[lemma]
+  pfn tiebreak_transitive(a : Entry, b : Entry, c : Entry)
+    : {Unit | !tiebreak(a, b) || !tiebreak(b, c) || tiebreak(a, c)} do () end
+
 end
