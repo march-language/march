@@ -1417,8 +1417,9 @@ to annotate.
   a part of the value it matched on. (A function that terminates only by a
   numeric measure is not reflected yet.)
 - It has **no effects**: no printing, no actors, no `dbg`.
-- It **cannot fail**: no `panic`, `todo` or runtime `assert`, and no `/` or
-  `%` except by a non-zero literal.
+- No `/` or `%` except by a non-zero literal, and no typed hole. A `panic`,
+  `todo` or runtime `assert` does not stop reflection: the function is then
+  reflected only [where it does not panic](#functions-that-can-panic).
 - Every `match` in it **covers every case**, guarded arms included.
 - It calls only reflected functions, constructors, and the arithmetic,
   comparison and Boolean operators.
@@ -1538,6 +1539,97 @@ all; past that, the reason is `reflect-budget`.
 function has refined parameters, its definition is used only where the
 arguments satisfy them. For `fn pos(n : {Int | _ >= 0}) : Int do n end`, the
 checker knows `pos(1) == 1` but nothing about `pos(0 - 1)`.
+
+#### Functions that can panic
+
+A function that can stop the program is reflected too: one that calls `panic`,
+`todo`, `unreachable` or `exit`, or has a runtime `assert`. The checker knows
+its value only on the paths that return. On a path that stops, the call has
+**no definition at all**: nothing can be proved about its value there.
+
+```march
+fn pos(x : Int) : Int do
+  if x < 0 do panic("negative") else x + 1 end
+end
+
+@[lemma]
+fn pos_value(x : {Int | _ >= 0}) : {Unit | pos(x) == x + 1} do () end   -- proved
+
+@[lemma]
+fn pos_any(x : Int) : {Unit | pos(x) == x + 1} do () end                -- not proved
+```
+
+`pos_value` proves because its hypothesis `x >= 0` rules the `panic` out.
+`pos_any` does not: for a negative `x` the checker has no equation for
+`pos(x)`. Not `pos(0 - 1) == 0`, nor any other fact about that value, is
+provable. A hypothesis is a refined parameter, as above, or the left side of
+an `||` in the theorem (`x < 0 || pos(x) == x + 1`).
+
+The rules:
+
+- **A path that stops has no equation.** A `panic(..)` tail, and a `let` whose
+  right-hand side panics, end the path. What a `panic` is given (its message)
+  is not looked at, so it may call anything that has no effect.
+- **A runtime `assert c` guards what follows it.** The rest of the block is
+  known only where `c` holds.
+- **A call of a function that can panic guards the path it is on.** If `f`
+  calls `g` and `g` can panic, an equation of `f` whose path evaluates `g(a)`
+  holds only where `g(a)` returns. The checker works out that condition from
+  `g`'s own paths. When it cannot, because `g` is recursive and `g(a)` is not
+  answered by `g`'s non-recursive paths, the path of `f` has no equation.
+- **The exception is a path whose result is the call itself**, like the
+  recursive arm of `List.nth`: `nth(Cons(h, t), n) == nth(t, n - 1)` for
+  `n != 0`. It needs no condition. Where `nth(t, n - 1)` panics, so does the
+  call on the left, and the equation only relates two values that no program
+  ever sees. No value can be derived from it until a path that returns is
+  reached.
+- **A proof may not call such a function as a program would.** Inside a lemma
+  (and an `assert ... by` block), a function that can panic may appear in an
+  `assert`'s predicate and in the theorem, where it is a term of the logic. A
+  call anywhere else (`let y = head(xs)`, a call in an `if` condition, an
+  argument of another lemma) is `invalid_lemma` (L2): the checker would give
+  the result the callee's declared contract, and that contract says nothing
+  where the callee panics.
+- **`@[measure]` stays total.** A measure that can panic, or that calls a
+  function that can, is `invalid_measure`.
+
+`--reflect-report` marks these functions `unfold, where it does not panic`.
+
+Every equation the checker uses is therefore true of the function as it runs,
+and the function's real values are a model of all of them. That is the
+soundness argument: a proof never rests on a path that panics.
+
+What this does **not** change: a function's declared return contract is still
+checked only on the paths that return (a `panic` tail meets any contract), and
+a call in ordinary program code still gets that contract for its result,
+because code after the call runs only if the call returned.
+
+When a proof goes through a second function, the checker unfolds the inner
+call only if the facts in scope decide its branch **as written**. The
+hypothesis `x >= 0` does not literally decide the test `x < 0`, so state the
+inner fact first:
+
+```march
+fn plus(x : Int) : Int do pos(x) + 1 end
+
+@[lemma]
+fn plus_value(x : {Int | _ >= 0}) : {Unit | plus(x) == x + 2} do
+  assert pos(x) == x + 1
+end
+```
+
+The standard library's checked accessors are reflected this way. `List.head`,
+`tail`, `nth`, `last`, `minimum_int` and `maximum_int` each have a law tying
+them to their `Option` twin or to each other under the accessor's own
+contract (`List.head_opt_is_head`, `tail_opt_is_tail`, `nth_opt_is_nth`,
+`last_is_nth`, `head_opt_reverse_is_last`, `minimum_maximum_head`), and
+`Queue.peek_front_is_head`, `Queue.peek_back_is_last` and
+`Deque.peek_front_is_head` state the peeks of a non-empty queue with them.
+Inside `list.march` itself a bare `nth` in a predicate is the checker's
+built-in `nth`; `List.nth` names the function.
+
+`MARCH_REFLECT_PARTIAL=0` turns all of this off: a function that can panic is
+then not reflected, as before (`R4:calls panic`).
 
 **Equality in a predicate is structural.** `a == b` in a predicate means "the
 same value", for every type. A type with a hand-written `Eq` (one that, say,
@@ -1688,6 +1780,10 @@ too, as the call itself (`List.filter[m.march:3:4]`), with its lambda's
 captured variables among the inputs. The inputs include `0`, `1`, `-1`, the largest and smallest
 `Int` and their neighbours. Any disagreement, or a reflected function that
 panics on an input in its domain, fails the run: that is a compiler bug.
+For a [function that can panic](#functions-that-can-panic) the rule is the
+same where its definition gives a value: the program must return that value.
+Where the definition has no case, the program may panic, and that input is not
+compared.
 A function whose arithmetic overflows at the boundary is reported `overflow?`:
 the interpreter stopped with an overflow there, so that input has no value to
 compare (above). A reflected function the
@@ -5775,7 +5871,7 @@ The rules, in the order the report checks them:
   certificate.
 - **R3**: no effect: no `spawn`, `send`, `dbg`, or effectful builtin such as
   `println`.
-- **R4**: it cannot fail: no `panic`, no runtime `assert`, and every `/` or `%`
+- **R4**: no typed hole, and every `/` or `%`
   by something other than a non-zero literal divides by a value the function
   itself shows is non-zero: a parameter refined `_ != 0`, `_ > 0` or `_ < 0`,
   or a branch that has ruled zero out (`if b == 0 do 0 else a / b end`,
@@ -5785,6 +5881,13 @@ The rules, in the order the report checks them:
   too.
   An `Int` overflow is allowed: it panics, so it never gives a value the
   checker disagrees with.
+  A `panic`, `todo`, `unreachable`, `exit` or runtime `assert` is allowed too:
+  the row reads `unfold, where it does not panic`, and the function has no
+  definition on a path that stops
+  ([Functions that can panic](#functions-that-can-panic)). A `@[measure]` and a
+  function that takes functions are the exceptions; for them these still block
+  (`R4:calls panic`, `R4:has a runtime `assert``, `R4:calls f, which can
+  panic`). `MARCH_REFLECT_PARTIAL=0` restores the refusal for every function.
 - **R5**: every `match` covers all cases, including a guarded match whose
   unguarded arms do not cover.
 - **R6**: every callee is itself reflected, or a builtin the solver understands

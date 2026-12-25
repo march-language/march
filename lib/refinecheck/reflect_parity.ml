@@ -61,6 +61,10 @@ type lv = LInt of int | LBool of bool | LCon of string * lv list
 exception Logic_overflow
 exception Unsupported of string
 
+(* A partial function ([Refine_reflect.template.t_partial]) at an input its
+   definition says nothing about: the program is expected to stop there. *)
+exception No_case
+
 let rec show = function
   | LInt n -> string_of_int n
   | LBool b -> string_of_bool b
@@ -165,6 +169,7 @@ and apply_template (f : string) (args : lv list) : lv option =
   else
     match List.find_opt (fun (conds, _) -> List.for_all holds conds) tp.Refine_reflect.t_cases with
     | Some (_, r) -> Some (eval env r)
+    | None when tp.Refine_reflect.t_partial -> raise No_case
     | None -> raise (Unsupported "no case of the definition covers the input")
 
 and call f args =
@@ -341,6 +346,9 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
     match program with Some p -> p | None -> fun args -> Witness.call_fn_classified ~name ~args:(List.map to_value args)
   in
   let mk compared o = { p_name = name; p_file = file; p_compared = compared; p_outcome = o } in
+  let partial =
+    match Hashtbl.find_opt Refine_reflect.templates sym with Some tp -> tp.Refine_reflect.t_partial | None -> false
+  in
   match inputs name fs.RS.fs_params with
   | None -> mk 0 (Not_compared "a parameter sort has no generator")
   | Some ins ->
@@ -351,6 +359,7 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
           steps := 0;
           let logic =
             try `V (apply_template sym args) with
+            | No_case -> `Hole
             | Logic_overflow -> `Overflow
             | Unsupported w -> `No w
             | Not_found -> `No "no definition"
@@ -361,6 +370,12 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
             match program args with
             | Witness.C_overflow m ->
               if !over = None then over := Some (Printf.sprintf "%s at %s" m (input_str args))
+            (* A partial function stops where its definition has no case:
+               that is what "no equation" means.  Where the definition DOES
+               give a value and the program stops, the equation is wrong. *)
+            | Witness.C_panic _ when logic = `Hole -> ()
+            | Witness.C_panic _ when partial && (match logic with `No _ | `Overflow -> true | _ -> false) ->
+              if !why_not = None then why_not := Some "logic: undecided where the program stops"
             | Witness.C_panic m -> red := Some (Interp_failure (Printf.sprintf "panics (%s) at %s" m (input_str args)))
             | Witness.C_match_failure m ->
               red := Some (Interp_failure (Printf.sprintf "match failure (%s) at %s" m (input_str args)))
@@ -376,6 +391,7 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
                 if !why_not = None then
                   why_not := Some (Printf.sprintf "logic: an intermediate exceeds 63 bits at %s" (input_str args))
               | `No w -> if !why_not = None then why_not := Some ("logic: " ^ w)
+              | `Hole -> if !why_not = None then why_not := Some "logic: no case of a partial definition covers an input the program answers"
               | `V None -> ()
               | `V (Some l) -> (
                 match same v l with

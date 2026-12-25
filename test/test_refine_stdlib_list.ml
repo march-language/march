@@ -828,6 +828,31 @@ let string_order_tests =
       ~module_file:"random.march" ~lemma:"smear_right_covers"
       ~target:"    let x = int_or(x, int_shr(x, 1))"
       ~replacement:"    let x = int_and(x, int_shr(x, 1))";
+    (* 2026-12-25: laws about functions that can panic. *)
+    order_mutation "List: a head that walks to the end breaks head_opt_is_head"
+      ~module_file:"list.march" ~lemma:"head_opt_is_head"
+      ~target:"    Cons(h, _) -> h"
+      ~replacement:"    Cons(h, t) -> if is_empty(t) do h else head(t) end";
+    order_mutation "List: an nth that counts from 1 breaks nth_opt_is_nth"
+      ~module_file:"list.march" ~lemma:"nth_opt_is_nth"
+      ~target:"    Cons(h, t) -> if n == 0 do h else nth(t, n - 1) end"
+      ~replacement:"    Cons(h, t) -> if n <= 1 do h else nth(t, n - 1) end";
+    order_mutation "List: a last that returns the first element breaks last_is_nth"
+      ~module_file:"list.march" ~lemma:"last_is_nth"
+      ~target:"    Cons(_, t)   -> last(t)"
+      ~replacement:"    Cons(x, _)   -> x";
+    order_mutation "List: a minimum loop that keeps the larger value breaks min_onto_le"
+      ~module_file:"list.march" ~lemma:"min_onto_le"
+      ~target:"    Cons(x, r) -> if x < m do min_onto(r, x) else min_onto(r, m) end"
+      ~replacement:"    Cons(x, r) -> if x > m do min_onto(r, x) else min_onto(r, m) end";
+    order_mutation "Queue: a front peek that skips an element breaks peek_front_is_head"
+      ~module_file:"queue.march" ~lemma:"peek_front_is_head"
+      ~target:"    Queue(Cons(h, _), _) -> Some(h)"
+      ~replacement:"    Queue(Cons(_, t), _) -> List.head_opt(t)";
+    order_mutation "Random: a remove_nth that drops the rest breaks remove_nth_head"
+      ~module_file:"random.march" ~lemma:"remove_nth_head"
+      ~target:"        if i == n do (h, List.append(List.reverse(acc), t))"
+      ~replacement:"        if i == n do (h, List.reverse(acc))";
     order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
       ~module_file:"datetime.march" ~lemma:"is_leap_bit"
       ~target:"    else if y % 100 == 0 do false"
@@ -976,7 +1001,10 @@ end
         List.iter (Test_refine_lemma.expect_admitted out) [ "signed_floor"; "three"; "ordered" ];
         List.iter (fun reason ->
           if not (U.contains out reason) then Alcotest.failf "expected %s" reason)
-          [ "\twrong\tno\tR4:calls panic"; "\tunchecked\tno\tR4:divides by" ]);
+          (* 2026-12-25, changed on purpose: `wrong` panics on `x == 0`, which
+             its contract (`d != 0`) does not rule out.  It was refused (R4:calls
+             panic); it is reflected now, with no equation on that path. *)
+          [ "\twrong\treflected\tunfold (guard: d != 0), where it does not panic"; "\tunchecked\tno\tR4:divides by" ]);
     gated "strict callers can compute a descending range and doubled byte length" (fun () ->
         let out = run ~expect_success:true {|mod Client do
   cap verified
@@ -1416,6 +1444,10 @@ end
             "drop_take"; "len_sort"; "sort_sorted"; "sort_idempotent"; "multiset_reverse";
             "sort_append_comm"; "sort_reverse"; "sort_append_sort"; "sum_int_sort";
             "occurrences_append"; "occurrences_reverse" ];
+        check_file "list.march"
+          [ "head_opt_is_head"; "tail_opt_is_tail"; "nth_opt_is_nth"; "head_tail_cons"; "head_is_nth"; "last_is_nth";
+            "min_onto_le"; "max_onto_ge"; "minimum_maximum_head"; "head_opt_reverse_is_last" ];
+        check_file "queue.march" [ "peek_front_is_head"; "peek_back_is_last" ];
         check_file "bigint.march"
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
             "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
@@ -1433,7 +1465,7 @@ end
           [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
             "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
             "sign_bit_reads_bit_31"; "smear_right_covers"; "smear_right_zero"; "span_pick_range";
-            "span_pick_single"; "span_pick_small" ];
+            "span_pick_single"; "span_pick_small"; "remove_nth_head" ];
         check_file "datetime.march"
           (* Lemmas whose proof passes a call of a calendar loop to another
              lemma (`days_round_trip`, `add_days_exact`, …) have no row in a
@@ -1467,7 +1499,7 @@ end
         check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
         check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
-        check_file "deque.march" [ "to_list_concat_assoc" ];
+        check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
           [ "rename_col_fields"; "schema_cons"; "key_equality"; "limit_plan"; "left_join_plan" ];
         check_file "html.march"

@@ -183,6 +183,24 @@ let effect_builtins : (string, unit) Hashtbl.t Lazy.t =
 
 let is_effect n = Hashtbl.mem (Lazy.force effect_builtins) n
 
+(* ── Partial functions (2026-12-25) ─────────────────────────────────────────
+   A function that can stop the program (`panic`, `todo`, `unreachable`,
+   `exit`, a runtime `assert`) is reflected with NO equation on a path that
+   stops: its symbol is left uninterpreted there.  [MARCH_REFLECT_PARTIAL=0]
+   restores the old R4 refusal. *)
+let partial_on () = Sys.getenv_opt "MARCH_REFLECT_PARTIAL" <> Some "0"
+
+(** The units the last [analyze] found able to stop the program: one with a
+    `panic`-family call or a runtime `assert` of its own, and every unit that
+    calls one (an over-approximation: any call, on any path). *)
+let partial_units : (A.span, unit) Hashtbl.t = Hashtbl.create 64
+
+(** The calls the last [analyze] admitted as "this path stops", by span. *)
+let fail_call_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 64
+
+let is_fail_event_text (t : string) =
+  t = "has a runtime `assert`" || List.exists (fun b -> t = "calls " ^ b) fail_builtins
+
 (* ── Sorts (§3.2) ───────────────────────────────────────────────────────── *)
 
 let rec strip (t : A.ty) = match t with A.TyRefine (b, _, _) | A.TyLinear (_, b) -> strip b | t -> t
@@ -317,6 +335,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   Array.iter (fun (u : RT.unit_) -> Hashtbl.add units_at u.RT.u_span u.RT.u_id) g.RT.units;
   let origin : (A.span, origin) Hashtbl.t = Hashtbl.create 256 in
   let events : (A.span, ev) Hashtbl.t = Hashtbl.create 256 in
+  Hashtbl.reset fail_call_spans;
   let emit owner rule text span = Hashtbl.add events owner { ev_rule = rule; ev_text = text; ev_span = span } in
   (* Declared data types: an ADT or record has a sort (§3.2). *)
   let adt_tbl = RT.collect_types decls in
@@ -700,16 +719,54 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     | Some fps -> List.exists (fun (_, p, _) -> p = nm) fps
     | None -> false
   in
+  (* Partial functions: the units whose own `panic` and runtime `assert` do
+     not block them.  Not a lemma (it never runs: L2 keeps the rule), and not
+     a function that takes functions (specialised per call site). *)
+  let partial_ok (u : RT.unit_) =
+    partial_on () && (not (List.mem "lemma" u.RT.u_attrs))
+    (* A `@[measure]` is a promise of a total function, and may be given its
+       equations as quantified axioms, which know nothing of these guards. *)
+    && (not (List.mem "measure" u.RT.u_attrs))
+    && (not (List.exists (function Some t -> ast_is_arrow t | None -> false) u.RT.u_param_tys))
+    (* The prelude's own `panic`, `todo`, .. ARE the builtins ([builtin_identity]). *)
+    && not (Filename.basename u.RT.u_span.A.file = "prelude.march" && List.mem (RT.bare u.RT.u_name) fail_builtins)
+  in
   (* [`Refl v]: v must be reflected; [`Eq ids]: each must pass R2-R7 with its
      callees ([==], §3.5). *)
   let site_events (u : RT.unit_) : ev list =
     let guard = guarded_zero u in
     let evs = ref [] in
     let add rule text span = evs := { ev_rule = rule; ev_text = text; ev_span = span } :: !evs in
+    (* Partial functions: what a `panic(..)` is given is only computed on the
+       way to stopping, so a call there needs no meaning in the logic (the
+       message of `Random.range` calls `int_to_string`).  Effects and function
+       values inside it still block. *)
+    let fail_calls =
+      if partial_ok u then
+        List.filter_map
+          (fun (s : RT.site) ->
+            match builtin_identity s with
+            | Some b when s.RT.s_call && List.mem b fail_builtins && (not (is_effect b))
+                          && not (Hashtbl.mem g.RT.ambiguous s.RT.s_span) ->
+              Some s.RT.s_span
+            | _ -> None)
+          sites.(u.RT.u_id)
+      else []
+    in
+    List.iter (fun sp -> Hashtbl.replace fail_call_spans sp ()) fail_calls;
     List.iter
       (fun (s : RT.site) ->
         let nm = s.RT.s_name and sp = s.RT.s_span in
         let ident = builtin_identity s in
+        let in_fail_arg = List.exists (fun fs -> fs <> sp && span_within sp fs) fail_calls in
+        let deps_before = deps.(u.RT.u_id) and evs_before = !evs in
+        Fun.protect
+          ~finally:(fun () ->
+            if in_fail_arg then begin
+              deps.(u.RT.u_id) <- deps_before;
+              evs := List.filter (fun e -> e.ev_rule <> 6 || List.memq e evs_before) !evs
+            end)
+          (fun () ->
         (match ident with
          | Some b when is_effect b -> add 3 (Printf.sprintf "calls %s" b) sp
          | Some "panic" when Option.fold ~none:false ~some:(fun (p, _, _) -> p = sp) guard -> ()
@@ -789,7 +846,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
             end
             else if List.mem nm set_ops && is_set_result u then ()
             else add 6 (Printf.sprintf "calls %s" nm) sp
-          | RT.S_impls _ -> ())
+          | RT.S_impls _ -> ()))
       (List.rev sites.(u.RT.u_id));
     !evs
   in
@@ -1135,7 +1192,45 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
       add 11 (Printf.sprintf "its name `%s` is predicate vocabulary" bare_name) sp;
     !evs @ site_events u
   in
-  let local = Array.map (fun u -> unit_events u) g.RT.units in
+  (* [local_all]: every event.  [local]: what blocks reflection, which for a
+     unit [partial_ok] admits leaves out its own ways to stop the program. *)
+  let local_all = Array.map (fun u -> unit_events u) g.RT.units in
+  let admits i = partial_ok g.RT.units.(i) && not (Hashtbl.mem spec_params i) in
+  let is_fail_ev e = e.ev_rule = 4 && is_fail_event_text e.ev_text in
+  let local = Array.mapi (fun i evs -> if admits i then List.filter (fun e -> not (is_fail_ev e)) evs else evs) local_all in
+  (* The units that can stop the program, through any call. *)
+  let partial = Array.mapi (fun i evs -> admits i && List.exists is_fail_ev evs) local_all in
+  let grew = ref true in
+  while !grew do
+    grew := false;
+    for i = 0 to n - 1 do
+      (* A lemma is erased before the program runs: calling one stops nothing. *)
+      if (not partial.(i)) && (not (List.mem "lemma" g.RT.units.(i).RT.u_attrs))
+         && List.exists (function `Refl v, _ -> partial.(v) | _ -> false) deps.(i) then begin
+        partial.(i) <- true;
+        grew := true
+      end
+    done
+  done;
+  Hashtbl.reset partial_units;
+  Array.iteri (fun i (u : RT.unit_) -> if partial.(i) then Hashtbl.replace partial_units u.RT.u_span ()) g.RT.units;
+  (* A `@[measure]` stays total: one that calls a function that can panic is
+     not reflected, which is the error `invalid_measure`. *)
+  Array.iteri
+    (fun i (u : RT.unit_) ->
+      if List.mem "measure" u.RT.u_attrs then
+        List.iter
+          (function
+            | `Refl v, (s : RT.site) when partial.(v) ->
+              let e =
+                { ev_rule = 4; ev_text = Printf.sprintf "calls %s, which can panic" (unit_ v).RT.u_name;
+                  ev_span = s.RT.s_span }
+              in
+              local.(i) <- e :: local.(i);
+              local_all.(i) <- e :: local_all.(i)
+            | _ -> ())
+          deps.(i))
+    g.RT.units;
   let first (evs : ev list) =
     List.fold_left
       (fun acc e ->
@@ -1147,7 +1242,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   (* ── The greatest fixpoint ─────────────────────────────────────────────── *)
   let refl = Array.map (fun evs -> evs = []) local in
   (* EqOK: R2-R7 (§3.5, C4): an [impl Eq] method's own R1 does not apply. *)
-  let eqok = Array.map (List.for_all (fun e -> e.ev_rule < 2 || e.ev_rule > 7)) local in
+  let eqok = Array.map (List.for_all (fun e -> e.ev_rule < 2 || e.ev_rule > 7)) local_all in
   (* A call of a lemma is `()` in the logic (§4.5, I2): it is erased before the
      program runs, so it neither blocks its caller nor needs a definition. *)
   let dep_ok (d, _) =
@@ -1251,7 +1346,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
         r
   (* Why an [eq] fails R2-R7: its first such local blocker, else a callee. *)
   and eq_reason (i : int) : blocker option =
-    match first (List.filter (fun e -> e.ev_rule >= 2 && e.ev_rule <= 7) local.(i)) with
+    match first (List.filter (fun e -> e.ev_rule >= 2 && e.ev_rule <= 7) local_all.(i)) with
     | Some e -> Some { b_rule = e.ev_rule; b_text = e.ev_text; b_span = e.ev_span }
     | None -> (
       match List.find_opt (fun d -> not (dep_ok d)) deps.(i) with
@@ -1330,13 +1425,32 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
               && compare (sp.A.end_line, sp.A.end_col) (a.A.end_line, a.A.end_col) <= 0)
             !asserts
         in
+        (* A call of a function that can panic is a term like any other
+           inside an `assert`'s predicate.  Anywhere else in a proof it would
+           be a call the program makes: the checker gives its result the
+           callee's declared contract, which says nothing where it panics. *)
+        let in_body (sp : A.span) =
+          List.exists (fun (c : RT.owner) -> span_within sp (T.span_of_expr c.RT.o_body)) u.RT.u_clauses
+        in
+        let partial_calls =
+          List.filter_map
+            (fun (d, (s : RT.site)) ->
+              match d with
+              | `Refl v when partial.(v) && (not (is_lemma v)) && in_body s.RT.s_span && not (in_assert s.RT.s_span) ->
+                Some { ev_rule = 4;
+                       ev_text = Printf.sprintf "calls %s, which can panic, outside an `assert`" (unit_ v).RT.u_name;
+                       ev_span = s.RT.s_span }
+              | _ -> None)
+            deps.(i)
+        in
         let l2 =
           List.filter
             (fun e -> List.mem e.ev_rule [ 3; 4; 5; 7 ] && e.ev_text <> "has a runtime `assert`")
-            local.(i)
+            local_all.(i)
+          @ partial_calls
         in
         let l3 =
-          List.filter (fun e -> e.ev_rule = 6) local.(i)
+          List.filter (fun e -> e.ev_rule = 6) local_all.(i)
           @ List.filter_map
               (fun ((d, (s : RT.site)) as dd) ->
                 match d with
@@ -1393,7 +1507,7 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   let lam_ok owner (lsp : A.span) =
     refl.(owner)
     || spec_perturb "spec-skip-lambda-check"
-    || List.for_all (fun e -> not (span_within e.ev_span lsp)) local.(owner)
+    || List.for_all (fun e -> not (span_within e.ev_span lsp)) local_all.(owner)
        && List.for_all (fun ((_, (s : RT.site)) as d) -> (not (span_within s.RT.s_span lsp)) || dep_ok d) deps.(owner)
   in
   let counts = Hashtbl.create 16 in
@@ -1449,10 +1563,10 @@ let report_lines ?(is_user : A.span -> bool = fun _ -> true) (rows : row list) :
   in
   let line r =
     match r.r_verdict with
-    | Reflected [] -> Printf.sprintf "reflect\t%s\t%s\treflected\tunfold" (span_str r.r_span) r.r_name
     | Reflected gs ->
-      Printf.sprintf "reflect\t%s\t%s\treflected\tunfold (guard: %s)" (span_str r.r_span) r.r_name
-        (String.concat " && " gs)
+      Printf.sprintf "reflect\t%s\t%s\treflected\tunfold%s%s" (span_str r.r_span) r.r_name
+        (if gs = [] then "" else Printf.sprintf " (guard: %s)" (String.concat " && " gs))
+        (if Hashtbl.mem partial_units r.r_span then ", where it does not panic" else "")
     | Blocked b ->
       Printf.sprintf "reflect\t%s\t%s\tno\tR%d:%s (%s)" (span_str r.r_span) r.r_name b.b_rule b.b_text
         (span_str b.b_span)
@@ -1516,6 +1630,9 @@ type template = {
   t_fuel : int;
       (** how deep a chain through this function's calls is unfolded (§3.8):
           [@[reflect(fuel: N)]], else [default_fuel] *)
+  t_partial : bool;
+      (** the function can stop the program: some input in its domain has no
+          case ([finalize_partial]) *)
 }
 
 (* §3.8, D14. *)
@@ -2180,6 +2297,8 @@ let index_of (n : string) (names : string list) : int =
 (* ── The body translator (§3.4) ─────────────────────────────────────────── *)
 
 type tctx = {
+  c_fail : A.span -> bool;  (** a call that stops the program (`panic`, `todo`, ..), by its span *)
+  c_partial : string -> bool;  (** a logic symbol whose function can stop the program *)
   c_sites : (A.span, RT.site) Hashtbl.t;
   c_sym_of_unit : int -> string option;
   c_ty : A.span -> T.ty option;
@@ -2203,6 +2322,25 @@ and spec_ctx = {
 }
 
 let sentinel p = Smt.Const ("$fn:" ^ p)
+
+(* Partial functions.  A path that stops the program is a case whose result
+   is [panic_result]: it is given no equation ([finalize_partial]).  A call of
+   a function that can stop the program, evaluated on a path but possibly not
+   named by the path's conditions or result (`let _ = f(x)`), is kept on the
+   path as [ev_mark]: the path then needs that call to return.  Neither ever
+   reaches the solver. *)
+let panic_result = Smt.Const "$panic"
+
+let ev_mark (t : Smt.term) = Smt.App ("$ev", [ t ])
+
+let unmark = function Smt.App ("$ev", [ t ]) -> t | t -> t
+
+let is_mark = function Smt.App ("$ev", [ _ ]) -> true | _ -> false
+
+let rec has_partial (c_partial : string -> bool) (t : Smt.term) =
+  (match t with Smt.App (f, _) -> c_partial f | _ -> false) || List.exists (has_partial c_partial) (Smt.children t)
+
+let rec subterm (t : Smt.term) (inside : Smt.term) = t = inside || List.exists (subterm t) (Smt.children inside)
 
 let is_sentinel = function Smt.Const k -> String.starts_with ~prefix:"$fn:" k | _ -> false
 
@@ -2294,7 +2432,18 @@ let rec tr_val (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : Smt.te
   | A.EAnnot (x, _, _) -> v x
   | A.EBlock ([ x ], _) -> v x
   | A.EBlock (_ :: _, _) | A.EMatch _ -> (
-    match tr_case c env e with
+    (* A value has no way to say "this path stops": a case that panics, or a
+       call that can which the value does not mention, declines. *)
+    let cases =
+      List.map
+        (fun (g, r) ->
+          if r = panic_result then raise Decline;
+          let marks, g = List.partition is_mark g in
+          List.iter (fun m -> if not (List.exists (subterm (unmark m)) (r :: g)) then raise Decline) marks;
+          (g, r))
+        (tr_case c env e)
+    in
+    match cases with
     | [ ([], t) ] -> t
     (* Several cases in value position (an argument, an operand): an
        if-then-else chain.  Each case's guards already exclude the cases
@@ -2510,7 +2659,10 @@ and tr_case (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : (Smt.term
       if List.length cases > max_let_cases then raise Decline;
       List.concat_map
         (fun (g, t) ->
-          List.map (fun (g', r) -> (g @ g', r)) (tr_case c ((x.A.txt, t) :: env) (A.EBlock (rest, sp))))
+          if t = panic_result then [ (g, t) ]
+          else
+            let g = g @ marks_of c t in
+            List.map (fun (g', r) -> (g @ g', r)) (tr_case c ((x.A.txt, t) :: env) (A.EBlock (rest, sp))))
         cases
     (* A destructuring `let` (a record or tuple pattern): bindings only.  A
        pattern that tests anything (a constructor, a literal) declines. *)
@@ -2520,12 +2672,31 @@ and tr_case (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : (Smt.term
       if List.length cases > max_let_cases then raise Decline;
       List.concat_map
         (fun (g, t) ->
-          let conds, binds = pat ?adt p t in
-          if conds <> [] then raise Decline;
-          List.map (fun (g', r) -> (g @ g', r)) (tr_case c (binds @ env) (A.EBlock (rest, sp))))
+          if t = panic_result then [ (g, t) ]
+          else begin
+            let conds, binds = pat ?adt p t in
+            if conds <> [] then raise Decline;
+            let g = g @ marks_of c t in
+            List.map (fun (g', r) -> (g @ g', r)) (tr_case c (binds @ env) (A.EBlock (rest, sp)))
+          end)
         cases)
   | A.EBlock (A.ELetFn _ :: rest, sp) -> tr_case c env (A.EBlock (rest, sp))
+  (* A runtime `assert`: what follows runs only when it holds. *)
+  | A.EBlock (A.EAssert (cnd, _) :: (_ :: _ as rest), sp) when partial_on () ->
+    let t = tr_val c env cnd in
+    List.map (fun (g, r) -> (t :: g, r)) (tr_case c env (A.EBlock (rest, sp)))
+  (* A statement that only checks: an `if` or `match` whose arms stop the
+     program or are `()`. *)
+  | A.EBlock (((A.EIf _ | A.EMatch _) as stmt) :: (_ :: _ as rest), sp) when partial_on () ->
+    let cases = tr_check c env stmt in
+    if List.length cases > max_let_cases then raise Decline;
+    List.concat_map
+      (fun (g, stops) ->
+        if stops then [ (g, panic_result) ]
+        else List.map (fun (g', r) -> (g @ g', r)) (tr_case c env (A.EBlock (rest, sp))))
+      cases
   | A.EBlock (_, _) -> raise Decline
+  | A.EApp (A.EVar _, _, sp) when c.c_fail sp -> [ ([], panic_result) ]
   | A.EIf (cnd, a, b, _) ->
     let t = tr_val c env cnd in
     List.map (fun (g, r) -> (t :: g, r)) (tr_case c env a)
@@ -2563,6 +2734,27 @@ and tr_case (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : (Smt.term
         List.map (fun (g, r) -> (negs @ here @ g, r)) (tr_case c env' br.A.branch_body))
       branches
   | e -> [ ([], tr_val c env e) ]
+
+(* The calls in [t] that can stop the program, as one mark on the path. *)
+and marks_of (c : tctx) (t : Smt.term) : Smt.term list = if has_partial c.c_partial t then [ ev_mark t ] else []
+
+(* A checking statement: each path's conditions, and whether it stops the
+   program.  A path that does not stop must be `()`. *)
+and tr_check (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : (Smt.term list * bool) list =
+  let rec unit_tail (e : A.expr) : A.expr =
+    match e with
+    | A.ETuple ([], sp) -> A.ELit (A.LitBool true, sp)
+    | A.EBlock ([ x ], sp) -> A.EBlock ([ unit_tail x ], sp)
+    | A.EIf (cnd, a, b, sp) -> A.EIf (cnd, unit_tail a, unit_tail b, sp)
+    | A.EMatch (s, brs, sp) ->
+      A.EMatch (s, List.map (fun (br : A.branch) -> { br with A.branch_body = unit_tail br.A.branch_body }) brs, sp)
+    | A.EApp (A.EVar _, _, sp) when c.c_fail sp -> e
+    | _ -> raise Decline
+  in
+  List.map
+    (fun (g, r) ->
+      if r = panic_result then (g, true) else if r = Smt.BoolLit true then (g, false) else raise Decline)
+    (tr_case c env (unit_tail e))
 
 (* A pattern over a subject term: its conditions and bindings. *)
 (* [adt]: the subject's datatype, when its type pins one ([adt_of_ty]). *)
@@ -2608,6 +2800,123 @@ and pat ?(adt : string option) (p : A.pattern) (s : Smt.term) : Smt.term list * 
     in
     (List.concat_map fst sub, List.concat_map snd sub)
   | _ -> raise Decline
+
+(* ── Partial functions: from paths to equations ────────────────────────────
+   [tr_case] leaves three things in a template that the solver must never
+   see: a case whose result is [panic_result], an [ev_mark], and calls of
+   functions that can stop the program.  This pass turns them into guards,
+   once every template exists.
+
+   The rule.  An equation `conds => f(x) = res` is kept only if, whenever its
+   guard holds, the real call `f(x)` returns `res`:
+   - a case that stops the program is dropped;
+   - each call `g(a)` of a function that can stop the program, evaluated on
+     the path (in a condition, in a `let`, inside the result), adds the guard
+     [D_g(a)], a condition under which `g(a)` is known to return; when `g`
+     has none, the case is dropped;
+   - the one exception is a result that IS such a call, `f(x) = g(a)`: it is
+     kept unguarded.  Where `g(a)` stops, so does `f(x)`, and the equation
+     only says that two values nobody ever sees are equal.
+
+   [D_g], over g's parameter placeholders: g's parameter refinements, and one
+   of its returning cases holds together with the [D] of every such call on
+   that case (the result's too).  A call back into a function whose [D] is
+   being computed has none, so a recursive function's [D] covers only the
+   inputs it answers without recursing: a sufficient condition, never more.
+
+   So every equation is true of the function as it runs, and the function's
+   real values (anything at all where it stops) are a model of all of them. *)
+exception No_guard
+
+let finalize_partial (maybe_partial : string -> bool) : unit =
+  let raw = Hashtbl.copy templates in
+  (* [None]: being computed. *)
+  let memo : (string, Smt.term option option) Hashtbl.t = Hashtbl.create 16 in
+  (* The calls of functions that can stop the program in [ts]; one under a
+     quantifier has no guard that could be stated outside it. *)
+  let apps (ts : Smt.term list) : (string * Smt.term list) list =
+    let acc = ref [] in
+    let rec go bound (t : Smt.term) =
+      (match t with
+       | Smt.App (f, args) when maybe_partial f ->
+         if bound then raise No_guard;
+         if not (List.mem (f, args) !acc) then acc := (f, args) :: !acc
+       | _ -> ());
+      let bound = bound || (match t with Smt.Quant _ -> true | _ -> false) in
+      List.iter (go bound) (Smt.children t)
+    in
+    List.iter (go false) ts;
+    List.rev !acc
+  in
+  let rec d_of (sym : string) : Smt.term option =
+    match Hashtbl.find_opt memo sym with
+    | Some None -> None
+    | Some (Some r) -> r
+    | None ->
+      Hashtbl.replace memo sym None;
+      let r =
+        match Hashtbl.find_opt raw sym with
+        | None -> None
+        | Some tp -> (
+          match needs ~tail:false tp.t_pre None with
+          | None -> None
+          | Some gpre -> (
+            let alts =
+              List.filter_map
+                (fun (conds, res) ->
+                  if res = panic_result then None
+                  else
+                    Option.map
+                      (fun gs -> conj (List.filter (fun t -> not (is_mark t)) conds @ gs))
+                      (needs ~tail:false conds (Some res)))
+                tp.t_cases
+            in
+            match alts with
+            | [] -> None
+            | a :: rest -> Some (conj (tp.t_pre @ gpre @ [ List.fold_left (fun x y -> Smt.Or (x, y)) a rest ]))))
+      in
+      Hashtbl.replace memo sym (Some r);
+      r
+  (* The guards a path needs: [D] of each call that can stop the program. *)
+  and needs ~(tail : bool) (conds : Smt.term list) (res : Smt.term option) : Smt.term list option =
+    (* Test-only perturbation (the RED control): a call that can stop the
+       program adds no guard, so a path through it keeps its equation. *)
+    if perturb = Some "partial-no-callee-guard" then Some [] else
+    let terms =
+      List.map unmark conds
+      @ (match res with
+         | Some (Smt.App (f, args)) when tail && maybe_partial f -> args
+         | Some r -> [ r ]
+         | None -> [])
+    in
+    try
+      Some
+        (List.map
+           (fun (f, args) ->
+             match d_of f with
+             | Some d -> subst (List.mapi (fun i a -> (param_const i, a)) args) d
+             | None -> raise No_guard)
+           (apps terms))
+    with No_guard -> None
+  in
+  Hashtbl.iter
+    (fun sym tp ->
+      if maybe_partial sym then
+        match needs ~tail:false tp.t_pre None with
+        | None -> Hashtbl.remove templates sym
+        | Some gpre ->
+          let cases =
+            List.filter_map
+              (fun (conds, res) ->
+                if res = panic_result then None
+                else
+                  Option.map
+                    (fun gs -> (List.filter (fun t -> not (is_mark t)) conds @ gs, res))
+                    (needs ~tail:true conds (Some res)))
+              tp.t_cases
+          in
+          Hashtbl.replace templates sym { tp with t_cases = cases; t_pre = tp.t_pre @ gpre; t_partial = true })
+    raw
 
 (* The guard of an unfolding (§3.6): each parameter refinement, over the
    placeholders.  Only predicate vocabulary R8 admitted reaches here; one that
@@ -3011,8 +3320,18 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
       !RE.list_length_is_stdlib && Filename.basename u.RT.u_span.A.file = "list.march"
     | _ -> false
   in
+  let pu v = Hashtbl.mem partial_units g.RT.units.(v).RT.u_span in
+  let maybe_partial sym =
+    match Hashtbl.find_opt owners sym with
+    | Some v -> pu v
+    | None -> (
+      match Hashtbl.find_opt spec_meta sym with
+      | Some ((ss : spec_site), _) ->
+        pu ss.ss_callee || pu ss.ss_caller || List.exists (function _, F_named (f, _) -> pu f | _ -> false) ss.ss_fn
+      | None -> false)
+  in
   let ctx =
-    { c_sites = sites; c_sym_of_unit = (fun v -> sym_of.(v)); c_ty = ty_at; c_len_unit = len_unit;
+    { c_fail = Hashtbl.mem fail_call_spans; c_partial = maybe_partial; c_sites = sites; c_sym_of_unit = (fun v -> sym_of.(v)); c_ty = ty_at; c_len_unit = len_unit;
       c_eq_structural = structural_ty []; c_unit = g.RT.units; c_ambiguous = Hashtbl.mem g.RT.ambiguous; c_spec = None }
   in
   (* Signatures (§3.2, §3.3). *)
@@ -3276,7 +3595,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
             match fuel_of_attrs u.RT.u_attrs with Some n when n >= 1 && n <= 8 -> n | _ -> default_fuel
           in
           Hashtbl.replace templates sym
-            { t_cases = cases; t_pre = pre; t_name = u.RT.u_name; t_eqs = eqs; t_fuel = fuel }
+            { t_cases = cases; t_pre = pre; t_name = u.RT.u_name; t_eqs = eqs; t_fuel = fuel; t_partial = false }
         with Decline | Not_found | Invalid_argument _ | Failure _ -> ())
       | _ -> ())
     g.RT.units;
@@ -3333,9 +3652,21 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
           Fun.protect ~finally:(fun () -> RS.arm_on := saved; RS.active := saved_active) (fun () -> pre_of fake psorts)
         in
         let fuel = match fuel_of_attrs gu.RT.u_attrs with Some n when n >= 1 && n <= 8 -> n | _ -> default_fuel in
-        Hashtbl.replace templates sym { t_cases = cases; t_pre = pre; t_name = fs.RS.fs_name; t_eqs = eqs; t_fuel = fuel }
+        Hashtbl.replace templates sym { t_cases = cases; t_pre = pre; t_name = fs.RS.fs_name; t_eqs = eqs; t_fuel = fuel; t_partial = false }
       with Decline | Not_found | Invalid_argument _ | Failure _ -> ())
     spec_meta;
+  if Hashtbl.length partial_units > 0 then finalize_partial maybe_partial;
+  (* MARCH_REFLECT_DEBUG=templates: every definition as the solver gets it. *)
+  if Sys.getenv_opt "MARCH_REFLECT_DEBUG" = Some "templates" then
+    Hashtbl.fold (fun _ tp acc -> tp :: acc) templates []
+    |> List.sort (fun a b -> compare a.t_name b.t_name)
+    |> List.iter (fun tp ->
+           Printf.eprintf "template %s%s\n" tp.t_name (if tp.t_partial then " (partial)" else "");
+           List.iter (fun t -> Printf.eprintf "  pre  %s\n" (Smt.render t)) tp.t_pre;
+           List.iter
+             (fun (cs, r) ->
+               Printf.eprintf "  case %s => %s\n" (String.concat " & " (List.map Smt.render cs)) (Smt.render r))
+             tp.t_cases);
   (* The D17 hash of every reflected function (§7.1, I8). *)
   let file_cache : (string, string option) Hashtbl.t = Hashtbl.create 16 in
   let file_text f =
