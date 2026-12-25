@@ -104,10 +104,39 @@ of a program is served by the source-level entry, which was still written. A
 post-TIR hit needs a changed source with the same TIR (a comment edit), which
 the guard does not make; `test/test_post_tir_cache.ml` does.
 
-**The whole corpus** (`dev` and `units` over all 629 programs, `release` and
-`hot` over 212, the other four modes over `bench/`): the run takes several
-hours here and was still going when this was written. Its result is added to
-this file in a later commit of the same PR.
+**The whole corpus**: `dev` and `units` over all 629 programs of `bench/` and
+`test/native/`, `release` and `hot` over 212, the other four modes over the 73
+of `bench/`. 1,974 builds a side, 1,810 of them built (the rest are fixtures
+that do not compile alone), 1,532 with program output compared. About three
+hours a side on this machine with other work running.
+
+    BACK END IDENTICAL: 1974 builds (1810 built, 1532 with output compared)
+      over modes [dev units release hot san so dbg rct]
+      9 builds differed in the parallel sweep and are identical when rebuilt
+      alone with both compilers
+
+The runtime objects of every mode are the same, by name and content.
+
+### The nine, and what the first full check taught the script
+
+The first full check reported 37 builds different. None was a difference
+between the compilers; each was something the script did not yet allow for:
+
+- **28: clang's temporary object name.** A program that does not link alone
+  (an FFI fixture without its C file) fails in the linker, whose message names
+  `/tmp/prog-<6 hex>.o`. Now replaced.
+- **The runtime-object lines of three modes.** A mode can hold two sets of
+  runtime objects (programs with cleanup pads compile the runtime with one
+  more `-D`), and the sets were hashed in directory order, which is key
+  order. Now sorted by name and content.
+- **9: the sweep is parallel and shares one `HOME` per mode.** Of two
+  programs with the same TIR the second is a cache hit, whichever that is; a
+  program near the 5 s limit passes it under load; a benchmark that prints
+  timings agreed with itself twice and then did not. With
+  `MARCH_ORACLE_BASE_EXE` set to the old compiler, a check now rebuilds each
+  differing build with both compilers, serially, each from an empty `HOME`
+  holding only that compiler's runtime objects, and reports what still
+  differs. Nothing did.
 
 ## Not covered
 

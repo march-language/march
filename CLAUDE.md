@@ -275,9 +275,11 @@ What they do **not** cover, which matters when choosing one:
   prints no output on an accepting program, and `--emit-core-ast`'s JSON keeps only
   each diagnostic's first line, dropping provenance and hint text.
 - `backend-oracle` is the only one that reaches the emit, clang and link region
-  (`bin/stage_backend.ml`). It takes about two hours a side on four cores over the full
+  (`bin/stage_backend.ml`). It takes about three hours a side on four cores over the full
   corpus; `--corpus bench` or `--only REGEX` for the edit loop. Record the baseline with the
-  OLD compiler (`MARCH_ORACLE_EXE=<a saved copy>`), then check the new one. It does not see
+  OLD compiler (`MARCH_ORACLE_EXE=<a saved copy>`), then check the new one with
+  `MARCH_ORACLE_BASE_EXE=<the same copy>`, so builds that differ only by parallel cache order are
+  rebuilt alone with both. `MARCH_BACKEND_ORACLE_RESUME=1` continues an interrupted run. It does not see
   the post-TIR cache store (its second build is a source-level hit); `test/test_post_tir_cache.ml` does.
 - No oracle sees **match-arm order**, **module-initialisation order**, or any
   behaviour the corpus does not exercise. A reordering refactor can be green and

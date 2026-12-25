@@ -45,6 +45,13 @@
 # is compared on exit status only, and one that runs past the time limit on
 # its build only; the manifest says which, and the check follows the baseline.
 #
+# The sweep is parallel and each mode shares one HOME, so a few builds can
+# differ between two runs of the same compiler: of two programs with the same
+# TIR the second is a cache hit, whichever that is, and a program near the
+# time limit passes it on a loaded machine.  Give a check the baseline's
+# compiler as MARCH_ORACLE_BASE_EXE and it rebuilds each differing build with
+# both compilers, alone, from an empty HOME, and reports what still differs.
+#
 # MARCH_ORACLE_EXE points at a frozen copy of the compiler (the baseline's
 # usual case: the old compiler, saved before the tree was rebuilt).  Both
 # sides read the stdlib and the runtime from this tree.
@@ -123,7 +130,8 @@ flags_of() {
 export -f flags_of
 
 # $1 = build directory, $2 = build mode, $3 = cold|warm: <label>.raw to
-# <label>.log.  Paths and the process id are replaced, and the directory of
+# <label>.log.  Paths and the process id are replaced, the random name of
+# clang's own temporary object (a link error names it), and the directory of
 # the cached runtime objects: its name is a key that includes the compiler's
 # own digest, so it differs between any two compilers.  What that key stands
 # for is compared through the objects themselves (runtime_digest).
@@ -131,7 +139,8 @@ normalise() {
   sed -E -e "s#$1#<dir>#g" -e "s#$WORK/$2/home#<home>#g" \
          -e "s#$MARCH_RUNTIME_DIR#<runtime>#g" -e "s#$ROOT#<root>#g" \
          -e 's#(prog|prog\.so)\.[0-9]+\.#\1.<pid>.#g' \
-         -e 's#runtime-objs/[0-9a-f]{2}/[0-9a-f]{62}#runtime-objs/<key>#g' "$1/$3.raw" >"$1/$3.log"
+         -e 's#runtime-objs/[0-9a-f]{2}/[0-9a-f]{62}#runtime-objs/<key>#g' \
+         -e 's#/[^ :()]*/(prog|march_unit)-[0-9a-f]{6}\.o#<cc-tmp>.o#g' "$1/$3.raw" >"$1/$3.log"
 }
 export -f normalise
 
@@ -149,9 +158,12 @@ runtime_digest() {
     echo "runtime dbg objects=$(find "$root" -name '*.o' 2>/dev/null | wc -l | tr -d ' '):(names only) $(find "$root" -name '*.o' 2>/dev/null | xargs -n 1 basename | LC_ALL=C sort | sha)"
     return 0
   fi
-  objs="$(find "$root" -name '*.o' ! -name static.o 2>/dev/null | LC_ALL=C sort)"
+  objs="$(find "$root" -name '*.o' ! -name static.o 2>/dev/null)"
+  # Sorted by name and content, not by path: a mode can hold several sets
+  # (programs that reach cleanup pads compile the runtime with one more -D),
+  # and their directories are keys again.
   echo "runtime $1 objects=$(printf '%s\n' "$objs" | grep -c .):$(printf '%s\n' "$objs" | while read -r o; do
-      [ -n "$o" ] && printf '%s %s\n' "$(basename "$o")" "$(sha <"$o")"; done | sha)"
+      [ -n "$o" ] && printf '%s %s\n' "$(basename "$o")" "$(sha <"$o")"; done | LC_ALL=C sort | sha)"
 }
 
 # $1 = fixture, $2 = build mode.  Writes $WORK/parts/<mode>.<tag>: one
@@ -275,6 +287,74 @@ if [ "$built" -lt 1 ] || [ "$ran" -lt 1 ]; then
   echo "FATAL: nothing was built and run; refusing a vacuous result"; exit 2
 fi
 
+# ── recheck: a differing build, again, with both compilers, alone ───────────
+# The sweep shares one HOME per mode among parallel builds, so two things can
+# differ between two runs of ONE compiler: which of two programs with the same
+# TIR is built first (the other is then a cache hit), and a program near the
+# time limit on a loaded machine.  With MARCH_ORACLE_BASE_EXE set to the
+# baseline's compiler, a check rebuilds every differing build with both
+# compilers, serially, each from an empty HOME that holds only that
+# compiler's runtime objects, and reports the builds that still differ.
+# $1 = mode, $2 = tag, $3 = fixture.  Prints nothing when the two agree.
+recheck_one() {
+  local m="$1" tag="$2" f="$3" side exe d home flags out
+  flags="$(header_flags "$f") $(flags_of "$m")"
+  out=prog; [ "$m" = so ] && out=prog.so
+  for side in base new; do
+    if [ "$side" = base ]; then exe="$MARCH_ORACLE_BASE_EXE"; else exe="$EXE"; fi
+    d="$DIR/recheck/$m/$tag/$side"; home="$DIR/recheck/$m/$tag/home-$side"
+    rm -rf "$d" "$home"; mkdir -p "$d" "$home/.march/cache"
+    cp "$f" "$d/prog.march"
+    # The runtime objects this compiler built in the sweep (its own key).
+    if [ "$side" = base ]; then cp -R "$DIR/work-baseline/$m/home/.march/cache/runtime-objs" "$home/.march/cache/" 2>/dev/null
+    else cp -R "$WORK/$m/home/.march/cache/runtime-objs" "$home/.march/cache/" 2>/dev/null; fi
+    for l in cold warm; do
+      ( cd "$d" || exit 1
+        export HOME="$home" MARCH_ECHO_CC=1
+        unset MARCH_UNITS MARCH_SANITIZE
+        case "$m" in units) export MARCH_UNITS=4 ;; san) export MARCH_SANITIZE=1 ;; esac
+        # shellcheck disable=SC2086
+        timeout 900 "$exe" --compile $flags prog.march -o $out >"$l.raw" 2>&1; echo $? >"$l.rc" )
+      sed -E -e "s#$d#<dir>#g" -e "s#$home#<home>#g" \
+             -e "s#$MARCH_RUNTIME_DIR#<runtime>#g" -e "s#$ROOT#<root>#g" \
+             -e 's#(prog|prog\.so)\.[0-9]+\.#\1.<pid>.#g' \
+             -e 's#runtime-objs/[0-9a-f]{2}/[0-9a-f]{62}#runtime-objs/<key>#g' \
+             -e 's#/[^ :()]*/(prog|march_unit)-[0-9a-f]{6}\.o#<cc-tmp>.o#g' "$d/$l.raw" >"$d/$l.log"
+    done
+    if [ "$(cat "$d/cold.rc")" = 0 ] && [ "$m" != so ]; then
+      for i in 1 2; do
+        ( cd "$(dirname "$f")" || exit 1
+          timeout "$RUN_TIMEOUT" "$d/prog" </dev/null 2>/dev/null | sed "s#$d/#<dir>/#g" >"$d/out$i"
+          echo "${PIPESTATUS[0]}" >"$d/rc$i" )
+      done
+    fi
+  done
+  local b="$DIR/recheck/$m/$tag/base" n="$DIR/recheck/$m/$tag/new" l
+  for l in cold warm; do
+    if ! cmp -s "$b/$l.rc" "$n/$l.rc" || ! cmp -s "$b/$l.log" "$n/$l.log"; then
+      echo "$m $tag: the $l build differs ($(diff "$b/$l.log" "$n/$l.log" | grep -c '^[<>]') lines; $b/$l.log $n/$l.log)"; return 0
+    fi
+  done
+  [ -f "$b/rc1" ] || return 0
+  # Output: only when the baseline binary agrees with itself and is in time.
+  if cmp -s "$b/out1" "$b/out2" && cmp -s "$b/rc1" "$b/rc2" && [ "$(cat "$b/rc1")" != 124 ]; then
+    if { cmp -s "$b/out1" "$n/out1" && cmp -s "$b/rc1" "$n/rc1"; } \
+       || { cmp -s "$b/out1" "$n/out2" && cmp -s "$b/rc1" "$n/rc2"; }; then :; else
+      # Two equal runs do not make a program deterministic (a line of
+      # timings that happened to agree): five more runs of the baseline's
+      # binary decide.
+      local i stable=1
+      for i in 3 4 5 6 7; do
+        ( cd "$(dirname "$f")" || exit 1
+          timeout "$RUN_TIMEOUT" "$b/prog" </dev/null 2>/dev/null | sed "s#$b/#<dir>/#g" >"$b/out$i"
+          echo "${PIPESTATUS[0]}" >"$b/rc$i" )
+        if ! cmp -s "$b/out1" "$b/out$i" || ! cmp -s "$b/rc1" "$b/rc$i"; then stable=0; break; fi
+      done
+      [ "$stable" = 0 ] || echo "$m $tag: the program differs (exit $(cat "$b/rc1") vs $(cat "$n/rc1"); $b/out1 $n/out1)"
+    fi
+  fi
+}
+
 case "$MODE" in
   baseline)
     cp "$WORK/manifest" "$MANIFEST"
@@ -284,6 +364,25 @@ case "$MODE" in
     if diff -u "$MANIFEST" "$WORK/manifest" >"$DIR/backend.diff"; then
       echo "BACK END IDENTICAL: $got builds ($built built, $ran with output compared) over modes [$MODES]"
     else
+      if [ -n "${MARCH_ORACLE_BASE_EXE:-}" ] && ! grep -q '^[-+]runtime ' "$DIR/backend.diff"; then
+        [ -x "$MARCH_ORACLE_BASE_EXE" ] || { echo "FATAL: MARCH_ORACLE_BASE_EXE is not an executable"; exit 2; }
+        rm -rf "$DIR/recheck"; : >"$DIR/backend.recheck"
+        n_re=0
+        while read -r m tag; do
+          f="$(grep -h -m1 -E "/$(printf '%s' "$tag" | sed -E 's/^(bench|native)_/\1\//; s#^native/#test/native/#')\.march\$" "$WORK"/*.fixtures | head -1)"
+          [ -n "$f" ] || { echo "$m $tag: fixture not found" >>"$DIR/backend.recheck"; continue; }
+          n_re=$((n_re + 1))
+          recheck_one "$m" "$tag" "$f" >>"$DIR/backend.recheck"
+        done < <(grep '^+[a-z]' "$DIR/backend.diff" | cut -c2- | cut -d' ' -f1,2)
+        if [ -s "$DIR/backend.recheck" ]; then
+          echo "BACK END DIFFERS: $(wc -l <"$DIR/backend.recheck" | tr -d ' ') of $got builds, after $n_re were rebuilt alone with both compilers:"
+          cat "$DIR/backend.recheck"
+          exit 1
+        fi
+        echo "BACK END IDENTICAL: $got builds ($built built, $ran with output compared) over modes [$MODES]"
+        echo "  $n_re builds differed in the parallel sweep and are identical when rebuilt alone with both compilers (see the header: shared-cache order, time limit)"
+        exit 0
+      fi
       echo "BACK END DIFFERS: $(grep -c '^+[a-z]' "$DIR/backend.diff") of $got builds; see $DIR/backend.diff"
       # Show the first differing log, which is what a reader needs.
       grep '^[-+]runtime ' "$DIR/backend.diff" || true
