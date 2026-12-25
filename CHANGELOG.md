@@ -26,6 +26,72 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
+  `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
+  `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a
+  function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
+  shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
+  keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Hamt` bitmap and dense-list laws.** 47 verified lemmas on the hash trie under `Map` and
+  `Set`, the first step of proving `Map` instead of assuming it. A slot is in `[0, 32)` at
+  every depth. Setting a bit makes that slot occupied and changes no other; a rank is at most
+  its slot and at most the number of occupied slots, is unchanged by setting a higher bit and
+  goes up by one after setting a lower one. Insert, replace and delete at an index of the
+  dense child list keep the length and every other element. Together: after a branch puts a
+  new leaf in an empty slot, a lookup of that slot finds the leaf and every other occupied
+  slot finds the child it had.
+- **Induction on a bit position in refinement proofs.** `int_and` of two unknown values, a
+  shift by an unknown amount and `int_popcount` each get one halving step
+  (`int_shr(x, n) == int_shr(int_shr(x, 1), n - 1)` and its companions), so a lemma can
+  recurse on `i - 1` and the halved value. See "Int builtins" in the refinement reference.
+- **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
+  multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
+  in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
+  the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
+  the span unchanged.
+
+- **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
+  could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
+  `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them
+  (`nth_opt_drop`, `nth_opt_take`, `nth_opt_reverse`), and `List.sort` depends only on the
+  elements, not their order (`sort_idempotent`, `sort_sorted`, `sort_reverse`,
+  `sort_append_comm`, `sort_append_sort`, `len_sort`, `sum_int_sort`). The table is in the
+  refinement types reference.
+- **Proofs for code where a bug is likely.** `BigInt`'s digit loops are now proved to compute
+  the right integer: addition with its carries, multiplication by one limb, and subtraction with
+  its borrows. `Crypto.secure_compare`'s loop is proved to report no difference only for equal
+  inputs, and `Merkle` has laws tying `size`, `leaves` and `leaf_hashes` together. Nothing
+  changes at run time.
+- **Loops in predicates without annotations.** The refinement checker now finds the
+  termination metric of a recursive function that counts with an `Int` when one of your
+  predicates or lemmas uses it, so `@[decreases]` is no longer needed for the common cases
+  (`f(n - 1)` under `n > 0`, `go(i + 1)` under `i < n`). A recursive lemma over an `Int` gets
+  its induction the same way. A helper `fn` nested at the start of a function may now read
+  that function's parameters and still be used in predicates. `MARCH_REFLECT_INFER=0` turns
+  the search off. See "Loops the checker certifies by itself" in the refinement reference.
+- **Proved calendar arithmetic in `DateTime`.** `DateTime.to_timestamp(DateTime.from_timestamp(ts)) == ts`
+  is proved for every `Int`, with leap years and dates before 1970. `from_timestamp` is proved
+  to give a real date and time (month 1 to 12, a day the month has, hour 0 to 23), `add_seconds`
+  and `add_days` are proved exact, and `day_of_week` is proved to be 0 to 6. The laws are public
+  lemmas (`DateTime.timestamp_round_trip`, `from_timestamp_date_valid`, `from_timestamp_time_valid`,
+  `add_seconds_exact`, `add_days_exact`, `diff_after_add`, `compare_antisymmetric`,
+  `day_of_week_range`) that your own proofs can call.
+- **String order in the refinement logic.** `<`, `<=`, `>` and `>=` on strings are now
+  understood inside a reflected function, so a function that orders by a string field can be
+  used in a lemma. `Membership`'s merge order and `GlobalRegistry`'s tiebreak are proved total,
+  reflexive and transitive with their string steps included. A string comparison written
+  directly in a predicate is still skipped; wrap it in a function.
+- **Proofs for cluster membership, role placement and supervision.** `Membership` has laws for
+  the order its merge keeps the maximum of: it is a total preorder, an Alive one incarnation
+  higher refutes a Suspect or Dead, and a restarted node outranks every verdict about its
+  previous life. `GlobalRegistry`'s tombstone stamp merge is proved commutative, associative and
+  idempotent. `Topology` gains eight laws about `may_open`: a node waits while unsynced or just
+  rejoined, and the wait ends. `DistSupervisor.find_child_by_ref` is proved to return a valid
+  index, and `ClusterLoad`'s wire form is proved to keep the fields its scores read.
+- **Proofs for message handling under duplication and reordering.** `Swim`'s probe logic is
+  proved to give the same result when an ack arrives twice or two acks arrive in either order,
+  to ignore an ack from a node the probe does not target, and never to time out a probe that
+  was acked. `NodeQueue` has laws for its line of blocked callers and its admission rule.
 - **`Datalog` in the standard library.** A Datalog engine a March program can call: rules with
   stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
   `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;
@@ -148,6 +214,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
+  printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
+  rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
+  and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
@@ -606,6 +676,10 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
+  from this repository now runs six commands in `forge-march`. What they print, the exit status and
+  the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`
+  leaves the same manifest, commit and tag, and `FORGE_MARCH_BIN=off` still runs the OCaml code.
 - **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
   `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
   its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function

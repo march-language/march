@@ -136,8 +136,13 @@ mod Random do
   -- ---- Core sfc32 step ----
 
   -- Returns the next raw 32-bit output and advances the state.
+  -- The output word of one step: the sum of three state words, cut to 32 bits.
+  pfn out_word(s0 : Int, s1 : Int, s3 : Int) : Int do
+    mask32(s0 + s1 + s3)
+  end
+
   pfn next_raw(rng : Rng) : (Int, Rng) do
-    let t = mask32(rng.s0 + rng.s1 + rng.s3)
+    let t = out_word(rng.s0, rng.s1, rng.s3)
     let a = int_xor(rng.s1, int_shr(rng.s1, 9))
     let b = mask32(rng.s2 + mask32(int_shl(rng.s2, 3)))
     let c = mask32(rotl32(rng.s2, 21) + t)
@@ -173,7 +178,12 @@ mod Random do
   fn next_int(rng : Rng) : (Int, Rng) do
     let (hi, rng2) = next_raw(rng)
     let (lo, rng3) = next_raw(rng2)
-    (int_and(hi, 1048575) * (65536 * 65536) + lo, rng3)
+    (join52(hi, lo), rng3)
+  end
+
+  -- 52 bits from two words: the low 20 bits of `hi` above all 32 of `lo`.
+  pfn join52(hi : Int, lo : Int) : Int do
+    int_and(hi, 1048575) * (65536 * 65536) + lo
   end
 
   doc """
@@ -239,7 +249,7 @@ mod Random do
       panic("Random.range: hi " ++ int_to_string(hi) ++ " is less than lo " ++ int_to_string(lo))
     else if span >= 0 && span < 1048576 * (65536 * 65536) do
       let (raw, rng2) = next_int(rng)
-      (lo + int_mod(raw, hi - lo + 1), rng2)
+      (span_pick(raw, lo, hi), rng2)
     else if span >= 0 do range_wide(rng, lo, span, smear_right(span))
     else range_full(rng, lo, hi)
     end end end
@@ -247,12 +257,26 @@ mod Random do
 
   -- 62 uniform bits in [0, 2^62), plus one more bit (0 or 1), from two
   -- next_int draws (31 bits of each; bit 31 of the first is the extra bit).
+  -- One draw mapped into [lo, hi]. `range` calls it only when `hi - lo` is below 2^52.
+  pfn span_pick(raw : Int, lo : Int, hi : {Int | _ >= lo}) : Int do
+    lo + int_mod(raw, hi - lo + 1)
+  end
+
   pfn next62(rng : Rng) : (Int, Int, Rng) do
     let (a, rng2) = next_int(rng)
     let (b, rng3) = next_int(rng2)
+    (join62(a, b), sign_bit(a), rng3)
+  end
+
+  -- 62 bits from two draws: the low 31 bits of each.
+  pfn join62(a : Int, b : Int) : Int do
     let low31 = 65536 * 32768 - 1
-    let bits = int_and(a, low31) * (65536 * 32768) + int_and(b, low31)
-    (bits, int_and(int_shr(a, 31), 1), rng3)
+    int_and(a, low31) * (65536 * 32768) + int_and(b, low31)
+  end
+
+  -- Bit 31 of a draw, as 0 or 1.
+  pfn sign_bit(a : Int) : Int do
+    int_and(int_shr(a, 31), 1)
   end
 
   -- The smallest all-ones mask covering x (x >= 0).
@@ -515,5 +539,74 @@ mod Random do
     end
     end
   end
+
+  -- ── Laws ────────────────────────────────────────────────────────────────
+  --
+  -- The generator works on 32-bit words held in 63-bit Ints, so every law
+  -- here is a range: a word that leaves its range silently changes the
+  -- sequence, and differently on each backend.
+
+  @[lemma]
+  pfn mask32_range(x : Int) : {Unit | mask32(x) >= 0 && mask32(x) <= 4294967295} do () end
+
+  @[lemma]
+  pfn mask32_idempotent(x : Int) : {Unit | mask32(mask32(x)) == mask32(x)} do () end
+
+  @[lemma]
+  pfn mask32_keeps_a_word(x : {Int | _ >= 0 && _ <= 4294967295}) : {Unit | mask32(x) == x} do () end
+
+  -- Adding 2^32 does not change the low word, for a negative `x` too.
+  @[lemma]
+  pfn mask32_drops_high_bits(x : Int, k : Int) : {Unit | mask32(x + 4294967296 * k) == mask32(x)} do () end
+
+  @[lemma]
+  pfn mul32_range(x : Int, y : Int) : {Unit | mul32(x, y) >= 0 && mul32(x, y) <= 4294967295} do () end
+
+  @[lemma]
+  pfn out_word_range(s0 : Int, s1 : Int, s3 : Int)
+    : {Unit | out_word(s0, s1, s3) >= 0 && out_word(s0, s1, s3) <= 4294967295} do () end
+
+  -- `next_int` joins two output words into a value in [0, 2^52), whatever
+  -- the first word holds above its low 20 bits.
+  @[lemma]
+  pfn join52_range(hi : Int, lo : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | join52(hi, lo) >= 0 && join52(hi, lo) < 4503599627370496} do () end
+
+  -- Different low words give different values: no two draws collide.
+  @[lemma]
+  pfn join52_keeps_low(hi : Int, lo : {Int | _ >= 0 && _ <= 4294967295}, other : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | (join52(hi, lo) == join52(hi, other)) == (lo == other)} do () end
+
+  -- `next62` gives 62 bits and one sign bit, for any two draws.
+  @[lemma]
+  pfn join62_range(a : Int, b : Int) : {Unit | join62(a, b) >= 0 && join62(a, b) <= 4611686018427387903} do () end
+
+  @[lemma]
+  pfn sign_bit_is_a_bit(a : Int) : {Unit | sign_bit(a) == 0 || sign_bit(a) == 1} do () end
+
+  -- A draw below 2^31 has sign bit 0; the next 2^31 values have sign bit 1.
+  @[lemma]
+  pfn sign_bit_reads_bit_31(a : {Int | _ >= 0 && _ < 4294967296})
+    : {Unit | sign_bit(a) == (if a < 2147483648 do 0 else 1 end)} do () end
+
+  -- The mask `range` draws under covers the span, so a draw can be accepted.
+  @[lemma]
+  pfn smear_right_covers(x : {Int | _ >= 0}) : {Unit | smear_right(x) >= x} do () end
+
+  @[lemma]
+  pfn smear_right_zero(u : Int) : {Unit | smear_right(0) == 0} do () end
+
+  -- The narrow branch of `range`: a non-negative draw lands in [lo, hi].
+  @[lemma]
+  pfn span_pick_range(raw : {Int | _ >= 0}, lo : Int, hi : {Int | _ >= lo})
+    : {Unit | span_pick(raw, lo, hi) >= lo && span_pick(raw, lo, hi) <= hi} do () end
+
+  @[lemma]
+  pfn span_pick_single(raw : {Int | _ >= 0}, lo : Int) : {Unit | span_pick(raw, lo, lo) == lo} do () end
+
+  -- A draw below the span is used as it is, so the low values are not skewed.
+  @[lemma]
+  pfn span_pick_small(raw : {Int | _ >= 0}, lo : Int, hi : {Int | _ >= lo && raw <= _ - lo})
+    : {Unit | span_pick(raw, lo, hi) == lo + raw} do () end
 
 end

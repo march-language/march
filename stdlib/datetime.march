@@ -39,68 +39,97 @@ mod DateTime do
   -- ── Private helpers ───────────────────────────────────────────────────────
 
   -- Is the given year a leap year in the proleptic Gregorian calendar?
-  pfn is_leap(y) do
-    if int_mod(y, 400) == 0 do true
-    else if int_mod(y, 100) == 0 do false
-    else if int_mod(y, 4) == 0 do true
+  pfn is_leap(y : Int) : Bool do
+    if y % 400 == 0 do true
+    else if y % 100 == 0 do false
+    else if y % 4 == 0 do true
     else false end end end
   end
 
   -- Number of days in month m (1-indexed) of year y.
-  pfn days_in_month(y, m) do
+  pfn days_in_month(y : Int, m : Int) : Int do
     if m == 1 || m == 3 || m == 5 || m == 7 || m == 8 || m == 10 || m == 12 do 31
     else if m == 4 || m == 6 || m == 9 || m == 11 do 30
     else if is_leap(y) do 29
     else 28 end end end
   end
 
+  -- Number of days in year y.
+  pfn year_len(y : Int) : Int do
+    if is_leap(y) do 366 else 365 end
+  end
+
   -- Count of leap years in the range 1..n for n >= 1, 0 for n = 0, and minus
   -- the count in n+1..0 for n < 0.  Floor division keeps the step
   -- leap_count(n) - leap_count(n - 1) equal to 1 exactly when `is_leap(n)`,
-  -- for every n, so year 0 and earlier years follow the proleptic calendar.
-  pfn leap_count(n) do
+  -- for every n, so year 0 and earlier years follow the proleptic calendar
+  -- (proved below as `leap_count_step`).
+  pfn leap_count(n : Int) : Int do
     int_div_floor(n, 4) - int_div_floor(n, 100) + int_div_floor(n, 400)
   end
 
   -- Days from 1970-01-01 to Jan 1 of year y (may be negative for y < 1970).
-  pfn year_to_days(y) do
+  pfn year_to_days(y : Int) : Int do
     let y1 = y - 1
     y1 * 365 + leap_count(y1) - (1969 * 365 + 477)
   end
 
+  -- Days in the months mi, mi + 1, ..., m - 1 of year y, added to acc.
+  pfn month_sum(y : Int, m : Int, mi : Int, acc : Int) : Int do
+    if mi >= m do acc
+    else month_sum(y, m, mi + 1, acc + days_in_month(y, mi)) end
+  end
+
   -- Days from 1970-01-01 to the date (y, m, d).
-  pfn date_to_days(y, m, d) do
-    fn month_sum(mi, acc) do
-      if mi >= m do acc
-      else month_sum(mi + 1, acc + days_in_month(y, mi)) end
-    end
-    year_to_days(y) + month_sum(1, 0) + (d - 1)
+  pfn date_to_days(y : Int, m : Int, d : Int) : Int do
+    year_to_days(y) + month_sum(y, m, 1, 0) + (d - 1)
+  end
+
+  -- The year that holds day `rem` counted from Jan 1 of year y (rem >= 0),
+  -- with the day of that year, counted from 0.
+  pfn find_year_fwd(y : Int, rem : Int) : (Int, Int) do
+    let diy = year_len(y)
+    if rem < diy do (y, rem)
+    else find_year_fwd(y + 1, rem - diy) end
+  end
+
+  -- The same for a day `need` days before Jan 1 of year y (need > 0).
+  pfn find_year_bwd(y : Int, need : Int) : (Int, Int) do
+    let prev = y - 1
+    let diy = year_len(prev)
+    if need <= diy do (prev, diy - need)
+    else find_year_bwd(prev, need - diy) end
+  end
+
+  -- The month that holds day `rem` counted from the first of month m of
+  -- year yr, with the day of that month, counted from 1.
+  pfn find_month(yr : Int, m : Int, rem : Int) : (Int, Int) do
+    let dm = days_in_month(yr, m)
+    if rem < dm do (m, rem + 1)
+    else find_month(yr, m + 1, rem - dm) end
+  end
+
+  -- The year of a day number, with the day of that year counted from 0.
+  pfn year_of_days(days : Int) : (Int, Int) do
+    if days >= 0 do find_year_fwd(1970, days)
+    else find_year_bwd(1970, 0 - days) end
   end
 
   -- Convert a count of days since 1970-01-01 to a Date.
-  -- All helper functions are defined first, then called once.
-  pfn days_to_date(days) do
-    fn find_year_fwd(y, rem) do
-      let diy = if is_leap(y) do 366 else 365 end
-      if rem < diy do (y, rem)
-      else find_year_fwd(y + 1, rem - diy) end
-    end
-    fn find_year_bwd(y, neg_rem) do
-      let prev = y - 1
-      let diy = if is_leap(prev) do 366 else 365 end
-      if neg_rem + diy >= 0 do (prev, neg_rem + diy)
-      else find_year_bwd(prev, neg_rem + diy) end
-    end
-    fn find_month(yr, m, rem) do
-      let dm = days_in_month(yr, m)
-      if rem < dm do (m, rem + 1)
-      else find_month(yr, m + 1, rem - dm) end
-    end
-    let (yr, doy) =
-      if days >= 0 do find_year_fwd(1970, days)
-      else find_year_bwd(1970, days) end
+  pfn days_to_date(days : Int) : Date do
+    let (yr, doy) = year_of_days(days)
     let (mo, da) = find_month(yr, 1, doy)
     Date(yr, mo, da)
+  end
+
+  -- Seconds since midnight, and the day number, of a timestamp.
+  pfn day_secs(ts : Int) : Int do int_mod_floor(ts, 86400) end
+  pfn day_index(ts : Int) : Int do int_div_floor(ts, 86400) end
+
+  -- Day of the week of a day number: 0 = Sunday.  1970-01-01 was a Thursday.
+  -- `%` truncates toward zero, so it is floored for days before 1970.
+  pfn weekday(days : Int) : Int do
+    ((days + 4) % 7 + 7) % 7
   end
 
   -- Pad an integer to at least `width` digits with leading zeros.  A
@@ -193,11 +222,11 @@ mod DateTime do
       DateTime(Date(1970, 1, 2), Time(0, 0, 0))
   """
   fn from_timestamp(ts) do
-    let days = int_div_floor(ts, 86400)
-    let secs = int_mod_floor(ts, 86400)
-    let hour = int_div(secs, 3600)
-    let min  = int_div(int_mod(secs, 3600), 60)
-    let sec  = int_mod(secs, 60)
+    let days = day_index(ts)
+    let secs = day_secs(ts)
+    let hour = secs / 3600
+    let min  = (secs % 3600) / 60
+    let sec  = secs % 60
     DateTime(days_to_date(days), Time(hour, min, sec))
   end
 
@@ -334,11 +363,7 @@ mod DateTime do
   """
   fn day_of_week(dt) do
     match dt do
-    DateTime(Date(y, m, d), _) -> do
-      let days = date_to_days(y, m, d)
-      -- int_mod truncates toward zero, so floor it for days before 1970.
-      int_mod(int_mod(days + 4, 7) + 7, 7)
-    end
+    DateTime(Date(y, m, d), _) -> weekday(date_to_days(y, m, d))
     end
   end
 
@@ -960,5 +985,302 @@ mod DateTime do
       end
     end end
   end
+
+  -- ── Laws ──────────────────────────────────────────────────────────────────
+  --
+  -- The calendar arithmetic above is proved correct against one definition:
+  -- `date_to_days`, the day number of a date.  Turning a day number into a
+  -- date (`days_to_date`) searches for the year, then the month; the proofs
+  -- below show that search lands on a real calendar date whose day number is
+  -- the one it started from.  The public laws at the end follow from that.
+
+  ghost pfn pair_a(t : (Int, Int)) : Int do match t do (a, _) -> a end end
+  ghost pfn pair_b(t : (Int, Int)) : Int do match t do (_, b) -> b end end
+  ghost pfn date_y(d : Date) : Int do match d do Date(y, _, _) -> y end end
+  ghost pfn date_m(d : Date) : Int do match d do Date(_, m, _) -> m end end
+  ghost pfn date_d(d : Date) : Int do match d do Date(_, _, x) -> x end end
+
+  -- The leap rule as a number, written without a call in a condition.
+  ghost pfn leap_bit(y : Int) : Int do
+    if y % 400 == 0 do 1
+    else if y % 100 == 0 do 0
+    else if y % 4 == 0 do 1
+    else 0 end end end
+  end
+  ghost pfn floor4(n : Int) : Int do int_div_floor(n, 4) end
+  ghost pfn floor100(n : Int) : Int do int_div_floor(n, 100) end
+  ghost pfn floor400(n : Int) : Int do int_div_floor(n, 400) end
+  ghost pfn hit4(n : Int) : Int do if n % 4 == 0 do 1 else 0 end end
+  ghost pfn hit100(n : Int) : Int do if n % 100 == 0 do 1 else 0 end end
+  ghost pfn hit400(n : Int) : Int do if n % 400 == 0 do 1 else 0 end end
+
+  @[lemma]
+  pfn floor4_step(n : Int) : {Unit | floor4(n) - floor4(n - 1) == hit4(n)} do () end
+  @[lemma]
+  pfn floor100_step(n : Int) : {Unit | floor100(n) - floor100(n - 1) == hit100(n)} do () end
+  @[lemma]
+  pfn floor400_step(n : Int) : {Unit | floor400(n) - floor400(n - 1) == hit400(n)} do () end
+
+  @[lemma]
+  pfn leap_count_hits(n : Int) : {Unit | leap_count(n) - leap_count(n - 1) == hit4(n) - hit100(n) + hit400(n)} do
+    floor4_step(n)
+    floor100_step(n)
+    floor400_step(n)
+  end
+
+  @[lemma]
+  pfn leap_bit_hits(n : Int) : {Unit | leap_bit(n) == hit4(n) - hit100(n) + hit400(n)} do () end
+
+  @[lemma]
+  pfn is_leap_bit(n : Int) : {Unit | (is_leap(n) && leap_bit(n) == 1) || (!is_leap(n) && leap_bit(n) == 0)} do () end
+
+  @[lemma]
+  pfn year_len_bit(y : Int) : {Unit | year_len(y) == 365 + leap_bit(y)} do is_leap_bit(y) end
+
+  -- A year is 365 or 366 days long.
+  @[lemma]
+  pfn year_len_range(y : Int) : {Unit | year_len(y) == 365 || year_len(y) == 366} do is_leap_bit(y) end
+
+  -- The closed form counts one more leap year exactly at a leap year, for
+  -- every year, negative ones included.
+  @[lemma]
+  pfn leap_count_step(n : Int) : {Unit | leap_count(n) - leap_count(n - 1) == year_len(n) - 365} do
+    leap_count_hits(n)
+    leap_bit_hits(n)
+    year_len_bit(n)
+  end
+
+  -- Jan 1 of the next year is one year's length later.
+  @[lemma]
+  pfn year_step(y : Int) : {Unit | year_to_days(y + 1) == year_to_days(y) + year_len(y)} do
+    leap_count_step(y)
+  end
+
+  -- A month is 28 to 31 days long.
+  @[lemma]
+  pfn month_len_range(y : Int, m : Int) : {Unit | days_in_month(y, m) >= 28 && days_in_month(y, m) <= 31} do
+    is_leap_bit(y)
+  end
+
+  -- The forward year search keeps the day number, and ends inside a year.
+  @[lemma]
+  pfn find_year_fwd_keeps(y : Int, rem : {Int | _ >= 0})
+    : {Unit | year_to_days(pair_a(find_year_fwd(y, rem))) + pair_b(find_year_fwd(y, rem)) == year_to_days(y) + rem &&
+              pair_b(find_year_fwd(y, rem)) >= 0 &&
+              pair_b(find_year_fwd(y, rem)) < year_len(pair_a(find_year_fwd(y, rem)))} do
+    year_len_range(y)
+    if rem < year_len(y) do ()
+    else
+      year_step(y)
+      find_year_fwd_keeps(y + 1, rem - year_len(y))
+    end
+  end
+
+  -- The backward year search does the same for a day before Jan 1 of y.
+  @[lemma]
+  pfn find_year_bwd_keeps(y : Int, need : {Int | _ > 0})
+    : {Unit | year_to_days(pair_a(find_year_bwd(y, need))) + pair_b(find_year_bwd(y, need)) == year_to_days(y) - need &&
+              pair_b(find_year_bwd(y, need)) >= 0 &&
+              pair_b(find_year_bwd(y, need)) < year_len(pair_a(find_year_bwd(y, need)))} do
+    year_step(y - 1)
+    year_len_range(y - 1)
+    if need <= year_len(y - 1) do ()
+    else find_year_bwd_keeps(y - 1, need - year_len(y - 1)) end
+  end
+
+  @[lemma]
+  pfn year_of_days_keeps(days : Int)
+    : {Unit | year_to_days(pair_a(year_of_days(days))) + pair_b(year_of_days(days)) == days &&
+              pair_b(year_of_days(days)) >= 0 &&
+              pair_b(year_of_days(days)) < year_len(pair_a(year_of_days(days)))} do
+    if days >= 0 do find_year_fwd_keeps(1970, days) else find_year_bwd_keeps(1970, 0 - days) end
+  end
+
+  -- One more month at the end of the range adds that month's length.
+  @[lemma]
+  pfn month_sum_snoc(y : Int, m : Int, mi : {Int | _ <= m}, acc : Int)
+    : {Unit | month_sum(y, m + 1, mi, acc) == month_sum(y, m, mi, acc) + days_in_month(y, m)} do
+    if mi >= m do
+      assert month_sum(y, m + 1, mi + 1, acc + days_in_month(y, mi)) == acc + days_in_month(y, mi)
+      assert month_sum(y, m + 1, mi, acc) == month_sum(y, m + 1, mi + 1, acc + days_in_month(y, mi))
+      assert month_sum(y, m, mi, acc) == acc
+      ()
+    else
+      month_sum_snoc(y, m, mi + 1, acc + days_in_month(y, mi))
+      assert month_sum(y, m + 1, mi, acc) == month_sum(y, m + 1, mi + 1, acc + days_in_month(y, mi))
+      assert month_sum(y, m, mi, acc) == month_sum(y, m, mi + 1, acc + days_in_month(y, mi))
+      ()
+    end
+  end
+
+  -- The month search keeps (days before the month) + (day of month - 1),
+  -- and ends on a day that month has.
+  @[lemma]
+  pfn find_month_keeps(y : Int, m : {Int | _ >= 1}, rem : {Int | _ >= 0})
+    : {Unit | month_sum(y, pair_a(find_month(y, m, rem)), 1, 0) + pair_b(find_month(y, m, rem)) - 1 == month_sum(y, m, 1, 0) + rem &&
+              pair_b(find_month(y, m, rem)) >= 1 &&
+              pair_b(find_month(y, m, rem)) <= days_in_month(y, pair_a(find_month(y, m, rem))) &&
+              pair_a(find_month(y, m, rem)) >= m} do
+    month_len_range(y, m)
+    if rem < days_in_month(y, m) do ()
+    else
+      month_sum_snoc(y, m, 1, 0)
+      find_month_keeps(y, m + 1, rem - days_in_month(y, m))
+    end
+  end
+
+  -- Days before each quarter, and in the whole year.
+  @[lemma]
+  pfn month_starts_q2(y : Int)
+    : {Unit | month_sum(y, 1, 1, 0) == 0 && month_sum(y, 2, 1, 0) == 31 &&
+              month_sum(y, 3, 1, 0) == 59 + leap_bit(y) && month_sum(y, 4, 1, 0) == 90 + leap_bit(y)} do
+    is_leap_bit(y)
+    month_sum_snoc(y, 1, 1, 0)
+    month_sum_snoc(y, 2, 1, 0)
+    month_sum_snoc(y, 3, 1, 0)
+  end
+  @[lemma]
+  pfn month_starts_q3(y : Int) : {Unit | month_sum(y, 7, 1, 0) == 181 + leap_bit(y)} do
+    month_starts_q2(y)
+    month_sum_snoc(y, 4, 1, 0)
+    month_sum_snoc(y, 5, 1, 0)
+    month_sum_snoc(y, 6, 1, 0)
+  end
+  @[lemma]
+  pfn month_starts_q4(y : Int) : {Unit | month_sum(y, 10, 1, 0) == 273 + leap_bit(y)} do
+    month_starts_q3(y)
+    month_sum_snoc(y, 7, 1, 0)
+    month_sum_snoc(y, 8, 1, 0)
+    month_sum_snoc(y, 9, 1, 0)
+  end
+  -- The twelve months add up to the year.
+  @[lemma]
+  pfn months_fill_year(y : Int) : {Unit | month_sum(y, 13, 1, 0) == year_len(y)} do
+    month_starts_q4(y)
+    year_len_bit(y)
+    month_sum_snoc(y, 10, 1, 0)
+    month_sum_snoc(y, 11, 1, 0)
+    month_sum_snoc(y, 12, 1, 0)
+  end
+
+  -- A later month starts no earlier.
+  @[lemma]
+  pfn month_sum_grows(y : Int, k : {Int | _ >= 1}, m : {Int | _ >= k})
+    : {Unit | month_sum(y, m, 1, 0) >= month_sum(y, k, 1, 0)} do
+    if m == k do ()
+    else
+      month_sum_grows(y, k, m - 1)
+      month_sum_snoc(y, m - 1, 1, 0)
+      month_len_range(y, m - 1)
+    end
+  end
+
+  -- A day number, turned into a date and back, is the same day number.
+  @[lemma]
+  pfn days_round_trip(days : Int)
+    : {Unit | date_to_days(date_y(days_to_date(days)), date_m(days_to_date(days)), date_d(days_to_date(days))) == days} do
+    year_of_days_keeps(days)
+    find_month_keeps(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))
+  end
+
+  -- The date of a day number is a real calendar date: month 1 to 12, and a
+  -- day that month has in that year.
+  @[lemma]
+  pfn days_to_date_valid(days : Int)
+    : {Unit | date_m(days_to_date(days)) >= 1 && date_m(days_to_date(days)) <= 12 &&
+              date_d(days_to_date(days)) >= 1 &&
+              date_d(days_to_date(days)) <= days_in_month(date_y(days_to_date(days)), date_m(days_to_date(days)))} do
+    year_of_days_keeps(days)
+    find_month_keeps(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))
+    months_fill_year(pair_a(year_of_days(days)))
+    if pair_a(find_month(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))) >= 13 do
+      month_sum_grows(pair_a(year_of_days(days)), 13, pair_a(find_month(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))))
+    else () end
+  end
+
+  -- A timestamp splits into whole days and 0..86399 seconds, before 1970 too.
+  @[lemma]
+  pfn split_day(ts : Int)
+    : {Unit | day_index(ts) * 86400 + day_secs(ts) == ts && day_secs(ts) >= 0 && day_secs(ts) < 86400} do () end
+
+  ghost pfn dt_date(dt : DateTime) : Date do match dt do DateTime(d, _) -> d end end
+  ghost pfn dt_hour(dt : DateTime) : Int do match dt do DateTime(_, Time(h, _, _)) -> h end end
+  ghost pfn dt_min(dt : DateTime) : Int do match dt do DateTime(_, Time(_, m, _)) -> m end end
+  ghost pfn dt_sec(dt : DateTime) : Int do match dt do DateTime(_, Time(_, _, s)) -> s end end
+
+  doc """
+  Law: a timestamp, turned into a DateTime and back, is the same timestamp.
+  This holds for every Int, before 1970 and in leap years too. It is why
+  `add_seconds`, `add_days` and `diff_seconds` are exact.
+  """
+  @[lemma]
+  fn timestamp_round_trip(ts : Int) : {Unit | to_timestamp(from_timestamp(ts)) == ts} do
+    split_day(ts)
+    days_round_trip(day_index(ts))
+  end
+
+  doc """
+  Law: `from_timestamp` gives a real wall-clock time: hour 0 to 23, minute
+  and second 0 to 59.
+  """
+  @[lemma]
+  fn from_timestamp_time_valid(ts : Int)
+    : {Unit | dt_hour(from_timestamp(ts)) >= 0 && dt_hour(from_timestamp(ts)) <= 23 &&
+              dt_min(from_timestamp(ts)) >= 0 && dt_min(from_timestamp(ts)) <= 59 &&
+              dt_sec(from_timestamp(ts)) >= 0 && dt_sec(from_timestamp(ts)) <= 59} do
+    split_day(ts)
+  end
+
+  doc """
+  Law: `from_timestamp` gives a real calendar date: month 1 to 12, and a day
+  of the month that the month has in that year (29 February only in a leap
+  year).
+  """
+  @[lemma]
+  fn from_timestamp_date_valid(ts : Int)
+    : {Unit | date_m(dt_date(from_timestamp(ts))) >= 1 && date_m(dt_date(from_timestamp(ts))) <= 12 &&
+              date_d(dt_date(from_timestamp(ts))) >= 1 &&
+              date_d(dt_date(from_timestamp(ts))) <= days_in_month(date_y(dt_date(from_timestamp(ts))), date_m(dt_date(from_timestamp(ts))))} do
+    days_to_date_valid(day_index(ts))
+  end
+
+  doc "Law: adding seconds moves the timestamp by exactly that many seconds."
+  @[lemma]
+  fn add_seconds_exact(dt : DateTime, n : Int) : {Unit | to_timestamp(add_seconds(dt, n)) == to_timestamp(dt) + n} do
+    timestamp_round_trip(to_timestamp(dt) + n)
+  end
+
+  doc "Law: adding days moves the timestamp by exactly 86400 seconds a day."
+  @[lemma]
+  fn add_days_exact(dt : DateTime, n : Int) : {Unit | to_timestamp(add_days(dt, n)) == to_timestamp(dt) + n * 86400} do
+    timestamp_round_trip(to_timestamp(dt) + n * 86400)
+  end
+
+  doc "Law: the difference to a DateTime n seconds later is n."
+  @[lemma]
+  fn diff_after_add(dt : DateTime, n : Int) : {Unit | diff_seconds(add_seconds(dt, n), dt) == n} do
+    add_seconds_exact(dt, n)
+  end
+
+  doc "Law: `compare` is antisymmetric: swapping the arguments negates it."
+  @[lemma]
+  fn compare_antisymmetric(a : DateTime, b : DateTime) : {Unit | compare(a, b) == 0 - compare(b, a)} do () end
+
+  doc "Law: the day of the week is always 0 to 6."
+  @[lemma]
+  fn day_of_week_range(dt : DateTime) : {Unit | day_of_week(dt) >= 0 && day_of_week(dt) <= 6} do
+    match dt do
+      DateTime(Date(y, m, d), _) -> weekday_range(date_to_days(y, m, d))
+    end
+  end
+
+  @[lemma]
+  pfn weekday_range(days : Int) : {Unit | weekday(days) >= 0 && weekday(days) <= 6} do () end
+
+  -- The next day is the next day of the week, and a week later is the same.
+  @[lemma]
+  pfn weekday_next(days : Int) : {Unit | weekday(days + 1) == (weekday(days) + 1) % 7} do () end
+  @[lemma]
+  pfn weekday_week(days : Int) : {Unit | weekday(days + 7) == weekday(days)} do () end
 
 end

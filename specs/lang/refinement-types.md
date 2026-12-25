@@ -1912,6 +1912,26 @@ are already proved, so a check does not prove them again (see below).
 | `List.sum_int_reverse(xs)` | `sum_int(reverse(xs)) == sum_int(xs)` |
 | `List.product_int_append(xs, ys)` | `product_int(append(xs, ys)) == product_int(xs) * product_int(ys)` |
 | `List.product_int_reverse(xs)` | `product_int(reverse(xs)) == product_int(xs)` |
+| `List.drop_drop(xs, m, n)`, for `m >= 0`, `n >= 0` | `drop(drop(xs, m), n) == drop(xs, m + n)` |
+| `List.take_take(xs, m, n)`, for `0 <= n <= m` | `take(take(xs, m), n) == take(xs, n)` |
+| `List.drop_take(xs, m, n)`, for `m >= 0`, `n >= 0` | `drop(take(xs, m + n), m) == take(drop(xs, m), n)` |
+| `List.take_cons(x, xs, n)`, for `n > 0` | `take(Cons(x, xs), n) == Cons(x, take(xs, n - 1))` |
+| `List.take_nil(n)` | `take(Nil, n) == Nil` |
+| `List.take_beyond(xs, n)`, for `n >= len(xs)` | `take(xs, n) == xs` |
+| `List.drop_beyond(xs, n)`, for `n >= len(xs)` | `drop(xs, n) == Nil` |
+| `List.nth_opt_drop(xs, n, i)`, for `n >= 0`, `i >= 0` | `nth_opt(drop(xs, n), i) == nth_opt(xs, n + i)` |
+| `List.nth_opt_take(xs, n, i)`, for `0 <= i < n <= len(xs)` | `nth_opt(take(xs, n), i) == nth_opt(xs, i)` |
+| `List.nth_opt_reverse(xs, i, j)`, for `0 <= i < len(xs)`, `j == len(xs) - 1 - i` | `nth_opt(reverse(xs), i) == nth_opt(xs, j)` |
+| `List.len_sort(xs)` | `len(sort(xs)) == len(xs)` |
+| `List.sort_sorted(xs)`, for `nondecreasing(xs)` | `sort(xs) == xs` |
+| `List.sort_idempotent(xs)` | `sort(sort(xs)) == sort(xs)` |
+| `List.sort_reverse(xs)` | `sort(reverse(xs)) == sort(xs)` |
+| `List.sort_append_comm(xs, ys)` | `sort(append(xs, ys)) == sort(append(ys, xs))` |
+| `List.sort_append_sort(xs, ys)` | `sort(append(sort(xs), ys)) == sort(append(xs, ys))` |
+| `List.sum_int_sort(xs)` | `sum_int(sort(xs)) == sum_int(xs)` |
+| `List.multiset_reverse(xs)` | `multiset(reverse(xs)) == multiset(xs)` |
+| `List.occurrences_append(xs, ys, v)` | `occurrences(append(xs, ys), v) == occurrences(xs, v) + occurrences(ys, v)` |
+| `List.occurrences_reverse(xs, v)` | `occurrences(reverse(xs), v) == occurrences(xs, v)` |
 
 ```march
 fn need3(xs : {List(Int) | len(_) == 3}) : Int do 0 end
@@ -2447,15 +2467,108 @@ a 1.5 s `unknown`.
 The then-branch proves nothing: the fact is conditional on `s != ""`, so a
 call guarded the wrong way round stays skipped, as it should.
 
+### String order inside a reflected function
+
+`<`, `<=`, `>` and `>=` on two strings are understood when they appear in the body of a
+[reflected function](#reflection-your-functions-in-predicates). A function that orders records by a string field is then
+reflectable, and its order laws are provable:
+
+```march
+fn later(b : String, a : String) : Bool do b >= a end
+
+@[lemma]
+fn later_total(a : String, b : String) : {Unit | later(a, b) || later(b, a)} do () end
+```
+
+The logic gives each string an integer key and compares the keys. The key is uninterpreted, so
+the solver knows only what is true of every byte-wise order: the order is transitive and
+irreflexive, two different strings are never level (so it is total), the string literals in
+the query are in their byte order, and no string is below `""`. Nothing ties the order to
+`len` or to `++`. A statement such as "no string lies between `"a"` and `"b"`" is not provable,
+and it is false.
+
+A comparison written directly in a predicate or as the condition of an `if` in a lemma body is
+not read yet (`{String | _ <= low}` is skipped). Put it in a small function and call that.
+
+### Int builtins: remainders, shifts and bit operations
+
+`int_mod`, `int_div`, `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`,
+`int_shr` and `int_popcount` have a meaning in a reflected function body and in a predicate.
+A function that calls one is no longer kept out of the logic for it.
+
+```march
+fn mask32(x : Int) : Int do int_and(x, 65536 * 65536 - 1) end
+fn pick(raw : Int, lo : Int, hi : {Int | _ >= lo}) : Int do lo + int_mod(raw, hi - lo + 1) end
+
+@[lemma]
+fn mask_range(x : Int) : {Unit | mask32(x) >= 0 && mask32(x) < 4294967296} do () end
+
+@[lemma]
+fn pick_range(raw : {Int | _ >= 0}, lo : Int, hi : {Int | _ >= lo})
+  : {Unit | pick(raw, lo, hi) >= lo && pick(raw, lo, hi) <= hi} do () end
+```
+
+Each builtin is read as the operation the program runs on a 63-bit two's-complement `Int`.
+Some are exact and some are only bounded:
+
+| Builtin | What the checker knows |
+|---|---|
+| `int_mod(a, b)`, `int_div(a, b)` | Exactly `a % b` and `a / b`. The divisor must be shown non-zero, as for the operators. |
+| `int_abs(a)` | Exact, including the one wrap: `int_abs` of the smallest `Int` is the smallest `Int`. So `int_abs(n) >= 0` is not provable for every `n`, and it is false. |
+| `int_not(a)` | Exactly `-a - 1`. |
+| `int_and(a, m)` with `m` a constant `2^k - 1` | Exactly `a` modulo `2^k`, never negative, for a negative `a` too. The constant may be written as arithmetic (`65536 * 65536 - 1`). |
+| `int_and(a, b)` otherwise | Bounds only: between 0 and a non-negative operand; negative and at most each operand when both are negative; the same in either order; `int_and(a, a) == a`. |
+| `int_or(a, b)`, `int_xor(a, b)` | Defined from `int_and`: `a + b - (a & b)` and `a + b - 2 * (a & b)`. Exact when the `int_and` is. |
+| `int_shr(a, n)` with `n` a constant in 0..61 | Exactly `a` divided by `2^n`, rounded down (so `int_shr(-7, 3) == -1`). |
+| `int_shl(a, n)` with `n` a constant in 0..61 | Exactly `a * 2^n` when that fits in 63 bits. Nothing is known when it does not fit. |
+| a shift by an amount that is not a constant | `int_shr` of a non-negative value stays between 0 and that value; of a negative value it stays negative and not below it. Nothing else. |
+| `int_popcount(a)` | Between 0 and 63, and 0 only for 0. |
+
+"Bounds only" means the solver may not prove a true fact about bits, never that it proves a
+false one. `int_and(a, b) == b` for two unknown non-negative values is not provable, and it
+is false. To prove a fact that needs the bits themselves, mask with a constant.
+
+A shift by an unknown amount, `int_and` of two unknown values and `int_popcount` also get one
+**halving step** each. Halving a value (`int_shr(x, 1)`) moves every bit down by one, so a
+lemma can do induction on a bit position: prove the law for bit 0, and for bit `i` from the
+law for bit `i - 1` of the halved value.
+
+| Operation | The step the checker knows |
+|---|---|
+| `int_and(x, m)` | `2 * int_and(int_shr(x, 1), int_shr(m, 1))`, plus 1 when `x` and `m` are both odd. Also `int_and(x, -1) == x`. |
+| `int_shr(x, n)`, `n` in 1..61 | `int_shr(int_shr(x, 1), n - 1)` |
+| `int_shl(1, n)`, `n` in 1..61 | `2 * int_shl(1, n - 1)`; and `int_shl(1, n) >= 1` for `n` in 0..61 |
+| `int_popcount(x)`, `x >= 0` | `int_popcount(int_shr(x, 1))` plus the low bit of `x` |
+
+```march
+fn bit_set(bitmap : Int, idx : Int) : Int do int_or(bitmap, int_shl(1, idx)) end
+fn bit_has(bitmap : Int, idx : Int) : Bool do int_and(int_shr(bitmap, idx), 1) == 1 end
+
+@[lemma]
+fn has_after_set(b : Int, i : {Int | _ >= 0 && _ < 32}) : {Unit | bit_has(bit_set(b, i), i)} do
+  if i == 0 do () else has_after_set(int_shr(b, 1), i - 1) end
+end
+```
+
+The step is given once per application, not repeated: a law about bit `i` for an unknown `i`
+needs the recursive call. There is no step for `int_popcount` of a negative value (halving
+keeps the sign bit, so the count does not drop) and none for `int_shl` of a value other than
+`1`. `stdlib/hamt.march` proves its bitmap laws this way.
+
+A record value is still a limit here. A function that builds a record whose field names
+another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
+is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
+
 ### What String refinements do *not* do
 
 The encoding models `String` as an **opaque sort** with `len` as an uninterpreted
 function, intentionally outside any SMT string theory, so queries stay decidable
 and cheap. The consequence worth spelling out clearly:
 
-- **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`
-  and `==`/`!=` against literals are understood. Any other string operation in a
-  predicate makes the obligation unreflectable, and unreflectable means skipped.
+- **No prefix, suffix, contains, concatenation, or regex reasoning.** Only `len`,
+  `==`/`!=` against literals, and the order comparisons described above are understood. Any
+  other string operation in a predicate makes the obligation unreflectable, and unreflectable
+  means skipped.
 
 ### The measure soundness gate
 
@@ -5298,7 +5411,10 @@ them. A name the checker cannot resolve is never assumed to terminate; the
 When neither the structural certificate nor the first `Int` parameter works,
 `march --refine-infer` (and `forge refine --infer`) search for a metric and
 propose it as an `@[decreases(...)]` to add. `--termination-report` runs the
-same search and lists what it found. A plain `--check` never searches.
+same search and lists what it found.
+
+A plain `--check` runs the search too, but only where a proof needs it (see
+[Loops the checker certifies by itself](#loops-the-checker-certifies-by-itself)).
 
 For each cycle the checker could not certify, it tries at most 8 candidate
 metrics, in this order:
@@ -5671,14 +5787,19 @@ reflect	prog.march:9:5	ratio	no	R4:divides by a value nothing shows is non-zero 
 
 The rules, in the order the report checks them:
 
-- **R1**: a top-level `fn`, or a local `fn` that captures no variable (a local
-  is named `outer/go`). `main`, `impl` methods and actor handlers are not
-  reflected.
+- **R1**: a top-level `fn`, or a local `fn` (a local is named `outer/go`). A
+  local `fn` that reads a variable of the function around it qualifies only
+  in the loop-helper shape described under
+  [Loops the checker certifies by itself](#loops-the-checker-certifies-by-itself);
+  any other capture is reported as `R1:captures <name>`. `main`, `impl`
+  methods and actor handlers are not reflected.
 - **R2**: it terminates. A recursive function needs a `structural` or `metric`
   certificate, the same one `--termination-report` prints; `trusted`,
   `diverges` and `unproved` do not count. A `metric` certificate comes from
-  `@[decreases]`, and the checker only knows it once it has walked the module,
-  so a module with one is checked twice: the second time with the certificate.
+  `@[decreases]`, or from a metric the checker finds itself when a proof needs
+  the function. Either way the checker only knows it once it has walked the
+  module, so such a module is checked twice: the second time with the
+  certificate.
 - **R3**: no effect: no `spawn`, `send`, `dbg`, or effectful builtin such as
   `println`.
 - **R4**: it cannot fail: no `panic`, no runtime `assert`, and every `/` or `%`
@@ -5712,6 +5833,83 @@ The rules, in the order the report checks them:
   declaration (`predicate_vocabulary_shadowed`). A fully qualified call such
   as `Deque.singleton(x)` resolves to its visible declaration and follows
   the usual reflection rules, including inside the module's own source file.
+
+### Loops the checker certifies by itself
+
+Two common ways to write a loop used to keep a function out of predicates.
+Both are now handled without an annotation.
+
+**A loop that counts with an `Int`.** A recursive function whose recursion is
+not structural needs a metric (rule R2). When one of your predicates or lemmas
+uses such a function, the checker searches for the metric itself, with the
+candidates listed under [Inferring a metric](#inferring-a-metric), and proves
+it at every recursive call exactly as if you had written `@[decreases]`:
+
+```march
+mod Sums do
+  fn tri(n : Int) : Int do
+    if n <= 0 do 0 else n + tri(n - 1) end
+  end
+
+  @[lemma]
+  fn tri_closed(n : {Int | _ >= 0}) : {Unit | 2 * tri(n) == n * (n + 1)} do
+    if n == 0 do () else tri_closed(n - 1) end
+  end
+end
+```
+
+`tri` is reflected with the metric `n`. The lemma `tri_closed` is recursive
+too, and its recursion is over an `Int`, so it gets the same search: its
+recursive call is an induction hypothesis only once a metric is proved. A
+recursion that does not get closer to a base case finds no metric, and stays
+out of the logic (a function) or is rejected as `invalid_lemma` (a lemma).
+
+The search runs only for what a proof needs: a function that a predicate or a
+lemma in your own files uses (directly or through other functions), one that
+a lemma your code calls uses, or a recursive lemma in your own files. A program that reasons about none of this
+pays nothing. Each certificate found costs one more check of the module, as a
+written `@[decreases]` does. If the search is slow or picks nothing, write the
+metric: `@[decreases(e)]` is tried first and stops the search for that
+function. `MARCH_REFLECT_INFER=0` turns the search off.
+
+**A helper nested in a function.** A local `fn` may read the parameters of the
+function it is written in. The checker passes them to the helper as extra
+arguments:
+
+```march
+fn repeat_sum(x : Int, n : Int) : Int do
+  fn go(i : Int, acc : Int) : Int do
+    if i >= n do acc else go(i + 1, acc + x) end
+  end
+  go(0, 0)
+end
+
+@[lemma]
+fn repeat_sum_example() : {Unit | repeat_sum(2, 3) == 6} do
+  with fuel(repeat_sum, 8) do () end
+end
+```
+
+`repeat_sum` and `repeat_sum/go` are both reflected (`go` with the metric
+`n - i`), so the lemma's statement is a predicate the checker can prove. The
+function has to appear in a predicate or a lemma for this to happen: a call in
+ordinary code alone does not start the search.
+The shape is narrow on purpose:
+
+- the helpers are the first things in the body of a top-level function with
+  one clause, no guard and no refined parameter;
+- a helper reads only plain parameters of that function, of type `Int`,
+  `Bool`, `String` or a list of those, and does not rebind them;
+- every use of the helper is a call (it is not passed as a value).
+
+A helper that reads a `let`-bound value, a helper nested in another helper, or
+one defined after the first statement is still reported as `R1:captures`.
+`with fuel(f, N)` also applies to the helpers nested in `f`.
+
+A helper has no name you can write in a lemma, so it can be used through its
+function (`repeat_sum(2, 3)`) but not reasoned about by induction. To prove an
+inductive law about a loop, write the loop as a top-level function, private if
+you like, and state the lemma about that.
 
 A recursive group is reflected as a whole or not at all. A reflected function
 whose parameters are refined shows the guard each use will carry, for example

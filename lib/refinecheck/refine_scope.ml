@@ -697,7 +697,20 @@ let rec smt_of_r_marked ?(term_decls = fun () -> []) ?(logical_binders = []) ?(v
             | _ -> r a)
           | _ -> r a
         in
-        Result.map (fun ts -> Smt.App (sym, ts)) (all (List.map2 arg args psorts))
+        Result.bind (all (List.map2 arg args psorts)) (fun ts ->
+          (* An Int builtin called directly: its arithmetic, not a symbol. *)
+          match Reflect_state.int_op_of_sym sym with
+          | Some (("int_div" | "int_mod") as op) -> (
+            (* The operators under another name; here only by a constant. *)
+            match ts with
+            | [ x; d ] -> (
+              match Reflect_state.const d with
+              | Some k when k <> 0 ->
+                Ok (truncating_division ~op:(if op = "int_div" then "/" else "%") ~nonneg_dividend:false x (`Lit k))
+              | _ -> Error e)
+            | _ -> Error e)
+          | Some op -> (match Reflect_state.int_term op ts with Some t -> Ok t | None -> Error e)
+          | None -> Ok (Smt.App (sym, ts)))
   | _ -> Error e
 
 (* Every predicate and guard is marked once, here at the entry, so the
