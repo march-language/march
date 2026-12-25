@@ -265,4 +265,8 @@ mod Tuple do
     List.unzip_zip(xs, ys)
   end
 
+  doc "`unzip` is `List.unzip`."
+  @[lemma]
+  fn unzip_is_list_unzip(pairs : List((Int, Int))) : {Unit | unzip(pairs) == List.unzip(pairs)} do () end
+
 end

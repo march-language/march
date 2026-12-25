@@ -242,6 +242,12 @@ classify() {
       reason "$f" "compiler, codegen, errors, jit, test_reports, dep_grants, captures" ;;
 
     # ── stdlib: every program reads it ────────────────────────────────────
+    stdlib/datalog.march)
+      # Also forge/test/test_datalog_golden.ml: it holds this engine to a
+      # recorded transcript and checks its lemmas.
+      add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
+      add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
+      reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog golden test)" ;;
     stdlib/*)
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh
