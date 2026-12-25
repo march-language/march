@@ -2940,10 +2940,19 @@ let finalize_partial (maybe_partial : string -> bool) : unit =
         match needs ~tail:false tp.t_pre None with
         | None -> Hashtbl.remove templates sym
         | Some gpre ->
+          (* Test-only perturbation (the RED control of "a path that stops
+             has no equation"): the stopping path is given the value of the
+             function's first returning case. *)
+          let wrong =
+            if perturb = Some "partial-panic-equation" then
+              List.find_map (fun (_, r) -> if r = panic_result then None else Some r) tp.t_cases
+            else None
+          in
           let cases =
             List.filter_map
               (fun (conds, res) ->
-                if res = panic_result then None
+                if res = panic_result then
+                  Option.map (fun r -> (List.filter (fun t -> not (is_mark t)) conds, r)) wrong
                 else
                   Option.map
                     (fun gs -> (List.filter (fun t -> not (is_mark t)) conds @ gs, res))

@@ -253,6 +253,32 @@ let stdlib_accessors = {|mod M do
     Cons(_, t) -> if n == 0 do () else f_nth(t, n - 1) end
     end
   end
+  -- `List.head` of an unconstrained list has no known value.
+  @[lemma]
+  fn f_head_any(xs : List(Int), x : Int) : {Unit | List.head(xs) == x} do
+    match xs do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+  -- Nor has it one at the empty list, where it panics: not 0, not any value.
+  @[lemma]
+  fn f_head_nil() : {Unit | List.head(List.empty()) == 0} do () end
+  @[lemma]
+  fn f_head_nil_not(v : Int) : {Unit | List.head(List.empty()) != v} do () end
+  -- Nothing follows from a value at a stopping input either.
+  @[lemma]
+  fn f_head_nil_derived() : {Unit | List.head(List.empty()) + List.last(List.empty()) == 0} do () end
+  @[lemma]
+  fn f_nth_out(xs : {List(Int) | len(_) == 2}) : {Unit | List.nth(xs, 2) == List.nth(xs, 1)} do
+    match xs do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+  -- A statement that names a stopping call but holds for every value is fine.
+  @[lemma]
+  fn t_head_nil_refl() : {Unit | List.head(List.empty()) == List.head(List.empty())} do () end
 end
 |}
 
@@ -344,8 +370,8 @@ let tests =
           Alcotest.failf "sz2:\n%s" out);
     gated "the stdlib's checked accessors agree with their Option twins, in bounds only" (fun () ->
         let out = run stdlib_accessors in
-        must_prove out [ "t_head"; "t_nth" ];
-        must_not_prove out [ "f_head"; "f_nth" ]);
+        must_prove out [ "t_head"; "t_nth"; "t_head_nil_refl" ];
+        must_not_prove out [ "f_head"; "f_nth"; "f_head_any"; "f_head_nil"; "f_head_nil_not"; "f_head_nil_derived"; "f_nth_out" ]);
     (* Found by the refine oracle (test/native/closure_scalar_abi.march): the
        caller of a specialised call was taken for one of its reasons to stop,
        so `List.map`'s definition at a call inside a function that also calls
@@ -404,6 +430,15 @@ end
             ("hd", "R4:calls panic"); ("unused", "R6:calls pos, which is not reflected") ];
         if contains out "where it does not panic" then Alcotest.failf "nothing is partial with the switch off:\n%s" out;
         must_not_prove out (true_laws @ false_laws));
+    gated "RED control: an equation on the stopping path makes the false laws prove and the parity net red" (fun () ->
+        let env = "MARCH_REFLECT_PERTURB=partial-panic-equation" in
+        let out = run ~env laws in
+        (* `pos` then has `x < 0 => pos(x) = x + 1`. *)
+        if not (is_proved out "f_pos" && is_proved out "f_pos_at_minus_one") then
+          Alcotest.failf "the perturbation should prove f_pos and f_pos_at_minus_one:\n%s" out;
+        let par = run ~env ~args:"--check --reflect-parity" laws in
+        if not (contains par "INTERPRETER-FAILURE" && contains par "parity: RED") then
+          Alcotest.failf "the parity net should report the panic:\n%s" par);
     gated "RED control: without the callee guard a false law proves and the parity net reports the panic" (fun () ->
         let env = "MARCH_REFLECT_PERTURB=partial-no-callee-guard" in
         let out = run ~env laws in
