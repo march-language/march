@@ -484,6 +484,22 @@ end
           Alcotest.failf "a run with no compared input says so:\n%s" out;
         if contains (run ~args:"--check --reflect-parity" parity_src) "NOTHING COMPARED" then
           Alcotest.fail "the parity program compares inputs");
+    gated "parity: division and remainder by a divisor near the largest Int agree" (fun () ->
+        (* The evaluator's Euclidean step once added |k| to a remainder
+           without a range check: `1 mod max_int` came out -1, and a correct
+           logic definition was reported as a MISMATCH.  The boundary inputs
+           put the largest Int in the divisor here. *)
+        let src =
+          {|mod PD do
+  fn md(raw : Int, d : {Int | _ > 0}) : Int do int_mod(raw, d) end
+  fn dv(raw : Int, d : {Int | _ > 0}) : Int do int_div(raw, d) end
+  fn ng(raw : Int, d : {Int | _ < -1}) : Int do raw % d + raw / d end
+  fn fl(raw : Int, d : {Int | _ > 0}) : Int do int_mod_floor(raw, d) + int_div_floor(raw, d) end
+end
+|}
+        in
+        let out = run ~args:"--check --reflect-parity" src in
+        List.iter (fun f -> Alcotest.(check string) f "agree" (parity_status out f)) [ "md"; "dv"; "ng"; "fl" ]);
     (* §3.2: a tuple or record drawn as an input is a tuple or record to the
        interpreter, and a tuple or record result is read back as one. *)
     gated "parity: functions over tuples and records agree" (fun () ->

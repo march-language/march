@@ -83,16 +83,19 @@ let mul x y =
 
 let neg x = if x = min_int then raise Logic_overflow else -x
 
-(* SMT-LIB [div]/[mod]: [x = k*q + r], [0 <= r < |k|]. *)
+(* SMT-LIB [div]/[mod]: [x = k*q + r], [0 <= r < |k|].  Built from OCaml's
+   truncating [/] and [mod], adjusted by one step when the remainder is
+   negative, so no intermediate leaves the 63-bit range: `(x mod |k|) + |k|`
+   wraps for a divisor near the largest Int (it reported `1 mod max_int` as
+   -1, a false mismatch), and so does `x - r` at the smallest Int. *)
 let euclid x k =
   if k = 0 then raise (Unsupported "division by zero in the logic");
-  let ak = if k = min_int then raise Logic_overflow else abs k in
-  let r = ((x mod ak) + ak) mod ak in
+  if k = min_int then raise Logic_overflow;
   (* OCaml wraps `min_int / -1` to [min_int]; the logic's quotient is 2^62,
      which this evaluator cannot hold (phase 6). *)
-  if x - r = min_int && k = -1 then raise Logic_overflow;
-  let q = (x - r) / k in
-  (q, r)
+  if x = min_int && k = -1 then raise Logic_overflow;
+  let q0 = x / k and r0 = x mod k in
+  if r0 >= 0 then (q0, r0) else if k > 0 then (q0 - 1, r0 + k) else (q0 + 1, r0 - k)
 
 (* The constructor a selector [C_i] reads, and the field index. *)
 let selector (f : string) : (string * int) option =

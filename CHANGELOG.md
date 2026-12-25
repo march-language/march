@@ -201,6 +201,7 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- `march --check --reflect-parity` no longer reports a false `MISMATCH` (and "this is a compiler bug") for a function that divides or takes a remainder by a divisor near the largest `Int`. The tool's own evaluator overflowed; the logic was right.
 
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
