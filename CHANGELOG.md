@@ -37,14 +37,14 @@ git log is authoritative for exact commits.
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
   the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
   the span unchanged.
-- **`Msgpack` wire laws.** 39 verified lemmas on the codec every cluster message uses: an
+- **`Msgpack` wire laws.** 41 verified lemmas on the codec every cluster message uses: an
   encoded integer decodes to the same integer and leaves the bytes after it, for every `Int`
   at every width and sign; each integer and each str/bin/array/map length header is written
   as bytes in `[0, 255]` in the shortest form; a length header reads back as the same length
-  and kind; a decoded 64-bit value never wraps; a Bin body is read back whole; and each
-  successful read consumes exactly the bytes of its form. The decoder's byte arithmetic moved
-  into small private helpers so the laws are about the code that runs; the bytes written and
-  the values and errors read are unchanged.
+  and kind; the decoder expects exactly the bytes the encoder wrote after a format byte; a
+  decoded 64-bit value never wraps; and a Bin body is read back whole. The decoder's width,
+  sign and join arithmetic moved into small private helpers so the laws are about the code
+  that runs; the bytes written and the values and errors read are unchanged.
 
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,

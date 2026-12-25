@@ -872,8 +872,8 @@ let string_order_tests =
       ~replacement:"    Cons(lo8(int_shr(n, 4)), Cons(lo8(n), Nil))";
     order_mutation "Msgpack: a sign test that misses -32768 breaks int16_round_trip"
       ~module_file:"msgpack.march" ~lemma:"int16_round_trip"
-      ~target:"    if raw >= 32768 do raw - 65536 else raw end"
-      ~replacement:"    if raw > 32768 do raw - 65536 else raw end";
+      ~target:"    else if t == 209 && v >= 32768 do v - 65536"
+      ~replacement:"    else if t == 209 && v > 32768 do v - 65536";
     order_mutation "Msgpack: a 32-bit join with a wrong weight breaks uint32_split_join"
       ~module_file:"msgpack.march" ~lemma:"uint32_split_join"
       ~target:"  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 256 + b3 end"
@@ -888,12 +888,12 @@ let string_order_tests =
       ~replacement:"             + b1   * 281474976710655     -- 2^48";
     order_mutation "Msgpack: a uint64 range check that lets the sign bit through breaks decoded_int64_fits"
       ~module_file:"msgpack.march" ~lemma:"decoded_int64_fits"
-      ~target:"        if b0 >= 64 do Err(\"uint64 out of range\")"
-      ~replacement:"        if b0 >= 128 do Err(\"uint64 out of range\")";
-    order_mutation "Msgpack: a uint8 read that returns the unread input breaks int_value_consumes"
-      ~module_file:"msgpack.march" ~lemma:"int_value_consumes"
-      ~target:"      Cons(n, rest2) -> Ok((n, rest2))"
-      ~replacement:"      Cons(n, rest2) -> Ok((n, rest))";
+      ~target:"    if t == 207 do b0 < 64 else b0 < 64 || b0 >= 192 end"
+      ~replacement:"    if t == 207 do b0 < 128 else b0 < 64 || b0 >= 192 end";
+    order_mutation "Msgpack: a 16-bit integer read with a 4-byte body breaks int_width_matches_encoder"
+      ~module_file:"msgpack.march" ~lemma:"int_width_matches_encoder"
+      ~target:"    else if t == 205 || t == 209 do 2"
+      ~replacement:"    else if t == 205 || t == 209 do 4";
     order_mutation "Msgpack: a fixstr range one too wide writes length 32 as the nil byte, breaking str_header_round_trip"
       ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
       ~target:"    if len <= 31 do Cons(160 + len, Nil)"
@@ -910,10 +910,10 @@ let string_order_tests =
       ~module_file:"msgpack.march" ~lemma:"map_header_round_trip"
       ~target:"    if len <= 15 do Cons(128 + len, Nil)"
       ~replacement:"    if len <= 15 do Cons(144 + len, Nil)";
-    order_mutation "Msgpack: a 4-byte length read that returns the unread input breaks read_size_consumes"
-      ~module_file:"msgpack.march" ~lemma:"read_size_consumes"
-      ~target:"      Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) -> Ok((be32(b0, b1, b2, b3), rest2))"
-      ~replacement:"      Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) -> Ok((be32(b0, b1, b2, b3), rest))";
+    order_mutation "Msgpack: an array16 header read as a fix form breaks array_header_width"
+      ~module_file:"msgpack.march" ~lemma:"array_header_width"
+      ~target:"    else if t == 197 || t == 218 || t == 220 || t == 222 do 2"
+      ~replacement:"    else if t == 197 || t == 218 || t == 222 do 2";
     order_mutation "Msgpack: an int format range that reaches into fixmap breaks tags_are_disjoint"
       ~module_file:"msgpack.march" ~lemma:"tags_are_disjoint"
       ~target:"  pfn is_int_tag(b) do b <= 127 || b >= 224 || (b >= 204 && b <= 211) end"
@@ -930,10 +930,14 @@ let string_order_tests =
       ~module_file:"msgpack.march" ~lemma:"take_bytes_consumes"
       ~target:"      Cons(b, rest) -> take_bytes(rest, n - 1, Cons(b, acc))"
       ~replacement:"      Cons(b, rest) -> take_bytes(rest, n - 2, Cons(b, acc))";
-    order_mutation "Msgpack: an int16 sign extension off by one in read_int breaks read_int_matches_decode"
-      ~module_file:"msgpack.march" ~lemma:"read_int_matches_decode"
-      ~target:"    else if t == 209 && v >= 32768 do v - 65536"
-      ~replacement:"    else if t == 209 && v >= 32768 do v - 65535" ]
+    order_mutation "Msgpack: an int32 sign extension off by one breaks int32_split_join"
+      ~module_file:"msgpack.march" ~lemma:"int32_split_join"
+      ~target:"    else if t == 210 && v >= 2147483648 do v - 4294967296"
+      ~replacement:"    else if t == 210 && v >= 2147483648 do v - 4294967295";
+    order_mutation "Msgpack: a fixstr length read from the wrong base breaks str_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
+      ~target:"    if t >= 160 do t - 160 else if t >= 144 do t - 144 else t - 128 end end"
+      ~replacement:"    if t >= 161 do t - 160 else if t >= 144 do t - 144 else t - 128 end end" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1582,12 +1586,13 @@ end
             "uint32_split_join"; "int32_split_join"; "uint32_round_trip"; "int32_round_trip";
             "low_word_split_join"; "from_int64_halves"; "int64_split_join"; "int64_bytes_then";
             "uint64_round_trip"; "int64_round_trip"; "int_round_trip"; "encode_int_is_bytes";
-            "encode_int_is_smallest"; "decoded_int64_fits"; "size16_round_trip"; "size32_round_trip";
-            "str_header_round_trip"; "bin_header_round_trip"; "array_header_round_trip";
-            "map_header_round_trip"; "str_header_is_smallest"; "bin_header_is_smallest";
+            "encode_int_is_smallest"; "int_width_matches_encoder"; "decoded_int64_fits"; "size16_round_trip";
+            "size32_round_trip"; "str_header_round_trip"; "bin_header_round_trip"; "array_header_round_trip";
+            "map_header_round_trip"; "str_header_width"; "bin_header_width"; "array_header_width";
+            "map_header_width"; "str_header_is_smallest"; "bin_header_is_smallest";
             "array_header_is_smallest"; "map_header_is_smallest"; "list_len_shift"; "list_len_not_negative";
             "append_nil"; "rev_rev"; "bytes_of_is_bytes"; "take_bytes_exact"; "bin_body_round_trip";
-            "take_bytes_consumes"; "int_value_consumes"; "read_size_consumes"; "read_int_matches_decode" ]);
+            "take_bytes_consumes" ]);
     gated "stdlib_lemma_manifest: a stale manifest entry makes the lemma prove again" (fun () ->
         let entries = In_channel.with_open_bin (manifest_path ()) In_channel.input_all in
         let wrong =

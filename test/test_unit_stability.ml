@@ -292,11 +292,12 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    renumber with the edit.  The stdlib's unit is still byte for byte the base
    build's.  See specs/todos/2026-12-24-own-specializations-in-program-unit.md.
 
-   Raised by one on 2026-12-25 (89 to 90, 84 to 85) when `Msgpack.decode_one`
-   was split into `int_value` and `read_size`: their result type,
-   `Result((Int, List(Int)), String)`, is new to the program, and its drop
-   glue (`__drop$Result_T2_Int_List_Int_String`) is emitted in the program's
-   unit, as the `$own` copies are.  It is the only function the unit gained. *)
+   Raised by one on 2026-12-25 (89 to 90, 84 to 85) when `Msgpack`'s fix-form
+   headers changed from `int_or(160, len)` to `160 + len`.  `+` is checked,
+   and its overflow call names a source-position string constant.
+   `Msgpack.str_bytes$own0` inlines the header writer and is emitted in the
+   program's unit, as every `$own` copy is, so that constant renumbers with
+   the edit.  No function was added to the unit. *)
 let provenance_dev_pins = [ "body", 1, 90; "string", 1, 85; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
 

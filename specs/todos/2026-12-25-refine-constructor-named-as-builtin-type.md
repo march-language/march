@@ -20,5 +20,5 @@ Logged 2026-12-25, found while proving `stdlib/msgpack.march`.
 2. The same happens to a function that only mentions the type: `Msgpack.decode_bin_body`
    builds `Bin(raw)` of type `Msgpack.Value` and cannot be used in a predicate either.
 
-`Msgpack` works around it with `int_value`, which returns the bare `Int`; `decode_int` wraps
-it. The two reports should agree, and the constructor should resolve by its type.
+`Msgpack` works around it by stating its laws on helpers and ghost models that return the bare
+`Int`. The two reports should agree, and the constructor should resolve by its type.
