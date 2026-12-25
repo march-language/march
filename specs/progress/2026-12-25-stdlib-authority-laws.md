@@ -64,6 +64,29 @@ with `..` and relative targets, `has_layer`, `check_layers`, `check` under a fun
 `check_unmocked`) prints the same text against the old and the new stdlib, interpreted and
 compiled with `--opt 2`.
 
+## Effect on the lowered code (TIR snapshots)
+
+Ten post-Perceus goldens moved by renumbering only: `drop_last_empty` now compares with
+`last == ""` where it matched the literal `""`, which adds one `$rc_` temporary before the code
+those snapshots print, so every later number shifts by one. The four `auth_*` goldens are among
+them and show no other change.
+
+The metrics golden of `trmc_modulo_cons` (whole-module counts, Authority included) moved:
+
+| Count (post-Perceus) | Before | After | Where |
+|---|---|---|---|
+| functions | 167 | 173 | the five new helpers, plus `drop_mocks$dps` |
+| allocation sites | 267 | 268 | `drop_mocks` 3 -> 2, and its new `$dps` twin has 2 |
+| `inc` | 70 | 69 | `drop_mocks` no longer retains its list |
+| `dec` | 1363 | 1365 | sites moved between functions; `drop_mocks$dps` +6, `drop_last_empty` +1, `drop_mocks` -1, the layer walks -4 net |
+
+`drop_mocks` with one flat arm is now a tail-recursion-modulo-cons loop (it was not transformed
+with the nested pattern), so it runs in constant stack. `top_is_frame`, `has_layer` and
+`layer_in` have the same RC operations as before; the comparison now sits in `same_frame`, which
+the driver's inliner removes (no `same_frame` call is left in the final TIR of
+`test/snapshots/src/auth_frame.march`). The check path (`check_layers`, `first_refusal`,
+`admits_in`, `arg_admits`) is unchanged apart from the rename.
+
 ## Tests
 
 `test/test_refine_stdlib_list.ml`, group `reflect-stdlib-list`: 15 `order_mutation` cases

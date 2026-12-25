@@ -824,7 +824,7 @@ mod Authority do
   pfn drop_last_empty(l : List(String)) : List(String) do
     match rev(l, Nil) do
     Cons(last, r) -> if last == "" do rev(r, Nil) else l end
-    Nil -> l
+    _ -> l
     end
   end
 
