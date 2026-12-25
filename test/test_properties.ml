@@ -67,7 +67,7 @@ let stdlib_file_list = [
   "cli.march"; "test.march"; "tuple.march"; "char.march"; "ordered_map.march";
   "sorted_set.march"; "range.march"; "crypto.march"; "base64.march";
   "native_array.march"; "task.march"; "rrb_vec.march"; "parallel.march";
-  "uri.march"; "http_compress.march"; "http_static.march"; "forge_nb.march"; "handle.march"; "vector_clock.march";
+  "uri.march"; "http_compress.march"; "http_static.march"; "datalog.march"; "forge_nb.march"; "handle.march"; "vector_clock.march";
   "crdt.march"; "merkle.march"; "net_frame.march"; "cluster_auth.march";
   "node_identity.march"; "handshake.march"; "global_pid.march";
   "remote_call.march"; "node_rpc.march"; "peer_registry.march";

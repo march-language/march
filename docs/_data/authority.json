@@ -25,14 +25,14 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "a6d0471e8",
-    "date": "2026-12-22",
+    "commit": "f487e884",
+    "date": "2026-12-24",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
       "inside": 21,
-      "none": 120,
+      "none": 121,
       "outside": 28
     },
     "list": [
@@ -207,6 +207,12 @@
       {
         "cls": "none",
         "name": "DataFrame",
+        "needs": [],
+        "own": false
+      },
+      {
+        "cls": "none",
+        "name": "Datalog",
         "needs": [],
         "own": false
       },
@@ -1249,7 +1255,7 @@
         "own": true
       }
     ],
-    "total": 169
+    "total": 170
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",

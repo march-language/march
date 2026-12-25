@@ -1,0 +1,60 @@
+-- ForgeGraph: a dependency graph as data.  Each package name comes with the
+-- names of its direct dependencies.
+--
+-- This module needs no capability, so the lookup function it hands out is
+-- one the pure tree and query code (ForgeDeptree, ForgeDepgraph) accepts.
+-- The code that reads the disk to fill a graph is in ForgeCmdTree.
+--
+-- The graph is a list of pairs, not a `Map`: a function that captures a
+-- `Map` is treated as holding any authority, so it cannot be passed where a
+-- pure function is asked for
+-- (specs/todos/2026-12-24-closure-over-map-not-pure.md).  A project has at
+-- most a few hundred packages, so the linear lookup is not what costs.
+mod ForgeGraph do
+
+  type FgGraph = FgGraph(List((String, List(String))))
+
+  pfn find(pairs : List((String, List(String))), name : String) : Option(List(String)) do
+    match pairs do
+      Nil -> None
+      Cons((n, ds), rest) -> if n == name do Some(ds) else find(rest, name) end
+    end
+  end
+
+  doc "The graph with no packages."
+  fn empty() : FgGraph do
+    FgGraph(Nil)
+  end
+
+  doc "Is this package in the graph?"
+  fn has(g : FgGraph, name : String) : Bool do
+    match g do
+      FgGraph(pairs) ->
+        match find(pairs, name) do
+          Some(_) -> true
+          None -> false
+        end
+    end
+  end
+
+  doc "Record a package's direct dependencies."
+  fn add(g : FgGraph, name : String, deps : List(String)) : FgGraph do
+    match g do FgGraph(pairs) -> FgGraph(Cons((name, deps), pairs)) end
+  end
+
+  doc "A package's direct dependencies; none for a package that is not in the graph."
+  fn deps(g : FgGraph, name : String) : List(String) do
+    match g do
+      FgGraph(pairs) ->
+        match find(pairs, name) do
+          Some(ds) -> ds
+          None -> Nil
+        end
+    end
+  end
+
+  doc "The graph as the function the tree and query code take."
+  fn deps_of(g : FgGraph) : String -> List(String) do
+    fn name -> deps(g, name)
+  end
+end

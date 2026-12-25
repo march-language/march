@@ -1124,13 +1124,25 @@ let is_native_array_ty (ty : Tir.ty) : bool =
   | Tir.TCon (("NativeIntArr" | "NativeFloatArr" | "NativeF32Arr" | "NativeI32Arr" | "NativeU8Arr"), []) -> true
   | _ -> false
 
+(** A native array, or a record that holds one in a field, at any depth
+    ([{ st : { cells : NativeIntArr, .. }, .. }]).  A record that is itself a
+    field of another record is in the same position as an array field: read
+    out of a borrowed owner it has two references, and a set on its array
+    copies the whole array.  Records only: a variant or tuple holding an
+    array keeps the classification it had. *)
+let rec holds_native_array (ty : Tir.ty) : bool =
+  is_native_array_ty ty
+  || (match ty with
+      | Tir.TRecord fields -> List.exists (fun (_, t) -> holds_native_array t) fields
+      | _ -> false)
+
 (** Whether [e] hands a native array to a call: a variable of native-array
     type as a call argument (the set/sort builtins and their stdlib wrappers
     consume it).  See Perceus's [dup_owned_field] and
     [insert_owned_aggregate_param_drops]'s early release. *)
 let rec consumes_native_array (e : Tir.expr) : bool =
   let arr = function
-    | Tir.AVar w -> is_native_array_ty w.Tir.v_ty
+    | Tir.AVar w -> holds_native_array w.Tir.v_ty
     | _ -> false in
   match e with
   | Tir.EApp (_, args) -> List.exists arr args
@@ -1164,7 +1176,7 @@ let rec owned_in (name : string) (bm : borrow_map) (e : Tir.expr) : bool =
   | Tir.ELet (v, Tir.EField (Tir.AVar src, _), e2)
     when String.equal src.Tir.v_name name
          && not (String.equal v.Tir.v_name name)
-         && is_native_array_ty v.Tir.v_ty
+         && holds_native_array v.Tir.v_ty
          && owned_in v.Tir.v_name bm e2 ->
     true
 

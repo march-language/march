@@ -422,6 +422,18 @@ let warning_sink : (string -> unit) ref = ref prerr_endline
    same forge.toml more than once. *)
 let warned : (string, unit) Hashtbl.t = Hashtbl.create 8
 
+(** The manifests whose unknown-key warnings this process has printed.  The
+    March program is given these, so it does not print them again
+    ([March_program]). *)
+let warned_paths () : string list =
+  Hashtbl.fold
+    (fun key () acc ->
+      match String.index_opt key '\000' with
+      | Some i -> String.sub key 0 i :: acc
+      | None -> acc)
+    warned []
+  |> List.sort_uniq compare
+
 let load_from root =
   let path = Filename.concat root "forge.toml" in
   let text = read_file path in
