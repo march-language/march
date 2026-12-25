@@ -1,0 +1,1221 @@
+-- MarchParse: a port of `lib/parser/parse.ml`, the one parse entry point.
+-- `module_` gives the tree of a program the grammar accepts and, for one it
+-- rejects, the diagnostic `March_parser.Parse.module_` builds: the same
+-- code, message, span, notes and fix.  (Drawing the diagnostic, with its
+-- source line and carets, is `lib/errors` and is not ported.)
+--
+-- How a rejected program gets the OCaml parser's diagnostic.  The tree comes
+-- from MarchParser, a hand-written recursive-descent parser.  It cannot say
+-- where menhir's LR(1) automaton stops, or which `error` production of
+-- `parser.mly` that automaton reduces there.  So this module runs the
+-- automaton itself: `parser_tables.march` holds its tables, generated from
+-- the grammar (selfhost/gen/gen_tables.ml), and `recognize` drives them over
+-- the tokens with no semantic actions.  Its outcome is one of:
+--
+--   * it is stuck at a token: menhir's `Parser.Error`, "I got stuck here:";
+--   * it reduces a production that ends in `error`: that production's action
+--     raises a message, which `error_rule` below has, by production;
+--   * it needs a token the lexer or the filter could not give: their error;
+--   * it reduces the rule whose ACTION refuses the program.  Those checks
+--     are in MarchParser (a `ParseCheck`), which says which rule and which
+--     tokens; the automaton says whether the OCaml parser gets that far.
+--
+-- The automaton follows menhir's "simplified" error strategy, the one its
+-- code back-end uses: a token with no action becomes the `error` token, the
+-- parser reduces while it can, shifts `error` if the state allows it, and
+-- otherwise gives up.  It never pops the stack.
+--
+-- After that come `Parse.run`'s refinements, ported one for one:
+-- `syntax_patterns` (habits from other languages, read off the source text),
+-- `refine_structural` (a missing or extra `end`, from the open constructs
+-- `Token_filter.make_with_state` tracks), `unterminated_string`,
+-- `annotation_fix` and the `;` fix.
+--
+-- Not ported: the REPL entry points (`repl_input`, `repl_sequence`, `expr`).
+--
+-- selfhost/test/test_selfhost.ml holds this equal to the OCaml module: both
+-- print the diagnostic and the test compares the text.
+mod MarchParse do
+  import MarchToken
+  import MarchLexer
+  import MarchFilter
+  import MarchParser
+
+  -- A diagnostic: `Errors.diagnostic` without the severity (always an error)
+  -- and the labels (a parse error has none).  `tier` is the fix's
+  -- applicability, as `Errors.string_of_applicability` spells it.
+  type ParseDiag = {
+    code : String, message : String, span : AstSpan, notes : List(String),
+    fix : Option(ParseFix), tier : String
+  }
+
+  -- ── small helpers ─────────────────────────────────────────────────────
+
+  pfn nth(xs : List(a), i : Int) : Option(a) do
+    match xs do
+      Nil -> None
+      Cons(x, rest) -> if i <= 0 do Some(x) else nth(rest, i - 1) end
+    end
+  end
+
+  pfn take(xs : List(a), n : Int, acc : List(a)) : List(a) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) -> if n <= 0 do List.reverse(acc) else take(rest, n - 1, Cons(x, acc)) end
+    end
+  end
+
+  pfn drop(xs : List(a), n : Int) : List(a) do
+    match xs do
+      Nil -> Nil
+      Cons(_, rest) -> if n <= 0 do xs else drop(rest, n - 1) end
+    end
+  end
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do
+    if i >= 0 && i < string_byte_length(s) do string_byte_at(s, i) else 0 end
+  end
+  pfn sub(s : String, start : Int, n : Int) : String do string_slice(s, start, n) end
+  pfn is_blank(b : Int) : Bool do b == 32 || b == 9 end
+
+  -- OCaml's `String.trim`: blanks, newlines, form feeds and returns.
+  pfn is_space(b : Int) : Bool do b == 32 || b == 9 || b == 10 || b == 12 || b == 13 end
+
+  pfn trim_left(s : String, i : Int) : Int do
+    if i < len(s) && is_space(at(s, i)) do trim_left(s, i + 1) else i end
+  end
+
+  pfn trim_right(s : String, j : Int, i : Int) : Int do
+    if j > i && is_space(at(s, j - 1)) do trim_right(s, j - 1, i) else j end
+  end
+
+  pfn trim(s : String) : String do
+    let i = trim_left(s, 0)
+    let j = trim_right(s, len(s), i)
+    sub(s, i, j - i)
+  end
+
+  pfn has_prefix(s : String, w : String) : Bool do
+    len(s) >= len(w) && sub(s, 0, len(w)) == w
+  end
+
+  pfn line_text(lines : List(String), n : Int) : String do
+    if n < 1 do "" else Option.unwrap_or(nth(lines, n - 1), "") end
+  end
+
+  pfn indent_from(s : String, i : Int) : Int do
+    if i < len(s) && is_blank(at(s, i)) do indent_from(s, i + 1) else i end
+  end
+
+  pfn indent_of(s : String) : Int do indent_from(s, 0) end
+
+  pfn spaces(n : Int) : String do string_repeat(" ", n) end
+
+  pfn span_of(file : String, line : Int, c0 : Int, c1 : Int) : AstSpan do
+    { file: file, start_line: line, start_col: c0, end_line: line, end_col: c1 }
+  end
+
+  pfn diag(code : String, message : String, sp : AstSpan, notes : List(String)) : ParseDiag do
+    { code: code, message: message, span: sp, notes: notes, fix: None, tier: "machine-applicable" }
+  end
+
+  pfn with_fix(d : ParseDiag, f : Option(ParseFix)) : ParseDiag do { d with fix: f } end
+  pfn with_code(d : ParseDiag, code : String) : ParseDiag do { d with code: code } end
+  pfn with_notes(d : ParseDiag, notes : List(String)) : ParseDiag do { d with notes: notes } end
+
+  -- `{ d with span; message; notes; fix }`, as `syntax_patterns`'s `mk` does.
+  pfn remake(d : ParseDiag, sp : AstSpan, message : String, notes : List(String), f : Option(ParseFix)) : ParseDiag do
+    { d with span: sp, message: message, notes: notes, fix: f }
+  end
+
+  pfn diag_span(d : ParseDiag) : AstSpan do d.span end
+  pfn diag_message(d : ParseDiag) : String do d.message end
+  pfn diag_notes(d : ParseDiag) : List(String) do d.notes end
+  pfn diag_fix(d : ParseDiag) : Option(ParseFix) do d.fix end
+
+  -- ── the automaton ─────────────────────────────────────────────────────
+
+  -- The tables of `parser_tables.march`, built once.
+  type LrTables = { index : String, prods : String, data : String }
+
+  -- One symbol on the stack: the state after it, and the tokens it covers
+  -- (`from` up to, not including, `upto`; both count tokens shifted).
+  type LrCell = { lrs : Int, from : Int, upto : Int }
+
+  -- How a run ends.  `fetched` is how many tokens the parser had asked the
+  -- lexer for; the last of them is the one it was looking at.
+  type LrEnd =
+      LrAccept
+    | LrStuck(Int)                       -- fetched
+    | LrErrorRule(Int, List(LrCell), Int) -- the production, its symbols before `error`, fetched
+    | LrChecked(Int)                     -- the rule a ParseCheck names was reduced; fetched
+    | LrNoToken                          -- it needs a token after the last one given
+
+  -- A base-64 digit: 0-9, A-Z, a-z, `+`, `/`.
+  pfn digit(s : String, i : Int) : Int do
+    let b = string_byte_at(s, i)
+    if b >= 97 do b - 61
+    else if b >= 65 do b - 55
+    else if b >= 48 do b - 48
+    else if b == 43 do 62
+    else 63 end end end end
+  end
+
+  pfn n2(s : String, i : Int) : Int do digit(s, i) * 64 + digit(s, i + 1) end
+  pfn n4(s : String, i : Int) : Int do n2(s, i) * 4096 + n2(s, i + 2) end
+
+  -- In `count` (key, value) pairs at `i`, sorted by key: the value of `key`, or -1.
+  pfn lookup(data : String, i : Int, count : Int, key : Int) : Int do
+    if count <= 0 do -1
+    else
+      let k = n2(data, i)
+      if k == key do n2(data, i + 2)
+      else if k > key do -1
+      else lookup(data, i + 4, count - 1, key) end end
+    end
+  end
+
+  pfn state_at(tb : LrTables, s : Int) : Int do n4(tb.index, 4 * s) end
+
+  -- The production a state reduces without looking at the next token, or -1.
+  pfn default_of(tb : LrTables, s : Int) : Int do
+    n2(tb.data, state_at(tb, s)) - 1
+  end
+
+  pfn shift_of(tb : LrTables, s : Int, t : Int) : Int do
+    let i = state_at(tb, s) + 2
+    lookup(tb.data, i + 2, n2(tb.data, i), t)
+  end
+
+  pfn reduce_of(tb : LrTables, s : Int, t : Int) : Int do
+    let i = state_at(tb, s) + 2
+    let j = i + 2 + 4 * n2(tb.data, i)
+    lookup(tb.data, j + 2, n2(tb.data, j), t)
+  end
+
+  pfn goto_of(tb : LrTables, s : Int, nt : Int) : Int do
+    let i = state_at(tb, s) + 2
+    let j = i + 2 + 4 * n2(tb.data, i)
+    let k = j + 2 + 4 * n2(tb.data, j)
+    lookup(tb.data, k + 2, n2(tb.data, k), nt)
+  end
+
+  pfn prod_lhs(tb : LrTables, p : Int) : Int do n2(tb.prods, 6 * p) end
+  pfn prod_length(tb : LrTables, p : Int) : Int do n2(tb.prods, 6 * p + 2) end
+  -- 1 for the start production, 2 for one that ends in `error`.
+  pfn prod_kind(tb : LrTables, p : Int) : Int do n2(tb.prods, 6 * p + 4) end
+
+  pfn top_state(stack : List(LrCell)) : Int do
+    match stack do
+      Cons(c, _) -> c.lrs
+      Nil -> 0
+    end
+  end
+
+  pfn cell_from(c : LrCell) : Int do c.from end
+  pfn cell_upto(c : LrCell) : Int do c.upto end
+
+  -- What the run looks for: the nonterminal and the tokens of a ParseCheck.
+  type LrTarget = { lhs : Int, from : Int, upto : Int }
+
+  -- `la` is the token the parser is looking at, or `error` (terminal 0) once
+  -- a token had no action.  It is -1 when the parser must ask for one: the
+  -- code menhir generates asks as soon as it has shifted a token, before any
+  -- reduction, even one that needs no lookahead.  So an action that refuses
+  -- the program runs with the NEXT token already read, and a lexer error
+  -- there is reported first.  The one exception is after `EOF` (-2): nothing
+  -- is read past the end.  `shifted` counts the tokens shifted so far.
+  pfn run(tb : LrTables, stack : List(LrCell), toks : List(LexToken), fetched : Int, la : Int, shifted : Int,
+          goal : LrTarget) : LrEnd do
+    if la == -1 do
+      match toks do
+        Nil -> LrNoToken
+        Cons(t, rest) ->
+          run(tb, stack, rest, fetched + 1, MarchParserTables.terminal(MarchToken.name(t.tok)), shifted, goal)
+      end
+    else
+      let s = top_state(stack)
+      let d = default_of(tb, s)
+      if d >= 0 do reduce(tb, d, stack, toks, fetched, la, shifted, goal)
+      else if la == -2 do LrNoToken
+      else
+        let next = shift_of(tb, s, la)
+        if next >= 0 do
+          if la == 0 do run(tb, Cons({ lrs: next, from: shifted, upto: shifted }, stack), toks, fetched, 0, shifted, goal)
+          else
+            run(tb, Cons({ lrs: next, from: shifted, upto: shifted + 1 }, stack), toks, fetched,
+                if la == eof_terminal() do -2 else -1 end, shifted + 1, goal)
+          end
+        else
+          let r = reduce_of(tb, s, la)
+          if r >= 0 do reduce(tb, r, stack, toks, fetched, la, shifted, goal)
+          else if la == 0 do LrStuck(fetched)
+          else run(tb, stack, toks, fetched, 0, shifted, goal) end end
+        end
+      end end
+    end
+  end
+
+  pfn eof_terminal() : Int do MarchParserTables.terminal("EOF") end
+
+  pfn reduce(tb : LrTables, p : Int, stack : List(LrCell), toks : List(LexToken), fetched : Int, la : Int,
+             shifted : Int, goal : LrTarget) : LrEnd do
+    let n = prod_length(tb, p)
+    let kind = prod_kind(tb, p)
+    if kind == 1 do LrAccept
+    else if kind == 2 && la == 0 do LrErrorRule(p, List.reverse(take(drop(stack, 1), n - 1, Nil)), fetched)
+    else
+      let popped = take(stack, n, Nil)
+      let rest = drop(stack, n)
+      let upto = match popped do
+        Cons(c, _) -> cell_upto(c)
+        Nil -> shifted
+      end
+      let from = match List.reverse(popped) do
+        Cons(c, _) -> cell_from(c)
+        Nil -> shifted
+      end
+      let lhs = prod_lhs(tb, p)
+      if lhs == goal.lhs && from == goal.from && upto == goal.upto do LrChecked(fetched)
+      else
+        run(tb, Cons({ lrs: goto_of(tb, top_state(rest), lhs), from: from, upto: upto }, rest), toks, fetched, la,
+            shifted, goal)
+      end
+    end end
+  end
+
+  pfn recognize(toks : List(LexToken), goal : LrTarget) : LrEnd do
+    let tb = { index: MarchParserTables.index(), prods: MarchParserTables.productions(), data: MarchParserTables.data() }
+    run(tb, Cons({ lrs: MarchParserTables.start_module_(), from: 0, upto: 0 }, Nil), toks, 0, -1, 0, goal)
+  end
+
+  -- ── the messages of the grammar's `error` productions ─────────────────
+
+  pfn raised(rule : String, msg : String, hint : Option(String), line : Int, col : Int, code : String,
+             fix : Option(ParseFix)) : ParseCheck do
+    { rule: rule, from: 0, upto: 0, msg: msg, hint: hint, line: line, col: col, code: code, fix: fix }
+  end
+
+  pfn token_span(file : String, t : LexToken) : AstSpan do
+    { file: file, start_line: t.start_line, start_col: t.start_col, end_line: t.end_line, end_col: t.end_col }
+  end
+
+  -- The first token of the `k`th symbol of an error production (from 1).
+  pfn symbol_token(cells : List(LrCell), toks : List(LexToken), k : Int, err : LexToken) : LexToken do
+    match nth(cells, k - 1) do
+      Some(c) -> Option.unwrap_or(nth(toks, cell_from(c)), err)
+      None -> err
+    end
+  end
+
+  pfn symbol_tokens(cells : List(LrCell), toks : List(LexToken), k : Int) : List(LexToken) do
+    match nth(cells, k - 1) do
+      Some(c) -> take(drop(toks, cell_from(c)), cell_upto(c) - cell_from(c), Nil)
+      None -> Nil
+    end
+  end
+
+  pfn if_hint() : String do "if cond do\n    expr1\nelse\n    expr2\nend" end
+
+  -- What the action of the error production `key` raises.  `cells` are the
+  -- symbols before `error`, `err` the token that became `error`; a position
+  -- is `$startpos` of one of them.
+  pfn error_rule(file : String, key : String, cells : List(LrCell), toks : List(LexToken), err : LexToken) : ParseCheck do
+    let here = fn (msg, hint) -> raised(key, msg, Some(hint), err.start_line, err.start_col, "", None)
+    let bare = fn msg -> raised(key, msg, None, err.start_line, err.start_col, "", None)
+    let module_kw = fn () ->
+      let t = symbol_token(cells, toks, 1, err)
+      raised(key, "`module` is spelled `mod` in March:", Some("mod Name do\n    ...\nend"), t.start_line, t.start_col,
+             "module_keyword", Some(FixReplace(token_span(file, t), "mod")))
+    let elif_kw = fn () ->
+      let t = symbol_token(cells, toks, 5, err)
+      raised(key, "March has no `elif`: an `else if` is a nested `if`, and each `if` needs its own `end`.",
+             Some("if a do\n    1\nelse if b do\n    2\nelse\n    3\nend end"), t.start_line, t.start_col, "elif_keyword", None)
+    let then_kw = fn dash ->
+      let t = symbol_token(cells, toks, 3, err)
+      raised(key, "I don't recognize `then` here " ++ dash ++ " March uses do/end blocks instead.", Some(if_hint()),
+             t.start_line, t.start_col, "then_keyword", Some(FixReplace(token_span(file, t), "do")))
+    let match_end = fn () ->
+      let t = symbol_token(cells, toks, 5, err)
+      raised(key, "I was expecting `end` to close the match here:", None, t.start_line, t.start_col, "", None)
+    let let_eq = fn () -> here("I was expecting `=` in the let binding here:", "let name = expr")
+    let fn_do = fn kw ->
+      here("I was expecting `do` to start the function body here:", kw ++ " name(params) do\n    body\nend")
+    let if_end = fn () -> here("I was expecting `end` to close the if expression here:", if_hint())
+    let if_else = fn () -> here("March `if` expressions always need an `else` branch:", if_hint())
+    let if_do = fn () -> here("I was expecting `do` after the condition here:", if_hint())
+    let match_do = fn () ->
+      here("I was expecting `do` after the match expression here:", "match expr do\n    Pattern -> result\nend")
+    match key do
+      "actor_decl ::= ACTOR upper_name error" ->
+        here("I was expecting `do` after the actor name here:",
+             "actor Name do\n    state { field: Type }\n    init ...\n    on Msg(x) do ... end\nend")
+      "app_decl ::= APP upper_name error" ->
+        here("I was expecting `do` after the app name here:", "app MyApp do\n    Supervisor.spec(:one_for_one, [...])\nend")
+      "block_expr ::= LET QUESTION simple_pattern error" ->
+        here("I was expecting `=` in the let? binding here:", "let? name = result_expr")
+      "block_expr ::= LET STAR simple_pattern error" ->
+        here("I was expecting `=` in the let* binding here:", "let* name = expr")
+      "block_expr ::= LET simple_pattern option(type_annot) error" -> let_eq()
+      "let_decl ::= LET simple_pattern option(type_annot) error" -> let_eq()
+      "block_expr ::= FN lower_name LPAREN loption(separated_nonempty_list(COMMA,fn_param)) RPAREN error" -> fn_do("fn")
+      "fn_decl ::= FN fn_decl_name LPAREN loption(separated_nonempty_list(COMMA,fn_param)) RPAREN error" -> fn_do("fn")
+      "fn_decl ::= PFN fn_decl_name LPAREN loption(separated_nonempty_list(COMMA,fn_param)) RPAREN error" -> fn_do("pfn")
+      "bounded_pred ::= quantifier_kind lower_name error" ->
+        bare("Quantifiers require a bound: use `in lo..hi`, `in elts(xs)`, or `in keys(map)`.")
+      "branch ::= pattern option(when_guard) error" -> here("I was expecting `->` in the match arm here:", "Pattern -> result")
+      "decl ::= MODULE_KW error" -> module_kw()
+      "module_ ::= MODULE_KW error" -> module_kw()
+      "decl_list_r ::= decl_list_r error" -> bare("Parse error in declaration")
+      "expr ::= FN lambda_params error" ->
+        let names = MarchParser.lambda_param_names(file, symbol_tokens(cells, toks, 2))
+        here("I was expecting `->` to start the lambda body here:", "fn " ++ string_join(names, " ") ++ " -> expr")
+      "expr ::= IF expr DO block_body ELSE block_body error" -> if_end()
+      "expr_no_bare_lambda ::= IF expr DO block_body ELSE block_body error" -> if_end()
+      "expr ::= IF expr DO block_body error" -> if_else()
+      "expr_no_bare_lambda ::= IF expr DO block_body error" -> if_else()
+      "expr ::= IF expr DO block_body ELIF error" -> elif_kw()
+      "expr_no_bare_lambda ::= IF expr DO block_body ELIF error" -> elif_kw()
+      "expr ::= IF expr THEN expr error" -> then_kw("—")
+      "expr_no_bare_lambda ::= IF expr THEN expr error" -> then_kw("--")
+      "expr ::= IF expr error" -> if_do()
+      "expr_no_bare_lambda ::= IF expr error" -> if_do()
+      "expr ::= MATCH expr DO option(arm_sep) separated_nonempty_list(arm_sep,branch) error" -> match_end()
+      "expr_no_bare_lambda ::= MATCH expr DO option(arm_sep) separated_nonempty_list(arm_sep,branch) error" -> match_end()
+      "expr ::= MATCH expr error" -> match_do()
+      "expr_no_bare_lambda ::= MATCH expr error" -> match_do()
+      "impl_decl ::= IMPL upper_dot_path error" ->
+        here("Implementations need a type argument in parentheses:",
+             "impl InterfaceName(ConcreteType) do\n    fn method(x) do ... end\nend")
+      "init_param ::= soft_lower_name error" ->
+        let named = symbol_token(cells, toks, 1, err)
+        let name = Option.unwrap_or(MarchParser.soft_name(named.tok), "")
+        here("I need a type for the `init` parameter `" ++ name ++ "`:", "init(env : Config) { count: env.start }")
+      "interface_decl ::= INTERFACE upper_name error" ->
+        here("Interfaces need a type parameter in parentheses:", "interface Name(a) do\n    fn method: a -> a\nend")
+      "mod_decl ::= MOD upper_dot_path error" ->
+        here("I was expecting `do` after the module name here:", "mod Name do\n    ...\nend")
+      "module_ ::= MOD upper_dot_path DO decl_list_r END error" ->
+        here("A file may have only one top-level `mod`; everything else must live inside it.",
+             "mod Name do\n    fn helper() do ... end\n    fn main() do ... end\nend")
+      "module_ ::= MOD upper_dot_path error" ->
+        here("I was expecting `do` to start the module body here:", "mod Name do\n    ...\nend")
+      "module_ ::= error" ->
+        here("March programs must start with a module declaration:",
+             "mod Main do\n    fn main() do\n        ...\n    end\nend")
+      "test_decl ::= TEST STRING error" ->
+        here("I was expecting `do` to start the test body here:", "test \"name\" do\n    assert expr\nend")
+      "test_decl ::= TEST error" ->
+        here("I was expecting a string name for the test:", "test \"my test name\" do\n    assert expr\nend")
+      "type_decl ::= TYPE upper_name error" ->
+        here("I was expecting `=` after the type name here:", "type Name = Variant1 | Variant2(Int)")
+      _ -> bare("selfhost: no message for the grammar's error production `" ++ key ++ "`")
+    end
+  end
+
+  -- ── open constructs (`Token_filter.make_with_state`) ───────────────────
+
+  -- A construct a `do` opened: its keyword and where that keyword starts.
+  -- `id` tells two apart; the OCaml record is mutable and shared.
+  type OpenEntry = { id : Int, kw : String, line : Int, col : Int }
+
+  type OpenState = {
+    depth : Int,
+    pending : List((Int, String, Int, Int)),          -- by parenthesis depth: keyword, line, column
+    openers : List(OpenEntry),                        -- innermost first
+    decls : List((Int, Int, List(OpenEntry))),        -- newest first
+    closed : List((OpenEntry, Int, Int)),             -- newest first
+    stray_end : Option((Int, Int)),
+    last_tok : String,                                -- "" before the first token
+    last_line : Int, last_col : Int,
+    saw_else : List(Int), else_if : List(Int),        -- ids of `if`s
+    next_id : Int
+  }
+
+  pfn opener_keyword(name : String) : String do
+    match name do
+      "IF" -> "if"
+      "RESTRICT" -> "restrict"
+      "FN" -> "fn"
+      "PFN" -> "pfn"
+      "MATCH" -> "match"
+      "MOD" -> "mod"
+      "ACTOR" -> "actor"
+      "APP" -> "app"
+      "WITH" -> "with"
+      "TEST" -> "test"
+      "DESCRIBE" -> "describe"
+      "SETUP" -> "setup"
+      "SETUP_ALL" -> "setup_all"
+      "SUPERVISE" -> "supervise"
+      "EXTERN" -> "extern"
+      "PROTOCOL" -> "protocol"
+      "LOOP" -> "loop"
+      "ON_START" -> "on_start"
+      "ON_STOP" -> "on_stop"
+      "SIG" -> "sig"
+      "TRANSITIONS" -> "transitions"
+      "INTERFACE" -> "interface"
+      "IMPL" -> "impl"
+      _ -> ""
+    end
+  end
+
+  -- `Token_filter.is_declaration_keyword`, with `Parse.token_word`'s spelling.
+  pfn decl_word(name : String) : String do
+    match name do
+      "FN" -> "fn"
+      "PFN" -> "pfn"
+      "MOD" -> "mod"
+      "TYPE" -> "type"
+      "PTYPE" -> "ptype"
+      "ACTOR" -> "actor"
+      "APP" -> "app"
+      "IMPL" -> "impl"
+      "INTERFACE" -> "interface"
+      "PROTOCOL" -> "protocol"
+      "EXTERN" -> "extern"
+      "SIG" -> "sig"
+      "TEST" -> "test"
+      "DESCRIBE" -> "describe"
+      "NEEDS" -> "needs"
+      "DERIVE" -> "derive"
+      "SATISFY" -> "satisfy"
+      _ -> ""
+    end
+  end
+
+  pfn without_pending(ps : List((Int, String, Int, Int)), depth : Int) : List((Int, String, Int, Int)) do
+    List.filter(ps, fn e -> match e do (d, _, _, _) -> d != depth end)
+  end
+
+  pfn pending_at(ps : List((Int, String, Int, Int)), depth : Int) : Option((String, Int, Int)) do
+    match ps do
+      Nil -> None
+      Cons((d, kw, l, c), rest) -> if d == depth do Some((kw, l, c)) else pending_at(rest, depth) end
+    end
+  end
+
+  pfn entry_kw(o : OpenEntry) : String do o.kw end
+  pfn entry_id(o : OpenEntry) : Int do o.id end
+  pfn entry_line(o : OpenEntry) : Int do o.line end
+  pfn entry_col(o : OpenEntry) : Int do o.col end
+
+  pfn head_if(st : OpenState) : Option(Int) do
+    match st.openers do
+      Cons(o, _) -> if entry_kw(o) == "if" do Some(entry_id(o)) else None end
+      Nil -> None
+    end
+  end
+
+  pfn push_opener(st : OpenState, kw : String, line : Int, col : Int) : OpenState do
+    { st with openers: Cons({ id: st.next_id, kw: kw, line: line, col: col }, st.openers), next_id: st.next_id + 1,
+              pending: without_pending(st.pending, st.depth) }
+  end
+
+  -- The effect of one token on the constructs, before `pending` and `last`.
+  pfn observe_kind(st : OpenState, name : String, line : Int, col : Int) : OpenState do
+    match name do
+      "LPAREN" -> { st with depth: st.depth + 1 }
+      "LPAREN_STMT" -> { st with depth: st.depth + 1 }
+      "INIT_PAREN" -> { st with depth: st.depth + 1 }
+      "LBRACKET" -> { st with depth: st.depth + 1 }
+      "LBRACE" -> { st with depth: st.depth + 1 }
+      "RPAREN" -> { st with pending: without_pending(st.pending, st.depth), depth: st.depth - 1 }
+      "RBRACKET" -> { st with pending: without_pending(st.pending, st.depth), depth: st.depth - 1 }
+      "RBRACE" -> { st with pending: without_pending(st.pending, st.depth), depth: st.depth - 1 }
+      "ARROW" -> { st with pending: without_pending(st.pending, st.depth) }
+      "DO" ->
+        match pending_at(st.pending, st.depth) do
+          Some((kw, l, c)) -> push_opener(st, kw, l, c)
+          None -> push_opener(st, "do", line, col)
+        end
+      "BY" -> if st.last_tok == "CHOOSE" do push_opener(st, "choose", st.last_line, st.last_col) else st end
+      "END" ->
+        match st.openers do
+          Cons(o, rest) -> { st with openers: rest, closed: Cons((o, line, col), st.closed) }
+          Nil -> if Option.is_some(st.stray_end) do st else { st with stray_end: Some((line, col)) } end
+        end
+      "ELSE" ->
+        match head_if(st) do
+          Some(i) -> { st with saw_else: Cons(i, st.saw_else) }
+          None -> st
+        end
+      _ -> st
+    end
+  end
+
+  pfn observe_if(st : OpenState, name : String, prev : String) : OpenState do
+    if name == "IF" && prev == "ELSE" do
+      match head_if(st) do
+        Some(i) -> if List.any(st.saw_else, fn x -> x == i) do { st with else_if: Cons(i, st.else_if) } else st end
+        None -> st
+      end
+    else st end
+  end
+
+  pfn observe_pending(st : OpenState, name : String, line : Int, col : Int) : OpenState do
+    let kw = opener_keyword(name)
+    if kw == "" do st
+    else { st with pending: Cons((st.depth, kw, line, col), without_pending(st.pending, st.depth)) } end
+  end
+
+  pfn observe_last(st : OpenState, name : String, line : Int, col : Int) : OpenState do
+    if name == "NL" do st else { st with last_tok: name, last_line: line, last_col: col } end
+  end
+
+  pfn observe_decl(st : OpenState, name : String, line : Int, col : Int) : OpenState do
+    if decl_word(name) != "" && !List.is_empty(st.openers) do { st with decls: Cons((line, col, st.openers), st.decls) }
+    else st end
+  end
+
+  pfn observe(st : OpenState, t : LexToken) : OpenState do
+    let name = MarchToken.name(t.tok)
+    let prev = st.last_tok
+    let st1 = observe_decl(st, name, t.start_line, t.start_col)
+    let st2 = observe_kind(st1, name, t.start_line, t.start_col)
+    let st3 = observe_if(st2, name, prev)
+    let st4 = observe_pending(st3, name, t.start_line, t.start_col)
+    observe_last(st4, name, t.start_line, t.start_col)
+  end
+
+  -- The open constructs after the first `n` tokens.
+  pfn open_state(toks : List(LexToken), n : Int) : OpenState do
+    let empty = { depth: 0, pending: Nil, openers: Nil, decls: Nil, closed: Nil, stray_end: None, last_tok: "",
+                  last_line: 0, last_col: 0, saw_else: Nil, else_if: Nil, next_id: 0 }
+    List.fold_left(take(toks, n, Nil), empty, fn (st, t) -> observe(st, t))
+  end
+
+  -- ── `refine_structural` ───────────────────────────────────────────────
+
+  pfn chain_note() : String do
+    "`else if` is a nested `if` in the else position, so each `if` needs its own `end`: a two-branch chain ends `end end`, a three-branch chain `end end end`."
+  end
+
+  -- Insert before line `n`: after the last non-blank line above it.
+  pfn before_line(lines : List(String), n : Int) : Int do
+    back_blank(lines, n - 1)
+  end
+
+  pfn back_blank(lines : List(String), k : Int) : Int do
+    if k >= 1 && trim(line_text(lines, k)) == "" do back_blank(lines, k - 1) else k end
+  end
+
+  pfn indent_at(lines : List(String), o : OpenEntry) : Int do
+    indent_of(line_text(lines, entry_line(o)))
+  end
+
+  pfn ends_for(lines : List(String), os : List(OpenEntry)) : String do
+    string_join(List.map(os, fn o -> spaces(indent_at(lines, o)) ++ "end"), "\n")
+  end
+
+  -- The first declaration keyword written at or left of an open construct's
+  -- indentation, on a later line, with the constructs it leaves short.
+  pfn find_dedented(lines : List(String), decls : List((Int, Int, List(OpenEntry)))) : Option((Int, List(OpenEntry))) do
+    match decls do
+      Nil -> None
+      Cons((line, col, opened), rest) ->
+        let short = List.filter(opened, fn o ->
+          entry_line(o) < line && entry_kw(o) != "mod" && col <= indent_at(lines, o))
+        if List.is_empty(short) do find_dedented(lines, rest) else Some((line, short)) end
+    end
+  end
+
+  -- The first construct closed by an `end` on a later line and left of it.
+  pfn find_short_closed(lines : List(String), closed : List((OpenEntry, Int, Int))) : Option((OpenEntry, Int)) do
+    match closed do
+      Nil -> None
+      Cons((o, line, col), rest) ->
+        if line > entry_line(o) && col < indent_at(lines, o) do Some((o, line)) else find_short_closed(lines, rest) end
+    end
+  end
+
+  pfn up_to_mod(os : List(OpenEntry), acc : List(OpenEntry)) : List(OpenEntry) do
+    match os do
+      Nil -> List.reverse(acc)
+      Cons(o, rest) -> if entry_kw(o) == "mod" do List.reverse(acc) else up_to_mod(rest, Cons(o, acc)) end
+    end
+  end
+
+  pfn last_line_number(lines : List(String)) : Int do
+    let n = List.length(lines)
+    if n > 0 && trim(line_text(lines, n)) == "" do n - 1 else n end
+  end
+
+  -- The culprit of a missing `end`, the `end` that closed it too early (its
+  -- line, or 0), and the fix.
+  type Culprit = { who : Option(OpenEntry), early_end : Int, edit : Option(ParseFix) }
+
+  pfn find_culprit(lines : List(String), st : OpenState, at_eof : Bool) : Culprit do
+    let dedented0 = find_dedented(lines, List.reverse(st.decls))
+    let short0 = find_short_closed(lines, List.reverse(st.closed))
+    -- Both kinds of evidence: the one that comes first in the file is the mistake.
+    let pick = match (dedented0, short0) do
+      (Some((line, _)), Some((_, e))) -> if e < line do (None, short0) else (dedented0, None) end
+      _ -> (dedented0, short0)
+    end
+    match pick do
+      (Some((line, Cons(inner, more))), _) ->
+        { who: Some(inner), early_end: 0,
+          edit: Some(FixInsert(before_line(lines, line), ends_for(lines, Cons(inner, more)))) }
+      (_, Some((o, e))) ->
+        { who: Some(o), early_end: e, edit: Some(FixInsert(before_line(lines, e), ends_for(lines, Cons(o, Nil)))) }
+      _ ->
+        match st.openers do
+          Nil -> { who: None, early_end: 0, edit: None }
+          Cons(inner, more) ->
+            let to_close = if at_eof do Cons(inner, more) else up_to_mod(Cons(inner, more), Nil) end
+            let after = if at_eof do last_line_number(lines) else before_line(lines, st.last_line) end
+            { who: Some(inner), early_end: 0,
+              edit: if List.is_empty(to_close) do None else Some(FixInsert(after, ends_for(lines, to_close))) end }
+        end
+    end
+  end
+
+  pfn culprit_who(c : Culprit) : Option(OpenEntry) do c.who end
+  pfn culprit_end(c : Culprit) : Int do c.early_end end
+  pfn culprit_edit(c : Culprit) : Option(ParseFix) do c.edit end
+
+  pfn or_fix(a : Option(ParseFix), b : Option(ParseFix)) : Option(ParseFix) do
+    match a do
+      Some(_) -> a
+      None -> b
+    end
+  end
+
+  pfn refine_structural(file : String, lines : List(String), generic : Bool, st : OpenState, d : ParseDiag) : ParseDiag do
+    let la = st.last_tok
+    if la == "END" && List.is_empty(st.openers) && Option.is_some(st.stray_end) do
+      match Option.unwrap_or(st.stray_end, (0, 0)) do
+        (line, col) ->
+          let only_end = trim(line_text(lines, line)) == "end"
+          let message = if generic do "This `end` closes nothing: every block before it is already closed."
+            else diag_message(d) end
+          remake(d, span_of(file, line, col, col + 3), message, diag_notes(d),
+                 if only_end do Some(FixDelete(line, line)) else diag_fix(d) end)
+      end
+    else if la == "EOF" || decl_word(la) != "" do
+      let found = find_culprit(lines, st, la == "EOF")
+      match culprit_who(found) do
+        None -> d
+        Some(o) ->
+          let seen_at = if la == "EOF" do "the end of the file"
+            else "`" ++ decl_word(la) ++ "` on line " ++ int_to_string(st.last_line) end
+          let message = if !generic do diag_message(d)
+            else if culprit_end(found) > 0 do
+              "This `" ++ entry_kw(o) ++ "` (line " ++ int_to_string(entry_line(o)) ++ ") needs its own `end`: the `end` on line "
+                ++ int_to_string(culprit_end(found)) ++ " belongs to an outer block."
+            else "This `" ++ entry_kw(o) ++ "` (line " ++ int_to_string(entry_line(o)) ++ ") has no matching `end`." end end
+          let chain = if entry_kw(o) == "if" && List.any(st.else_if, fn x -> x == entry_id(o)) do Cons(chain_note(), Nil)
+            else Nil end
+          remake(d, span_of(file, entry_line(o), entry_col(o), entry_col(o) + len(entry_kw(o))), message,
+                 List.append(diag_notes(d), Cons("I only noticed at " ++ seen_at ++ ".", chain)),
+                 or_fix(culprit_edit(found), diag_fix(d)))
+      end
+    else d end end
+  end
+
+  -- ── `scan_open` ───────────────────────────────────────────────────────
+
+  -- Where the scan is: in code, in a string, or in a `${...}` of a string
+  -- (with the depth of its braces).
+  type ScanCtx = ScanCode | ScanStr | ScanInterp(Int)
+
+  -- `opens` is the brackets left open, innermost first: the byte, the line,
+  -- the column.  `str_start` is where the string being read starts, and
+  -- `multiline` the first string that ran onto a later line.
+  type ScanState = {
+    opens : List((Int, Int, Int)), str_start : Option((Int, Int)), multiline : Option((Int, Int)),
+    ctx : List(ScanCtx)
+  }
+
+  pfn scan_ctx(sc : ScanState) : List(ScanCtx) do sc.ctx end
+
+  pfn scan_code(sc : ScanState, ch : Int, ln : Int, i : Int) : ScanState do
+    if ch == 34 do { sc with ctx: Cons(ScanStr, sc.ctx), str_start: Some((ln, i)) }
+    else if ch == 40 || ch == 91 do { sc with opens: Cons((ch, ln, i), sc.opens) }
+    else if ch == 41 || ch == 93 do
+      match sc.opens do
+        Cons(_, rest) -> { sc with opens: rest }
+        Nil -> sc
+      end
+    else if ch == 123 do
+      match sc.ctx do
+        Cons(ScanInterp(d), rest) -> { sc with ctx: Cons(ScanInterp(d + 1), rest) }
+        _ -> sc
+      end
+    else if ch == 125 do
+      match sc.ctx do
+        Cons(ScanInterp(d), rest) -> if d == 0 do { sc with ctx: rest } else { sc with ctx: Cons(ScanInterp(d - 1), rest) } end
+        _ -> sc
+      end
+    else sc end end end end end
+  end
+
+  pfn close_string(sc : ScanState, rest : List(ScanCtx), ln : Int) : ScanState do
+    let multi = match (sc.str_start, sc.multiline) do
+      (Some((sl, c)), None) -> if sl < ln do Some((sl, c)) else None end
+      _ -> sc.multiline
+    end
+    { sc with ctx: rest, multiline: multi, str_start: None }
+  end
+
+  -- One line, from byte `i` up to `stop`.
+  pfn scan_line(sc : ScanState, text : String, ln : Int, i : Int, stop : Int) : ScanState do
+    if i >= stop do sc
+    else
+      let ch = at(text, i)
+      let n = len(text)
+      match scan_ctx(sc) do
+        Nil -> scan_line(sc, text, ln, i + 1, stop)
+        Cons(ScanStr, rest) ->
+          if ch == 92 do scan_line(sc, text, ln, i + 2, stop)
+          else if ch == 34 do scan_line(close_string(sc, rest, ln), text, ln, i + 1, stop)
+          else if ch == 36 && i + 1 < n && at(text, i + 1) == 123 do
+            scan_line(push_interp(sc), text, ln, i + 2, stop)
+          else scan_line(sc, text, ln, i + 1, stop) end end end
+        _ ->
+          -- a comment ends the line
+          if ch == 45 && i + 1 < n && at(text, i + 1) == 45 do sc
+          else scan_line(scan_code(sc, ch, ln, i), text, ln, i + 1, stop) end
+      end
+    end
+  end
+
+  pfn push_interp(sc : ScanState) : ScanState do
+    { sc with ctx: Cons(ScanInterp(0), sc.ctx) }
+  end
+
+  pfn scan_lines(sc : ScanState, lines : List(String), ln : Int, stop_ln : Int, stop_c : Int) : ScanState do
+    match lines do
+      Nil -> sc
+      Cons(text, rest) ->
+        if ln > stop_ln do sc
+        else
+          let n = len(text)
+          let stop = if ln == stop_ln do (if stop_c < n do stop_c else n end) else n end
+          scan_lines(scan_line(sc, text, ln, 0, stop), rest, ln + 1, stop_ln, stop_c)
+        end
+    end
+  end
+
+  -- The brackets and the string left open at line `stop_ln`, column `stop_c`.
+  pfn scan_open(lines : List(String), stop_ln : Int, stop_c : Int) : ScanState do
+    scan_lines({ opens: Nil, str_start: None, multiline: None, ctx: Cons(ScanCode, Nil) }, lines, 1, stop_ln, stop_c)
+  end
+
+  pfn scan_opens(sc : ScanState) : List((Int, Int, Int)) do sc.opens end
+  pfn scan_multiline(sc : ScanState) : Option((Int, Int)) do sc.multiline end
+
+  -- Where the string still open at the end of the scan starts.
+  pfn scan_string(sc : ScanState) : Option((Int, Int)) do
+    match sc.ctx do
+      Cons(ScanStr, _) -> sc.str_start
+      _ -> None
+    end
+  end
+
+  -- ── `syntax_patterns` ─────────────────────────────────────────────────
+
+  -- The last non-blank byte at or before column `i` of line `l`, looking at
+  -- earlier lines too: its line and column.
+  pfn prev_char(lines : List(String), l : Int, i : Int) : Option((Int, Int)) do
+    if l < 1 do None
+    else
+      let t = line_text(lines, l)
+      let j = back_over_blanks(t, if i < len(t) - 1 do i else len(t) - 1 end)
+      if j >= 0 do Some((l, j)) else prev_char(lines, l - 1, 1000000000) end
+    end
+  end
+
+  pfn back_over_blanks(t : String, i : Int) : Int do
+    if i >= 0 && is_blank(at(t, i)) do back_over_blanks(t, i - 1) else i end
+  end
+
+  pfn is_letter(b : Int) : Bool do
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+  end
+
+  pfn word_end(text : String, j : Int) : Int do
+    if j < len(text) && is_letter(at(text, j)) do word_end(text, j + 1) else j end
+  end
+
+  pfn binary_operators() : List(String) do
+    ["++", "+", "-", "*", "/", "%", "&&", "||", "==", "!=", "<=", ">=", "<", ">", "|>"]
+  end
+
+  -- `op` ends at column `j` of `t`.
+  pfn ends_with_op(t : String, j : Int, op : String) : Bool do
+    let k = len(op)
+    j - k + 1 >= 0 && sub(t, j - k + 1, k) == op
+  end
+
+  pfn dangling_op(t : String, j : Int) : Bool do
+    List.any(binary_operators(), fn op -> ends_with_op(t, j, op) && (j - len(op) < 0 || at(t, j - len(op)) == 32))
+  end
+
+  -- The line at or after `k` that is a lone `}` indented by `ind`.
+  pfn find_close_brace(lines : List(String), k : Int, total : Int, ind : Int) : Option(Int) do
+    if k > total do None
+    else
+      let t = line_text(lines, k)
+      if trim(t) == "}" && indent_of(t) == ind do Some(k) else find_close_brace(lines, k + 1, total, ind) end
+    end
+  end
+
+  pfn skip_spaces(text : String, j : Int) : Int do
+    if j < len(text) && at(text, j) == 32 do skip_spaces(text, j + 1) else j end
+  end
+
+  -- Whether the rest of `ot` after column `oc` closes every bracket it opens.
+  pfn rest_balanced(ot : String, i : Int, depth : Int, ok : Bool) : Bool do
+    if i >= len(ot) do ok && depth == 0
+    else
+      let x = at(ot, i)
+      if x == 40 || x == 91 do rest_balanced(ot, i + 1, depth + 1, ok)
+      else if x == 41 || x == 93 do rest_balanced(ot, i + 1, depth - 1, ok && depth - 1 >= 0)
+      else rest_balanced(ot, i + 1, depth, ok) end end
+    end
+  end
+
+  pfn unclosed_bracket(file : String, lines : List(String), d : ParseDiag, ln : Int, c : Int) : Option(ParseDiag) do
+    match scan_opens(scan_open(lines, ln, c)) do
+      Cons((ch, ol, oc), _) ->
+        if ol < ln do
+          let ot = line_text(lines, ol)
+          let closer = if ch == 40 do ")" else "]" end
+          let e = len(trim(ot)) + indent_of(ot)
+          let f = if rest_balanced(ot, oc + 1, 0, true) do Some(FixReplace(span_of(file, ol, e, e), closer)) else None end
+          Some(remake(d, span_of(file, ol, oc, oc + 1), "This `" ++ byte_to_char(ch) ++ "` is never closed.",
+                      Cons("I only noticed at line " ++ int_to_string(ln) ++ ".", Nil), f))
+        else None end
+      Nil -> None
+    end
+  end
+
+  pfn syntax_patterns(file0 : String, lines : List(String), generic : Bool, d : ParseDiag) : Option(ParseDiag) do
+    let sp = diag_span(d)
+    let file = if file0 != "" do file0 else sp.file end
+    let ln = sp.start_line
+    let c = sp.start_col
+    let text = line_text(lines, ln)
+    let n = len(text)
+    let trimmed = trim(text)
+    let prev = prev_char(lines, ln, c - 1)
+    let fn_do = has_prefix(diag_message(d), "I was expecting `do` to start the function body")
+    if !generic && !fn_do do None
+    else if at(text, c) == 45 && at(text, c + 1) == 62 do
+      Some(remake(d, sp, "A function's return type comes after a colon, `: Int`, not an arrow `-> Int`:",
+                  Cons("fn name(x : Int) : Int do\n    ...\nend", Nil), Some(FixReplace(span_of(file, ln, c, c + 2), ":"))))
+    else if !generic do None
+    else if at(text, c) == 123 && trim(sub(text, c + 1, n - c - 1)) == "" do
+      let open_edit = FixReplace(span_of(file, ln, c, c + 1), "do")
+      let f = match find_close_brace(lines, ln + 1, List.length(lines), indent_of(text)) do
+        Some(k) ->
+          let ci = indent_of(line_text(lines, k))
+          Some(FixMulti(Cons(open_edit, Cons(FixReplace(span_of(file, k, ci, ci + 1), "end"), Nil))))
+        None -> None
+      end
+      Some(remake(d, sp, "March blocks are written `do ... end`, not with braces:",
+                  Cons("fn name(params) do\n    body\nend", Nil), f))
+    else if at(text, c) == 124 && has_prefix(trimmed, "type ") && same_line_byte(prev, ln, text, 61) do
+      Some(remake(d, sp, "A type's variants are listed without a leading `|`:", Cons("type Color = Red | Green", Nil),
+                  Some(FixReplace(span_of(file, ln, c, skip_spaces(text, c + 1)), ""))))
+    else if (at(text, c) == 41 || at(text, c) == 93) && byte_before(lines, prev) == 44 do
+      match Option.unwrap_or(prev, (0, 0)) do
+        (l, j) ->
+          let f = if l == ln do FixReplace(span_of(file, ln, j, c), "") else FixReplace(span_of(file, l, j, j + 1), "") end
+          Some(remake(d, span_of(file, l, j, j + 1),
+                      "This `,` has nothing after it: the last " ++ (if at(text, c) == 41 do "argument" else "item" end)
+                        ++ " is not followed by a comma.",
+                      Nil, Some(f)))
+      end
+    else if dangling_before(lines, prev) do
+      match Option.unwrap_or(prev, (0, 0)) do
+        (l, j) ->
+          let t = line_text(lines, l)
+          match List.filter(binary_operators(), fn op -> ends_with_op(t, j, op)) do
+            Cons(op, _) ->
+              Some(remake(d, span_of(file, l, j - len(op) + 1, j + 1),
+                          "`" ++ op ++ "` has nothing on its right: the expression stops here.",
+                          Cons("Finish the expression after `" ++ op ++ "`, or remove the `" ++ op ++ "`.", Nil), None))
+            Nil -> None
+          end
+      end
+    else if has_prefix(trimmed, "def ") || has_prefix(trimmed, "defp ") || has_prefix(trimmed, "function ")
+            || has_prefix(trimmed, "func ") || has_prefix(trimmed, "fun ") do
+      let w = if c <= n do sub(text, c, word_end(text, c) - c) else "" end
+      if w == "def" || w == "defp" || w == "function" || w == "func" || w == "fun" do
+        Some(remake(d, sp, "Functions are declared with `fn` (`pfn` for a private one), not `" ++ w ++ "`:",
+                    Cons("fn name(params) do\n    body\nend", Nil),
+                    Some(FixReplace(span_of(file, ln, c, c + len(w)), if w == "defp" do "pfn" else "fn" end))))
+      else None end
+    else unclosed_bracket(file, lines, d, ln, c) end end end end end end end end
+  end
+
+  -- `prev` is on line `ln` and the byte there is `b`.
+  pfn same_line_byte(prev : Option((Int, Int)), ln : Int, text : String, b : Int) : Bool do
+    match prev do
+      Some((l, j)) -> l == ln && at(text, j) == b
+      None -> false
+    end
+  end
+
+  pfn byte_before(lines : List(String), prev : Option((Int, Int))) : Int do
+    match prev do
+      Some((l, j)) -> at(line_text(lines, l), j)
+      None -> 0
+    end
+  end
+
+  pfn dangling_before(lines : List(String), prev : Option((Int, Int))) : Bool do
+    match prev do
+      Some((l, j)) -> dangling_op(line_text(lines, l), j)
+      None -> false
+    end
+  end
+
+  -- ── the diagnostics of `Errors` and `Parse.run` ────────────────────────
+
+  pfn is_word(b : Int) : Bool do
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+  end
+
+  -- The byte offset where line `l` starts, from offset `i` of line 1; -1
+  -- when the text has no such line.
+  pfn line_start(src : String, l : Int, i : Int) : Int do
+    if l <= 1 do i
+    else
+      let j = next_newline(src, i)
+      if j < 0 do -1 else line_start(src, l - 1, j + 1) end
+    end
+  end
+
+  pfn next_newline(src : String, i : Int) : Int do
+    if i >= len(src) do -1 else if string_byte_at(src, i) == 10 do i else next_newline(src, i + 1) end end
+  end
+
+  pfn word_run(src : String, j : Int) : Int do
+    if j < len(src) && is_word(string_byte_at(src, j)) do word_run(src, j + 1) else j end
+  end
+
+  -- `Errors.token_len_at`: an identifier, keyword or number run, else 1.
+  pfn token_len_at(src : String, line : Int, col : Int) : Int do
+    let bol = line_start(src, line, 0)
+    if bol < 0 do 1
+    else
+      let i = bol + col
+      if i < 0 || i >= len(src) || !is_word(string_byte_at(src, i)) do 1 else word_run(src, i) - i end
+    end
+  end
+
+  pfn hint_notes(hint : Option(String)) : List(String) do
+    match hint do
+      Some(h) -> Cons(h, Nil)
+      None -> Nil
+    end
+  end
+
+  -- The `=` that ends a type annotation on this line, from column `i`.
+  pfn find_eq(text : String, i : Int) : Int do
+    let n = len(text)
+    if i >= n do -1
+    else
+      let after = at(text, i + 1)
+      let before = at(text, i - 1)
+      if at(text, i) == 61 && (i + 1 >= n || (after != 61 && after != 62))
+         && (i == 0 || !(before == 61 || before == 60 || before == 62 || before == 33)) do i
+      else find_eq(text, i + 1) end
+    end
+  end
+
+  -- `let? x : T = e`: the fix deletes the annotation, from the `:` to the `=`.
+  pfn annotation_fix(file : String, lines : List(String), msg : String, line : Int, c : Int) : Option(ParseFix) do
+    if !(has_prefix(msg, "A `let?` binding can't have a type annotation")
+         || has_prefix(msg, "A `let*` binding can't have a type annotation")) do None
+    else
+      let text = line_text(lines, line)
+      let e = find_eq(text, c + 1)
+      if e >= 0 && c < len(text) && at(text, c) == 58 do
+        Some(FixReplace(span_of(file, line, c, e), if c > 0 && at(text, c - 1) == 32 do "" else " " end))
+      else None end
+    end
+  end
+
+  pfn refine(file : String, lines : List(String), generic0 : Bool, st : OpenState, d : ParseDiag) : ParseDiag do
+    let generic = generic0 || diag_message(d) == "Parse error in declaration"
+    match syntax_patterns(file, lines, generic, d) do
+      Some(d1) -> d1
+      None -> refine_structural(file, lines, generic, st, d)
+    end
+  end
+
+  -- A `ParseError (msg, hint, pos)`, raised when the parser had asked for
+  -- `fetched` tokens.
+  pfn raised_diag(file : String, src : String, toks : List(LexToken), fetched : Int, c : ParseCheck) : ParseDiag do
+    let lines = string_split(src, "\n")
+    let f = or_fix(c.fix, annotation_fix(file, lines, c.msg, c.line, c.col))
+    let d0 = diag(if c.code == "" do "parse_error" else c.code end, c.msg,
+                  span_of(file, c.line, c.col, c.col + token_len_at(src, c.line, c.col)), hint_notes(c.hint))
+    let d = with_fix(d0, f)
+    let st = open_state(toks, fetched)
+    -- A check about something already parsed, on a line above the token the
+    -- parser is looking at: the block-balance evidence is about that later
+    -- token, so it is not applied.
+    if st.last_tok != "" && c.line < st.last_line do d else refine(file, lines, false, st, d) end
+  end
+
+  -- menhir's `Parser.Error` at the last token fetched.
+  pfn stuck_diag(file : String, src : String, toks : List(LexToken), fetched : Int) : ParseDiag do
+    let lines = string_split(src, "\n")
+    let width = Option.unwrap_or(nth(MarchFilter.lexemes(src), fetched - 1), 1)
+    match nth(toks, fetched - 1) do
+      Some(t) ->
+        let d = diag("syntax_error", "I got stuck here:",
+                     span_of(file, t.start_line, t.start_col, t.start_col + (if width < 1 do 1 else width end)), Nil)
+        refine(file, lines, true, open_state(toks, fetched), d)
+      None -> diag("syntax_error", "I got stuck here:", span_of(file, 1, 0, 1), Nil)
+    end
+  end
+
+  -- `Parse.unterminated_string`: point at where the string starts.
+  pfn unterminated_string(file : String, src : String, d : ParseDiag) : ParseDiag do
+    let lines = string_split(src, "\n")
+    let sc = scan_open(lines, List.length(lines) + 1, 1000000000)
+    match scan_string(sc) do
+      None -> d
+      Some(open_at) ->
+        let multi = scan_multiline(sc)
+        match Option.unwrap_or(multi, open_at) do
+          (ln, c) ->
+            let e = len(line_text(lines, ln))
+            let note = if Option.is_some(multi) && multi != Some(open_at) do
+              "A string can span lines, so a missing `\"` makes the strings after it swap inside and out. This is the first one that runs past its line; close it where it should end."
+            else "Close it where it should end." end
+            { code: "lex_error", message: "This string is never closed: I reached the end of the file inside it.",
+              span: span_of(file, ln, c, c + 1), notes: Cons(note, Nil),
+              fix: Some(FixReplace(span_of(file, ln, e, e), "\"")), tier: "maybe-incorrect" }
+        end
+    end
+  end
+
+  pfn skip_blanks(text : String, i : Int) : Int do
+    if i < len(text) && is_blank(at(text, i)) do skip_blanks(text, i + 1) else i end
+  end
+
+  -- The lexer's or the filter's own error.
+  pfn token_error(file : String, src : String, toks : List(LexToken), e : FilterError) : ParseDiag do
+    match MarchFilter.position(e) do
+      (line, col) ->
+        match e do
+          FilterCurriedCall(_, _) ->
+            raised_diag(file, src, toks, List.length(toks),
+              raised("", MarchFilter.message(e),
+                     Some("Write `f(a, b)` for a multi-argument call, or put the second call on its own line if you meant two separate statements."),
+                     line, col, "", None))
+          FilterLexError(LexIntTooLarge(_), _, _) ->
+            raised_diag(file, src, toks, List.length(toks),
+              raised("", MarchFilter.message(e),
+                     Some("March integers are 63-bit; use a smaller literal or parse at runtime with string_to_int."),
+                     line, col, "", None))
+          FilterLexError(LexSemicolon, _, _) ->
+            -- The fix covers the `;` and the blanks after it: a trailing one
+            -- is deleted, one between two expressions becomes a line break.
+            let text = line_text(string_split(src, "\n"), line)
+            let e1 = skip_blanks(text, col + 1)
+            let repl = if e1 >= len(text) do "" else "\n" ++ spaces(indent_of(text)) end
+            with_fix(diag("semicolon_separator", MarchFilter.message(e), span_of(file, line, col, col + 1),
+                          Cons("Put each expression on its own line.", Nil)),
+                     Some(FixReplace(span_of(file, line, col, e1), repl)))
+          FilterLexError(LexUnterminated(what), _, _) ->
+            let d = diag("lex_error", MarchFilter.message(e), span_of(file, line, col, col + 1), Nil)
+            if what == "string literal" do unterminated_string(file, src, d) else d end
+          _ -> diag("lex_error", MarchFilter.message(e), span_of(file, line, col, col + 1), Nil)
+        end
+    end
+  end
+
+  -- What the OCaml parser reports for tokens MarchParser did not turn into
+  -- a tree.  `check` is the action check MarchParser stopped at, if any.
+  pfn explain(file : String, src : String, toks : List(LexToken), failure : Option(FilterError),
+              check : Option(ParseCheck)) : ParseDiag do
+    let goal = match check do
+      Some(c) -> { lhs: MarchParserTables.nonterminal(c.rule), from: c.from, upto: c.upto }
+      None -> { lhs: -2, from: 0, upto: 0 }
+    end
+    match (recognize(toks, goal), check, failure) do
+      (LrChecked(fetched), Some(c), _) -> raised_diag(file, src, toks, fetched, c)
+      (LrErrorRule(p, cells, fetched), _, _) ->
+        match nth(toks, fetched - 1) do
+          Some(err) -> raised_diag(file, src, toks, fetched, error_rule(file, MarchParserTables.error_rule(p), cells, toks, err))
+          None -> disagree(file, "an error production with no token")
+        end
+      (LrStuck(fetched), _, _) -> stuck_diag(file, src, toks, fetched)
+      (LrNoToken, _, Some(e)) -> token_error(file, src, toks, e)
+      (LrNoToken, _, None) -> disagree(file, "the automaton wants a token after the end of the input")
+      (LrAccept, _, _) -> disagree(file, "the automaton accepts a program MarchParser rejects")
+      (LrChecked(_), None, _) -> disagree(file, "a check with no rule")
+    end
+  end
+
+  -- The two parsers of this directory disagree: a bug in one of them, which
+  -- the test makes loud.
+  pfn disagree(file : String, what : String) : ParseDiag do
+    diag("selfhost_mismatch", "selfhost: " ++ what, span_of(file, 1, 0, 1), Nil)
+  end
+
+  pfn check_of(e : ParseError) : Option(ParseCheck) do
+    match e do
+      ParseRaise(c) -> Some(c)
+      ParseReject(_, _) -> None
+    end
+  end
+
+  doc "Parse the text of one file, named `file` in every span: its module, or the diagnostic `March_parser.Parse.module_` gives."
+  fn module_(file : String, src : String) : Result(AstModule, ParseDiag) do
+    match MarchFilter.tokens(src) do
+      FilterDone(toks) ->
+        match MarchParser.module_of_tokens(file, toks) do
+          Ok(m) -> Ok(m)
+          Err(e) -> Err(explain(file, src, toks, None, check_of(e)))
+        end
+      FilterFailed(toks, failure) ->
+        -- The parser may fail on the tokens before the lexer's error.
+        match MarchParser.module_of_tokens(file, toks) do
+          Ok(_) -> Err(explain(file, src, toks, Some(failure), None))
+          Err(e) -> Err(explain(file, src, toks, Some(failure), check_of(e)))
+        end
+    end
+  end
+
+  -- ── printing, for the test ─────────────────────────────────────────────
+
+  pfn escape(s : String) : String do
+    string_replace_all(string_replace_all(string_replace_all(s, "\\", "\\\\"), "\n", "\\n"), "\r", "\\r")
+  end
+
+  pfn show_span(sp : AstSpan) : String do
+    escape(sp.file) ++ " " ++ int_to_string(sp.start_line) ++ ":" ++ int_to_string(sp.start_col) ++ "-"
+      ++ int_to_string(sp.end_line) ++ ":" ++ int_to_string(sp.end_col)
+  end
+
+  pfn show_fix(f : ParseFix) : String do
+    match f do
+      FixReplace(sp, text) -> "replace " ++ show_span(sp) ++ " \"" ++ escape(text) ++ "\""
+      FixInsert(after, text) -> "insert " ++ int_to_string(after) ++ " \"" ++ escape(text) ++ "\""
+      FixDelete(a, b) -> "delete " ++ int_to_string(a) ++ "-" ++ int_to_string(b)
+      FixMulti(fs) -> "multi [" ++ string_join(List.map(fs, fn x -> show_fix(x)), "; ") ++ "]"
+    end
+  end
+
+  doc "A diagnostic as lines of text: the code, the message, the span, each note and the fix. selfhost/test prints the OCaml diagnostic the same way."
+  fn show(d : ParseDiag) : String do
+    let notes = string_join(List.map(d.notes, fn x -> "note: " ++ escape(x) ++ "\n"), "")
+    let f = match d.fix do
+      Some(x) -> "fix: " ++ d.tier ++ " " ++ show_fix(x) ++ "\n"
+      None -> ""
+    end
+    "code: " ++ d.code ++ "\nmessage: " ++ escape(d.message) ++ "\nspan: " ++ show_span(d.span) ++ "\n" ++ notes ++ f
+  end
+end

@@ -118,22 +118,24 @@ classify() {
     # ── front end: reaches every suite ───────────────────────────────────
     lib/lexer/*|lib/parser/*)
       # dep_grants parses a grant's scope text with the real parser.
-      # selfhost/test holds the March lexer, token filter and parser equal to these.
+      # selfhost/test holds the March lexer, token filter, parser and parse errors equal to
+      # these; selfhost/gen checks that selfhost/parser_tables.march matches the grammar.
       add SUITES compiler eval codegen stdlib stdlib_march errors dep_grants $ALL_LSP
-      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir; add DUNE @selfhost/test/runtest
+      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir; add DUNE @selfhost/runtest
       reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles, selfhost" ;;
     lib/ast/*)
       # selfhost/test holds MarchAst's helpers equal to ast.ml's.
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
-      add DUNE @selfhost/test/runtest
+      add DUNE @selfhost/runtest
       reason "$f" "front-end suites, types+ir oracles, selfhost" ;;
     lib/desugar/*)
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
       reason "$f" "front-end suites, types+ir oracles" ;;
     selfhost/*)
-      # The frontend pieces written in March, and the test that holds each
-      # equal to its OCaml module. Nothing else loads them.
-      add DUNE @selfhost/test/runtest; reason "$f" "selfhost tests" ;;
+      # The frontend pieces written in March, the test that holds each equal
+      # to its OCaml module, and the generator of the parser tables (gen/).
+      # Nothing else loads them.
+      add DUNE @selfhost/runtest; reason "$f" "selfhost tests" ;;
     lib/fswalk/*)
       # The directory-walk cycle guard: every recursive walk (resolver,
       # refactor, bin, forge, LSP workspace index).

@@ -1,0 +1,35 @@
+; gen_tables: writes selfhost/parser_tables.march, the LR automaton of
+; lib/parser/parser.mly as menhir builds it (see gen_tables.ml).
+;
+; `dune build @selfhost/gen/tables` fails when the committed file is stale;
+; add --auto-promote to rewrite it.  The check is part of `runtest` too, so
+; a grammar change that leaves the tables behind fails CI.
+(executable
+ (name gen_tables)
+ (modules gen_tables)
+ (libraries menhirSdk))
+
+; Menhir writes the .cmly beside a parser we do not use.  `--table` only
+; picks the back-end of that unused parser (the code back-end wants every
+; nonterminal's type, which dune's menhir stanza infers and a bare run does
+; not); the automaton is the one lib/parser is built with.
+(rule
+ (targets grammar.cmly grammar.ml grammar.mli)
+ (deps (:mly %{workspace_root}/lib/parser/parser.mly))
+ (action
+  (progn
+   (copy %{mly} grammar.mly)
+   (run menhir --table --cmly grammar.mly))))
+
+(rule
+ (deps grammar.cmly)
+ (action (with-stdout-to parser_tables.march.gen (run %{exe:gen_tables.exe} %{deps}))))
+
+(rule
+ (alias tables)
+ (action (diff %{workspace_root}/selfhost/parser_tables.march parser_tables.march.gen)))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (action (diff %{workspace_root}/selfhost/parser_tables.march parser_tables.march.gen)))

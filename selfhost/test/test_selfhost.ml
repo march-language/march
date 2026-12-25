@@ -383,7 +383,142 @@ let parser_cases =
     "test \"t\" do assert true end\ndescribe \"d\" do\n  test \"u\" do 1 end\n  describe \"e\" do end\nend\nsetup do 1 end\nsetup_all do 2 end";
     "describe \"d\" do\n  fn f() do 1 end\nend" ]
 
-let damaged_count = 3000
+(* Rejected programs, one for each kind of diagnostic `Parse.module_` gives
+   that the corpus and the damaged copies reach rarely or never: an `error`
+   production of the grammar, an action that raises, a refinement of
+   `Parse.run`.  Each is a whole file. *)
+let error_cases =
+  let m body = "mod T do\n" ^ body ^ "\nend\n" in
+  [ (* error productions *)
+    m "app Shop\n  x\nend";
+    m "fn f() do\n  let? x 1\n  x\nend";
+    m "fn f() do\n  let* x 1\n  x\nend";
+    m "fn f() do\n  let x 1\n  x\nend";
+    m "let x 1";
+    m "fn f() do\n  fn g(a) a end\n  g\nend";
+    m "fn f(a) a end";
+    m "pfn f(a) a end";
+    m "fn f(xs : {List(Int) | forall x x > 0}) do xs end";
+    m "fn f(x) do\n  match x do\n    1 2\n  end\nend";
+    m "fn f() do\n  fn (a, b) a + b\nend";
+    m "fn f() do\n  fn x x\nend";
+    m "fn f(x) do if x do 1 else 2 2 end";
+    m "fn f(x) do\n  g(if x do 1 end)\nend";
+    m "fn f(x) do if x do 1 elif x do 2 else 3 end end";
+    m "fn f(x) do if x then 1 else 2 end";
+    m "fn f(x) do g(fn y -> if x then 1 else 2) end";
+    m "fn f(x) do if x 1 else 2 end end";
+    m "fn f(x) do\n  match x do\n    1 -> 2\n  )\nend";
+    m "fn f(x) do match x 1 -> 2 end end";
+    m "impl Show do\n  fn show(x) do x end\nend";
+    m "actor A do\n  state { n : Int }\n  init(env) { n: 0 }\nend";
+    m "interface Show do\n  fn show: a -> String\nend";
+    m "mod Inner\n  fn f() do 1 end\nend";
+    "mod T do\nend\nfn f() do 1 end\n";
+    "mod T\nfn f() do 1 end\nend\n";
+    "fn f() do 1 end\n";
+    "module T do\nend\n";
+    m "module Inner do\nend";
+    m "test \"t\" assert true end";
+    m "test t do assert true end";
+    m "type T A | B";
+    m "actor A\n  state { n : Int }\nend";
+    (* actions that raise *)
+    m "actor A do\n  state { n : Int }\n  init { n: 0 }\n  mailbox 10 keep_new\nend";
+    m "actor A do\n  state { n : Int }\n  init { n: 0 }\n  inbox 10 drop_old\nend";
+    m "actor A do\n  state { n : Int }\n  init { n: 0 }\n  mailbox 10 drop_old\n  mailbox 20 drop_new\nend";
+    m "actor A do\n  state { n : Int }\n  init { n: 0 }\n  on_stop do 1 end\n  on_stop do 2 end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy all_at_once\n    child w : W\n  end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    child w : W restart permanent restart transient\n  end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    child w : W shutdown soon\n  end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    child w : W restart sometimes\n  end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    backoff 100..50\n    child w : W\n  end\nend";
+    m "actor S do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    backoff 100..500 jitter 30 jitter 40\n    child w : W\n  end\nend";
+    m "@[no_alloc(sometimes)]\nfn f() do 1 end";
+    m "@[deprecated]\nfn f() do 1 end";
+    m "@[deprecated(\"x\")]\nmod Inner do\nend";
+    m "@[inline]\nprotocol P do\n  A -> B : Ping\nend";
+    m "@[no_alloc]\nactor A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    m "doc \"x\"\ntype T = A";
+    m "fn f(0) do 1 end\nfn g() do 2 end\nfn f(n) do 3 end";
+    "mod T do\nfn f(0) do 1 end\ntype X = A\nfn f(n) do 3 end\nend\n";
+    m "protocol P do\n  A -> B : Ping\n  maybe A -> B : Pong\nend";
+    m "extern \"c\" : Cap(LibC) do\n  fn f(take x : Int) : Int\nend";
+    m "fn f() do\n  let? x : Int = g()\n  x\nend";
+    m "fn f() do\n  let* x:Int = g()\n  x\nend";
+    m "fn f() needs Net.Http(\"\", \"b\") do 1 end";
+    m "fn f() needs IO.Registry(prefixed(\"w\")) do 1 end\nfn g() needs IO.Registry(prefix(w)) do 1 end";
+    m "fn f() do spawn(g(), 1) end";
+    m "type Vec(a, n : Int) = Cons(a)";
+    (* the refinements of Parse.run *)
+    m "fn f(x : Int) -> Int do x end";
+    m "fn f(x : Int) {\n  x\n}";
+    m "fn f(x : Int) {\n  x";
+    m "type T = | A | B";
+    m "fn f() do g(1, 2,) end";
+    m "fn f() do\n  g(1,\n    2,\n  )\nend";
+    m "fn f() do [1, 2,] end";
+    m "fn f() do\n  1 +\nend";
+    m "fn f(xs) do\n  xs |>\nend";
+    m "def f() do 1 end";
+    m "defp f() do 1 end";
+    m "function f() do 1 end";
+    m "fn f() do\n  g(1, (2\n  h()\nend";
+    m "fn f() do\n  g([1, 2\n  h()\nend";
+    m "fn f() do\n  g((1, [2)\n  h()\nend";
+    m "fn f() do 1 end\nend";
+    m "fn f() do 1 end\n  end  ";
+    m "fn f(x) do\n  if x do\n    1\n  else\n    2\nend\nfn g() do 1 end";
+    m "fn f(x) do\n  if x do 1 else if x do 2 else 3 end\nend\nfn g() do 1 end";
+    m "fn f(x) do\n  match x do\n    1 -> 2\nend\n\n\nfn g() do 1 end";
+    "mod T do\nfn f(x) do\n  match x do\n    1 -> 2\n  end\n";
+    "mod T do\n  fn f(x) do\n    match x do\n      1 -> 2\n  end\nend\n";
+    m "fn f(x) do\n  choose by x do\n    1 -> 2\nend";
+    m "fn f() do \"abc\nend";
+    m "fn f() do \"abc\n  g(\"d\")\n  h(e)\nend";
+    m "fn f() do \"a ${g(\"b\")} c\nend";
+    m "fn f() do \"\"\"abc\nend";
+    m "fn f() do 1; 2 end";
+    m "fn f() do\n  g();\n  2\nend";
+    m "fn f() do\n    g() ;  h()\n  end";
+    m "fn f() do 99999999999999999999 end";
+    m "fn f() do g(1)(2) end";
+    m "fn f() do 'a' end";
+    m "fn f() do {- never closed\nend";
+    (* how wide the caret of the generic error is *)
+    m "fn f() do ) end";
+    m "fn f() do [1 \"abc\"] end";
+    m "fn f() do [1 \"\"\"abc\"\"\"] end";
+    m "fn f() do [1 \"a ${x} b\"] end";
+    m "fn f() do \"a ${x y} b\" end";
+    m "fn f() do \"a ${x} b ${)} c\" end";
+    m "fn f() do \"a ${x.} b\" end";
+    m "fn f() do \"\"\"a ${x.} b\"\"\" end";
+    m "fn f() do \"a ${x.} b ${y} c\" end";
+    m "fn f() do \"\"\"a ${x} b ${y.} c\"\"\" end";
+    (* stopped at a line break: the open constructs are those of the token before it *)
+    m "fn f() do\n  fn\n  g\nend";
+    m "fn f(x) do\n  match x do\n    1 -> fn\n    2 -> 3\n  end\nend";
+    m "fn f() do\n  let g = fn\n  g\nend";
+    m "fn f() do\n  let y = 1 + needs\n  2\nend";
+    m "fn f() do\n  1\nend\nfn\n";
+    "mod T do\nfn f(x) do\n  if x do\n    1\n  else\n    2\nend\npfn\n";
+    m "fn f() do\n  let x\n  1\nend";
+    m "fn f() do [1 2.5e3] end";
+    m "fn f() do [1 :atom] end";
+    m "fn f() do [1 Some.thing] end";
+    m "fn f() do [1 some_name] end";
+    m "fn f() do [1 match] end";
+    m "fn f() do -> end";
+    m "fn f() do\r\n  1 +\r\nend";
+    m "fn f() do\r\n  )\r\nend";
+    "mod T do\r\nfn f() do 1 end\r\n";
+    "mod T do fn f() do 1 end";
+    "";
+    "\n\n";
+    "-- only a comment\n" ]
+
+let damaged_count = match Sys.getenv_opt "MARCH_TEST_DAMAGED" with Some n -> int_of_string n | None -> 3000
 
 (* Set by a failing case, so the inputs it names are still there to look at. *)
 let failed = ref false
@@ -423,6 +558,7 @@ let inputs =
      files @ [ generated "keywords" 0 (keywords_source ()) ] @ List.mapi (generated "hard") hard_cases
      @ List.mapi (generated "filter") filter_cases
      @ List.mapi (fun i body -> generated "parser" i ("mod T do\n" ^ body ^ "\nend")) parser_cases
+     @ List.mapi (generated "errors") error_cases
      @ damaged)
 
 (* The compiled dump program. *)
@@ -1133,6 +1269,70 @@ let check_parse group () =
     Alcotest.failf "%d of %d %s inputs parse differently (inputs kept in %s). The first:\n%s" (List.length bad)
       (List.length mine) group dir (String.concat "\n" shown)
 
+(* ── MarchParse: the diagnostic of a rejected program ─────────────────── *)
+
+module E = March_errors.Errors
+
+let diag_sections = march_sections "diag"
+
+(* One line per field; `MarchParse.show` prints the same. *)
+let esc s =
+  let b = Buffer.create (String.length s) in
+  String.iter (function '\\' -> Buffer.add_string b "\\\\" | '\n' -> Buffer.add_string b "\\n" | '\r' -> Buffer.add_string b "\\r" | c -> Buffer.add_char b c) s;
+  Buffer.contents b
+
+let show_span (s : A.span) = Printf.sprintf "%s %d:%d-%d:%d" (esc s.file) s.start_line s.start_col s.end_line s.end_col
+
+let rec show_fix : E.fix_kind -> string = function
+  | FReplace { span; text } -> Printf.sprintf "replace %s \"%s\"" (show_span span) (esc text)
+  | FInsert { after_line; text } -> Printf.sprintf "insert %d \"%s\"" after_line (esc text)
+  | FDelete { start_line; end_line } -> Printf.sprintf "delete %d-%d" start_line end_line
+  | FMulti fs -> "multi [" ^ String.concat "; " (List.map show_fix fs) ^ "]"
+
+let show_diag (d : E.diagnostic) =
+  Printf.sprintf "code: %s\nmessage: %s\nspan: %s\n" d.code (esc d.message) (show_span d.span)
+  ^ String.concat "" (List.map (fun n -> "note: " ^ esc n ^ "\n") d.notes)
+  ^ (match d.fix with
+     | Some f -> Printf.sprintf "fix: %s %s\n" (E.string_of_applicability f.tier) (show_fix f.edit)
+     | None -> "")
+  (* A parse error has no labels and is an error; say so if that changes. *)
+  ^ (if d.labels <> [] then "labels\n" else "")
+  ^ (if d.severity <> E.Error then "not an error\n" else "")
+
+let ocaml_diag path src =
+  match March_parser.Parse.module_ ~filename:path src with
+  | Ok _ -> Printf.sprintf "== %s\nOK\n" path
+  | Error ds -> Printf.sprintf "== %s\n%s" path (String.concat "" (List.map show_diag ds))
+
+let check_diag group () =
+  let table = Lazy.force diag_sections in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let rejected = ref 0 in
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_diag path src in
+        if not (String.ends_with ~suffix:"\nOK\n" want) then incr rejected;
+        match Hashtbl.find_opt table path with
+        | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
+        | Some got when got <> want -> Some (Printf.sprintf "%s: %s" path (first_difference want got))
+        | Some _ -> None)
+      mine
+  in
+  Printf.printf "%d %s inputs, %d rejected\n%!" (List.length mine) group !rejected;
+  (* The OCaml side as a file, to diff against diag.out.txt after a failure. *)
+  write (Filename.concat (Lazy.force scratch) (Printf.sprintf "diag.want.%s.txt" group))
+    (String.concat "" (List.map (fun (_, path, src) -> ocaml_diag path src) mine));
+  match bad with
+  | [] -> ()
+  | _ ->
+    failed := true;
+    let dir = Lazy.force scratch in
+    let shown = List.filteri (fun i _ -> i < (match Sys.getenv_opt "MARCH_TEST_SHOW" with Some n -> int_of_string n | None -> 1)) bad in
+    Alcotest.failf "%d of %d %s inputs get a different diagnostic (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group dir (String.concat "\n" shown)
+
 let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote (Lazy.force scratch))))
 
 let () =
@@ -1154,7 +1354,16 @@ let () =
           Alcotest.test_case "hard cases" `Quick (check_parse "hard");
           Alcotest.test_case "filter cases" `Quick (check_parse "filter");
           Alcotest.test_case "parser cases" `Quick (check_parse "parser");
+          Alcotest.test_case "error cases" `Quick (check_parse "errors");
           Alcotest.test_case "the corpus" `Quick (check_parse "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_parse "damaged") ] );
+      ( "errors",
+        [ Alcotest.test_case "every keyword" `Quick (check_diag "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_diag "hard");
+          Alcotest.test_case "filter cases" `Quick (check_diag "filter");
+          Alcotest.test_case "parser cases" `Quick (check_diag "parser");
+          Alcotest.test_case "error cases" `Quick (check_diag "errors");
+          Alcotest.test_case "the corpus" `Quick (check_diag "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_diag "damaged") ] );
       ( "ast",
         [ Alcotest.test_case "show_ty on generated types" `Quick test_ast; Alcotest.test_case "the AST as JSON" `Quick test_json ] ) ]

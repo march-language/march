@@ -19,30 +19,55 @@
 --     `by` belongs to the nearest `assert`, `_ ->` in a `match do` is the
 --     default arm).
 --
--- What is NOT ported: the text of parse errors.  The grammar's `error`
--- productions exist to print a good message; here every rejected program
--- gets the same `ParseReject` with the position where this parser gave up,
--- which is not always menhir's position.  The checks the grammar makes in
--- its actions (a repeated `backoff` label, clauses of one function that are
--- not adjacent, an attribute payload it does not know) are ported, because
--- they decide whether a program is accepted.
+-- A rejected program.  This parser alone says little about one: either
+-- `ParseReject` with the position where it gave up, which is not always
+-- menhir's position, or, where a grammar ACTION refuses the program (a
+-- repeated `backoff` label, clauses of one function that are not adjacent,
+-- an attribute payload it does not know), `ParseRaise` with what the OCaml
+-- action raises: its message, hint and position, and the rule and tokens it
+-- belongs to.  `MarchParse` (parse.march) turns either into the diagnostic
+-- the OCaml parser gives; it owns the grammar's `error` productions.
 --
 -- Also not ported: the REPL entry points (`repl_input`, `repl_sequence`,
 -- `expr_eof`, `ty_eof`).
 --
 -- selfhost/test/test_selfhost.ml holds this equal to the OCaml parser: both
--- print the tree as JSON and the test compares the text.
+-- print the tree as JSON and the test compares the text.  A check's text is
+-- compared through MarchParse, in the test's `errors` group.
 mod MarchParser do
   import MarchToken
   import MarchFilter
 
   -- The tokens not yet read, the file name for spans, and where the last
   -- token read ended.
-  type ParseState = { toks : List(LexToken), file : String, el : Int, ec : Int }
+  -- `n` counts the tokens read so far.
+  type ParseState = { toks : List(LexToken), file : String, el : Int, ec : Int, n : Int }
 
-  -- A rejected program: the line and column of the token this parser could
-  -- not use.  `ParseBadToken` is a lexer or filter error at that position.
-  type ParseError = ParseReject(Int, Int) | ParseBadToken(Int, Int, String)
+  -- An edit that repairs a program, as `lib/errors/errors.ml` has it
+  -- (`FReplace`, `FInsert`, `FDelete`, `FMulti`).
+  type ParseFix =
+      FixReplace(AstSpan, String)
+    | FixInsert(Int, String)
+    | FixDelete(Int, Int)
+    | FixMulti(List(ParseFix))
+
+  -- What a grammar ACTION refuses: a rule parsed, and then its action called
+  -- `error_raise`.  `rule` is that rule's name in `parser.mly`; `from` and
+  -- `upto` are how many tokens were read before the rule's first token and
+  -- after its last.  MarchParse uses the three to ask the grammar's automaton
+  -- whether the OCaml parser gets as far as running that action.  The rest
+  -- is `error_raise`'s arguments: the message, the hint, the position, and
+  -- the code and the fix where the action sets them ("" and None otherwise).
+  type ParseCheck = {
+    rule : String, from : Int, upto : Int,
+    msg : String, hint : Option(String), line : Int, col : Int,
+    code : String, fix : Option(ParseFix)
+  }
+
+  -- A rejected program.  `ParseReject` is the line and column of the token
+  -- this parser could not use: it says only THAT the program is rejected
+  -- (the OCaml parser may stop at another token; MarchParse finds which).
+  type ParseError = ParseReject(Int, Int) | ParseRaise(ParseCheck)
 
   -- ---- The token state ----
 
@@ -57,7 +82,7 @@ mod MarchParser do
   @[no_warn_recursion]
   pfn advance(p : ParseState) : ParseState do
     match p.toks do
-      Cons(t, rest) -> { toks: rest, file: p.file, el: t.end_line, ec: t.end_col }
+      Cons(t, rest) -> { toks: rest, file: p.file, el: t.end_line, ec: t.end_col, n: p.n + 1 }
       Nil -> p
     end
   end
@@ -98,6 +123,43 @@ mod MarchParser do
   @[no_warn_recursion]
   pfn expect(p : ParseState, what : String) : Result(ParseState, ParseError) do
     if tk(p) == what do Ok(advance(p)) else Err(fail(p)) end
+  end
+
+  -- ---- Checks the grammar's actions make ----
+
+  -- menhir's `$startpos(x)`: where the next token starts.
+  @[no_warn_recursion]
+  pfn start_of(p : ParseState) : (Int, Int) do
+    match p.toks do
+      Cons(t, _) -> (t.start_line, t.start_col)
+      Nil -> (p.el, p.ec)
+    end
+  end
+
+  -- Fail as the action of `rule` does.  `p0` is the state before the rule's
+  -- first token and `q` the state after its last; the position is where the
+  -- next token of `at` starts.
+  @[no_warn_recursion]
+  pfn check_code(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String),
+                 at : ParseState, code : String, fix : Option(ParseFix)) do
+    match start_of(at) do
+      (line, col) ->
+        Err(ParseRaise({ rule: rule, from: p0.n, upto: q.n, msg: msg, hint: hint, line: line, col: col,
+                         code: code, fix: fix }))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn check(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String), at : ParseState) do
+    check_code(rule, p0, q, msg, hint, at, "", None)
+  end
+
+  -- The same, at a position taken from a span.
+  @[no_warn_recursion]
+  pfn check_pos(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String),
+                line : Int, col : Int) do
+    Err(ParseRaise({ rule: rule, from: p0.n, upto: q.n, msg: msg, hint: hint, line: line, col: col,
+                     code: "", fix: None }))
   end
 
   -- menhir's `$loc` of a rule: `a` is the state before it, `b` the state after.
@@ -419,6 +481,27 @@ mod MarchParser do
   end
 
   @[no_warn_recursion]
+  pfn bad_scope_string(rule : String, p0 : ParseState, q : ParseState, s : String, at : ParseState) do
+    check_code(rule, p0, q, "A scope string cannot contain `;`: `\"" ++ s ++ "\"`.",
+      Some("`;` separates a scope's parts; give each name as its own string."), at, "invalid_cap_scope", None)
+  end
+
+  -- `option(name, ...)` where only `methods` takes names.
+  @[no_warn_recursion]
+  pfn bad_scope_value(p : ParseState, q : ParseState, o : String, vs : List(String), sp : AstSpan) do
+    let msg = if o == "prefix" || o == "name" do "`" ++ o ++ "(...)` takes a quoted string, not a name."
+      else "`" ++ o ++ "(...)` is not a scope option that takes a value." end
+    let hint = if o == "name" do "A further name is a further string: `needs IO.Mut(\"a\", \"b\")`."
+      else if o == "prefix" do "Quote it: `prefix(\"" ++ string_join(vs, ", ") ++ "\")`."
+      else "Only `prefix(\"...\")` takes a string and `methods(...)` takes method names; `no_redirects` is written bare." end end
+    let fix = match vs do
+      Cons(v, Nil) -> if o == "prefix" do Some(FixReplace(sp, "\"" ++ v ++ "\"")) else None end
+      _ -> None
+    end
+    check_code("scope_option", p, q, msg, Some(hint), p, "invalid_cap_scope", fix)
+  end
+
+  @[no_warn_recursion]
   pfn scope_option(p : ParseState) do
     let? (o, p1) = lower_text(p)
     match peek(p1) do
@@ -426,12 +509,20 @@ mod MarchParser do
         match peek2(p1) do
           TkString(s) ->
             let? p2 = expect(advance(advance(p1)), "RPAREN")
-            if o == "methods" || o == "name" || !scope_string_ok(s) do reject(p)
-            else Ok((o ++ "=" ++ s, p2)) end
+            if o == "methods" do
+              check_code("scope_option", p, p2, "`methods(...)` takes HTTP method names, not a string.",
+                Some("Write the names bare: `methods(" ++ s ++ ")`."), p, "invalid_cap_scope", None)
+            else if o == "name" do
+              check_code("scope_option", p, p2, "`name(...)` is not a scope option.",
+                Some("A further name is a further string: `needs IO.Mut(\"a\", \"b\")`."), p, "invalid_cap_scope", None)
+            else if !scope_string_ok(s) do bad_scope_string("scope_option", p, p2, s, advance(p1))
+            else Ok((o ++ "=" ++ s, p2)) end end end
           _ ->
-            let? (vs, p2) = sep1(advance(p1), fn q -> lower_text(q))
+            let pv = advance(p1)
+            let? (vs, p2) = sep1(pv, fn q -> lower_text(q))
             let? p3 = expect(p2, "RPAREN")
-            if o == "methods" do Ok((o ++ "=" ++ string_join(vs, ","), p3)) else reject(p) end
+            if o == "methods" do Ok((o ++ "=" ++ string_join(vs, ","), p3))
+            else bad_scope_value(p, p3, o, vs, span(pv, p2)) end
         end
       _ -> Ok((o, p1))
     end
@@ -447,18 +538,31 @@ mod MarchParser do
     end
   end
 
+  -- The grammar's `scope_rest` is right-recursive, so it checks the LAST
+  -- string first, once everything up to the `)` is parsed.  `seen` is the
+  -- strings read, last first, each with the state at its comma.
+  @[no_warn_recursion]
+  pfn scope_strings_ok(seen : List((ParseState, String)), q : ParseState, value : List(String)) do
+    match seen do
+      Nil -> Ok((value, q))
+      Cons((at, s), more) ->
+        if scope_string_ok(s) do scope_strings_ok(more, q, value)
+        else bad_scope_string("scope_rest", at, q, s, advance(at)) end
+    end
+  end
+
   -- After the first string: more strings, then options.
   @[no_warn_recursion]
-  pfn scope_rest(p : ParseState, acc : List(String)) do
+  pfn scope_rest(p : ParseState, acc : List(String), seen : List((ParseState, String))) do
     match peek(p) do
       TkComma ->
         match peek2(p) do
-          TkString(s) ->
-            if scope_string_ok(s) do scope_rest(advance(advance(p)), Cons("name=" ++ s, acc))
-            else reject(advance(p)) end
-          _ -> scope_options(p, acc)
+          TkString(s) -> scope_rest(advance(advance(p)), Cons("name=" ++ s, acc), Cons((p, s), seen))
+          _ ->
+            let? (value, q) = scope_options(p, acc)
+            scope_strings_ok(seen, q, value)
         end
-      _ -> Ok((List.reverse(acc), p))
+      _ -> scope_strings_ok(seen, p, List.reverse(acc))
     end
   end
 
@@ -469,10 +573,14 @@ mod MarchParser do
       TkLparen ->
         match peek2(p1) do
           TkString(s) ->
-            let? (rest, p2) = scope_rest(advance(advance(p1)), Nil)
+            let? (rest, p2) = scope_rest(advance(advance(p1)), Nil, Nil)
             let? p3 = expect(p2, "RPAREN")
-            if !scope_string_ok(s) || (s == "" && !List.is_empty(rest)) do reject(advance(p1))
-            else Ok(((path, Some(string_join(Cons(s, rest), ";"))), p3)) end
+            if !scope_string_ok(s) do bad_scope_string("scoped_cap_path", p, p3, s, advance(p1))
+            else if s == "" && !List.is_empty(rest) do
+              check_code("scoped_cap_path", p, p3, "A scope's first string cannot be empty.",
+                Some("Drop the empty string: `needs IO.Registry(prefix(\"w.\"))` scopes to a prefix alone."),
+                advance(p1), "invalid_cap_scope", None)
+            else Ok(((path, Some(string_join(Cons(s, rest), ";"))), p3)) end end
           _ ->
             let? (os, p2) = sep1(advance(p1), fn q -> scope_option(q))
             let? p3 = expect(p2, "RPAREN")
@@ -592,17 +700,37 @@ mod MarchParser do
     end
   end
 
-  -- The callback argument as a definer domain: its binder and the domain
-  -- carrying it.  None where the grammar raises an error.
   @[no_warn_recursion]
-  pfn bind_domain(dom : AstTy, pn : AstName, synthetic : String, sp : AstSpan) : Option((AstName, AstTy)) do
+  pfn tuple_part(t : AstTy) : String do
+    match t do
+      TyArrow(_, _) -> "(" ++ MarchAst.show_ty(t) ++ ")"
+      _ -> MarchAst.show_ty(t)
+    end
+  end
+
+  -- The callback argument as a definer domain: its binder and the domain
+  -- carrying it.  Err is the message and the hint of the error the grammar
+  -- raises; `more` and `cod` are for that message alone.
+  @[no_warn_recursion]
+  pfn bind_domain(dom : AstTy, pn : AstName, synthetic : String, sp : AstSpan, more : Int, cod : AstTy)
+      : Result((AstName, AstTy), (String, String)) do
+    let unnamed = ("`Bool[p]` needs to name the callback's argument: write the domain as `{x : T | ...}`.",
+                   "keep : ({x : Int | x > 0}) -> Bool[p]")
     match dom do
-      TyTuple(_) -> None
-      TyRefine(_, Some(x), _) -> if x.txt == "_" do None else Some((x, dom)) end
-      TyRefine(_, None, _) -> None
+      TyTuple(Nil) ->
+        Err(("`Bool[" ++ pn.txt ++ "]` defines an abstract refinement from the callback's arguments, and `()` is no argument to define it over.",
+             "keep : a -> Bool[p]"))
+      TyTuple(ts) ->
+        Err(("A tuple domain `" ++ MarchAst.show_ty(dom) ++ "` is ONE tuple argument, so `Bool[" ++ pn.txt
+               ++ "]` over it cannot relate its parts. A callback of " ++ int_to_string(List.length(ts) + more)
+               ++ " arguments is curried: write `" ++ string_join(List.map(ts, fn t -> tuple_part(t)), " -> ")
+               ++ " -> " ++ MarchAst.show_ty(cod) ++ "`.",
+             "keep : k -> v -> Bool[p]"))
+      TyRefine(_, Some(x), _) -> if x.txt == "_" do Err(unnamed) else Ok((x, dom)) end
+      TyRefine(_, None, _) -> Err(unnamed)
       _ ->
         let x = rename(pn, synthetic)
-        Some((x, TyRefine(dom, Some(x), ELit(AstLitBool(true), sp))))
+        Ok((x, TyRefine(dom, Some(x), ELit(AstLitBool(true), sp))))
     end
   end
 
@@ -616,33 +744,37 @@ mod MarchParser do
 
   -- `D -> Bool[p]` is the definer form of an abstract refinement.
   @[no_warn_recursion]
-  pfn definer_arrow(dom : AstTy, cod : AstTy) : Option(AstTy) do
+  pfn definer_arrow(dom : AstTy, cod : AstTy) : Result(AstTy, (String, String)) do
     match cod do
       TyRefine(b, Some(u0), EApp(EVar(pn), Cons(arg, Nil), sp)) ->
         if is_bool_marker(b, u0, arg) do
-          match bind_domain(dom, pn, "\$x", sp) do
-            None -> None
-            Some((x, dom1)) ->
+          match bind_domain(dom, pn, "\$x", sp, 0, cod) do
+            Err(e) -> Err(e)
+            Ok((x, dom1)) ->
               let u = rename(pn, "_")
               let call = EApp(EVar(pn), Cons(EVar(x), Nil), sp)
               let pred = EApp(EVar(rename(pn, "==")), Cons(EVar(u), Cons(call, Nil)), sp)
-              Some(TyArrow(dom1, TyRefine(b, Some(u), pred)))
+              Ok(TyArrow(dom1, TyRefine(b, Some(u), pred)))
           end
         else
-          Some(TyArrow(dom, cod))
+          Ok(TyArrow(dom, cod))
         end
       TyArrow(_, _) ->
         match definer_chain(cod, 1) do
-          None -> Some(TyArrow(dom, cod))
+          None -> Ok(TyArrow(dom, cod))
           Some((pn, args)) ->
-            match bind_domain(dom, pn, "\$x" ++ int_to_string(List.length(args) + 1), pn.span) do
-              None -> None
-              Some((x, dom1)) ->
-                if List.any(args, fn a -> is_name(a, x.txt)) do None
-                else Some(TyArrow(dom1, prepend_definer_arg(x, cod))) end
+            let n = List.length(args)
+            match bind_domain(dom, pn, "\$x" ++ int_to_string(n + 1), pn.span, n, cod) do
+              Err(e) -> Err(e)
+              Ok((x, dom1)) ->
+                if List.any(args, fn a -> is_name(a, x.txt)) do
+                  Err(("`Bool[" ++ pn.txt ++ "]` relates the callback's arguments, so each needs its own name; `"
+                         ++ x.txt ++ "` names two of them.",
+                       "keep : ({x : Int | x > 0}) -> ({y : Int | y > x}) -> Bool[p]"))
+                else Ok(TyArrow(dom1, prepend_definer_arg(x, cod))) end
             end
         end
-      _ -> Some(TyArrow(dom, cod))
+      _ -> Ok(TyArrow(dom, cod))
     end
   end
 
@@ -653,8 +785,8 @@ mod MarchParser do
       TkArrow ->
         let? (u, p2) = ty(advance(p1))
         match definer_arrow(t, u) do
-          Some(arrow) -> Ok((arrow, p2))
-          None -> reject(advance(p1))
+          Ok(arrow) -> Ok((arrow, p2))
+          Err((msg, hint)) -> check("ty", p, p2, msg, Some(hint), advance(p1))
         end
       _ -> Ok((t, p1))
     end
@@ -988,6 +1120,17 @@ mod MarchParser do
   @[no_warn_recursion]
   pfn let_bind(p : ParseState) do
     let? (pat, p1) = simple_pattern(advance(advance(p)))
+    let? _ = match (peek(p1), peek2(p)) do
+      (TkColon, TkQuestion) ->
+        check("block_expr", p, advance(p1),
+          "A `let?` binding can't have a type annotation — its type is inferred from the `Ok` payload of the `Result` on the right.",
+          Some("let? name = result_expr"), p1)
+      (TkColon, _) ->
+        check("block_expr", p, advance(p1),
+          "A `let*` binding can't have a type annotation — its type is inferred from the right-hand side.",
+          Some("let* name = expr"), p1)
+      _ -> Ok(())
+    end
     let? p2 = expect(p1, "EQUALS")
     let? (e, p3) = expr(p2)
     Ok(((pat, e), p3))
@@ -1349,7 +1492,11 @@ mod MarchParser do
           let? p6 = expect(p5, "DO")
           let? (body, p7) = block_body(p6)
           let? p8 = expect(p7, "END")
-          if word == "fuel" do Ok((EProof(PWithFuel(f, n, Cons(body, Nil)), span(p, p8)), p8)) else reject(p1) end
+          if word == "fuel" do Ok((EProof(PWithFuel(f, n, Cons(body, Nil)), span(p, p8)), p8))
+          else
+            check("proof_stmt", p, p8, "I was expecting `with fuel(f, N) do … end` here:",
+              Some("with fuel(f, 4) do\n    …\nend"), p1)
+          end
         _ -> reject(p4)
       end
     else
@@ -1378,7 +1525,8 @@ mod MarchParser do
         if tk(p2) == "LOWER_IDENT" && tk2(p2) == "EQUALS" do
           let? (word, p3) = lower_text(p2)
           let? (value, p4) = expr(advance(p3))
-          if word == "witness" do Ok((EProof(PExistsBy(e, value), span(p, p4)), p4)) else reject(p2) end
+          if word == "witness" do Ok((EProof(PExistsBy(e, value), span(p, p4)), p4))
+          else check("proof_stmt", p, p4, "I was expecting `by witness = expression` here.", None, p2) end
         else
           let? (h, p3) = expr_app(p2)
           Ok((EProof(PAssertBy(e, Cons(h, Nil)), span(p, p3)), p3))
@@ -1442,10 +1590,17 @@ mod MarchParser do
       TkDotdot ->
         let? (hi, q) = expr_add(advance(p3))
         Ok(((Cons(lo, Cons(hi, Nil)), "_range"), q))
-      _ -> if is_set_domain(lo) do Ok(((Cons(lo, Nil), "_set"), p3)) else reject(p2) end
+      _ -> Ok(((Cons(lo, Nil), "_set"), p3))
     end
     let? p5 = expect(p4, "COMMA")
     let? (body, p6) = expr(p5)
+    -- The grammar's action checks a set domain once the body is parsed.
+    let? _ = match dom do
+      (_, "_range") -> Ok(())
+      _ ->
+        if is_set_domain(lo) do Ok(())
+        else check("bounded_pred", p, p6, "A bounded set domain must be `elts(xs)` or `keys(map)`.", None, p2) end
+    end
     let sp = span(p, p6)
     match dom do
       (args, suffix) ->
@@ -1847,7 +2002,9 @@ mod MarchParser do
         match e do
           ECon(n, Nil, csp) -> Ok((ESpawn(ECon(n, args, csp), sp), p4))
           EVar(n) -> Ok((ESpawn(ECon(n, args, n.span), sp), p4))
-          _ -> reject(p1)
+          _ ->
+            check("expr_atom", p, p4, "`spawn` with `init` arguments needs the actor's name written directly:",
+              Some("spawn(Worker, config, 3)"), p1)
         end
       _ ->
         let? p3 = expect(p2, "RPAREN")
@@ -1957,23 +2114,31 @@ mod MarchParser do
   end
 
   -- What `@[name(args)]` keeps: the expressions, or `name:value` for a
-  -- one-name payload.  None where the grammar raises an error.
+  -- one-name payload.  Err where the grammar raises an error: 1 for a bad
+  -- `local_delivery`, 2 for a bad `deprecated`, 3 for a payload that is not
+  -- one name.
   @[no_warn_recursion]
-  pfn attr_payload(name : String, args : List(AstExpr)) : Option((String, List(AstExpr))) do
+  pfn attr_payload(name : String, args : List(AstExpr)) : Result((String, List(AstExpr)), Int) do
     match name do
-      "decreases" -> Some((name, args))
-      "local_delivery" -> if List.length(args) == 1 do Some((name, args)) else None end
-      "deprecated" -> if is_string_lit(args) do Some((name, args)) else None end
+      "decreases" -> Ok((name, args))
+      "local_delivery" -> if List.length(args) == 1 do Ok((name, args)) else Err(1) end
+      "deprecated" -> if is_string_lit(args) do Ok((name, args)) else Err(2) end
       _ ->
-        if name == "stdlib_internal" && is_string_lit(args) do Some((name, args))
+        if name == "stdlib_internal" && is_string_lit(args) do Ok((name, args))
         else
           match args do
             Cons(EVar(v), Nil) ->
-              if string_contains(v.txt, ".") do None else Some((name ++ ":" ++ v.txt, Nil)) end
-            _ -> None
+              if string_contains(v.txt, ".") do Err(3) else Ok((name ++ ":" ++ v.txt, Nil)) end
+            _ -> Err(3)
           end
         end
     end
+  end
+
+  @[no_warn_recursion]
+  pfn deprecated_form(p0 : ParseState, q : ParseState) do
+    check("fn_attr", p0, q, "`@[deprecated]` needs a message saying what to use instead:",
+      Some("@[deprecated(\"use `new_name` instead\")]"), p0)
   end
 
   @[no_warn_recursion]
@@ -1991,14 +2156,19 @@ mod MarchParser do
           let? p3 = expect(p2, "RPAREN")
           let? p4 = expect(p3, "RBRACKET")
           if name == "reflect" && key == "fuel" do Ok((("reflect:fuel:" ++ int_to_string(n), Nil), p4))
-          else reject(p) end
+          else
+            check("fn_attr", p0, p4,
+              "`@[" ++ name ++ "(" ++ key ++ ": ...)]`: only `@[reflect(fuel: N)]` takes a labelled argument.", None, p)
+          end
         else
           let? (args, p1) = sep1(p, fn q -> expr(q))
           let? p2 = expect(p1, "RPAREN")
           let? p3 = expect(p2, "RBRACKET")
           match attr_payload(name, args) do
-            Some(a) -> Ok((a, p3))
-            None -> reject(p0)
+            Ok(a) -> Ok((a, p3))
+            Err(1) -> check("fn_attr", p0, p3, "`@[local_delivery(...)]` takes one expected result expression.", None, p)
+            Err(2) -> deprecated_form(p0, p3)
+            Err(_) -> check("fn_attr", p0, p3, "`@[" ++ name ++ "(...)]` takes a single name as its argument.", None, p)
           end
         end
     end
@@ -2017,7 +2187,8 @@ mod MarchParser do
           TkLowerIdent(name) ->
             let p3 = advance(p2)
             match peek(p3) do
-              TkRbracket -> if name == "deprecated" do reject(p) else Ok(((name, Nil), advance(p3))) end
+              TkRbracket ->
+                if name == "deprecated" do deprecated_form(p, advance(p3)) else Ok(((name, Nil), advance(p3))) end
               TkLparen -> attr_bracket_args(p, name, advance(p3))
               _ -> reject(p3)
             end
@@ -2222,11 +2393,25 @@ mod MarchParser do
     end
   end
 
+  -- `@[no_alloc(x)]` with an `x` the grammar's `decl` action does not know.
   @[no_warn_recursion]
-  pfn attributed_fn(p : ParseState) do
+  pfn unknown_no_alloc(p0 : ParseState, q : ParseState, a : String, at : ParseState) do
+    check("decl", p0, q,
+      "I don't recognize `@[no_alloc(" ++ string_slice(a, 9, string_byte_length(a) - 9)
+        ++ ")]` — the forms are `@[no_alloc]`, `@[no_alloc(warn)]`, `@[no_alloc(transient)]`, and `@[no_alloc(assume)]`.",
+      None, at)
+  end
+
+  -- Attributes and the function they are on.  `p0` is where the
+  -- declaration starts: at a `doc`, or at `p`.
+  @[no_warn_recursion]
+  pfn attributed_fn(p0 : ParseState, p : ParseState) do
     let? (aa, p1) = attrs1(p)
     let? (d, p2) = fn_decl(p1)
-    if List.any(attr_names(aa), fn a -> bad_no_alloc(a)) do reject(p) else Ok((attributed(d, aa), p2)) end
+    match List.filter(attr_names(aa), fn a -> bad_no_alloc(a)) do
+      Cons(a, _) -> unknown_no_alloc(p0, p2, a, p)
+      Nil -> Ok((attributed(d, aa), p2))
+    end
   end
 
   -- ---- Grouping the clauses of one function ----
@@ -2239,13 +2424,14 @@ mod MarchParser do
     end), ",")
   end
 
-  type ParseGroup = ParseGroup(Option(AstTy), Option((List((List(AstName), Option(String))), AstSpan)), List(AstFnClause), List(AstDecl), Bool)
+  type ParseGroup = ParseGroup(Option(AstTy), Option((List((List(AstName), Option(String))), AstSpan)), List(AstFnClause), List(AstDecl), Option(AstSpan))
 
   -- The clauses that directly follow, of the function called `name`.  The
-  -- last field is false when two clauses declare different `needs` bounds.
+  -- last field is the span of the first `needs` bound that differs from the
+  -- one before it.
   @[no_warn_recursion]
   pfn collect_same(name : String, ret : Option(AstTy), nd : Option((List((List(AstName), Option(String))), AstSpan)),
-                   clauses : List(AstFnClause), rest : List(AstDecl), ok : Bool) : ParseGroup do
+                   clauses : List(AstFnClause), rest : List(AstDecl), bad : Option(AstSpan)) : ParseGroup do
     match rest do
       Cons(DFn(d, _), more) ->
         if d.fn_name.txt == name do
@@ -2253,19 +2439,19 @@ mod MarchParser do
             Some(_) -> ret
             None -> d.fn_ret_ty
           end
-          let same = match (nd, d.fn_needs) do
-            (Some((pa, _)), Some((pb, _))) -> needs_key(pa) == needs_key(pb)
-            _ -> true
+          let bad1 = match (bad, nd, d.fn_needs) do
+            (None, Some((pa, _)), Some((pb, sb))) -> if needs_key(pa) == needs_key(pb) do None else Some(sb) end
+            _ -> bad
           end
           let nd1 = match nd do
             Some(_) -> nd
             None -> d.fn_needs
           end
-          collect_same(name, ret1, nd1, List.append(clauses, d.fn_clauses), more, ok && same)
+          collect_same(name, ret1, nd1, List.append(clauses, d.fn_clauses), more, bad1)
         else
-          ParseGroup(ret, nd, clauses, rest, ok)
+          ParseGroup(ret, nd, clauses, rest, bad)
         end
-      _ -> ParseGroup(ret, nd, clauses, rest, ok)
+      _ -> ParseGroup(ret, nd, clauses, rest, bad)
     end
   end
 
@@ -2275,25 +2461,49 @@ mod MarchParser do
     { def with fn_ret_ty: ret, fn_needs: nd, fn_clauses: clauses }
   end
 
+  -- What `group_fn_clauses` refuses: the message, the hint, the line and
+  -- the column.
+  type ParseGroupError = ParseGroupError(String, String, Int, Int)
+
+  -- `seen` is each function name with the line its clauses start on.  A name
+  -- seen before means its clauses were not adjacent; the grammar reports the
+  -- first such name (`apart`), but only once it has grouped every clause,
+  -- so a `needs` mismatch anywhere comes first.
   @[no_warn_recursion]
-  pfn group_go(ds : List(AstDecl), acc : List(AstDecl), seen : List(String)) : Option(List(AstDecl)) do
+  pfn group_go(ds : List(AstDecl), acc : List(AstDecl), seen : List((String, Int)), apart : Option(ParseGroupError))
+      : Result(List(AstDecl), ParseGroupError) do
     match ds do
-      Nil -> Some(List.reverse(acc))
+      Nil ->
+        match apart do
+          Some(e) -> Err(e)
+          None -> Ok(List.reverse(acc))
+        end
       Cons(DFn(def, sp), rest) ->
         let name = def.fn_name.txt
-        match collect_same(name, def.fn_ret_ty, def.fn_needs, def.fn_clauses, rest, true) do
-          ParseGroup(ret, nd, clauses, rest1, ok) ->
-            -- A name seen before means its clauses were not adjacent.
-            if !ok || List.any(seen, fn s -> s == name) do None
-            else group_go(rest1, Cons(DFn(regroup(def, ret, nd, clauses), sp), acc), Cons(name, seen)) end
+        match collect_same(name, def.fn_ret_ty, def.fn_needs, def.fn_clauses, rest, None) do
+          ParseGroup(_, _, _, _, Some(sb)) ->
+            Err(ParseGroupError("clauses of `" ++ name ++ "` declare different `needs` bounds",
+                                "Write the bound on one clause, or the same bound on each.", sb.start_line, sb.start_col))
+          ParseGroup(ret, nd, clauses, rest1, None) ->
+            let d = DFn(regroup(def, ret, nd, clauses), sp)
+            match List.filter(seen, fn s -> match s do (n, _) -> n == name end) do
+              Cons((_, first_line), _) ->
+                let e = ParseGroupError(
+                  "clauses of `" ++ name ++ "` must be adjacent; earlier clauses at line " ++ int_to_string(first_line)
+                    ++ " would be silently unreachable",
+                  "Move the clauses next to each other:\nfn " ++ name ++ "(...) do ... end\nfn " ++ name ++ "(...) do ... end",
+                  sp.start_line, sp.start_col)
+                group_go(rest1, Cons(d, acc), seen, if Option.is_some(apart) do apart else Some(e) end)
+              Nil -> group_go(rest1, Cons(d, acc), Cons((name, sp.start_line), seen), apart)
+            end
         end
-      Cons(d, rest) -> group_go(rest, Cons(d, acc), seen)
+      Cons(d, rest) -> group_go(rest, Cons(d, acc), seen, apart)
     end
   end
 
   @[no_warn_recursion]
-  pfn group_fn_clauses(ds : List(AstDecl)) : Option(List(AstDecl)) do
-    group_go(ds, Nil, Nil)
+  pfn group_fn_clauses(ds : List(AstDecl)) : Result(List(AstDecl), ParseGroupError) do
+    group_go(ds, Nil, Nil, None)
   end
 
   -- ---- Types ----
@@ -2504,7 +2714,15 @@ mod MarchParser do
         else if kind == "ptype" do Ok((DType(Private, name, param_names(tparams), aliased, sp), p4))
         else reject(p3) end end
       _ ->
-        if kinded(tparams) do reject(p1)
+        if kinded(tparams) do
+          -- `plain_tparams`: the first parameter written `n : T`.
+          match List.filter(tparams, fn tp -> kinded(Cons(tp, Nil))) do
+            Cons((n, _), _) ->
+              check_pos("type_decl", p0, p4,
+                "`" ++ n.txt ++ " : …` is a value parameter, which only a refinement alias can take:",
+                Some("type Vec(a, n : Int) = {List(a) | len(_) == n}"), n.span.start_line, n.span.start_col)
+            Nil -> reject(p1)
+          end
         else
           match type_of_kind(kind, file_of(p0), name, param_names(tparams), body, sp) do
             Some(d) -> Ok((d, p4))
@@ -2578,26 +2796,62 @@ mod MarchParser do
     end
   end
 
-  -- `mailbox N policy` and `migrate old -> e`, in either order, each once.
   @[no_warn_recursion]
-  pfn actor_clauses(p : ParseState, mb : Option((Int, Int)), mig : Option((AstName, AstExpr))) do
+  pfn unknown_clause(kw : String) : String do
+    "I don't recognize `" ++ kw ++ "` here -- after `init`, an actor body continues with `mailbox N policy`, `migrate old -> { ... }`, a `supervise` block, or `on` handlers."
+  end
+
+  -- The clauses of an actor after `init`: the mailbox bound and the migrate
+  -- clause, and where a SECOND one of each starts.  The grammar takes any
+  -- number and its `actor_decl` action refuses a second one at the actor's
+  -- `end`.
+  type ParseClauses = {
+    mb : Option((Int, Int)), mig : Option((AstName, AstExpr)),
+    mb2 : Option(ParseState), mig2 : Option(ParseState)
+  }
+
+  @[no_warn_recursion]
+  pfn with_mailbox(c : ParseClauses, at : ParseState, m : (Int, Int)) : ParseClauses do
+    match c.mb do
+      None -> { c with mb: Some(m) }
+      Some(_) -> if Option.is_some(c.mb2) do c else { c with mb2: Some(at) } end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn with_migrate(c : ParseClauses, at : ParseState, m : (AstName, AstExpr)) : ParseClauses do
+    match c.mig do
+      None -> { c with mig: Some(m) }
+      Some(_) -> if Option.is_some(c.mig2) do c else { c with mig2: Some(at) } end
+    end
+  end
+
+  -- `mailbox N policy` and `migrate old -> e`, in either order.
+  @[no_warn_recursion]
+  pfn actor_clauses(p : ParseState, c : ParseClauses) do
     if is_lower(peek(p)) do
       let? (kw, p1) = lower_name(p)
       match peek(p1) do
         TkInt(n) ->
           let? (pol, p2) = lower_name(advance(p1))
           let code = mailbox_policy(pol.txt)
-          if kw.txt != "mailbox" || code == 0 || Option.is_some(mb) do reject(p)
-          else actor_clauses(p2, Some((n, code)), mig) end
+          if kw.txt != "mailbox" do
+            check("mailbox_clause", p, p2, unknown_clause(kw.txt), Some("mailbox 1000 drop_old"), p)
+          else if code == 0 do
+            check("mailbox_clause", p, p2,
+              "I don't know the mailbox policy `" ++ pol.txt ++ "` -- it must be drop_new, drop_old or block_sender.",
+              Some("mailbox 1000 drop_old"), advance(p1))
+          else actor_clauses(p2, with_mailbox(c, p, (n, code))) end end
         _ ->
           let? (old, p2) = soft_lower_name(p1)
           let? p3 = expect(p2, "ARROW")
           let? (body, p4) = expr(p3)
-          if kw.txt != "migrate" || Option.is_some(mig) do reject(p)
-          else actor_clauses(p4, mb, Some((old, body))) end
+          if kw.txt != "migrate" do
+            check("actor_clause", p, p4, unknown_clause(kw.txt), Some("migrate old -> { total: old.count }"), p)
+          else actor_clauses(p4, with_migrate(c, p, (old, body))) end
       end
     else
-      Ok(((mb, mig), p))
+      Ok((c, p))
     end
   end
 
@@ -2627,17 +2881,21 @@ mod MarchParser do
     Ok((body, p3))
   end
 
+  -- `stop2` is where a second `on_stop` block starts (see ParseClauses).
   @[no_warn_recursion]
-  pfn actor_items(p : ParseState, hs : List(AstActorHandler), stop : Option(AstActorHandler)) do
+  pfn actor_items(p : ParseState, hs : List(AstActorHandler), stop : Option(AstActorHandler),
+                  stop2 : Option(ParseState)) do
     match peek(p) do
       TkOn ->
         let? (h, p1) = actor_handler(p)
-        actor_items(p1, Cons(h, hs), stop)
+        actor_items(p1, Cons(h, hs), stop, stop2)
       TkOnStop ->
         let? (body, p1) = do_block(advance(p))
         let h = { ah_msg: mk("on_stop", p, advance(p)), ah_params: Nil, ah_ensures: None, ah_body: body }
-        if Option.is_some(stop) do reject(p) else actor_items(p1, hs, Some(h)) end
-      _ -> Ok(((List.reverse(hs), stop), p))
+        if Option.is_some(stop) do
+          actor_items(p1, hs, stop, if Option.is_some(stop2) do stop2 else Some(p) end)
+        else actor_items(p1, hs, Some(h), stop2) end
+      _ -> Ok(((List.reverse(hs), stop, stop2), p))
     end
   end
 
@@ -2659,20 +2917,35 @@ mod MarchParser do
         let? (w, p1) = lower_name(p)
         if w.txt == "infinity" do Ok((ShutdownInfinity, p1))
         else if w.txt == "brutal" do Ok((ShutdownBrutal, p1))
-        else reject(p) end end
+        else
+          check_pos("shutdown_spec_tok", p, p1, "I don't recognize `shutdown " ++ w.txt ++ "`",
+            Some("`shutdown` takes a millisecond budget (`shutdown 5000`), `infinity`, or `brutal`."),
+            w.span.start_line, w.span.start_col)
+        end end
     end
   end
 
+  -- `twice` is the first modifier given a second time, or "": the grammar's
+  -- action reads the whole list before it refuses one.
   @[no_warn_recursion]
-  pfn child_mods(p0 : ParseState, p : ParseState, r : Option(AstRestartType), s : Option(AstShutdownSpec)) do
+  pfn child_mods(p0 : ParseState, p : ParseState, child : String, r : Option(AstRestartType),
+                 s : Option(AstShutdownSpec), twice : String) do
     match peek(p) do
       TkRestart ->
         let? (t, p1) = restart_type(advance(p))
-        if Option.is_some(r) do reject(p0) else child_mods(p0, p1, Some(t), s) end
+        if Option.is_some(r) do child_mods(p0, p1, child, r, s, if twice == "" do "restart" else twice end)
+        else child_mods(p0, p1, child, Some(t), s, twice) end
       TkShutdown ->
         let? (sd, p1) = shutdown_spec(advance(p))
-        if Option.is_some(s) do reject(p0) else child_mods(p0, p1, r, Some(sd)) end
-      _ -> Ok(((Option.unwrap_or(r, RestartPermanent), Option.unwrap_or(s, MarchAst.default_shutdown())), p))
+        if Option.is_some(s) do child_mods(p0, p1, child, r, s, if twice == "" do "shutdown" else twice end)
+        else child_mods(p0, p1, child, r, Some(sd), twice) end
+      _ ->
+        if twice == "" do
+          Ok(((Option.unwrap_or(r, RestartPermanent), Option.unwrap_or(s, MarchAst.default_shutdown())), p))
+        else
+          check("supervise_child", p0, p, "`" ++ twice ++ "` is given twice for child `" ++ child ++ "`",
+            Some("Each modifier may appear at most once per child."), p0)
+        end
     end
   end
 
@@ -2687,7 +2960,7 @@ mod MarchParser do
         Ok((xs, q1))
       _ -> Ok((Nil, p2))
     end
-    let? (mods, p4) = child_mods(p, p3, None, None)
+    let? (mods, p4) = child_mods(p, p3, fname.txt, None, None, "")
     match mods do
       (r, sd) ->
         Ok(({ sf_name: fname, sf_ty: TyCon(actor_ty, Nil), sf_init_args: args, sf_restart: r, sf_shutdown: sd }, p4))
@@ -2705,22 +2978,34 @@ mod MarchParser do
   end
 
   -- The `backoff` labels, checked as the grammar's action checks them.
+  -- Err is the message and the hint of the error the action raises.
   @[no_warn_recursion]
-  pfn mk_backoff(kvs : List((String, Int, Bool)), seen : List(String), base : Int, cap_ms : Int, jitter : Int) : Option(AstBackoffConfig) do
+  pfn mk_backoff(kvs : List((String, Int, Bool)), seen : List(String), base : Int, cap_ms : Int, jitter : Int)
+      : Result(AstBackoffConfig, (String, String)) do
     match kvs do
       Nil ->
-        if cap_ms < base do None
-        else Some({ bo_base_ms: base, bo_cap_ms: cap_ms, bo_jitter_pct: jitter }) end
+        if cap_ms < base do
+          Err(("`backoff cap` is smaller than `backoff base`", "The cap is the ceiling the doubling saturates at, so it cannot                be below the first delay."))
+        else Ok({ bo_base_ms: base, bo_cap_ms: cap_ms, bo_jitter_pct: jitter }) end
       Cons((label, v, pct), rest) ->
-        if List.any(seen, fn s -> s == label) do None
+        if List.any(seen, fn s -> s == label) do
+          Err(("`" ++ label ++ "` is given twice in this `backoff` clause",
+               "Each of `base`, `cap` and `jitter` may appear at most once."))
+        else if label == "base" || label == "cap" do
+          if pct do
+            Err(("`backoff " ++ label ++ "` is a duration in milliseconds, not a percentage",
+                 "Drop the `%` — write `base 25` or `cap 5000`."))
+          else if v <= 0 do
+            Err(("`backoff " ++ label ++ "` must be greater than 0", "A zero or negative delay would disable backoff entirely;                       omit the clause to keep the default curve."))
+          else if label == "base" do mk_backoff(rest, Cons(label, seen), v, cap_ms, jitter)
+          else mk_backoff(rest, Cons(label, seen), base, v, jitter) end end end
+        else if label == "jitter" do
+          if v < 0 || v > 100 do
+            Err(("`backoff jitter` must be between 0 and 100 percent", "`jitter 25%` spreads each delay by +/-25%; `jitter 0%`                       disables jitter."))
+          else mk_backoff(rest, Cons(label, seen), base, cap_ms, v) end
         else
-          match label do
-            "base" -> if pct || v <= 0 do None else mk_backoff(rest, Cons(label, seen), v, cap_ms, jitter) end
-            "cap" -> if pct || v <= 0 do None else mk_backoff(rest, Cons(label, seen), base, v, jitter) end
-            "jitter" -> if v < 0 || v > 100 do None else mk_backoff(rest, Cons(label, seen), base, cap_ms, v) end
-            _ -> None
-          end
-        end
+          Err(("I don't recognize `" ++ label ++ "` as a `backoff` option", "`backoff` takes `base <ms>`, `cap <ms>` and `jitter <n>%`,                     in any order, e.g. `backoff base 25 cap 5000 jitter 25%`."))
+        end end end
     end
   end
 
@@ -2740,7 +3025,12 @@ mod MarchParser do
       TkOneForOne -> Ok(StratOneForOne)
       TkOneForAll -> Ok(StratOneForAll)
       TkRestForOne -> Ok(StratRestForOne)
-      _ -> reject(p2)
+      _ ->
+        -- `mk_strategy_word`: any other lower-case word is a misspelt strategy.
+        let? (w, q) = lower_name(p2)
+        check_pos("restart_strategy_tok", p2, q, "I don't recognize `strategy " ++ w.txt ++ "`",
+          Some("A supervise block's `strategy` is `one_for_one`, `one_for_all` or `rest_for_one`."),
+          w.span.start_line, w.span.start_col)
     end
     let? p3 = expect(advance(p2), "MAX_RESTARTS")
     let? (max_r, p4) = int_tok(p3)
@@ -2751,8 +3041,8 @@ mod MarchParser do
         let? (first, q) = backoff_kv(advance(p6))
         let? (kvs, q1) = many(q, fn t -> is_lower(t), fn q2 -> backoff_kv(q2), Cons(first, Nil))
         match mk_backoff(kvs, Nil, 25, 5000, 25) do
-          Some(b) -> Ok((b, q1))
-          None -> reject(p6)
+          Ok(b) -> Ok((b, q1))
+          Err((msg, hint)) -> check("backoff_clause", p6, q1, msg, Some(hint), p6)
         end
       _ -> Ok((MarchAst.default_backoff(), p6))
     end
@@ -2778,24 +3068,49 @@ mod MarchParser do
     let? (fields, p5) = sep0(p4, "RBRACE", fn q -> field(q))
     let? p6 = expect(p5, "RBRACE")
     let? (ini, p7) = actor_init(p6)
-    let? (clauses, p8) = actor_clauses(p7, None, None)
+    let? (clauses, p8) = actor_clauses(p7, { mb: None, mig: None, mb2: None, mig2: None })
     let? (sup, p9) = match peek(p8) do
       TkSupervise ->
         let? (s, q) = supervise_block(p8)
         Ok((Some(s), q))
       _ -> Ok((None, p8))
     end
-    let? (items, p10) = actor_items(p9, Nil, None)
+    let? (items, p10) = actor_items(p9, Nil, None, None)
     let? p11 = expect(p10, "END")
-    match (ini, clauses, items) do
-      ((init_params, init_expr), (mb, mig), (handlers, stop)) ->
-        let def = {
-          actor_state: fields, actor_init_params: init_params, actor_init: init_expr,
-          actor_handlers: handlers, actor_supervise: sup, actor_compat: "full", actor_invariant: None,
-          actor_mailbox: mb, actor_remote: false, actor_on_stop: stop, actor_migrate: mig,
-          actor_internal: false
-        }
-        Ok((DActor(Public, name, def, span(p, p11)), p11))
+    match (ini, items) do
+      ((init_params, init_expr), (handlers, stop, stop2)) ->
+        match (second_clause(clauses), stop2) do
+          (Some((what, hint, at)), _) ->
+            check("actor_decl", p, p11, "An actor can declare only one `" ++ what ++ "` clause; this is the second:",
+              Some(hint), at)
+          (None, Some(at)) ->
+            check("actor_decl", p, p11, "An actor can declare only one `on_stop` block; this is the second:",
+              Some("on_stop do\n      flush(state)\n    end"), at)
+          (None, None) ->
+            let def = {
+              actor_state: fields, actor_init_params: init_params, actor_init: init_expr,
+              actor_handlers: handlers, actor_supervise: sup, actor_compat: "full", actor_invariant: None,
+              actor_mailbox: clause_mailbox(clauses), actor_remote: false, actor_on_stop: stop,
+              actor_migrate: clause_migrate(clauses), actor_internal: false
+            }
+            Ok((DActor(Public, name, def, span(p, p11)), p11))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn clause_mailbox(c : ParseClauses) : Option((Int, Int)) do c.mb end
+
+  @[no_warn_recursion]
+  pfn clause_migrate(c : ParseClauses) : Option((AstName, AstExpr)) do c.mig end
+
+  -- The clause given twice, with the hint for it: the mailbox first.
+  @[no_warn_recursion]
+  pfn second_clause(c : ParseClauses) : Option((String, String, ParseState)) do
+    match (c.mb2, c.mig2) do
+      (Some(at), _) -> Some(("mailbox", "mailbox 1000 drop_old", at))
+      (None, Some(at)) -> Some(("migrate", "migrate old -> { total: old.count }", at))
+      (None, None) -> None
     end
   end
 
@@ -2814,13 +3129,21 @@ mod MarchParser do
   end
 
   @[no_warn_recursion]
-  pfn bad_actor_attr(n : String) : Bool do
-    n == "no_alloc" || (has_prefix(n, "no_alloc:") && string_byte_length(n) > 9) || n == "deprecated"
+  pfn no_alloc_attr(n : String) : Bool do
+    n == "no_alloc" || (has_prefix(n, "no_alloc:") && string_byte_length(n) > 9)
+  end
+
+  @[no_warn_recursion]
+  pfn attr_not_on_decl_hint(what : String) : String do
+    "`@[deprecated(\"...\")]` marks functions only for now. To deprecate " ++ what
+      ++ ", deprecate the functions that return or take it, and say so in its module's CHANGELOG entry."
   end
 
   -- Attributes, an invariant, or both, on an actor.
+  -- `pa` is the state at the first attribute (`$startpos(attrs)`).
   @[no_warn_recursion]
-  pfn decorated_actor(p0 : ParseState, p : ParseState, names : Option(List(String)), inv : Option(AstExpr)) do
+  pfn decorated_actor(p0 : ParseState, pa : ParseState, p : ParseState, names : Option(List(String)),
+                      inv : Option(AstExpr)) do
     let? (d, p1) = actor_decl(p)
     match d do
       DActor(vis, name, a, sp) ->
@@ -2832,8 +3155,13 @@ mod MarchParser do
           Some(e) -> actor_invariant(a1, e)
           None -> a1
         end
-        if List.any(Option.unwrap_or(names, Nil), fn n -> bad_actor_attr(n)) do reject(p0)
-        else Ok((DActor(vis, name, a2, sp), p1)) end
+        let ns = Option.unwrap_or(names, Nil)
+        if List.any(ns, fn n -> no_alloc_attr(n)) do
+          check("decl", p0, p1, "`@[no_alloc]` only applies to `fn` and `pfn` declarations, not to actors.", None, pa)
+        else if List.any(ns, fn n -> n == "deprecated") do
+          check("decl", p0, p1, "`@[deprecated(\"...\")]` goes before a `fn` or `pfn`; an actor does not take it.",
+            Some(attr_not_on_decl_hint("an actor")), pa)
+        else Ok((DActor(vis, name, a2, sp), p1)) end end
       _ -> Ok((d, p1))
     end
   end
@@ -2886,7 +3214,12 @@ mod MarchParser do
         let? p7 = expect(p6, "DO")
         let? (crash, p8) = steps(p7)
         let? p9 = expect(p8, "END")
-        if c.txt == "crash" do Ok((ProtoCrashOr(msg, crash, span(p0, p9)), p9)) else reject(advance(p5)) end
+        if c.txt == "crash" do Ok((ProtoCrashOr(msg, crash, span(p0, p9)), p9))
+        else
+          check("protocol_step", p0, p9,
+            "I don't recognize `or " ++ c.txt ++ "` here — a message step can only be followed by `or crash do ... end`.",
+            None, advance(p5))
+        end
       _ -> Ok((msg, p5))
     end
   end
@@ -2915,7 +3248,12 @@ mod MarchParser do
       TkMay ->
         let? (c, p1) = lower_name(advance(p))
         let? (roles, p2) = sep1(p1, fn q -> upper_name(q))
-        if c.txt == "crash" do Ok((ProtoMayCrash(roles, span(p, p2)), p2)) else reject(advance(p)) end
+        if c.txt == "crash" do Ok((ProtoMayCrash(roles, span(p, p2)), p2))
+        else
+          check("protocol_step", p, p2,
+            "I don't recognize `may " ++ c.txt ++ "` here — the only declaration step is `may crash Role, ...`.",
+            None, advance(p))
+        end
       TkLoop ->
         let p1 = advance(p)
         match peek(p1) do
@@ -2928,7 +3266,12 @@ mod MarchParser do
             let? p3 = expect(p2, "DO")
             let? (body, p4) = steps(p3)
             let? p5 = expect(p4, "END")
-            if kw.txt == "atomic" do Ok((ProtoLoop(body, true), p5)) else reject(p1) end
+            if kw.txt == "atomic" do Ok((ProtoLoop(body, true), p5))
+            else
+              check("protocol_step", p, p5,
+                "I don't recognize `loop " ++ kw.txt ++ "` here — the only loop modifier is `atomic` (`loop atomic do ... end`, a loop whose head is not a drain point).",
+                None, p1)
+            end
         end
       TkChoose ->
         let? p1 = expect(advance(p), "BY")
@@ -2941,7 +3284,13 @@ mod MarchParser do
         let? (label, p1) = lower_name(p)
         match peek(p1) do
           TkColon -> message_step(p, advance(p1), Some(label))
-          _ -> if label.txt == "stop" do Ok((ProtoStop(span(p, p1)), p1)) else reject(p) end
+          _ ->
+            if label.txt == "stop" do Ok((ProtoStop(span(p, p1)), p1))
+            else
+              check("protocol_step", p, p1,
+                "I don't recognize `" ++ label.txt ++ "` here — the only protocol step allowed is `stop` (to exit an enclosing `loop`).",
+                None, p)
+            end
         end
     end
   end
@@ -3019,7 +3368,12 @@ mod MarchParser do
       fn_name: name, fn_vis: Public, fn_doc: None, fn_attrs: attr_names(aa), fn_ret_ty: Some(ret),
       fn_clauses: Cons(clause, Nil), fn_bounds: Nil, fn_attr_args: attr_args_of(aa), fn_needs: None
     }
-    if List.any(attr_names(aa), fn a -> a == "lemma") do Ok((IfaceLaw(def), p6)) else reject(p) end
+    if List.any(attr_names(aa), fn a -> a == "lemma") do Ok((IfaceLaw(def), p6))
+    else
+      check("iface_law", p, p6, "An interface can declare laws, written as `@[lemma]` signatures with no body:",
+        Some("interface Monoid(a) do\n    @[lemma]\n    fn combine_assoc(x : a, y : a, z : a) : {Unit | combine(combine(x, y), z) == combine(x, combine(y, z))}\nend"),
+        p)
+    end
   end
 
   @[no_warn_recursion]
@@ -3152,7 +3506,12 @@ mod MarchParser do
       let? (name, p2) = lower_name(p1)
       let? p3 = expect(p2, "COLON")
       let? (t, p4) = ty(p3)
-      if first.txt == "consume" do Ok((((name, t), true), p4)) else reject(p) end
+      if first.txt == "consume" do Ok((((name, t), true), p4))
+      else
+        check("ffi_param", p, p4,
+          "unexpected `" ++ first.txt ++ "` before extern parameter `" ++ name.txt ++ "`; the only parameter modifier is `consume`",
+          None, p)
+      end
     else
       let? p2 = expect(p1, "COLON")
       let? (t, p3) = ty(p2)
@@ -3164,7 +3523,12 @@ mod MarchParser do
   pfn extern_mods(p : ParseState, acc : List(String)) do
     if is_lower(peek(p)) do
       let? (kw, p1) = lower_name(p)
-      if kw.txt == "blocking" || kw.txt == "raises" do extern_mods(p1, Cons(kw.txt, acc)) else reject(p) end
+      if kw.txt == "blocking" || kw.txt == "raises" do extern_mods(p1, Cons(kw.txt, acc))
+      else
+        check("extern_modifier", p, p1,
+          "unexpected `" ++ kw.txt ++ "` before `fn` in extern block; the only modifiers are `blocking` and `raises`",
+          None, p)
+      end
     else
       Ok((acc, p))
     end
@@ -3394,9 +3758,25 @@ mod MarchParser do
     let? (ds, p3) = many(p2, fn t -> not_end(t), fn q -> decl(q), Nil)
     let? p4 = expect(p3, "END")
     match group_fn_clauses(ds) do
-      Some(grouped) -> Ok((DMod(join_mod_path(path), Public, grouped, span(p, p4)), p4))
-      None -> reject(p)
+      Ok(grouped) -> Ok((DMod(join_mod_path(path), Public, grouped, span(p, p4)), p4))
+      Err(ParseGroupError(msg, hint, line, col)) -> check_pos("mod_decl", p, p4, msg, Some(hint), line, col)
     end
+  end
+
+  -- Attributes before `type`, `ptype`, `opaque` or `mod`, at `p1`.
+  @[no_warn_recursion]
+  pfn attr_not_on_decl(p : ParseState, p1 : ParseState, what : String) do
+    check("decl", p, advance(p1), "An attribute goes before a `fn` or `pfn`; this declaration does not take one.",
+      Some(attr_not_on_decl_hint(what)), p1)
+  end
+
+  -- `doc "..."` before `type`, `ptype`, `opaque` or `proof cap`, at `p1`.
+  @[no_warn_recursion]
+  pfn doc_not_on_decl(p : ParseState, p1 : ParseState, what : String) do
+    check("decl", p, advance(p1), "`doc` goes before a function; use a `--` comment here.",
+      Some("`doc \"...\"` attaches a doc string to a `fn` or `pfn`. " ++ what
+             ++ " don't carry one — write `-- ...` on the line above instead."),
+      p)
   end
 
   -- What follows one or more attributes: a function, a protocol or an actor.
@@ -3407,11 +3787,24 @@ mod MarchParser do
     match peek(p1) do
       TkProtocol ->
         let? (d, p2) = protocol_decl(p1)
-        if List.all(names, fn a -> a == "endpoints") do Ok((with_proto_attrs(d, names), p2)) else reject(p) end
-      TkActor -> decorated_actor(p, p1, Some(names), None)
+        match List.filter(names, fn a -> a != "endpoints") do
+          Cons(a, _) ->
+            check("decl", p, p2,
+              "`@[" ++ a ++ "]` is not a protocol attribute. The only one is `@[endpoints]`, which generates typed endpoints for every role of the protocol.",
+              None, p)
+          Nil -> Ok((with_proto_attrs(d, names), p2))
+        end
+      TkActor -> decorated_actor(p, p, p1, Some(names), None)
+      TkType -> attr_not_on_decl(p, p1, "a type")
+      TkPtype -> attr_not_on_decl(p, p1, "a type")
+      TkOpaque -> attr_not_on_decl(p, p1, "a type")
+      TkMod -> attr_not_on_decl(p, p1, "a module")
       _ ->
         let? (d, p2) = fn_decl(p1)
-        if List.any(names, fn a -> bad_no_alloc(a)) do reject(p) else Ok((attributed(d, aa), p2)) end
+        match List.filter(names, fn a -> bad_no_alloc(a)) do
+          Cons(a, _) -> unknown_no_alloc(p, p2, a, p)
+          Nil -> Ok((attributed(d, aa), p2))
+        end
     end
   end
 
@@ -3423,8 +3816,8 @@ mod MarchParser do
     match peek(p3) do
       TkAt ->
         let? (aa, p4) = attrs1(p3)
-        decorated_actor(p3, p4, Some(attr_names(aa)), Some(inv))
-      _ -> decorated_actor(p3, p3, None, Some(inv))
+        decorated_actor(p, p3, p4, Some(attr_names(aa)), Some(inv))
+      _ -> decorated_actor(p, p3, p3, None, Some(inv))
     end
   end
 
@@ -3434,7 +3827,11 @@ mod MarchParser do
       TkDoc ->
         let? (s, p1) = string_tok(advance(p))
         let? (d, p2) = match peek(p1) do
-          TkAt -> attributed_fn(p1)
+          TkAt -> attributed_fn(p, p1)
+          TkType -> doc_not_on_decl(p, p1, "Type declarations")
+          TkPtype -> doc_not_on_decl(p, p1, "Type declarations")
+          TkOpaque -> doc_not_on_decl(p, p1, "Type declarations")
+          TkProofcap -> doc_not_on_decl(p, p1, "`proof cap` declarations")
           _ -> fn_decl(p1)
         end
         Ok((documented(d, s), p2))
@@ -3524,8 +3921,8 @@ mod MarchParser do
     let? p5 = expect(p4, "END")
     let? p6 = expect(p5, "EOF")
     match group_fn_clauses(ds) do
-      Some(grouped) -> Ok(({ mod_name: join_mod_path(path), mod_decls: grouped }, p6))
-      None -> reject(p)
+      Ok(grouped) -> Ok(({ mod_name: join_mod_path(path), mod_decls: grouped }, p6))
+      Err(ParseGroupError(msg, hint, line, col)) -> check_pos("module_", p, p6, msg, Some(hint), line, col)
     end
   end
 
@@ -3534,13 +3931,39 @@ mod MarchParser do
     match MarchFilter.tokens(src) do
       FilterFailed(_, e) ->
         match MarchFilter.position(e) do
-          (line, col) -> Err(ParseBadToken(line, col, MarchFilter.message(e)))
+          (line, col) -> Err(ParseReject(line, col))
         end
       FilterDone(toks) ->
-        match module_tokens({ toks: toks, file: file, el: 1, ec: 0 }) do
+        match module_tokens({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
           Ok((m, _)) -> Ok(m)
           Err(e) -> Err(e)
         end
+    end
+  end
+
+  doc "The module that the filtered tokens `toks` of the file `file` spell."
+  fn module_of_tokens(file : String, toks : List(LexToken)) : Result(AstModule, ParseError) do
+    match module_tokens({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
+      Ok((m, _)) -> Ok(m)
+      Err(e) -> Err(e)
+    end
+  end
+
+  doc "The text of a token the grammar's `soft_lower_name` takes: a lower-case name, or a keyword that is a name in that place."
+  fn soft_name(t : Tok) : Option(String) do
+    soft_text(t)
+  end
+
+  @[no_warn_recursion]
+  pfn param_text(pr : AstParam) : String do
+    pr.param_name.txt
+  end
+
+  doc "The names of the lambda parameters `toks` starts with, as the grammar's `lambda_params` reads them."
+  fn lambda_param_names(file : String, toks : List(LexToken)) : List(String) do
+    match lambda_params({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
+      Ok((ps, _)) -> List.map(ps, fn pr -> param_text(pr))
+      Err(_) -> Nil
     end
   end
 
@@ -3548,7 +3971,7 @@ mod MarchParser do
   fn where_(e : ParseError) : String do
     match e do
       ParseReject(line, col) -> int_to_string(line) ++ ":" ++ int_to_string(col)
-      ParseBadToken(line, col, _) -> int_to_string(line) ++ ":" ++ int_to_string(col)
+      ParseRaise(c) -> int_to_string(c.line) ++ ":" ++ int_to_string(c.col)
     end
   end
 end

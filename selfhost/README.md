@@ -20,11 +20,13 @@ bootstrap story; that is a later decision.
 | `filter.march` | `make` in `lib/parser/token_filter.ml` | `MarchFilter`: `next` (the next token the parser sees), `tokens`, `message`, `position` |
 | `ast_json.march` | `lib/dump/ast_json.ml` | `MarchAstJson`: `module_`, `decl`, `expr`, `pattern`, `ty`, `fn_def` (a tree as the JSON `--emit-core-ast` prints), `float` (C's `%.17g`), `str` |
 | `parser.march` | the grammar of `lib/parser/parser.mly` | `MarchParser`: `module_` (the text of a file to its `AstModule`, or where it was rejected), `where_` |
-| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, or its tree as JSON from the parser; the test runs it |
+| `parse.march` | `lib/parser/parse.ml`, the grammar's `error` productions, `make_with_state` in `lib/parser/token_filter.ml` | `MarchParse`: `module_` (the text of a file to its `AstModule`, or the diagnostic the OCaml parser gives), `show` |
+| `parser_tables.march` | nothing: generated from `lib/parser/parser.mly` by `gen/gen_tables.ml` | `MarchParserTables`: menhir's LR(1) automaton for the grammar, as strings |
+| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, or its parse diagnostic; the test runs it |
 
-Not here: the text of parse errors (`lib/parser/parse.ml`, the grammar's
-`error` productions, `Token_filter.make_with_state`) and the REPL entry
-points. See `specs/todos/2026-12-25-selfhost-parse-errors.md`.
+Not here: the REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
+`ty_eof`), and drawing a diagnostic with its source line and carets
+(`lib/errors`). See `specs/todos/2026-12-25-selfhost-repl-entry-points.md`.
 
 ## Names
 
@@ -84,10 +86,12 @@ What had to be reproduced by hand:
 - **Desugaring the grammar does.** String interpolation, list literals, list
   comprehensions, `with`, `let?`, bounded quantifiers.
 
-What is not ported is the text of a parse error. A rejected program gets
-`ParseReject(line, col)`, the position where this parser gave up. That is
-often not the position menhir reports, so the test compares only the
-verdict.
+For a rejected program `MarchParser` alone gives little: `ParseReject(line,
+col)`, the position where this parser gave up, which is often not the
+position menhir reports. Where a grammar ACTION refuses the program it gives
+`ParseRaise`, with the message, hint and position of the OCaml action and
+the rule it belongs to. `MarchParse` turns either into the OCaml parser's
+diagnostic; see "Parse errors" below.
 
 The port is about 2900 lines of code against 2833 lines of grammar. Every function
 carries `@[no_warn_recursion]`, because a recursive-descent parser recurses
@@ -98,7 +102,76 @@ By hand:
 ```bash
 MARCH_LIB_PATH=selfhost march --compile --opt 2 -o lexdump selfhost/lexdump.march
 ./lexdump parse list.txt    # one line of JSON per file, or ERROR line:col
+./lexdump diag list.txt     # OK, or the diagnostic: code, message, span, notes, fix
 ```
+
+## Parse errors
+
+`MarchParse.module_(file, src)` gives the tree, or the one diagnostic
+`March_parser.Parse.module_` gives for the same text: the same code,
+message, span, notes and machine fix.
+
+A hand-written parser cannot say what menhir reports. Menhir's answer
+depends on the LR automaton: which token it has no action for, and which
+`error` production of the grammar it can reduce from there. So `MarchParse`
+runs that automaton. `gen/gen_tables.ml` reads it from menhir (the `.cmly`
+file) and writes it as `parser_tables.march`, and `recognize` in
+`parse.march` drives it over the filtered tokens with no semantic actions.
+It runs only for a program `MarchParser` did not turn into a tree. It ends
+in one of four ways:
+
+| The automaton | The diagnostic |
+|---|---|
+| is stuck at a token | "I got stuck here:" at that token (`syntax_error`) |
+| reduces a production that ends in `error` | that production's message; `error_rule` has all 39, by the production's text |
+| needs a token the lexer or the filter could not give | their error (`lex_error`, `semicolon_separator`, ...) |
+| reduces the rule whose action refuses the program | the message `MarchParser` recorded for that check |
+
+The last row is how the two parsers work together. `MarchParser` says which
+rule refused and which tokens the rule covers; the automaton says whether
+the OCaml parser gets as far as reducing that rule, or stops earlier for
+another reason.
+
+Things that had to match exactly:
+
+- **Menhir's error strategy.** A token with no action becomes the `error`
+  token. The parser then reduces while it can, shifts `error` if the state
+  allows it, and otherwise stops. It never pops the stack.
+- **When the next token is read.** The generated parser asks the lexer for
+  the next token as soon as it has shifted one, before any reduction, even a
+  reduction that needs no lookahead. So an action that refuses a program runs
+  with the following token already read, and a lexer error in that token is
+  reported first. Only after `EOF` is nothing read.
+- **The open constructs.** The "this `fn` has no matching `end`" family reads
+  a record of the `do` blocks open when the parser stopped
+  (`Token_filter.make_with_state`). Here it is a fold over the tokens the
+  parser had asked for.
+- **The width of the caret.** For "I got stuck here:" the OCaml span is as
+  long as the lexer's LAST match, which for a string token is its closing
+  quote and for a line break is one byte. `MarchFilter.lexemes` gives that
+  length for each token.
+
+After that come the refinements of `Parse.run`, ported function for
+function: `syntax_patterns` (`->` for a return type, braces for a block, a
+leading `|`, a trailing comma, a dangling operator, `def`, an unclosed
+bracket), `refine_structural`, `unterminated_string`, `annotation_fix`, and
+the fix for `;`.
+
+Regenerate the tables after a grammar change:
+
+```bash
+dune build @selfhost/gen/tables --auto-promote
+```
+
+`dune build @selfhost/runtest` fails while the committed file is stale. The
+state numbers come from menhir, so a menhir release that numbers states
+differently also needs this command once (the file was written with menhir
+20260209).
+
+The port found one bug in the OCaml parser, now fixed: the lexer keeps its
+interpolation depth in two globals, and a parse that stopped inside `${`
+left them set for the next parse in the same process
+(`specs/progress/2026-12-25-lexer-interpolation-state-leaks-between-parses.md`).
 
 ## The AST as JSON
 
@@ -153,7 +226,7 @@ March source in about 1.6 seconds on the machine it was written on.
 ## The test
 
 `selfhost/test/test_selfhost.ml` (`dune build @selfhost/test/runtest`) has
-four groups.
+five groups.
 
 **`lexer`** and **`filter`** run the same inputs through the lexer alone and
 through the lexer and the filter:
@@ -185,6 +258,21 @@ For a rejected program only the verdict is compared. About half of the
 hand-written cases and nearly all damaged copies are programs both parsers
 must reject. `MARCH_TEST_SHOW=n` prints the first `n` differences.
 
+**`errors`** runs the same inputs through `Parse.module_` and
+`MarchParse.module_`, and about 120 more rejected programs written by hand:
+one for each `error` production, for the actions that raise, for each
+refinement of `Parse.run`, and for the caret widths. Both sides print the
+diagnostic as lines (code, message, span, each note, the fix with its tier)
+and the test compares the text. After a failure the scratch directory holds
+both transcripts (`diag.want.<group>.txt` from OCaml, `diag.out.txt` from
+March). `MARCH_TEST_DAMAGED=n` changes the number of damaged copies for a
+run by hand; with 30000 of them (about 17000 rejected) and every `.march`
+file in the repository, all diagnostics were equal when this was written.
+Two deliberate breaks of `parse.march` stay green, and are left as they
+are: the token range of the `error` symbol on the automaton's stack (nothing
+reads it), and whether a line break counts as "the last token" for the open
+constructs (the OCaml filter says no; none of those 33000 inputs can tell).
+
 **`ast`** has two cases:
 
 1. `MarchAst.show_ty` and `inspect_unprintable_ty` on 240 generated types.
@@ -202,7 +290,7 @@ a new AST constructor does not compile until it is printed.
 
 The test was seen to fail before it was trusted. Deliberate breaks, each of
 which turned it red: 7 of the lexer, 12 of the filter, 5 of `show_ty`, 14
-of the JSON writer, 12 of the parser. Three of them were green at first and
+of the JSON writer, 12 of the parser, 19 of the parse errors. Three of them were green at first and
 needed a new input: a `|` separator on its own line with a newline before
 `->`, a float that is an exact tie at the eighteenth digit, and a `backoff`
 clause that leaves a label at its default. So add an input when you

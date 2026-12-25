@@ -96,9 +96,11 @@ expect dune "@forge/test/runtest" -- lib/fswalk/fswalk.ml
 expect dune "@forge/test/runtest" -- forge/test/datalog/transcript.expected
 expect dune "@forge/test/runtest" -- stdlib/datalog.march
 expect suites "compiler" -- lib/fswalk/fswalk.ml
-expect dune "@selfhost/test/runtest" -- selfhost/lexer.march
-expect dune "@selfhost/test/runtest" -- lib/lexer/lexer.mll
-expect dune "@selfhost/test/runtest" -- lib/ast/ast.ml
+expect dune "@selfhost/runtest" -- selfhost/lexer.march
+expect dune "@selfhost/runtest" -- lib/lexer/lexer.mll
+expect dune "@selfhost/runtest" -- lib/ast/ast.ml
+expect dune "@selfhost/runtest" -- lib/parser/parser.mly
+expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
 expect suites "!compiler" -- selfhost/test/test_selfhost.ml
 expect dune "@test/types-check" -- specs/lang/types/accept/t01_literals.march
 expect checks "specs/lang/refine/check_refine.sh" -- specs/lang/refine/reject/k01_precondition.march

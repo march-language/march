@@ -5,6 +5,8 @@
 --   lexdump filter LIST_FILE   the tokens the parser sees (MarchFilter)
 --   lexdump parse LIST_FILE    the tree as one line of JSON (MarchParser,
 --                              MarchAstJson), or `ERROR LINE:COL`
+--   lexdump diag LIST_FILE     `OK`, or the diagnostic of a rejected program
+--                              (MarchParse): code, message, span, notes, fix
 --
 -- LIST_FILE names one source file a line.  For each file the program prints
 --
@@ -83,8 +85,18 @@ mod Lexdump do
     end
   end
 
+  -- `OK`, or the diagnostic of a rejected program.
+  pfn dump_diag(path : String, src : String) : String do
+    match MarchParse.module_(path, src) do
+      Ok(_) -> "== " ++ path ++ "\nOK\n"
+      Err(d) -> "== " ++ path ++ "\n" ++ MarchParse.show(d)
+    end
+  end
+
   pfn dump(mode : String, path : String, src : String) : String do
-    if mode == "parse" do dump_parse(path, src) else dump_tokens(mode == "filter", path, src) end
+    if mode == "parse" do dump_parse(path, src)
+    else if mode == "diag" do dump_diag(path, src)
+    else dump_tokens(mode == "filter", path, src) end end
   end
 
   pfn dump_tokens(filtered : Bool, path : String, src : String) : String do
@@ -124,14 +136,15 @@ mod Lexdump do
   fn main() : Unit do
     match Authority.must(Process.argv()) do
       Cons(_, Cons(mode, Cons(list_file, Nil))) ->
-        if mode != "lex" && mode != "filter" && mode != "parse" do let _ = IO.warn("usage: lexdump lex|filter|parse LIST_FILE")
+        if mode != "lex" && mode != "filter" && mode != "parse" && mode != "diag" do
+          let _ = IO.warn("usage: lexdump lex|filter|parse|diag LIST_FILE")
         else
           match Authority.must(File.read(list_file)) do
             Ok(text) -> each(mode, string_split(text, "\n"))
             Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
           end
         end
-      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse LIST_FILE")
+      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse|diag LIST_FILE")
     end
   end
 end

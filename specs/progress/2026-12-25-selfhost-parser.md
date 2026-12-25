@@ -38,7 +38,7 @@ because the grammar rule is right-recursive and `$loc` covers the rest.
 
 - The text of parse errors, and the position menhir reports. A rejected
   program gets `ParseReject(line, col)` where this parser gave up
-  (`specs/todos/2026-12-25-selfhost-parse-errors.md`).
+  (done since: `specs/progress/2026-12-25-selfhost-parse-errors.md`).
 - The REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
   `ty_eof`).
 - Fields the JSON writers skip are not compared

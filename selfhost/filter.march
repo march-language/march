@@ -70,7 +70,9 @@ mod MarchFilter do
     paren_kinds : List(Bool),
     last_closed_call : Bool,
     prev_significant : Option(Tok),
-    saw_nl : Bool
+    saw_nl : Bool,
+    -- the length of the lexer's last match (see `lexemes`)
+    lexeme : Int
   }
 
   -- Why the filter stopped, with the line and column: the lexer's error, or
@@ -86,7 +88,8 @@ mod MarchFilter do
     let none = { tok: TkEof, start_line: 1, start_col: 0, end_line: 1, end_col: 0, start_off: 0, end_off: 0 }
     { src: src, lex: MarchLexer.start(), pending: None, prev1: TkEof, prev2: TkEof, cur: none,
       buffer: Nil, stack: Nil, match_depths: Nil, match_conds: Nil, with_depths: Nil, paren_depth: 0,
-      matches: Nil, paren_kinds: Nil, last_closed_call: false, prev_significant: None, saw_nl: false }
+      matches: Nil, paren_kinds: Nil, last_closed_call: false, prev_significant: None, saw_nl: false,
+      lexeme: 1 }
   end
 
   doc "The error as the OCaml frontend words it."
@@ -237,12 +240,30 @@ mod MarchFilter do
     else (line + behind, lex.bol + col - bol) end end end
   end
 
+  -- The length of `Lexing.lexeme` after the OCaml lexer returns `t`: the
+  -- text of the LAST rule that matched.  For a string that is its closing
+  -- quote (or the `${` it stops at), for a newline the line break alone even
+  -- after a comment, and for the end of the input nothing.
+  pfn lexeme_length(src : String, t : LexToken, lex : LexState) : Int do
+    let quote = fn () -> if lex.triple do 3 else 1 end
+    match t.tok do
+      TkString(_) ->
+        if string_byte_at(src, t.start_off + 1) == 34 && string_byte_at(src, t.start_off + 2) == 34 do 3 else 1 end
+      TkInterpStart(_) -> 2
+      TkInterpMid(_) -> 2
+      TkInterpEnd(_) -> quote()
+      TkNl -> if string_byte_at(src, t.end_off - 2) == 13 && string_byte_at(src, t.end_off - 1) == 10 do 2 else 1 end
+      TkEof -> 0
+      _ -> t.end_off - t.start_off
+    end
+  end
+
   -- One token from the lexer.  `cur` becomes that token.
   pfn read_lexer(st : FilterState) : Result((LexToken, FilterState), FilterError) do
     match MarchLexer.next(st.src, st.lex) do
       LexTok(t, lex2) ->
         let placed = place(t, st.lex, st.cur)
-        Ok((placed, { st with lex: lex2, cur: placed }))
+        Ok((placed, { st with lex: lex2, cur: placed, lexeme: lexeme_length(st.src, t, st.lex) }))
       LexErr(e, line, col) ->
         match place_error(line, col, st.lex, st.cur) do
           (l, c) -> Err(FilterLexError(e, l, c))
@@ -694,6 +715,28 @@ mod MarchFilter do
           _ -> collect(st1, Cons(t, acc))
         end
     end
+  end
+
+  pfn collect_lexemes(st : FilterState, acc : List(Int)) : List(Int) do
+    match next(st) do
+      FilterErr(_) -> List.reverse(acc)
+      FilterTok(t, st1) ->
+        match t.tok do
+          TkEof -> List.reverse(Cons(st1.lexeme, acc))
+          _ -> collect_lexemes(st1, Cons(st1.lexeme, acc))
+        end
+    end
+  end
+
+  doc """
+  For each token of `tokens(src)`, the length in bytes of the text the OCaml
+  lexer last matched when the parser receives that token.  It is not always
+  the token's own text: the filter reads ahead, and a string's last match is
+  its closing quote.  `Errors.parse_error_diagnostic` sizes the caret of
+  "I got stuck here" with it.
+  """
+  fn lexemes(src : String) : List(Int) do
+    collect_lexemes(start(src), Nil)
   end
 
   doc "Every token of `src` as the parser sees it, the last one `EOF`; or the tokens before the first error, and that error."
