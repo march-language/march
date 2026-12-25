@@ -945,7 +945,11 @@ let toolchain_cmd =
       Arg.(value & flag &
            info ["remote"] ~doc:"List versions available to install from GitHub releases")
     in
-    let run r = handle (if r then Toolchain.list_remote () else Toolchain.list ()) in
+    (* The local forms of `toolchain` have moved to March: see forge/lib/march_program.ml. *)
+    let run r =
+      if r then handle (Toolchain.list_remote ())
+      else March_program.run_or [ "toolchain"; "list" ] (fun () -> handle (Toolchain.list ()))
+    in
     Cmd.v (Cmd.info "list" ~doc:"List installed March toolchains ($(b,--remote): installable versions)")
       Term.(const run $ remote)
   in
@@ -954,7 +958,7 @@ let toolchain_cmd =
       Arg.(required & pos 0 (some string) None &
            info [] ~docv:"VERSION" ~doc:"Toolchain to remove")
     in
-    let run v = handle (Toolchain.uninstall v) in
+    let run v = March_program.run_or [ "toolchain"; "uninstall"; "--"; v ] (fun () -> handle (Toolchain.uninstall v)) in
     Cmd.v (Cmd.info "uninstall" ~doc:"Remove an installed March toolchain")
       Term.(const run $ version)
   in
@@ -963,13 +967,13 @@ let toolchain_cmd =
       Arg.(required & pos 0 (some string) None &
            info [] ~docv:"VERSION" ~doc:"Version to pin for this project (writes .march-version)")
     in
-    let run v = handle (Toolchain.pin v) in
+    let run v = March_program.run_or [ "toolchain"; "pin"; "--"; v ] (fun () -> handle (Toolchain.pin v)) in
     Cmd.v (Cmd.info "pin" ~doc:"Pin a March version for this project via .march-version")
       Term.(const run $ version)
   in
   let which_sub =
     Cmd.v (Cmd.info "which" ~doc:"Show which toolchain a build here resolves to")
-      Term.(const (fun () -> handle (Toolchain.which ())) $ const ())
+      Term.(const (fun () -> March_program.run_or [ "toolchain"; "which" ] (fun () -> handle (Toolchain.which ()))) $ const ())
   in
   Cmd.group (Cmd.info "toolchain" ~doc:"Manage installed March compiler versions")
     [ install_sub; use_sub; list_sub; uninstall_sub; pin_sub; which_sub ]

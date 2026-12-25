@@ -202,6 +202,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
+  whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
   printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
   rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
@@ -664,6 +666,9 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge toolchain list`, `which`, `pin` and `uninstall` run in March**, in `forge-march`, with the
+  same output, exit status and files as the OCaml code, which stays as the fallback. `forge toolchain
+  install`, `use` and `list --remote` are unchanged.
 - **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
   from this repository now runs six commands in `forge-march`. What they print, the exit status and
   the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`

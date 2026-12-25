@@ -13,6 +13,10 @@
 
     Pre-release selection: a non-pre-release constraint does NOT select
     pre-release versions.  ~> 1.0 does not select 1.1.0-beta.
+
+    Ported to March as forge/march/constraint.march (ForgeConstraint), which
+    forge/test/test_forge_march.ml holds equal to this module.  A change here
+    is a change there.
 *)
 
 module V = Resolver_version
