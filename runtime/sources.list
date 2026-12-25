@@ -1,6 +1,6 @@
 # Runtime C sources and the role each plays. Policed by scripts/check-runtime-sources.sh
 # (run in CI's doc-lint job): every runtime/*.c must appear here exactly once, and the
-# hand-maintained link lists in bin/main.ml, bin/toolchain.ml and test/test_helpers.ml
+# hand-maintained link lists in bin/stage_backend.ml, bin/toolchain.ml and test/test_helpers.ml
 # must agree with the roles below. Design: specs/2026-09-11-ci-tooling-fixes-design.md §4.
 #
 #   file                       role            jit
