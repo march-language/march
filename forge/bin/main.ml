@@ -1023,7 +1023,12 @@ let version_cmd =
          info [] ~docv:"BUMP" ~doc:"$(b,patch), $(b,minor), $(b,major), or an explicit $(b,X.Y.Z); omit to print the current version.")
   in
   let tag = Arg.(value & flag & info ["tag"] ~doc:"Commit the bump and create a git tag $(b,vX.Y.Z).") in
-  let run s t = handle (Cmd_version.run ~spec:s ~tag:t ()) in
+  (* Moved to March: see forge/lib/march_program.ml.  `--` so that the
+     version is read as one whatever it looks like. *)
+  let run s t =
+    March_program.run_or ("version" :: (if t then [ "--tag" ] else []) @ (if s = "" then [] else [ "--"; s ]))
+      (fun () -> handle (Cmd_version.run ~spec:s ~tag:t ()))
+  in
   Cmd.v (Cmd.info "version" ~doc:"Print or bump the project version")
     Term.(const run $ spec $ tag)
 
@@ -1122,7 +1127,9 @@ let why_cmd =
 
 let init_cmd =
   Cmd.v (Cmd.info "init" ~doc:"Initialize a forge.toml in the current directory")
-    Term.(const (fun () -> handle (Cmd_init.run ())) $ const ())
+    Term.(const (fun () ->
+        (* Moved to March: see forge/lib/march_program.ml. *)
+        March_program.run_or [ "init" ] (fun () -> handle (Cmd_init.run ()))) $ const ())
 
 (* --------------------------------------------------------------- forge compile *)
 

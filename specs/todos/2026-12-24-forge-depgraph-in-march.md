@@ -10,7 +10,9 @@ Done so far (2026-12-24):
 - the handover: forge runs that program for `forge tree` and `forge why` when
   it finds it (`specs/progress/2026-12-24-forge-march-handover.md`);
 - `forge licenses` (`specs/progress/2026-12-24-forge-march-licenses.md`);
-- `forge clean` (`specs/progress/2026-12-24-forge-march-clean.md`).
+- `forge clean` (`specs/progress/2026-12-24-forge-march-clean.md`);
+- `forge version` and `forge init`, with the semver module
+  (`specs/progress/2026-12-25-forge-march-version-init.md`).
 
 A forge built with `dune build` in this repository runs the March program. A
 released forge does not, because nothing ships the program yet.
@@ -42,10 +44,13 @@ the program the next step, not an optional one. What is left:
    March program can be compiled on Windows at all before forge depends on
    one there.
 
-`forge licenses` and `forge clean` have moved and fall back to OCaml in the
-same way. `forge audit` waits for a way to read
+`forge licenses`, `forge clean`, `forge version` and `forge init` have moved
+and fall back to OCaml in the same way. `forge audit` waits for a way to read
 `needs` declarations from March source
 (`2026-12-24-forge-audit-needs-march-parser.md`).
 
 The next commands to move, by the steps in `forge/march/README.md`: the ones
-that are mostly logic over files the project loader already reads.
+that are mostly logic over files the project loader already reads. With
+`ForgeVersion` in place, the next pieces are the version constraints
+(`resolver_constraint.ml`) and the lockfile reader (`resolver_lockfile.ml`);
+`forge outdated`, `forge deps` and the rest of `forge audit` all need them.

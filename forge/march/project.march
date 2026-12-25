@@ -65,6 +65,27 @@ mod ForgeProject do
     if path == "" do "." else dir_trailing(path, len(path) - 1) end
   end
 
+  pfn base_start(path : String, n : Int) : Int do
+    if n < 0 || at(path, n) == 47 do n + 1 else base_start(path, n - 1) end
+  end
+
+  pfn base_end(path : String, n : Int) : Int do
+    if n >= 0 && at(path, n) == 47 do base_end(path, n - 1) else n end
+  end
+
+  doc "The last part of a path: `/a/b` and `/a/b/` give `b`, `/` gives `/`, the empty path gives `.`."
+  fn basename(path : String) : String do
+    if path == "" do "."
+    else
+      let last = base_end(path, len(path) - 1)
+      if last < 0 do "/"
+      else
+        let first = base_start(path, last)
+        string_slice(path, first, last - first + 1)
+      end
+    end
+  end
+
   -- ── A dependency entry ────────────────────────────────────────────────
 
   -- An inline table or a [deps.NAME] section.  `registry` wins, then `git`,

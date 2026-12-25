@@ -262,8 +262,64 @@ let expected_manifest text = ("== manifest" :: toml_lines text) @ [ project_line
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
 let expected_path p =
-  Printf.sprintf "path [%s]: dirname [%s] concat [%s] relative %b" p (Filename.dirname p) (Filename.concat p "x")
-    (Filename.is_relative p)
+  Printf.sprintf "path [%s]: dirname [%s] basename [%s] concat [%s] relative %b" p (Filename.dirname p) (Filename.basename p)
+    (Filename.concat p "x") (Filename.is_relative p)
+
+(* ── Integers and versions ────────────────────────────────────────────── *)
+
+(* What [int_of_string_opt] reads: a version's components and its numeric
+   pre-release identifiers go through it. *)
+let int_texts =
+  rlimits
+  @ [ "-0x0"; "0u5"; "-0u5"; "0U12"; "0x8000000000000000"; "-0x7FFFFFFFFFFFFFFF"; "-0x4000000000000000"; "-0x4000000000000001";
+      "-0x3FFFFFFFFFFFFFFF"; "-4611686018427387903"; "-4611686018427387904"; "-4611686018427387905"; "0u4611686018427387903";
+      "0u4611686018427387904"; "0u9223372036854775807"; "0u9223372036854775808"; "-0u9223372036854775807"; "-0u4611686018427387905";
+      "0o777777777777777777777"; "0o1000000000000000000000"; "0o400000000000000000000"; "-0o400000000000000000001";
+      "0b" ^ String.make 62 '1'; "0b" ^ String.make 63 '1'; "0b" ^ String.make 64 '1'; "0b1" ^ String.make 62 '0'; " 1"; "1 "; "0x-1"; "--1";
+      "+-1"; "0_"; "_"; "0__0"; "1e3"; "0X_"; "0xff"; "0XFF"; "0O17"; "0B11"; "+0x10"; "007"; "-007"; "1.0"; "\xd9\xa3"; "0xg"; "9"; "-9";
+      "18446744073709551615"; "18446744073709551616"; "0x10000000000000000"; "0u18446744073709551616"; "99999999999999999999999999" ]
+
+let expected_int s = Printf.sprintf "int [%s]: %s" (esc s) (match int_of_string_opt s with Some n -> string_of_int n | None -> "none")
+
+let version_texts =
+  [ "1.2.3"; "1.2"; "1"; "v1.2.3"; "v"; ""; "vv1"; "1.0.0-alpha.1"; "1.0.0+build.1"; "1.0.0-alpha+b"; "1.0.x"; "1.0.0.0"; "latest"; "1..2";
+    "1.2."; "-1.2.3"; "1.-2.3"; "+1.2.3"; "1.0.0-"; "1.0.0-a..b"; "0x10.1.1"; "1_0.2.3"; "01.02.03"; "1.0.0-0x10.-3"; "1.0.0-rc.1";
+    "1.0.0-rc.10"; "1.0.0-rc.2"; "1.0.0-beta"; "1.0.0-alpha"; "1.0.0-alpha.beta"; "1.0.0-1"; "1.0.0-2"; "1.0.0-10"; "1.0.0-a-b.c";
+    "2.0.0"; "1.1.0"; "1.0.1"; "1.0.0"; "0.0.0"; "0.1.0"; "10.0.0"; "9.99.999"; "1.0.0-\xc3\xa9"; "1.2.3 "; " 1.2.3"; "1.0.0-rc.1+b.2-c";
+    "v1"; "V1"; "1.0.0-RC.1"; "1.0.0-rc"; "1.0.0-rc.-1"; "1.0.0--"; "1.0.0-0"; "4611686018427387902.0.0"; "4611686018427387904.0.0";
+    "0u7.1.1"; "-0.0.0"; "1.+2.3"; "1.0.0+"; "1.0.0+-"; "a\"b"; "0x7FFFFFFFFFFFFFFF.1.1"; "1.0x4000000000000000.1";
+    "1.1.0u9223372036854775807"; "0x3FFFFFFFFFFFFFFE.0b11.0o17" ]
+
+let parsed_versions = List.filter_map (fun s -> Result.to_option (Resolver_version.parse s)) version_texts
+
+let expected_version s =
+  match Resolver_version.parse s with
+  | Error e -> [ Printf.sprintf "version [%s]: error %s" (esc s) (esc e) ]
+  | Ok v ->
+    let show = Resolver_version.to_string in
+    [ Printf.sprintf "version [%s]: %s patch %s minor %s major %s" (esc s) (show v) (show (Versioning.bump Versioning.Patch v))
+        (show (Versioning.bump Versioning.Minor v)) (show (Versioning.bump Versioning.Major v));
+      Printf.sprintf "order [%s]: %s" (esc s)
+        (String.concat "" (List.map (fun w -> let c = Resolver_version.compare v w in if c < 0 then "<" else if c > 0 then ">" else "=") parsed_versions)) ]
+
+(* `forge version`'s two pure parts. *)
+let bump_currents = [ "0.1.0"; "1.2.3-rc.1"; "v2"; "bad"; ""; "1.2"; "a\"b\\c" ]
+let bump_specs = [ "patch"; "minor"; "major"; "2.0.0"; "v3"; "x"; "Patch"; "1.0.0-b+c"; "a\"b"; "1.0.0-\xc3\xa9\t" ]
+
+let expected_resolve cur spec =
+  Printf.sprintf "resolve [%s] [%s]: %s" (esc cur) (esc spec)
+    (match Cmd_version.resolve_new ~cur ~spec with Ok v -> "ok " ^ esc v | Error e -> "error " ^ esc e)
+
+let rewrite_texts =
+  manifests
+  @ [ "  [package]  \n\tversion = \"1\"  \n version=2\n[deps]\nversion = \"3\"\n[project]\nversionx = 1\n";
+      "[package]\nversions\nversion\n version = 1"; "[package]\r\nversion = \"1\"\r\nname = \"x\"\r\n"; "version = \"0\"\n[package]\n\n\n";
+      "[deps]\nversion = \"1\"\n[package]\n# version = \"2\"\nversion_note = \"=\"\n"; "[package] # c\nversion = \"1\"\n"; "[package]\n\012 version = 1 \012\n" ]
+
+let rewrite_versions = [ "9.9.9"; "1.0.0-rc.1"; "a\"b\\c\td\xc3\xa9" ]
+
+let expected_rewrite text =
+  List.map (fun v -> Printf.sprintf "rewrite [%s]: %s" (esc v) (esc (Versioning.rewrite_version_line ~toml:text ~new_version:v))) rewrite_versions
 
 (* ── `forge licenses`: rows ───────────────────────────────────────────── *)
 
@@ -486,8 +542,71 @@ let driver =
   end
 
   fn path_case(p : String) : Unit do
-    out("path [" ++ p ++ "]: dirname [" ++ ForgeProject.dirname(p) ++ "] concat [" ++ ForgeProject.concat(p, "x")
-        ++ "] relative " ++ yes(ForgeProject.is_relative(p)))
+    out("path [" ++ p ++ "]: dirname [" ++ ForgeProject.dirname(p) ++ "] basename [" ++ ForgeProject.basename(p) ++ "] concat ["
+        ++ ForgeProject.concat(p, "x") ++ "] relative " ++ yes(ForgeProject.is_relative(p)))
+  end
+
+  fn int_case(s : String) : Unit do
+    let shown = match ForgeText.int_of_string(s) do
+      Some(n) -> int_to_string(n)
+      None -> "none"
+    end
+    out("int [" ++ esc(s) ++ "]: " ++ shown)
+  end
+
+  fn sign(c : Int) : String do
+    if c < 0 do "<" else if c > 0 do ">" else "=" end end
+  end
+
+  fn parsed(texts : List(String)) : List(ForgeVersion.FvVersion) do
+    List.filter_map(texts, fn s ->
+      match ForgeVersion.parse(s) do
+        Ok(v) -> Some(v)
+        Err(_) -> None
+      end)
+  end
+
+  fn version_case(s : String, others : List(ForgeVersion.FvVersion)) : Unit do
+    match ForgeVersion.parse(s) do
+      Err(e) -> out("version [" ++ esc(s) ++ "]: error " ++ esc(e))
+      Ok(v) ->
+        out("version [" ++ esc(s) ++ "]: " ++ ForgeVersion.to_string(v)
+            ++ " patch " ++ ForgeVersion.to_string(ForgeVersion.bump(FvPatch, v))
+            ++ " minor " ++ ForgeVersion.to_string(ForgeVersion.bump(FvMinor, v))
+            ++ " major " ++ ForgeVersion.to_string(ForgeVersion.bump(FvMajor, v)))
+        out("order [" ++ esc(s) ++ "]: " ++ string_join(List.map(others, fn w -> sign(ForgeVersion.order(v, w))), ""))
+    end
+  end
+
+  fn versions_case(texts : List(String)) : Unit do
+    let others = parsed(texts)
+    each_version(texts, others)
+  end
+
+  fn each_version(texts : List(String), others : List(ForgeVersion.FvVersion)) : Unit do
+    match texts do
+      Nil -> ()
+      Cons(s, rest) ->
+        version_case(s, others)
+        each_version(rest, others)
+    end
+  end
+
+  fn resolve_case(cur : String, spec : String) : Unit do
+    let shown = match ForgeCmdVersion.resolve_new(cur, spec) do
+      Ok(v) -> "ok " ++ esc(v)
+      Err(e) -> "error " ++ esc(e)
+    end
+    out("resolve [" ++ esc(cur) ++ "] [" ++ esc(spec) ++ "]: " ++ shown)
+  end
+
+  fn rewrite_case(text : String, versions : List(String)) : Unit do
+    match versions do
+      Nil -> ()
+      Cons(v, rest) ->
+        out("rewrite [" ++ esc(v) ++ "]: " ++ esc(ForgeCmdVersion.rewrite_version_line(text, v)))
+        rewrite_case(text, rest)
+    end
   end
 
   fn offline_case(v : String) : Unit do
@@ -512,6 +631,10 @@ let calls =
   @ List.map (fun t -> Printf.sprintf "    manifest_case(%s)" (march_string t)) all_manifests
   @ List.map rows_call row_sets
   @ List.map (fun p -> Printf.sprintf "    path_case(%s)" (march_string p)) paths
+  @ List.map (fun s -> Printf.sprintf "    int_case(%s)" (march_string s)) int_texts
+  @ [ Printf.sprintf "    versions_case(%s)" (march_list march_string version_texts) ]
+  @ List.concat_map (fun cur -> List.map (fun spec -> Printf.sprintf "    resolve_case(%s, %s)" (march_string cur) (march_string spec)) bump_specs) bump_currents
+  @ List.map (fun t -> Printf.sprintf "    rewrite_case(%s, %s)" (march_string t) (march_list march_string rewrite_versions)) rewrite_texts
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
 
 let program =
@@ -527,7 +650,10 @@ let expected_all () =
   List.concat_map expected graphs
   @ List.concat_map expected_manifest all_manifests
   @ List.concat_map expected_rows row_sets
-  @ List.map expected_path paths @ List.map expected_offline offline_values @ [ "== end" ]
+  @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_version version_texts
+  @ List.concat_map (fun cur -> List.map (expected_resolve cur) bump_specs) bump_currents
+  @ List.concat_map expected_rewrite rewrite_texts
+  @ List.map expected_offline offline_values @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
 
@@ -611,7 +737,15 @@ let test_transcript_has_content () =
       ("sets of rows with every license there", count (fun l -> l = "missing: false"), 3);
       ("tables with a name longer than its column", count (fun l -> starts "table: " l && has "more-than-twenty-four-chars-long " l), 5);
       ("JSON with an escaped byte", count (fun l -> starts "json: " l && has "\\\\195" l), 5);
-      ("warnings for an unknown key", count (starts "warns: "), 40) ]
+      ("warnings for an unknown key", count (starts "warns: "), 40);
+      ("integers read", count (fun l -> starts "int [" l && not (has ": none" l)), 40);
+      ("negative integers read", count (fun l -> starts "int [" l && has "]: -" l), 12);
+      ("texts that are not integers", count (fun l -> starts "int [" l && has ": none" l), 30);
+      ("versions read", count (fun l -> starts "version [" l && not (has "]: error" l)), 35);
+      ("texts that are not versions", count (fun l -> starts "version [" l && has "]: error" l), 15);
+      ("bumps resolved", count (fun l -> starts "resolve [" l && has "]: ok " l), 20);
+      ("bumps refused", count (fun l -> starts "resolve [" l && has "]: error " l), 20);
+      ("manifests with the version rewritten", count (fun l -> starts "rewrite [9.9.9]" l && has "version = \"9.9.9\"" l), 8) ]
 
 (* ── The two forge programs on the same projects ──────────────────────── *)
 
@@ -792,15 +926,15 @@ let clean_trees =
        p/.forge/dep-grants-abc p/.forge/dep-grants- p/.forge/dep-grants.1.tmp p/.forge/dep-grants.tmp p/.forge/dep-grants.keep \
        p/.forge/dep-grantsX p/.forge/dep-grantsX.tmp p/.forge/dep-grants_1.tmp p/.forge/xdep-grants-a p/.forge/dep-grants.tmp.bak p/.forge/dep-grants p/.forge/audit-cache/k \
        p/.forge/dep-grants-dir/f p/.forge/dep-grants.d.tmp/f && \
-       ln -s /nowhere p/.forge/dep-grants-dangling && ln -s ../../outside/real p/.forge/dep-grants-link && \
+       ln -s no-such-target p/.forge/dep-grants-dangling && ln -s ../../outside/real p/.forge/dep-grants-link && \
        ln -s ../../../outside/real p/.march/build/link && chmod 444 p/.march/build/g" );
     ("bare", "true");
     ("march is a file", "echo f > p/.march");
     ("build and cas are files", "mkdir p/.march && echo f > p/.march/build && echo c > p/.march/cas");
-    ("build is a link, cas a dangling one", "mkdir p/.march && ln -s ../../outside/real p/.march/build && ln -s /nowhere p/.march/cas");
-    ("build is a dangling link, cas a link", "mkdir p/.march && ln -s /nowhere p/.march/build && ln -s ../../outside/real p/.march/cas");
+    ("build is a link, cas a dangling one", "mkdir p/.march && ln -s ../../outside/real p/.march/build && ln -s no-such-target p/.march/cas");
+    ("build is a dangling link, cas a link", "mkdir p/.march && ln -s no-such-target p/.march/build && ln -s ../../outside/real p/.march/cas");
     ("march is a link", "ln -s ../outside/real p/.march && mkdir outside/real/build outside/real/cas && touch outside/real/build/f");
-    ("march is a dangling link", "ln -s /nowhere p/.march");
+    ("march is a dangling link", "ln -s no-such-target p/.march");
     ("forge is a file", "echo f > p/.forge && mkdir -p p/.march/build p/.march/cas");
     (* What cannot be removed (unless the test runs as root): rm says so, and the command goes on. *)
     ( "a directory that cannot be written",
@@ -813,13 +947,21 @@ let clean_forms = [ "clean"; "clean --cas"; "clean --all"; "clean --cas --all" ]
 
 (* Build [tree] afresh in [t]/c, run [command] in [dir] under it, and say what
    happened: status, stdout, stderr, and every directory, file and link left. *)
-let clean_outcome t tree ~dir ~env command =
+let listing = "find . -type d | sort; echo --; find . -type f | sort; echo --; find . -type l | sort"
+
+(* Build a tree afresh in [t]/c with the script [setup], run [command] in
+   [dir] under it, and say what happened: status, stdout, stderr, and what
+   the script [inspect] prints afterwards. *)
+let fresh_outcome t ~setup ~inspect ~dir ~env command =
   let c = Filename.concat t "c" in
   ignore (sh t "{ chmod -R u+w c; rm -rf c; } 2> /dev/null; mkdir c && mkdir -p home");
-  if sh c "%s && %s" clean_base tree <> 0 then Alcotest.failf "could not build the tree: %s" tree;
+  if sh c "{ %s; } > ../setup.txt 2>&1" setup <> 0 then
+    Alcotest.failf "could not build the tree: %s\n%s" setup (read (Filename.concat t "setup.txt"));
   let status, out, err = run_in t (Filename.concat "c" dir, "HOME=" ^ Filename.quote (Filename.concat t "home") ^ " " ^ env, command) in
-  ignore (sh c "{ find . -type d | sort; echo --; find . -type f | sort; echo --; find . -type l | sort; } > ../left.txt");
+  ignore (sh c "{ %s; } > ../left.txt 2>&1" inspect);
   (status, out, err, read (Filename.concat t "left.txt"))
+
+let clean_outcome t tree = fresh_outcome t ~setup:(clean_base ^ " && " ^ tree) ~inspect:listing
 
 let check_same_outcome where (s1, o1, e1, l1) (s2, o2, e2, l2) =
   Alcotest.(check string) (where ^ ": what it prints") o1 o2;
@@ -863,6 +1005,119 @@ let test_clean_agrees () =
       Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
     [ ("clean", "clean"); ("clean --cas", "clean --cas"); ("clean --all --cas", "clean --cas --all") ];
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
+
+(* ── `forge version` and `forge init`: the manifest and the repository ── *)
+
+(* The OCaml code, the March program alone ([program]), and forge handing
+   over to it, each on a fresh copy of the tree. *)
+let compare_fresh t ~forge ~march_forge ?(program = true) ~setup ~inspect ~dir ~env where form =
+  let ocaml = fresh_outcome t ~setup ~inspect ~dir ~env:("FORGE_MARCH_BIN=off " ^ env) (forge ^ " " ^ form) in
+  let handed = fresh_outcome t ~setup ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ march_forge ^ " " ^ env) (forge ^ " " ^ form) in
+  if program then
+    check_same_outcome (where ^ ", the program") ocaml (fresh_outcome t ~setup ~inspect ~dir ~env (march_forge ^ " " ^ form));
+  check_same_outcome (where ^ ", forge with the program") ocaml handed;
+  handed
+
+let git_env = "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com GIT_CONFIG_NOSYSTEM=1"
+
+(* A manifest for `p`, and a repository around it with one commit. *)
+let version_manifest text = Printf.sprintf "mkdir -p p/sub && printf '%%s' %s > p/forge.toml && echo x > p/other" (Filename.quote text)
+let version_repo = Printf.sprintf "(cd p && export %s && git init -q && git add . && git commit -q -m first)" git_env
+let usual_manifest = "[package]\nname = \"p\"\nversion = \"1.2.3\"\ncolour = 1\n\n[deps]\na = { version = \"9\" }\n[deps.b]\nversion = \"8\"\n"
+
+let version_trees =
+  [ ("no repository", version_manifest usual_manifest);
+    ("a clean repository", version_manifest usual_manifest ^ " && " ^ version_repo);
+    ("a changed file", version_manifest usual_manifest ^ " && " ^ version_repo ^ " && echo y >> p/other");
+    ("a staged change", version_manifest usual_manifest ^ " && " ^ version_repo ^ " && echo y >> p/other && git -C p add other");
+    ("a file git does not know", version_manifest usual_manifest ^ " && " ^ version_repo ^ " && echo y > p/new");
+    ( "the next tags are taken",
+      version_manifest usual_manifest ^ " && " ^ version_repo ^ " && (cd p && export " ^ git_env
+      ^ " && git tag -a v1.2.4 -m x && git tag -a v2.0.0 -m x)" );
+    ("no version key", version_manifest "[package]\nname = \"p\"\n[deps]\na = { version = \"9\" }\n" ^ " && " ^ version_repo);
+    ("a pre-release", version_manifest "[package]\nname = \"p\"\nversion = \"1.0.0-rc.1\"\n" ^ " && " ^ version_repo);
+    ("a version that is not semver", version_manifest "[package]\nname = \"p\"\nversion = \"one\"\n" ^ " && " ^ version_repo);
+    ( "indented, [project], a comment, a later version key",
+      version_manifest "  [project]  \n\tname = 'p'\n\t version = '1.0'  # the version\nversion = \"2\"\n[package]\nversions = 1\n"
+      ^ " && " ^ version_repo );
+    ("a manifest that is rejected", version_manifest "[package\nversion = \"1.2.3\"\n" ^ " && " ^ version_repo);
+    ("no manifest", "mkdir -p p/sub") ]
+
+let version_forms =
+  [ "version"; "version patch"; "version minor --tag"; "version major --tag"; "version 3.0.0"; "version v4.1 --tag"; "version nonsense";
+    "version 1.2.3 --tag"; "version 1.0.0-beta.2+build --tag"; "version --tag" ]
+
+let version_inspect =
+  "cat p/forge.toml; echo --; git -C p log --format=%s; echo --; git -C p tag -l; echo --; git -C p status --porcelain"
+
+let test_version_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_version" "" in
+  let tagged = ref 0 and failed = ref 0 and rewritten = ref 0 in
+  let compare_on ?program (name, setup) ~dir form =
+    let where = Printf.sprintf "tree `%s`, in %s, `forge %s`" name dir form in
+    let status, out, _, left = compare_fresh t ~forge ~march_forge ?program ~setup ~inspect:version_inspect ~dir ~env:git_env where form in
+    let has needle text =
+      let n = String.length needle and m = String.length text in
+      let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+      at 0
+    in
+    if status <> 0 then incr failed;
+    if has "committed + tagged" out then incr tagged;
+    if has " -> " out && not (has "version = \"1.2.3\"" left) then incr rewritten
+  in
+  List.iter (fun tree -> List.iter (compare_on tree ~dir:"p") version_forms) version_trees;
+  List.iter (compare_on (List.nth version_trees 1) ~dir:"p/sub") [ "version"; "version minor --tag" ];
+  (* Forms of the command line that only forge reads. *)
+  List.iter
+    (compare_on ~program:false (List.nth version_trees 1) ~dir:"p")
+    [ "version --tag patch"; "version -- patch"; "version -- -x"; "version patch minor"; "--offline version major"; "version --tag --tag 5.0.0" ];
+  if !tagged < 15 then Alcotest.failf "only %d runs made a tag" !tagged;
+  if !failed < 30 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if !rewritten < 30 then Alcotest.failf "only %d runs rewrote the manifest" !rewritten;
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ =
+        fresh_outcome t ~setup:(snd (List.hd version_trees)) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " " ^ args)
+      in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("version", "version"); ("version --tag", "version --tag"); ("version patch", "version -- patch");
+      ("version 1.0.0 --tag", "version --tag -- 1.0.0"); ("version -- -x", "version -- -x"); ("init", "init") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* `forge init`: the directory's name goes into the manifest as it is.  In the
+   last tree the two are compared through forge only: forge's front end
+   loads the project around the directory before any command runs and
+   prints its warnings, and the bare program has no front end. *)
+let init_trees =
+  [ ("an empty directory", "mkdir p", "p"); ("a name with a space", "mkdir 'my app'", "my app");
+    ("a name with a quote", "mkdir 'we\"ird'", "we\"ird"); ("a manifest is there", "mkdir p && echo '[package]' > p/forge.toml", "p");
+    ("forge.toml is a directory", "mkdir -p p/forge.toml", "p"); ("forge.toml is a dangling link", "mkdir p && ln -s elsewhere p/forge.toml", "p");
+    ("inside another project", "mkdir -p p/in && printf '[package]\\nname = \"outer\"\\nbad = 1\\n' > p/forge.toml", "p/in") ]
+
+let test_init_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_init" "" in
+  let created = ref 0 in
+  List.iter
+    (fun (name, setup, dir) ->
+      let inspect = listing ^ "; echo --; cat " ^ Filename.quote (Filename.concat dir "forge.toml") in
+      let program = name <> "inside another project" in
+      let _, out, _, _ =
+        compare_fresh t ~forge ~march_forge ~program ~setup ~inspect ~dir ~env:"" (Printf.sprintf "tree `%s`, `forge init`" name) "init"
+      in
+      if out = "created forge.toml\n" then incr created;
+      ignore (compare_fresh t ~forge ~march_forge ~program:false ~setup ~inspect ~dir ~env:"" (Printf.sprintf "tree `%s`, `forge init extra`" name) "init extra"))
+    init_trees;
+  if !created < 5 then Alcotest.failf "only %d runs created a manifest" !created;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
@@ -952,4 +1207,6 @@ let () =
           Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
-          Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees ] ) ]
+          Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
+          Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
+          Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees ] ) ]

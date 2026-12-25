@@ -44,28 +44,14 @@ mod ForgeCmdClean do
     end
   end
 
-  -- Print on stderr what a child process wrote there.  `IO.warn` adds a
-  -- line break and IO has no form that does not
-  -- (specs/todos/2026-12-24-io-no-stderr-write-without-newline.md), so the
-  -- text's last line break is dropped first.  rm ends every message with one.
-  pfn pass_on(text : String) : Unit do
-    if text == "" do ()
-    else if ends_with(text, "\n") do Authority.ignore(IO.warn(string_slice(text, 0, len(text) - 1)))
-    else Authority.ignore(IO.warn(text)) end end
-  end
-
   -- Remove `path` and everything under it, when it is there.  This runs
   -- `rm -rf`, as OCaml forge does, so that a tree that cannot be removed is
   -- reported in the same words (rm's own, on stderr) and the command goes on.
   pfn remove(path : String) : Unit do
     match File.exists(path) do
       Ok(true) ->
-        match Process.run("rm", ["-rf", path]) do
-          Ok(Ok(r)) ->
-            Authority.ignore(IO.write(Process.stdout(r)))
-            pass_on(Process.stderr(r))
-          _ -> ()
-        end
+        let _ = ForgeRun.status("rm", ["-rf", path])
+        ()
       _ -> ()
     end
   end
