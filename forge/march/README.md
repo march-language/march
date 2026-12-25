@@ -30,6 +30,10 @@ written largely in March. This directory holds the parts that have moved.
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
+| `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
+| `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
+| `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
+| `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
@@ -55,6 +59,9 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
+forge-march audit-why [--explain] FACTS_FILE
+forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
+forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
@@ -79,6 +86,31 @@ If it finds none, it runs the OCaml code, which prints the same.
 forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
+
+## A command that is only half moved: `forge audit --why`
+
+`forge audit --why CAPABILITY` is split where the compiler's parser is. OCaml
+forge reads each dependency's capability set (that parses its `.march` files,
+or runs `march caps`), takes the capability lattice from the compiler's own
+table, and writes both to a facts file. It then runs
+`forge-march audit-why FACTS_FILE`, which reads the dependency graph itself
+and answers with the rules in `capgraph.march`. The file's format is at the
+top of `cmd_audit.march`. There is no OCaml version of the query, so
+`forge/test/test_audit_why.ml` is its reference: it works each answer out
+with a plain closure and `Cap_lattice.cap_subsumes` and compares the whole
+output.
+
+## `forge facts`: the compiler's facts, rules in March
+
+`forge facts` is split the same way. OCaml forge runs `march facts` on the
+project's files (`lib/typecheck/typecheck_facts.ml` writes them from the
+tables the capability checks fill), adds `pkg`, `depends` and `module_pkg`
+lines, and writes the lot to a temporary file (`forge/lib/cmd_facts.ml`).
+`forge-march facts-query` and `facts-why` load the file with `facts.march`
+and run rules over it. `forge/test/test_facts.ml` is the reference: it
+generates projects from a model, requires the facts to equal the model and to
+sum to what `march caps` prints, and compares each `--why-cap` answer with a
+plain breadth-first walk.
 
 ## What the test covers
 

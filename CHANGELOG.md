@@ -26,6 +26,21 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
+  prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
+  refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each
+  module's `needs`, and the capability lattice. `forge facts` adds the packages of the build and the package of
+  each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
+  capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
+  refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
+  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
+  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
+- **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
+  (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
+  project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
+  Datalog query over the dependency edges, each dependency's capabilities and the compiler's
+  capability lattice, run by the `forge-march` program. A forge without that program beside it
+  reports that it is missing; the release archives do not carry it yet.
 - **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
   `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
   `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a

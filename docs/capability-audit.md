@@ -161,6 +161,68 @@ Only **new** authority fails the audit:
 Narrowing does not fail. A gate that fires when a dependency becomes *safer* is
 a gate people learn to skip, and skipped gates are a step down from absent ones.
 
+### `--why`: who holds a capability, and how the project reaches them
+
+The baseline check says that a dependency changed. `forge audit --why` answers
+the next question: which dependencies hold a capability, and through which
+dependencies the project pulls each one in.
+
+```
+$ forge audit --why IO.Network
+IO.Network: held by 2 dependencies
+
+  http needs IO.Network
+    no grant
+    app -> http
+    app -> web -> http
+  sys needs IO, which contains IO.Network
+    no grant
+    app -> sys
+
+A part of IO.Network is held by 1 dependency
+
+  dns needs IO.NetConnect(a.test), a part of IO.Network
+    no grant
+    app -> web -> dns
+```
+
+A dependency holds the capability when it needs that capability or one that
+contains it (`IO` contains `IO.Network`). One that needs a narrower capability
+holds a part of it and is listed second. Under each dependency are its grant in
+the project's `forge.toml` and every dependency path from the project to it.
+Name the capability without a scope: each answer shows the scope the dependency
+declares. `--inferred` asks the same question of the inferred sets.
+
+The command only reports, so it exits 0 whatever it finds. A dependency that is
+not installed, or (with `--inferred`) cannot be analyzed, has an unknown set. It
+is listed after the answer and never counted as holding nothing.
+
+`--explain` prints one proof per answer in place of the paths: the facts it
+rests on and the rule behind each step.
+
+```
+$ forge audit --why IO.Network --explain
+  ...
+  dns needs IO.NetConnect(a.test), a part of IO.Network
+      part(dns, "IO.NetConnect(a.test)")  [part]
+        root(app)
+        reaches(app, dns)  [transitive]
+          depends(app, web)
+          reaches(web, dns)  [direct]
+            depends(web, dns)
+        needs(dns, "IO.NetConnect(a.test)", "IO.NetConnect")
+        asked("IO.Network")
+        under("IO.NetConnect", "IO.Network")  [parent]
+          parent("IO.NetConnect", "IO.Network")
+    no grant
+```
+
+The answer is a Datalog query over three sets of facts: the dependency edges,
+what each dependency needs, and the compiler's capability lattice. It runs in
+the `forge-march` program, the part of forge written in March. A forge without
+that program beside it says that it is missing; the release archives do not
+carry it yet.
+
 <a id="auditing-grants"></a>
 ### Grants
 
