@@ -202,6 +202,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
+  printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
+  rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
+  and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
 - `march --check --reflect-parity` no longer reports a false `MISMATCH` (and "this is a compiler bug") for a function that divides or takes a remainder by a divisor near the largest `Int`. The tool's own evaluator overflowed; the logic was right.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
@@ -661,6 +665,10 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
+  from this repository now runs six commands in `forge-march`. What they print, the exit status and
+  the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`
+  leaves the same manifest, commit and tag, and `FORGE_MARCH_BIN=off` still runs the OCaml code.
 - **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
   `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
   its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function

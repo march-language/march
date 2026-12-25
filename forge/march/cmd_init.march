@@ -1,0 +1,34 @@
+-- ForgeCmdInit: `forge init`.
+--
+-- A port of forge/lib/cmd_init.ml (see forge/march/README.md): write a
+-- forge.toml, named after the directory, where there is none.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeCmdInit do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  doc "The forge.toml of a new project with this name."
+  fn manifest(name : String) : String do
+    "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\n"
+  end
+
+  doc "`forge init`: create forge.toml in `cwd`, unless it is there."
+  fn run(cwd : String) : Result((), String) do
+    let path = ForgeProject.concat(cwd, "forge.toml")
+    match File.exists(path) do
+      Ok(true) ->
+        println("forge.toml already exists")
+        Ok(())
+      _ ->
+        -- OCaml forge stops with an uncaught exception when the file cannot
+        -- be written.  This is an ordinary error instead.
+        match File.write(path, manifest(ForgeProject.basename(cwd))) do
+          Ok(Ok(_)) ->
+            println("created forge.toml")
+            Ok(())
+          _ -> Err(path ++ ": cannot be written")
+        end
+    end
+  end
+end
