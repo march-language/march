@@ -1,0 +1,68 @@
+-- ForgeDeptree: the dependency tree as text, and the paths from the root to
+-- one package.
+--
+-- A port of forge/lib/deptree.ml, the first piece of forge that is written in
+-- March (see forge/march/README.md).  forge/test/test_forge_march.ml holds
+-- the two equal.
+--
+-- Pure: the graph comes in as `deps_of`, a function from a package name to
+-- the names of its direct dependencies.
+mod ForgeDeptree do
+
+  pfn has(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  -- `walk` for each child, the last one drawn with the closing connector.
+  @[no_warn_recursion]
+  pfn walk_all(deps_of : String -> List(String), prefix : String, children : List(String), path : List(String),
+               out : List(String)) : List(String) do
+    match children do
+      Nil -> out
+      Cons(c, rest) -> walk_all(deps_of, prefix, rest, path, walk(deps_of, prefix, c, is_nil(rest), path, out))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn walk(deps_of : String -> List(String), prefix : String, name : String, is_last : Bool, path : List(String),
+           out : List(String)) : List(String) do
+    let connector = if is_last do "└── " else "├── " end
+    let seen = has(path, name)
+    let line = prefix ++ connector ++ name ++ (if seen do " (*)" else "" end)
+    if seen do
+      Cons(line, out)
+    else
+      let child_prefix = prefix ++ (if is_last do "    " else "│   " end)
+      walk_all(deps_of, child_prefix, deps_of(name), Cons(name, path), Cons(line, out))
+    end
+  end
+
+  doc "The dependency tree under `root`, one line per node. A package already on the current path (a cycle) is marked `(*)` and not expanded again."
+  fn render_tree(root : String, deps_of : String -> List(String)) : List(String) do
+    List.reverse(walk_all(deps_of, "", deps_of(root), [root], [root]))
+  end
+
+  @[no_warn_recursion]
+  pfn go_all(deps_of : String -> List(String), target : String, path : List(String), names : List(String),
+             acc : List(List(String))) : List(List(String)) do
+    match names do
+      Nil -> acc
+      Cons(n, rest) -> go_all(deps_of, target, path, rest, go(deps_of, target, path, n, acc))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn go(deps_of : String -> List(String), target : String, path : List(String), name : String,
+         acc : List(List(String))) : List(List(String)) do
+    if name == target do
+      Cons(List.reverse(Cons(name, path)), acc)
+    else
+      if has(path, name) do acc else go_all(deps_of, target, Cons(name, path), deps_of(name), acc) end
+    end
+  end
+
+  doc "Every dependency path from `root` to `target`, root first, in the order a depth-first walk meets them. Cycles are not followed."
+  fn why(root : String, deps_of : String -> List(String), target : String) : List(List(String)) do
+    List.reverse(go(deps_of, target, Nil, root, Nil))
+  end
+end

@@ -568,6 +568,16 @@ mod Queue do
     end
   end
 
+  doc "A front pop that found nothing reconstructs to the empty list."
+  @[lemma]
+  fn pop_front_contents_none(popped : Option((Int, Queue(Int))))
+    : {Unit | is_Some(popped) || pop_front_contents(popped) == Nil} do
+    match popped do
+    None -> ()
+    Some(_) -> ()
+    end
+  end
+
   doc "The front of a non-empty queue is the head of its contents: `List.head` does not panic there."
   @[lemma]
   fn peek_front_is_head(q : Queue(a)) : {Unit | is_empty(q) || peek_front(q) == Some(List.head(to_list(q)))} do

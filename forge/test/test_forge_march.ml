@@ -1,0 +1,763 @@
+(* forge is moving from OCaml to March, one module at a time
+   (forge/march/README.md).  A module that exists in both languages is held
+   equal here.
+
+   The test builds dependency graphs from a fixed random seed, asks the OCaml
+   modules every question they answer to get a transcript (lines of text),
+   writes a March program that asks the March modules the same questions,
+   compiles and runs it, and compares line by line.
+
+   Held equal so far:
+     forge/lib/deptree.ml   and forge/march/deptree.march   (ForgeDeptree)
+     forge/lib/toml.ml      and forge/march/toml.march      (ForgeToml)
+     forge/lib/project.ml   and forge/march/project.march   (ForgeProject; the
+                            part `forge tree` needs: name, [deps], every
+                            check that rejects a manifest, paths)
+     forge/lib/cmd_tree.ml  and forge/march/cmd_tree.march, forge.march: the
+                            two forge programs are run on the same projects
+                            and must print the same thing
+
+   The manifests are a set written by hand plus a few hundred damaged copies
+   of them (one character removed, added or changed), so most error paths of
+   the reader are reached.  A few hold text outside ASCII, two of them where
+   an error message quotes one byte of it.
+
+   forge/march/depgraph.march (ForgeDepgraph) has no OCaml twin: it asks the
+   Datalog engine, which is a March module.  Its answers are checked against
+   a plain closure written here (`Closure`), and `forge tree --cycles` and
+   `forge why --explain` against output recorded while an OCaml version of
+   them still existed (forge_march/datalog_commands.expected).
+
+   Not compared in the transcript: which proof `explain` prints.  It says
+   only whether there is a proof, and the March side checks that the proof it
+   got ends in the fact that was asked for. *)
+
+open March_forge
+
+(* ── The toolchain under test, passed by the dune rule ────────────────── *)
+
+let resolve env_var =
+  match Sys.getenv_opt env_var with
+  | None | Some "" ->
+    Printf.eprintf "test_forge_march: %s is not set. The dune rule must pass it (see forge/test/dune).\n" env_var;
+    exit 2
+  | Some rel -> if Filename.is_relative rel then Filename.concat (Sys.getcwd ()) rel else rel
+
+(* ── Graphs ───────────────────────────────────────────────────────────── *)
+
+type graph = { adj : (string * string list) list; targets : string list }
+
+let rng = Random.State.make [| 20261224 |]
+let pick n = Random.State.int rng n
+let pkg i = Printf.sprintf "p%d" i
+
+(* [n] packages; each depends on up to three others, itself included, so
+   there are cycles, self loops, diamonds and packages nothing reaches.  A
+   dependency may also name a package that has no entry (not installed). *)
+let random_graph () =
+  let n = 2 + pick 7 in
+  let deps _ =
+    List.sort_uniq compare (List.init (pick 4) (fun _ -> if pick 12 = 0 then "ghost" else pkg (pick n)))
+  in
+  { adj = List.init n (fun i -> (pkg i, deps i)); targets = List.init n pkg @ [ "ghost"; "zzz" ] }
+
+let fixed =
+  [ { adj = [ ("app", [ "http"; "json" ]); ("http", [ "tls"; "json" ]); ("tls", [ "crypto" ]); ("json", []); ("crypto", []) ];
+      targets = [ "app"; "json"; "crypto"; "zzz" ] };
+    { adj = [ ("a", [ "b" ]); ("b", [ "c" ]); ("c", [ "a"; "d" ]); ("d", []) ]; targets = [ "a"; "c"; "d" ] };
+    { adj = [ ("solo", []) ]; targets = [ "solo"; "other" ] } ]
+
+let graphs = fixed @ List.init 40 (fun _ -> random_graph ())
+
+(* ── The OCaml side of the transcript ─────────────────────────────────── *)
+
+let line tag xs = tag ^ ": " ^ String.concat " " xs
+let path p = String.concat "->" p
+
+(* What the Datalog rules of forge/march/depgraph.march mean, computed with
+   no Datalog: `depends` is every edge that can be reached from the root,
+   `reaches` its transitive closure, `cyclic(x)` is `reaches(x, x)`. *)
+module Closure = struct
+  let nodes ~root ~deps_of =
+    let rec visit seen name = if List.mem name seen then seen else List.fold_left visit (name :: seen) (deps_of name) in
+    visit [] root
+
+  (* Every package [from] reaches in one step or more, sorted. *)
+  let reaches ~deps_of from =
+    let rec grow seen = function
+      | [] -> seen
+      | x :: rest -> if List.mem x seen then grow seen rest else grow (x :: seen) (deps_of x @ rest)
+    in
+    List.sort_uniq compare (grow [] (deps_of from))
+
+  let reachable ~root ~deps_of = reaches ~deps_of root
+  let cyclic ~root ~deps_of = List.sort compare (List.filter (fun x -> List.mem x (reaches ~deps_of x)) (nodes ~root ~deps_of))
+end
+
+let expected g =
+  let root = fst (List.hd g.adj) in
+  let deps_of name = Option.value ~default:[] (List.assoc_opt name g.adj) in
+  [ "== graph " ^ root;
+    line "tree" (List.map (fun l -> "[" ^ l ^ "]") (Deptree.render_tree ~root ~deps_of));
+    line "reachable" (Closure.reachable ~root ~deps_of);
+    line "cyclic" (Closure.cyclic ~root ~deps_of) ]
+  @ List.concat_map
+      (fun target ->
+        [ line ("walk " ^ target) (List.map path (Deptree.why ~root ~deps_of ~target));
+          (* The Datalog `why` is the same set of paths as the walk, sorted. *)
+          line ("why " ^ target) (List.map path (List.sort_uniq compare (Deptree.why ~root ~deps_of ~target)));
+          line ("explain " ^ target) [ (if List.mem target (Closure.reachable ~root ~deps_of) then "proved" else "none") ] ])
+      g.targets
+
+(* ── Manifests ────────────────────────────────────────────────────────── *)
+
+let manifests =
+  [ "";
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\ntype = \"app\"\n\n[deps]\njson = \"1.2.0\"\nhttp = { git = \"https://example.com/http\", tag = \"v1\" }\nlocal = { path = \"../local\" }\n";
+    "[project]\nname = 'lib one'\ntype = \"lib\"\n[deps]\na = { registry = \"forge\", version = \"~> 1.0\" }\nb = { version = \"2\" }\nc = { tag = \"v1\" }\nd = true\ne = [\"x\"]\n";
+    "# a comment\n[package] # trailing\nname = \"x # not a comment\" # real one\npin_main = true\n[deps.depot]\ngit = \"u\"\nbranch = \"main\"\n[deps.near]\npath = \"/abs/near\"\n[deps.none]\nfoo = \"bar\"\n";
+    "[package]\nname = \"g\"\n[deps]\na = { git = \"u\", grant = ['IO.Console', \"IO.FileRead(\\\"/srv\\\")\"] }\nb = { path = \"p\", grant = [] }\n[deps.c]\nversion = \"1\"\ngrant = [\n  'IO.Console', # why\n  'IO.Clock',\n]\n";
+    "[package]\nname = \"g\"\n[deps]\na = { git = \"u\", grant = \"IO.Console\" }\n";
+    "[package]\nname = \"g\"\n[deps]\na = { git = \"u\", grant = [true] }\n";
+    "[package]\nname = \"g\"\n[dev-deps]\na = { git = \"u\", grant = [\"a\\tb\"] }\n";
+    "[package]\nname = \"g\"\n[test-deps.a]\npath = \"p\"\nextra = 1\ngrant = {}\n";
+    "[package]\nname = \"g\"\n[deps]\na = { grant = \"not a dep, so not checked\" }\n[dev-only-deps.b]\ngrant = 3\n";
+    "[package]\nname = \"g\"\npin_main = \"true\"\ntype = \"weird\"\n";
+    "[package]\nname = \"g\"\ntype = \"weird\"\n";
+    "[package]\nname = \"g\"\ntype = tool\npin_main = false\n";
+    "[package]\n[project]\nname = \"from project\"\n";
+    "[package]\nname = \"f\"\n[[ffi]]\nos = \"macos\"\nsources = [\"a.c\"]\n[[ffi]]\nos = \"linux\"\ndependencies = [\"z\"]\ninputs = [\"i\"]\n";
+    "[package]\nname = \"f\"\n[ffi]\nos = \"windows\"\n";
+    "[package]\nname = \"f\"\n[[ffi]]\ndependencies = [\"\"]\n[[ffi]]\nos = 3\n";
+    "[package]\nname = \"f\"\n[ffi]\ninputs = \"one\"\ndependencies = [\"ok\"]\n";
+    "[package]\nname = \"f\"\n[ffi]\ninputs = [\"a\", true]\n";
+    "name = \"top\"\n[deps]\n\"quoted key\" = \"1\"\n'lit' = { path = 'p' }\n\"a\\\"b\" = \"2\"\n";
+    "[package]\nname = \"esc\\n\\t\\r\\\\\\q\\\"end\"\ndescription = ''\n";
+    "[a.b.c]\nx = [1, 2, [3, 4], { k = \"v\", l = [true, false] }]\ny = { }\nz = [ ]\nw = [1,]\n";
+    "[deps]\nmulti = [\n  \"a\",\n  \"b\", # note ] here\n  \"c # d\"\n]\nafter = \"x\"\n";
+    "[deps]\nopen = [\n  \"never closed\"\n";
+    "[deps]\nt = { a = 1, b = { c = [ { d = 'e' } ] } }\n";
+    "[[bin]]\nname = \"one\"\n[[bin]]\nname = \"two\"\n[bin.extra]\nk = v w\n";
+    "[package]\nname = unquoted name\nversion = 1.2.3 # c\n";
+    "key\n";
+    " = 1\n";
+    "[unterminated\n";
+    "[[unterminated]\n";
+    "[]\n";
+    "[ok] junk\n";
+    "k = \"unterminated\n";
+    "k = 'unterminated\n";
+    "k = '''multi'''\n";
+    "k = \"bad escape\\\n";
+    "k = [1 2]\n";
+    "k = { a 1 }\n";
+    "k = { a = 1 b = 2 }\n";
+    "k = { = 1 }\n";
+    "k = \"v\" trailing\n";
+    "k =\n";
+    "k = { a = }\n";
+    "\"k = 1\n";
+    "'k = 1\n";
+    "k = [\"a\", 'b', c]\r\nl = \"crlf\"\r\n";
+    "\tk\t=\t\"tabs\"\t\n  [  spaced  ]  \n  x  =  y  \n";
+    "k = \012 v \012\n\012[s]\012\n\012 l = \"\012\" \012\n";
+    "[package]\nname = \"caf\xc3\xa9 $x ${y}\"\n[deps]\n\"d\xc3\xa9p\" = { path = \"\xc3\xa9/\xc3\xa9\" }\nbare = \xc3\xa9t\xc3\xa9\n";
+    "k = [1 \xc3\xa9]\n";
+    "k = { a = 1 \xc3\xa9 }\n";
+    "[package]\nname = \"w\"\nnmae = \"typo\"\ncolour = 1\n[deps]\nanything = \"1\"\n[deps.d]\npath = \"p\"\ngrant = []\nbranhc = \"x\"\n[patch.p]\ngit = \"u\"\ngrant = []\n[ffi]\nos = \"linux\"\nlinks = []\n[ffi.rust]\ncrate = \"c\"\nx = 1\n[hot-reload]\nsocket = \"s\"\nhost = \"h\"\n[hot-reload.env]\nname = \"n\"\nurl = \"u\"\n[contracts]\nno_alloc = []\nalloc = []\n[refine]\nrlimit = \"5\"\nlimit = \"5\"\n[archive.task.t]\ncommand = \"c\"\nrun = \"r\"\n[archive-deps.a]\npath = \"p\"\ngrant = []\n[dev-deps.e]\nrev = \"r\"\nurl = \"u\"\n[unknown-section]\nfree = 1\n";
+    "[[ffi]]\nos = \"linux\"\nbad1 = 1\n[package]\nname = \"two ffi\"\n[[ffi]]\nbad2 = 2\n[project]\nbad3 = 3\n[package]\nbad4 = 4\n";
+    "[package]\nname = \"w\"\nbad = 1\ntype = \"weird\"\n";
+    "[s] \xc3\xa9\n";
+    "\xc3\xa9\n" ]
+
+(* What [int_of_string] reads decides whether [refine] rlimit is accepted. *)
+let rlimits =
+  [ "5"; " 12 "; "0"; "-3"; "+7"; "1_000"; "_1"; "1_"; "0x1F"; "0X1f"; "0o17"; "0b101"; "0u9"; "0xG"; "0b2"; "0o8"; "";
+    "abc"; "12a"; "4611686018427387903"; "4611686018427387904"; "9999999999999999999999"; "0x3FFFFFFFFFFFFFFF";
+    "0x4000000000000000"; "0x7FFFFFFFFFFFFFFF"; "0xFFFFFFFFFFFFFFFFF"; "1__2"; "0x"; "-0"; "+"; "-"; "0x_1"; "00012" ]
+
+let rlimit_manifests = List.map (fun v -> Printf.sprintf "[package]\nname = \"r\"\n[refine]\nrlimit = \"%s\"\n" v) rlimits
+
+(* One character of [text] removed, added or changed. *)
+let damage text =
+  let alphabet = "[]{}\"'#=, \n\\\ttfa.-_1\012$" in
+  let c = alphabet.[pick (String.length alphabet)] in
+  let n = String.length text in
+  if n = 0 then String.make 1 c
+  else
+    let i = pick n in
+    match pick 3 with
+    | 0 -> String.sub text 0 i ^ String.sub text (i + 1) (n - i - 1)
+    | 1 -> String.sub text 0 i ^ String.make 1 c ^ String.sub text i (n - i)
+    | _ -> String.sub text 0 i ^ String.make 1 c ^ String.sub text (i + 1) (n - i - 1)
+
+let damaged =
+  let base = Array.of_list manifests in
+  List.init 400 (fun _ -> damage base.(pick (Array.length base)))
+
+let all_manifests = manifests @ rlimit_manifests @ damaged
+
+(* Text on one line: the transcript is compared line by line. *)
+let esc s =
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (function
+      | '\\' -> Buffer.add_string b "\\\\"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\t' -> Buffer.add_string b "\\t"
+      | '\r' -> Buffer.add_string b "\\r"
+      | c -> Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
+let rec show_value = function
+  | Toml.Str s -> "S(" ^ esc s ^ ")"
+  | Toml.Bool b -> if b then "B(true)" else "B(false)"
+  | Toml.InlineTable t -> "{" ^ String.concat ", " (List.map (fun (k, v) -> esc k ^ " = " ^ show_value v) t) ^ "}"
+  | Toml.Array a -> "[" ^ String.concat ", " (List.map show_value a) ^ "]"
+
+let toml_lines text =
+  match Toml.parse_located text with
+  | Error (line, msg) -> [ Printf.sprintf "toml error %d: %s" line (esc msg) ]
+  | Ok doc ->
+    List.concat_map
+      (fun (ls : Toml.located_section) ->
+        Printf.sprintf "[%s] at %d" (esc ls.sec_name) ls.sec_line
+        :: List.map (fun (k, v, l) -> Printf.sprintf "  %s at %d = %s" (esc k) l (show_value v)) ls.sec_pairs)
+      doc.located
+    @ List.map (fun w -> "warns: " ^ esc w) (Project.unknown_key_warnings doc)
+
+let scratch = lazy (Filename.temp_dir "forge_march_ocaml" "")
+
+let write file text = Out_channel.with_open_bin file (fun oc -> output_string oc text)
+
+let project_line text =
+  let dir = Lazy.force scratch in
+  write (Filename.concat dir "forge.toml") text;
+  match Project.load_from_dir dir with
+  | Error m -> "project error: " ^ esc m
+  | Ok p ->
+    let dep (name, d) = esc name ^ (match d with Project.PathDep path -> "=path(" ^ esc path ^ ")" | _ -> "=installed") in
+    "project " ^ esc p.Project.name ^ ": " ^ String.concat " " (List.map dep p.Project.deps) ^ "."
+
+let expected_manifest text = ("== manifest" :: toml_lines text) @ [ project_line text ]
+
+let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
+
+let expected_path p =
+  Printf.sprintf "path [%s]: dirname [%s] concat [%s] relative %b" p (Filename.dirname p) (Filename.concat p "x")
+    (Filename.is_relative p)
+
+let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
+let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
+
+(* ── The March side ───────────────────────────────────────────────────── *)
+
+(* A March string literal.  March reads `${` as the start of an interpolation,
+   so `$` is escaped too. *)
+let march_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Buffer.add_char b '"';
+  String.iter
+    (function
+      | '\\' -> Buffer.add_string b "\\\\"
+      | '"' -> Buffer.add_string b "\\\""
+      | '$' -> Buffer.add_string b "\\$"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\t' -> Buffer.add_string b "\\t"
+      | '\r' -> Buffer.add_string b "\\r"
+      | c when Char.code c < 32 || Char.code c > 126 -> Buffer.add_string b (Printf.sprintf "\\x%02x" (Char.code c))
+      | c -> Buffer.add_char b c)
+    s;
+  Buffer.add_char b '"';
+  Buffer.contents b
+
+let march_list f xs = "[" ^ String.concat ", " (List.map f xs) ^ "]"
+
+let call g =
+  Printf.sprintf "    graph_case(%s, %s)"
+    (march_list (fun (name, deps) -> Printf.sprintf "(%s, %s)" (march_string name) (march_list march_string deps)) g.adj)
+    (march_list march_string g.targets)
+
+let driver =
+  {|mod ForgeMarchPort do
+  needs IO.Console
+
+  fn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  fn line(tag : String, xs : List(String)) : String do
+    tag ++ ": " ++ string_join(xs, " ")
+  end
+
+  fn path(p : List(String)) : String do
+    string_join(p, "->")
+  end
+
+  fn lookup(adj : List((String, List(String))), name : String) : List(String) do
+    match adj do
+      Nil -> Nil
+      Cons((n, deps), rest) -> if n == name do deps else lookup(rest, name) end
+    end
+  end
+
+  fn root_of(adj : List((String, List(String)))) : String do
+    match adj do
+      Cons((n, _), _) -> n
+      Nil -> ""
+    end
+  end
+
+  -- "proved" only when the proof printed is a proof of the fact asked for.
+  fn explained(root : String, deps_of : String -> List(String), target : String) : String do
+    match ForgeDepgraph.explain(root, deps_of, root, target) do
+      None -> "none"
+      Some(text) ->
+        if string_starts_with(text, "reaches(" ++ root ++ ", " ++ target ++ ")") do "proved" else "wrong: " ++ text end
+    end
+  end
+
+  fn target_lines(root : String, deps_of : String -> List(String), targets : List(String)) : Unit do
+    match targets do
+      Nil -> ()
+      Cons(t, rest) ->
+        out(line("walk " ++ t, List.map(ForgeDeptree.why(root, deps_of, t), path)))
+        out(line("why " ++ t, List.map(ForgeDepgraph.why(root, deps_of, t), path)))
+        out(line("explain " ++ t, [explained(root, deps_of, t)]))
+        target_lines(root, deps_of, rest)
+    end
+  end
+
+  fn graph_case(adj : List((String, List(String))), targets : List(String)) : Unit do
+    let root = root_of(adj)
+    let deps_of = fn name -> lookup(adj, name)
+    out("== graph " ++ root)
+    out(line("tree", List.map(ForgeDeptree.render_tree(root, deps_of), fn l -> "[" ++ l ++ "]")))
+    out(line("reachable", ForgeDepgraph.reachable(root, deps_of)))
+    out(line("cyclic", ForgeDepgraph.cyclic(root, deps_of)))
+    target_lines(root, deps_of, targets)
+  end
+
+  fn esc(s : String) : String do
+    let a = string_replace_all(s, "\\", "\\\\")
+    let b = string_replace_all(a, "\n", "\\n")
+    let c = string_replace_all(b, "\t", "\\t")
+    string_replace_all(c, "\r", "\\r")
+  end
+
+  @[no_warn_recursion]
+  fn show_value(v : ForgeToml.FtValue) : String do
+    match v do
+      FtStr(s) -> "S(" ++ esc(s) ++ ")"
+      FtBool(b) -> if b do "B(true)" else "B(false)" end
+      FtTable(t) -> "{" ++ string_join(List.map(t, fn p -> match p do (k, x) -> esc(k) ++ " = " ++ show_value(x) end), ", ") ++ "}"
+      FtArray(a) -> "[" ++ string_join(List.map(a, fn x -> show_value(x)), ", ") ++ "]"
+    end
+  end
+
+  fn pairs_out(pairs : List((String, ForgeToml.FtValue, Int))) : Unit do
+    match pairs do
+      Nil -> ()
+      Cons((k, v, l), rest) ->
+        out("  " ++ esc(k) ++ " at " ++ int_to_string(l) ++ " = " ++ show_value(v))
+        pairs_out(rest)
+    end
+  end
+
+  fn sections_out(secs : List(ForgeToml.FtSection)) : Unit do
+    match secs do
+      Nil -> ()
+      Cons(FtSection(name, line, pairs), rest) ->
+        out("[" ++ esc(name) ++ "] at " ++ int_to_string(line))
+        pairs_out(pairs)
+        sections_out(rest)
+    end
+  end
+
+  fn show_dep(d : (String, ForgeProject.FpDep)) : String do
+    match d do
+      (name, FpPath(p)) -> esc(name) ++ "=path(" ++ esc(p) ++ ")"
+      (name, FpInstalled) -> esc(name) ++ "=installed"
+    end
+  end
+
+  fn lines_out(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        out(l)
+        lines_out(rest)
+    end
+  end
+
+  fn manifest_case(text : String) : Unit do
+    out("== manifest")
+    match ForgeToml.parse(text) do
+      Err((line, msg)) -> out("toml error " ++ int_to_string(line) ++ ": " ++ esc(msg))
+      Ok(secs) -> sections_out(secs)
+    end
+    lines_out(List.map(ForgeProject.warnings(text), fn w -> "warns: " ++ esc(w)))
+    match ForgeProject.of_text("/r", text) do
+      Err(m) -> out("project error: " ++ esc(m))
+      Ok(p) -> out("project " ++ esc(p.name) ++ ": " ++ string_join(List.map(p.deps, fn d -> show_dep(d)), " ") ++ ".")
+    end
+  end
+
+  fn yes(b : Bool) : String do
+    if b do "true" else "false" end
+  end
+
+  fn path_case(p : String) : Unit do
+    out("path [" ++ p ++ "]: dirname [" ++ ForgeProject.dirname(p) ++ "] concat [" ++ ForgeProject.concat(p, "x")
+        ++ "] relative " ++ yes(ForgeProject.is_relative(p)))
+  end
+
+  fn offline_case(v : String) : Unit do
+    out("offline [" ++ esc(v) ++ "]: " ++ yes(ForgeProject.offline_value(v)))
+  end
+
+|}
+
+(* The calls go into functions of 40, so no one function is huge. *)
+let rec chunks n = function
+  | [] -> []
+  | xs ->
+    let rec take k acc = function
+      | x :: rest when k > 0 -> take (k - 1) (x :: acc) rest
+      | rest -> (List.rev acc, rest)
+    in
+    let chunk, rest = take n [] xs in
+    chunk :: chunks n rest
+
+let calls =
+  List.map call graphs
+  @ List.map (fun t -> Printf.sprintf "    manifest_case(%s)" (march_string t)) all_manifests
+  @ List.map (fun p -> Printf.sprintf "    path_case(%s)" (march_string p)) paths
+  @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
+
+let program =
+  let parts = chunks 40 calls in
+  let part i body = Printf.sprintf "  fn part_%d() : Unit do\n%s\n    ()\n  end\n" i (String.concat "\n" body) in
+  driver
+  ^ String.concat "\n" (List.mapi part parts)
+  ^ "\n  fn main() do\n"
+  ^ String.concat "\n" (List.mapi (fun i _ -> Printf.sprintf "    part_%d()" i) parts)
+  ^ "\n    out(\"== end\")\n  end\nend\n"
+
+let expected_all () =
+  List.concat_map expected graphs
+  @ List.concat_map expected_manifest all_manifests
+  @ List.map expected_path paths @ List.map expected_offline offline_values @ [ "== end" ]
+
+let read file = In_channel.with_open_bin file In_channel.input_all
+
+(* Everything the March compiler needs, and a private HOME for its cache. *)
+let work =
+  lazy
+    (Unix.putenv "MARCH_RUNTIME_DIR" (resolve "MARCH_TEST_RUNTIME_DIR");
+     Unix.putenv "MARCH_STDLIB" (resolve "MARCH_TEST_STDLIB_DIR");
+     Unix.putenv "MARCH_LIB_PATH" (resolve "MARCH_TEST_FORGE_MARCH_DIR");
+     let dir = Filename.temp_dir "forge_march" "" in
+     Unix.putenv "HOME" dir;
+     dir)
+
+let sh dir fmt = Printf.ksprintf (fun cmd -> Sys.command (Printf.sprintf "cd %s && %s" (Filename.quote dir) cmd)) fmt
+
+(* Compile [source] to [dir]/[name]; the path of the binary. *)
+let compile ~name source =
+  let dir = Lazy.force work in
+  let log = Filename.concat dir (name ^ ".compile.txt") in
+  let status =
+    sh dir "%s --compile -o %s %s > %s 2>&1" (Filename.quote (resolve "MARCH_TEST_BIN")) name (Filename.quote source)
+      (Filename.quote log)
+  in
+  if status <> 0 then Alcotest.failf "%s did not compile:\n%s" source (read log);
+  Filename.concat dir name
+
+let run_march () =
+  let dir = Lazy.force work in
+  let file name = Filename.concat dir name in
+  write (file "forge_march_port.march") program;
+  let bin = compile ~name:"port_bin" (file "forge_march_port.march") in
+  let status = sh dir "%s > out.txt 2> err.txt" (Filename.quote bin) in
+  if status <> 0 then Alcotest.failf "the March driver exited with %d:\n%s" status (read (file "err.txt"));
+  String.split_on_char '\n' (String.trim (read (file "out.txt")))
+
+let test_port_agrees () =
+  let want = expected_all () in
+  let got = run_march () in
+  let rec first_difference i = function
+    | w :: ws, g :: gs -> if String.equal w g then first_difference (i + 1) (ws, gs) else Some (i, w, g)
+    | [], [] -> None
+    | w :: _, [] -> Some (i, w, "(no more lines)")
+    | [], g :: _ -> Some (i, "(no more lines)", g)
+  in
+  match first_difference 0 (want, got) with
+  | None -> ()
+  | Some (i, w, g) ->
+    Alcotest.failf "forge in March disagrees with forge in OCaml at line %d of %d\n  OCaml: %s\n  March: %s" (i + 1)
+      (List.length want) w g
+
+(* The transcript must be worth comparing: graphs with cycles, with several
+   paths to one package, with unreachable targets, and with trees that mark a
+   repeated package. *)
+let test_transcript_has_content () =
+  let want = expected_all () in
+  let starts prefix l = String.length l >= String.length prefix && String.sub l 0 (String.length prefix) = prefix in
+  let has sub l =
+    let n = String.length sub and m = String.length l in
+    let rec go i = i + n <= m && (String.sub l i n = sub || go (i + 1)) in
+    go 0
+  in
+  let count p = List.length (List.filter p want) in
+  List.iter
+    (fun (what, n, at_least) -> if n < at_least then Alcotest.failf "only %d %s, expected at least %d" n what at_least)
+    [ ("graphs", count (starts "== graph"), 40);
+      ("graphs with a cycle", count (fun l -> starts "cyclic: p" l), 10);
+      ("targets with two or more paths", count (fun l -> starts "why " l && List.length (String.split_on_char ' ' l) >= 4), 20);
+      ("targets with no path", count (fun l -> starts "explain " l && has ": none" l), 20);
+      ("targets with a proof", count (fun l -> starts "explain " l && has ": proved" l), 60);
+      ("trees that mark a repeat", count (fun l -> starts "tree: " l && has "(*)" l), 10);
+      ("manifests", count (starts "== manifest"), 450);
+      ("manifests the reader rejects", count (starts "toml error "), 100);
+      ("manifests the reader accepts", count (starts "[] at 0"), 150);
+      ("manifests rejected after reading", count (fun l -> starts "project error: " l && not (has "forge.toml:" l) || has "grant" l || has "[ffi]" l), 30);
+      ("projects with a path dependency", count (fun l -> starts "project " l && has "=path(" l), 20);
+      ("accepted rlimit values", count (fun l -> l = "project r: ."), 8);
+      ("warnings for an unknown key", count (starts "warns: "), 40) ]
+
+(* ── The two forge programs on the same projects ──────────────────────── *)
+
+(* A home directory with installed dependencies, and projects that use them:
+   a version directory, a flat install, two versions (so no one is picked), a
+   lone file where a version should be, a manifest the reader rejects, one
+   rejected after reading, a package that is not installed, path dependencies
+   both relative and absolute, and cycles. *)
+let make_world t =
+  let mk rel text =
+    let file = Filename.concat t rel in
+    ignore (sh t "mkdir -p %s" (Filename.quote (Filename.dirname file)));
+    write file text
+  in
+  let deps = "home/.march/cas/deps/" in
+  mk (deps ^ "alpha/1.2.0/forge.toml")
+    "[package]\nname = \"alpha\"\nlicence = \"MIT\"\n[deps]\nbeta = \"1\"\ngamma = { path = \"../../gamma_src\" }\n";
+  mk (deps ^ "gamma_src/forge.toml") "[package]\nname = \"gamma\"\n";
+  mk (deps ^ "beta/forge.toml") "[package]\nname = \"beta\"\n[deps]\nalpha = \"1\"\ndelta = \"3\"\n";
+  mk (deps ^ "delta/lib/delta.march") "mod Delta do end\n";
+  (* A flat install is its own directory even when lib/ is all it holds. *)
+  mk (deps ^ "libonly/lib/forge.toml") "[package]\nname = \"inner\"\n[deps]\nhidden = \"1\"\n";
+  mk (deps ^ "multi/1.0/forge.toml") "[package]\nname = \"multi\"\n[deps]\nhidden = \"1\"\n";
+  mk (deps ^ "multi/2.0/forge.toml") "[package]\nname = \"multi\"\n[deps]\nhidden = \"1\"\n";
+  mk (deps ^ "filecoord/a_file") "not a directory\n";
+  mk (deps ^ "broken/forge.toml") "[package\nname = \"broken\"\n[deps]\nhidden = \"1\"\n";
+  mk (deps ^ "badtype/9/forge.toml") "[package]\nname = \"badtype\"\ntype = \"weird\"\noops = 1\n[deps]\nhidden = \"1\"\n";
+  mk "proj/forge.toml"
+    (Printf.sprintf
+       "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncolour = \"red\"\n\n[deps]\nalpha = \"1.0\"\nbeta = { git = \"https://example.com/beta\" }\n\
+        local = { path = \"../local\" }\nmulti = \"1\"\nfilecoord = \"1\"\nbroken = \"1\"\nbadtype = \"1\"\nmissing = \"1\"\nlibonly = \"1\"\n\n\
+        [deps.far]\npath = \"%s\"\n[deps.far2]\npath = \"%s\"\nbranhc = \"x\"\n"
+       (Filename.concat t "far") (Filename.concat t "far"));
+  mk "proj/sub/dir/keep" "";
+  mk "local/forge.toml" "[package]\nname = \"local\"\n[deps]\nalpha = \"1\"\napp = { path = \"../proj\" }\nsolo = \"1\"\n";
+  (* Reached under two names, far and far2: its warning is printed once. *)
+  mk "far/forge.toml" "[package]\nname = \"far\"\nhomepgae = \"x\"\n[deps]\nmissing = \"2\"\n";
+  mk "plain/forge.toml" "[project]\nname = \"plain\"\n[deps]\nleaf = { path = \"leaf\" }\nother = { path = \"./leaf/../other\" }\n";
+  mk "plain/leaf/forge.toml" "[package]\nname = \"leaf\"\n";
+  mk "plain/other/forge.toml" "[package]\nname = \"other\"\n[deps]\nleaf = { path = \"../leaf\" }\n";
+  mk "empty/keep" "";
+  mk "badroot/forge.toml" "[package]\nname = \"badroot\"\npin_main = \"yes\"\nstray = 1\n";
+  mk "brokenroot/forge.toml" "[package]\nname = \"x\"\n[deps]\na = { path = \n";
+  mk "grantroot/forge.toml" "[package]\nname = \"x\"\n[deps]\na = { path = \"p\", grant = \"IO\" }\n"
+
+(* dir, environment, arguments.  Every run has HOME: OCaml forge stops at
+   startup without it ("HOME not set"), before it reads a command. *)
+let invocations t =
+  let home = "HOME=" ^ Filename.quote (Filename.concat t "home") in
+  let whys =
+    [ "alpha"; "beta"; "gamma"; "delta"; "local"; "far"; "missing"; "hidden"; "solo"; "app"; "nope"; "multi"; "badtype"; "libonly"; "far2" ]
+  in
+  [ ("proj", home, "tree"); ("proj", home, "tree --cycles"); ("proj/sub/dir", home, "tree");
+    ("proj", home ^ " FORGE_OFFLINE=1", "tree"); ("proj", home ^ " FORGE_OFFLINE=off", "tree");
+    ("proj", home ^ " FORGE_OFFLINE=1", "tree --cycles"); ("plain", home, "tree"); ("plain", home, "tree --cycles");
+    ("plain", home, "why leaf"); ("plain", home, "why --explain nope"); ("local", home, "tree");
+    ("local", home, "why --explain solo"); ("proj", home, "why --explain far"); ("proj", home, "why --explain nope");
+    ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
+    ("brokenroot", home, "tree --cycles"); ("grantroot", home, "why a") ]
+  @ List.map (fun n -> ("proj", home, "why " ^ n)) whys
+
+(* Run a command line in [t]/[dir] with only [env] set: status, stdout, stderr. *)
+let run_in t (dir, env, command) =
+  let status =
+    sh (Filename.concat t dir) "env -i PATH=/usr/bin:/bin %s %s > %s/out.txt 2> %s/err.txt" env command (Filename.quote t)
+      (Filename.quote t)
+  in
+  (status, read (Filename.concat t "out.txt"), read (Filename.concat t "err.txt"))
+
+(* ── `tree --cycles` and `why --explain`: recorded output ─────────────── *)
+
+(* These two are Datalog queries, and only the March program answers them.
+   What they must print was recorded while forge still had an OCaml version of
+   both (the two printed the same, byte for byte, on every command below).
+   The temporary directory is written `$T`.  After an intentional change:
+
+     UPDATE_FORGE_MARCH=1 MARCH_TEST_FORGE_MARCH_GOLDEN=$PWD/forge/test/forge_march ... test_forge_march.exe -e
+
+   then review `git diff forge/test/forge_march/`. *)
+let is_datalog_command args =
+  let words = String.split_on_char ' ' args in
+  let before_dashes =
+    let rec take = function [] -> [] | "--" :: _ -> [] | w :: rest -> w :: take rest in
+    take words
+  in
+  List.mem "--cycles" before_dashes || List.mem "--explain" before_dashes
+
+let golden_file () = Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_GOLDEN") "datalog_commands.expected"
+let updating = Sys.getenv_opt "UPDATE_FORGE_MARCH" = Some "1"
+
+let replace_all ~sub ~by text =
+  let n = String.length sub in
+  let b = Buffer.create (String.length text) in
+  let rec go i =
+    if i + n > String.length text then Buffer.add_string b (String.sub text i (String.length text - i))
+    else if String.sub text i n = sub then (Buffer.add_string b by; go (i + n))
+    else (Buffer.add_char b text.[i]; go (i + 1))
+  in
+  go 0;
+  Buffer.contents b
+
+let golden_key t (dir, env, args) = Printf.sprintf "%s | %s | %s" dir (replace_all ~sub:t ~by:"$T" env) args
+
+let golden_entry t inv (status, out, err) =
+  let mask = replace_all ~sub:t ~by:"$T" in
+  Printf.sprintf "== %s\nstatus: %d\n--- stdout\n%s--- stderr\n%s--- end\n" (golden_key t inv) status (mask out) (mask err)
+
+(* The recorded entry for [inv], whole, or a message that it is missing. *)
+let golden_lookup t inv =
+  let text = read (golden_file ()) in
+  let header = "== " ^ golden_key t inv ^ "\n" in
+  let n = String.length header and m = String.length text in
+  let rec find i = if i + n > m then None else if String.sub text i n = header && (i = 0 || text.[i - 1] = '\n') then Some i else find (i + 1) in
+  match find 0 with
+  | None -> Printf.sprintf "(nothing recorded for `%s`)" (golden_key t inv)
+  | Some i ->
+    let stop = "--- end\n" in
+    let k = String.length stop in
+    let rec upto j = if j + k > m then m else if String.sub text j k = stop then j + k else upto (j + 1) in
+    String.sub text i (upto i - i)
+
+let test_programs_agree () =
+  let forge = resolve "MARCH_TEST_FORGE_BIN" in
+  let march_forge = compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march") in
+  let t = Filename.temp_dir "forge_march_world" "" in
+  make_world t;
+  (* `off`: this is the OCaml code, not the March program forge would run. *)
+  let run bin (dir, env, args) = run_in t (dir, "FORGE_MARCH_BIN=off " ^ env, Filename.quote bin ^ " " ^ args) in
+  let seen_error = ref 0 and seen_lines = ref 0 in
+  List.iter
+    (fun ((dir, env, args) as inv) ->
+      let got_status, got_out, got_err = run march_forge inv in
+      let where = Printf.sprintf "in %s, `%s forge %s`" dir env args in
+      if got_status <> 0 then incr seen_error;
+      seen_lines := !seen_lines + List.length (String.split_on_char '\n' got_out);
+      if is_datalog_command args then begin
+        if not updating then
+          Alcotest.(check string) (where ^ ": the recorded output") (golden_lookup t inv) (golden_entry t inv (got_status, got_out, got_err))
+      end
+      else begin
+        let want_status, want_out, want_err = run forge inv in
+        Alcotest.(check string) (where ^ ": what it prints") want_out got_out;
+        Alcotest.(check int) (where ^ ": exit status") want_status got_status;
+        Alcotest.(check string) (where ^ ": stderr") want_err got_err
+      end)
+    (invocations t);
+  if !seen_error < 5 then Alcotest.failf "only %d failing commands were compared" !seen_error;
+  if !seen_lines < 150 then Alcotest.failf "only %d lines of output were compared" !seen_lines;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── The handover: forge runs the March program ───────────────────────── *)
+
+(* forge parses the command line, then runs the March program
+   (forge/lib/march_program.ml).  So `forge ARGS` must do the same with the
+   program as with FORGE_MARCH_BIN=off, for every form the command line
+   takes, and the program must get the plain form of the command. *)
+let test_handover () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march") in
+  let t = Filename.temp_dir "forge_march_handover" "" in
+  make_world t;
+  let home = "HOME=" ^ Filename.quote (Filename.concat t "home") in
+  let extra =
+    [ ("proj", home, "--offline tree"); ("proj", home, "tree --offline"); ("proj", home, "why --offline alpha");
+      ("proj", home, "why alpha --explain"); ("proj", home, "why --explain -- far"); ("proj", home, "why -- -x");
+      ("proj", home, "why -- --explain"); ("proj", home, "why"); ("proj", home, "tree extra"); ("proj", home, "tree --cycles --cycles") ]
+  in
+  let recorded = Buffer.create 4096 in
+  List.iter
+    (fun ((dir, env, args) as inv) ->
+      let march = run_in t (dir, "FORGE_MARCH_BIN=" ^ Filename.quote march_forge ^ " " ^ env, forge ^ " " ^ args) in
+      let where = Printf.sprintf "in %s, `%s forge %s`" dir env args in
+      if is_datalog_command args then begin
+        if updating then Buffer.add_string recorded (golden_entry t inv march)
+        else Alcotest.(check string) (where ^ ": the recorded output") (golden_lookup t inv) (golden_entry t inv march)
+      end
+      else begin
+        let ocaml = run_in t (dir, "FORGE_MARCH_BIN=off " ^ env, forge ^ " " ^ args) in
+        let status (s, _, _) = s and out (_, o, _) = o and err (_, _, e) = e in
+        Alcotest.(check string) (where ^ ": what it prints") (out ocaml) (out march);
+        Alcotest.(check int) (where ^ ": exit status") (status ocaml) (status march);
+        Alcotest.(check string) (where ^ ": stderr") (err ocaml) (err march)
+      end)
+    (invocations t @ extra);
+  if updating then Out_channel.with_open_bin (golden_file ()) (fun oc -> Buffer.output_buffer oc recorded);
+  (* Without the program, the two Datalog commands say that it is missing. *)
+  List.iter
+    (fun args ->
+      let status, out, err = run_in t ("plain", "FORGE_MARCH_BIN=off " ^ home, forge ^ " " ^ args) in
+      let has needle =
+        let n = String.length needle and m = String.length err in
+        let rec at i = i + n <= m && (String.sub err i n = needle || at (i + 1)) in
+        at 0
+      in
+      Alcotest.(check string) ("forge " ^ args ^ ", no program: prints nothing") "" out;
+      if status = 0 || not (has "forge-march") then
+        Alcotest.failf "forge %s with no program: status %d, stderr `%s`" args status err)
+    [ "tree --cycles"; "why --explain leaf" ];
+  (* A stand-in program shows what forge passes on, and that its status comes back. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $* offline=${FORGE_OFFLINE:-unset}\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _ = run_in t ("proj", "FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ home, forge ^ " " ^ args) in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("tree", "tree offline=unset"); ("tree --cycles", "tree --cycles offline=unset");
+      ("--offline tree", "tree offline=1"); ("why pkg", "why -- pkg offline=unset");
+      ("why --explain pkg --offline", "why --explain -- pkg offline=1"); ("why -- -x", "why -- -x offline=unset") ];
+  (* With nothing set, forge finds the program dune built next to it. *)
+  (* realpath: under dune the forge path is `.../forge/test/../bin/main.exe`, and forge names
+     the program by its own resolved path. *)
+  let beside = Filename.concat (Filename.dirname (Unix.realpath (resolve "MARCH_TEST_FORGE_BIN"))) "forge-march" in
+  let status, out, err = run_in t ("plain", "FORGE_MARCH_TRACE=1 " ^ home, forge ^ " tree") in
+  Alcotest.(check int) "forge tree, nothing set: exit status" 0 status;
+  let named =
+    let prefix = "forge: running " in
+    let n = String.length prefix in
+    if String.length err > n && String.sub err 0 n = prefix then Unix.realpath (String.trim (String.sub err n (String.length err - n)))
+    else err
+  in
+  Alcotest.(check string) "forge tree, nothing set: runs the program beside it" beside named;
+  let _, ocaml_out, _ = run_in t ("plain", "FORGE_MARCH_BIN=off " ^ home, forge ^ " tree") in
+  Alcotest.(check string) "forge tree, nothing set: what it prints" ocaml_out out;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+let () =
+  Alcotest.run "forge_march"
+    [ ( "port",
+        [ Alcotest.test_case "the transcript covers every kind of graph" `Quick test_transcript_has_content;
+          Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
+          Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
+          Alcotest.test_case "forge hands tree and why to the March program" `Slow test_handover ] ) ]

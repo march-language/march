@@ -1,0 +1,3732 @@
+-- Datalog: a small Datalog engine.
+--
+-- Stratified negation, comparison filters, integer arithmetic, lattice
+-- columns, semi-naive bottom-up evaluation, incremental add and retract,
+-- demand-driven queries and derivation provenance.
+--
+-- The result of a run does not depend on the order of rules or facts.  A
+-- program without `:=` always terminates.  One with `:=` terminates when the
+-- values it computes stop growing; `run` gives up with `DlDiverged` after
+-- `max_rounds` rounds otherwise.
+--
+-- The engine was first written in OCaml and ported here.  The OCaml one is
+-- gone; what it printed on about 190 generated scenarios is recorded, and
+-- forge/test/test_datalog_golden.ml holds this engine to that transcript:
+-- same programs, same facts, same answers, same derivations.
+--
+-- Laws of `int_join` and `order` are stated as lemmas next to them and
+-- proved by z3 on `march --check`.  Laws about whole relations are proved
+-- about a model in forge/test/datalog/theory.march.
+--
+-- A database is a value.  `add` and `retract` return a new one.  Inside, the
+-- facts, their indexes and their derivations are flat arrays of integers
+-- (`DlStore`): symbols and predicate names are interned, and a row is a run
+-- of cells.  A function that writes a store holds the only reference to it,
+-- so the write happens in place; the comment on `DlStore` says how the code
+-- is shaped to keep it that way.  A database you keep and also update is copied
+-- once, at the first write.  The interpreter copies on every write, so
+-- interpreted runs suit small inputs only.
+--
+-- The names are prefixed (`DlConst`, `DlAtom`, ...): March has one global type
+-- namespace, so a stdlib type named like a user's would collide.
+--
+-- ```march
+-- mod ExampleDatalog do
+--   needs IO.Console
+--
+--   fn main() do
+--     let rules = "path(X, Y) :- edge(X, Y). path(X, Z) :- edge(X, Y), path(Y, Z)."
+--     let facts = [Datalog.fact("edge", [Datalog.sym("a"), Datalog.sym("b")]),
+--                  Datalog.fact("edge", [Datalog.sym("b"), Datalog.sym("c")])]
+--     match Datalog.of_string(rules) do
+--       Err(e) -> println(Datalog.error_to_string(e))
+--       Ok(prog) ->
+--         match Datalog.run(prog, facts) do
+--           Err(e) -> println(Datalog.error_to_string(e))
+--           Ok(db) -> println(string_join(Datalog.dump(db), " "))
+--         end
+--     end
+--   end
+-- end
+-- ```
+mod Datalog do
+
+  -- ── types ────────────────────────────────────────────────────────────
+
+  type DlConst = DlSym(String) | DlInt(Int)
+  derive Eq for DlConst
+
+  type DlTerm = DlVar(String) | DlVal(DlConst)
+  derive Eq for DlTerm
+
+  type DlAtom = DlAtom(String, List(DlTerm))
+  derive Eq for DlAtom
+
+  type DlCmp = DlEq | DlNe | DlLt | DlLe | DlGt | DlGe
+  derive Eq for DlCmp
+
+  type DlExpr = DlLeaf(DlTerm) | DlAdd(DlExpr, DlExpr) | DlSub(DlExpr, DlExpr) | DlMul(DlExpr, DlExpr)
+  derive Eq for DlExpr
+
+  -- `DlNeg`: a variable whose name starts with `_` is existential there.
+  -- `DlLet(v, e)` is `V := e`: bind `V`, or test it when it is already bound.
+  type DlLit = DlPos(DlAtom) | DlNeg(DlAtom) | DlTest(DlCmp, DlTerm, DlTerm) | DlLet(String, DlExpr)
+  derive Eq for DlLit
+
+  -- A rule: label, head, body.  An empty body with a ground head is a fact.
+  type DlRule = DlRule(String, DlAtom, List(DlLit))
+  derive Eq for DlRule
+
+  type DlLattice = DlMin | DlMax
+  derive Eq for DlLattice
+
+  -- The rules, and the relations whose last column merges by a lattice.
+  type DlSource = DlSource(List(DlRule), List((String, DlLattice)))
+
+  type DlFact = DlFact(String, List(DlConst))
+  derive Eq for DlFact
+
+  type DlError = DlArity(String, Int, Int)
+               | DlUnsafe(String, String)
+               | DlUnstratified(String)
+               | DlBadLattice(String)
+               | DlNotInt(String)
+               | DlDiverged(Int)
+               | DlParse(Int, String)
+  derive Eq for DlError
+
+  type DlProvenance = DlOff | DlFirst | DlAll
+  derive Eq for DlProvenance
+
+  -- One rule instance: the rule's label, the positive body facts in written
+  -- order, and the negated atoms that were checked to have no match.
+  type DlDerivation = DlDerivation(String, List(DlFact), List(DlAtom))
+  derive Eq for DlDerivation
+
+  type DlProof = DlGiven(DlFact) | DlBy(DlFact, String, List(DlProof), List(DlAtom))
+
+  -- What became true and what stopped being true, given and derived, sorted.
+  type DlChange = DlChange(List(DlFact), List(DlFact))
+
+  type DlStep = DlScan(Bool, DlAtom, List(Int), List(DlTerm))
+              | DlAbsent(DlAtom, List(Int), List(DlTerm))
+              | DlCheck(DlCmp, DlTerm, DlTerm)
+              | DlAssign(String, DlExpr)
+
+  -- Facts are kept in flat integer arrays, not in maps.  A constant is two
+  -- integers: a kind (0 integer, 1 symbol) and a value (the integer, or the
+  -- symbol's id in `DlSyms`).  A row is
+  --
+  --   [pred, arity, live, derivs, k0, v0, k1, v1, .., link0, link1, ..]
+  --
+  -- in `cells`, at offset `off[row]`.  `table` is a hash set of rows (open
+  -- addressing, row + 1 in a slot).  `idx` is a hash table from (pred, column
+  -- set, values at those columns) to the newest row with those values; the
+  -- row's `link` for that column set is the next older one.  A removed row
+  -- stays where it is with `live` 0, and scans skip it.  `dcells` holds the
+  -- recorded derivations, each [rule, next, k, v, ..], chained from `derivs`.
+  --
+  -- The arrays are written in place while the store has one owner, and that
+  -- is the whole reason for this layout: one more fact costs a few array
+  -- writes.  A store that is shared is copied by its first write (see
+  -- `NativeArray`), so a `DlDb` still behaves as a value.  The functions that
+  -- write take the record apart with a pattern and build it again; reading a
+  -- field and writing it back with `{ st with .. }` would share the array for
+  -- a moment and copy it on every call.  For the same reason a store that
+  -- comes back in a tuple and is written next is taken out with `match`:
+  -- `let (st2, r) = ..` keeps the tuple, and so a second owner, until the end
+  -- of the block.
+  type DlStore = { cells : NativeIntArr, used : Int, off : NativeIntArr, count : Int, alive : Int,
+                   table : NativeIntArr, idx : NativeIntArr, idx_used : Int,
+                   dcells : NativeIntArr, dused : Int }
+
+  -- A predicate: its id (the id of its name), the column sets that have an
+  -- index (the empty set first: every row), and for a lattice relation which
+  -- of them is the key (-1: found by a walk).
+  type DlPred = { pid : Int, colsets : List(List(Int)), lat : Option(DlLattice), lat_ord : Int }
+
+  -- Symbol id to text: a binary tree read by the bits of the id plus one,
+  -- lowest bit first.  Ids are dense, so its depth is log2 of their count.
+  type DlNames = DlNEnd | DlNNode(String, DlNames, DlNames)
+
+  type DlSyms = { ids : Map(String, Int), names : DlNames, n : Int, preds : List(DlPred) }
+
+  -- Rules as the evaluator runs them: variables are slots, constants and
+  -- predicates are integers.
+  type DlCTerm = DlCVal(Int, Int) | DlCVar(Int)
+
+  type DlCExpr = DlCLeaf(DlCTerm) | DlCAdd(DlCExpr, DlCExpr) | DlCSub(DlCExpr, DlCExpr) | DlCMul(DlCExpr, DlCExpr)
+
+  -- Scan and Absent: predicate, arity, ordinal of the column set, its
+  -- columns, the terms at those columns, every argument.
+  type DlCStep = DlCScan(Bool, Int, Int, Int, List(Int), List(DlCTerm), List(DlCTerm))
+               | DlCAbsent(Int, Int, Int, List(Int), List(DlCTerm), List(DlCTerm))
+               | DlCCheck(DlCmp, DlCTerm, DlCTerm)
+               | DlCAssign(Int, DlCExpr)
+
+  -- `dnames`/`dslots`: the variables a derivation is made of (those in a
+  -- positive or negated atom).  `twins`: other rules with the same label.
+  type DlCRule = { src : DlRule, rid : Int, vars : List(String), head : DlPred, head_args : List(DlCTerm),
+                   dnames : List(String), dslots : List(Int), twins : List(Int),
+                   cfull : List(DlCStep), cvariants : List((Int, List(DlCStep))), cfrom_head : List(DlCStep) }
+
+  type DlCompiled = { rule : DlRule,
+                      full : List(DlStep),
+                      variants : List((String, List(DlStep))),
+                      from_head : List(DlStep) }
+
+  type DlProgram = { strata : List(List(DlCompiled)),
+                     arities : Map(String, Int),
+                     lats : List((String, DlLattice)),
+                     own_facts : List(DlFact),
+                     monotone : Bool,
+                     colsets : Map(String, List(List(Int))) }
+
+  -- `st`: every fact that holds.  `given`: the facts that were given, in the
+  -- order they were first given.
+  type DlDb = { prog : DlProgram,
+                prov : DlProvenance,
+                max_rounds : Int,
+                st : DlStore,
+                given : DlStore,
+                sy : DlSyms,
+                rules : List(List(DlCRule)) }
+
+  -- ── small helpers ────────────────────────────────────────────────────
+
+  pfn mget(m, k) do Map.get(m, k, Map.str_cmp) end
+  pfn mput(m, k, v) do Map.insert(m, k, v, Map.str_cmp) end
+  pfn mhas(m, k) do Map.contains_key(m, k, Map.str_cmp) end
+  pfn mdel(m, k) do Map.remove(m, k, Map.str_cmp) end
+
+  pfn has_str(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  pfn subset(xs : List(String), ys : List(String)) : Bool do
+    List.all(xs, fn x -> has_str(ys, x))
+  end
+
+  pfn assoc_lat(lats : List((String, DlLattice)), p : String) : Option(DlLattice) do
+    match lats do
+      Nil -> None
+      Cons(pair, rest) ->
+        let (q, l) = pair
+        if q == p do Some(l) else assoc_lat(rest, p) end
+    end
+  end
+
+  pfn lookup(env : List((String, DlConst)), v : String) : Option(DlConst) do
+    match env do
+      Nil -> None
+      Cons(pair, rest) ->
+        let (w, c) = pair
+        if w == v do Some(c) else lookup(rest, v) end
+    end
+  end
+
+  doc "A symbol constant."
+  fn sym(s : String) : DlConst do DlSym(s) end
+
+  doc "An integer constant."
+  fn int(n : Int) : DlConst do DlInt(n) end
+
+  doc "A fact: a relation name and its constants."
+  fn fact(pred : String, args : List(DlConst)) : DlFact do DlFact(pred, args) end
+
+  doc "An atom: a relation name and its terms."
+  fn atom(pred : String, args : List(DlTerm)) : DlAtom do DlAtom(pred, args) end
+
+  -- ── printing ─────────────────────────────────────────────────────────
+
+  pfn is_word_char(c : String) : Bool do
+    char_is_alphanumeric(c) || c == "_"
+  end
+
+  pfn is_bare_symbol(s : String) : Bool do
+    if s == "" || s == "not" || s == "lattice" do
+      false
+    else
+      let cs = string_chars(s)
+      match cs do
+        Nil -> false
+        Cons(c, _) -> char_is_lowercase(c) && char_is_alpha(c) && List.all(cs, is_word_char)
+      end
+    end
+  end
+
+  pfn escape(s : String) : String do
+    string_replace_all(string_replace_all(s, "\\", "\\\\"), "\"", "\\\"")
+  end
+
+  doc "A constant as the text syntax writes it."
+  fn const_to_string(c : DlConst) : String do
+    match c do
+      DlInt(n) -> int_to_string(n)
+      DlSym(s) -> if is_bare_symbol(s) do s else "\"" ++ escape(s) ++ "\"" end
+    end
+  end
+
+  pfn term_to_string(t : DlTerm) : String do
+    match t do
+      DlVal(c) -> const_to_string(c)
+      DlVar(v) -> if string_starts_with(v, "_#") do "_" else v end
+    end
+  end
+
+  doc "An atom as the text syntax writes it."
+  fn atom_to_string(a : DlAtom) : String do
+    match a do
+      DlAtom(p, args) -> p ++ "(" ++ string_join(List.map(args, term_to_string), ", ") ++ ")"
+    end
+  end
+
+  doc "A fact as the text syntax writes it, without the final dot."
+  fn fact_to_string(f : DlFact) : String do
+    match f do
+      DlFact(p, args) -> p ++ "(" ++ string_join(List.map(args, const_to_string), ", ") ++ ")"
+    end
+  end
+
+  pfn cmp_to_string(op : DlCmp) : String do
+    match op do
+      DlEq -> "="
+      DlNe -> "!="
+      DlLt -> "<"
+      DlLe -> "<="
+      DlGt -> ">"
+      DlGe -> ">="
+    end
+  end
+
+  pfn is_sum(e : DlExpr) : Bool do
+    match e do
+      DlAdd(_, _) -> true
+      DlSub(_, _) -> true
+      _ -> false
+    end
+  end
+
+  pfn is_leaf(e : DlExpr) : Bool do
+    match e do
+      DlLeaf(_) -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_to_string(e : DlExpr) : String do
+    match e do
+      DlLeaf(t) -> term_to_string(t)
+      DlAdd(a, b) -> expr_to_string(a) ++ " + " ++ expr_to_string(b)
+      DlSub(a, b) -> expr_to_string(a) ++ " - " ++ paren_if(is_sum(b), b)
+      DlMul(a, b) -> paren_if(is_sum(a), a) ++ " * " ++ paren_if(!is_leaf(b), b)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn paren_if(wrap : Bool, e : DlExpr) : String do
+    if wrap do "(" ++ expr_to_string(e) ++ ")" else expr_to_string(e) end
+  end
+
+  pfn lit_to_string(l : DlLit) : String do
+    match l do
+      DlPos(a) -> atom_to_string(a)
+      DlNeg(a) -> "not " ++ atom_to_string(a)
+      DlTest(op, l2, r) -> term_to_string(l2) ++ " " ++ cmp_to_string(op) ++ " " ++ term_to_string(r)
+      DlLet(v, e) -> v ++ " := " ++ expr_to_string(e)
+    end
+  end
+
+  doc "A rule as the text syntax writes it."
+  fn rule_to_string(r : DlRule) : String do
+    match r do
+      DlRule(label, head, body) ->
+        match body do
+          Nil -> atom_to_string(head) ++ "."
+          _ -> "[" ++ label ++ "] " ++ atom_to_string(head) ++ " :- "
+               ++ string_join(List.map(body, lit_to_string), ", ") ++ "."
+        end
+    end
+  end
+
+  doc "An error as a sentence."
+  fn error_to_string(e : DlError) : String do
+    match e do
+      DlArity(p, expected, got) ->
+        "`" ++ p ++ "` is used with " ++ int_to_string(got) ++ " argument(s) here and "
+        ++ int_to_string(expected) ++ " elsewhere"
+      DlUnsafe(rule, v) ->
+        "rule `" ++ rule ++ "`: variable `" ++ term_to_string(DlVar(v))
+        ++ "` is not bound by a positive atom in the body"
+      DlUnstratified(p) ->
+        "`" ++ p ++ "` depends on its own negation, or on a lattice value that is still changing, so the rules have no stratification"
+      DlBadLattice(p) ->
+        "`" ++ p ++ "` cannot be a lattice relation: it needs a value column and one declaration"
+      DlNotInt(rule) -> "rule `" ++ rule ++ "`: arithmetic on a value that is not an integer"
+      DlDiverged(n) ->
+        "no fixpoint after " ++ int_to_string(n) ++ " rounds: arithmetic keeps producing new values"
+      DlParse(line, msg) -> "line " ++ int_to_string(line) ++ ": " ++ msg
+    end
+  end
+
+  -- ── lattices ─────────────────────────────────────────────────────────
+
+  doc "The total order behind `min` and `max`: integers by value, symbols by text, every integer below every symbol."
+  fn const_le(a : DlConst, b : DlConst) : Bool do
+    match a do
+      DlInt(x) ->
+        match b do
+          DlInt(y) -> x <= y
+          DlSym(_) -> true
+        end
+      DlSym(x) ->
+        match b do
+          DlInt(_) -> false
+          DlSym(y) -> x <= y
+        end
+    end
+  end
+
+  doc "The join of two integers in a lattice: the smaller under `min`, the larger under `max`."
+  fn int_join(lat : DlLattice, x : Int, y : Int) : Int do
+    match lat do
+      DlMin -> if x <= y do x else y end
+      DlMax -> if x <= y do y else x end
+    end
+  end
+
+  doc "The join of two values in a lattice. Two integers go through `int_join`."
+  fn join(lat : DlLattice, a : DlConst, b : DlConst) : DlConst do
+    match (a, b) do
+      (DlInt(x), DlInt(y)) -> DlInt(int_join(lat, x, y))
+      _ ->
+        match lat do
+          DlMin -> if const_le(a, b) do a else b end
+          DlMax -> if const_le(a, b) do b else a end
+        end
+    end
+  end
+
+  -- Laws of `int_join`, proved by z3 on `march --check`.  They are about the
+  -- function the engine calls, not about a model of it.
+  --
+  -- The first three are why a lattice relation may merge the values offered
+  -- for a key in any order and any grouping, and why offering a value again
+  -- changes nothing (`rel_add`).  The rest are why `monotone_use` lets a rule
+  -- read a value that is still improving when it only adds to it, subtracts a
+  -- fixed amount or scales it by a non-negative literal, and why it refuses a
+  -- rule that negates it: the first three keep the join, negation swaps it.
+  --
+  -- Not covered: symbols.  Their order is `<=` on `String`, which the checker
+  -- does not reflect, so `const_le` and the symbol half of `join` have tests
+  -- and no lemmas.
+
+  @[lemma]
+  fn int_join_idem(lat : DlLattice, x : Int) : {Unit | int_join(lat, x, x) == x} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_comm(lat : DlLattice, x : Int, y : Int) : {Unit | int_join(lat, x, y) == int_join(lat, y, x)} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_assoc(lat : DlLattice, x : Int, y : Int, z : Int)
+    : {Unit | int_join(lat, int_join(lat, x, y), z) == int_join(lat, x, int_join(lat, y, z))} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_picks_one(lat : DlLattice, x : Int, y : Int)
+    : {Unit | int_join(lat, x, y) == x || int_join(lat, x, y) == y} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_min_is_lower(x : Int, y : Int)
+    : {Unit | int_join(DlMin, x, y) <= x && int_join(DlMin, x, y) <= y} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_max_is_upper(x : Int, y : Int)
+    : {Unit | int_join(DlMax, x, y) >= x && int_join(DlMax, x, y) >= y} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_absorbs(lat : DlLattice, x : Int, y : Int)
+    : {Unit | int_join(lat, x, int_join(lat, x, y)) == int_join(lat, x, y)} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_add(lat : DlLattice, x : Int, y : Int, k : Int)
+    : {Unit | int_join(lat, x + k, y + k) == int_join(lat, x, y) + k} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_sub(lat : DlLattice, x : Int, y : Int, k : Int)
+    : {Unit | int_join(lat, x - k, y - k) == int_join(lat, x, y) - k} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_double(lat : DlLattice, x : Int, y : Int)
+    : {Unit | int_join(lat, 2 * x, 2 * y) == 2 * int_join(lat, x, y)} do
+    ()
+  end
+
+  @[lemma]
+  fn int_join_negate_swaps(x : Int, y : Int)
+    : {Unit | int_join(DlMin, 0 - x, 0 - y) == 0 - int_join(DlMax, x, y)} do
+    ()
+  end
+
+  -- ── static checks ────────────────────────────────────────────────────
+
+  pfn is_wild(v : String) : Bool do string_starts_with(v, "_") end
+
+  pfn term_vars(t : DlTerm) : List(String) do
+    match t do
+      DlVar(v) -> [v]
+      DlVal(_) -> Nil
+    end
+  end
+
+  pfn atom_vars(a : DlAtom) : List(String) do
+    match a do
+      DlAtom(_, args) -> List.flat_map(args, term_vars)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_vars(e : DlExpr) : List(String) do
+    match e do
+      DlLeaf(t) -> term_vars(t)
+      DlAdd(a, b) -> List.append(expr_vars(a), expr_vars(b))
+      DlSub(a, b) -> List.append(expr_vars(a), expr_vars(b))
+      DlMul(a, b) -> List.append(expr_vars(a), expr_vars(b))
+    end
+  end
+
+  pfn atom_pred(a : DlAtom) : String do
+    match a do
+      DlAtom(p, _) -> p
+    end
+  end
+
+  pfn atom_args(a : DlAtom) : List(DlTerm) do
+    match a do
+      DlAtom(_, args) -> args
+    end
+  end
+
+  pfn rule_label(r : DlRule) : String do
+    match r do
+      DlRule(l, _, _) -> l
+    end
+  end
+
+  pfn rule_head(r : DlRule) : DlAtom do
+    match r do
+      DlRule(_, h, _) -> h
+    end
+  end
+
+  pfn rule_body(r : DlRule) : List(DlLit) do
+    match r do
+      DlRule(_, _, b) -> b
+    end
+  end
+
+  pfn head_pred(r : DlRule) : String do atom_pred(rule_head(r)) end
+
+  pfn positive_atoms(body : List(DlLit)) : List(DlAtom) do
+    List.filter_map(body, fn l ->
+      match l do
+        DlPos(a) -> Some(a)
+        _ -> None
+      end)
+  end
+
+  -- Variables bound by the positive atoms, then by every `:=` whose
+  -- right-hand side is bound, to a fixpoint.
+  pfn grow_bound(body : List(DlLit), bound : List(String)) : List(String) do
+    let more = List.filter_map(body, fn l ->
+      match l do
+        DlLet(v, e) -> if !has_str(bound, v) && subset(expr_vars(e), bound) do Some(v) else None end
+        _ -> None
+      end)
+    match more do
+      Nil -> bound
+      _ -> grow_bound(body, List.append(more, bound))
+    end
+  end
+
+  pfn bound_vars(r : DlRule) : List(String) do
+    let body = rule_body(r)
+    grow_bound(body, List.flat_map(positive_atoms(body), atom_vars))
+  end
+
+  pfn first_missing(vars : List(String), bound : List(String), allow_wild : Bool) : Option(String) do
+    List.find(vars, fn v -> !has_str(bound, v) && !(allow_wild && is_wild(v)))
+  end
+
+  pfn check_safe(r : DlRule) : Result(Unit, DlError) do
+    let bound = bound_vars(r)
+    let body_missing = List.filter_map(rule_body(r), fn l ->
+      match l do
+        DlPos(_) -> None
+        DlNeg(a) -> first_missing(atom_vars(a), bound, true)
+        DlTest(_, l2, r2) -> first_missing(List.append(term_vars(l2), term_vars(r2)), bound, false)
+        DlLet(_, e) -> first_missing(expr_vars(e), bound, false)
+      end)
+    match body_missing do
+      Cons(v, _) -> Err(DlUnsafe(rule_label(r), v))
+      Nil ->
+        match first_missing(atom_vars(rule_head(r)), bound, false) do
+          Some(v) -> Err(DlUnsafe(rule_label(r), v))
+          None -> Ok(())
+        end
+    end
+  end
+
+  pfn check_arity(arities : Map(String, Int), a : DlAtom) : Result(Map(String, Int), DlError) do
+    match a do
+      DlAtom(p, args) ->
+        let got = List.length(args)
+        match mget(arities, p) do
+          None -> Ok(mput(arities, p, got))
+          Some(expected) -> if expected == got do Ok(arities) else Err(DlArity(p, expected, got)) end
+        end
+    end
+  end
+
+  pfn check_arities(arities : Map(String, Int), atoms : List(DlAtom)) : Result(Map(String, Int), DlError) do
+    match atoms do
+      Nil -> Ok(arities)
+      Cons(a, rest) ->
+        let? next = check_arity(arities, a)
+        check_arities(next, rest)
+    end
+  end
+
+  pfn rule_atoms(r : DlRule) : List(DlAtom) do
+    Cons(rule_head(r), List.filter_map(rule_body(r), fn l ->
+      match l do
+        DlPos(a) -> Some(a)
+        DlNeg(a) -> Some(a)
+        _ -> None
+      end))
+  end
+
+  pfn hits(vars : List(String), tainted : List(String)) : Bool do
+    List.any(vars, fn v -> has_str(tainted, v))
+  end
+
+  pfn taint(body : List(DlLit), ts : List(String)) : List(String) do
+    let more = List.filter_map(body, fn l ->
+      match l do
+        DlLet(t, e) -> if !has_str(ts, t) && hits(expr_vars(e), ts) do Some(t) else None end
+        _ -> None
+      end)
+    match more do
+      Nil -> ts
+      _ -> taint(body, List.append(more, ts))
+    end
+  end
+
+  -- `+`, `-` a fixed amount, and `*` by a non-negative literal keep the order
+  -- of a value that is still improving.
+  @[no_warn_recursion]
+  pfn mono(e : DlExpr, tainted : List(String)) : Bool do
+    match e do
+      DlLeaf(_) -> true
+      DlAdd(x, y) -> mono(x, tainted) && mono(y, tainted)
+      DlSub(x, y) -> mono(x, tainted) && !hits(expr_vars(y), tainted)
+      DlMul(x, y) ->
+        match x do
+          DlLeaf(DlVal(DlInt(n))) ->
+            if n >= 0 do mono(y, tainted) else !hits(expr_vars(y), tainted) end
+          _ ->
+            match y do
+              DlLeaf(DlVal(DlInt(n))) ->
+                if n >= 0 do mono(x, tainted) else !hits(expr_vars(x), tainted) end
+              _ -> !hits(expr_vars(x), tainted) && !hits(expr_vars(y), tainted)
+            end
+        end
+    end
+  end
+
+  pfn last_and_rest(xs : List(DlTerm)) : Option((DlTerm, List(DlTerm))) do
+    match List.reverse(xs) do
+      Nil -> None
+      Cons(l, rest) -> Some((l, rest))
+    end
+  end
+
+  -- Does the rule read the lattice atom at body position `at` in a way that
+  -- stays correct while its value is still improving?  Only when the head is
+  -- a lattice relation of the same kind and the value flows to the head's
+  -- value column through order-keeping arithmetic.  A comparison, a join on
+  -- the value, or the value as a key would turn an intermediate value into a
+  -- conclusion that is never taken back.
+  pfn monotone_use(lats : List((String, DlLattice)), r : DlRule, at : Int, a : DlAtom) : Bool do
+    match (assoc_lat(lats, atom_pred(a)), assoc_lat(lats, head_pred(r))) do
+      (Some(k), Some(k2)) ->
+        if k != k2 do
+          false
+        else
+          match (last_and_rest(atom_args(a)), last_and_rest(atom_args(rule_head(r)))) do
+            (Some(av), Some(hv)) ->
+              let (value, akeys) = av
+              let (_, hkeys) = hv
+              match value do
+                DlVal(_) -> false
+                DlVar(v) ->
+                  let body = rule_body(r)
+                  let tainted = taint(body, [v])
+                  let others = List.flat_map(List.enumerate(body), fn pair ->
+                    let (i, l) = pair
+                    match l do
+                      DlPos(b) -> if i == at do Nil else atom_vars(b) end
+                      _ -> Nil
+                    end)
+                  !hits(List.flat_map(akeys, term_vars), tainted)
+                  && !hits(List.flat_map(hkeys, term_vars), tainted)
+                  && !hits(others, tainted)
+                  && List.all(body, fn l ->
+                       match l do
+                         DlPos(_) -> true
+                         DlNeg(b) -> !hits(atom_vars(b), tainted)
+                         DlTest(_, l2, r2) -> !hits(List.append(term_vars(l2), term_vars(r2)), tainted)
+                         DlLet(t, e) ->
+                           !hits(expr_vars(e), tainted)
+                           || (mono(e, tainted) && !has_str(others, t) && t != v)
+                       end)
+              end
+            _ -> false
+          end
+        end
+      _ -> false
+    end
+  end
+
+  pfn stratum_of(s : Map(String, Int), p : String) : Int do
+    match mget(s, p) do
+      Some(n) -> n
+      None -> 0
+    end
+  end
+
+  -- The stratum each body literal asks of the head: at least the stratum of a
+  -- positive dependency, one more for a negative one.  A lattice atom read in
+  -- a way that is not monotone counts as negative.
+  pfn wanted(lats : List((String, DlLattice)), s : Map(String, Int), r : DlRule) : Int do
+    List.fold_left(List.enumerate(rule_body(r)), 0, fn (acc, pair) ->
+      let (i, l) = pair
+      let n = match l do
+        DlPos(a) ->
+          let strict = match assoc_lat(lats, atom_pred(a)) do
+            Some(_) -> !monotone_use(lats, r, i, a)
+            None -> false
+          end
+          stratum_of(s, atom_pred(a)) + (if strict do 1 else 0 end)
+        DlNeg(a) -> stratum_of(s, atom_pred(a)) + 1
+        _ -> 0
+      end
+      if n > acc do n else acc end)
+  end
+
+  -- Stratum numbers by relaxation.  A number above the predicate count means
+  -- a cycle through a strict edge.
+  pfn relax(lats : List((String, DlLattice)), limit : Int, rules : List(DlRule), s : Map(String, Int))
+    : Result(Map(String, Int), DlError) do
+    let? (next, changed) = relax_pass(lats, limit, rules, s, false)
+    if changed do relax(lats, limit, rules, next) else Ok(next) end
+  end
+
+  pfn relax_pass(lats : List((String, DlLattice)), limit : Int, rules : List(DlRule), s : Map(String, Int), changed : Bool)
+    : Result((Map(String, Int), Bool), DlError) do
+    match rules do
+      Nil -> Ok((s, changed))
+      Cons(r, rest) ->
+        let h = head_pred(r)
+        let n = wanted(lats, s, r)
+        if n > stratum_of(s, h) do
+          if n > limit do
+            Err(DlUnstratified(h))
+          else
+            relax_pass(lats, limit, rest, mput(s, h, n), true)
+          end
+        else
+          relax_pass(lats, limit, rest, s, changed)
+        end
+    end
+  end
+
+  pfn distinct_sorted(xs : List(Int), acc : List(Int)) : List(Int) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(h, t) ->
+        match acc do
+          Cons(last, _) -> if last == h do distinct_sorted(t, acc) else distinct_sorted(t, Cons(h, acc)) end
+          Nil -> distinct_sorted(t, Cons(h, acc))
+        end
+    end
+  end
+
+  pfn stratify(lats : List((String, DlLattice)), arities : Map(String, Int), rules : List(DlRule))
+    : Result(List(List(DlRule)), DlError) do
+    let? s = relax(lats, Map.size(arities), rules, Map.empty())
+    let levels = distinct_sorted(List.sort_by(List.map(rules, fn r -> stratum_of(s, head_pred(r))), fn (a, b) -> a < b), Nil)
+    Ok(List.map(levels, fn l -> List.filter(rules, fn r -> stratum_of(s, head_pred(r)) == l)))
+  end
+
+  -- ── the fact store ───────────────────────────────────────────────────
+
+  pfn const_key(c : DlConst) : String do
+    match c do
+      DlInt(n) -> "i" ++ int_to_string(n) ++ ";"
+      DlSym(s) -> "s" ++ int_to_string(string_byte_length(s)) ++ ":" ++ s
+    end
+  end
+
+  pfn row_key(row : List(DlConst)) : String do
+    string_join(List.map(row, const_key), "")
+  end
+
+  pfn fact_key(f : DlFact) : String do
+    match f do
+      DlFact(p, row) -> p ++ "(" ++ row_key(row)
+    end
+  end
+
+  pfn rd(a : NativeIntArr, i : Int) : Int do NativeArray.get_int(a, i) end
+
+  pfn ints(n : Int) : NativeIntArr do
+    if n > 0 do NativeArray.make_int(n, 0) else NativeArray.make_int(0, 0) end
+  end
+
+  pfn store_new() : DlStore do
+    { cells: ints(64), used: 0, off: ints(16), count: 0, alive: 0, table: ints(32), idx: ints(96), idx_used: 0,
+      dcells: ints(16), dused: 0 }
+  end
+
+  pfn copy_ints(src : NativeIntArr, dst : NativeIntArr, i : Int, n : Int) : NativeIntArr do
+    if i >= n do dst else copy_ints(src, NativeArray.set_int(dst, i, rd(src, i)), i + 1, n) end
+  end
+
+  -- `arr` with room for `need` cells; the first `used` are kept.
+  pfn grown(arr : NativeIntArr, used : Int, need : Int) : NativeIntArr do
+    let cap = NativeArray.length_int(arr)
+    if need <= cap do
+      arr
+    else
+      let twice = cap * 2
+      copy_ints(arr, ints(if need > twice do need else twice end), 0, used)
+    end
+  end
+
+  pfn mix(h : Int, c : Int) : Int do
+    int_wrapping_mul(int_xor(h, c), 2685821657736338717)
+  end
+
+  pfn slot_of(h : Int, mask : Int) : Int do
+    int_and(int_xor(h, int_shr(h, 29)), mask)
+  end
+
+  pfn hash_list(h : Int, xs : List(Int)) : Int do
+    match xs do
+      Nil -> h
+      Cons(c, rest) -> hash_list(mix(h, c), rest)
+    end
+  end
+
+  pfn hash_cells(cells : NativeIntArr, h : Int, at : Int, n : Int) : Int do
+    if n <= 0 do h else hash_cells(cells, mix(h, rd(cells, at)), at + 1, n - 1) end
+  end
+
+  pfn cells_are(cells : NativeIntArr, at : Int, xs : List(Int)) : Bool do
+    match xs do
+      Nil -> true
+      Cons(c, rest) -> if rd(cells, at) == c do cells_are(cells, at + 1, rest) else false end
+    end
+  end
+
+  pfn write_cells(cells : NativeIntArr, at : Int, xs : List(Int)) : NativeIntArr do
+    match xs do
+      Nil -> cells
+      Cons(c, rest) -> write_cells(NativeArray.set_int(cells, at, c), at + 1, rest)
+    end
+  end
+
+  -- The `n` cells from `p`, as a list.
+  pfn cells_list(cells : NativeIntArr, p : Int, n : Int, acc : List(Int)) : List(Int) do
+    if n <= 0 do acc else cells_list(cells, p, n - 1, Cons(rd(cells, p + n - 1), acc)) end
+  end
+
+  -- The live row equal to (pid, row), or else `best`.  With `any`, a removed
+  -- row counts when no live one is found: the newest of them.
+  pfn probe(cells : NativeIntArr, off : NativeIntArr, table : NativeIntArr, pid : Int, n2 : Int, row : List(Int),
+            slot : Int, mask : Int, any : Bool, best : Int) : Int do
+    let e = rd(table, slot)
+    if e == 0 do
+      best
+    else
+      let at = rd(off, e - 1)
+      if rd(cells, at) == pid && rd(cells, at + 1) * 2 == n2 && cells_are(cells, at + 4, row) do
+        if rd(cells, at + 2) == 1 do
+          e - 1
+        else
+          probe(cells, off, table, pid, n2, row, int_and(slot + 1, mask), mask, any,
+                if any && e - 1 > best do e - 1 else best end)
+        end
+      else
+        probe(cells, off, table, pid, n2, row, int_and(slot + 1, mask), mask, any, best)
+      end
+    end
+  end
+
+  -- The row that holds, or -1.
+  pfn find(st : DlStore, pid : Int, row : List(Int)) : Int do
+    let mask = NativeArray.length_int(st.table) - 1
+    probe(st.cells, st.off, st.table, pid, List.length(row), row, slot_of(hash_list(mix(17, pid), row), mask), mask, false, -1)
+  end
+
+  -- The row that holds, or else the newest removed row with these values, or -1.
+  pfn find_any(st : DlStore, pid : Int, row : List(Int)) : Int do
+    let mask = NativeArray.length_int(st.table) - 1
+    probe(st.cells, st.off, st.table, pid, List.length(row), row, slot_of(hash_list(mix(17, pid), row), mask), mask, true, -1)
+  end
+
+  pfn free_slot(table : NativeIntArr, slot : Int, mask : Int) : Int do
+    if rd(table, slot) == 0 do slot else free_slot(table, int_and(slot + 1, mask), mask) end
+  end
+
+  -- Removed rows keep their slot: `find_any` still has to see them.
+  pfn rehash_table(cells : NativeIntArr, off : NativeIntArr, table : NativeIntArr, r : Int, count : Int, mask : Int)
+    : NativeIntArr do
+    if r >= count do
+      table
+    else
+      let at = rd(off, r)
+      let h = hash_cells(cells, mix(17, rd(cells, at)), at + 4, rd(cells, at + 1) * 2)
+      let slot = free_slot(table, slot_of(h, mask), mask)
+      rehash_table(cells, off, NativeArray.set_int(table, slot, r + 1), r + 1, count, mask)
+    end
+  end
+
+  -- An index slot is three cells: newest row + 1, ordinal of the column set,
+  -- hash of the key.
+  pfn key_hash(pid : Int, ord : Int, vals : List(Int)) : Int do
+    hash_list(mix(mix(23, pid), ord), vals)
+  end
+
+  -- Do the cells of the row at `base` hold `vals` at the columns `cols`?
+  pfn key_is(cells : NativeIntArr, base : Int, cols : List(Int), vals : List(Int)) : Bool do
+    match (cols, vals) do
+      (Cons(c, cs), Cons(k, Cons(v, vs))) ->
+        if rd(cells, base + 2 * c) == k && rd(cells, base + 2 * c + 1) == v do key_is(cells, base, cs, vs) else false end
+      _ -> true
+    end
+  end
+
+  -- The slot of this key's chain, or the free slot where it would start.
+  pfn idx_probe(cells : NativeIntArr, off : NativeIntArr, idx : NativeIntArr, pid : Int, ord : Int,
+                cols : List(Int), vals : List(Int), slot : Int, mask : Int) : Int do
+    let e = rd(idx, slot * 3)
+    if e == 0 do
+      slot
+    else
+      let at = rd(off, e - 1)
+      if rd(idx, slot * 3 + 1) == ord && rd(cells, at) == pid && key_is(cells, at + 4, cols, vals) do
+        slot
+      else
+        idx_probe(cells, off, idx, pid, ord, cols, vals, int_and(slot + 1, mask), mask)
+      end
+    end
+  end
+
+  -- Newest row + 1 of the rows of `pid` whose columns `cols` hold `vals`; 0 for none.
+  pfn chain_head(st : DlStore, pid : Int, ord : Int, cols : List(Int), vals : List(Int)) : Int do
+    let mask = int_div(NativeArray.length_int(st.idx), 3) - 1
+    rd(st.idx, idx_probe(st.cells, st.off, st.idx, pid, ord, cols, vals, slot_of(key_hash(pid, ord, vals), mask), mask) * 3)
+  end
+
+  pfn idx_free(idx : NativeIntArr, slot : Int, mask : Int) : Int do
+    if rd(idx, slot * 3) == 0 do slot else idx_free(idx, int_and(slot + 1, mask), mask) end
+  end
+
+  pfn idx_rehash(old : NativeIntArr, fresh : NativeIntArr, i : Int, n : Int, mask : Int) : NativeIntArr do
+    if i >= n do
+      fresh
+    else
+      let e = rd(old, i * 3)
+      if e == 0 do
+        idx_rehash(old, fresh, i + 1, n, mask)
+      else
+        let h = rd(old, i * 3 + 2)
+        let slot = idx_free(fresh, slot_of(h, mask), mask)
+        let f1 = NativeArray.set_int(fresh, slot * 3, e)
+        let f2 = NativeArray.set_int(f1, slot * 3 + 1, rd(old, i * 3 + 1))
+        idx_rehash(old, NativeArray.set_int(f2, slot * 3 + 2, h), i + 1, n, mask)
+      end
+    end
+  end
+
+  -- `idx` with room for `extra` more keys at no more than half full.
+  pfn idx_room(idx : NativeIntArr, idx_used : Int, extra : Int) : NativeIntArr do
+    let slots = int_div(NativeArray.length_int(idx), 3)
+    if (idx_used + extra) * 2 <= slots do
+      idx
+    else
+      idx_rehash(idx, ints(slots * 6), 0, slots, slots * 2 - 1)
+    end
+  end
+
+  -- The (kind, value) pairs of `row` at the columns `cols` (ascending).
+  @[no_warn_recursion]
+  -- The same hash as `key_hash`, read from a row that is already written.
+  pfn key_hash_at(h : Int, cells : NativeIntArr, base : Int, cols : List(Int)) : Int do
+    match cols do
+      Nil -> h
+      Cons(c, cs) -> key_hash_at(mix(mix(h, rd(cells, base + 2 * c)), rd(cells, base + 2 * c + 1)), cells, base, cs)
+    end
+  end
+
+  pfn key_same(cells : NativeIntArr, a : Int, b : Int, cols : List(Int)) : Bool do
+    match cols do
+      Nil -> true
+      Cons(c, cs) ->
+        if rd(cells, a + 2 * c) == rd(cells, b + 2 * c) && rd(cells, a + 2 * c + 1) == rd(cells, b + 2 * c + 1) do
+          key_same(cells, a, b, cs)
+        else
+          false
+        end
+    end
+  end
+
+  -- `idx_probe` for the key of the row whose values start at `base`.
+  pfn idx_probe_at(cells : NativeIntArr, off : NativeIntArr, idx : NativeIntArr, pid : Int, ord : Int,
+                   cols : List(Int), base : Int, slot : Int, mask : Int) : Int do
+    let e = rd(idx, slot * 3)
+    if e == 0 do
+      slot
+    else
+      let at = rd(off, e - 1)
+      if rd(idx, slot * 3 + 1) == ord && rd(cells, at) == pid && key_same(cells, at + 4, base, cols) do
+        slot
+      else
+        idx_probe_at(cells, off, idx, pid, ord, cols, base, int_and(slot + 1, mask), mask)
+      end
+    end
+  end
+
+  pfn link_row(cells : NativeIntArr, off : NativeIntArr, idx : NativeIntArr, idx_used : Int, pid : Int,
+               at : Int, r : Int, row : List(Int), colsets : List(List(Int)), ord : Int, link0 : Int)
+    : (NativeIntArr, NativeIntArr, Int) do
+    match colsets do
+      Nil -> (cells, idx, idx_used)
+      Cons(cols, rest) ->
+        let mask = int_div(NativeArray.length_int(idx), 3) - 1
+        let h = key_hash_at(mix(mix(23, pid), ord), cells, at + 4, cols)
+        let slot = idx_probe_at(cells, off, idx, pid, ord, cols, at + 4, slot_of(h, mask), mask)
+        let head = rd(idx, slot * 3)
+        let cells2 = NativeArray.set_int(cells, at + link0 + ord, head)
+        let idx2 = NativeArray.set_int(NativeArray.set_int(NativeArray.set_int(idx, slot * 3, r + 1), slot * 3 + 1, ord), slot * 3 + 2, h)
+        link_row(cells2, off, idx2, if head == 0 do idx_used + 1 else idx_used end, pid, at, r, row, rest, ord + 1, link0)
+    end
+  end
+
+  -- Append a row that `find` did not find.  Returns the store and the row.
+  pfn insert(st : DlStore, info : DlPred, row : List(Int)) : (DlStore, Int) do
+    match st do
+      { cells: cells, used: used, off: off, count: count, alive: alive, table: table, idx: idx, idx_used: idx_used,
+        dcells: dcells, dused: dused } ->
+        let pid = info.pid
+        let n2 = List.length(row)
+        let nc = List.length(info.colsets)
+        let width = 4 + n2 + nc
+        let c1 = NativeArray.set_int(grown(cells, used, used + width), used, pid)
+        let c2 = NativeArray.set_int(NativeArray.set_int(c1, used + 1, int_div(n2, 2)), used + 2, 1)
+        let c3 = write_cells(c2, used + 4, row)
+        let off1 = NativeArray.set_int(grown(off, count, count + 1), count, used)
+        let cap = NativeArray.length_int(table)
+        let table1 = if (count + 1) * 2 > cap do rehash_table(c3, off1, ints(cap * 2), 0, count, cap * 2 - 1) else table end
+        let mask = NativeArray.length_int(table1) - 1
+        let slot = free_slot(table1, slot_of(hash_list(mix(17, pid), row), mask), mask)
+        let table2 = NativeArray.set_int(table1, slot, count + 1)
+        let (c4, idx2, idx_used2) = link_row(c3, off1, idx_room(idx, idx_used, nc), idx_used, pid, used, count, row,
+                                             info.colsets, 0, 4 + n2)
+        ({ cells: c4, used: used + width, off: off1, count: count + 1, alive: alive + 1, table: table2, idx: idx2,
+           idx_used: idx_used2, dcells: dcells, dused: dused }, count)
+    end
+  end
+
+  -- Remove a row.  `forget` also drops its recorded derivations.
+  pfn kill(st : DlStore, r : Int, forget : Bool) : DlStore do
+    match st do
+      { cells: cells, used: used, off: off, count: count, alive: alive, table: table, idx: idx, idx_used: idx_used,
+        dcells: dcells, dused: dused } ->
+        let at = rd(off, r)
+        let c1 = NativeArray.set_int(cells, at + 2, 0)
+        let c2 = if forget do NativeArray.set_int(c1, at + 3, 0) else c1 end
+        { cells: c2, used: used, off: off, count: count, alive: alive - 1, table: table, idx: idx, idx_used: idx_used,
+          dcells: dcells, dused: dused }
+    end
+  end
+
+  -- Make a removed row hold again, at the place it had.
+  pfn revive(st : DlStore, r : Int) : DlStore do
+    match st do
+      { cells: cells, used: used, off: off, count: count, alive: alive, table: table, idx: idx, idx_used: idx_used,
+        dcells: dcells, dused: dused } ->
+        let at = rd(off, r)
+        { cells: NativeArray.set_int(cells, at + 2, 1), used: used, off: off, count: count, alive: alive + 1,
+          table: table, idx: idx, idx_used: idx_used, dcells: dcells, dused: dused }
+    end
+  end
+
+  -- Add a row to a plain set; the Bool is true when it was not there.
+  pfn set_add(st : DlStore, info : DlPred, row : List(Int)) : (DlStore, Bool) do
+    if find(st, info.pid, row) >= 0 do
+      (st, false)
+    else
+      let (st2, _) = insert(st, info, row)
+      (st2, true)
+    end
+  end
+
+  pfn set_put(st : DlStore, info : DlPred, row : List(Int)) : DlStore do
+    match set_add(st, info, row) do
+      (st2, _) -> st2
+    end
+  end
+
+  -- ── symbols and predicates ───────────────────────────────────────────
+
+  pfn syms_new() : DlSyms do
+    { ids: Map.empty(), names: DlNEnd, n: 0, preds: Nil }
+  end
+
+  -- The id of a symbol or predicate name, or -1.
+  pfn sym_id(sy : DlSyms, s : String) : Int do
+    match mget(sy.ids, s) do
+      Some(i) -> i
+      None -> -1
+    end
+  end
+
+  pfn intern(sy : DlSyms, s : String) : (DlSyms, Int) do
+    match mget(sy.ids, s) do
+      Some(i) -> (sy, i)
+      None ->
+        let i = sy.n
+        ({ sy with ids: mput(sy.ids, s, i), names: names_put(sy.names, i + 1, s), n: i + 1 }, i)
+    end
+  end
+
+  pfn names_get(t : DlNames, i : Int) : String do
+    match t do
+      DlNEnd -> ""
+      DlNNode(s, l, r) ->
+        if i <= 1 do s else
+          if int_and(i, 1) == 0 do names_get(l, int_shr(i, 1)) else names_get(r, int_shr(i, 1)) end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn names_put(t : DlNames, i : Int, s : String) : DlNames do
+    match t do
+      DlNEnd ->
+        if i <= 1 do DlNNode(s, DlNEnd, DlNEnd) else
+          if int_and(i, 1) == 0 do
+            DlNNode("", names_put(DlNEnd, int_shr(i, 1), s), DlNEnd)
+          else
+            DlNNode("", DlNEnd, names_put(DlNEnd, int_shr(i, 1), s))
+          end
+        end
+      DlNNode(x, l, r) ->
+        if i <= 1 do DlNNode(s, l, r) else
+          if int_and(i, 1) == 0 do
+            DlNNode(x, names_put(l, int_shr(i, 1), s), r)
+          else
+            DlNNode(x, l, names_put(r, int_shr(i, 1), s))
+          end
+        end
+    end
+  end
+
+  pfn sym_name(names : DlNames, i : Int) : String do
+    names_get(names, i + 1)
+  end
+
+  pfn decode(names : DlNames, k : Int, v : Int) : DlConst do
+    if k == 0 do DlInt(v) else DlSym(sym_name(names, v)) end
+  end
+
+  pfn decode_row(names : DlNames, row : List(Int), acc : List(DlConst)) : List(DlConst) do
+    match row do
+      Cons(k, Cons(v, rest)) -> decode_row(names, rest, Cons(decode(names, k, v), acc))
+      _ -> List.reverse(acc)
+    end
+  end
+
+  -- A row as (kind, value) pairs; new symbols get an id.
+  pfn encode_row(sy : DlSyms, consts : List(DlConst), acc : List(Int)) : (DlSyms, List(Int)) do
+    match consts do
+      Nil -> (sy, List.reverse(acc))
+      Cons(c, rest) ->
+        match c do
+          DlInt(n) -> encode_row(sy, rest, Cons(n, Cons(0, acc)))
+          DlSym(s) ->
+            let (sy2, i) = intern(sy, s)
+            encode_row(sy2, rest, Cons(i, Cons(1, acc)))
+        end
+    end
+  end
+
+  -- The same without new ids: `None` when a symbol was never seen, so that no
+  -- fact can hold it.
+  pfn known_row(sy : DlSyms, consts : List(DlConst), acc : List(Int)) : Option(List(Int)) do
+    match consts do
+      Nil -> Some(List.reverse(acc))
+      Cons(c, rest) ->
+        match c do
+          DlInt(n) -> known_row(sy, rest, Cons(n, Cons(0, acc)))
+          DlSym(s) ->
+            let i = sym_id(sy, s)
+            if i < 0 do None else known_row(sy, rest, Cons(i, Cons(1, acc))) end
+        end
+    end
+  end
+
+  pfn pred_by_id(preds : List(DlPred), pid : Int) : Option(DlPred) do
+    match preds do
+      Nil -> None
+      Cons(info, rest) -> if info.pid == pid do Some(info) else pred_by_id(rest, pid) end
+    end
+  end
+
+  -- A predicate with no index but the one over all its rows.
+  pfn bare(pid : Int) : DlPred do
+    { pid: pid, colsets: [Nil], lat: None, lat_ord: -1 }
+  end
+
+  pfn pred_of(sy : DlSyms, pid : Int) : DlPred do
+    match pred_by_id(sy.preds, pid) do
+      Some(info) -> info
+      None -> bare(pid)
+    end
+  end
+
+  pfn index_of(colsets : List(List(Int)), cols : List(Int), i : Int) : Int do
+    match colsets do
+      Nil -> -1
+      Cons(c, rest) -> if c == cols do i else index_of(rest, cols, i + 1) end
+    end
+  end
+
+  pfn first_n(n : Int, acc : List(Int)) : List(Int) do
+    if n <= 0 do acc else first_n(n - 1, Cons(n - 1, acc)) end
+  end
+
+  pfn colsets_of(prog : DlProgram, p : String) : List(List(Int)) do
+    match mget(prog.colsets, p) do
+      Some(cs) -> cs
+      None -> Nil
+    end
+  end
+
+  -- The predicate named `p`, made on first use.  A lattice relation of known
+  -- arity gets an index on its key: every column but the last.
+  pfn ensure_pred(sy : DlSyms, prog : DlProgram, p : String) : (DlSyms, DlPred) do
+    let (sy1, pid) = intern(sy, p)
+    match pred_by_id(sy1.preds, pid) do
+      Some(info) -> (sy1, info)
+      None ->
+        let plain = Cons(Nil, colsets_of(prog, p))
+        let lat = assoc_lat(prog.lats, p)
+        let key = match (lat, mget(prog.arities, p)) do
+          (Some(_), Some(n)) -> Some(first_n(n - 1, Nil))
+          _ -> None
+        end
+        let colsets = match key do
+          Some(k) -> if index_of(plain, k, 0) >= 0 do plain else List.append(plain, [k]) end
+          None -> plain
+        end
+        let lat_ord = match key do
+          Some(k) -> index_of(colsets, k, 0)
+          None -> -1
+        end
+        let info = { pid: pid, colsets: colsets, lat: lat, lat_ord: lat_ord }
+        ({ sy1 with preds: Cons(info, sy1.preds) }, info)
+    end
+  end
+
+  -- ── lattice relations ────────────────────────────────────────────────
+
+  pfn last_pair(row : List(Int)) : (Int, Int) do
+    match row do
+      Cons(k, Cons(v, Nil)) -> (k, v)
+      Cons(_, Cons(_, rest)) -> last_pair(rest)
+      _ -> (0, 0)
+    end
+  end
+
+  pfn drop_pair(row : List(Int)) : List(Int) do
+    match List.reverse(row) do
+      Cons(_, Cons(_, rest)) -> List.reverse(rest)
+      _ -> Nil
+    end
+  end
+
+  pfn nth_cols(colsets : List(List(Int)), i : Int) : List(Int) do
+    match colsets do
+      Nil -> Nil
+      Cons(c, rest) -> if i <= 0 do c else nth_cols(rest, i - 1) end
+    end
+  end
+
+  pfn first_live(cells : NativeIntArr, off : NativeIntArr, e : Int, link : Int) : Int do
+    if e == 0 do
+      -1
+    else
+      let at = rd(off, e - 1)
+      if rd(cells, at + 2) == 1 do e - 1 else first_live(cells, off, rd(cells, at + link), link) end
+    end
+  end
+
+  pfn first_live_key(cells : NativeIntArr, off : NativeIntArr, e : Int, n2 : Int, key : List(Int)) : Int do
+    if e == 0 do
+      -1
+    else
+      let at = rd(off, e - 1)
+      if rd(cells, at + 2) == 1 && rd(cells, at + 1) * 2 == n2 && cells_are(cells, at + 4, key) do
+        e - 1
+      else
+        first_live_key(cells, off, rd(cells, at + 4 + rd(cells, at + 1) * 2), n2, key)
+      end
+    end
+  end
+
+  -- The row that holds the current value for this row's key, or -1.
+  pfn current(st : DlStore, info : DlPred, row : List(Int)) : Int do
+    let key = drop_pair(row)
+    let n2 = List.length(row)
+    if info.lat_ord >= 0 do
+      let cols = nth_cols(info.colsets, info.lat_ord)
+      first_live(st.cells, st.off, chain_head(st, info.pid, info.lat_ord, cols, key), 4 + n2 + info.lat_ord)
+    else
+      first_live_key(st.cells, st.off, chain_head(st, info.pid, 0, Nil, Nil), n2, key)
+    end
+  end
+
+  -- Does joining the new value into the old one leave the old one?
+  pfn keeps(lat : DlLattice, names : DlNames, ok : Int, ov : Int, nk : Int, nv : Int) : Bool do
+    if ok == 0 && nk == 0 do
+      int_join(lat, ov, nv) == ov
+    else
+      let a = decode(names, ok, ov)
+      join(lat, a, decode(names, nk, nv)) == a
+    end
+  end
+
+  pfn old_keeps(st : DlStore, lat : DlLattice, names : DlNames, old : Int, row : List(Int)) : Bool do
+    let at = rd(st.off, old)
+    let arity = rd(st.cells, at + 1)
+    let (nk, nv) = last_pair(row)
+    if arity <= 0 do
+      keeps(lat, names, 0, 0, nk, nv)
+    else
+      keeps(lat, names, rd(st.cells, at + 2 + 2 * arity), rd(st.cells, at + 3 + 2 * arity), nk, nv)
+    end
+  end
+
+  -- Add a row.  The Bool is true when the relation changed.  A lattice
+  -- relation keeps one row per key: the join of every value offered for it.
+  -- The Int is the row with exactly these values: the one that holds, or for
+  -- a lattice value that lost to a better one the removed row, or -1 when
+  -- there never was one.
+  pfn store_add(st : DlStore, info : DlPred, row : List(Int), names : DlNames) : (DlStore, Bool, Int) do
+    match info.lat do
+      None ->
+        let r = find(st, info.pid, row)
+        if r >= 0 do
+          (st, false, r)
+        else
+          let (st2, r2) = insert(st, info, row)
+          (st2, true, r2)
+        end
+      Some(lat) ->
+        let old = current(st, info, row)
+        if old < 0 do
+          let (st2, r2) = insert(st, info, row)
+          (st2, true, r2)
+        else
+          if old_keeps(st, lat, names, old, row) do
+            (st, false, find_any(st, info.pid, row))
+          else
+            let (st2, r2) = insert(kill(st, old, false), info, row)
+            (st2, true, r2)
+          end
+        end
+    end
+  end
+
+  -- ── join plans ───────────────────────────────────────────────────────
+
+  -- Columns of the atom whose value is known once `bound` variables are set,
+  -- and the terms at those columns.
+  pfn bound_cols(bound : List(String), a : DlAtom) : (List(Int), List(DlTerm)) do
+    let hits2 = List.filter(List.enumerate(atom_args(a)), fn pair ->
+      let (_, t) = pair
+      match t do
+        DlVal(_) -> true
+        DlVar(v) -> has_str(bound, v)
+      end)
+    (List.map(hits2, fn pair ->
+       let (i, _) = pair
+       i),
+     List.map(hits2, fn pair ->
+       let (_, t) = pair
+       t))
+  end
+
+  pfn ready(bound : List(String), l : DlLit) : Bool do
+    match l do
+      DlNeg(a) -> List.all(atom_vars(a), fn v -> is_wild(v) || has_str(bound, v))
+      DlTest(_, l2, r) -> subset(List.append(term_vars(l2), term_vars(r)), bound)
+      DlLet(_, e) -> subset(expr_vars(e), bound)
+      DlPos(_) -> false
+    end
+  end
+
+  -- Emit every filter whose variables are bound; a `:=` binds one more, which
+  -- may make another filter ready.
+  pfn flush(bound : List(String), filters : List((Int, DlLit)), acc : List(DlStep))
+    : (List(String), List((Int, DlLit)), List(DlStep)) do
+    let found = List.find(filters, fn pair ->
+      let (_, l) = pair
+      ready(bound, l))
+    match found do
+      None -> (bound, filters, acc)
+      Some(pair) ->
+        let (at, l) = pair
+        let rest = List.filter(filters, fn p2 ->
+          let (j, _) = p2
+          j != at)
+        match l do
+          DlNeg(a) ->
+            let (cols, terms) = bound_cols(bound, a)
+            flush(bound, rest, Cons(DlAbsent(a, cols, terms), acc))
+          DlTest(op, l2, r) -> flush(bound, rest, Cons(DlCheck(op, l2, r), acc))
+          DlLet(v, e) -> flush(Cons(v, bound), rest, Cons(DlAssign(v, e), acc))
+          DlPos(_) -> (bound, rest, acc)
+        end
+    end
+  end
+
+  pfn score(bound : List(String), a : DlAtom) : Int do
+    let (cols, _) = bound_cols(bound, a)
+    List.length(cols)
+  end
+
+  pfn best_atom(bound : List(String), todo : List((Int, DlAtom)), best : (Int, DlAtom)) : (Int, DlAtom) do
+    match todo do
+      Nil -> best
+      Cons(x, rest) ->
+        let (_, a) = x
+        let (_, b) = best
+        if score(bound, a) > score(bound, b) do best_atom(bound, rest, x) else best_atom(bound, rest, best) end
+    end
+  end
+
+  pfn plan_go(delta : Int, bound : List(String), todo : List((Int, DlAtom)), filters : List((Int, DlLit)), acc : List(DlStep))
+    : List(DlStep) do
+    let (bound2, filters2, acc2) = flush(bound, filters, acc)
+    match todo do
+      Nil -> List.reverse(acc2)
+      Cons(first, others) ->
+        let from_delta = List.find(todo, fn pair ->
+          let (i, _) = pair
+          i == delta)
+        let (i, a) = match from_delta do
+          Some(x) -> x
+          None -> best_atom(bound2, others, first)
+        end
+        let (cols, terms) = bound_cols(bound2, a)
+        let rest = List.filter(todo, fn pair ->
+          let (j, _) = pair
+          j != i)
+        plan_go(delta, List.append(atom_vars(a), bound2), rest, filters2,
+                Cons(DlScan(i == delta, a, cols, terms), acc2))
+    end
+  end
+
+  -- Order the body for one evaluation.  `delta` is the index, among the
+  -- positive atoms, of the one that reads the delta relation (-1 for none);
+  -- it goes first because the delta is small.  The rest are picked greedily
+  -- by number of bound columns, ties to the written order.  A negation, a
+  -- comparison or a `:=` runs as soon as its variables are bound.
+  pfn plan(r : DlRule, delta : Int, bound : List(String)) : List(DlStep) do
+    let body = rule_body(r)
+    let positives = List.enumerate(positive_atoms(body))
+    let filters = List.filter(List.enumerate(body), fn pair ->
+      let (_, l) = pair
+      match l do
+        DlPos(_) -> false
+        _ -> true
+      end)
+    plan_go(delta, bound, positives, filters, Nil)
+  end
+
+  -- ── programs ─────────────────────────────────────────────────────────
+
+  pfn compile_rule(r : DlRule) : DlCompiled do
+    let positives = List.enumerate(positive_atoms(rule_body(r)))
+    { rule: r,
+      full: plan(r, -1, Nil),
+      variants: List.map(positives, fn pair ->
+        let (i, a) = pair
+        (atom_pred(a), plan(r, i, Nil))),
+      from_head: plan(r, -1, atom_vars(rule_head(r))) }
+  end
+
+  pfn add_colset(m : Map(String, List(List(Int))), p : String, cols : List(Int)) : Map(String, List(List(Int))) do
+    match cols do
+      Nil -> m
+      _ ->
+        match mget(m, p) do
+          None -> mput(m, p, [cols])
+          Some(cs) -> if List.any(cs, fn c -> c == cols) do m else mput(m, p, Cons(cols, cs)) end
+        end
+    end
+  end
+
+  pfn steps_colsets(m : Map(String, List(List(Int))), steps : List(DlStep)) : Map(String, List(List(Int))) do
+    List.fold_left(steps, m, fn (acc, s) ->
+      match s do
+        DlScan(_, a, cols, _) -> add_colset(acc, atom_pred(a), cols)
+        DlAbsent(a, cols, _) -> add_colset(acc, atom_pred(a), cols)
+        _ -> acc
+      end)
+  end
+
+  pfn compiled_colsets(m : Map(String, List(List(Int))), c : DlCompiled) : Map(String, List(List(Int))) do
+    let m1 = steps_colsets(steps_colsets(m, c.full), c.from_head)
+    List.fold_left(c.variants, m1, fn (acc, pair) ->
+      let (_, steps) = pair
+      steps_colsets(acc, steps))
+  end
+
+  pfn is_ground(a : DlAtom) : Bool do
+    List.all(atom_args(a), fn t ->
+      match t do
+        DlVal(_) -> true
+        DlVar(_) -> false
+      end)
+  end
+
+  pfn ground_fact(a : DlAtom) : DlFact do
+    DlFact(atom_pred(a), List.filter_map(atom_args(a), fn t ->
+      match t do
+        DlVal(c) -> Some(c)
+        DlVar(_) -> None
+      end))
+  end
+
+  pfn check_all_safe(rules : List(DlRule)) : Result(Unit, DlError) do
+    match rules do
+      Nil -> Ok(())
+      Cons(r, rest) ->
+        let? _ = check_safe(r)
+        check_all_safe(rest)
+    end
+  end
+
+  pfn check_lattices(lats : List((String, DlLattice)), arities : Map(String, Int), todo : List((String, DlLattice)))
+    : Result(Unit, DlError) do
+    match todo do
+      Nil -> Ok(())
+      Cons(pair, rest) ->
+        let (p, _) = pair
+        let count = List.length(List.filter(lats, fn other ->
+          let (q, _) = other
+          q == p))
+        let zero = match mget(arities, p) do
+          Some(n) -> n == 0
+          None -> false
+        end
+        if count != 1 || zero do Err(DlBadLattice(p)) else check_lattices(lats, arities, rest) end
+    end
+  end
+
+  doc "Check arities, safety, lattice declarations and stratification."
+  fn compile(src : DlSource) : Result(DlProgram, DlError) do
+    match src do
+      DlSource(all_rules, lats) ->
+        let? arities = check_arities(Map.empty(), List.flat_map(all_rules, rule_atoms))
+        let? _ = check_all_safe(all_rules)
+        let? _ = check_lattices(lats, arities, lats)
+        let facts = List.filter(all_rules, fn r -> List.is_empty(rule_body(r)))
+        let rules = List.filter(all_rules, fn r -> !List.is_empty(rule_body(r)))
+        let? strata = stratify(lats, arities, rules)
+        let compiled = List.map(strata, fn level -> List.map(level, compile_rule))
+        let colsets = List.fold_left(List.concat(compiled), Map.empty(), compiled_colsets)
+        let no_neg = List.all(rules, fn r ->
+          List.all(rule_body(r), fn l ->
+            match l do
+              DlNeg(_) -> false
+              _ -> true
+            end))
+        Ok({ strata: compiled,
+             arities: arities,
+             lats: lats,
+             own_facts: List.map(facts, fn r -> ground_fact(rule_head(r))),
+             monotone: List.is_empty(lats) && no_neg,
+             colsets: colsets })
+    end
+  end
+
+  -- ── rules as the evaluator runs them ─────────────────────────────────
+
+  pfn has_int(xs : List(Int), x : Int) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  -- `xs`, then the members of `ys` that are not yet in it.
+  pfn add_new(xs : List(String), ys : List(String)) : List(String) do
+    List.fold_left(ys, xs, fn (acc, y) -> if has_str(acc, y) do acc else List.append(acc, [y]) end)
+  end
+
+  pfn lit_vars(l : DlLit) : List(String) do
+    match l do
+      DlPos(a) -> atom_vars(a)
+      DlNeg(a) -> atom_vars(a)
+      DlTest(_, x, y) -> List.append(term_vars(x), term_vars(y))
+      DlLet(v, e) -> Cons(v, expr_vars(e))
+    end
+  end
+
+  -- Every variable of a rule, in order of first use.  Its place is its slot.
+  pfn rule_vars(r : DlRule) : List(String) do
+    List.fold_left(rule_body(r), add_new(Nil, atom_vars(rule_head(r))), fn (acc, l) -> add_new(acc, lit_vars(l)))
+  end
+
+  pfn slot(vars : List(String), v : String, i : Int) : Int do
+    match vars do
+      Nil -> -1
+      Cons(w, rest) -> if w == v do i else slot(rest, v, i + 1) end
+    end
+  end
+
+  pfn term_syms(t : DlTerm) : List(String) do
+    match t do
+      DlVal(c) ->
+        match c do
+          DlSym(s) -> [s]
+          DlInt(_) -> Nil
+        end
+      DlVar(_) -> Nil
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_syms(e : DlExpr) : List(String) do
+    match e do
+      DlLeaf(t) -> term_syms(t)
+      DlAdd(a, b) -> List.append(expr_syms(a), expr_syms(b))
+      DlSub(a, b) -> List.append(expr_syms(a), expr_syms(b))
+      DlMul(a, b) -> List.append(expr_syms(a), expr_syms(b))
+    end
+  end
+
+  pfn lit_syms(l : DlLit) : List(String) do
+    match l do
+      DlPos(a) -> List.flat_map(atom_args(a), term_syms)
+      DlNeg(a) -> List.flat_map(atom_args(a), term_syms)
+      DlTest(_, x, y) -> List.append(term_syms(x), term_syms(y))
+      DlLet(_, e) -> expr_syms(e)
+    end
+  end
+
+  pfn rule_syms(r : DlRule) : List(String) do
+    List.append(List.flat_map(atom_args(rule_head(r)), term_syms), List.flat_map(rule_body(r), lit_syms))
+  end
+
+  -- A symbol that has no id becomes one that no row holds.
+  pfn code_term(sy : DlSyms, vars : List(String), t : DlTerm) : DlCTerm do
+    match t do
+      DlVar(v) -> DlCVar(slot(vars, v, 0))
+      DlVal(c) ->
+        match c do
+          DlInt(n) -> DlCVal(0, n)
+          DlSym(s) -> DlCVal(1, sym_id(sy, s))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn code_expr(sy : DlSyms, vars : List(String), e : DlExpr) : DlCExpr do
+    match e do
+      DlLeaf(t) -> DlCLeaf(code_term(sy, vars, t))
+      DlAdd(a, b) -> DlCAdd(code_expr(sy, vars, a), code_expr(sy, vars, b))
+      DlSub(a, b) -> DlCSub(code_expr(sy, vars, a), code_expr(sy, vars, b))
+      DlMul(a, b) -> DlCMul(code_expr(sy, vars, a), code_expr(sy, vars, b))
+    end
+  end
+
+  pfn code_step(sy : DlSyms, vars : List(String), s : DlStep) : DlCStep do
+    match s do
+      DlCheck(op, l, r) -> DlCCheck(op, code_term(sy, vars, l), code_term(sy, vars, r))
+      DlAssign(v, e) -> DlCAssign(slot(vars, v, 0), code_expr(sy, vars, e))
+      DlAbsent(a, cols, terms) ->
+        let info = pred_of(sy, sym_id(sy, atom_pred(a)))
+        DlCAbsent(info.pid, List.length(atom_args(a)), index_of(info.colsets, cols, 0), cols,
+                  List.map(terms, fn t -> code_term(sy, vars, t)),
+                  List.map(atom_args(a), fn t -> code_term(sy, vars, t)))
+      DlScan(from_delta, a, cols, terms) ->
+        let info = pred_of(sy, sym_id(sy, atom_pred(a)))
+        DlCScan(from_delta, info.pid, List.length(atom_args(a)), index_of(info.colsets, cols, 0), cols,
+                List.map(terms, fn t -> code_term(sy, vars, t)),
+                List.map(atom_args(a), fn t -> code_term(sy, vars, t)))
+    end
+  end
+
+  pfn twin_ids(labels : List(String), label : String, rid : Int, i : Int, acc : List(Int)) : List(Int) do
+    match labels do
+      Nil -> acc
+      Cons(l, rest) -> twin_ids(rest, label, rid, i + 1, if l == label && i != rid do Cons(i, acc) else acc end)
+    end
+  end
+
+  pfn code_rule(sy : DlSyms, c : DlCompiled, rid : Int, labels : List(String)) : DlCRule do
+    let r = c.rule
+    let vars = rule_vars(r)
+    let shown = List.fold_left(rule_body(r), Nil, fn (acc, l) ->
+      match l do
+        DlPos(a) -> add_new(acc, atom_vars(a))
+        DlNeg(a) -> add_new(acc, atom_vars(a))
+        _ -> acc
+      end)
+    let dnames = List.filter(vars, fn v -> has_str(shown, v))
+    { src: r,
+      rid: rid,
+      vars: vars,
+      head: pred_of(sy, sym_id(sy, head_pred(r))),
+      head_args: List.map(atom_args(rule_head(r)), fn t -> code_term(sy, vars, t)),
+      dnames: dnames,
+      dslots: List.map(dnames, fn v -> slot(vars, v, 0)),
+      twins: twin_ids(labels, rule_label(r), rid, 0, Nil),
+      cfull: List.map(c.full, fn s -> code_step(sy, vars, s)),
+      cvariants: List.map(c.variants, fn pair ->
+        let (p, steps) = pair
+        (sym_id(sy, p), List.map(steps, fn s -> code_step(sy, vars, s)))),
+      cfrom_head: List.map(c.from_head, fn s -> code_step(sy, vars, s)) }
+  end
+
+  -- Rules are numbered in the order of `List.concat(strata)`.
+  pfn code_strata(sy : DlSyms, strata : List(List(DlCompiled)), labels : List(String), rid : Int, acc : List(List(DlCRule)))
+    : List(List(DlCRule)) do
+    match strata do
+      Nil -> List.reverse(acc)
+      Cons(level, rest) ->
+        let coded = List.map(List.enumerate(level), fn pair ->
+          let (i, c) = pair
+          code_rule(sy, c, rid + i, labels))
+        code_strata(sy, rest, labels, rid + List.length(level), Cons(coded, acc))
+    end
+  end
+
+  pfn rule_by_id(rules : List(DlCRule), rid : Int) : Option(DlCRule) do
+    match rules do
+      Nil -> None
+      Cons(c, rest) -> if c.rid == rid do Some(c) else rule_by_id(rest, rid) end
+    end
+  end
+
+  -- ── evaluation ───────────────────────────────────────────────────────
+
+  -- An environment binds slots: (slot, kind, value), newest first.
+  pfn env_kind(env : List((Int, Int, Int)), s : Int) : Int do
+    match env do
+      Nil -> -1
+      Cons(b, rest) ->
+        let (s2, k, _) = b
+        if s2 == s do k else env_kind(rest, s) end
+    end
+  end
+
+  pfn env_val(env : List((Int, Int, Int)), s : Int) : Int do
+    match env do
+      Nil -> 0
+      Cons(b, rest) ->
+        let (s2, _, v) = b
+        if s2 == s do v else env_val(rest, s) end
+    end
+  end
+
+  -- Kind and value of a term; kind -1 for a variable that is not bound.
+  pfn tk(env : List((Int, Int, Int)), t : DlCTerm) : Int do
+    match t do
+      DlCVal(k, _) -> k
+      DlCVar(s) -> env_kind(env, s)
+    end
+  end
+
+  pfn tv(env : List((Int, Int, Int)), t : DlCTerm) : Int do
+    match t do
+      DlCVal(_, v) -> v
+      DlCVar(s) -> env_val(env, s)
+    end
+  end
+
+  -- The (kind, value) pairs of some terms.
+  pfn terms_row(env : List((Int, Int, Int)), ts : List(DlCTerm), acc : List(Int)) : List(Int) do
+    match ts do
+      Nil -> List.reverse(acc)
+      Cons(t, rest) -> terms_row(env, rest, Cons(tv(env, t), Cons(tk(env, t), acc)))
+    end
+  end
+
+  -- Match the arguments against the row cells at `p`.
+  pfn match_cells(env : List((Int, Int, Int)), args : List(DlCTerm), cells : NativeIntArr, p : Int)
+    : Option(List((Int, Int, Int))) do
+    match args do
+      Nil -> Some(env)
+      Cons(t, ts) ->
+        let k = rd(cells, p)
+        let v = rd(cells, p + 1)
+        match t do
+          DlCVal(k2, v2) -> if k == k2 && v == v2 do match_cells(env, ts, cells, p + 2) else None end
+          DlCVar(s) ->
+            let k2 = env_kind(env, s)
+            if k2 < 0 do
+              match_cells(Cons((s, k, v), env), ts, cells, p + 2)
+            else
+              if k2 == k && env_val(env, s) == v do match_cells(env, ts, cells, p + 2) else None end
+            end
+        end
+    end
+  end
+
+  -- The same against a row held as a list.
+  pfn match_list(env : List((Int, Int, Int)), args : List(DlCTerm), row : List(Int)) : Option(List((Int, Int, Int))) do
+    match (args, row) do
+      (Nil, Nil) -> Some(env)
+      (Cons(t, ts), Cons(k, Cons(v, rest))) ->
+        match t do
+          DlCVal(k2, v2) -> if k == k2 && v == v2 do match_list(env, ts, rest) else None end
+          DlCVar(s) ->
+            let k2 = env_kind(env, s)
+            if k2 < 0 do
+              match_list(Cons((s, k, v), env), ts, rest)
+            else
+              if k2 == k && env_val(env, s) == v do match_list(env, ts, rest) else None end
+            end
+        end
+      _ -> None
+    end
+  end
+
+  pfn value(env : List((String, DlConst)), t : DlTerm) : DlConst do
+    match t do
+      DlVal(c) -> c
+      DlVar(v) ->
+        match lookup(env, v) do
+          Some(c) -> c
+          None -> panic("Datalog: variable `" ++ v ++ "` is not bound")
+        end
+    end
+  end
+
+  doc "Does a three-way comparison result (negative, zero, positive) satisfy an ordering operator? False for `=` and `!=`, which `test` decides by equality."
+  fn order(op : DlCmp, c : Int) : Bool do
+    match op do
+      DlLt -> c < 0
+      DlLe -> c <= 0
+      DlGt -> c > 0
+      DlGe -> c >= 0
+      _ -> false
+    end
+  end
+
+  -- `<` and `>=` are complements, and so are `<=` and `>`; `<=` is `<` or
+  -- equal.  A body `X < Y` and a body `X >= Y` therefore split the rows of a
+  -- comparison between two integers, or two symbols, exactly in two.
+
+  @[lemma]
+  fn order_lt_ge(c : Int) : {Unit | order(DlLt, c) == !order(DlGe, c)} do
+    ()
+  end
+
+  @[lemma]
+  fn order_le_gt(c : Int) : {Unit | order(DlLe, c) == !order(DlGt, c)} do
+    ()
+  end
+
+  @[lemma]
+  fn order_le_is_lt_or_equal(c : Int) : {Unit | order(DlLe, c) == (order(DlLt, c) || c == 0)} do
+    ()
+  end
+
+  @[lemma]
+  fn order_flips(c : Int) : {Unit | order(DlLt, c) == order(DlGt, 0 - c) && order(DlLe, c) == order(DlGe, 0 - c)} do
+    ()
+  end
+
+  -- Every comparison reads only the sign of `c`: doubling it changes nothing.
+  @[lemma]
+  fn order_reads_sign(op : DlCmp, c : Int) : {Unit | order(op, c) == order(op, c + c)} do
+    ()
+  end
+
+  -- The four builders are the constructors.
+  @[lemma]
+  fn sym_builds(s : String) : {Unit | sym(s) == DlSym(s)} do
+    ()
+  end
+
+  @[lemma]
+  fn int_builds(n : Int) : {Unit | int(n) == DlInt(n)} do
+    ()
+  end
+
+  @[lemma]
+  fn fact_builds(pred : String, args : List(DlConst)) : {Unit | fact(pred, args) == DlFact(pred, args)} do
+    ()
+  end
+
+  @[lemma]
+  fn atom_builds(pred : String, args : List(DlTerm)) : {Unit | atom(pred, args) == DlAtom(pred, args)} do
+    ()
+  end
+
+  -- An ordering between a symbol and an integer never holds.
+  pfn test(names : DlNames, op : DlCmp, lk : Int, lv : Int, rk : Int, rv : Int) : Bool do
+    match op do
+      DlEq -> lk == rk && lv == rv
+      DlNe -> lk != rk || lv != rv
+      _ ->
+        if lk == 0 && rk == 0 do
+          order(op, if lv < rv do -1 else if lv > rv do 1 else 0 end end)
+        else
+          if lk == 1 && rk == 1 do
+            let a = sym_name(names, lv)
+            let b = sym_name(names, rv)
+            order(op, if a < b do -1 else if a > b do 1 else 0 end end)
+          else
+            false
+          end
+        end
+    end
+  end
+
+  -- Kind and value of an expression; kind -1 when arithmetic meets a symbol.
+  @[no_warn_recursion]
+  pfn eval_expr(env : List((Int, Int, Int)), e : DlCExpr) : (Int, Int) do
+    match e do
+      DlCLeaf(t) -> (tk(env, t), tv(env, t))
+      DlCAdd(a, b) -> arith(env, a, b, 0)
+      DlCSub(a, b) -> arith(env, a, b, 1)
+      DlCMul(a, b) -> arith(env, a, b, 2)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn arith(env : List((Int, Int, Int)), a : DlCExpr, b : DlCExpr, op : Int) : (Int, Int) do
+    let (ak, av) = eval_expr(env, a)
+    let (bk, bv) = eval_expr(env, b)
+    if ak == 0 && bk == 0 do
+      (0, if op == 0 do av + bv else if op == 1 do av - bv else av * bv end end)
+    else
+      (-1, 0)
+    end
+  end
+
+  -- Does a live row of the chain match?
+  pfn chain_any(env : List((Int, Int, Int)), args : List(DlCTerm), cells : NativeIntArr, off : NativeIntArr,
+                e : Int, link : Int) : Bool do
+    if e == 0 do
+      false
+    else
+      let at = rd(off, e - 1)
+      let hit = if rd(cells, at + 2) == 1 do
+        match match_cells(env, args, cells, at + 4) do
+          Some(_) -> true
+          None -> false
+        end
+      else
+        false
+      end
+      if hit do true else chain_any(env, args, cells, off, rd(cells, at + link), link) end
+    end
+  end
+
+  -- Run one plan from `env`; add each satisfying environment to `acc`.
+  -- Nothing here writes: the rows a plan derives go in after it has run.
+  @[no_warn_recursion]
+  pfn exec(st : DlStore, delta : DlStore, names : DlNames, label : String, steps : List(DlCStep),
+           env : List((Int, Int, Int)), acc : List(List((Int, Int, Int))))
+    : Result(List(List((Int, Int, Int))), DlError) do
+    match steps do
+      Nil -> Ok(Cons(env, acc))
+      Cons(step, rest) ->
+        match step do
+          DlCCheck(op, l, r) ->
+            if test(names, op, tk(env, l), tv(env, l), tk(env, r), tv(env, r)) do
+              exec(st, delta, names, label, rest, env, acc)
+            else
+              Ok(acc)
+            end
+          DlCAssign(s, e) ->
+            let (k, v) = eval_expr(env, e)
+            if k < 0 do
+              Err(DlNotInt(label))
+            else
+              let k2 = env_kind(env, s)
+              if k2 < 0 do
+                exec(st, delta, names, label, rest, Cons((s, k, v), env), acc)
+              else
+                if k2 == k && env_val(env, s) == v do exec(st, delta, names, label, rest, env, acc) else Ok(acc) end
+              end
+            end
+          DlCAbsent(pid, arity, ord, cols, keys, args) ->
+            let e = chain_head(st, pid, ord, cols, terms_row(env, keys, Nil))
+            if chain_any(env, args, st.cells, st.off, e, 4 + 2 * arity + ord) do
+              Ok(acc)
+            else
+              exec(st, delta, names, label, rest, env, acc)
+            end
+          DlCScan(from_delta, pid, arity, ord, cols, keys, args) ->
+            let vals = terms_row(env, keys, Nil)
+            if from_delta do
+              exec_chain(st, delta, names, label, rest, env, args, delta.cells, delta.off,
+                         chain_head(delta, pid, ord, cols, vals), 4 + 2 * arity + ord, acc)
+            else
+              exec_chain(st, delta, names, label, rest, env, args, st.cells, st.off,
+                         chain_head(st, pid, ord, cols, vals), 4 + 2 * arity + ord, acc)
+            end
+        end
+    end
+  end
+
+  -- Walk a chain, newest row first, and continue the plan from each live
+  -- row that matches.
+  @[no_warn_recursion]
+  pfn exec_chain(st : DlStore, delta : DlStore, names : DlNames, label : String, rest : List(DlCStep),
+                 env : List((Int, Int, Int)), args : List(DlCTerm), cells : NativeIntArr, off : NativeIntArr,
+                 e : Int, link : Int, acc : List(List((Int, Int, Int))))
+    : Result(List(List((Int, Int, Int))), DlError) do
+    if e == 0 do
+      Ok(acc)
+    else
+      let at = rd(off, e - 1)
+      let next = rd(cells, at + link)
+      if rd(cells, at + 2) == 1 do
+        match match_cells(env, args, cells, at + 4) do
+          None -> exec_chain(st, delta, names, label, rest, env, args, cells, off, next, link, acc)
+          Some(env2) ->
+            let? acc2 = exec(st, delta, names, label, rest, env2, acc)
+            exec_chain(st, delta, names, label, rest, env, args, cells, off, next, link, acc2)
+        end
+      else
+        exec_chain(st, delta, names, label, rest, env, args, cells, off, next, link, acc)
+      end
+    end
+  end
+
+  -- ── recorded derivations ─────────────────────────────────────────────
+
+  pfn instantiate(env : List((String, DlConst)), a : DlAtom) : DlAtom do
+    DlAtom(atom_pred(a), List.map(atom_args(a), fn t ->
+      match t do
+        DlVal(_) -> t
+        DlVar(v) ->
+          match lookup(env, v) do
+            Some(c) -> DlVal(c)
+            None -> t
+          end
+      end))
+  end
+
+  pfn derivation_of(r : DlRule, env : List((String, DlConst))) : DlDerivation do
+    let body = rule_body(r)
+    DlDerivation(rule_label(r),
+      List.map(positive_atoms(body), fn a -> DlFact(atom_pred(a), List.map(atom_args(a), fn t -> value(env, t)))),
+      List.filter_map(body, fn l ->
+        match l do
+          DlNeg(a) -> Some(instantiate(env, a))
+          _ -> None
+        end))
+  end
+
+  -- What is stored of an environment: the pairs of the rule's `dslots`,
+  -- kind -1 for one that is not bound.
+  pfn deriv_vals(env : List((Int, Int, Int)), slots : List(Int), acc : List(Int)) : List(Int) do
+    match slots do
+      Nil -> List.reverse(acc)
+      Cons(s, rest) ->
+        let k = env_kind(env, s)
+        deriv_vals(env, rest, Cons(if k < 0 do 0 else env_val(env, s) end, Cons(k, acc)))
+    end
+  end
+
+  pfn named_env(names : DlNames, vars : List(String), vals : List(Int), acc : List((String, DlConst)))
+    : List((String, DlConst)) do
+    match (vars, vals) do
+      (Cons(v, vs), Cons(k, Cons(x, rest))) ->
+        if k < 0 do named_env(names, vs, rest, acc) else named_env(names, vs, rest, Cons((v, decode(names, k, x)), acc)) end
+      _ -> acc
+    end
+  end
+
+  pfn decode_deriv(names : DlNames, c : DlCRule, vals : List(Int)) : DlDerivation do
+    derivation_of(c.src, named_env(names, c.dnames, vals, Nil))
+  end
+
+  pfn stored_deriv(names : DlNames, rules : List(DlCRule), dcells : NativeIntArr, d : Int) : Option(DlDerivation) do
+    match rule_by_id(rules, rd(dcells, d)) do
+      None -> None
+      Some(c) -> Some(decode_deriv(names, c, cells_list(dcells, d + 2, 2 * List.length(c.dslots), Nil)))
+    end
+  end
+
+  -- Is this derivation already in the chain?  Two from one rule are equal
+  -- when their stored values are.  Two from different rules can only be
+  -- equal when the rules share a label; those are compared as derivations.
+  pfn has_deriv(names : DlNames, rules : List(List(DlCRule)), dcells : NativeIntArr, e : Int,
+                c : DlCRule, vals : List(Int)) : Bool do
+    if e == 0 do
+      false
+    else
+      let d = e - 1
+      let rid = rd(dcells, d)
+      let same = if rid == c.rid do
+        cells_are(dcells, d + 2, vals)
+      else
+        if has_int(c.twins, rid) do
+          match stored_deriv(names, List.concat(rules), dcells, d) do
+            Some(x) -> x == decode_deriv(names, c, vals)
+            None -> false
+          end
+        else
+          false
+        end
+      end
+      if same do true else has_deriv(names, rules, dcells, rd(dcells, d + 1), c, vals) end
+    end
+  end
+
+  pfn push_deriv(st : DlStore, r : Int, rid : Int, vals : List(Int)) : DlStore do
+    match st do
+      { cells: cells, used: used, off: off, count: count, alive: alive, table: table, idx: idx, idx_used: idx_used,
+        dcells: dcells, dused: dused } ->
+        let at = rd(off, r)
+        let need = dused + 2 + List.length(vals)
+        let d1 = NativeArray.set_int(grown(dcells, dused, need), dused, rid)
+        let d2 = NativeArray.set_int(d1, dused + 1, rd(cells, at + 3))
+        let d3 = write_cells(d2, dused + 2, vals)
+        let c1 = NativeArray.set_int(cells, at + 3, dused + 1)
+        { cells: c1, used: used, off: off, count: count, alive: alive, table: table, idx: idx, idx_used: idx_used,
+          dcells: d3, dused: need }
+    end
+  end
+
+  pfn deriv_head(st : DlStore, r : Int) : Int do
+    rd(st.cells, rd(st.off, r) + 3)
+  end
+
+  -- Record that rule `c` derived row `r` from `env`.
+  pfn record(st : DlStore, r : Int, c : DlCRule, env : List((Int, Int, Int)), prov : DlProvenance, fresh : Bool,
+             names : DlNames, rules : List(List(DlCRule))) : DlStore do
+    match prov do
+      DlOff -> st
+      DlFirst -> if fresh do push_deriv(st, r, c.rid, deriv_vals(env, c.dslots, Nil)) else st end
+      DlAll ->
+        let vals = deriv_vals(env, c.dslots, Nil)
+        if has_deriv(names, rules, st.dcells, deriv_head(st, r), c, vals) do st else push_deriv(st, r, c.rid, vals) end
+    end
+  end
+
+  -- ── the fixpoint ─────────────────────────────────────────────────────
+
+  -- A row that does not hold, for derivations to hang on: under `DlAll` a
+  -- lattice value that is offered and loses still has its derivations kept.
+  pfn ghost(st : DlStore, info : DlPred, row : List(Int)) : (DlStore, Int) do
+    match insert(st, info, row) do
+      (st2, r) -> (kill(st2, r, false), r)
+    end
+  end
+
+  -- Add what a plan derived (oldest first) to the store, and the new rows to `next`.
+  pfn commit(st : DlStore, next : DlStore, names : DlNames, c : DlCRule, prov : DlProvenance,
+             rules : List(List(DlCRule)), envs : List(List((Int, Int, Int)))) : (DlStore, DlStore) do
+    match envs do
+      Nil -> (st, next)
+      Cons(env, rest) ->
+        let row = terms_row(env, c.head_args, Nil)
+        match store_add(st, c.head, row, names) do
+          (st1, fresh, r1) ->
+            let placed = if r1 < 0 && prov == DlAll do ghost(st1, c.head, row) else (st1, r1) end
+            match placed do
+              (st2, r) ->
+                let st3 = if r < 0 do st2 else record(st2, r, c, env, prov, fresh, names, rules) end
+                if fresh do
+                  commit(st3, set_put(next, c.head, row), names, c, prov, rules, rest)
+                else
+                  commit(st3, next, names, c, prov, rules, rest)
+                end
+            end
+        end
+    end
+  end
+
+  -- What a fixpoint reads and never changes.
+  ptype DlCx = { cx_names : DlNames, cx_prov : DlProvenance, cx_rules : List(List(DlCRule)), cx_max : Int }
+
+  pfn cx_of(db : DlDb) : DlCx do
+    { cx_names: db.sy.names, cx_prov: db.prov, cx_rules: db.rules, cx_max: db.max_rounds }
+  end
+
+  -- The fixpoint carries the store by itself, outside the database record,
+  -- so a rule firing takes no record apart and builds none.
+  pfn fire(cx : DlCx, st : DlStore, delta : DlStore, next : DlStore, c : DlCRule, steps : List(DlCStep))
+    : Result((DlStore, DlStore), DlError) do
+    match exec(st, delta, cx.cx_names, rule_label(c.src), steps, Nil, Nil) do
+      Err(e) -> Err(e)
+      Ok(envs) -> Ok(commit(st, next, cx.cx_names, c, cx.cx_prov, cx.cx_rules, List.reverse(envs)))
+    end
+  end
+
+  pfn set_has(st : DlStore, pid : Int) : Bool do
+    chain_head(st, pid, 0, Nil, Nil) != 0
+  end
+
+  -- One round over `rules`: every variant whose relation passes the test
+  -- reads the delta.
+  pfn round(cx : DlCx, st : DlStore, delta : DlStore, next : DlStore, rules : List(DlCRule), heads : List(Int),
+            any_pred : Bool)
+    : Result((DlStore, DlStore), DlError) do
+    match rules do
+      Nil -> Ok((st, next))
+      Cons(c, rest) ->
+        match round_variants(cx, st, delta, next, c, c.cvariants, heads, any_pred) do
+          Err(e) -> Err(e)
+          Ok((st2, next2)) -> round(cx, st2, delta, next2, rest, heads, any_pred)
+        end
+    end
+  end
+
+  pfn round_variants(cx : DlCx, st : DlStore, delta : DlStore, next : DlStore, c : DlCRule,
+                     variants : List((Int, List(DlCStep))), heads : List(Int), any_pred : Bool)
+    : Result((DlStore, DlStore), DlError) do
+    match variants do
+      Nil -> Ok((st, next))
+      Cons(pair, rest) ->
+        let (p, steps) = pair
+        let wanted2 = if any_pred do set_has(delta, p) else has_int(heads, p) && set_has(delta, p) end
+        if wanted2 do
+          match fire(cx, st, delta, next, c, steps) do
+            Err(e) -> Err(e)
+            Ok((st2, next2)) -> round_variants(cx, st2, delta, next2, c, rest, heads, any_pred)
+          end
+        else
+          round_variants(cx, st, delta, next, c, rest, heads, any_pred)
+        end
+    end
+  end
+
+  pfn seed_pass(cx : DlCx, st : DlStore, none : DlStore, delta : DlStore, rules : List(DlCRule))
+    : Result((DlStore, DlStore), DlError) do
+    match rules do
+      Nil -> Ok((st, delta))
+      Cons(c, rest) ->
+        match fire(cx, st, none, delta, c, c.cfull) do
+          Err(e) -> Err(e)
+          Ok((st2, delta2)) -> seed_pass(cx, st2, none, delta2, rest)
+        end
+    end
+  end
+
+  pfn fixpoint(cx : DlCx, st : DlStore, delta : DlStore, rules : List(DlCRule), heads : List(Int), rounds : Int)
+    : Result(DlStore, DlError) do
+    if delta.count == 0 do
+      Ok(st)
+    else
+      if rounds >= cx.cx_max do
+        Err(DlDiverged(cx.cx_max))
+      else
+        match round(cx, st, delta, store_new(), rules, heads, false) do
+          Err(e) -> Err(e)
+          Ok((st2, next)) -> fixpoint(cx, st2, next, rules, heads, rounds + 1)
+        end
+      end
+    end
+  end
+
+  -- Semi-naive evaluation of one stratum.  One full pass seeds the delta.
+  -- After that a rule is re-run once per positive atom that reads a relation
+  -- defined in this stratum, with that atom restricted to the last round's
+  -- new rows.  Every rule instance has a newest premise, so it is found in
+  -- the round after that premise appears.
+  pfn eval_stratum(cx : DlCx, st : DlStore, rules : List(DlCRule)) : Result(DlStore, DlError) do
+    let heads = List.map(rules, fn c -> c.head.pid)
+    match seed_pass(cx, st, store_new(), store_new(), rules) do
+      Err(e) -> Err(e)
+      Ok((st2, delta)) -> fixpoint(cx, st2, delta, rules, heads, 0)
+    end
+  end
+
+  pfn eval_strata_st(cx : DlCx, st : DlStore, strata : List(List(DlCRule))) : Result(DlStore, DlError) do
+    match strata do
+      Nil -> Ok(st)
+      Cons(rules, rest) ->
+        match eval_stratum(cx, st, rules) do
+          Err(e) -> Err(e)
+          Ok(st2) -> eval_strata_st(cx, st2, rest)
+        end
+    end
+  end
+
+  pfn eval_strata(db : DlDb, strata : List(List(DlCRule))) : Result(DlDb, DlError) do
+    let cx = cx_of(db)
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+        match eval_strata_st(cx, st, strata) do
+          Err(e) -> Err(e)
+          Ok(st2) -> Ok({ prog: prog, prov: prov, max_rounds: max_rounds, st: st2, given: given, sy: sy, rules: rules })
+        end
+    end
+  end
+
+  -- Add the rows of `from`, oldest first, to `into`.
+  pfn merge_set(sy : DlSyms, into : DlStore, from : DlStore, r : Int) : DlStore do
+    if r >= from.count do
+      into
+    else
+      let at = rd(from.off, r)
+      let row = cells_list(from.cells, at + 4, 2 * rd(from.cells, at + 1), Nil)
+      merge_set(sy, set_put(into, pred_of(sy, rd(from.cells, at)), row), from, r + 1)
+    end
+  end
+
+  -- Continue the fixpoint of one stratum after `seed` rows were added.  Any
+  -- positive atom may now read new rows, so every variant is a candidate.
+  -- Rows added on the way are collected in `seed`.
+  pfn resume_stratum(cx : DlCx, sy : DlSyms, st : DlStore, seed : DlStore, delta : DlStore, rules : List(DlCRule),
+                     rounds : Int)
+    : Result((DlStore, DlStore), DlError) do
+    if rounds >= cx.cx_max do
+      Err(DlDiverged(cx.cx_max))
+    else
+      match round(cx, st, delta, store_new(), rules, Nil, true) do
+        Err(e) -> Err(e)
+        Ok((st2, next)) ->
+          let seed2 = merge_set(sy, seed, next, 0)
+          if next.count == 0 do Ok((st2, seed2)) else resume_stratum(cx, sy, st2, seed2, next, rules, rounds + 1) end
+      end
+    end
+  end
+
+  pfn resume_st(cx : DlCx, sy : DlSyms, st : DlStore, seed : DlStore, strata : List(List(DlCRule)))
+    : Result((DlStore, DlStore), DlError) do
+    match strata do
+      Nil -> Ok((st, seed))
+      Cons(rules, rest) ->
+        match resume_stratum(cx, sy, st, seed, seed, rules, 0) do
+          Err(e) -> Err(e)
+          Ok((st2, seed2)) -> resume_st(cx, sy, st2, seed2, rest)
+        end
+    end
+  end
+
+  -- Only for programs without negation or lattices, where adding facts never
+  -- takes a conclusion back.
+  pfn resume(db : DlDb, seed : DlStore, strata : List(List(DlCRule))) : Result((DlDb, DlStore), DlError) do
+    let cx = cx_of(db)
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+        match resume_st(cx, sy, st, seed, strata) do
+          Err(e) -> Err(e)
+          Ok((st2, seed2)) ->
+            Ok(({ prog: prog, prov: prov, max_rounds: max_rounds, st: st2, given: given, sy: sy, rules: rules }, seed2))
+        end
+    end
+  end
+
+  pfn check_fact(prog : DlProgram, f : DlFact) : Result(Unit, DlError) do
+    match f do
+      DlFact(p, row) ->
+        let got = List.length(row)
+        match mget(prog.arities, p) do
+          Some(expected) -> if expected == got do Ok(()) else Err(DlArity(p, expected, got)) end
+          None -> Ok(())
+        end
+    end
+  end
+
+  pfn check_facts(prog : DlProgram, fs : List(DlFact)) : Result(Unit, DlError) do
+    match fs do
+      Nil -> Ok(())
+      Cons(f, rest) ->
+        let? _ = check_fact(prog, f)
+        check_facts(prog, rest)
+    end
+  end
+
+  -- Put a row among the given ones.  A row that was given before and taken
+  -- back keeps the place it had, so the order is that of first giving.
+  pfn note_given(given : DlStore, pid : Int, row : List(Int)) : DlStore do
+    if find(given, pid, row) >= 0 do
+      given
+    else
+      let old = find_any(given, pid, row)
+      if old >= 0 do revive(given, old) else set_put(given, bare(pid), row) end
+    end
+  end
+
+  -- Mark a fact as given and add its row.  The Bool is true when the row is
+  -- new; the predicate and the row come back for the caller's delta.
+  pfn give(db : DlDb, f : DlFact) : (DlDb, Bool, DlPred, List(Int)) do
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+        match f do
+          DlFact(p, consts) ->
+            let (sy1, row) = encode_row(sy, consts, Nil)
+            let (sy2, info) = ensure_pred(sy1, prog, p)
+            let given2 = note_given(given, info.pid, row)
+            let (st2, fresh, _) = store_add(st, info, row, sy2.names)
+            ({ prog: prog, prov: prov, max_rounds: max_rounds, st: st2, given: given2, sy: sy2, rules: rules },
+             fresh, info, row)
+        end
+    end
+  end
+
+  pfn give_all(db : DlDb, fs : List(DlFact)) : DlDb do
+    match fs do
+      Nil -> db
+      Cons(f, rest) ->
+        match give(db, f) do
+          (db2, _, _, _) -> give_all(db2, rest)
+        end
+    end
+  end
+
+  pfn empty_db(prog : DlProgram, prov : DlProvenance, max_rounds : Int) : DlDb do
+    let all = List.map(List.concat(prog.strata), fn c -> c.rule)
+    let sy1 = List.fold_left(List.flat_map(all, rule_syms), syms_new(), fn (sy, s) ->
+      let (sy2, _) = intern(sy, s)
+      sy2)
+    let sy3 = List.fold_left(List.flat_map(all, fn r -> List.map(rule_atoms(r), atom_pred)), sy1, fn (sy, p) ->
+      let (sy2, _) = ensure_pred(sy, prog, p)
+      sy2)
+    { prog: prog, prov: prov, max_rounds: max_rounds, st: store_new(), given: store_new(), sy: sy3,
+      rules: code_strata(sy3, prog.strata, List.map(all, rule_label), 0, Nil) }
+  end
+
+  doc "Evaluate to the fixpoint over the program's own facts plus the given ones, with a chosen provenance mode and round limit."
+  fn run_with(prog : DlProgram, facts : List(DlFact), prov : DlProvenance, max_rounds : Int) : Result(DlDb, DlError) do
+    let? _ = check_facts(prog, facts)
+    let db = give_all(empty_db(prog, prov, max_rounds), List.append(prog.own_facts, facts))
+    let strata = db.rules
+    eval_strata(db, strata)
+  end
+
+  doc "Evaluate to the fixpoint, keeping one derivation per fact, with a limit of one million rounds per stratum."
+  fn run(prog : DlProgram, facts : List(DlFact)) : Result(DlDb, DlError) do
+    run_with(prog, facts, DlFirst, 1000000)
+  end
+
+  -- Add the given rows that still hold, oldest first, to an empty store.
+  pfn regive(sy : DlSyms, st : DlStore, given : DlStore, r : Int) : DlStore do
+    if r >= given.count do
+      st
+    else
+      let at = rd(given.off, r)
+      if rd(given.cells, at + 2) == 1 do
+        let row = cells_list(given.cells, at + 4, 2 * rd(given.cells, at + 1), Nil)
+        match store_add(st, pred_of(sy, rd(given.cells, at)), row, sy.names) do
+          (st2, _, _) -> regive(sy, st2, given, r + 1)
+        end
+      else
+        regive(sy, st, given, r + 1)
+      end
+    end
+  end
+
+  -- Evaluate again from nothing over the facts that are still given.
+  pfn rebuild(db : DlDb) : Result(DlDb, DlError) do
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: _, given: given, sy: sy, rules: rules } ->
+        let st2 = regive(sy, store_new(), given, 0)
+        eval_strata({ prog: prog, prov: prov, max_rounds: max_rounds, st: st2, given: given, sy: sy, rules: rules }, rules)
+    end
+  end
+
+  -- ── queries ──────────────────────────────────────────────────────────
+
+  pfn const_lt(a : DlConst, b : DlConst) : Bool do const_le(a, b) && a != b end
+
+  pfn row_lt(a : List(DlConst), b : List(DlConst)) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> false
+      (Nil, _) -> true
+      (_, Nil) -> false
+      (Cons(x, xs), Cons(y, ys)) -> if x == y do row_lt(xs, ys) else const_lt(x, y) end
+    end
+  end
+
+  pfn fact_lt(a : DlFact, b : DlFact) : Bool do
+    match (a, b) do
+      (DlFact(p, r1), DlFact(q, r2)) -> if p == q do row_lt(r1, r2) else p < q end
+    end
+  end
+
+  pfn sort_facts(fs : List(DlFact)) : List(DlFact) do
+    List.sort_by(fs, fn (a, b) -> fact_lt(a, b))
+  end
+
+  -- A fact in the store's terms: its predicate and its row.  `None` when
+  -- the predicate or a symbol was never seen, so that it cannot hold.
+  pfn coded(sy : DlSyms, f : DlFact) : Option((DlPred, List(Int))) do
+    match f do
+      DlFact(p, consts) ->
+        match pred_by_id(sy.preds, sym_id(sy, p)) do
+          None -> None
+          Some(info) ->
+            match known_row(sy, consts, Nil) do
+              None -> None
+              Some(row) -> Some((info, row))
+            end
+        end
+    end
+  end
+
+  -- Where the live rows of a chain start in the cells.
+  pfn chain_ats(cells : NativeIntArr, off : NativeIntArr, e : Int, acc : List(Int)) : List(Int) do
+    if e == 0 do
+      acc
+    else
+      let at = rd(off, e - 1)
+      let next = rd(cells, at + 4 + 2 * rd(cells, at + 1))
+      if rd(cells, at + 2) == 1 do chain_ats(cells, off, next, Cons(at, acc)) else chain_ats(cells, off, next, acc) end
+    end
+  end
+
+  pfn mark_row_syms(cells : NativeIntArr, p : Int, n2 : Int, seen : NativeIntArr) : NativeIntArr do
+    if n2 <= 0 do
+      seen
+    else
+      if rd(cells, p) == 1 do
+        mark_row_syms(cells, p + 2, n2 - 2, NativeArray.set_int(seen, rd(cells, p + 1), 1))
+      else
+        mark_row_syms(cells, p + 2, n2 - 2, seen)
+      end
+    end
+  end
+
+  pfn mark_syms(cells : NativeIntArr, ats : List(Int), seen : NativeIntArr) : NativeIntArr do
+    match ats do
+      Nil -> seen
+      Cons(at, rest) -> mark_syms(cells, rest, mark_row_syms(cells, at + 4, 2 * rd(cells, at + 1), seen))
+    end
+  end
+
+  pfn marked_ids(seen : NativeIntArr, i : Int, acc : List(Int)) : List(Int) do
+    if i < 0 do acc else marked_ids(seen, i - 1, if rd(seen, i) == 1 do Cons(i, acc) else acc end) end
+  end
+
+  pfn write_ranks(rank : NativeIntArr, named : List((String, Int)), i : Int) : NativeIntArr do
+    match named do
+      Nil -> rank
+      Cons(pair, rest) ->
+        let (_, id) = pair
+        write_ranks(NativeArray.set_int(rank, id, i), rest, i + 1)
+    end
+  end
+
+  -- For every symbol in the rows at `ats`, its place among them by text.
+  -- Sorting rows then compares integers only.
+  pfn sym_ranks(names : DlNames, n : Int, cells : NativeIntArr, ats : List(Int)) : NativeIntArr do
+    let seen = mark_syms(cells, ats, ints(n))
+    let ids = marked_ids(seen, n - 1, Nil)
+    let named = List.sort_by(List.map(ids, fn i -> (sym_name(names, i), i)), fn (a, b) ->
+      let (x, _) = a
+      let (y, _) = b
+      x < y)
+    write_ranks(seen, named, 0)
+  end
+
+  -- The order of `row_lt`, on two rows of the same relation in the cells.
+  pfn row_before(cells : NativeIntArr, rank : NativeIntArr, pa : Int, pb : Int, n2 : Int) : Bool do
+    if n2 <= 0 do
+      false
+    else
+      let ka = rd(cells, pa)
+      let kb = rd(cells, pb)
+      if ka != kb do
+        ka < kb
+      else
+        let va = if ka == 1 do rd(rank, rd(cells, pa + 1)) else rd(cells, pa + 1) end
+        let vb = if kb == 1 do rd(rank, rd(cells, pb + 1)) else rd(cells, pb + 1) end
+        if va == vb do row_before(cells, rank, pa + 2, pb + 2, n2 - 2) else va < vb end
+      end
+    end
+  end
+
+  -- Bottom-up merge sort of row offsets, between two arrays of the same size.
+  pfn merge_runs(cells : NativeIntArr, rank : NativeIntArr, n2 : Int, src : NativeIntArr, dst : NativeIntArr,
+                 i : Int, mid : Int, j : Int, hi : Int, k : Int) : NativeIntArr do
+    if i < mid do
+      if j < hi do
+        let a = rd(src, i)
+        let b = rd(src, j)
+        if row_before(cells, rank, b + 4, a + 4, n2) do
+          merge_runs(cells, rank, n2, src, NativeArray.set_int(dst, k, b), i, mid, j + 1, hi, k + 1)
+        else
+          merge_runs(cells, rank, n2, src, NativeArray.set_int(dst, k, a), i + 1, mid, j, hi, k + 1)
+        end
+      else
+        merge_runs(cells, rank, n2, src, NativeArray.set_int(dst, k, rd(src, i)), i + 1, mid, j, hi, k + 1)
+      end
+    else
+      if j < hi do
+        merge_runs(cells, rank, n2, src, NativeArray.set_int(dst, k, rd(src, j)), i, mid, j + 1, hi, k + 1)
+      else
+        dst
+      end
+    end
+  end
+
+  pfn merge_pass(cells : NativeIntArr, rank : NativeIntArr, n2 : Int, src : NativeIntArr, dst : NativeIntArr,
+                 lo : Int, width : Int, n : Int) : NativeIntArr do
+    if lo >= n do
+      dst
+    else
+      let mid = if lo + width < n do lo + width else n end
+      let hi = if lo + 2 * width < n do lo + 2 * width else n end
+      merge_pass(cells, rank, n2, src, merge_runs(cells, rank, n2, src, dst, lo, mid, mid, hi, lo), lo + 2 * width,
+                 width, n)
+    end
+  end
+
+  pfn merge_sort(cells : NativeIntArr, rank : NativeIntArr, n2 : Int, src : NativeIntArr, dst : NativeIntArr,
+                 width : Int, n : Int) : NativeIntArr do
+    if width >= n do
+      src
+    else
+      let dst2 = merge_pass(cells, rank, n2, src, dst, 0, width, n)
+      merge_sort(cells, rank, n2, dst2, src, width * 2, n)
+    end
+  end
+
+  pfn fill_ints(a : NativeIntArr, xs : List(Int), i : Int) : NativeIntArr do
+    match xs do
+      Nil -> a
+      Cons(x, rest) -> fill_ints(NativeArray.set_int(a, i, x), rest, i + 1)
+    end
+  end
+
+  pfn decode_sorted(names : DlNames, cells : NativeIntArr, sorted : NativeIntArr, n2 : Int, i : Int,
+                    acc : List(List(DlConst))) : List(List(DlConst)) do
+    if i < 0 do
+      acc
+    else
+      decode_sorted(names, cells, sorted, n2, i - 1, Cons(decode_cells(names, cells, rd(sorted, i) + 4, n2, Nil), acc))
+    end
+  end
+
+  pfn decode_cells(names : DlNames, cells : NativeIntArr, p : Int, n2 : Int, acc : List(DlConst))
+    : List(DlConst) do
+    if n2 <= 0 do
+      acc
+    else
+      decode_cells(names, cells, p, n2 - 2, Cons(decode(names, rd(cells, p + n2 - 2), rd(cells, p + n2 - 1)), acc))
+    end
+  end
+
+  doc "All tuples of a relation, sorted."
+  fn facts(db : DlDb, pred : String) : List(List(DlConst)) do
+    let pid = sym_id(db.sy, pred)
+    if pid < 0 do
+      Nil
+    else
+      let st = db.st
+      let names = db.sy.names
+      let cells = st.cells
+      let ats = chain_ats(cells, st.off, chain_head(st, pid, 0, Nil, Nil), Nil)
+      let rank = sym_ranks(names, db.sy.n, cells, ats)
+      let n = List.length(ats)
+      let n2 = match ats do
+        Nil -> 0
+        Cons(at, _) -> 2 * rd(cells, at + 1)
+      end
+      let sorted = merge_sort(cells, rank, n2, fill_ints(ints(n), ats, 0), ints(n), 1, n)
+      decode_sorted(names, cells, sorted, n2, n - 1, Nil)
+    end
+  end
+
+  doc "Does the fact hold?"
+  fn mem(db : DlDb, f : DlFact) : Bool do
+    match coded(db.sy, f) do
+      None -> false
+      Some(cf) ->
+        let (info, row) = cf
+        find(db.st, info.pid, row) >= 0
+    end
+  end
+
+  -- Every live row of a store, as facts.
+  pfn store_facts(names : DlNames, st : DlStore, r : Int, acc : List(DlFact)) : List(DlFact) do
+    if r >= st.count do
+      acc
+    else
+      let at = rd(st.off, r)
+      if rd(st.cells, at + 2) == 1 do
+        let row = decode_row(names, cells_list(st.cells, at + 4, 2 * rd(st.cells, at + 1), Nil), Nil)
+        store_facts(names, st, r + 1, Cons(DlFact(sym_name(names, rd(st.cells, at)), row), acc))
+      else
+        store_facts(names, st, r + 1, acc)
+      end
+    end
+  end
+
+  pfn all_facts(db : DlDb) : List(DlFact) do
+    sort_facts(store_facts(db.sy.names, db.st, 0, Nil))
+  end
+
+  doc "Every fact that holds, as text, sorted."
+  fn dump(db : DlDb) : List(String) do
+    List.sort_by(List.map(all_facts(db), fact_to_string), fn (a, b) -> a < b)
+  end
+
+  pfn binding_lt(a : List((String, DlConst)), b : List((String, DlConst))) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> false
+      (Nil, _) -> true
+      (_, Nil) -> false
+      (Cons(x, xs), Cons(y, ys)) ->
+        let (v, c) = x
+        let (w, d) = y
+        if v != w do v < w else if c != d do const_lt(c, d) else binding_lt(xs, ys) end end
+    end
+  end
+
+  -- The environments of the live rows of a chain that match.
+  pfn query_chain(args : List(DlCTerm), arity : Int, cells : NativeIntArr, off : NativeIntArr, e : Int,
+                  acc : List(List((Int, Int, Int)))) : List(List((Int, Int, Int))) do
+    if e == 0 do
+      acc
+    else
+      let at = rd(off, e - 1)
+      let n = rd(cells, at + 1)
+      let next = rd(cells, at + 4 + 2 * n)
+      if rd(cells, at + 2) == 1 && n == arity do
+        match match_cells(Nil, args, cells, at + 4) do
+          Some(env) -> query_chain(args, arity, cells, off, next, Cons(env, acc))
+          None -> query_chain(args, arity, cells, off, next, acc)
+        end
+      else
+        query_chain(args, arity, cells, off, next, acc)
+      end
+    end
+  end
+
+  -- The bound variables that are reported, with their values.
+  pfn shown_bindings(names : DlNames, vars : List(String), i : Int, env : List((Int, Int, Int)),
+                     acc : List((String, DlConst))) : List((String, DlConst)) do
+    match vars do
+      Nil -> acc
+      Cons(v, rest) ->
+        let k = env_kind(env, i)
+        if k < 0 || is_wild(v) do
+          shown_bindings(names, rest, i + 1, env, acc)
+        else
+          shown_bindings(names, rest, i + 1, env, Cons((v, decode(names, k, env_val(env, i))), acc))
+        end
+    end
+  end
+
+  doc "Bindings of the atom's variables, each sorted by variable name; the list is sorted too. Variables starting with `_` are not reported."
+  fn query(db : DlDb, a : DlAtom) : List(List((String, DlConst))) do
+    let pid = sym_id(db.sy, atom_pred(a))
+    if pid < 0 do
+      Nil
+    else
+      let st = db.st
+      let names = db.sy.names
+      let vars = add_new(Nil, atom_vars(a))
+      let args = List.map(atom_args(a), fn t -> code_term(db.sy, vars, t))
+      let envs = query_chain(args, List.length(args), st.cells, st.off, chain_head(st, pid, 0, Nil, Nil), Nil)
+      let found = List.map(envs, fn env ->
+        List.sort_by(shown_bindings(names, vars, 0, env, Nil), fn (x, y) ->
+          let (v, _) = x
+          let (w, _) = y
+          v < w))
+      dedup_sorted(List.sort_by(found, fn (x, y) -> binding_lt(x, y)), Nil)
+    end
+  end
+
+  pfn dedup_sorted(xs : List(List((String, DlConst))), acc : List(List((String, DlConst))))
+    : List(List((String, DlConst))) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(h, t) ->
+        match acc do
+          Cons(last, _) -> if last == h do dedup_sorted(t, acc) else dedup_sorted(t, Cons(h, acc)) end
+          Nil -> dedup_sorted(t, Cons(h, acc))
+        end
+    end
+  end
+
+  -- ── incremental add and retract ──────────────────────────────────────
+
+  pfn facts_minus(xs : List(DlFact), ys : List(DlFact)) : List(DlFact) do
+    let seen = List.fold_left(ys, Map.empty(), fn (m, f) -> mput(m, fact_key(f), true))
+    List.filter(xs, fn f -> !mhas(seen, fact_key(f)))
+  end
+
+  -- The slow path: evaluate again from nothing and report the difference.
+  -- `before` is what held before the given facts changed.
+  pfn rebuild_and_diff(before : List(DlFact), db : DlDb) : Result((DlDb, DlChange), DlError) do
+    let? fresh = rebuild(db)
+    let after = all_facts(fresh)
+    Ok((fresh, DlChange(facts_minus(after, before), facts_minus(before, after))))
+  end
+
+  -- Give facts and add their rows; the new rows are collected in `seed`.
+  pfn give_seed(db : DlDb, fs : List(DlFact), seed : DlStore) : (DlDb, DlStore) do
+    match fs do
+      Nil -> (db, seed)
+      Cons(f, rest) ->
+        match give(db, f) do
+          (db2, fresh, info, row) ->
+            if fresh do give_seed(db2, rest, set_put(seed, info, row)) else give_seed(db2, rest, seed) end
+        end
+    end
+  end
+
+  -- Mark facts as given without adding their rows.
+  pfn give_marks(db : DlDb, fs : List(DlFact)) : DlDb do
+    match fs do
+      Nil -> db
+      Cons(f, rest) ->
+        match db do
+          { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+            match f do
+              DlFact(p, consts) ->
+                let (sy1, row) = encode_row(sy, consts, Nil)
+                let (sy2, info) = ensure_pred(sy1, prog, p)
+                give_marks({ prog: prog, prov: prov, max_rounds: max_rounds, st: st,
+                             given: note_given(given, info.pid, row), sy: sy2, rules: rules }, rest)
+            end
+        end
+    end
+  end
+
+  doc "Give more facts. For a program without negation or lattices the work is in proportion to what the new facts derive; otherwise the database is evaluated again from nothing. Either way the result equals a fresh `run` over all given facts."
+  fn add(db : DlDb, fs : List(DlFact)) : Result((DlDb, DlChange), DlError) do
+    let? _ = check_facts(db.prog, fs)
+    if db.prog.monotone do
+      match give_seed(db, fs, store_new()) do
+        (db2, seed) ->
+          let strata = db2.rules
+          match resume(db2, seed, strata) do
+            Err(e) -> Err(e)
+            Ok((db3, seed2)) ->
+              let added = sort_facts(store_facts(db3.sy.names, seed2, 0, Nil))
+              Ok((db3, DlChange(added, Nil)))
+          end
+      end
+    else
+      let before = all_facts(db)
+      rebuild_and_diff(before, give_marks(db, fs))
+    end
+  end
+
+  -- Mark a fact that holds and is not yet marked.
+  pfn mark_one(st : DlStore, info : DlPred, row : List(Int), marked : DlStore, order2 : List((DlPred, List(Int))), into : DlStore)
+    : (DlStore, List((DlPred, List(Int))), DlStore) do
+    if find(st, info.pid, row) >= 0 && find(marked, info.pid, row) < 0 do
+      (set_put(marked, bare(info.pid), row), Cons((info, row), order2), set_put(into, info, row))
+    else
+      (marked, order2, into)
+    end
+  end
+
+  pfn mark_rows(st : DlStore, c : DlCRule, envs : List(List((Int, Int, Int))), marked : DlStore,
+                order2 : List((DlPred, List(Int))), into : DlStore)
+    : (DlStore, List((DlPred, List(Int))), DlStore) do
+    match envs do
+      Nil -> (marked, order2, into)
+      Cons(env, rest) ->
+        match mark_one(st, c.head, terms_row(env, c.head_args, Nil), marked, order2, into) do
+          (m2, o2, n2) -> mark_rows(st, c, rest, m2, o2, n2)
+        end
+    end
+  end
+
+  -- Mark every fact that has some derivation through a marked fact.
+  pfn mark_round(db : DlDb, delta : DlStore, rules : List(DlCRule), marked : DlStore,
+                 order2 : List((DlPred, List(Int))), next : DlStore)
+    : Result((DlStore, List((DlPred, List(Int))), DlStore), DlError) do
+    match rules do
+      Nil -> Ok((marked, order2, next))
+      Cons(c, rest) ->
+        match mark_variants(db, delta, c, c.cvariants, marked, order2, next) do
+          Err(e) -> Err(e)
+          Ok((m2, o2, n2)) -> mark_round(db, delta, rest, m2, o2, n2)
+        end
+    end
+  end
+
+  pfn mark_variants(db : DlDb, delta : DlStore, c : DlCRule, variants : List((Int, List(DlCStep))), marked : DlStore,
+                    order2 : List((DlPred, List(Int))), next : DlStore)
+    : Result((DlStore, List((DlPred, List(Int))), DlStore), DlError) do
+    match variants do
+      Nil -> Ok((marked, order2, next))
+      Cons(pair, rest) ->
+        let (p, steps) = pair
+        if set_has(delta, p) do
+          let? envs = exec(db.st, delta, db.sy.names, rule_label(c.src), steps, Nil, Nil)
+          match mark_rows(db.st, c, List.reverse(envs), marked, order2, next) do
+            (m2, o2, n2) -> mark_variants(db, delta, c, rest, m2, o2, n2)
+          end
+        else
+          mark_variants(db, delta, c, rest, marked, order2, next)
+        end
+    end
+  end
+
+  pfn mark_all(db : DlDb, delta : DlStore, rules : List(DlCRule), marked : DlStore, order2 : List((DlPred, List(Int))))
+    : Result(List((DlPred, List(Int))), DlError) do
+    if delta.count == 0 do
+      Ok(List.reverse(order2))
+    else
+      match mark_round(db, delta, rules, marked, order2, store_new()) do
+        Err(e) -> Err(e)
+        Ok((m2, o2, next)) -> mark_all(db, next, rules, m2, o2)
+      end
+    end
+  end
+
+  -- The proofs of one removed fact from what is left: each rule for its
+  -- relation, run with the head's variables already bound.
+  pfn reprove(db : DlDb, none : DlStore, rules : List(DlCRule), pid : Int, row : List(Int),
+              acc : List((DlCRule, List((Int, Int, Int)))))
+    : Result(List((DlCRule, List((Int, Int, Int)))), DlError) do
+    match rules do
+      Nil -> Ok(List.reverse(acc))
+      Cons(c, rest) ->
+        if c.head.pid != pid do
+          reprove(db, none, rest, pid, row, acc)
+        else
+          match match_list(Nil, c.head_args, row) do
+            None -> reprove(db, none, rest, pid, row, acc)
+            Some(env) ->
+              let? envs = exec(db.st, none, db.sy.names, rule_label(c.src), c.cfrom_head, env, Nil)
+              reprove(db, none, rest, pid, row, List.append(List.map(envs, fn e -> (c, e)), acc))
+          end
+        end
+    end
+  end
+
+  pfn record_proofs(st : DlStore, r : Int, proofs : List((DlCRule, List((Int, Int, Int)))), prov : DlProvenance,
+                    first : Bool, names : DlNames, rules : List(List(DlCRule))) : DlStore do
+    match proofs do
+      Nil -> st
+      Cons(pair, rest) ->
+        let (c, env) = pair
+        record_proofs(record(st, r, c, env, prov, first, names, rules), r, rest, prov, false, names, rules)
+    end
+  end
+
+  -- Add a row again and record its proofs.
+  pfn restore(db : DlDb, info : DlPred, row : List(Int), proofs : List((DlCRule, List((Int, Int, Int))))) : DlDb do
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+        match store_add(st, info, row, sy.names) do
+          (st2, _, r) ->
+            { prog: prog, prov: prov, max_rounds: max_rounds,
+              st: record_proofs(st2, r, proofs, prov, true, sy.names, rules), given: given, sy: sy, rules: rules }
+        end
+    end
+  end
+
+  pfn put_back(db : DlDb, none : DlStore, rules : List(DlCRule), todo : List((DlPred, List(Int))), seed : DlStore)
+    : Result((DlDb, DlStore), DlError) do
+    match todo do
+      Nil -> Ok((db, seed))
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        let? proofs = reprove(db, none, rules, info.pid, row, Nil)
+        if find(db.given, info.pid, row) >= 0 || !List.is_empty(proofs) do
+          put_back(restore(db, info, row, proofs), none, rules, rest, set_put(seed, info, row))
+        else
+          put_back(db, none, rules, rest, seed)
+        end
+    end
+  end
+
+  -- Take rows out of a store.  `forget` also drops their derivations.
+  pfn kill_rows(st : DlStore, cfs : List((DlPred, List(Int))), forget : Bool) : DlStore do
+    match cfs do
+      Nil -> st
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        let r = find(st, info.pid, row)
+        if r >= 0 do kill_rows(kill(st, r, forget), rest, forget) else kill_rows(st, rest, forget) end
+    end
+  end
+
+  -- Start the marking from the retracted facts.
+  pfn mark_from(db : DlDb, rules : List(DlCRule), taken : List((DlPred, List(Int))), marked : DlStore,
+                order2 : List((DlPred, List(Int))), delta : DlStore)
+    : Result(List((DlPred, List(Int))), DlError) do
+    match taken do
+      Nil -> mark_all(db, delta, rules, marked, order2)
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        match mark_one(db.st, info, row, marked, order2, delta) do
+          (m2, o2, n2) -> mark_from(db, rules, rest, m2, o2, n2)
+        end
+    end
+  end
+
+  -- Continue the fixpoint from what was put back, and report what stayed gone.
+  pfn retract_end(db : DlDb, seed : DlStore, strata : List(List(DlCRule)), marked : List((DlPred, List(Int))))
+    : Result((DlDb, DlChange), DlError) do
+    match resume(db, seed, strata) do
+      Err(e) -> Err(e)
+      Ok((db4, _)) ->
+        let names = db4.sy.names
+        let gone = List.filter(marked, fn cf ->
+          let (info, row) = cf
+          find(db4.st, info.pid, row) < 0)
+        let removed = sort_facts(List.map(gone, fn cf ->
+          let (info, row) = cf
+          DlFact(sym_name(names, info.pid), decode_row(names, row, Nil))))
+        Ok((db4, DlChange(Nil, removed)))
+    end
+  end
+
+  doc "Take given facts back (a fact that was not given is ignored). A fact that the rules still derive stays true. Same cost rule and same guarantee as `add`; the incremental path is delete-and-re-derive."
+  fn retract(db : DlDb, fs : List(DlFact)) : Result((DlDb, DlChange), DlError) do
+    let taken = List.filter_map(fs, fn f ->
+      match coded(db.sy, f) do
+        None -> None
+        Some(cf) ->
+          let (info, row) = cf
+          if find(db.given, info.pid, row) >= 0 do Some(cf) else None end
+      end)
+    if !db.prog.monotone do
+      let before = all_facts(db)
+      match db do
+        { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+          rebuild_and_diff(before, { prog: prog, prov: prov, max_rounds: max_rounds, st: st,
+                                     given: kill_rows(given, taken, false), sy: sy, rules: rules })
+      end
+    else
+      let all = List.concat(db.rules)
+      let strata = db.rules
+      -- Mark: too many, because a marked fact may have another derivation.
+      let? marked = mark_from(db, all, taken, store_new(), Nil, store_new())
+      -- Remove the marked facts, and the given marks of the retracted ones.
+      let db2 = match db do
+        { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+          { prog: prog, prov: prov, max_rounds: max_rounds, st: kill_rows(st, marked, true),
+            given: kill_rows(given, taken, false), sy: sy, rules: rules }
+      end
+      -- Put back each one that is still given or still derived, and continue.
+      match put_back(db2, store_new(), all, marked, store_new()) do
+        Err(e) -> Err(e)
+        Ok((db3, seed)) -> retract_end(db3, seed, strata, marked)
+      end
+    end
+  end
+
+  -- ── provenance ───────────────────────────────────────────────────────
+
+  -- The derivations of a chain; the chain is newest first, so the result is
+  -- in discovery order.
+  pfn chain_derivs(names : DlNames, rules : List(DlCRule), dcells : NativeIntArr, e : Int, acc : List(DlDerivation))
+    : List(DlDerivation) do
+    if e == 0 do
+      acc
+    else
+      match stored_deriv(names, rules, dcells, e - 1) do
+        Some(d) -> chain_derivs(names, rules, dcells, rd(dcells, e), Cons(d, acc))
+        None -> chain_derivs(names, rules, dcells, rd(dcells, e), acc)
+      end
+    end
+  end
+
+  doc "The recorded derivations of a fact, in discovery order. Empty for a fact that is only given, and under `DlOff`."
+  fn derivations(db : DlDb, f : DlFact) : List(DlDerivation) do
+    match coded(db.sy, f) do
+      None -> Nil
+      Some(cf) ->
+        let (info, row) = cf
+        let r = find_any(db.st, info.pid, row)
+        if r < 0 do
+          Nil
+        else
+          chain_derivs(db.sy.names, List.concat(db.rules), db.st.dcells, deriv_head(db.st, r), Nil)
+        end
+    end
+  end
+
+  pfn is_given(db : DlDb, f : DlFact) : Bool do
+    match coded(db.sy, f) do
+      None -> false
+      Some(cf) ->
+        let (info, row) = cf
+        find(db.given, info.pid, row) >= 0
+    end
+  end
+
+  -- A fact's first derivation only uses facts that were added before it, so
+  -- following first derivations always ends at given facts.
+  pfn explain_go(db : DlDb, f : DlFact) : Option(DlProof) do
+    if is_given(db, f) do
+      Some(DlGiven(f))
+    else
+      match derivations(db, f) do
+        Nil -> None
+        Cons(DlDerivation(rule, premises, absent), _) ->
+          Some(DlBy(f, rule, List.filter_map(premises, fn p -> explain_go(db, p)), absent))
+      end
+    end
+  end
+
+  doc "A finite proof tree built from each fact's first derivation. `None` when the fact does not hold, or was derived under `DlOff`."
+  fn explain(db : DlDb, f : DlFact) : Option(DlProof) do
+    if mem(db, f) do explain_go(db, f) else None end
+  end
+
+  pfn proof_lines(indent : String, p : DlProof) : List(String) do
+    match p do
+      DlGiven(f) -> [indent ++ fact_to_string(f)]
+      DlBy(f, rule, premises, absent) ->
+        Cons(indent ++ fact_to_string(f) ++ "  [" ++ rule ++ "]",
+          List.append(
+            List.flat_map(premises, fn q -> proof_lines(indent ++ "  ", q)),
+            List.map(absent, fn a -> indent ++ "  not " ++ atom_to_string(a))))
+    end
+  end
+
+  doc "A proof as an indented tree, one fact per line."
+  fn proof_to_string(p : DlProof) : String do
+    string_join(proof_lines("", p), "\n") ++ "\n"
+  end
+
+  -- ── demand: derive only what one query needs ─────────────────────────
+
+  -- The magic-sets rewrite.  For a query with some arguments bound, each
+  -- relation it reaches gets a copy per binding pattern ("bf": first argument
+  -- bound, second free), named `p@bf`, and a demand relation `m@p@bf` that
+  -- holds the bound arguments anyone asked for.  Each copied rule first
+  -- checks the demand relation, and each call in a body adds to the callee's
+  -- demand.  Bindings pass left to right through the positive atoms.
+  --
+  -- A relation that is negated somewhere, or is a lattice, or feeds one of
+  -- those, is left alone and evaluated in full.
+
+  pfn adorned(p : String, adn : String) : String do p ++ "@" ++ adn end
+  pfn demand_name(p : String, adn : String) : String do "m@" ++ p ++ "@" ++ adn end
+
+  doc "True for the bookkeeping relations `demand` adds."
+  fn is_demand_pred(p : String) : Bool do string_starts_with(p, "m@") end
+
+  doc "The relation a rewritten name stands for; any other name unchanged."
+  fn base_pred(p : String) : String do
+    let q = if is_demand_pred(p) do string_slice(p, 2, string_byte_length(p) - 2) else p end
+    match string_split(q, "@") do
+      Cons(first, _) -> first
+      Nil -> q
+    end
+  end
+
+  pfn pattern(bound : List(String), a : DlAtom) : String do
+    string_join(List.map(atom_args(a), fn t ->
+      match t do
+        DlVal(_) -> "b"
+        DlVar(v) -> if has_str(bound, v) do "b" else "f" end
+      end), "")
+  end
+
+  pfn bound_args(adn : String, a : DlAtom) : List(DlTerm) do
+    let flags = string_chars(adn)
+    List.filter_map(List.zip(flags, atom_args(a)), fn pair ->
+      let (flag, t) = pair
+      if flag == "b" do Some(t) else None end)
+  end
+
+  pfn close_preds(rules : List(DlRule), seen : List(String), todo : List(String)) : List(String) do
+    match todo do
+      Nil -> seen
+      Cons(p, rest) ->
+        if has_str(seen, p) do
+          close_preds(rules, seen, rest)
+        else
+          let deps = List.flat_map(rules, fn r ->
+            if head_pred(r) != p do Nil else
+              List.filter_map(rule_body(r), fn l ->
+                match l do
+                  DlPos(a) -> Some(atom_pred(a))
+                  DlNeg(a) -> Some(atom_pred(a))
+                  _ -> None
+                end)
+            end)
+          close_preds(rules, Cons(p, seen), List.append(deps, rest))
+        end
+    end
+  end
+
+  -- Rewrite one rule body for a caller pattern.  Returns the new body
+  -- (reversed), the positive atoms so far (reversed), the bound variables,
+  -- the demand rules to add, and the callee patterns to visit.
+  pfn rewrite_body(rewritable : List(String), body : List(DlLit), new_body : List(DlLit), before : List(DlAtom),
+                   bound : List(String), demands : List(DlRule), calls : List((String, String)))
+    : (List(DlLit), List(DlRule), List((String, String))) do
+    match body do
+      Nil -> (List.reverse(new_body), demands, calls)
+      Cons(l, rest) ->
+        match l do
+          DlPos(b) ->
+            if has_str(rewritable, atom_pred(b)) do
+              let adn = pattern(bound, b)
+              let asks = DlRule("demand", DlAtom(demand_name(atom_pred(b), adn), bound_args(adn, b)),
+                                List.map(List.reverse(before), fn a -> DlPos(a)))
+              let b2 = DlAtom(adorned(atom_pred(b), adn), atom_args(b))
+              rewrite_body(rewritable, rest, Cons(DlPos(b2), new_body), Cons(b2, before),
+                           List.append(atom_vars(b), bound), Cons(asks, demands), Cons((atom_pred(b), adn), calls))
+            else
+              rewrite_body(rewritable, rest, Cons(l, new_body), Cons(b, before),
+                           List.append(atom_vars(b), bound), demands, calls)
+            end
+          _ -> rewrite_body(rewritable, rest, Cons(l, new_body), before, bound, demands, calls)
+        end
+    end
+  end
+
+  pfn visit(rules : List(DlRule), rewritable : List(String), todo : List((String, String)),
+            done : List(String), out : List(DlRule)) : List(DlRule) do
+    match todo do
+      Nil -> List.reverse(out)
+      Cons(pair, rest) ->
+        let (p, adn) = pair
+        let name = adorned(p, adn)
+        if has_str(done, name) do
+          visit(rules, rewritable, rest, done, out)
+        else
+          let n = string_byte_length(adn)
+          let all = DlAtom(p, List.map(List.range(0, n), fn i -> DlVar("A" ++ int_to_string(i))))
+          -- Facts given under the plain name are read through the demand.
+          let given = DlRule("given", DlAtom(name, atom_args(all)),
+                             [DlPos(DlAtom(demand_name(p, adn), bound_args(adn, all))), DlPos(all)])
+          let (out2, calls) = List.fold_left(rules, (Cons(given, out), Nil), fn (acc, r) ->
+            let (o, cs) = acc
+            if head_pred(r) != p do
+              acc
+            else
+              let asked = DlAtom(demand_name(p, adn), bound_args(adn, rule_head(r)))
+              let (body, demands, calls2) =
+                rewrite_body(rewritable, rule_body(r), [DlPos(asked)], [asked], atom_vars(asked), Nil, Nil)
+              let copy = DlRule(rule_label(r), DlAtom(name, atom_args(rule_head(r))), body)
+              (Cons(copy, List.append(demands, o)), List.append(calls2, cs))
+            end)
+          visit(rules, rewritable, List.append(List.reverse(calls), rest), Cons(name, done), out2)
+        end
+    end
+  end
+
+  doc "Rewrite the source (magic sets) so that evaluating it derives only what the query needs, and return the atom to query in its place. The constants in the query are the bound arguments. The answers are the same as for the query on the original source."
+  fn demand(src : DlSource, q : DlAtom) : (DlSource, DlAtom) do
+    match src do
+      DlSource(all_rules, lats) ->
+        let facts2 = List.filter(all_rules, fn r -> List.is_empty(rule_body(r)))
+        let rules = List.filter(all_rules, fn r -> !List.is_empty(rule_body(r)))
+        let negated = List.flat_map(rules, fn r ->
+          List.filter_map(rule_body(r), fn l ->
+            match l do
+              DlNeg(a) -> Some(atom_pred(a))
+              _ -> None
+            end))
+        let lat_names = List.map(lats, fn pair ->
+          let (p, _) = pair
+          p)
+        let in_full = close_preds(rules, Nil, List.append(lat_names, negated))
+        let rewritable = List.filter(List.map(rules, head_pred), fn p -> !has_str(in_full, p))
+        if !has_str(rewritable, atom_pred(q)) do
+          (src, q)
+        else
+          let adn = pattern(Nil, q)
+          let seed = DlRule("fact", DlAtom(demand_name(atom_pred(q), adn), bound_args(adn, q)), Nil)
+          let kept = List.filter(rules, fn r -> has_str(in_full, head_pred(r)))
+          let added = visit(rules, rewritable, [(atom_pred(q), adn)], Nil, Nil)
+          (DlSource(List.append(Cons(seed, facts2), List.append(kept, added)), lats),
+           DlAtom(adorned(atom_pred(q), adn), atom_args(q)))
+        end
+    end
+  end
+
+  -- ── text syntax ──────────────────────────────────────────────────────
+
+  type DlTok = DlTIdent(String) | DlTVar(String) | DlTStr(String) | DlTInt(Int) | DlTOp(DlCmp)
+             | DlTLParen | DlTRParen | DlTLBrack | DlTRBrack | DlTComma | DlTDot | DlTIf
+             | DlTAssign | DlTPlus | DlTMinus | DlTStar | DlTEof
+  derive Eq for DlTok
+
+  pfn take_while(cs : List(String), p : String -> Bool, acc : List(String)) : (String, List(String)) do
+    match cs do
+      Cons(c, rest) -> if p(c) do take_while(rest, p, Cons(c, acc)) else (string_join(List.reverse(acc), ""), cs) end
+      Nil -> (string_join(List.reverse(acc), ""), Nil)
+    end
+  end
+
+  pfn skip_line(cs : List(String)) : List(String) do
+    match cs do
+      Cons(c, rest) -> if c == "\n" do cs else skip_line(rest) end
+      Nil -> Nil
+    end
+  end
+
+  pfn read_string(cs : List(String), acc : List(String)) : Option((String, List(String))) do
+    match cs do
+      Nil -> None
+      Cons(c, rest) ->
+        if c == "\"" do
+          Some((string_join(List.reverse(acc), ""), rest))
+        else
+          if c == "\n" do
+            None
+          else
+            if c == "\\" do
+              match rest do
+                Cons(d, rest2) -> read_string(rest2, Cons(d, acc))
+                Nil -> None
+              end
+            else
+              read_string(rest, Cons(c, acc))
+            end
+          end
+        end
+    end
+  end
+
+  -- After a term, `-` is subtraction; anywhere else `-3` is a literal.
+  pfn after_term(toks : List((DlTok, Int))) : Bool do
+    match toks do
+      Nil -> false
+      Cons(pair, _) ->
+        let (t, _) = pair
+        match t do
+          DlTIdent(_) -> true
+          DlTVar(_) -> true
+          DlTStr(_) -> true
+          DlTInt(_) -> true
+          DlTRParen -> true
+          _ -> false
+        end
+    end
+  end
+
+  pfn starts_digit(cs : List(String)) : Bool do
+    match cs do
+      Cons(c, _) -> char_is_digit(c)
+      Nil -> false
+    end
+  end
+
+  pfn parse_int(s : String) : Int do
+    match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+    end
+  end
+
+  pfn tokenize(cs : List(String), line : Int, toks : List((DlTok, Int))) : Result(List((DlTok, Int)), DlError) do
+    match cs do
+      Nil -> Ok(List.reverse(Cons((DlTEof, line), toks)))
+      Cons(c, rest) ->
+        if c == "\n" do tokenize(rest, line + 1, toks)
+        else if c == " " || c == "\t" || c == "\r" do tokenize(rest, line, toks)
+        else if c == "%" do tokenize(skip_line(rest), line, toks)
+        else if c == "(" do tokenize(rest, line, Cons((DlTLParen, line), toks))
+        else if c == ")" do tokenize(rest, line, Cons((DlTRParen, line), toks))
+        else if c == "[" do tokenize(rest, line, Cons((DlTLBrack, line), toks))
+        else if c == "]" do tokenize(rest, line, Cons((DlTRBrack, line), toks))
+        else if c == "," do tokenize(rest, line, Cons((DlTComma, line), toks))
+        else if c == "." do tokenize(rest, line, Cons((DlTDot, line), toks))
+        else if c == "+" do tokenize(rest, line, Cons((DlTPlus, line), toks))
+        else if c == "*" do tokenize(rest, line, Cons((DlTStar, line), toks))
+        else if c == "=" do tokenize(rest, line, Cons((DlTOp(DlEq), line), toks))
+        else if c == ":" || c == "!" || c == "<" || c == ">" do tokenize_pair(c, rest, line, toks)
+        else if c == "\"" do
+          match read_string(rest, Nil) do
+            None -> Err(DlParse(line, "unterminated string"))
+            Some(pair) ->
+              let (s, rest2) = pair
+              tokenize(rest2, line, Cons((DlTStr(s), line), toks))
+          end
+        else if c == "-" do
+          if starts_digit(rest) && !after_term(toks) do
+            let (digits, rest2) = take_while(rest, char_is_digit, Nil)
+            tokenize(rest2, line, Cons((DlTInt(0 - parse_int(digits)), line), toks))
+          else
+            tokenize(rest, line, Cons((DlTMinus, line), toks))
+          end
+        else if char_is_digit(c) do
+          let (digits, rest2) = take_while(cs, char_is_digit, Nil)
+          tokenize(rest2, line, Cons((DlTInt(parse_int(digits)), line), toks))
+        else if char_is_alpha(c) && char_is_lowercase(c) do
+          let (word, rest2) = take_while(cs, is_word_char, Nil)
+          tokenize(rest2, line, Cons((DlTIdent(word), line), toks))
+        else if (char_is_alpha(c) && char_is_uppercase(c)) || c == "_" do
+          let (word, rest2) = take_while(cs, is_word_char, Nil)
+          tokenize(rest2, line, Cons((DlTVar(word), line), toks))
+        else
+          Err(DlParse(line, "unexpected character `" ++ c ++ "`"))
+        end end end end end end end end end end end end end end end end end end
+    end
+  end
+
+  pfn tokenize_pair(c : String, rest : List(String), line : Int, toks : List((DlTok, Int)))
+    : Result(List((DlTok, Int)), DlError) do
+    let next = match rest do
+      Cons(d, _) -> d
+      Nil -> ""
+    end
+    let tail2 = match rest do
+      Cons(_, t) -> t
+      Nil -> Nil
+    end
+    if c == ":" && next == "-" do tokenize(tail2, line, Cons((DlTIf, line), toks))
+    else if c == ":" && next == "=" do tokenize(tail2, line, Cons((DlTAssign, line), toks))
+    else if c == "!" && next == "=" do tokenize(tail2, line, Cons((DlTOp(DlNe), line), toks))
+    else if c == "<" && next == "=" do tokenize(tail2, line, Cons((DlTOp(DlLe), line), toks))
+    else if c == ">" && next == "=" do tokenize(tail2, line, Cons((DlTOp(DlGe), line), toks))
+    else if c == "<" do tokenize(rest, line, Cons((DlTOp(DlLt), line), toks))
+    else if c == ">" do tokenize(rest, line, Cons((DlTOp(DlGt), line), toks))
+    else Err(DlParse(line, "unexpected character `" ++ c ++ "`"))
+    end end end end end end end
+  end
+
+  pfn peek(toks : List((DlTok, Int))) : DlTok do
+    match toks do
+      Cons(pair, _) ->
+        let (t, _) = pair
+        t
+      Nil -> DlTEof
+    end
+  end
+
+  pfn peek2(toks : List((DlTok, Int))) : DlTok do
+    match toks do
+      Cons(_, rest) -> peek(rest)
+      Nil -> DlTEof
+    end
+  end
+
+  pfn line_of(toks : List((DlTok, Int))) : Int do
+    match toks do
+      Cons(pair, _) ->
+        let (_, l) = pair
+        l
+      Nil -> 0
+    end
+  end
+
+  pfn advance(toks : List((DlTok, Int))) : List((DlTok, Int)) do
+    match toks do
+      Cons(_, Nil) -> toks
+      Cons(_, rest) -> rest
+      Nil -> Nil
+    end
+  end
+
+  pfn expect(toks : List((DlTok, Int)), t : DlTok, what : String) : Result(List((DlTok, Int)), DlError) do
+    if peek(toks) == t do Ok(advance(toks)) else Err(DlParse(line_of(toks), "expected " ++ what)) end
+  end
+
+  pfn p_term(toks : List((DlTok, Int))) : Result((DlTerm, List((DlTok, Int))), DlError) do
+    match peek(toks) do
+      DlTVar(v) -> Ok((DlVar(v), advance(toks)))
+      DlTIdent(s) -> Ok((DlVal(DlSym(s)), advance(toks)))
+      DlTStr(s) -> Ok((DlVal(DlSym(s)), advance(toks)))
+      DlTInt(n) -> Ok((DlVal(DlInt(n)), advance(toks)))
+      _ -> Err(DlParse(line_of(toks), "expected a term"))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn p_sum(toks : List((DlTok, Int))) : Result((DlExpr, List((DlTok, Int))), DlError) do
+    let? (l, rest) = p_product(toks)
+    p_sum_more(l, rest)
+  end
+
+  @[no_warn_recursion]
+  pfn p_sum_more(l : DlExpr, toks : List((DlTok, Int))) : Result((DlExpr, List((DlTok, Int))), DlError) do
+    match peek(toks) do
+      DlTPlus ->
+        let? (r, rest) = p_product(advance(toks))
+        p_sum_more(DlAdd(l, r), rest)
+      DlTMinus ->
+        let? (r, rest) = p_product(advance(toks))
+        p_sum_more(DlSub(l, r), rest)
+      _ -> Ok((l, toks))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn p_product(toks : List((DlTok, Int))) : Result((DlExpr, List((DlTok, Int))), DlError) do
+    let? (l, rest) = p_operand(toks)
+    p_product_more(l, rest)
+  end
+
+  @[no_warn_recursion]
+  pfn p_product_more(l : DlExpr, toks : List((DlTok, Int))) : Result((DlExpr, List((DlTok, Int))), DlError) do
+    match peek(toks) do
+      DlTStar ->
+        let? (r, rest) = p_operand(advance(toks))
+        p_product_more(DlMul(l, r), rest)
+      _ -> Ok((l, toks))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn p_operand(toks : List((DlTok, Int))) : Result((DlExpr, List((DlTok, Int))), DlError) do
+    match peek(toks) do
+      DlTLParen ->
+        let? (e, rest) = p_sum(advance(toks))
+        let? rest2 = expect(rest, DlTRParen, "`)`")
+        Ok((e, rest2))
+      _ ->
+        let? (t, rest) = p_term(toks)
+        Ok((DlLeaf(t), rest))
+    end
+  end
+
+  pfn p_args(toks : List((DlTok, Int)), acc : List(DlTerm)) : Result((List(DlTerm), List((DlTok, Int))), DlError) do
+    if peek(toks) == DlTRParen do
+      Ok((List.reverse(acc), toks))
+    else
+      let? (t, rest) = p_term(toks)
+      if peek(rest) == DlTComma do p_args(advance(rest), Cons(t, acc)) else Ok((List.reverse(Cons(t, acc)), rest)) end
+    end
+  end
+
+  pfn p_atom(toks : List((DlTok, Int))) : Result((DlAtom, List((DlTok, Int))), DlError) do
+    match peek(toks) do
+      DlTIdent(p) ->
+        let? rest = expect(advance(toks), DlTLParen, "`(`")
+        let? (args, rest2) = p_args(rest, Nil)
+        let? rest3 = expect(rest2, DlTRParen, "`)`")
+        Ok((DlAtom(p, args), rest3))
+      _ -> Err(DlParse(line_of(toks), "expected a relation name"))
+    end
+  end
+
+  pfn is_ident(t : DlTok) : Bool do
+    match t do
+      DlTIdent(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn p_literal(toks : List((DlTok, Int))) : Result((DlLit, List((DlTok, Int))), DlError) do
+    let first = peek(toks)
+    let second = peek2(toks)
+    if first == DlTIdent("not") && is_ident(second) do
+      let? (a, rest) = p_atom(advance(toks))
+      Ok((DlNeg(a), rest))
+    else
+      if is_ident(first) && second == DlTLParen do
+        let? (a, rest) = p_atom(toks)
+        Ok((DlPos(a), rest))
+      else
+        match first do
+          DlTVar(v) ->
+            if second == DlTAssign && v != "_" do
+              let? (e, rest) = p_sum(advance(advance(toks)))
+              Ok((DlLet(v, e), rest))
+            else
+              p_comparison(toks)
+            end
+          _ -> p_comparison(toks)
+        end
+      end
+    end
+  end
+
+  pfn p_comparison(toks : List((DlTok, Int))) : Result((DlLit, List((DlTok, Int))), DlError) do
+    let? (l, rest) = p_term(toks)
+    match peek(rest) do
+      DlTOp(op) ->
+        let? (r, rest2) = p_term(advance(rest))
+        Ok((DlTest(op, l, r), rest2))
+      _ -> Err(DlParse(line_of(rest), "expected a comparison operator"))
+    end
+  end
+
+  pfn p_body(toks : List((DlTok, Int)), acc : List(DlLit)) : Result((List(DlLit), List((DlTok, Int))), DlError) do
+    let? (l, rest) = p_literal(toks)
+    if peek(rest) == DlTComma do p_body(advance(rest), Cons(l, acc)) else Ok((List.reverse(Cons(l, acc)), rest)) end
+  end
+
+  pfn p_label(toks : List((DlTok, Int))) : Result((String, List((DlTok, Int))), DlError) do
+    if peek(toks) == DlTLBrack do
+      let rest = advance(toks)
+      let name = match peek(rest) do
+        DlTIdent(s) -> Some(s)
+        DlTVar(s) -> Some(s)
+        DlTStr(s) -> Some(s)
+        _ -> None
+      end
+      match name do
+        None -> Err(DlParse(line_of(rest), "expected a rule label"))
+        Some(s) ->
+          let? rest2 = expect(advance(rest), DlTRBrack, "`]`")
+          Ok((s, rest2))
+      end
+    else
+      Ok(("", toks))
+    end
+  end
+
+  pfn p_rule(toks : List((DlTok, Int))) : Result((DlRule, List((DlTok, Int))), DlError) do
+    let? (label, rest) = p_label(toks)
+    let? (head, rest2) = p_atom(rest)
+    let? (body, rest3) = if peek(rest2) == DlTIf do p_body(advance(rest2), Nil) else Ok((Nil, rest2)) end
+    let? rest4 = expect(rest3, DlTDot, "`.`")
+    Ok((DlRule(label, head, body), rest4))
+  end
+
+  pfn p_items(toks : List((DlTok, Int)), rules : List(DlRule), lats : List((String, DlLattice)))
+    : Result(DlSource, DlError) do
+    let first = peek(toks)
+    if first == DlTEof do
+      Ok(DlSource(List.reverse(rules), List.reverse(lats)))
+    else
+      match (first, peek2(toks)) do
+        (DlTIdent("lattice"), DlTIdent(p)) ->
+          let rest = advance(advance(toks))
+          let kind = match peek(rest) do
+            DlTIdent("min") -> Some(DlMin)
+            DlTIdent("max") -> Some(DlMax)
+            _ -> None
+          end
+          match kind do
+            None -> Err(DlParse(line_of(rest), "expected `min` or `max`"))
+            Some(l) ->
+              let? rest2 = expect(advance(rest), DlTDot, "`.`")
+              p_items(rest2, rules, Cons((p, l), lats))
+          end
+        _ ->
+          let? (r, rest) = p_rule(toks)
+          p_items(rest, Cons(r, rules), lats)
+      end
+    end
+  end
+
+  -- Give every bare `_` in a rule its own name.
+  pfn fresh_terms(ts : List(DlTerm), n : Int, acc : List(DlTerm)) : (List(DlTerm), Int) do
+    match ts do
+      Nil -> (List.reverse(acc), n)
+      Cons(t, rest) ->
+        match t do
+          DlVar("_") -> fresh_terms(rest, n + 1, Cons(DlVar("_#" ++ int_to_string(n + 1)), acc))
+          _ -> fresh_terms(rest, n, Cons(t, acc))
+        end
+    end
+  end
+
+  pfn fresh_atom(a : DlAtom, n : Int) : (DlAtom, Int) do
+    let (args, n2) = fresh_terms(atom_args(a), n, Nil)
+    (DlAtom(atom_pred(a), args), n2)
+  end
+
+  pfn fresh_body(body : List(DlLit), n : Int, acc : List(DlLit)) : List(DlLit) do
+    match body do
+      Nil -> List.reverse(acc)
+      Cons(l, rest) ->
+        match l do
+          DlPos(a) ->
+            let (a2, n2) = fresh_atom(a, n)
+            fresh_body(rest, n2, Cons(DlPos(a2), acc))
+          DlNeg(a) ->
+            let (a2, n2) = fresh_atom(a, n)
+            fresh_body(rest, n2, Cons(DlNeg(a2), acc))
+          _ -> fresh_body(rest, n, Cons(l, acc))
+        end
+    end
+  end
+
+  -- The default label is `pred#k`, the k-th rule for that head.
+  pfn label_rules(rules : List(DlRule), counts : Map(String, Int), acc : List(DlRule)) : List(DlRule) do
+    match rules do
+      Nil -> List.reverse(acc)
+      Cons(DlRule(label, head, body), rest) ->
+        let (head2, n) = fresh_atom(head, 0)
+        let body2 = fresh_body(body, n, Nil)
+        if label != "" do
+          label_rules(rest, counts, Cons(DlRule(label, head2, body2), acc))
+        else
+          match body2 do
+            Nil -> label_rules(rest, counts, Cons(DlRule("fact", head2, body2), acc))
+            _ ->
+              let p = atom_pred(head2)
+              let k = 1 + (match mget(counts, p) do
+                Some(c) -> c
+                None -> 0
+              end)
+              label_rules(rest, mput(counts, p, k), Cons(DlRule(p ++ "#" ++ int_to_string(k), head2, body2), acc))
+          end
+        end
+    end
+  end
+
+  doc """
+  Parse the text syntax.
+
+  ```text
+  % comment
+  depends(app, "http-client").
+  reaches(X, Y) :- depends(X, Y).
+  [step] reaches(X, Z) :- depends(X, Y), reaches(Y, Z).
+  leaf(X) :- node(X), not depends(X, _).
+  big(X) :- size(X, N), N >= 100.
+
+  lattice dist min.
+  dist(root, 0).
+  dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W.
+  ```
+
+  Variables start with an upper-case letter or `_`; a bare `_` is a fresh
+  variable. `[name]` labels a rule for provenance; the default label is
+  `pred#k`, the k-th rule for that head. Arithmetic is `+`, `-`, `*` with
+  parentheses.
+  """
+  fn parse(text : String) : Result(DlSource, DlError) do
+    let? toks = tokenize(string_chars(text), 1, Nil)
+    let? src = p_items(toks, Nil, Nil)
+    match src do
+      DlSource(rules, lats) -> Ok(DlSource(label_rules(rules, Map.empty(), Nil), lats))
+    end
+  end
+
+  doc "`parse` then `compile`."
+  fn of_string(text : String) : Result(DlProgram, DlError) do
+    let? src = parse(text)
+    compile(src)
+  end
+end

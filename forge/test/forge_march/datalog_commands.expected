@@ -1,0 +1,119 @@
+== proj | HOME='$T/home' | tree --cycles
+status: 0
+--- stdout
+packages on a dependency cycle:
+  alpha
+  app
+  beta
+  local
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== proj | HOME='$T/home' FORGE_OFFLINE=1 | tree --cycles
+status: 0
+--- stdout
+packages on a dependency cycle:
+  app
+  local
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== plain | HOME='$T/home' | tree --cycles
+status: 0
+--- stdout
+no dependency cycles
+--- stderr
+--- end
+== plain | HOME='$T/home' | why --explain nope
+status: 0
+--- stdout
+nope is not a dependency of plain
+--- stderr
+--- end
+== local | HOME='$T/home' | why --explain solo
+status: 0
+--- stdout
+reaches(local, solo)  [direct]
+  depends(local, solo)
+--- stderr
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== proj | HOME='$T/home' | why --explain far
+status: 0
+--- stdout
+reaches(app, far)  [direct]
+  depends(app, far)
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== proj | HOME='$T/home' | why --explain nope
+status: 0
+--- stdout
+nope is not a dependency of app
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== badroot | HOME='$T/home' | why --explain x
+status: 1
+--- stdout
+--- stderr
+forge.toml:4: warning: unknown key 'stray' in [package]
+error: forge.toml: [package] pin_main must be true or false (unquoted)
+--- end
+== brokenroot | HOME='$T/home' | tree --cycles
+status: 1
+--- stdout
+--- stderr
+error: forge.toml:4: expected value, got end of input
+--- end
+== proj | HOME='$T/home' | why alpha --explain
+status: 0
+--- stdout
+reaches(app, alpha)  [direct]
+  depends(app, alpha)
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== proj | HOME='$T/home' | why --explain -- far
+status: 0
+--- stdout
+reaches(app, far)  [direct]
+  depends(app, far)
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+forge.toml:3: warning: unknown key 'licence' in [package]
+forge.toml:4: warning: unknown key 'oops' in [package]
+forge.toml:3: warning: unknown key 'homepgae' in [package]
+--- end
+== proj | HOME='$T/home' | tree --cycles --cycles
+status: 124
+--- stdout
+--- stderr
+forge.toml:4: warning: unknown key 'colour' in [package]
+forge.toml:21: warning: unknown key 'branhc' in [deps.far2]
+Usage: forge tree [--help] [--cycles] [OPTION]…
+forge: option '--cycles' cannot be repeated
+--- end

@@ -1076,8 +1076,15 @@ let bench_cmd =
 (* --------------------------------------------------------- forge tree / why *)
 
 let tree_cmd =
+  let cycles =
+    Arg.(value & flag &
+         info ["cycles"] ~doc:"List the packages that depend on themselves, instead of the tree")
+  in
   Cmd.v (Cmd.info "tree" ~doc:"Print the project dependency tree")
-    Term.(const (fun () -> handle (Cmd_tree.run_tree ())) $ const ())
+    Term.(const (fun cycles ->
+        (* Moved to March: see forge/lib/march_program.ml. *)
+        March_program.run_or ("tree" :: (if cycles then [ "--cycles" ] else []))
+          (fun () -> handle (Cmd_tree.run_tree ~cycles ()))) $ cycles)
 
 let outdated_cmd =
   Cmd.v (Cmd.info "outdated"
@@ -1089,9 +1096,20 @@ let why_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"PACKAGE" ~doc:"Dependency to explain")
   in
-  let run n = handle (Cmd_tree.run_why n) in
+  let explain =
+    Arg.(value & flag &
+         info ["explain"]
+           ~doc:"Print one proof, step by step, instead of every path: each line is a fact, \
+                 indented under the fact it supports, with the rule that derived it")
+  in
+  (* Moved to March: see forge/lib/march_program.ml.  `--` so that the
+     package is read as one whatever it looks like. *)
+  let run explain n =
+    March_program.run_or ("why" :: (if explain then [ "--explain" ] else []) @ [ "--"; n ])
+      (fun () -> handle (Cmd_tree.run_why ~explain n))
+  in
   Cmd.v (Cmd.info "why" ~doc:"Show why a package is in the dependency graph")
-    Term.(const run $ name)
+    Term.(const run $ explain $ name)
 
 (* ------------------------------------------------------------------ forge init *)
 
