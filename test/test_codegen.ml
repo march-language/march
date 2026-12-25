@@ -13570,6 +13570,75 @@ let test_array_field_set_matches_interpreter_compiled () =
     Alcotest.(check string) "compiled output equals the interpreter's" interp
       (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
+(* The same one level up: the array sits in a record that is itself a field
+   ([db.st.cells]).  [book_set] reads [st] out of [b] and hands it to
+   [shelf_set], which writes its array.  [b] is only ever projected, so it was
+   inferred borrowed, the caller kept it, and [st] had a second reference when
+   the set ran: every set copied the whole array.  A field that holds a native
+   array at any depth now counts the same as an array field
+   (specs/progress/2026-12-24-nested-array-record-set-in-place.md). *)
+let nested_field_fns = {|
+  type Shelf = { cells : NativeIntArr, used : Int }
+  type Book = { title : String, st : Shelf, tags : List(Int), tick : Int }
+  pfn shelf_set(s : Shelf, i : Int, v : Int) : Shelf do
+    match s do
+      { cells: cells, used: used } -> { cells: NativeArray.set_int(cells, i, v), used: used + 1 }
+    end
+  end
+  pfn book_set(b : Book, i : Int, v : Int) : Book do
+    match b do
+      { title: title, st: st, tags: tags, tick: tick } ->
+        { title: title, st: shelf_set(st, i, v), tags: tags, tick: tick + 1 }
+    end
+  end
+  pfn step(b : Book, i : Int, n : Int) : Book do
+    if i >= n do b else
+      let b = book_set(b, i % 100, i)
+      step(book_set(b, i, NativeArray.get_int(b.st.cells, i % 100) + String.byte_size(b.title)), i + 1, n)
+    end
+  end
+|}
+
+let nested_field_main = {|
+  fn main() : Unit needs IO.Console do
+    let b = step({ title: "walkers", st: { cells: NativeArray.make_int(2000, 0), used: 0 }, tags: [1, 2, 3], tick: 0 }, 0, 1500)
+    println(b.title ++ " " ++ int_to_string(b.tick) ++ " " ++ int_to_string(NativeArray.get_int(b.st.cells, 1499))
+      ++ " " ++ int_to_string(NativeArray.sum_int(b.st.cells)) ++ " " ++ int_to_string(b.st.used)
+      ++ " " ++ int_to_string(List.length(b.tags)))
+    ()
+  end
+|}
+
+let test_nested_field_set_releases_record_first () =
+  let (project_root, main_exe, src, _tmp) = write_march_source ~name:"march_nestedfield_ir"
+    (float_join_src ~name:"NestedFieldIr" ~needs:"" nested_field_fns nested_field_main)
+  in
+  let fn_ir = ir_define (float_join_cli_ir ~project_root ~main_exe ~src) "book_set" in
+  Alcotest.(check bool) "book_set is in the IR" true (fn_ir <> "");
+  (* [shelf_set] is inlined into [book_set], so the set itself is here. *)
+  let at pat = try Some (Str.search_forward (Str.regexp_string pat) fn_ir 0) with Not_found -> None in
+  match at "call void @__drop$R4_", at "native_int_arr_set" with
+  | None, _ -> Alcotest.fail "book_set never releases its record (borrowed: the set copies the array)"
+  | _, None -> Alcotest.fail "book_set has no array set"
+  | Some drop, Some set ->
+    Alcotest.(check bool) "the outer record is released before the array set" true (drop < set)
+
+let test_nested_field_set_matches_interpreter_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_nestedfield_parity"
+    (float_join_src ~name:"NestedFieldParity" ~needs:"" nested_field_fns nested_field_main)
+  in
+  let cd = Printf.sprintf "cd %s && " (Filename.quote project_root) in
+  let interp = read_cmd_output (Printf.sprintf "%s%s %s 2>&1" cd
+      (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check bool) "the interpreter printed the result" true
+    (ir_contains interp "walkers 3000" && not (ir_contains interp "rror"));
+  let bin = Filename.concat tmp "nestedfieldparitybin" in
+  match compile_march_or_skip ~cmd_prefix:cd ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled output equals the interpreter's" interp
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
 (* The same, when the set is the very next binding after the last field
    read: [let quads = m.quads; let words = m.words; { words: set_i32(words,
    quads, v), .. }].  The early release was asked only of a let's
@@ -24044,6 +24113,10 @@ let codegen_suites =
             test_array_field_set_releases_record_first;
           Alcotest.test_case "compiled array field sets equal the interpreter" `Slow
             test_array_field_set_matches_interpreter_compiled;
+          Alcotest.test_case "a record holding an array, as a field: its set releases the outer record first" `Quick
+            test_nested_field_set_releases_record_first;
+          Alcotest.test_case "compiled nested array field sets equal the interpreter" `Slow
+            test_nested_field_set_matches_interpreter_compiled;
           Alcotest.test_case "a mesh's array field set releases the record first" `Quick
             test_mesh_field_set_releases_record_first;
           Alcotest.test_case "compiled mesh field sets equal the interpreter" `Slow
