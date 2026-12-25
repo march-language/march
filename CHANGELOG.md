@@ -37,6 +37,13 @@ git log is authoritative for exact commits.
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
   the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
   the span unchanged.
+- **Proved laws for the capability checks in `Authority`.** 27 verified lemmas on the code that
+  decides whether a grant covers a request. The path "within" test is a partial order, so a
+  narrower scope never admits more than a wider one, never admits a parent directory, and admits
+  everything under an admitted path. Path normalization leaves no `..`, `.` or empty segment and
+  is idempotent. The method-list test of a host scope is a preorder, a frame is identified the
+  same way by every entry point, and `check_unmocked` removes every mock layer and no other
+  limit. Nothing changes at run time.
 
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
