@@ -16840,6 +16840,21 @@ let test_parse_diag_codes () =
     Alcotest.(check int) "hint is the one note" 1 (List.length d.notes)
   | _ -> Alcotest.fail "expected exactly one diagnostic"
 
+(* The lexer's interpolation depth is a global.  A parse that stops inside
+   `${ ... }` must not leave it set for the next parse in the process: there
+   a stray `}` would close an interpolation that is not open, and the lexer
+   would read the code after it as string text. *)
+let test_parse_resets_interpolation_state () =
+  let stuck_at src =
+    match March_parser.Parse.module_ src with
+    | Error [d] -> (d.span.March_ast.Ast.start_line, d.span.March_ast.Ast.start_col)
+    | _ -> Alcotest.fail "expected exactly one diagnostic" in
+  let stray = "mod T do\n  fn f() do g(}) end\n  fn h() do \"a\" end\nend" in
+  let fresh = stuck_at stray in
+  ignore (March_parser.Parse.module_ "mod T do\n  fn f() do \"a ${ ) \" end\nend");
+  Alcotest.(check (pair int int)) "same position after a parse that failed inside ${" fresh (stuck_at stray);
+  Alcotest.(check (pair int int)) "at the stray brace" (2, 14) fresh
+
 (* D3: every rendered diagnostic ends its headline with ` [slug]` (appended to
    the FIRST line only, so a fragment grep of the headline still matches), and
    the explain pointer appears once per run per code that has a page. *)
@@ -21636,6 +21651,7 @@ let compiler_suites =
         ] );
       ( "parser",
         [
+          Alcotest.test_case "a failed parse leaves no interpolation state" `Quick test_parse_resets_interpolation_state;
           Alcotest.test_case "integer expr" `Quick test_parse_expr_int;
           Alcotest.test_case "atom expr" `Quick test_parse_expr_atom;
           Alcotest.test_case "pipe expr" `Quick test_parse_expr_pipe;

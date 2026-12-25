@@ -229,6 +229,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A syntax error inside `${...}` no longer disturbs the next parse in the same process.** The lexer kept its
+  place inside a string interpolation in global state. A parse that stopped there left it set, so the next parse
+  (the next file in the language server, the next REPL input) read its first stray `}` as the end of an
+  interpolation and lexed the code after it as string text; the error was then reported lines away from the
+  brace. Every parse now starts from a clean lexer.
+
 - **A `match` inside a call, on a later line of a match arm, parses.** `foo(match y do ... end)`
   written after another statement in an arm's body was rejected with a syntax error on the next
   line: the parser's token filter handed on `match do y` in place of `match y do`. The same

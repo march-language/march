@@ -8,7 +8,16 @@ let code_lex_error    = March_errors.Code.lex_error
 
 (* The one place a token filter is instantiated.  Its state lives in the
    closure, so every parse gets a fresh one. *)
-let tokens () = Token_filter.make Lexer.token
+(* The lexer keeps where it is inside a string interpolation in two globals.
+   A parse that stops inside `${ ... }` (a syntax error there) leaves them
+   set, and the next parse in the same process (the LSP, the REPL, a test
+   run) would then read its first stray `}` as the end of an interpolation
+   and lex what follows as string text.  So every parse starts them fresh. *)
+let reset_lexer () =
+  Lexer.interp_depth := 0;
+  Lexer.interp_triple := false
+
+let tokens () = reset_lexer (); Token_filter.make Lexer.token
 
 let lexbuf_of_string ?(filename = "") src =
   let lexbuf = Lexing.from_string src in
@@ -453,6 +462,7 @@ let annotation_fix ~filename ~src ~msg (pos : Lexing.position) =
 
 let run ?(filename = "") ?(stuck = "I got stuck here:") entry src =
   let lexbuf = lexbuf_of_string ~filename src in
+  reset_lexer ();
   let (lexer, state) = Token_filter.make_with_state Lexer.token in
   let refine ~generic (d : Errors.diagnostic) =
     let generic = generic || List.mem d.message generic_messages in
