@@ -667,6 +667,70 @@ let impl_mutation_tests =
       ~module_file:"bigint.march" ~lemma:"value_mul_go"
       ~target:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))"
       ~replacement:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d), Cons(limb_low(x * d + carry), acc))";
+    order_mutation "Decimal: an odd exponent step that drops its factor breaks pow10_go_value"
+      ~module_file:"decimal.march" ~lemma:"pow10_go_value"
+      ~target:"      if e % 2 == 1 do pow10_go(b * b, e / 2, acc * b)"
+      ~replacement:"      if e % 2 == 1 do pow10_go(b * b, e / 2, acc)";
+    order_mutation "Decimal: a last step that forgets the base breaks pow10_is_ten_pow"
+      ~module_file:"decimal.march" ~lemma:"pow10_is_ten_pow"
+      ~target:"      acc * b"
+      ~replacement:"      acc";
+    order_mutation "Decimal: scaling up by one power too few breaks scale_up_value"
+      ~module_file:"decimal.march" ~lemma:"scale_up_value"
+      ~target:"    else coef * pow10(n) end"
+      ~replacement:"    else coef * pow10(n - 1) end";
+    order_mutation "Decimal: a shift taken the wrong way round leaves the smaller scale unscaled, breaking align_keeps_values"
+      ~module_file:"decimal.march" ~lemma:"align_keeps_values"
+      ~target:"          (ca, scale_up(cb, sa - sb), sa)"
+      ~replacement:"          (ca, scale_up(cb, sb - sa), sa)";
+    order_mutation "Decimal: a sum labelled with the smaller scale breaks add_exact"
+      ~module_file:"decimal.march" ~lemma:"add_exact"
+      ~target:"          (scale_up(ca, sb - sa), cb, sb)"
+      ~replacement:"          (scale_up(ca, sb - sa), cb, sa)";
+    order_mutation "Decimal: a difference taken the wrong way round breaks sub_add_cancel"
+      ~module_file:"decimal.march" ~lemma:"sub_add_cancel"
+      ~target:"    Decimal(ca - cb, s)"
+      ~replacement:"    Decimal(cb - ca, s)";
+    order_mutation "Decimal: a product that adds the coefficients breaks mul_exact"
+      ~module_file:"decimal.march" ~lemma:"mul_exact"
+      ~target:"        Decimal(ca * cb, sa + sb)"
+      ~replacement:"        Decimal(ca + cb, sa + sb)";
+    order_mutation "Decimal: comparing raw coefficients without aligning breaks compare_by_value"
+      ~module_file:"decimal.march" ~lemma:"compare_by_value"
+      ~target:"    let (ca, cb, _) = align(a, b)"
+      ~replacement:"    let (ca, cb, _) = (coefficient(a), coefficient(b), 0)";
+    order_mutation "Decimal: an equal pair reported as less breaks compare_reflexive"
+      ~module_file:"decimal.march" ~lemma:"compare_reflexive"
+      ~target:"    if ca < cb do 0 - 1"
+      ~replacement:"    if ca <= cb do 0 - 1";
+    order_mutation "Decimal: a greater pair reported as less breaks compare_antisymmetric"
+      ~module_file:"decimal.march" ~lemma:"compare_antisymmetric"
+      ~target:"    else if ca > cb do 1"
+      ~replacement:"    else if ca > cb do 0 - 1";
+    order_mutation "Decimal: an unscaled smaller operand breaks compare_add"
+      ~module_file:"decimal.march" ~lemma:"compare_add"
+      ~target:"          (ca, scale_up(cb, sa - sb), sa)"
+      ~replacement:"          (ca, cb, sa)";
+    order_mutation "Decimal: an unscaled smaller operand breaks mul_distributes"
+      ~module_file:"decimal.march" ~lemma:"mul_distributes"
+      ~target:"          (scale_up(ca, sb - sa), cb, sb)"
+      ~replacement:"          (ca, cb, sb)";
+    order_mutation "Decimal: a tie that rounds toward zero breaks round_coef_half_up"
+      ~module_file:"decimal.march" ~lemma:"round_coef_half_up"
+      ~target:"    if first_dropped >= 5 do"
+      ~replacement:"    if first_dropped > 5 do";
+    order_mutation "Decimal: a negative value rounded toward zero breaks round_within_half_unit"
+      ~module_file:"decimal.march" ~lemma:"round_within_half_unit"
+      ~target:"      if coef < 0 do quotient - 1"
+      ~replacement:"      if coef < 0 do quotient + 1";
+    order_mutation "Decimal: reading the last kept digit instead of the first dropped one breaks round_within_half_unit"
+      ~module_file:"decimal.march" ~lemma:"round_within_half_unit"
+      ~target:"        let rounded = round_coef(coef, pow10(diff), pow10(diff - 1))"
+      ~replacement:"        let rounded = round_coef(coef, pow10(diff), pow10(diff))";
+    order_mutation "Decimal: a rounded hundreds count that is not scaled back breaks round_to_power_of_ten"
+      ~module_file:"decimal.march" ~lemma:"round_to_power_of_ten"
+      ~target:"        if places < 0 do Decimal(rounded * pow10(0 - places), 0)"
+      ~replacement:"        if places < 0 do Decimal(rounded * pow10(places), 0)";
     order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
       ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
       ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
@@ -863,6 +927,31 @@ let string_order_tests =
       ~module_file:"random.march" ~lemma:"smear_right_covers"
       ~target:"    let x = int_or(x, int_shr(x, 1))"
       ~replacement:"    let x = int_and(x, int_shr(x, 1))";
+    (* 2026-12-25: laws about functions that can panic. *)
+    order_mutation "List: a head that walks to the end breaks head_opt_is_head"
+      ~module_file:"list.march" ~lemma:"head_opt_is_head"
+      ~target:"    Cons(h, _) -> h"
+      ~replacement:"    Cons(h, t) -> if is_empty(t) do h else head(t) end";
+    order_mutation "List: an nth that counts from 1 breaks nth_opt_is_nth"
+      ~module_file:"list.march" ~lemma:"nth_opt_is_nth"
+      ~target:"    Cons(h, t) -> if n == 0 do h else nth(t, n - 1) end"
+      ~replacement:"    Cons(h, t) -> if n <= 1 do h else nth(t, n - 1) end";
+    order_mutation "List: a last that returns the first element breaks last_is_nth"
+      ~module_file:"list.march" ~lemma:"last_is_nth"
+      ~target:"    Cons(_, t)   -> last(t)"
+      ~replacement:"    Cons(x, _)   -> x";
+    order_mutation "List: a minimum loop that keeps the larger value breaks min_onto_le"
+      ~module_file:"list.march" ~lemma:"min_onto_le"
+      ~target:"    Cons(x, r) -> if x < m do min_onto(r, x) else min_onto(r, m) end"
+      ~replacement:"    Cons(x, r) -> if x > m do min_onto(r, x) else min_onto(r, m) end";
+    order_mutation "Queue: a front peek that skips an element breaks peek_front_is_head"
+      ~module_file:"queue.march" ~lemma:"peek_front_is_head"
+      ~target:"    Queue(Cons(h, _), _) -> Some(h)"
+      ~replacement:"    Queue(Cons(_, t), _) -> List.head_opt(t)";
+    order_mutation "Random: a remove_nth that drops the rest breaks remove_nth_head"
+      ~module_file:"random.march" ~lemma:"remove_nth_head"
+      ~target:"        if i == n do (h, List.append(List.reverse(acc), t))"
+      ~replacement:"        if i == n do (h, List.reverse(acc))";
     order_mutation "DateTime: a leap rule that keeps every century breaks is_leap_bit"
       ~module_file:"datetime.march" ~lemma:"is_leap_bit"
       ~target:"    else if y % 100 == 0 do false"
@@ -886,7 +975,162 @@ let string_order_tests =
     order_mutation "GlobalRegistry: a node id step that orders neither way breaks tiebreak_total"
       ~module_file:"global_registry.march" ~lemma:"tiebreak_total"
       ~target:"      b.node_id > a.node_id"
-      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid" ]
+      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid";
+    (* Msgpack, the cluster wire codec: each mutant is one wrong shift, weight,
+       width boundary, sign test or dropped byte. *)
+    order_mutation "Msgpack: a neg fixint range one too wide writes -33 as a str format byte, breaking int_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int_round_trip"
+      ~target:"    else if n >= -32 && n < 0 do Cons(lo8(n), Nil)              -- neg fixint"
+      ~replacement:"    else if n >= -33 && n < 0 do Cons(lo8(n), Nil)              -- neg fixint";
+    order_mutation "Msgpack: a uint8 range one too wide writes 256 as one byte, breaking encode_int_is_bytes"
+      ~module_file:"msgpack.march" ~lemma:"encode_int_is_bytes"
+      ~target:"    else if n >= 128 && n <= 255 do Cons(204, Cons(n, Nil))     -- uint8 (204=0xcc)"
+      ~replacement:"    else if n >= 128 && n <= 256 do Cons(204, Cons(n, Nil))     -- uint8 (204=0xcc)";
+    order_mutation "Msgpack: an int16 written from 128 down wastes a byte, breaking encode_int_is_smallest"
+      ~module_file:"msgpack.march" ~lemma:"encode_int_is_smallest"
+      ~target:"    else if n >= -128 && n <= -33 do Cons(208, Cons(lo8(n), Nil)) -- int8 (208=0xd0)"
+      ~replacement:"    else if n >= -127 && n <= -33 do Cons(208, Cons(lo8(n), Nil)) -- int8 (208=0xd0)";
+    order_mutation "Msgpack: a 16-bit high byte shifted by 4 breaks uint16_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"uint16_round_trip"
+      ~target:"    Cons(lo8(int_shr(n, 8)), Cons(lo8(n), Nil))"
+      ~replacement:"    Cons(lo8(int_shr(n, 4)), Cons(lo8(n), Nil))";
+    order_mutation "Msgpack: a sign test that misses -32768 breaks int16_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int16_round_trip"
+      ~target:"    else if t == 209 && v >= 32768 do v - 65536"
+      ~replacement:"    else if t == 209 && v > 32768 do v - 65536";
+    order_mutation "Msgpack: a 32-bit join with a wrong weight breaks uint32_split_join"
+      ~module_file:"msgpack.march" ~lemma:"uint32_split_join"
+      ~target:"  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 256 + b3 end"
+      ~replacement:"  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 255 + b3 end";
+    order_mutation "Msgpack: an int64 byte taken at the wrong shift breaks int64_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int64_round_trip"
+      ~target:"    Cons(lo8(int_shr(n, 48)),"
+      ~replacement:"    Cons(lo8(int_shr(n, 40)),";
+    order_mutation "Msgpack: a 64-bit join with a wrong weight for the second byte breaks int64_split_join"
+      ~module_file:"msgpack.march" ~lemma:"int64_split_join"
+      ~target:"             + b1   * 281474976710656     -- 2^48"
+      ~replacement:"             + b1   * 281474976710655     -- 2^48";
+    order_mutation "Msgpack: a uint64 range check that lets the sign bit through breaks decoded_int64_fits"
+      ~module_file:"msgpack.march" ~lemma:"decoded_int64_fits"
+      ~target:"    if t == 207 do b0 < 64 else b0 < 64 || b0 >= 192 end"
+      ~replacement:"    if t == 207 do b0 < 128 else b0 < 64 || b0 >= 192 end";
+    order_mutation "Msgpack: a 16-bit integer read with a 4-byte body breaks int_width_matches_encoder"
+      ~module_file:"msgpack.march" ~lemma:"int_width_matches_encoder"
+      ~target:"    else if t == 205 || t == 209 do 2"
+      ~replacement:"    else if t == 205 || t == 209 do 4";
+    order_mutation "Msgpack: a fixstr range one too wide writes length 32 as the nil byte, breaking str_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
+      ~target:"    if len <= 31 do Cons(160 + len, Nil)"
+      ~replacement:"    if len <= 32 do Cons(160 + len, Nil)";
+    order_mutation "Msgpack: a bin16 header used past 65535 drops the high bytes, breaking bin_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"bin_header_round_trip"
+      ~target:"    else if len <= 65535 do Cons(197, uint16_bytes(len))"
+      ~replacement:"    else if len <= 65536 do Cons(197, uint16_bytes(len))";
+    order_mutation "Msgpack: an array16 header for a fixarray length breaks array_header_is_smallest"
+      ~module_file:"msgpack.march" ~lemma:"array_header_is_smallest"
+      ~target:"    if len <= 15 do Cons(144 + len, Nil)"
+      ~replacement:"    if len <= 14 do Cons(144 + len, Nil)";
+    order_mutation "Msgpack: a map header that starts at the fixarray byte breaks map_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"map_header_round_trip"
+      ~target:"    if len <= 15 do Cons(128 + len, Nil)"
+      ~replacement:"    if len <= 15 do Cons(144 + len, Nil)";
+    order_mutation "Msgpack: an array16 header read as a fix form breaks array_header_width"
+      ~module_file:"msgpack.march" ~lemma:"array_header_width"
+      ~target:"    else if t == 197 || t == 218 || t == 220 || t == 222 do 2"
+      ~replacement:"    else if t == 197 || t == 218 || t == 222 do 2";
+    order_mutation "Msgpack: an int format range that reaches into fixmap breaks tags_are_disjoint"
+      ~module_file:"msgpack.march" ~lemma:"tags_are_disjoint"
+      ~target:"  pfn is_int_tag(b) do b <= 127 || b >= 224 || (b >= 204 && b <= 211) end"
+      ~replacement:"  pfn is_int_tag(b) do b <= 128 || b >= 224 || (b >= 204 && b <= 211) end";
+    order_mutation "Msgpack: a Bin element written without its mask breaks bytes_of_is_bytes"
+      ~module_file:"msgpack.march" ~lemma:"bytes_of_is_bytes"
+      ~target:"    Cons(b, rest) -> Cons(lo8(b), bytes_of(rest))"
+      ~replacement:"    Cons(b, rest) -> Cons(b, bytes_of(rest))";
+    order_mutation "Msgpack: a body read that drops each byte breaks take_bytes_exact"
+      ~module_file:"msgpack.march" ~lemma:"take_bytes_exact"
+      ~target:"      Cons(b, rest) -> take_bytes(rest, n - 1, Cons(b, acc))"
+      ~replacement:"      Cons(b, rest) -> take_bytes(rest, n - 1, acc)";
+    order_mutation "Msgpack: a body read that counts two per byte breaks take_bytes_consumes"
+      ~module_file:"msgpack.march" ~lemma:"take_bytes_consumes"
+      ~target:"      Cons(b, rest) -> take_bytes(rest, n - 1, Cons(b, acc))"
+      ~replacement:"      Cons(b, rest) -> take_bytes(rest, n - 2, Cons(b, acc))";
+    order_mutation "Msgpack: an int32 sign extension off by one breaks int32_split_join"
+      ~module_file:"msgpack.march" ~lemma:"int32_split_join"
+      ~target:"    else if t == 210 && v >= 2147483648 do v - 4294967296"
+      ~replacement:"    else if t == 210 && v >= 2147483648 do v - 4294967295";
+    order_mutation "Msgpack: a fixstr length read from the wrong base breaks str_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
+      ~target:"    if t >= 160 do t - 160 else if t >= 144 do t - 144 else t - 128 end end"
+      ~replacement:"    if t >= 161 do t - 160 else if t >= 144 do t - 144 else t - 128 end end" ]
+
+(* 2026-12-25: Authority, the capability path and grant checks.  Each mutant is
+   a slip that would widen what a grant admits (a parent directory admitted, a
+   `..` kept at the root, a method list read with `||`, a mock layer left in
+   place) or lose a frame, and must break the named lemma. *)
+let authority_mutation_tests =
+  let m name ~lemma ~target ~replacement =
+    order_mutation ("Authority: " ^ name) ~module_file:"authority.march" ~lemma ~target ~replacement
+  in
+  [ m "a scope that admits a shorter path (a parent directory) breaks segs_prefix_not_longer"
+      ~lemma:"segs_prefix_not_longer"
+      ~target:"      Nil -> false"
+      ~replacement:"      Nil -> true";
+    m "a prefix test that joins its steps with `||` breaks segs_prefix_transitive"
+      ~lemma:"segs_prefix_transitive"
+      ~target:"      Cons(b, st) -> a == b && segs_prefix(pt, st)"
+      ~replacement:"      Cons(b, st) -> a == b || segs_prefix(pt, st)";
+    m "a prefix test that ignores segment names breaks segs_prefix_antisymmetric"
+      ~lemma:"segs_prefix_antisymmetric"
+      ~target:"      Cons(b, st) -> a == b && segs_prefix(pt, st)"
+      ~replacement:"      Cons(b, st) -> segs_prefix(pt, st)";
+    m "a `..` kept at the root breaks clean_segments_clean"
+      ~lemma:"clean_segments_clean"
+      ~target:"        Nil -> fold_segments(rest, Nil)"
+      ~replacement:"        Nil -> fold_segments(rest, Cons(s, Nil))";
+    m "a `.` segment that is kept breaks fold_segments_clean"
+      ~lemma:"fold_segments_clean"
+      ~target:"      if s == \"\" || s == \".\" do fold_segments(rest, acc)"
+      ~replacement:"      if s == \"\" do fold_segments(rest, acc)";
+    m "segments left in reverse order break clean_segments_idempotent"
+      ~lemma:"clean_segments_idempotent"
+      ~target:"    rev(fold_segments(parts, Nil), Nil)"
+      ~replacement:"    fold_segments(parts, Nil)";
+    m "a reversal that drops what it walks breaks rev_involutive"
+      ~lemma:"rev_involutive"
+      ~target:"    Cons(x, rest) -> rev(rest, Cons(x, acc))"
+      ~replacement:"    Cons(x, rest) -> rev(rest, acc)";
+    m "an append that reverses its first list breaks append_cons"
+      ~lemma:"append_cons"
+      ~target:"  pfn append(a : List(String), b : List(String)) : List(String) do rev(rev(a, Nil), b) end"
+      ~replacement:"  pfn append(a : List(String), b : List(String)) : List(String) do rev(a, b) end";
+    m "a trailing `/` that keeps the path reversed breaks drop_last_empty_drops_one"
+      ~lemma:"drop_last_empty_drops_one"
+      ~target:"    Cons(last, r) -> if last == \"\" do rev(r, Nil) else l end"
+      ~replacement:"    Cons(last, r) -> if last == \"\" do r else l end";
+    m "a method list that passes when any one method is allowed breaks all_member_has"
+      ~lemma:"all_member_has"
+      ~target:"    Cons(x, rest) -> has_text(l, x) && all_member(rest, l)"
+      ~replacement:"    Cons(x, rest) -> has_text(l, x) || all_member(rest, l)";
+    m "a method check that stops at the first good method breaks bad_method_complete"
+      ~lemma:"bad_method_complete"
+      ~target:"      if has_text(scope_methods(), m) do bad_method(rest)"
+      ~replacement:"      if has_text(scope_methods(), m) do None";
+    m "a name kind that is also the host kind breaks scope_sorts_disjoint"
+      ~lemma:"scope_sorts_disjoint"
+      ~target:"  pfn name_kind(k : String) : Bool do k == \"IO.Mut\" || k == \"IO.Registry\" end"
+      ~replacement:"  pfn name_kind(k : String) : Bool do k == \"IO.Mut\" || k == \"IO.Registry\" || k == \"IO.NetConnect\" end";
+    m "a grant looked for only on top of the stack breaks has_layer_is_layer_in"
+      ~lemma:"has_layer_is_layer_in"
+      ~target:"      Layer(limit, text, _) -> if same_frame(top, limit, text) do true else has_layer(rest, layer) end"
+      ~replacement:"      Layer(limit, text, _) -> if same_frame(top, limit, text) do true else false end";
+    m "mocks left under the first real layer break drop_mocks_keeps_limits"
+      ~lemma:"drop_mocks_keeps_limits"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, rest) end";
+    m "a real layer dropped with the mocks breaks drop_mocks_keeps_limits"
+      ~lemma:"drop_mocks_keeps_limits"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1011,7 +1255,10 @@ end
         List.iter (Test_refine_lemma.expect_admitted out) [ "signed_floor"; "three"; "ordered" ];
         List.iter (fun reason ->
           if not (U.contains out reason) then Alcotest.failf "expected %s" reason)
-          [ "\twrong\tno\tR4:calls panic"; "\tunchecked\tno\tR4:divides by" ]);
+          (* 2026-12-25, changed on purpose: `wrong` panics on `x == 0`, which
+             its contract (`d != 0`) does not rule out.  It was refused (R4:calls
+             panic); it is reflected now, with no equation on that path. *)
+          [ "\twrong\treflected\tunfold (guard: d != 0), where it does not panic"; "\tunchecked\tno\tR4:divides by" ]);
     gated "strict callers can compute a descending range and doubled byte length" (fun () ->
         let out = run ~expect_success:true {|mod Client do
   cap verified
@@ -1451,10 +1698,22 @@ end
             "drop_take"; "len_sort"; "sort_sorted"; "sort_idempotent"; "multiset_reverse";
             "sort_append_comm"; "sort_reverse"; "sort_append_sort"; "sum_int_sort";
             "occurrences_append"; "occurrences_reverse" ];
+        check_file "list.march"
+          [ "head_opt_is_head"; "tail_opt_is_tail"; "nth_opt_is_nth"; "head_tail_cons"; "head_is_nth"; "last_is_nth";
+            "min_onto_le"; "max_onto_ge"; "minimum_maximum_head"; "head_opt_reverse_is_last" ];
+        check_file "queue.march" [ "peek_front_is_head"; "peek_back_is_last" ];
         check_file "bigint.march"
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
             "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
         check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
+        check_file "authority.march"
+          [ "segs_prefix_reflexive"; "segs_prefix_transitive"; "segs_prefix_antisymmetric";
+            "segs_prefix_not_longer"; "segs_prefix_append"; "rev_rev"; "append_cons"; "append_nil";
+            "rev_involutive"; "has_text_rev"; "fold_segments_clean"; "clean_segments_clean";
+            "fold_segments_of_clean"; "clean_segments_idempotent"; "drop_last_empty_drops_one";
+            "all_member_weaken"; "all_member_reflexive"; "all_member_has"; "all_member_transitive";
+            "bad_method_sound"; "bad_method_complete"; "scope_sorts_disjoint"; "has_layer_is_layer_in";
+            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent" ];
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
@@ -1476,7 +1735,7 @@ end
           [ "mask32_range"; "mask32_idempotent"; "mask32_keeps_a_word"; "mask32_drops_high_bits"; "mul32_range";
             "out_word_range"; "join52_range"; "join52_keeps_low"; "join62_range"; "sign_bit_is_a_bit";
             "sign_bit_reads_bit_31"; "smear_right_covers"; "smear_right_zero"; "span_pick_range";
-            "span_pick_single"; "span_pick_small" ];
+            "span_pick_single"; "span_pick_small"; "remove_nth_head" ];
         check_file "datetime.march"
           (* Lemmas whose proof passes a call of a calendar loop to another
              lemma (`days_round_trip`, `add_days_exact`, …) have no row in a
@@ -1503,14 +1762,20 @@ end
         check_file "tuple.march" [ "to_list_make"; "zip_agrees"; "unzip_zip" ];
         check_file "list.march" [ "empty_nil"; "singleton_cons"; "length_matches_len"; "length_cons" ];
         check_file "duration.march" [ "milliseconds_round_trip"; "multiply_milliseconds" ];
-        check_file "decimal.march" [ "from_int_fields"; "scaled_fields"; "zero_coefficient"; "abs_fields"; "mul_fields" ];
+        check_file "decimal.march"
+          (* The other Decimal lemmas (`add_exact`, `compare_by_value`, ...)
+             show a row only in a program that uses them, as DateTime's loop
+             lemmas do; the mutation tests cover those. *)
+          [ "from_int_fields"; "scaled_fields"; "zero_coefficient"; "abs_fields"; "mul_fields";
+            "ten_pow_positive"; "pow10_is_ten_pow"; "scale_up_value"; "add_at_own_scale"; "sub_at_own_scale";
+            "compare_reflexive"; "compare_antisymmetric"; "compare_transitive"; "order_swap" ];
         check_file "tls.march" [ "config_fields"; "client_defaults"; "server_defaults"; "version_codes" ];
         check_file "net_frame.march" [ "protocol_constants"; "overhead_parts" ];
         check_file "json.march" [ "error_context" ];
         check_file "range.march" [ "new_endpoints"; "stop_boundary"; "first_nonzero"; "size_nonzero" ];
         check_file "map.march" [ "lookup_leaf"; "lookup_collision" ];
         check_file "string.march" [ "concat_byte_size"; "concat_empty"; "concat_is_empty" ];
-        check_file "deque.march" [ "to_list_concat_assoc" ];
+        check_file "deque.march" [ "to_list_concat_assoc"; "peek_front_is_head" ];
         check_file "dataframe.march"
           [ "rename_col_fields"; "schema_cons"; "key_equality"; "limit_plan"; "left_join_plan" ];
         check_file "html.march"
@@ -1537,7 +1802,19 @@ end
             "set_port_fields"; "set_path_fields"; "set_body_fields"; "prepend_header_fields"; "replace_query_fields" ];
         check_file "queue.march"
           [ "to_list_empty"; "to_list_from_list"; "size_from_list"; "to_list_pop_back";
-            "peek_front_to_list"; "peek_back_to_list" ]);
+            "peek_front_to_list"; "peek_back_to_list" ];
+        check_file "msgpack.march"
+          [ "tags_are_disjoint"; "int8_round_trip"; "uint16_round_trip"; "int16_round_trip";
+            "uint32_split_join"; "int32_split_join"; "uint32_round_trip"; "int32_round_trip";
+            "low_word_split_join"; "from_int64_halves"; "int64_split_join"; "int64_bytes_then";
+            "uint64_round_trip"; "int64_round_trip"; "int_round_trip"; "encode_int_is_bytes";
+            "encode_int_is_smallest"; "int_width_matches_encoder"; "decoded_int64_fits"; "size16_round_trip";
+            "size32_round_trip"; "str_header_round_trip"; "bin_header_round_trip"; "array_header_round_trip";
+            "map_header_round_trip"; "str_header_width"; "bin_header_width"; "array_header_width";
+            "map_header_width"; "str_header_is_smallest"; "bin_header_is_smallest";
+            "array_header_is_smallest"; "map_header_is_smallest"; "list_len_shift"; "list_len_not_negative";
+            "append_nil"; "rev_rev"; "bytes_of_is_bytes"; "take_bytes_exact"; "bin_body_round_trip";
+            "take_bytes_consumes" ]);
     gated "stdlib_lemma_manifest: a stale manifest entry makes the lemma prove again" (fun () ->
         let entries = In_channel.with_open_bin (manifest_path ()) In_channel.input_all in
         let wrong =
@@ -1570,6 +1847,7 @@ end
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
   @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
+  @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified

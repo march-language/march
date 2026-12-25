@@ -308,9 +308,9 @@ mod Authority do
 
   pfn top_is_frame(layers : List(Layer), layer : Layer) : Bool do
     match layers do
-    Cons(Layer(l, t, _), _) ->
+    Cons(top, _) ->
       match layer do
-      Layer(limit, text, _) -> l == limit && t == text
+      Layer(limit, text, _) -> same_frame(top, limit, text)
       end
     _ -> false
     end
@@ -348,7 +348,7 @@ mod Authority do
     match scopes do
     Nil -> false
     Cons(CapEntry(k, arg), rest) ->
-      (member(chain, k) && arg_admits(arg, kind, target, cwd))
+      (has_text(chain, k) && arg_admits(arg, kind, target, cwd))
         || admits_in(rest, chain, kind, target, cwd)
     end
   end
@@ -600,7 +600,7 @@ mod Authority do
   -- The segments of a path with `.` and empty ones dropped and `..` folded
   -- away; a `..` at the root is dropped.
   pfn segments(p : String) : List(String) do
-    rev(fold_segments(string_split(p, "/"), Nil), Nil)
+    clean_segments(string_split(p, "/"))
   end
 
   pfn fold_segments(parts : List(String), acc : List(String)) : List(String) do
@@ -641,7 +641,7 @@ mod Authority do
   -- ── Names (Name_scope) ───────────────────────────────────────────────
 
   pfn name_admits(ns : List(String), pre : List(String), n : String) : Bool do
-    member(ns, n) || starts_with_any(n, pre)
+    has_text(ns, n) || starts_with_any(n, pre)
   end
 
   pfn starts_with_any(n : String, pre : List(String)) : Bool do
@@ -823,7 +823,7 @@ mod Authority do
 
   pfn drop_last_empty(l : List(String)) : List(String) do
     match rev(l, Nil) do
-    Cons("", r) -> rev(r, Nil)
+    Cons(last, r) -> if last == "" do rev(r, Nil) else l end
     _ -> l
     end
   end
@@ -865,7 +865,7 @@ mod Authority do
     match ms do
     Nil -> None
     Cons(m, rest) ->
-      if member(["get", "head", "post", "put", "patch", "delete", "options"], m) do bad_method(rest)
+      if has_text(scope_methods(), m) do bad_method(rest)
       else Some(m) end
     end
   end
@@ -1130,7 +1130,7 @@ mod Authority do
   pfn scope_arg(k : String, strs : List(String), opts : List(String)) : Result(Arg, String) do
     if path_kind(k) do
       if not(is_nil(opts)) do Err("a path scope on `" ++ k ++ "` takes only paths")
-      else if member(strs, "") do Err("a path scope cannot be empty")
+      else if has_text(strs, "") do Err("a path scope cannot be empty")
       else match first_relative(strs) do
         Some(p) -> Err("the scope `" ++ p ++ "` on `" ++ k ++ "` is a relative path; give an absolute path, one starting with `/`")
         None -> Ok(PathsAt(map_normalize(strs)))
@@ -1283,17 +1283,17 @@ mod Authority do
     end
   end
 
-  pfn member(l : List(String), x : String) : Bool do
+  pfn has_text(l : List(String), x : String) : Bool do
     match l do
     Nil -> false
-    Cons(y, rest) -> y == x || member(rest, x)
+    Cons(y, rest) -> y == x || has_text(rest, x)
     end
   end
 
   pfn all_member(xs : List(String), l : List(String)) : Bool do
     match xs do
     Nil -> true
-    Cons(x, rest) -> member(l, x) && all_member(rest, l)
+    Cons(x, rest) -> has_text(l, x) && all_member(rest, l)
     end
   end
 
@@ -1378,9 +1378,9 @@ mod Authority do
   fn has_layer(layers : List(Layer), layer : Layer) : Bool do
     match layers do
     Nil -> false
-    Cons(Layer(l, t, _), rest) ->
+    Cons(top, rest) ->
       match layer do
-      Layer(limit, text, _) -> if l == limit && t == text do true else has_layer(rest, layer) end
+      Layer(limit, text, _) -> if same_frame(top, limit, text) do true else has_layer(rest, layer) end
       end
     end
   end
@@ -1497,8 +1497,8 @@ mod Authority do
   pfn drop_mocks(layers : List(Layer)) : List(Layer) do
     match layers do
     Nil -> Nil
-    Cons(Layer(ByMock(_), _, _), rest) -> drop_mocks(rest)
-    Cons(l, rest) -> Cons(l, drop_mocks(rest))
+    -- (one flat pattern: the refinement checker does not read a nested one)
+    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end
     end
   end
 
@@ -1534,10 +1534,387 @@ mod Authority do
   pfn layer_in(layers : List(Layer), limit : CapLimit, text : String) : Bool do
     match layers do
     Nil -> false
-    Cons(Layer(l, t, _), rest) -> if l == limit && t == text do true else layer_in(rest, limit, text) end
+    Cons(top, rest) -> if same_frame(top, limit, text) do true else layer_in(rest, limit, text) end
     end
   end
 
+
+  -- The list-level core of `segments` (at the end of the module so no
+  -- existing line moves): the parts of a path split at `/`, cleaned.  The
+  -- laws below are stated on this function, which is the code that runs.
+  pfn clean_segments(parts : List(String)) : List(String) do
+    rev(fold_segments(parts, Nil), Nil)
+  end
+
+  -- Whether `layer` is the frame of `limit` and scope `text` (its parsed
+  -- scopes are not compared: the text determines them).
+  pfn same_frame(layer : Layer, limit : CapLimit, text : String) : Bool do
+    match layer do
+    Layer(l, t, _) -> l == limit && t == text
+    end
+  end
+
+  pfn is_mock_layer(layer : Layer) : Bool do
+    match layer do
+    Layer(limit, _, _) -> is_mock(limit)
+    end
+  end
+
+  pfn is_mock(limit : CapLimit) : Bool do
+    match limit do
+    ByMock(_) -> true
+    _ -> false
+    end
+  end
+
+  -- The HTTP methods a host scope's `methods(...)` can name.
+  pfn scope_methods() : List(String) do
+    ["get", "head", "post", "put", "patch", "delete", "options"]
+  end
+
+  -- ── Laws (checked by the refinement checker on every build; erased) ──
+
+  -- `Cons` for the proofs: the checker does not yet read a `Cons` of a
+  -- String written in a predicate (specs/todos/2026-12-25-refine-string-cons-in-predicate.md).
+  ghost pfn cons_text(x : String, t : List(String)) : List(String) do Cons(x, t) end
+  ghost pfn some_text(x : String) : Option(String) do Some(x) end
+
+  -- A scope admits itself.
+  @[lemma]
+  pfn segs_prefix_reflexive(a : List(String)) : {Unit | segs_prefix(a, a)} do
+    match a do
+    Nil -> ()
+    Cons(_, t) -> segs_prefix_reflexive(t)
+    end
+  end
+
+  -- A narrower scope never admits more than a wider one: when `b` lies
+  -- within `a`, every path within `b` lies within `a`.
+  @[lemma]
+  pfn segs_prefix_transitive(a : List(String), b : List(String), c : List(String))
+    : {Unit | !segs_prefix(a, b) || !segs_prefix(b, c) || segs_prefix(a, c)} do
+    match a do
+    Nil -> ()
+    Cons(_, at) ->
+      match b do
+      Nil -> ()
+      Cons(_, bt) ->
+        match c do
+        Nil -> ()
+        Cons(_, ct) -> segs_prefix_transitive(at, bt, ct)
+        end
+      end
+    end
+  end
+
+  -- Two scopes that admit each other are the same scope.
+  @[lemma]
+  pfn segs_prefix_antisymmetric(a : List(String), b : List(String))
+    : {Unit | !segs_prefix(a, b) || !segs_prefix(b, a) || a == b} do
+    match a do
+    Nil -> ()
+    Cons(_, at) ->
+      match b do
+      Nil -> ()
+      Cons(_, bt) -> segs_prefix_antisymmetric(at, bt)
+      end
+    end
+  end
+
+  -- A scope never admits a path shorter than itself (a parent directory).
+  @[lemma]
+  pfn segs_prefix_not_longer(pre : List(String), segs : List(String))
+    : {Unit | !segs_prefix(pre, segs) || len(pre) <= len(segs)} do
+    match pre do
+    Nil -> ()
+    Cons(_, pt) ->
+      match segs do
+      Nil -> ()
+      Cons(_, st) -> segs_prefix_not_longer(pt, st)
+      end
+    end
+  end
+
+  -- `rev` onto an accumulator, twice, is `append`: the fact the other list
+  -- laws rest on.
+  @[lemma]
+  pfn rev_rev(l : List(String), a : List(String), b : List(String))
+    : {Unit | rev(rev(l, a), b) == rev(a, append(l, b))} do
+    match l do
+    Nil -> ()
+    Cons(x, t) ->
+      rev_rev(t, cons_text(x, a), b)
+      rev_rev(t, cons_text(x, Nil), b)
+      assert rev(cons_text(x, t), a) == rev(t, cons_text(x, a))
+      assert rev(cons_text(x, a), append(t, b)) == rev(a, cons_text(x, append(t, b)))
+      assert rev(cons_text(x, t), Nil) == rev(t, cons_text(x, Nil))
+      assert append(cons_text(x, t), b) == rev(rev(cons_text(x, t), Nil), b)
+      assert rev(cons_text(x, Nil), append(t, b)) == cons_text(x, append(t, b))
+    end
+  end
+
+  -- `append` really concatenates (it is written as two reversals).
+  @[lemma]
+  pfn append_cons(x : String, t : List(String), b : List(String))
+    : {Unit | append(cons_text(x, t), b) == cons_text(x, append(t, b))} do
+    rev_rev(t, cons_text(x, Nil), b)
+    assert rev(cons_text(x, t), Nil) == rev(t, cons_text(x, Nil))
+    assert append(cons_text(x, t), b) == rev(rev(cons_text(x, t), Nil), b)
+    assert rev(cons_text(x, Nil), append(t, b)) == cons_text(x, append(t, b))
+  end
+
+  @[lemma]
+  pfn append_nil(l : List(String)) : {Unit | append(l, Nil) == l} do
+    match l do
+    Nil -> ()
+    Cons(x, t) ->
+      append_nil(t)
+      append_cons(x, t, Nil)
+    end
+  end
+
+  -- Reversing twice gives the list back, so `segments`, `tokenize` and the
+  -- item lists of `parse_items` come out in the order they were read.
+  @[lemma]
+  pfn rev_involutive(l : List(String)) : {Unit | rev(rev(l, Nil), Nil) == l} do
+    rev_rev(l, Nil, Nil)
+    append_nil(l)
+    assert rev(Nil, append(l, Nil)) == append(l, Nil)
+  end
+
+  -- Everything under an admitted path is admitted.
+  @[lemma]
+  pfn segs_prefix_append(pre : List(String), segs : List(String), more : List(String))
+    : {Unit | !segs_prefix(pre, segs) || segs_prefix(pre, append(segs, more))} do
+    match pre do
+    Nil -> ()
+    Cons(_, pt) ->
+      match segs do
+      Nil -> ()
+      Cons(s, st) ->
+        segs_prefix_append(pt, st, more)
+        append_cons(s, st, more)
+      end
+    end
+  end
+
+  -- `rev` neither adds nor loses a segment.
+  @[lemma]
+  pfn has_text_rev(l : List(String), acc : List(String), x : String)
+    : {Unit | has_text(rev(l, acc), x) == (has_text(l, x) || has_text(acc, x))} do
+    match l do
+    Nil -> ()
+    Cons(y, t) ->
+      has_text_rev(t, cons_text(y, acc), x)
+      assert rev(cons_text(y, t), acc) == rev(t, cons_text(y, acc))
+    end
+  end
+
+  -- No `..` survives the fold: a path cannot climb out of its scope by
+  -- naming a parent.  Nor does `.` or an empty segment.
+  @[lemma]
+  pfn fold_segments_clean(parts : List(String), acc : List(String))
+    : {Unit | has_text(acc, "..") || has_text(acc, ".") || has_text(acc, "")
+              || !(has_text(fold_segments(parts, acc), "..") || has_text(fold_segments(parts, acc), ".")
+                   || has_text(fold_segments(parts, acc), ""))} do
+    match parts do
+    Nil -> ()
+    Cons(s, rest) ->
+      if s == "" || s == "." do fold_segments_clean(rest, acc)
+      else if s == ".." do
+        match acc do
+        Nil -> fold_segments_clean(rest, Nil)
+        Cons(h, up) ->
+          fold_segments_clean(rest, up)
+        end
+      else
+        fold_segments_clean(rest, cons_text(s, acc))
+        assert has_text(cons_text(s, acc), "..") == has_text(acc, "..")
+        assert has_text(cons_text(s, acc), ".") == has_text(acc, ".")
+        assert has_text(cons_text(s, acc), "") == has_text(acc, "")
+      end end
+    end
+  end
+
+  @[lemma]
+  pfn clean_segments_clean(parts : List(String))
+    : {Unit | !has_text(clean_segments(parts), "..") && !has_text(clean_segments(parts), ".")
+              && !has_text(clean_segments(parts), "")} do
+    fold_segments_clean(parts, Nil)
+    has_text_rev(fold_segments(parts, Nil), Nil, "..")
+    has_text_rev(fold_segments(parts, Nil), Nil, ".")
+    has_text_rev(fold_segments(parts, Nil), Nil, "")
+  end
+
+  -- On segments that are already clean the fold only reverses.
+  @[lemma]
+  pfn fold_segments_of_clean(l : List(String), acc : List(String))
+    : {Unit | has_text(l, "..") || has_text(l, ".") || has_text(l, "")
+              || fold_segments(l, acc) == rev(l, acc)} do
+    match l do
+    Nil -> ()
+    Cons(s, rest) ->
+      fold_segments_of_clean(rest, cons_text(s, acc))
+      assert rev(cons_text(s, rest), acc) == rev(rest, cons_text(s, acc))
+    end
+  end
+
+  -- Normalizing a normalized path changes nothing.
+  @[lemma]
+  pfn clean_segments_idempotent(parts : List(String))
+    : {Unit | clean_segments(clean_segments(parts)) == clean_segments(parts)} do
+    clean_segments_clean(parts)
+    fold_segments_of_clean(clean_segments(parts), Nil)
+    rev_involutive(clean_segments(parts))
+  end
+
+  -- `parse_scope_path` drops exactly one trailing empty part (the one a
+  -- final `/` leaves), and nothing else.
+  @[lemma]
+  pfn drop_last_empty_drops_one(l : List(String))
+    : {Unit | drop_last_empty(append(l, cons_text("", Nil))) == l} do
+    rev_rev(rev(l, Nil), cons_text("", Nil), Nil)
+    append_nil(rev(l, Nil))
+    rev_involutive(l)
+    assert append(l, cons_text("", Nil)) == rev(rev(l, Nil), cons_text("", Nil))
+    assert rev(cons_text("", Nil), rev(l, Nil)) == cons_text("", rev(l, Nil))
+  end
+
+  -- ── Method lists (a host scope's `methods(...)`) ──
+
+  -- A wider list admits whatever a narrower one does.
+  @[lemma]
+  pfn all_member_weaken(xs : List(String), l : List(String), y : String)
+    : {Unit | !all_member(xs, l) || all_member(xs, cons_text(y, l))} do
+    match xs do
+    Nil -> ()
+    Cons(_, rest) -> all_member_weaken(rest, l, y)
+    end
+  end
+
+  @[lemma]
+  pfn all_member_reflexive(l : List(String)) : {Unit | all_member(l, l)} do
+    match l do
+    Nil -> ()
+    Cons(y, rest) ->
+      all_member_reflexive(rest)
+      all_member_weaken(rest, rest, y)
+    end
+  end
+
+  -- A method of a list that passes is in the list it was checked against.
+  @[lemma]
+  pfn all_member_has(xs : List(String), l : List(String), x : String)
+    : {Unit | !all_member(xs, l) || !has_text(xs, x) || has_text(l, x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, rest) -> all_member_has(rest, l, x)
+    end
+  end
+
+  -- `host_subsumes` composes: methods within methods within methods.
+  @[lemma]
+  pfn all_member_transitive(a : List(String), b : List(String), c : List(String))
+    : {Unit | !all_member(a, b) || !all_member(b, c) || all_member(a, c)} do
+    match a do
+    Nil -> ()
+    Cons(x, rest) ->
+      all_member_transitive(rest, b, c)
+      all_member_has(b, c, x)
+    end
+  end
+
+  -- The method `bad_method` reports is one the list holds and a scope
+  -- cannot name; with nothing to report, every method is one it can.
+  @[lemma]
+  pfn bad_method_sound(ms : List(String), m : String)
+    : {Unit | bad_method(ms) != some_text(m) || (has_text(ms, m) && !has_text(scope_methods(), m))} do
+    match ms do
+    Nil -> ()
+    Cons(_, rest) -> bad_method_sound(rest, m)
+    end
+  end
+
+  @[lemma]
+  pfn bad_method_complete(ms : List(String))
+    : {Unit | bad_method(ms) != None || all_member(ms, scope_methods())} do
+    match ms do
+    Nil -> ()
+    Cons(_, rest) -> bad_method_complete(rest)
+    end
+  end
+
+  -- ── Which kinds take which scope ──
+
+  -- No capability takes two sorts of scope, so `scope_arg` and `arg_admits`
+  -- never read a path scope as a host or name scope.
+  @[lemma]
+  pfn scope_sorts_disjoint(k : String)
+    : {Unit | !(path_kind(k) && host_kind(k)) && !(path_kind(k) && name_kind(k))
+              && !(host_kind(k) && name_kind(k))} do () end
+
+  -- ── Layers ──
+
+  ghost pfn layer_limit(layer : Layer) : CapLimit do
+    match layer do
+    Layer(l, _, _) -> l
+    end
+  end
+
+  ghost pfn layer_text(layer : Layer) : String do
+    match layer do
+    Layer(_, t, _) -> t
+    end
+  end
+
+  -- `enter_grant` (has_layer) and a framed tail call (`frame_in_force`,
+  -- layer_in) ask the same question: both skip a push exactly when the
+  -- other would.
+  @[lemma]
+  pfn has_layer_is_layer_in(layers : List(Layer), layer : Layer)
+    : {Unit | has_layer(layers, layer) == layer_in(layers, layer_limit(layer), layer_text(layer))} do
+    match layers do
+    Nil -> ()
+    Cons(_, rest) -> has_layer_is_layer_in(rest, layer)
+    end
+  end
+
+  -- A frame `enter_fn` finds on top is in force for `enter_grant` and
+  -- `frame_in_force` too.
+  @[lemma]
+  pfn top_frame_in_force(layers : List(Layer), layer : Layer)
+    : {Unit | !top_is_frame(layers, layer) || has_layer(layers, layer)} do () end
+
+  -- A frame's limit decides whether it is a mock.
+  @[lemma]
+  pfn same_frame_same_sort(layer : Layer, limit : CapLimit, text : String)
+    : {Unit | !same_frame(layer, limit, text) || is_mock(limit) == is_mock_layer(layer)} do
+    match layer do
+    Layer(_, _, _) -> ()
+    end
+  end
+
+  -- `check_unmocked` removes every mock layer and keeps every other limit,
+  -- so a mock never widens what the real operation may reach.
+  @[lemma]
+  pfn drop_mocks_keeps_limits(layers : List(Layer), limit : CapLimit, text : String)
+    : {Unit | layer_in(drop_mocks(layers), limit, text) == (!is_mock(limit) && layer_in(layers, limit, text))} do
+    match layers do
+    Nil -> ()
+    Cons(top, rest) ->
+      drop_mocks_keeps_limits(rest, limit, text)
+      same_frame_same_sort(top, limit, text)
+    end
+  end
+
+  @[lemma]
+  pfn drop_mocks_idempotent(layers : List(Layer))
+    : {Unit | drop_mocks(drop_mocks(layers)) == drop_mocks(layers)} do
+    match layers do
+    Nil -> ()
+    Cons(_, rest) -> drop_mocks_idempotent(rest)
+    end
+  end
 
   @[lemma]
   @[symbolic]

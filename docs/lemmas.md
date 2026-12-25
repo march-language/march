@@ -210,7 +210,11 @@ a body that the checker accepts really is a proof. A lemma that breaks one is th
   fail: no `panic`, `todo`, typed hole, a division the checker can't prove safe, or a
   `match` that might not match. No lambdas. The body never binds a parameter's name again,
   with a `let` or a pattern, because the theorem is about the parameters as they were
-  passed in. `assert` is allowed, as a proof step.
+  passed in. `assert` is allowed, as a proof step. A function that can panic (`List.head`,
+  `List.nth`) may be named in an `assert`'s predicate and in the theorem; calling it
+  anywhere else in the body is refused ("calls head, which can panic, outside an
+  `assert`"). See
+  [Functions that can panic]({{ site.baseurl }}/docs/refinement-types/#functions-that-can-panic).
 - **L3. It calls only what the logic knows:** reflected functions, other lemmas,
   constructors, and the builtins the solver understands (arithmetic and comparisons on `Int`
   and `Float`, `&&`, `||`, `not`).

@@ -163,10 +163,12 @@ end
 |}
         in
         blocked out "same" "R6:== at P dispatches to impl Eq(P).eq, which calls println");
-    gated "report_partial: a missing arm is R5, a panic is R4" (fun () ->
-        let out =
-          run
-            {|mod Part do
+    (* 2026-12-25, changed on purpose: a `panic` no longer blocks.  `safe` is
+       reflected with no equation where it panics (group `reflect-partial`);
+       the R4 refusal this case pinned is what MARCH_REFLECT_PARTIAL=0 gives. *)
+    gated "report_partial: a missing arm is R5, a panic is reflected where it returns" (fun () ->
+        let src =
+          {|mod Part do
   fn hd(xs : List(Int)) : Int do
     match xs do
       Cons(h, _) -> h
@@ -176,8 +178,12 @@ end
 end
 |}
         in
+        let out = run src in
         blocked out "hd" "R5:non-exhaustive";
-        blocked out "safe" "R4:calls panic");
+        expect out "safe" ~verdict:"reflected" ~detail:"unfold, where it does not panic";
+        let off = run ~env:"MARCH_REFLECT_PARTIAL=0" src in
+        blocked off "hd" "R5:non-exhaustive";
+        blocked off "safe" "R4:calls panic");
     gated "report_div: a literal divisor passes; an unguarded one is R4" (fun () ->
         let out =
           run
