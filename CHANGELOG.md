@@ -135,6 +135,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
+  printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
+  rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
+  and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
 - **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
   binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
   made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole

@@ -1118,9 +1118,101 @@ let test_default_param () =
   check_roundtrip "default param"
     "mod X do\n  fn greet(name, greeting \\\\ \"Hello\") do\n    greeting ++ name\n  end\nend\n"
 
+
+(* ------------------------------------------------------------------ *)
+(* List patterns keep the spelling the user wrote                      *)
+(* ------------------------------------------------------------------ *)
+
+(* The parser builds `[a, b]` as Cons(a, Cons(b, Nil)); the formatter must
+   print the brackets back, and leave a hand-written Cons/Nil alone. *)
+let list_pat_module arms =
+  "mod Test do\n\n  fn f(v) do\n    match v do\n"
+  ^ String.concat "" (List.map (fun a -> "    " ^ a ^ "\n") arms)
+  ^ "    end\n  end\n\nend\n"
+
+let check_list_pat_fixed label arms =
+  let src = list_pat_module arms in
+  Alcotest.(check string) (label ^ ": fixed point") src (fmt src)
+
+let test_list_pat_empty () =
+  check_list_pat_fixed "empty" [ "[] -> 1"; "_ -> 0" ]
+
+let test_list_pat_one () =
+  check_list_pat_fixed "one" [ "[x] -> x"; "_ -> 0" ]
+
+let test_list_pat_two () =
+  check_list_pat_fixed "two" [ "[x, y] -> x + y"; "_ -> 0" ]
+
+let test_list_pat_nested () =
+  check_list_pat_fixed "nested" [ "[[a], [], [b, c]] -> a + b + c"; "_ -> 0" ]
+
+let test_list_pat_in_tuple () =
+  check_list_pat_fixed "in tuple" [ "(:get, [\"a\", name]) -> name"; "_ -> \"\"" ]
+
+let test_list_pat_router () =
+  check_list_pat_fixed "router"
+    [ "[\"packages\"] -> 1"; "[\"packages\", _] -> 2"; "[] -> 3"; "_ -> 0" ]
+
+let test_list_pat_in_ctor_as_or () =
+  check_list_pat_fixed "in ctor, as, or"
+    [ "Some([x]) -> x"; "Other([a, _] as whole) -> a"; "Many([] | [_]) -> 1"; "_ -> 0" ]
+
+let test_list_pat_hand_written_cons () =
+  check_list_pat_fixed "hand-written Cons"
+    [ "Cons(x, Nil) -> x"; "Cons(a, Cons(b, Nil)) -> a + b"; "Cons(h, _) -> h"; "Nil -> 0" ]
+
+(* Both spellings in one pattern: each part keeps its own. *)
+let test_list_pat_mixed () =
+  check_list_pat_fixed "mixed"
+    [ "Cons(x, []) -> x"; "Cons([a], Nil) -> a"; "[Cons(a, Nil), Nil] -> a"; "_ -> 0" ]
+
+(* `[ ]` is as wide as `Nil`, and `[ab]` as wide as `Cons`: the spelling is
+   read from the source, not guessed from a span's width. *)
+let test_list_pat_spacing () =
+  let src = list_pat_module [ "[ ] -> 1"; "[ab] -> ab"; "[ a , b ] -> a + b"; "_ -> 0" ] in
+  let want = list_pat_module [ "[] -> 1"; "[ab] -> ab"; "[a, b] -> a + b"; "_ -> 0" ] in
+  Alcotest.(check string) "spacing" want (fmt src);
+  let multi = "mod Test do\n\n  fn f(v) do\n    match v do\n    [\n      a,\n      b\n    ] -> a + b\n    _ -> 0\n    end\n  end\n\nend\n" in
+  Alcotest.(check string) "multi-line" (list_pat_module [ "[a, b] -> a + b"; "_ -> 0" ]) (fmt multi)
+
+(* Function heads and let patterns go through the same printer. *)
+let test_list_pat_fn_head_and_let () =
+  let src = {|mod Test do
+
+  fn len([]) do
+    0
+  end
+
+  fn len(Cons(_, t)) do
+    1 + len(t)
+  end
+
+  fn first(v) do
+    let [a, _] = v
+    let (Cons(b, _)) = v
+    a + b
+  end
+
+end
+|} in
+  Alcotest.(check string) "fn head and let" src (fmt src)
+
 let () =
   let open Alcotest in
   run "formatter" [
+    "list patterns", [
+      test_case "empty" `Quick test_list_pat_empty;
+      test_case "one element" `Quick test_list_pat_one;
+      test_case "two elements" `Quick test_list_pat_two;
+      test_case "nested" `Quick test_list_pat_nested;
+      test_case "inside a tuple pattern" `Quick test_list_pat_in_tuple;
+      test_case "router arms" `Quick test_list_pat_router;
+      test_case "inside ctor, as and or patterns" `Quick test_list_pat_in_ctor_as_or;
+      test_case "hand-written Cons stays" `Quick test_list_pat_hand_written_cons;
+      test_case "mixed spellings" `Quick test_list_pat_mixed;
+      test_case "spacing and line breaks" `Quick test_list_pat_spacing;
+      test_case "fn head and let" `Quick test_list_pat_fn_head_and_let;
+    ];
     "issue 1174 shapes", roundtrip_cases issue_1174_shapes;
     "issue 1175 shapes", roundtrip_cases issue_1175_shapes;
     "round-trip sweep shapes", roundtrip_cases sweep_shapes;
