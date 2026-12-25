@@ -513,7 +513,9 @@ only the syntax, and gives the same program with or without a solver. To remove 
 arguments without the typechecker it resolves calls conservatively. A bare call `f(…)` is
 ghost when it is written in the file that declares ghost `f` and no local of that name shadows
 it. So a ghost function's name must not also be a function, value or import visible there, nor
-a global or builtin (`map`, for one). A qualified call `M.f(…)` is ghost when the program's
+a global or builtin (`map`, for one). Another file's names do not count when the ghost
+function sits directly in a module that is its whole file, as a stdlib module is: your own
+`fn count` never clashes with a ghost `count` inside a module you load. A qualified call `M.f(…)` is ghost when the program's
 module `M` declares ghost `f`, so `List.member(…)` is never confused with a user's ghost
 `member`. A name that breaks this is
 [`ghost_misuse`]({{ site.baseurl }}/docs/errors/ghost_misuse/).

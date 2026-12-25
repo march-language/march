@@ -229,6 +229,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
   printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
   rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
