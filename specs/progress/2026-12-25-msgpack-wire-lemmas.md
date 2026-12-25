@@ -68,7 +68,10 @@ decisions and the arithmetic moved into top-level helpers that return plain valu
   `decode_sized` then decodes the body by kind.
 - `int_end_error`, `int64_range_error`, `size_end_error`: the error texts, by format byte.
 
-The round-trip laws are stated on two ghost functions, `int_value` and `read_size`. Each is a
+The round-trip laws are stated on two ghost functions, `int_value_mp` and `read_size_mp`.
+Every ghost function in the module ends in `_mp`: a ghost function is refused when any
+declaration in the whole program has the same short name, so a plain name such as `count`
+stopped every user program that defines its own `count` from compiling. Each is a
 model of one branch of `decode_one`: the same text, less the `Int(...)` wrapper and the body
 decoding. Every function a model calls is one `decode_one` calls. What the models add and the
 checker does not compare with `decode_one` is the five `match` expressions that take 1, 2, 4
