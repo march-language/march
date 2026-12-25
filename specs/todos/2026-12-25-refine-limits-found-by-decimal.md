@@ -69,3 +69,13 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
     from the manifest. 22 such rows; the proofs were rewritten to have none (see "Shape of the
     proofs" in the progress note). DateTime's loop lemmas show the same rows. An admitted
     lemma's body should not be walked, or these loops should be reflected for it.
+12. **`uses:` is z3's raw unsat core, so it can differ by platform.** A reflected query assumes
+    one flag per unfolded definition and the `uses:` note is `(get-unsat-core)` as z3 returns it
+    (`lib/refine/solver.ml`), not a minimal core. Where two proofs exist, two builds of the same
+    z3 can report different sets: `refine-agreement-compare` failed on one Decimal precondition
+    (`add_exact` called with `scale_of_three_dec`), `uses: Decimal.scale_of_three_dec` on Linux
+    and `uses: Decimal.scale, Decimal.scale_of_three_dec` on macOS arm64. Decimal's proofs now
+    call a private `_if` twin of each refined public lemma, so the only preconditions left inside
+    a proof follow from an enclosing `if` or a parameter refinement and have an empty core. Any
+    other stdlib row with a `uses:` list has the same exposure. Either minimise the core, or
+    leave `uses:` out of the cross-platform verdict line.

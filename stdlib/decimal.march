@@ -737,6 +737,16 @@ mod Decimal do
     end
   end
 
+  -- Each public lemma with a refined parameter has a private `_if` twin
+  -- that takes the condition in its theorem. The proofs below call the
+  -- twin, so that no step inside a proof is a precondition the solver has
+  -- to derive from definitions.
+  @[lemma]
+  pfn ten_pow_add_if(m : Int, n : Int)
+    : {Unit | if m >= 0 && n >= 0 do ten_pow_dec(m + n) == ten_pow_dec(m) * ten_pow_dec(n) else true end} do
+    if m >= 0 && n >= 0 do ten_pow_add(m, n) else () end
+  end
+
   doc "A power of ten is positive."
   @[lemma]
   fn ten_pow_positive(n : Int) : {Unit | ten_pow_dec(n) > 0} do
@@ -799,8 +809,15 @@ mod Decimal do
   @[lemma]
   fn scaled_to_rescale(d : Decimal, s : {Int | _ >= scale(d)}, t : {Int | _ >= s})
     : {Unit | scaled_to_dec(d, t) == scaled_to_dec(d, s) * ten_pow_dec(t - s)} do
-    ten_pow_add(s - scale(d), t - s)
+    ten_pow_add_if(s - scale(d), t - s)
     mul_assoc(coefficient(d), ten_pow_dec(s - scale(d)), ten_pow_dec(t - s), scaled_to_dec(d, s), ten_pow_dec(t - scale(d)))
+  end
+
+  @[lemma]
+  pfn scaled_to_rescale_if(d : Decimal, s : Int, t : Int)
+    : {Unit | if s >= scale(d) && t >= s do scaled_to_dec(d, t) == scaled_to_dec(d, s) * ten_pow_dec(t - s)
+              else true end} do
+    if s >= scale(d) && t >= s do scaled_to_rescale(d, s, t) else () end
   end
 
   doc "The scale of a sum is the larger scale, and at that scale the coefficients add."
@@ -816,11 +833,18 @@ mod Decimal do
   fn add_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
     : {Unit | scaled_to_dec(add(a, b), s) == scaled_to_dec(a, s) + scaled_to_dec(b, s)} do
     add_at_own_scale(a, b)
-    scaled_to_rescale(a, common_scale_dec(a, b), s)
-    scaled_to_rescale(b, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
     assert (scaled_to_dec(a, common_scale_dec(a, b)) + scaled_to_dec(b, common_scale_dec(a, b))) * ten_pow_dec(s - common_scale_dec(a, b))
            == scaled_to_dec(a, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
             + scaled_to_dec(b, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
+  end
+
+  @[lemma]
+  pfn add_exact_if(a : Decimal, b : Decimal, s : Int)
+    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to_dec(add(a, b), s) == scaled_to_dec(a, s) + scaled_to_dec(b, s)
+              else true end} do
+    if s >= scale(a) && s >= scale(b) do add_exact(a, b, s) else () end
   end
 
   doc "The scale of a difference is the larger scale, and at that scale the coefficients subtract."
@@ -836,11 +860,18 @@ mod Decimal do
   fn sub_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
     : {Unit | scaled_to_dec(sub(a, b), s) == scaled_to_dec(a, s) - scaled_to_dec(b, s)} do
     sub_at_own_scale(a, b)
-    scaled_to_rescale(a, common_scale_dec(a, b), s)
-    scaled_to_rescale(b, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
     assert (scaled_to_dec(a, common_scale_dec(a, b)) - scaled_to_dec(b, common_scale_dec(a, b))) * ten_pow_dec(s - common_scale_dec(a, b))
            == scaled_to_dec(a, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
             - scaled_to_dec(b, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
+  end
+
+  @[lemma]
+  pfn sub_exact_if(a : Decimal, b : Decimal, s : Int)
+    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to_dec(sub(a, b), s) == scaled_to_dec(a, s) - scaled_to_dec(b, s)
+              else true end} do
+    if s >= scale(a) && s >= scale(b) do sub_exact(a, b, s) else () end
   end
 
   @[lemma]
@@ -858,9 +889,16 @@ mod Decimal do
   fn mul_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a)}, t : {Int | _ >= scale(b)})
     : {Unit | scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)} do
     mul_fields(a, b)
-    ten_pow_add(s - scale(a), t - scale(b))
+    ten_pow_add_if(s - scale(a), t - scale(b))
     mul_regroup(coefficient(a), coefficient(b), ten_pow_dec(s - scale(a)), ten_pow_dec(t - scale(b)),
                 coefficient(mul(a, b)), ten_pow_dec(s + t - scale(mul(a, b))), scaled_to_dec(a, s), scaled_to_dec(b, t))
+  end
+
+  @[lemma]
+  pfn mul_exact_if(a : Decimal, b : Decimal, s : Int, t : Int)
+    : {Unit | if s >= scale(a) && t >= scale(b) do scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)
+              else true end} do
+    if s >= scale(a) && t >= scale(b) do mul_exact(a, b, s, t) else () end
   end
 
   @[lemma]
@@ -883,23 +921,30 @@ mod Decimal do
   fn compare_by_value(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
     : {Unit | compare(a, b) == order_of_dec(scaled_to_dec(a, s), scaled_to_dec(b, s))} do
     compare_at_common_scale(a, b)
-    scaled_to_rescale(a, common_scale_dec(a, b), s)
-    scaled_to_rescale(b, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
+    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
     ten_pow_positive(s - common_scale_dec(a, b))
     order_of_scaled(scaled_to_dec(a, common_scale_dec(a, b)), scaled_to_dec(b, common_scale_dec(a, b)), ten_pow_dec(s - common_scale_dec(a, b)))
+  end
+
+  @[lemma]
+  pfn compare_by_value_if(a : Decimal, b : Decimal, s : Int)
+    : {Unit | if s >= scale(a) && s >= scale(b) do compare(a, b) == order_of_dec(scaled_to_dec(a, s), scaled_to_dec(b, s))
+              else true end} do
+    if s >= scale(a) && s >= scale(b) do compare_by_value(a, b, s) else () end
   end
 
   doc "A decimal compares equal to itself."
   @[lemma]
   fn compare_reflexive(a : Decimal) : {Unit | compare(a, a) == 0} do
-    compare_by_value(a, a, scale(a))
+    compare_by_value_if(a, a, scale(a))
   end
 
   doc "Swapping the arguments of `compare` negates the result."
   @[lemma]
   fn compare_antisymmetric(a : Decimal, b : Decimal) : {Unit | compare(a, b) == 0 - compare(b, a)} do
-    compare_by_value(a, b, common_scale_dec(a, b))
-    compare_by_value(b, a, common_scale_dec(a, b))
+    compare_by_value_if(a, b, common_scale_dec(a, b))
+    compare_by_value_if(b, a, common_scale_dec(a, b))
   end
 
   ghost pfn scale_of_three_dec(a : Decimal, b : Decimal, c : Decimal) : Int do
@@ -913,32 +958,9 @@ mod Decimal do
   fn compare_transitive(a : Decimal, b : Decimal, c : Decimal)
     : {Unit | (if compare(a, b) <= 0 && compare(b, c) <= 0 do compare(a, c) <= 0 else true end) &&
               (if compare(a, b) == 0 && compare(b, c) == 0 do compare(a, c) == 0 else true end)} do
-    compare_by_value(a, b, scale_of_three_dec(a, b, c))
-    compare_by_value(b, c, scale_of_three_dec(a, b, c))
-    compare_by_value(a, c, scale_of_three_dec(a, b, c))
-  end
-
-  -- The exactness laws with the scale condition in the theorem, for calls
-  -- whose operands are themselves sums or products.
-  @[lemma]
-  pfn add_exact_if(a : Decimal, b : Decimal, s : Int)
-    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to_dec(add(a, b), s) == scaled_to_dec(a, s) + scaled_to_dec(b, s)
-              else true end} do
-    if s >= scale(a) && s >= scale(b) do add_exact(a, b, s) else () end
-  end
-
-  @[lemma]
-  pfn mul_exact_if(a : Decimal, b : Decimal, s : Int, t : Int)
-    : {Unit | if s >= scale(a) && t >= scale(b) do scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)
-              else true end} do
-    if s >= scale(a) && t >= scale(b) do mul_exact(a, b, s, t) else () end
-  end
-
-  @[lemma]
-  pfn compare_by_value_if(a : Decimal, b : Decimal, s : Int)
-    : {Unit | if s >= scale(a) && s >= scale(b) do compare(a, b) == order_of_dec(scaled_to_dec(a, s), scaled_to_dec(b, s))
-              else true end} do
-    if s >= scale(a) && s >= scale(b) do compare_by_value(a, b, s) else () end
+    compare_by_value_if(a, b, scale_of_three_dec(a, b, c))
+    compare_by_value_if(b, c, scale_of_three_dec(a, b, c))
+    compare_by_value_if(a, c, scale_of_three_dec(a, b, c))
   end
 
   doc "`eq` is symmetric, and `a < b` is the same as `b > a`."
@@ -977,8 +999,8 @@ mod Decimal do
     assert common_scale_dec(a, add(b, c)) == scale_of_three_dec(a, b, c)
     add_at_own_scale(add(a, b), c)
     add_at_own_scale(a, add(b, c))
-    add_exact(a, b, scale_of_three_dec(a, b, c))
-    add_exact(b, c, scale_of_three_dec(a, b, c))
+    add_exact_if(a, b, scale_of_three_dec(a, b, c))
+    add_exact_if(b, c, scale_of_three_dec(a, b, c))
     decimal_ext(add(add(a, b), c), add(a, add(b, c)))
   end
 
@@ -988,10 +1010,10 @@ mod Decimal do
     : {Unit | compare(add(a, c), add(b, c)) == compare(a, b)} do
     add_at_own_scale(a, c)
     add_at_own_scale(b, c)
-    add_exact(a, c, scale_of_three_dec(a, b, c))
-    add_exact(b, c, scale_of_three_dec(a, b, c))
+    add_exact_if(a, c, scale_of_three_dec(a, b, c))
+    add_exact_if(b, c, scale_of_three_dec(a, b, c))
     compare_by_value_if(add(a, c), add(b, c), scale_of_three_dec(a, b, c))
-    compare_by_value(a, b, scale_of_three_dec(a, b, c))
+    compare_by_value_if(a, b, scale_of_three_dec(a, b, c))
   end
 
   doc "Subtracting `b` and adding it back gives a decimal equal to the original."
@@ -999,7 +1021,7 @@ mod Decimal do
   fn sub_add_cancel(a : Decimal, b : Decimal) : {Unit | eq(add(sub(a, b), b), a)} do
     sub_at_own_scale(a, b)
     add_at_own_scale(sub(a, b), b)
-    sub_exact(a, b, common_scale_dec(a, b))
+    sub_exact_if(a, b, common_scale_dec(a, b))
     add_exact_if(sub(a, b), b, common_scale_dec(a, b))
     compare_by_value_if(add(sub(a, b), b), a, common_scale_dec(a, b))
   end
@@ -1010,7 +1032,7 @@ mod Decimal do
               == scaled_to_dec(a, scale(a)) * (scaled_to_dec(b, common_scale_dec(b, c)) + scaled_to_dec(c, common_scale_dec(b, c)))} do
     add_at_own_scale(b, c)
     mul_exact_if(a, add(b, c), scale(a), common_scale_dec(b, c))
-    add_exact(b, c, common_scale_dec(b, c))
+    add_exact_if(b, c, common_scale_dec(b, c))
   end
 
   @[lemma]
@@ -1023,9 +1045,9 @@ mod Decimal do
     mul_fields(a, c)
     add_at_own_scale(mul(a, b), mul(a, c))
     assert scale(add(mul(a, b), mul(a, c))) == scale(a) + common_scale_dec(b, c)
-    add_exact(mul(a, b), mul(a, c), scale(a) + common_scale_dec(b, c))
-    mul_exact(a, b, scale(a), common_scale_dec(b, c))
-    mul_exact(a, c, scale(a), common_scale_dec(b, c))
+    add_exact_if(mul(a, b), mul(a, c), scale(a) + common_scale_dec(b, c))
+    mul_exact_if(a, b, scale(a), common_scale_dec(b, c))
+    mul_exact_if(a, c, scale(a), common_scale_dec(b, c))
   end
 
   doc "Multiplication distributes over addition, up to the scale of the result."
@@ -1164,7 +1186,7 @@ mod Decimal do
              == round_coef(coef, pow10(sc - places), pow10(sc - places - 1)) * pow10(0 - places)
       pow10_is_ten_pow(sc - places)
       pow10_is_ten_pow(0 - places)
-      ten_pow_add(0 - places, sc)
+      ten_pow_add_if(0 - places, sc)
       mul_assoc(round_coef(coef, pow10(sc - places), pow10(sc - places - 1)), pow10(0 - places), ten_pow_dec(sc),
                 coefficient(round(Decimal(coef, sc), places)), pow10(sc - places))
     else () end

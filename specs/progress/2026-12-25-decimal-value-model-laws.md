@@ -3,7 +3,7 @@
 **Done:** 2026-12-25.
 
 `stdlib/decimal.march` had 9 lemmas, all of them field readers (`mul_fields`, `abs_fields`, ...)
-or `@[symbolic]` restatements. It now has 41 more, all proved and all in `stdlib/lemmas.verified`.
+or `@[symbolic]` restatements. It now has 44 more, all proved and all in `stdlib/lemmas.verified`.
 They say what the arithmetic computes, not how it is written.
 
 ## The value model
@@ -84,8 +84,11 @@ obligation whose term reaches an `Int`-recursive function (`ten_pow_dec`, `pow10
 skipped there (CI's `conformance` job caps the stdlib's skips). So the proofs create no such
 obligation: the private helper lemmas take their hypotheses in the theorem
 (`if h do ... else true end`) and not as refined parameters, no proof uses `assert ... by`, and a
-public lemma whose operand is itself a sum or product is called through a private `_if` wrapper
-(`add_exact_if`, `mul_exact_if`, `compare_by_value_if`). `--stdlib-source --refine-report
+proof calls a refined public lemma only through its private `_if` twin (`ten_pow_add_if`,
+`scaled_to_rescale_if`, `add_exact_if`, `sub_exact_if`, `mul_exact_if`, `compare_by_value_if`).
+That also keeps the proofs out of the cross-platform verdict comparison: the four preconditions
+left inside a proof follow from an enclosing `if` or a parameter refinement, with no definition
+in their unsat core (item 12 of the todo). `--stdlib-source --refine-report
 stdlib/list.march` shows 79 skipped with and without this change.
 
 ## Tests
@@ -96,8 +99,8 @@ a shift taken the wrong way round, a difference taken backwards, a comparison of
 coefficients, a tie that rounds toward zero, ...) and the named lemma must stop proving. The
 admission test lists the Decimal lemmas that show a row in every program.
 
-`test/refine_audit/*.baseline`: every `(user + stdlib)` count is up by 54 (41 theorems and the
-refined parameters of the public lemmas); `stdlib_decimal` user code is 64.
+`test/refine_audit/*.baseline`: every `(user + stdlib)` count is up by 57 (44 theorems and the
+refined parameters of the public lemmas); `stdlib_decimal` user code is 67.
 
 ## Not proved
 
