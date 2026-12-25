@@ -950,7 +950,93 @@ let string_order_tests =
     order_mutation "GlobalRegistry: a node id step that orders neither way breaks tiebreak_total"
       ~module_file:"global_registry.march" ~lemma:"tiebreak_total"
       ~target:"      b.node_id > a.node_id"
-      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid" ]
+      ~replacement:"      b.node_id > a.node_id && b.pid > a.pid";
+    (* Msgpack, the cluster wire codec: each mutant is one wrong shift, weight,
+       width boundary, sign test or dropped byte. *)
+    order_mutation "Msgpack: a neg fixint range one too wide writes -33 as a str format byte, breaking int_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int_round_trip"
+      ~target:"    else if n >= -32 && n < 0 do Cons(lo8(n), Nil)              -- neg fixint"
+      ~replacement:"    else if n >= -33 && n < 0 do Cons(lo8(n), Nil)              -- neg fixint";
+    order_mutation "Msgpack: a uint8 range one too wide writes 256 as one byte, breaking encode_int_is_bytes"
+      ~module_file:"msgpack.march" ~lemma:"encode_int_is_bytes"
+      ~target:"    else if n >= 128 && n <= 255 do Cons(204, Cons(n, Nil))     -- uint8 (204=0xcc)"
+      ~replacement:"    else if n >= 128 && n <= 256 do Cons(204, Cons(n, Nil))     -- uint8 (204=0xcc)";
+    order_mutation "Msgpack: an int16 written from 128 down wastes a byte, breaking encode_int_is_smallest"
+      ~module_file:"msgpack.march" ~lemma:"encode_int_is_smallest"
+      ~target:"    else if n >= -128 && n <= -33 do Cons(208, Cons(lo8(n), Nil)) -- int8 (208=0xd0)"
+      ~replacement:"    else if n >= -127 && n <= -33 do Cons(208, Cons(lo8(n), Nil)) -- int8 (208=0xd0)";
+    order_mutation "Msgpack: a 16-bit high byte shifted by 4 breaks uint16_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"uint16_round_trip"
+      ~target:"    Cons(lo8(int_shr(n, 8)), Cons(lo8(n), Nil))"
+      ~replacement:"    Cons(lo8(int_shr(n, 4)), Cons(lo8(n), Nil))";
+    order_mutation "Msgpack: a sign test that misses -32768 breaks int16_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int16_round_trip"
+      ~target:"    else if t == 209 && v >= 32768 do v - 65536"
+      ~replacement:"    else if t == 209 && v > 32768 do v - 65536";
+    order_mutation "Msgpack: a 32-bit join with a wrong weight breaks uint32_split_join"
+      ~module_file:"msgpack.march" ~lemma:"uint32_split_join"
+      ~target:"  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 256 + b3 end"
+      ~replacement:"  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 255 + b3 end";
+    order_mutation "Msgpack: an int64 byte taken at the wrong shift breaks int64_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"int64_round_trip"
+      ~target:"    Cons(lo8(int_shr(n, 48)),"
+      ~replacement:"    Cons(lo8(int_shr(n, 40)),";
+    order_mutation "Msgpack: a 64-bit join with a wrong weight for the second byte breaks int64_split_join"
+      ~module_file:"msgpack.march" ~lemma:"int64_split_join"
+      ~target:"             + b1   * 281474976710656     -- 2^48"
+      ~replacement:"             + b1   * 281474976710655     -- 2^48";
+    order_mutation "Msgpack: a uint64 range check that lets the sign bit through breaks decoded_int64_fits"
+      ~module_file:"msgpack.march" ~lemma:"decoded_int64_fits"
+      ~target:"    if t == 207 do b0 < 64 else b0 < 64 || b0 >= 192 end"
+      ~replacement:"    if t == 207 do b0 < 128 else b0 < 64 || b0 >= 192 end";
+    order_mutation "Msgpack: a 16-bit integer read with a 4-byte body breaks int_width_matches_encoder"
+      ~module_file:"msgpack.march" ~lemma:"int_width_matches_encoder"
+      ~target:"    else if t == 205 || t == 209 do 2"
+      ~replacement:"    else if t == 205 || t == 209 do 4";
+    order_mutation "Msgpack: a fixstr range one too wide writes length 32 as the nil byte, breaking str_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
+      ~target:"    if len <= 31 do Cons(160 + len, Nil)"
+      ~replacement:"    if len <= 32 do Cons(160 + len, Nil)";
+    order_mutation "Msgpack: a bin16 header used past 65535 drops the high bytes, breaking bin_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"bin_header_round_trip"
+      ~target:"    else if len <= 65535 do Cons(197, uint16_bytes(len))"
+      ~replacement:"    else if len <= 65536 do Cons(197, uint16_bytes(len))";
+    order_mutation "Msgpack: an array16 header for a fixarray length breaks array_header_is_smallest"
+      ~module_file:"msgpack.march" ~lemma:"array_header_is_smallest"
+      ~target:"    if len <= 15 do Cons(144 + len, Nil)"
+      ~replacement:"    if len <= 14 do Cons(144 + len, Nil)";
+    order_mutation "Msgpack: a map header that starts at the fixarray byte breaks map_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"map_header_round_trip"
+      ~target:"    if len <= 15 do Cons(128 + len, Nil)"
+      ~replacement:"    if len <= 15 do Cons(144 + len, Nil)";
+    order_mutation "Msgpack: an array16 header read as a fix form breaks array_header_width"
+      ~module_file:"msgpack.march" ~lemma:"array_header_width"
+      ~target:"    else if t == 197 || t == 218 || t == 220 || t == 222 do 2"
+      ~replacement:"    else if t == 197 || t == 218 || t == 222 do 2";
+    order_mutation "Msgpack: an int format range that reaches into fixmap breaks tags_are_disjoint"
+      ~module_file:"msgpack.march" ~lemma:"tags_are_disjoint"
+      ~target:"  pfn is_int_tag(b) do b <= 127 || b >= 224 || (b >= 204 && b <= 211) end"
+      ~replacement:"  pfn is_int_tag(b) do b <= 128 || b >= 224 || (b >= 204 && b <= 211) end";
+    order_mutation "Msgpack: a Bin element written without its mask breaks bytes_of_is_bytes"
+      ~module_file:"msgpack.march" ~lemma:"bytes_of_is_bytes"
+      ~target:"    Cons(b, rest) -> Cons(lo8(b), bytes_of(rest))"
+      ~replacement:"    Cons(b, rest) -> Cons(b, bytes_of(rest))";
+    order_mutation "Msgpack: a body read that drops each byte breaks take_bytes_exact"
+      ~module_file:"msgpack.march" ~lemma:"take_bytes_exact"
+      ~target:"      Cons(b, rest) -> take_bytes(rest, n - 1, Cons(b, acc))"
+      ~replacement:"      Cons(b, rest) -> take_bytes(rest, n - 1, acc)";
+    order_mutation "Msgpack: a body read that counts two per byte breaks take_bytes_consumes"
+      ~module_file:"msgpack.march" ~lemma:"take_bytes_consumes"
+      ~target:"      Cons(b, rest) -> take_bytes(rest, n - 1, Cons(b, acc))"
+      ~replacement:"      Cons(b, rest) -> take_bytes(rest, n - 2, Cons(b, acc))";
+    order_mutation "Msgpack: an int32 sign extension off by one breaks int32_split_join"
+      ~module_file:"msgpack.march" ~lemma:"int32_split_join"
+      ~target:"    else if t == 210 && v >= 2147483648 do v - 4294967296"
+      ~replacement:"    else if t == 210 && v >= 2147483648 do v - 4294967295";
+    order_mutation "Msgpack: a fixstr length read from the wrong base breaks str_header_round_trip"
+      ~module_file:"msgpack.march" ~lemma:"str_header_round_trip"
+      ~target:"    if t >= 160 do t - 160 else if t >= 144 do t - 144 else t - 128 end end"
+      ~replacement:"    if t >= 161 do t - 160 else if t >= 144 do t - 144 else t - 128 end end" ]
 
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
@@ -1607,7 +1693,19 @@ end
             "set_port_fields"; "set_path_fields"; "set_body_fields"; "prepend_header_fields"; "replace_query_fields" ];
         check_file "queue.march"
           [ "to_list_empty"; "to_list_from_list"; "size_from_list"; "to_list_pop_back";
-            "peek_front_to_list"; "peek_back_to_list" ]);
+            "peek_front_to_list"; "peek_back_to_list" ];
+        check_file "msgpack.march"
+          [ "tags_are_disjoint"; "int8_round_trip"; "uint16_round_trip"; "int16_round_trip";
+            "uint32_split_join"; "int32_split_join"; "uint32_round_trip"; "int32_round_trip";
+            "low_word_split_join"; "from_int64_halves"; "int64_split_join"; "int64_bytes_then";
+            "uint64_round_trip"; "int64_round_trip"; "int_round_trip"; "encode_int_is_bytes";
+            "encode_int_is_smallest"; "int_width_matches_encoder"; "decoded_int64_fits"; "size16_round_trip";
+            "size32_round_trip"; "str_header_round_trip"; "bin_header_round_trip"; "array_header_round_trip";
+            "map_header_round_trip"; "str_header_width"; "bin_header_width"; "array_header_width";
+            "map_header_width"; "str_header_is_smallest"; "bin_header_is_smallest";
+            "array_header_is_smallest"; "map_header_is_smallest"; "list_len_shift"; "list_len_not_negative";
+            "append_nil"; "rev_rev"; "bytes_of_is_bytes"; "take_bytes_exact"; "bin_body_round_trip";
+            "take_bytes_consumes" ]);
     gated "stdlib_lemma_manifest: a stale manifest entry makes the lemma prove again" (fun () ->
         let entries = In_channel.with_open_bin (manifest_path ()) In_channel.input_all in
         let wrong =
