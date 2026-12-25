@@ -94,8 +94,16 @@ mod TestFuzzStats do
         let want = fsum(List.map(ps, fn p -> match p do (x, y) -> (x -. mx) *. (y -. my) end)) /. (n -. 1.0)
         let tol = 1.0e-6 *. (math_sqrt(sxx *. syy) /. (n -. 1.0) +. 1.0)
         let shifted = Stats.covariance(List.map(xs, fn x -> x +. 1.0e9), ys)
+        -- Adding 1e9 rounds each x to the nearest float there, up to 6e-8
+        -- away (half the spacing of floats at 1e9), so the shifted data is
+        -- not the same data: its true covariance differs from `want` by up to
+        -- 1.2e-7 * sum|y - my| / (n - 1) (each deviation of x is off by at
+        -- most two such roundings).  That is allowed on top of `tol`, with a
+        -- factor of two to spare.  Seed 1798229556 gave two points 53 apart
+        -- in y, where the rounding alone moved the covariance by 4e-6.
+        let shift_tol = tol +. 2.4e-7 *. fsum(List.map(ys, fn y -> float_abs(y -. my))) /. (n -. 1.0)
         let cov_ok = float_abs(Stats.covariance(xs, ys) -. want) <= tol
-          && float_abs(shifted -. want) <= tol
+          && float_abs(shifted -. want) <= shift_tol
         if sxx < 1.0e-3 || syy < 1.0e-3 do cov_ok
         else
           let r = Stats.correlation(xs, ys)
