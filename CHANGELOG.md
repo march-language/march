@@ -26,6 +26,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
+  program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
+  variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of
+  the wrong kind are compile errors (`dl_rule`) with a caret inside the literal. `derive Relation for T` makes a
+  record type with `String` and `Int` fields a relation (`Edge` gives `edge`): it writes `edge_relation()`, and
+  `Datalog.encode_all`, `Datalog.rows`, `Datalog.holds` and `Datalog.decode_fact` turn values into facts and rows
+  back into values. See the new [Datalog guide](docs/datalog.md) and `march --explain dl_rule`.
 - **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
   prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
   refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each

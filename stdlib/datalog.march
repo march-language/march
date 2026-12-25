@@ -3729,4 +3729,89 @@ mod Datalog do
     let? src = parse(text)
     compile(src)
   end
+
+  -- ── typed relations ──────────────────────────────────────────────────
+
+  -- A relation whose rows are values of a record type: its name, how a value
+  -- becomes a row, and how a row becomes a value again (`None` when the row
+  -- has the wrong width or a column of the wrong kind).
+  --
+  -- `derive Relation for T` writes one for a record type `T` whose fields are
+  -- `String` or `Int`, as the function `<t>_relation()`: the relation is named
+  -- after the type in snake case (`PathStep` gives `path_step`) and its
+  -- columns are the fields in written order.  A `~dl"..."` rule literal is
+  -- checked against the relations in scope when the program is compiled.
+  type DlRelation(a) = DlRelation(String, a -> List(DlConst), List(DlConst) -> Option(a))
+
+  doc "The name a relation has in rules."
+  fn relation_name(r : DlRelation(a)) : String do
+    match r do
+      DlRelation(name, _, _) -> name
+    end
+  end
+
+  doc "A value as a fact of its relation."
+  fn encode(r : DlRelation(a), x : a) : DlFact do
+    match r do
+      DlRelation(name, to_row, _) -> DlFact(name, to_row(x))
+    end
+  end
+
+  doc "Values as facts of their relation, in the order given."
+  fn encode_all(r : DlRelation(a), xs : List(a)) : List(DlFact) do
+    match r do
+      DlRelation(name, to_row, _) -> List.map(xs, fn x -> DlFact(name, to_row(x)))
+    end
+  end
+
+  doc """
+  A row as a value of its relation's type. `None` when the fact belongs to
+  another relation, has the wrong width, or holds a column of the wrong kind.
+  """
+  fn decode_fact(r : DlRelation(a), f : DlFact) : Option(a) do
+    match (r, f) do
+      (DlRelation(name, _, of_row), DlFact(pred, row)) ->
+        if pred == name do of_row(row) else None end
+    end
+  end
+
+  pfn decode_rows(of_row : List(DlConst) -> Option(a), rows : List(List(DlConst)), acc : List(a)) : List(a) do
+    match rows do
+      Nil -> List.reverse(acc)
+      Cons(row, rest) ->
+        match of_row(row) do
+          Some(x) -> decode_rows(of_row, rest, Cons(x, acc))
+          None -> decode_rows(of_row, rest, acc)
+        end
+    end
+  end
+
+  doc """
+  All rows of a relation as values, sorted as `facts` sorts them. A row that
+  is not a value of the type (a symbol where the record has an `Int`) is left
+  out; rules checked as a `~dl"..."` literal cannot derive one.
+  """
+  fn rows(db : DlDb, r : DlRelation(a)) : List(a) do
+    match r do
+      DlRelation(name, _, of_row) -> decode_rows(of_row, facts(db, name), Nil)
+    end
+  end
+
+  doc "Does the value hold as a row of its relation?"
+  fn holds(db : DlDb, r : DlRelation(a), x : a) : Bool do
+    mem(db, encode(r, x))
+  end
+
+  doc """
+  The program a rule text stands for; panics on a text that does not parse or
+  compile. It is what a `~dl"..."` literal calls, and the compiler has already
+  checked that literal, so there the panic cannot happen. For a text built at
+  run time use `of_string`, which gives a `Result`.
+  """
+  fn of_string_exn(text : String) : DlProgram do
+    match of_string(text) do
+      Ok(prog) -> prog
+      Err(e) -> panic("Datalog: " ++ error_to_string(e))
+    end
+  end
 end

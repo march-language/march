@@ -1,0 +1,21 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_5.march
+
+Expected `.` here. [dl_rule]
+
+13 |     let rules = ~dl"reach(X, Y) :- edge(X, Y, _)"
+                                                    ^
+
+    run `march --explain dl_rule`
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_5.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+14 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

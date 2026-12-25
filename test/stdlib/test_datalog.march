@@ -7,6 +7,13 @@
 
 mod TestDatalog do
 
+-- Typed relations (`derive Relation`): `Link` is the relation `link`, with the
+-- columns `from`, `to`, `cost`; `PathStep` is `path_step`.
+type Link = { from : String, to : String, cost : Int }
+type PathStep = { from : String, to : String }
+derive Relation for Link
+derive Relation for PathStep
+
 -- Run `text` over no extra facts and give every fact back as text, or the
 -- error as one line starting with "ERR".
 fn eval(text : String) : String do
@@ -292,6 +299,72 @@ describe "printing" do
       Ok(Datalog.DlSource(rules, _)) ->
         let printed = string_join(List.map(rules, Datalog.rule_to_string), " ")
         assert (printed == text)
+    end
+  end
+end
+
+describe "typed relations" do
+  test "a relation is named after its type, in snake case" do
+    assert (Datalog.relation_name(link_relation()) == "link")
+    assert (Datalog.relation_name(path_step_relation()) == "path_step")
+  end
+
+  test "a value becomes a fact with its fields in written order" do
+    let f = Datalog.encode(link_relation(), { from: "a", to: "b", cost: 3 })
+    assert (Datalog.fact_to_string(f) == "link(a, b, 3)")
+  end
+
+  test "a fact becomes a value again" do
+    let x = { from: "a", to: "b", cost: 3 }
+    match Datalog.decode_fact(link_relation(), Datalog.encode(link_relation(), x)) do
+      Some(y) -> assert (y.from == "a" && y.to == "b" && y.cost == 3)
+      None -> assert false
+    end
+  end
+
+  test "a fact of another relation, width or kind is not a value" do
+    let r = link_relation()
+    assert Option.is_none(Datalog.decode_fact(r, Datalog.fact("edge", [Datalog.sym("a"), Datalog.sym("b"), Datalog.int(3)])))
+    assert Option.is_none(Datalog.decode_fact(r, Datalog.fact("link", [Datalog.sym("a"), Datalog.sym("b")])))
+    assert Option.is_none(Datalog.decode_fact(r, Datalog.fact("link", [Datalog.sym("a"), Datalog.sym("b"), Datalog.sym("c")])))
+    assert Option.is_none(Datalog.decode_fact(r, Datalog.fact("link", [Datalog.int(1), Datalog.sym("b"), Datalog.int(3)])))
+  end
+
+  test "a checked literal over typed facts gives typed rows, sorted" do
+    let prog = ~dl"""
+      path_step(X, Y) :- link(X, Y, _).
+      path_step(X, Z) :- link(X, Y, _), path_step(Y, Z).
+    """
+    let links = [{ from: "b", to: "c", cost: 2 }, { from: "a", to: "b", cost: 1 }]
+    match Datalog.run(prog, Datalog.encode_all(link_relation(), links)) do
+      Err(_) -> assert false
+      Ok(db) ->
+        let steps = Datalog.rows(db, path_step_relation())
+        assert (string_join(List.map(steps, fn s -> s.from ++ s.to), " ") == "ab ac bc")
+        assert Datalog.holds(db, path_step_relation(), { from: "a", to: "c" })
+        assert !Datalog.holds(db, path_step_relation(), { from: "c", to: "a" })
+        assert (List.fold_left(Datalog.rows(db, link_relation()), 0, fn (n, l) -> n + l.cost) == 3)
+    end
+  end
+
+  test "rows leaves out a row that is not a value of the type" do
+    -- Built with `of_string`, which knows nothing of `Link`: the second fact
+    -- has a symbol where `cost` is an Int.
+    match Datalog.of_string("link(a, b, 1). link(a, c, far).") do
+      Err(_) -> assert false
+      Ok(prog) ->
+        match Datalog.run(prog, Nil) do
+          Err(_) -> assert false
+          Ok(db) -> assert (List.length(Datalog.rows(db, link_relation())) == 1)
+        end
+    end
+  end
+
+  test "of_string_exn gives the program of_string gives" do
+    let text = "p(1). q(X) :- p(X)."
+    match Datalog.run(Datalog.of_string_exn(text), Nil) do
+      Err(_) -> assert false
+      Ok(db) -> assert (string_join(Datalog.dump(db), " ") == eval(text))
     end
   end
 end

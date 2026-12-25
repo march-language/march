@@ -65,6 +65,25 @@ let mk_fn_def name params body : fn_def =
       fc_params_span = dummy_span;
     }] }
 
+(** The Datalog relation a record type stands for under `derive Relation`:
+    its name in snake case (`Edge` gives `edge`, `PathStep` gives `path_step`,
+    `HTTPReq` gives `http_req`).  [Typecheck_dl] looks a relation up by the
+    function `<this>_relation`, so the two must agree. *)
+let relation_name_of_type (s : string) : string =
+  let n = String.length s in
+  let is_upper c = c >= 'A' && c <= 'Z' in
+  let is_lower c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') in
+  let b = Buffer.create (n + 4) in
+  String.iteri (fun i c ->
+      if is_upper c then begin
+        let after_lower = i > 0 && is_lower s.[i - 1] in
+        let ends_acronym = i > 0 && is_upper s.[i - 1] && i + 1 < n && is_lower s.[i + 1]
+                           && not (s.[i + 1] >= '0' && s.[i + 1] <= '9') in
+        if after_lower || ends_acronym then Buffer.add_char b '_';
+        Buffer.add_char b (Char.lowercase_ascii c)
+      end else Buffer.add_char b c) s;
+  Buffer.contents b
+
 (* ── Derive-expansion span uniquification ──────────────────────────────
 
    Every AST node minted by [derive_impl] used to carry the SAME [dummy_span].
@@ -1329,11 +1348,101 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
      mk_json_impl "JsonFrom" "from_json" from_json_fn]
     @ (match from_json_events_impl with Some d -> [d] | None -> [])
 
+  | "Relation" ->
+    (* derive Relation: the record type as a Datalog relation.  One public
+       function, `<snake>_relation() : Datalog.DlRelation(T)`, holding the
+       relation's name (the type's name in snake case), the row of a value
+       (its fields in written order) and the value of a row.  The typechecker
+       reads the same function to check a `~dl"..."` literal against the
+       type: [Typecheck_dl]. *)
+    let refuse why =
+      Err.error ~code:Err.Code.unknown_derive errors ~span:iface_span
+        (Printf.sprintf "I can't derive `Relation` for `%s`: %s" type_name.txt why);
+      []
+    in
+    let rel = relation_name_of_type type_name.txt in
+    (match td with
+     | _ when tparams <> [] ->
+       refuse "a relation's columns have fixed types, and this type has type parameters."
+     | TDVariant _ | TDAlias _ ->
+       refuse "a relation is derived from a record type, whose fields are its columns.\n\
+               Declare it as `type T = { field : String, ... }`."
+     | TDRecord [] -> refuse "a relation needs at least one column, and this record has no fields."
+     | TDRecord _ when rel = "not" || rel = "lattice" ->
+       refuse (Printf.sprintf "its relation would be named `%s`, which is a word of the rule syntax." rel)
+     | TDRecord fields ->
+       let column (f : field) =
+         match f.fld_ty with
+         | TyCon ({ txt = "String"; _ }, []) -> Some (f.fld_name.txt, "sym", "DlSym")
+         | TyCon ({ txt = "Int"; _ }, []) -> Some (f.fld_name.txt, "int", "DlInt")
+         | _ -> None
+       in
+       (match List.find_opt (fun f -> column f = None) fields with
+        | Some bad ->
+          Err.error ~code:Err.Code.unknown_derive errors ~span:bad.fld_name.span
+            (Printf.sprintf
+               "I can't derive `Relation` for `%s`: the field `%s` is neither `String` nor `Int`.\n\
+                A Datalog column holds a symbol or an integer."
+               type_name.txt bad.fld_name.txt);
+          []
+        | None ->
+          let sp0 = dummy_span in
+          let cols = List.filter_map column fields in
+          let self = TyCon (type_name, []) in
+          let list_of es =
+            List.fold_right (fun e acc -> ECon (mk_name "List.Cons", [e; acc], sp0)) es
+              (ECon (mk_name "List.Nil", [], sp0))
+          in
+          let to_row =
+            ELam ([{ param_name = mk_name "_rel_x"; param_ty = Some self; param_lin = Unrestricted }],
+                  list_of (List.map (fun (fname, mk, _) ->
+                      EApp (EVar (mk_name ("Datalog." ^ mk)),
+                            [EField (EVar (mk_name "_rel_x"), mk_name fname, sp0)], sp0)) cols),
+                  sp0)
+          in
+          let row_pat =
+            List.fold_right (fun (i, (_, _, ctor)) acc ->
+                PatCon (mk_name "List.Cons",
+                        [PatCon (mk_name ("Datalog." ^ ctor),
+                                 [PatVar (mk_name (Printf.sprintf "_rel_c%d" i))]); acc]))
+              (List.mapi (fun i c -> (i, c)) cols)
+              (PatCon (mk_name "List.Nil", []))
+          in
+          let value =
+            EAnnot (ERecord (List.mapi (fun i (fname, _, _) ->
+                (mk_name fname, EVar (mk_name (Printf.sprintf "_rel_c%d" i)))) cols, sp0),
+                    self, sp0)
+          in
+          let of_row =
+            ELam ([{ param_name = mk_name "_rel_row"; param_ty = None; param_lin = Unrestricted }],
+                  EMatch (EVar (mk_name "_rel_row"),
+                          [{ branch_pat = row_pat; branch_guard = None;
+                             branch_body = ECon (mk_name "Option.Some", [value], sp0) };
+                           { branch_pat = PatWild sp0; branch_guard = None;
+                             branch_body = ECon (mk_name "Option.None", [], sp0) }],
+                          sp0),
+                  sp0)
+          in
+          let body =
+            ECon (mk_name "Datalog.DlRelation",
+                  [ELit (LitString rel, sp0); to_row; of_row], sp0)
+          in
+          let fd = mk_fn_def (rel ^ "_relation") [] body in
+          let fd =
+            { fd with
+              fn_vis = Public;
+              fn_doc = Some (Printf.sprintf
+                  "The Datalog relation `%s`, whose rows are `%s` values (written by `derive Relation`)."
+                  rel type_name.txt);
+              fn_ret_ty = Some (TyCon (mk_name "Datalog.DlRelation", [self])) }
+          in
+          [DFn (fd, sp)]))
+
   | _ ->
     Err.error ~code:Err.Code.unknown_derive errors ~span:iface_span
       (Printf.sprintf
          "Unknown derive target `%s` for type `%s`.\n\
-          Supported interfaces: Eq, Show, Hash, Ord, Json."
+          Supported interfaces: Eq, Show, Hash, Ord, Json, Relation."
          iface type_name.txt);
     []
 

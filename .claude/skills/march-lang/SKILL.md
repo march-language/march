@@ -716,7 +716,9 @@ Functions always in scope without `use`:
 
 **Html** — `escape`, `raw`, `safe_to_string`, `list`, `join`, `escape_attr`, `tag`, `render_partial`, `render_collection`, `layout`, `content_hash`
 
-**Sigil** — `h` (safe HTML), `toml`, `xml`, `yaml`
+**Sigil** — `h` (safe HTML), `toml`, `xml`, `yaml`. `~dl"..."` is `Datalog.of_string_exn` ( Datalog rules, checked at compile time against `derive Relation` record types; see `docs/datalog.md`)
+
+**Datalog** — `of_string`, `run`, `run_with`, `add`, `retract`, `facts`, `mem`, `query`, `explain`; typed relations: `derive Relation for T` writes `<t>_relation()`, used by `encode_all`, `rows`, `holds`, `decode_fact`
 
 ### Data Formats
 

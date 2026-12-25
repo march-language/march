@@ -378,6 +378,9 @@ lib/refinecheck/            refinement/contract checking (SMT): refine_check (or
                              dependency order, each including the one before it; plus
                              division_safety, precond/postcond/return/cap_infer, obligation
 lib/jit/                    REPL JIT compiler
+lib/dlcheck/dl_check.ml     the compile-time check of a `~dl"..."` Datalog rule literal (syntax, widths, safety,
+                             stratification, then the `derive Relation` types in scope); repeats the static stage of
+                             stdlib/datalog.march, and test/test_dl_check.ml holds the two verdicts equal
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
 lib/search/search.ml        Hoogle-style type/name search engine
 stdlib/datalog.march        Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
