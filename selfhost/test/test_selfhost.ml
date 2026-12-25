@@ -432,42 +432,293 @@ let rec gen_ty depth : A.ty =
       | _ -> TyRefine (sub (), one_of [ None; Some (nm (var ())) ], pred ()))
 
 (* A value of the OCaml type as a March expression that builds the value of
-   the March type.  `nm`, `sp` and `lst` are helpers of the generated program. *)
+   the March type.  Every match here is exhaustive, so a new AST constructor
+   is a compile error in this file until it is printed too. *)
 let m_str s =
   let b = Buffer.create 16 in
-  String.iter (fun c -> if c = '"' || c = '\\' || c = '$' then Printf.bprintf b "\\%c" c else Buffer.add_char b c) s;
+  String.iter
+    (function
+      | ('"' | '\\' | '$') as c -> Printf.bprintf b "\\%c" c
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\r' -> Buffer.add_string b "\\r"
+      | '\t' -> Buffer.add_string b "\\t"
+      | c -> Buffer.add_char b c)
+    s;
   "\"" ^ Buffer.contents b ^ "\""
 
 let m_list f xs = List.fold_right (fun x acc -> Printf.sprintf "Cons(%s, %s)" (f x) acc) xs "Nil"
-let m_name (n : A.name) = Printf.sprintf "nm(%s)" (m_str n.txt)
 let m_opt f = function None -> "None" | Some x -> Printf.sprintf "Some(%s)" (f x)
+let m_pair f g (a, b) = Printf.sprintf "(%s, %s)" (f a) (g b)
+let m_bool = string_of_bool
+let m_int n = if n < 0 then Printf.sprintf "(0 - %d)" (-n) else string_of_int n
 
-let rec m_expr : A.expr -> string = function
-  | ELit (LitBool b, _) -> Printf.sprintf "ELit(AstLitBool(%b), sp())" b
-  | EVar n -> Printf.sprintf "EVar(%s)" (m_name n)
-  | EApp (f, args, _) -> Printf.sprintf "EApp(%s, %s, sp())" (m_expr f) (m_list m_expr args)
-  | _ -> failwith "m_expr: not generated"
+(* Both generated programs define sp (the dummy span), sx and nm. *)
+let m_span (s : A.span) =
+  if s = A.dummy_span then "sp()"
+  else Printf.sprintf "sx(%s, %s, %s, %s, %s)" (m_str s.file) (m_int s.start_line) (m_int s.start_col) (m_int s.end_line) (m_int s.end_col)
+
+let m_name (n : A.name) =
+  if n.span = A.dummy_span then Printf.sprintf "nm(%s)" (m_str n.txt)
+  else Printf.sprintf "{ txt: %s, span: %s }" (m_str n.txt) (m_span n.span)
+
+let m_names = m_list m_name
 
 let m_lin : A.linearity -> string = function
   | Unrestricted -> "LinUnrestricted" | Linear -> "LinLinear" | Affine -> "LinAffine" | Ghost -> "LinGhost"
 
+let m_vis : A.visibility -> string = function Private -> "Private" | Public -> "Public"
+
+(* A float goes through text: %.17g names one double, and strtod reads it back. *)
+let m_lit : A.literal -> string = function
+  | LitInt n -> Printf.sprintf "AstLitInt(%s)" (m_int n)
+  | LitFloat f -> Printf.sprintf "AstLitFloat(fl(\"%.17g\"))" f
+  | LitString s -> Printf.sprintf "AstLitString(%s)" (m_str s)
+  | LitBool b -> Printf.sprintf "AstLitBool(%b)" b
+  | LitAtom a -> Printf.sprintf "AstLitAtom(%s)" (m_str a)
+
+let rec m_pat : A.pattern -> string = function
+  | PatWild s -> Printf.sprintf "PatWild(%s)" (m_span s)
+  | PatVar n -> Printf.sprintf "PatVar(%s)" (m_name n)
+  | PatCon (n, ps) -> Printf.sprintf "PatCon(%s, %s)" (m_name n) (m_list m_pat ps)
+  | PatAtom (a, ps, s) -> Printf.sprintf "PatAtom(%s, %s, %s)" (m_str a) (m_list m_pat ps) (m_span s)
+  | PatTuple (ps, s) -> Printf.sprintf "PatTuple(%s, %s)" (m_list m_pat ps) (m_span s)
+  | PatLit (l, s) -> Printf.sprintf "PatLit(%s, %s)" (m_lit l) (m_span s)
+  | PatRecord (fs, s) -> Printf.sprintf "PatRecord(%s, %s)" (m_list (m_pair m_name m_pat) fs) (m_span s)
+  | PatAs (p, n, s) -> Printf.sprintf "PatAs(%s, %s, %s)" (m_pat p) (m_name n) (m_span s)
+  | PatOr (ps, s) -> Printf.sprintf "PatOr(%s, %s)" (m_list m_pat ps) (m_span s)
+
 let m_needs : A.needs_elem -> string = function
   | NeedsVar n -> Printf.sprintf "NeedsVar(%s)" (m_name n)
-  | NeedsScope (path, scope) -> Printf.sprintf "NeedsScope(%s, %s)" (m_list m_name path) (m_opt m_str scope)
+  | NeedsScope (path, scope) -> Printf.sprintf "NeedsScope(%s, %s)" (m_names path) (m_opt m_str scope)
 
-let rec m_ty : A.ty -> string = function
+let m_scoped_paths = m_list (m_pair m_names (m_opt m_str))
+
+let rec m_expr : A.expr -> string =
+  let p = Printf.sprintf in
+  function
+  | ELit (l, s) -> p "ELit(%s, %s)" (m_lit l) (m_span s)
+  | EVar n -> p "EVar(%s)" (m_name n)
+  | EApp (f, args, s) -> p "EApp(%s, %s, %s)" (m_expr f) (m_exprs args) (m_span s)
+  | ECon (n, args, s) -> p "ECon(%s, %s, %s)" (m_name n) (m_exprs args) (m_span s)
+  | ELam (ps, body, s) -> p "ELam(%s, %s, %s)" (m_list m_param ps) (m_expr body) (m_span s)
+  | EBlock (es, s) -> p "EBlock(%s, %s)" (m_exprs es) (m_span s)
+  | ELet (b, s) -> p "ELet(%s, %s)" (m_binding b) (m_span s)
+  | EMatch (e, bs, s) -> p "EMatch(%s, %s, %s)" (m_expr e) (m_list m_branch bs) (m_span s)
+  | ETuple (es, s) -> p "ETuple(%s, %s)" (m_exprs es) (m_span s)
+  | ERecord (fs, s) -> p "ERecord(%s, %s)" (m_list (m_pair m_name m_expr) fs) (m_span s)
+  | ERecordUpdate (e, fs, s) -> p "ERecordUpdate(%s, %s, %s)" (m_expr e) (m_list (m_pair m_name m_expr) fs) (m_span s)
+  | EField (e, n, s) -> p "EField(%s, %s, %s)" (m_expr e) (m_name n) (m_span s)
+  | EIf (a, b, c, s) -> p "EIf(%s, %s, %s, %s)" (m_expr a) (m_expr b) (m_expr c) (m_span s)
+  | ERestrict (es, body, s) -> p "ERestrict(%s, %s, %s)" (m_exprs es) (m_expr body) (m_span s)
+  | EMock (es, h, body, s) -> p "EMock(%s, %s, %s, %s)" (m_exprs es) (m_expr h) (m_expr body) (m_span s)
+  | ECond (arms, s) -> p "ECond(%s, %s)" (m_list (m_pair m_expr m_expr) arms) (m_span s)
+  | EPipe (a, b, s) -> p "EPipe(%s, %s, %s)" (m_expr a) (m_expr b) (m_span s)
+  | EAnnot (e, t, s) -> p "EAnnot(%s, %s, %s)" (m_expr e) (m_ty t) (m_span s)
+  | EHole (n, s) -> p "EHole(%s, %s)" (m_opt m_name n) (m_span s)
+  | EAtom (a, es, s) -> p "EAtom(%s, %s, %s)" (m_str a) (m_exprs es) (m_span s)
+  | ESend (a, b, s) -> p "ESend(%s, %s, %s)" (m_expr a) (m_expr b) (m_span s)
+  | ESpawn (e, s) -> p "ESpawn(%s, %s)" (m_expr e) (m_span s)
+  | EResultRef i -> p "EResultRef(%s)" (m_opt m_int i)
+  | EDbg (e, s) -> p "EDbg(%s, %s)" (m_opt m_expr e) (m_span s)
+  | ELetFn (n, ps, ret, body, s) ->
+    p "ELetFn(%s, %s, %s, %s, %s)" (m_name n) (m_list m_param ps) (m_opt m_ty ret) (m_expr body) (m_span s)
+  | ELetQ (pat, v, k, s) -> p "ELetQ(%s, %s, %s, %s)" (m_pat pat) (m_expr v) (m_expr k) (m_span s)
+  | ELetStar (pat, v, k, s) -> p "ELetStar(%s, %s, %s, %s)" (m_pat pat) (m_expr v) (m_expr k) (m_span s)
+  | EAssert (e, s) -> p "EAssert(%s, %s)" (m_expr e) (m_span s)
+  | ESigil (n, e, s) -> p "ESigil(%s, %s, %s)" (m_str n) (m_expr e) (m_span s)
+  | EProof (pr, s) -> p "EProof(%s, %s)" (m_proof pr) (m_span s)
+  | ERefineMsg (e, msg, s) -> p "ERefineMsg(%s, %s, %s)" (m_expr e) (m_str msg) (m_span s)
+
+and m_exprs es = m_list m_expr es
+
+and m_proof : A.proof -> string = function
+  | PAssertBy (e, hints) -> Printf.sprintf "PAssertBy(%s, %s)" (m_expr e) (m_exprs hints)
+  | PExistsBy (a, b) -> Printf.sprintf "PExistsBy(%s, %s)" (m_expr a) (m_expr b)
+  | PReveal e -> Printf.sprintf "PReveal(%s)" (m_expr e)
+  | PWithFuel (e, n, body) -> Printf.sprintf "PWithFuel(%s, %s, %s)" (m_expr e) (m_int n) (m_exprs body)
+  | PCalc (e, steps) ->
+    Printf.sprintf "PCalc(%s, %s)" (m_expr e)
+      (m_list
+         (fun (c : A.calc_step) ->
+           Printf.sprintf "{ cs_op: %s, cs_rhs: %s, cs_hint: %s, cs_span: %s }" (m_str c.cs_op) (m_expr c.cs_rhs)
+             (m_exprs c.cs_hint) (m_span c.cs_span))
+         steps)
+
+and m_param (x : A.param) =
+  Printf.sprintf "{ param_name: %s, param_ty: %s, param_lin: %s }" (m_name x.param_name) (m_opt m_ty x.param_ty) (m_lin x.param_lin)
+
+and m_binding (b : A.binding) =
+  Printf.sprintf "{ bind_pat: %s, bind_ty: %s, bind_lin: %s, bind_expr: %s }" (m_pat b.bind_pat) (m_opt m_ty b.bind_ty)
+    (m_lin b.bind_lin) (m_expr b.bind_expr)
+
+and m_branch (b : A.branch) =
+  Printf.sprintf "{ branch_pat: %s, branch_guard: %s, branch_body: %s }" (m_pat b.branch_pat) (m_opt m_expr b.branch_guard)
+    (m_expr b.branch_body)
+
+and m_ty : A.ty -> string = function
   | TyCon (n, args) -> Printf.sprintf "TyCon(%s, %s)" (m_name n) (m_list m_ty args)
   | TyVar n -> Printf.sprintf "TyVar(%s)" (m_name n)
   | TyArrow (a, b) -> Printf.sprintf "TyArrow(%s, %s)" (m_ty a) (m_ty b)
   | TyTuple ts -> Printf.sprintf "TyTuple(%s)" (m_list m_ty ts)
-  | TyRecord fs -> Printf.sprintf "TyRecord(%s)" (m_list (fun (n, t) -> Printf.sprintf "(%s, %s)" (m_name n) (m_ty t)) fs)
+  | TyRecord fs -> Printf.sprintf "TyRecord(%s)" (m_list (m_pair m_name m_ty) fs)
   | TyLinear (l, t) -> Printf.sprintf "TyLinear(%s, %s)" (m_lin l) (m_ty t)
   | TyScoped t -> Printf.sprintf "TyScoped(%s)" (m_ty t)
   | TyNeeds (t, es) -> Printf.sprintf "TyNeeds(%s, %s)" (m_ty t) (m_list m_needs es)
-  | TyNat n -> Printf.sprintf "TyNat(%d)" n
+  | TyNat n -> Printf.sprintf "TyNat(%s)" (m_int n)
   | TyNatOp (op, a, b) -> Printf.sprintf "TyNatOp(%s, %s, %s)" (match op with NatAdd -> "NatAdd" | NatMul -> "NatMul") (m_ty a) (m_ty b)
-  | TyChan (r, p) -> Printf.sprintf "TyChan(%s, %s)" (m_name r) (m_name p)
+  | TyChan (r, pr) -> Printf.sprintf "TyChan(%s, %s)" (m_name r) (m_name pr)
   | TyRefine (t, binder, e) -> Printf.sprintf "TyRefine(%s, %s, %s)" (m_ty t) (m_opt m_name binder) (m_expr e)
+
+let m_named_tys = m_list (m_pair m_name m_ty)
+
+let m_fn_param : A.fn_param -> string = function
+  | FPPat pat -> Printf.sprintf "FPPat(%s)" (m_pat pat)
+  | FPNamed x -> Printf.sprintf "FPNamed(%s)" (m_param x)
+  | FPDefault (x, e) -> Printf.sprintf "FPDefault(%s, %s)" (m_param x) (m_expr e)
+
+let m_fn_def (fd : A.fn_def) =
+  let clause (c : A.fn_clause) =
+    Printf.sprintf "{ fc_params: %s, fc_guard: %s, fc_body: %s, fc_span: %s, fc_params_span: %s }" (m_list m_fn_param c.fc_params)
+      (m_opt m_expr c.fc_guard) (m_expr c.fc_body) (m_span c.fc_span) (m_span c.fc_params_span)
+  in
+  Printf.sprintf
+    "{ fn_name: %s, fn_vis: %s, fn_doc: %s, fn_attrs: %s, fn_ret_ty: %s, fn_clauses: %s, fn_bounds: %s, fn_attr_args: %s, fn_needs: %s }"
+    (m_name fd.fn_name) (m_vis fd.fn_vis) (m_opt m_str fd.fn_doc) (m_list m_str fd.fn_attrs) (m_opt m_ty fd.fn_ret_ty)
+    (m_list clause fd.fn_clauses) (m_named_tys fd.fn_bounds)
+    (m_list (m_pair m_str m_exprs) fd.fn_attr_args)
+    (m_opt (m_pair m_scoped_paths m_span) fd.fn_needs)
+
+let m_field (f : A.field) =
+  Printf.sprintf "{ fld_name: %s, fld_ty: %s, fld_lin: %s }" (m_name f.fld_name) (m_ty f.fld_ty) (m_lin f.fld_lin)
+
+let m_type_def : A.type_def -> string = function
+  | TDAlias (t, values) -> Printf.sprintf "TDAlias(%s, %s)" (m_ty t) (m_named_tys values)
+  | TDVariant vs ->
+    Printf.sprintf "TDVariant(%s)"
+      (m_list
+         (fun (v : A.variant) ->
+           Printf.sprintf "{ var_name: %s, var_args: %s, var_vis: %s }" (m_name v.var_name) (m_list m_ty v.var_args) (m_vis v.var_vis))
+         vs)
+  | TDRecord fs -> Printf.sprintf "TDRecord(%s)" (m_list m_field fs)
+
+let m_handler (h : A.actor_handler) =
+  Printf.sprintf "{ ah_msg: %s, ah_params: %s, ah_ensures: %s, ah_body: %s }" (m_name h.ah_msg) (m_list m_param h.ah_params)
+    (m_opt m_expr h.ah_ensures) (m_expr h.ah_body)
+
+let m_supervise (sc : A.supervise_config) =
+  let field (f : A.supervise_field) =
+    Printf.sprintf "{ sf_name: %s, sf_ty: %s, sf_init_args: %s, sf_restart: %s, sf_shutdown: %s }" (m_name f.sf_name) (m_ty f.sf_ty)
+      (m_exprs f.sf_init_args)
+      (match f.sf_restart with Permanent -> "RestartPermanent" | Transient -> "RestartTransient" | Temporary -> "RestartTemporary")
+      (match f.sf_shutdown with
+       | ShutdownBrutal -> "ShutdownBrutal"
+       | ShutdownMs n -> Printf.sprintf "ShutdownMs(%s)" (m_int n)
+       | ShutdownInfinity -> "ShutdownInfinity")
+  in
+  Printf.sprintf
+    "{ sc_fields: %s, sc_strategy: %s, sc_max_restarts: %s, sc_window_secs: %s, sc_order: %s, sc_backoff: { bo_base_ms: %s, bo_cap_ms: %s, bo_jitter_pct: %s } }"
+    (m_list field sc.sc_fields)
+    (match sc.sc_strategy with OneForOne -> "StratOneForOne" | OneForAll -> "StratOneForAll" | RestForOne -> "StratRestForOne")
+    (m_int sc.sc_max_restarts) (m_int sc.sc_window_secs) (m_names sc.sc_order) (m_int sc.sc_backoff.bo_base_ms)
+    (m_int sc.sc_backoff.bo_cap_ms) (m_int sc.sc_backoff.bo_jitter_pct)
+
+let m_actor (a : A.actor_def) =
+  Printf.sprintf
+    "{ actor_state: %s, actor_init_params: %s, actor_init: %s, actor_handlers: %s, actor_supervise: %s, actor_compat: %s, actor_invariant: %s, actor_mailbox: %s, actor_remote: %s, actor_on_stop: %s, actor_migrate: %s, actor_internal: %s }"
+    (m_list m_field a.actor_state) (m_list m_param a.actor_init_params) (m_expr a.actor_init) (m_list m_handler a.actor_handlers)
+    (m_opt m_supervise a.actor_supervise) (m_str a.actor_compat) (m_opt m_expr a.actor_invariant)
+    (m_opt (m_pair m_int m_int) a.actor_mailbox) (m_bool a.actor_remote) (m_opt m_handler a.actor_on_stop)
+    (m_opt (m_pair m_name m_expr) a.actor_migrate) (m_bool a.actor_internal)
+
+let rec m_step : A.protocol_step -> string = function
+  | ProtoMsg (a, b, t, label) -> Printf.sprintf "ProtoMsg(%s, %s, %s, %s)" (m_name a) (m_name b) (m_ty t) (m_opt m_name label)
+  | ProtoLoop (steps, atomic) -> Printf.sprintf "ProtoLoop(%s, %b)" (m_list m_step steps) atomic
+  | ProtoChoice (r, branches) -> Printf.sprintf "ProtoChoice(%s, %s)" (m_name r) (m_list (m_pair m_name (m_list m_step)) branches)
+  | ProtoStop s -> Printf.sprintf "ProtoStop(%s)" (m_span s)
+  | ProtoMayCrash (rs, s) -> Printf.sprintf "ProtoMayCrash(%s, %s)" (m_names rs) (m_span s)
+  | ProtoCrashOr (step, crash, s) -> Printf.sprintf "ProtoCrashOr(%s, %s, %s)" (m_step step) (m_list m_step crash) (m_span s)
+  | ProtoRoleNeeds (r, caps, s) -> Printf.sprintf "ProtoRoleNeeds(%s, %s, %s)" (m_name r) (m_names caps) (m_span s)
+
+let m_applied = m_list (m_pair m_name (m_list m_ty))
+
+let m_interface (i : A.interface_def) =
+  Printf.sprintf
+    "{ iface_name: %s, iface_param: %s, iface_superclasses: %s, iface_assoc_types: %s, iface_methods: %s, iface_laws: %s }"
+    (m_name i.iface_name) (m_name i.iface_param) (m_applied i.iface_superclasses)
+    (m_list
+       (fun (a : A.assoc_type_decl) -> Printf.sprintf "{ at_name: %s, at_constraints: %s }" (m_name a.at_name) (m_list m_ty a.at_constraints))
+       i.iface_assoc_types)
+    (m_list
+       (fun (m : A.method_decl) ->
+         Printf.sprintf "{ md_name: %s, md_ty: %s, md_default: %s, md_needs: %s }" (m_name m.md_name) (m_ty m.md_ty)
+           (m_opt m_expr m.md_default)
+           (m_opt (m_pair (m_list m_names) m_span) m.md_needs))
+       i.iface_methods)
+    (m_list m_fn_def i.iface_laws)
+
+(* Every declaration is its own function of the generated program, so no
+   function is huge: [emit] takes a declaration's expression and gives the
+   call that stands for it. *)
+let rec m_decl emit (d : A.decl) : string =
+  let p = Printf.sprintf in
+  let decls ds = m_list (fun d -> emit (m_decl emit d)) ds in
+  match d with
+  | DFn (fd, s) -> p "DFn(%s, %s)" (m_fn_def fd) (m_span s)
+  | DLet (v, b, s) -> p "DLet(%s, %s, %s)" (m_vis v) (m_binding b) (m_span s)
+  | DType (v, n, ps, def, s) -> p "DType(%s, %s, %s, %s, %s)" (m_vis v) (m_name n) (m_names ps) (m_type_def def) (m_span s)
+  | DActor (v, n, a, s) -> p "DActor(%s, %s, %s, %s)" (m_vis v) (m_name n) (m_actor a) (m_span s)
+  | DProtocol (n, pd, s) ->
+    p "DProtocol(%s, { proto_steps: %s, proto_attrs: %s }, %s)" (m_name n) (m_list m_step pd.proto_steps) (m_list m_str pd.proto_attrs)
+      (m_span s)
+  | DMod (n, v, ds, s) -> p "DMod(%s, %s, %s, %s)" (m_name n) (m_vis v) (decls ds) (m_span s)
+  | DSig (n, sd, s) ->
+    p "DSig(%s, { sig_types: %s, sig_fns: %s }, %s)" (m_name n) (m_list (m_pair m_name m_names) sd.sig_types) (m_named_tys sd.sig_fns)
+      (m_span s)
+  | DInterface (i, s) -> p "DInterface(%s, %s)" (m_interface i) (m_span s)
+  | DImpl (i, s) ->
+    p "DImpl({ impl_iface: %s, impl_ty: %s, impl_constraints: %s, impl_assoc_types: %s, impl_methods: %s }, %s)" (m_name i.impl_iface)
+      (m_ty i.impl_ty) (m_applied i.impl_constraints) (m_named_tys i.impl_assoc_types)
+      (m_list (m_pair m_name m_fn_def) i.impl_methods)
+      (m_span s)
+  | DExtern (e, s) ->
+    let fn (f : A.extern_fn) =
+      p "{ ef_name: %s, ef_params: %s, ef_param_consumed: %s, ef_blocking: %b, ef_raises: %b, ef_ret_ty: %s, ef_symbol: %s }"
+        (m_name f.ef_name) (m_named_tys f.ef_params) (m_list m_bool f.ef_param_consumed) f.ef_blocking f.ef_raises (m_ty f.ef_ret_ty)
+        (m_opt m_str f.ef_symbol)
+    in
+    p "DExtern({ ext_lib_name: %s, ext_cap_ty: %s, ext_fns: %s }, %s)" (m_str e.ext_lib_name) (m_ty e.ext_cap_ty) (m_list fn e.ext_fns)
+      (m_span s)
+  | DUse (u, s) ->
+    p "DUse({ use_path: %s, use_sel: %s }, %s)" (m_names u.use_path)
+      (match u.use_sel with
+       | UseAll -> "UseAll"
+       | UseNames ns -> p "UseNames(%s)" (m_names ns)
+       | UseSingle -> "UseSingle"
+       | UseExcept ns -> p "UseExcept(%s)" (m_names ns))
+      (m_span s)
+  | DAlias (a, s) -> p "DAlias({ alias_path: %s, alias_name: %s }, %s)" (m_names a.alias_path) (m_name a.alias_name) (m_span s)
+  | DNeeds (paths, s) -> p "DNeeds(%s, %s)" (m_scoped_paths paths) (m_span s)
+  | DProofCap (n, dict, s) -> p "DProofCap(%s, %s, %s)" (m_name n) (m_opt m_name dict) (m_span s)
+  | DOpts (opts, s) -> p "DOpts(%s, %s)" (m_list m_str opts) (m_span s)
+  | DAlwaysLinearType (l, v, n, ps, def, s) ->
+    p "DAlwaysLinearType(%s, %s, %s, %s, %s, %s)" (m_lin l) (m_vis v) (m_name n) (m_names ps) (m_type_def def) (m_span s)
+  | DTransitions (n, ts, s) ->
+    p "DTransitions(%s, %s, %s)" (m_name n)
+      (m_list
+         (fun (t : A.transition) ->
+           p "{ tr_resource: %s, tr_from: %s, tr_to: %s, tr_via: %s, tr_span: %s }" (m_name t.tr_resource) (m_name t.tr_from)
+             (m_name t.tr_to) (m_name t.tr_via) (m_span t.tr_span))
+         ts)
+      (m_span s)
+  | DApp (a, s) ->
+    p "DApp({ app_name: %s, app_body: %s, app_on_start: %s, app_on_stop: %s }, %s)" (m_name a.app_name) (m_expr a.app_body)
+      (m_opt m_expr a.app_on_start) (m_opt m_expr a.app_on_stop) (m_span s)
+  | DDeriving (n, ifaces, s) -> p "DDeriving(%s, %s, %s)" (m_name n) (m_names ifaces) (m_span s)
+  | DSatisfy (ifaces, tys, s) -> p "DSatisfy(%s, %s, %s)" (m_names ifaces) (m_names tys) (m_span s)
+  | DTest (t, s) -> p "DTest({ test_name: %s, test_body: %s }, %s)" (m_str t.test_name) (m_expr t.test_body) (m_span s)
+  | DDescribe (text, ds, s) -> p "DDescribe(%s, %s, %s)" (m_str text) (decls ds) (m_span s)
+  | DSetup (e, s) -> p "DSetup(%s, %s)" (m_expr e) (m_span s)
+  | DSetupAll (e, s) -> p "DSetupAll(%s, %s)" (m_expr e) (m_span s)
 
 let ast_types = lazy (List.init 240 (fun i -> gen_ty (1 + (i mod 4))))
 
@@ -515,6 +766,193 @@ let test_ast () =
       end)
     (List.combine expected actual)
 
+(* ── MarchAstJson: the AST as JSON ────────────────────────────────────── *)
+
+module J = March_dump.Ast_json
+
+let ocaml_json (m : A.module_) = J.module_to_json ~types:(Hashtbl.create 1) m
+
+(* What a dump exercises: every `"key":` in it, and every `"kind":"Name"`. *)
+let features json =
+  let found = Hashtbl.create 64 in
+  let n = String.length json in
+  let rec word i = if i < n && (match json.[i] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false) then word (i + 1) else i in
+  let i = ref 0 in
+  while !i < n do
+    (if json.[!i] = '"' then begin
+       let j = word (!i + 1) in
+       if j > !i + 1 && j + 1 < n && json.[j] = '"' && json.[j + 1] = ':' then begin
+         let key = String.sub json (!i + 1) (j - !i - 1) in
+         Hashtbl.replace found key ();
+         if key = "kind" && j + 2 < n && json.[j + 2] = '"' then begin
+           let k = word (j + 3) in
+           Hashtbl.replace found ("kind=" ^ String.sub json (j + 3) (k - j - 3)) ()
+         end
+       end
+     end);
+    incr i
+  done;
+  Hashtbl.fold (fun k () acc -> k :: acc) found []
+
+(* Trees the parser does not make (the desugarer and the REPL do), and
+   values the corpus is thin on: floats of every layout, strings with
+   control bytes, negative numbers. *)
+let synthetic : A.module_ =
+  let sp : A.span = { file = "syn\"thetic\\.march"; start_line = 3; start_col = 0; end_line = 4; end_col = 17 } in
+  let n txt : A.name = { txt; span = sp } in
+  let lit l = A.ELit (l, sp) in
+  let floats =
+    [ 0.0; 1.0; 1.5; 0.1; 100.0; 1e15; 1e16; 123456789012345678.0; 1e17; 1e22; 1e23; 1e-4; 1e-5; 0.000123; 5e-324; 2.2250738585072014e-308;
+      1.7976931348623157e308; 9007199254740993.0; 0.3; 2.5e-7; 6.02e23; 1e100; 1e-100; 4.35; 0.5; 99999999999999999.0; -2.75; -1e-9;
+      Float.nan; Float.infinity; Float.neg_infinity; 3.0e10; 1.0e-10; 123.456e5;
+      (* exact ties at the eighteenth digit: printf rounds half to even *)
+      1000000000000000.25; 1000000000000000.75; 2000000000000001.25; 1999999999999999.75 ]
+  in
+  let strings = [ ""; "plain"; "q\"uote"; "back\\slash"; "line\nbreak"; "tab\tcr\r"; "ctl\x01\x02\x1f\x7f"; "utf8 \xc3\xa9 \xe2\x82\xac"; "$dollar ${x}" ] in
+  let body =
+    A.EBlock
+      ( List.map (fun f -> lit (A.LitFloat f)) floats
+        @ List.map (fun s -> lit (A.LitString s)) strings
+        @ [ lit (A.LitInt (-42)); lit (A.LitInt max_int); lit (A.LitInt 0); lit (A.LitAtom "ok"); lit (A.LitBool false);
+            A.EResultRef None; A.EResultRef (Some 3); A.EResultRef (Some 0);
+            A.ELetStar (A.PatVar (n "x"), A.EVar (n "xs"), A.EVar (n "x"), sp);
+            A.ELetQ (A.PatWild sp, A.EVar (n "r"), A.EVar (n "k"), sp);
+            A.EDbg (None, sp); A.EDbg (Some (A.EVar (n "v")), sp); A.EHole (None, sp); A.EHole (Some (n "h"), sp);
+            A.ERefineMsg (A.EVar (n "p"), "must hold\n", sp);
+            A.EProof (A.PExistsBy (A.EVar (n "a"), A.EVar (n "w")), sp);
+            A.EProof (A.PWithFuel (A.EVar (n "f"), 3, [ A.EVar (n "b") ]), sp);
+            A.EAnnot (A.EVar (n "v"), A.TyNat 7, sp);
+            A.EAnnot (A.EVar (n "v"), A.TyNatOp (A.NatMul, A.TyNat 2, A.TyNatOp (A.NatAdd, A.TyVar (n "n"), A.TyNat 1)), sp);
+            A.EAnnot (A.EVar (n "v"), A.TyNeeds (A.TyScoped (A.TyCon (n "H", [])), [ A.NeedsVar (n "c") ]), sp);
+            A.EAnnot (A.EVar (n "v"), A.TyChan (n "Client", n "Proto"), sp);
+            A.EAnnot (A.EVar (n "v"), A.TyLinear (A.Ghost, A.TyLinear (A.Affine, A.TyRecord [ (n "a", A.TyTuple []) ])), sp);
+            A.EMock ([ A.EVar (n "e") ], A.EVar (n "h"), A.EVar (n "b"), sp);
+            A.ERestrict ([], A.EVar (n "b"), sp) ],
+        sp )
+  in
+  let fd : A.fn_def =
+    { fn_name = n "synthetic"; fn_vis = A.Private; fn_doc = Some "doc\twith \"quotes\""; fn_attrs = [ "inline"; "lemma" ]; fn_ret_ty = None;
+      fn_clauses = [ { fc_params = []; fc_guard = None; fc_body = body; fc_span = sp; fc_params_span = sp } ]; fn_bounds = [];
+      fn_attr_args = [ ("deprecated", [ lit (A.LitString "x") ]) ]; fn_needs = Some ([ ([ n "IO"; n "Console" ], Some "s") ], sp) }
+  in
+  { mod_name = { txt = "Synthetic"; span = A.dummy_span };
+    mod_decls =
+      [ A.DFn (fd, sp); A.DProofCap (n "Total", Some (n "d"), sp); A.DOpts ([ "a"; "b\n" ], sp);
+        A.DAlwaysLinearType (A.Affine, A.Public, n "T", [ n "a" ], A.TDAlias (A.TyVar (n "a"), [ (n "v", A.TyNat 1) ]), sp);
+        A.DAlwaysLinearType (A.Linear, A.Private, n "U", [], A.TDRecord [], sp);
+        A.DNeeds ([ ([ n "IO" ], None); ([ n "IO"; n "Mut" ], Some "cache") ], sp);
+        A.DSetup (A.EVar (n "s"), sp); A.DSetupAll (A.EVar (n "s"), sp);
+        A.DUse ({ use_path = [ n "List" ]; use_sel = A.UseExcept [ n "map" ] }, sp);
+        A.DProtocol
+          ( n "P",
+            { proto_steps =
+                [ A.ProtoLoop ([ A.ProtoStop sp ], true); A.ProtoLoop ([], false); A.ProtoMsg (n "A", n "B", A.TyTuple [], Some (n "tick"));
+                  A.ProtoMayCrash ([ n "A" ], sp); A.ProtoRoleNeeds (n "A", [ n "IO" ], sp);
+                  A.ProtoCrashOr (A.ProtoMsg (n "A", n "B", A.TyTuple [], None), [ A.ProtoStop sp ], sp);
+                  A.ProtoChoice (n "A", [ (n "go", [ A.ProtoStop sp ]); (n "no", []) ]) ];
+              proto_attrs = [ "endpoints" ] },
+            sp ) ] }
+
+(* The trees: [synthetic], then corpus files chosen greedily so that each
+   adds a key or a node kind no earlier one had, then the first small files
+   for volume.  A file over 8000 bytes is left out to keep the generated
+   program small. *)
+let json_modules =
+  lazy
+    (let parsed =
+       List.filter_map
+         (fun (group, path, src) ->
+           if group <> "corpus" || String.length src > 8000 then None
+           else
+             match March_parser.Parse.module_ ~filename:path src with
+             | Ok m -> Some (path, String.length src, m)
+             | Error _ -> None
+             | exception _ -> None)
+         (Lazy.force inputs)
+     in
+     let seen = Hashtbl.create 256 in
+     let adds m = List.exists (fun f -> not (Hashtbl.mem seen f)) (features (ocaml_json m)) in
+     let note m = List.iter (fun f -> Hashtbl.replace seen f ()) (features (ocaml_json m)) in
+     note synthetic;
+     let small = ref 0 in
+     let chosen =
+       List.filter
+         (fun (_, size, m) ->
+           if adds m then (note m; true)
+           else if size <= 1500 && !small < 30 then (incr small; true)
+           else false)
+         parsed
+     in
+     (("synthetic", synthetic) :: List.map (fun (path, _, m) -> (path, m)) chosen, Hashtbl.fold (fun k () acc -> k :: acc) seen []))
+
+(* Every node kind the OCaml writer can print.  The test fails if the trees
+   above miss one, so a kind cannot go untested without this list saying so. *)
+let all_kinds =
+  [ "Unrestricted"; "Linear"; "Affine"; "Ghost"; "Private"; "Public"; "LitInt"; "LitFloat"; "LitString"; "LitBool"; "LitAtom"; "PatWild";
+    "PatVar"; "PatCon"; "PatAtom"; "PatTuple"; "PatLit"; "PatRecord"; "PatAs"; "PatOr"; "ELit"; "EVar"; "EApp"; "ECon"; "ELam"; "EBlock";
+    "ELet"; "EMatch"; "ETuple"; "ERecord"; "ERecordUpdate"; "EField"; "EIf"; "ERestrict"; "EMock"; "ECond"; "EPipe"; "EAnnot"; "EHole";
+    "EAtom"; "ESend"; "ESpawn"; "EResultRef"; "EDbg"; "ELetFn"; "ELetQ"; "ELetStar"; "EProof"; "EAssert"; "ESigil"; "ERefineMsg"; "TyCon";
+    "TyVar"; "TyArrow"; "TyTuple"; "TyRecord"; "TyLinear"; "TyScoped"; "TyNat"; "TyNatOp"; "TyChan"; "TyRefine"; "NatAdd"; "NatMul"; "DFn";
+    "DLet"; "DType"; "DActor"; "DProtocol"; "DMod"; "DSig"; "DInterface"; "DImpl"; "DExtern"; "DUse"; "DAlias"; "DNeeds"; "DProofCap";
+    "DOpts"; "DAlwaysLinearType"; "DTransitions"; "DApp"; "DDeriving"; "DSatisfy"; "DTest"; "DDescribe"; "DSetup"; "DSetupAll"; "UseAll";
+    "UseNames"; "UseSingle"; "UseExcept"; "FPPat"; "FPNamed"; "FPDefault"; "TDAlias"; "TDVariant"; "TDRecord"; "OneForOne"; "OneForAll";
+    "RestForOne"; "ProtoMsg"; "ProtoLoop"; "ProtoStop"; "ProtoMayCrash"; "ProtoRoleNeeds"; "ProtoCrashOr"; "ProtoChoice" ]
+
+let json_program modules =
+  let b = Buffer.create (1 lsl 20) in
+  Buffer.add_string b
+    "mod AstJsonPort do\n  needs IO.Console\n\n  pfn sp() : AstSpan do MarchAst.dummy_span() end\n  pfn sx(f : String, a : Int, b : Int, c : Int, d : Int) : AstSpan do\n    { file: f, start_line: a, start_col: b, end_line: c, end_col: d }\n  end\n  pfn nm(s : String) : AstName do MarchAst.bare(s) end\n  pfn fl(s : String) : Float do\n    match string_to_float(s) do\n      Some(f) -> f\n      None -> 0.0\n    end\n  end\n";
+  let count = ref 0 in
+  let emit text =
+    let k = !count in
+    incr count;
+    Printf.bprintf b "\n  pfn d%d() : AstDecl do\n    %s\n  end\n" k text;
+    Printf.sprintf "d%d()" k
+  in
+  List.iteri
+    (fun i (_, (m : A.module_)) ->
+      let decls = m_list (fun d -> emit (m_decl emit d)) m.mod_decls in
+      Printf.bprintf b "\n  pfn m%d() : AstModule do\n    { mod_name: %s, mod_decls: %s }\n  end\n" i (m_name m.mod_name) decls)
+    modules;
+  Buffer.add_string b "\n  fn main() : Unit do\n";
+  List.iteri (fun i _ -> Printf.bprintf b "    println(MarchAstJson.module_(m%d()))\n" i) modules;
+  Buffer.add_string b "    ()\n  end\nend\n";
+  Buffer.contents b
+
+let test_json () =
+  let dir = Lazy.force scratch in
+  let modules, seen = Lazy.force json_modules in
+  let missing = List.filter (fun k -> not (List.mem ("kind=" ^ k) seen)) all_kinds in
+  if missing <> [] then Alcotest.failf "no tree in the test has these node kinds: %s" (String.concat ", " missing);
+  Printf.printf "%d trees, %d keys and kinds\n%!" (List.length modules) (List.length seen);
+  write (Filename.concat dir "json_port.march") (json_program modules);
+  if sh dir "%s --compile -o json_port json_port.march > json_compile.txt 2>&1" (Filename.quote (resolve "MARCH_TEST_BIN")) <> 0 then begin
+    failed := true;
+    Alcotest.failf "the generated program did not compile (kept in %s):\n%s" dir (read (Filename.concat dir "json_compile.txt"))
+  end;
+  if sh dir "./json_port > json_out.txt 2> json_err.txt" <> 0 then begin
+    failed := true;
+    Alcotest.failf "the generated program failed (kept in %s):\n%s" dir (read (Filename.concat dir "json_err.txt"))
+  end;
+  let actual = String.split_on_char '\n' (String.trim (read (Filename.concat dir "json_out.txt"))) in
+  if List.length actual <> List.length modules then begin
+    failed := true;
+    Alcotest.failf "%d trees, %d lines from March (kept in %s)" (List.length modules) (List.length actual) dir
+  end;
+  List.iter2
+    (fun (path, m) got ->
+      let want = ocaml_json m in
+      if want <> got then begin
+        failed := true;
+        let n = min (String.length want) (String.length got) in
+        let rec first i = if i < n && want.[i] = got.[i] then first (i + 1) else i in
+        let at = first 0 in
+        let from = max 0 (at - 60) in
+        let cut s = String.sub s from (min 140 (String.length s - from)) in
+        Alcotest.failf "%s dumps differently, from byte %d (kept in %s)\n  OCaml: %s\n  March: %s" path at dir (cut want) (cut got)
+      end)
+    modules actual
+
 let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote (Lazy.force scratch))))
 
 let () =
@@ -531,4 +969,5 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_group ~filtered:true "filter");
           Alcotest.test_case "the corpus" `Quick (check_group ~filtered:true "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:true "damaged") ] );
-      ("ast", [ Alcotest.test_case "show_ty on generated types" `Quick test_ast ]) ]
+      ( "ast",
+        [ Alcotest.test_case "show_ty on generated types" `Quick test_ast; Alcotest.test_case "the AST as JSON" `Quick test_json ] ) ]

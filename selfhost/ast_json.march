@@ -1,0 +1,653 @@
+-- MarchAstJson: the AST as JSON.
+--
+-- A port of `lib/dump/ast_json.ml`, the writer behind `--emit-core-ast`.
+-- It gives the same bytes for the same tree, so two parsers can be compared
+-- by comparing what each one's tree dumps to.
+--
+-- The rules are the OCaml writer's:
+--
+--   * a value of a type with several constructors is an object with a
+--     `"kind"` field naming the constructor, also when it has no payload;
+--   * a record is an object of its fields, with no `"kind"`;
+--   * a node that has a span has it under `"span"`; one that has none
+--     (most types, `EResultRef`) has no such field;
+--   * integers and floats are JSON numbers; a float prints as C's `%.17g`,
+--     and NaN and the infinities as the strings `"NaN"`, `"Infinity"`,
+--     `"-Infinity"`.
+--
+-- One thing is left out.  The OCaml writer can add the typechecker's type
+-- of each expression as `"resolved_ty"`.  There is no typechecker in March,
+-- so here that field is always `null`, which is what the OCaml writer gives
+-- when it is handed an empty type table.
+--
+-- The writer does not look at some fields, and neither does the OCaml one:
+-- `fn_attr_args`, `fn_needs`, `fc_params_span`, `ah_ensures`,
+-- `actor_mailbox`, `actor_remote`, `actor_migrate`, `actor_internal`,
+-- `iface_laws`, `md_needs`, the scopes of `TyNeeds`, the dictionary of
+-- `DProofCap`, and the spans of the protocol steps.  Two trees that differ
+-- only there dump the same.
+--
+-- selfhost/test/test_selfhost.ml holds this equal to the OCaml writer.
+mod MarchAstJson do
+
+  -- ── JSON text ─────────────────────────────────────────────────────────
+
+  pfn hex_digit(n : Int) : String do
+    string_slice("0123456789abcdef", n, 1)
+  end
+
+  -- The escape for one byte, or "" if the byte stands for itself.
+  pfn escape(b : Int) : String do
+    if b == 34 do "\\\""
+    else if b == 92 do "\\\\"
+    else if b == 10 do "\\n"
+    else if b == 13 do "\\r"
+    else if b == 9 do "\\t"
+    else if b < 32 do "\\u00" ++ hex_digit(b / 16) ++ hex_digit(b % 16)
+    else "" end end end end end end
+  end
+
+  -- `from` is where the stretch of plain bytes not yet copied starts.
+  pfn quote_from(s : String, i : Int, from : Int, acc : List(String)) : List(String) do
+    let b = string_byte_at(s, i)
+    if b < 0 do Cons(string_slice(s, from, i - from), acc)
+    else
+      let e = escape(b)
+      if e == "" do quote_from(s, i + 1, from, acc)
+      else quote_from(s, i + 1, i + 1, Cons(e, Cons(string_slice(s, from, i - from), acc))) end
+    end
+  end
+
+  doc "A JSON string: `\"`, `\\`, newline, carriage return and tab escaped, other bytes below 32 as `\\u00XX`, every other byte as it is."
+  fn str(s : String) : String do
+    "\"" ++ string_join(List.reverse(quote_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
+  pfn field(f : (String, String)) : String do
+    match f do
+      (k, v) -> str(k) ++ ":" ++ v
+    end
+  end
+
+  pfn obj(fields : List((String, String))) : String do
+    "{" ++ string_join(List.map(fields, fn f -> field(f)), ",") ++ "}"
+  end
+
+  -- An object that starts with `"kind"`.
+  pfn node(kind : String, fields : List((String, String))) : String do
+    obj(Cons(("kind", str(kind)), fields))
+  end
+
+  pfn list(xs : List(a), f : a -> String) : String do
+    "[" ++ string_join(List.map(xs, f), ",") ++ "]"
+  end
+
+  pfn opt(o : Option(a), f : a -> String) : String do
+    match o do
+      None -> "null"
+      Some(x) -> f(x)
+    end
+  end
+
+  pfn bool(b : Bool) : String do
+    if b do "true" else "false" end
+  end
+
+  -- A list of pairs as a list of two-field objects.
+  pfn pairs(xs : List((a, b)), ka : String, fa : a -> String, kb : String, fb : b -> String) : String do
+    list(xs, fn p -> match p do
+      (x, y) -> obj([(ka, fa(x)), (kb, fb(y))])
+    end)
+  end
+
+  -- ── a float as C's %.17g ──────────────────────────────────────────────
+  --
+  -- A double is m * 2^e with m a whole number below 2^53.  That is a whole
+  -- number of tenths-of-something: m * 2^e for e >= 0, and (m * 5^-e) *
+  -- 10^e for e < 0.  So its decimal digits are exact, and rounding them to
+  -- 17 is what printf does.
+
+  -- No return type is written: `BigInt` is a private type of its module.
+  @[no_warn_recursion]
+  pfn big_pow(base : Int, n : Int) do
+    if n == 0 do BigInt.one()
+    else
+      let half = big_pow(base, n / 2)
+      let sq = BigInt.mul(half, half)
+      if n % 2 == 0 do sq else BigInt.mul(sq, BigInt.from_int(base)) end
+    end
+  end
+
+  -- `a` is positive.  (m, e) with a == m * 2^e and 2^52 <= m < 2^53.
+  pfn mantissa(a : Float, e : Int) : (Int, Int) do
+    if a >= 9007199254740992.0 do mantissa(a / 2.0, e + 1)
+    else if a < 4503599627370496.0 do mantissa(a * 2.0, e - 1)
+    else (float_to_int(a), e) end end
+  end
+
+  pfn all_zeros(s : String, i : Int) : Bool do
+    let b = string_byte_at(s, i)
+    if b < 0 do true else if b == 48 do all_zeros(s, i + 1) else false end end
+  end
+
+  -- Add one to a string of digits.  The carry out of "99" gives "100".
+  pfn increment(digits : String, i : Int) : String do
+    if i < 0 do "1" ++ digits
+    else
+      let d = string_byte_at(digits, i)
+      let head = string_slice(digits, 0, i)
+      let tail = string_slice(digits, i + 1, string_byte_length(digits) - i - 1)
+      if d == 57 do increment(head ++ "0" ++ tail, i - 1) else head ++ byte_to_char(d + 1) ++ tail end
+    end
+  end
+
+  -- The first 17 digits of `digits`, rounded half to even on the rest, and
+  -- 1 if the rounding carried into an eighteenth digit, else 0.
+  pfn round17(digits : String) : (String, Int) do
+    let n = string_byte_length(digits)
+    if n <= 17 do (digits ++ string_repeat("0", 17 - n), 0)
+    else
+      let kept = string_slice(digits, 0, 17)
+      let next = string_byte_at(digits, 17)
+      let last_odd = string_byte_at(digits, 16) % 2 == 1
+      let up = next > 53 || (next == 53 && (!all_zeros(digits, 18) || last_odd))
+      if !up do (kept, 0)
+      else
+        let bumped = increment(kept, 16)
+        if string_byte_length(bumped) == 18 do (string_slice(bumped, 0, 17), 1) else (bumped, 0) end
+      end
+    end
+  end
+
+  pfn strip_zeros(s : String) : String do
+    let n = string_byte_length(s)
+    if n > 0 && string_byte_at(s, n - 1) == 48 do strip_zeros(string_slice(s, 0, n - 1)) else s end
+  end
+
+  pfn with_fraction(whole : String, frac : String) : String do
+    let f = strip_zeros(frac)
+    if f == "" do whole else whole ++ "." ++ f end
+  end
+
+  -- 17 digits `d` and the power of ten `x` of the first one, as %g lays
+  -- them out: plain for -4 <= x < 17, else with an exponent of two digits
+  -- or more.
+  pfn layout(d : String, x : Int) : String do
+    if x >= 0 && x < 17 do with_fraction(string_slice(d, 0, x + 1), string_slice(d, x + 1, 16 - x))
+    else if x < 0 && x >= -4 do with_fraction("0", string_repeat("0", 0 - x - 1) ++ d)
+    else
+      let ax = if x < 0 do 0 - x else x end
+      let digits = if ax < 10 do "0" ++ int_to_string(ax) else int_to_string(ax) end
+      with_fraction(string_slice(d, 0, 1), string_slice(d, 1, 16)) ++ "e" ++ (if x < 0 do "-" else "+" end) ++ digits
+    end end
+  end
+
+  doc "A float as the OCaml writer prints it: `Printf.sprintf \"%.17g\"`, and NaN and the infinities as JSON strings.  Negative zero prints as `0`, where OCaml gives `-0`."
+  fn float(f : Float) : String do
+    if float_is_nan(f) do str("NaN")
+    else if float_is_infinite(f) do (if f > 0.0 do str("Infinity") else str("-Infinity") end)
+    else if f == 0.0 do "0"
+    else
+      let sign = if f < 0.0 do "-" else "" end
+      match mantissa(float_abs(f), 0) do
+        (m, e) ->
+          let exact = if e >= 0 do BigInt.mul(BigInt.from_int(m), big_pow(2, e))
+                      else BigInt.mul(BigInt.from_int(m), big_pow(5, 0 - e)) end
+          let digits = BigInt.to_string(exact)
+          let x = string_byte_length(digits) - 1 + (if e >= 0 do 0 else e end)
+          match round17(digits) do
+            (d, carry) -> sign ++ layout(d, x + carry)
+          end
+      end
+    end end end
+  end
+
+  -- ── spans, names, the small types ─────────────────────────────────────
+
+  doc "A span as JSON."
+  fn span(s : AstSpan) : String do
+    obj([("file", str(s.file)), ("start_line", int_to_string(s.start_line)), ("start_col", int_to_string(s.start_col)),
+         ("end_line", int_to_string(s.end_line)), ("end_col", int_to_string(s.end_col))])
+  end
+
+  doc "A name as JSON: its text and its span."
+  fn name(n : AstName) : String do
+    obj([("txt", str(n.txt)), ("span", span(n.span))])
+  end
+
+  pfn names(ns : List(AstName)) : String do
+    list(ns, fn n -> name(n))
+  end
+
+  pfn linearity(l : AstLinearity) : String do
+    match l do
+      LinUnrestricted -> node("Unrestricted", Nil)
+      LinLinear -> node("Linear", Nil)
+      LinAffine -> node("Affine", Nil)
+      LinGhost -> node("Ghost", Nil)
+    end
+  end
+
+  pfn visibility(v : AstVisibility) : String do
+    match v do
+      Private -> node("Private", Nil)
+      Public -> node("Public", Nil)
+    end
+  end
+
+  pfn literal(lit : AstLiteral) : String do
+    match lit do
+      AstLitInt(n) -> node("LitInt", [("value", int_to_string(n))])
+      AstLitFloat(f) -> node("LitFloat", [("value", float(f))])
+      AstLitString(s) -> node("LitString", [("value", str(s))])
+      AstLitBool(b) -> node("LitBool", [("value", bool(b))])
+      AstLitAtom(a) -> node("LitAtom", [("value", str(a))])
+    end
+  end
+
+  -- The typechecker's type of an expression: never known here.
+  pfn rty() : (String, String) do
+    ("resolved_ty", "null")
+  end
+
+  -- ── patterns ──────────────────────────────────────────────────────────
+
+  doc "A pattern as JSON."
+  @[no_warn_recursion]
+  fn pattern(p : AstPattern) : String do
+    match p do
+      PatWild(sp) -> node("PatWild", [("span", span(sp))])
+      PatVar(n) -> node("PatVar", [("name", name(n))])
+      PatCon(n, args) -> node("PatCon", [("name", name(n)), ("args", patterns(args))])
+      PatAtom(a, args, sp) -> node("PatAtom", [("atom", str(a)), ("args", patterns(args)), ("span", span(sp))])
+      PatTuple(elts, sp) -> node("PatTuple", [("elements", patterns(elts)), ("span", span(sp))])
+      PatLit(lit, sp) -> node("PatLit", [("literal", literal(lit)), ("span", span(sp))])
+      PatRecord(fields, sp) ->
+        node("PatRecord", [("fields", pairs(fields, "name", fn n -> name(n), "pattern", fn q -> pattern(q))), ("span", span(sp))])
+      PatAs(q, n, sp) -> node("PatAs", [("pattern", pattern(q)), ("name", name(n)), ("span", span(sp))])
+      PatOr(ps, sp) -> node("PatOr", [("patterns", patterns(ps)), ("span", span(sp))])
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn patterns(ps : List(AstPattern)) : String do
+    list(ps, fn p -> pattern(p))
+  end
+
+  -- ── expressions and types ─────────────────────────────────────────────
+
+  pfn proof_name(p : AstProof) : String do
+    match p do
+      PAssertBy(_, _) -> "assert_by"
+      PExistsBy(_, _) -> "exists_by"
+      PReveal(_) -> "reveal"
+      PWithFuel(_, _, _) -> "with_fuel"
+      PCalc(_, _) -> "calc"
+    end
+  end
+
+  doc "An expression as JSON."
+  @[no_warn_recursion]
+  fn expr(e : AstExpr) : String do
+    match e do
+      ELit(lit, sp) -> node("ELit", [("literal", literal(lit)), ("span", span(sp)), rty()])
+      EVar(n) -> node("EVar", [("name", name(n)), rty()])
+      EApp(f, args, sp) -> node("EApp", [("fn", expr(f)), ("args", exprs(args)), ("span", span(sp)), rty()])
+      ECon(n, args, sp) -> node("ECon", [("name", name(n)), ("args", exprs(args)), ("span", span(sp)), rty()])
+      ELam(ps, body, sp) -> node("ELam", [("params", params(ps)), ("body", expr(body)), ("span", span(sp)), rty()])
+      EBlock(es, sp) -> node("EBlock", [("exprs", exprs(es)), ("span", span(sp)), rty()])
+      ELet(b, sp) -> node("ELet", [("binding", binding(b)), ("span", span(sp)), rty()])
+      EMatch(scrutinee, branches, sp) ->
+        node("EMatch", [("scrutinee", expr(scrutinee)), ("branches", list(branches, fn b -> branch(b))), ("span", span(sp)), rty()])
+      ETuple(elts, sp) -> node("ETuple", [("elements", exprs(elts)), ("span", span(sp)), rty()])
+      ERecord(fields, sp) -> node("ERecord", [("fields", record_fields(fields)), ("span", span(sp)), rty()])
+      ERecordUpdate(base, fields, sp) ->
+        node("ERecordUpdate", [("base", expr(base)), ("fields", record_fields(fields)), ("span", span(sp)), rty()])
+      EField(target, n, sp) -> node("EField", [("target", expr(target)), ("field", name(n)), ("span", span(sp)), rty()])
+      EIf(c, t, f, sp) -> node("EIf", [("cond", expr(c)), ("then_", expr(t)), ("else_", expr(f)), ("span", span(sp)), rty()])
+      ERestrict(entries, body, sp) ->
+        node("ERestrict", [("entries", exprs(entries)), ("body", expr(body)), ("span", span(sp)), rty()])
+      EMock(entries, handler, body, sp) ->
+        node("EMock", [("entries", exprs(entries)), ("handler", expr(handler)), ("body", expr(body)), ("span", span(sp)), rty()])
+      ECond(arms, sp) ->
+        node("ECond", [("arms", pairs(arms, "cond", fn c -> expr(c), "body", fn b -> expr(b))), ("span", span(sp)), rty()])
+      EPipe(lhs, rhs, sp) -> node("EPipe", [("lhs", expr(lhs)), ("rhs", expr(rhs)), ("span", span(sp)), rty()])
+      EAnnot(inner, t, sp) -> node("EAnnot", [("expr", expr(inner)), ("ty", ty(t)), ("span", span(sp)), rty()])
+      EHole(n, sp) -> node("EHole", [("name", opt(n, fn x -> name(x))), ("span", span(sp)), rty()])
+      EAtom(a, args, sp) -> node("EAtom", [("atom", str(a)), ("args", exprs(args)), ("span", span(sp)), rty()])
+      ESend(chan, msg, sp) -> node("ESend", [("cap", expr(chan)), ("msg", expr(msg)), ("span", span(sp)), rty()])
+      ESpawn(target, sp) -> node("ESpawn", [("actor", expr(target)), ("span", span(sp)), rty()])
+      EResultRef(idx) -> node("EResultRef", [("index", opt(idx, fn i -> int_to_string(i))), rty()])
+      EDbg(inner, sp) -> node("EDbg", [("expr", opt(inner, fn x -> expr(x))), ("span", span(sp)), rty()])
+      ELetFn(n, ps, ret, body, sp) ->
+        node("ELetFn", [("name", name(n)), ("params", params(ps)), ("ret_ty", opt(ret, fn t -> ty(t))), ("body", expr(body)),
+                        ("span", span(sp)), rty()])
+      ELetQ(pat, value, cont, sp) ->
+        node("ELetQ", [("pattern", pattern(pat)), ("value", expr(value)), ("cont", expr(cont)), ("span", span(sp)), rty()])
+      ELetStar(pat, value, cont, sp) ->
+        node("ELetStar", [("pattern", pattern(pat)), ("value", expr(value)), ("cont", expr(cont)), ("span", span(sp)), rty()])
+      EProof(p, sp) ->
+        node("EProof", [("proof", str(proof_name(p))), ("exprs", exprs(MarchAst.proof_children(p))), ("span", span(sp)), rty()])
+      EAssert(inner, sp) -> node("EAssert", [("expr", expr(inner)), ("span", span(sp)), rty()])
+      ESigil(sigil, content, sp) -> node("ESigil", [("sigil", str(sigil)), ("content", expr(content)), ("span", span(sp)), rty()])
+      ERefineMsg(inner, msg, sp) ->
+        node("ERefineMsg", [("message", str(msg)), ("predicate", expr(inner)), ("span", span(sp)), rty()])
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn exprs(es : List(AstExpr)) : String do
+    list(es, fn e -> expr(e))
+  end
+
+  @[no_warn_recursion]
+  pfn opt_expr(o : Option(AstExpr)) : String do
+    opt(o, fn e -> expr(e))
+  end
+
+  @[no_warn_recursion]
+  pfn record_fields(fields : List((AstName, AstExpr))) : String do
+    pairs(fields, "name", fn n -> name(n), "value", fn e -> expr(e))
+  end
+
+  @[no_warn_recursion]
+  pfn param(p : AstParam) : String do
+    obj([("name", name(p.param_name)), ("ty", opt_ty(p.param_ty)), ("lin", linearity(p.param_lin))])
+  end
+
+  @[no_warn_recursion]
+  pfn params(ps : List(AstParam)) : String do
+    list(ps, fn p -> param(p))
+  end
+
+  @[no_warn_recursion]
+  pfn binding(b : AstBinding) : String do
+    obj([("pattern", pattern(b.bind_pat)), ("ty", opt_ty(b.bind_ty)), ("lin", linearity(b.bind_lin)), ("expr", expr(b.bind_expr))])
+  end
+
+  @[no_warn_recursion]
+  pfn branch(b : AstBranch) : String do
+    obj([("pattern", pattern(b.branch_pat)), ("guard", opt_expr(b.branch_guard)), ("body", expr(b.branch_body))])
+  end
+
+  pfn nat_op(op : AstNatOp) : String do
+    match op do
+      NatAdd -> node("NatAdd", Nil)
+      NatMul -> node("NatMul", Nil)
+    end
+  end
+
+  doc "A surface type as JSON."
+  @[no_warn_recursion]
+  fn ty(t : AstTy) : String do
+    match t do
+      TyCon(n, args) -> node("TyCon", [("name", name(n)), ("args", tys(args))])
+      TyVar(n) -> node("TyVar", [("name", name(n))])
+      TyArrow(a, b) -> node("TyArrow", [("from", ty(a)), ("to", ty(b))])
+      TyTuple(elts) -> node("TyTuple", [("elements", tys(elts))])
+      TyRecord(fields) -> node("TyRecord", [("fields", named_tys(fields))])
+      TyLinear(lin, inner) -> node("TyLinear", [("lin", linearity(lin)), ("ty", ty(inner))])
+      TyScoped(inner) -> node("TyScoped", [("ty", ty(inner))])
+      TyNeeds(inner, _) -> node("TyScoped", [("ty", ty(inner))])
+      TyNat(n) -> node("TyNat", [("value", int_to_string(n))])
+      TyNatOp(op, a, b) -> node("TyNatOp", [("op", nat_op(op)), ("lhs", ty(a)), ("rhs", ty(b))])
+      TyChan(r, proto) -> node("TyChan", [("role", name(r)), ("protocol", name(proto))])
+      TyRefine(base, binder, pred) ->
+        node("TyRefine", [("base", ty(base)), ("binder", opt(binder, fn n -> name(n))), ("predicate", expr(pred))])
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn tys(ts : List(AstTy)) : String do
+    list(ts, fn t -> ty(t))
+  end
+
+  @[no_warn_recursion]
+  pfn opt_ty(o : Option(AstTy)) : String do
+    opt(o, fn t -> ty(t))
+  end
+
+  -- `[{"name": ..., "ty": ...}]`
+  @[no_warn_recursion]
+  pfn named_tys(xs : List((AstName, AstTy))) : String do
+    pairs(xs, "name", fn n -> name(n), "ty", fn t -> ty(t))
+  end
+
+  -- `[{"name": ..., "args": [types]}]`
+  pfn applied(xs : List((AstName, List(AstTy)))) : String do
+    pairs(xs, "name", fn n -> name(n), "args", fn ts -> tys(ts))
+  end
+
+  -- ── declarations ──────────────────────────────────────────────────────
+
+  pfn transition(t : AstTransition) : String do
+    obj([("resource", name(t.tr_resource)), ("from", name(t.tr_from)), ("to", name(t.tr_to)), ("via", name(t.tr_via)),
+         ("span", span(t.tr_span))])
+  end
+
+  pfn strs(xs : List(String)) : String do
+    list(xs, fn s -> str(s))
+  end
+
+  pfn scope_text(p : (List(AstName), Option(String))) : String do
+    match p do
+      (_, None) -> str("")
+      (_, Some(sc)) -> str(sc)
+    end
+  end
+
+  pfn needs_path(p : (List(AstName), Option(String))) : String do
+    match p do
+      (path, _) -> names(path)
+    end
+  end
+
+  doc "A declaration as JSON."
+  @[no_warn_recursion]
+  fn decl(d : AstDecl) : String do
+    match d do
+      DFn(fd, sp) -> node("DFn", [("fn", fn_def(fd)), ("span", span(sp))])
+      DLet(vis, b, sp) -> node("DLet", [("vis", visibility(vis)), ("binding", binding(b)), ("span", span(sp))])
+      DType(vis, n, ps, def, sp) ->
+        node("DType", [("vis", visibility(vis)), ("name", name(n)), ("params", names(ps)), ("def", type_def(def)), ("span", span(sp))])
+      DActor(vis, n, ad, sp) ->
+        node("DActor", [("vis", visibility(vis)), ("name", name(n)), ("actor", actor_def(ad)), ("span", span(sp))])
+      DProtocol(n, pd, sp) -> node("DProtocol", [("name", name(n)), ("protocol", protocol_def(pd)), ("span", span(sp))])
+      DMod(n, vis, ds, sp) -> node("DMod", [("name", name(n)), ("vis", visibility(vis)), ("decls", decls(ds)), ("span", span(sp))])
+      DSig(n, sd, sp) -> node("DSig", [("name", name(n)), ("sig_", sig_def(sd)), ("span", span(sp))])
+      DInterface(id, sp) -> node("DInterface", [("interface", interface_def(id)), ("span", span(sp))])
+      DImpl(im, sp) -> node("DImpl", [("impl", impl_def(im)), ("span", span(sp))])
+      DExtern(ed, sp) -> node("DExtern", [("extern", extern_def(ed)), ("span", span(sp))])
+      DUse(ud, sp) -> node("DUse", [("use", use_decl(ud)), ("span", span(sp))])
+      DAlias(ad, sp) -> node("DAlias", [("alias", obj([("path", names(ad.alias_path)), ("name", name(ad.alias_name))])), ("span", span(sp))])
+      DNeeds(paths, sp) ->
+        node("DNeeds", [("paths", list(paths, fn p -> needs_path(p))), ("scopes", list(paths, fn p -> scope_text(p))), ("span", span(sp))])
+      DProofCap(n, _, sp) -> node("DProofCap", [("name", name(n)), ("span", span(sp))])
+      DOpts(opts, sp) -> node("DOpts", [("opts", strs(opts)), ("span", span(sp))])
+      DAlwaysLinearType(lin, vis, n, ps, def, sp) ->
+        let fields = [("kind", str("DAlwaysLinearType")), ("vis", visibility(vis)), ("name", name(n)), ("params", names(ps)),
+                      ("def", type_def(def)), ("span", span(sp))]
+        match lin do
+          LinAffine -> obj(Cons(("affine", "true"), fields))
+          _ -> obj(fields)
+        end
+      DTransitions(n, ts, sp) ->
+        node("DTransitions", [("name", name(n)), ("transitions", list(ts, fn t -> transition(t))), ("span", span(sp))])
+      DApp(ap, sp) -> node("DApp", [("app", app_def(ap)), ("span", span(sp))])
+      DDeriving(ty_name, ifaces, sp) ->
+        node("DDeriving", [("type_name", name(ty_name)), ("interfaces", names(ifaces)), ("span", span(sp))])
+      DSatisfy(ifaces, types, sp) -> node("DSatisfy", [("interfaces", names(ifaces)), ("types", names(types)), ("span", span(sp))])
+      DTest(td, sp) -> node("DTest", [("test", obj([("name", str(td.test_name)), ("body", expr(td.test_body))])), ("span", span(sp))])
+      DDescribe(descr, ds, sp) -> node("DDescribe", [("description", str(descr)), ("decls", decls(ds)), ("span", span(sp))])
+      DSetup(e, sp) -> node("DSetup", [("expr", expr(e)), ("span", span(sp))])
+      DSetupAll(e, sp) -> node("DSetupAll", [("expr", expr(e)), ("span", span(sp))])
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn decls(ds : List(AstDecl)) : String do
+    list(ds, fn d -> decl(d))
+  end
+
+  pfn app_def(ap : AstAppDef) : String do
+    obj([("name", name(ap.app_name)), ("body", expr(ap.app_body)), ("on_start", opt_expr(ap.app_on_start)),
+         ("on_stop", opt_expr(ap.app_on_stop))])
+  end
+
+  pfn use_decl(ud : AstUseDecl) : String do
+    let selector = match ud.use_sel do
+      UseAll -> node("UseAll", Nil)
+      UseNames(ns) -> node("UseNames", [("names", names(ns))])
+      UseSingle -> node("UseSingle", Nil)
+      UseExcept(ns) -> node("UseExcept", [("names", names(ns))])
+    end
+    obj([("path", names(ud.use_path)), ("selector", selector)])
+  end
+
+  doc "A function definition as JSON."
+  fn fn_def(fd : AstFnDef) : String do
+    obj([("name", name(fd.fn_name)), ("vis", visibility(fd.fn_vis)), ("doc", opt(fd.fn_doc, fn s -> str(s))),
+         ("attrs", strs(fd.fn_attrs)), ("ret_ty", opt_ty(fd.fn_ret_ty)), ("clauses", list(fd.fn_clauses, fn c -> fn_clause(c))),
+         ("bounds", named_tys(fd.fn_bounds))])
+  end
+
+  pfn fn_clause(fc : AstFnClause) : String do
+    obj([("params", list(fc.fc_params, fn p -> fn_param(p))), ("guard", opt_expr(fc.fc_guard)), ("body", expr(fc.fc_body)),
+         ("span", span(fc.fc_span))])
+  end
+
+  pfn fn_param(fp : AstFnParam) : String do
+    match fp do
+      FPPat(p) -> node("FPPat", [("pattern", pattern(p))])
+      FPNamed(p) -> node("FPNamed", [("param", param(p))])
+      FPDefault(p, e) -> node("FPDefault", [("param", param(p)), ("default", expr(e))])
+    end
+  end
+
+  pfn type_def(td : AstTypeDef) : String do
+    match td do
+      TDAlias(t, values) ->
+        node("TDAlias", [("ty", ty(t)), ("values", pairs(values, "name", fn n -> str(n.txt), "ty", fn vt -> ty(vt)))])
+      TDVariant(variants) -> node("TDVariant", [("variants", list(variants, fn v -> variant(v)))])
+      TDRecord(fields) -> node("TDRecord", [("fields", fields_json(fields))])
+    end
+  end
+
+  pfn variant(v : AstVariant) : String do
+    obj([("name", name(v.var_name)), ("args", tys(v.var_args)), ("vis", visibility(v.var_vis))])
+  end
+
+  pfn fields_json(fs : List(AstField)) : String do
+    list(fs, fn f -> obj([("name", name(f.fld_name)), ("ty", ty(f.fld_ty)), ("lin", linearity(f.fld_lin))]))
+  end
+
+  pfn restart_strategy(rs : AstRestartStrategy) : String do
+    match rs do
+      StratOneForOne -> node("OneForOne", Nil)
+      StratOneForAll -> node("OneForAll", Nil)
+      StratRestForOne -> node("RestForOne", Nil)
+    end
+  end
+
+  pfn restart_type(r : AstRestartType) : String do
+    match r do
+      RestartPermanent -> "permanent"
+      RestartTransient -> "transient"
+      RestartTemporary -> "temporary"
+    end
+  end
+
+  pfn supervise_field(sf : AstSuperviseField) : String do
+    obj([("name", name(sf.sf_name)), ("ty", ty(sf.sf_ty)), ("init_args", exprs(sf.sf_init_args)),
+         ("restart", str(restart_type(sf.sf_restart))), ("shutdown_ms", int_to_string(MarchAst.shutdown_ms(sf.sf_shutdown)))])
+  end
+
+  pfn supervise_config(sc : AstSuperviseConfig) : String do
+    let bo = sc.sc_backoff
+    obj([("fields", list(sc.sc_fields, fn f -> supervise_field(f))), ("strategy", restart_strategy(sc.sc_strategy)),
+         ("max_restarts", int_to_string(sc.sc_max_restarts)), ("window_secs", int_to_string(sc.sc_window_secs)),
+         ("order", names(sc.sc_order)), ("backoff_base_ms", int_to_string(bo.bo_base_ms)),
+         ("backoff_cap_ms", int_to_string(bo.bo_cap_ms)), ("backoff_jitter_pct", int_to_string(bo.bo_jitter_pct))])
+  end
+
+  pfn actor_handler(ah : AstActorHandler) : String do
+    obj([("msg", name(ah.ah_msg)), ("params", params(ah.ah_params)), ("body", expr(ah.ah_body))])
+  end
+
+  -- `"on_stop"` is there only when the actor has the handler.
+  pfn actor_def(ad : AstActorDef) : String do
+    let stop = match ad.actor_on_stop do
+      None -> Nil
+      Some(h) -> [("on_stop", expr(h.ah_body))]
+    end
+    obj(List.append([("state", fields_json(ad.actor_state)), ("init_params", params(ad.actor_init_params)),
+                     ("init", expr(ad.actor_init)), ("handlers", list(ad.actor_handlers, fn h -> actor_handler(h))),
+                     ("supervise", opt(ad.actor_supervise, fn sc -> supervise_config(sc))), ("compat", str(ad.actor_compat)),
+                     ("invariant", opt_expr(ad.actor_invariant))], stop))
+  end
+
+  pfn protocol_def(pd : AstProtocolDef) : String do
+    obj([("steps", protocol_steps(pd.proto_steps)), ("attrs", strs(pd.proto_attrs))])
+  end
+
+  -- `"label"` and `"atomic"` are there only on a labelled step and an
+  -- atomic loop.
+  @[no_warn_recursion]
+  pfn protocol_step(ps : AstProtocolStep) : String do
+    match ps do
+      ProtoMsg(from, to, t, label) ->
+        let base = [("from", name(from)), ("to", name(to)), ("msg_ty", ty(t))]
+        match label do
+          Some(l) -> node("ProtoMsg", List.append(base, [("label", name(l))]))
+          None -> node("ProtoMsg", base)
+        end
+      ProtoLoop(steps, atomic) ->
+        if atomic do node("ProtoLoop", [("steps", protocol_steps(steps)), ("atomic", "true")])
+        else node("ProtoLoop", [("steps", protocol_steps(steps))]) end
+      ProtoStop(_) -> node("ProtoStop", Nil)
+      ProtoMayCrash(roles, _) -> node("ProtoMayCrash", [("roles", names(roles))])
+      ProtoRoleNeeds(r, caps, _) -> node("ProtoRoleNeeds", [("role", name(r)), ("caps", names(caps))])
+      ProtoCrashOr(inner, crash, _) -> node("ProtoCrashOr", [("step", protocol_step(inner)), ("crash", protocol_steps(crash))])
+      ProtoChoice(r, branches) ->
+        node("ProtoChoice", [("role", name(r)),
+                             ("branches", pairs(branches, "label", fn n -> name(n), "steps", fn ss -> protocol_steps(ss)))])
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn protocol_steps(steps : List(AstProtocolStep)) : String do
+    list(steps, fn s -> protocol_step(s))
+  end
+
+  pfn interface_def(id : AstInterfaceDef) : String do
+    obj([("name", name(id.iface_name)), ("param", name(id.iface_param)), ("superclasses", applied(id.iface_superclasses)),
+         ("assoc_types", list(id.iface_assoc_types, fn at -> obj([("name", name(at.at_name)), ("constraints", tys(at.at_constraints))]))),
+         ("methods", list(id.iface_methods, fn md ->
+           obj([("name", name(md.md_name)), ("ty", ty(md.md_ty)), ("default", opt_expr(md.md_default))])))])
+  end
+
+  pfn impl_def(im : AstImplDef) : String do
+    obj([("iface", name(im.impl_iface)), ("ty", ty(im.impl_ty)), ("constraints", applied(im.impl_constraints)),
+         ("assoc_types", named_tys(im.impl_assoc_types)),
+         ("methods", pairs(im.impl_methods, "name", fn n -> name(n), "fn", fn fd -> fn_def(fd)))])
+  end
+
+  pfn sig_def(sd : AstSigDef) : String do
+    obj([("types", pairs(sd.sig_types, "name", fn n -> name(n), "params", fn ps -> names(ps))), ("fns", named_tys(sd.sig_fns))])
+  end
+
+  pfn extern_fn(ef : AstExternFn) : String do
+    obj([("name", name(ef.ef_name)), ("params", named_tys(ef.ef_params)), ("param_consumed", list(ef.ef_param_consumed, fn b -> bool(b))),
+         ("blocking", bool(ef.ef_blocking)), ("raises", bool(ef.ef_raises)), ("ret_ty", ty(ef.ef_ret_ty)),
+         ("symbol", opt(ef.ef_symbol, fn s -> str(s)))])
+  end
+
+  pfn extern_def(ed : AstExternDef) : String do
+    obj([("lib_name", str(ed.ext_lib_name)), ("cap_ty", ty(ed.ext_cap_ty)), ("fns", list(ed.ext_fns, fn f -> extern_fn(f)))])
+  end
+
+  doc "A module as JSON: `{\"name\": ..., \"decls\": [...]}`."
+  fn module_(m : AstModule) : String do
+    obj([("name", name(m.mod_name)), ("decls", decls(m.mod_decls))])
+  end
+end

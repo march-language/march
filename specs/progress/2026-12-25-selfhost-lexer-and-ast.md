@@ -39,4 +39,4 @@ as March libraries, next to the OCaml ones.
 ## Not done
 
 The token filter, the parser, and an AST-to-JSON writer:
-`specs/todos/2026-12-25-selfhost-token-filter-and-parser.md`.
+`specs/todos/2026-12-25-selfhost-parser.md`.

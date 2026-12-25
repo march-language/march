@@ -118,7 +118,7 @@ classify() {
     # ── front end: reaches every suite ───────────────────────────────────
     lib/lexer/*|lib/parser/*)
       # dep_grants parses a grant's scope text with the real parser.
-      # selfhost/test holds the March lexer equal to this one.
+      # selfhost/test holds the March lexer and token filter equal to these.
       add SUITES compiler eval codegen stdlib stdlib_march errors dep_grants $ALL_LSP
       add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir; add DUNE @selfhost/test/runtest
       reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles, selfhost" ;;

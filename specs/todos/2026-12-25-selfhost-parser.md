@@ -1,27 +1,33 @@
-# selfhost: the token filter and the parser in March
+# selfhost: the parser in March
 
 Logged 2026-12-25.
 
-`selfhost/` has the March lexer and the AST types
-(`specs/progress/2026-12-25-selfhost-lexer-and-ast.md`). The next pieces, in
-order:
+`selfhost/` has the March lexer, the token filter, the AST types and the
+AST-to-JSON writer (`specs/progress/2026-12-25-selfhost-lexer-and-ast.md`,
+`2026-12-25-selfhost-token-filter.md`, `2026-12-25-selfhost-ast-json.md`).
+So a March parser has its input (the filtered tokens) and its oracle (both
+parsers dump JSON, the test compares). What is left:
 
-1. **An AST-to-JSON writer in March**, equal to `lib/dump/ast_json.ml`
-   (1142 lines). This is the oracle for the parser: both parsers dump, the
-   test diffs. Until it exists most of `MarchAst`'s node types are
-   typechecked but never built.
-2. ~~The token filter~~: done, `selfhost/filter.march`
-   (`specs/progress/2026-12-25-selfhost-token-filter.md`). Not ported:
-   `make_with_state`, which tracks open constructs for parse-error messages.
-   It belongs with the parser's error reporting.
-3. **The parser** (`lib/parser/parser.mly`, 2833 lines; `parse.ml`, 523).
-   The grammar is LR and menhir reports 7 shift/reduce conflicts resolved
-   arbitrarily; a March parser is recursive descent, so precedence and those
-   seven resolutions must be reproduced by hand. Aim for the same AST and
-   the same accept/reject verdict first, and the same error text later.
+- **The parser** (`lib/parser/parser.mly`, 2833 lines; `parse.ml`, 523).
+  The grammar is LR and menhir reports 7 shift/reduce conflicts resolved
+  arbitrarily; a March parser is recursive descent, so precedence and those
+  seven resolutions must be reproduced by hand. Aim for the same AST and
+  the same accept/reject verdict first, and the same error text later.
+  `Token_filter.make_with_state` (open-construct tracking for "missing
+  `end`" messages) is not ported and goes with the error text.
 
 Open questions:
 
+- The JSON writers skip some fields (`fn_needs`, `fn_attr_args`,
+  `fc_params_span`, `ah_ensures`, `actor_mailbox`, `actor_remote`,
+  `actor_migrate`, `actor_internal`, `iface_laws`, `md_needs`, the scopes of
+  `TyNeeds`, protocol step spans). A March parser that gets one of them
+  wrong would still dump equal. Either add them to both writers or compare
+  them some other way.
+- The filter port keeps two OCaml bugs
+  (`2026-12-25-token-filter-requeue-reorders-tokens.md`,
+  `2026-12-25-token-filter-lookahead-corrupts-positions.md`). Fixing them
+  first makes the parser port simpler: positions become each token's own.
 - A float token keeps its source text. The parser must turn it into the
   Float `float_of_string` gives; `string_to_float` is C `strtod`. Check they
   agree on every float literal in the corpus (the JSON dump will show it).

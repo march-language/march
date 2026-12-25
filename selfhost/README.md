@@ -18,10 +18,13 @@ bootstrap story; that is a later decision.
 | `lexer.march` | `lib/lexer/lexer.mll` | `MarchLexer`: `next` (one token and the state after it), `tokens` (a whole text), `message` (an error as the OCaml lexer words it) |
 | `ast.march` | the types of `lib/ast/ast.ml` and its pure helpers | `MarchAst`: every node type; `show_ty`, `show_needs`, `proof_children`, `inspect_unprintable_ty`, the defaults |
 | `filter.march` | `make` in `lib/parser/token_filter.ml` | `MarchFilter`: `next` (the next token the parser sees), `tokens`, `message`, `position` |
+| `ast_json.march` | `lib/dump/ast_json.ml` | `MarchAstJson`: `module_`, `decl`, `expr`, `pattern`, `ty`, `fn_def` (a tree as the JSON `--emit-core-ast` prints), `float` (C's `%.17g`), `str` |
 | `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter; the test runs it |
 
-Not here yet: the parser. See
-`specs/todos/2026-12-25-selfhost-token-filter-and-parser.md`.
+Not here yet: the parser. With the filter it has its input, and with the
+JSON writer it has its oracle: both parsers dump their tree and the test
+compares the text. See
+`specs/todos/2026-12-25-selfhost-parser.md`.
 
 ## Names
 
@@ -59,6 +62,26 @@ older position gets a wrong span
 (`specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md`). Fix
 one in both filters or in neither.
 
+## The AST as JSON
+
+`MarchAstJson.module_(m)` gives the bytes `Ast_json.module_to_json` gives for
+the same tree, with one field fixed: `"resolved_ty"` (the typechecker's type
+of an expression) is always `null`, as it is from the OCaml writer with an
+empty type table. There is no typechecker in March.
+
+Floats took the most work. The OCaml writer prints a float with `%.17g`, and
+March has no such format. `MarchAstJson.float` takes the double apart with
+exact float arithmetic into a whole number times a power of two, gets its
+exact decimal digits from `BigInt`, and rounds them half to even to 17
+digits. Negative zero prints as `0` where OCaml prints `-0`; the parser
+never makes one.
+
+The writer skips some fields of the tree, as the OCaml writer does
+(`fn_needs`, `actor_mailbox`, `iface_laws` and others; the list is at the
+top of `ast_json.march`). Two parsers that differ only there will look
+equal. Compare those fields another way when the parser is ported, or add
+them to both writers.
+
 ## The lexer
 
 The lexer is a pure function. It takes the text and a small state (offset,
@@ -90,38 +113,57 @@ March source in about 1.6 seconds on the machine it was written on.
 
 ## The test
 
-`selfhost/test/test_selfhost.ml` (`dune build @selfhost/test/runtest`), five
-cases:
+`selfhost/test/test_selfhost.ml` (`dune build @selfhost/test/runtest`) has
+three groups.
+
+**`lexer`** and **`filter`** run the same inputs through the lexer alone and
+through the lexer and the filter:
 
 1. Every keyword of `Lexer.keyword_table`, alone and as part of a longer
    identifier.
 2. About 90 hard cases written by hand: nested interpolation, `\r` in both
    kinds of string, every escape, the `cap` words, numbers at the Int limit,
    unterminated comments.
-3. Every `.march` file under `stdlib`, `examples`, `bench`, `forge/march`,
+3. For the filter only, about 100 more: each soft keyword where it is a
+   keyword and where it is a name, newlines in every kind of match body,
+   `with ... else`, `choose by`, and the parenthesis guard.
+4. Every `.march` file under `stdlib`, `examples`, `bench`, `forge/march`,
    `selfhost`, `test/errors`, `test/stdlib`, `test/native` and `specs/lang`.
-4. 3000 damaged copies of small corpus files (a byte removed, added or
+5. 3000 damaged copies of small corpus files (a byte removed, added or
    changed, or the file cut short), which reach every lexer error.
-5. `MarchAst.show_ty` and `inspect_unprintable_ty` on 240 generated types.
-   The test writes a March program that builds each type as a March value.
 
-Cases 1 to 4 compare one line per token: position, name, payload. A
+Both compare one line per token: position, name, payload. For the filter
+the position is the one menhir reads when the token is returned. A
 difference is reported as the first differing line of the first differing
 file, and the inputs are kept.
 
-The test was seen to fail before it was trusted: seven deliberate breaks of
-the lexer and five of `show_ty` each turned it red. Three of the lexer breaks
-were caught only by the hard cases, so add a hard case when you touch a
-corner the corpus does not use.
+**`ast`** has two cases:
+
+1. `MarchAst.show_ty` and `inspect_unprintable_ty` on 240 generated types.
+2. `MarchAstJson.module_` on about 60 trees: corpus files the OCaml parser
+   parsed, chosen so that each adds a JSON key or node kind the earlier ones
+   lack, the first 30 small files, and one tree built by hand for what the
+   parser never makes (`EResultRef`, `ELetStar`, `DProofCap`, ...) and for
+   floats and strings with awkward values. The case fails if a node kind of
+   the OCaml writer is in none of the trees.
+
+There is no March parser, so for both cases the test writes a March program
+that builds each tree as a March value (`m_decl`, `m_expr`, ... print an
+OCaml tree as March constructor calls). Those printers match exhaustively:
+a new AST constructor does not compile until it is printed.
+
+The test was seen to fail before it was trusted. Deliberate breaks, each of
+which turned it red: 7 of the lexer, 12 of the filter, 5 of `show_ty`, 14
+of the JSON writer. Two of them were green at first and needed a new input:
+a `|` separator on its own line with a newline before `->`, and a float
+that is an exact tie at the eighteenth digit. So add an input when you
+touch a corner the corpus does not use.
 
 `MARCH_TEST_CORPUS=dir:dir` replaces the corpus directories for a run by hand;
 `MARCH_TEST_CORPUS=.` is every `.march` file in the repository (3091 when this
-was written, all equal). The default list is shorter only to keep the dune
-dependencies short.
-
-What the test does not cover: the AST node types other than `ty`,
-`needs_elem`, `name` and a few `expr` shapes are typechecked but never
-built. The parser port will build them.
+was written, all equal for the lexer). The default list is shorter only to
+keep the dune dependencies short. `MARCH_TEST_KEEP=1` keeps the scratch
+directory of a passing run.
 
 ## How a piece moves
 
