@@ -152,7 +152,7 @@ mod Msgpack do
 
   -- fixstr: 160..191 (160 = 0xa0); str8: 217; str16: 218; str32: 219
   pfn encode_str_header(len) do
-    if len <= 31 do Cons(int_or(160, len), Nil)
+    if len <= 31 do Cons(160 + len, Nil)
     else if len <= 255 do Cons(217, Cons(len, Nil))
     else if len <= 65535 do Cons(218, uint16_bytes(len))
     else Cons(219, uint32_bytes(len))
@@ -169,7 +169,7 @@ mod Msgpack do
 
   -- fixarray: 144..159 (144 = 0x90); array16: 220; array32: 221
   pfn encode_array_header(len) do
-    if len <= 15 do Cons(int_or(144, len), Nil)
+    if len <= 15 do Cons(144 + len, Nil)
     else if len <= 65535 do Cons(220, uint16_bytes(len))
     else Cons(221, uint32_bytes(len))
     end end
@@ -177,7 +177,7 @@ mod Msgpack do
 
   -- fixmap: 128..143 (128 = 0x80); map16: 222; map32: 223
   pfn encode_map_header(len) do
-    if len <= 15 do Cons(int_or(128, len), Nil)
+    if len <= 15 do Cons(128 + len, Nil)
     else if len <= 65535 do Cons(222, uint16_bytes(len))
     else Cons(223, uint32_bytes(len))
     end end
@@ -242,15 +242,24 @@ mod Msgpack do
 
   -- ── Decoding ──────────────────────────────────────────────────────────────
 
+  -- Join 2 big-endian bytes into an unsigned 16-bit value.
+  pfn be16(b0, b1) do b0 * 256 + b1 end
+
+  -- Join 4 big-endian bytes into an unsigned 32-bit value.
+  pfn be32(b0, b1, b2, b3) do b0 * 16777216 + b1 * 65536 + b2 * 256 + b3 end
+
+  -- Read one byte as a signed 8-bit value (sign-extend at bit 7).
+  pfn from_int8(n) do if n >= 128 do n - 256 else n end end
+
   -- Reconstruct a signed int from 2 big-endian bytes (sign-extend at bit 15).
   pfn from_int16(b0, b1) do
-    let raw = b0 * 256 + b1
+    let raw = be16(b0, b1)
     if raw >= 32768 do raw - 65536 else raw end
   end
 
   -- Reconstruct a signed int from 4 big-endian bytes (sign-extend at bit 31).
   pfn from_int32(b0, b1, b2, b3) do
-    let raw = b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+    let raw = be32(b0, b1, b2, b3)
     if raw >= 2147483648 do raw - 4294967296 else raw end
   end
 
@@ -262,7 +271,7 @@ mod Msgpack do
              + b1   * 281474976710656     -- 2^48
              + b2   * 1099511627776       -- 2^40
              + b3   * 4294967296          -- 2^32
-    let lo   = b4 * 16777216 + b5 * 65536 + b6 * 256 + b7
+    let lo   = be32(b4, b5, b6, b7)
     hi + lo
   end
 
@@ -331,6 +340,123 @@ mod Msgpack do
     end
   end
 
+  -- The format bytes, by the kind of value they start. The kinds do not
+  -- overlap (`tags_are_disjoint`), so `decode_one` may test them in any order.
+  pfn is_int_tag(b) do b <= 127 || b >= 224 || (b >= 204 && b <= 211) end
+  pfn is_str_tag(b) do (b >= 160 && b <= 191) || (b >= 217 && b <= 219) end
+  pfn is_bin_tag(b) do b >= 196 && b <= 198 end
+  pfn is_array_tag(b) do (b >= 144 && b <= 159) || b == 220 || b == 221 end
+  pfn is_map_tag(b) do (b >= 128 && b <= 143) || b == 222 || b == 223 end
+
+  -- Read the integer whose format byte is [b] ([rest] is the input after
+  -- it): Ok((n, remaining)) or Err. Only called with `is_int_tag(b)`.
+  --   0..127 pos fixint   224..255 neg fixint
+  --   204..207 uint8/16/32/64   208..211 int8/16/32/64
+  pfn int_value(b, rest) do
+    if b <= 127 do Ok((b, rest))
+    else if b >= 224 do Ok((b - 256, rest))
+    else if b == 204 do
+      match rest do
+      Nil -> Err("unexpected end of input in uint8")
+      Cons(n, rest2) -> Ok((n, rest2))
+      end
+    else if b == 205 do
+      match rest do
+      Cons(b0, Cons(b1, rest2)) -> Ok((be16(b0, b1), rest2))
+      _ -> Err("unexpected end of input in uint16")
+      end
+    else if b == 206 do
+      match rest do
+      Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
+        Ok((be32(b0, b1, b2, b3), rest2))
+      _ -> Err("unexpected end of input in uint32")
+      end
+    else if b == 207 do
+      match rest do
+      Cons(b0, Cons(b1, Cons(b2, Cons(b3,
+      Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest2)))))))) ->
+        -- The largest positive Int is 2^62 - 1.
+        if b0 >= 64 do Err("uint64 out of range")
+        else Ok((from_int64(b0, b1, b2, b3, b4, b5, b6, b7), rest2)) end
+      _ -> Err("unexpected end of input in uint64")
+      end
+    else if b == 208 do
+      match rest do
+      Nil -> Err("unexpected end of input in int8")
+      Cons(n, rest2) -> Ok((from_int8(n), rest2))
+      end
+    else if b == 209 do
+      match rest do
+      Cons(b0, Cons(b1, rest2)) -> Ok((from_int16(b0, b1), rest2))
+      _ -> Err("unexpected end of input in int16")
+      end
+    else if b == 210 do
+      match rest do
+      Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
+        Ok((from_int32(b0, b1, b2, b3), rest2))
+      _ -> Err("unexpected end of input in int32")
+      end
+    else if b == 211 do
+      match rest do
+      Cons(b0, Cons(b1, Cons(b2, Cons(b3,
+      Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest2)))))))) ->
+        -- The top two bits must agree to fit a signed 63-bit Int.
+        if b0 >= 64 && b0 < 192 do Err("int64 out of range")
+        else Ok((from_int64(b0, b1, b2, b3, b4, b5, b6, b7), rest2)) end
+      _ -> Err("unexpected end of input in int64")
+      end
+    else Err("not an integer format byte")
+    end end end end end end end end end end
+  end
+
+  -- `int_value` as a Value. (The checker cannot yet read a function that
+  -- builds `Int(n)`, so the arithmetic lives in `int_value`.)
+  pfn decode_int(b, rest) do
+    match int_value(b, rest) do
+    Err(e) -> Err(e)
+    Ok(p) -> match p do (n, after) -> Ok((Int(n), after)) end
+    end
+  end
+
+  -- Read the length that the str/bin/array/map format byte [b] announces
+  -- ([rest] is the input after it): Ok((length, input after the header)).
+  --   128..143 fixmap, 144..159 fixarray, 160..191 fixstr: length in the byte
+  --   196 bin8, 217 str8: 1 length byte
+  --   197 bin16, 218 str16, 220 array16, 222 map16: 2 length bytes
+  --   198 bin32, 219 str32, 221 array32, 223 map32: 4 length bytes
+  pfn read_size(b, rest) do
+    if b >= 160 && b <= 191 do Ok((b - 160, rest))
+    else if b >= 144 && b <= 159 do Ok((b - 144, rest))
+    else if b >= 128 && b <= 143 do Ok((b - 128, rest))
+    else if b == 196 || b == 217 do
+      match rest do
+      Cons(len, rest2) -> Ok((len, rest2))
+      Nil ->
+        if b == 196 do Err("unexpected end of input in bin8 length")
+        else Err("unexpected end of input in str8 length") end
+      end
+    else if b == 197 || b == 218 || b == 220 || b == 222 do
+      match rest do
+      Cons(b0, Cons(b1, rest2)) -> Ok((be16(b0, b1), rest2))
+      _ ->
+        if b == 197 do Err("unexpected end of input in bin16 length")
+        else if b == 218 do Err("unexpected end of input in str16 length")
+        else if b == 220 do Err("unexpected end of input in array16 length")
+        else Err("unexpected end of input in map16 length") end end end
+      end
+    else if b == 198 || b == 219 || b == 221 || b == 223 do
+      match rest do
+      Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) -> Ok((be32(b0, b1, b2, b3), rest2))
+      _ ->
+        if b == 198 do Err("unexpected end of input in bin32 length")
+        else if b == 219 do Err("unexpected end of input in str32 length")
+        else if b == 221 do Err("unexpected end of input in array32 length")
+        else Err("unexpected end of input in map32 length") end end end
+      end
+    else Err("not a sized format byte")
+    end end end end end end
+  end
+
   -- Parse exactly one value from bs; return Ok((value, remaining)) or Err.
   -- Format byte ranges (decimal):
   --   0..127   pos fixint
@@ -351,151 +477,49 @@ mod Msgpack do
     match bs do
     Nil -> Err("unexpected end of input")
     Cons(b, rest) ->
-      if b <= 127 do Ok((Int(b), rest))
-      else if b >= 224 do Ok((Int(b - 256), rest))
-      else if b >= 160 && b <= 191 do decode_str_body(rest, b - 160)
-      else if b >= 144 && b <= 159 do
-        let len = b - 144
-        match decode_n_vals(rest, len, Nil) do
+      if is_int_tag(b) do decode_int(b, rest)
+      else if is_str_tag(b) do
+        match read_size(b, rest) do
         Err(e) -> Err(e)
-        Ok(p) -> match p do (xs, r) -> Ok((Array(xs), r)) end
+        Ok(p) -> match p do (len, body) -> decode_str_body(body, len) end
         end
-      else if b >= 128 && b <= 143 do
-        let len = b - 128
-        match decode_n_pairs(rest, len, Nil) do
+      else if is_array_tag(b) do
+        match read_size(b, rest) do
         Err(e) -> Err(e)
-        Ok(p) -> match p do (kvs, r) -> Ok((Map(kvs), r)) end
+        Ok(p) ->
+          match p do
+          (len, body) ->
+            match decode_n_vals(body, len, Nil) do
+            Err(e) -> Err(e)
+            Ok(q) -> match q do (xs, r) -> Ok((Array(xs), r)) end
+            end
+          end
+        end
+      else if is_map_tag(b) do
+        match read_size(b, rest) do
+        Err(e) -> Err(e)
+        Ok(p) ->
+          match p do
+          (len, body) ->
+            match decode_n_pairs(body, len, Nil) do
+            Err(e) -> Err(e)
+            Ok(q) -> match q do (kvs, r) -> Ok((Map(kvs), r)) end
+            end
+          end
+        end
+      else if is_bin_tag(b) do
+        match read_size(b, rest) do
+        Err(e) -> Err(e)
+        Ok(p) -> match p do (len, body) -> decode_bin_body(body, len) end
         end
       else if b == 192 do Ok((Null, rest))
       else if b == 194 do Ok((Bool(false), rest))
       else if b == 195 do Ok((Bool(true), rest))
-      else if b == 196 do
-        match rest do
-        Nil -> Err("unexpected end of input in bin8 length")
-        Cons(len, rest2) -> decode_bin_body(rest2, len)
-        end
-      else if b == 197 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) -> decode_bin_body(rest2, b0 * 256 + b1)
-        _ -> Err("unexpected end of input in bin16 length")
-        end
-      else if b == 198 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          decode_bin_body(rest2, b0 * 16777216 + b1 * 65536 + b2 * 256 + b3)
-        _ -> Err("unexpected end of input in bin32 length")
-        end
       else if b == 202 do Err("float32 is not supported")
       else if b == 203 do Err("float64 is not supported")
-      else if b == 204 do
-        match rest do
-        Nil -> Err("unexpected end of input in uint8")
-        Cons(n, rest2) -> Ok((Int(n), rest2))
-        end
-      else if b == 205 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) -> Ok((Int(b0 * 256 + b1), rest2))
-        _ -> Err("unexpected end of input in uint16")
-        end
-      else if b == 206 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          Ok((Int(b0 * 16777216 + b1 * 65536 + b2 * 256 + b3), rest2))
-        _ -> Err("unexpected end of input in uint32")
-        end
-      else if b == 207 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3,
-        Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest2)))))))) ->
-          -- The largest positive Int is 2^62 - 1.
-          if b0 >= 64 do Err("uint64 out of range")
-          else Ok((Int(from_int64(b0, b1, b2, b3, b4, b5, b6, b7)), rest2)) end
-        _ -> Err("unexpected end of input in uint64")
-        end
-      else if b == 208 do
-        match rest do
-        Nil -> Err("unexpected end of input in int8")
-        Cons(n, rest2) -> Ok((Int(if n >= 128 do n - 256 else n end), rest2))
-        end
-      else if b == 209 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) -> Ok((Int(from_int16(b0, b1)), rest2))
-        _ -> Err("unexpected end of input in int16")
-        end
-      else if b == 210 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          Ok((Int(from_int32(b0, b1, b2, b3)), rest2))
-        _ -> Err("unexpected end of input in int32")
-        end
-      else if b == 211 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3,
-        Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest2)))))))) ->
-          -- The top two bits must agree to fit a signed 63-bit Int.
-          if b0 >= 64 && b0 < 192 do Err("int64 out of range")
-          else Ok((Int(from_int64(b0, b1, b2, b3, b4, b5, b6, b7)), rest2)) end
-        _ -> Err("unexpected end of input in int64")
-        end
-      else if b == 217 do
-        match rest do
-        Nil -> Err("unexpected end of input in str8 length")
-        Cons(len, rest2) -> decode_str_body(rest2, len)
-        end
-      else if b == 218 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) -> decode_str_body(rest2, b0 * 256 + b1)
-        _ -> Err("unexpected end of input in str16 length")
-        end
-      else if b == 219 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          decode_str_body(rest2, b0 * 16777216 + b1 * 65536 + b2 * 256 + b3)
-        _ -> Err("unexpected end of input in str32 length")
-        end
-      else if b == 220 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) ->
-          let len = b0 * 256 + b1
-          match decode_n_vals(rest2, len, Nil) do
-          Err(e) -> Err(e)
-          Ok(p) -> match p do (xs, r) -> Ok((Array(xs), r)) end
-          end
-        _ -> Err("unexpected end of input in array16 length")
-        end
-      else if b == 221 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          let len = b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
-          match decode_n_vals(rest2, len, Nil) do
-          Err(e) -> Err(e)
-          Ok(p) -> match p do (xs, r) -> Ok((Array(xs), r)) end
-          end
-        _ -> Err("unexpected end of input in array32 length")
-        end
-      else if b == 222 do
-        match rest do
-        Cons(b0, Cons(b1, rest2)) ->
-          let len = b0 * 256 + b1
-          match decode_n_pairs(rest2, len, Nil) do
-          Err(e) -> Err(e)
-          Ok(p) -> match p do (kvs, r) -> Ok((Map(kvs), r)) end
-          end
-        _ -> Err("unexpected end of input in map16 length")
-        end
-      else if b == 223 do
-        match rest do
-        Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest2)))) ->
-          let len = b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
-          match decode_n_pairs(rest2, len, Nil) do
-          Err(e) -> Err(e)
-          Ok(p) -> match p do (kvs, r) -> Ok((Map(kvs), r)) end
-          end
-        _ -> Err("unexpected end of input in map32 length")
-        end
       else
         Err("unsupported format byte: " ++ int_to_string(b))
-      end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+      end end end end end end end end end end
     end
   end
 
@@ -790,6 +814,24 @@ mod Msgpack do
     end
   end
 
+  -- How many bytes follow the integer format byte [t], for the forms
+  -- `read_int` reads past the fixints: 1, 2 or 4, and 0 for any other byte.
+  pfn int_body_width(t) do
+    if t == 204 || t == 208 do 1
+    else if t == 205 || t == 209 do 2
+    else if t == 206 || t == 210 do 4
+    else 0 end end end
+  end
+
+  -- The integer that format byte [t] gives the unsigned big-endian body [v]:
+  -- int8/16/32 (208..210) sign-extend, uint8/16/32 keep it.
+  pfn int_of_body(t, v) do
+    if t == 208 && v >= 128 do v - 256
+    else if t == 209 && v >= 32768 do v - 65536
+    else if t == 210 && v >= 2147483648 do v - 4294967296
+    else v end end end
+  end
+
   doc """
   Read one Int at byte [pos] of [b]: `Some((n, next))`, `next` the offset
   just past it. `None` when the value there is not an Int, is cut short, or
@@ -804,23 +846,14 @@ mod Msgpack do
     if t < 0 do None
     else if t <= 127 do Some((t, pos + 1))
     else if t >= 224 do Some((t - 256, pos + 1))
-    else if t == 204 || t == 208 do
-      let v = be_at(s, pos + 1, 1, 0)
-      if v < 0 do None
-      else if t == 208 && v >= 128 do Some((v - 256, pos + 2))
-      else Some((v, pos + 2)) end end
-    else if t == 205 || t == 209 do
-      let v = be_at(s, pos + 1, 2, 0)
-      if v < 0 do None
-      else if t == 209 && v >= 32768 do Some((v - 65536, pos + 3))
-      else Some((v, pos + 3)) end end
-    else if t == 206 || t == 210 do
-      let v = be_at(s, pos + 1, 4, 0)
-      if v < 0 do None
-      else if t == 210 && v >= 2147483648 do Some((v - 4294967296, pos + 5))
-      else Some((v, pos + 5)) end end
-    else None
-    end end end end end end
+    else
+      let w = int_body_width(t)
+      if w == 0 do None
+      else
+        let v = be_at(s, pos + 1, w, 0)
+        if v < 0 do None else Some((int_of_body(t, v), pos + 1 + w)) end
+      end
+    end end end
   end
 
   -- The length of a str/bin/array whose header is at [pos]: `Some((len,
@@ -896,4 +929,637 @@ mod Msgpack do
                   Ok((v, Nil)) -> Ok(v)
                   Ok((_, Cons(_, _))) -> Err("trailing bytes after value")
                 end)} do () end
+
+  -- ── Laws ──────────────────────────────────────────────────────────────────
+  --
+  -- Proved by the refinement checker on every build. Each one is about the
+  -- helpers `encode` and `decode` really run.
+
+  -- True when every element is one byte, 0..255.
+  ghost pfn all_bytes(xs : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(b, t) -> b >= 0 && b <= 255 && all_bytes(t)
+    end
+  end
+
+  -- The integer `decode_one` reads from input that starts with one: [bs]
+  -- is the encoded value and [rest] the bytes after it.
+  ghost pfn int_from(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
+    match bs do
+    Nil -> Err("unexpected end of input")
+    Cons(t, body) ->
+      if is_int_tag(t) do int_value(t, list_append(body, rest))
+      else Err("not an integer format byte") end
+    end
+  end
+
+  -- The length `decode_one` reads from input that starts with a str, bin,
+  -- array or map header: [bs] is the header and [rest] the bytes after it.
+  ghost pfn size_from(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
+    match bs do
+    Nil -> Err("unexpected end of input")
+    Cons(t, body) -> read_size(t, list_append(body, rest))
+    end
+  end
+
+  -- The first byte of [bs], or -1 for no bytes.
+  ghost pfn first_byte(bs : List(Int)) : Int do
+    match bs do
+    Nil -> -1
+    Cons(t, _) -> t
+    end
+  end
+
+  -- True when [r] is an error or an integer between [lo] and [hi].
+  ghost pfn ok_between(r : Result((Int, List(Int)), String), lo : Int, hi : Int) : Bool do
+    match r do
+    Err(_) -> true
+    Ok(p) -> match p do (n, _) -> n >= lo && n <= hi end
+    end
+  end
+
+  -- The number of elements, counted without an accumulator.
+  ghost pfn count(xs : List(Int)) : Int do
+    match xs do
+    Nil -> 0
+    Cons(_, t) -> 1 + count(t)
+    end
+  end
+
+  -- No format byte starts two kinds of value.
+  @[lemma]
+  pfn tags_are_disjoint(b : Int)
+    : {Unit | (if is_int_tag(b) do 1 else 0 end) + (if is_str_tag(b) do 1 else 0 end)
+            + (if is_bin_tag(b) do 1 else 0 end) + (if is_array_tag(b) do 1 else 0 end)
+            + (if is_map_tag(b) do 1 else 0 end) <= 1} do () end
+
+  -- ── Laws: integers ────────────────────────────────────────────────────────
+
+  -- Each fixed width splits into big-endian bytes and joins back to the
+  -- same integer, over the whole range of the width, negative values too.
+  @[lemma]
+  pfn int8_round_trip(n : {Int | _ >= -128 && _ <= 127}, rest : List(Int))
+    : {Unit | int_value(208, Cons(lo8(n), rest)) == Ok((n, rest))} do
+    assert from_int8(lo8(n)) == n
+  end
+
+  @[lemma]
+  pfn uint16_round_trip(n : {Int | _ >= 0 && _ <= 65535}, rest : List(Int))
+    : {Unit | int_value(205, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
+    with fuel(list_append, 8) do () end
+  end
+
+  @[lemma]
+  pfn int16_round_trip(n : {Int | _ >= -32768 && _ <= 32767}, rest : List(Int))
+    : {Unit | int_value(209, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
+    assert from_int16(lo8(int_shr(n, 8)), lo8(n)) == n
+    with fuel(list_append, 8) do () end
+  end
+
+  @[lemma]
+  pfn uint32_split_join(n : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | be32(lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n)) == n} do () end
+
+  @[lemma]
+  pfn int32_split_join(n : {Int | _ >= -2147483648 && _ <= 2147483647})
+    : {Unit | from_int32(lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n)) == n} do () end
+
+  @[lemma]
+  pfn uint32_round_trip(n : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | int_value(206, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
+    uint32_split_join(n)
+    with fuel(list_append, 8) do () end
+  end
+
+  @[lemma]
+  pfn int32_round_trip(n : {Int | _ >= -2147483648 && _ <= 2147483647}, rest : List(Int))
+    : {Unit | int_value(210, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
+    int32_split_join(n)
+    with fuel(list_append, 8) do () end
+  end
+
+  -- The low four bytes of any integer join to its low 32 bits.
+  @[lemma]
+  pfn low_word_split_join(n : Int)
+    : {Unit | be32(lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n))
+              == int_and(n, 4294967295)} do
+    assert lo8(int_shr(n, 24)) == lo8(int_shr(int_and(n, 4294967295), 24))
+    assert lo8(int_shr(n, 16)) == lo8(int_shr(int_and(n, 4294967295), 16))
+    assert lo8(int_shr(n, 8)) == lo8(int_shr(int_and(n, 4294967295), 8))
+    assert lo8(n) == lo8(int_and(n, 4294967295))
+    let l = int_and(n, 4294967295)
+    uint32_split_join(l)
+  end
+
+  -- Eight bytes join as a signed high word and an unsigned low word.
+  @[lemma]
+  pfn from_int64_halves(b0 : {Int | _ >= 0 && _ <= 255}, b1 : {Int | _ >= 0 && _ <= 255}, b2 : {Int | _ >= 0 && _ <= 255}, b3 : {Int | _ >= 0 && _ <= 255}, b4 : Int, b5 : Int, b6 : Int, b7 : Int)
+    : {Unit | from_int64(b0, b1, b2, b3, b4, b5, b6, b7)
+              == 4294967296 * from_int32(b0, b1, b2, b3) + be32(b4, b5, b6, b7)} do () end
+
+  -- The eight bytes `int64_bytes` writes join back to the integer, for
+  -- every March Int.
+  @[lemma]
+  pfn int64_split_join(n : {Int | _ >= -4611686018427387903 - 1 && _ <= 4611686018427387903})
+    : {Unit | from_int64(lo8(int_shr(n, 56)), lo8(int_shr(n, 48)), lo8(int_shr(n, 40)), lo8(int_shr(n, 32)),
+                         lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n)) == n} do
+    let h = int_shr(n, 32)
+    assert int_shr(n, 56) == int_shr(h, 24)
+    assert int_shr(n, 48) == int_shr(h, 16)
+    assert int_shr(n, 40) == int_shr(h, 8)
+    low_word_split_join(n)
+    int32_split_join(h)
+    let b0 = lo8(int_shr(n, 56))
+    let b1 = lo8(int_shr(n, 48))
+    let b2 = lo8(int_shr(n, 40))
+    let b3 = lo8(int_shr(n, 32))
+    from_int64_halves(b0, b1, b2, b3, lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n))
+    assert b0 == lo8(int_shr(h, 24))
+    assert b1 == lo8(int_shr(h, 16))
+    assert b2 == lo8(int_shr(h, 8))
+    assert b3 == lo8(h)
+    assert from_int32(b0, b1, b2, b3) == h
+    assert from_int64(b0, b1, b2, b3, lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n))
+           == 4294967296 * h + int_and(n, 4294967295)
+    assert n == 4294967296 * h + int_and(n, 4294967295)
+    assert from_int64(b0, b1, b2, b3, lo8(int_shr(n, 24)), lo8(int_shr(n, 16)), lo8(int_shr(n, 8)), lo8(n)) == n
+  end
+
+  -- `int64_bytes` followed by more input: the eight bytes, then that input.
+  @[lemma]
+  pfn int64_bytes_then(n : Int, rest : List(Int))
+    : {Unit | list_append(int64_bytes(n), rest)
+              == Cons(lo8(int_shr(n, 56)), Cons(lo8(int_shr(n, 48)), Cons(lo8(int_shr(n, 40)), Cons(lo8(int_shr(n, 32)),
+                 Cons(lo8(int_shr(n, 24)), Cons(lo8(int_shr(n, 16)), Cons(lo8(int_shr(n, 8)), Cons(lo8(n), rest))))))))} do
+    with fuel(list_append, 8) do
+      assert list_append(Cons(lo8(int_shr(n, 24)), Cons(lo8(int_shr(n, 16)), Cons(lo8(int_shr(n, 8)), Cons(lo8(n), Nil)))), rest)
+             == Cons(lo8(int_shr(n, 24)), Cons(lo8(int_shr(n, 16)), Cons(lo8(int_shr(n, 8)), Cons(lo8(n), rest))))
+    end
+  end
+
+  @[lemma]
+  pfn uint64_round_trip(n : {Int | _ >= 0 && _ <= 4611686018427387903}, rest : List(Int))
+    : {Unit | int_value(207, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
+    int64_split_join(n)
+    int64_bytes_then(n, rest)
+  end
+
+  @[lemma]
+  pfn int64_round_trip(n : {Int | _ >= -4611686018427387903 - 1 && _ <= 4611686018427387903}, rest : List(Int))
+    : {Unit | int_value(211, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
+    int64_split_join(n)
+    int64_bytes_then(n, rest)
+  end
+
+  -- Decoding an encoded integer gives the integer back and leaves exactly
+  -- the bytes that followed it: every March Int, every width, both signs.
+  @[lemma]
+  pfn int_round_trip(n : {Int | _ >= -4611686018427387903 - 1 && _ <= 4611686018427387903}, rest : List(Int))
+    : {Unit | int_from(encode_int(n), rest) == Ok((n, rest))} do
+    with fuel(list_append, 4) do
+      if n >= 0 && n <= 127 do
+        assert int_value(n, rest) == Ok((n, rest))
+      else if n >= -32 && n < 0 do
+        assert int_value(lo8(n), rest) == Ok((n, rest))
+      else if n >= -128 && n <= -33 do
+        int8_round_trip(n, rest)
+      else if n >= 128 && n <= 255 do
+        assert int_value(204, Cons(n, rest)) == Ok((n, rest))
+      else if n >= -32768 && n <= -129 do
+        int16_round_trip(n, rest)
+      else if n >= 256 && n <= 65535 do
+        uint16_round_trip(n, rest)
+      else if n >= -2147483648 && n <= -32769 do
+        int32_round_trip(n, rest)
+      else if n >= 65536 && n <= 4294967295 do
+        uint32_round_trip(n, rest)
+      else if n >= 0 do
+        uint64_round_trip(n, rest)
+      else
+        int64_round_trip(n, rest)
+      end end end end end end end end end
+    end
+  end
+
+  -- An integer is written as bytes only, whatever its sign.
+  @[lemma]
+  pfn encode_int_is_bytes(n : Int) : {Unit | all_bytes(encode_int(n))} do
+    with fuel(all_bytes, 8) do
+      assert all_bytes(uint32_bytes(n))
+      assert all_bytes(int64_bytes(n))
+      if n >= 0 && n <= 127 do ()
+      else if n >= -32 && n < 0 do ()
+      else if n >= -128 && n <= -33 do ()
+      else if n >= 128 && n <= 255 do ()
+      else if n >= -32768 && n <= -129 do ()
+      else if n >= 256 && n <= 65535 do ()
+      else if n >= -2147483648 && n <= -32769 do ()
+      else if n >= 65536 && n <= 4294967295 do ()
+      else if n >= 0 do ()
+      else ()
+      end end end end end end end end end
+    end
+  end
+
+  -- An integer takes the fewest bytes its range allows: 1, 2, 3, 5 or 9.
+  @[lemma]
+  pfn encode_int_is_smallest(n : Int)
+    : {Unit | list_len(encode_int(n), 0) ==
+              (if n >= -32 && n <= 127 do 1
+               else if n >= -128 && n <= 255 do 2
+               else if n >= -32768 && n <= 65535 do 3
+               else if n >= -2147483648 && n <= 4294967295 do 5
+               else 9 end end end end)} do
+    with fuel(list_len, 8) do
+      assert list_len(uint32_bytes(n), 5) == 9
+      if n >= 0 && n <= 127 do ()
+      else if n >= -32 && n < 0 do ()
+      else if n >= -128 && n <= -33 do ()
+      else if n >= 128 && n <= 255 do ()
+      else if n >= -32768 && n <= -129 do ()
+      else if n >= 256 && n <= 65535 do ()
+      else if n >= -2147483648 && n <= -32769 do ()
+      else if n >= 65536 && n <= 4294967295 do ()
+      else if n >= 0 do ()
+      else ()
+      end end end end end end end end end
+    end
+  end
+
+  -- The range checks on the top byte keep a decoded 64-bit value inside
+  -- March's 63-bit Int: uint64 gives 0..2^62-1 or an error, int64 gives
+  -- -2^62..2^62-1 or an error. No decoded integer wraps.
+  @[lemma]
+  pfn decoded_int64_fits(b0 : {Int | _ >= 0 && _ <= 255}, b1 : {Int | _ >= 0 && _ <= 255}, b2 : {Int | _ >= 0 && _ <= 255}, b3 : {Int | _ >= 0 && _ <= 255}, b4 : {Int | _ >= 0 && _ <= 255}, b5 : {Int | _ >= 0 && _ <= 255}, b6 : {Int | _ >= 0 && _ <= 255}, b7 : {Int | _ >= 0 && _ <= 255},
+                         rest : List(Int))
+    : {Unit | ok_between(int_value(207, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
+                         0, 4611686018427387903)
+              && ok_between(int_value(211, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
+                            -4611686018427387903 - 1, 4611686018427387903)} do
+    assert b0 >= 64 || (from_int64(b0, b1, b2, b3, b4, b5, b6, b7) >= 0
+                        && from_int64(b0, b1, b2, b3, b4, b5, b6, b7) <= 4611686018427387903)
+    assert b0 < 192 || (from_int64(b0, b1, b2, b3, b4, b5, b6, b7) < 0
+                        && from_int64(b0, b1, b2, b3, b4, b5, b6, b7) >= -4611686018427387903 - 1)
+  end
+
+  -- ── Laws: length headers ──────────────────────────────────────────────────
+
+  @[lemma]
+  pfn size16_round_trip(t : {Int | _ == 197 || _ == 218 || _ == 220 || _ == 222},
+                        len : {Int | _ >= 0 && _ <= 65535}, rest : List(Int))
+    : {Unit | read_size(t, list_append(uint16_bytes(len), rest)) == Ok((len, rest))} do
+    with fuel(list_append, 8) do () end
+  end
+
+  @[lemma]
+  pfn size32_round_trip(t : {Int | _ == 198 || _ == 219 || _ == 221 || _ == 223}, len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | read_size(t, list_append(uint32_bytes(len), rest)) == Ok((len, rest))} do
+    uint32_split_join(len)
+    with fuel(list_append, 8) do () end
+  end
+
+  -- A str header is a str format byte, and the decoder reads the same
+  -- length back from it, leaving the bytes after the header.
+  @[lemma]
+  pfn str_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | is_str_tag(first_byte(encode_str_header(len)))
+              && size_from(encode_str_header(len), rest) == Ok((len, rest))} do
+    with fuel(list_append, 4) do
+      if len <= 31 do
+        assert is_str_tag(160 + len)
+        assert read_size(160 + len, rest) == Ok((len, rest))
+      else if len <= 255 do
+        assert is_str_tag(217)
+        assert read_size(217, Cons(len, rest)) == Ok((len, rest))
+      else if len <= 65535 do
+        assert is_str_tag(218)
+        size16_round_trip(218, len, rest)
+      else
+        assert is_str_tag(219)
+        size32_round_trip(219, len, rest)
+      end end end
+    end
+  end
+
+  @[lemma]
+  pfn bin_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | is_bin_tag(first_byte(encode_bin_header(len)))
+              && size_from(encode_bin_header(len), rest) == Ok((len, rest))} do
+    with fuel(list_append, 4) do
+      if len <= 255 do
+        assert is_bin_tag(196)
+        assert read_size(196, Cons(len, rest)) == Ok((len, rest))
+      else if len <= 65535 do
+        assert is_bin_tag(197)
+        size16_round_trip(197, len, rest)
+      else
+        assert is_bin_tag(198)
+        size32_round_trip(198, len, rest)
+      end end
+    end
+  end
+
+  @[lemma]
+  pfn array_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | is_array_tag(first_byte(encode_array_header(len)))
+              && size_from(encode_array_header(len), rest) == Ok((len, rest))} do
+    with fuel(list_append, 4) do
+      if len <= 15 do
+        assert is_array_tag(144 + len)
+        assert read_size(144 + len, rest) == Ok((len, rest))
+      else if len <= 65535 do
+        assert is_array_tag(220)
+        size16_round_trip(220, len, rest)
+      else
+        assert is_array_tag(221)
+        size32_round_trip(221, len, rest)
+      end end
+    end
+  end
+
+  @[lemma]
+  pfn map_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
+    : {Unit | is_map_tag(first_byte(encode_map_header(len)))
+              && size_from(encode_map_header(len), rest) == Ok((len, rest))} do
+    with fuel(list_append, 4) do
+      if len <= 15 do
+        assert is_map_tag(128 + len)
+        assert read_size(128 + len, rest) == Ok((len, rest))
+      else if len <= 65535 do
+        assert is_map_tag(222)
+        size16_round_trip(222, len, rest)
+      else
+        assert is_map_tag(223)
+        size32_round_trip(223, len, rest)
+      end end
+    end
+  end
+
+  -- Every header is bytes only, and is the shortest form that holds the
+  -- length: 1 byte for a fix form, then 2, 3 or 5.
+  @[lemma]
+  pfn str_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | all_bytes(encode_str_header(len))
+              && list_len(encode_str_header(len), 0) == (if len <= 31 do 1 else if len <= 255 do 2 else if len <= 65535 do 3 else 5 end end end)} do
+    with fuel(all_bytes, 8) do
+      with fuel(list_len, 8) do
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        if len <= 31 do ()
+        else if len <= 255 do ()
+        else if len <= 65535 do ()
+        else ()
+        end end end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn bin_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | all_bytes(encode_bin_header(len))
+              && list_len(encode_bin_header(len), 0) == (if len <= 255 do 2 else if len <= 65535 do 3 else 5 end end)} do
+    with fuel(all_bytes, 8) do
+      with fuel(list_len, 8) do
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        if len <= 255 do ()
+        else if len <= 65535 do ()
+        else ()
+        end end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn array_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | all_bytes(encode_array_header(len))
+              && list_len(encode_array_header(len), 0) == (if len <= 15 do 1 else if len <= 65535 do 3 else 5 end end)} do
+    with fuel(all_bytes, 8) do
+      with fuel(list_len, 8) do
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        if len <= 15 do ()
+        else if len <= 65535 do ()
+        else ()
+        end end
+      end
+    end
+  end
+
+  @[lemma]
+  pfn map_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
+    : {Unit | all_bytes(encode_map_header(len))
+              && list_len(encode_map_header(len), 0) == (if len <= 15 do 1 else if len <= 65535 do 3 else 5 end end)} do
+    with fuel(all_bytes, 8) do
+      with fuel(list_len, 8) do
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        if len <= 15 do ()
+        else if len <= 65535 do ()
+        else ()
+        end end
+      end
+    end
+  end
+
+  -- ── Laws: byte runs ───────────────────────────────────────────────────────
+
+  @[lemma]
+  pfn list_len_shift(xs : List(Int), k : Int) : {Unit | list_len(xs, k) == k + list_len(xs, 0)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) ->
+      list_len_shift(t, k + 1)
+      list_len_shift(t, 1)
+    end
+  end
+
+  @[lemma]
+  pfn list_len_not_negative(xs : List(Int)) : {Unit | list_len(xs, 0) >= 0} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) ->
+      list_len_not_negative(t)
+      list_len_shift(t, 1)
+    end
+  end
+
+  @[lemma]
+  pfn append_nil(xs : List(Int)) : {Unit | list_append(xs, Nil) == xs} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> append_nil(t)
+    end
+  end
+
+  @[lemma]
+  pfn rev_rev(xs : List(Int), acc : List(Int), ys : List(Int))
+    : {Unit | rev(rev(xs, acc), ys) == rev(acc, list_append(xs, ys))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) -> rev_rev(t, Cons(h, acc), ys)
+    end
+  end
+
+  -- A Bin payload is written as bytes only, one for each element.
+  @[lemma]
+  pfn bytes_of_is_bytes(bs : List(Int))
+    : {Unit | all_bytes(bytes_of(bs)) && list_len(bytes_of(bs), 0) == list_len(bs, 0)} do
+    match bs do
+    Nil -> ()
+    Cons(_, t) ->
+      bytes_of_is_bytes(t)
+      list_len_shift(t, 1)
+      list_len_shift(bytes_of(t), 1)
+    end
+  end
+
+  -- Taking the length of [xs] from [xs] followed by [rest] gives [xs] back
+  -- and leaves [rest]: a str or bin body is read whole and nothing more.
+  @[lemma]
+  pfn take_bytes_exact(xs : List(Int), rest : List(Int), acc : List(Int))
+    : {Unit | take_bytes(list_append(xs, rest), list_len(xs, 0), acc)
+              == Ok((rev(rev(xs, acc), Nil), rest))} do
+    match xs do
+    Nil -> ()
+    Cons(h, t) ->
+      list_len_shift(t, 1)
+      list_len_not_negative(t)
+      take_bytes_exact(t, rest, Cons(h, acc))
+    end
+  end
+
+  -- Reading the body of an encoded Bin (`decode_bin_body` takes the header's
+  -- length with an empty accumulator) gives the bytes that were written and
+  -- leaves exactly the input after them.
+  @[lemma]
+  pfn bin_body_round_trip(bs : List(Int), rest : List(Int))
+    : {Unit | take_bytes(list_append(bytes_of(bs), rest), list_len(bs, 0), Nil)
+              == Ok((bytes_of(bs), rest))} do
+    bytes_of_is_bytes(bs)
+    take_bytes_exact(bytes_of(bs), rest, Nil)
+    rev_rev(bytes_of(bs), Nil, Nil)
+    append_nil(bytes_of(bs))
+  end
+
+  -- When `take_bytes` succeeds with [r] left over, it consumed exactly [n]
+  -- bytes.
+  @[lemma]
+  pfn take_bytes_consumes(bs : List(Int), n : {Int | _ >= 0}, acc : List(Int), raw : List(Int), r : List(Int))
+    : {Unit | take_bytes(bs, n, acc) != Ok((raw, r)) || count(r) == count(bs) - n} do
+    if n <= 0 do ()
+    else
+      match bs do
+      Nil -> ()
+      Cons(b, t) -> take_bytes_consumes(t, n - 1, Cons(b, acc), raw, r)
+      end
+    end
+  end
+
+  -- When reading an integer succeeds with [r] left over, it consumed exactly
+  -- the bytes of its width: none after a fixint, then 1, 2, 4 or 8. It never
+  -- returns input it was not given, and with the format byte every integer
+  -- uses up input.
+  @[lemma]
+  pfn int_value_consumes(b : Int, rest : List(Int), v : Int, r : List(Int))
+    : {Unit | int_value(b, rest) != Ok((v, r))
+              || count(r) == count(rest) - (if b <= 127 || b >= 224 do 0
+                                            else if b == 204 || b == 208 do 1
+                                            else if b == 205 || b == 209 do 2
+                                            else if b == 206 || b == 210 do 4
+                                            else 8 end end end end)} do
+    with fuel(count, 8) do
+      match rest do
+      Nil -> ()
+      Cons(_, r1) ->
+        assert count(rest) == 1 + count(r1)
+        match r1 do
+        Nil -> ()
+        Cons(_, r2) ->
+          assert count(r1) == 1 + count(r2)
+          match r2 do
+          Nil -> ()
+          Cons(_, r3) ->
+            assert count(r2) == 1 + count(r3)
+            match r3 do
+            Nil -> ()
+            Cons(_, r4) ->
+              assert count(r3) == 1 + count(r4)
+              match r4 do
+              Nil -> ()
+              Cons(_, r5) ->
+                assert count(r4) == 1 + count(r5)
+                match r5 do
+                Nil -> ()
+                Cons(_, r6) ->
+                  assert count(r5) == 1 + count(r6)
+                  match r6 do
+                  Nil -> ()
+                  Cons(_, r7) ->
+                    assert count(r6) == 1 + count(r7)
+                    match r7 do
+                    Nil -> ()
+                    Cons(_, r8) ->
+                      assert count(r7) == 1 + count(r8)
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- When reading a length header succeeds with [r] left over, it consumed
+  -- exactly its length bytes: none for a fix form, then 1, 2 or 4.
+  @[lemma]
+  pfn read_size_consumes(b : Int, rest : List(Int), len : Int, r : List(Int))
+    : {Unit | read_size(b, rest) != Ok((len, r))
+              || count(r) == count(rest) - (if b >= 128 && b <= 191 do 0
+                                            else if b == 196 || b == 217 do 1
+                                            else if b == 197 || b == 218 || b == 220 || b == 222 do 2
+                                            else 4 end end end)} do
+    with fuel(count, 8) do
+      match rest do
+      Nil -> ()
+      Cons(_, r1) ->
+        assert count(rest) == 1 + count(r1)
+        match r1 do
+        Nil -> ()
+        Cons(_, r2) ->
+          assert count(r1) == 1 + count(r2)
+          match r2 do
+          Nil -> ()
+          Cons(_, r3) ->
+            assert count(r2) == 1 + count(r3)
+            match r3 do
+            Nil -> ()
+            Cons(_, r4) ->
+              assert count(r3) == 1 + count(r4)
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- The Bytes reader `read_int` and the list decoder give the same integer
+  -- for the same bytes, in every form `read_int` reads.
+  @[lemma]
+  pfn read_int_matches_decode(b0 : {Int | _ >= 0 && _ <= 255}, b1 : {Int | _ >= 0 && _ <= 255}, b2 : {Int | _ >= 0 && _ <= 255}, b3 : {Int | _ >= 0 && _ <= 255}, rest : List(Int))
+    : {Unit | int_value(204, Cons(b0, rest)) == Ok((int_of_body(204, b0), rest))
+              && int_value(208, Cons(b0, rest)) == Ok((int_of_body(208, b0), rest))
+              && int_value(205, Cons(b0, Cons(b1, rest))) == Ok((int_of_body(205, be16(b0, b1)), rest))
+              && int_value(209, Cons(b0, Cons(b1, rest))) == Ok((int_of_body(209, be16(b0, b1)), rest))
+              && int_value(206, Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest)))))
+                 == Ok((int_of_body(206, be32(b0, b1, b2, b3)), rest))
+              && int_value(210, Cons(b0, Cons(b1, Cons(b2, Cons(b3, rest)))))
+                 == Ok((int_of_body(210, be32(b0, b1, b2, b3)), rest))} do
+    assert from_int8(b0) == int_of_body(208, b0)
+    assert from_int16(b0, b1) == int_of_body(209, be16(b0, b1))
+    assert from_int32(b0, b1, b2, b3) == int_of_body(210, be32(b0, b1, b2, b3))
+  end
 end
