@@ -112,6 +112,22 @@
        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
         (run %{exe:test_forge_march.exe})))))))))
 
+; test_audit_why.ml: `forge audit --why` (forge collects, the forge-march
+; program answers with Datalog) against a plain reference, on projects it
+; writes to disk. It runs the real forge and forge-march, and no compiler.
+(executable
+ (name test_audit_why)
+ (modules test_audit_why)
+ (libraries march_forge march_caps alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+   (run %{exe:test_audit_why.exe}))))
+
 ; test_notebook_render.ml: `forge notebook FILE` renders examples/intro_notebook.mnb
 ; with every cell evaluated. It runs the real forge, which runs the real march
 ; twice (the renderer, then the generated cell program; both interpreted, so no

@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
+  (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
+  project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
+  Datalog query over the dependency edges, each dependency's capabilities and the compiler's
+  capability lattice, run by the `forge-march` program. A forge without that program beside it
+  reports that it is missing; the release archives do not carry it yet.
 - **`Datalog` in the standard library.** A Datalog engine a March program can call: rules with
   stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
   `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;

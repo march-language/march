@@ -1447,10 +1447,24 @@ let audit_cmd =
            ~doc:"With $(b,--laws): also list the small edits to each covered \
                  function's body that every law covering it still accepts.")
   in
-  let run r inferred allow_unanalyzable laws strength release against verify_download code_diff json registry insecure =
+  let why =
+    Arg.(value & opt (some string) None &
+         info ["why"] ~docv:"CAPABILITY"
+           ~doc:"Instead of comparing against the baseline, list every dependency \
+                 that needs $(docv) (or a wider capability, or a part of it), with \
+                 its grant and each dependency path from the project to it. \
+                 Combines with $(b,--inferred). Runs in the forge-march program.")
+  in
+  let explain =
+    Arg.(value & flag &
+         info ["explain"]
+           ~doc:"With $(b,--why): print one proof per answer instead of the paths: \
+                 the facts and the rule behind each step.")
+  in
+  let run r inferred allow_unanalyzable laws strength why explain release against verify_download code_diff json registry insecure =
     let result =
       match release with
-      | Some _ when r || inferred || allow_unanalyzable || laws || strength ->
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain ->
           Error "--release cannot be combined with local capability or law audit options"
       | Some spec ->
           let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
@@ -1460,9 +1474,13 @@ let audit_cmd =
                    || Option.is_some registry || insecure ->
           Error "release audit options require --release PACKAGE@VERSION"
       | None ->
-          match Cmd_audit.laws_flags ~laws ~strength with
-          | Error e -> Error e
-          | Ok () ->
+          match Cmd_audit.laws_flags ~laws ~strength, why with
+          | Error e, _ -> Error e
+          | Ok (), Some _ when r || allow_unanalyzable || laws ->
+            Error "--why only asks a question: it cannot be combined with --record, --allow-unanalyzable or --laws"
+          | Ok (), None when explain -> Error "--explain only applies with --why CAPABILITY"
+          | Ok (), Some cap -> Cmd_audit.why ~inferred ~explain ~cap ()
+          | Ok (), None ->
             if laws then Cmd_audit.run_laws ~strength ()
             else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
     in
@@ -1501,6 +1519,7 @@ let audit_cmd =
              `S "TYPICAL USE";
              `P "forge audit --record   # accept the current set, commit forge.caps.lock";
              `P "forge audit            # in CI: fail if a dependency gained authority";
+             `P "forge audit --why IO.Network   # who holds it, and by which dependency paths";
              `S "PUBLISHED RELEASES";
              `P "forge audit --release example@1.2.0 --against 1.1.0 --code-diff";
              `P "Release audits report declared and publisher-inferred authority, where available, and check changes in dependency requirements. They can run outside a project and never execute package code. Code diffs compare the verified published source archives.";
@@ -1511,7 +1530,7 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain
           $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)

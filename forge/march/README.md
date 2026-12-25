@@ -26,7 +26,9 @@ written largely in March. This directory holds the parts that have moved.
 | `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
-| `forge.march` | the two commands in `forge/bin/main.ml` | `ForgeMain`: the program |
+| `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
+| `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
+| `forge.march` | the commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
 Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`) because
 March has one global namespace for modules and one for types, and these files
@@ -47,6 +49,7 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
+forge-march audit-why [--explain] FACTS_FILE
 ```
 
 forge still parses the command line (options in any position, `--offline`,
@@ -67,6 +70,19 @@ If it finds none, it runs the OCaml code, which prints the same.
 forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
+
+## A command that is only half moved: `forge audit --why`
+
+`forge audit --why CAPABILITY` is split where the compiler's parser is. OCaml
+forge reads each dependency's capability set (that parses its `.march` files,
+or runs `march caps`), takes the capability lattice from the compiler's own
+table, and writes both to a facts file. It then runs
+`forge-march audit-why FACTS_FILE`, which reads the dependency graph itself
+and answers with the rules in `capgraph.march`. The file's format is at the
+top of `cmd_audit.march`. There is no OCaml version of the query, so
+`forge/test/test_audit_why.ml` is its reference: it works each answer out
+with a plain closure and `Cap_lattice.cap_subsumes` and compares the whole
+output.
 
 ## What the test covers
 

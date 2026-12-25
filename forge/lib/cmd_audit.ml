@@ -913,6 +913,107 @@ let run ?(record_mode = false) ?(inferred = false) ?(allow_unanalyzable = false)
     else check_proj ~inferred ~allow_unanalyzable proj
 
 (* ------------------------------------------------------------------ *)
+(*  `forge audit --why CAPABILITY`                                     *)
+(* ------------------------------------------------------------------ *)
+
+(* Which dependencies hold a capability, and by which dependency paths the
+   project reaches them.  The answer is a Datalog query, and the only Datalog
+   engine is the March one (stdlib/datalog.march), so the forge-march program
+   answers it (forge/march/cmd_audit.march).  This side does what a March
+   program cannot do yet: it reads each dependency's capability set, which
+   takes the compiler's parser, and takes the capability lattice from the
+   compiler's own table.  It hands both over in a facts file. *)
+
+(** A capability's kind: its name without the scope. ["IO.FileRead(/etc)"]
+    is of kind ["IO.FileRead"]. *)
+let kind_of (cap : string) : string =
+  match String.index_opt cap '(' with
+  | Some i -> String.sub cap 0 i
+  | None -> cap
+
+(** One field of the facts file: tab, newline and backslash escaped. *)
+let facts_field (s : string) : string =
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (function
+      | '\t' -> Buffer.add_string b "\\t"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\\' -> Buffer.add_string b "\\\\"
+      | c -> Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
+(** The facts file for one question (the format is described at the top of
+    forge/march/cmd_audit.march).  Only installed dependencies are listed:
+    one that is not installed has an unknown set, which the caller reports. *)
+let why_facts ~(asked : string) (deps : dep_caps list) : string =
+  let line fields = String.concat "\t" (List.map facts_field fields) ^ "\n" in
+  let known = List.filter (fun d -> d.dc_installed) deps in
+  String.concat ""
+    ([ line [ "asked"; asked ] ]
+     @ List.filter_map
+         (fun (k, parent) -> Option.map (fun p -> line [ "parent"; k; p ]) parent)
+         March_caps.Cap_lattice.hierarchy
+     @ List.map (fun d -> line [ "pkg"; d.dc_name ]) known
+     @ List.concat_map
+         (fun d -> List.map (fun c -> line [ "needs"; d.dc_name; c; kind_of c ]) d.dc_caps)
+         known
+     @ List.filter_map
+         (fun d -> Option.map (fun g -> line [ "grant"; d.dc_name; grant_text g ]) d.dc_grant)
+         known)
+
+(** The capability a [--why] argument names, or why it names none. *)
+let why_capability (text : string) : (string, string) result =
+  let cap = String.trim text in
+  if cap = "" then Error "--why needs a capability, such as IO.Network"
+  else if String.contains cap '(' then
+    Error
+      (Printf.sprintf
+         "--why takes a capability without a scope: write `%s`. Every dependency that needs it is \
+          listed with the scope it declares."
+         (kind_of cap))
+  else
+    match March_caps.Cap_lattice.suggest_cap cap with
+    | Some known -> Error (Printf.sprintf "`%s` is not a capability. Did you mean `%s`?" cap known)
+    | None -> Ok cap
+
+(** `forge audit --why CAP`.  Returns the exit code. *)
+let why ?(inferred = false) ?(explain = false) ~(cap : string) () : (int, string) result =
+  match why_capability cap with
+  | Error e -> Error e
+  | Ok asked ->
+    match Project.load () with
+    | Error e -> Error e
+    | Ok proj ->
+      match collect ~inferred proj with
+      | Error e -> Error e
+      | Ok c ->
+        let file = Filename.temp_file "forge-audit-why" ".facts" in
+        Fun.protect ~finally:(fun () -> try Sys.remove file with Sys_error _ -> ())
+          (fun () ->
+             Out_channel.with_open_bin file (fun oc -> output_string oc (why_facts ~asked c.deps));
+             match March_program.run ([ "audit-why" ] @ (if explain then [ "--explain" ] else []) @ [ file ]) with
+             | None ->
+               Error
+                 "`forge audit --why` runs in the forge-march program, which was not found next to forge (or \
+                  FORGE_MARCH_BIN is `off`). Set FORGE_MARCH_BIN to its path."
+             | Some status when status <> 0 -> Ok status
+             | Some _ ->
+               (* A dependency whose set is unknown may hold the capability
+                  too: say so, never count it as holding nothing. *)
+               let missing = List.filter (fun d -> not d.dc_installed) c.deps in
+               print_endline "";
+               if missing <> [] then begin
+                 let n = List.length missing in
+                 Printf.printf "%d dependenc%s not installed, capability set unknown (run `forge deps`): %s\n\n" n
+                   (plural n ~one:"y is" ~many:"ies are")
+                   (String.concat ", " (List.map (fun d -> d.dc_name) missing))
+               end;
+               print_unanalyzable ~allowed:false c.unanalyzable;
+               print_endline (scope_note ~inferred);
+               Ok 0)
+
+(* ------------------------------------------------------------------ *)
 (*  Gating a dependency change (`forge add`)                           *)
 (* ------------------------------------------------------------------ *)
 

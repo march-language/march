@@ -1,0 +1,233 @@
+-- ForgeCmdAudit: `forge audit --why CAPABILITY`.
+--
+-- Which dependencies hold a capability, and by which dependency paths the
+-- project reaches them.  OCaml forge still reads each dependency's `needs`
+-- (that takes the compiler's parser, which a March program cannot call yet)
+-- and hands the result over in a facts file.  This program reads the
+-- dependency graph from the installed manifests, as `forge tree` does, and
+-- answers with Datalog (ForgeCapgraph).
+--
+-- The facts file is lines of tab-separated fields:
+--
+--   asked   KIND                 the capability asked about (exactly once)
+--   parent  KIND  PARENT         one edge of the capability lattice
+--   pkg     NAME                 a dependency whose capability set is known
+--   needs   NAME  CAP  KIND      it needs CAP, whose kind is KIND
+--   grant   NAME  TEXT           the project's grant for it
+--
+-- A tab, newline or backslash inside a field is written `\t`, `\n`, `\\`.
+mod ForgeCmdAudit do
+  needs IO.Console
+  needs IO.FileRead
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  type FaFacts = { asked : Option(String), parents : List((String, String)), pkgs : List(String),
+                   wants : List(ForgeCapgraph.FcNeed), grants : List((String, String)) }
+
+  pfn unescape_go(cs : List(String), acc : List(String)) : String do
+    match cs do
+      Nil -> string_join(List.reverse(acc), "")
+      Cons("\\", Cons("t", rest)) -> unescape_go(rest, Cons("\t", acc))
+      Cons("\\", Cons("n", rest)) -> unescape_go(rest, Cons("\n", acc))
+      Cons("\\", Cons("\\", rest)) -> unescape_go(rest, Cons("\\", acc))
+      Cons(c, rest) -> unescape_go(rest, Cons(c, acc))
+    end
+  end
+
+  doc "Undo the facts file's escapes in one field."
+  fn unescape(field : String) : String do
+    if string_contains(field, "\\") do unescape_go(string_chars(field), Nil) else field end
+  end
+
+  pfn parse_lines(lines : List(String), n : Int, acc : FaFacts) : Result(FaFacts, String) do
+    match lines do
+      Nil -> Ok(acc)
+      Cons("", rest) -> parse_lines(rest, n + 1, acc)
+      Cons(line, rest) ->
+        match List.map(string_split(line, "\t"), fn f -> unescape(f)) do
+          Cons("asked", Cons(k, Nil)) ->
+            match acc.asked do
+              Some(_) -> Err("facts line " ++ int_to_string(n) ++ ": `asked` is given twice")
+              None -> parse_lines(rest, n + 1, { acc with asked: Some(k) })
+            end
+          Cons("parent", Cons(k, Cons(p, Nil))) -> parse_lines(rest, n + 1, { acc with parents: Cons((k, p), acc.parents) })
+          Cons("pkg", Cons(p, Nil)) -> parse_lines(rest, n + 1, { acc with pkgs: Cons(p, acc.pkgs) })
+          Cons("needs", Cons(p, Cons(c, Cons(k, Nil)))) ->
+            parse_lines(rest, n + 1, { acc with wants: Cons(ForgeCapgraph.FcNeed(p, c, k), acc.wants) })
+          Cons("grant", Cons(p, Cons(g, Nil))) -> parse_lines(rest, n + 1, { acc with grants: Cons((p, g), acc.grants) })
+          _ -> Err("facts line " ++ int_to_string(n) ++ " is not understood: " ++ line)
+        end
+    end
+  end
+
+  doc "Read the text of a facts file."
+  fn parse_facts(text : String) : Result(FaFacts, String) do
+    let empty = { asked: None, parents: Nil, pkgs: Nil, wants: Nil, grants: Nil }
+    match parse_lines(string_split(text, "\n"), 1, empty) do
+      Err(e) -> Err(e)
+      Ok(f) -> Ok({ f with parents: List.reverse(f.parents), pkgs: List.reverse(f.pkgs), wants: List.reverse(f.wants),
+                           grants: List.reverse(f.grants) })
+    end
+  end
+
+  pfn grant_of(grants : List((String, String)), name : String) : String do
+    match grants do
+      Nil -> "no grant"
+      Cons((n, g), rest) -> if n == name do "grant: " ++ g else grant_of(rest, name) end
+    end
+  end
+
+  pfn describe(asked : String, h : ForgeCapgraph.FcHolder) : String do
+    match h do
+      ForgeCapgraph.FcHolder(p, c, ForgeCapgraph.FcExact) -> p ++ " needs " ++ c
+      ForgeCapgraph.FcHolder(p, c, ForgeCapgraph.FcWider) -> p ++ " needs " ++ c ++ ", which contains " ++ asked
+      ForgeCapgraph.FcHolder(p, c, ForgeCapgraph.FcPart) -> p ++ " needs " ++ c ++ ", a part of " ++ asked
+    end
+  end
+
+  pfn pkg_of(h : ForgeCapgraph.FcHolder) : String do
+    match h do ForgeCapgraph.FcHolder(p, _, _) -> p end
+  end
+
+  pfn is_part(h : ForgeCapgraph.FcHolder) : Bool do
+    match h do
+      ForgeCapgraph.FcHolder(_, _, ForgeCapgraph.FcPart) -> true
+      _ -> false
+    end
+  end
+
+  pfn holder_lt(a : ForgeCapgraph.FcHolder, b : ForgeCapgraph.FcHolder) : Bool do
+    match (a, b) do
+      (ForgeCapgraph.FcHolder(p, c, _), ForgeCapgraph.FcHolder(q, d, _)) -> if p == q do c < d else p < q end
+    end
+  end
+
+  -- The distinct packages of holders sorted by package.
+  pfn packages(hs : List(ForgeCapgraph.FcHolder), acc : List(String)) : List(String) do
+    match hs do
+      Nil -> List.reverse(acc)
+      Cons(h, rest) ->
+        match acc do
+          Cons(last, _) -> if last == pkg_of(h) do packages(rest, acc) else packages(rest, Cons(pkg_of(h), acc)) end
+          Nil -> packages(rest, Cons(pkg_of(h), acc))
+        end
+    end
+  end
+
+  pfn count(n : Int) : String do
+    if n == 1 do "1 dependency" else int_to_string(n) ++ " dependencies" end
+  end
+
+  pfn lines_for(table : List((String, List(String))), key : String) : List(String) do
+    match table do
+      Nil -> Nil
+      Cons((k, ls), rest) -> if k == key do ls else lines_for(rest, key) end
+    end
+  end
+
+  pfn key_of(h : ForgeCapgraph.FcHolder) : String do
+    match h do ForgeCapgraph.FcHolder(p, c, _) -> p ++ "\n" ++ c end
+  end
+
+  -- The lines for one group of answers: per package its needs (each with
+  -- its proof, when there is one), its grant, then each dependency path.
+  pfn render_group(asked : String, grants : List((String, String)), hs : List(ForgeCapgraph.FcHolder),
+                   paths : List((String, List(String))), proofs : List((String, List(String)))) : List(String) do
+    List.flat_map(packages(hs, Nil), fn p ->
+      let mine = List.filter(hs, fn h -> pkg_of(h) == p)
+      let heads = List.flat_map(mine, fn h ->
+        Cons("  " ++ describe(asked, h), List.map(lines_for(proofs, key_of(h)), fn l -> "      " ++ l)))
+      List.append(heads, Cons("    " ++ grant_of(grants, p), List.map(lines_for(paths, p), fn l -> "    " ++ l))))
+  end
+
+  doc """
+  Everything `forge audit --why` prints for one question. `paths` gives each
+  package's dependency paths as text, and `proofs` the lines of a proof for a
+  need, keyed by `proof_key`.
+  """
+  fn render(asked : String, grants : List((String, String)), hs : List(ForgeCapgraph.FcHolder),
+            paths : List((String, List(String))), proofs : List((String, List(String)))) : List(String) do
+    let sorted = List.sort_by(hs, fn (a, b) -> holder_lt(a, b))
+    let whole = List.filter(sorted, fn h -> !is_part(h))
+    let parts = List.filter(sorted, fn h -> is_part(h))
+    let first = match whole do
+      Nil -> [asked ++ ": no dependency needs it"]
+      _ ->
+        Cons(asked ++ ": held by " ++ count(List.length(packages(whole, Nil))),
+             Cons("", render_group(asked, grants, whole, paths, proofs)))
+    end
+    let second = match parts do
+      Nil -> Nil
+      _ ->
+        Cons("", Cons("A part of " ++ asked ++ " is held by " ++ count(List.length(packages(parts, Nil))),
+             Cons("", render_group(asked, grants, parts, paths, proofs))))
+    end
+    List.append(first, second)
+  end
+
+  doc "The key `render` looks a need's proof up by."
+  fn proof_key(h : ForgeCapgraph.FcHolder) : String do key_of(h) end
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        out(l)
+        each_line(rest)
+    end
+  end
+
+  pfn first_absent(g : ForgeGraph.FgGraph, names : List(String)) : Option(String) do
+    match names do
+      Nil -> None
+      Cons(n, rest) -> if ForgeGraph.has(g, n) do first_absent(g, rest) else Some(n) end
+    end
+  end
+
+  doc "`forge audit --why`: read the facts file, the dependency graph, and print the answer."
+  fn run_why(world : ForgeProject.FpWorld, cwd : String, explain : Bool, facts_file : String) : Result((), String) do
+    match File.read(facts_file) do
+      Ok(Ok(text)) ->
+        match parse_facts(text) do
+          Err(e) -> Err(e)
+          Ok(f) ->
+            match f.asked do
+              None -> Err("the facts file names no capability")
+              Some(asked) ->
+                match ForgeCmdTree.load_graph(world, cwd) do
+                  Err(e) -> Err(e)
+                  Ok((root, g)) ->
+                    match first_absent(g, f.pkgs) do
+                      Some(n) -> Err("the dependency graph has no package `" ++ n ++ "`, which the audit read")
+                      None ->
+                        let deps_of = ForgeGraph.deps_of(g)
+                        let prov = if explain do Datalog.DlFirst else Datalog.DlOff end
+                        let db = ForgeCapgraph.solve(root, deps_of, f.parents, f.wants, asked, prov)
+                        let hs = ForgeCapgraph.holders(db)
+                        let names = packages(List.sort_by(hs, fn (a, b) -> holder_lt(a, b)), Nil)
+                        let paths = if explain do Nil
+                          else List.map(names, fn p ->
+                            (p, List.map(ForgeDepgraph.why(root, deps_of, p), fn path -> string_join(path, " -> "))))
+                          end
+                        let proofs = if explain do
+                          List.map(hs, fn h ->
+                            let text = match ForgeCapgraph.explain(db, h) do
+                              Some(t) -> t
+                              None -> ""
+                            end
+                            (key_of(h), List.filter(string_split(text, "\n"), fn l -> l != "")))
+                        else Nil end
+                        each_line(render(asked, f.grants, hs, paths, proofs))
+                        Ok(())
+                    end
+                end
+            end
+        end
+      _ -> Err("cannot read the facts file " ++ facts_file)
+    end
+  end
+end
