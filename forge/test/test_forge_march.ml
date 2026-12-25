@@ -17,6 +17,9 @@
      forge/lib/cmd_licenses.ml and forge/march/cmd_licenses.march
                             (ForgeCmdLicenses; the table and the JSON for
                             generated rows, and their order)
+     forge/lib/cmd_clean.ml and forge/march/cmd_clean.march (ForgeCmdClean):
+                            both forges are run on copies of the same trees
+                            and must leave the same files
      forge/lib/cmd_tree.ml, cmd_licenses.ml and forge/march/cmd_tree.march,
                             cmd_licenses.march, forge.march: the two forge
                             programs are run on the same projects and must
@@ -770,6 +773,97 @@ let test_programs_agree () =
   if !seen_lines < 250 then Alcotest.failf "only %d lines of output were compared" !seen_lines;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge clean`: what is left on disk ──────────────────────────────── *)
+
+(* `forge clean` removes things, so each run gets a fresh copy of a tree, at
+   the same path for both forges (the path is in what `--all` prints).  A tree
+   is a shell script run in an empty directory; the project is `p`. *)
+let clean_base =
+  "mkdir -p p/src/deep p/src/.march/build outside/real/sub && echo x > outside/real/sub/f && echo x > p/src/.march/build/f && \
+   printf '[package]\\nname = \"p\"\\ncolour = 1\\n' > p/forge.toml"
+
+let clean_trees =
+  [ (* Build output, a cache, other things under .march, and every kind of name under .forge:
+       the two forms that are removed, near misses, a directory and links with such a name. *)
+    ( "full",
+      "mkdir -p p/.march/build/x/y p/.march/cas/artifacts-v2 p/.march/other p/.forge/audit-cache p/.forge/dep-grants-dir \
+       p/.forge/dep-grants.d.tmp && \
+       touch p/.march/build/x/y/f p/.march/build/g p/.march/cas/artifacts-v2/a p/.march/other/o p/.march/top \
+       p/.forge/dep-grants-abc p/.forge/dep-grants- p/.forge/dep-grants.1.tmp p/.forge/dep-grants.tmp p/.forge/dep-grants.keep \
+       p/.forge/dep-grantsX p/.forge/dep-grantsX.tmp p/.forge/dep-grants_1.tmp p/.forge/xdep-grants-a p/.forge/dep-grants.tmp.bak p/.forge/dep-grants p/.forge/audit-cache/k \
+       p/.forge/dep-grants-dir/f p/.forge/dep-grants.d.tmp/f && \
+       ln -s /nowhere p/.forge/dep-grants-dangling && ln -s ../../outside/real p/.forge/dep-grants-link && \
+       ln -s ../../../outside/real p/.march/build/link && chmod 444 p/.march/build/g" );
+    ("bare", "true");
+    ("march is a file", "echo f > p/.march");
+    ("build and cas are files", "mkdir p/.march && echo f > p/.march/build && echo c > p/.march/cas");
+    ("build is a link, cas a dangling one", "mkdir p/.march && ln -s ../../outside/real p/.march/build && ln -s /nowhere p/.march/cas");
+    ("build is a dangling link, cas a link", "mkdir p/.march && ln -s /nowhere p/.march/build && ln -s ../../outside/real p/.march/cas");
+    ("march is a link", "ln -s ../outside/real p/.march && mkdir outside/real/build outside/real/cas && touch outside/real/build/f");
+    ("march is a dangling link", "ln -s /nowhere p/.march");
+    ("forge is a file", "echo f > p/.forge && mkdir -p p/.march/build p/.march/cas");
+    (* What cannot be removed (unless the test runs as root): rm says so, and the command goes on. *)
+    ( "a directory that cannot be written",
+      "mkdir -p p/.march/build/ro p/.march/cas/ro && touch p/.march/build/ro/f p/.march/cas/ro/f p/.march/build/g && \
+       chmod 555 p/.march/build/ro p/.march/cas/ro" );
+    ("a manifest that is rejected", "mkdir -p p/.march/build p/.forge && touch p/.forge/dep-grants-abc && echo '[package' > p/forge.toml");
+    ("no manifest", "mkdir -p p/.march/build p/.forge && touch p/.forge/dep-grants-abc && rm p/forge.toml") ]
+
+let clean_forms = [ "clean"; "clean --cas"; "clean --all"; "clean --cas --all" ]
+
+(* Build [tree] afresh in [t]/c, run [command] in [dir] under it, and say what
+   happened: status, stdout, stderr, and every directory, file and link left. *)
+let clean_outcome t tree ~dir ~env command =
+  let c = Filename.concat t "c" in
+  ignore (sh t "{ chmod -R u+w c; rm -rf c; } 2> /dev/null; mkdir c && mkdir -p home");
+  if sh c "%s && %s" clean_base tree <> 0 then Alcotest.failf "could not build the tree: %s" tree;
+  let status, out, err = run_in t (Filename.concat "c" dir, "HOME=" ^ Filename.quote (Filename.concat t "home") ^ " " ^ env, command) in
+  ignore (sh c "{ find . -type d | sort; echo --; find . -type f | sort; echo --; find . -type l | sort; } > ../left.txt");
+  (status, out, err, read (Filename.concat t "left.txt"))
+
+let check_same_outcome where (s1, o1, e1, l1) (s2, o2, e2, l2) =
+  Alcotest.(check string) (where ^ ": what it prints") o1 o2;
+  Alcotest.(check int) (where ^ ": exit status") s1 s2;
+  Alcotest.(check string) (where ^ ": stderr") e1 e2;
+  Alcotest.(check string) (where ^ ": what is left on disk") l1 l2
+
+let test_clean_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_clean" "" in
+  let removed = ref 0 and failed = ref 0 and outcomes = ref [] in
+  let compare_on ?(program = true) (name, tree) ~dir form =
+    let where = Printf.sprintf "tree `%s`, in %s, `forge %s`" name dir form in
+    let untouched = clean_outcome t tree ~dir ~env:"" "true" in
+    (* The OCaml code; the March program alone; and forge handing over to it. *)
+    let ocaml = clean_outcome t tree ~dir ~env:"FORGE_MARCH_BIN=off" (forge ^ " " ^ form) in
+    let handed = clean_outcome t tree ~dir ~env:("FORGE_MARCH_BIN=" ^ march_forge) (forge ^ " " ^ form) in
+    if program then check_same_outcome (where ^ ", the program") ocaml (clean_outcome t tree ~dir ~env:"" (march_forge ^ " " ^ form));
+    check_same_outcome (where ^ ", forge with the program") ocaml handed;
+    let left (_, _, _, l) = l and status (s, _, _, _) = s in
+    if left handed <> left untouched then incr removed;
+    if status handed <> 0 then incr failed;
+    if not (List.mem (left handed) !outcomes) then outcomes := left handed :: !outcomes
+  in
+  List.iter (fun tree -> List.iter (compare_on tree ~dir:"p") clean_forms) clean_trees;
+  List.iter (compare_on (List.hd clean_trees) ~dir:"p/src/deep") clean_forms;
+  (* Forms of the command line that only forge reads. *)
+  List.iter (compare_on ~program:false (List.hd clean_trees) ~dir:"p") [ "clean --all --cas"; "--offline clean"; "clean --cas --cas"; "clean extra"; "clean --al" ];
+  if !removed < 30 then Alcotest.failf "only %d runs removed anything" !removed;
+  if !failed < 8 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if List.length !outcomes < 20 then Alcotest.failf "only %d different outcomes on disk" (List.length !outcomes);
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ = clean_outcome t "true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " " ^ args) in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("clean", "clean"); ("clean --cas", "clean --cas"); ("clean --all --cas", "clean --cas --all") ];
+  ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -857,4 +951,5 @@ let () =
         [ Alcotest.test_case "the transcript covers every kind of graph" `Quick test_transcript_has_content;
           Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
-          Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover ] ) ]
+          Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
+          Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees ] ) ]

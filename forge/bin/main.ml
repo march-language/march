@@ -580,7 +580,11 @@ let clean_cmd =
   let all =
     Arg.(value & flag & info ["all"] ~doc:"Remove the entire .march/ directory")
   in
-  let run c a = handle (Cmd_clean.run ~cas:c ~all:a) in
+  (* Moved to March: see forge/lib/march_program.ml. *)
+  let run c a =
+    March_program.run_or ("clean" :: (if c then [ "--cas" ] else []) @ (if a then [ "--all" ] else []))
+      (fun () -> handle (Cmd_clean.run ~cas:c ~all:a))
+  in
   Cmd.v (Cmd.info "clean" ~doc:"Remove build artifacts")
     Term.(const run $ cas $ all)
 

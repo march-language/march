@@ -28,6 +28,7 @@ written largely in March. This directory holds the parts that have moved.
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
+| `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
 Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`) because
@@ -50,6 +51,7 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
 forge-march licenses [--json] [--strict]
+forge-march clean [--cas] [--all]
 ```
 
 forge still parses the command line (options in any position, `--offline`,
@@ -73,7 +75,7 @@ warnings it has already printed, so they are not printed twice.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, four cases:
+`forge/test/test_forge_march.ml`, five cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 497 manifests (64 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -92,15 +94,26 @@ warnings it has already printed, so they are not printed twice.
    and that its status comes back; and that forge finds the program dune
    built next to it.
 
+5. `forge clean`: 12 project trees, each built afresh for every run, 4 forms
+   of the command on each, from the OCaml code, from the March program alone
+   and from forge handing over to it (57 comparisons of three runs). What is
+   printed, the exit status, stderr, and every directory, file and link left
+   on disk must be the same. The trees hold files with every near miss of a
+   dependency-grants name, links (some dangling) in place of `.march`,
+   `build` and `cas`, files in place of directories, a directory that cannot
+   be written, a rejected manifest and no manifest.
+
 Not covered: a run with `HOME` unset (OCaml forge stops at startup without
 it), and a name or license with a NUL byte in it (the test writes its rows as
-March string literals, which cannot hold one).
+March string literals, which cannot hold one). When the test runs as root,
+nothing is unremovable, so rm's message for a tree it cannot remove is
+compared only for other users.
 
 ## What comes next
 
 Shipping. The release archives and `opam install forge` carry only `forge`,
 so a released forge still runs the OCaml code for `forge tree` and
-`forge why PKG` and `forge licenses`, and has no `tree --cycles` or `why --explain`: those two are
+`forge why PKG`, `forge licenses` and `forge clean`, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

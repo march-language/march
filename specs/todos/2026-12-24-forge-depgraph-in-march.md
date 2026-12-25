@@ -9,7 +9,8 @@ Done so far (2026-12-24):
   (`specs/progress/2026-12-24-forge-march-tree-why-program.md`);
 - the handover: forge runs that program for `forge tree` and `forge why` when
   it finds it (`specs/progress/2026-12-24-forge-march-handover.md`);
-- `forge licenses` (`specs/progress/2026-12-24-forge-march-licenses.md`).
+- `forge licenses` (`specs/progress/2026-12-24-forge-march-licenses.md`);
+- `forge clean` (`specs/progress/2026-12-24-forge-march-clean.md`).
 
 A forge built with `dune build` in this repository runs the March program. A
 released forge does not, because nothing ships the program yet.
@@ -41,8 +42,8 @@ the program the next step, not an optional one. What is left:
    March program can be compiled on Windows at all before forge depends on
    one there.
 
-`forge licenses` has moved (`specs/progress/2026-12-24-forge-march-licenses.md`)
-and falls back to OCaml in the same way. `forge audit` waits for a way to read
+`forge licenses` and `forge clean` have moved and fall back to OCaml in the
+same way. `forge audit` waits for a way to read
 `needs` declarations from March source
 (`2026-12-24-forge-audit-needs-march-parser.md`).
 
