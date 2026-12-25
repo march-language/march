@@ -199,6 +199,22 @@ stdlib**, so that the diff shows the checker change and not the 14 new lemmas (w
 Not run: the `monotone` gate (per-site verdicts) and the `ir` and `types` oracles. The change
 is in `lib/refinecheck` only, plus lemmas, which are erased before code generation.
 
+## Checks run on the final tree
+
+- `test_refinecheck`: all 241 groups pass, `reflect-partial` (13 cases) and
+  `reflect-stdlib-list` (the 6 new mutation tests and the admission lists) among them. Run
+  group by group, four at a time: on the 4-core container the suite does not fit in
+  `scripts/run-tests.sh`'s 40-minute cap.
+- `scripts/run-tests.sh -q`: `errors` (595), `eval` (323), `compiler` (1685), `stdlib` (884),
+  and `stdlib_march` (105): all pass.
+- `scripts/gen-lemma-manifest.sh --check`: fresh, after re-proving every lemma from an empty
+  manifest with the final checker.
+- `scripts/check-docs.sh`: passes.
+- The refine oracle, above.
+
+Not run: `test_jit`, the LSP suites, the Slow `stdlib` tests, the `ir`, `types`,
+`determinism` and `units` oracles, and the benchmarks (no code generation or runtime change).
+
 ## What stays blocked
 
 See `specs/todos/2026-12-25-reflect-partial-limits.md`.
