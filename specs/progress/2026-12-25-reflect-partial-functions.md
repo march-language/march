@@ -175,6 +175,26 @@ Each important one has a mutation test in `test/test_refine_stdlib_list.ml` (6 n
 - `stdlib/lemmas.verified`: regenerated. No lemma lost, 14 gained. Also regenerated from an
   empty manifest, so every stdlib lemma was re-proved with the new checker: identical file.
 
+## The refine oracle
+
+`scripts/refine-oracle.sh`, baseline at `3b706e17` (`claude/int-builtins-in-logic`, where this
+branch starts), 724 fixtures. The check ran on **this branch's checker with the base's
+stdlib**, so that the diff shows the checker change and not the 14 new lemmas (which move the
+`user + stdlib` totals of every fixture).
+
+- **RED control.** The base compiler against its own baseline with
+  `MARCH_REFLECT_PERTURB=false-unfold`: exit 1, all 724 fixtures differ.
+- **First check: 3 fixtures differed.** Two were bugs of this change, both fixed above:
+  `native_closure_scalar_abi` (two proved preconditions became `reflect-fuel` skips: the
+  specialised-call rule) and `stdlib_list` (`solver_unavailable`, 2 of 696 queries: the
+  `Float` exception). The third, `native_entry_module_named_list`, had two `Stats.max_val`
+  preconditions in `dataframe.march` change their skip reason; it went away with the `Float`
+  exception.
+- **Final check: `REFINEMENT DIAGNOSTICS IDENTICAL (13148 lines over 724 fixtures)`.**
+
+Not run: the `monotone` gate (per-site verdicts) and the `ir` and `types` oracles. The change
+is in `lib/refinecheck` only, plus lemmas, which are erased before code generation.
+
 ## What stays blocked
 
 See `specs/todos/2026-12-25-reflect-partial-limits.md`.

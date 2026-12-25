@@ -48,8 +48,9 @@ git log is authoritative for exact commits.
   `Queue.peek_front_is_head`, `Queue.peek_back_is_last`, `Deque.peek_front_is_head`). In a
   lemma, write such a call inside an `assert` or the theorem; `let y = List.head(xs)` in a
   proof body is an `invalid_lemma`. `--reflect-report` marks these functions
-  `unfold, where it does not panic`. `MARCH_REFLECT_PARTIAL=0` turns it off. See "Functions
-  that can panic" in the refinement reference.
+  `unfold, where it does not panic`. A function with a `Float` in its signature is not
+  covered yet. `MARCH_REFLECT_PARTIAL=0` turns it off. See "Functions that can panic" in the
+  refinement reference.
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
   `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them
