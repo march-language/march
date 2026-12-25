@@ -202,6 +202,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
+  printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
+  rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
+  and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
