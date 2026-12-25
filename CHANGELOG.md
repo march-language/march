@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Decimal` arithmetic, order and rounding are proved.** 44 new lemmas in `Decimal` state what
+  the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
+  coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,
+  `compare_by_value` with `compare_reflexive`, `compare_antisymmetric` and `compare_transitive`,
+  `add_commutative`, `add_associative`, `compare_add`, `sub_add_cancel`, `mul_distributes`, and
+  for `round` that the result is within half a unit of the last kept place with a tie going away
+  from zero (`round_within_half_unit`, `round_to_power_of_ten`). Call them from your own lemmas
+  as `Decimal.add_exact(a, b, s)`.
 - **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
   `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
   `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a
