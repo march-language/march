@@ -66,6 +66,19 @@ git log is authoritative for exact commits.
   sign and join arithmetic moved into small private helpers so the laws are about the code
   that runs; the bytes written and the values and errors read are unchanged.
 
+- **Functions that can panic are usable in proofs.** The refinement checker now reflects a
+  function that calls `panic` or has a runtime `assert`, where it used to refuse it. It knows
+  the function's value only on the paths that return, so a law needs a hypothesis that rules
+  the panic out: `nth_opt(xs, n) == Some(List.nth(xs, n))` is proved for `0 <= n < len(xs)`
+  and is not provable without the bound. New verified lemmas tie the checked accessors to
+  their `Option` twins (`List.head_opt_is_head`, `tail_opt_is_tail`, `nth_opt_is_nth`,
+  `last_is_nth`, `head_opt_reverse_is_last`, `minimum_maximum_head`,
+  `Queue.peek_front_is_head`, `Queue.peek_back_is_last`, `Deque.peek_front_is_head`). In a
+  lemma, write such a call inside an `assert` or the theorem; `let y = List.head(xs)` in a
+  proof body is an `invalid_lemma`. `--reflect-report` marks these functions
+  `unfold, where it does not panic`. A function with a `Float` in its signature is not
+  covered yet. `MARCH_REFLECT_PARTIAL=0` turns it off. See "Functions that can panic" in the
+  refinement reference.
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
   `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them

@@ -578,4 +578,21 @@ mod Queue do
     end
   end
 
+  doc "The front of a non-empty queue is the head of its contents: `List.head` does not panic there."
+  @[lemma]
+  fn peek_front_is_head(q : Queue(a)) : {Unit | is_empty(q) || peek_front(q) == Some(List.head(to_list(q)))} do
+    peek_front_to_list(q)
+    is_empty_size(q)
+    size_to_list(q)
+    if is_empty(q) do () else List.head_opt_is_head(to_list(q)) end
+  end
+
+  doc "The back of a non-empty queue is the last element of its contents."
+  @[lemma]
+  fn peek_back_is_last(q : Queue(a)) : {Unit | is_empty(q) || peek_back(q) == Some(List.last(to_list(q)))} do
+    peek_back_to_list(q)
+    is_empty_size(q)
+    size_to_list(q)
+    if is_empty(q) do () else List.head_opt_reverse_is_last(to_list(q)) end
+  end
 end

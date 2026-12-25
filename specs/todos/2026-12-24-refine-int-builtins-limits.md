@@ -14,8 +14,8 @@ Logged 2026-12-24, after `specs/progress/2026-12-24-refine-int-builtins-in-logic
    int_shr(x, 15))` stays below `2 * x`, not below `2^32`. So "every state word of `Random`
    stays 32-bit" and the `mix32` range are not provable. A bit-vector encoding of masked
    values would do it; it is slow in z3 when mixed with integer arithmetic.
-3. **`Random.range` itself is not reflected**: it calls `panic` on `lo > hi` (R4) and
-   `int_wrapping_sub`. The wide branches (`range_wide`, `range_full`) retry until a draw
+3. **`Random.range` itself is not reflected**: it calls `int_wrapping_sub`. (Its `panic` on
+   `lo > hi` stopped blocking on 2026-12-25, see `2026-12-25-reflect-partial-limits.md`.) The wide branches (`range_wide`, `range_full`) retry until a draw
    fits and have no termination metric. Their accepted value is in range by the `if` that
    accepts it; nothing states it.
 4. **`int_wrapping_add` / `int_wrapping_sub` / `int_wrapping_mul` are not in the logic.**

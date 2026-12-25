@@ -31994,6 +31994,7 @@ let () =
       ("reflect-fuel", Test_refine_fuel.tests);
       ("reflect-loops", Test_refine_loops.tests);
       ("reflect-int-ops", Test_refine_int_ops.tests);
+      ("reflect-partial", Test_refine_partial.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
       ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
       ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);

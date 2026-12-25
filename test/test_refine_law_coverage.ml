@@ -416,7 +416,10 @@ let tests =
                           && contains row {|"end_column":|} -> ()
           | _ -> Alcotest.failf "missing blocker or source span for Range.%s" name
         in
-        range_blocker "contains" "R4" "calls panic";
+        (* 2026-12-25, changed on purpose: `Range.contains` panics on a zero
+           step, which no longer blocks (reflect-partial).  Its next blocker
+           is the builtin it calls. *)
+        range_blocker "contains" "R6" "calls int_mod_euclid";
         range_blocker "map" "R6" "calls Range.to_list, which is not reflected";
         if not (contains out "\"status\":\"not-reflected\"") || not (contains out "\"to_list_pop_back\"") || contains out "caller_only" || contains out "caller_law"
            || contains out "\"fn\":\"pop_back_contents\"" then
