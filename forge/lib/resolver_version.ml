@@ -8,6 +8,10 @@
     - Leading 'v' prefix accepted (v1.0.0 → 1.0.0)
 
     Ordering: 1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-beta < 1.0.0 < 1.0.1 < 1.1.0 < 2.0.0
+
+    Ported to March as forge/march/semver.march (ForgeVersion), which
+    forge/test/test_forge_march.ml holds equal to this module.  A change here
+    is a change there.
 *)
 
 type t = {

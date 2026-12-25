@@ -1,0 +1,35 @@
+-- ForgeRun: run another program and show what it prints.
+--
+-- OCaml forge runs git and rm with `Sys.command`, which lets the child write
+-- to forge's own stdout and stderr.  `Process.run` captures both instead, so
+-- this prints them once the child has ended.
+mod ForgeRun do
+  needs IO.Console
+  needs IO.Process
+
+  -- Print on stderr what a child process wrote there.  `IO.warn` adds a
+  -- line break and IO has no form that does not
+  -- (specs/todos/2026-12-24-io-no-stderr-write-without-newline.md), so the
+  -- text's last line break is dropped first.  git and rm end every message
+  -- with one.
+  pfn pass_on(text : String) : Unit do
+    let n = string_byte_length(text)
+    if n == 0 do ()
+    else if string_byte_at(text, n - 1) == 10 do Authority.ignore(IO.warn(string_slice(text, 0, n - 1)))
+    else Authority.ignore(IO.warn(text)) end end
+  end
+
+  doc """
+  Run `command` with `args`, print what it wrote to stdout and to stderr, and
+  give its exit status.  127 when it could not be started, as a shell gives.
+  """
+  fn status(command : String, args : List(String)) : Int do
+    match Process.run(command, args) do
+      Ok(Ok(r)) ->
+        Authority.ignore(IO.write(Process.stdout(r)))
+        pass_on(Process.stderr(r))
+        Process.exit_code(r)
+      _ -> 127
+    end
+  end
+end

@@ -660,6 +660,10 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
+  from this repository now runs six commands in `forge-march`. What they print, the exit status and
+  the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`
+  leaves the same manifest, commit and tag, and `FORGE_MARCH_BIN=off` still runs the OCaml code.
 - **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
   `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
   its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function

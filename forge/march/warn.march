@@ -1,0 +1,32 @@
+-- ForgeWarn: print a manifest's unknown-key warnings, each one once.
+--
+-- OCaml forge keeps a table of the warnings it has printed
+-- (`Project.warned` in forge/lib/project.ml).  A command here carries the
+-- same thing as a list: one manifest can be loaded more than once in a walk
+-- over the dependencies, and OCaml forge may have printed a file's warnings
+-- before it ran this program (`world.warned`, from FORGE_MARCH_WARNED).
+mod ForgeWarn do
+  needs IO.Console
+
+  pfn each(printed : List(String), path : String, ws : List(String)) : List(String) do
+    match ws do
+      Nil -> printed
+      Cons(w, rest) ->
+        let key = path ++ "\n" ++ w
+        if List.any(printed, fn k -> k == key) do each(printed, path, rest)
+        else
+          IO.warn(w)
+          each(Cons(key, printed), path, rest)
+        end
+    end
+  end
+
+  doc """
+  Print, on stderr, each warning `ws` of the file at `path` that was not
+  printed before.  `printed` is what this run has printed so far; the result
+  is that list with the new ones added.
+  """
+  fn fresh(world : ForgeProject.FpWorld, printed : List(String), path : String, ws : List(String)) : List(String) do
+    if List.any(world.warned, fn p -> p == path) do printed else each(printed, path, ws) end
+  end
+end
