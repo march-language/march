@@ -399,7 +399,7 @@ forge/march/                the parts of forge already written in March: the for
                              (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml). forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
 selfhost/                   the parts of the compiler frontend already written in March: the lexer (lexer.march, token.march),
-                             the token filter (filter.march), the AST types (ast.march) and the AST-to-JSON writer (ast_json.march).
+                             the token filter (filter.march), the AST types (ast.march), the AST-to-JSON writer (ast_json.march) and the parser (parser.march).
                              Nothing in the compiler runs them yet; each is held equal to
                              its OCaml module by selfhost/test/test_selfhost.ml. selfhost/README.md says how a piece moves
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml

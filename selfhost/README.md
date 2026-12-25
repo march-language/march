@@ -19,12 +19,12 @@ bootstrap story; that is a later decision.
 | `ast.march` | the types of `lib/ast/ast.ml` and its pure helpers | `MarchAst`: every node type; `show_ty`, `show_needs`, `proof_children`, `inspect_unprintable_ty`, the defaults |
 | `filter.march` | `make` in `lib/parser/token_filter.ml` | `MarchFilter`: `next` (the next token the parser sees), `tokens`, `message`, `position` |
 | `ast_json.march` | `lib/dump/ast_json.ml` | `MarchAstJson`: `module_`, `decl`, `expr`, `pattern`, `ty`, `fn_def` (a tree as the JSON `--emit-core-ast` prints), `float` (C's `%.17g`), `str` |
-| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter; the test runs it |
+| `parser.march` | the grammar of `lib/parser/parser.mly` | `MarchParser`: `module_` (the text of a file to its `AstModule`, or where it was rejected), `where_` |
+| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, or its tree as JSON from the parser; the test runs it |
 
-Not here yet: the parser. With the filter it has its input, and with the
-JSON writer it has its oracle: both parsers dump their tree and the test
-compares the text. See
-`specs/todos/2026-12-25-selfhost-parser.md`.
+Not here: the text of parse errors (`lib/parser/parse.ml`, the grammar's
+`error` productions, `Token_filter.make_with_state`) and the REPL entry
+points. See `specs/todos/2026-12-25-selfhost-parse-errors.md`.
 
 ## Names
 
@@ -60,6 +60,46 @@ it in both filters or in neither. A second bug the port found, tokens put
 back in the wrong order, is fixed in both
 (`specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md`).
 
+## The parser
+
+`lib/parser/parser.mly` is an LR(1) grammar that menhir compiles.
+`parser.march` is a recursive-descent parser written by hand: one function
+per nonterminal, each taking the tokens not yet read and giving a value and
+the tokens after it. The token list is an ordinary persistent list, so
+looking two tokens ahead costs nothing and needs no buffer.
+
+`MarchParser.module_(file, src)` gives the tree `Parse.module_` gives, node
+for node and span for span, or `Err` for a program the OCaml parser rejects.
+What had to be reproduced by hand:
+
+- **Spans.** A menhir `$loc` runs from the first token of a rule to its
+  last. Some are not what you would guess: the name of a binary operator
+  spans the whole expression, and each `let` in a lambda body spans to the
+  end of the last `let` of that body, because that rule is right-recursive.
+- **Conflicts.** Where the grammar has a shift/reduce conflict menhir
+  shifts, which here means "take the longer reading".
+- **Checks in grammar actions.** A repeated `backoff` label, clauses of one
+  function that are not adjacent, an attribute payload the grammar does not
+  know: these reject a program, so they are ported.
+- **Desugaring the grammar does.** String interpolation, list literals, list
+  comprehensions, `with`, `let?`, bounded quantifiers.
+
+What is not ported is the text of a parse error. A rejected program gets
+`ParseReject(line, col)`, the position where this parser gave up. That is
+often not the position menhir reports, so the test compares only the
+verdict.
+
+The port is about 2900 lines of code against 2833 lines of grammar. Every function
+carries `@[no_warn_recursion]`, because a recursive-descent parser recurses
+on purpose and `--check` reports each such call otherwise.
+
+By hand:
+
+```bash
+MARCH_LIB_PATH=selfhost march --compile --opt 2 -o lexdump selfhost/lexdump.march
+./lexdump parse list.txt    # one line of JSON per file, or ERROR line:col
+```
+
 ## The AST as JSON
 
 `MarchAstJson.module_(m)` gives the bytes `Ast_json.module_to_json` gives for
@@ -76,9 +116,9 @@ never makes one.
 
 The writer skips some fields of the tree, as the OCaml writer does
 (`fn_needs`, `actor_mailbox`, `iface_laws` and others; the list is at the
-top of `ast_json.march`). Two parsers that differ only there will look
-equal. Compare those fields another way when the parser is ported, or add
-them to both writers.
+top of `ast_json.march`). Two parsers that differ only there look equal,
+so the parser test does not check those fields
+(`specs/todos/2026-12-25-ast-json-skips-fields.md`).
 
 ## The lexer
 
@@ -91,7 +131,8 @@ It reads bytes with `string_byte_at`, so a position is a byte offset and a
 column is counted in bytes, as `Lexing.position` counts them.
 
 A float token keeps its source text (`TkFloat("1.5e3")`), because the lexer
-test compares what both lexers have. The parser will turn it into a Float.
+test compares what both lexers have. The parser turns it into a Float with
+`string_to_float`.
 
 The OCaml lexer has corners that look like mistakes (one interpolation depth
 and not a stack, `cap purely` lexing as `CAP_PURE` then `ly`). The port keeps
@@ -112,7 +153,7 @@ March source in about 1.6 seconds on the machine it was written on.
 ## The test
 
 `selfhost/test/test_selfhost.ml` (`dune build @selfhost/test/runtest`) has
-three groups.
+four groups.
 
 **`lexer`** and **`filter`** run the same inputs through the lexer alone and
 through the lexer and the filter:
@@ -135,6 +176,15 @@ the position is the one menhir reads when the token is returned. A
 difference is reported as the first differing line of the first differing
 file, and the inputs are kept.
 
+**`parser`** runs every input of the two groups above through both parsers,
+and about 110 more written by hand for corners of the grammar the corpus
+uses rarely or never (every attribute form, supervision options, protocol
+steps, `calc`, refinement aliases, each check a grammar action makes). Both
+sides print the tree as JSON, or `ERROR`, and the test compares the text.
+For a rejected program only the verdict is compared. About half of the
+hand-written cases and nearly all damaged copies are programs both parsers
+must reject. `MARCH_TEST_SHOW=n` prints the first `n` differences.
+
 **`ast`** has two cases:
 
 1. `MarchAst.show_ty` and `inspect_unprintable_ty` on 240 generated types.
@@ -145,21 +195,22 @@ file, and the inputs are kept.
    floats and strings with awkward values. The case fails if a node kind of
    the OCaml writer is in none of the trees.
 
-There is no March parser, so for both cases the test writes a March program
+These cases are older than the March parser, so the test writes a March program
 that builds each tree as a March value (`m_decl`, `m_expr`, ... print an
 OCaml tree as March constructor calls). Those printers match exhaustively:
 a new AST constructor does not compile until it is printed.
 
 The test was seen to fail before it was trusted. Deliberate breaks, each of
 which turned it red: 7 of the lexer, 12 of the filter, 5 of `show_ty`, 14
-of the JSON writer. Two of them were green at first and needed a new input:
-a `|` separator on its own line with a newline before `->`, and a float
-that is an exact tie at the eighteenth digit. So add an input when you
+of the JSON writer, 12 of the parser. Three of them were green at first and
+needed a new input: a `|` separator on its own line with a newline before
+`->`, a float that is an exact tie at the eighteenth digit, and a `backoff`
+clause that leaves a label at its default. So add an input when you
 touch a corner the corpus does not use.
 
 `MARCH_TEST_CORPUS=dir:dir` replaces the corpus directories for a run by hand;
-`MARCH_TEST_CORPUS=.` is every `.march` file in the repository (3091 when this
-was written, all equal for the lexer). The default list is shorter only to
+`MARCH_TEST_CORPUS=.` is every `.march` file in the repository (3095 when this
+was written, all equal for the lexer, the filter and the parser). The default list is shorter only to
 keep the dune dependencies short. `MARCH_TEST_KEEP=1` keeps the scratch
 directory of a passing run.
 

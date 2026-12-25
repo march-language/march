@@ -263,6 +263,126 @@ let damage rng src =
   | 2 -> String.sub src 0 at ^ c ^ String.sub src (min n (at + 1)) (n - min n (at + 1))
   | _ -> String.sub src 0 at
 
+(* Programs for the corners of the grammar that the repository's own files
+   reach rarely or never.  Each is the body of a module.  A case OCaml
+   rejects is still a case: the two parsers must agree on that too. *)
+let parser_cases =
+  [ (* expressions *)
+    "fn f(x) do ? end\nfn g(x) do ?later end\nfn h(x) do ?\nx end";
+    "fn f(a, b) do a == b end\nfn g(a, b) do a != b && a < b || a >= b end";
+    "fn g(a, b, c) do a == b == c end";
+    "fn f(a, b) do a - -b * !a end\nfn g(a) do a\n- 1 end";
+    "fn f(a) do a |> g |> h(1) || a && b end";
+    "fn f(a) do a +. 1.5 -. 2.0e3 *. a /. 1.0 ++ \"s\" % 2 end";
+    "fn f(a) do g(if a then 1 else 2, 3) end";
+    "fn h(a) do if a then 1 else 2 end";
+    "fn f(xs) do g(xs, fn x ->\n  let y = x\n  h(y)\n  y) end";
+    "fn f(xs) do g(fn -> 1, fn _ -> 2, fn (a, b : Int, linear c : T) -> a) end";
+    "fn f(xs) do g(fn x ->\n  affine let y = x\n  y) end";
+    "fn f(xs) do\n  let k = fn x ->\n    let a = x\n    let? b = a\n    let* c = b\n    linear let d = c\n    ghost let e = d\n    e\n  k\nend";
+    "fn f(xs) do [x * 2 for x in xs] end\nfn g(xs) do [a for (a, _) in xs, a > 0] end\nfn h() do [] end\nfn i() do [1, 2, 3] end";
+    "fn f(s) do { s with a: 1, b: 2 } end\nfn g() do { a: 1, tag: 2 } end\nfn h(state) do { state with n: state.n } end";
+    "fn f(n) do \"a${n}b${ g(n) }\" end\nfn g(n) do ~H\"x\" end\nfn h(n) do ~H\"x${n}y\" end\nfn i(n) do \"${n}\" end";
+    "fn f(p) do spawn(Worker) end\nfn g(p) do spawn(Worker, 1, p) end\nfn h(p) do spawn(worker, 1) end";
+    "fn i(p) do spawn(f(p), 1) end";
+    "fn f(p) do send(p, Msg(1)) end\nfn g() do dbg() end\nfn h(x) do dbg(x) end";
+    "fn f(x) do :ok end\nfn g(x) do :error(x, 1) end\nfn h(x) do :a.b end";
+    "fn f(x) do A.B.c(x) end\nfn g(x) do x.send(1) end\nfn h(x) do Chan.choose(x) end\nfn i(x) do x.offer end\nfn j(x) do Foo(x) end\nfn k() do Foo end\nfn l() do Foo() end";
+    "fn f(x) do f(x)(1) end";
+    "fn f(x) do f(x).y end";
+    "fn f(x) do (x) end\nfn g(x) do (x, 1) end\nfn h() do () end\nfn i(x) do\n  x\n  (x, 2)\nend";
+    "fn f(x) do\n  match do\n    x > 1 -> 1\n    _ -> 2\n  end\nend\nfn g(x) do match do | x -> 1 | _ -> 2 end end";
+    "fn f(x) do\n  match x do\n    1 | 2 | 3 -> 1\n    Some(y) as z when y > 0 -> 2\n    A.B(q) -> 3\n    :ok(v) -> 4\n    :none -> 5\n    -1 -> 6\n    -1.5 -> 7\n    { a, b: c } -> 8\n    [] -> 9\n    [a, b] -> 10\n    (a, b) -> 11\n    \"s\" -> 12\n    true -> 13\n    _ -> 14\n  end\nend";
+    "fn f(x) do\n  with Ok(a) <- g(x), Ok(b) <- h(a) do\n    a + b\n  else\n    Err(e) -> 0\n    _ -> 1\n  end\nend\nfn g(x) do with Ok(a) <- x do a end end";
+    "fn f(x) do restrict IO.Console, x do g() end end\nfn g(x) do mock IO.Clock, x with h do g() end end";
+    "fn f(x) do\n  fn inner(a, b : Int, (c, d), e \\\\ 1) : Int do a end\n  inner(1, 2, (3, 4))\nend";
+    "fn f(x) do do\n  let a = 1\n  a\nend end";
+    "fn f(x) do\n  let? a = g(x)\n  let* b = h(a)\n  let c : Int = b\n  linear let d = c\n  affine let e = d\n  c\nend";
+    "fn f(x) do\n  let? a = g(x)\nend";
+    (* proofs *)
+    "fn f(x) do\n  assert x > 0\n  assert x > 0 by lemma(x)\n  assert assert x by h\n  assert x by witness = 3\n  x\nend";
+    "fn f(x) do\n  assert x by other = 3\n  x\nend";
+    "fn f(x) do\n  reveal g\n  reveal A.g\n  with fuel(g, 4) do x end\nend";
+    "fn f(x) do\n  with gas(g, 4) do x end\nend";
+    "fn f(x) do\n  calc do\n    x + 1\n    == 1 + x by comm(x)\n    <= 2 + x\n    < 3 + x\n    >= x\n    > 0\n  end\nend";
+    "fn g(x) do calc do x end end";
+    "fn f(xs) do forall i in 0..len(xs), nth(xs, i) > 0 end\nfn g(xs) do exists x in elts(xs), x > 0 end\nfn h(m) do forall k in keys(m), k > 0 end";
+    "fn i(m) do forall k in m, k > 0 end";
+    (* types *)
+    "fn f(x : {Int | _ > 0}) : {v : Int | v != 0} do x end\nfn g(x : {Int | _ >= 0 else \"neg\" && _ < 9 else \"big\"}) : Int do x end\nfn h(x : {Int | _ >= 0 && _ < 5 else \"m\"}) : Int do x end";
+    "fn f(k : a -> Bool[p], xs : List(a)) : List(a[p]) do xs end\nfn g(k : a -> b -> Bool[p]) : Int do 1 end\nfn h(k : ({x : Int | x > 0}) -> ({y : Int | y > x}) -> Bool[p]) : Int do 1 end";
+    "fn f(k : (a, b) -> Bool[p]) : Int do 1 end";
+    "fn f(k : () -> Bool[p]) : Int do 1 end";
+    "fn f(k : ({Int | _ > 0}) -> Bool[p]) : Int do 1 end";
+    "fn f(k : ({x : Int | x > 0}) -> ({x : Int | x > 1}) -> Bool[p]) : Int do 1 end";
+    "fn f(k : a -> b needs c, g : a -> b -> c needs (c, IO.Console), h : (T needs ()), i : List(a -> b needs IO.FileRead(\"/x\"))) : Int do 1 end";
+    "fn f(a : linear T, b : affine scoped T, c : scoped linear T, d : A.B.C, e : A.B(Int), f : A.B[p], g : { x : Int, y : a -> b needs c }, h : (Int, a), i : ()) : Int do 1 end";
+    "type V(a, n) = Cons2(a, V(a, n))\ntype N = Z(Vec(a, n + 1 * 2), 3)";
+    (* declarations *)
+    "type A = B | C(Int, a -> b needs c) | :d | :e(Int)\nopaque type O = P | Q\nptype R = { a : Int, linear b : T, affine c : T }\ntype E = {}\nopaque type S = { a : Int }\ntag T";
+    "always_linear type L = M(Int)\nalways_linear opaque type L2 = M2\nalways_linear type L3 = { a : Int }\nalways_affine type F = G\nalways_affine opaque type F2 = G2\nalways_affine type F3 = { a : Int }";
+    "always_linear opaque type L = { a : Int }";
+    "type Pos = {Int | _ > 0}\nptype P2 = {v : Int | v > 0}\ntype Vec(a, n : Int) = {List(a) | len(_) == n}";
+    "type V(a, n : Int) = A | B";
+    "opaque type Pos = {Int | _ > 0}";
+    "derive Eq, Show for T\nsatisfy Eq, Ord for A, B";
+    "use A\nuse A.B.*\nuse A.{f, g}\nuse A.B.f\nuse A.{}\nimport A\nimport A.B\nimport A.B, only: [f, g]\nimport A, except: [f]\nimport A.{B, c}\nalias A.B.C, as: D\nalias A.B as E\nalias A.B";
+    "needs IO.Console, IO.FileRead(\"/etc\"), IO.NetConnect(\"h\", methods(get, head), no_redirects), IO.NetConnect(no_redirects), IO.Mut(\"a\", \"b\"), IO.Registry(prefix(\"w.\"))";
+    "needs IO.Mut(\"\", \"b\")";
+    "needs IO.Mut(\"a;b\")";
+    "needs IO.Registry(prefix(w))";
+    "needs IO.NetConnect(methods(\"get\"))";
+    "needs IO.Mut(name(\"b\"))";
+    "proof cap Live\nproof cap Live2 with SessionOps\ncap no_panic\ncap pure\ncap no_extern\ncap deterministic\ncap no_alloc\ncap verified\ncap total";
+    "doc \"d\"\nfn f() do 1 end\ndoc \"e\"\n@[inline]\n@[no_alloc(warn)]\npfn g() do 1 end\n@[no_alloc(transient)]\n@[opaque]\n@[decreases(n, m)]\n@[deprecated(\"use g\")]\n@[reflect(fuel: 3)]\n@inline(always)\n@x(transient)\nfn h(n, m) do 1 end";
+    "@[no_alloc(bogus)]\nfn f() do 1 end";
+    "@[deprecated]\nfn f() do 1 end";
+    "@[deprecated(g)]\nfn f() do 1 end";
+    "@[foo(1 + 2)]\nfn f() do 1 end";
+    "@[foo(A.b)]\nfn f() do 1 end";
+    "@[reflect(gas: 3)]\nfn f() do 1 end";
+    "@[local_delivery(1, 2)]\nfn f() do 1 end";
+    "@[local_delivery(Ok(1))]\n@[stdlib_internal(\"use X\")]\n@[stdlib_internal]\nfn f() do 1 end";
+    "doc \"d\"\ntype T = A";
+    "@[deprecated(\"x\")]\ntype T = A";
+    "ghost fn f(ghost n : Int, linear a : T, affine b : T, c \\\\ 1, d : Int \\\\ 2) : Int needs IO.Console, c, () when n > 0 do n end\nghost pfn g() do 1 end";
+    "fn f[a : Eq, b : Ord](x : a) : a needs c do x end\nfn send(x) do x end";
+    "fn f(0) do 0 end\nfn f(n) do n end\nfn g() do 1 end";
+    "fn f(0) do 0 end\nfn g() do 1 end\nfn f(n) do n end";
+    "fn f(0) needs IO.Console do 0 end\nfn f(n) needs IO.Clock do n end";
+    "fn f(0) needs IO.Console do 0 end\nfn f(n) : Int needs IO.Console do n end\nfn f(m) do m end";
+    "let x = 1\nlet (a, b) : (Int, Int) = (1, 2)";
+    "mod A.B.C do\n  fn f() do 1 end\n  mod D do end\nend";
+    "actor Counter do\n  state { n : Int, linear h : T }\n  init { n: 0 }\n  mailbox 100 drop_old\n  migrate old -> { n: old.n }\n  supervise do\n    strategy one_for_all\n    max_restarts 3 within 60\n    backoff base 10 cap 500 jitter 5%\n    Worker w restart transient shutdown 100\n    Worker v(1, 2) shutdown infinity restart temporary\n    Worker u shutdown brutal\n    Worker t\n  end\n  on Inc(n : Int, m) ensures state.n > 0 do { state with n: n } end\n  on_stop do () end\n  on Get() do state end\nend";
+    "actor A do\n  state { n : Int }\n  init(a : Int, b : T) { n: a }\n  on M() do state end\nend\nactor B do\n  state { }\n  init() { n: 0 }\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  mailbox 10 drop_new\n  mailbox 10 drop_new\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  mailbox 10 bogus\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  on_stop do () end\n  on_stop do () end\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    max_restarts 1 within 1\n    backoff jitter 5%\n  end\nend\nactor B do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    max_restarts 1 within 1\n    backoff cap 90\n  end\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy rest_for_one\n    max_restarts 1 within 1\n    backoff base 10 base 20\n  end\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    max_restarts 1 within 1\n    backoff cap 5 base 20\n  end\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    max_restarts 1 within 1\n    backoff base 10%\n  end\nend";
+    "actor A do\n  state { n : Int }\n  init { n: 0 }\n  supervise do\n    strategy one_for_one\n    max_restarts 1 within 1\n    W w restart permanent restart transient\n  end\nend";
+    "@invariant(state.n >= 0)\nactor A do\n  state { n : Int }\n  init { n: 0 }\nend\n@invariant(state.n >= 0)\n@[remote]\n@[compat(v1)]\n@[stdlib_internal]\nactor B do\n  state { n : Int }\n  init { n: 0 }\nend\n@[remote]\n@[compat(v2)]\nactor C do\n  state { n : Int }\n  init { n: 0 }\nend";
+    "@[no_alloc]\nactor A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    "@[deprecated(\"x\")]\nactor A do\n  state { n : Int }\n  init { n: 0 }\nend";
+    "@[endpoints]\nprotocol P do\n  role A needs IO.Console, IO.Net.Connect\n  may crash A, B\n  A -> B : Req(String)\n  item: B -> A : Int\n  A -> B : Int or crash do\n    B -> A : Int\n  end\n  it: A -> B : Int or crash do end\n  loop do\n    A -> B : Int\n    choose by A:\n      more -> A -> B : Bool\n      done -> A -> B : Bool\n              stop\n    end\n  end\n  loop atomic do\n    stop\n  end\n  choose by B: | a -> stop | b -> stop end\nend";
+    "@[other]\nprotocol P do\nend";
+    "protocol P do\n  halt\nend";
+    "protocol P do\n  loop fast do end\nend";
+    "protocol P do\n  may fail A\nend";
+    "interface Ord(a) requires Eq(a), A.Show(a) do\n  fn cmp : a -> a -> Int\n  fn lt : a -> a -> Bool needs IO.Console, A.B do x end\n  fn pure : a -> a needs ()\n  @[lemma]\n  fn refl(x : a) : {Unit | cmp(x, x) == 0}\nend";
+    "interface I(a) do\n  @[other]\n  fn law(x : a) : Int\nend";
+    "impl A.Ord(List(a)) when Ord(a), Eq(a) do\n  fn cmp(x, y) do 0 end\n  @[lemma]\n  fn refl(x) do () end\n  fn cmp(z) do 1 end\nend\nimpl Eq(Int) do end";
+    "sig S do\n  type T a b\n  type U\n  fn f : Int -> Int\nend";
+    "extern \"libc\" : Cap(LibC) do\n  fn malloc(n : Int) : Int\n  blocking raises fn read(consume h : T, n : Int) : Int = \"c_read\"\nend\nresource Hasher";
+    "extern \"libc\" : Cap(LibC) do\n  fast fn f() : Int\nend";
+    "extern \"libc\" : Cap(LibC) do\n  fn f(borrow h : T) : Int\nend";
+    "transitions H do\n  Conn: Closed -> Open via open_conn\n  Conn: Open -> Closed via close\nend";
+    "app MyApp do\n  on_start do () end\n  on_stop do () end\n  Supervisor.spec(:one_for_one, [])\nend\napp B do\n  1\nend";
+    "test \"t\" do assert true end\ndescribe \"d\" do\n  test \"u\" do 1 end\n  describe \"e\" do end\nend\nsetup do 1 end\nsetup_all do 2 end";
+    "describe \"d\" do\n  fn f() do 1 end\nend" ]
+
 let damaged_count = 3000
 
 (* Set by a failing case, so the inputs it names are still there to look at. *)
@@ -301,7 +421,9 @@ let inputs =
            generated "damaged" i (damage rng src))
      in
      files @ [ generated "keywords" 0 (keywords_source ()) ] @ List.mapi (generated "hard") hard_cases
-     @ List.mapi (generated "filter") filter_cases @ damaged)
+     @ List.mapi (generated "filter") filter_cases
+     @ List.mapi (fun i body -> generated "parser" i ("mod T do\n" ^ body ^ "\nend")) parser_cases
+     @ damaged)
 
 (* The compiled dump program. *)
 let lexdump =
@@ -953,6 +1075,64 @@ let test_json () =
       end)
     modules actual
 
+(* ── MarchParser ───────────────────────────────────────────────────────── *)
+
+(* Both parsers on the same file: the tree as one line of JSON, or `ERROR`
+   for a rejected program.  Only the verdict of a rejected program is
+   compared, not where or why: MarchParser does not port the text of parse
+   errors, and a recursive-descent parser gives up at another token than an
+   LR one does. *)
+let parse_sections = march_sections "parse"
+
+let ocaml_parse path src =
+  match March_parser.Parse.module_ ~filename:path src with
+  | Ok m -> Printf.sprintf "== %s\n%s\n" path (ocaml_json m)
+  | Error _ -> Printf.sprintf "== %s\nERROR\n" path
+
+let verdict_only section =
+  match String.split_on_char '\n' section with
+  | head :: second :: _ when String.length second >= 5 && String.sub second 0 5 = "ERROR" -> head ^ "\nERROR\n"
+  | _ -> section
+
+let check_parse group () =
+  let table = Lazy.force parse_sections in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let accepted = ref 0 in
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_parse path src in
+        if not (String.ends_with ~suffix:"\nERROR\n" want) then incr accepted;
+        match Hashtbl.find_opt table path with
+        | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
+        | Some got when verdict_only got <> want ->
+          let got_err = verdict_only got <> got || String.ends_with ~suffix:"\nERROR\n" got in
+          let want_err = String.ends_with ~suffix:"\nERROR\n" want in
+          if got_err && not want_err then
+            Some (Printf.sprintf "%s: OCaml accepts it, March rejects it: %s" path (String.trim (List.nth (String.split_on_char '\n' got) 1)))
+          else if want_err then Some (Printf.sprintf "%s: OCaml rejects it, March accepts it" path)
+          else begin
+            let n = min (String.length want) (String.length got) in
+            let rec first i = if i < n && want.[i] = got.[i] then first (i + 1) else i in
+            let at = first 0 in
+            let from = max 0 (at - 100) in
+            let cut s = String.sub s from (min 220 (String.length s - from)) in
+            Some (Printf.sprintf "%s: the trees differ from byte %d\n  OCaml: %s\n  March: %s" path at (cut want) (cut got))
+          end
+        | Some _ -> None)
+      mine
+  in
+  Printf.printf "%d %s inputs, %d accepted\n%!" (List.length mine) group !accepted;
+  match bad with
+  | [] -> ()
+  | _ ->
+    failed := true;
+    let dir = Lazy.force scratch in
+    let shown = List.filteri (fun i _ -> i < (match Sys.getenv_opt "MARCH_TEST_SHOW" with Some n -> int_of_string n | None -> 1)) bad in
+    Alcotest.failf "%d of %d %s inputs parse differently (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group dir (String.concat "\n" shown)
+
 let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote (Lazy.force scratch))))
 
 let () =
@@ -969,5 +1149,12 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_group ~filtered:true "filter");
           Alcotest.test_case "the corpus" `Quick (check_group ~filtered:true "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:true "damaged") ] );
+      ( "parser",
+        [ Alcotest.test_case "every keyword" `Quick (check_parse "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_parse "hard");
+          Alcotest.test_case "filter cases" `Quick (check_parse "filter");
+          Alcotest.test_case "parser cases" `Quick (check_parse "parser");
+          Alcotest.test_case "the corpus" `Quick (check_parse "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_parse "damaged") ] );
       ( "ast",
         [ Alcotest.test_case "show_ty on generated types" `Quick test_ast; Alcotest.test_case "the AST as JSON" `Quick test_json ] ) ]

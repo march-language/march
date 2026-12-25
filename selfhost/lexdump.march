@@ -1,7 +1,10 @@
--- lexdump: print the tokens of March source files, one token a line.
+-- lexdump: print the tokens of March source files, one token a line, or
+-- their trees.
 --
 --   lexdump lex LIST_FILE      the lexer's tokens (MarchLexer)
 --   lexdump filter LIST_FILE   the tokens the parser sees (MarchFilter)
+--   lexdump parse LIST_FILE    the tree as one line of JSON (MarchParser,
+--                              MarchAstJson), or `ERROR LINE:COL`
 --
 -- LIST_FILE names one source file a line.  For each file the program prints
 --
@@ -72,7 +75,19 @@ mod Lexdump do
     "ERROR " ++ pos(line, col) ++ " " ++ quoted(message) ++ "\n"
   end
 
-  pfn dump(filtered : Bool, path : String, src : String) : String do
+  -- The module's tree as one line of JSON, or `ERROR` for a rejected program.
+  pfn dump_parse(path : String, src : String) : String do
+    match MarchParser.module_(path, src) do
+      Ok(m) -> "== " ++ path ++ "\n" ++ MarchAstJson.module_(m) ++ "\n"
+      Err(e) -> "== " ++ path ++ "\nERROR " ++ MarchParser.where_(e) ++ "\n"
+    end
+  end
+
+  pfn dump(mode : String, path : String, src : String) : String do
+    if mode == "parse" do dump_parse(path, src) else dump_tokens(mode == "filter", path, src) end
+  end
+
+  pfn dump_tokens(filtered : Bool, path : String, src : String) : String do
     let head = Cons("== " ++ path ++ "\n", Nil)
     let lines = if filtered do
       match MarchFilter.tokens(src) do
@@ -91,17 +106,17 @@ mod Lexdump do
     string_join(List.reverse(lines), "")
   end
 
-  pfn each(filtered : Bool, paths : List(String)) : Unit do
+  pfn each(mode : String, paths : List(String)) : Unit do
     match paths do
       Nil -> ()
       Cons(path, rest) ->
-        if path == "" do each(filtered, rest)
+        if path == "" do each(mode, rest)
         else
           match Authority.must(File.read(path)) do
-            Ok(src) -> let _ = IO.write(dump(filtered, path, src))
+            Ok(src) -> let _ = IO.write(dump(mode, path, src))
             Err(_) -> let _ = IO.write("== " ++ path ++ "\nUNREADABLE\n")
           end
-          each(filtered, rest)
+          each(mode, rest)
         end
     end
   end
@@ -109,14 +124,14 @@ mod Lexdump do
   fn main() : Unit do
     match Authority.must(Process.argv()) do
       Cons(_, Cons(mode, Cons(list_file, Nil))) ->
-        if mode != "lex" && mode != "filter" do let _ = IO.warn("usage: lexdump lex|filter LIST_FILE")
+        if mode != "lex" && mode != "filter" && mode != "parse" do let _ = IO.warn("usage: lexdump lex|filter|parse LIST_FILE")
         else
           match Authority.must(File.read(list_file)) do
-            Ok(text) -> each(mode == "filter", string_split(text, "\n"))
+            Ok(text) -> each(mode, string_split(text, "\n"))
             Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
           end
         end
-      _ -> let _ = IO.warn("usage: lexdump lex|filter LIST_FILE")
+      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse LIST_FILE")
     end
   end
 end
