@@ -188,7 +188,7 @@ Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
 2026-09-21; TRMC is mandatory).
 
 A dev `--compile` (below `-O2`) of a program of TIR weight 5,000 or more is split
-into up to 8 LLVM units, compiled in parallel (`default_units` in `bin/main.ml`).
+into up to 8 LLVM units, compiled in parallel (`default_units` in `bin/stage_backend.ml`).
 `MARCH_UNITS=1` builds one unit: try it when a dev build misbehaves and the
 interpreter and a `--release` build do not. The split build's IR is `<file>.ll`
 plus `<file>.u<k>.ll`; `--emit-llvm` alone writes one file unless `MARCH_UNITS`

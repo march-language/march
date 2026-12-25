@@ -3,7 +3,7 @@
    specs/plans/2026-12-21-compiler-speed-parallel-plan.md).
 
    With the switch unset a dev `--compile` build chooses the count from the
-   program's size ([default_units] in bin/main.ml); the "default:" cases pin
+   program's size ([default_units] in bin/stage_backend.ml); the "default:" cases pin
    that rule's observable ends: a small program whole, a large one split,
    MARCH_UNITS=1 as the opt-out with its own cache entry.
 
@@ -825,7 +825,7 @@ let test_jobs_same_output () =
 (* ── The default split (MARCH_UNITS unset) ──────────────────────────── *)
 
 (* A program large enough for the default rule to split it
-   ([default_units] in bin/main.ml: one unit per 2500 of TIR weight, so two
+   ([default_units] in bin/stage_backend.ml: one unit per 2500 of TIR weight, so two
    units from 5000).  Each function is recursive, so the dev pipeline keeps
    it as a function of its own. *)
 let big_src =
