@@ -667,6 +667,70 @@ let impl_mutation_tests =
       ~module_file:"bigint.march" ~lemma:"value_mul_go"
       ~target:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d + carry), Cons(limb_low(x * d + carry), acc))"
       ~replacement:"    Cons(x, rest) -> mul_go(rest, d, limb_carry(x * d), Cons(limb_low(x * d + carry), acc))";
+    order_mutation "Decimal: an odd exponent step that drops its factor breaks pow10_go_value"
+      ~module_file:"decimal.march" ~lemma:"pow10_go_value"
+      ~target:"      if e % 2 == 1 do pow10_go(b * b, e / 2, acc * b)"
+      ~replacement:"      if e % 2 == 1 do pow10_go(b * b, e / 2, acc)";
+    order_mutation "Decimal: a last step that forgets the base breaks pow10_is_ten_pow"
+      ~module_file:"decimal.march" ~lemma:"pow10_is_ten_pow"
+      ~target:"      acc * b"
+      ~replacement:"      acc";
+    order_mutation "Decimal: scaling up by one power too few breaks scale_up_value"
+      ~module_file:"decimal.march" ~lemma:"scale_up_value"
+      ~target:"    else coef * pow10(n) end"
+      ~replacement:"    else coef * pow10(n - 1) end";
+    order_mutation "Decimal: a shift taken the wrong way round leaves the smaller scale unscaled, breaking align_keeps_values"
+      ~module_file:"decimal.march" ~lemma:"align_keeps_values"
+      ~target:"          (ca, scale_up(cb, sa - sb), sa)"
+      ~replacement:"          (ca, scale_up(cb, sb - sa), sa)";
+    order_mutation "Decimal: a sum labelled with the smaller scale breaks add_exact"
+      ~module_file:"decimal.march" ~lemma:"add_exact"
+      ~target:"          (scale_up(ca, sb - sa), cb, sb)"
+      ~replacement:"          (scale_up(ca, sb - sa), cb, sa)";
+    order_mutation "Decimal: a difference taken the wrong way round breaks sub_add_cancel"
+      ~module_file:"decimal.march" ~lemma:"sub_add_cancel"
+      ~target:"    Decimal(ca - cb, s)"
+      ~replacement:"    Decimal(cb - ca, s)";
+    order_mutation "Decimal: a product that adds the coefficients breaks mul_exact"
+      ~module_file:"decimal.march" ~lemma:"mul_exact"
+      ~target:"        Decimal(ca * cb, sa + sb)"
+      ~replacement:"        Decimal(ca + cb, sa + sb)";
+    order_mutation "Decimal: comparing raw coefficients without aligning breaks compare_by_value"
+      ~module_file:"decimal.march" ~lemma:"compare_by_value"
+      ~target:"    let (ca, cb, _) = align(a, b)"
+      ~replacement:"    let (ca, cb, _) = (coefficient(a), coefficient(b), 0)";
+    order_mutation "Decimal: an equal pair reported as less breaks compare_reflexive"
+      ~module_file:"decimal.march" ~lemma:"compare_reflexive"
+      ~target:"    if ca < cb do 0 - 1"
+      ~replacement:"    if ca <= cb do 0 - 1";
+    order_mutation "Decimal: a greater pair reported as less breaks compare_antisymmetric"
+      ~module_file:"decimal.march" ~lemma:"compare_antisymmetric"
+      ~target:"    else if ca > cb do 1"
+      ~replacement:"    else if ca > cb do 0 - 1";
+    order_mutation "Decimal: an unscaled smaller operand breaks compare_add"
+      ~module_file:"decimal.march" ~lemma:"compare_add"
+      ~target:"          (ca, scale_up(cb, sa - sb), sa)"
+      ~replacement:"          (ca, cb, sa)";
+    order_mutation "Decimal: an unscaled smaller operand breaks mul_distributes"
+      ~module_file:"decimal.march" ~lemma:"mul_distributes"
+      ~target:"          (scale_up(ca, sb - sa), cb, sb)"
+      ~replacement:"          (ca, cb, sb)";
+    order_mutation "Decimal: a tie that rounds toward zero breaks round_coef_half_up"
+      ~module_file:"decimal.march" ~lemma:"round_coef_half_up"
+      ~target:"    if first_dropped >= 5 do"
+      ~replacement:"    if first_dropped > 5 do";
+    order_mutation "Decimal: a negative value rounded toward zero breaks round_within_half_unit"
+      ~module_file:"decimal.march" ~lemma:"round_within_half_unit"
+      ~target:"      if coef < 0 do quotient - 1"
+      ~replacement:"      if coef < 0 do quotient + 1";
+    order_mutation "Decimal: reading the last kept digit instead of the first dropped one breaks round_within_half_unit"
+      ~module_file:"decimal.march" ~lemma:"round_within_half_unit"
+      ~target:"        let rounded = round_coef(coef, pow10(diff), pow10(diff - 1))"
+      ~replacement:"        let rounded = round_coef(coef, pow10(diff), pow10(diff))";
+    order_mutation "Decimal: a rounded hundreds count that is not scaled back breaks round_to_power_of_ten"
+      ~module_file:"decimal.march" ~lemma:"round_to_power_of_ten"
+      ~target:"        if places < 0 do Decimal(rounded * pow10(0 - places), 0)"
+      ~replacement:"        if places < 0 do Decimal(rounded * pow10(places), 0)";
     order_mutation "Crypto.secure_compare: ignoring a mismatch breaks the equality proof"
       ~module_file:"crypto.march" ~lemma:"diff_count_zero_equal"
       ~target:"      Cons(y, yr) -> diff_count(xr, yr, if x == y do diff else diff + 1 end)"
@@ -1460,7 +1524,13 @@ end
         check_file "tuple.march" [ "to_list_make"; "zip_agrees"; "unzip_zip" ];
         check_file "list.march" [ "empty_nil"; "singleton_cons"; "length_matches_len"; "length_cons" ];
         check_file "duration.march" [ "milliseconds_round_trip"; "multiply_milliseconds" ];
-        check_file "decimal.march" [ "from_int_fields"; "scaled_fields"; "zero_coefficient"; "abs_fields"; "mul_fields" ];
+        check_file "decimal.march"
+          (* The other Decimal lemmas (`add_exact`, `compare_by_value`, ...)
+             show a row only in a program that uses them, as DateTime's loop
+             lemmas do; the mutation tests cover those. *)
+          [ "from_int_fields"; "scaled_fields"; "zero_coefficient"; "abs_fields"; "mul_fields";
+            "ten_pow_positive"; "pow10_is_ten_pow"; "scale_up_value"; "add_at_own_scale"; "sub_at_own_scale";
+            "compare_reflexive"; "compare_antisymmetric"; "compare_transitive"; "order_swap" ];
         check_file "tls.march" [ "config_fields"; "client_defaults"; "server_defaults"; "version_codes" ];
         check_file "net_frame.march" [ "protocol_constants"; "overhead_parts" ];
         check_file "json.march" [ "error_context" ];
