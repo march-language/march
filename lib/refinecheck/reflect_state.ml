@@ -150,8 +150,14 @@ let float_ops : (string * (Smt.sort list * Smt.sort)) list =
 
 let float_sym (op : string) : string = "|r:float:" ^ op ^ "|"
 
-let float_sig (f : string) : (Smt.sort list * Smt.sort) option =
-  List.find_map (fun (op, s) -> if float_sym op = f then Some s else None) float_ops
+(* By symbol, built once: [sig_of] asks for every base symbol it meets, and
+   spelling all eleven symbols per question was a string per operator. *)
+let float_sigs : (string, Smt.sort list * Smt.sort) Hashtbl.t =
+  let t = Hashtbl.create 16 in
+  List.iter (fun (op, s) -> Hashtbl.replace t (float_sym op) s) float_ops;
+  t
+
+let float_sig (f : string) : (Smt.sort list * Smt.sort) option = Hashtbl.find_opt float_sigs f
 
 (** The IEEE body of a Float operator's symbol: the SMT-LIB expression over
     the parameters [a] (and [b]). *)

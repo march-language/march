@@ -8398,7 +8398,13 @@ and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
   match d with
   | A.DMod _ | A.DDescribe _ -> visit_decl_scoped ~root errctx defs ctx d
   (* Every other decl is a unit of its own: see [with_fn_counters]. *)
-  | _ -> with_fn_counters (fun () -> visit_decl_scoped ~root errctx defs ctx d)
+  | _ ->
+    if March_refine.Prof.on then
+      (* By source file, for a split by stdlib / dependency / project. *)
+      March_refine.Prof.span
+        ("visit " ^ (match d with A.DFn (fd, _) -> fd.A.fn_name.A.span.A.file | _ -> "<other decls>"))
+        (fun () -> with_fn_counters (fun () -> visit_decl_scoped ~root errctx defs ctx d))
+    else with_fn_counters (fun () -> visit_decl_scoped ~root errctx defs ctx d)
 
 and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
   (* A bare expression that is not a function clause: no parameters, no guard,
@@ -8963,7 +8969,7 @@ let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.
     Must be called with the prior-version record decls (e.g. [RawRecord]) so
     that their selectors are available when check_post reflects field projections. *)
 let register_types_for_check (decls : A.decl list) : unit =
-  Hashtbl.clear adt_ctors;
+  adt_ctors_clear ();
   Hashtbl.clear adt_arity;
   Hashtbl.clear ctor_field_sorts_poly;
   Hashtbl.clear ctor_field_sorts;
@@ -10669,6 +10675,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* A second pass over the same module ([check_module]) reads what the
      first one computed from the module alone: see [pass_memo]. *)
   incr passes_run;
+  March_refine.Prof.start (Printf.sprintf "pass%d " !passes_run);
   let again = match !memo with Some pm when pm.pm_in == m_in && pass_memo_on () -> Some pm | _ -> None in
   (* The occurrence sugar `T(k[p], v[p])` of an arity-n abstract refinement is
      its long form before anything reads a signature (multi-arg design
@@ -10688,6 +10695,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   let m = Hcr_baseline.strengthen m in
   let m = Refine_anon.lift m in
   let m = match again with Some pm -> pm.pm_module | None -> m in
+  March_refine.Prof.mark "prepare module";
   call_type_map := type_map;
   Hashtbl.reset ghost_fn_names;
   let rec note_ghost (ds : A.decl list) =
@@ -10717,7 +10725,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      Witness.set_module m;
      Witness.restart ()
    | _ -> Witness.set_module m);
-  Lemma_reduce.reset m;
+  (match again with Some _ -> Lemma_reduce.restart () | None -> Lemma_reduce.reset m);
   (* The ledger is per-module: without this, counts accumulate across every
      compilation in one process (the test binary today, an LSP session
      tomorrow) and a report would describe every module ever checked. *)
@@ -10760,8 +10768,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   string_byte_length_is_builtin :=
     gate "string_byte_length" "len" ~str:true
       (bare_builtin_undefined ~mod_name "string_byte_length" m.A.mod_decls);
+  March_refine.Prof.mark "reset, stdlib-shape gates";
   let all_mfns = collect_measure_fns m.A.mod_decls in
-  Hashtbl.reset adt_ctors;
+  adt_ctors_reset ();
   Hashtbl.reset adt_arity;
   Hashtbl.reset ctor_field_sorts_poly;
   Hashtbl.reset ctor_field_sorts;
@@ -10927,6 +10936,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
       [] mfns;
   (* The termination graph, built at most once per module: for the measure
      gate below and for phase 2's metric plan (before the walk). *)
+  March_refine.Prof.mark "register ADTs, sorts, measures";
   let term =
     match again with
     | Some pm -> pm.pm_term
@@ -10943,12 +10953,14 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      warning is syntactic; everything below works over the stdlib for a
      final walk that has nothing to find. *)
   if nothing_to_check then raise_notrace Nothing_to_check;
+  March_refine.Prof.mark "unknown attrs";
   diverges_conflicts errctx term m.A.mod_decls all_mfns;
   (* Reflection, phase 1a (specs/2026-10-29-refinement-reflection-design.md
      §3): every function that passes R1-R9 and R11 gets a logic symbol and
      its guarded definition, read by the two-stage discharge.  Automatic
      (D1); `MARCH_REFLECT=0` turns it off (an A/B switch for the oracles and
      the timing budget, not a user setting). *)
+  March_refine.Prof.mark "diverges_conflicts (forces term graph)";
   Reflect_state.reset ();
   Hashtbl.reset Reflect_state.hand_eq;
   (* Which `negate` a site applies (review C-3).  A literal `-2` is
@@ -10976,6 +10988,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        match Hashtbl.find_opt tbl sp with
        | Some b -> b
        | None -> (not any_user) && not (List.mem sp.A.file user_negate_files));
+  March_refine.Prof.mark "negate resolution";
   let reflection_off = Sys.getenv_opt "MARCH_REFLECT" = Some "0" in
   let has_proof_blocks =
     reflection_off && Array.exists (fun (u : Refine_term.unit_) ->
@@ -10996,6 +11009,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   end;
   (* The first blocker of a function the encoder does not reflect, as
      (rule number, "R<k>:<text>"). *)
+  March_refine.Prof.mark "Refine_reflect.install";
   let reflect_blocker (fd : A.fn_def) : (int * string) option =
     if not !Reflect_state.active then None
     else
@@ -11095,6 +11109,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     (reflect_fns m.A.mod_decls);
   (* `@[lemma]` (§4.2): L1, L2, L3 and L5; L4 needs the induction
      certificates, so it is decided where they are ([invalid_lemma_l4]). *)
+  March_refine.Prof.mark "opaque/reflect attribute checks";
   Hashtbl.reset lemma_valid;
   Hashtbl.reset lemma_unadmitted;
   Hashtbl.reset lemma_call_sites;
@@ -11180,9 +11195,9 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
          Hashtbl.replace file_digests f entry;
          entry
      in
-     (* The call sites by source unit and the predicate sites by file, indexed
-        once: each lemma used to filter both whole lists.  Filled back to
-        front, so [Hashtbl.find_all] returns them in list order. *)
+     (* The call sites by source unit, indexed once: each lemma used to
+        filter the whole list.  Filled back to front, so [Hashtbl.find_all]
+        returns them in list order. *)
      let sites_by_src : (int, int) Hashtbl.t = Hashtbl.create 1024 in
      List.iter
        (fun (st : Refine_term.site) ->
@@ -11190,13 +11205,6 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
          | Refine_term.S_unit v -> Hashtbl.add sites_by_src st.Refine_term.s_src v
          | _ -> ())
        (List.rev g.Refine_term.sites);
-     let preds_by_file : (string, A.span * int) Hashtbl.t = Hashtbl.create 64 in
-     List.iter
-       (fun ((psp : A.span), tgt) ->
-         match tgt with
-         | Refine_term.S_unit v -> Hashtbl.add preds_by_file psp.A.file (psp, v)
-         | _ -> ())
-       (List.rev g.Refine_term.pred_sites);
      let manifests = Hashtbl.create 2 in
      let manifest_for file =
        let path =
@@ -11212,6 +11220,46 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
          Hashtbl.replace manifests path m;
          m
      in
+     (* The files of an SCC and of everything it reaches, once per SCC: the
+        lemmas of one file name the same callees over and over, and each one
+        used to walk the graph from every callee again
+        ([Refine_term.reachable_sccs]) only to collect these files.  The SCCs
+        form a DAG, so a set per SCC, built from its successors' sets. *)
+     let module FS = Set.Make (String) in
+     let closure_files : (int, FS.t) Hashtbl.t = Hashtbl.create 256 in
+     let rec files_from si =
+       match Hashtbl.find_opt closure_files si with
+       | Some fs -> fs
+       | None ->
+         let members = g.Refine_term.sccs.(si) in
+         let own =
+           List.fold_left (fun acc v -> FS.add g.Refine_term.units.(v).Refine_term.u_span.A.file acc) FS.empty members
+         in
+         (* Before the successors: a cycle cannot happen between SCCs, and
+            an edge back into [si] is skipped below. *)
+         Hashtbl.replace closure_files si own;
+         let all =
+           List.fold_left
+             (fun acc u ->
+               List.fold_left
+                 (fun acc (e : Refine_term.edge) ->
+                   let d = g.Refine_term.scc_of.(e.Refine_term.e_dst) in
+                   if d = si then acc else FS.union acc (files_from d))
+                 acc g.Refine_term.out.(u))
+             own members
+         in
+         Hashtbl.replace closure_files si all;
+         all
+     in
+     (* The predicate sites by file and line: each lemma used to filter its
+        file's whole list for the lines of its own body. *)
+     let preds_at : (string * int, int) Hashtbl.t = Hashtbl.create 1024 in
+     List.iter
+       (fun ((psp : A.span), tgt) ->
+         match tgt with
+         | Refine_term.S_unit v -> Hashtbl.add preds_at (psp.A.file, psp.A.start_line) v
+         | _ -> ())
+       g.Refine_term.pred_sites;
      List.iter
        (fun (qname, (fd : A.fn_def)) ->
          let sp = fd.A.fn_name.A.span in
@@ -11227,25 +11275,18 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
              | [] -> sp.A.start_line
            in
            let direct =
-             Hashtbl.find_all sites_by_src u.Refine_term.u_id
-             @ List.filter_map
-                 (fun ((psp : A.span), v) ->
-                   if psp.A.start_line >= sp.A.start_line && psp.A.start_line <= body_end then Some v else None)
-                 (Hashtbl.find_all preds_by_file sp.A.file)
-           in
-           let sccs =
-             List.concat_map
-               (fun v ->
-                 let si = g.Refine_term.scc_of.(v) in
-                 si :: Refine_term.reachable_sccs g si)
-               (u.Refine_term.u_id :: direct)
+             let acc = ref (Hashtbl.find_all sites_by_src u.Refine_term.u_id) in
+             for line = sp.A.start_line to body_end do
+               acc := Hashtbl.find_all preds_at (sp.A.file, line) @ !acc
+             done;
+             !acc
            in
            let files =
-             sp.A.file
-             :: List.concat_map
-                  (fun si -> List.map (fun v -> g.Refine_term.units.(v).Refine_term.u_span.A.file) g.Refine_term.sccs.(si))
-                  sccs
-             |> List.sort_uniq compare
+             FS.elements
+               (List.fold_left
+                  (fun acc v -> FS.union acc (files_from g.Refine_term.scc_of.(v)))
+                  (FS.singleton sp.A.file)
+                  (u.Refine_term.u_id :: direct))
              (* An entry path can be relative while its dependencies
                 use the compiler's absolute stdlib root. Order by the
                 same filenames we encode, retaining every distinct path. *)
@@ -11330,6 +11371,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
             (Printf.sprintf "@[measure] `%s` %s" name why)
         | None -> ())
     (List.rev !unfold_measures);
+  March_refine.Prof.mark "lemma gates L1-L3,L5, manifest";
   if measure_axioms then begin
     (* Measure symbols are not module-qualified, so two `@[measure]`s with one
        name (a user's and a stdlib module's) would each emit a `declare-fun`
@@ -11461,6 +11503,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
                name))
       mfns
   end;
+  March_refine.Prof.mark "measure axioms";
   let defs = collect_all_defs m.A.mod_decls in
   reset_param_tables ();
   collect_param_tables m.A.mod_decls;
@@ -11474,6 +11517,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      the gate admits each one atomically.  [ih_spans] stays set for the
      element-return gate and the walk (the self-call hypotheses read it),
      and is cleared when this function returns. *)
+  March_refine.Prof.mark "collect defs, param tables, sigs";
   Hashtbl.reset ih_spans;
   Refine_post.lemma_verdict := (fun ~root _ fd -> lemma_scratch_verdict ~root defs fd);
   Refine_post.post_walk_verdict := (fun ~root _ fd -> post_scratch_verdict ~root defs fd);
@@ -11552,6 +11596,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
         | _ -> None);
   lemma_called := [];
   manifest_rows := [];
+  March_refine.Prof.mark "lemma setup";
   gate_unverified_posts_ih ~root
     ~allow:(fun name (fd : A.fn_def) ->
       let span = fd.A.fn_name.A.span in
@@ -11598,6 +11643,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   (* [find_all] returns the newest binding first; add in reverse to keep the
      first match of [lemmas_q]. *)
+  March_refine.Prof.mark "gate_unverified_posts_ih";
   let named_lemma = index_by (fun (_, fd) -> fn_span fd) (List.rev lemmas_q) in
   let called_lemma = index_by fn_span (Hashtbl.fold (fun _ l acc -> l :: acc) lemma_call_sites []) in
   List.iter
@@ -11636,6 +11682,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
         end
         else None)
       lemmas_q;
+  March_refine.Prof.mark "lemma L4";
   ret_elem_demand := None;
   gate_elem_returns ~root defs m.A.mod_decls;
   (* Termination, phase 2 (design §3.3-§3.5, §9): plan the metric
@@ -11645,6 +11692,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      certificates after it.  Report-only (D2): nothing here feeds the
      induction hypothesis, and no SCC is planned in a module with no
      annotation unless the report asked for it. *)
+  March_refine.Prof.mark "gate_elem_returns";
   Hashtbl.reset Refine_term.last_certs;
   Hashtbl.reset Refine_term.last_inferred;
   Hashtbl.reset Refine_term.last_inferred_exprs;
@@ -11720,6 +11768,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   (* Always walk: a function may have a refined *return* (postcondition) even
      with no refined parameters, so it won't appear in [defs]. *)
+  March_refine.Prof.mark "plan termination";
   let hidden = final_hidden ~audit skip_stdlib_bodies in
   (* Reuse the normal metric verdicts and check any report-only sites with
      the same path facts during the walk. If two different metrics share a
@@ -11747,6 +11796,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
       Refine_actor_effect.with_graph (Lazy.force term).Refine_term.graph
         (fun () -> Refine_actor_delivery.with_definitions m.A.mod_decls
           (fun () -> walk_final ~root errctx defs ~hidden m.A.mod_decls)));
+  March_refine.Prof.mark "final walk";
   let finish t pl =
     Refine_term.finish t pl ~verdicts:(fun sp ->
         Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
@@ -11835,6 +11885,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* Vocabulary warning: runs last so [registered_measures] (set at the top of
      this function) is already populated — otherwise a user `@[measure]`
      would look unrecognized and warn spuriously. *)
+  March_refine.Prof.mark "termination finish";
   warn_predicate_decls ~path:m.A.mod_name.A.txt errctx ~strict:(decls_declare_verified m.A.mod_decls) m.A.mod_decls;
   (* Coverage audit: runs last, only when asked, and touches neither [errctx]
      nor the obligation ledger; it is a read-only classification of every
@@ -11872,6 +11923,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      silent, not a warning, matching every other optional argument here.
      Every existing caller that does not supply it keeps today's exact
      behaviour ([desugar_dropped] simply has nothing to compare against). *)
+  March_refine.Prof.mark "vocabulary warning, coverage";
   match audit with
   | None -> ()
   | Some sink ->
@@ -12165,7 +12217,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   in
   let saved_shared = !Refine.shared_files in
   Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
-  Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
+  Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared; March_refine.Prof.report ()) @@ fun () ->
   let before = errctx.Err.diagnostics in
   (* Every pass after the first reads the first one's [pass_memo]. *)
   let memo = ref None in

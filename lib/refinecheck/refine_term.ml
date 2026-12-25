@@ -750,14 +750,21 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         | _ -> false)
   in
   let prefer_decl key = match own_file_decl key with Some id -> Some id | None -> lib_decl key in
+  (* One answer per module path: every name lookup asks for its scope's. *)
+  let candidates_memo : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   let candidates path =
-    (* "A.B." -> ["A.B."; "A."; ""] *)
-    let segs = String.split_on_char '.' path |> List.filter (( <> ) "") in
-    let rec prefixes = function
-      | [] -> [ "" ]
-      | segs -> (String.concat "." segs ^ ".") :: prefixes (List.rev (List.tl (List.rev segs)))
-    in
-    prefixes segs
+    match Hashtbl.find_opt candidates_memo path with
+    | Some ps -> ps
+    | None ->
+      (* "A.B." -> ["A.B."; "A."; ""] *)
+      let segs = String.split_on_char '.' path |> List.filter (( <> ) "") in
+      let rec prefixes = function
+        | [] -> [ "" ]
+        | segs -> (String.concat "." segs ^ ".") :: prefixes (List.rev (List.tl (List.rev segs)))
+      in
+      let ps = prefixes segs in
+      Hashtbl.replace candidates_memo path ps;
+      ps
   in
   (* A dotted or bare name looked up in [tbl] relative to each enclosing module. *)
   let lexical_abs tbl q =
@@ -793,16 +800,17 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     match
       List.find_map
         (fun p ->
-          match (if hide (p ^ n) then None else Hashtbl.find_opt tbl (p ^ n)) with
+          let key = p ^ n in
+          match (if hide key then None else Hashtbl.find_opt tbl key) with
           (* A bare name only: a dotted one (`List.append` under a nested
              `mod List`) is resolved differently by the two backends, so it
              stays ambiguous (review C-A). *)
-          | Some _ when (not (String.contains n '.')) && prefer (p ^ n) <> None -> prefer (p ^ n)
+          | Some _ when (not (String.contains n '.')) && prefer key <> None -> prefer key
           | Some r ->
             if track then begin
               (* Two declarations under this key, or a [use] at the same
                  level that also supplies the name. *)
-              (match Hashtbl.find_opt reg_pos (p ^ n) with Some (_ :: _ :: _) -> ambig := true | _ -> ());
+              (match Hashtbl.find_opt reg_pos key with Some (_ :: _ :: _) -> ambig := true | _ -> ());
               (match use_at p with Some r' when r' <> r -> ambig := true | _ -> ())
             end;
             Some r
@@ -818,6 +826,47 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         | Some orig -> lexical_abs tbl (orig ^ "." ^ rest)
         | None -> None)
       | None -> None)
+  in
+  (* The two lookups the walk makes, remembered per scope.  Every table they
+     read ([globals], [externs_tbl], [reg_ids], [reg_pos], [mod_paths]) is
+     complete before the walk starts, so an answer depends on the name, the
+     scope ([cur], by identity) and the file ([cur_file]) alone; one module's
+     bodies ask for the same few names again and again, and each miss walks
+     every enclosing prefix and every `use`.  The ambiguity a lookup found
+     is kept with its answer and raised again on a hit. *)
+  let memo_scope = ref !cur and memo_file = ref !cur_file in
+  let global_memo : (string, int option * bool) Hashtbl.t = Hashtbl.create 64 in
+  let extern_memo : (string, bool) Hashtbl.t = Hashtbl.create 64 in
+  let memo_sync () =
+    if !memo_scope != !cur || !memo_file <> !cur_file then begin
+      memo_scope := !cur;
+      memo_file := !cur_file;
+      Hashtbl.reset global_memo;
+      Hashtbl.reset extern_memo
+    end
+  in
+  let lookup_global n : int option =
+    memo_sync ();
+    match Hashtbl.find_opt global_memo n with
+    | Some (r, amb) ->
+      if amb then ambig := true;
+      r
+    | None ->
+      let before = !ambig in
+      ambig := false;
+      let r = lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals n in
+      Hashtbl.replace global_memo n (r, !ambig);
+      ambig := before || !ambig;
+      r
+  in
+  let is_extern n : bool =
+    memo_sync ();
+    match Hashtbl.find_opt extern_memo n with
+    | Some r -> r
+    | None ->
+      let r = lookup externs_tbl n <> None in
+      Hashtbl.replace extern_memo n r;
+      r
   in
   let module T = March_typecheck.Typecheck in
   let type_tbl = collect_types decls in
@@ -886,16 +935,15 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | None when !set_measure && List.mem n set_measure_vocab -> T_trusted
     | None -> (
       let found =
-        match lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals n with
+        match lookup_global n with
         | Some id -> Some id
-        | None when arity >= 0 ->
-          lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals (Printf.sprintf "%s$%d" n arity)
+        | None when arity >= 0 -> lookup_global (Printf.sprintf "%s$%d" n arity)
         | None -> None
       in
       match found with
       | Some id -> T_unit id
       | None ->
-        if lookup externs_tbl n <> None then T_trusted
+        if is_extern n then T_trusted
         else resolve_builtin ?args ~user_ifs:(Hashtbl.find_all iface_methods n) n)
   and resolve_builtin ?(args : A.expr list option) ~user_ifs n : target =
           let builtin = Hashtbl.find_opt (Lazy.force builtin_table) n in
@@ -939,7 +987,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | T_unit dst -> S_unit dst
     | T_impls (ds, _) -> S_impls ds
     | T_value -> S_value
-    | T_trusted -> if lookup externs_tbl n <> None then S_extern else S_builtin
+    | T_trusted -> if is_extern n then S_extern else S_builtin
     | T_unresolved -> S_unresolved
   in
   let rec pred_ty env (t : A.ty) : unit =
@@ -1013,7 +1061,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
            site S_value;
            fv_calls := (src, head) :: !fv_calls
          | T_trusted ->
-           site (if lookup externs_tbl n.A.txt <> None then S_extern else S_builtin);
+           site (if is_extern n.A.txt then S_extern else S_builtin);
            if is_ident n.A.txt then trusted := (src, n.A.txt) :: !trusted
          | T_unresolved ->
            site S_unresolved;
@@ -1075,7 +1123,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         (* A builtin or extern named as a value; never a local (that is
            [T_value]), never an operator. *)
         if is_ident n.A.txt then
-          site (if lookup externs_tbl n.A.txt <> None then S_extern else S_builtin)
+          site (if is_extern n.A.txt then S_extern else S_builtin)
       | T_unresolved -> site S_unresolved; unresolved := (src, n.A.txt) :: !unresolved)
     | A.EBlock (es, _) -> ignore (List.fold_left (fun env ex -> block_item ~src ~owner ~lam env ex) env es)
     | A.ELet (b, _) -> w b.A.bind_expr
