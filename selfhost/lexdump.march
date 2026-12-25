@@ -1,0 +1,104 @@
+-- lexdump: print the tokens of March source files, one token a line.
+--
+--   lexdump LIST_FILE
+--
+-- LIST_FILE names one source file a line.  For each file the program prints
+--
+--   == PATH
+--   1:0-1:3 MOD
+--   1:4-1:8 UPPER_IDENT "Main"
+--   ...
+--
+-- and, where the lexer stops, a last line `ERROR LINE:COL "message"`.
+-- selfhost/test/test_selfhost.ml prints the same thing from the OCaml lexer
+-- and compares.  A payload is quoted with `"` and `\` and every byte
+-- outside printable ASCII written as `\ddd`.
+mod Lexdump do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  pfn digit3(b : Int) : String do
+    int_to_string(b / 100) ++ int_to_string((b / 10) % 10) ++ int_to_string(b % 10)
+  end
+
+  pfn quoted_from(s : String, i : Int, seg : Int, acc : List(String)) : List(String) do
+    let b = string_byte_at(s, i)
+    if b < 0 do Cons(string_slice(s, seg, i - seg), acc)
+    else if b >= 32 && b <= 126 && b != 34 && b != 92 do quoted_from(s, i + 1, seg, acc)
+    else quoted_from(s, i + 1, i + 1, Cons("\\" ++ digit3(b), Cons(string_slice(s, seg, i - seg), acc))) end end
+  end
+
+  pfn quoted(s : String) : String do
+    "\"" ++ string_join(List.reverse(quoted_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
+  pfn payload(t : Tok) : String do
+    match t do
+      TkInt(n) -> " " ++ int_to_string(n)
+      TkFloat(s) -> " " ++ s
+      TkBool(b) -> if b do " true" else " false" end
+      TkString(s) -> " " ++ quoted(s)
+      TkAtom(s) -> " " ++ quoted(s)
+      TkLowerIdent(s) -> " " ++ quoted(s)
+      TkUpperIdent(s) -> " " ++ quoted(s)
+      TkSigilPrefix(s) -> " " ++ quoted(s)
+      TkInterpStart(s) -> " " ++ quoted(s)
+      TkInterpMid(s) -> " " ++ quoted(s)
+      TkInterpEnd(s) -> " " ++ quoted(s)
+      _ -> ""
+    end
+  end
+
+  pfn pos(line : Int, col : Int) : String do
+    int_to_string(line) ++ ":" ++ int_to_string(col)
+  end
+
+  pfn token_line(t : LexToken) : String do
+    pos(t.start_line, t.start_col) ++ "-" ++ pos(t.end_line, t.end_col) ++ " "
+      ++ MarchToken.name(t.tok) ++ payload(t.tok) ++ "\n"
+  end
+
+  pfn token_lines(ts : List(LexToken), acc : List(String)) : List(String) do
+    match ts do
+      Nil -> acc
+      Cons(t, rest) -> token_lines(rest, Cons(token_line(t), acc))
+    end
+  end
+
+  pfn dump(path : String, src : String) : String do
+    let head = Cons("== " ++ path ++ "\n", Nil)
+    let lines = match MarchLexer.tokens(src) do
+      LexDone(ts) -> token_lines(ts, head)
+      LexFailed(ts, e, line, col) ->
+        Cons("ERROR " ++ pos(line, col) ++ " " ++ quoted(MarchLexer.message(e)) ++ "\n", token_lines(ts, head))
+    end
+    string_join(List.reverse(lines), "")
+  end
+
+  pfn each(paths : List(String)) : Unit do
+    match paths do
+      Nil -> ()
+      Cons(path, rest) ->
+        if path == "" do each(rest)
+        else
+          match Authority.must(File.read(path)) do
+            Ok(src) -> let _ = IO.write(dump(path, src))
+            Err(_) -> let _ = IO.write("== " ++ path ++ "\nUNREADABLE\n")
+          end
+          each(rest)
+        end
+    end
+  end
+
+  fn main() : Unit do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(list_file, Nil)) ->
+        match Authority.must(File.read(list_file)) do
+          Ok(text) -> each(string_split(text, "\n"))
+          Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
+        end
+      _ -> let _ = IO.warn("usage: lexdump LIST_FILE")
+    end
+  end
+end

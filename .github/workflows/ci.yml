@@ -148,10 +148,10 @@ jobs:
   # vCPUs, with forge/test's hot-reload suites (upgrade-from ~3500
   # CPU-seconds over 7 cases, deploy-e2e ~970 s, hcr-manifest-diff,
   # release_build, build_check) competing with test/'s fixture compiles and
-  # march-stdlib/errors. `forge` is `@forge/runtest` alone and `rest` is
-  # `@test/runtest @lsp/runtest`: only those three directories define tests,
-  # and `rest` fails if a dune file elsewhere starts to, so nothing can fall
-  # out of both. Linux only: one extra ~2 min setup on the 20-slot pool.
+  # march-stdlib/errors. `forge` is `@forge/runtest` (and `@selfhost/runtest`,
+  # under a minute) and `rest` is `@test/runtest @lsp/runtest`: only those
+  # four directories define tests, and `rest` fails if a dune file elsewhere
+  # starts to, so nothing can fall out of both. Linux only: one extra ~2 min setup on the 20-slot pool.
   #
   # Ubuntu only. macOS stays ONE `dune runtest` job (`all`): there the unsharded
   # run took ~32 min, off the critical path, and the same split measured 67
@@ -252,12 +252,12 @@ jobs:
             compiler)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_compiler ;;
             rest)
               # `dune runtest` minus forge/ (the `forge` shard). A dune file
-              # declaring tests outside test/, lsp/ and forge/ would run in
-              # neither shard: refuse it here.
+              # declaring tests outside test/, lsp/, forge/ and selfhost/
+              # would run in neither shard: refuse it here.
               stray=$(git ls-files '*dune' | xargs grep -l -E '\(alias runtest\)|\(tests? |\(test$' \
-                | grep -v -E '^(test|lsp|forge)/' || true)
+                | grep -v -E '^(test|lsp|forge|selfhost)/' || true)
               if [ -n "$stray" ]; then
-                echo "::error::tests declared outside test/, lsp/ and forge/, which no ubuntu shard runs: $stray"
+                echo "::error::tests declared outside test/, lsp/, forge/ and selfhost/, which no ubuntu shard runs: $stray"
                 exit 1
               fi
               # MARCH_TEST_PROCS was added for run_authority, which reads
@@ -276,7 +276,9 @@ jobs:
             # 47 and `forge` 40 (PR #1271).
             # run_dep_grants (seconds) is here too, to keep it off `rest` and
             # `compiler`, both near their step timeout.
-            forge)       dune build @forge/runtest @test/runtest-run_errors @test/runtest-test_jit @test/runtest-run_cap_conformance @test/runtest-run_dep_grants ;;
+            # @selfhost/runtest: the frontend pieces written in March against
+            # their OCaml modules (selfhost/test, under a minute).
+            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors @test/runtest-test_jit @test/runtest-run_cap_conformance @test/runtest-run_dep_grants ;;
             # run_captures (capture sets, ocap phase 8a) is its own shard.
             # It is ~15 CPU-min of `march --check` and interpreter runs, each
             # from a cold cache. In `forge` (44-61 min on main) it took this
