@@ -93,6 +93,8 @@ expect suites "cap_conformance" -- test/run_cap_conformance.ml
 expect suites "cap_conformance" -- stdlib/authority.march
 expect dune "@forge/test/runtest" -- forge/lib/cmd_add.ml
 expect dune "@forge/test/runtest" -- lib/fswalk/fswalk.ml
+expect dune "@forge/test/runtest" -- forge/test/datalog/transcript.expected
+expect dune "@forge/test/runtest" -- stdlib/datalog.march
 expect suites "compiler" -- lib/fswalk/fswalk.ml
 expect dune "@test/types-check" -- specs/lang/types/accept/t01_literals.march
 expect checks "specs/lang/refine/check_refine.sh" -- specs/lang/refine/reject/k01_precondition.march

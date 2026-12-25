@@ -339,4 +339,12 @@ mod Duration do
   fn multiply_milliseconds(d : Duration, factor : Int)
     : {Unit | to_milliseconds(multiply(d, factor)) == to_milliseconds(d) * factor} do () end
 
+  doc "`add` undoes `subtract`."
+  @[lemma]
+  fn add_subtract(a : Duration, b : Duration) : {Unit | add(subtract(a, b), b) == a} do () end
+
+  doc "A second is a thousand milliseconds."
+  @[lemma]
+  fn seconds_milliseconds(n : Int) : {Unit | seconds(n) == milliseconds(n * 1000)} do () end
+
 end
