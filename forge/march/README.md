@@ -28,6 +28,8 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
 | `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
+| `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
+| `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
 | `forge.march` | the commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
 Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`) because
@@ -50,6 +52,8 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
 forge-march audit-why [--explain] FACTS_FILE
+forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
+forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 ```
 
 forge still parses the command line (options in any position, `--offline`,
@@ -83,6 +87,18 @@ top of `cmd_audit.march`. There is no OCaml version of the query, so
 `forge/test/test_audit_why.ml` is its reference: it works each answer out
 with a plain closure and `Cap_lattice.cap_subsumes` and compares the whole
 output.
+
+## `forge facts`: the compiler's facts, rules in March
+
+`forge facts` is split the same way. OCaml forge runs `march facts` on the
+project's files (`lib/typecheck/typecheck_facts.ml` writes them from the
+tables the capability checks fill), adds `pkg`, `depends` and `module_pkg`
+lines, and writes the lot to a temporary file (`forge/lib/cmd_facts.ml`).
+`forge-march facts-query` and `facts-why` load the file with `facts.march`
+and run rules over it. `forge/test/test_facts.ml` is the reference: it
+generates projects from a model, requires the facts to equal the model and to
+sum to what `march caps` prints, and compares each `--why-cap` answer with a
+plain breadth-first walk.
 
 ## What the test covers
 

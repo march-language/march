@@ -18,7 +18,7 @@ let known_builtin_names =
     "install"; "uninstall"; "archives"; "update"; "verify";
     "toolchain"; "upgrade"; "watch"; "bench"; "version"; "release";
     "licenses"; "tree"; "outdated"; "why"; "search"; "notebook"; "doc"; "phases"; "cap"; "audit"; "ffi"; "fix"; "help";
-    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query" ]
+    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query"; "facts" ]
 
 (* --------------------------------------------------------- pre-dispatch ---
    Archive tasks look like "bastion.new" — dotted namespaces not used by any
@@ -1217,6 +1217,74 @@ let phases_cmd =
   Cmd.v (Cmd.info "phases"
            ~doc:"Serve the phase viewer for --dump-phases output at http://localhost:PORT")
     Term.(const run $ port)
+
+(* ------------------------------------------------------------------ forge facts *)
+
+let facts_cmd =
+  let rules =
+    Arg.(value & opt (some string) None &
+         info ["rules"] ~docv:"FILE"
+           ~doc:"Run the Datalog rules in $(docv) over the facts and print every answer to GOAL")
+  in
+  let goal =
+    Arg.(value & pos 0 (some string) None &
+         info [] ~docv:"GOAL"
+           ~doc:"With $(b,--rules): one atom to answer, such as $(b,'reaches(\\\"App.main\\\", X)')")
+  in
+  let why_cap =
+    Arg.(value & opt (some string) None &
+         info ["why-cap"] ~docv:"CAPABILITY"
+           ~doc:"List the functions that $(b,main) reaches whose own code needs $(docv), a wider \
+                 capability or a part of it, each with the chain of references that reaches it")
+  in
+  let from =
+    Arg.(value & opt (some string) None &
+         info ["from"] ~docv:"FUNCTION"
+           ~doc:"With $(b,--why-cap): start from this function, named as the facts name it \
+                 ($(b,Mod.fn)), instead of $(b,main)")
+  in
+  let all =
+    Arg.(value & flag &
+         info ["all"] ~doc:"With $(b,--why-cap): list the stdlib's functions too, not only their count")
+  in
+  let explain =
+    Arg.(value & flag &
+         info ["explain"]
+           ~doc:"Print a proof under each answer: each line is a fact, indented under the fact it \
+                 supports, with the rule that derived it")
+  in
+  let fail m = Printf.eprintf "error: %s\n%!" m; exit 1 in
+  let finish = function Ok 0 -> () | Ok status -> exit status | Error m -> fail m in
+  let run rules goal why_cap from all explain =
+    match rules, why_cap with
+    | Some _, Some _ -> fail "--rules and --why-cap are two questions; ask one at a time"
+    | Some rules, None ->
+      if from <> None || all then fail "--from and --all belong to --why-cap"
+      else (match goal with
+          | None -> fail "--rules needs a goal, such as 'reaches(\"App.main\", X)'"
+          | Some goal -> finish (Cmd_facts.query ~explain ~rules ~goal ()))
+    | None, Some cap ->
+      if goal <> None then fail "--why-cap takes no goal"
+      else finish (Cmd_facts.why_cap ~explain ~all ?from ~cap ())
+    | None, None ->
+      if goal <> None || from <> None || all || explain then
+        fail "a goal, --from, --all and --explain need --rules or --why-cap"
+      else handle (Cmd_facts.print ())
+  in
+  Cmd.v (Cmd.info "facts"
+           ~doc:"Print what the compiler knows about the project as facts, or run Datalog rules over them"
+           ~man:[
+             `S Manpage.s_description;
+             `P "Prints one fact per line, fields separated by tabs: the project's functions, what \
+                 each refers to, the capabilities each needs, and the package each module belongs \
+                 to. $(b,march facts) gives the compiler's part; forge adds the packages. Nothing \
+                 is built.";
+             `S Manpage.s_examples;
+             `Pre "  forge facts                                  # every fact\n\
+                  \  forge facts --why-cap IO.Network             # where main reaches the network\n\
+                  \  forge facts --why-cap IO.FileWrite --from Store.save --explain\n\
+                  \  forge facts --rules rules.dl 'dead(F)'       # your own rules" ])
+    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain)
 
 (* ------------------------------------------------------------------ forge query *)
 
@@ -2560,7 +2628,7 @@ let () =
       interactive_cmd; i_cmd; clean_cmd; deps_cmd; add_cmd; publish_cmd; retire_cmd; login_cmd; logout_cmd;
       install_cmd; uninstall_cmd; archives_cmd; update_cmd; verify_cmd;
       toolchain_cmd; upgrade_cmd; watch_cmd; bench_cmd; version_cmd; release_cmd;
-      licenses_cmd; tree_cmd; outdated_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd;
+      licenses_cmd; tree_cmd; outdated_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd; facts_cmd;
       cap_cmd; audit_cmd; ffi_cmd; deploy_cmd; hot_reload_cmd; shell_cmd; rpc_cmd; observe_cmd; diagnose_cmd; top_cmd; status_cmd; topology_cmd; cluster_cmd; host_cmd; completions_cmd; help_cmd ]
   in
   let main =

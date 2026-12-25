@@ -8397,7 +8397,11 @@ let caps_env : March_typecheck.Typecheck.env option ref = ref None
    capability set to the package's OWN modules. *)
 let file_modules : (string, string list) Hashtbl.t = Hashtbl.create 32
 
-let run_check_cmd ?(emit_caps = false) files =
+let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
+  (* `march facts` reports, as `march caps` does: every place below that
+     skips a verdict for [emit_caps] skips it for facts too. *)
+  let want_caps = emit_caps in
+  let emit_caps = emit_caps || emit_facts in
   if files = [] then begin
     Printf.eprintf "march check: no files specified\n"; exit 1
   end;
@@ -8664,7 +8668,11 @@ let run_check_cmd ?(emit_caps = false) files =
   List.iter (print_diag "warning") user_warnings;
   List.iter (print_diag "error") user_errors;
   if user_errors <> [] then begin
-    if emit_caps then
+    if emit_facts then
+      Printf.eprintf
+        "march facts: %d error(s). A program that does not typecheck has no facts.\n"
+        (List.length user_errors)
+    else if emit_caps then
       Printf.eprintf
         "march caps: %d error(s) — a package that does not typecheck has no \
          knowable capability set; refusing to report a partial one\n"
@@ -8725,7 +8733,44 @@ let run_check_cmd ?(emit_caps = false) files =
         fs;
       if cap_findings_rejected fs then exit 1
   end;
-  if emit_caps then begin
+  if emit_facts then begin
+    match !caps_env with
+    | None ->
+      Printf.eprintf "march facts: the typecheck environment is unavailable\n";
+      exit 1
+    | Some env ->
+      let entry_module =
+        match Hashtbl.find_opt file_modules (List.hd files) with
+        | Some (m :: _) -> m
+        | _ -> ""
+      in
+      (* Where each function and module is declared, from the declarations
+         themselves: the checker's tables keep names, not places. *)
+      let sites = ref [] and modules = ref [] in
+      let rec walk prefix decls =
+        List.iter (fun (d : March_ast.Ast.decl) ->
+            match d with
+            | March_ast.Ast.DMod (n, _, inner, _) ->
+              let q = if prefix = "" then n.March_ast.Ast.txt else prefix ^ "." ^ n.March_ast.Ast.txt in
+              (match inner with
+               | first :: _ ->
+                 let sp = March_tir.Lower_decls.decl_span first in
+                 if sp.March_ast.Ast.file <> "" && sp <> March_ast.Ast.dummy_span then
+                   modules := (q, sp.March_ast.Ast.file) :: !modules
+               | [] -> ());
+              walk q inner
+            | March_ast.Ast.DFn (fd, sp) ->
+              let name = fd.March_ast.Ast.fn_name.March_ast.Ast.txt in
+              sites := ((if prefix = "" then name else prefix ^ "." ^ name),
+                        sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites
+            | _ -> ()) decls
+      in
+      walk "" all_decls;
+      List.iter print_endline
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules env);
+      exit 0
+  end;
+  if want_caps then begin
     match !caps_env with
     | None ->
       Printf.eprintf
@@ -8953,6 +8998,15 @@ let () =
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
+  end;
+  (* `march facts <files...>`: what the typechecker knows about the program,
+     one fact per line (lib/typecheck/typecheck_facts.ml).  Loaded as
+     `march caps` loads, so sibling and dependency imports resolve. *)
+  if Array.length argv >= 2 && argv.(1) = "facts" then begin
+    let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
+    let flag, rest = peel_dep_grants rest in
+    install_dep_grants ?flag ();
+    run_check_cmd ~emit_facts:true rest
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in

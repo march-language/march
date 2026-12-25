@@ -963,15 +963,15 @@ let why_facts ~(asked : string) (deps : dep_caps list) : string =
          known)
 
 (** The capability a [--why] argument names, or why it names none. *)
-let why_capability (text : string) : (string, string) result =
+let why_capability ?(flag = "--why") (text : string) : (string, string) result =
   let cap = String.trim text in
-  if cap = "" then Error "--why needs a capability, such as IO.Network"
+  if cap = "" then Error (flag ^ " needs a capability, such as IO.Network")
   else if String.contains cap '(' then
     Error
       (Printf.sprintf
-         "--why takes a capability without a scope: write `%s`. Every dependency that needs it is \
-          listed with the scope it declares."
-         (kind_of cap))
+         "%s takes a capability without a scope: write `%s`. Each answer is listed with the \
+          capability as it is declared."
+         flag (kind_of cap))
   else
     match March_caps.Cap_lattice.suggest_cap cap with
     | Some known -> Error (Printf.sprintf "`%s` is not a capability. Did you mean `%s`?" cap known)

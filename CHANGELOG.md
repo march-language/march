@@ -26,6 +26,15 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
+  prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
+  refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each
+  module's `needs`, and the capability lattice. `forge facts` adds the packages of the build and the package of
+  each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
+  capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
+  refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
+  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
+  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
 - **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
   (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
   project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
