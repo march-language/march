@@ -932,8 +932,8 @@ mod Msgpack do
 
   -- ── Laws ──────────────────────────────────────────────────────────────────
   --
-  -- Proved by the refinement checker on every build. Each one is about the
-  -- helpers `encode` and `decode` really run.
+  -- Proved by the refinement checker (recorded in `stdlib/lemmas.verified`).
+  -- Each one is about the helpers `encode` and `decode` really run.
 
   -- True when every element is one byte, 0..255.
   ghost pfn all_bytes(xs : List(Int)) : Bool do

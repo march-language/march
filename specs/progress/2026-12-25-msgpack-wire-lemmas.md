@@ -77,6 +77,13 @@ str/bin/array/map at lengths 0 to 70000, all 259 first bytes from -2 to 256 agai
 tails (every error message), nested values, and the `Bytes` readers. 75,847 bytes of output,
 identical in all four runs.
 
+Cost: list decoding is slower. `int_value` and `read_size` return a `Result` that `decode_one`
+takes apart again, where the old code built the final value directly. A compiled (`--opt 2`)
+loop that decodes a 35 KB message of mixed values 3000 times took a median of 6.6 s before and
+7.8 s after (four runs each, 6.2 to 8.1 s and 7.2 to 8.9 s). The `Bytes` readers, which the
+cluster's large frames use, do not go through these helpers, apart from `read_int`'s two
+small ones.
+
 `test/test_unit_stability.ml`: the provenance dev pins rose by one (90 and 85). The program's
 unit gained the drop glue of `Result((Int, List(Int)), String)`, the result type of the two new
 helpers.
