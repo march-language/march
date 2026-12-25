@@ -556,7 +556,7 @@ references inside interface method signatures and impl headers are not tracked
 
 ## 5. Stdlib Manifest
 
-148 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
+149 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
 below (use `forge search` to discover the rest):
 
 ### Auto-imported (Prelude)
@@ -701,6 +701,8 @@ Functions always in scope without `use`:
 **Vault** (in-memory ETS-style store) — `new`, `set`, `get`, `drop`, `set_ttl`, `update`, `whereis`, `keys`
 
 **Config** — `from_env`, `from_env_int`, `from_env_bool`, `env`, `validate`, `put_endpoint`, `new_store`, `secret_key_base`
+
+**Datalog** (rules over facts; a database is a value) — `parse`, `compile`, `of_string`, `run`, `run_with`, `add`, `retract`, `facts`, `mem`, `query`, `dump`, `derivations`, `explain`, `proof_to_string`, `demand`, `join`, `int_join`; build values with `sym`, `int`, `fact`, `atom`. Types are prefixed `Dl` (`DlFact`, `DlAtom`, `DlDb`, `DlError`, ...). Text syntax: `path(X, Z) :- edge(X, Y), path(Y, Z).`, `not p(X)`, `N := M + 1`, `lattice dist min.`
 
 ### Functional Utilities
 
@@ -1281,7 +1283,7 @@ lib/tir/                    typed IR (lower/mono/defun/perceus/borrow/fusion/llv
 lib/jit/                    REPL JIT
 lib/errors/errors.ml        diagnostics
 lib/search/search.ml        Hoogle-style search
-stdlib/                     148 March stdlib modules
+stdlib/                     149 March stdlib modules
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool
 lsp/                        LSP server

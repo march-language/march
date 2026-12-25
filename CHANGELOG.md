@@ -80,6 +80,19 @@ git log is authoritative for exact commits.
   proved to give the same result when an ack arrives twice or two acks arrive in either order,
   to ignore an ack from a node the probe does not target, and never to time out a probe that
   was acked. `NodeQueue` has laws for its line of blocked callers and its admission rule.
+- **`Datalog` in the standard library.** A Datalog engine a March program can call: rules with
+  stratified negation, comparisons, integer arithmetic and `min`/`max` lattice columns;
+  `Datalog.run`, `add` and `retract` (a database is a value, so both return a new one); `query`;
+  `explain` for a proof tree; `demand` to derive only what one query needs. It is the engine forge
+  uses, and a test holds it to a recorded transcript of about 190 generated scenarios. It keeps
+  facts as integers in flat arrays that it updates in place: a 125,000-fact closure takes 0.23 s
+  compiled.
+- **`forge why --explain` and `forge tree --cycles`.** `forge why --explain <package>` prints one
+  proof that the project depends on the package, step by step: each fact indented under the fact
+  it supports. `forge tree --cycles` lists the packages that depend on themselves through some
+  chain. Both are Datalog queries, answered by the `forge-march` program (the part of forge written
+  in March) on the standard library's `Datalog`. A forge without that program beside it reports
+  that it is missing; the release archives do not carry it yet.
 - **`MARCH_UNITS` splits a dev build into several LLVM units.** `MARCH_UNITS=<n>`
   (or `module`, one unit per source file) emits the program as that many LLVM modules, compiles
   each with its own `clang -c` and links the objects. `MARCH_UNITS=1` is one unit; unset, the
@@ -189,6 +202,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A record that holds a native array, kept as a field of another record, is now updated in
+  place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
+  every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
+  from 23 s to 0.02 s. An array that is a direct field was already handled.
 - **`march repl` starts faster.** Loading a stdlib module into the interpreter compared every
   binding already loaded with every name the module declares, and the stdlib's 2,700 new lemmas
   made that cost about 0.8 s per session. It is a set lookup now. The REPL also hashed the whole
@@ -637,6 +654,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
+  now runs these two commands in a program written in March, `forge-march`, which sits next to the forge
+  executable. forge still reads the command line and the output is the same, byte for byte.
+  `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
+  `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
+  keep running the OCaml code.
 - **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
   `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
   its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function

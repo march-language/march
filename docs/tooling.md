@@ -1105,9 +1105,26 @@ Registry tarballs are cached as well, at `~/.march/cas/tarballs/<sha256>.tar.gz`
 ### Dependency Tree
 
 ```sh
-forge tree         # print the full dependency graph
-forge why depot    # show all paths that pull in `depot`
+forge tree                   # print the full dependency graph
+forge tree --cycles          # list the packages that depend on themselves
+forge why depot              # show all paths that pull in `depot`
+forge why --explain depot    # one proof, step by step
 ```
+
+`--explain` prints each fact indented under the fact it supports, with the
+rule that derived it:
+
+```text
+reaches(app, depot)  [transitive]
+  depends(app, bastion)
+  reaches(bastion, depot)  [direct]
+    depends(bastion, depot)
+```
+
+`tree --cycles` and `why --explain` run in `forge-march`, the part of forge
+that is written in March. A forge built from the repository has it. The
+release archives do not carry it yet; there, the two commands report that the
+program was not found.
 
 ---
 
