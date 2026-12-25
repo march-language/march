@@ -529,9 +529,13 @@ end
         not_proved out ~line:4 ~callee:"need_false";
         let out2 = run "mod Sd2 do\n  @[measure]\n  fn spin(xs : List(Int)) : Int do spin(xs) + 1 end\nend\n" in
         if not (has_code out2 "invalid_measure") then Alcotest.failf "@[measure] spin must be invalid:\n%s" out2);
-    gated "sound_partial: hd without Nil and safe with panic are not reflected" (fun () ->
-        let out =
-          run
+    (* 2026-12-25, changed on purpose: `safe` is reflected now, where it does
+       not panic (group `reflect-partial`).  What this case is for still
+       holds: `safe(0)` panics, so `safe(0) == 0` is not proved.  Only the
+       "`safe` is not reflected" warning is gone; MARCH_REFLECT_PARTIAL=0
+       brings it back. *)
+    gated "sound_partial: hd without Nil is not reflected; safe(0), which panics, proves nothing" (fun () ->
+        let src =
             {|mod Spa do
   fn hd(xs : List(Int)) : Int do
     match xs do
@@ -545,10 +549,16 @@ end
 end
 |}
         in
+        let out = run src in
         not_proved out ~line:10 ~callee:"need0";
         not_proved out ~line:10 ~callee:"need1";
-        if not (contains out "`hd` is not reflected" && contains out "`safe` is not reflected") then
-          Alcotest.failf "the predicate warning names the blocker:\n%s" out);
+        if not (contains out "`hd` is not reflected") then
+          Alcotest.failf "the predicate warning names the blocker:\n%s" out;
+        let off = run ~env:"MARCH_REFLECT_PARTIAL=0" src in
+        not_proved off ~line:10 ~callee:"need0";
+        not_proved off ~line:10 ~callee:"need1";
+        if not (contains off "`hd` is not reflected" && contains off "`safe` is not reflected") then
+          Alcotest.failf "with the switch off the predicate warning names both blockers:\n%s" off);
     gated "sound_eq: a hand-written Eq is opaque in a body; derived proves; transitive through Q" (fun () ->
         let hand =
           {|  type P = P(Int, Int)
