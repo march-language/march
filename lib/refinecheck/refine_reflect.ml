@@ -3862,6 +3862,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
         let h = March_cas.Blake3.hash_string payload in
         Hashtbl.replace RS.logic_hash sym h;
         Hashtbl.replace RS.sym_origin sym (u.RT.u_name, u.RT.u_span.A.file);
+        if List.mem "ghost" u.RT.u_attrs then Hashtbl.replace RS.ghost_syms sym ();
         let prev = Option.value ~default:[] (Hashtbl.find_opt RS.logic_by_name u.RT.u_name) in
         Hashtbl.replace RS.logic_by_name u.RT.u_name (List.sort compare ((u.RT.u_span.A.file, h) :: prev))
       | _ -> ())

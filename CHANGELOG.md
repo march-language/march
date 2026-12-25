@@ -254,6 +254,7 @@ git log is authoritative for exact commits.
   printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
   rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
   and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
+- `march --check --reflect-parity` no longer fails on a `ghost fn` whose interpreter run cannot finish at the largest `Int` (a model that recurses once per unit of its argument, such as `Decimal`'s power-of-ten model). Ghost code never runs, so that input is skipped. A function the program runs is still reported.
 - `march --check --reflect-parity` no longer reports a false `MISMATCH` (and "this is a compiler bug") for a function that divides or takes a remainder by a divisor near the largest `Int`. The tool's own evaluator overflowed; the logic was right.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on

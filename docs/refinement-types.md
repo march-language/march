@@ -1791,7 +1791,10 @@ Where the definition has no case, the program may panic, and that input is not
 compared.
 A function whose arithmetic overflows at the boundary is reported `overflow?`:
 the interpreter stopped with an overflow there, so that input has no value to
-compare (above). A reflected function the
+compare (above). A `ghost fn` that the interpreter cannot finish on an input
+(a model that recurses once per unit of an `Int`, tried at the largest `Int`)
+is not compared on that input: ghost code never runs, so its running time is
+not a fault. The same in a function the program runs still fails the run. A reflected function the
 net cannot run by its definition (a `Float` comparison, a parameter type with
 no generator) is listed `not-compared` with the reason. A file whose ordinary
 check fails is reported as a check failure, not a parity failure. A run that

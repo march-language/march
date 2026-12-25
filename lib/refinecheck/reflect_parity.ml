@@ -25,6 +25,8 @@
       range): [overflow?] (D8: the logic's Int is unbounded), never a
       mismatch.  When only this evaluator's 63-bit intermediates overflow
       (the program returned), the input is undecided, not compared;
+    - the fuel running out in a `ghost fn` (a proof-only model, never run):
+      "not compared";
     - any other interpreter FAILURE (a panic, a match failure, the fuel
       running out) on an input inside [pre_f]: RED, a reflectability bug (R2
       or R5 admitted something it must not, C2), whatever the logic says;
@@ -352,6 +354,7 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
   let partial =
     match Hashtbl.find_opt Refine_reflect.templates sym with Some tp -> tp.Refine_reflect.t_partial | None -> false
   in
+  let ghost = Hashtbl.mem RS.ghost_syms sym in
   match inputs name fs.RS.fs_params with
   | None -> mk 0 (Not_compared "a parameter sort has no generator")
   | Some ins ->
@@ -382,6 +385,15 @@ let rec check_fn ?program ~(sym : string) ~(name : string) ~(file : string) (fs 
             | Witness.C_panic m -> red := Some (Interp_failure (Printf.sprintf "panics (%s) at %s" m (input_str args)))
             | Witness.C_match_failure m ->
               red := Some (Interp_failure (Printf.sprintf "match failure (%s) at %s" m (input_str args)))
+            (* A `ghost fn` is a proof-only model and is never run: a model
+               that recurses once per unit of an Int (`ten_pow(n)`) is fine
+               in the logic and merely slow here at the largest Int.  Its
+               termination is the termination checker's to prove; fuel
+               running out on it is no evidence about the definition. *)
+            | Witness.C_fuel when ghost ->
+              if !why_not = None then
+                why_not :=
+                  Some (Printf.sprintf "interpreter: a ghost function runs out of fuel at %s" (input_str args))
             | Witness.C_fuel -> red := Some (Interp_failure (Printf.sprintf "runs out of fuel at %s" (input_str args)))
             | Witness.C_not_run w -> if !why_not = None then why_not := Some ("interpreter: " ^ w)
             | Witness.C_ret v -> (
