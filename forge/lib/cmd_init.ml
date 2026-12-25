@@ -1,4 +1,9 @@
-(** forge init — create a forge.toml in the current directory *)
+(** forge init — create a forge.toml in the current directory
+
+    Moved to March: forge/march/cmd_init.march is what a forge with the
+    forge-march program beside it runs (forge/lib/march_program.ml).  This is
+    the fallback, held equal to it by forge/test/test_forge_march.ml.  A
+    change here is a change there. *)
 
 let run () =
   let path = Filename.concat (Sys.getcwd ()) "forge.toml" in

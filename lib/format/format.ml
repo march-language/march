@@ -457,7 +457,37 @@ and fmt_tys tys = String.concat ", " (List.map (fun t -> match t with TyNeeds _ 
 (* Patterns                                                            *)
 (* ------------------------------------------------------------------ *)
 
-let rec fmt_pat = function
+(* The parser has no list-pattern node: it builds `[a, b]` as
+   [Cons(a, Cons(b, Nil))] ([simple_pattern], Parser), the same constructor
+   patterns a hand-written `Cons(a, Cons(b, Nil))` gives.  The two differ only
+   in the constructor names' spans: every name of a bracket pattern carries
+   the span of the whole `[...]`, so it starts at a `[` in the source, and a
+   name the user wrote starts at its own first letter.  Without the source
+   text (a bare [format_module m]) every pattern prints in constructor form. *)
+let written_as_bracket (sp : span) =
+  let lines = !cur_lines in
+  let i = sp.start_line - 1 in
+  i >= 0 && i < Array.length lines
+  && sp.start_col >= 0 && sp.start_col < String.length lines.(i)
+  && lines.(i).[sp.start_col] = '['
+
+(** The elements of a pattern written as a list literal, [None] for any other
+    pattern (a hand-written `Cons`/`Nil` included). *)
+let list_pat_elems (p : pattern) : pattern list option =
+  let rec go sp acc = function
+    | PatCon ({ txt = "Nil"; span }, []) when span = sp -> Some (List.rev acc)
+    | PatCon ({ txt = "Cons"; span }, [hd; tl]) when span = sp -> go sp (hd :: acc) tl
+    | _ -> None
+  in
+  match p with
+  | PatCon ({ txt = "Nil" | "Cons"; span }, _) when written_as_bracket span -> go span [] p
+  | _ -> None
+
+let rec fmt_pat p =
+  match list_pat_elems p with
+  | Some elems -> Printf.sprintf "[%s]" (fmt_pats elems)
+  | None ->
+  match p with
   | PatWild _                     -> "_"
   | PatVar { txt; _ }             -> txt
   | PatCon ({ txt; _ }, [])       -> txt
@@ -480,11 +510,13 @@ let rec fmt_pat = function
 and fmt_pats ps = String.concat ", " (List.map fmt_pat ps)
 
 (* A `let` binds a [simple_pattern] (Parser): a name, `_`, a literal, a
-   record or a tuple.  Any other pattern was written in parentheses (`let
+   record, a tuple or a list literal.  Any other pattern was written in parentheses (`let
    (Pair(a, b)) = p`) and keeps them; bare, it did not parse. *)
 let fmt_let_pat p =
   match p with
   | PatWild _ | PatVar _ | PatLit _ | PatRecord _ | PatTuple _ -> fmt_pat p
+  (* `[a, b]` is a simple pattern too. *)
+  | PatCon _ when list_pat_elems p <> None -> fmt_pat p
   | _ -> "(" ^ fmt_pat p ^ ")"
 
 

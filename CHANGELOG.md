@@ -40,6 +40,18 @@ git log is authoritative for exact commits.
   function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
   shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
   keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Hamt` bitmap and dense-list laws.** 47 verified lemmas on the hash trie under `Map` and
+  `Set`, the first step of proving `Map` instead of assuming it. A slot is in `[0, 32)` at
+  every depth. Setting a bit makes that slot occupied and changes no other; a rank is at most
+  its slot and at most the number of occupied slots, is unchanged by setting a higher bit and
+  goes up by one after setting a lower one. Insert, replace and delete at an index of the
+  dense child list keep the length and every other element. Together: after a branch puts a
+  new leaf in an empty slot, a lookup of that slot finds the leaf and every other occupied
+  slot finds the child it had.
+- **Induction on a bit position in refinement proofs.** `int_and` of two unknown values, a
+  shift by an unknown amount and `int_popcount` each get one halving step
+  (`int_shr(x, n) == int_shr(int_shr(x, 1), n - 1)` and its companions), so a lemma can
+  recurse on `i - 1` and the halved value. See "Int builtins" in the refinement reference.
 - **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
   multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
@@ -210,6 +222,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
+  printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
+  rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
+  and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
@@ -668,6 +684,10 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
+  from this repository now runs six commands in `forge-march`. What they print, the exit status and
+  the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`
+  leaves the same manifest, commit and tag, and `FORGE_MARCH_BIN=off` still runs the OCaml code.
 - **Dev builds of larger programs compile in parallel.** A dev build (`forge build`, `forge test`,
   `march --compile` without `--release`) is now emitted as several LLVM units, each compiled by
   its own `clang -c`, side by side. The count is one unit per 2,500 of program size (8 per function
