@@ -310,4 +310,18 @@ mod Actor.Theory do
     unmonitor_gone(ms, r)
     downs_cat(r, q, QThen(EnvDown(r), QEnd))
   end
+
+  doc "A full mailbox drops a message that is not a `Down`: the queue is unchanged."
+  @[lemma]
+  fn full_drops_message(limit : Int, q : ActorQueue, e : ActorEnv)
+    : {Unit | !(qlen(q) >= limit && !is_down(e)) || bounded_enq(limit, q, e) == q} do
+    ()
+  end
+
+  doc "A mailbox with room, or any mailbox given a `Down`, enqueues."
+  @[lemma]
+  fn room_or_down_enqueues(limit : Int, q : ActorQueue, e : ActorEnv)
+    : {Unit | (qlen(q) >= limit && !is_down(e)) || bounded_enq(limit, q, e) == qenq(q, e)} do
+    ()
+  end
 end
