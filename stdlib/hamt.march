@@ -112,59 +112,55 @@ mod Hamt do
   -- The children of a HBranch are stored as a dense list (no empty slots).
   -- These helpers insert / replace / delete at a given index.
 
+  -- The loops are top-level (not closures inside each helper) so that the
+  -- laws at the end of this module can name them.
+
+  -- Put the reversed prefix `rev_xs` back in front of `ys`.
+  pfn rev_onto(rev_xs, ys) do
+    match rev_xs do
+    Nil -> ys
+    Cons(h, t) -> rev_onto(t, Cons(h, ys))
+    end
+  end
+
+  pfn insert_at_go(xs, i, acc, elem) do
+    if i == 0 do rev_onto(acc, Cons(elem, xs))
+    else match xs do
+      Nil        -> rev_onto(acc, Cons(elem, Nil))
+      Cons(h, t) -> insert_at_go(t, i - 1, Cons(h, acc), elem)
+      end end
+  end
+
   pfn list_insert_at(lst, idx, elem) do
-    fn rev_onto(rev_xs, ys) do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
+    insert_at_go(lst, idx, Nil, elem)
+  end
+
+  pfn replace_at_go(xs, i, acc, elem) do
+    match xs do
+    Nil -> rev_onto(acc, Nil)
+    Cons(h, t) -> do
+      if i == 0 do rev_onto(acc, Cons(elem, t))
+      else replace_at_go(t, i - 1, Cons(h, acc), elem) end
     end
-    fn go(xs, i, acc) do
-      if i == 0 do rev_onto(acc, Cons(elem, xs))
-      else match xs do
-        Nil        -> rev_onto(acc, Cons(elem, Nil))
-        Cons(h, t) -> go(t, i - 1, Cons(h, acc))
-        end end
     end
-    go(lst, idx, Nil)
   end
 
   pfn list_replace_at(lst, idx, elem) do
-    fn rev_onto(rev_xs, ys) do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
+    replace_at_go(lst, idx, Nil, elem)
+  end
+
+  pfn delete_at_go(xs, i, acc) do
+    match xs do
+    Nil -> rev_onto(acc, Nil)
+    Cons(h, t) -> do
+      if i == 0 do rev_onto(acc, t)
+      else delete_at_go(t, i - 1, Cons(h, acc)) end
     end
-    fn go(xs, i, acc) do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, Cons(elem, t))
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
     end
-    go(lst, idx, Nil)
   end
 
   pfn list_delete_at(lst, idx) do
-    fn rev_onto(rev_xs, ys) do
-      match rev_xs do
-      Nil -> ys
-      Cons(h, t) -> rev_onto(t, Cons(h, ys))
-      end
-    end
-    fn go(xs, i, acc) do
-      match xs do
-      Nil -> rev_onto(acc, Nil)
-      Cons(h, t) -> do
-        if i == 0 do rev_onto(acc, t)
-        else go(t, i - 1, Cons(h, acc)) end
-      end
-      end
-    end
-    go(lst, idx, Nil)
+    delete_at_go(lst, idx, Nil)
   end
 
   -- ── Collision-bucket helpers ───────────────────────────────────────────────
@@ -577,4 +573,467 @@ mod Hamt do
                 hamt_remove(m, key,
                   digest(key), same, 0),
                 reply, reply)} do () end
+
+  -- ── Laws: slots and bitmaps ────────────────────────────────────────────────
+  --
+  -- A branch finds the child for slot `s` at index `bitmap_rank(bitmap, s)`
+  -- of its dense list. These laws say that setting a bit moves the ranks the
+  -- way `list_insert_at` moves the children. Each one is an induction on the
+  -- slot number: halving the bitmap moves every slot down by one.
+
+  -- A slot is a valid bit position at every depth, for a negative hash too.
+  @[lemma]
+  pfn hash_slot_range(h : Int, level : Int) : {Unit | hash_slot(h, level) >= 0 && hash_slot(h, level) < 32} do () end
+
+  @[lemma]
+  pfn bitmap_has_halve(b : Int, i : {Int | _ >= 1 && _ < 32})
+    : {Unit | bitmap_has(b, i) == bitmap_has(int_shr(b, 1), i - 1)} do () end
+
+  @[lemma]
+  pfn bitmap_set_halve(b : Int, i : {Int | _ >= 1 && _ < 32})
+    : {Unit | bitmap_set(b, i) == 2 * bitmap_set(int_shr(b, 1), i - 1) + int_and(b, 1)} do () end
+
+  @[lemma]
+  pfn bitmap_clear_halve(b : Int, i : {Int | _ >= 1 && _ < 32})
+    : {Unit | bitmap_clear(b, i) == 2 * bitmap_clear(int_shr(b, 1), i - 1) + int_and(b, 1)} do () end
+
+  @[lemma]
+  pfn bitmap_rank_halve(b : Int, i : {Int | _ >= 1 && _ < 32})
+    : {Unit | bitmap_rank(b, i) == bitmap_rank(int_shr(b, 1), i - 1) + int_and(b, 1)} do () end
+
+  -- A slot is occupied after it is set.
+  @[lemma]
+  pfn bitmap_has_set(b : Int, i : {Int | _ >= 0 && _ < 32}) : {Unit | bitmap_has(bitmap_set(b, i), i)} do
+    if i == 0 do () else bitmap_has_set(int_shr(b, 1), i - 1) end
+  end
+
+  -- Setting one slot does not change any other.
+  @[lemma]
+  pfn bitmap_has_set_other(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ >= 0 && _ < 32 && _ != i})
+    : {Unit | bitmap_has(bitmap_set(b, i), j) == bitmap_has(b, j)} do
+    if i == 0 do () else if j == 0 do () else bitmap_has_set_other(int_shr(b, 1), i - 1, j - 1) end end
+  end
+
+  -- A slot is empty after it is cleared, and no other slot changes.
+  @[lemma]
+  pfn bitmap_has_clear(b : Int, i : {Int | _ >= 0 && _ < 32}) : {Unit | !bitmap_has(bitmap_clear(b, i), i)} do
+    if i == 0 do () else bitmap_has_clear(int_shr(b, 1), i - 1) end
+  end
+
+  @[lemma]
+  pfn bitmap_has_clear_other(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ >= 0 && _ < 32 && _ != i})
+    : {Unit | bitmap_has(bitmap_clear(b, i), j) == bitmap_has(b, j)} do
+    if i == 0 do () else if j == 0 do () else bitmap_has_clear_other(int_shr(b, 1), i - 1, j - 1) end end
+  end
+
+  -- A rank counts slots below `i`, so it is at most `i`.
+  @[lemma]
+  pfn bitmap_rank_range(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | bitmap_rank(b, i) >= 0 && bitmap_rank(b, i) <= i} do
+    if i == 0 do () else bitmap_rank_range(int_shr(b, 1), i - 1) end
+  end
+
+  -- A rank never passes the number of occupied slots, so it is a valid place
+  -- to insert in a dense list that holds one child per occupied slot.
+  @[lemma]
+  pfn bitmap_rank_le_popcount(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || bitmap_rank(b, i) <= int_popcount(b)} do
+    if i == 0 do () else
+      bitmap_rank_halve(b, i)
+      bitmap_rank_le_popcount(int_shr(b, 1), i - 1)
+    end
+  end
+
+  -- The rank of an occupied slot is a valid index into that dense list.
+  @[lemma]
+  pfn bitmap_rank_below_popcount(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || !bitmap_has(b, i) || bitmap_rank(b, i) < int_popcount(b)} do
+    if i == 0 do () else
+      bitmap_rank_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_rank_below_popcount(int_shr(b, 1), i - 1)
+    end
+  end
+
+  -- Ranks follow slot order, and an occupied slot is strictly below every
+  -- higher one: two occupied slots never share an index.
+  @[lemma]
+  pfn bitmap_rank_monotone(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ >= i && _ < 32})
+    : {Unit | bitmap_rank(b, i) <= bitmap_rank(b, j)} do
+    if i == 0 do bitmap_rank_range(b, j) else
+      bitmap_rank_halve(b, i)
+      bitmap_rank_halve(b, j)
+      bitmap_rank_monotone(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  @[lemma]
+  pfn bitmap_rank_strict(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ > i && _ < 32})
+    : {Unit | !bitmap_has(b, i) || bitmap_rank(b, i) < bitmap_rank(b, j)} do
+    bitmap_rank_halve(b, j)
+    if i == 0 do bitmap_rank_range(int_shr(b, 1), j - 1) else
+      bitmap_rank_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_rank_strict(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  -- Setting slot `i` leaves the rank of `i` and of every lower slot alone.
+  @[lemma]
+  pfn bitmap_rank_set_higher(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ >= 0 && _ <= i})
+    : {Unit | bitmap_rank(bitmap_set(b, i), j) == bitmap_rank(b, j)} do
+    if j == 0 do () else
+      bitmap_set_halve(b, i)
+      bitmap_rank_halve(b, j)
+      bitmap_rank_halve(bitmap_set(b, i), j)
+      bitmap_rank_set_higher(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  -- Setting an empty slot `i` moves every higher slot up by one.
+  @[lemma]
+  pfn bitmap_rank_set_lower(b : Int, i : {Int | _ >= 0 && _ < 32}, j : {Int | _ > i && _ < 32})
+    : {Unit | bitmap_has(b, i) || bitmap_rank(bitmap_set(b, i), j) == bitmap_rank(b, j) + 1} do
+    if i == 0 do () else
+      bitmap_rank_halve(b, j)
+      bitmap_rank_halve(bitmap_set(b, i), j)
+      bitmap_set_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_rank_set_lower(int_shr(b, 1), i - 1, j - 1)
+    end
+  end
+
+  -- Setting an empty slot adds one occupied slot.
+  @[lemma]
+  pfn bitmap_popcount_set(b : Int, i : {Int | _ >= 0 && _ < 32})
+    : {Unit | b < 0 || bitmap_has(b, i) || int_popcount(bitmap_set(b, i)) == int_popcount(b) + 1} do
+    if i == 0 do () else
+      bitmap_set_halve(b, i)
+      bitmap_has_halve(b, i)
+      bitmap_popcount_set(int_shr(b, 1), i - 1)
+    end
+  end
+
+  -- ── Laws: the dense list ───────────────────────────────────────────────────
+  --
+  -- Each loop carries the elements it has passed in `acc`, reversed. The
+  -- laws about a loop count positions from the start of the final list, so
+  -- `len(acc)` is added to an index into `xs`.
+
+  @[lemma]
+  pfn len_rev_onto(acc : List(a), ys : List(a)) : {Unit | len(rev_onto(acc, ys)) == len(acc) + len(ys)} do
+    match acc do
+    Nil        -> ()
+    Cons(h, t) -> len_rev_onto(t, Cons(h, ys))
+    end
+  end
+
+  -- Element `k` of `ys` ends up `len(acc)` places later.
+  @[lemma]
+  pfn nth_rev_onto_tail(acc : List(a), ys : List(a), k : {Int | _ >= 0})
+    : {Unit | List.nth_opt(rev_onto(acc, ys), len(acc) + k) == List.nth_opt(ys, k)} do
+    match acc do
+    Nil        -> ()
+    Cons(h, t) -> nth_rev_onto_tail(t, Cons(h, ys), k + 1)
+    end
+  end
+
+  -- A position inside the prefix does not depend on what follows it.
+  @[lemma]
+  pfn nth_rev_onto_prefix(acc : List(a), ys : List(a), zs : List(a), j : {Int | _ >= 0 && _ < len(acc)})
+    : {Unit | List.nth_opt(rev_onto(acc, ys), j) == List.nth_opt(rev_onto(acc, zs), j)} do
+    match acc do
+    Nil        -> ()
+    Cons(h, t) ->
+      if j == List.length(t) do
+        nth_rev_onto_tail(t, Cons(h, ys), 0)
+        nth_rev_onto_tail(t, Cons(h, zs), 0)
+      else
+        nth_rev_onto_prefix(t, Cons(h, ys), Cons(h, zs), j)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn len_insert_at_go(xs : List(a), i : Int, acc : List(a), elem : a)
+    : {Unit | len(insert_at_go(xs, i, acc, elem)) == len(xs) + len(acc) + 1} do
+    if i == 0 do len_rev_onto(acc, Cons(elem, xs))
+    else
+      match xs do
+      Nil        -> len_rev_onto(acc, Cons(elem, Nil))
+      Cons(h, t) -> len_insert_at_go(t, i - 1, Cons(h, acc), elem)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn nth_insert_at_go_hit(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, acc : List(a), elem : a)
+    : {Unit | List.nth_opt(insert_at_go(xs, i, acc, elem), len(acc) + i) == Some(elem)} do
+    if i == 0 do nth_rev_onto_tail(acc, Cons(elem, xs), 0)
+    else
+      match xs do
+      Nil        -> ()
+      Cons(h, t) -> nth_insert_at_go_hit(t, i - 1, Cons(h, acc), elem)
+      end
+    end
+  end
+
+  @[lemma]
+  @[decreases(len(xs))]
+  pfn nth_insert_at_go_before(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, acc : List(a), elem : a,
+                              j : {Int | _ >= 0 && _ < len(acc) + i})
+    : {Unit | List.nth_opt(insert_at_go(xs, i, acc, elem), j) == List.nth_opt(rev_onto(acc, xs), j)} do
+    if i == 0 do nth_rev_onto_prefix(acc, Cons(elem, xs), xs, j)
+    else
+      match xs do
+      Nil        -> ()
+      Cons(h, t) -> nth_insert_at_go_before(t, i - 1, Cons(h, acc), elem, j)
+      end
+    end
+  end
+
+  @[lemma]
+  pfn nth_insert_at_go_after(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, acc : List(a), elem : a,
+                             j : {Int | _ >= i})
+    : {Unit | List.nth_opt(insert_at_go(xs, i, acc, elem), len(acc) + j + 1) == List.nth_opt(xs, j)} do
+    if i == 0 do nth_rev_onto_tail(acc, Cons(elem, xs), j + 1)
+    else
+      match xs do
+      Nil        -> ()
+      Cons(h, t) -> nth_insert_at_go_after(t, i - 1, Cons(h, acc), elem, j - 1)
+      end
+    end
+  end
+
+  -- The same, counted from the start of `xs`.
+  @[lemma]
+  pfn nth_insert_at_go_low(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, acc : List(a), elem : a,
+                           j : {Int | _ >= 0 && _ < i}, pos : {Int | _ == len(acc) + j})
+    : {Unit | List.nth_opt(insert_at_go(xs, i, acc, elem), pos) == List.nth_opt(xs, j)} do
+    nth_insert_at_go_before(xs, i, acc, elem, pos)
+    nth_rev_onto_tail(acc, xs, j)
+  end
+
+  -- Inserting adds one element, wherever it lands.
+  @[lemma]
+  pfn len_list_insert_at(xs : List(a), i : Int, elem : a)
+    : {Unit | len(list_insert_at(xs, i, elem)) == len(xs) + 1} do
+    len_insert_at_go(xs, i, Nil, elem)
+  end
+
+  -- The new element is at the index asked for.
+  @[lemma]
+  pfn list_insert_at_hit(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, elem : a)
+    : {Unit | List.nth_opt(list_insert_at(xs, i, elem), i) == Some(elem)} do
+    nth_insert_at_go_hit(xs, i, Nil, elem)
+  end
+
+  -- Elements before it stay where they were.
+  @[lemma]
+  pfn list_insert_at_before(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, elem : a, j : {Int | _ >= 0 && _ < i})
+    : {Unit | List.nth_opt(list_insert_at(xs, i, elem), j) == List.nth_opt(xs, j)} do
+    nth_insert_at_go_low(xs, i, Nil, elem, j, j)
+  end
+
+  -- Elements from it on move up by one.
+  @[lemma]
+  pfn list_insert_at_after(xs : List(a), i : {Int | _ >= 0 && _ <= len(xs)}, elem : a, j : {Int | _ >= i})
+    : {Unit | List.nth_opt(list_insert_at(xs, i, elem), j + 1) == List.nth_opt(xs, j)} do
+    nth_insert_at_go_after(xs, i, Nil, elem, j)
+  end
+
+  @[lemma]
+  pfn len_replace_at_go(xs : List(a), i : Int, acc : List(a), elem : a)
+    : {Unit | len(replace_at_go(xs, i, acc, elem)) == len(xs) + len(acc)} do
+    match xs do
+    Nil        -> len_rev_onto(acc, Nil)
+    Cons(h, t) ->
+      if i == 0 do len_rev_onto(acc, Cons(elem, t))
+      else len_replace_at_go(t, i - 1, Cons(h, acc), elem) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_replace_at_go_hit(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, acc : List(a), elem : a)
+    : {Unit | List.nth_opt(replace_at_go(xs, i, acc, elem), len(acc) + i) == Some(elem)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if i == 0 do nth_rev_onto_tail(acc, Cons(elem, t), 0)
+      else nth_replace_at_go_hit(t, i - 1, Cons(h, acc), elem) end
+    end
+  end
+
+  @[lemma]
+  @[decreases(len(xs))]
+  pfn nth_replace_at_go_before(xs : List(a), i : {Int | _ >= 0}, acc : List(a), elem : a,
+                               j : {Int | _ >= 0 && _ < len(acc) + i})
+    : {Unit | List.nth_opt(replace_at_go(xs, i, acc, elem), j) == List.nth_opt(rev_onto(acc, xs), j)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if i == 0 do nth_rev_onto_prefix(acc, Cons(elem, t), Cons(h, t), j)
+      else nth_replace_at_go_before(t, i - 1, Cons(h, acc), elem, j) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_replace_at_go_after(xs : List(a), i : {Int | _ >= 0}, acc : List(a), elem : a, j : {Int | _ > i})
+    : {Unit | List.nth_opt(replace_at_go(xs, i, acc, elem), len(acc) + j) == List.nth_opt(xs, j)} do
+    match xs do
+    Nil        -> nth_rev_onto_tail(acc, Nil, j)
+    Cons(h, t) ->
+      if i == 0 do nth_rev_onto_tail(acc, Cons(elem, t), j)
+      else nth_replace_at_go_after(t, i - 1, Cons(h, acc), elem, j - 1) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_replace_at_go_low(xs : List(a), i : {Int | _ >= 0}, acc : List(a), elem : a, j : {Int | _ >= 0 && _ < i},
+                            pos : {Int | _ == len(acc) + j})
+    : {Unit | List.nth_opt(replace_at_go(xs, i, acc, elem), pos) == List.nth_opt(xs, j)} do
+    nth_replace_at_go_before(xs, i, acc, elem, pos)
+    nth_rev_onto_tail(acc, xs, j)
+  end
+
+  -- Replacing keeps the length, for any index.
+  @[lemma]
+  pfn len_list_replace_at(xs : List(a), i : Int, elem : a)
+    : {Unit | len(list_replace_at(xs, i, elem)) == len(xs)} do
+    len_replace_at_go(xs, i, Nil, elem)
+  end
+
+  -- The new element is at the index asked for.
+  @[lemma]
+  pfn list_replace_at_hit(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, elem : a)
+    : {Unit | List.nth_opt(list_replace_at(xs, i, elem), i) == Some(elem)} do
+    nth_replace_at_go_hit(xs, i, Nil, elem)
+  end
+
+  -- Every other position keeps its element.
+  @[lemma]
+  pfn list_replace_at_other(xs : List(a), i : {Int | _ >= 0}, elem : a, j : {Int | _ >= 0 && _ != i})
+    : {Unit | List.nth_opt(list_replace_at(xs, i, elem), j) == List.nth_opt(xs, j)} do
+    if j < i do nth_replace_at_go_low(xs, i, Nil, elem, j, j)
+    else nth_replace_at_go_after(xs, i, Nil, elem, j) end
+  end
+
+  @[lemma]
+  pfn len_delete_at_go(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, acc : List(a))
+    : {Unit | len(delete_at_go(xs, i, acc)) == len(xs) + len(acc) - 1} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if i == 0 do len_rev_onto(acc, t)
+      else len_delete_at_go(t, i - 1, Cons(h, acc)) end
+    end
+  end
+
+  @[lemma]
+  @[decreases(len(xs))]
+  pfn nth_delete_at_go_before(xs : List(a), i : {Int | _ >= 0}, acc : List(a), j : {Int | _ >= 0 && _ < len(acc) + i})
+    : {Unit | List.nth_opt(delete_at_go(xs, i, acc), j) == List.nth_opt(rev_onto(acc, xs), j)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if i == 0 do nth_rev_onto_prefix(acc, t, Cons(h, t), j)
+      else nth_delete_at_go_before(t, i - 1, Cons(h, acc), j) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_delete_at_go_after(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, acc : List(a), j : {Int | _ >= i})
+    : {Unit | List.nth_opt(delete_at_go(xs, i, acc), len(acc) + j) == List.nth_opt(xs, j + 1)} do
+    match xs do
+    Nil        -> ()
+    Cons(h, t) ->
+      if i == 0 do nth_rev_onto_tail(acc, t, j)
+      else nth_delete_at_go_after(t, i - 1, Cons(h, acc), j - 1) end
+    end
+  end
+
+  @[lemma]
+  pfn nth_delete_at_go_low(xs : List(a), i : {Int | _ >= 0}, acc : List(a), j : {Int | _ >= 0 && _ < i},
+                           pos : {Int | _ == len(acc) + j})
+    : {Unit | List.nth_opt(delete_at_go(xs, i, acc), pos) == List.nth_opt(xs, j)} do
+    nth_delete_at_go_before(xs, i, acc, pos)
+    nth_rev_onto_tail(acc, xs, j)
+  end
+
+  -- Deleting an element that is there removes exactly one.
+  @[lemma]
+  pfn len_list_delete_at(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)})
+    : {Unit | len(list_delete_at(xs, i)) == len(xs) - 1} do
+    len_delete_at_go(xs, i, Nil)
+  end
+
+  -- Elements before it stay where they were.
+  @[lemma]
+  pfn list_delete_at_before(xs : List(a), i : {Int | _ >= 0}, j : {Int | _ >= 0 && _ < i})
+    : {Unit | List.nth_opt(list_delete_at(xs, i), j) == List.nth_opt(xs, j)} do
+    nth_delete_at_go_low(xs, i, Nil, j, j)
+  end
+
+  -- Elements after it move down by one.
+  @[lemma]
+  pfn list_delete_at_after(xs : List(a), i : {Int | _ >= 0 && _ < len(xs)}, j : {Int | _ >= i})
+    : {Unit | List.nth_opt(list_delete_at(xs, i), j) == List.nth_opt(xs, j + 1)} do
+    nth_delete_at_go_after(xs, i, Nil, j)
+  end
+
+  -- ── Laws: one branch node ──────────────────────────────────────────────────
+  --
+  -- A branch is well formed when its dense list has one child per occupied
+  -- slot: `len(children) == int_popcount(bitmap)`. These laws are about the
+  -- arm of `hamt_insert` that puts a new leaf in an empty slot, and they read
+  -- the result the way `hamt_get` does: the child for slot `s` is element
+  -- `bitmap_rank(bitmap, s)` of the list.
+
+  -- The new branch is well formed.
+  @[lemma]
+  pfn branch_insert_keeps_shape(bitmap : {Int | _ >= 0}, children : {List(a) | len(_) == int_popcount(bitmap)},
+                                slot : {Int | _ >= 0 && _ < 32 && !bitmap_has(bitmap, _)}, leaf : a)
+    : {Unit | len(list_insert_at(children, bitmap_rank(bitmap, slot), leaf))
+                == int_popcount(bitmap_set(bitmap, slot))} do
+    len_list_insert_at(children, bitmap_rank(bitmap, slot), leaf)
+    bitmap_popcount_set(bitmap, slot)
+  end
+
+  -- Looking up the slot just filled finds the new leaf.
+  @[lemma]
+  pfn branch_insert_then_get(bitmap : {Int | _ >= 0}, children : {List(a) | len(_) == int_popcount(bitmap)},
+                             slot : {Int | _ >= 0 && _ < 32}, leaf : a)
+    : {Unit | bitmap_has(bitmap_set(bitmap, slot), slot)
+              && List.nth_opt(list_insert_at(children, bitmap_rank(bitmap, slot), leaf),
+                              bitmap_rank(bitmap_set(bitmap, slot), slot)) == Some(leaf)} do
+    bitmap_has_set(bitmap, slot)
+    bitmap_rank_set_higher(bitmap, slot, slot)
+    bitmap_rank_range(bitmap, slot)
+    bitmap_rank_le_popcount(bitmap, slot)
+    list_insert_at_hit(children, bitmap_rank(bitmap, slot), leaf)
+  end
+
+  -- Every slot that was occupied still finds the child it had.
+  @[lemma]
+  pfn branch_insert_keeps_others(bitmap : {Int | _ >= 0}, children : {List(a) | len(_) == int_popcount(bitmap)},
+                                 slot : {Int | _ >= 0 && _ < 32 && !bitmap_has(bitmap, _)}, leaf : a,
+                                 other : {Int | _ >= 0 && _ < 32 && _ != slot && bitmap_has(bitmap, _)})
+    : {Unit | bitmap_has(bitmap_set(bitmap, slot), other) == bitmap_has(bitmap, other)
+              && List.nth_opt(list_insert_at(children, bitmap_rank(bitmap, slot), leaf),
+                              bitmap_rank(bitmap_set(bitmap, slot), other))
+                 == List.nth_opt(children, bitmap_rank(bitmap, other))} do
+    bitmap_has_set_other(bitmap, slot, other)
+    bitmap_rank_range(bitmap, slot)
+    bitmap_rank_range(bitmap, other)
+    bitmap_rank_le_popcount(bitmap, slot)
+    if other < slot do
+      bitmap_rank_set_higher(bitmap, slot, other)
+      bitmap_rank_strict(bitmap, other, slot)
+      list_insert_at_before(children, bitmap_rank(bitmap, slot), leaf, bitmap_rank(bitmap, other))
+    else
+      bitmap_rank_set_lower(bitmap, slot, other)
+      bitmap_rank_monotone(bitmap, slot, other)
+      list_insert_at_after(children, bitmap_rank(bitmap, slot), leaf, bitmap_rank(bitmap, other))
+    end
+  end
 end
