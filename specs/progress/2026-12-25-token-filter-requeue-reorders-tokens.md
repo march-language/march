@@ -1,9 +1,9 @@
-# The token filter reorders tokens when it peeks while its queue is not empty
+# The token filter reordered tokens when it peeked while its queue was not empty
 
 Logged 2026-12-25. Found while porting the filter to March
-(`selfhost/filter.march`), which keeps the behaviour so the two stay equal.
+(`selfhost/filter.march`).
 
-This valid program is rejected:
+This valid program was rejected:
 
 ```march
 mod Reorder do
@@ -44,8 +44,24 @@ peeked token back is only right when the buffer was empty. Every
 `CHOOSE`, and the "body continuation" branches of the NL handler), whenever
 an arm lookahead has left tokens queued behind the one being put back.
 
-Fix: put a peeked token back at the front (a deque, or a separate one-slot
-"unread" cell read before the queue). Then make the same change in
-`selfhost/filter.march` (`push_back`), or the selfhost test goes red.
-The test has inputs that reach this (`filter cases`, the ones with a `match`
-inside a call inside an arm).
+## Fixed 2026-12-25
+
+`buffer` in `lib/parser/token_filter.ml` is now a list with the next token
+first, and `push_buf` puts a token back at its front. `lookahead_is_new_arm`
+had the second half of the same mistake: it read the lexer directly, so with
+tokens already buffered it scanned PAST them and then queued what it read
+behind them. It now reads through `raw` (buffered tokens first) and puts the
+scanned tokens back in front of what is left.
+
+`selfhost/filter.march` got the same change (`push_back`, `scan_ahead`), and
+the selfhost test holds the two equal again.
+
+How the change was checked:
+
+- The filtered token stream of every `.march` file in the repository (3091)
+  and of the selfhost test's 3000 damaged copies was recorded before and
+  after. The only input whose tokens changed is the hand-written case that
+  reproduces this bug. So no program that parsed before parses differently.
+- `test/test_compiler.ml`, `token_filter_pattern_start`, "match in a call on
+  a later arm-body line": parses and evaluates the program above and a
+  second shape. Red with the fix stashed, green with it.

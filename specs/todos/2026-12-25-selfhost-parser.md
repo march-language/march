@@ -24,10 +24,9 @@ Open questions:
   `TyNeeds`, protocol step spans). A March parser that gets one of them
   wrong would still dump equal. Either add them to both writers or compare
   them some other way.
-- The filter port keeps two OCaml bugs
-  (`2026-12-25-token-filter-requeue-reorders-tokens.md`,
-  `2026-12-25-token-filter-lookahead-corrupts-positions.md`). Fixing them
-  first makes the parser port simpler: positions become each token's own.
+- The filter port keeps one OCaml bug, a wrong span after a restored
+  position (`2026-12-25-token-filter-lookahead-corrupts-positions.md`).
+  Fixing it first makes positions each token's own.
 - A float token keeps its source text. The parser must turn it into the
   Float `float_of_string` gives; `string_to_float` is C `strtod`. Check they
   agree on every float literal in the corpus (the JSON dump will show it).

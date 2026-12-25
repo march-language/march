@@ -20,7 +20,8 @@
 -- same point: tokens the OCaml filter had read ahead but not yet handed on
 -- are lost on both sides.
 --
--- Two things the port keeps because the parser sees them:
+-- Two things the port keeps because the parser sees them, both about
+-- positions:
 --
 --   * A token's position is the lexbuf's when the filter returns it, which
 --     is the position of the last token READ.  An `NL` that separates two
@@ -31,11 +32,6 @@
 --     older token gets a wrong line or column (`place` below; `on loop(x)`
 --     puts the `(` at column 2).  See
 --     specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md.
---   * The lookahead buffer is a queue, and a token pushed back goes to its
---     END.  While the queue holds tokens from an arm lookahead, a `match`
---     or a blank line inside parentheses pushes back behind them, and the
---     tokens come out in a different order than they were written.  See
---     specs/todos/2026-12-25-token-filter-requeue-reorders-tokens.md.
 --
 -- Not ported: `make_with_state`, which watches the filtered tokens to say
 -- which construct a missing `end` belongs to.  It belongs with parse errors.
@@ -178,6 +174,10 @@ mod MarchFilter do
 
   pfn set_cur(st : FilterState, t : LexToken) : FilterState do
     { st with cur: t }
+  end
+
+  pfn cur_of(st : FilterState) : LexToken do
+    st.cur
   end
 
   pfn retag(t : LexToken, tok : Tok) : LexToken do
@@ -377,9 +377,10 @@ mod MarchFilter do
     end
   end
 
-  -- Put a token at the END of the queue, with the current position.
+  -- Put the token just read back at the front of the buffer, with the
+  -- current position.
   pfn push_back(tok : Tok, st : FilterState) : FilterState do
-    { st with buffer: List.append(st.buffer, Cons({ st.cur with tok: tok }, Nil)) }
+    { st with buffer: Cons({ st.cur with tok: tok }, st.buffer) }
   end
 
   -- Look at the next token and put it back, leaving `cur` where it was.
@@ -432,16 +433,16 @@ mod MarchFilter do
     end
   end
 
-  -- Read on from the layer below (not from the queue) until the scan is
-  -- decided.  `seen` holds the tokens read, newest first; at the end they
-  -- all go to the END of the queue.
+  -- Read on until the scan is decided: first the tokens already read
+  -- ahead, then the layer below.  `seen` holds the tokens read, newest
+  -- first; at the end they all go back in front of the buffer, in order.
   pfn scan_ahead(st : FilterState, seen : List(LexToken), verdict : FilterScan, is_cond : Bool, is_choose : Bool)
       : Result((Bool, FilterState), FilterError) do
     match verdict do
-      ScanDone(is_new) -> Ok((is_new, { st with buffer: List.append(st.buffer, List.reverse(seen)) }))
+      ScanDone(is_new) -> Ok((is_new, { st with buffer: List.append(List.reverse(seen), st.buffer) }))
       ScanMore(depth, seen_when) ->
-        let? (t, st1) = soft_token(st)
-        scan_ahead(set_cur(st1, t), Cons(t, seen), scan_token(t.tok, depth, seen_when, is_cond, is_choose),
+        let? (tok, st1) = raw(st)
+        scan_ahead(st1, Cons(retag(cur_of(st1), tok), seen), scan_token(tok, depth, seen_when, is_cond, is_choose),
                    is_cond, is_choose)
     end
   end

@@ -26,7 +26,7 @@ messages). It goes with the parser's error reporting.
 Two bugs of the OCaml filter were found and are kept by the port, so the
 two stay equal:
 
-- `specs/todos/2026-12-25-token-filter-requeue-reorders-tokens.md`: a valid
+- `specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md`: a valid
   program is rejected.
 - `specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md`: a
   wrong span.

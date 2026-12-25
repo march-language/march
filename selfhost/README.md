@@ -53,14 +53,12 @@ it readable. One thing is clumsy: a state bound by a tuple pattern
 typechecker does not know its record type there, so those updates go
 through small named setters.
 
-The port keeps two things in the OCaml filter that are bugs, because the
-parser sees them. Both are filed: a token put back while the lookahead queue
-is not empty goes behind the queued tokens
-(`specs/todos/2026-12-25-token-filter-requeue-reorders-tokens.md`, which
-rejects a valid program), and a token lexed after the filter restored an
-older position gets a wrong span
+The port keeps one bug of the OCaml filter, because the parser sees it: a
+token lexed after the filter restored an older position gets a wrong span
 (`specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md`). Fix
-one in both filters or in neither.
+it in both filters or in neither. A second bug the port found, tokens put
+back in the wrong order, is fixed in both
+(`specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md`).
 
 ## The AST as JSON
 

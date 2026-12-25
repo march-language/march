@@ -17554,6 +17554,45 @@ end|} in
   Alcotest.(check bool) "negative float-literal match arms parse to a module" true
     (List.length m.March_ast.Ast.mod_decls >= 1)
 
+(* A `match` inside a call, on a later line of an arm's body.  The newline
+   before `foo(` runs the arm lookahead, which leaves `foo ( match y do` in
+   the filter's buffer; the filter then peeked the token after `match` and
+   put it back BEHIND the buffered `do`, so the parser got `match do y` and
+   rejected the program.  The value check matters as much as the parse: a
+   reordering that still parsed would evaluate something else.
+   specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md *)
+let test_match_in_call_on_arm_body_line () =
+  let env = eval_module {|mod Reorder do
+  fn foo(n) do n end
+  fn f(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        foo(match y do
+          1 -> baz + 1
+          _ -> baz + 2
+        end)
+      _ -> 2
+    end
+  end
+  fn g(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        baz
+        |> foo
+        foo(
+          match y do 1 -> baz + 5 | _ -> 0 end)
+      _ -> 2
+    end
+  end
+end|} in
+  let int v = match v with March_eval.Eval.VInt n -> n | _ -> Alcotest.fail "not an Int" in
+  Alcotest.(check int) "f(0, 1)" 11 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "f(0, 7)" 12 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 7 ]));
+  Alcotest.(check int) "f(3, 1)" 2 (int (call_fn env "f" [ March_eval.Eval.VInt 3; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "g(0, 1)" 15 (int (call_fn env "g" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]))
+
 (* Audit of simple_pattern (parser.mly ~1289-1308) against is_pattern_start:
    simple_pattern's id = soft_lower_name case accepts several keyword tokens
    as variable-pattern starters (STATE, INIT, LOOP, ON, PROTOCOL, APP, AS,
@@ -22579,6 +22618,7 @@ let compiler_suites =
       ( "token_filter_pattern_start", [
           Alcotest.test_case "FLOAT: newline-led float match arms parse"           `Quick test_float_literal_match_arm_parses;
           Alcotest.test_case "MINUS FLOAT: newline-led negative float arms parse"  `Quick test_negative_float_literal_match_arm_parses;
+        Alcotest.test_case "match in a call on a later arm-body line" `Quick test_match_in_call_on_arm_body_line;
           Alcotest.test_case "soft-keyword var pattern: newline-led arm parses"    `Quick test_soft_keyword_var_pattern_match_arm_parses;
         ] );
       ( "soft_keyword_names", [
