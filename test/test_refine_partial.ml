@@ -367,6 +367,33 @@ end
         in
         if List.length head_rows <> 2 then
           Alcotest.failf "both `List.head` preconditions should prove through `List.map`:\n%s" out);
+    (* z3 4.16 stops answering some queries about a Float function defined
+       on part of its inputs (`Stats.min_val` under `len(_) > 0`: 4 minutes
+       and `solver_unavailable` for a 12-line program).  Such a function
+       keeps the refusal it had. *)
+    gated "a function that can panic and has a Float in its signature keeps R4" (fun () ->
+        let out = run ~args:report {|mod M do
+  fn lo(xs : {List(Float) | len(_) > 0}) : Float do
+    match xs do
+    Nil -> panic("empty")
+    Cons(h, _) -> h
+    end
+  end
+  fn scale(x : Float, n : Int) : Int do
+    if n < 0 do panic("negative") else n end
+  end
+  fn count(n : Int) : Int do
+    if n < 0 do panic("negative") else n end
+  end
+end
+|} in
+        let row f want =
+          if not (List.exists (fun l -> contains l ("\t" ^ f ^ "\t" ^ want)) (U.lines out)) then
+            Alcotest.failf "%s should read %s:\n%s" f want out
+        in
+        row "lo" "no\tR4:calls panic";
+        row "scale" "no\tR4:calls panic";
+        row "count" "reflected\tunfold, where it does not panic");
     gated "MARCH_REFLECT_PARTIAL=0 restores the R4 refusal" (fun () ->
         let out = run ~env:"MARCH_REFLECT_PARTIAL=0" ~args:"--check --refine-report-sites=all --reflect-report" laws in
         List.iter

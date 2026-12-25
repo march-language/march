@@ -1592,6 +1592,11 @@ The rules:
   where the callee panics.
 - **`@[measure]` stays total.** A measure that can panic, or that calls a
   function that can, is `invalid_measure`.
+- **Not yet with a `Float` in the signature.** A function that can panic and
+  takes or returns a `Float` (also inside a list, tuple or record) is not
+  reflected, as before (`R4:calls panic`). The solver does not answer some
+  queries about a `Float` function that is defined on only part of its
+  inputs. `Stats.min_val` and `Stats.max_val` are such functions.
 
 `--reflect-report` marks these functions `unfold, where it does not panic`.
 
@@ -5884,8 +5889,9 @@ The rules, in the order the report checks them:
   A `panic`, `todo`, `unreachable`, `exit` or runtime `assert` is allowed too:
   the row reads `unfold, where it does not panic`, and the function has no
   definition on a path that stops
-  ([Functions that can panic](#functions-that-can-panic)). A `@[measure]` and a
-  function that takes functions are the exceptions; for them these still block
+  ([Functions that can panic](#functions-that-can-panic)). A `@[measure]`, a
+  function that takes functions, and a function with a `Float` in its
+  parameter or result types are the exceptions; for them these still block
   (`R4:calls panic`, `R4:has a runtime `assert``, `R4:calls f, which can
   panic`). `MARCH_REFLECT_PARTIAL=0` restores the refusal for every function.
 - **R5**: every `match` covers all cases, including a guarded match whose

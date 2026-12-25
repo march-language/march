@@ -9,9 +9,8 @@ Rule R4 used to refuse a function that calls `panic` (or `todo`, `unreachable`, 
 a runtime `assert`. Such a function is now reflected, with **no equation on a path that
 stops**. `MARCH_REFLECT_PARTIAL=0` restores the refusal.
 
-In the stdlib this reflects `List.head`, `tail`, `last`, `nth`, `minimum_int`, `maximum_int`,
-`Stats.min_val`, `max_val`, `min_safe`, `max_safe`, `Random.remove_nth` and
-`pick_by_cumulative`, plus `Prelude.head`, `tail`, `unwrap`. (The task counted 128 + 44
+In the stdlib this reflects `List.head`, `tail`, `last`, `nth`, `minimum_int`, `maximum_int`
+and `Random.remove_nth`, plus `Prelude.head`, `tail`, `unwrap`, and `Array.lst_last`. (The task counted 128 + 44
 blocked functions. Most of the 44 "has a runtime `assert`" rows are lemmas, whose row in the
 report is unchanged: a lemma returns `Unit` and is never reflected. Most of the others are
 blocked by a second rule behind R4, usually R6 or R8.)
@@ -79,6 +78,16 @@ rule below.
 - **`impl Eq` methods**: an `eq` that can stop still makes `==` at that type opaque.
 - The prelude's `panic`, `todo`, `unreachable` wrappers are the builtins themselves and are
   not reflected.
+- **A `Float` in the signature** (a parameter or the result, at any depth) keeps the R4
+  refusal. With `Stats.min_val` reflected, z3 4.16 stopped answering queries at its call
+  sites: `stdlib/list.march` as the entry took 2m11s instead of 13s and printed
+  `solver_unavailable` (2 of 696 queries), and a 12-line user program took 4 minutes. The
+  refine oracle showed it. The cause is older than this change: with
+  `MARCH_REFLECT_PARTIAL=0`, a **total** reflected function over
+  `{List(Float) | len(_) > 0}` does the same (item 9 of the todo). So `Stats.min_val`,
+  `max_val`, `min_safe`, `max_safe` and `Random.pick_by_cumulative` are as they were. Marking
+  the two `Stats` functions `@[opaque]` was tried first and dropped: it lost six
+  `@[symbolic]` lemmas in `GeneralLaws` and `UnrestrictedLaws`.
 
 ### The parity net
 
@@ -104,7 +113,7 @@ preconditions became skips. Fixed, with a case in `reflect-partial`.)
   (`panic_result`, `ev_mark`); `finalize_partial`; `MARCH_REFLECT_DEBUG=templates` prints
   every definition as the solver gets it.
 - `lib/refinecheck/reflect_parity.ml`: `No_case`.
-- `test/test_refine_partial.ml`, group `reflect-partial` (12 cases).
+- `test/test_refine_partial.ml`, group `reflect-partial` (13 cases).
 
 ## Tests
 

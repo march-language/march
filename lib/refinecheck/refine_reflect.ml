@@ -198,6 +198,30 @@ let partial_units : (A.span, unit) Hashtbl.t = Hashtbl.create 64
 (** The calls the last [analyze] admitted as "this path stops", by span. *)
 let fail_call_spans : (A.span, unit) Hashtbl.t = Hashtbl.create 64
 
+(* A `Float` anywhere in a type.  A function that can stop the program is not
+   reflected when its parameters or result mention one: z3 4.16 does not answer
+   some queries about a Float-valued function that is defined on part of its
+   inputs (`Stats.min_val` under `len(_) > 0`; a total function with that
+   refinement shows it too, see the todo).  Left as it was until that is
+   understood. *)
+let rec ast_has_float (t : A.ty) =
+  match t with
+  | A.TyCon (n, args) -> RT.bare n.A.txt = "Float" || List.exists ast_has_float args
+  | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b | A.TyNeeds (b, _) -> ast_has_float b
+  | A.TyTuple ts -> List.exists ast_has_float ts
+  | A.TyRecord fs -> List.exists (fun (_, t) -> ast_has_float t) fs
+  | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> ast_has_float a || ast_has_float b
+  | A.TyVar _ | A.TyNat _ | A.TyChan _ -> false
+
+let rec ty_has_float (t : T.ty) =
+  match T.repr t with
+  | T.TCon (n, args) -> RT.bare n = "Float" || List.exists ty_has_float args
+  | T.TTuple ts -> List.exists ty_has_float ts
+  | T.TRecord fs -> List.exists (fun (_, t) -> ty_has_float t) fs
+  | T.TLin (_, t) | T.TRefine (t, _, _) -> ty_has_float t
+  | T.TArrow (a, b) -> ty_has_float a || ty_has_float b
+  | _ -> false
+
 let is_fail_event_text (t : string) =
   t = "has a runtime `assert`" || List.exists (fun b -> t = "calls " ^ b) fail_builtins
 
@@ -729,7 +753,18 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     && (not (List.mem "measure" u.RT.u_attrs))
     && (not (List.exists (function Some t -> ast_is_arrow t | None -> false) u.RT.u_param_tys))
     (* The prelude's own `panic`, `todo`, .. ARE the builtins ([builtin_identity]). *)
-    && not (Filename.basename u.RT.u_span.A.file = "prelude.march" && List.mem (RT.bare u.RT.u_name) fail_builtins)
+    && (not (Filename.basename u.RT.u_span.A.file = "prelude.march" && List.mem (RT.bare u.RT.u_name) fail_builtins))
+    (* No `Float` in the signature ([ast_has_float]). *)
+    && (not (List.exists (function Some t -> ast_has_float t | None -> false) u.RT.u_param_tys))
+    && (not (match u.RT.u_ret with Some r -> ast_has_float r | None -> false))
+    && (not
+          (List.exists
+             (fun sp -> match Option.bind sp ty_at with Some t -> ty_has_float t | None -> false)
+             u.RT.u_param_spans))
+    && not
+         (match u.RT.u_clauses with
+          | c :: _ -> (match ty_at (T.span_of_expr c.RT.o_body) with Some t -> ty_has_float t | None -> false)
+          | [] -> false)
   in
   (* [`Refl v]: v must be reflected; [`Eq ids]: each must pass R2-R7 with its
      callees ([==], §3.5). *)
