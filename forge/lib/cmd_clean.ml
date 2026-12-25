@@ -1,4 +1,9 @@
-(** forge clean [--cas|--all] — remove build artifacts *)
+(** forge clean [--cas|--all] — remove build artifacts
+
+    Moved to March: forge/march/cmd_clean.march is what a forge with the
+    forge-march program beside it runs (forge/lib/march_program.ml).  This is
+    the fallback, held equal to it by forge/test/test_forge_march.ml.  A
+    change here is a change there. *)
 
 let rm_rf path =
   let _ = Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote path)) in

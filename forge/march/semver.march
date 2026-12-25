@@ -1,0 +1,133 @@
+-- ForgeVersion: a package version.
+--
+-- A port of forge/lib/resolver_version.ml and the bump of
+-- forge/lib/versioning.ml (see forge/march/README.md).  Semver 2.0.0:
+-- MAJOR.MINOR.PATCH, a `-pre.release` part, build metadata after `+`
+-- (dropped), a leading `v` (dropped), and the short forms `1.2` and `1`.
+-- forge/test/test_forge_march.ml holds the two equal.
+mod ForgeVersion do
+
+  type FvVersion = { major : Int, minor : Int, patch : Int, pre : List(String) }
+
+  type FvKind = FvPatch | FvMinor | FvMajor
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  -- A component: an integer that is not negative.
+  pfn component(s : String) : Option(Int) do
+    match ForgeText.int_of_string(s) do
+      Some(v) -> if v >= 0 do Some(v) else None end
+      None -> None
+    end
+  end
+
+  pfn bad_component(core : String) : Result(FvVersion, String) do
+    Err("invalid version component in '" ++ core ++ "'")
+  end
+
+  pfn of_core(core : String, pre : List(String)) : Result(FvVersion, String) do
+    match ForgeText.split_on(core, 46) do
+      Cons(a, Cons(b, Cons(c, Nil))) ->
+        match (component(a), component(b), component(c)) do
+          (Some(major), Some(minor), Some(patch)) -> Ok({ major: major, minor: minor, patch: patch, pre: pre })
+          _ -> bad_component(core)
+        end
+      Cons(a, Cons(b, Nil)) ->
+        match (component(a), component(b)) do
+          (Some(major), Some(minor)) -> Ok({ major: major, minor: minor, patch: 0, pre: pre })
+          _ -> bad_component(core)
+        end
+      Cons(a, Nil) ->
+        match component(a) do
+          Some(major) -> Ok({ major: major, minor: 0, patch: 0, pre: pre })
+          None -> bad_component(core)
+        end
+      _ -> Err("invalid semver '" ++ core ++ "' (expected 1–3 dot-separated components)")
+    end
+  end
+
+  -- `s` has no leading `v` and is not empty.
+  pfn parse_body(s0 : String) : Result(FvVersion, String) do
+    let plus = ForgeText.index_of(s0, 43)
+    let s = if plus < 0 do s0 else string_slice(s0, 0, plus) end
+    let dash = ForgeText.index_of(s, 45)
+    let core = if dash < 0 do s else string_slice(s, 0, dash) end
+    let pre = if dash < 0 do Nil else ForgeText.split_on(string_slice(s, dash + 1, len(s) - dash - 1), 46) end
+    if List.any(pre, fn id -> id == "") do Err("empty pre-release identifier in '" ++ s ++ "'")
+    else of_core(core, pre) end
+  end
+
+  doc "Read a version, or say why the text is not one."
+  fn parse(s : String) : Result(FvVersion, String) do
+    if s == "" do Err("empty version string")
+    else
+      let rest = if string_byte_at(s, 0) == 118 do string_slice(s, 1, len(s) - 1) else s end
+      if rest == "" do Err("empty version string after stripping 'v'") else parse_body(rest) end
+    end
+  end
+
+  doc "The version as text: `1.2.3`, or `1.2.3-alpha.1`."
+  fn to_string(v : FvVersion) : String do
+    let base = int_to_string(v.major) ++ "." ++ int_to_string(v.minor) ++ "." ++ int_to_string(v.patch)
+    if is_nil(v.pre) do base else base ++ "-" ++ string_join(v.pre, ".") end
+  end
+
+  pfn compare_int(a : Int, b : Int) : Int do
+    if a < b do -1 else if a > b do 1 else 0 end end
+  end
+
+  -- Numeric identifiers by value and below every other identifier; the
+  -- others byte by byte.
+  pfn compare_pre_id(a : String, b : String) : Int do
+    match (ForgeText.int_of_string(a), ForgeText.int_of_string(b)) do
+      (Some(x), Some(y)) -> compare_int(x, y)
+      (Some(_), None) -> -1
+      (None, Some(_)) -> 1
+      (None, None) -> ForgeText.order(a, b)
+    end
+  end
+
+  -- A shorter list is below a longer one that starts with it.
+  pfn compare_pre(a : List(String), b : List(String)) : Int do
+    match (a, b) do
+      (Nil, Nil) -> 0
+      (Nil, _) -> -1
+      (_, Nil) -> 1
+      (Cons(x, xs), Cons(y, ys)) ->
+        let c = compare_pre_id(x, y)
+        if c != 0 do c else compare_pre(xs, ys) end
+    end
+  end
+
+  doc "-1, 0 or 1 by semver precedence.  A version with a pre-release part is below the same version without one."
+  fn order(a : FvVersion, b : FvVersion) : Int do
+    if a.major != b.major do compare_int(a.major, b.major)
+    else if a.minor != b.minor do compare_int(a.minor, b.minor)
+    else if a.patch != b.patch do compare_int(a.patch, b.patch)
+    else
+      match (a.pre, b.pre) do
+        (Nil, Nil) -> 0
+        (Nil, _) -> 1
+        (_, Nil) -> -1
+        (ap, bp) -> compare_pre(ap, bp)
+      end
+    end end end
+  end
+
+  doc "`patch`, `minor` or `major` as a kind of bump."
+  fn kind_of_string(s : String) : Option(FvKind) do
+    if s == "patch" do Some(FvPatch)
+    else if s == "minor" do Some(FvMinor)
+    else if s == "major" do Some(FvMajor)
+    else None end end end
+  end
+
+  doc "The next version of that kind.  A bump always drops the pre-release part."
+  fn bump(kind : FvKind, v : FvVersion) : FvVersion do
+    match kind do
+      FvPatch -> { major: v.major, minor: v.minor, patch: v.patch + 1, pre: Nil }
+      FvMinor -> { major: v.major, minor: v.minor + 1, patch: 0, pre: Nil }
+      FvMajor -> { major: v.major + 1, minor: 0, patch: 0, pre: Nil }
+    end
+  end
+end

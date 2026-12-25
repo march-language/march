@@ -2,7 +2,12 @@
 
     No arg: print the current version. A bump kind or an explicit semver:
     rewrite `[package].version` in forge.toml. With --tag: require a clean tree,
-    commit the bump, and create an annotated git tag `vX.Y.Z`. *)
+    commit the bump, and create an annotated git tag `vX.Y.Z`.
+
+    Moved to March: forge/march/cmd_version.march is what a forge with the
+    forge-march program beside it runs (forge/lib/march_program.ml).  This is
+    the fallback, held equal to it by forge/test/test_forge_march.ml.  A
+    change here is a change there. *)
 
 let git_tree_clean root =
   Sys.command (Printf.sprintf "git -C %s diff --quiet && git -C %s diff --cached --quiet"

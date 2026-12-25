@@ -1,0 +1,87 @@
+-- ForgeCmdClean: `forge clean`.
+--
+-- A port of forge/lib/cmd_clean.ml (see forge/march/README.md).  It removes
+-- build output under the project's .march directory, and the dependency-grants
+-- files forge leaves under .forge.  forge/test/test_forge_march.ml runs both
+-- forges on copies of the same project trees and compares what is left.
+mod ForgeCmdClean do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(suffix)
+    len(s) >= n && string_slice(s, len(s) - n, n) == suffix
+  end
+
+  doc """
+  Is this the name of a dependency-grants file forge wrote under .forge?
+  `dep-grants-<digest>`, or a `dep-grants.*.tmp` that a crash left behind.
+  """
+  fn is_dep_grants(name : String) : Bool do
+    string_starts_with(name, "dep-grants-") || (string_starts_with(name, "dep-grants.") && ends_with(name, ".tmp"))
+  end
+
+  -- Remove each of those files.  One that cannot be removed (a directory
+  -- with such a name) stays, and nothing is said about it.
+  pfn sweep(dir : String, names : List(String)) : Unit do
+    match names do
+      Nil -> ()
+      Cons(n, rest) ->
+        if is_dep_grants(n) do Authority.ignore(File.delete(ForgeProject.concat(dir, n))) else () end
+        sweep(dir, rest)
+    end
+  end
+
+  pfn sweep_dep_grants(root : String) : Unit do
+    let dir = ForgeProject.concat(root, ".forge")
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> sweep(dir, names)
+      _ -> ()
+    end
+  end
+
+  -- Remove `path` and everything under it, when it is there.  This runs
+  -- `rm -rf`, as OCaml forge does, so that a tree that cannot be removed is
+  -- reported in the same words (rm's own, on stderr) and the command goes on.
+  pfn remove(path : String) : Unit do
+    match File.exists(path) do
+      Ok(true) ->
+        let _ = ForgeRun.status("rm", ["-rf", path])
+        ()
+      _ -> ()
+    end
+  end
+
+  doc """
+  `forge clean`: remove .march/build; with `cas` also .march/cas; with `all`
+  the whole .march directory.  Every form also removes the dependency-grants
+  files under .forge.
+  """
+  fn run(world : ForgeProject.FpWorld, cwd : String, cas : Bool, all : Bool) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let _ = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            sweep_dep_grants(proj.root)
+            let march_dir = ForgeProject.concat(proj.root, ".march")
+            if all do
+              remove(march_dir)
+              println("cleaned " ++ march_dir)
+            else
+              remove(ForgeProject.concat(march_dir, "build"))
+              if cas do
+                remove(ForgeProject.concat(march_dir, "cas"))
+                println("cleaned build/ and cas/")
+              else println("cleaned build/") end
+            end
+            Ok(())
+        end
+    end
+  end
+end
