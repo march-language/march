@@ -157,6 +157,10 @@ Each important one has a mutation test in `test/test_refine_stdlib_list.ml` (6 n
   `MARCH_REFLECT_PARTIAL=0`.
 - `test/test_refine_stdlib_list.ml`, "floor division, guarded panic ...": pinned `wrong` as
   `R4:calls panic`. It is `reflected, unfold (guard: d != 0), where it does not panic` now.
+- `test/test_refine_unfold.ml`, "sound_partial": pinned that `safe` (which panics for
+  `n <= 0`) is not reflected, with the warning "`safe` is not reflected". `safe` is reflected
+  now. What the case protects still holds and is still asserted: `safe(0) == 0` is not
+  proved. The warning is asserted under `MARCH_REFLECT_PARTIAL=0`.
 - `test/test_refine_law_coverage.ml`: pinned `Range.contains`'s blocker as `R4:calls panic`
   (its `panic` on a zero step). Its blocker is now the next one, `R6:calls int_mod_euclid`.
 - `test/refine/reflect/c3b_measure_effect_callee.expected`: `boom` is reflected; the measure
