@@ -28,7 +28,7 @@ git log is authoritative for exact commits.
 
 - **`Decimal` arithmetic, order and rounding are proved.** 41 new lemmas in `Decimal` state what
   the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
-  coefficients add, subtract and multiply at a common scale, `scaled_to`), `align_keeps_values`,
+  coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,
   `compare_by_value` with `compare_reflexive`, `compare_antisymmetric` and `compare_transitive`,
   `add_commutative`, `add_associative`, `compare_add`, `sub_add_cancel`, `mul_distributes`, and
   for `round` that the result is within half a unit of the last kept place with a tie going away

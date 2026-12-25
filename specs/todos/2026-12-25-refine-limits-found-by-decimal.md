@@ -42,15 +42,24 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
    `d : {Decimal | scale(_) >= 0}`, `places : {Int | _ < 0}` and `match d do Decimal(coef, sc)`,
    `assert sc == scale(d)` proved and `assert sc - places > 0` was `solver-undecided`. Stated as
    `if scale(d) >= 0 do ... else true end` in the theorem instead. Not root-caused.
-9. **A ghost function named like a builtin is reported late.** `ghost fn int_pow` passed
-   `march --check stdlib/decimal.march` and `dune build @stdlib/all`; the `ghost_misuse` error
-   only appeared when a program that uses the stdlib was run. The check should fire when the
-   file is checked.
+9. **A ghost function's name must be unique in every program, and the error comes late.**
+   `Ghost.collisions` (`lib/desugar/ghost.ml`) refuses a ghost function whose short name is also
+   a builtin, a global, or any top-level function of the program being compiled, whatever module
+   declares the ghost function and whether it is `fn` or `pfn`. So (a) `ghost fn int_pow` passed
+   `march --check stdlib/decimal.march` and `dune build @stdlib/all`, and failed only when a
+   program was run; and (b) `ghost fn order_of` in Decimal broke
+   `test/session/control_peers.march`, which has its own `pfn order_of`: a user program stopped
+   compiling because of a name inside a stdlib module it does not use. Decimal's ghost functions
+   now end in `_dec`. The hazard is general: `fn leap_bit` in a user program fails the same way
+   against DateTime today. Stdlib ghost names with no module mark include `limbs_ok` (BigInt),
+   `leap_bit`, `floor4`, `hit4`, `date_y`, `pair_a` (DateTime), `nondecreasing`, `occurrences`
+   (List), `obs`, `key_cmp`, `same_rank`, `sign_bit`, `set_elts`, `found_index`. The erasure
+   should resolve a ghost call by module, as the typechecker does, so that no name is reserved.
 10. **The `private_constructor` hint can suggest a ghost function.** `public_fns_for`
     (`lib/typecheck/typecheck_env.ml`) lists public functions that take the type and return
     something else; a `ghost fn at_scale(d : Decimal, s : Int) : Int` became "Read one with
     `Decimal.to_string`, `Decimal.at_scale` or ...", although a program cannot call it. The
-    ghost function is named `scaled_to` so that it sorts after the real readers; the hint should
+    ghost function is now `scaled_to_dec`, which sorts after the real readers; the hint should
     skip ghost functions.
 11. **A library's proof obligations that reach an `Int`-recursive function are skipped.** With
     `stdlib/list.march` as the entry (`--stdlib-source --refine-report`), a precondition or an

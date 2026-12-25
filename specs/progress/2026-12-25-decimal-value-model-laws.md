@@ -9,14 +9,18 @@ They say what the arithmetic computes, not how it is written.
 ## The value model
 
 A `Decimal(c, s)` stands for `c / 10^s`. The laws avoid division with one ghost function:
-`scaled_to(d, s)` is the coefficient `d` has when it is written with `s` decimal places
-(`s >= scale(d)`), that is `coefficient(d) * ten_pow(s - scale(d))`. Two decimals have the same
-value exactly when they agree at a common scale. `ten_pow(n)` is the recursive power of ten
-(1 for `n <= 0`). The other ghost functions are `common_scale`, `order_of` (the sign of
-`x - y`), `round_error` and `half_up_error`.
+`scaled_to_dec(d, s)` is the coefficient `d` has when it is written with `s` decimal places
+(`s >= scale(d)`), that is `coefficient(d) * ten_pow_dec(s - scale(d))`. Two decimals have the same
+value exactly when they agree at a common scale. `ten_pow_dec(n)` is the recursive power of ten
+(1 for `n <= 0`). The other ghost functions are `common_scale_dec`, `order_of_dec` (the sign of
+`x - y`), `round_error_dec` and `half_up_error_dec`.
 
 All laws are about mathematical integers: they hold whenever no intermediate result overflows
 `Int`.
+
+The ghost functions end in `_dec` because a ghost function's short name is reserved in every
+program that is compiled with the stdlib (item 9 of the todo below): a user function named
+`order_of` would otherwise stop compiling.
 
 ## Refactor (behaviour kept)
 
@@ -39,7 +43,7 @@ and in an `--opt 2` binary. `test/stdlib/test_decimal.march` passes (2550 tests)
 Powers of ten:
 
 - `pow10_go_value` (private): the loop returns `acc * b^e`. `pow10_is_ten_pow`: so
-  `pow10(n) == ten_pow(n)`. `scale_up_value`: `scale_up(c, n) == c * ten_pow(n)`.
+  `pow10(n) == ten_pow_dec(n)`. `scale_up_value`: `scale_up(c, n) == c * ten_pow_dec(n)`.
 - `ten_pow_add`, `ten_pow_positive`.
 
 Alignment and exact arithmetic:
@@ -48,7 +52,7 @@ Alignment and exact arithmetic:
 - `scaled_to_rescale`: more places multiply the coefficient by that power of ten.
 - `add_exact`, `sub_exact`: at any common scale the coefficient of the sum (difference) is the
   sum (difference) of the coefficients. `add_at_own_scale`, `sub_at_own_scale` give the scale.
-- `mul_exact`: `scaled_to(mul(a, b), s + t) == scaled_to(a, s) * scaled_to(b, t)`.
+- `mul_exact`: `scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)`.
 
 Order:
 
@@ -76,7 +80,7 @@ Rounding:
 ## Shape of the proofs
 
 When `Decimal` is loaded as a library, the checker still walks the bodies of its lemmas, and an
-obligation whose term reaches an `Int`-recursive function (`ten_pow`, `pow10_go`) is counted as
+obligation whose term reaches an `Int`-recursive function (`ten_pow_dec`, `pow10_go`) is counted as
 skipped there (CI's `conformance` job caps the stdlib's skips). So the proofs create no such
 obligation: the private helper lemmas take their hypotheses in the theorem
 (`if h do ... else true end`) and not as refined parameters, no proof uses `assert ... by`, and a
