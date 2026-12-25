@@ -1,6 +1,7 @@
 -- forge, in March.  The commands that have moved: `tree`, `why`, `licenses`,
 -- `clean`, `version`, `init`, and `toolchain list`, `which`, `pin` and
--- `uninstall`.
+-- `uninstall`; and the parts of `audit --why` and `facts` that answer from
+-- facts.
 --
 -- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
 --
@@ -9,6 +10,9 @@
 --
 --   forge-march tree [--cycles]
 --   forge-march why [--explain] [--] PACKAGE
+--   forge-march audit-why [--explain] FACTS_FILE
+--   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
+--   forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
 --   forge-march version [--tag] [--] [SPEC]
@@ -29,8 +33,32 @@ mod ForgeMain do
   needs IO.FileWrite
   needs IO.Process
 
+  -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
-                 | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String) | FmUsage
+                 | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
+                 | FmAuditWhy(Bool, String)
+                 | FmQuery(Bool, String, String, String)
+                 | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
+
+  pfn query_args(args : List(String), explain : Bool) : FmCommand do
+    match args do
+      Cons("--explain", rest) -> query_args(rest, true)
+      Cons(facts, Cons(rules, Cons(goal, Nil))) ->
+        if string_starts_with(facts, "-") do FmUsage else FmQuery(explain, facts, rules, goal) end
+      _ -> FmUsage
+    end
+  end
+
+  pfn why_cap_args(args : List(String), explain : Bool, all : Bool, from : Option(String)) : FmCommand do
+    match args do
+      Cons("--explain", rest) -> why_cap_args(rest, true, all, from)
+      Cons("--all", rest) -> why_cap_args(rest, explain, true, from)
+      Cons("--from", Cons(name, rest)) -> why_cap_args(rest, explain, all, Some(name))
+      Cons(facts, Cons(cap, Nil)) ->
+        if string_starts_with(facts, "-") do FmUsage else FmWhyCap(explain, all, from, facts, cap) end
+      _ -> FmUsage
+    end
+  end
 
   pfn tree_args(args : List(String), cycles : Bool) : FmCommand do
     match args do
@@ -129,6 +157,10 @@ mod ForgeMain do
     match args do
       Cons("tree", rest) -> tree_args(rest, false)
       Cons("why", rest) -> why_args(rest, false, None)
+      Cons("facts-query", rest) -> query_args(rest, false)
+      Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
+      Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
+      Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
       Cons("clean", rest) -> clean_args(rest, false, false)
       Cons("version", rest) -> version_args(rest, false, None)
@@ -182,6 +214,9 @@ mod ForgeMain do
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
+      FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
+      FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
+      FmWhyCap(explain, all, from, facts, cap) -> finish(ForgeCmdFacts.run_why_cap(facts, cap, from, all, explain))
       FmUsage ->
         IO.warn("usage: forge-march tree [--cycles]")
         IO.warn("       forge-march why [--explain] PACKAGE")
@@ -190,6 +225,9 @@ mod ForgeMain do
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
+        IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
+        IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
+        IO.warn("       forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY")
         Authority.ignore(Process.exit(2))
     end
   end

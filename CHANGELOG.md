@@ -26,12 +26,39 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
+  prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
+  refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each
+  module's `needs`, and the capability lattice. `forge facts` adds the packages of the build and the package of
+  each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
+  capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
+  refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
+  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
+  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
+- **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
+  (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
+  project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
+  Datalog query over the dependency edges, each dependency's capabilities and the compiler's
+  capability lattice, run by the `forge-march` program. A forge without that program beside it
+  reports that it is missing; the release archives do not carry it yet.
 - **Remainders, shifts and bit operations in refinement proofs.** `int_mod`, `int_div`,
   `int_abs`, `int_not`, `int_and`, `int_or`, `int_xor`, `int_shl`, `int_shr` and
   `int_popcount` now have a meaning in a function the checker reads and in a predicate, so a
   function that masks or shifts can appear in a lemma. A mask with a constant `2^k - 1` and a
   shift by a constant are exact; `int_and` of two unknown values is bounded only. `int_abs`
   keeps its wrap at the smallest `Int`. See "Int builtins" in the refinement reference.
+- **`Hamt` bitmap and dense-list laws.** 47 verified lemmas on the hash trie under `Map` and
+  `Set`, the first step of proving `Map` instead of assuming it. A slot is in `[0, 32)` at
+  every depth. Setting a bit makes that slot occupied and changes no other; a rank is at most
+  its slot and at most the number of occupied slots, is unchanged by setting a higher bit and
+  goes up by one after setting a lower one. Insert, replace and delete at an index of the
+  dense child list keep the length and every other element. Together: after a branch puts a
+  new leaf in an empty slot, a lookup of that slot finds the leaf and every other occupied
+  slot finds the child it had.
+- **Induction on a bit position in refinement proofs.** `int_and` of two unknown values, a
+  shift by an unknown amount and `int_popcount` each get one halving step
+  (`int_shr(x, n) == int_shr(int_shr(x, 1), n - 1)` and its companions), so a lemma can
+  recurse on `i - 1` and the halved value. See "Int builtins" in the refinement reference.
 - **`Random` range laws.** 16 verified lemmas: `mask32` gives a 32-bit word and drops whole
   multiples of 2^32, the generator's output word is 32 bits, the 52-bit and 62-bit joins stay
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers

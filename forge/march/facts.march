@@ -1,0 +1,105 @@
+-- ForgeFacts: read the fact lines that `march facts` and `forge facts` print.
+--
+-- One fact per line, fields separated by tabs.  The first line is
+-- `schema N`.  A tab, newline or backslash inside a field is written `\t`,
+-- `\n`, `\\`.  The relations are documented in docs/tooling.md ("Program
+-- facts"); the compiler's writer is lib/typecheck/typecheck_facts.ml.
+--
+-- Pure: the text comes in as a string.
+mod ForgeFacts do
+
+  doc "The schema this reader understands."
+  fn schema() : Int do 1 end
+
+  doc """
+  The relations of schema 1, with the number of fields of each. The first
+  six come from the compiler, the rest from forge.
+  """
+  fn relations() : List((String, Int)) do
+    [("fn", 3), ("refs", 2), ("cap", 2), ("unknown", 1), ("module_needs", 2), ("cap_parent", 2),
+     ("at", 3), ("module", 2), ("pkg", 1), ("depends", 2), ("module_pkg", 2)]
+  end
+
+  pfn unescape_go(cs : List(String), acc : List(String)) : String do
+    match cs do
+      Nil -> string_join(List.reverse(acc), "")
+      Cons("\\", Cons("t", rest)) -> unescape_go(rest, Cons("\t", acc))
+      Cons("\\", Cons("n", rest)) -> unescape_go(rest, Cons("\n", acc))
+      Cons("\\", Cons("\\", rest)) -> unescape_go(rest, Cons("\\", acc))
+      Cons(c, rest) -> unescape_go(rest, Cons(c, acc))
+    end
+  end
+
+  doc "Undo the escapes in one field."
+  fn unescape(field : String) : String do
+    if string_contains(field, "\\") do unescape_go(string_chars(field), Nil) else field end
+  end
+
+  pfn all_digits(cs : List(String)) : Bool do
+    match cs do
+      Nil -> true
+      Cons(c, rest) -> if char_is_digit(c) do all_digits(rest) else false end
+    end
+  end
+
+  doc """
+  A field as a Datalog constant. A field of digits only is a number, so a
+  rule can compare a line number; every other field is a symbol.
+  """
+  fn const_of(field : String) : Datalog.DlConst do
+    if field != "" && string_byte_length(field) < 16 && all_digits(string_chars(field)) do
+      match string_to_int(field) do
+        Some(n) -> Datalog.int(n)
+        None -> Datalog.sym(field)
+      end
+    else
+      Datalog.sym(field)
+    end
+  end
+
+  pfn arity_of(table : List((String, Int)), rel : String) : Option(Int) do
+    match table do
+      Nil -> None
+      Cons((r, n), rest) -> if r == rel do Some(n) else arity_of(rest, rel) end
+    end
+  end
+
+  pfn parse_lines(lines : List(String), n : Int, acc : List(Datalog.DlFact)) : Result(List(Datalog.DlFact), String) do
+    match lines do
+      Nil -> Ok(List.reverse(acc))
+      Cons("", rest) -> parse_lines(rest, n + 1, acc)
+      Cons(line, rest) ->
+        match string_split(line, "\t") do
+          Cons(rel, fields) ->
+            match arity_of(relations(), rel) do
+              None -> Err("facts line " ++ int_to_string(n) ++ ": schema 1 has no relation `" ++ rel ++ "`")
+              Some(k) ->
+                if k == List.length(fields) do
+                  parse_lines(rest, n + 1, Cons(Datalog.fact(rel, List.map(fields, fn f -> const_of(unescape(f)))), acc))
+                else
+                  Err("facts line " ++ int_to_string(n) ++ ": `" ++ rel ++ "` takes " ++ int_to_string(k)
+                      ++ " fields, and the line has " ++ int_to_string(List.length(fields)))
+                end
+            end
+          Nil -> parse_lines(rest, n + 1, acc)
+        end
+    end
+  end
+
+  doc "The facts in the text, in the order of its lines."
+  fn parse(text : String) : Result(List(Datalog.DlFact), String) do
+    match string_split(text, "\n") do
+      Cons(first, rest) ->
+        match string_split(first, "\t") do
+          Cons("schema", Cons(v, Nil)) ->
+            if v == int_to_string(schema()) do
+              parse_lines(rest, 2, Nil)
+            else
+              Err("facts schema " ++ v ++ " is not understood; this forge reads schema " ++ int_to_string(schema()))
+            end
+          _ -> Err("the facts do not start with a `schema` line")
+        end
+      Nil -> Err("the facts do not start with a `schema` line")
+    end
+  end
+end

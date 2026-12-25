@@ -20,10 +20,10 @@ Logged 2026-12-24, after `specs/progress/2026-12-24-refine-int-builtins-in-logic
    accepts it; nothing states it.
 4. **`int_wrapping_add` / `int_wrapping_sub` / `int_wrapping_mul` are not in the logic.**
    Sound encoding: the exact result when it fits in 63 bits, an unknown value otherwise.
-5. **`UUID`, `Hamt` and `Map`.** `Hamt.hash_slot`, `bitmap_has` and `bitmap_rank` are
-   reflected now. A proof that `Map.get` after `Map.insert` finds the value needs
-   `bitmap_rank(set(b, i), j)` in terms of `bitmap_rank(b, j)`, which is a popcount fact the
-   bounds do not give. This is the first step of proving `Map` instead of assuming it; the
-   CRDT and `VectorClock` merge laws wait on it (item 8 of
+5. **`UUID` and `Map`.** The `Hamt` slot, bitmap and dense-list laws are proved
+   (`specs/progress/2026-12-25-stdlib-hamt-laws.md`); the popcount fact they needed is one
+   halving step per bit operation plus induction on the slot. What still stands between them
+   and `Map.get` after `Map.insert` is in `2026-12-25-hamt-map-law-blockers.md`. The CRDT and
+   `VectorClock` merge laws wait on it (item 8 of
    `2026-12-24-lemma-blockers-bitwise-simd-map.md`), and on a lemma that can take a function
    (`Map.merge_with`).

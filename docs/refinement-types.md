@@ -2528,6 +2528,33 @@ Some are exact and some are only bounded:
 false one. `int_and(a, b) == b` for two unknown non-negative values is not provable, and it
 is false. To prove a fact that needs the bits themselves, mask with a constant.
 
+A shift by an unknown amount, `int_and` of two unknown values and `int_popcount` also get one
+**halving step** each. Halving a value (`int_shr(x, 1)`) moves every bit down by one, so a
+lemma can do induction on a bit position: prove the law for bit 0, and for bit `i` from the
+law for bit `i - 1` of the halved value.
+
+| Operation | The step the checker knows |
+|---|---|
+| `int_and(x, m)` | `2 * int_and(int_shr(x, 1), int_shr(m, 1))`, plus 1 when `x` and `m` are both odd. Also `int_and(x, -1) == x`. |
+| `int_shr(x, n)`, `n` in 1..61 | `int_shr(int_shr(x, 1), n - 1)` |
+| `int_shl(1, n)`, `n` in 1..61 | `2 * int_shl(1, n - 1)`; and `int_shl(1, n) >= 1` for `n` in 0..61 |
+| `int_popcount(x)`, `x >= 0` | `int_popcount(int_shr(x, 1))` plus the low bit of `x` |
+
+```march
+fn bit_set(bitmap : Int, idx : Int) : Int do int_or(bitmap, int_shl(1, idx)) end
+fn bit_has(bitmap : Int, idx : Int) : Bool do int_and(int_shr(bitmap, idx), 1) == 1 end
+
+@[lemma]
+fn has_after_set(b : Int, i : {Int | _ >= 0 && _ < 32}) : {Unit | bit_has(bit_set(b, i), i)} do
+  if i == 0 do () else has_after_set(int_shr(b, 1), i - 1) end
+end
+```
+
+The step is given once per application, not repeated: a law about bit `i` for an unknown `i`
+needs the recursive call. There is no step for `int_popcount` of a negative value (halving
+keeps the sign bit, so the count does not drop) and none for `int_shl` of a value other than
+`1`. `stdlib/hamt.march` proves its bitmap laws this way.
+
 A record value is still a limit here. A function that builds a record whose field names
 another record type also declares (`Random.Rng` and `Gen.GenRng` both have `s0` to `s3`)
 is not reflected, whatever it computes. State such a law on a helper that returns the `Int`.
