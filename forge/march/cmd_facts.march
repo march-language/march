@@ -1,0 +1,471 @@
+-- ForgeCmdFacts: `forge facts`, Datalog rules over a program's facts.
+--
+-- OCaml forge collects the facts (`march facts` on the project, plus the
+-- package graph) into a file and hands it over.  Two forms:
+--
+--   facts-query [--explain] FACTS RULES GOAL
+--       `forge facts --rules RULES GOAL`.  RULES is a file of Datalog rules
+--       (stdlib/datalog.march says how they read).  GOAL is one atom, such
+--       as `reaches("App.main", X)`; each answer is printed as that atom
+--       with its variables filled in.
+--
+--   facts-why [--explain] [--all] [--from FN] FACTS CAPABILITY
+--       `forge facts --why-cap CAPABILITY`.  Which functions that FN reaches
+--       need the capability, and by which chain of references FN reaches
+--       each.  FN defaults to the program's `main`.
+mod ForgeCmdFacts do
+  needs IO.Console
+  needs IO.FileRead
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        out(l)
+        each_line(rest)
+    end
+  end
+
+  pfn dl(r : Result(a, Datalog.DlError), what : String) : Result(a, String) do
+    match r do
+      Ok(x) -> Ok(x)
+      Err(e) -> Err(what ++ ": " ++ Datalog.error_to_string(e))
+    end
+  end
+
+  pfn mem(xs : List(String), x : String) : Bool do
+    match xs do
+      Nil -> false
+      Cons(y, rest) -> if y == x do true else mem(rest, x) end
+    end
+  end
+
+  pfn pred_of(a : Datalog.DlAtom) : String do
+    match a do Datalog.DlAtom(p, _) -> p end
+  end
+
+  pfn head_of(r : Datalog.DlRule) : String do
+    match r do Datalog.DlRule(_, h, _) -> pred_of(h) end
+  end
+
+  pfn body_preds(r : Datalog.DlRule) : List(String) do
+    match r do
+      Datalog.DlRule(_, _, body) ->
+        List.filter_map(body, fn l ->
+          match l do
+            Datalog.DlPos(a) -> Some(pred_of(a))
+            Datalog.DlNeg(a) -> Some(pred_of(a))
+            _ -> None
+          end)
+    end
+  end
+
+  pfn first_missing(ps : List(String), defined : List(String)) : Option(String) do
+    match ps do
+      Nil -> None
+      Cons(p, rest) -> if mem(defined, p) do first_missing(rest, defined) else Some(p) end
+    end
+  end
+
+  doc """
+  The first relation that a rule body or the goal reads and nothing defines:
+  no rule has it as its head and the facts schema has no such relation. A
+  misspelt relation is otherwise silent: it only makes the answer empty.
+  """
+  fn undefined_relation(src : Datalog.DlSource, goal : Datalog.DlAtom) : Option(String) do
+    match src do
+      Datalog.DlSource(rules, _) ->
+        let defined = List.append(List.map(rules, fn r -> head_of(r)),
+                                  List.map(ForgeFacts.relations(), fn pr -> match pr do (r, _) -> r end))
+        first_missing(Cons(pred_of(goal), List.flat_map(rules, fn r -> body_preds(r))), defined)
+    end
+  end
+
+  pfn strip_dot(s : String) : String do
+    let t = string_trim(s)
+    if string_ends_with(t, ".") do string_slice(t, 0, string_byte_length(t) - 1) else t end
+  end
+
+  doc "Read a goal, one atom such as `reaches(main, X)`."
+  fn goal_atom(text : String) : Result(Datalog.DlAtom, String) do
+    let g = strip_dot(text)
+    -- The engine reads rules, so read the goal as the head of one.
+    match Datalog.parse(g ++ " :- " ++ g ++ ".") do
+      Ok(Datalog.DlSource(Cons(Datalog.DlRule(_, head, _), Nil), Nil)) -> Ok(head)
+      Ok(_) -> Err("the goal must be one atom, such as `reaches(main, X)`")
+      Err(e) -> Err("the goal: " ++ Datalog.error_to_string(e))
+    end
+  end
+
+  pfn lookup(bs : List((String, Datalog.DlConst)), v : String) : Option(Datalog.DlConst) do
+    match bs do
+      Nil -> None
+      Cons((k, c), rest) -> if k == v do Some(c) else lookup(rest, v) end
+    end
+  end
+
+  -- The goal with one answer's bindings filled in. A `_` variable stays.
+  pfn fill(goal : Datalog.DlAtom, bs : List((String, Datalog.DlConst))) : Datalog.DlAtom do
+    match goal do
+      Datalog.DlAtom(p, terms) ->
+        Datalog.atom(p, List.map(terms, fn t ->
+          match t do
+            Datalog.DlVar(v) ->
+              match lookup(bs, v) do
+                Some(c) -> Datalog.DlVal(c)
+                None -> t
+              end
+            Datalog.DlVal(_) -> t
+          end))
+    end
+  end
+
+  -- The fact an atom states, when no variable is left in it.
+  pfn ground(a : Datalog.DlAtom) : Option(Datalog.DlFact) do
+    match a do
+      Datalog.DlAtom(p, terms) ->
+        let cs = List.filter_map(terms, fn t ->
+          match t do
+            Datalog.DlVal(c) -> Some(c)
+            Datalog.DlVar(_) -> None
+          end)
+        if List.length(cs) == List.length(terms) do Some(Datalog.fact(p, cs)) else None end
+    end
+  end
+
+  pfn indent_lines(text : String, pad : String) : List(String) do
+    List.map(List.filter(string_split(text, "\n"), fn l -> l != ""), fn l -> pad ++ l)
+  end
+
+  pfn read(path : String, what : String) : Result(String, String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Ok(text)
+      _ -> Err("cannot read " ++ what ++ " " ++ path)
+    end
+  end
+
+  -- The proof of one answer, indented under it; nothing without `explain`.
+  pfn proof_of(db : Datalog.DlDb, a : Datalog.DlAtom, explain : Bool) : List(String) do
+    if explain do
+      match ground(a) do
+        Some(f) ->
+          match Datalog.explain(db, f) do
+            Some(p) -> indent_lines(Datalog.proof_to_string(p), "  ")
+            None -> Nil
+          end
+        None -> Nil
+      end
+    else
+      Nil
+    end
+  end
+
+  doc """
+  The lines `forge facts --rules` prints: each answer as the goal with its variables
+  filled in, sorted, and under each its proof when `explain` is set.
+  """
+  fn answer(facts : List(Datalog.DlFact), rules : String, goal_text : String, explain : Bool)
+      : Result(List(String), String) do
+    let? src = dl(Datalog.parse(rules), "the rules")
+    let? goal = goal_atom(goal_text)
+    match undefined_relation(src, goal) do
+      Some(p) ->
+        Err("`" ++ p ++ "` is read but never defined: no rule has it as its head, and the facts have no such relation")
+      None ->
+        let? prog = dl(Datalog.compile(src), "the rules")
+        let prov = if explain do Datalog.DlFirst else Datalog.DlOff end
+        let? db = dl(Datalog.run_with(prog, facts, prov, 1000000), "the rules")
+        let found = List.map(Datalog.query(db, goal), fn bs -> fill(goal, bs))
+        Ok(List.flat_map(found, fn a -> Cons(Datalog.atom_to_string(a), proof_of(db, a, explain))))
+    end
+  end
+
+  doc "`forge facts --rules`: read the facts and the rules, print the answers."
+  fn run_query(facts_file : String, rules_file : String, goal : String, explain : Bool) : Result((), String) do
+    let? ftext = read(facts_file, "the facts file")
+    let? facts = ForgeFacts.parse(ftext)
+    let? rules = read(rules_file, "the rules file")
+    let? lines = answer(facts, rules, goal, explain)
+    match lines do
+      Nil ->
+        IO.warn("no answers")
+        Ok(())
+      _ ->
+        each_line(lines)
+        Ok(())
+    end
+  end
+
+  -- ── why-cap ──────────────────────────────────────────────────────────
+
+  doc """
+  `reached(F)`: the start function reaches `F` through `refs`. `under(K, A)`:
+  `A` is above `K` in the capability lattice. A reached function holds the
+  capability asked about when its own code needs that capability (`exact`)
+  or one above it (`wider`), and a part of it when it needs one below
+  (`part`). `blind(F)`: a reached function calls a value whose origin the
+  compiler could not trace, so the walk may be missing an edge there.
+  """
+  fn why_rules() : String do
+    "[start] reached(F) :- from(F). "
+    ++ "[step] reached(G) :- reached(F), refs(F, G). "
+    ++ "[parent] under(K, P) :- cap_parent(K, P). "
+    ++ "[ancestor] under(K, A) :- cap_parent(K, P), under(P, A). "
+    ++ "[exact] exact(F, C) :- reached(F), cap(F, C), asked(C). "
+    ++ "[wider] wider(F, C) :- reached(F), cap(F, C), asked(Q), under(Q, C). "
+    ++ "[part] part(F, C) :- reached(F), cap(F, C), asked(Q), under(C, Q). "
+    ++ "[blind] blind(F) :- reached(F), unknown(F)."
+  end
+
+  -- How a needed capability stands to the one asked about.
+  type FqRel = FqExact | FqWider | FqPart
+  derive Eq for FqRel
+
+  -- One answer: the function, the capability it needs, the relation.
+  type FqHolder = FqHolder(String, String, FqRel)
+
+  pfn s(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  pfn text_of(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(x) -> x
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  pfn rows(db : Datalog.DlDb, pred : String, rel : FqRel) : List(FqHolder) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(f, Cons(c, Nil)) -> Some(FqHolder(text_of(f), text_of(c), rel))
+        _ -> None
+      end)
+  end
+
+  pfn rel_pred(rel : FqRel) : String do
+    match rel do
+      FqExact -> "exact"
+      FqWider -> "wider"
+      FqPart -> "part"
+    end
+  end
+
+  -- The functions named `main` that are the user's.
+  pfn mains(facts : List(Datalog.DlFact)) : List(String) do
+    List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("fn", Cons(Datalog.DlSym(q), Cons(Datalog.DlSym("user"), _))) ->
+          if q == "main" || string_ends_with(q, ".main") do Some(q) else None end
+        _ -> None
+      end)
+  end
+
+  pfn has_fn(facts : List(Datalog.DlFact), name : String) : Bool do
+    List.any(facts, fn f ->
+      match f do
+        Datalog.DlFact("fn", Cons(Datalog.DlSym(q), _)) -> q == name
+        _ -> false
+      end)
+  end
+
+  -- Whether the facts know the capability: it is in the lattice, or some
+  -- function needs it (a foreign capability is in no lattice).
+  pfn has_cap(facts : List(Datalog.DlFact), cap : String) : Bool do
+    List.any(facts, fn f ->
+      match f do
+        Datalog.DlFact("cap_parent", Cons(Datalog.DlSym(k), Cons(Datalog.DlSym(p), Nil))) -> k == cap || p == cap
+        Datalog.DlFact("cap", Cons(_, Cons(Datalog.DlSym(c), Nil))) -> c == cap
+        _ -> false
+      end)
+  end
+
+  doc "The function to start from: the one named, or the program's only `main`."
+  fn start_fn(facts : List(Datalog.DlFact), from : Option(String)) : Result(String, String) do
+    match from do
+      Some(name) ->
+        if has_fn(facts, name) do Ok(name)
+        else Err("the program has no function `" ++ name ++ "`. Names are written as `forge facts` prints them, such as `Mod.fn`.") end
+      None ->
+        match mains(facts) do
+          Cons(m, Nil) -> Ok(m)
+          Nil -> Err("the program has no `main`; name a function with --from")
+          many -> Err("the program has several `main` functions (" ++ string_join(many, ", ") ++ "); name one with --from")
+        end
+    end
+  end
+
+  doc "The database for one question, with one proof kept for each fact."
+  fn solve(facts : List(Datalog.DlFact), start : String, asked : String) : Result(Datalog.DlDb, String) do
+    let? prog = dl(Datalog.of_string(why_rules()), "--why-cap")
+    let given = [Datalog.fact("from", [s(start)]), Datalog.fact("asked", [s(asked)])]
+    dl(Datalog.run_with(prog, List.append(given, facts), Datalog.DlFirst, 1000000), "--why-cap")
+  end
+
+  doc "Every reached function that needs the capability, a wider one, or a part of it: exact, then wider, then parts."
+  fn holders(db : Datalog.DlDb) : List(FqHolder) do
+    List.append(rows(db, "exact", FqExact), List.append(rows(db, "wider", FqWider), rows(db, "part", FqPart)))
+  end
+
+  -- The chain a proof of `reached(F)` walks, start first.
+  pfn chain_of(p : Datalog.DlProof) : List(String) do
+    match p do
+      Datalog.DlBy(Datalog.DlFact("reached", Cons(f, Nil)), _, premises, _) ->
+        let before = List.flat_map(premises, fn q ->
+          match q do
+            Datalog.DlBy(Datalog.DlFact("reached", _), _, _, _) -> chain_of(q)
+            _ -> Nil
+          end)
+        List.append(before, [text_of(f)])
+      _ -> Nil
+    end
+  end
+
+  doc "One chain of references from the start function to `f`, start first; empty when `f` is not reached."
+  fn chain(db : Datalog.DlDb, f : String) : List(String) do
+    match Datalog.explain(db, Datalog.fact("reached", [s(f)])) do
+      Some(p) -> chain_of(p)
+      None -> Nil
+    end
+  end
+
+  doc "The origin of a function: `user`, `stdlib` or `synthetic`; empty when the facts have no such function."
+  fn origin(db : Datalog.DlDb, f : String) : String do
+    match Datalog.query(db, Datalog.atom("fn", [Datalog.DlVal(s(f)), Datalog.DlVar("O"), Datalog.DlVar("M")])) do
+      Cons(bs, _) ->
+        match lookup(bs, "O") do
+          Some(c) -> text_of(c)
+          None -> ""
+        end
+      Nil -> ""
+    end
+  end
+
+  pfn place(db : Datalog.DlDb, f : String) : String do
+    match Datalog.query(db, Datalog.atom("at", [Datalog.DlVal(s(f)), Datalog.DlVar("File"), Datalog.DlVar("Line")])) do
+      Cons(bs, _) ->
+        match (lookup(bs, "File"), lookup(bs, "Line")) do
+          (Some(file), Some(ln)) -> "  (" ++ text_of(file) ++ ":" ++ text_of(ln) ++ ")"
+          _ -> ""
+        end
+      Nil -> ""
+    end
+  end
+
+  pfn describe(asked : String, h : FqHolder) : String do
+    match h do
+      FqHolder(f, c, FqExact) -> f ++ " needs " ++ c
+      FqHolder(f, c, FqWider) -> f ++ " needs " ++ c ++ ", which contains " ++ asked
+      FqHolder(f, c, FqPart) -> f ++ " needs " ++ c ++ ", a part of " ++ asked
+    end
+  end
+
+  pfn fn_of(h : FqHolder) : String do
+    match h do FqHolder(f, _, _) -> f end
+  end
+
+  pfn is_part(h : FqHolder) : Bool do
+    match h do
+      FqHolder(_, _, FqPart) -> true
+      _ -> false
+    end
+  end
+
+  pfn verb(n : Int) : String do
+    if n == 1 do "needs" else "need" end
+  end
+
+  pfn count(n : Int) : String do
+    if n == 1 do "1 function" else int_to_string(n) ++ " functions" end
+  end
+
+  -- Under one answer: its proof with `explain`, else the chain that reaches it.
+  pfn detail(db : Datalog.DlDb, h : FqHolder, explain : Bool) : List(String) do
+    if explain do
+      match h do
+        FqHolder(f, c, rel) ->
+          match Datalog.explain(db, Datalog.fact(rel_pred(rel), [s(f), s(c)])) do
+            Some(p) -> indent_lines(Datalog.proof_to_string(p), "      ")
+            None -> Nil
+          end
+      end
+    else
+      ["    " ++ string_join(chain(db, fn_of(h)), " -> ")]
+    end
+  end
+
+  pfn group(db : Datalog.DlDb, asked : String, hs : List(FqHolder), explain : Bool) : List(String) do
+    List.flat_map(hs, fn h -> Cons("  " ++ describe(asked, h) ++ place(db, fn_of(h)), detail(db, h, explain)))
+  end
+
+  -- The answers to list: the user's, or all of them with `all` or when the
+  -- user has none.
+  pfn shown(db : Datalog.DlDb, xs : List(FqHolder), all : Bool) : List(FqHolder) do
+    let own = List.filter(xs, fn h -> origin(db, fn_of(h)) == "user")
+    if all || List.is_empty(own) do xs else own end
+  end
+
+  pfn note(n : Int) : List(String) do
+    if n == 0 do Nil
+    else ["", "  and " ++ count(n) ++ " of the stdlib below these (--all lists them)"] end
+  end
+
+  pfn section(db : Datalog.DlDb, asked : String, title : String, xs : List(FqHolder), all : Bool, explain : Bool)
+      : List(String) do
+    let vis = shown(db, xs, all)
+    List.append(Cons(title, Cons("", group(db, asked, vis, explain))), note(List.length(xs) - List.length(vis)))
+  end
+
+  doc """
+  Everything `forge facts --why-cap` prints. Functions of the user's own code
+  and of dependencies are listed; the stdlib's are counted, and listed too
+  when `all` is set or when no user function needs the capability.
+  """
+  fn render(db : Datalog.DlDb, start : String, asked : String, all : Bool, explain : Bool) : List(String) do
+    let hs = holders(db)
+    let whole = List.filter(hs, fn h -> !is_part(h))
+    let parts = List.filter(hs, fn h -> is_part(h))
+    let first = match whole do
+      Nil -> [asked ++ ": nothing that " ++ start ++ " reaches needs it"]
+      _ ->
+        let n = List.length(shown(db, whole, all))
+        section(db, asked, asked ++ ": " ++ start ++ " reaches " ++ count(n) ++ " that " ++ verb(n) ++ " it", whole, all, explain)
+    end
+    let second = match parts do
+      Nil -> Nil
+      _ ->
+        Cons("", section(db, asked, "A part of " ++ asked ++ " is needed by " ++ count(List.length(shown(db, parts, all))),
+                         parts, all, explain))
+    end
+    let blind = List.filter_map(Datalog.facts(db, "blind"), fn row ->
+      match row do
+        Cons(f, Nil) -> Some("  " ++ text_of(f))
+        _ -> None
+      end)
+    let third = match blind do
+      Nil -> Nil
+      _ ->
+        Cons("", Cons("This may not be everything: " ++ count(List.length(blind)) ++ " on the way call a value whose origin is not known",
+             Cons("", blind)))
+    end
+    List.append(first, List.append(second, third))
+  end
+
+  doc "`forge facts --why-cap`: read the facts, print which reached functions need the capability."
+  fn run_why_cap(facts_file : String, asked : String, from : Option(String), all : Bool, explain : Bool)
+      : Result((), String) do
+    let? ftext = read(facts_file, "the facts file")
+    let? facts = ForgeFacts.parse(ftext)
+    let? start = start_fn(facts, from)
+    if has_cap(facts, asked) do
+      let? db = solve(facts, start, asked)
+      each_line(render(db, start, asked, all, explain))
+      Ok(())
+    else
+      Err("`" ++ asked ++ "` is not a capability of the lattice, and no function of the program needs it")
+    end
+  end
+end

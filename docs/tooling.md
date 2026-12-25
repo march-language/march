@@ -27,7 +27,7 @@ trying to do, and the table after it goes from a task to the command.
 
 **Everyday**
 
-- [forge: Build Tool](#forge-build-tool): [creating a project](#creating-a-project), [building and running](#building-and-running), [GUI apps](#gui-apps-main-on-the-process-main-thread), [JavaScript backend](#javascript-backend), [cross-compiling to Linux](#cross-compiling-to-linux), [static binaries](#static-binaries), [checking types](#checking-types), [asking the compiler questions](#asking-the-compiler-questions), [auto-fixing diagnostics](#auto-fixing-diagnostics), [testing](#testing), [linting](#linting), [watch mode](#watch-mode), [formatting](#formatting), [cleaning](#cleaning-build-artifacts), [REPL](#interactive-mode-repl)
+- [forge: Build Tool](#forge-build-tool): [creating a project](#creating-a-project), [building and running](#building-and-running), [GUI apps](#gui-apps-main-on-the-process-main-thread), [JavaScript backend](#javascript-backend), [cross-compiling to Linux](#cross-compiling-to-linux), [static binaries](#static-binaries), [checking types](#checking-types), [asking the compiler questions](#asking-the-compiler-questions), [program facts](#program-facts), [auto-fixing diagnostics](#auto-fixing-diagnostics), [testing](#testing), [linting](#linting), [watch mode](#watch-mode), [formatting](#formatting), [cleaning](#cleaning-build-artifacts), [REPL](#interactive-mode-repl)
 
 **Finding things**
 
@@ -84,6 +84,7 @@ trying to do, and the table after it goes from a task to the command.
 | Apply the fixes the compiler already knows | `forge fix` |
 | Find a function by name, type or docstring | `forge search "map"`, `forge search --type "List(a) -> (a -> b) -> List(b)"` |
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
+| Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
 | See what a binary may do, or run it in a sandbox | `forge cap inspect`, `forge cap run` |
@@ -497,6 +498,68 @@ Two things to know when reading an answer:
 - **`why-miss` needs one successful build first.** It compares against the record of the last build of that file, so run `forge build` once and ask again.
 
 A query uses existing `[ffi.rust]` archives to calculate its cache keys. Build once to include a missing or changed archive. Querying leaves Cargo builds, preprocessors, protocol baseline writes, and toolchain downloads to the build commands. A library project has no entry file, so name one: `forge query verify lib/parser.march`. Outside a project, `forge query verify FILE` works on a single file. `march query` is the same interface without the project: `march query fn NAME FILE`.
+
+### Program facts
+
+`forge facts` prints what the compiler knows about your project as facts: one per line, fields separated by tabs. With a flag it runs Datalog rules (the stdlib's `Datalog` module, see [stdlib.md](stdlib.md)) over them and prints the answers. Nothing is built.
+
+```sh
+forge facts                                    # every fact, sorted
+forge facts --why-cap IO.Network               # which functions main reaches need the network, and how it reaches them
+forge facts --why-cap IO.FileWrite --from Store.save
+forge facts --why-cap IO.Network --explain     # a proof under each answer instead of the chain
+forge facts --rules rules.dl 'dead(F)'         # your own rules, and one goal to answer
+```
+
+`--why-cap` answers the question a `needs` line raises: which code is it for?
+
+```
+$ forge facts --why-cap IO.FileRead
+IO.FileRead: App.main reaches 1 function that needs it
+
+  Netlib.load needs IO.FileRead  (../netlib/lib/netlib.march:4)
+    App.main -> Netlib.fetch -> Netlib.load
+
+  and 1 function of the stdlib below these (--all lists them)
+```
+
+Each answer is a function whose own code needs the capability, a wider one, or (in a second list) a part of it, with one shortest chain of references from the start function. The stdlib's functions are counted, and listed with `--all`. If a function on the way calls a value the compiler could not trace, such as a function read out of a record, the answer says so: the list may then be incomplete.
+
+**The relations.** The first line is `schema 1`. Schema 1 may still change.
+
+| Fact | Meaning |
+|---|---|
+| `fn F ORIGIN MODULE` | A function. `ORIGIN` is `user` (yours or a dependency's), `stdlib`, or `synthetic` (code the compiler wrote for the stdlib, such as a derived `eq`) |
+| `refs F G` | `F`'s body names `G`: a call, or `G` passed as a value |
+| `cap F C` | `F`'s own code needs capability `C` |
+| `unknown F` | `F` calls a value whose origin the compiler could not trace |
+| `module_needs M C` | Module `M` declares `needs C` |
+| `cap_parent K P` | In the capability lattice, `P` directly contains `K` |
+| `at F FILE LINE` | Where a user function is declared |
+| `module M FILE` | The file that declares a user module |
+| `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
+| `module_pkg M P` | Module `M` belongs to package `P` |
+
+Three things to know when writing rules:
+
+- **Names are the compiler's.** A function is `Mod.fn`; an impl method is `Mod.Iface$Type.method`; an actor's handler is `Mod.Actor_Message`.
+- **A method call goes through a dispatch node.** A call of `area(s)` is `refs caller Mod.area`, and `Mod.area` refers to every impl. A rule that follows `refs` therefore reaches each impl the call could run.
+- **A builtin is not a function.** What a builtin needs shows up as a `cap` of the function that calls it. The stdlib is included only as far as your code reaches it.
+
+A rules file is plain Datalog. This one finds user functions that `main` never reaches, and calls that cross a package boundary:
+
+```
+reached("App.main").
+reached(G) :- reached(F), refs(F, G).
+dead(F) :- fn(F, user, _), not reached(F).
+
+crosses(F, G, P, Q) :- refs(F, G), fn(F, user, M), fn(G, user, N),
+                       module_pkg(M, P), module_pkg(N, Q), P != Q.
+```
+
+A rule that reads a relation nothing defines is an error, not an empty answer, so a misspelt `ref(F, G)` is caught. `--explain` prints the proof of each answer.
+
+`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge`; release archives do not carry it yet, and without it `forge facts` alone still prints the facts.
 
 ### Auto-fixing Diagnostics
 
@@ -956,6 +1019,8 @@ forge audit --record                             # record each dependency's capa
 forge audit                                      # exit 1 if a dependency gained authority
 forge audit --inferred                           # infer each set from the code (`march caps`), not `needs`
 forge audit --inferred --allow-unanalyzable      # gate on the deps that typecheck; list the rest
+forge audit --why IO.Network                     # which dependencies hold it, and by which dependency paths
+forge audit --why IO.Network --explain           # one proof per answer: the facts and the rule behind each step
 forge add <name> ... --accept-caps               # keep a new dep that widens the baseline
 forge deps --accept-caps                         # keep a hand-edited upgrade that widens it
 ```
