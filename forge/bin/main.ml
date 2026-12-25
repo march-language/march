@@ -580,7 +580,11 @@ let clean_cmd =
   let all =
     Arg.(value & flag & info ["all"] ~doc:"Remove the entire .march/ directory")
   in
-  let run c a = handle (Cmd_clean.run ~cas:c ~all:a) in
+  (* Moved to March: see forge/lib/march_program.ml. *)
+  let run c a =
+    March_program.run_or ("clean" :: (if c then [ "--cas" ] else []) @ (if a then [ "--all" ] else []))
+      (fun () -> handle (Cmd_clean.run ~cas:c ~all:a))
+  in
   Cmd.v (Cmd.info "clean" ~doc:"Remove build artifacts")
     Term.(const run $ cas $ all)
 
@@ -1004,7 +1008,10 @@ let watch_cmd =
 let licenses_cmd =
   let json = Arg.(value & flag & info ["json"] ~doc:"Emit as JSON.") in
   let strict = Arg.(value & flag & info ["strict"] ~doc:"Exit non-zero if any dependency has no license.") in
-  let run j s = handle (Cmd_licenses.run ~json:j ~strict:s ()) in
+  let run j s =
+    March_program.run_or ("licenses" :: (if j then [ "--json" ] else []) @ (if s then [ "--strict" ] else []))
+      (fun () -> handle (Cmd_licenses.run ~json:j ~strict:s ()))
+  in
   Cmd.v (Cmd.info "licenses" ~doc:"List each dependency and its declared license")
     Term.(const run $ json $ strict)
 
@@ -1016,7 +1023,12 @@ let version_cmd =
          info [] ~docv:"BUMP" ~doc:"$(b,patch), $(b,minor), $(b,major), or an explicit $(b,X.Y.Z); omit to print the current version.")
   in
   let tag = Arg.(value & flag & info ["tag"] ~doc:"Commit the bump and create a git tag $(b,vX.Y.Z).") in
-  let run s t = handle (Cmd_version.run ~spec:s ~tag:t ()) in
+  (* Moved to March: see forge/lib/march_program.ml.  `--` so that the
+     version is read as one whatever it looks like. *)
+  let run s t =
+    March_program.run_or ("version" :: (if t then [ "--tag" ] else []) @ (if s = "" then [] else [ "--"; s ]))
+      (fun () -> handle (Cmd_version.run ~spec:s ~tag:t ()))
+  in
   Cmd.v (Cmd.info "version" ~doc:"Print or bump the project version")
     Term.(const run $ spec $ tag)
 
@@ -1115,7 +1127,9 @@ let why_cmd =
 
 let init_cmd =
   Cmd.v (Cmd.info "init" ~doc:"Initialize a forge.toml in the current directory")
-    Term.(const (fun () -> handle (Cmd_init.run ())) $ const ())
+    Term.(const (fun () ->
+        (* Moved to March: see forge/lib/march_program.ml. *)
+        March_program.run_or [ "init" ] (fun () -> handle (Cmd_init.run ()))) $ const ())
 
 (* --------------------------------------------------------------- forge compile *)
 

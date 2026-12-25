@@ -18,26 +18,6 @@ mod ForgeCmdTree do
   -- The graph so far, and the warnings already printed.
   type FcState = FcState(ForgeGraph.FgGraph, List(String))
 
-  -- Print, on stderr, each warning of the file at `path` that was not
-  -- printed before.  One manifest can be loaded more than once, and OCaml
-  -- forge may have printed a file's warnings before it ran this program.
-  pfn warn_new(world : ForgeProject.FpWorld, printed : List(String), path : String, ws : List(String)) : List(String) do
-    if List.any(world.warned, fn p -> p == path) do printed else warn_each(printed, path, ws) end
-  end
-
-  pfn warn_each(printed : List(String), path : String, ws : List(String)) : List(String) do
-    match ws do
-      Nil -> printed
-      Cons(w, rest) ->
-        let key = path ++ "\n" ++ w
-        if List.any(printed, fn k -> k == key) do warn_each(printed, path, rest)
-        else
-          IO.warn(w)
-          warn_each(Cons(key, printed), path, rest)
-        end
-    end
-  end
-
   -- Visit `name` once: read the manifest in `dir`, record its dependencies'
   -- names, then visit each of them.
   @[no_warn_recursion]
@@ -53,7 +33,7 @@ mod ForgeCmdTree do
                 Err(_) -> Nil
               end
               let names = List.map(deps, fn d -> match d do (n, _) -> n end)
-              visit_all(world, FcState(ForgeGraph.add(g, name, names), warn_new(world, printed, path, ws)), dir, deps)
+              visit_all(world, FcState(ForgeGraph.add(g, name, names), ForgeWarn.fresh(world, printed, path, ws)), dir, deps)
           end
         end
     end
@@ -74,7 +54,7 @@ mod ForgeCmdTree do
   fn load_graph(world : ForgeProject.FpWorld, cwd : String) : Result((String, ForgeGraph.FgGraph), String) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = warn_new(world, Nil, path, ws)
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
         match loaded do
           Err(e) -> Err(e)
           Ok(proj) ->

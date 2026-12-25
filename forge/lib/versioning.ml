@@ -1,4 +1,8 @@
-(** Version bumping for `forge version` / `forge release`. Pure — unit-tested. *)
+(** Version bumping for `forge version` / `forge release`. Pure — unit-tested.
+
+    Ported to March (forge/march/semver.march, cmd_version.march) and held
+    equal to it by forge/test/test_forge_march.ml.  A change here is a change
+    there. *)
 
 type kind = Patch | Minor | Major
 

@@ -23,16 +23,24 @@ written largely in March. This directory holds the parts that have moved.
 | `deptree.march` | `forge/lib/deptree.ml` | `ForgeDeptree`: the dependency tree as text; the paths from the root to a package |
 | `depgraph.march` | nothing (the OCaml module and its Datalog engine were removed) | `ForgeDepgraph`: reachable packages, packages on a cycle, paths and a proof, on `stdlib/datalog.march` |
 | `toml.march` | `forge/lib/toml.ml` | `ForgeToml`: forge's own reader for `forge.toml`, with the line of every section and key |
-| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `text.march` | (OCaml's `%S`, `int_of_string_opt`, `String.compare`, `String.split_on_char`) | `ForgeText`: text read and written the way OCaml's standard library does it |
+| `semver.march` | `forge/lib/resolver_version.ml`, the bump in `versioning.ml` | `ForgeVersion`: a version: read, print, compare, bump |
+| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name, version, license and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm and show what it prints |
+| `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
 | `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
 | `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
 | `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
-| `forge.march` | the commands in `forge/bin/main.ml` | `ForgeMain`: the program |
+| `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
+| `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
+| `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
+| `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
+| `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
-Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`) because
+Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`) because
 March has one global namespace for modules and one for types, and these files
 are loaded next to the stdlib.
 
@@ -54,10 +62,14 @@ forge-march why [--explain] [--] PACKAGE
 forge-march audit-why [--explain] FACTS_FILE
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
+forge-march licenses [--json] [--strict]
+forge-march clean [--cas] [--all]
+forge-march version [--tag] [--] [SPEC]
+forge-march init
 ```
 
 forge still parses the command line (options in any position, `--offline`,
-`--help`, completions). For `tree` and `why` it then runs `forge-march` with
+`--help`, completions). For a moved command it then runs `forge-march` with
 the plain form above and exits with its status
 (`forge/lib/march_program.ml`). The program prints the output and its own
 `error: ...` line.
@@ -102,28 +114,70 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, four cases:
+`forge/test/test_forge_march.ml`, seven cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
-2. 490 manifests (57 written by hand, 33 `rlimit` values, 400 damaged copies
+2. 497 manifests (64 written by hand, 33 `rlimit` values, 400 damaged copies
    with one character removed, added or changed): the parsed document with
    its line numbers or the error, the unknown-key warnings, then the project
-   or the reason it is rejected. Also 15 paths and 11 `FORGE_OFFLINE` values.
-3. The two programs on the same projects on disk, 35 runs: what they print,
-   the exit status and stderr.
+   (name, version, license, dependencies) or the reason it is rejected. Also
+   15 paths and 11 `FORGE_OFFLINE` values.
+   44 sets of `forge licenses` rows (4 written by hand, 40 generated): their
+   order, the table, the JSON, and whether a license is missing. The names
+   and values hold quotes, backslashes, control characters and bytes outside
+   ASCII, which the JSON form escapes the way OCaml's `%S` does.
+   86 texts through `int_of_string_opt` (signs, the four prefixes, `_`, every
+   bound near 2^62 and 2^63); 65 texts as versions, with the three bumps of
+   each one that is a version and its order against all the others; 70 pairs
+   of current version and bump for `forge version`; and its rewrite of the
+   `version` line in 71 manifests with 3 new versions each.
+3. The two programs on the same projects on disk, 54 runs (35 of `tree` and
+   `why`, 19 of `licenses`): what they print, the exit status and stderr.
 4. The handover: `forge` with the March program against `forge` with
-   `FORGE_MARCH_BIN=off`, 45 command lines; what forge passes to the program
+   `FORGE_MARCH_BIN=off`, 70 command lines; what forge passes to the program
    and that its status comes back; and that forge finds the program dune
    built next to it.
 
+5. `forge clean`: 12 project trees, each built afresh for every run, 4 forms
+   of the command on each, from the OCaml code, from the March program alone
+   and from forge handing over to it (57 comparisons of three runs). What is
+   printed, the exit status, stderr, and every directory, file and link left
+   on disk must be the same. The trees hold files with every near miss of a
+   dependency-grants name, links (some dangling) in place of `.march`,
+   `build` and `cas`, files in place of directories, a directory that cannot
+   be written, a rejected manifest and no manifest.
+
+6. `forge version`: 12 trees (no repository, a clean one, changed, staged
+   and unknown files, tags that are taken, no `version` key, a pre-release, a
+   version that is not semver, an indented `[project]`, a rejected manifest,
+   none), 10 forms of the command on each, plus 8 more command lines. The
+   same three runs as for `clean`; compared are what is printed, the status,
+   stderr, the manifest afterwards, and the repository's commits, tags and
+   status.
+7. `forge init`: 7 directories (names with a space and a quote, a manifest
+   that is there, `forge.toml` as a directory and as a dangling link, a
+   directory inside another project), the same way.
+
+forge's front end loads the project around the current directory before any
+command runs, and prints its unknown-key warnings. `forge init` reads no
+project, so for a directory inside another project the bare program prints
+no warning; that one tree is compared through forge only.
+
 Not covered: a run with `HOME` unset (OCaml forge stops at startup without
-it).
+it), and a name or license with a NUL byte in it (the test writes its rows as
+March string literals, which cannot hold one). When the test runs as root,
+nothing is unremovable, so rm's message for a tree it cannot remove is
+compared only for other users. A major, minor or patch number at OCaml's
+largest int, where a bump overflows. A machine with no `git` or `rm` on
+`PATH`: OCaml forge shows the shell's "not found", the March program shows
+nothing; both then report the same failure.
 
 ## What comes next
 
 Shipping. The release archives and `opam install forge` carry only `forge`,
 so a released forge still runs the OCaml code for `forge tree` and
-`forge why PKG`, and has no `tree --cycles` or `why --explain`: those two are
+`forge why PKG`, `forge licenses`, `forge clean`, `forge version` and
+`forge init`, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can
