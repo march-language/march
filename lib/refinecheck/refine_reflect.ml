@@ -3321,13 +3321,30 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     | _ -> false
   in
   let pu v = Hashtbl.mem partial_units g.RT.units.(v).RT.u_span in
+  let lambda_calls_partial (lsp : A.span) =
+    List.exists
+      (fun (s : RT.site) ->
+        s.RT.s_call && span_within s.RT.s_span lsp
+        && (Hashtbl.mem fail_call_spans s.RT.s_span
+            || match s.RT.s_target with RT.S_unit v -> pu v | _ -> false))
+      g.RT.sites
+  in
   let maybe_partial sym =
     match Hashtbl.find_opt owners sym with
     | Some v -> pu v
     | None -> (
       match Hashtbl.find_opt spec_meta sym with
       | Some ((ss : spec_site), _) ->
-        pu ss.ss_callee || pu ss.ss_caller || List.exists (function _, F_named (f, _) -> pu f | _ -> false) ss.ss_fn
+        (* A specialisation can stop the program when its callee can, a
+           function it is given can, or its lambda calls one that can.  Its
+           CALLER does not matter: `List.map(xs, f)` inside a function that
+           also calls `List.head` is as total as anywhere else. *)
+        pu ss.ss_callee
+        || List.exists
+             (function
+               | _, F_named (f, _) -> pu f
+               | _, F_lambda (_, _, lsp) -> lambda_calls_partial lsp)
+             ss.ss_fn
       | None -> false)
   in
   let ctx =

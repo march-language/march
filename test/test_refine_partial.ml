@@ -346,6 +346,27 @@ let tests =
         let out = run stdlib_accessors in
         must_prove out [ "t_head"; "t_nth" ];
         must_not_prove out [ "f_head"; "f_nth" ]);
+    (* Found by the refine oracle (test/native/closure_scalar_abi.march): the
+       caller of a specialised call was taken for one of its reasons to stop,
+       so `List.map`'s definition at a call inside a function that also calls
+       `List.head` lost its recursive case, and two proofs with it. *)
+    gated "a specialised call keeps its definition inside a function that can panic" (fun () ->
+        let out = run {|mod M do
+  fn dbl(x : Int) : Int do x * 2 end
+  fn first_doubled() : Int do List.head(List.map([10, 20, 30], dbl)) end
+  fn first_lambda() : Int do List.head(List.map([5, 6, 7], fn x -> x * 2)) end
+end
+|} in
+        let head_rows =
+          List.filter
+            (fun l ->
+              match String.split_on_char '\t' l with
+              | "proved" :: "user" :: _ :: "precondition" :: "List.head" :: _ -> true
+              | _ -> false)
+            (U.lines out)
+        in
+        if List.length head_rows <> 2 then
+          Alcotest.failf "both `List.head` preconditions should prove through `List.map`:\n%s" out);
     gated "MARCH_REFLECT_PARTIAL=0 restores the R4 refusal" (fun () ->
         let out = run ~env:"MARCH_REFLECT_PARTIAL=0" ~args:"--check --refine-report-sites=all --reflect-report" laws in
         List.iter

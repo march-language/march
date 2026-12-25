@@ -87,6 +87,15 @@ a partial definition (`template.t_partial`) a panic is expected exactly where th
 has no case, and that input is not compared. A panic where the definition **gives a value**
 is still RED: that is the check that an equation is not asserted on a stopping path.
 
+### A specialised call
+
+A call of a function that takes functions (`List.map(xs, f)`) has its own definition per call
+site. It can stop the program when the callee can, a function it is given can, or its lambda
+calls one that can. Its caller does not count. (The first version counted the caller. The
+refine oracle caught it: in `test/native/closure_scalar_abi.march`, `List.map`'s definition
+inside a `main` that also calls `List.head` lost its recursive case, and two proved
+preconditions became skips. Fixed, with a case in `reflect-partial`.)
+
 ## Files
 
 - `lib/refinecheck/refine_reflect.ml`: `partial_on`, `partial_units`, `fail_call_spans`;
@@ -95,7 +104,7 @@ is still RED: that is the check that an equation is not asserted on a stopping p
   (`panic_result`, `ev_mark`); `finalize_partial`; `MARCH_REFLECT_DEBUG=templates` prints
   every definition as the solver gets it.
 - `lib/refinecheck/reflect_parity.ml`: `No_case`.
-- `test/test_refine_partial.ml`, group `reflect-partial` (11 cases).
+- `test/test_refine_partial.ml`, group `reflect-partial` (12 cases).
 
 ## Tests
 
