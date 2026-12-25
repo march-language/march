@@ -65,6 +65,13 @@ git log is authoritative for exact commits.
   decoded 64-bit value never wraps; and a Bin body is read back whole. The decoder's width,
   sign and join arithmetic moved into small private helpers so the laws are about the code
   that runs; the bytes written and the values and errors read are unchanged.
+- **Proved laws for the capability checks in `Authority`.** 27 verified lemmas on the code that
+  decides whether a grant covers a request. The path "within" test is a partial order, so a
+  narrower scope never admits more than a wider one, never admits a parent directory, and admits
+  everything under an admitted path. Path normalization leaves no `..`, `.` or empty segment and
+  is idempotent. The method-list test of a host scope is a preorder, a frame is identified the
+  same way by every entry point, and `check_unmocked` removes every mock layer and no other
+  limit. Nothing changes at run time.
 
 - **Functions that can panic are usable in proofs.** The refinement checker now reflects a
   function that calls `panic` or has a runtime `assert`, where it used to refuse it. It knows

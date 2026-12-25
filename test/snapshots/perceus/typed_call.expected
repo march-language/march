@@ -92,12 +92,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_181 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_182 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_181 in
-let $rc_180 : '_ = ++("methods=", $t14) in
+$rc_182 in
+let $rc_181 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_180 in
+$rc_181 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -231,9 +231,9 @@ Authority.check("IO.Registry", name) in
 case $t1 of
   Ok($f3) -> dec_rc $t1;
 dec_rc $f3;
-let $t2 : '_ = let $rc_167 : '_ = actor_register(pid, name) in
+let $t2 : '_ = let $rc_168 : '_ = actor_register(pid, name) in
 dec_rc name;
-$rc_167 in
+$rc_168 in
 alloc Ok($t2)
   Err($f4) -> dec_rc $t1;
 dec_rc name;
@@ -284,9 +284,9 @@ Authority.check("IO.Registry", name) in
 case $t1 of
   Ok($f3) -> dec_rc $t1;
 dec_rc $f3;
-let $t2 : '_ = let $rc_168 : '_ = actor_unregister(name) in
+let $t2 : '_ = let $rc_169 : '_ = actor_unregister(name) in
 dec_rc name;
-$rc_168 in
+$rc_169 in
 alloc Ok($t2)
   Err($f4) -> dec_rc $t1;
 dec_rc name;
@@ -329,12 +329,12 @@ let $sf_count : Int = $actor.count in
 let state : Counter_State = { count = $sf_count } in
 let $result : Counter_State = let $insp1 : Int = state.count in
 let $insp2 : String = to_string($insp1) in
-let $insp3 : String = let $rc_174 : String = string_concat("{ count: ", $insp2) in
+let $insp3 : String = let $rc_175 : String = string_concat("{ count: ", $insp2) in
 dec_rc $insp2;
-$rc_174 in
-let $insp4 : String = let $rc_173 : String = string_concat($insp3, " }") in
+$rc_175 in
+let $insp4 : String = let $rc_174 : String = string_concat($insp3, " }") in
 dec_rc $insp3;
-$rc_173 in
+$rc_174 in
 actor_inspect_store($insp4);
 state in
 let $nf_count : Int = $result.count in
@@ -349,9 +349,9 @@ let $init_count : Int = $init_state.count in
 let $spawned : Ptr(Unit) = inc_rc Counter_dispatch;
 alloc Counter_Actor(Counter_dispatch, true, $init_count) in
 let $reg_inspect : Unit = register_actor_inspect(Counter_dispatch, Counter_inspect) in
-let $rc_176 : Ptr(Unit) = $spawned in
+let $rc_177 : Ptr(Unit) = $spawned in
 dec_rc $init_state;
-$rc_176
+$rc_177
 
 ## List.insert_int
 fn List.insert_int(x : Int, xs : List(Int)) : List(Int) =
@@ -547,15 +547,15 @@ case $t3 of
   True() -> dec_rc $t3;
 let $t5 : '_ = let $t4 : '_ = int_max_value() in
 -($t4, step) in
-let $rc_169 : '_ = >(i, $t5) in
+let $rc_170 : '_ = >(i, $t5) in
 dec_rc $t5;
-$rc_169
+$rc_170
   _ -> dec_rc $t3;
 let $t7 : '_ = let $t6 : '_ = int_min_value() in
 -($t6, step) in
-let $rc_170 : '_ = <(i, $t7) in
+let $rc_171 : '_ = <(i, $t7) in
 dec_rc $t7;
-$rc_170 in
+$rc_171 in
 case $t8 of
   True() -> dec_rc $t8;
 let $t9 : '_ = alloc Nil() in
@@ -584,15 +584,15 @@ case $t3 of
   True() -> dec_rc $t3;
 let $t5 : '_ = let $t4 : '_ = int_max_value() in
 -($t4, step) in
-let $rc_171 : '_ = >(i, $t5) in
+let $rc_172 : '_ = >(i, $t5) in
 dec_rc $t5;
-$rc_171
+$rc_172
   _ -> dec_rc $t3;
 let $t7 : '_ = let $t6 : '_ = int_min_value() in
 -($t6, step) in
-let $rc_172 : '_ = <(i, $t7) in
+let $rc_173 : '_ = <(i, $t7) in
 dec_rc $t7;
-$rc_172 in
+$rc_173 in
 case $t8 of
   True() -> dec_rc $t8;
 let $t9 : '_ = alloc Nil() in
@@ -665,21 +665,21 @@ fn main() : () =
   let pid : Pid({ count : Int }) = let $raw_actor : Ptr(Unit) = Counter_spawn() in
 spawn($raw_actor) in
 let $t2 : Result(Int, String) = let $t1 : Counter_Msg = alloc Counter_Msg.Raise(0, 5) in
-let $rc_179 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_CallFailure(pid, $t1, 5000) in
+let $rc_180 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_CallFailure(pid, $t1, 5000) in
 dec_rc pid;
-$rc_179 in
+$rc_180 in
 case $t2 of
   Ok($f4) -> dec_rc $t2;
 let n : Int = $f4 in
 let $t3 : String = int_to_string(n) in
-let $rc_177 : () = println($t3) in
+let $rc_178 : () = println($t3) in
 dec_rc $t3;
-$rc_177
+$rc_178
   Err($f5) -> dec_rc $t2;
 let e : String = $f5 in
-let $rc_178 : () = println(e) in
+let $rc_179 : () = println(e) in
 dec_rc e;
-$rc_178
+$rc_179
   _ -> dec_rc $t2;
 panic("non-exhaustive pattern match")
 

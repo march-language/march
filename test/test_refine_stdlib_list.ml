@@ -1063,6 +1063,75 @@ let string_order_tests =
       ~target:"    if t >= 160 do t - 160 else if t >= 144 do t - 144 else t - 128 end end"
       ~replacement:"    if t >= 161 do t - 160 else if t >= 144 do t - 144 else t - 128 end end" ]
 
+(* 2026-12-25: Authority, the capability path and grant checks.  Each mutant is
+   a slip that would widen what a grant admits (a parent directory admitted, a
+   `..` kept at the root, a method list read with `||`, a mock layer left in
+   place) or lose a frame, and must break the named lemma. *)
+let authority_mutation_tests =
+  let m name ~lemma ~target ~replacement =
+    order_mutation ("Authority: " ^ name) ~module_file:"authority.march" ~lemma ~target ~replacement
+  in
+  [ m "a scope that admits a shorter path (a parent directory) breaks segs_prefix_not_longer"
+      ~lemma:"segs_prefix_not_longer"
+      ~target:"      Nil -> false"
+      ~replacement:"      Nil -> true";
+    m "a prefix test that joins its steps with `||` breaks segs_prefix_transitive"
+      ~lemma:"segs_prefix_transitive"
+      ~target:"      Cons(b, st) -> a == b && segs_prefix(pt, st)"
+      ~replacement:"      Cons(b, st) -> a == b || segs_prefix(pt, st)";
+    m "a prefix test that ignores segment names breaks segs_prefix_antisymmetric"
+      ~lemma:"segs_prefix_antisymmetric"
+      ~target:"      Cons(b, st) -> a == b && segs_prefix(pt, st)"
+      ~replacement:"      Cons(b, st) -> segs_prefix(pt, st)";
+    m "a `..` kept at the root breaks clean_segments_clean"
+      ~lemma:"clean_segments_clean"
+      ~target:"        Nil -> fold_segments(rest, Nil)"
+      ~replacement:"        Nil -> fold_segments(rest, Cons(s, Nil))";
+    m "a `.` segment that is kept breaks fold_segments_clean"
+      ~lemma:"fold_segments_clean"
+      ~target:"      if s == \"\" || s == \".\" do fold_segments(rest, acc)"
+      ~replacement:"      if s == \"\" do fold_segments(rest, acc)";
+    m "segments left in reverse order break clean_segments_idempotent"
+      ~lemma:"clean_segments_idempotent"
+      ~target:"    rev(fold_segments(parts, Nil), Nil)"
+      ~replacement:"    fold_segments(parts, Nil)";
+    m "a reversal that drops what it walks breaks rev_involutive"
+      ~lemma:"rev_involutive"
+      ~target:"    Cons(x, rest) -> rev(rest, Cons(x, acc))"
+      ~replacement:"    Cons(x, rest) -> rev(rest, acc)";
+    m "an append that reverses its first list breaks append_cons"
+      ~lemma:"append_cons"
+      ~target:"  pfn append(a : List(String), b : List(String)) : List(String) do rev(rev(a, Nil), b) end"
+      ~replacement:"  pfn append(a : List(String), b : List(String)) : List(String) do rev(a, b) end";
+    m "a trailing `/` that keeps the path reversed breaks drop_last_empty_drops_one"
+      ~lemma:"drop_last_empty_drops_one"
+      ~target:"    Cons(last, r) -> if last == \"\" do rev(r, Nil) else l end"
+      ~replacement:"    Cons(last, r) -> if last == \"\" do r else l end";
+    m "a method list that passes when any one method is allowed breaks all_member_has"
+      ~lemma:"all_member_has"
+      ~target:"    Cons(x, rest) -> has_text(l, x) && all_member(rest, l)"
+      ~replacement:"    Cons(x, rest) -> has_text(l, x) || all_member(rest, l)";
+    m "a method check that stops at the first good method breaks bad_method_complete"
+      ~lemma:"bad_method_complete"
+      ~target:"      if has_text(scope_methods(), m) do bad_method(rest)"
+      ~replacement:"      if has_text(scope_methods(), m) do None";
+    m "a name kind that is also the host kind breaks scope_sorts_disjoint"
+      ~lemma:"scope_sorts_disjoint"
+      ~target:"  pfn name_kind(k : String) : Bool do k == \"IO.Mut\" || k == \"IO.Registry\" end"
+      ~replacement:"  pfn name_kind(k : String) : Bool do k == \"IO.Mut\" || k == \"IO.Registry\" || k == \"IO.NetConnect\" end";
+    m "a grant looked for only on top of the stack breaks has_layer_is_layer_in"
+      ~lemma:"has_layer_is_layer_in"
+      ~target:"      Layer(limit, text, _) -> if same_frame(top, limit, text) do true else has_layer(rest, layer) end"
+      ~replacement:"      Layer(limit, text, _) -> if same_frame(top, limit, text) do true else false end";
+    m "mocks left under the first real layer break drop_mocks_keeps_limits"
+      ~lemma:"drop_mocks_keeps_limits"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, rest) end";
+    m "a real layer dropped with the mocks breaks drop_mocks_keeps_limits"
+      ~lemma:"drop_mocks_keeps_limits"
+      ~target:"    Cons(l, rest) -> if is_mock_layer(l) do drop_mocks(rest) else Cons(l, drop_mocks(rest)) end"
+      ~replacement:"    Cons(l, rest) -> drop_mocks(rest)" ]
+
 let value_tests =
   [ gated "strict callers combine collection and scalar laws" (fun () ->
         let out = run ~expect_success:true {|mod Values do
@@ -1637,6 +1706,14 @@ end
           [ "limb_split"; "value_normalize"; "value_add_digits"; "value_mul_digit"; "value_sub_digits";
             "limbs_add_digits"; "to_integer_negate"; "to_integer_zero_one" ];
         check_file "crypto.march" [ "diff_count_ge"; "diff_count_same"; "diff_count_zero_equal" ];
+        check_file "authority.march"
+          [ "segs_prefix_reflexive"; "segs_prefix_transitive"; "segs_prefix_antisymmetric";
+            "segs_prefix_not_longer"; "segs_prefix_append"; "rev_rev"; "append_cons"; "append_nil";
+            "rev_involutive"; "has_text_rev"; "fold_segments_clean"; "clean_segments_clean";
+            "fold_segments_of_clean"; "clean_segments_idempotent"; "drop_last_empty_drops_one";
+            "all_member_weaken"; "all_member_reflexive"; "all_member_has"; "all_member_transitive";
+            "bad_method_sound"; "bad_method_complete"; "scope_sorts_disjoint"; "has_layer_is_layer_in";
+            "top_frame_in_force"; "same_frame_same_sort"; "drop_mocks_keeps_limits"; "drop_mocks_idempotent" ];
         check_file "swim.march"
           [ "ack_probe_idempotent"; "ack_probe_commutes"; "stale_ack_ignored"; "acked_never_overdue";
             "ack_never_makes_overdue"; "overdue_is_stable" ];
@@ -1770,6 +1847,7 @@ end
         Sys.remove out;
         if rc <> 0 then Alcotest.failf "stdlib/lemmas.verified is stale (run scripts/gen-lemma-manifest.sh):\n%s" text) ]
   @ indexing_tests @ queue_tests @ sort_tests @ multiset_tests @ impl_mutation_tests @ string_order_tests
+  @ authority_mutation_tests
   @ [ gated "the production merge uses the strict part of either comparator form" (fun () ->
         let out = U.run {|mod CheckedComparators do
   cap verified
