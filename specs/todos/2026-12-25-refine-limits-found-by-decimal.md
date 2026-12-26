@@ -68,7 +68,8 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
     `unreflectable-predicate` whenever its term went through `ten_pow` or `pow10_go`, although
     the same obligation is proved with `decimal.march` as the entry and the lemma is admitted
     from the manifest. 22 such rows; the proofs were rewritten to have none (see "Shape of the
-    proofs" in the progress note). DateTime's loop lemmas show the same rows. An admitted
+    proofs" in the progress note). DateTime's loop lemmas showed the same rows (three; rewritten the same way,
+    `specs/progress/2026-12-26-datetime-library-skipped-proof-steps.md`). An admitted
     lemma's body should not be walked, or these loops should be reflected for it.
 12. **`uses:` is z3's raw unsat core, so it can differ by platform.** A reflected query assumes
     one flag per unfolded definition and the `uses:` note is `(get-unsat-core)` as z3 returns it

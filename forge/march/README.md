@@ -28,7 +28,7 @@ written largely in March. This directory holds the parts that have moved.
 | `constraint.march` | `forge/lib/resolver_constraint.ml` | `ForgeConstraint`: a constraint on a version: read, print, test a version against it |
 | `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
-| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name, version, license and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm and show what it prints |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -126,11 +126,17 @@ plain breadth-first walk.
 `forge/test/test_forge_march.ml`, eight cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
-2. 497 manifests (64 written by hand, 33 `rlimit` values, 400 damaged copies
+2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
    with one character removed, added or changed): the parsed document with
    its line numbers or the error, the unknown-key warnings, then the project
-   (name, version, license, dependencies) or the reason it is rejected. Also
-   15 paths and 11 `FORGE_OFFLINE` values.
+   or the reason it is rejected. A project is 17 lines: every field, every
+   dependency table with the source of each dependency, the grants with
+   their lines, the grant each dependency ends up with, and the message for
+   two declarations that disagree. Also 15 paths and 11 `FORGE_OFFLINE`
+   values.
+   On a cache built for the test: where 8 dependencies are found under 3
+   sets of lockfile coordinates, online and offline, strict and not (96
+   lookups); and the entry file of 9 projects, for a native and a JS build.
    44 sets of `forge licenses` rows (4 written by hand, 40 generated): their
    order, the table, the JSON, and whether a license is missing. The names
    and values hold quotes, backslashes, control characters and bytes outside
@@ -141,9 +147,10 @@ plain breadth-first walk.
    of current version and bump for `forge version`; and its rewrite of the
    `version` line in 71 manifests with 3 new versions each.
    57 texts as constraints, each one that is a constraint printed and tested
-   against every version; 196 lockfiles (19 written by hand, 27 written by
+   against every version; 197 lockfiles (20 written by hand, 27 written by
    the OCaml writer, 150 damaged copies): the entries, the manifest hash,
-   the format, the toolchain and whether two manifests have drifted; the
+   the format, the toolchain, the coordinate of each dependency, and
+   whether two manifests have drifted; the
    lockfile text for 27 sets of entries; the hash of 64 manifests; 21 tags,
    14 pin files, 56 `march` requirements and 7 drift pairs.
 3. The two programs on the same projects on disk, 54 runs (35 of `tree` and

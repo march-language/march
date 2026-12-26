@@ -54,8 +54,10 @@ and fall back to OCaml in the same way. `forge audit` waits for a way to read
 
 The next commands to move, by the steps in `forge/march/README.md`: the ones
 that are mostly logic over files the project loader already reads. The
-version constraints and the lockfile are ported, so the next pieces are the
-rest of the project loader (`dep_entries` with their grants, the other dep
-tables, `dep_coords`), and then the commands that read a lockfile:
-`forge outdated` (it also needs the registry client, which is already a March
-program that forge compiles) and the gate in `forge add`.
+version constraints, the lockfile and the whole project loader are ported
+(`specs/progress/2026-12-25-forge-march-project-loader.md`), so what is left
+before `forge build` can move is `Cmd_build.lib_path_env` (the library path,
+the grants file, the toolchain prefix) and running `march`. The commands that
+read a lockfile come first: `forge outdated` (it also needs the registry
+client, which is already a March program that forge compiles) and the gate
+in `forge add`.

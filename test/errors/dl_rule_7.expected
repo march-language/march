@@ -1,0 +1,22 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_7.march
+
+`win` depends on its own negation, or on a lattice value that is still changing, so the rules have no stratification. [dl_rule]
+
+13 |     let rules = Datalog.of_string_exn("win(X) :- edge(X, Y, _), not win(Y).")
+                                            ^^^
+
+    Negation may only read relations that are complete before the rule runs.
+    run `march --explain dl_rule`
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_7.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+14 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

@@ -1,0 +1,11 @@
+exit: 1
+-- INTERFACE -------------- errors/unknown_derive_3.march
+
+I can't derive `Relation` for `Edge`: the field `weight` is neither `String` nor `Int`. [unknown_derive]
+A Datalog column holds a symbol or an integer.
+
+4 |   type Edge = { from : String, to : String, weight : Float }
+                                                ^^^^^^
+
+
+

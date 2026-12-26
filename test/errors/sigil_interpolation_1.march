@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: Cannot interpolate into a ~dl sigil
+-- The rule text must be whole at compile time.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let who = "a"
+    let rules = ~dl"reach(${who}, Y) :- edge(${who}, Y, _)."
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

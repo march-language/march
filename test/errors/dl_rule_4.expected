@@ -1,0 +1,22 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_4.march
+
+The variable `Z` is not bound by a positive atom in the rule's body. [dl_rule]
+
+12 |     let rules = ~dl"reach(X, Y) :- edge(X, Y, _), not reach(Y, Z)."
+                                                                    ^
+
+    A variable in the head, under `not`, in a comparison or in arithmetic must also stand in an atom of the body that is not negated, or be given by `:=`.
+    run `march --explain dl_rule`
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_4.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+13 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+
