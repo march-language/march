@@ -750,6 +750,15 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
+  typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
+  from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
+  the same, dependency warnings included. On a 230-module application with nine dependencies this takes about
+  1.7 s off both the compile and `march check`. The result is kept under `~/.march/cas/tclayers-v1/`
+  (`forge clean --cas` removes it) and is made again when a dependency's source, the dependency order, a
+  compiler flag or the compiler changes. `MARCH_TYPECHECK_LAYERS=0` turns it off, and
+  `MARCH_TYPECHECK_LAYERS=verify` also runs the whole typecheck and stops if the two differ.
+
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a
