@@ -529,6 +529,142 @@ let reject_pattern pat =
 end
 |} pat
 
+(* ── 5. A literal is computed once ──────────────────────────────────────────
+
+   The desugarer moves each `~dl"..."` literal to a private zero-argument
+   function of its module (`$dl<n>`), and that function's result is computed
+   once: compiled code caches it through `march_module_let_value`, which
+   makes the whole program value immortal; the interpreter keeps it in the
+   function's closure. *)
+
+let run_both name src expected () =
+  let main_exe = find_main_exe () in
+  in_temp_dir (fun dir ->
+      let file = Filename.concat dir (name ^ ".march") in
+      write file src;
+      let rc, out =
+        run_capture (Printf.sprintf "cd %s && %s %s 2>&1" (Filename.quote dir) (Filename.quote main_exe)
+                       (Filename.quote file))
+      in
+      if rc <> 0 then Alcotest.failf "interpreted run failed (rc=%d):\n%s" rc out;
+      Alcotest.(check string) "interpreted output" expected out;
+      let bin = Filename.concat dir name in
+      match compile_march ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote dir)) ~main_exe ~bin ~src:file () with
+      | `Skipped -> ()
+      | `Ok bin ->
+        let rc, out = run_capture (Filename.quote bin ^ " 2>&1") in
+        if rc <> 0 then Alcotest.failf "compiled run failed (rc=%d):\n%s" rc out;
+        Alcotest.(check string) "compiled output" expected out)
+
+(* Eight tasks read one literal at once: the first evaluations race for the
+   cell, and every task must see a whole program. *)
+let once_parallel_src = {|mod P do
+  needs IO.Console, IO.Spawn
+  type Edge = { from : String, to : String }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn rules() : Datalog.DlProgram do
+    ~dl"""
+      reach(X, Y) :- edge(X, Y).
+      reach(X, Z) :- edge(X, Y), reach(Y, Z).
+    """
+  end
+
+  fn work(i : Int, acc : Int) : Int do
+    if i == 0 do acc else
+      match Datalog.run(rules(), Datalog.encode_all(edge_relation(), [{ from: "a", to: "b" }, { from: "b", to: "c" }])) do
+        Ok(db) -> work(i - 1, acc + List.length(reach_where(db, { from: Some("a"), to: None })))
+        Err(_) -> work(i - 1, acc)
+      end
+    end
+  end
+
+  fn main() do
+    let ts = List.map(List.range(0, 8), fn _ -> Authority.must(Task.async(fn () -> work(100, 0))))
+    let total = List.fold_left(ts, 0, fn (n, t) -> n + Task.await_unwrap(t))
+    println(int_to_string(total))
+  end
+end
+|}
+
+(* The relation's type is declared after the function the literal stands in.
+   The literal's own function names no relation function, so the order the
+   typechecker checks a module's functions in has to put it after them
+   ([Typecheck_reorder.dependency_order_dfn_run]). *)
+let once_late_src = {|mod R do
+  needs IO.Console
+  fn rules() : Datalog.DlProgram do
+    ~dl"reach(X, Y) :- edge(X, Y)."
+  end
+  fn main() do
+    match Datalog.run(rules(), Nil) do
+      Ok(db) -> println(int_to_string(List.length(Datalog.facts(db, "reach"))))
+      Err(_) -> println("err")
+    end
+  end
+  type Edge = { from : String, to : String }
+  derive Relation for Edge
+end
+|}
+
+(* A literal in a nested module and one in the module around it: each gets
+   its own function, in its own module. *)
+let once_nested_src = {|mod N do
+  needs IO.Console
+  mod Inner do
+    type Edge = { from : String, to : String }
+    derive Relation for Edge
+    fn rules() : Datalog.DlProgram do
+      ~dl"reach(X, Y) :- edge(X, Y)."
+    end
+    fn count(n : Int) : Int do
+      match Datalog.run(rules(), Datalog.encode_all(edge_relation(), [{ from: "a", to: "b" }])) do
+        Ok(db) -> n + List.length(Datalog.facts(db, "reach"))
+        Err(_) -> n
+      end
+    end
+  end
+  fn main() do
+    let other = ~dl"p(1). q(X) :- p(X)."
+    match Datalog.run(other, Nil) do
+      Ok(db) -> println(int_to_string(Inner.count(List.length(Datalog.facts(db, "q")))))
+      Err(_) -> println("err")
+    end
+  end
+end
+|}
+
+(* The emitted IR holds the cache: one cell per literal, filled through the
+   runtime, and no call of `Datalog.of_string_exn` outside the `$init`
+   bodies. *)
+let test_once_ir () =
+  let main_exe = find_main_exe () in
+  in_temp_dir (fun dir ->
+      let file = Filename.concat dir "nest.march" in
+      write file once_nested_src;
+      let ll = Filename.concat dir "nest.ll" in
+      let rc, out =
+        run_capture (Printf.sprintf "cd %s && %s --emit-llvm %s -o %s 2>&1" (Filename.quote dir)
+                       (Filename.quote main_exe) (Filename.quote file) (Filename.quote ll))
+      in
+      if rc <> 0 then Alcotest.failf "--emit-llvm failed (rc=%d):\n%s" rc out;
+      let ir = In_channel.with_open_bin ll In_channel.input_all in
+      let count needle =
+        let n = String.length needle and k = ref 0 and i = ref 0 in
+        (try
+           while true do
+             let j = Str.search_forward (Str.regexp_string needle) ir !i in
+             incr k; i := j + n
+           done
+         with Not_found -> ());
+        !k
+      in
+      Alcotest.(check int) "one cached call per literal" 2 (count "call ptr @march_module_let_value(");
+      Alcotest.(check int) "one cell per literal" 2 (count "$cell = internal global ptr null");
+      if count "$dl0$init()" = 0 then Alcotest.fail "the literal's body was not emitted as $dl0$init")
+
 (* A literal the compiler refuses never reaches the engine: `--check` exits 1
    with `[dl_rule]`, and a derive on a type that is not a relation is refused
    at the derive. *)
@@ -585,6 +721,13 @@ let tests =
          (check_rejects "pat_missing" (reject_pattern {|{ from: Some("a") }|}) "Field `to` is required");
        Alcotest.test_case "a where pattern with a value of the wrong type" `Slow
          (check_rejects "pat_type" (reject_pattern {|{ from: Some(1), to: None }|}) "expected `String` but got `Int`");
+       Alcotest.test_case "a literal shared by eight tasks" `Slow
+         (run_both "once_par" once_parallel_src "1600\n");
+       Alcotest.test_case "a relation declared after the literal" `Slow
+         (run_both "once_late" once_late_src "0\n");
+       Alcotest.test_case "literals in a nested module and around it" `Slow
+         (run_both "once_nest" once_nested_src "2\n");
+       Alcotest.test_case "the emitted IR caches each literal" `Slow test_once_ir;
        Alcotest.test_case "a where pattern with a bare value" `Slow
          (check_rejects "pat_bare" (reject_pattern {|{ from: "a", to: None }|})
             "expected `Option(String)` but got `String`") ]) ]

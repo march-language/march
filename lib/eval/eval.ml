@@ -78,6 +78,29 @@ include Eval_net
 
 
 (** Allocates negative virtual pids to avoid collisions with real actor pids. *)
+(* `$dl<digits>`, possibly module-qualified: see [Desugar.dl_once_prefix]. *)
+let is_dl_once_name (name : string) : bool =
+  let short = match String.rindex_opt name '.' with
+    | Some i -> String.sub name (i + 1) (String.length name - i - 1)
+    | None -> name in
+  let n = String.length short in
+  n > 3 && String.sub short 0 3 = "$dl"
+  && (let ok = ref true in
+      String.iteri (fun i c -> if i >= 3 && not (c >= '0' && c <= '9') then ok := false) short;
+      !ok)
+
+(* The function a `~dl"..."` literal was moved to is a constant: [call]
+   computed at its first use and kept, as compiled code keeps it
+   ([Llvm_toplevel.once_fn]).  Any other function: [call] unchanged. *)
+let dl_once (def : March_ast.Ast.fn_def) (arity : int) (call : 'a -> 'b) : 'a -> 'b =
+  if arity = 0 && is_dl_once_name def.March_ast.Ast.fn_name.txt then begin
+    let memo = ref None in
+    fun args ->
+      match !memo with
+      | Some v -> v
+      | None -> let v = call args in memo := Some v; v
+  end else call
+
 let dyn_sup_next_vpid  : int ref = ref (-1)
 
 (** Task registry — maps task IDs to their result. *)
@@ -4489,12 +4512,16 @@ let rec eval_decl (env : env) (d : decl) : env =
     (* Captured at THIS declaration's processing point (eager, module_stack
        correct here) — see [VClosure]'s doc comment. *)
     let defn_prefix = effective_module_prefix () in
-    let rec_closure = VBuiltin (rec_name,
-                                granted_call (fn_file def dsp) env_ref @@
-                                framed_call def defn_prefix env_ref (fun args ->
-                                  let call_env = !env_ref in
-                                  let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
-                                  apply fn_v args)) in
+    let call =
+      granted_call (fn_file def dsp) env_ref @@
+      framed_call def defn_prefix env_ref (fun args ->
+        let call_env = !env_ref in
+        let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
+        apply fn_v args) in
+    (* The function a `~dl"..."` literal was moved to ([Desugar.dl_literal_call])
+       is a constant: compute it at its first call and keep the value, as
+       compiled code does ([Llvm_toplevel.once_fn]). *)
+    let rec_closure = VBuiltin (rec_name, dl_once def arity call) in
     let env' = (def.fn_name.txt, rec_closure)
                :: List.remove_assoc def.fn_name.txt env in
     env_ref := env';
@@ -4582,12 +4609,12 @@ let rec eval_decl (env : env) (d : decl) : env =
         (* Captured here (module_stack is correctly ["name.txt"; …] at this
            point in the walk) — see [VClosure]'s doc comment. *)
         let defn_prefix = effective_module_prefix () in
-        let rec_closure = VBuiltin (rec_name,
-                                    granted_call (fn_file def dsp) inner_ref @@
-                                    framed_call def defn_prefix inner_ref (fun args ->
-                                      let call_env = !inner_ref in
-                                      let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
-                                      apply fn_v args)) in
+        let rec_closure = VBuiltin (rec_name, dl_once def arity (
+          granted_call (fn_file def dsp) inner_ref @@
+          framed_call def defn_prefix inner_ref (fun args ->
+            let call_env = !inner_ref in
+            let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
+            apply fn_v args))) in
         let parse_rec_arity n =
           match String.rindex_opt n '/' with
           | None -> None
@@ -5272,12 +5299,12 @@ let eval_module_env ?launch (m : module_) : env =
       (* Encode arity in the name so we can recover it when combining arities *)
       let rec_name = Printf.sprintf "<rec:%s/%d>" def.fn_name.txt arity in
       let defn_prefix = effective_module_prefix () in
-      let rec_closure = VBuiltin (rec_name,
-                                  granted_call (fn_file def dsp) env_ref @@
-                                  framed_call def defn_prefix env_ref (fun args ->
-                                    let call_env = !env_ref in
-                                    let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
-                                    apply fn_v args)) in
+      let rec_closure = VBuiltin (rec_name, dl_once def arity (
+        granted_call (fn_file def dsp) env_ref @@
+        framed_call def defn_prefix env_ref (fun args ->
+          let call_env = !env_ref in
+          let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
+          apply fn_v args))) in
       (* Support default-arg overloading: if a same-named fn already has a real
          closure (VMultiarity or a previous single-arity VBuiltin), combine into
          VMultiarity so both arities are callable. *)
@@ -5473,11 +5500,12 @@ let eval_stdlib_decls (decls : decl list) : unit =
           let params = clause_params clause in
           let defn_prefix = effective_module_prefix () in
           let rec_clo = VBuiltin ("<rec:" ^ def.fn_name.txt ^ ">",
+            dl_once def (List.length params) (
             granted_call (fn_file def dsp) inner_ref @@
             framed_call def defn_prefix inner_ref (fun args ->
               let call_env = !inner_ref in
               let fn_v = VClosure (call_env, params, clause.fc_body, defn_prefix, None) in
-              apply fn_v args)) in
+              apply fn_v args))) in
           let e' = (def.fn_name.txt, rec_clo) :: List.remove_assoc def.fn_name.txt e in
           inner_ref := e';
           eval_inner r e'

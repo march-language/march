@@ -283,10 +283,36 @@ The same database value supports more than `run`:
 
 `forge facts` and `forge audit --why` are built on this engine; see [Tooling](tooling.md).
 
+## A literal is computed once
+
+A `~dl"..."` literal is a constant, so the program it stands for is built once, at the first
+evaluation, and reused after that. A function that returns a literal is cheap to call in a
+loop:
+
+```march
+fn policy() : Datalog.DlProgram do
+  ~dl"""
+    may_read(C, R) :- treats(C, P), chart(R, P, _).
+  """
+end
+```
+
+- **Compiled code** keeps the program in a cell next to the literal. The first threads to
+  reach it may each build it; one result is kept and used by all of them from then on.
+- **The interpreter** keeps it for as long as the module is loaded.
+- **`--target js` and wasm** build it at every evaluation, as before.
+
+Building a program from a two-rule text takes about as long as running it over a handful of
+facts, so this roughly halves a loop that does both.
+
+The compiler does this by moving each literal to a private function of its module, named
+`$dl0`, `$dl1` and so on. The name shows up in the output of `march facts`.
+
 ## Limits
 
 - Columns are `String` or `Int` only.
-- A `~dl` literal is parsed again each time it is evaluated. Bind it once and reuse the value.
+- A text given to `Datalog.of_string` at run time is parsed on every call. A `~dl` literal is
+  not: see [A literal is computed once](#a-literal-is-computed-once).
 - A literal is one program. Two literals do not see each other's rules.
 - A misspelt name at the *head* of a rule defines a new relation; only names that are read
   are checked. Declare the relations you care about as types to catch that too: a declared
