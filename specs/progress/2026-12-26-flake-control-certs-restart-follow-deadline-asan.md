@@ -54,8 +54,8 @@ A longer follow does not hide a real failure. In the two `certs` steps the relea
 the scenario then greps for the exact `HALTED on ...` line, so a release that never halts still
 fails, only later.
 
-`hot_new_slot` also has its own poll helper, `cp_until`, whose limits (40 s and similar) are not
-scaled, unlike `ctl_until`. It was left alone.
+`hot_new_slot` also has its own poll helper, `cp_until`, with four 40 s limits. It now multiplies
+its limit by `TIME_SCALE`, as `ctl_until` does.
 
 ## Not established
 

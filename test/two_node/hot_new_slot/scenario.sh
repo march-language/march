@@ -231,7 +231,7 @@ cp_start() {  # cp_start <p|q> <pool> <labels> <seeds> [env...]
   eval "pid_$n=$!"
 }
 cp_until() {  # cp_until <seconds> <what> <command...>
-  local limit=$1 what=$2 i=0; shift 2
+  local limit=$(( $1 * TIME_SCALE )) what=$2 i=0; shift 2
   until "$@" > /dev/null 2>&1; do
     i=$((i + 1)); [ "$i" -gt $((limit * 5)) ] && fail "timed out waiting for: $what"
     sleep 0.2
