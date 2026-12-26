@@ -1,26 +1,49 @@
--- ForgeProject: what the moved commands (`forge tree`, `forge why`,
--- `forge licenses`) need from a forge.toml.
+-- ForgeProject: a project, as its forge.toml describes it.
 --
--- A port of part of forge/lib/project.ml (see forge/march/README.md): the
--- project's name, version and license, its [deps], whether the manifest is
--- accepted at all, and where an installed dependency lives.  A manifest the OCaml loader rejects
--- must be rejected here with the same message, because a dependency whose
--- manifest is rejected shows as a leaf in the tree.  So every check that can
--- fail in `Project.load_from` is here, in the same order.
+-- A port of forge/lib/project.ml (see forge/march/README.md): every field of
+-- a project, every check that rejects a manifest (in the order the OCaml
+-- loader makes them, with its messages), the unknown-key warnings, the grant
+-- a project gives a dependency, the entry file, and where an installed
+-- dependency lives, with and without a lockfile.
 -- forge/test/test_forge_march.ml holds the two equal.
---
--- Not ported yet: the other fields of a project.
 mod ForgeProject do
   needs IO.FileRead
 
-  -- Where a dependency comes from, as far as finding its directory goes:
-  -- a path on disk, or the cache under ~/.march/cas/deps.
-  type FpDep = FpPath(String) | FpInstalled
+  -- A dependency: from the registry with a version constraint, from git at
+  -- a tag, a branch or a revision (the url first), or a path on disk.
+  type FpDep = FpRegistry(String) | FpGitTag(String, String) | FpGitBranch(String, String) | FpGitRev(String, String)
+             | FpPath(String)
 
-  -- `version` is "0.1.0" when the manifest has none.  `license` is the text
-  -- as written (an SPDX id such as "MIT"), not trimmed.
-  type FpProject = { name : String, version : String, license : Option(String), root : String,
-                     deps : List((String, FpDep)) }
+  -- A declared dependency with the grant the project gives it (`Some(Nil)`
+  -- for `grant = []`, None for no `grant` key) and the line of that key, or
+  -- of the dependency when it has none.
+  type FpEntry = { source : FpDep, grant : Option(List(String)), grant_line : Int }
+
+  -- One [ffi] table.  `os` is "macos", "linux" or absent.
+  type FpFfi = { os : Option(String), dependencies : List(String), sources : List(String), inputs : List(String),
+                 link : List(String) }
+
+  -- One [[hot-reload.env]] server.
+  type FpHotEnv = { env_name : String, env_ssh_host : String, env_socket : String, env_public_key : Option(String) }
+
+  type FpHot = { hr_socket : String, hr_ssh_host : String, hr_public_key : Option(String), hr_envs : List(FpHotEnv),
+                 hr_health_check_url : Option(String), hr_strategy : String, hr_target : Option(String),
+                 hr_module_prefix : Option(String), hr_compact_after : Option(Int) }
+
+  -- `kind` is the project type: "app", "lib" or "tool".  `version` is
+  -- "0.1.0" when the manifest has none.  `patches` are (package, source),
+  -- `archive_tasks` (command, module), `ffi_rust` (crate path, lib name).
+  -- `dep_entries` holds every dependency of [deps], [dev-deps],
+  -- [dev-only-deps] and [test-deps], in that order, with its grant.
+  type FpProject = { name : String, version : String, kind : String, description : String, author : String, root : String,
+                     entrypoint : Option(String), js_entrypoint : Option(String), march_req : Option(String),
+                     license : Option(String), repository : Option(String), homepage : Option(String), pin_main : Bool,
+                     deps : List((String, FpDep)), dev_deps : List((String, FpDep)), dev_only_deps : List((String, FpDep)),
+                     test_deps : List((String, FpDep)), patches : List((String, FpDep)),
+                     archive_tasks : List((String, String)), archive_deps : List((String, FpDep)),
+                     preprocessors : List((String, String)), ffi : List(FpFfi), ffi_rust : List((String, String)),
+                     js_deps : List((String, String)), hot_reload : Option(FpHot), refine_rlimit : Option(Int),
+                     dep_entries : List((String, FpEntry)), contracts_no_alloc : List(String) }
 
   -- What the outside world says: $HOME, whether forge is offline, and the
   -- manifests whose warnings the caller has already printed.
@@ -88,24 +111,30 @@ mod ForgeProject do
 
   -- ── A dependency entry ────────────────────────────────────────────────
 
-  -- An inline table or a [deps.NAME] section.  `registry` wins, then `git`,
-  -- then `path`; a bare `version` alone is a registry dependency; with none
-  -- of the four it is not a dependency.
+  -- An inline table or a [deps.NAME] section.  `registry` wins, then a bare
+  -- `version` with nothing else, then `git`, then `path`; with none of the
+  -- four it is not a dependency.  For git, `tag` wins, then `branch`, then
+  -- `rev`; with none it is the branch `main`.
   pfn dep_table(tbl : List((String, ForgeToml.FtValue))) : Option(FpDep) do
+    let version = ForgeToml.get_string(tbl, "version")
     match ForgeToml.get_string(tbl, "registry") do
-      Some(_) -> Some(FpInstalled)
+      Some(_) ->
+        match version do
+          Some(v) -> Some(FpRegistry(v))
+          None -> Some(FpRegistry("*"))
+        end
       None ->
-        match ForgeToml.get_string(tbl, "git") do
-          Some(_) -> Some(FpInstalled)
-          None ->
-            match ForgeToml.get_string(tbl, "path") do
-              Some(p) -> Some(FpPath(p))
-              None ->
-                match ForgeToml.get_string(tbl, "version") do
-                  Some(_) -> Some(FpInstalled)
-                  None -> None
-                end
+        match (ForgeToml.get_string(tbl, "git"), ForgeToml.get_string(tbl, "path"), version) do
+          (None, None, Some(v)) -> Some(FpRegistry(v))
+          (Some(url), _, _) ->
+            match (ForgeToml.get_string(tbl, "tag"), ForgeToml.get_string(tbl, "branch"), ForgeToml.get_string(tbl, "rev")) do
+              (Some(t), _, _) -> Some(FpGitTag(url, t))
+              (_, Some(b), _) -> Some(FpGitBranch(url, b))
+              (_, _, Some(r)) -> Some(FpGitRev(url, r))
+              _ -> Some(FpGitBranch(url, "main"))
             end
+          (None, Some(p), _) -> Some(FpPath(p))
+          _ -> None
         end
     end
   end
@@ -126,7 +155,7 @@ mod ForgeProject do
             Some(d) -> Some((name, d))
             None -> None
           end
-        (name, FtStr(_)) -> Some((name, FpInstalled))
+        (name, FtStr(version)) -> Some((name, FpRegistry(version)))
         _ -> None
       end)
   end
@@ -401,6 +430,166 @@ mod ForgeProject do
     end
   end
 
+  -- ── The fields ────────────────────────────────────────────────────────
+  --
+  -- These run after the checks above, so they do not report anything.
+
+  pfn str_or(pairs : List((String, ForgeToml.FtValue)), key : String, default : String) : String do
+    match ForgeToml.get_string(pairs, key) do
+      Some(v) -> v
+      None -> default
+    end
+  end
+
+  pfn pin_main_of(pkg : List((String, ForgeToml.FtValue))) : Bool do
+    match ForgeToml.find(pkg, "pin_main") do
+      Some(FtBool(b)) -> b
+      _ -> false
+    end
+  end
+
+  -- The strings of an array under `key`; none when the key is not an array.
+  pfn strings(pairs : List((String, ForgeToml.FtValue)), key : String) : List(String) do
+    match ForgeToml.find(pairs, key) do
+      Some(FtArray(items)) ->
+        List.filter_map(items, fn v ->
+          match v do
+            FtStr(x) -> Some(x)
+            _ -> None
+          end)
+      _ -> Nil
+    end
+  end
+
+  -- The keys whose value is a string.
+  pfn string_pairs(pairs : List((String, ForgeToml.FtValue))) : List((String, String)) do
+    List.filter_map(pairs, fn pair ->
+      match pair do
+        (k, FtStr(v)) -> Some((k, v))
+        _ -> None
+      end)
+  end
+
+  -- The [prefix.NAME] sections that are a dependency.  `starts` wants a
+  -- name after the dot.
+  pfn dotted_deps(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpDep)) do
+    section_deps(prefix, toml)
+  end
+
+  pfn archive_tasks(toml : List(ForgeToml.FtSection)) : List((String, String)) do
+    List.filter_map(toml, fn sec ->
+      if starts(ForgeToml.name_of(sec), "archive.task.") do
+        let pairs = ForgeToml.pairs_of(sec)
+        match (ForgeToml.get_string(pairs, "command"), ForgeToml.get_string(pairs, "module")) do
+          (Some(command), Some(module_path)) -> Some((command, module_path))
+          _ -> None
+        end
+      else None end)
+  end
+
+  pfn ffi_of(sec : ForgeToml.FtSection) : FpFfi do
+    let pairs = ForgeToml.pairs_of(sec)
+    { os: ForgeToml.get_string(pairs, "os"), dependencies: strings(pairs, "dependencies"), sources: strings(pairs, "sources"),
+      inputs: strings(pairs, "inputs"), link: strings(pairs, "link") }
+  end
+
+  -- Each [ffi.rust] table with a `crate`; `lib` is the last part of the
+  -- crate's path when it is not given.
+  pfn ffi_rust(toml : List(ForgeToml.FtSection)) : List((String, String)) do
+    List.filter_map(ForgeToml.sections_named(toml, "ffi.rust"), fn sec ->
+      let pairs = ForgeToml.pairs_of(sec)
+      match ForgeToml.get_string(pairs, "crate") do
+        None -> None
+        Some(crate) -> Some((crate, str_or(pairs, "lib", basename(crate))))
+      end)
+  end
+
+  -- The [[hot-reload.env]] tables that name an ssh host.
+  pfn hot_envs(toml : List(ForgeToml.FtSection)) : List(FpHotEnv) do
+    List.filter_map(ForgeToml.sections_named(toml, "hot-reload.env"), fn sec ->
+      let pairs = ForgeToml.pairs_of(sec)
+      let host = str_or(pairs, "ssh_host", "")
+      if host == "" do None
+      else
+        Some({ env_name: str_or(pairs, "name", ""), env_ssh_host: host, env_socket: str_or(pairs, "socket", "/tmp/march_hcr.sock"),
+               env_public_key: ForgeToml.get_string(pairs, "public_key") })
+      end)
+  end
+
+  pfn hot_of(hr : List((String, ForgeToml.FtValue)), envs : List(FpHotEnv)) : FpHot do
+    let compact = match ForgeToml.get_string(hr, "compact_after") do
+      Some(v) -> ForgeText.int_of_string(v)
+      None -> None
+    end
+    { hr_socket: str_or(hr, "socket", "/tmp/march_hcr.sock"), hr_ssh_host: str_or(hr, "ssh_host", ""),
+      hr_public_key: ForgeToml.get_string(hr, "public_key"), hr_envs: envs,
+      hr_health_check_url: ForgeToml.get_string(hr, "health_check_url"), hr_strategy: str_or(hr, "strategy", "rolling"),
+      hr_target: ForgeToml.get_string(hr, "target"), hr_module_prefix: ForgeToml.get_string(hr, "module_prefix"),
+      hr_compact_after: compact }
+  end
+
+  pfn rlimit_of(toml : List(ForgeToml.FtSection)) : Option(Int) do
+    match ForgeToml.get_string(ForgeToml.section(toml, "refine"), "rlimit") do
+      None -> None
+      Some(v) -> ForgeText.int_of_string(ForgeToml.trim(v))
+    end
+  end
+
+  -- A checked `grant`: each entry, trimmed.
+  pfn grant_value(v : ForgeToml.FtValue) : List(String) do
+    match v do
+      FtArray(items) ->
+        List.filter_map(items, fn item ->
+          match item do
+            FtStr(x) -> Some(ForgeToml.trim(x))
+            _ -> None
+          end)
+      _ -> Nil
+    end
+  end
+
+  pfn inline_entries(pairs : List((String, ForgeToml.FtValue, Int))) : List((String, FpEntry)) do
+    List.filter_map(pairs, fn t ->
+      match t do
+        (name, FtTable(tbl), line) ->
+          match dep_table(tbl) do
+            None -> None
+            Some(source) ->
+              let grant = match ForgeToml.find(tbl, "grant") do
+                Some(v) -> Some(grant_value(v))
+                None -> None
+              end
+              Some((name, { source: source, grant: grant, grant_line: line }))
+          end
+        (name, FtStr(version), line) -> Some((name, { source: FpRegistry(version), grant: None, grant_line: line }))
+        _ -> None
+      end)
+  end
+
+  pfn section_entries(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpEntry)) do
+    List.filter_map(toml, fn sec ->
+      match sec do
+        FtSection(sec_name, sec_line, _) ->
+          match (dotted(prefix, sec_name), dep_table(ForgeToml.pairs_of(sec))) do
+            (Some(name), Some(source)) ->
+              match ForgeToml.find_at(sec, "grant") do
+                Some((v, line)) -> Some((name, { source: source, grant: Some(grant_value(v)), grant_line: line }))
+                None -> Some((name, { source: source, grant: None, grant_line: sec_line }))
+              end
+            _ -> None
+          end
+      end)
+  end
+
+  -- Every dependency of [prefix], the inline form first, with its grant.
+  pfn entries_in(prefix : String, toml : List(ForgeToml.FtSection)) : List((String, FpEntry)) do
+    let inline = match ForgeToml.section_at(toml, prefix) do
+      Some(sec) -> inline_entries(ForgeToml.located(sec))
+      None -> Nil
+    end
+    List.append(inline, section_entries(prefix, toml))
+  end
+
   -- ── Loading ───────────────────────────────────────────────────────────
 
   doc """
@@ -418,16 +607,23 @@ mod ForgeProject do
         let? _ = check_ffi(ForgeToml.sections_named(toml, "ffi"))
         let? _ = check_refine(toml)
         let? _ = check_type(pkg)
-        let name = match ForgeToml.get_string(pkg, "name") do
-          Some(n) -> n
-          None -> "unknown"
-        end
-        let version = match ForgeToml.get_string(pkg, "version") do
-          Some(v) -> v
-          None -> "0.1.0"
-        end
-        Ok({ name: name, version: version, license: ForgeToml.get_string(pkg, "license"), root: root,
-             deps: deps_in("deps", toml) })
+        let hot = ForgeToml.section(toml, "hot-reload")
+        let envs = hot_envs(toml)
+        Ok({ name: str_or(pkg, "name", "unknown"), version: str_or(pkg, "version", "0.1.0"), kind: str_or(pkg, "type", "app"),
+             description: str_or(pkg, "description", ""), author: str_or(pkg, "author", ""), root: root,
+             entrypoint: ForgeToml.get_string(pkg, "entrypoint"), js_entrypoint: ForgeToml.get_string(pkg, "js_entrypoint"),
+             march_req: ForgeToml.get_string(pkg, "march"), license: ForgeToml.get_string(pkg, "license"),
+             repository: ForgeToml.get_string(pkg, "repository"), homepage: ForgeToml.get_string(pkg, "homepage"),
+             pin_main: pin_main_of(pkg), deps: deps_in("deps", toml), dev_deps: deps_in("dev-deps", toml),
+             dev_only_deps: deps_in("dev-only-deps", toml), test_deps: deps_in("test-deps", toml),
+             patches: dotted_deps("patch", toml), archive_tasks: archive_tasks(toml), archive_deps: deps_in("archive-deps", toml),
+             preprocessors: string_pairs(ForgeToml.section(toml, "preprocessors")),
+             ffi: List.map(ForgeToml.sections_named(toml, "ffi"), fn sec -> ffi_of(sec)), ffi_rust: ffi_rust(toml),
+             js_deps: string_pairs(ForgeToml.section(toml, "js_deps")),
+             hot_reload: if is_nil(hot) && is_nil(envs) do None else Some(hot_of(hot, envs)) end,
+             refine_rlimit: rlimit_of(toml),
+             dep_entries: List.flat_map(["deps", "dev-deps", "dev-only-deps", "test-deps"], fn prefix -> entries_in(prefix, toml)),
+             contracts_no_alloc: strings(ForgeToml.section(toml, "contracts"), "no_alloc") })
     end
   end
 
@@ -486,44 +682,207 @@ mod ForgeProject do
     end
   end
 
-  -- The directory in the cache that holds `name`, when it is there and
-  -- there is no doubt which one: a flat install (it has lib/ or a
-  -- forge.toml), or a container with exactly one version in it.  Offline,
-  -- forge picks no version, so the answer is always "not found".
-  pfn cache_dir(world : FpWorld, name : String) : Option(String) do
+  doc """
+  The place in a lockfile for each dependency that has one: the commit for a
+  git dependency, the exact version for one from the registry.  A later
+  entry for the same name replaces an earlier one.
+  """
+  fn dep_coords(entries : List(ForgeLockfile.FkEntry)) : List((String, String)) do
+    coords_go(entries, Nil)
+  end
+
+  pfn coords_go(entries : List(ForgeLockfile.FkEntry), acc : List((String, String))) : List((String, String)) do
+    match entries do
+      Nil -> acc
+      Cons(e, rest) ->
+        let coord = match e.commit do
+          Some(c) -> Some(c)
+          None -> if e.source == "registry:forge" do e.version else None end
+        end
+        match coord do
+          Some("") -> coords_go(rest, acc)
+          Some(c) -> coords_go(rest, Cons((e.name, c), List.filter(acc, fn p -> match p do (n, _) -> n != e.name end)))
+          None -> coords_go(rest, acc)
+        end
+    end
+  end
+
+  pfn coord_of(coords : List((String, String)), name : String) : Option(String) do
+    match coords do
+      Nil -> None
+      Cons((n, c), rest) -> if n == name do Some(c) else coord_of(rest, name) end
+    end
+  end
+
+  doc """
+  The directory in the cache that holds dependency `name`, in this order:
+
+  1. the place `coords` names (from forge.lock), when that directory is there;
+  2. a flat install: the dependency's own directory has lib/ or a forge.toml;
+  3. a container with exactly one version in it.
+
+  Offline, only the first: forge picks no version.  With `strict_locked`, a
+  dependency the lockfile names is found at that place or not at all.
+  """
+  fn cache_dir(world : FpWorld, coords : List((String, String)), strict_locked : Bool, name : String) : Option(String) do
     match world.home do
       None -> None
       Some(home) ->
         let base = concat(home, concat(".march", concat("cas", concat("deps", name))))
-        if world.offline || !exists(base) do None
-        else if exists(concat(base, "lib")) || exists(concat(base, "forge.toml")) do Some(base)
-        else
-          match entries(base) do
-            Cons(one, Nil) ->
-              let d = concat(base, one)
-              if is_dir(d) do Some(d) else None end
-            _ -> None
-          end
-        end end
+        let locked = coord_of(coords, name)
+        let at_coord = match locked do
+          Some(c) -> if exists(concat(base, c)) do Some(concat(base, c)) else None end
+          None -> None
+        end
+        match at_coord do
+          Some(d) -> Some(d)
+          None ->
+            if world.offline || (strict_locked && is_coord(locked)) do None
+            else if !exists(base) do None
+            else if exists(concat(base, "lib")) || exists(concat(base, "forge.toml")) do Some(base)
+            else
+              match entries(base) do
+                Cons(one, Nil) ->
+                  let d = concat(base, one)
+                  if is_dir(d) do Some(d) else None end
+                _ -> None
+              end
+            end end end
+        end
+    end
+  end
+
+  pfn is_coord(o : Option(String)) : Bool do
+    match o do
+      Some(_) -> true
+      None -> false
     end
   end
 
   doc """
   The directory of dependency `name`, declared by the project in
   `project_root`.  A path dependency is relative to that project.  Any other
-  is in the cache; when it is not installed, this is where it would be.
+  is in the cache, found with `coords`; when it is not installed, this is
+  where it would be.
   """
-  fn dep_dir(world : FpWorld, project_root : String, name : String, dep : FpDep) : String do
+  fn dep_dir_locked(world : FpWorld, coords : List((String, String)), project_root : String, name : String, dep : FpDep) : String do
     match dep do
       FpPath(rel) -> if is_relative(rel) do concat(project_root, rel) else rel end
-      FpInstalled ->
-        match cache_dir(world, name) do
+      _ ->
+        match cache_dir(world, coords, false, name) do
           Some(d) -> d
           None ->
             match world.home do
               Some(home) -> concat(home, concat(".march", concat("cas", concat("deps", name))))
               None -> concat(project_root, name)
             end
+        end
+    end
+  end
+
+  doc "`dep_dir_locked` with no lockfile, which is how `forge tree` and `forge licenses` look a dependency up."
+  fn dep_dir(world : FpWorld, project_root : String, name : String, dep : FpDep) : String do
+    dep_dir_locked(world, Nil, project_root, name, dep)
+  end
+
+  -- ── Grants and the entry file ─────────────────────────────────────────
+
+  pfn entry_of(entries : List((String, FpEntry)), name : String) : Option(FpEntry) do
+    match entries do
+      Nil -> None
+      Cons((n, e), rest) -> if n == name do Some(e) else entry_of(rest, name) end
+    end
+  end
+
+  doc "The grant the project gives dependency `name`, and the line it is on.  The first declaration wins."
+  fn grant_of(proj : FpProject, name : String) : Option((List(String), Int)) do
+    match entry_of(proj.dep_entries, name) do
+      Some(e) ->
+        match e.grant do
+          Some(g) -> Some((g, e.grant_line))
+          None -> None
+        end
+      None -> None
+    end
+  end
+
+  pfn same_list(a : List(String), b : List(String)) : Bool do
+    match (a, b) do
+      (Nil, Nil) -> true
+      (Cons(x, xs), Cons(y, ys)) -> x == y && same_list(xs, ys)
+      _ -> false
+    end
+  end
+
+  pfn same_grant(a : Option(List(String)), b : Option(List(String))) : Bool do
+    match (a, b) do
+      (None, None) -> true
+      (Some(x), Some(y)) -> same_list(x, y)
+      _ -> false
+    end
+  end
+
+  -- The first declaration of `name` whose grant is not `grant`.
+  pfn other_grant(entries : List((String, FpEntry)), name : String, grant : Option(List(String))) : Option(FpEntry) do
+    match entries do
+      Nil -> None
+      Cons((n, e), rest) -> if n == name && !same_grant(e.grant, grant) do Some(e) else other_grant(rest, name, grant) end
+    end
+  end
+
+  pfn conflict_go(all : List((String, FpEntry)), rest : List((String, FpEntry))) : Option(String) do
+    match rest do
+      Nil -> None
+      Cons((name, e), more) ->
+        match other_grant(all, name, e.grant) do
+          None -> conflict_go(all, more)
+          Some(o) ->
+            let first = if e.grant_line <= o.grant_line do e.grant_line else o.grant_line end
+            let second = if e.grant_line <= o.grant_line do o.grant_line else e.grant_line end
+            Some("forge.toml:" ++ int_to_string(second) ++ ": dependency '" ++ name
+                 ++ "' is declared again with a different grant (first declared at line " ++ int_to_string(first)
+                 ++ "); give every declaration the same grant")
+        end
+    end
+  end
+
+  doc "The message for a dependency that is declared twice with different grants, if there is one."
+  fn grant_conflict(proj : FpProject) : Option(String) do
+    conflict_go(proj.dep_entries, proj.dep_entries)
+  end
+
+  pfn first_existing(paths : List(String)) : Option(String) do
+    match paths do
+      Nil -> None
+      Cons(p, rest) -> if exists(p) do Some(p) else first_existing(rest) end
+    end
+  end
+
+  doc """
+  The project's entry file: [package] entrypoint when it is set (with `js`,
+  js_entrypoint when that is set), else the first of lib/<name>.march and
+  src/<name>.march that is there.
+  """
+  fn entry(proj : FpProject, js : Bool) : Result(String, String) do
+    let chosen = match (proj.js_entrypoint, js) do
+      (Some(ep), true) -> Some((ep, "js_entrypoint"))
+      _ ->
+        match proj.entrypoint do
+          Some(ep) -> Some((ep, "entrypoint"))
+          None -> None
+        end
+    end
+    match chosen do
+      Some((ep, key)) ->
+        let p = concat(proj.root, ep)
+        if exists(p) do Ok(p) else Err("entry point not found: " ++ p ++ " (set by [package] " ++ key ++ " in forge.toml)") end
+      None ->
+        let candidates = List.map(["lib", "src"], fn dir -> concat(concat(proj.root, dir), proj.name ++ ".march"))
+        match first_existing(candidates) do
+          Some(p) -> Ok(p)
+          None ->
+            Err("no entry file: expected " ++ string_join(candidates, " or ")
+                ++ " (set [package] entrypoint in forge.toml to use another file)")
         end
     end
   end
