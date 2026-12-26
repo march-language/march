@@ -27,6 +27,19 @@
    - every module-level mutable cell of lib/typecheck is classified: in the
      layer's state, in its key, or listed here with the reason it is neither. *)
 
+(* The scenarios run in child processes (see [results] at the end), so a
+   failed check is a [Failure] whose text the parent can pass on. *)
+let failf fmt = Printf.ksprintf failwith fmt
+let chk_bool what (expected : bool) (actual : bool) =
+  if expected <> actual then failf "%s\n   expected: %b\n   got:      %b" what expected actual
+let chk_int what (expected : int) (actual : int) =
+  if expected <> actual then failf "%s\n   expected: %d\n   got:      %d" what expected actual
+let chk_string what (expected : string) (actual : string) =
+  if not (String.equal expected actual) then
+    failf "%s\n   expected:\n%s\n   got:\n%s" what expected actual
+let chk_strings what (expected : string list) (actual : string list) =
+  chk_string what (String.concat "\n" expected) (String.concat "\n" actual)
+
 let compiler_exe =
   let exe_dir = Filename.dirname Sys.executable_name in
   Filename.concat exe_dir "../bin/main.exe"
@@ -147,16 +160,15 @@ let suite_root =
     d)
 
 let home () = Filename.concat (Lazy.force suite_root) "home"
-let layer_dir () = Filename.concat (home ()) ".march/cas/tclayers-v1"
+let layer_dir home = Filename.concat home ".march/cas/tclayers-v1"
 
-let counter = ref 0
+(* The scenario this process runs: each has its own copy of the program.
+   The working directory is in the layer key, so scenarios sharing the store
+   never share a layer. *)
+let scenario = ref 0
 
-(* A fresh copy of the program, and an empty layer store. *)
 let with_project f =
-  if not (Sys.file_exists compiler_exe) then
-    Alcotest.failf "compiler not found at %s" compiler_exe;
-  incr counter;
-  let dir = Filename.concat (Lazy.force suite_root) (Printf.sprintf "p%d" !counter) in
+  let dir = Filename.concat (Lazy.force suite_root) (Printf.sprintf "p%d" !scenario) in
   List.iter (fun (rel, src) ->
       let path = Filename.concat dir rel in
       mkdir_p (Filename.dirname path);
@@ -164,21 +176,20 @@ let with_project f =
     [ "deps/alpha/alpha.march", alpha_src; "deps/alpha/unused.march", unused_src;
       "deps/beta/beta.march", beta_src; "app/lib/helper.march", helper_src;
       "app/entry.march", entry_src ];
-  rm_rf (layer_dir ());
   f dir
 
 let default_lib_path = "../deps/alpha:../deps/beta:lib"
 
 (* Run the compiler in <dir>/app.  Returns the exit code, what it printed
    without the [tclayer] lines, and those lines. *)
-let march ?(exe = compiler_exe) ?(lib_path = default_lib_path) ?(env = []) ?(layers = "1")
-    ~dir (args : string list) : int * string * string list =
+let march ?(exe = compiler_exe) ?(home = home ()) ?(lib_path = default_lib_path) ?(env = [])
+    ?(layers = "1") ~dir (args : string list) : int * string * string list =
   let log = Filename.concat dir "run.log" in
   let cmd =
     Printf.sprintf
       "cd %s && env HOME=%s MARCH_LIB_PATH=%s MARCH_TYPECHECK_LAYERS=%s \
        MARCH_TYPECHECK_LAYERS_DEBUG=1 %s %s %s > %s 2>&1"
-      (Filename.quote (Filename.concat dir "app")) (Filename.quote (home ()))
+      (Filename.quote (Filename.concat dir "app")) (Filename.quote home)
       (Filename.quote lib_path) layers
       (String.concat " " (List.map (fun (k, v) -> k ^ "=" ^ Filename.quote v) env))
       (Filename.quote exe) (String.concat " " (List.map Filename.quote args))
@@ -201,81 +212,77 @@ let key_of notes =
 
 (* The stdlib's typecheck environment has to be cached before a layer can be
    built: the process that typechecks the stdlib itself builds none. *)
-let warmed = ref false
-let warm ~dir =
-  if not !warmed then begin
-    ignore (march ~layers:"0" ~dir [ "--check"; "entry.march" ]);
-    warmed := true
-  end
+let warm_home ~home =
+  (* A directory of this HOME's own: a check of the same file in the same
+     directory is a build-cache hit and typechecks nothing. *)
+  let dir = Filename.concat home "warm" in
+  mkdir_p (Filename.concat dir "app");
+  write_file (Filename.concat dir "app/entry.march") "mod Entry do\n  fn main() do () end\nend\n";
+  ignore (march ~home ~lib_path:"" ~layers:"0" ~dir [ "--check"; "entry.march" ])
 
 let check_args = [ "--check"; "entry.march" ]
 
 let expect_built what notes =
-  Alcotest.(check bool) (what ^ ": the layer is built, not found (" ^ notes_text notes ^ ")")
+  chk_bool (what ^ ": the layer is built, not found (" ^ notes_text notes ^ ")")
     true (has_note notes "built" && not (has_note notes "hit"))
 
 let expect_hit what notes =
-  Alcotest.(check bool) (what ^ ": the layer is found (" ^ notes_text notes ^ ")")
+  chk_bool (what ^ ": the layer is found (" ^ notes_text notes ^ ")")
     true (has_note notes "hit")
 
 (* ── Off, cold and warm agree ────────────────────────────────────────── *)
 
 let same_three ~dir what args =
   let (rc_off, out_off, notes_off) = march ~layers:"0" ~dir args in
-  Alcotest.(check (list string)) (what ^ ": layers off says nothing about a layer") [] notes_off;
+  chk_strings (what ^ ": layers off says nothing about a layer") [] notes_off;
   let (rc_cold, out_cold, notes_cold) = march ~dir args in
   expect_built (what ^ ", first run") notes_cold;
   let (rc_warm, out_warm, notes_warm) = march ~dir args in
   expect_hit (what ^ ", second run") notes_warm;
-  Alcotest.(check string) (what ^ ": cold output = layers-off output") out_off out_cold;
-  Alcotest.(check string) (what ^ ": warm output = layers-off output") out_off out_warm;
-  Alcotest.(check int) (what ^ ": cold exit status") rc_off rc_cold;
-  Alcotest.(check int) (what ^ ": warm exit status") rc_off rc_warm;
+  chk_string (what ^ ": cold output = layers-off output") out_off out_cold;
+  chk_string (what ^ ": warm output = layers-off output") out_off out_warm;
+  chk_int (what ^ ": cold exit status") rc_off rc_cold;
+  chk_int (what ^ ": warm exit status") rc_off rc_warm;
   out_warm
 
 let test_check_same () =
   with_project @@ fun dir ->
-  warm ~dir;
   let out = same_three ~dir "--check" check_args in
   (* The dependency's own warning is shown from a layer too, at the path the
      compiler was given and with its source line. *)
-  Alcotest.(check bool) ("the dependency warning names its file:\n" ^ out) true
+  chk_bool ("the dependency warning names its file:\n" ^ out) true
     (contains out "../deps/alpha/alpha.march");
-  Alcotest.(check bool) ("the dependency warning shows its line:\n" ^ out) true
+  chk_bool ("the dependency warning shows its line:\n" ^ out) true
     (contains out "4 |   import Alpha.Unused")
 
 let test_run_same () =
   with_project @@ fun dir ->
-  warm ~dir;
   let out = same_three ~dir "interpreted run" [ "entry.march" ] in
-  Alcotest.(check bool) ("the program ran:\n" ^ out) true
+  chk_bool ("the program ran:\n" ^ out) true
     (contains out "n=10" && contains out "33")
 
 let test_march_check_same () =
   with_project @@ fun dir ->
-  warm ~dir;
   ignore (same_three ~dir "march check" [ "check"; "entry.march"; "lib/helper.march" ])
 
 let test_emit_llvm_same () =
   with_project @@ fun dir ->
-  warm ~dir;
   let ll = Filename.concat dir "app/entry.ll" in
   let emit layers =
     (try Sys.remove ll with Sys_error _ -> ());
     let (rc, out, notes) = march ~layers ~dir [ "--emit-llvm"; "entry.march" ] in
-    if rc <> 0 then Alcotest.failf "--emit-llvm failed (rc=%d):\n%s" rc out;
+    if rc <> 0 then failf "--emit-llvm failed (rc=%d):\n%s" rc out;
     (Digest.to_hex (Digest.string (read_file ll)), notes) in
   let (off, _) = emit "0" in
   let (cold, notes_cold) = emit "1" in
   expect_built "--emit-llvm, first run" notes_cold;
   let (warm_ir, notes_warm) = emit "1" in
   expect_hit "--emit-llvm, second run" notes_warm;
-  Alcotest.(check string) "cold IR = layers-off IR" off cold;
-  Alcotest.(check string) "warm IR = layers-off IR" off warm_ir
+  chk_string "cold IR = layers-off IR" off cold;
+  chk_string "warm IR = layers-off IR" off warm_ir
 
 let test_emit_core_ast_same () =
   with_project @@ fun dir ->
-  warm ~dir;
   (* The inferred types of the project's own file.  A build that makes the
      layer and one that finds it must print the same bytes. *)
   let run () = march ~dir [ "--emit-core-ast"; "entry.march" ] in
@@ -283,30 +290,29 @@ let test_emit_core_ast_same () =
   expect_built "--emit-core-ast, first run" notes1;
   let (rc2, out2, notes2) = run () in
   expect_hit "--emit-core-ast, second run" notes2;
-  Alcotest.(check int) "exit status" rc1 rc2;
-  Alcotest.(check string) "the same core AST cold and warm" out1 out2
+  chk_int "exit status" rc1 rc2;
+  chk_string "the same core AST cold and warm" out1 out2
 
 let test_verify_mode () =
   with_project @@ fun dir ->
-  warm ~dir;
   let (rc, out, notes) = march ~layers:"verify" ~dir check_args in
-  Alcotest.(check int) ("verify mode accepts the program:\n" ^ out) 0 rc;
-  Alcotest.(check bool) ("verify mode compared the two checks: " ^ notes_text notes) true
+  chk_int ("verify mode accepts the program:\n" ^ out) 0 rc;
+  chk_bool ("verify mode compared the two checks: " ^ notes_text notes) true
     (has_note notes "verify: identical")
 
 (* ── A stale layer is never used ─────────────────────────────────────── *)
 
-(* Build the layer and find it once, so a later miss is the edit's doing. *)
-let prime ~dir =
-  let (_, _, n1) = march ~dir check_args in
-  expect_built "priming run" n1;
-  let (_, _, n2) = march ~dir check_args in
-  expect_hit "second priming run" n2;
-  Option.get (key_of n2)
+(* Build the layer; its key.  ("off, cold and warm" above pins that the next
+   run of the same program finds it, so a later miss is the edit's doing.) *)
+let prime ?(args = check_args) ~dir () =
+  let (rc, out, n) = march ~dir args in
+  chk_int ("the program is accepted before the edit:\n" ^ out) 0 rc;
+  expect_built "priming run" n;
+  Option.get (key_of n)
 
 let replace_in path ~from ~by =
   let s = read_file path in
-  if not (contains s from) then Alcotest.failf "%s does not contain %S" path from;
+  if not (contains s from) then failf "%s does not contain %S" path from;
   let n = String.length from in
   let rec go i =
     if String.sub s i n = from then
@@ -323,79 +329,71 @@ let break_dependency ~dir =
 
 let test_dependency_edit_misses () =
   with_project @@ fun dir ->
-  warm ~dir;
-  let key = prime ~dir in
-  let (rc_ok, _, _) = march ~dir check_args in
-  Alcotest.(check int) "the program is accepted before the edit" 0 rc_ok;
+  let key = prime ~dir () in
   break_dependency ~dir;
   let (rc_off, out_off, _) = march ~layers:"0" ~dir check_args in
-  Alcotest.(check bool) ("layers off rejects the edited program:\n" ^ out_off) true (rc_off <> 0);
+  chk_bool ("layers off rejects the edited program:\n" ^ out_off) true (rc_off <> 0);
   let (rc, out, notes) = march ~dir check_args in
-  Alcotest.(check bool)
+  chk_bool
     ("the old layer is not used after a dependency edit: " ^ notes_text notes) false
     (List.exists (fun l -> contains l key) notes);
-  Alcotest.(check int) "same verdict as layers off" rc_off rc;
-  Alcotest.(check string) "same diagnostics as layers off" out_off out
+  chk_int "same verdict as layers off" rc_off rc;
+  chk_string "same diagnostics as layers off" out_off out
 
 (* The red proof for the test above: take the dependency sources out of the
    key and the same edit goes unnoticed. *)
 let test_weak_key_is_stale () =
   with_project @@ fun dir ->
-  warm ~dir;
   let weak = [ "MARCH_TYPECHECK_LAYERS_TEST_WEAK_KEY", "decls" ] in
   let (rc0, _, n0) = march ~env:weak ~dir check_args in
   expect_built "weak key, first run" n0;
-  Alcotest.(check int) "accepted before the edit" 0 rc0;
+  chk_int "accepted before the edit" 0 rc0;
   break_dependency ~dir;
   let (rc_off, _, _) = march ~layers:"0" ~env:weak ~dir check_args in
-  Alcotest.(check bool) "layers off rejects the edited program" true (rc_off <> 0);
+  chk_bool "layers off rejects the edited program" true (rc_off <> 0);
   let (rc, out, notes) = march ~env:weak ~dir check_args in
   expect_hit "weak key, after the edit (the stale layer)" notes;
-  Alcotest.(check int)
+  chk_int
     ("with the dependency sources out of the key the broken program is accepted:\n" ^ out) 0 rc;
   (* ... and the verify mode does not let that through. *)
   let (rc_v, out_v, _) = march ~layers:"verify" ~env:weak ~dir check_args in
-  Alcotest.(check int) ("verify mode exits 3 on the stale layer:\n" ^ out_v) 3 rc_v;
-  Alcotest.(check bool) ("verify mode says what differs:\n" ^ out_v) true
+  chk_int ("verify mode exits 3 on the stale layer:\n" ^ out_v) 3 rc_v;
+  chk_bool ("verify mode says what differs:\n" ^ out_v) true
     (contains out_v "differs from the whole-program typecheck")
 
 let test_root_order_misses () =
   with_project @@ fun dir ->
-  warm ~dir;
-  let key = prime ~dir in
+  let key = prime ~dir () in
   let (rc, _, notes) = march ~lib_path:"../deps/beta:../deps/alpha:lib" ~dir check_args in
-  Alcotest.(check int) "still accepted" 0 rc;
-  Alcotest.(check bool) ("another order of the dependency roots is another layer: "
+  chk_int "still accepted" 0 rc;
+  chk_bool ("another order of the dependency roots is another layer: "
                          ^ notes_text notes) false
     (List.exists (fun l -> contains l key) notes)
 
 let test_flag_misses () =
   with_project @@ fun dir ->
-  warm ~dir;
-  let key = prime ~dir in
+  let key = prime ~dir () in
   (* --no-cap-strict turns the typecheck-side capability ceiling off. *)
   let (_, _, notes) = march ~dir ("--no-cap-strict" :: check_args) in
-  Alcotest.(check bool) ("a typing flag is another layer: " ^ notes_text notes) false
+  chk_bool ("a typing flag is another layer: " ^ notes_text notes) false
     (List.exists (fun l -> contains l key) notes);
   (* ... and so is a variable the compiler reads. *)
   let (_, _, notes) = march ~env:[ "MARCH_SOME_FUTURE_SWITCH", "1" ] ~dir check_args in
-  Alcotest.(check bool) ("a MARCH_* variable is another layer: " ^ notes_text notes) false
+  chk_bool ("a MARCH_* variable is another layer: " ^ notes_text notes) false
     (List.exists (fun l -> contains l key) notes)
 
 let test_compiler_rebuild_misses () =
   with_project @@ fun dir ->
-  warm ~dir;
   (* Both compilers are told where the stdlib and runtime are, so the only
      thing that differs between the two runs is the executable's bytes. *)
   let exe_dir = Filename.dirname compiler_exe in
   let env = [ "MARCH_STDLIB", Filename.concat exe_dir "../stdlib";
               "MARCH_RUNTIME_DIR", Filename.concat exe_dir "../runtime" ] in
-  (* Three runs: the stdlib named another way is typechecked again (no
-     layer), then the layer is built, then found. *)
-  ignore (march ~env ~dir check_args);
+  (* Two runs: the stdlib named another way is typechecked again (no layer),
+     then the layer is built. *)
   ignore (march ~env ~dir check_args);
   let (_, _, n) = march ~env ~dir check_args in
-  expect_hit "the unchanged compiler" n;
+  expect_built "the unchanged compiler" n;
   let key = Option.get (key_of n) in
   let rebuilt = Filename.concat dir "march-rebuilt" in
   write_file rebuilt (read_file compiler_exe ^ "\n");
@@ -404,9 +402,9 @@ let test_compiler_rebuild_misses () =
      builds no layer. *)
   let (rc1, out1, n1) = march ~exe:rebuilt ~env ~dir check_args in
   let (rc2, _, n2) = march ~exe:rebuilt ~env ~dir check_args in
-  Alcotest.(check int) ("the rebuilt compiler works:\n" ^ out1) 0 rc1;
-  Alcotest.(check int) "and again" 0 rc2;
-  Alcotest.(check bool)
+  chk_int ("the rebuilt compiler works:\n" ^ out1) 0 rc1;
+  chk_int "and again" 0 rc2;
+  chk_bool
     ("a compiler with other bytes does not use the old layer: " ^ notes_text (n1 @ n2)) false
     (List.exists (fun l -> contains l key) (n1 @ n2));
   expect_built "the rebuilt compiler's second run" n2
@@ -415,36 +413,25 @@ let test_compiler_rebuild_misses () =
 
 let test_project_edit_hits () =
   with_project @@ fun dir ->
-  warm ~dir;
-  let key = prime ~dir in
-  (* A body edit that also moves every later line of the file. *)
+  let run = [ "entry.march" ] in
+  let key = prime ~args:run ~dir () in
+  (* A body edit that also moves every later line of both files. *)
   replace_in (Filename.concat dir "app/lib/helper.march")
     ~from:"    Beta.describe(Alpha.Rect(2, 5))"
     ~by:"    let s = Alpha.Rect(2, 6)\n    Beta.describe(s)";
   replace_in (Filename.concat dir "app/entry.march")
     ~from:"    println(Helper.report())"
     ~by:"    println(\"start\")\n    println(Helper.report())";
-  let (rc, out, notes) = march ~dir [ "entry.march" ] in
-  Alcotest.(check int) ("the edited program runs:\n" ^ out) 0 rc;
-  Alcotest.(check bool) ("an edit of the project's own modules finds the layer: "
+  let (rc, out, notes) = march ~dir run in
+  chk_int ("the edited program runs:\n" ^ out) 0 rc;
+  chk_bool ("the new value is computed:\n" ^ out) true
+    (contains out "start" && contains out "n=12");
+  chk_bool ("an edit of the project's own modules finds the same layer: "
                          ^ notes_text notes) true
-    (List.exists (fun l -> contains l ("hit " ^ key)) notes
-     || (* the interpreted run and --check differ in a typing flag: its own key *)
-     has_note notes "built");
-  let (_, _, notes2) = march ~dir [ "entry.march" ] in
-  expect_hit "the edited project, again" notes2;
-  let key2 = Option.get (key_of notes2) in
-  replace_in (Filename.concat dir "app/lib/helper.march") ~from:"Alpha.Rect(2, 6)"
-    ~by:"Alpha.Rect(2, 7)";
-  let (rc3, out3, notes3) = march ~dir [ "entry.march" ] in
-  Alcotest.(check int) "runs" 0 rc3;
-  Alcotest.(check bool) ("the new value is computed:\n" ^ out3) true (contains out3 "n=14");
-  Alcotest.(check bool) ("a second project edit hits the same layer: " ^ notes_text notes3) true
-    (List.exists (fun l -> contains l ("hit " ^ key2)) notes3)
+    (List.exists (fun l -> contains l ("hit " ^ key)) notes)
 
 let test_dependency_names_project () =
   with_project @@ fun dir ->
-  warm ~dir;
   (* `Extra` is the project's and uses no dependency; `Beta` calls it. *)
   write_file (Filename.concat dir "app/lib/extra.march")
     "mod Extra do\n  fn word() : String do \"extra\" end\nend\n";
@@ -456,25 +443,24 @@ let test_dependency_names_project () =
     ~by:"    println(Beta.leak())\n    println(Helper.report())";
   let (rc_off, out_off, _) = march ~layers:"0" ~dir check_args in
   let (rc, out, notes) = march ~dir check_args in
-  Alcotest.(check bool) ("a dependency that names a project module turns the layer off: "
+  chk_bool ("a dependency that names a project module turns the layer off: "
                          ^ notes_text notes) true
     (has_note notes "off: dependency module `Beta` refers to `Extra`");
-  Alcotest.(check int) "same verdict as layers off" rc_off rc;
-  Alcotest.(check string) "same diagnostics as layers off" out_off out;
+  chk_int "same verdict as layers off" rc_off rc;
+  chk_string "same diagnostics as layers off" out_off out;
   (* ... and so does a cycle between the two sides. *)
   replace_in (Filename.concat dir "deps/beta/beta.march") ~from:"Extra.word()"
     ~by:"Helper.report()";
   let (rc_off, out_off, _) = march ~layers:"0" ~dir check_args in
   let (rc, out, notes) = march ~dir check_args in
-  Alcotest.(check bool) ("a cycle through a project module turns the layer off: "
+  chk_bool ("a cycle through a project module turns the layer off: "
                          ^ notes_text notes) true
     (has_note notes "off: dependency module `Beta` and `Helper`");
-  Alcotest.(check int) "cycle: same verdict as layers off" rc_off rc;
-  Alcotest.(check string) "cycle: same diagnostics as layers off" out_off out
+  chk_int "cycle: same verdict as layers off" rc_off rc;
+  chk_string "cycle: same diagnostics as layers off" out_off out
 
 let test_no_dependencies_no_layer () =
   with_project @@ fun dir ->
-  warm ~dir;
   (* Everything under the project's own directory: nothing is a dependency. *)
   let app = Filename.concat dir "app" in
   List.iter (fun (from, to_) ->
@@ -482,19 +468,21 @@ let test_no_dependencies_no_layer () =
     [ "deps/alpha/alpha.march", "lib/alpha.march"; "deps/alpha/unused.march", "lib/unused.march";
       "deps/beta/beta.march", "lib/beta.march" ];
   let (rc, out, notes) = march ~lib_path:"lib" ~dir check_args in
-  Alcotest.(check int) ("accepted:\n" ^ out) 0 rc;
-  Alcotest.(check (list string)) "no layer is asked for" [] notes;
-  Alcotest.(check bool) "and none is stored" false (Sys.file_exists (layer_dir ()))
+  chk_int ("accepted:\n" ^ out) 0 rc;
+  chk_strings "no layer is asked for" [] notes
 
-let test_two_builders () =
+let test_three_builders () =
   with_project @@ fun dir ->
-  warm ~dir;
+  (* A store of its own, so "one layer, no temporary file" is this test's. *)
+  let home = Filename.concat dir "home" in
+  mkdir_p home;
+  warm_home ~home;
   let app = Filename.concat dir "app" in
   let cmd i =
     Printf.sprintf
       "(cd %s && env HOME=%s MARCH_LIB_PATH=%s MARCH_TYPECHECK_LAYERS_DEBUG=1 %s --check entry.march \
        > %s 2>&1; echo $? > %s)"
-      (Filename.quote app) (Filename.quote (home ())) (Filename.quote default_lib_path)
+      (Filename.quote app) (Filename.quote home) (Filename.quote default_lib_path)
       (Filename.quote compiler_exe)
       (Filename.quote (Filename.concat dir (Printf.sprintf "c%d.log" i)))
       (Filename.quote (Filename.concat dir (Printf.sprintf "c%d.rc" i))) in
@@ -504,15 +492,22 @@ let test_two_builders () =
                           (String.split_on_char '\n' s)) in
   let out i = strip (read_file (Filename.concat dir (Printf.sprintf "c%d.log" i))) in
   List.iter (fun i ->
-      Alcotest.(check string) (Printf.sprintf "builder %d exits 0" i) "0"
+      chk_string (Printf.sprintf "builder %d exits 0" i) "0"
         (String.trim (read_file (Filename.concat dir (Printf.sprintf "c%d.rc" i))));
-      Alcotest.(check string) (Printf.sprintf "builder %d prints what builder 1 does" i)
+      chk_string (Printf.sprintf "builder %d prints what builder 1 does" i)
         (out 1) (out i)) [ 1; 2; 3 ];
-  let layers = List.filter (fun n -> Filename.check_suffix n ".layer")
-      (Array.to_list (Sys.readdir (layer_dir ()))) in
-  Alcotest.(check int) "one layer is stored, and no temporary file is left" 1 (List.length layers);
-  Alcotest.(check bool) "no temporary file is left" false
-    (Array.exists (fun n -> Filename.check_suffix n ".tmp") (Sys.readdir (layer_dir ())))
+  let files =
+    try Array.to_list (Sys.readdir (layer_dir home))
+    with Sys_error _ ->
+      failf "no layer store was made; the builders said:\n%s"
+        (String.concat "\n---\n" (List.map (fun i ->
+             read_file (Filename.concat dir (Printf.sprintf "c%d.log" i))) [ 1; 2; 3 ])) in
+  chk_int ("one layer is stored: " ^ String.concat " " files) 1
+    (List.length (List.filter (fun n -> Filename.check_suffix n ".layer") files));
+  chk_bool "no temporary file is left" false
+    (List.exists (fun n -> Filename.check_suffix n ".tmp") files);
+  let (_, _, notes) = march ~home ~dir check_args in
+  expect_hit "a fourth build" notes
 
 (* ── Every mutable cell of the typechecker is classified ─────────────────
 
@@ -615,7 +610,7 @@ let test_cells_classified () =
   let files =
     try List.filter (fun f -> Filename.check_suffix f ".ml") (Array.to_list (Sys.readdir dir))
     with Sys_error _ -> [] in
-  if files = [] then Alcotest.failf "no typechecker sources under %s" dir;
+  if files = [] then failf "no typechecker sources under %s" dir;
   let re =
     Str.regexp
       "^let +\\([a-z_][A-Za-z0-9_']*\\)[^=\n]*= *\\(ref\\b\\|Hashtbl\\.create\\|Stack\\.create\\|Queue\\.create\\)" in
@@ -627,11 +622,11 @@ let test_cells_classified () =
         | exception Not_found -> ()
         | i -> found := (Str.matched_group 1 src, f) :: !found; go (i + 1) in
       go 0) files;
-  Alcotest.(check bool) "the scan finds the typechecker's cells" true (List.length !found > 60);
+  chk_bool "the scan finds the typechecker's cells" true (List.length !found > 60);
   let unknown =
     List.filter (fun (name, _) -> not (List.mem_assoc name classified)) !found in
   if unknown <> [] then
-    Alcotest.failf
+    failf
       "module-level mutable cells of lib/typecheck with no entry in test/test_typecheck_layer.ml's \
        [classified] (is it layer state, a key input, or neither?): %s"
       (String.concat ", " (List.map (fun (n, f) -> n ^ " (" ^ f ^ ")") unknown));
@@ -648,30 +643,71 @@ let test_cells_classified () =
   and install = between "let layer_install" "let check_module_core" in
   List.iter (fun (name, cls) ->
       if cls = State then begin
-        Alcotest.(check bool) (name ^ " is captured into the layer") true (contains capture name);
-        Alcotest.(check bool) (name ^ " is installed from the layer") true (contains install name)
+        chk_bool (name ^ " is captured into the layer") true (contains capture name);
+        chk_bool (name ^ " is installed from the layer") true (contains install name)
       end) classified
 
-let tests = [
-  Alcotest.test_case "every mutable cell of the typechecker is classified" `Quick
-    test_cells_classified;
-  Alcotest.test_case "--check: off, cold and warm print the same" `Slow test_check_same;
-  Alcotest.test_case "interpreted run: off, cold and warm agree" `Slow test_run_same;
-  Alcotest.test_case "march check: off, cold and warm print the same" `Slow test_march_check_same;
-  Alcotest.test_case "--emit-llvm: off, cold and warm emit the same IR" `Slow test_emit_llvm_same;
-  Alcotest.test_case "--emit-core-ast: cold and warm print the same types" `Slow
-    test_emit_core_ast_same;
-  Alcotest.test_case "verify mode passes" `Slow test_verify_mode;
-  Alcotest.test_case "stale: an edited dependency misses" `Slow test_dependency_edit_misses;
-  Alcotest.test_case "stale: with the sources out of the key, the edit is not noticed" `Slow
-    test_weak_key_is_stale;
-  Alcotest.test_case "stale: another order of the dependency roots misses" `Slow
-    test_root_order_misses;
-  Alcotest.test_case "stale: a typing flag or MARCH_* variable misses" `Slow test_flag_misses;
-  Alcotest.test_case "stale: a rebuilt compiler misses" `Slow test_compiler_rebuild_misses;
-  Alcotest.test_case "an edit of the project's own modules hits" `Slow test_project_edit_hits;
-  Alcotest.test_case "a dependency that names a project module: layer off" `Slow
-    test_dependency_names_project;
-  Alcotest.test_case "no dependency roots: no layer" `Slow test_no_dependencies_no_layer;
-  Alcotest.test_case "three builders at once" `Slow test_two_builders;
+(* ── Running the scenarios ───────────────────────────────────────────────
+   Each compiler run here takes seconds (it typechecks and proves a real
+   program) and there are about fifty, so the scenarios run in child
+   processes, four at a time.  The first Slow case to run starts them all;
+   each case then reports its own scenario. *)
+
+let scenarios : (string * (unit -> unit)) list = [
+  "--check: off, cold and warm print the same", test_check_same;
+  "interpreted run: off, cold and warm agree", test_run_same;
+  "march check: off, cold and warm print the same", test_march_check_same;
+  "--emit-llvm: off, cold and warm emit the same IR", test_emit_llvm_same;
+  "--emit-core-ast: cold and warm print the same types", test_emit_core_ast_same;
+  "verify mode passes", test_verify_mode;
+  "stale: an edited dependency misses", test_dependency_edit_misses;
+  "stale: with the sources out of the key, the edit is not noticed", test_weak_key_is_stale;
+  "stale: another order of the dependency roots misses", test_root_order_misses;
+  "stale: a typing flag or MARCH_* variable misses", test_flag_misses;
+  "stale: a rebuilt compiler misses", test_compiler_rebuild_misses;
+  "an edit of the project's own modules hits", test_project_edit_hits;
+  "a dependency that names a project module: layer off", test_dependency_names_project;
+  "no dependency roots: no layer", test_no_dependencies_no_layer;
+  "three builders at once", test_three_builders;
 ]
+
+let results : (string * string option) list Lazy.t =
+  lazy (
+    if not (Sys.file_exists compiler_exe) then
+      List.map (fun (name, _) -> (name, Some ("compiler not found at " ^ compiler_exe))) scenarios
+    else begin
+      let root = Lazy.force suite_root in
+      warm_home ~home:(home ());
+      let fail_file i = Filename.concat root (Printf.sprintf "scenario%d.fail" i) in
+      let start i f =
+        flush stdout; flush stderr;
+        match Unix.fork () with
+        | 0 ->
+          scenario := i;
+          (try f ()
+           with e ->
+             write_file (fail_file i)
+               (match e with Failure m -> m | e -> Printexc.to_string e));
+          Unix._exit 0
+        | pid -> pid in
+      let rec run running pending =
+        match running, pending with
+        | [], [] -> ()
+        | _, (i, f) :: rest when List.length running < 4 -> run (start i f :: running) rest
+        | _ ->
+          let (pid, _) = Unix.wait () in
+          run (List.filter (fun p -> p <> pid) running) pending in
+      run [] (List.mapi (fun i (_, f) -> (i + 1, f)) scenarios);
+      List.mapi (fun i (name, _) ->
+          let f = fail_file (i + 1) in
+          (name, if Sys.file_exists f then Some (read_file f) else None)) scenarios
+    end)
+
+let tests =
+  Alcotest.test_case "every mutable cell of the typechecker is classified" `Quick
+    test_cells_classified
+  :: List.map (fun (name, _) ->
+      Alcotest.test_case name `Slow (fun () ->
+          match List.assoc name (Lazy.force results) with
+          | None -> ()
+          | Some why -> Alcotest.fail why)) scenarios
