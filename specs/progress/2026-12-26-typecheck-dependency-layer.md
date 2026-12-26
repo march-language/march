@@ -129,10 +129,26 @@ are computed over the whole program before the split and are in the key.
 
 ## Results
 
-See the pull request for the alternating-run table and the oracle results; the numbers are
-repeated here once measured:
+Alternating runs of `forge build` on forgepm (commit `0ace563`, 230 project modules, nine
+dependencies), the compiler of the merge base against this one, same machine (4 cores), private
+`HOME` each, one source edit before every build, 6 timed rounds a side after priming builds that
+leave the layer in the store. Median (range), seconds:
 
-RESULTS_PLACEHOLDER
+| | base | with the layer |
+|---|---|---|
+| body edit: `infer` stage of the compile | 5.36 (4.81-5.80) | 3.20 (3.04-3.78) |
+| body edit: `march check` | 20.95 (20.18-21.22) | 17.94 (16.84-19.81) |
+| body edit: whole `forge build` | 33.14 (30.90-35.05) | 31.33 (29.23-37.12) |
+| type edit: `infer` stage of the compile | 5.40 (5.16-6.20) | 3.25 (3.18-3.37) |
+| type edit: `march check` | 21.82 (19.95-22.94) | 18.17 (17.78-18.85) |
+| type edit: whole `forge build` | 35.22 (33.44-37.83) | 33.10 (31.00-35.56) |
+
+The `infer` ranges do not overlap. The whole-build ranges do: the build is about 2 s shorter in
+the median, inside a spread of several seconds.
+
+`MARCH_TYPECHECK_LAYERS=verify` on forgepm: the layered and the whole-program typecheck agree on
+every diagnostic, type-map entry, scheme and capability closure, for `march check` (406,481
+lines compared) and for the compile (404,502). The oracle results are in the pull request.
 
 ## Left open
 
