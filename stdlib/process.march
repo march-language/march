@@ -99,6 +99,10 @@ mod Process do
   it can read what the user types, and it sees a terminal when this program
   does (so a compiler keeps its colours). Nothing is captured.
 
+  While the child runs, this program ignores Ctrl-C and Ctrl-\\ (SIGINT and
+  SIGQUIT). The child still gets them, so it can stop in its own time, and
+  this program goes on when it has.
+
   Returns Ok(code): the exit code, or 128 + n when signal n ended the child,
   as a shell reports it. Err(msg) when the command could not be started, as
   for `run`.

@@ -16437,13 +16437,49 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
    does.  ProcessResult(code, "", ""): the exit code, or 128 + n for a child
    that signal n ended, as a shell reports it.  Everything this process has
    buffered on stdio is written out first, so the child's output follows it. */
+
+/* While a child shares this program's terminal, Ctrl-C and Ctrl-\ are for the
+   child: the terminal sends them to both, and a parent that died would leave
+   the child running with nobody waiting for it.  So SIGINT and SIGQUIT are
+   ignored from before the child starts until it has ended, as system(3) does.
+   The child gets the default action (spawn_child sets SETSIGDEF).  Signal
+   actions are per process, so calls on several threads are counted: the first
+   one in saves the old actions, the last one out puts them back. */
+static pthread_mutex_t inherit_sig_mu = PTHREAD_MUTEX_INITIALIZER;
+static int inherit_sig_depth = 0;
+static struct sigaction inherit_old_int, inherit_old_quit;
+
+static void inherit_sig_enter(void) {
+    pthread_mutex_lock(&inherit_sig_mu);
+    if (inherit_sig_depth++ == 0) {
+        struct sigaction ign;
+        memset(&ign, 0, sizeof ign);
+        ign.sa_handler = SIG_IGN;
+        sigemptyset(&ign.sa_mask);
+        sigaction(SIGINT, &ign, &inherit_old_int);
+        sigaction(SIGQUIT, &ign, &inherit_old_quit);
+    }
+    pthread_mutex_unlock(&inherit_sig_mu);
+}
+
+static void inherit_sig_leave(void) {
+    pthread_mutex_lock(&inherit_sig_mu);
+    if (--inherit_sig_depth == 0) {
+        sigaction(SIGINT, &inherit_old_int, NULL);
+        sigaction(SIGQUIT, &inherit_old_quit, NULL);
+    }
+    pthread_mutex_unlock(&inherit_sig_mu);
+}
+
 void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
     live_proc_reap_sweep();
     char **argv = spawn_argv_build((march_string *)cmd_obj, args_list);
     fflush(NULL);
     pid_t pid = -1;
+    inherit_sig_enter();
     int rc = spawn_child(argv, -1, -1, -1, &pid);
     if (rc != 0) {
+        inherit_sig_leave();
         void *err = spawn_err(argv[0], rc);
         spawn_argv_free(argv);
         return err;
@@ -16451,6 +16487,7 @@ void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
     spawn_argv_free(argv);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    inherit_sig_leave();
     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
                   : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
     void *pr = march_alloc(16 + 24);
