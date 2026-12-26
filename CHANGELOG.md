@@ -751,6 +751,13 @@ git log is authoritative for exact commits.
 ### Changed
 
 - **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
+- **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
+  again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
+  built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a
+  function that returns a literal is cheap to call in a loop. `--target js` and wasm are unchanged. Each literal
+  becomes a private function named `$dl0`, `$dl1`, ...; the name shows up in the output of `march facts`.
+  A relation declared later in a module than a literal that reads it is also now found reliably.
+
 - **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
   now runs these two commands in a program written in March, `forge-march`, which sits next to the forge
   executable. forge still reads the command line and the output is the same, byte for byte.
