@@ -173,6 +173,24 @@ let accepts =
             "mod Q do\n  needs IO.Console\n  mod Inner do\n    fn bump(ghost b : Int, x : {Int | _ == b}) : {Int | _ == b + 1} do x + 1 end\n  end\n  fn main() needs IO.Console do\n    let a = 1\n    println(int_to_string(Inner.bump(a, a)))\n  end\nend\n"
         in
         if not (printed out "2") then Alcotest.failf "expected 2:\n%s" out);
+    (* The name check is about the ghost function's own file.  A stdlib
+       module's ghost names (DateTime's `date_y`, `pair_a`) once made a
+       program's own functions of those names an error raised inside the
+       stdlib, in a module the program need not even mention. *)
+    Alcotest.test_case "a program's function may share a loaded module's ghost name, and both run" `Quick (fun () ->
+        let out =
+          U.run ~args:""
+            "mod T1 do\n  needs IO.Console\n  pfn date_y(n : Int) : Int do n + 1 end\n  pfn pair_a(n : Int) : Int do n * 2 end\n  fn main() needs IO.Console do\n    let ts = DateTime.to_timestamp(DateTime.add_days(DateTime.from_timestamp(0), 2))\n    println(int_to_string(date_y(1) + pair_a(3) + ts))\n  end\nend\n"
+        in
+        if U.contains out "[ghost_" then Alcotest.failf "expected no ghost diagnostic:\n%s" out;
+        if not (printed out "172808") then Alcotest.failf "expected 172808:\n%s" out);
+    rejected "ghost fn in a nested module, name shared with the enclosing module" ~code:"ghost_misuse"
+      ~what:"also named `helper`"
+      "mod R do\n  fn helper(x : Int) : Int do x end\n  mod Inner do\n    ghost fn helper(n : Int) : Int do n end\n    fn f(x : {Int | helper(_) >= 0}) : Int do x end\n  end\nend\n";
+    rejected "name a listed import brings in" ~code:"ghost_misuse" ~what:"also named `length`"
+      "mod R do\n  use List.{length}\n  ghost fn length(n : Int) : Int do n end\nend\n";
+    rejected "name of a builtin" ~code:"ghost_misuse" ~what:"also named `println`"
+      "mod R do\n  ghost fn println(n : Int) : Int do n end\nend\n";
     Alcotest.test_case "formatter keeps the keyword" `Quick (fun () ->
         let src = "mod R do\n  ghost fn h(n : Int) : Int do n end\n  fn f(x : Int, ghost s : Int) : Int do\n    ghost let t = s\n    x\n  end\nend\n" in
         let dir = Filename.temp_dir "ghostfmt" "" in

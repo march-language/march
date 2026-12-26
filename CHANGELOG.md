@@ -288,6 +288,7 @@ git log is authoritative for exact commits.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
   says it cannot read the file.
 
+- **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
