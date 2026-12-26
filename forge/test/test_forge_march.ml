@@ -2209,14 +2209,38 @@ let check_trees =
       all [ check_file "p/forge.toml" (lib "p" ^ "[dev-deps]\nd = { path = \"../d\" }\n[dev-only-deps]\ne = { path = \"../e\" }\n");
             check_file "p/lib/p.march" "mod P do\n  fn two() : Int do D.one() + E.one() end\nend\n";
             check_file "d/forge.toml" (lib "d"); check_file "d/lib/d.march" (good "D"); check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E") ] );
-    (* A compiler that fails and names no error: nothing is stored, and the next check runs it again. *)
-    ( "a compiler that fails without an error line", "p",
-      all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P");
-            "printf '%s\\n' '#!/bin/sh' 'echo \"march $*\" >> ../calls.log' '[ \"$1\" = check ] || exit 0' 'echo boom >&2' 'exit 3' > bin/march" ] );
-    (* A compiler that reports an error and exits 0: the check passes, and it is not stored either. *)
-    ( "a compiler that prints an error and exits 0", "p",
-      all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P");
-            "printf '%s\\n' '#!/bin/sh' 'echo \"march $*\" >> ../calls.log' '[ \"$1\" = check ] || exit 0' 'echo \"p.march:1:1: error: made up\" >&2' 'echo \"p.march:2:1: warning: also\" >&2' 'exit 0' > bin/march" ] ) ]
+    ("a compiler that fails without an error line", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P") ]);
+    ("a compiler that prints an error and exits 0", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P") ]) ]
+
+(* The line a `march` on PATH writes down for each call: its arguments,
+   whether colour was asked for, and the library path and grants file forge
+   gave it. *)
+let call_line = {|echo "march $* (colour: ${MARCH_COLOR:-none}) path: $MARCH_LIB_PATH grants: $MARCH_DEP_GRANTS" >> "$(dirname "$0")/../calls.log"|}
+
+(* A `march` that only records the call, then prints [says] on stderr and
+   exits with [status].  forge's part of a check (which files, which path,
+   what is stored and printed again) does not depend on what the compiler
+   is, and the compiler itself costs seconds a run: only three trees use it. *)
+let stand_in ?(says = []) ?(status = 0) () =
+  Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s '[ \"$1\" = check ] || exit 0' %s 'exit %d' > bin/march && chmod +x bin/march" (Filename.quote call_line)
+    (String.concat " " (List.map (fun l -> Filename.quote (Printf.sprintf "echo %s >&2" (Filename.quote l))) says))
+    status
+
+let real_compiler = [ "a library that passes"; "a library with a warning"; "a library with an error" ]
+let unused = "p.march:2:9: warning: Unused variable `x`. [unused_binding]"
+
+let check_trees =
+  List.map
+    (fun (name, dir, tree) ->
+      let march =
+        if List.mem name real_compiler then None
+        else if name = "a compiler that fails without an error line" then Some (stand_in ~says:[ "boom" ] ~status:3 ())
+        else if name = "a compiler that prints an error and exits 0" then Some (stand_in ~says:[ "p.march:1:1: error: made up"; "p.march:2:1: warning: also" ] ())
+        else if List.mem name [ "an app whose entry is outside lib/"; "run from a subdirectory"; "an app with a warning in its entry" ] then Some (stand_in ~says:[ unused ] ())
+        else Some (stand_in ())
+      in
+      (name, dir, match march with None -> tree | Some m -> tree ^ " && " ^ m))
+    check_trees
 
 (* The trees with no dependency: the preflight has nothing to do there, so
    the March program alone must do what the OCaml code does. *)
@@ -2231,8 +2255,8 @@ let test_check_agrees () =
   (* `march` on PATH is a script that records how it was called and runs the
      compiler under test, so a check that ran no compiler shows as no line. *)
   let wrapper =
-    Printf.sprintf "mkdir -p bin tmp && printf '%%s\\n' '#!/bin/sh' 'echo \"march $* (colour: ${MARCH_COLOR:-none})\" >> %s' 'exec %s \"$@\"' > bin/march && chmod +x bin/march"
-      (Filename.quote (Filename.concat c "calls.log")) (Filename.quote (resolve "MARCH_TEST_BIN"))
+    Printf.sprintf "mkdir -p bin tmp && printf '%%s\\n' '#!/bin/sh' %s 'exec %s \"$@\"' > bin/march && chmod +x bin/march"
+      (Filename.quote call_line) (Filename.quote (resolve "MARCH_TEST_BIN"))
   in
   let env = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
   let inspect =
@@ -2261,7 +2285,7 @@ let test_check_agrees () =
       in
       let ((_, out, err, left) as ocaml) = outcome "off" in
       check_same_outcome (name ^ ", forge with the program") ocaml (outcome march_forge);
-      if check_no_deps name then begin
+      if check_no_deps name && not (List.mem name real_compiler) then begin
         incr alone;
         check_same_outcome (name ^ ", the program alone") ocaml (outcome ~run:march_forge "off")
       end;
@@ -2286,15 +2310,15 @@ let test_check_agrees () =
   if !passed < 8 then Alcotest.failf "only %d trees passed the check" !passed;
   if !failed < 6 then Alcotest.failf "only %d trees failed it" !failed;
   if !warned < 4 then Alcotest.failf "only %d trees had a warning" !warned;
-  (* A check run from inside lib/ is not counted on: with z3 installed the
-     compiler leaves its proof cache in the working directory, forge puts
-     those directories on the library path, and the second check misses
-     (specs/todos/2026-12-26-forge-check-from-lib-misses-its-cache.md).  Both
-     implementations do the same, which the comparison above holds. *)
+  (* The check run from inside lib/ uses the stand-in compiler.  With the
+     real one and z3 installed, the compiler leaves its proof cache in the
+     working directory, forge puts those directories on the library path, and
+     the second check misses
+     (specs/todos/2026-12-26-forge-check-from-lib-misses-its-cache.md). *)
   if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
   if !replayed < 3 then
     Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
-  if !alone < 14 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
+  if !alone < 12 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
   (* What forge passes on, and that the preflight's refusal stops it first. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";

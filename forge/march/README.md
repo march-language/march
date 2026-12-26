@@ -236,6 +236,12 @@ plain breadth-first walk.
     left, every file left, and the contents of the cache entries and the
     grants file. The test requires that a passing check runs the compiler
     once for two checks and prints a stored warning again.
+    Three trees run the real compiler. In the others the `march` on `PATH`
+    is a stand-in that writes down its arguments, the library path and the
+    grants file it was given, prints what the tree says it should, and
+    exits: forge's part of a check does not depend on what the compiler is,
+    and sixty real compiler runs took this case past the time the CI shard
+    has.
 
 forge finds the syntax reference (a file beside the stdlib of forge's own
 install) and gives its path to the program, so `forge new` is compared only
