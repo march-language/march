@@ -717,6 +717,16 @@ let emit_fn ~emit_expr ctx (fn : Tir.fn_def) =
       match Llvm_calls.deep_drop_name ~has_fn:(Hashtbl.mem ctx.Llvm_ctx.top_fns) fn.Tir.fn_ret_ty with
       | Some d -> "@" ^ Llvm_builtins.mangle_extern d
       | None -> "null" in
+    (* Declared here, at its first use in the module, and not in the
+       preamble every module gets: a program with no `~dl` literal emits the
+       IR it emitted before (scripts/ir-oracle.sh). *)
+    let decl = "declare ptr @march_module_let_value(ptr, ptr, ptr)\n" in
+    let has_decl =
+      let pre = Buffer.contents ctx.Llvm_ctx.preamble in
+      let n = String.length decl and m = String.length pre in
+      let rec at i = i + n <= m && (String.sub pre i n = decl || at (i + 1)) in
+      at 0 in
+    if not has_decl then Buffer.add_string ctx.Llvm_ctx.preamble decl;
     Buffer.add_string ctx.Llvm_ctx.preamble
       (Printf.sprintf "%s = internal global ptr null\n" cell);
     Buffer.add_string ctx.Llvm_ctx.buf
