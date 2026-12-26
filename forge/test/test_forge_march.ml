@@ -2239,6 +2239,7 @@ let test_check_agrees () =
      for f in */.forge/check-cache/* */.forge/dep-grants-*; do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done"
   in
   let passed = ref 0 and failed = ref 0 and replayed = ref 0 and ran_once = ref 0 and warned = ref 0 and alone = ref 0 in
+  let shown = ref [] in
   let has needle text =
     let n = String.length needle and m = String.length text in
     let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
@@ -2267,13 +2268,26 @@ let test_check_agrees () =
       if has "status 1" out then incr failed;
       if has "warning" err then incr warned;
       if count "checked " out = 2 && count "march check" left = 1 then incr ran_once;
-      if count "checked " out = 2 && count "warning: Unused" err = 2 && count "march check" left = 1 then incr replayed)
+      (* The first run writes `status N` on stderr when it ends, so what
+         follows that line is the second run's. *)
+      let second =
+        let mark = "status " in
+        let n = String.length mark and m = String.length err in
+        let rec at i = if i + n > m then "" else if String.sub err i n = mark then String.sub err i (m - i) else at (i + 1) in
+        at 0
+      in
+      if has "warning: Unused" err then
+        shown := Printf.sprintf "%s: %d `checked`, %d compiler runs, %d warnings, %d of them in the second run" name
+                   (count "checked " out) (count "march check" left) (count "warning: Unused" err) (count "warning: Unused" second)
+                 :: !shown;
+      if count "checked " out = 2 && has "warning: Unused" second && count "march check" left = 1 then incr replayed)
     check_trees;
   if !passed < 8 then Alcotest.failf "only %d trees passed the check" !passed;
   if !failed < 6 then Alcotest.failf "only %d trees failed it" !failed;
   if !warned < 4 then Alcotest.failf "only %d trees had a warning" !warned;
   if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
-  if !replayed < 3 then Alcotest.failf "only %d trees printed a stored warning again" !replayed;
+  if !replayed < 3 then
+    Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
   if !alone < 14 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
   (* What forge passes on, and that the preflight's refusal stops it first. *)
   let fake = Filename.concat t "fake" in
