@@ -596,6 +596,40 @@ let interp_cases =
 let expected_interp (p, d, f, a, e) =
   Printf.sprintf "interp: %s" (esc (Cmd_run.interp_command ~lib_path_env:p ~dump_flag:d ~ffi_flags:f ~args:a ~entry:e ()))
 
+(* ── forge build: the compiler's flags, and what is read in sources ───── *)
+
+let build_targets = [ None; Some "js"; Some "javascript"; Some "JS"; Some "linux/amd64"; Some "wasm32-unknown-unknown"; Some "WASM32-unknown-unknown"; Some "wasm-browser"; Some "Browser"; Some "wasm64-wasi"; Some "was"; Some "wasm"; Some "wasix"; Some "Wasm32-wasi"; Some "" ]
+
+let flag_cases =
+  List.concat_map
+    (fun target ->
+      List.concat_map
+        (fun (release, dump, pin) -> List.map (fun (pmap, int_check, hcr, flags) -> (target, release, dump, pin, pmap, int_check, hcr, flags))
+          [ (None, None, None, ""); (Some "64", Some "1", Some ("My.App", "ed25519:ab"), " --ffi-c '/a b/x.c'"); (Some "", Some "0", None, " --x"); (None, Some "", None, "") ])
+        [ (false, false, false); (true, true, true); (true, false, false) ])
+    build_targets
+
+let expected_flags (target, release, dump_phases, pin_main, pmap, int_check, hcr, flags) =
+  let set name v = Unix.putenv name (Option.value ~default:"" v) in
+  set "MARCH_PMAP_THRESHOLD" pmap;
+  set "MARCH_JS_INT_CHECK" int_check;
+  let hcr = Option.map (fun (prefix, public_key) -> { Cmd_build.prefix; public_key }) hcr in
+  let f = Cmd_build.compile_flags ~ffi_flags:flags ~release ~dump_phases ?target ?hcr ~pin_main () in
+  let cmd = Cmd_build.compile_command ~lib_path_env:"P='q' " ~ffi_flags:flags ~output:"/o ut/a" ~release ~dump_phases ?target ?hcr ~pin_main "it's.march" in
+  set "MARCH_PMAP_THRESHOLD" None;
+  set "MARCH_JS_INT_CHECK" None;
+  Printf.sprintf "flags: [%s] ext [%s] browser %b command [%s]" (esc f) (Cmd_build.output_ext target) (Cmd_build.is_browser_target target) (esc cmd)
+
+let replace_cases = [ ("", "a", "b"); ("aaa", "aa", "b"); ("aaaa", "aa", ""); ("x/y/x/", "x/", "zz/"); ("abc", "", "q"); ("abc", "abc", "abcabc"); ("ab", "abc", "x"); ("compiled /s/.forge-compile.7/app\n", "/s/.forge-compile.7/", "/s/") ]
+let expected_replace (t, sub, by) = Printf.sprintf "replace: [%s]" (esc (Cmd_build.replace_all ~sub ~by t))
+
+let island_texts =
+  [ ""; "@island\nmod A do\nend\n"; "  @island  \n\n-- a comment\nmod  B do\nmod C do\n"; "@island\nfn x\nmod D do\n"; "@island\nfn x\n@island\nmod E\n"; "mod F do\n"; "@islands\nmod G do\n"; "x @island\nmod H do\n";
+    "@island\r\nmod I do\r\n"; "@island"; "@island\nmod \nmod J do"; "@island\n--\n\t mod K.L do\n"; "@island\n@island\nmod M do\n"; "@island\nmodule N do\nmod O do\n" ]
+
+let expected_island t =
+  Printf.sprintf "island: %s" (opt (if Cmd_build.has_island_annotation t then Cmd_build.extract_island_module_name t else None))
+
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
 let expected_path p =
@@ -889,6 +923,7 @@ let driver =
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
+  needs IO.Clock
 
   fn out(s : String) : Unit do
     println(s)
@@ -1431,6 +1466,20 @@ let driver =
     end
   end
 
+  fn flags_case(o : ForgeCmdBuild.FbOptions, pin : Bool, hot : Option((String, String))) : Unit do
+    let f = ForgeCmdBuild.compile_flags(o, pin, hot)
+    out("flags: [" ++ esc(f) ++ "] ext [" ++ ForgeCmdBuild.output_ext(o.target) ++ "] browser " ++ yes(ForgeCmdBuild.is_browser_target(o.target))
+        ++ " command [" ++ esc(ForgeCmdBuild.compile_command("P='q' ", "/o ut/a", f, "it's.march")) ++ "]")
+  end
+
+  fn replace_case(t : String, a : String, b : String) : Unit do
+    out("replace: [" ++ esc(ForgeCmdBuild.replace_all(t, a, b)) ++ "]")
+  end
+
+  fn island_case(t : String) : Unit do
+    out("island: " ++ opt(ForgeCmdBuild.island_name(t)))
+  end
+
   fn interp_case(p : String, d : String, f : String, a : Option(List(String)), e : String) : Unit do
     out("interp: " ++ esc(ForgeCmdRun.interp_command(p, d, f, a, e)))
   end
@@ -1501,6 +1550,14 @@ let calls =
           (match a with None -> "None" | Some xs -> "Some(" ^ march_list march_string xs ^ ")")
           (march_string e))
       interp_cases
+  @ List.map
+      (fun (target, release, dump, pin, pmap, int_check, hcr, flags) ->
+        Printf.sprintf "    flags_case({ release: %b, dump_phases: %b, target: %s, suffix: \"\", flags: %s, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
+          (march_option target) (march_string flags) (march_option pmap) (march_option int_check) pin
+          (match hcr with None -> "None" | Some (a, b) -> Printf.sprintf "Some((%s, %s))" (march_string a) (march_string b)))
+      flag_cases
+  @ List.map (fun (t, a, b) -> Printf.sprintf "    replace_case(%s, %s, %s)" (march_string t) (march_string a) (march_string b)) replace_cases
+  @ List.map (fun t -> Printf.sprintf "    island_case(%s)" (march_string t)) island_texts
 
 let program =
   let parts = chunks 40 calls in
@@ -1527,7 +1584,8 @@ let expected_all () =
   @ List.map expected_md5 md5_texts @ List.map expected_test_file test_file_names @ List.map expected_env_text env_texts
   @ List.concat_map expected_bp bp_projects
   @ List.map expected_diag diag_texts @ List.map expected_summary summary_cases @ List.map expected_libdirs libdir_texts
-  @ List.concat_map expected_key bp_projects @ List.map expected_interp interp_cases @ [ "== end" ]
+  @ List.concat_map expected_key bp_projects @ List.map expected_interp interp_cases
+  @ List.map expected_flags flag_cases @ List.map expected_replace replace_cases @ List.map expected_island island_texts @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
 
@@ -1604,6 +1662,8 @@ let test_transcript_has_content () =
       ("prefixes with a refine limit", count (fun l -> starts "bp " l && has "MARCH_REFINE_RLIMIT=5000 " l), 4);
       ("digests", count (starts "md5 ["), 12);
       ("interpreter command lines", count (starts "interp: "), 90);
+      ("compile flags", count (starts "flags: "), 150);
+      ("islands", count (fun l -> starts "island: some(" l), 6);
       ("cache keys", count (fun l -> starts "key " l && has " sources [" l), 30);
       ("cache keys over a spans file", count (fun l -> starts "key main" l && has "x.march.spans" l && not (has ".dot.march" l)), 2);
       ("compilers found under a prefix", count (fun l -> starts "key " l && has ": compiler " l), 30);
@@ -2166,7 +2226,7 @@ let test_new_agrees () =
 (* ── `forge check` ────────────────────────────────────────────────────── *)
 
 (* [text] with every time `N.NNs` written as `T`: the summary line gives the
-   wall time. *)
+   wall time.  One of more than four digits is no time a test takes, and stays. *)
 let mask_times text =
   let n = String.length text in
   let digit c = c >= '0' && c <= '9' in
@@ -2176,7 +2236,7 @@ let mask_times text =
     else if digit text.[i] then begin
       let j = ref i in
       while !j < n && digit text.[!j] do incr j done;
-      if !j + 3 < n && text.[!j] = '.' && digit text.[!j + 1] && digit text.[!j + 2] && text.[!j + 3] = 's' then begin
+      if !j - i <= 4 && !j + 3 < n && text.[!j] = '.' && digit text.[!j + 1] && digit text.[!j + 2] && text.[!j + 3] = 's' then begin
         Buffer.add_char b 'T'; go (!j + 4)
       end else begin
         Buffer.add_string b (String.sub text i (!j - i)); go !j
@@ -2550,6 +2610,110 @@ let test_run_agrees () =
   if not (has "file not found: nofile.march" err) then Alcotest.failf "forge run with a missing file said: %s" err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge build` ────────────────────────────────────────────────────── *)
+
+(* A `march` whose answer is in the sources it is given: a file that holds
+   WARN gets a warning, FAIL an error (exit 3).  SLOW holds the compile up in
+   a child process, BUSY in the compiler's own.  A compile
+   writes its output (a script, which `run --compiled` can run) and a
+   directory beside it, as a debug build on macOS does; one that fails leaves a part of it. *)
+let build_stand_in =
+  march_script
+    [ "says() { case \"$(cat \"$1\" 2>/dev/null)\" in *FAIL*) echo \"$1:1:1: error: made up\" >&2; return 3;; *WARN*) echo \"$1:1:1: warning: made up\" >&2;; esac; return 0; }";
+      "if [ \"$1\" = check ]; then rc=0; for f in \"$@\"; do [ -f \"$f\" ] && { says \"$f\" || rc=1; }; done; exit $rc; fi";
+      "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; last=$1; shift; done";
+      "case \"$(cat \"$last\")\" in *SLOW*|*BUSY*) echo $$ > \"$(dirname \"$0\")/../slow.pid\";; esac";
+      "case \"$(cat \"$last\")\" in *SLOW*) sleep 20;; *BUSY*) end=$(($(date +%s) + 20)); while [ \"$(date +%s || echo 0)\" -lt $end ]; do :; done;; esac"; "echo partial > \"$out\""; "says \"$last\" || exit $?";
+      "printf '#!/bin/sh\\necho \"ran $*\"\\nexit 0\\n' > \"$out\" && chmod +x \"$out\" || exit 4"; "mkdir \"$out.d\" && echo x > \"$out.d/f\" || exit 5";
+      "echo \"compiled $out\"" ]
+
+(* (name, how the tree is made, the environment, the forms). *)
+let build_trees =
+  let all = String.concat " && " in
+  let app ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest in
+  let lib name = Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n" name in
+  let usual = all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" (good "P"); check_file "p/lib/sub/q.march" (warns "Q ") ] in
+  [ ("an app", usual, "", [ "build"; "build --release"; "build --dump-phases --target js"; "build --target linux-arm64"; "build --target wasm32-unknown-unknown --wasm-tracing-heap"; "run --compiled" ]);
+    ("an app, with settings from the environment", usual, "MARCH_PMAP_THRESHOLD=9 MARCH_JS_INT_CHECK=1", [ "build --target js" ]);
+    ("warnings in the entry and in another file", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" "-- WARN\n"; check_file "p/lib/q.march" "-- WARN\n" ], "", [ "build" ]);
+    ("an entry that does not compile", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" "-- FAIL\n"; check_file "p/lib/q.march" "-- WARN\n" ], "", [ "build"; "run --compiled" ]);
+    ("a slow entry, and another file that does not typecheck", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" "-- SLOW\n"; check_file "p/lib/q.march" "-- FAIL\n" ], "", [ "build" ]);
+    ("a busy entry, and another file that does not typecheck", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" "-- BUSY\n"; check_file "p/lib/q.march" "-- FAIL\n" ], "", [ "build" ]);
+    ("an app with only an entry outside lib/", all [ check_file "p/forge.toml" (app ~rest:"entrypoint = \"main.march\"\n" "p"); check_file "p/main.march" (good "Main") ], "", [ "build" ]);
+    ("an app whose entry is missing", all [ check_file "p/forge.toml" (app ~rest:"entrypoint = \"gone.march\"\n" "p"); check_file "p/lib/q.march" (good "Q") ], "", [ "build" ]);
+    ("an entry for the browser", all [ check_file "p/forge.toml" (app ~rest:"js_entrypoint = \"web.march\"\n" "p"); check_file "p/web.march" "-- WARN\n"; check_file "p/lib/p.march" (good "P") ], "", [ "build --target js"; "build" ]);
+    ("a library", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" "-- WARN\n" ], "", [ "build" ]);
+    ("a library that does not typecheck", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" "-- FAIL\n"; check_file "p/lib/i.march" "@island\nmod I do\nend\n" ], "", [ "build" ]);
+    ( "islands", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" (good "P"); check_file "p/lib/a.march" "@island\nmod Counter do\nend\n"; check_file "p/lib/b.march" "-- WARN\n@island\nmod Two do\nend\n"; check_file "p/lib/no.march" "mod No do\nend\n" ], "", [ "build"; "build --release" ] );
+    ("a library with an island", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/a.march" "@island\nmod Counter do\nend\n" ], "", [ "build" ]);
+    ( "hot reload, pin_main, [[ffi]] and generated files",
+      all [ check_file "p/forge.toml" (app ~rest:"pin_main = true\n[hot-reload]\nsocket = \"/s\"\nssh_host = \"h\"\npublic_key = \"ed25519:ab\"\nmodule_prefix = \"P\"\n[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n" "p"); check_file "p/lib/p.march" (good "P"); check_file "p/shim.c" "int x;\n"; check_file "p/.forge/generated/g.march" "-- WARN\n" ], "", [ "build" ] );
+    ( "what a forge that died left behind",
+      all [ usual; "mkdir -p p/.march/build/debug/.forge-compile.999999999/x p/.march/build/debug/.forge-compile.1 p/.march/build/debug/.forge-compile.x p/.march/build/debug/p.d/old p/.march/build/release/.forge-compile.999999998" ], "", [ "build" ] );
+    ( "dependencies with a grant and an unknown key",
+      all [ check_file "p/forge.toml" (app "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[dev-deps]\ne = { path = \"../e\" }\n"); check_file "p/lib/p.march" (good "P"); check_file "d/forge.toml" (lib "d" ^ "shape = 2\n"); check_file "d/lib/d.march" (good "D"); check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E") ], "", [ "build"; "build --release" ] );
+    ("a grant that cannot be placed", all [ check_file "p/forge.toml" (app "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/lib/p.march" (good "P") ], "", [ "build" ]);
+    ("the real compiler", all [ check_file "p/forge.toml" (app "p"); check_file "p/lib/p.march" (exit_program "P" 0); check_file "p/lib/q.march" (warns "Q") ], "", [ "build" ]) ]
+
+let test_build_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_build_cmd" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  (* The compile and the check run at the same time, so their calls are
+     sorted; the staging directory's name holds a process id. *)
+  let inspect =
+    "echo calls:; sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g'; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -path ./slow.pid -prune -o -path '*/.march/cas' -prune -o -print | sort; \
+     echo kept:; ls tmp; [ -f slow.pid ] && { sleep 0.3; ps -o stat= -p \"$(cat slow.pid)\" | grep -v Z && echo 'the compile still runs'; rm slow.pid; }; \
+     for f in */.forge/check-cache/* */.forge/dep-grants-*; do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done"
+  in
+  let has needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+    at 0
+  in
+  let built = ref 0 and failed = ref 0 and islands = ref 0 and ran = ref 0 in
+  List.iter
+    (fun (name, tree, vars, forms) ->
+      let real = name = "the real compiler" in
+      let march = if real then march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] else build_stand_in in
+      let setup = String.concat " && " [ "mkdir -p tmp"; march; "printf '#!/bin/sh\\n' > bin/zig"; "chmod +x bin/zig"; tree ] in
+      List.iter
+        (fun form ->
+          (* Twice in one tree: the second build replaces the first one's
+             files and finds its check in the cache. *)
+          let outcome bin =
+            let twice = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "%s %s; echo \"status $?\"; echo \"status $?\" >&2; %s %s; echo \"status $?\"" forge form forge form)) in
+            let status, out, err, left = fresh_outcome t ~setup ~inspect ~dir:"p" ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ]) twice in
+            (status, mask_times out, err, left)
+          in
+          if real then ignore (outcome "off");
+          let started = Unix.gettimeofday () in
+          let ((_, out, _, left) as ocaml) = outcome "off" in
+          check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
+          if has "the compile still runs" left then Alcotest.failf "%s: the compiler was not stopped" name;
+          if (has "SLOW" tree || has "BUSY" tree) && Unix.gettimeofday () -. started > 15. then Alcotest.failf "%s: the compile was not stopped" name;
+          if has "built: " out then incr built;
+          if has "status 1" out then incr failed;
+          if has "Islands: 2/2" out && has "/islands/Counter.wasm" left then incr islands;
+          if has "ran " out then incr ran)
+        forms)
+    build_trees;
+  if !built < 14 then Alcotest.failf "only %d builds succeeded" !built;
+  if !failed < 6 then Alcotest.failf "only %d builds failed" !failed;
+  if !islands < 2 then Alcotest.failf "only %d builds made islands" !islands;
+  if !ran < 1 then Alcotest.failf "no build was run";
+  (* A program that breaks off without writing its error is still a failed build. *)
+  let broken = Filename.concat t "broken" in
+  write broken "#!/bin/sh\nexit 9\n";
+  ignore (sh t "chmod +x broken");
+  let _, usual, _, _ = List.hd build_trees in
+  let status, out, err, _ = fresh_outcome t ~setup:("mkdir -p tmp && " ^ build_stand_in ^ " && " ^ usual) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote broken ^ " " ^ path) (forge ^ " build") in
+  Alcotest.(check int) "forge build with a broken program: status" 1 status;
+  if has "built" out || not (has "error: forge-march ended with status 9" err) then Alcotest.failf "forge build with a broken program said: %s%s" out err;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -2644,4 +2808,5 @@ let () =
           Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees;
           Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees;
           Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees;
-          Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees ] ) ]
+          Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees;
+          Alcotest.test_case "forge build compiles, checks and fails the same from both" `Slow test_build_agrees ] ) ]

@@ -1,0 +1,436 @@
+-- ForgeCmdBuild: the last part of `forge build` (forge/lib/cmd_build.ml:
+-- `build` from where the compile starts, `compile_flags`, `start_compile`,
+-- `finish_compile`, `build_islands` and what they use).
+--
+-- forge's OCaml code does what comes first: the topology check, the lockfile
+-- and toolchain checks, the preprocessors, the dependency preflight, the FFI
+-- and npm steps and the protocol flags.  It gives this program the compiler
+-- flags those steps produced.  This works out the library path, compiles the
+-- entry while it checks every other file, prints the summary and builds the
+-- islands.
+mod ForgeCmdBuild do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Clock
+
+  -- What forge passes on.  `flags` are compiler flags, each with a leading
+  -- space; `suffix` goes after the project's name in the output's name;
+  -- `started` is when forge started, in milliseconds since 1970.
+  -- `pmap_threshold` and `js_int_check` are MARCH_PMAP_THRESHOLD and
+  -- MARCH_JS_INT_CHECK.
+  type FbOptions = { release : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
+                     started : Int, pmap_threshold : Option(String), js_int_check : Option(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  pfn rm_rf(path : String) : Unit do
+    let _ = ForgeRun.status("rm", ["-rf", path])
+    ()
+  end
+
+  -- ── The compiler's command line ───────────────────────────────────────
+
+  pfn lower_from(s : String, i : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do acc
+    else
+      let c = string_byte_at(s, i)
+      let piece = if c >= 65 && c <= 90 do char_from_int(c + 32) else string_slice(s, i, 1) end
+      lower_from(s, i + 1, Cons(piece, acc))
+    end
+  end
+
+  pfn lower(s : String) : String do string_join(List.reverse(lower_from(s, 0, Nil)), "") end
+
+  doc "True for a target that runs in a browser."
+  fn is_browser_target(target : Option(String)) : Bool do
+    match target do
+      None -> false
+      Some(t) ->
+        let l = lower(t)
+        l == "wasm32-unknown-unknown" || l == "wasm-browser" || l == "browser"
+    end
+  end
+
+  pfn is_js(target : Option(String)) : Bool do
+    target == Some("js") || target == Some("javascript")
+  end
+
+  doc "The extension of what a build for `target` writes: `.mjs`, `.wasm`, or none."
+  fn output_ext(target : Option(String)) : String do
+    if is_js(target) do ".mjs"
+    else if is_browser_target(target) do ".wasm"
+    else
+      match target do
+        Some(t) -> if len(t) >= 4 && string_slice(t, 0, 4) == "wasm" do ".wasm" else "" end
+        None -> ""
+      end
+    end end
+  end
+
+  doc """
+  The flags of a compile: optimisation, `--pmap-threshold`, `--target`,
+  `--js-int-check`, `--pin-main`, `--dump-phases`, hot reload (module prefix
+  and public key), then the flags forge worked out.
+  """
+  fn compile_flags(o : FbOptions, pin_main : Bool, hot : Option((String, String))) : String do
+    let opt = if o.release do " --opt 2" else "" end
+    let pmap = match o.pmap_threshold do
+      Some("") -> ""
+      Some(v) -> " --pmap-threshold=" ++ v
+      None -> ""
+    end
+    let target = match o.target do
+      Some(t) -> " --target " ++ t
+      None -> ""
+    end
+    let int_check = match (is_js(o.target), o.js_int_check) do
+      (true, Some(v)) -> if v != "" && v != "0" do " --js-int-check" else "" end
+      _ -> ""
+    end
+    let pin = if pin_main do " --pin-main" else "" end
+    let dump = if o.dump_phases do " --dump-phases" else "" end
+    let hcr = match hot do
+      Some((prefix, key)) -> " --hot-reload " ++ prefix ++ " --signing-pubkey " ++ key
+      None -> ""
+    end
+    opt ++ pmap ++ target ++ int_check ++ pin ++ dump ++ hcr ++ o.flags
+  end
+
+  doc "The shell command that compiles `entry` to `output`."
+  fn compile_command(prefix : String, output : String, flags : String, entry : String) : String do
+    prefix ++ "march --compile -o " ++ ForgeText.shell_quoted(output) ++ flags ++ " " ++ ForgeText.shell_quoted(entry)
+  end
+
+  pfn hot_reload_of(proj : ForgeProject.FpProject) : Option((String, String)) do
+    match proj.hot_reload do
+      None -> None
+      Some(hr) ->
+        match (hr.hr_module_prefix, hr.hr_public_key) do
+          (Some(prefix), Some(key)) -> Some((prefix, key))
+          _ -> None
+        end
+    end
+  end
+
+  -- ── Compiling in the background ───────────────────────────────────────
+
+  -- Its stdout and stderr go to files, and its output into a directory of
+  -- its own beside the real one, so a compile that fails or is stopped never
+  -- touches the previous build.
+  type FbJob = { process : Process, out_file : String, err_file : String, staging : String, output_dir : String }
+
+  pfn staging_prefix() : String do ".forge-compile." end
+
+  pfn entries(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> List.filter(names, fn n -> n != "." && n != "..")
+      _ -> Nil
+    end
+  end
+
+  pfn alive(pid : Int) : Bool do
+    match Process.run("ps", ["-p", int_to_string(pid)]) do
+      Ok(Ok(r)) -> Process.exit_code(r) == 0
+      _ -> true
+    end
+  end
+
+  -- Remove what a forge that died in the middle of a build left behind.
+  pfn sweep(dir : String, own : Int, names : List(String)) : Unit do
+    match names do
+      Nil -> ()
+      Cons(name, rest) ->
+        let n = len(staging_prefix())
+        if string_starts_with(name, staging_prefix()) do
+          match ForgeText.int_of_string(string_slice(name, n, len(name) - n)) do
+            Some(pid) -> if pid != own && !alive(pid) do rm_rf(join(dir, name)) else () end
+            None -> ()
+          end
+        else () end
+        sweep(dir, own, rest)
+    end
+  end
+
+  pfn start(env : ForgeCheck.FxEnv, tty : Bool, prefix : String, output : String, flags : String, entry : String) : Result(FbJob, String) do
+    let output_dir = ForgeProject.dirname(output)
+    let own = match Process.pid() do
+      Ok(n) -> n
+      Err(_) -> 0
+    end
+    sweep(output_dir, own, entries(output_dir))
+    let staging = join(output_dir, staging_prefix() ++ int_to_string(own))
+    rm_rf(staging)
+    Authority.ignore(Dir.mkdir_p(staging))
+    let cmd = compile_command(prefix, join(staging, ForgeProject.basename(output)), flags, entry)
+    let out_file = join(env.tmp, "forge_compile" ++ int_to_string(own) ++ ".out")
+    let err_file = join(env.tmp, "forge_compile" ++ int_to_string(own) ++ ".err")
+    let colour = if tty do "MARCH_COLOR=always " else "" end
+    let line = colour ++ cmd ++ " >" ++ ForgeText.shell_quoted(out_file) ++ " 2>" ++ ForgeText.shell_quoted(err_file)
+    match Process.spawn_async("/bin/sh", ["-c", line]) do
+      Ok(Ok(p)) -> Ok({ process: p, out_file: out_file, err_file: err_file, staging: staging, output_dir: output_dir })
+      _ -> Err("cannot start /bin/sh")
+    end
+  end
+
+  pfn wait(job : FbJob) : Int do
+    match Process.wait_proc(job.process) do
+      Ok(n) -> if n < 0 do 255 else n end
+      Err(_) -> 255
+    end
+  end
+
+  pfn read_and_remove(path : String) : String do
+    let text = read(path)
+    Authority.ignore(File.delete(path))
+    text
+  end
+
+  -- Stop a compile: what the shell started first, then the shell.
+  pfn cancel(job : FbJob) : Unit do
+    match Process.os_pid(job.process) do
+      Ok(pid) ->
+        let _ = Process.run("pkill", ["-TERM", "-P", int_to_string(pid)])
+        ()
+      Err(_) -> ()
+    end
+    let _ = Process.kill(job.process)
+    let _ = wait(job)
+    let _ = read_and_remove(job.out_file)
+    let _ = read_and_remove(job.err_file)
+    rm_rf(job.staging)
+  end
+
+  pfn replace_from(text : String, from : String, into : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i + len(from) > len(text) do Cons(string_slice(text, start, len(text) - start), acc)
+    else if string_slice(text, i, len(from)) == from do
+      let next = i + len(from)
+      replace_from(text, from, into, next, next, Cons(into, Cons(string_slice(text, start, i - start), acc)))
+    else replace_from(text, from, into, i + 1, start, acc) end end
+  end
+
+  doc "`text` with every `from` replaced by `into`."
+  fn replace_all(text : String, from : String, into : String) : String do
+    if from == "" do text
+    else string_join(List.reverse(replace_from(text, from, into, 0, 0, Nil)), "") end
+  end
+
+  pfn move_all(job : FbJob, names : List(String)) : Bool do
+    match names do
+      Nil -> true
+      Cons(name, rest) ->
+        let src = join(job.staging, name)
+        let dst = join(job.output_dir, name)
+        if is_dir(dst) do rm_rf(dst) else () end
+        match File.rename(src, dst) do
+          Ok(Ok(_)) -> move_all(job, rest)
+          _ ->
+            IO.warn("forge: cannot move " ++ src ++ " into place")
+            false
+        end
+    end
+  end
+
+  -- Wait for a compile, print what it printed, and on success move its files
+  -- into place.  Gives its exit status and the errors and warnings.
+  pfn finish(job : FbJob) : (Int, Int, Int) do
+    let rc = wait(job)
+    -- The compiler names its output: name the real one, not the staging directory.
+    let from = job.staging ++ "/"
+    let into = job.output_dir ++ "/"
+    Authority.ignore(IO.write(replace_all(read_and_remove(job.out_file), from, into)))
+    let err = replace_all(read_and_remove(job.err_file), from, into)
+    Authority.ignore(IO.write_err(err))
+    let moved = rc != 0 || move_all(job, entries(job.staging))
+    rm_rf(job.staging)
+    match ForgeCheck.count_diagnostics(err) do
+      (e, w) -> ((if moved do rc else 1 end), e, w)
+    end
+  end
+
+  -- ── Islands ───────────────────────────────────────────────────────────
+
+  -- After `@island`: the name in the next `mod` line, past blank lines and comments.
+  pfn island_mod(lines : List(String)) : Option(String) do
+    match lines do
+      Nil -> None
+      Cons(raw, rest) ->
+        let t = ForgeCheck.trim(raw)
+        if len(t) > 4 && string_slice(t, 0, 4) == "mod " do
+          match ForgeText.split_on(string_slice(t, 4, len(t) - 4), 32) do
+            Cons("", _) -> island_mod(rest)
+            Cons(name, _) -> Some(name)
+            Nil -> None
+          end
+        else if t == "" || string_starts_with(t, "--") do island_mod(rest)
+        else None end end
+    end
+  end
+
+  pfn island_in(lines : List(String)) : Option(String) do
+    match lines do
+      Nil -> None
+      Cons(raw, rest) ->
+        if ForgeCheck.trim(raw) == "@island" do
+          match island_mod(rest) do
+            Some(name) -> Some(name)
+            None -> island_in(rest)
+          end
+        else island_in(rest) end
+    end
+  end
+
+  doc "The module a file's `@island` line marks: the name in the `mod` line after it."
+  fn island_name(text : String) : Option(String) do island_in(ForgeText.split_on(text, 10)) end
+
+  pfn find_islands(files : List(String)) : List((String, String)) do
+    List.flat_map(files, fn path ->
+      match island_name(read(path)) do
+        Some(name) -> [(name, path)]
+        None -> Nil
+      end)
+  end
+
+  pfn build_each(prefix : String, dir : String, release : Bool, islands : List((String, String)), built : Int) : Int do
+    match islands do
+      Nil -> built
+      Cons((name, src), rest) ->
+        let wasm = join(dir, name ++ ".wasm")
+        out("  [island] " ++ name ++ " -> " ++ ForgeProject.basename(wasm))
+        let opt = if release do " --opt 2" else " --opt 0" end
+        let rc = ForgeRun.status("sh", ["-c", prefix ++ "march --compile --target wasm32-unknown-unknown" ++ opt ++ " -o "
+                                              ++ ForgeText.shell_quoted(wasm) ++ " " ++ ForgeText.shell_quoted(src)])
+        if rc != 0 do Authority.ignore(IO.warn("  [island] error compiling " ++ src ++ " (exit " ++ int_to_string(rc) ++ ")")) else () end
+        build_each(prefix, dir, release, rest, (if rc == 0 do built + 1 else built end))
+    end
+  end
+
+  pfn islands(prefix : String, root : String, release : Bool) : Unit do
+    match find_islands(ForgeBuildPaths.find_march_files(join(root, "lib"))) do
+      Nil -> ()
+      found ->
+        let dir = join(root, "islands")
+        Authority.ignore(Dir.mkdir_p(dir))
+        let built = build_each(prefix, dir, release, found, 0)
+        out("Islands: " ++ int_to_string(built) ++ "/" ++ int_to_string(List.length(found)) ++ " compiled to " ++ dir)
+    end
+  end
+
+  -- ── forge build ───────────────────────────────────────────────────────
+
+  pfn summary(o : FbOptions, errors : Int, warnings : Int) : Unit do
+    out(ForgeCheck.summary(Authority.must(System.now_ms()) - o.started, errors, warnings))
+  end
+
+  pfn build_dir(root : String, o : FbOptions) : String do
+    let base = join(root, join(".march", "build"))
+    let sub = match o.target do
+      Some("linux/amd64") -> join(base, "linux-amd64")
+      Some("linux/arm64") -> join(base, "linux-arm64")
+      _ -> base
+    end
+    join(sub, (if o.release do "release" else "debug" end))
+  end
+
+  -- An app or a tool: compile the entry while the other files are checked.
+  -- What is printed is what the two steps print one after the other.
+  pfn build_app(env : ForgeCheck.FxEnv, o : FbOptions, proj : ForgeProject.FpProject, prefix : String, cache_dir : String,
+                files : List(String), entry : String) : Result((), String) do
+    let real_entry = ForgeBuildPaths.real(entry)
+    let others = List.filter(files, fn f -> ForgeBuildPaths.real(f) != real_entry)
+    let output = join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
+    let flags = compile_flags(o, proj.pin_main, hot_reload_of(proj))
+    match start(env, ForgeCheck.stderr_is_tty(), prefix, output, flags, entry) do
+      Err(e) -> Err(e)
+      Ok(job) ->
+        match ForgeCheck.check_all(env, false, prefix, cache_dir, others) do
+          (failed, te, tw) ->
+            if failed > 0 do
+              summary(o, te, tw)
+              cancel(job)
+              Err("typecheck failed")
+            else
+              match finish(job) do
+                (rc, ce, cw) ->
+                  summary(o, te + ce, tw + cw)
+                  if rc == 0 do
+                    islands(prefix, proj.root, o.release)
+                    Ok(())
+                  else Err("march compiler exited with code " ++ int_to_string(rc)) end
+              end
+            end
+        end
+    end
+  end
+
+  doc """
+  The last part of `forge build` in the project `cwd` is in.  forge prints
+  the closing line (`built: ...`), and the error when this gives one.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FbOptions) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, o.release, true, proj) do
+              (granted, loads) ->
+                let _ = ForgeCheck.warn_loads(world, printed, loads)
+                match granted do
+                  Err(e) -> Err(e)
+                  Ok(prefix) ->
+                    let gen = join(proj.root, ".forge/generated")
+                    let generated = if exists(gen) do ForgeBuildPaths.find_march_files(gen) else Nil end
+                    let files = List.append(ForgeBuildPaths.find_march_files(join(proj.root, "lib")), generated)
+                    let cache_dir = join(proj.root, join(".forge", "check-cache"))
+                    if proj.kind == "lib" do
+                      match ForgeCheck.check_all(env, true, prefix, cache_dir, files) do
+                        (failed, e, w) ->
+                          summary(o, e, w)
+                          if failed > 0 do Err("typecheck failed")
+                          else
+                            islands(prefix, proj.root, o.release)
+                            Ok(())
+                          end
+                      end
+                    else
+                      match ForgeProject.entry(proj, is_js(o.target)) do
+                        Err(e) -> Err(e)
+                        Ok(entry) -> build_app(env, o, proj, prefix, cache_dir, files, entry)
+                      end
+                    end
+                end
+            end
+        end
+    end
+  end
+end
