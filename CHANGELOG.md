@@ -748,6 +748,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
+  OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
+  hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.
 - **`forge clean` and `forge version`, run in March, show what rm and git print as they print it.**
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
