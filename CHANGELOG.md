@@ -726,6 +726,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
   now runs these two commands in a program written in March, `forge-march`, which sits next to the forge
   executable. forge still reads the command line and the output is the same, byte for byte.
