@@ -584,6 +584,18 @@ let expected_key name =
                 Printf.sprintf "key %s release %b: compiler %s" name release (Compiler_identity.compiler_identity ~toolchain_prefix:env) ])
           [ false; true ])
 
+(* ── forge run: the interpreter's command line ────────────────────────── *)
+
+let interp_cases =
+  let prefixes = [ ""; "PATH='/t/bin':$PATH MARCH_LIB_PATH='/p/lib' " ] and dumps = [ ""; " --dump-phases" ]
+  and ffis = [ ""; " --ffi-c '/p/shim.c' --ffi-link '-lm'" ]
+  and argss = [ None; Some []; Some [ "a" ]; Some [ "two words"; "it's"; ""; "--x" ] ]
+  and entries = [ "lib/app.march"; "/p/my file.march"; "it's.march" ] in
+  List.concat_map (fun p -> List.concat_map (fun d -> List.concat_map (fun f -> List.concat_map (fun a -> List.map (fun e -> (p, d, f, a, e)) entries) argss) ffis) dumps) prefixes
+
+let expected_interp (p, d, f, a, e) =
+  Printf.sprintf "interp: %s" (esc (Cmd_run.interp_command ~lib_path_env:p ~dump_flag:d ~ffi_flags:f ~args:a ~entry:e ()))
+
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
 let expected_path p =
@@ -1419,6 +1431,10 @@ let driver =
     end
   end
 
+  fn interp_case(p : String, d : String, f : String, a : Option(List(String)), e : String) : Unit do
+    out("interp: " ++ esc(ForgeCmdRun.interp_command(p, d, f, a, e)))
+  end
+
   fn offline_case(v : String) : Unit do
     out("offline [" ++ esc(v) ++ "]: " ++ yes(ForgeProject.offline_value(v)))
   end
@@ -1479,6 +1495,12 @@ let calls =
   @ List.map (fun e -> Printf.sprintf "    libdirs_case(%s)" (march_string e)) libdir_texts
   @ (let t = Lazy.force bp_fixture in
      List.map (fun name -> Printf.sprintf "    key_case(%s, %s, %s)" (march_string (Filename.concat t "home")) (march_string (Filename.concat t name)) (march_string name)) bp_projects)
+  @ List.map
+      (fun (p, d, f, a, e) ->
+        Printf.sprintf "    interp_case(%s, %s, %s, %s, %s)" (march_string p) (march_string d) (march_string f)
+          (match a with None -> "None" | Some xs -> "Some(" ^ march_list march_string xs ^ ")")
+          (march_string e))
+      interp_cases
 
 let program =
   let parts = chunks 40 calls in
@@ -1505,7 +1527,7 @@ let expected_all () =
   @ List.map expected_md5 md5_texts @ List.map expected_test_file test_file_names @ List.map expected_env_text env_texts
   @ List.concat_map expected_bp bp_projects
   @ List.map expected_diag diag_texts @ List.map expected_summary summary_cases @ List.map expected_libdirs libdir_texts
-  @ List.concat_map expected_key bp_projects @ [ "== end" ]
+  @ List.concat_map expected_key bp_projects @ List.map expected_interp interp_cases @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
 
@@ -1581,6 +1603,7 @@ let test_transcript_has_content () =
       ("a locked version that is not there", count (fun l -> starts "bp main release" l && has "/solo/1/lib" l && not (has "inner2" l)), 4);
       ("prefixes with a refine limit", count (fun l -> starts "bp " l && has "MARCH_REFINE_RLIMIT=5000 " l), 4);
       ("digests", count (starts "md5 ["), 12);
+      ("interpreter command lines", count (starts "interp: "), 90);
       ("cache keys", count (fun l -> starts "key " l && has " sources [" l), 30);
       ("cache keys over a spans file", count (fun l -> starts "key main" l && has "x.march.spans" l && not (has ".dot.march" l)), 2);
       ("compilers found under a prefix", count (fun l -> starts "key " l && has ": compiler " l), 30);
@@ -2215,7 +2238,7 @@ let check_trees =
 (* The line a `march` on PATH writes down for each call: its arguments,
    whether colour was asked for, and the library path and grants file forge
    gave it. *)
-let call_line = {|echo "march $* (colour: ${MARCH_COLOR:-none}) path: $MARCH_LIB_PATH grants: $MARCH_DEP_GRANTS" >> "$(dirname "$0")/../calls.log"|}
+let call_line = {|echo "march $* (colour: ${MARCH_COLOR:-none}) path: $MARCH_LIB_PATH grants: $MARCH_DEP_GRANTS grant: ${MARCH_GRANT-none}" >> "$(dirname "$0")/../calls.log"|}
 
 (* A `march` that only records the call, then prints [says] on stderr and
    exits with [status].  forge's part of a check (which files, which path,
@@ -2245,7 +2268,7 @@ let check_trees =
 (* The trees with no dependency: the preflight has nothing to do there, so
    the March program alone must do what the OCaml code does. *)
 let check_no_deps name = not (List.exists (fun w -> let n = String.length w and m = String.length name in
-                                                    let rec at i = i + n <= m && (String.sub name i n = w || at (i + 1)) in at 0) [ "dependency" ])
+                                                    let rec at i = i + n <= m && (String.sub name i n = w || at (i + 1)) in at 0) [ "dependency"; "[[ffi]]" ])
 
 let test_check_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
@@ -2332,6 +2355,199 @@ let test_check_agrees () =
   Alcotest.(check string) "forge check with no files: the program is not run" "" out;
   Alcotest.(check int) "forge check with no files: status" 1 status;
   if not (has "no .march files found" err) then Alcotest.failf "forge check with no files said: %s" err;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── `forge run` (interpreted) and `forge compile` ────────────────────── *)
+
+let echo_program name =
+  Printf.sprintf
+    "mod %s do\n  needs IO.Console\n  needs IO.Process\n  fn main() do\n    println(\"hello from %s\")\n    println(string_join(List.map(Authority.must(Process.argv()), fn a -> \"[\" ++ a ++ \"]\"), \" \"))\n    println(\"read: \" ++ Authority.must(IO.read_line()))\n    Authority.ignore(IO.warn(\"on stderr\"))\n  end\nend\n"
+    name name
+
+let exit_program name code =
+  Printf.sprintf "mod %s do\n  needs IO.Console\n  needs IO.Process\n  fn main() do\n    println(\"before\")\n    Authority.ignore(Process.exit(%d))\n  end\nend\n" name code
+
+(* (name, the directory forge runs in, how the tree is made, the forms of the command). *)
+let run_trees =
+  let all = String.concat " && " in
+  let app ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest in
+  [ ( "an app", "app",
+      all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (echo_program "App"); check_file "app/lib/other.march" (echo_program "Other");
+            check_file "app/scratch.march" (echo_program "Scratch"); "mkdir -p app/adir" ],
+      [ "run"; "run lib/other.march"; "run scratch.march one 'two words' -- --three"; "run nofile.march"; "run adir"; "run scratch.march ''"; "run --grant 'IO.FileRead(\"/it'\\''s/\")'"; "run --grant '' scratch.march" ] );
+    ( "an app that exits with 3", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (exit_program "App" 3); check_file "app/lib/zero.march" (exit_program "Zero" 0) ],
+      [ "run"; "run lib/zero.march" ] );
+    ("an app run from a subdirectory", "app/lib", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (echo_program "App") ], [ "run"; "run app.march x" ]);
+    ("an app whose entry is missing", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"gone.march\"\n" "app"); check_file "app/lib/other.march" (echo_program "Other") ], [ "run"; "run lib/other.march" ]);
+    ("a file outside any project", "loose", all [ check_file "loose/x.march" (echo_program "X") ], [ "run x.march a b"; "run"; "run x.march"; "run --grant IO.Console x.march" ]);
+    ("a manifest that is rejected", "app", all [ check_file "app/forge.toml" "[package\n"; check_file "app/x.march" (echo_program "X") ], [ "run"; "run x.march" ]);
+    ( "the real interpreter", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (echo_program "App") ],
+      [ "run"; "run lib/app.march 'two words'"; "run --grant 'IO.Console, IO.Process'"; "run --grant IO.Console" ] );
+    ("the real interpreter, a program that does not typecheck", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (wrong "App") ], [ "run" ]);
+    ( "a path dependency with an unknown key, used by the app", "app",
+      all [ check_file "app/forge.toml" (app "app" ^ "colour = 1\n[deps]\nd = { path = \"../d\" }\n");
+            check_file "app/lib/app.march" "mod App do\n  needs IO.Console\n  fn main() do\n    println(int_to_string(D.one()))\n  end\nend\n";
+            check_file "d/forge.toml" "[package]\nname = \"d\"\ntype = \"lib\"\nshape = 2\n"; check_file "d/lib/d.march" (good "D") ],
+      [ "run" ] );
+    ( "a grant for a dependency that is not installed", "app",
+      all [ check_file "app/forge.toml" (app "app" ^ "[deps]\nghost = { path = \"../ghost\", grant = [\"IO.Console\"] }\n"); check_file "app/lib/app.march" (echo_program "App") ],
+      [ "run"; "run lib/app.march" ] );
+    ( "a dependency for development only, used by the app", "app",
+      all [ check_file "app/forge.toml" (app "app" ^ "[dev-deps]\nd = { path = \"../d\" }\n");
+            check_file "app/lib/app.march" "mod App do\n  needs IO.Console\n  fn main() do\n    println(\"hello from \" ++ int_to_string(D.one()))\n  end\nend\n";
+            check_file "d/forge.toml" "[package]\nname = \"d\"\ntype = \"lib\"\n"; check_file "d/lib/d.march" (good "D") ],
+      [ "run" ] );
+    ( "an app with an entry for the browser too", "app",
+      all [ check_file "app/forge.toml" (app ~rest:"js_entrypoint = \"web.march\"\n" "app"); check_file "app/lib/app.march" (echo_program "App"); check_file "app/web.march" (echo_program "Web") ],
+      [ "run"; "run 'my file.march' x" ] @ [] );
+    ( "an app with [[ffi]] sources", "app",
+      all [ check_file "app/forge.toml" (app "app" ^ "[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n"); check_file "app/lib/app.march" (echo_program "App");
+            check_file "app/my file.march" (echo_program "Mine"); check_file "app/shim.c" "int x;\n" ],
+      [ "run"; "run --dump-phases"; "run --dump-phases lib/app.march a"; "run 'my file.march' b" ] ) ]
+
+let compile_trees =
+  [ ("files to compile", ".", String.concat " && " [ check_file "ok.march" (exit_program "Ok" 0); check_file "sub/deep.march" (exit_program "Deep" 0); check_file "bad.march" (wrong "Bad"); check_file "notes.txt" "x" ],
+     [ "compile ok.march"; "compile sub/deep.march"; "compile bad.march"; "compile notes.txt"; "compile gone.march"; "compile -- -odd.march" ]);
+    ("the real compiler", ".", check_file "ok.march" (exit_program "Ok" 0), [ "compile ok.march" ]) ]
+
+let starts_with prefix s = String.length s >= String.length prefix && String.sub s 0 (String.length prefix) = prefix
+
+(* A `march` made of [lines], which first writes down its call.  As for
+   `forge check`, what is compared is forge's part, and a real run costs
+   seconds: only the trees named "the real ..." use the compiler. *)
+let march_script lines =
+  Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s > bin/march && chmod +x bin/march"
+    (String.concat " " (List.map Filename.quote (call_line :: lines)))
+
+(* For `run`: a program that prints its arguments, reads a line, writes to
+   stderr and exits with [status]. *)
+let run_stand_in status =
+  march_script
+    [ "while [ $# -gt 0 ] && [ \"$1\" != --args ]; do shift; done"; "[ $# -gt 0 ] && shift"; "echo hello from the stand-in";
+      "for a in \"$@\"; do printf '[%s] ' \"$a\"; done; echo"; "read l; echo \"read: $l\""; "echo on stderr >&2"; Printf.sprintf "exit %d" status ]
+
+(* For `compile`: writes the output file, which needs its directory to be
+   there, and refuses a file named bad.march. *)
+let compile_stand_in =
+  march_script
+    [ "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; last=$1; shift; done";
+      "case \"$last\" in *bad.march) echo \"bad.march:1:1: error: made up\" >&2; exit 1;; esac";
+      "echo bin > \"$out\" || exit 4"; "mkdir -p trace/phases && echo '{}' > trace/phases/phases.json" ]
+
+let with_march stand_in trees =
+  List.map
+    (fun (name, dir, tree, forms) -> if starts_with "the real " name then (name, dir, tree, forms) else (name, dir, tree ^ " && " ^ stand_in name, forms))
+    trees
+
+let run_trees = with_march (fun name -> run_stand_in (if name = "an app that exits with 3" then 3 else 0)) run_trees
+let compile_trees = with_march (fun _ -> compile_stand_in) compile_trees
+
+let test_run_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_run" "" in
+  let c = Filename.concat t "c" in
+  let wrapper =
+    "mkdir -p tmp && " ^ march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ]
+  in
+  let env = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let has needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+    at 0
+  in
+  let ran = ref 0 and failed = ref 0 and with_args = ref 0 and read = ref 0 and alone = ref 0 and compiled = ref 0 in
+  let each trees ~inspect ~bare k =
+    List.iter
+      (fun (name, dir, tree, forms) ->
+        List.iter
+          (fun form ->
+            let where = Printf.sprintf "%s, `forge %s`" name form in
+            (* A line on stdin for the program to read. *)
+            let outcome ?(run = forge ^ " " ^ form) bin =
+              let cmd = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "echo 'a line' | %s" run)) in
+              fresh_outcome t ~setup:(wrapper ^ " && " ^ tree ^ " && chmod +x bin/march") ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env) cmd
+            in
+            (* The compiler says whether its own cache had the result, so fill
+               that cache before the runs that are compared. *)
+            if name = "the real compiler" then ignore (outcome "off");
+            let ocaml = outcome "off" in
+            check_same_outcome (where ^ ", forge with the program") ocaml (outcome march_forge);
+            (match bare form with
+             | Some plain when check_no_deps name ->
+               incr alone;
+               check_same_outcome (where ^ ", the program alone") ocaml (outcome ~run:(march_forge ^ " " ^ plain) "off")
+             | _ -> ());
+            k ocaml)
+          forms)
+      trees
+  in
+  (* The plain form forge gives the program for a run: the first word after
+     `run` is the file, the rest are the program's arguments. *)
+  let bare_run form =
+    if form = "run" then Some "run --ffi-flags '' --"
+    else if has "'" form || has "--grant" form || has "--dump-phases" form then None
+    else
+      let rest = String.sub form 4 (String.length form - 4) in
+      match String.index_opt rest ' ' with
+      | None -> Some (Printf.sprintf "run --ffi-flags '' --file %s --" rest)
+      | Some i ->
+        let file = String.sub rest 0 i and args = String.sub rest (i + 1) (String.length rest - i - 1) in
+        (* forge's own command line drops a `--`; the program's keeps what follows it. *)
+        if has " -- " (" " ^ args ^ " ") then None else Some (Printf.sprintf "run --ffi-flags '' --file %s -- %s" file args)
+  in
+  each run_trees ~bare:bare_run
+    ~inspect:"echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -type f -print | sort; echo kept:; ls tmp"
+    (fun (status, out, err, _) ->
+      if has "hello from " out then incr ran;
+      if status <> 0 then incr failed;
+      if has "[one] [two words] [--three]" out then incr with_args;
+      if has "read: a line" out && has "on stderr" err then incr read);
+  if !ran < 14 then Alcotest.failf "only %d runs ran a program" !ran;
+  if !failed < 8 then Alcotest.failf "only %d runs failed" !failed;
+  if !with_args < 1 then Alcotest.failf "no run passed its arguments on";
+  if !read < 14 then Alcotest.failf "only %d programs read stdin and wrote to stderr" !read;
+  if !alone < 10 then Alcotest.failf "only %d runs were compared with the program alone" !alone;
+  each compile_trees
+    ~bare:(fun form -> Some ("compile -- " ^ (let f = String.sub form 8 (String.length form - 8) in if String.length f > 3 && String.sub f 0 3 = "-- " then String.sub f 3 (String.length f - 3) else f)))
+    ~inspect:"echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -path ./.march -prune -o -type f -print | sort; echo dirs:; find .forge -type d | sort"
+    (fun (_, out, _, left) -> if has "compiled:  .forge/compile/" out && has "/phases.json" left then incr compiled);
+  if !compiled < 3 then Alcotest.failf "only %d files were compiled" !compiled;
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\nprintf 'got:'; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; echo\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  let _, _, app_tree, _ = List.hd run_trees in
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ env) (forge ^ " " ^ args) in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("run", "[run] [--ffi-flags] [] [--]"); ("run --dump-phases scratch.march a 'b c'", "[run] [--dump-phases] [--ffi-flags] [] [--file] [scratch.march] [--] [a] [b c]");
+      ("compile scratch.march", "[compile] [--] [scratch.march]") ];
+  (* A MARCH_GRANT in the person's environment is for the programs they run;
+     forge-march is one too, and must not be narrowed by it. *)
+  List.iter
+    (fun (form, needle) ->
+      let outcome bin =
+        fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"cat calls.log" ~dir:"app" ~env:("MARCH_GRANT=IO.Console FORGE_MARCH_BIN=" ^ bin ^ " " ^ env) (forge ^ " " ^ form ^ " < /dev/null")
+      in
+      let ((status, out, _, left) as ocaml) = outcome "off" in
+      if status <> 0 || not (has needle (out ^ left)) then Alcotest.failf "MARCH_GRANT set, `forge %s`: status %d, %s%s" form status out left;
+      check_same_outcome ("MARCH_GRANT set, `forge " ^ form ^ "`") ocaml (outcome march_forge))
+    [ ("tree", "app"); ("run", "grant: IO.Console") ];
+  (* Ctrl-C goes to forge and to what it runs.  forge waits for the program
+     and exits with its status. *)
+  let slow = Filename.concat t "slow" in
+  write slow "#!/bin/sh\nkill -INT $PPID; kill -QUIT $PPID; sleep 0.3; echo stopped; exit 7\n";
+  ignore (sh t "chmod +x slow");
+  let status, out, _, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote slow ^ " " ^ env) (forge ^ " run") in
+  Alcotest.(check (pair int string)) "forge run, Ctrl-C while the program runs" (7, "stopped\n") (status, out);
+  (* forge refuses a file that is not there before it runs the program. *)
+  let status, out, err, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ env) (forge ^ " run nofile.march") in
+  Alcotest.(check string) "forge run with a missing file: the program is not run" "" out;
+  Alcotest.(check int) "forge run with a missing file: status" 1 status;
+  if not (has "file not found: nofile.march" err) then Alcotest.failf "forge run with a missing file said: %s" err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The handover: forge runs the March program ───────────────────────── *)
@@ -2427,4 +2643,5 @@ let () =
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
           Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees;
           Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees;
-          Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees ] ) ]
+          Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees;
+          Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees ] ) ]

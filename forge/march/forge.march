@@ -40,9 +40,22 @@ mod ForgeMain do
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
                  | FmCheck
+                 | FmCompile(String)
+                 | FmRun(Bool, String, Option(String), List(String))
                  | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
+
+  -- run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...
+  pfn run_args(args : List(String), dump : Bool, ffi : String, file : Option(String)) : FmCommand do
+    match args do
+      Cons("--dump-phases", rest) -> run_args(rest, true, ffi, file)
+      Cons("--ffi-flags", Cons(flags, rest)) -> run_args(rest, dump, flags, file)
+      Cons("--file", Cons(f, rest)) -> run_args(rest, dump, ffi, Some(f))
+      Cons("--", rest) -> FmRun(dump, ffi, file, rest)
+      _ -> FmUsage
+    end
+  end
 
   pfn query_args(args : List(String), explain : Bool) : FmCommand do
     match args do
@@ -182,6 +195,8 @@ mod ForgeMain do
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
       Cons("check", Nil) -> FmCheck
+      Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
+      Cons("run", rest) -> run_args(rest, false, "", None)
       _ -> FmUsage
     end
   end
@@ -227,6 +242,10 @@ mod ForgeMain do
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
+      FmCompile(file) -> finish(ForgeCmdRun.compile(file))
+      FmRun(dump, ffi, file, rest) ->
+        let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
+        finish(ForgeCmdRun.run(world, home, Authority.must(Process.env("FORGE_MARCH_GRANT")), cwd, dump, ffi, file, rest))
       FmCheck ->
         let tmp = match Authority.must(Process.env("TMPDIR")) do
           Some(d) -> d
@@ -250,6 +269,8 @@ mod ForgeMain do
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
         IO.warn("       forge-march check    (after forge's dependency preflight)")
+        IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
+        IO.warn("       forge-march compile -- FILE")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
