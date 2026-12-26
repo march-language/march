@@ -768,6 +768,14 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
+  typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
+  from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
+  the same, dependency warnings included. On a 230-module application with nine dependencies this takes about
+  2 s off the compile and about 3 s off `march check`. The result is kept under `~/.march/cas/tclayers-v1/`
+  (`forge clean --cas` removes it) and is made again when a dependency's source, the dependency order, a
+  compiler flag or the compiler changes. `MARCH_TYPECHECK_LAYERS=0` turns it off, and
+  `MARCH_TYPECHECK_LAYERS=verify` also runs the whole typecheck and stops if the two differ.
 - **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now

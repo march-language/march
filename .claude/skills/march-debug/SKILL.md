@@ -287,6 +287,14 @@ builds; `ch=` folds in the compiler executable. After editing `runtime/*.c`, a
 targeted `dune build bin/main.exe` does **not** restage the runtime; build
 something that does (`dune build --root .`) or the edit is not in the build.
 
+**A dependency typecheck layer** (`~/.march/cas/tclayers-v1/`, `specs/features/typecheck-layer.md`)
+holds the typechecked dependencies of a project with a `MARCH_LIB_PATH` directory outside its own.
+`MARCH_TYPECHECK_LAYERS_DEBUG=1` prints what became of it (`hit`, `built`, `off: <why>`).
+`MARCH_TYPECHECK_LAYERS=0` checks the whole program: try it when a diagnostic or a type looks wrong
+only in a project with dependencies. If that fixes it, `MARCH_TYPECHECK_LAYERS=verify` on the same
+build runs both checks and exits 3 with the lines that differ (the two summaries are kept in the
+temporary directory). `rm -rf ~/.march/cas/tclayers-v1` empties the store.
+
 ## Compile is slow
 
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
@@ -298,6 +306,12 @@ near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
+**The `infer` stamp is large:** `MARCH_TC_PROF=1` prints the typechecker's own table to stderr
+(`lib/typecheck/tc_prof.ml`): CPU milliseconds per section of `check_module_core`
+(`[tc-prof] section pass2 3954.9`) and, for pass 2, per source file a top-level module came from
+(`[tc-prof] file <path> <ms> <decls>`). It works for `march check` too, which has no `--timings`.
+With a dependency layer in use the dependency files have no line: `layer-read` and
+`layer-install` are what they cost instead.
 **The `refine` stamp is large:** `MARCH_REFINE_PROF=1` (with `--check` or a compile, or
 `march check`) prints the stage's own table to stderr (`lib/refine/prof.ml`): wall time per
 phase of each pass of `Refine_check.check_module_pass`, time and calls of the discharge path
