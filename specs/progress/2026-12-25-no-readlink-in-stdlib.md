@@ -27,3 +27,10 @@ Wanted, next to `File.exists`:
   (`IO.FileRead`);
 - `File.symlink(target, path)` (`IO.FileWrite`), which
   `forge toolchain use` needs before it can move.
+
+## Done (2026-12-26)
+
+`File.read_link`, `File.symlink` and `File.real_path` exist
+(`specs/progress/2026-12-25-stdlib-run-inherit-links-real-path-write-err.md`).
+`forge/march/toolchain.march` reads the active toolchain with
+`File.read_link`; the `readlink` program is no longer run.

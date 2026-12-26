@@ -2354,6 +2354,24 @@ let base_env : env =
          | Sys_error msg            -> VCon ("Err", [file_error_of_sys path msg]))
       | _ -> eval_error "file_delete(path)"))
 
+  ; ("file_symlink", VBuiltin ("file_symlink", function
+      | [VString target; VString path] ->
+        (try Unix.symlink target path; VCon ("Ok", [VAtom "ok"])
+         with Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
+      | _ -> eval_error "file_symlink(target, path)"))
+
+  ; ("file_read_link", VBuiltin ("file_read_link", function
+      | [VString path] ->
+        (try VCon ("Ok", [VString (Unix.readlink path)])
+         with Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
+      | _ -> eval_error "file_read_link(path)"))
+
+  ; ("file_real_path", VBuiltin ("file_real_path", function
+      | [VString path] ->
+        (try VCon ("Ok", [VString (Unix.realpath path)])
+         with Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
+      | _ -> eval_error "file_real_path(path)"))
+
   ; ("file_copy", VBuiltin ("file_copy", function
       | [VString src; VString dst] ->
         (try
@@ -4770,6 +4788,48 @@ let base_env : env =
            with Unix.Unix_error (err, fn, _) ->
              VCon ("Err", [VString (process_spawn_error cmd fn err)]))
         | _ -> eval_error "process_spawn_sync: expected (String, List(String))"))
+  (* Run a command whose stdin, stdout and stderr are this process's own.
+     Ok(ProcessResult(code, "", "")): the exit code, or 128 + n for a child
+     that signal n ended, as a shell reports it.  What this process has
+     printed so far is written out first, so the child's output follows it. *)
+  ; ("process_spawn_inherit", VBuiltin ("process_spawn_inherit", function
+        | [VString cmd; lst] ->
+          let rec args_of_list = function
+            | VCon ("Nil", []) -> []
+            | VCon ("Cons", [VString s; rest]) -> s :: args_of_list rest
+            | v -> eval_error "process_spawn_inherit: expected a list of String, got %s"
+                     (value_to_string v)
+          in
+          let argv = Array.of_list (cmd :: args_of_list lst) in
+          flush stdout;
+          flush stderr;
+          (try
+             let pid = Unix.create_process cmd argv Unix.stdin Unix.stdout Unix.stderr in
+             let rec wait () =
+               try snd (Unix.waitpid [] pid)
+               with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+             in
+             (* OCaml names the signals it knows with negative numbers of
+                its own.  These have one number on Linux and on macOS; any
+                other signal OCaml knows is reported as 128. *)
+             let posix_signal n =
+               if n > 0 then n
+               else if n = Sys.sighup then 1 else if n = Sys.sigint then 2
+               else if n = Sys.sigquit then 3 else if n = Sys.sigill then 4
+               else if n = Sys.sigtrap then 5 else if n = Sys.sigabrt then 6
+               else if n = Sys.sigfpe then 8 else if n = Sys.sigkill then 9
+               else if n = Sys.sigsegv then 11 else if n = Sys.sigpipe then 13
+               else if n = Sys.sigalrm then 14 else if n = Sys.sigterm then 15
+               else 0
+             in
+             let code = match wait () with
+               | Unix.WEXITED n -> n
+               | Unix.WSIGNALED n | Unix.WSTOPPED n -> 128 + posix_signal n
+             in
+             VCon ("Ok", [VCon ("ProcessResult", [VInt code; VString ""; VString ""])])
+           with Unix.Unix_error (err, fn, _) ->
+             VCon ("Err", [VString (process_spawn_error cmd fn err)]))
+        | _ -> eval_error "process_spawn_inherit: expected (String, List(String))"))
   (* Run a command and return its whole stdout as one String.
      Returns Ok(stdout) on success or Err(msg) on OS error.  Both backends
      agree on this raw shape (the compiled runtime returns the same String);

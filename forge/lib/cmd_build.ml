@@ -23,6 +23,12 @@ let is_test_file name =
    && Filename.check_suffix name ".march")
   || Filename.check_suffix name "_test.march"
 
+(* [Sys.is_directory] raises on a name that is not there, and a link whose
+   target is gone is such a name: `forge build` then ended with an uncaught
+   [Sys_error] for one dangling link under lib/.  Such an entry is not a
+   directory. *)
+let is_dir path = try Sys.is_directory path with Sys_error _ -> false
+
 let find_march_files dir =
   (* [March_fswalk]: a link back to a directory on the current path
      (`sub -> .`) is not entered again, or two such links make the walk
@@ -42,7 +48,7 @@ let find_march_files dir =
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
           if Resolver_cas_package.is_appledouble name then acc
-          else if Sys.is_directory path then walk ancestors acc path
+          else if is_dir path then walk ancestors acc path
           else if Filename.check_suffix name ".march" && not (is_test_file name)
           then path :: acc
           else acc)
@@ -73,7 +79,7 @@ let collect_lib_dirs dir =
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk ancestors acc path else acc)
+          if is_dir path then walk ancestors acc path else acc)
         acc entries
   in
   List.rev (walk March_fswalk.Fswalk.root [] dir)
