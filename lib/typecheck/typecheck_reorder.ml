@@ -70,11 +70,30 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
           if StringSet.mem suffix name_set then Some suffix else None
         | None -> None
     in
+    (* The function a `~dl"..."` literal was moved to (`$dl<n>`, written by
+       [Desugar.dl_literal_call]) names no relation function, but its check
+       reads every `<name>_relation` in scope ([Typecheck.check_dl_literal]),
+       and reads it as declared only once that function has been checked: its
+       annotation is a qualified type, which the pass-1 prebind declines.  So
+       it depends on all of them. *)
+    let is_dl_once n =
+      let short = match String.rindex_opt n '.' with
+        | Some i -> String.sub n (i + 1) (String.length n - i - 1)
+        | None -> n in
+      String.length short > 3 && String.sub short 0 3 = "$dl" in
+    let relation_fns =
+      List.filter (fun n ->
+          let k = String.length n and suffix = "_relation" in
+          let j = String.length suffix in
+          k > j && String.sub n (k - j) j = suffix) names in
     let deps_of (d : Ast.fn_def) =
-      List.concat_map (fun (c : Ast.fn_clause) -> free_vars_expr [] c.Ast.fc_body)
-        d.Ast.fn_clauses
-      |> List.filter_map local_of
-      |> List.filter (fun n -> n <> d.Ast.fn_name.txt)
+      let read =
+        List.concat_map (fun (c : Ast.fn_clause) -> free_vars_expr [] c.Ast.fc_body)
+          d.Ast.fn_clauses
+        |> List.filter_map local_of
+        |> List.filter (fun n -> n <> d.Ast.fn_name.txt)
+      in
+      if is_dl_once d.Ast.fn_name.txt then relation_fns @ read else read
     in
     let visited : (string, unit) Hashtbl.t = Hashtbl.create 16 in
     let out = ref [] in
