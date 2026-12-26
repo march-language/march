@@ -37,6 +37,8 @@ let table : (string * string) list = [
   ("march_io_read_byte",           "IO.Console");
   (* IO.FileRead *)
   ("march_file_exists",            "IO.FileRead");
+  ("march_file_read_link",         "IO.FileRead");
+  ("march_file_real_path",         "IO.FileRead");
   ("march_file_read",              "IO.FileRead");
   ("march_file_open",              "IO.FileRead");
   ("march_file_stat",              "IO.FileRead");
@@ -51,6 +53,7 @@ let table : (string * string) list = [
   ("march_file_open_write",        "IO.FileWrite");
   ("march_dir_open_write",         "IO.FileWrite");
   ("march_file_delete",            "IO.FileWrite");
+  ("march_file_symlink",           "IO.FileWrite");
   ("march_file_rename",            "IO.FileWrite");
   ("march_dir_mkdir",              "IO.FileWrite");
   ("march_dir_mkdir_p",            "IO.FileWrite");
@@ -92,6 +95,7 @@ let table : (string * string) list = [
   ("march_process_pid",            "IO.Process");
   ("march_process_exit",           "IO.Process");
   ("march_process_spawn_sync",     "IO.Process");
+  ("march_process_spawn_inherit",  "IO.Process");
   ("march_process_spawn_lines",    "IO.Process");
   ("march_process_spawn_async",    "IO.Process");
   (* IO.Clock *)

@@ -385,6 +385,141 @@ let expected_entry name =
   in
   Printf.sprintf "entry %s: %s / js %s" name (shown false) (shown true)
 
+let read_or_none file = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "<unreadable>"
+
+(* ── On disk: the library path and the dependency grants of a build ───── *)
+
+let md5_texts = [ ""; "a"; "abc"; String.make 55 'x'; String.make 56 'x'; String.make 63 'y'; String.make 64 'y'; String.make 65 'y'; String.make 119 'z'; String.make 120 'z'; String.make 1000 'q'; "caf\xc3\xa9\x00\xff\n"; "# Dependency grants, written by forge from /p/forge.toml. Do not edit.\nd1\t/p/lib\t/p/forge.toml:3\tIO.FileRead\n" ]
+let expected_md5 s = Printf.sprintf "md5 [%s]: %s" (esc s) (Digest.to_hex (Digest.string s))
+
+let test_file_names = [ "test_a.march"; "test_.march"; "test.march"; "a_test.march"; "_test.march"; "test_a.txt"; "a_test.marc"; "atest_b.march"; "test_"; ""; "contest.march"; "x/test_a.march" ]
+let expected_test_file n = Printf.sprintf "testfile [%s]: %b" (esc n) (Cmd_build.is_test_file n)
+
+let env_texts =
+  [ ""; "MARCH_LIB_PATH='a' "; "MARCH_DEP_GRANTS='/p/.forge/dep-grants-ab' MARCH_LIB_PATH='x' "; "PATH='/b':$PATH MARCH_DEP_GRANTS='/it'\\''s/g' ";
+    "MARCH_DEP_GRANTS='unclosed"; "MARCH_DEP_GRANTS='' "; "MARCH_DEP_GRANTS='a'\\''"; "xMARCH_DEP_GRANTS='q' MARCH_DEP_GRANTS='r' "; "MARCH_DEP_GRANTS=bare " ]
+let expected_env_text e = Printf.sprintf "grantsfile [%s]: %s" (esc e) (opt (Cmd_build.dep_grants_file_of_env e))
+
+(* A home with a toolchain and a cache, and the projects: path, git and
+   registry dependencies, a cycle, a nearer dependency that shadows a further
+   one, links that loop or lead nowhere, and every way a grant can be placed
+   or refused. *)
+let bp_fixture =
+  lazy
+    (let t = Filename.temp_dir "forge_march_build" "" in
+     let f rel text = mkfile (Filename.concat t rel) text in
+     let pkg ?(rest = "") name = f (name ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest) in
+     let dep rel text = f ("home/.march/cas/deps/" ^ rel) text in
+     f "home/.march/versions/1.0/bin/march" "";
+     dep "gitdep/abc123/forge.toml" "[package]\nname = \"gitdep\"\n[deps]\ninner = { path = \"inner\" }\nd2 = { path = \"/nowhere-at-all/d2\" }\n";
+     dep "gitdep/abc123/lib/g.march" ""; dep "gitdep/abc123/lib/deep/h.march" "";
+     dep "gitdep/abc123/inner/forge.toml" "[package]\nname = \"inner\"\n"; dep "gitdep/abc123/inner/lib/i.march" "";
+     dep "gitdep/zzz/lib/other.march" "";
+     dep "reg/1.0.0/forge.toml" "[package]\nname = \"reg\"\n"; dep "reg/1.0.0/r.march" ""; dep "reg/1.0.0/sub/s.march" "";
+     dep "reg/2.0.0/r.march" "";
+     dep "flat/lib/f.march" "";
+     dep "two/1/a.march" ""; dep "two/2/a.march" "";
+     (* Locked at a version that is not there, with one other version installed. *)
+     dep "solo/1/forge.toml" "[package]\nname = \"solo\"\n[deps]\ninner2 = { path = \"inner2\" }\n"; dep "solo/1/lib/s.march" "";
+     dep "solo/1/inner2/lib/i.march" "";
+     pkg "main"
+       ~rest:"[deps]\nd1 = { path = \"../d1\" }\ngitdep = { git = \"https://example.com/g.git\", tag = \"v1\" }\nreg = \"1.0.0\"\ntwo = \"1\"\nsolo = \"1\"\n[dev-deps]\nd3 = { path = \"../d3\" }\n[dev-only-deps]\nflat = { git = \"https://example.com/f.git\" }\nmissing = { path = \"../nowhere\" }\n[refine]\nrlimit = \"5000\"\n";
+     List.iter (fun rel -> f ("main/" ^ rel) "")
+       [ "lib/main.march"; "lib/a/b/c.march"; "lib/a/x.march"; "lib/test_x.march"; "lib/y_test.march"; "lib/._junk.march"; "lib/notes.txt"; "lib/z/._d/e.march"; "config/c.march"; ".forge/generated/gen.march"; "test/t.march" ];
+     f "main/.march-version" "1.0\n";
+     Resolver_lockfile.write (Filename.concat t "main/forge.lock")
+       [ { Resolver_lockfile.name = "gitdep"; version = None; source = "git:https://example.com/g.git"; commit = Some "abc123"; hash = "sha256:11"; checksum = None };
+         { name = "reg"; version = Some "1.0.0"; source = "registry:forge"; commit = None; hash = "sha256:22"; checksum = None };
+         { name = "two"; version = Some "9"; source = "registry:forge"; commit = None; hash = "sha256:33"; checksum = None };
+         { name = "solo"; version = Some "9"; source = "registry:forge"; commit = None; hash = "sha256:44"; checksum = None } ]
+       ~manifest_hash:"sha256:00";
+     pkg "d1" ~rest:"[deps]\nd2 = { path = \"../d2\" }\n"; f "d1/lib/d1.march" ""; f "d1/lib/sub/s.march" "";
+     pkg "d2" ~rest:"colour = 1\n[deps]\nd1 = { path = \"../d1\" }\n"; f "d2/lib/d2.march" "";
+     pkg "d3" ~rest:"shape = 2\n"; f "d3/d3.march" ""; f "d3/more/m.march" "";
+     pkg "shadow" ~rest:"[deps]\nbastion = { path = \"../bastion\" }\ndepot = { path = \"../depot\" }\n"; f "shadow/lib/s.march" "";
+     pkg "bastion" ~rest:"[deps]\ndepot = { git = \"https://example.com/depot.git\" }\nd3 = { path = \"../d3\" }\n"; f "bastion/lib/b.march" "";
+     pkg "depot"; f "depot/lib/depot.march" "";
+     pkg "g_ok" ~rest:"[deps]\nd1g = { path = \"../d1g\", grant = [\"IO.FileRead\", \"IO.Console\"] }\nd2 = { path = \"../d2\", grant = [] }\ndepot = { path = \"../depot\" }\n[dev-deps]\nd3 = { path = \"../d3\", grant = [\"IO.Console\"] }\n";
+     f "g_ok/lib/g.march" "";
+     pkg "d1g" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\ndepot = { path = \"../depot\", grant = [] }\n"; f "d1g/lib/d.march" "";
+     pkg "g_missing" ~rest:"[deps]\nd1 = { path = \"../d1\" }\nghost = { version = \"1.0\", grant = [\"IO.Console\"] }\n";
+     pkg "g_conflict" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n[dev-deps]\nd2 = { path = \"../d2\", grant = [\"IO.FileRead\"] }\n";
+     pkg "g_nbad" ~rest:"[deps]\nbad = { path = \"../bad\" }\n"; f "bad/forge.toml" "[package\nname = \"bad\"\n# grant\n"; f "bad/lib/b.march" "";
+     pkg "g_nbad2" ~rest:"[deps]\nbad2 = { path = \"../bad2\" }\n"; f "bad2/forge.toml" "[package\nname = \"bad2\"\n"; f "bad2/lib/b.march" "";
+     pkg "g_nconf" ~rest:"[deps]\nnc = { path = \"../nc\" }\n";
+     pkg "nc" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n[dev-deps]\nd2 = { path = \"../d2\", grant = [] }\n"; f "nc/lib/n.march" "";
+     pkg "g_nmiss" ~rest:"[deps]\nnm = { path = \"../nm\" }\n";
+     pkg "nm" ~rest:"[deps]\nghost = { path = \"../ghost-none\", grant = [\"IO.Console\"] }\n"; f "nm/lib/n.march" "";
+     pkg "g_ainst" ~rest:"[deps]\nq = { path = \"../q\" }\n[dev-deps]\nd2 = { path = \"../d2\" }\n";
+     pkg "q" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n"; f "q/lib/q.march" "";
+     pkg "g_ndev" ~rest:"[dev-deps]\nq = { path = \"../q\" }\n";
+     pkg "g_ndev2" ~rest:"[deps]\nd2 = { path = \"../d2\" }\n[dev-deps]\nq = { path = \"../q\" }\n";
+     pkg "pinned" ~rest:"[deps]\nd3 = { path = \"../d3\" }\n"; f "pinned/.march-version" "9.9\n"; f "pinned/lib/p.march" "";
+     pkg "absp" ~rest:(Printf.sprintf "[deps]\nx = { path = \"%s\" }\n" (Filename.concat t "d1"));
+     pkg "g_two" ~rest:"[deps]\nq = { path = \"../q\" }\nd1g = { path = \"../d1g\" }\n";
+     pkg "g_dup" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n[dev-deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n";
+     pkg "nolock" ~rest:"[deps]\ngitdep = { git = \"https://example.com/g.git\", tag = \"v1\" }\nflat = { git = \"https://example.com/f.git\" }\n";
+     pkg "empty";
+     let sh cmd = if Sys.command (Printf.sprintf "cd %s && %s" (Filename.quote t) cmd) <> 0 then failwith cmd in
+     sh "ln -s versions/1.0 home/.march/current && ln -s . main/lib/loop && ln -s .. main/lib/a/up && ln -s no-such-target main/lib/dangling && ln -s no-such-target main/lib/gone.march && ln -s main mainlink && ln -s g_ok g_oklink && ln -s ../../d1/lib main/lib/linked";
+     t)
+
+let bp_projects = [ "main"; "mainlink"; "d1"; "d2"; "d3"; "shadow"; "bastion"; "g_ok"; "d1g"; "g_missing"; "g_conflict"; "g_nbad"; "g_nbad2"; "g_nconf"; "g_nmiss"; "g_ainst"; "g_ndev"; "g_ndev2"; "pinned"; "absp"; "g_two"; "g_dup"; "g_oklink"; "nolock"; "empty"; "none" ]
+
+(* Run [f] with HOME at the fixture's home, no MARCH_HOME, and [dir] as the
+   working directory, which is what the OCaml code reads them from. *)
+let in_world ?(march_home = "") dir f =
+  let t = Lazy.force bp_fixture in
+  let saved_home = Sys.getenv_opt "HOME" and saved_mh = Sys.getenv_opt "MARCH_HOME" and saved_cwd = Sys.getcwd () in
+  Unix.putenv "HOME" (Filename.concat t "home");
+  Unix.putenv "MARCH_HOME" march_home;
+  Sys.chdir (if Sys.file_exists dir then dir else t);
+  Fun.protect f ~finally:(fun () ->
+      Sys.chdir saved_cwd;
+      (match saved_home with Some h -> Unix.putenv "HOME" h | None -> ());
+      match saved_mh with Some h -> Unix.putenv "MARCH_HOME" h | None -> ())
+
+let expected_bp name =
+  let root = Filename.concat (Lazy.force bp_fixture) name in
+  in_world root (fun () ->
+      match Project.load_from_dir root with
+      | Error _ -> [ Printf.sprintf "bp %s: no project" name ]
+      | Ok proj ->
+        let grants ~scope ~lib_paths =
+          match Cmd_build.dep_grants_text ~scope ~lib_paths proj with
+          | None -> "none"
+          | Some text -> "some " ^ esc text
+          | exception Cmd_build.Grant_error m -> "error " ^ esc m
+        in
+        Printf.sprintf "bp %s files: %s" name (strs (Cmd_build.find_march_files (Filename.concat root "lib")))
+        :: List.concat_map
+             (fun release ->
+               let tag = Printf.sprintf "bp %s release %b" name release in
+               let scope = Cmd_build.build_scope ~release proj in
+               let lib_paths = Cmd_build.lib_paths ~release proj in
+               let coords = Project.dep_coords ~project_root:root in
+               let closure = Cmd_build.collect_transitive_deps ~coords (Hashtbl.create 8) (root, scope) in
+               [ Printf.sprintf "%s paths: %s" tag (strs lib_paths);
+                 Printf.sprintf "%s closure: %s" tag (strs (List.map (fun (r, n, d) -> r ^ " " ^ n ^ " " ^ show_source d) closure));
+                 Printf.sprintf "%s grants: %s" tag (grants ~scope ~lib_paths);
+                 Printf.sprintf "%s grants, the other path: %s" tag (grants ~scope ~lib_paths:(Cmd_build.lib_paths ~release:(not release) proj));
+                 Printf.sprintf "%s env: %s" tag
+                   (match Cmd_build.lib_path_env ~release proj with
+                    | env ->
+                      (* The file is read and then removed, so that the March
+                         code has to write its own: one that is already there
+                         with the right text is left alone. *)
+                      let file = Cmd_build.dep_grants_file_of_env env in
+                      let text = Option.map read_or_none file in
+                      Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) file;
+                      "ok " ^ esc env ^ " file " ^ opt text
+                    | exception Cmd_build.Grant_error m -> "error " ^ esc m);
+                 Printf.sprintf "%s env, no grants: %s" tag (esc (Cmd_build.lib_path_env ~release ~grants:false proj));
+                 Printf.sprintf "%s env, no toolchain: %s" tag
+                   (in_world ~march_home:(Filename.concat (Lazy.force bp_fixture) "no-march-home") root (fun () ->
+                        esc (Cmd_build.lib_path_env ~release ~grants:false proj))) ])
+             [ false; true ])
+
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
 let expected_path p =
@@ -614,6 +749,23 @@ let expected_hash text =
 
 let expected_written set = "written: " ^ esc (written set)
 
+(* ── `forge new`: the files of a new project ──────────────────────────── *)
+
+let new_names = [ "app"; "my_app"; "__x__y_"; "\xc3\xa9a_b"; "A_b"; "a-b_c"; "1st_2nd"; ""; "a\"b"; "with space"; "z" ]
+
+let expected_scaffold name =
+  let kinds = [ Project.App; Project.Lib; Project.Tool ] in
+  [ Printf.sprintf "pascal [%s]: %s readme %s" (esc name) (esc (Scaffold.snake_to_pascal name)) (esc (Scaffold.readme name));
+    "test: " ^ esc (Scaffold.test_source name) ]
+  @ List.concat_map
+      (fun k ->
+        [ Printf.sprintf "toml %s: %s" (Project.project_type_to_string k) (esc (Scaffold.forge_toml name k));
+          Printf.sprintf "source %s: %s" (Project.project_type_to_string k) (esc (Scaffold.lib_source name k)) ])
+      kinds
+
+let expected_scaffold_fixed =
+  [ "editorconfig: " ^ esc Scaffold.editorconfig; "gitignore: " ^ esc Scaffold.gitignore; "lint: " ^ esc Scaffold.march_lint_toml ]
+
 let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
 let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
 
@@ -659,6 +811,8 @@ let driver =
   {|mod ForgeMarchPort do
   needs IO.Console
   needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
 
   fn out(s : String) : Unit do
     println(s)
@@ -1058,6 +1212,28 @@ let driver =
     out("written: " ++ esc(ForgeLockfile.to_text(entries, manifest_hash, toolchain)))
   end
 
+  fn scaffold_kinds(name : String, kinds : List(String)) : Unit do
+    match kinds do
+      Nil -> ()
+      Cons(k, rest) ->
+        out("toml " ++ k ++ ": " ++ esc(ForgeScaffold.forge_toml(name, k)))
+        out("source " ++ k ++ ": " ++ esc(ForgeScaffold.lib_source(name, k)))
+        scaffold_kinds(name, rest)
+    end
+  end
+
+  fn scaffold_case(name : String) : Unit do
+    out("pascal [" ++ esc(name) ++ "]: " ++ esc(ForgeScaffold.snake_to_pascal(name)) ++ " readme " ++ esc(ForgeScaffold.readme(name)))
+    out("test: " ++ esc(ForgeScaffold.test_source(name)))
+    scaffold_kinds(name, ["app", "lib", "tool"])
+  end
+
+  fn scaffold_fixed() : Unit do
+    out("editorconfig: " ++ esc(ForgeScaffold.editorconfig()))
+    out("gitignore: " ++ esc(ForgeScaffold.gitignore()))
+    out("lint: " ++ esc(ForgeScaffold.march_lint_toml()))
+  end
+
   fn resolve_case(cur : String, spec : String) : Unit do
     let shown = match ForgeCmdVersion.resolve_new(cur, spec) do
       Ok(v) -> "ok " ++ esc(v)
@@ -1072,6 +1248,73 @@ let driver =
       Cons(v, rest) ->
         out("rewrite [" ++ esc(v) ++ "]: " ++ esc(ForgeCmdVersion.rewrite_version_line(text, v)))
         rewrite_case(text, rest)
+    end
+  end
+
+  fn md5_case(t : String) : Unit do
+    out("md5 [" ++ esc(t) ++ "]: " ++ ForgeMd5.hex(t))
+  end
+
+  fn test_file_case(n : String) : Unit do
+    out("testfile [" ++ esc(n) ++ "]: " ++ yes(ForgeBuildPaths.is_test_file(n)))
+  end
+
+  fn env_text_case(e : String) : Unit do
+    out("grantsfile [" ++ esc(e) ++ "]: " ++ opt(ForgeBuildPaths.dep_grants_file_of_env(e)))
+  end
+
+  fn bp_grants(world : ForgeProject.FpWorld, root : String, scope : List((String, ForgeProject.FpDep)), paths : List(String), p : ForgeProject.FpProject) : String do
+    match ForgeBuildPaths.dep_grants_text(world, root, scope, paths, p) do
+      (Ok(None), _) -> "none"
+      (Ok(Some(text)), _) -> "some " ++ esc(text)
+      (Err(m), _) -> "error " ++ esc(m)
+    end
+  end
+
+  fn bp_file(env : String) : Option(String) do
+    match ForgeBuildPaths.dep_grants_file_of_env(env) do
+      None -> None
+      Some(file) ->
+        match File.read(file) do
+          Ok(Ok(text)) -> Some(text)
+          _ -> Some("<unreadable>")
+        end
+    end
+  end
+
+  fn bp_release(world : ForgeProject.FpWorld, home : String, root : String, name : String, p : ForgeProject.FpProject, release : Bool) : Unit do
+    let tag = "bp " ++ name ++ " release " ++ yes(release)
+    let scope = ForgeBuildPaths.build_scope(release, p)
+    let paths = match ForgeBuildPaths.lib_paths(world, release, p) do (ps, _) -> ps end
+    let other = match ForgeBuildPaths.lib_paths(world, !release, p) do (ps, _) -> ps end
+    let closure = match ForgeBuildPaths.collect_transitive_deps(world, ForgeBuildPaths.coords_of(root), root, scope) do (c, _) -> c end
+    out(tag ++ " paths: " ++ strs(paths))
+    out(tag ++ " closure: " ++ strs(List.map(closure, fn e -> match e do ForgeBuildPaths.FbDep(r, n, d) -> r ++ " " ++ n ++ " " ++ show_source(d) end)))
+    out(tag ++ " grants: " ++ bp_grants(world, root, scope, paths, p))
+    out(tag ++ " grants, the other path: " ++ bp_grants(world, root, scope, other, p))
+    let march_home = Some(ForgeProject.concat(home, ".march"))
+    match ForgeBuildPaths.lib_path_env(world, march_home, root, release, true, p) do
+      (Ok(env), _) -> out(tag ++ " env: ok " ++ esc(env) ++ " file " ++ opt(bp_file(env)))
+      (Err(m), _) -> out(tag ++ " env: error " ++ esc(m))
+    end
+    match ForgeBuildPaths.lib_path_env(world, march_home, root, release, false, p) do
+      (Ok(env), _) -> out(tag ++ " env, no grants: " ++ esc(env))
+      (Err(m), _) -> out(tag ++ " env, no grants: error " ++ esc(m))
+    end
+    match ForgeBuildPaths.lib_path_env(world, Some(ForgeProject.concat(ForgeProject.dirname(home), "no-march-home")), root, release, false, p) do
+      (Ok(env), _) -> out(tag ++ " env, no toolchain: " ++ esc(env))
+      (Err(m), _) -> out(tag ++ " env, no toolchain: error " ++ esc(m))
+    end
+  end
+
+  fn bp_case(home : String, root : String, name : String) : Unit do
+    let world = { home: Some(home), offline: false, warned: Nil }
+    match ForgeProject.load_from_dir(root) do
+      (_, _, Err(_)) -> out("bp " ++ name ++ ": no project")
+      (_, _, Ok(p)) ->
+        out("bp " ++ name ++ " files: " ++ strs(ForgeBuildPaths.find_march_files(ForgeProject.concat(root, "lib"))))
+        bp_release(world, home, root, name, p, false)
+        bp_release(world, home, root, name, p, true)
     end
   end
 
@@ -1122,7 +1365,14 @@ let calls =
   @ List.map
       (fun name -> Printf.sprintf "    entry_case(%s, %s)" (march_string (Filename.concat (Lazy.force fixture) ("ent/" ^ name))) (march_string name))
       entry_projects
+  @ List.map (fun n -> Printf.sprintf "    scaffold_case(%s)" (march_string n)) new_names
+  @ [ "    scaffold_fixed()" ]
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
+  @ List.map (fun t -> Printf.sprintf "    md5_case(%s)" (march_string t)) md5_texts
+  @ List.map (fun n -> Printf.sprintf "    test_file_case(%s)" (march_string n)) test_file_names
+  @ List.map (fun e -> Printf.sprintf "    env_text_case(%s)" (march_string e)) env_texts
+  @ (let t = Lazy.force bp_fixture in
+     List.map (fun name -> Printf.sprintf "    bp_case(%s, %s, %s)" (march_string (Filename.concat t "home")) (march_string (Filename.concat t name)) (march_string name)) bp_projects)
 
 let program =
   let parts = chunks 40 calls in
@@ -1144,7 +1394,10 @@ let expected_all () =
   @ List.concat_map (fun r -> List.map (expected_march_req r) march_reqs) resolved_tags
   @ List.map expected_drift drift_pairs @ List.concat_map expected_lock lock_texts @ List.map expected_hash manifests
   @ List.map expected_written lock_sets @ expected_cache () @ List.map expected_entry entry_projects
-  @ List.map expected_offline offline_values @ [ "== end" ]
+  @ List.concat_map expected_scaffold new_names @ expected_scaffold_fixed
+  @ List.map expected_offline offline_values
+  @ List.map expected_md5 md5_texts @ List.map expected_test_file test_file_names @ List.map expected_env_text env_texts
+  @ List.concat_map expected_bp bp_projects @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
 
@@ -1207,6 +1460,9 @@ let test_transcript_has_content () =
     go 0
   in
   let count p = List.length (List.filter p want) in
+  (match List.find_opt (fun l -> starts "bp " l && (has "/lib/loop" l || has "/a/up" l)) want with
+   | Some l -> Alcotest.failf "a build path went round a link that loops: %s" l
+   | None -> ());
   List.iter
     (fun (what, n, at_least) -> if n < at_least then Alcotest.failf "only %d %s, expected at least %d" n what at_least)
     [ ("graphs", count (starts "== graph"), 40);
@@ -1215,6 +1471,18 @@ let test_transcript_has_content () =
       ("targets with no path", count (fun l -> starts "explain " l && has ": none" l), 20);
       ("targets with a proof", count (fun l -> starts "explain " l && has ": proved" l), 60);
       ("trees that mark a repeat", count (fun l -> starts "tree: " l && has "(*)" l), 10);
+      ("build paths that follow a link", count (fun l -> starts "bp main release" l && has "/main/lib/linked/sub" l), 2);
+      ("grant files", count (fun l -> starts "bp " l && has " env: ok " l && has " file some(# Dependency grants" l), 6);
+      ("grants no one gives", count (fun l -> starts "bp " l && has " grants: none" l), 20);
+      ("grants that are refused", count (fun l -> starts "bp " l && has " grants: error " l), 10);
+      ("grants refused for a library root off the path", count (fun l -> starts "bp " l && has "is not on the MARCH_LIB_PATH this command uses" l), 3);
+      ("nested grants", count (fun l -> starts "bp " l && has "\\tq\\t" l), 4);
+      ("prefixes with a toolchain", count (fun l -> starts "bp " l && has "env: ok PATH='" l), 20);
+      ("prefixes with no toolchain", count (fun l -> starts "bp pinned" l && has "env: ok MARCH_LIB_PATH=" l), 2);
+      ("prefixes with no March home", count (fun l -> starts "bp " l && has "env, no toolchain: MARCH_" l), 40);
+      ("a locked version that is not there", count (fun l -> starts "bp main release" l && has "/solo/1/lib" l && not (has "inner2" l)), 4);
+      ("prefixes with a refine limit", count (fun l -> starts "bp " l && has "MARCH_REFINE_RLIMIT=5000 " l), 4);
+      ("digests", count (starts "md5 ["), 12);
       ("manifests", count (starts "== manifest"), 450);
       ("manifests the reader rejects", count (starts "toml error "), 100);
       ("manifests the reader accepts", count (starts "[] at 0"), 150);
@@ -1713,6 +1981,61 @@ let test_toolchain_agrees () =
       ("toolchain uninstall v1", "toolchain uninstall -- v1"); ("toolchain pin -- -x", "toolchain pin -- -x") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge new` ──────────────────────────────────────────────────────── *)
+
+(* forge finds the syntax reference next to its stdlib and names it to the
+   program, so the two are compared through forge, with MARCH_STDLIB set to a
+   directory in the tree: `std` (no reference beside it) or `ref/std` (one). *)
+let new_setup = "mkdir -p std ref/std taken sub && echo reference > ref/syntax_reference.md && touch afile"
+
+let new_forms =
+  [ "new proj"; "new my_lib --lib"; "new a_tool --tool"; "new both --lib --tool"; "new plain --app"; "new 'with space'"; "new missing/inner";
+    "new sub/inner"; "new taken"; "new afile"; "new afile/x"; "new ."; "new -- -dash"; "new __odd__name_"; "new"; "new one two" ]
+
+let test_new_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_new" "" in
+  let c = Filename.concat t "c" in
+  let created = ref 0 and failed = ref 0 and with_reference = ref 0 in
+  let inspect =
+    listing ^ "; echo --; for d in proj my_lib a_tool both plain 'with space' sub/inner -dash __odd__name_; do ls -ld \"./$d\" | cut -c1-10; \
+               cat \"./$d/forge.toml\" \"./$d\"/lib/*.march \"./$d\"/test/*.march \"./$d/README.md\" \"./$d/syntax_reference.md\"; done 2>&1"
+  in
+  List.iter
+    (fun std ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "MARCH_STDLIB=%s, `forge %s`" std form in
+          let env = git_env ^ " MARCH_STDLIB=" ^ Filename.quote (Filename.concat c std) in
+          let status, out, _, left = compare_fresh t ~forge ~march_forge ~program:false ~setup:new_setup ~inspect ~dir:"." ~env where form in
+          let has needle text =
+            let n = String.length needle and m = String.length text in
+            let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+            at 0
+          in
+          if status <> 0 then incr failed;
+          if has "created " out then incr created;
+          if has "/syntax_reference.md\n" left && has "\nreference\n" left then incr with_reference)
+        new_forms)
+    [ "std"; "ref/std" ];
+  if !created < 14 then Alcotest.failf "only %d runs created a project" !created;
+  if !failed < 10 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if !with_reference < 7 then Alcotest.failf "only %d projects got the syntax reference" !with_reference;
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (std, args, passed) ->
+      let env = "FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " MARCH_STDLIB=" ^ Filename.quote (Filename.concat c std) in
+      let status, out, _, _ = fresh_outcome t ~setup:new_setup ~inspect:"true" ~dir:"." ~env (forge ^ " " ^ args) in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("std", "new p", "new -- p"); ("std", "new p --lib", "new --lib -- p"); ("std", "new --tool -- -p", "new --tool -- -p");
+      ("ref/std", "new p", "new --syntax-reference " ^ Filename.concat c "ref/syntax_reference.md" ^ " -- p") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -1804,4 +2127,5 @@ let () =
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
-          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees ] ) ]
+          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees;
+          Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees ] ) ]

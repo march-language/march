@@ -93,6 +93,31 @@ mod Process do
     Ok(process_spawn_sync(command, args))
   end
 
+  doc """
+  Run command with args as a child that shares this program's stdin, stdout
+  and stderr, and wait for it. What the child prints appears as it prints it,
+  it can read what the user types, and it sees a terminal when this program
+  does (so a compiler keeps its colours). Nothing is captured.
+
+  Returns Ok(code): the exit code, or 128 + n when signal n ended the child,
+  as a shell reports it. Err(msg) when the command could not be started, as
+  for `run`.
+
+      match Process.run_inherit("git", ["status"]) do
+        Ok(Ok(0))    -> println("clean")
+        Ok(Ok(code)) -> println("git exited with " ++ int_to_string(code))
+        Ok(Err(msg)) -> println(msg)
+        Err(e)       -> println(Authority.describe(e))
+      end
+  """
+  fn run_inherit(command : String, args : List(String)) : Result(Result(Int, String), CapError) do
+    let? _ = Authority.check("IO.Process", command)
+    match process_spawn_inherit(command, args) do
+      Ok(ProcessResult(code, _, _)) -> Ok(Ok(code))
+      Err(msg) -> Ok(Err(msg))
+    end
+  end
+
   doc "Run command and return its stdout as a Seq(String) of lines. Returns Ok(Seq), or Err(msg) when the command cannot be executed (as for run). The command runs to completion and its stdout is read in full before the Seq is returned; the Seq is not a live stream of the running process."
   fn run_stream(command : String, args : List(String)) do
     let? _ = Authority.check("IO.Process", command)
