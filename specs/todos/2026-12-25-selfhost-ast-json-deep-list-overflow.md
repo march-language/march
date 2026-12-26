@@ -32,3 +32,9 @@ generator now joins its string pieces sixteen at a time to stay under it
 To do: find which function's frames are large (a `--opt 2` build may already
 be enough), or write the list case of the writer as a loop. Then add a
 500-element list literal to the hard cases of `selfhost/test/test_selfhost.ml`.
+
+Update 2026-12-26: the same limit applies to the frontend program at the
+seam, at a higher count: built with `--opt 2`, `selfhost/frontend.march`
+reads a 1000-element list literal and overflows on 5000. So `--opt 2` moves
+the limit and does not remove it. Item 1 of
+`2026-12-26-selfhost-seam-open-items.md`.

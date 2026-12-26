@@ -101,6 +101,8 @@ expect dune "@selfhost/runtest" -- lib/lexer/lexer.mll
 expect dune "@selfhost/runtest" -- lib/ast/ast.ml
 expect dune "@selfhost/runtest" -- lib/parser/parser.mly
 expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
+expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
+expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
 expect suites "!compiler" -- selfhost/test/test_selfhost.ml
 expect dune "@test/types-check" -- specs/lang/types/accept/t01_literals.march
 expect checks "specs/lang/refine/check_refine.sh" -- specs/lang/refine/reject/k01_precondition.march

@@ -42,7 +42,7 @@ because the grammar rule is right-recursive and `$loc` covers the rest.
 - The REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
   `ty_eof`).
 - Fields the JSON writers skip are not compared
-  (`specs/todos/2026-12-25-ast-json-skips-fields.md`).
+  (`specs/progress/2026-12-25-ast-json-skips-fields.md`: since compared, in the wire format).
 - Float literals go through `string_to_float` (C `strtod`) where OCaml uses
   `float_of_string`. Every float literal in the repository gives the same
   JSON on both sides; nothing proves it for all literals.

@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
+  build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
+  before. An experiment, off by default: see `selfhost/README.md`, "The seam".
+
 - **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
   prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
   refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each

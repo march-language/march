@@ -1209,6 +1209,30 @@ mod MarchParse do
     end
   end
 
+  pfn wire_fix(f : ParseFix) : String do
+    match f do
+      FixInsert(after, text) -> "(0 " ++ int_to_string(after) ++ " " ++ MarchAstWire.str(text) ++ ")"
+      FixDelete(a, b) -> "(1 " ++ int_to_string(a) ++ " " ++ int_to_string(b) ++ ")"
+      FixReplace(sp, text) -> "(2 " ++ MarchAstWire.w_span(sp) ++ " " ++ MarchAstWire.str(text) ++ ")"
+      FixMulti(fs) -> "(3 [" ++ string_join(List.map(fs, fn x -> " " ++ wire_fix(x)), "") ++ "])"
+    end
+  end
+
+  doc "A diagnostic in the wire format, as `March_wire.Diag_wire.read` takes it (lib/wire/diag_wire.ml describes the layout)."
+  fn wire(d : ParseDiag) : String do
+    let notes = string_join(List.map(d.notes, fn x -> " " ++ MarchAstWire.str(x)), "")
+    let f = match d.fix do
+      Some(x) -> "( " ++ wire_fix(x) ++ ")"
+      None -> "()"
+    end
+    let tier = if Option.is_none(d.fix) do "0"
+      else if d.tier == "has-placeholders" do "1"
+      else if d.tier == "maybe-incorrect" do "2"
+      else "0" end end end
+    "( " ++ MarchAstWire.str(d.code) ++ " " ++ MarchAstWire.str(d.message) ++ " " ++ MarchAstWire.w_span(d.span)
+      ++ " [" ++ notes ++ "] " ++ f ++ " " ++ tier ++ ")"
+  end
+
   doc "A diagnostic as lines of text: the code, the message, the span, each note and the fix. selfhost/test prints the OCaml diagnostic the same way."
   fn show(d : ParseDiag) : String do
     let notes = string_join(List.map(d.notes, fn x -> "note: " ++ escape(x) ++ "\n"), "")

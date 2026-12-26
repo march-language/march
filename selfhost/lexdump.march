@@ -7,6 +7,9 @@
 --                              MarchAstJson), or `ERROR LINE:COL`
 --   lexdump diag LIST_FILE     `OK`, or the diagnostic of a rejected program
 --                              (MarchParse): code, message, span, notes, fix
+--   lexdump wire LIST_FILE     what selfhost/frontend.march sends the compiler:
+--                              `ok` and the tree, or `error` and the
+--                              diagnostic, in the wire format (MarchAstWire)
 --
 -- LIST_FILE names one source file a line.  For each file the program prints
 --
@@ -93,10 +96,22 @@ mod Lexdump do
     end
   end
 
+  -- What the frontend sends the compiler: `ok` and the tree, or `error`
+  -- and the diagnostic, each in the wire format.
+  pfn dump_wire(path : String, src : String) : String do
+    match MarchParse.module_(path, src) do
+      Ok(m) -> "== " ++ path ++ "\nok\n" ++ MarchAstWire.w_module_(m) ++ "\n"
+      Err(d) -> "== " ++ path ++ "\nerror\n" ++ MarchParse.wire(d) ++ "\n"
+    end
+  end
+
   pfn dump(mode : String, path : String, src : String) : String do
-    if mode == "parse" do dump_parse(path, src)
-    else if mode == "diag" do dump_diag(path, src)
-    else dump_tokens(mode == "filter", path, src) end end
+    match mode do
+      "parse" -> dump_parse(path, src)
+      "diag" -> dump_diag(path, src)
+      "wire" -> dump_wire(path, src)
+      _ -> dump_tokens(mode == "filter", path, src)
+    end
   end
 
   pfn dump_tokens(filtered : Bool, path : String, src : String) : String do
@@ -136,15 +151,15 @@ mod Lexdump do
   fn main() : Unit do
     match Authority.must(Process.argv()) do
       Cons(_, Cons(mode, Cons(list_file, Nil))) ->
-        if mode != "lex" && mode != "filter" && mode != "parse" && mode != "diag" do
-          let _ = IO.warn("usage: lexdump lex|filter|parse|diag LIST_FILE")
+        if mode != "lex" && mode != "filter" && mode != "parse" && mode != "diag" && mode != "wire" do
+          let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire LIST_FILE")
         else
           match Authority.must(File.read(list_file)) do
             Ok(text) -> each(mode, string_split(text, "\n"))
             Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
           end
         end
-      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse|diag LIST_FILE")
+      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire LIST_FILE")
     end
   end
 end

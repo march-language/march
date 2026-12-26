@@ -1333,6 +1333,151 @@ let check_diag group () =
     Alcotest.failf "%d of %d %s inputs get a different diagnostic (inputs kept in %s). The first:\n%s" (List.length bad)
       (List.length mine) group dir (String.concat "\n" shown)
 
+(* ── The seam: what selfhost/frontend.march sends the compiler ─────────── *)
+
+module Wire = March_wire
+
+let wire_sections = march_sections "wire"
+
+let ocaml_wire path src =
+  match March_parser.Parse.module_ ~filename:path src with
+  | Ok m -> Printf.sprintf "== %s\nok\n%s\n" path (Wire.Ast_wire.write_module m)
+  | Error [ d ] -> Printf.sprintf "== %s\nerror\n%s\n" path (Wire.Diag_wire.write d)
+  | Error ds -> Alcotest.failf "%s: %d diagnostics from one parse" path (List.length ds)
+
+(* The wire text must also read back as the value it was written from: the
+   OCaml tree for an accepted program, the diagnostic for a rejected one.
+   With the texts equal, that is the March frontend's answer arriving in the
+   compiler as exactly what the OCaml parser would have given it. *)
+let reads_back path src =
+  match March_parser.Parse.module_ ~filename:path src with
+  | Ok m -> Wire.Ast_wire.read_module (Wire.Ast_wire.write_module m) = m
+  | Error [ d ] -> Wire.Diag_wire.read (Wire.Diag_wire.write d) = d
+  | Error _ -> false
+
+let check_wire group () =
+  let table = Lazy.force wire_sections in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let accepted = ref 0 in
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_wire path src in
+        if String.length want > String.length path + 6 && String.sub want (String.length path + 4) 2 = "ok" then incr accepted;
+        if not (reads_back path src) then Some (Printf.sprintf "%s: the OCaml wire text does not read back as the value written" path)
+        else
+          match Hashtbl.find_opt table path with
+          | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
+          | Some got when got <> want ->
+            let n = min (String.length want) (String.length got) in
+            let rec first i = if i < n && want.[i] = got.[i] then first (i + 1) else i in
+            let at = first 0 in
+            let from = max 0 (at - 120) in
+            let cut s = String.sub s from (min 260 (String.length s - from)) in
+            Some (Printf.sprintf "%s: the wire texts differ from byte %d\n  OCaml: %s\n  March: %s" path at (cut want) (cut got))
+          | Some _ -> None)
+      mine
+  in
+  Printf.printf "%d %s inputs, %d accepted\n%!" (List.length mine) group !accepted;
+  match bad with
+  | [] -> ()
+  | _ ->
+    failed := true;
+    let dir = Lazy.force scratch in
+    let shown = List.filteri (fun i _ -> i < (match Sys.getenv_opt "MARCH_TEST_SHOW" with Some n -> int_of_string n | None -> 1)) bad in
+    Alcotest.failf "%d of %d %s inputs cross the seam differently (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group dir (String.concat "\n" shown)
+
+(* ── Through the seam: the compiler's own parse entry points ────────────── *)
+
+(* selfhost/frontend.march, compiled: the program MARCH_FRONTEND names. *)
+let frontend =
+  lazy
+    (let dir = Lazy.force scratch in
+     let source = Filename.concat (resolve "MARCH_TEST_SELFHOST_DIR") "frontend.march" in
+     let status =
+       sh dir "%s --compile -o frontend %s > frontend_compile.txt 2>&1" (Filename.quote (resolve "MARCH_TEST_BIN")) (Filename.quote source)
+     in
+     if status <> 0 then Alcotest.failf "%s did not compile:\n%s" source (read (Filename.concat dir "frontend_compile.txt"));
+     Filename.concat dir "frontend")
+
+(* [f ()] with MARCH_FRONTEND set to [exe]; empty again afterwards, so no
+   compiler this test starts later inherits it. *)
+let through exe f =
+  Unix.putenv "MARCH_FRONTEND" exe;
+  Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_FRONTEND" "") f
+
+type lexbuf_answer = Tree of March_ast.Ast.module_ | Raised of string
+
+let of_lexbuf path src =
+  let lexbuf = Lexing.from_string src in
+  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = path };
+  match March_parser.Parse.module_of_lexbuf lexbuf with
+  | m -> Tree m
+  | exception (Failure _ as e) -> raise e
+  | exception e -> Raised (Printexc.to_string e)
+
+(* [Parse.module_] and [Parse.module_of_lexbuf], called in this process with
+   the March frontend behind them, must give what they give without it: the
+   same tree, the same diagnostic, the same exception. *)
+let check_seam group () =
+  let exe = Lazy.force frontend in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = March_parser.Parse.module_ ~filename:path src in
+        let got = through exe (fun () -> March_parser.Parse.module_ ~filename:path src) in
+        let want_lb = of_lexbuf path src in
+        let got_lb = through exe (fun () -> of_lexbuf path src) in
+        if want <> got then Some (path ^ ": Parse.module_ answers differently through the March frontend")
+        else if want_lb <> got_lb then Some (path ^ ": Parse.module_of_lexbuf answers differently through the March frontend")
+        else None)
+      mine
+  in
+  Printf.printf "%d %s inputs, through both entry points\n%!" (List.length mine) group;
+  match bad with
+  | [] -> ()
+  | first :: _ ->
+    failed := true;
+    Alcotest.failf "%d of %d %s inputs (inputs kept in %s). The first:\n%s" (List.length bad) (List.length mine) group
+      (Lazy.force scratch) first
+
+(* The caller's wording of the generic syntax error crosses too, and only
+   replaces the generic message. *)
+let check_seam_stuck () =
+  let exe = Lazy.force frontend in
+  List.iter
+    (fun src ->
+      let want = March_parser.Parse.module_ ~filename:"s.march" ~stuck:"Stuck, in other words:" src in
+      let got = through exe (fun () -> March_parser.Parse.module_ ~filename:"s.march" ~stuck:"Stuck, in other words:" src) in
+      if want <> got then begin failed := true; Alcotest.failf "the answers differ with ~stuck on %S" src end)
+    [ "mod T do\n  fn f() do 1 + end\nend\n"; "mod T do\n  fn f() do 1; 2 end\nend\n"; "mod T do\n  fn f() do ) end\nend\n"; "mod T do end\n" ]
+
+(* A frontend that cannot be run, or answers with something else than wire
+   text, is an error, never a quiet return to the OCaml parser. *)
+let check_seam_broken () =
+  let dir = Lazy.force scratch in
+  let script name body =
+    let path = Filename.concat dir name in
+    write path ("#!/bin/sh\n" ^ body ^ "\n");
+    ignore (Sys.command ("chmod +x " ^ Filename.quote path));
+    path
+  in
+  let src = "mod T do\n  fn f() do 1 end\nend\n" in
+  List.iter
+    (fun (what, exe) ->
+      match through exe (fun () -> March_parser.Parse.module_ ~filename:"b.march" src) with
+      | exception Failure _ -> ()
+      | Ok _ | Error _ -> failed := true; Alcotest.failf "a frontend that %s was not reported" what)
+    [ "does not exist", Filename.concat dir "no-such-frontend";
+      "exits with an error", script "fe_exit.sh" "exit 3";
+      "prints no answer", script "fe_empty.sh" "exit 0";
+      "prints something else", script "fe_junk.sh" "echo garbage";
+      "prints half a tree", script "fe_half.sh" "echo ok; echo '( ( \"T\" ( \"b.march\" 1 4'" ]
+
 let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote (Lazy.force scratch))))
 
 let () =
@@ -1365,5 +1510,21 @@ let () =
           Alcotest.test_case "error cases" `Quick (check_diag "errors");
           Alcotest.test_case "the corpus" `Quick (check_diag "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_diag "damaged") ] );
+      ( "wire",
+        [ Alcotest.test_case "every keyword" `Quick (check_wire "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_wire "hard");
+          Alcotest.test_case "filter cases" `Quick (check_wire "filter");
+          Alcotest.test_case "parser cases" `Quick (check_wire "parser");
+          Alcotest.test_case "error cases" `Quick (check_wire "errors");
+          Alcotest.test_case "the corpus" `Quick (check_wire "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_wire "damaged") ] );
+      ( "seam",
+        [ Alcotest.test_case "every keyword" `Quick (check_seam "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_seam "hard");
+          Alcotest.test_case "filter cases" `Quick (check_seam "filter");
+          Alcotest.test_case "parser cases" `Quick (check_seam "parser");
+          Alcotest.test_case "error cases" `Quick (check_seam "errors");
+          Alcotest.test_case "the caller's stuck text" `Quick check_seam_stuck;
+          Alcotest.test_case "a broken frontend is reported" `Quick check_seam_broken ] );
       ( "ast",
         [ Alcotest.test_case "show_ty on generated types" `Quick test_ast; Alcotest.test_case "the AST as JSON" `Quick test_json ] ) ]

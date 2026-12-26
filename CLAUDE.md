@@ -379,6 +379,9 @@ lib/refinecheck/            refinement/contract checking (SMT): refine_check (or
                              division_safety, precond/postcond/return/cap_infer, obligation
 lib/jit/                    REPL JIT compiler
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
+lib/wire/                   the AST wire format: how a tree (or a parse diagnostic) built by the March frontend reaches the compiler.
+                             ast_wire.ml (writer + reader) and selfhost/ast_wire.march (writer) are GENERATED from lib/ast/ast.ml by
+                             gen/gen_wire.ml: after changing ast.ml run `dune build @selfhost/gen/wire --auto-promote`
 lib/search/search.ml        Hoogle-style type/name search engine
 stdlib/datalog.march        Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
                              provenance), a March module; client: forge/march/depgraph.march. Held to a recorded
@@ -398,12 +401,13 @@ forge/march/                the parts of forge already written in March: the for
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
                              (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml). forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
-selfhost/                   the parts of the compiler frontend already written in March: the lexer (lexer.march, token.march),
+selfhost/                   the compiler frontend written in March: the lexer (lexer.march, token.march),
                              the token filter (filter.march), the AST types (ast.march), the AST-to-JSON writer (ast_json.march), the parser (parser.march)
                              and its diagnostics (parse.march, over menhir's automaton in the generated parser_tables.march:
                              after a grammar change run `dune build @selfhost/gen/tables --auto-promote`).
-                             Nothing in the compiler runs them yet; each is held equal to
-                             its OCaml module by selfhost/test/test_selfhost.ml. selfhost/README.md says how a piece moves
+                             The compiler runs it only when MARCH_FRONTEND names the built program (frontend.march,
+                             selfhost/bin/march-frontend; the seam is lib/parser/selfhost_frontend.ml); the default is the OCaml frontend.
+                             Each piece is held equal to its OCaml module by selfhost/test/test_selfhost.ml. selfhost/README.md says how a piece moves
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml
 specs/                      design specs, progress tracking, feature plans
 ```

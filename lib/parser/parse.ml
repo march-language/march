@@ -26,7 +26,13 @@ let lexbuf_of_string ?(filename = "") src =
       { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = filename };
   lexbuf
 
-let module_of_lexbuf lexbuf     = Parser.module_ (tokens ()) lexbuf
+(* With MARCH_FRONTEND set this crosses the seam too, when the lexbuf holds a
+   whole unread text (see selfhost_frontend.ml). *)
+let module_of_lexbuf lexbuf =
+  let ocaml () = Parser.module_ (tokens ()) lexbuf in
+  match Selfhost_frontend.program (), Selfhost_frontend.whole_text lexbuf with
+  | Some exe, Some (filename, src) -> Selfhost_frontend.module_of_lexbuf exe ~filename src ~ocaml
+  | _ -> ocaml ()
 let repl_input_of_lexbuf lexbuf = Parser.repl_input (tokens ()) lexbuf
 let expr_of_lexbuf lexbuf       = Parser.expr_eof (tokens ()) lexbuf
 let ty_of_lexbuf lexbuf         = Parser.ty_eof (tokens ()) lexbuf
@@ -526,7 +532,12 @@ let run ?(filename = "") ?(stuck = "I got stuck here:") entry src =
     Error [ { (Errors.parse_error_diagnostic_at ~filename ~len:1 ~msg p)
               with code; notes = [ note ]; fix = Some (Errors.fix fix) } ]
 
-let module_ ?filename ?stuck src    = run ?filename ?stuck Parser.module_ src
+(* The seam: with MARCH_FRONTEND set, a module is parsed by the frontend
+   written in March (see selfhost_frontend.ml). *)
+let module_ ?filename ?stuck src =
+  match Selfhost_frontend.program () with
+  | Some exe -> Selfhost_frontend.module_ exe ~filename:(Option.value filename ~default:"") ~stuck src
+  | None -> run ?filename ?stuck Parser.module_ src
 let repl_input ?filename ?stuck src = run ?filename ?stuck Parser.repl_input src
 let expr ?filename ?stuck src       = run ?filename ?stuck Parser.expr_eof src
 let repl_sequence ?filename ?stuck src =

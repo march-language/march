@@ -131,6 +131,11 @@ classify() {
     lib/desugar/*)
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
       reason "$f" "front-end suites, types+ir oracles" ;;
+    lib/wire/*)
+      # The AST wire format: the seam between the March frontend and the
+      # compiler.  selfhost/test compares both sides of it; lib/parser links it.
+      add SUITES compiler errors; add DUNE @selfhost/runtest
+      reason "$f" "compiler, errors, selfhost tests" ;;
     selfhost/*)
       # The frontend pieces written in March, the test that holds each equal
       # to its OCaml module, and the generator of the parser tables (gen/).

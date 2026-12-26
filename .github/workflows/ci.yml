@@ -277,7 +277,7 @@ jobs:
             # run_dep_grants (seconds) is here too, to keep it off `rest` and
             # `compiler`, both near their step timeout.
             # @selfhost/runtest: the frontend pieces written in March against
-            # their OCaml modules (selfhost/test, under a minute).
+            # their OCaml modules (selfhost/test, about two minutes).
             forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors @test/runtest-test_jit @test/runtest-run_cap_conformance @test/runtest-run_dep_grants ;;
             # run_captures (capture sets, ocap phase 8a) is its own shard.
             # It is ~15 CPU-min of `march --check` and interpreter runs, each

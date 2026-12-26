@@ -1,0 +1,13 @@
+; march_wire: the AST "wire" format, in which a tree built by the March
+; frontend (selfhost/) reaches the OCaml compiler.  ast_wire.ml, the writer
+; and the reader, is generated from lib/ast/ast.ml at build time, so it
+; cannot be stale.  The March writer comes from the same generator and is
+; committed, as selfhost/ast_wire.march; selfhost/gen/dune has the rule that
+; rewrites it and the check that fails while it is stale.
+(library
+ (name march_wire)
+ (libraries march_ast march_errors))
+
+(rule
+ (deps (:ast %{workspace_root}/lib/ast/ast.ml))
+ (action (with-stdout-to ast_wire.ml (run gen/gen_wire.exe ocaml %{ast}))))

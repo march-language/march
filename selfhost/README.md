@@ -4,11 +4,13 @@ The compiler is an OCaml program. The goal is to write more of the toolchain
 in March: forge first (`forge/march/`), then parts of the compiler. This
 directory holds the parts of the compiler frontend that exist in March.
 
-Nothing in the compiler runs this code yet. Each piece is a March library
-that mirrors one OCaml module, and a test holds the two equal. A March tool
-can use a piece as soon as it is here. The compiler itself can only switch to
-a piece when the stages after it are in March too, or when there is a
-bootstrap story; that is a later decision.
+Each piece is a March library that mirrors one OCaml module, and a test
+holds the two equal. A March tool can use a piece as soon as it is here.
+
+The compiler does not run this code by default. It can: with the environment
+variable `MARCH_FRONTEND` set, the compiler parses every module through these
+pieces, compiled as one program. See "The seam" below. The OCaml frontend
+stays the default and is what builds the March one.
 
 ## What is here
 
@@ -22,11 +24,98 @@ bootstrap story; that is a later decision.
 | `parser.march` | the grammar of `lib/parser/parser.mly` | `MarchParser`: `module_` (the text of a file to its `AstModule`, or where it was rejected), `where_` |
 | `parse.march` | `lib/parser/parse.ml`, the grammar's `error` productions, `make_with_state` in `lib/parser/token_filter.ml` | `MarchParse`: `module_` (the text of a file to its `AstModule`, or the diagnostic the OCaml parser gives), `show` |
 | `parser_tables.march` | nothing: generated from `lib/parser/parser.mly` by `gen/gen_tables.ml` | `MarchParserTables`: menhir's LR(1) automaton for the grammar, as strings |
-| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, or its parse diagnostic; the test runs it |
+| `ast_wire.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstWire`: `w_module_` (a tree as wire text, the form the OCaml compiler reads back), `w_span`, `str` |
+| `frontend.march` | nothing | the program the compiler runs at the seam: a file's text in; the tree or one diagnostic out, as wire text. Built as `selfhost/bin/march-frontend` |
+| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, its parse diagnostic, or the frontend's answer as wire text; the test runs it |
 
 Not here: the REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
 `ty_eof`), and drawing a diagnostic with its source line and carets
 (`lib/errors`). See `specs/todos/2026-12-25-selfhost-repl-entry-points.md`.
+
+## The seam
+
+The two halves of the frontend meet at `March_parser.Parse.module_`: text
+goes in; a tree or one diagnostic comes out. Nothing else is shared. The
+lexer, the token filter, the parser and the parse diagnostics are on one
+side, and desugaring, type checking and the back end are on the other.
+
+```bash
+dune build selfhost/bin/march-frontend
+MARCH_FRONTEND=$PWD/_build/default/selfhost/bin/march-frontend march app.march
+```
+
+With `MARCH_FRONTEND` naming a program, `Parse.module_` writes the source to
+a file and runs `PROGRAM NAME FILE`. The program answers with two lines:
+`ok` and the tree, or `error` and the diagnostic. `Parse.module_of_lexbuf`,
+the older entry point that raises, crosses the same way when its lexbuf
+holds a whole unread text. Unset, empty or `off` means the OCaml frontend.
+The code is `lib/parser/selfhost_frontend.ml`.
+
+**The wire format.** The tree crosses as text, in a format made for this
+(`lib/wire`): positional, every field of every node, no names.
+
+| Value | Text |
+|---|---|
+| variant | `(K a b ...)`, `K` the constructor's index in `ast.ml` |
+| record, tuple | `( a b ...)`, fields in the order of `ast.ml` |
+| list | `[ a b ...]` |
+| option | `()` or `( a)` |
+| string | in double quotes, with `\\`, `\"`, `\n`, `\r` escaped |
+| int, float, bool | digits; `%.17g`; `0` or `1` |
+
+It is not the JSON of `--emit-core-ast`: that format leaves fields out, and
+other tools read it. One generator, `lib/wire/gen/gen_wire.ml`, reads the
+type definitions of `lib/ast/ast.ml` and writes all three sides: the OCaml
+writer and reader (`March_wire.Ast_wire`, generated at build time) and the
+March writer (`ast_wire.march`, committed). So a field added to `ast.ml`
+reaches the format by itself. On the March side `ast.march` must follow by
+hand, and the generated writer does not typecheck until it does. After a
+change to `ast.ml`:
+
+```bash
+dune build @selfhost/gen/wire --auto-promote
+```
+
+`dune build @selfhost/runtest` fails while the committed file is stale. The
+diagnostic crosses in the same format (`March_wire.Diag_wire`,
+`MarchParse.wire`).
+
+**What the test holds.** For every input, the March program's answer must be
+byte for byte the wire text of what the OCaml parser gives (group `wire`),
+and that text must read back as the same OCaml value. Together: the March
+frontend's answer arrives in the compiler as exactly the value the OCaml
+parser would have built. Because the format has every field, this also
+compares the fields the JSON comparison never saw. Group `seam` then calls
+`Parse.module_` and `Parse.module_of_lexbuf` in the test process with a
+March frontend behind them and compares with the plain call.
+
+**A broken frontend is an error.** A program that is missing, exits with an
+error, or answers with something else raises `Failure`. The compiler never
+falls back to the OCaml parser quietly, because then a run with the variable
+set would prove nothing.
+
+**What does not cross**, and stays OCaml whatever the variable says:
+
+- the REPL entry points (`repl_input`, `repl_sequence`, `expr`) and
+  `ty_of_lexbuf`: not ported
+  (`specs/todos/2026-12-25-selfhost-repl-entry-points.md`);
+- a lexbuf that reads from a channel, or does not start at line 1.
+
+**Limits** (`specs/todos/2026-12-26-selfhost-seam-open-items.md`):
+
+- **Depth.** A March program runs on a 1 MiB stack. A list literal is one
+  nested `Cons` per element, and the frontend overflows somewhere between
+  1000 and 5000 elements (so does an expression nested that deep). The
+  compiler then stops with the frontend's exit status. The OCaml parser has
+  no such limit.
+- **A process per parse.** Fine for `march FILE` (a small program crosses
+  7 times: the file and the stdlib modules not served from a cache). Too
+  slow for the language server, which parses on every keystroke.
+- **Caches.** A result the compiler already cached (`--check`, a compiled
+  artifact) is served without parsing. To be sure a run crossed the seam,
+  use a fresh `HOME` and working directory.
+- **A rejected text is parsed twice** by `module_of_lexbuf`: the OCaml
+  parser runs after the March one to raise the exception its callers catch.
 
 ## Names
 
@@ -189,9 +278,9 @@ never makes one.
 
 The writer skips some fields of the tree, as the OCaml writer does
 (`fn_needs`, `actor_mailbox`, `iface_laws` and others; the list is at the
-top of `ast_json.march`). Two parsers that differ only there look equal,
-so the parser test does not check those fields
-(`specs/todos/2026-12-25-ast-json-skips-fields.md`).
+top of `ast_json.march`). Two parsers that differ only there look equal in
+JSON. The wire format has every field, and the `wire` group of the test
+compares the two parsers there (see "The seam").
 
 ## The lexer
 
