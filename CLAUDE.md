@@ -243,6 +243,7 @@ scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference r
 scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
 scripts/units-oracle.sh [--units "2 4 module provenance auto"] [--corpus bench|native|all] [--stability]  # MARCH_UNITS split vs MARCH_UNITS=1: same exit status and stdout (`auto`: the dev default, unset); --stability: provenance units keep their functions after an edit
 scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
+scripts/backend-oracle.sh baseline|check <dir> [--corpus bench|native|all] [--modes "dev units ..."]  # two compilers: same clang command lines (MARCH_ECHO_CC), cache behaviour and program output, per build mode
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -273,6 +274,13 @@ What they do **not** cover, which matters when choosing one:
 - `types-oracle` is two-tier because neither channel suffices on its own: `--check`
   prints no output on an accepting program, and `--emit-core-ast`'s JSON keeps only
   each diagnostic's first line, dropping provenance and hint text.
+- `backend-oracle` is the only one that reaches the emit, clang and link region
+  (`bin/stage_backend.ml`). It takes about three hours a side on four cores over the full
+  corpus; `--corpus bench` or `--only REGEX` for the edit loop. Record the baseline with the
+  OLD compiler (`MARCH_ORACLE_EXE=<a saved copy>`), then check the new one with
+  `MARCH_ORACLE_BASE_EXE=<the same copy>`, so builds that differ only by parallel cache order are
+  rebuilt alone with both. `MARCH_BACKEND_ORACLE_RESUME=1` continues an interrupted run. It does not see
+  the post-TIR cache store (its second build is a source-level hit); `test/test_post_tir_cache.ml` does.
 - No oracle sees **match-arm order**, **module-initialisation order**, or any
   behaviour the corpus does not exercise. A reordering refactor can be green and
   wrong; check those properties directly.
@@ -354,6 +362,7 @@ Always use `forge search` before grepping or manually reading files when looking
 
 ```
 bin/main.ml                 compiler entry point (parse→desugar→typecheck→eval)
+bin/stage_backend.ml        the back-end stage of `compile`: LLVM emission, the clang commands, the link
 lib/ast/ast.ml              AST types (span, expr, pattern, decl, …)
 lib/lexer/lexer.mll         ocamllex lexer
 lib/parser/parser.mly       menhir parser
