@@ -15,3 +15,16 @@ whether or not it uses that module. `Msgpack` gives its ghost functions an `_mp`
 sibling module uses `_dec`. A private ghost function should be resolved by module, as a
 private runtime function is, and the stdlib build should fail on a ghost name that is not
 qualified-unique before a user program finds it.
+
+## Closed 2026-12-26
+
+Fixed by `specs/progress/2026-12-25-ghost-name-check-own-file.md`: a ghost function declared
+directly in a module that is its whole file now collides only with names of that file, globals,
+builtins and reserved names. The `_mp` and `_dec` suffixes are gone: `Msgpack`'s eight and
+`Decimal`'s eight ghost functions have their plain names again (`count`, `order_of`, `ten_pow`,
+`scaled_to`, ...). `test/session/control_peers.march` (own `pfn order_of`) and the two-node
+`protocol_evolve` nodes (own `count`) check clean against them.
+
+Not done: the stdlib build does not yet fail on a ghost name that clashes inside its own
+nested module with another file's top-level name; that case is still refused only when a
+program with the clashing name is compiled.
