@@ -262,7 +262,27 @@ let filter_cases =
 (* Whole modules for the formatter, each for a rule the corpus reaches
    rarely: where a line breaks at 80 columns, a comment inside a declaration
    (that declaration is copied as written), parentheses a pipe stage needs. *)
+(* A bare carriage return, a line break to the lexer everywhere but in a
+   plain string.  The interior comments make the formatter copy each function
+   from the source by line number. *)
+let bare_cr_cases =
+  let m mid = "mod T do\n\n  fn f(x) do\n    -- one\n" ^ mid ^ "    -- two\n    g(x)   -- three\n  end\n\n  fn z() do 1 end\nend\n" in
+  [ m "    g(1)\r    g(2)\n";
+    m "    g(1)\r\r\n    g(2)\r\n";
+    m "    -- c\r    g(2)\n";
+    m "    {- a\r {- \r -} b\r -}\r    g(\"\r\")\n";
+    (* The comment is over at the break: this string keeps its byte. *)
+    m "    -- c\r    g(\"\r\")\n";
+    (* Still a comment after the inner one closes: the quote opens nothing. *)
+    m "    {- {- a -} \" \r -}\n    g(2)\n";
+    m "    g(\"\"\"a\rb \\${ \r ${h(1,\r 2)} \r\"\"\")\n";
+    m "    g(\"a${h(\"x\",\r1)}\rb\")\r    g(2)\n";
+    m "    g(\"a${h({ a: 1 })}\rb\")\n    g(\"\\\"\r\")\n";
+    m "    g(\"a${h({ a: { b: 1 } },\r 2)}\rb\", \"\\${\r}\")\n";
+    String.map (fun c -> if c = '\n' then '\r' else c) (m "    g(1)\n") ]
+
 let format_cases =
+  bare_cr_cases @
   [ (* Seven forms the formatter once refused: each printed as text that did
        not parse, or parsed to another program. *)
     {|mod T do
@@ -1676,8 +1696,7 @@ let check_format group () =
      did not parse, or parsed to another program.  Both formatters agreeing
      on it is not enough for an input somebody wrote.  A damaged copy that is
      refused is only printed: the copies change whenever the corpus does, so
-     failing on one would turn an unrelated change red
-     (specs/todos/2026-12-26-fmt-refuses-bare-carriage-return.md is one). *)
+     failing on one would turn an unrelated change red. *)
   let refusals =
     List.filter_map
       (fun (_, path, src) ->

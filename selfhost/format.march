@@ -138,6 +138,67 @@ mod MarchFormat do
     end
   end
 
+  pfn is_at(s : String, n : Int, i : Int, c : Int) : Bool do i < n && string_byte_at(s, i) == c end
+
+  pfn quotes_at(s : String, n : Int, i : Int) : Bool do
+    is_at(s, n, i, 34) && is_at(s, n, i + 1, 34) && is_at(s, n, i + 2, 34)
+  end
+
+  -- The pieces of `s` between the bare carriage returns that the lexer counts
+  -- as line breaks, in reverse.  `mode` is 0 in code, 1 in a plain string, 2
+  -- in a triple-quoted string, 3 in a line comment, 4 in a block comment
+  -- (`nest` deep).  `depth` and `triple` are the lexer's `interp_depth` and
+  -- `interp_triple`: the braces open since the last `${`, and which kind of
+  -- string to resume when they close.  `begun` is where the current piece began.
+  pfn pieces(s : String, n : Int, i : Int, mode : Int, nest : Int, depth : Int, triple : Bool,
+             begun : Int, acc : List(String)) : List(String) do
+    if i >= n do Cons(string_slice(s, begun, n - begun), acc)
+    else
+      let c = string_byte_at(s, i)
+      if c == 13 && mode != 1 do
+        let after = if mode == 3 do 0 else mode end
+        if is_at(s, n, i + 1, 10) do pieces(s, n, i + 1, after, nest, depth, triple, begun, acc)
+        else pieces(s, n, i + 1, after, nest, depth, triple, i + 1, Cons(string_slice(s, begun, i - begun), acc)) end
+      else if mode == 0 do
+        if quotes_at(s, n, i) do pieces(s, n, i + 3, 2, 0, depth, triple, begun, acc)
+        else if c == 34 do pieces(s, n, i + 1, 1, 0, depth, triple, begun, acc)
+        else if c == 45 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 3, 0, depth, triple, begun, acc)
+        else if c == 123 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 4, 1, depth, triple, begun, acc)
+        else if c == 123 && depth > 0 do pieces(s, n, i + 1, 0, 0, depth + 1, triple, begun, acc)
+        else if c == 125 && depth == 1 do
+          pieces(s, n, i + 1, if triple do 2 else 1 end, 0, 0, triple, begun, acc)
+        else if c == 125 && depth > 0 do pieces(s, n, i + 1, 0, 0, depth - 1, triple, begun, acc)
+        else pieces(s, n, i + 1, 0, 0, depth, triple, begun, acc) end end end end end end end
+      else if mode == 1 do
+        if c == 34 do pieces(s, n, i + 1, 0, 0, depth, triple, begun, acc)
+        else if c == 92 do pieces(s, n, i + 2, 1, 0, depth, triple, begun, acc)
+        else if c == 36 && is_at(s, n, i + 1, 123) do pieces(s, n, i + 2, 0, 0, 1, false, begun, acc)
+        else pieces(s, n, i + 1, 1, 0, depth, triple, begun, acc) end end end
+      else if mode == 2 do
+        if quotes_at(s, n, i) do pieces(s, n, i + 3, 0, 0, depth, triple, begun, acc)
+        else if c == 92 && is_at(s, n, i + 1, 36) do pieces(s, n, i + 2, 2, 0, depth, triple, begun, acc)
+        else if c == 36 && is_at(s, n, i + 1, 123) do pieces(s, n, i + 2, 0, 0, 1, true, begun, acc)
+        else pieces(s, n, i + 1, 2, 0, depth, triple, begun, acc) end end end
+      else if mode == 3 do
+        pieces(s, n, i + 1, if c == 10 do 0 else 3 end, 0, depth, triple, begun, acc)
+      else
+        if c == 123 && is_at(s, n, i + 1, 45) do pieces(s, n, i + 2, 4, nest + 1, depth, triple, begun, acc)
+        else if c == 45 && is_at(s, n, i + 1, 125) do
+          pieces(s, n, i + 2, if nest == 1 do 0 else 4 end, nest - 1, depth, triple, begun, acc)
+        else pieces(s, n, i + 1, 4, nest, depth, triple, begun, acc) end end
+      end end end end end
+    end
+  end
+
+  -- `src` with every bare carriage return that the lexer counts as a line
+  -- break written as a newline, so that splitting on newlines gives the
+  -- lexer's lines.  In a plain string it is a character, and stays; a CR LF
+  -- pair is one break already.  The result parses to the same tree.
+  pfn normalize_breaks(src : String) : String do
+    if !has_byte(src, 13) do src
+    else string_join(List.reverse(pieces(src, blen(src), 0, 0, 0, 0, false, 0, Nil)), "\n") end
+  end
+
   pfn eol(s : String, n : Int, j : Int) : Int do
     if j >= n do n else if string_byte_at(s, j) == 10 do j else eol(s, n, j + 1) end end
   end
@@ -203,7 +264,7 @@ mod MarchFormat do
 
   doc "The comments of a source text, in order."
   fn comments(src : String) : List(FmtComment) do
-    match scan_source(src) do
+    match scan_source(normalize_breaks(src)) do
       (coms, _, _) -> coms
     end
   end
@@ -2673,8 +2734,9 @@ mod MarchFormat do
     { chunks: Nil, nlines: 0, flags: "", nflags: 0 }
   end
 
-  doc "Format a parsed module.  `src` is its source text, for the comments."
-  fn format_module(src : String, m : AstModule) : String do
+  doc "Format a parsed module.  `raw` is its source text, for the comments."
+  fn format_module(raw : String, m : AstModule) : String do
+    let src = normalize_breaks(raw)
     match scan_source(src) do
       (coms, flags, nlines) ->
         let sx = { chunks: chunk(string_split(src, "\n"), 0, Nil, Nil), nlines: nlines, flags: "0" ++ flags ++ "0", nflags: nlines + 2 }

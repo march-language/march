@@ -41,6 +41,66 @@ type line_info = {
   com       : bool array;
 }
 
+(** [src] with every bare carriage return that the lexer counts as a line
+    break written as a newline, so that splitting on ['\n'] gives the lexer's
+    lines.  The lexer breaks a line at a bare ['\r'] in code, in a comment
+    and in a triple-quoted string (where its value is a newline anyway); in a
+    plain string it is a character, and stays.  A ["\r\n"] pair is one break
+    already.  The result has the same length and parses to the same tree.
+
+    [depth] and [triple] are the lexer's [interp_depth] and [interp_triple]:
+    the braces open since the last `${`, and which kind of string to resume
+    when they close. *)
+let normalize_breaks src =
+  if not (String.contains src '\r') then src
+  else begin
+    let n = String.length src in
+    let b = Bytes.of_string src in
+    let at i c = i < n && src.[i] = c in
+    let quotes i = at i '"' && at (i + 1) '"' && at (i + 2) '"' in
+    let break i =
+      if src.[i] = '\r' && not (at (i + 1) '\n') then Bytes.set b i '\n' in
+    let rec code i depth triple =
+      if i < n then
+        if quotes i then triple_string (i + 3) depth triple
+        else if src.[i] = '"' then plain_string (i + 1) depth triple
+        else if src.[i] = '-' && at (i + 1) '-' then line_comment (i + 2) depth triple
+        else if src.[i] = '{' && at (i + 1) '-' then block_comment (i + 2) 1 depth triple
+        else if src.[i] = '{' && depth > 0 then code (i + 1) (depth + 1) triple
+        else if src.[i] = '}' && depth = 1 then
+          (if triple then triple_string (i + 1) 0 triple
+           else plain_string (i + 1) 0 triple)
+        else if src.[i] = '}' && depth > 0 then code (i + 1) (depth - 1) triple
+        else (break i; code (i + 1) depth triple)
+    and line_comment i depth triple =
+      if i < n then
+        if src.[i] = '\n' || src.[i] = '\r' then code i depth triple
+        else line_comment (i + 1) depth triple
+    and block_comment i nest depth triple =
+      if i < n then
+        if src.[i] = '{' && at (i + 1) '-' then block_comment (i + 2) (nest + 1) depth triple
+        else if src.[i] = '-' && at (i + 1) '}' then
+          (if nest = 1 then code (i + 2) depth triple
+           else block_comment (i + 2) (nest - 1) depth triple)
+        else (break i; block_comment (i + 1) nest depth triple)
+    (* A string with no `${` of its own leaves the depth around it alone. *)
+    and plain_string i depth triple =
+      if i < n then
+        if src.[i] = '"' then code (i + 1) depth triple
+        else if src.[i] = '\\' then plain_string (i + 2) depth triple
+        else if src.[i] = '$' && at (i + 1) '{' then code (i + 2) 1 false
+        else plain_string (i + 1) depth triple
+    and triple_string i depth triple =
+      if i < n then
+        if quotes i then code (i + 3) depth triple
+        else if src.[i] = '\\' && at (i + 1) '$' then triple_string (i + 2) depth triple
+        else if src.[i] = '$' && at (i + 1) '{' then code (i + 2) 1 true
+        else (break i; triple_string (i + 1) depth triple)
+    in
+    code 0 0 false;
+    Bytes.to_string b
+  end
+
 (** Scan [src] for [-- line comments] and [{- block comments -}],
     returning them in order with their 1-based start line numbers, plus the
     per-line facts in {!line_info}.  String literals are skipped so that
@@ -128,7 +188,7 @@ let scan_source src =
   done;
   (List.rev !comments, info)
 
-let extract_comments src = fst (scan_source src)
+let extract_comments src = fst (scan_source (normalize_breaks src))
 
 (** The source lines and per-line facts of the module being formatted.  Read
     only (never advanced), so speculative rendering may consult them freely.
@@ -2224,6 +2284,7 @@ and emit_proto_step ctx = function
 (** Format a complete module.
     [src] is the original source text used to extract and re-insert comments. *)
 let format_module ?(src = "") m =
+  let src = normalize_breaks src in
   let comments, info = scan_source src in
   let ctx = make_ctx comments in
   let saved = (!cur_lines, !cur_info) in

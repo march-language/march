@@ -55,7 +55,7 @@ Also `type E = {}` printed as `{  }`; it parsed, and now prints as `{}`.
   unrelated change red.
 - Every corpus file and hand case: no refusal, both formatters equal. Of
   3000 damaged copies, 2 are refused, both for a bare carriage return
-  (`specs/todos/2026-12-26-fmt-refuses-bare-carriage-return.md`), an older
+  (`specs/progress/2026-12-26-fmt-refuses-bare-carriage-return.md`), an older
   bug that this check brought out.
 - Deliberate breaks of the March formatter: 11 single-line changes, one or
   more per fix. All 11 turn the test red. One (a comprehension's binding

@@ -1247,6 +1247,27 @@ let test_fmt_fn_bounds () =
 let test_fmt_sig_type_params () =
   check_kept "sig" "  sig S do\n    type T a b\n    type U\n    fn f : Int -> Int\n  end\n"
 
+(* A bare carriage return is a line break to the lexer (except in a plain
+   string), so every span after one is a line later than the count of '\\n'
+   says.  The formatter took one source line too many and was refused. *)
+let test_fmt_bare_cr () =
+  let same label src want =
+    match March_format.Format.format_source_checked ~filename:"t.march" src with
+    | Error why -> Alcotest.failf "%s: refused: %s" label why
+    | Ok formatted -> Alcotest.(check string) label want formatted in
+  (* The interior comments make the formatter copy the function from the
+     source by line number. *)
+  let m mid = "mod T do\n\n  fn f(x) do\n    -- one\n" ^ mid ^ "    -- two\n    g(x)          -- three\n  end\n\nend\n" in
+  same "in code" (m "    g(1)\r    g(2)\n") (m "    g(1)\n    g(2)\n");
+  same "ends a line comment" (m "    -- c\r    g(2)\n") (m "    -- c\n    g(2)\n");
+  same "in a block comment" (m "    {- a\r b -}\n") (m "    {- a\n b -}\n");
+  same "in a triple string" (m "    g(\"\"\"a\rb\"\"\")\n") (m "    g(\"\"\"a\nb\"\"\")\n");
+  same "in an interpolation" (m "    g(\"a${h(\"x\",\r1)}b\")\n") (m "    g(\"a${h(\"x\",\n1)}b\")\n");
+  same "a character of a plain string" (m "    g(\"a\rb\")\n") (m "    g(\"a\rb\")\n");
+  same "after an interpolation" (m "    g(\"a${h({ a: 1 })}\rb\")\n") (m "    g(\"a${h({ a: 1 })}\rb\")\n");
+  let every_cr = String.map (fun c -> if c = '\n' then '\r' else c) in
+  same "every line" (every_cr (m "    g(1)\n")) (m "    g(1)\n")
+
 let () =
   let open Alcotest in
   run "formatter" [
@@ -1335,6 +1356,7 @@ let () =
       test_case "type-variable bounds"     `Quick test_fmt_fn_bounds;
       test_case "sig type parameters"      `Quick test_fmt_sig_type_params;
     ];
+    "line breaks", [ test_case "bare carriage return" `Quick test_fmt_bare_cr ];
     "stdlib", [
       test_case "list"    `Quick test_stdlib_list;
       test_case "option"  `Quick test_stdlib_option;

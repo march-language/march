@@ -304,6 +304,9 @@ git log is authoritative for exact commits.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
   says it cannot read the file.
 
+- **The formatter accepts a bare carriage return.** A file with a `\r` that is not part of a `\r\n` pair was
+  left unformatted ("This is a formatter bug") by `march fmt` and `forge format`. The compiler reads it as a line
+  break, and the formatter now does too and writes a newline there. Inside a plain string it is kept.
 - **The formatter no longer refuses seven syntax forms.** `march fmt` and `forge format` left a
   file unformatted ("This is a formatter bug") when it used a list comprehension, `spawn` with
   arguments, an atom variant (`:ok`), `import A.{B, c}` with an upper-case name, one attribute
