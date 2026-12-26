@@ -50,7 +50,8 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
    program was run; and (b) `ghost fn order_of` in Decimal broke
    `test/session/control_peers.march`, which has its own `pfn order_of`: a user program stopped
    compiling because of a name inside a stdlib module it does not use. Decimal's ghost functions
-   now end in `_dec`. The hazard is general: `fn leap_bit` in a user program fails the same way
+   ended in `_dec` until the name check was scoped to the ghost's own file
+   (`specs/progress/2026-12-25-ghost-name-check-own-file.md`); they have plain names again. The hazard is general: `fn leap_bit` in a user program fails the same way
    against DateTime today. Stdlib ghost names with no module mark include `limbs_ok` (BigInt),
    `leap_bit`, `floor4`, `hit4`, `date_y`, `pair_a` (DateTime), `nondecreasing`, `occurrences`
    (List), `obs`, `key_cmp`, `same_rank`, `sign_bit`, `set_elts`, `found_index`. The erasure
@@ -59,7 +60,7 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
     (`lib/typecheck/typecheck_env.ml`) lists public functions that take the type and return
     something else; a `ghost fn at_scale(d : Decimal, s : Int) : Int` became "Read one with
     `Decimal.to_string`, `Decimal.at_scale` or ...", although a program cannot call it. The
-    ghost function is now `scaled_to_dec`, which sorts after the real readers; the hint should
+    ghost function is now `scaled_to`, which sorts after the real readers; the hint should
     skip ghost functions.
 11. **A library's proof obligations that reach an `Int`-recursive function are skipped.** With
     `stdlib/list.march` as the entry (`--stdlib-source --refine-report`), a precondition or an
@@ -74,8 +75,8 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-decimal-value-model-laws.md`
     one flag per unfolded definition and the `uses:` note is `(get-unsat-core)` as z3 returns it
     (`lib/refine/solver.ml`), not a minimal core. Where two proofs exist, two builds of the same
     z3 can report different sets: `refine-agreement-compare` failed on one Decimal precondition
-    (`add_exact` called with `scale_of_three_dec`), `uses: Decimal.scale_of_three_dec` on Linux
-    and `uses: Decimal.scale, Decimal.scale_of_three_dec` on macOS arm64. Decimal's proofs now
+    (`add_exact` called with `scale_of_three`), `uses: Decimal.scale_of_three` on Linux
+    and `uses: Decimal.scale, Decimal.scale_of_three` on macOS arm64. Decimal's proofs now
     call a private `_if` twin of each refined public lemma, so the only preconditions left inside
     a proof follow from an enclosing `if` or a parameter refinement and have an empty core. Any
     other stdlib row with a `uses:` list has the same exposure. Either minimise the core, or
