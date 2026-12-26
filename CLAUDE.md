@@ -416,8 +416,8 @@ lsp/test/                   test_lsp (Alcotest registration only) + the test bod
 stdlib/                     149 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
-forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march; no command runs it yet),
-                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new` and `toolchain list|which|pin|uninstall` as a program (forge.march, built to forge/bin/forge-march,
+forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `toolchain list|which|pin|uninstall` and `check` (after its dependency preflight, which stays in OCaml) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`

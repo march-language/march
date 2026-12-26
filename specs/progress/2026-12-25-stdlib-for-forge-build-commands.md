@@ -83,4 +83,5 @@ wherever a read of the path is, so it never names a place outside the scope.
 forge uses them: `ForgeRun.status` is `Process.run_inherit`, the toolchain
 link is read with `File.read_link`, and the directory walks of
 `forge/march/build_paths.march` know a directory by `File.real_path`. MD5,
-which this file listed as a fifth need, is `forge/march/md5.march`.
+which this file listed as a fifth need, was there all along: the `md5`
+builtin.

@@ -9,8 +9,10 @@
     or linking.  [forge build] also runs the same checks, but additionally
     produces the binary and island sidecars. *)
 
-let check ?(_quiet = false) () =
-  let t0 = Unix.gettimeofday () in
+(** The first part of a check: load the project, find its files and its
+    entry, and run the dependency preflight.  [Ok] carries what the second
+    part needs. *)
+let prepare () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -27,7 +29,14 @@ let check ?(_quiet = false) () =
       match Cmd_build.deps_preflight
               ~scope:(Cmd_build.build_scope ~release:false proj) proj with
       | Error e -> Error e
-      | Ok () ->
+      | Ok () -> Ok (proj, lib_dir, files, entry)
+    end
+
+let check ?(_quiet = false) () =
+  let t0 = Unix.gettimeofday () in
+  match prepare () with
+  | Error msg -> Error msg
+  | Ok (proj, lib_dir, files, entry) ->
       let lib_path_env = Cmd_build.lib_path_env proj in
       (* For app/tool: include the entry even if it lives outside lib/.
          For lib: files already covers everything. *)
@@ -54,4 +63,3 @@ let check ?(_quiet = false) () =
         Error "typecheck failed"
       else
         Ok (Printf.sprintf "checked %d file(s) in %s" (List.length all_files) lib_dir)
-    end

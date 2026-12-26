@@ -29,8 +29,8 @@ written largely in March. This directory holds the parts that have moved.
 | `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
-| `md5.march` | (OCaml's `Digest.string`) | `ForgeMd5`: the MD5 of a text, to name a file by its contents |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
+| `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check` after the dependency preflight: one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -127,7 +127,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, nine cases:
+`forge/test/test_forge_march.ml`, ten cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -157,7 +157,7 @@ plain breadth-first walk.
    whether two manifests have drifted; the
    lockfile text for 27 sets of entries; the hash of 64 manifests; 21 tags,
    14 pin files, 56 `march` requirements and 7 drift pairs.
-   The build's library path, on 25 projects on disk, for a dev and a
+   The build's library path, on 26 projects on disk, for a dev and a
    release build of each: the directories, the dependencies found level by
    level, the grants text or the reason a grant is refused (for the build's
    own path and for the other build's), the shell prefix, and the grants
@@ -170,6 +170,12 @@ plain breadth-first walk.
    declarations that disagree, a manifest that cannot be read).
    Also 13 texts through MD5, 12 file names as test files, and 9 prefixes
    read back for their grants file.
+   For `forge check`: 30 texts as compiler output (rendered headers, the
+   one-line form, colour sequences, near misses), their counts and the text
+   without colour; 8 summary lines; 18 prefixes read back for their library
+   directories; and for each project of the build fixture the cache key (as
+   an app and as a library, the files in both orders), the sources under
+   its library path, and the identity of the compiler its prefix runs.
 3. The two programs on the same projects on disk, 54 runs (35 of `tree` and
    `why`, 19 of `licenses`): what they print, the exit status and stderr.
 4. The handover: `forge` with the March program against `forge` with
@@ -214,6 +220,29 @@ plain breadth-first walk.
    `.gitignore`, `.march-lint.toml`) are compared in the transcript for 11
    names and the three kinds.
 
+10. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
+    entry under lib/, outside it, alone, and missing; no files; test files
+    only; a run from a subdirectory; a dependency with an unknown key; a
+    dependency granted nothing, granted what it uses, and granted but not
+    installed; a dependency for development only; a library with no file of
+    its own name, and one with an `entrypoint` key; a compiler that fails
+    with no error line, and one that prints an error and exits 0; a rejected
+    manifest; none). In each tree forge runs `check` twice, with the OCaml
+    code and with the program. In the 17 trees with no dependency, where the
+    preflight has nothing to do, the program alone runs it twice too.
+    Compared are what both runs print (times masked), their statuses,
+    stderr, every `march` command line that was run and whether colour was
+    asked for (the `march` on `PATH` records them), the temporary files
+    left, every file left, and the contents of the cache entries and the
+    grants file. The test requires that a passing check runs the compiler
+    once for two checks and prints a stored warning again.
+    Three trees run the real compiler. In the others the `march` on `PATH`
+    is a stand-in that writes down its arguments, the library path and the
+    grants file it was given, prints what the tree says it should, and
+    exits: forge's part of a check does not depend on what the compiler is,
+    and sixty real compiler runs took this case past the time the CI shard
+    has.
+
 forge finds the syntax reference (a file beside the stdlib of forge's own
 install) and gives its path to the program, so `forge new` is compared only
 through forge, not from the bare program.
@@ -232,34 +261,53 @@ largest int, where a bump overflows. A machine with no `git` or `rm` on
 `PATH`: OCaml forge shows the shell's "not found", the March program shows
 nothing; both then report the same failure.
 
-## The build's paths: ported, not yet used
+## A command that is half moved: `forge check`
 
-`build_paths.march` is the part of `forge build` that decides what the
-compiler sees, and no command runs it yet: `forge build`, `check`, `run` and
-`test` are still OCaml. It is here first because every one of them starts
-with it, and because it is where a difference would be worst (a dependency
-left off the path, or a grant dropped, changes what a program may do).
+`forge check` does two things. First the dependency preflight
+(`Cmd_build.deps_preflight`): it hashes every cached dependency against
+forge.lock and, online, fetches again one that does not match. Then the
+check itself: work out the library path and the grants, run one
+`march check` over the project's files, keep a passing result in
+`.forge/check-cache`, and print the summary.
 
-Two things differ from the OCaml code, neither visible in the test:
+The preflight stays in OCaml (it needs the registry and git clients). forge
+runs it, then runs `forge-march check` for the rest. The program loads the
+project again; the preflight changes nothing the program reads, except a
+dependency tree it had to replace. With `FORGE_MARCH_BIN=off`, or with no
+program, the OCaml code does both parts.
 
-- A directory walk stops at a directory already on its own path. OCaml
-  knows a directory by device and inode; March has no such call, so the
-  March code compares real paths (`File.real_path`). The two agree except
-  for two names of one directory that are not links (a bind mount, a hard
-  link to a directory).
-- The grants file is written under a temporary name and renamed. OCaml
-  picks a random name; the March code uses its process id.
+The two write the same cache: the key is the same MD5 over the same bytes
+(the compiler has an `md5` builtin), so a check passed by one is a hit for
+the other.
 
-Nothing here prints. A function that reads a dependency's manifest returns
-its path and warnings; the command that uses it prints them with
-`ForgeWarn.fresh`.
+What differs from the OCaml code, none of it visible in the test:
+
+- **Is stderr a terminal?** OCaml asks `Unix.isatty`. March has no such
+  call, so the program runs `test -t 2` in a child that shares its stderr.
+  The answer decides whether the compiler is asked for colour and whether a
+  cached result is printed in colour. The test's stderr is a file, so only
+  the plain branch is compared.
+- **The time in the summary line** is read in whole milliseconds and rounded
+  to hundredths; OCaml formats a float. The two can differ in the last digit
+  for a time that falls on a half.
+- **A directory walk** stops at a directory already on its own path. OCaml
+  knows a directory by device and inode; the March code compares real paths
+  (`File.real_path`). They agree unless one directory has two names that
+  are not links.
+- **Temporary files** (the grants file, a cache entry, the compiler's
+  stderr) are named with the process id; OCaml uses a random name for two
+  of them.
+
+`build_paths.march` and `check.march` print no warnings themselves. A
+function that reads a dependency's manifest returns its path and warnings,
+and the command prints them with `ForgeWarn.fresh`.
 
 ## What comes next
 
 Shipping. The release archives and `opam install forge` carry only `forge`,
 so a released forge still runs the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can
