@@ -182,7 +182,7 @@ type env = {
     Hashtbl.t;
   vault_calls : (Typecheck_types.Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Typecheck_types.Ast.span) list;
-  record_names_snapshot : (string * string option) list;
+  record_names_snapshot : (string * Typecheck_types.record_name option) list;
   refs : ref_record list ref;
   current_decl : string ref;
   scheme_witnesses :
