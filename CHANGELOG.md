@@ -757,6 +757,15 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking does less repeated work on large programs.** The second pass of a
+  two-pass check (see the next entry) no longer evaluates the program again to reduce
+  `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
+  program per question are indexes: which datatype owns a constructor, which definition a
+  name in a recursive function refers to, which files a lemma depends on, which `use` applies
+  to a call. On the forgepm application (4 cores) the refinement stage of a compile after an
+  edit drops from 8.9 s to 5.9 s, the compile from 34.3 s to 30.5 s, and `march check` by
+  about 4 s (23.2 s to 19.7 s). Diagnostics are unchanged. `MARCH_REFINE_PROF=1` prints where
+  the stage spends its time.
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now

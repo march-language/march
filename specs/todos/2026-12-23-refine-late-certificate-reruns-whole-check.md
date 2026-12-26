@@ -15,6 +15,15 @@ termination graph or the witness environment, but it still repeats the rest. On 
 registration 0.4 s, `Refine_reflect.install` 0.4 s, the lemma and element-return gates 0.5 s,
 `collect_all_defs` and the induction-hypothesis walk 0.4 s, the final walk 0.65 s.
 
+**2026-12-25** (`specs/progress/2026-12-25-refine-stage-fixed-work.md`): the second pass no
+longer reduces `@[by_reduction]` lemmas or builds interpreter environments, and several scans
+both passes made are indexes. On forgepm the second pass is now about 2.1 s and the first about
+3.7 s (it builds the termination graph and the environments). What still runs twice, per pass:
+`Refine_reflect.install` 0.5 s, `gate_unverified_posts_ih` 0.35 to 0.75 s, the final walk 0.85 s,
+the lemma gates and manifest 0.15 s, `collect_all_defs` and the tables 0.13 s. Keeping the
+certificates between builds is a design question of its own:
+`specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
+
 Ideas, none measured:
 - Decide the metric certificates of R2-blocked functions before `Refine_reflect.install`, by
   walking only the decls that hold their metric sites, so one pass is enough. The certificate
