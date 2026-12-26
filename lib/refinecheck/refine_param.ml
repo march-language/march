@@ -399,8 +399,8 @@ let returns_concrete (fd : A.fn_def) : bool =
 
 (* What one call head means for the enclosing body's parametricity:
    [`Ok] harmless, [`Dep k] safe iff definition [k] is, [`Taint] not safe. *)
-let classify_head (ctx : rctx) (locals : string list) (h : string) =
-  if List.mem h locals then `Ok
+let classify_head (ctx : rctx) (is_local : string -> bool) (h : string) =
+  if is_local h then `Ok
   else
     match resolve_key ctx h with
     | Some k when Hashtbl.mem impl_keys k && Hashtbl.find_opt iface_methods h = Some true ->
@@ -452,9 +452,13 @@ let compute_safety () : unit =
                | None -> [])
               c.A.fc_body
           in
+          (* A large body has hundreds of binders and of heads: a set, so
+             that each head is not compared against every binder. *)
+          let local_set = Hashtbl.create (2 * List.length locals + 1) in
+          List.iter (fun l -> Hashtbl.replace local_set l ()) locals;
           List.iter
             (fun h ->
-              match classify_head ctx locals h with
+              match classify_head ctx (Hashtbl.mem local_set) h with
               | `Ok -> ()
               | `Taint -> direct := true
               | `Dep k -> if k <> key then deps := k :: !deps)
@@ -463,18 +467,27 @@ let compute_safety () : unit =
       Hashtbl.replace info key (!direct, !deps);
       Hashtbl.replace safe_tbl key (not !direct))
     fn_defs_tbl;
-  let changed = ref true in
-  while !changed do
-    changed := false;
-    Hashtbl.iter
-      (fun key (_, deps) ->
-        if Hashtbl.find safe_tbl key
-           && List.exists (fun k -> Hashtbl.find_opt safe_tbl k <> Some true) deps
-        then begin
-          Hashtbl.replace safe_tbl key false;
-          changed := true
-        end)
-      info
+  (* Withdraw along the reversed dependencies, each definition at most once.
+     The greatest fixpoint does not depend on the order of withdrawal, and
+     sweeping every definition until a sweep changed nothing was a pass over
+     the whole program per link of the longest chain. *)
+  let dependents : (string, string) Hashtbl.t = Hashtbl.create 256 in
+  Hashtbl.iter (fun key (_, deps) -> List.iter (fun k -> Hashtbl.add dependents k key) deps) info;
+  let queue = Queue.create () in
+  let withdraw key =
+    if Hashtbl.find_opt safe_tbl key = Some true then begin
+      Hashtbl.replace safe_tbl key false;
+      Queue.add key queue
+    end
+  in
+  (* The start: a dependency that taints directly, or is not a definition
+     at all.  One withdrawn later in this loop is in the queue. *)
+  Hashtbl.iter
+    (fun key (_, deps) ->
+      if List.exists (fun k -> Hashtbl.find_opt safe_tbl k <> Some true) deps then withdraw key)
+    info;
+  while not (Queue.is_empty queue) do
+    List.iter withdraw (Hashtbl.find_all dependents (Queue.pop queue))
   done
 
 let parametric_safe (key : string) : bool =

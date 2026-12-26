@@ -8,7 +8,7 @@
 # seconds, with no build. Design: specs/2026-09-11-ci-tooling-fixes-design.md §4.
 #
 #   1. every runtime/*.c is in the manifest exactly once, and vice versa;
-#   2. bin/main.ml and bin/toolchain.ml name every core/http/hcr file and no
+#   2. bin/stage_backend.ml and bin/toolchain.ml name every core/http/hcr file and no
 #      unit-test-only file (toolchain.ml is the cross-compile copy of main.ml's
 #      list; main.ml may also name the wasm runtime, for --target wasm32);
 #   3. test/test_helpers.ml's JIT .so list names every `jit`-tagged file;
@@ -53,9 +53,9 @@ done
 
 driver_files() { grep -oE '"[a-z_0-9]+\.c"' "$1" | tr -d '"' | sort -u; }
 
-echo "== Check 2: driver link lists (bin/main.ml, bin/toolchain.ml) =="
+echo "== Check 2: driver link lists (bin/stage_backend.ml, bin/toolchain.ml) =="
 c2=0
-for drv in bin/main.ml bin/toolchain.ml; do
+for drv in bin/stage_backend.ml bin/toolchain.ml; do
   named=$(driver_files "$drv")
   for f in $(all_files); do
     r=$(role_of "$f")

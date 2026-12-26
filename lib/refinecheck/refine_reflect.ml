@@ -2237,7 +2237,9 @@ let record_of_fields_inst (sort : T.ty -> Smt.sort) (fs : (string * T.ty) list)
         match cs with
         | [ ctor ] -> (
           match Hashtbl.find_opt RE.ctor_field_names ctor with
-          | Some ns when List.sort compare ns = names -> (adt, ctor, ns) :: acc
+          (* The length first: this runs over every record of the program
+             for each record value an encoded body builds. *)
+          | Some ns when List.compare_lengths ns names = 0 && List.sort compare ns = names -> (adt, ctor, ns) :: acc
           | _ -> acc)
         | _ -> acc)
       RE.adt_ctors []

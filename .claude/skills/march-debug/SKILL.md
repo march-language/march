@@ -188,12 +188,20 @@ Outside the TIR passes: `MARCH_NO_UNBOX=1`, `MARCH_NO_INLINE_RC=1`, `--no-opt`
 2026-09-21; TRMC is mandatory).
 
 A dev `--compile` (below `-O2`) of a program of TIR weight 5,000 or more is split
-into up to 8 LLVM units, compiled in parallel (`default_units` in `bin/main.ml`).
+into up to 8 LLVM units, compiled in parallel (`default_units` in `bin/stage_backend.ml`).
 `MARCH_UNITS=1` builds one unit: try it when a dev build misbehaves and the
 interpreter and a `--release` build do not. The split build's IR is `<file>.ll`
 plus `<file>.u<k>.ll`; `--emit-llvm` alone writes one file unless `MARCH_UNITS`
 is set. `scripts/units-oracle.sh --units "auto 8"` compares split builds with
 the one-unit build over `bench/` and `test/native/`.
+
+A split build links stored objects for the units whose IR text did not change
+(`~/.march/cas/objects-v1/`, `lib/cas/object_store.ml`). `MARCH_NO_OBJECT_STORE=1`
+compiles every unit: try it when a dev build misbehaves only after an edit, or
+only on one machine. If that fixes it, `MARCH_OBJECT_STORE_VERIFY=1` on the same
+build names the unit whose stored object differs from a fresh compile (exit 1,
+both objects kept beside the output). `MARCH_ECHO_CC=1` shows which units were
+hits (`MARCH_OBJ_HIT`) and which went through clang.
 
 A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
 reverse: besides clang's level, the TIR passes number their fresh names per
@@ -290,9 +298,22 @@ near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
+**The `refine` stamp is large:** `MARCH_REFINE_PROF=1` (with `--check` or a compile, or
+`march check`) prints the stage's own table to stderr (`lib/refine/prof.ml`): wall time per
+phase of each pass of `Refine_check.check_module_pass`, time and calls of the discharge path
+(key, cache lookup, solver), the VC-cache hits and misses by stage, and `visit <file>` per
+source file. Two passes in the table mean a late metric certificate
+(`MARCH_REFLECT_DEBUG=1` names the functions). The switch only measures.
+
 **Don't:** use absolute-ms baselines as regression detectors. Only a same-box
 A/B against a compiler built from the base commit means anything; check the load
-average first.
+average first. The two compilers must load the same stdlib: build the base in its own
+worktree (a copied binary looks for the stdlib relative to itself and was seen to check a
+different program), and set `MARCH_STDLIB=<tree>/stdlib` for each run, or restage with
+`dune build --root . @stdlib/all`. A targeted `dune build bin/main.exe` leaves
+`_build/default/stdlib` as it was, so after a merge that touched `stdlib/` the compiler
+checks the old one and looks faster than it is. `MARCH_REFINE_PROF`'s discharge counts are
+the tell: they must be equal on both sides.
 
 ## An unproven refinement obligation (`refinement_unverified`, `cap verified` error)
 

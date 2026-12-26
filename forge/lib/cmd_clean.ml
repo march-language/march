@@ -26,6 +26,17 @@ let sweep_dep_grants (proj : Project.project) =
         then (try Sys.remove (Filename.concat dir n) with Sys_error _ -> ()))
       names
 
+(** Remove the compiler's store of compiled unit objects,
+    [~/.march/cas/objects-v1] ([March_cas.Object_store]).  It is shared by
+    every project of this user: the next split build of any of them compiles
+    all its units once.  [--cas] and [--all] do this. *)
+let clean_object_store () =
+  match March_cas.Object_store.root () with
+  | Some root when Sys.file_exists root ->
+    rm_rf root;
+    Printf.printf "cleaned %s\n%!" root
+  | _ -> ()
+
 let run ~cas ~all =
   match Project.load () with
   | Error msg -> Error msg
@@ -35,6 +46,7 @@ let run ~cas ~all =
     if all then begin
       if Sys.file_exists march_dir then rm_rf march_dir;
       Printf.printf "cleaned %s\n%!" march_dir;
+      clean_object_store ();
       Ok ()
     end else if cas then begin
       let build_dir = Filename.concat march_dir "build" in
@@ -42,6 +54,7 @@ let run ~cas ~all =
       if Sys.file_exists build_dir then rm_rf build_dir;
       if Sys.file_exists cas_dir   then rm_rf cas_dir;
       Printf.printf "cleaned build/ and cas/\n%!";
+      clean_object_store ();
       Ok ()
     end else begin
       let build_dir = Filename.concat march_dir "build" in
