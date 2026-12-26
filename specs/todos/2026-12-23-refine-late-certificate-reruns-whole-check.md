@@ -24,6 +24,15 @@ the lemma gates and manifest 0.15 s, `collect_all_defs` and the tables 0.13 s. K
 certificates between builds is a design question of its own:
 `specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
 
+**2026-12-26** (`specs/progress/2026-12-26-refine-install-shared-analysis.md`): `main` had
+grown since (the stage was 8.4 s again, `Refine_reflect.install` 1.3 to 1.5 s per pass). The
+two analyses of one `install` now share their certificate-free part. On forgepm the first pass
+is about 4.2 s and the second about 2.5 s of a 6.75 s stage. Per pass: `Refine_reflect.install`
+0.75 s, `gate_unverified_posts_ih` 0.8 s and 0.4 s, the final walk 0.9 s and 0.7 s, the lemma
+gates and manifest 0.15 s, `collect_all_defs` and the tables 0.13 s. The design question of
+keeping the certificates between builds now has a proposal that proves each one:
+`specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
+
 Ideas, none measured:
 - Decide the metric certificates of R2-blocked functions before `Refine_reflect.install`, by
   walking only the decls that hold their metric sites, so one pass is enough. The certificate
