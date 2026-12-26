@@ -20,18 +20,10 @@
 -- same point: tokens the OCaml filter had read ahead but not yet handed on
 -- are lost on both sides.
 --
--- Two things the port keeps because the parser sees them, both about
--- positions:
---
---   * A token's position is the lexbuf's when the filter returns it, which
---     is the position of the last token READ.  An `NL` that separates two
---     arms was returned after reading ahead, so it carries the position of
---     a later token (`cur` below).  Every other token carries its own.
---   * The lexer takes each token's line and line start from the lexbuf,
---     which the filter overwrites.  A token read while the lexbuf is on an
---     older token gets a wrong line or column (`place` below; `on loop(x)`
---     puts the `(` at column 2).  See
---     specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md.
+-- One thing the port keeps because the parser sees it: a token's position is
+-- the lexbuf's when the filter returns it.  An `NL` that separates two arms
+-- is returned after reading ahead, so it carries the position of a later
+-- token (`cur` below).  Every other token carries its own.
 --
 -- Not ported: `make_with_state`, which watches the filtered tokens to say
 -- which construct a missing `end` belongs to.  It belongs with parse errors.
@@ -198,48 +190,6 @@ mod MarchFilter do
 
   -- ── the soft-keyword layer ────────────────────────────────────────────
 
-  -- Where the OCaml lexer says a token is.  ocamllex does not keep its own
-  -- line count: each lexeme starts where the lexbuf's position says the
-  -- last one ended, and only the byte offset is the lexer's own.  The
-  -- filter writes that position (`cur`) whenever it hands on or peeks a
-  -- token.  When it then reads a NEW token while `cur` is an older one, the
-  -- new token takes its line, and its column's line start, from `cur`:
-  --
-  --   * the line is off by as many lines as `cur` is behind;
-  --   * the column is measured from `cur`'s line start, until the lexer
-  --     passes a line end and takes the true one;
-  --   * a token that starts exactly where the lexer stood (nothing skipped
-  --     before it) starts at `cur`'s end, column and all.
-  --
-  -- When `cur` is the last token read, which is nearly always, this is the
-  -- token unchanged.  `lex` is the lexer's state before it read `t`.
-  pfn place(t : LexToken, lex : LexState, cur : LexToken) : LexToken do
-    let bol = cur.end_off - cur.end_col
-    if cur.end_line == lex.line && cur.end_off == lex.pos && bol == lex.bol do t
-    else
-      let behind = cur.end_line - lex.line
-      let end_bol = if t.end_line > lex.line do t.end_off - t.end_col else bol end
-      let start_bol = if t.start_line > lex.line do t.start_off - t.start_col else bol end
-      if t.start_off == lex.pos do
-        { tok: t.tok, start_line: cur.end_line, start_col: cur.end_col, end_line: t.end_line + behind,
-          end_col: t.end_off - end_bol, start_off: cur.end_off, end_off: t.end_off }
-      else
-        { tok: t.tok, start_line: t.start_line + behind, start_col: t.start_off - start_bol,
-          end_line: t.end_line + behind, end_col: t.end_off - end_bol, start_off: t.start_off, end_off: t.end_off }
-      end
-    end
-  end
-
-  -- The same for the position of a lexer error.
-  pfn place_error(line : Int, col : Int, lex : LexState, cur : LexToken) : (Int, Int) do
-    let bol = cur.end_off - cur.end_col
-    let behind = cur.end_line - lex.line
-    if cur.end_line == lex.line && cur.end_off == lex.pos && bol == lex.bol do (line, col)
-    else if line > lex.line do (line + behind, col)
-    else if lex.bol + col == lex.pos do (cur.end_line, cur.end_col)
-    else (line + behind, lex.bol + col - bol) end end end
-  end
-
   -- The length of `Lexing.lexeme` after the OCaml lexer returns `t`: the
   -- text of the LAST rule that matched.  For a string that is its closing
   -- quote (or the `${` it stops at), for a newline the line break alone even
@@ -262,12 +212,8 @@ mod MarchFilter do
   pfn read_lexer(st : FilterState) : Result((LexToken, FilterState), FilterError) do
     match MarchLexer.next(st.src, st.lex) do
       LexTok(t, lex2) ->
-        let placed = place(t, st.lex, st.cur)
-        Ok((placed, { st with lex: lex2, cur: placed, lexeme: lexeme_length(st.src, t, st.lex) }))
-      LexErr(e, line, col) ->
-        match place_error(line, col, st.lex, st.cur) do
-          (l, c) -> Err(FilterLexError(e, l, c))
-        end
+        Ok((t, { st with lex: lex2, cur: t, lexeme: lexeme_length(st.src, t, st.lex) }))
+      LexErr(e, line, col) -> Err(FilterLexError(e, line, col))
     end
   end
 
@@ -374,8 +320,7 @@ mod MarchFilter do
 
   -- The next token of the soft-keyword layer, with the position the lexer
   -- gave it.  A token held over from the last call (`pending`) is taken
-  -- without moving `cur`, so a second lookahead from it reads the lexer
-  -- with `cur` still on the token before: see `place`.
+  -- without moving `cur`.
   pfn soft_token(st : FilterState) : Result((LexToken, FilterState), FilterError) do
     let? (t, st1) = match st.pending do
       Some(saved) -> Ok((saved, { st with pending: None }))

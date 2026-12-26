@@ -56,6 +56,20 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
      here except in the DSL). We demote them before the rest of the filter runs,
      using a one-token lookahead that preserves lexbuf positions so spans stay
      correct. *)
+  (* Where the lexer itself stopped.  Everything below reads ahead and then
+     puts an older token's positions back in the lexbuf, and ocamllex takes
+     the line, line start and offset of a new token from [lex_curr_p].  So
+     the lexer's own position goes back in before each real read; without
+     that, the `(` of `on loop(x)` starts where `on` ended. *)
+  let base_lexer =
+    let orig = base_lexer in
+    let lexer_at = ref None in
+    fun lexbuf ->
+      Option.iter (fun p -> lexbuf.Lexing.lex_curr_p <- p) !lexer_at;
+      let tok = orig lexbuf in
+      lexer_at := Some lexbuf.Lexing.lex_curr_p;
+      tok
+  in
   let base_lexer =
     let orig = base_lexer in
     let pending : (Parser.token * Lexing.position * Lexing.position) option ref =

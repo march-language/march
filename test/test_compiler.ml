@@ -16855,6 +16855,23 @@ let test_parse_resets_interpolation_state () =
   Alcotest.(check (pair int int)) "same position after a parse that failed inside ${" fresh (stuck_at stray);
   Alcotest.(check (pair int int)) "at the stray brace" (2, 14) fresh
 
+(* Two soft keywords in a row: the filter read `loop` to decide about `on`,
+   put `on`'s position back, then read `(` to decide about `loop`, and the
+   lexer gave `(` the line and column where `on` ended. *)
+let test_soft_keywords_in_a_row_keep_positions () =
+  let starts src =
+    let lexbuf = Lexing.from_string src in
+    let next = March_parser.Token_filter.make March_lexer.Lexer.token in
+    let rec go acc =
+      let tok = next lexbuf in
+      let p = lexbuf.Lexing.lex_start_p in
+      let acc = (p.Lexing.pos_lnum, p.pos_cnum - p.pos_bol) :: acc in
+      if tok = March_parser.Parser.EOF then List.rev acc else go acc in
+    go [] in
+  let check = Alcotest.(check (list (pair int int))) in
+  check "on one line" [ (1, 0); (1, 3); (1, 7); (1, 8); (1, 9); (1, 10) ] (starts "on loop(x)");
+  check "over three lines" [ (1, 0); (2, 1); (3, 2); (3, 3); (3, 4); (3, 5) ] (starts "on\n loop\n  (x)")
+
 (* D3: every rendered diagnostic ends its headline with ` [slug]` (appended to
    the FIRST line only, so a fragment grep of the headline still matches), and
    the explain pointer appears once per run per code that has a page. *)
@@ -21653,6 +21670,7 @@ let compiler_suites =
       ( "parser",
         [
           Alcotest.test_case "a failed parse leaves no interpolation state" `Quick test_parse_resets_interpolation_state;
+          Alcotest.test_case "soft keywords in a row keep positions" `Quick test_soft_keywords_in_a_row_keep_positions;
           Alcotest.test_case "integer expr" `Quick test_parse_expr_int;
           Alcotest.test_case "atom expr" `Quick test_parse_expr_atom;
           Alcotest.test_case "pipe expr" `Quick test_parse_expr_pipe;

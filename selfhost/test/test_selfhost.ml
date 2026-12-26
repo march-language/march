@@ -216,6 +216,11 @@ let filter_cases =
     "f : scoped File.Handle -> r\nscoped affine H\nscoped linear H\nscoped x\nscoped(1)\nlet scoped = 1";
     "if a do 1 elif b do 2 else 3 end\nelsif x\nelif + 1\nelif = 2\nelif(1)\nelif\nelif !x\nelif \"s\"";
     "not p(n)\nnot(x)\nfn not(b) do b end\nnot, x\n(not)\nnot\nelse not p(n) end\nnot !x\nnot 1\nnot :a";
+    (* soft keywords in a row, then a fresh token: on the line, and across
+       line breaks, a string of two lines, and a lexer error *)
+    "on loop(x)\non loop\n  (x)\non\nloop\n\n   (x)\nnot not not x\nrole by(1)\ntest describe\n  setup_all\n x";
+    "test \"a\nb\" (c)\nnot not \"a\nb\" (c)\non loop -- c\n(d)";
+    "on loop #"; "on loop\n  #"; "not not \"abc"; "on\nloop\n   \"\\q\"";
     (* a soft keyword at the very end, and before a lexer error *)
     "role"; "init"; "test"; "loop"; "not"; "ghost"; "x by"; "role #"; "init ;"; "not \"abc"; "match #"; "choose ;";
     (* match bodies *)
@@ -1902,6 +1907,44 @@ let check_seam_broken () =
 
 let cleanup () = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote (Lazy.force scratch))))
 
+(* The filter renames tokens and drops newlines.  It never moves a token, so
+   apart from newlines the filtered stream has the lexer's own positions, one
+   for one.  (Equality of the two filters cannot show this: both had the bug.)
+   A lexer error can lose tokens read ahead, so the shorter list decides. *)
+let positions ~filtered src =
+  let lexbuf = Lexing.from_string src in
+  L.interp_depth := 0;
+  L.interp_triple := false;
+  let token = if filtered then March_parser.Token_filter.make L.token else L.token in
+  let rec go acc =
+    match token lexbuf with
+    | P.NL -> go acc
+    | tok ->
+      let acc = (pos lexbuf.lex_start_p ^ "-" ^ pos lexbuf.lex_curr_p, name tok) :: acc in
+      if tok = P.EOF then List.rev acc else go acc
+    | exception (L.Lexer_error _ | L.Lexer_error_fix _ | March_errors.Errors.ParseError _) -> List.rev acc
+  in
+  go []
+
+let check_positions () =
+  let bad = ref [] and tokens = ref 0 in
+  let check path src =
+    let rec go = function
+      | (want, _) :: xs, (got, tok) :: ys ->
+        incr tokens;
+        if want = got then go (xs, ys)
+        else bad := Printf.sprintf "%s: %s is at %s, the lexer says %s" path tok got want :: !bad
+      | _ -> ()
+    in
+    go (positions ~filtered:false src, positions ~filtered:true src)
+  in
+  List.iteri (fun i src -> check (Printf.sprintf "filter case %d" i) src) filter_cases;
+  List.iter (fun path -> check path (read path)) (corpus ());
+  Printf.printf "%d tokens\n" !tokens;
+  match List.rev !bad with
+  | [] -> ()
+  | first :: _ -> Alcotest.failf "a token moved in %d inputs. The first:\n%s" (List.length !bad) first
+
 let () =
   at_exit (fun () -> if (not !failed) && Sys.getenv_opt "MARCH_TEST_KEEP" = None then cleanup ());
   Alcotest.run "selfhost"
@@ -1915,7 +1958,8 @@ let () =
           Alcotest.test_case "hard cases" `Quick (check_group ~filtered:true "hard");
           Alcotest.test_case "filter cases" `Quick (check_group ~filtered:true "filter");
           Alcotest.test_case "the corpus" `Quick (check_group ~filtered:true "corpus");
-          Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:true "damaged") ] );
+          Alcotest.test_case "damaged copies" `Quick (check_group ~filtered:true "damaged");
+          Alcotest.test_case "every token is where the lexer put it" `Quick check_positions ] );
       ( "parser",
         [ Alcotest.test_case "every keyword" `Quick (check_parse "keywords");
           Alcotest.test_case "hard cases" `Quick (check_parse "hard");

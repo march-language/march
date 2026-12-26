@@ -23,10 +23,10 @@ followed by a newline before `->`).
 Not ported: `make_with_state` (open-construct tracking for parse-error
 messages). It goes with the parser's error reporting.
 
-Two bugs of the OCaml filter were found and are kept by the port, so the
-two stay equal:
+Two bugs of the OCaml filter were found. The port first kept them, so the
+two stayed equal; both are now fixed in both filters:
 
 - `specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md`: a valid
   program is rejected.
-- `specs/todos/2026-12-25-token-filter-lookahead-corrupts-positions.md`: a
+- `specs/progress/2026-12-25-token-filter-lookahead-corrupts-positions.md`: a
   wrong span.

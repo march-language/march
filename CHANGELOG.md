@@ -304,6 +304,9 @@ git log is authoritative for exact commits.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
   says it cannot read the file.
 
+- **Carets after two soft keywords in a row.** In code such as `on loop(x)` or `not not (x)`, the token after the
+  two words was reported where the first word ended, or on an earlier line, so a diagnostic could point at the
+  wrong place.
 - **The formatter accepts a bare carriage return.** A file with a `\r` that is not part of a `\r\n` pair was
   left unformatted ("This is a formatter bug") by `march fmt` and `forge format`. The compiler reads it as a line
   break, and the formatter now does too and writes a newline there. Inside a plain string it is kept.
