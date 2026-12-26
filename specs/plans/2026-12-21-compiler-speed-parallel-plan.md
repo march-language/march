@@ -554,6 +554,12 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
 ### Lane A
 
 **A3. Dependencies typechecked once** (incremental plan, Phase 2; read its bullets first).
+- **Status, 2026-12-26: done in one change, on by default**, with a narrower scope than the PRs
+  below: one layer for all dependencies, built by a forked child so a build that makes the layer
+  and one that finds it run the same code, a verify mode, no proof reuse, the stdlib cache left
+  in place. A re-measure after A7, A8 and A9 put the dependencies' share of pass 2 at 1.9 to 2.0 s
+  in each of the check and the compile. `specs/progress/2026-12-26-typecheck-dependency-layer.md`,
+  `specs/features/typecheck-layer.md`. The bullets below are the plan as written.
 - Files: new `lib/typecheck/typecheck_layer.ml`; new `bin/stage_typecheck.ml`.
 - Do: the stdlib and each dependency package become closed layers cached under `~/.march/cas/`,
   keyed on the package's sources, the compiler identity, the layers beneath, and the typechecker
