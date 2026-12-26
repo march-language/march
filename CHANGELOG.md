@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Project rules in `forge check`.** Put Datalog rules over the facts of `forge facts` in a `rules.dl` at the
+  project root, for example "nothing in `Billing` reaches `IO.Network`". `forge check` fails if a relation named
+  `violation` or `violation_...` has an answer, and prints each answer with its proof. See `docs/tooling.md`.
 - **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
   program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
   variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of
@@ -289,6 +292,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An error names a record type only when the field types match.** A record with the same field names as a
+  declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
+  now shows the pattern's own type.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -750,6 +756,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Datalog.add` and `Datalog.retract` are incremental for every program.** With `not` or a lattice column they
+  used to evaluate everything again. Now only the relations a change reaches are worked out again.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a

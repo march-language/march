@@ -4,6 +4,10 @@
     entry point for app/tool projects.  Emits no binary and skips island
     WASM generation.  Returns a non-zero exit status if any file fails.
 
+    A project with a [rules.dl] at its root also has its rules run over the
+    facts of [forge facts]: every relation named [violation] or
+    [violation_...] must come out empty ([Cmd_facts.check_rules]).
+
     This is the fast feedback command for editor / pre-commit use: it
     catches orphan modules that have bit-rotted without paying for codegen
     or linking.  [forge build] also runs the same checks, but additionally
@@ -53,5 +57,9 @@ let check ?(_quiet = false) () =
       if failed > 0 then
         Error "typecheck failed"
       else
-        Ok (Printf.sprintf "checked %d file(s) in %s" (List.length all_files) lib_dir)
+        let ok = Printf.sprintf "checked %d file(s) in %s" (List.length all_files) lib_dir in
+        match Cmd_facts.rules_file proj with
+        | None -> Ok ok
+        | Some rules ->
+          Result.map (fun () -> ok ^ "\nproject rules hold") (Cmd_facts.check_rules rules)
     end

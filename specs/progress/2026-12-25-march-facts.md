@@ -105,5 +105,5 @@ the nested dependency for them.
 3. Obligations and lemmas as facts (`specs/todos/2026-12-25-facts-obligations.md`).
 4. Actors: message types, sends, spawns (same todo).
 5. Project rules run by `forge check`
-   (`specs/todos/2026-12-25-facts-project-rules.md`).
+   (`specs/progress/2026-12-26-facts-project-rules.md`).
 6. Rules checked against the schema at compile time (same todo).

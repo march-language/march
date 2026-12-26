@@ -460,6 +460,8 @@ forge check
 
 This catches type errors in every file under `lib/` (including orphaned modules that aren't reachable from the entry point), without paying for codegen or linking.
 
+If the project has a `rules.dl` at its root, `forge check` also runs [your project's own rules](#project-rules).
+
 ### Asking the Compiler Questions
 
 `forge query` asks the compiler one question about your project's build and prints the answer. It is for the moments `forge build` can't explain: why a function compiles to what it does, where a generated name came from, or why a build wasn't cached. It runs the compile up to the point it can answer, then stops. Nothing is built, linked, or written to the build cache.
@@ -558,6 +560,34 @@ crosses(F, G, P, Q) :- refs(F, G), fn(F, user, M), fn(G, user, N),
 ```
 
 A rule that reads a relation nothing defines is an error, not an empty answer, so a misspelt `ref(F, G)` is caught. `--explain` prints the proof of each answer.
+
+#### Project rules
+
+Put rules in a file named `rules.dl` at the project root, and `forge check` keeps them true. A relation named `violation`, or a name that starts with `violation_`, must have no answers:
+
+```
+% Nothing in Billing may reach the network.
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+within(C, C) :- cap(_, C).
+within(C, P) :- within(C, K), cap_parent(K, P).
+violation_billing(F, G) :- fn(F, user, "Billing"), reaches(F, G), cap(G, C), within(C, "IO.Network").
+```
+
+`forge check` typechecks first, then runs the rules. Each violation is printed with its proof, and the command fails:
+
+```
+project rules broken:
+  violation_billing("Billing.total", "Socket.connect")
+    violation_billing("Billing.total", "Socket.connect")  [violation_billing#1]
+      fn("Billing.total", user, "Billing")
+      reaches("Billing.total", "Socket.connect")  [reaches#2]
+      ...
+```
+
+- **A rule that cannot be checked fails too:** a relation nothing defines, a facts relation with the wrong number of fields, a `rules.dl` with no `violation` relation, or a missing `forge-march`.
+- **A function that calls a value of unknown origin hides what is behind it.** The rules cannot see past it, so `forge check` prints a note that names those functions. The note does not fail the check.
+- **`cap` holds the exact capability.** `Socket.connect` needs `IO.NetConnect`, a part of `IO.Network`, so `cap(G, "IO.Network")` alone misses it. The `within` rules above include the parts. `forge check` prints a note when a rule names a capability that has parts and no rule reads `cap_parent`.
 
 `march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge`; release archives do not carry it yet, and without it `forge facts` alone still prints the facts.
 

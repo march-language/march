@@ -18,8 +18,8 @@
     outside this file:
 
     - [tvar_display_name] — feeds [pp_ty]'s [Unbound] case only;
-    - [record_field_sig] and [recover_record_name] — the [_record_names]
-      lookup path, used only by [pp_ty];
+    - [record_field_sig] and the [field_shape] helpers — internals of the
+      [_record_names] lookup; [recover_record_name] is the way in;
     - [free_vars_block] — the [Ast.EBlock] arm of the [free_vars_expr]
       recursion.  Its two siblings [free_vars_expr] and [free_vars_pattern]
       do have external callers and stay exported; splitting the family is
@@ -141,13 +141,25 @@ val occurs : int -> int -> ty -> bool
 val _tvar_names : (int, string) Hashtbl.t
 val _tvar_ctr : int ref
 val reset_tvar_display_names : unit -> unit
-val _record_names : (string, string option) Hashtbl.t
-val register_record_name : name:string -> string list -> unit
+(* The declared field types kept beside a recovered record name; see the .ml. *)
+type field_shape =
+  | ShAny
+  | ShBase of string * field_shape list
+  | ShNamed of string
+  | ShTuple of field_shape list
+  | ShArrow of field_shape * field_shape
+type record_name = {
+  rn_name : string;
+  rn_shapes : (string * field_shape) list list;
+}
+val _record_names : (string, record_name option) Hashtbl.t
+val register_record_name : name:string -> (string * Ast.ty) list -> unit
+val recover_record_name : (string * ty) list -> string option
 
 (** Snapshot / reload of [_record_names], making the display-only index
     per-check rather than per-process; see the .ml doc comment. *)
-val record_names_dump : unit -> (string * string option) list
-val record_names_load : (string * string option) list -> unit
+val record_names_dump : unit -> (string * record_name option) list
+val record_names_load : (string * record_name option) list -> unit
 val pp_ty : ?parens:bool -> ty -> string
 val pp_ty_pretty : ?indent:int -> ?width:int -> ty -> string
 val find_arg_mismatch :

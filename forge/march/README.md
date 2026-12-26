@@ -121,6 +121,10 @@ generates projects from a model, requires the facts to equal the model and to
 sum to what `march caps` prints, and compares each `--why-cap` answer with a
 plain breadth-first walk.
 
+`forge check` runs a project's `rules.dl` through `forge-march facts-check`
+(`violations` in `cmd_facts.march`): every relation named `violation` or
+`violation_...` must come out empty. The same test holds it to a plain walk.
+
 ## What the test covers
 
 `forge/test/test_forge_march.ml`, eight cases:

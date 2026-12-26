@@ -3,6 +3,7 @@
     {v
     forge facts                               print the facts
     forge facts --rules FILE GOAL [--explain] run Datalog rules over them
+    forge check                               also runs the rules in rules.dl
     forge facts --why-cap CAP [--from FN] [--all] [--explain]
                                               which functions FN reaches need CAP, and how
     v}
@@ -193,3 +194,17 @@ let why_cap ?(explain = false) ?(all = false) ?from ~(cap : string) () : (int, s
            @ (if all then [ "--all" ] else [])
            @ (match from with Some f -> [ "--from"; f ] | None -> [])
            @ [ file; asked ]))
+
+(** The project rules [forge check] runs, when the project has them. *)
+let rules_file (proj : Project.project) : string option =
+  let f = Filename.concat proj.Project.root "rules.dl" in
+  if Sys.file_exists f then Some f else None
+
+(** Run the project rules.  [Error] when one is broken, when they cannot be
+    read, and when the program that runs them is missing: a rule that was not
+    checked must not look like one that holds. *)
+let check_rules (rules : string) : (unit, string) result =
+  match with_facts_file (fun file -> run_program [ "facts-check"; file; rules ]) with
+  | Ok 0 -> Ok ()
+  | Ok _ -> Error (Printf.sprintf "project rules failed (%s)" rules)
+  | Error e -> Error (Printf.sprintf "project rules not checked (%s): %s" rules e)

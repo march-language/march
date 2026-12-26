@@ -13,7 +13,9 @@
       facts gives, and each chain it prints is a real chain of references of
       the shortest length;
    4. `forge facts --rules` answers a closure rule as a plain closure does,
-      and refuses a relation nothing defines.
+      and refuses a relation nothing defines;
+   5. `forge check` finds exactly the violations of a layering rule in
+      rules.dl that a plain walk finds, and never skips rules in silence.
 
    Case 3 reads the graph from the facts, which case 1 has held to the model,
    because the stdlib's part of the graph is not in the model. *)
@@ -630,6 +632,86 @@ let test_rules () =
   program "schema\t1\nfun\ta\n" "no relation `fun`";
   program "schema\t1\nfn\ta\tuser\tA\n" "has no `main`"
 
+(* ── 5. Project rules in `forge check` ────────────────────────────────── *)
+
+let contains s needle =
+  let n = String.length needle in
+  let rec at i = i + n <= String.length s && (String.sub s i n = needle || at (i + 1)) in
+  at 0
+
+(* No function of module Fx1 may reach code that needs IO.FileRead. *)
+let layer_rules =
+  "reaches(F, F) :- fn(F, user, _).\n\
+   reaches(F, H) :- reaches(F, G), refs(G, H).\n\
+   violation_layer(F, G) :- fn(F, user, \"Fx1\"), reaches(F, G), fn(G, user, _), cap(G, \"IO.FileRead\").\n"
+
+let test_project_rules () =
+  let ps = List.filteri (fun i _ -> i < 5) (Lazy.force projects) in
+  let check_with p rules = write (Filename.concat p.dir "rules.dl") rules; run_forge p.dir "check" in
+  let broken = ref 0 in
+  List.iter
+    (fun p ->
+       let _, rows = facts_of p in
+       let g = graph_of rows in
+       let user f = Hashtbl.find_opt g.g_origin f = Some "user" in
+       let needs f = List.mem "IO.FileRead" (Option.value ~default:[] (Hashtbl.find_opt g.g_caps f)) in
+       let want =
+         List.concat_map
+           (fun f ->
+              if f.modl <> "Fx1" then []
+              else
+                Hashtbl.fold
+                  (fun h _ acc -> if user h && needs h then Printf.sprintf "  violation_layer(%S, %S)" f.key h :: acc else acc)
+                  (distances g f.key) [])
+           p.fns
+         |> List.sort String.compare
+       in
+       let status, out, err = check_with p layer_rules in
+       let what = p.dir ^ ": forge check with rules.dl" in
+       let got = List.filter (fun l -> String.length l > 2 && String.sub l 0 3 = "  v") (lines_of out) in
+       Alcotest.(check (list string)) (what ^ ": the violations") want got;
+       Alcotest.(check int) (what ^ ": exit") (if want = [] then 0 else 1) status;
+       if want = [] then Alcotest.(check bool) (what ^ ": says so") true (contains out "project rules hold")
+       else begin
+         incr broken;
+         Alcotest.(check bool) (what ^ ": the proof goes down to the capability") true
+           (List.exists (fun l -> contains l "    " && contains l "cap(" && contains l "IO.FileRead") (lines_of out));
+         Alcotest.(check bool) (what ^ ": fails as the project's rules") true (contains err "project rules failed")
+       end;
+       let blind = List.filter (fun f -> f.blind) p.fns in
+       Alcotest.(check bool) (what ^ ": names what the rules cannot see through") (blind <> [])
+         (contains out "the project rules cannot see through"))
+    ps;
+  Alcotest.(check bool) "some generated project breaks the rule" true (!broken > 0);
+  let p = List.hd ps in
+  let refused rules needle =
+    let status, _, err = check_with p rules in
+    Alcotest.(check int) (needle ^ ": exit") 1 status;
+    if not (contains err needle) then Alcotest.failf "stderr lacks %S:\n%s" needle err
+  in
+  refused "violation(F) :- ref(F, _).\n" "`ref` is read but never defined";
+  refused "bad(F) :- unknown(F).\n" "they check nothing";
+  refused "violation(F) :- fn(F, user).\n" "`fn` takes 3 fields";
+  refused "violation(F) :- fn(F, user\n" "the project rules";
+  let status, out, _ = check_with p "violation(F) :- fn(F, user, \"Nowhere\").\n" in
+  Alcotest.(check int) "a rule that holds: exit" 0 status;
+  Alcotest.(check bool) "a rule that holds: says so" true (contains out "project rules hold");
+  (* `cap` is exact: naming a capability with parts misses the parts. *)
+  let narrow = "violation(F) :- fn(F, user, _), cap(F, \"IO.FileSystem\").\n" in
+  let _, out, _ = check_with p narrow in
+  Alcotest.(check bool) "a capability with parts: a note" true (contains out "only a part of IO.FileSystem");
+  let _, out, _ = check_with p (narrow ^ "up(C, P) :- cap_parent(C, P).\n") in
+  Alcotest.(check bool) "with cap_parent: no note" false (contains out "only a part of");
+  (* Without the program that runs them, the rules are not silently skipped. *)
+  let status, _, err =
+    run_cmd p.dir ("FORGE_MARCH_BIN=off " ^ Filename.quote (Lazy.force forge) ^ " check") in
+  Alcotest.(check int) "no forge-march: exit" 1 status;
+  Alcotest.(check bool) "no forge-march: says the rules did not run" true (contains err "project rules not checked");
+  List.iter (fun p -> Sys.remove (Filename.concat p.dir "rules.dl")) ps;
+  let status, out, _ = run_forge p.dir "check" in
+  Alcotest.(check int) "no rules.dl: exit" 0 status;
+  Alcotest.(check bool) "no rules.dl: nothing about rules" false (contains out "project rules")
+
 let () =
   Alcotest.run "facts"
     [ ( "facts",
@@ -637,4 +719,5 @@ let () =
           Alcotest.test_case "march facts is sorted and repeatable" `Slow test_march_facts;
           Alcotest.test_case "capabilities sum to what march caps prints" `Slow test_caps_parity;
           Alcotest.test_case "--why-cap prints what a plain walk gives" `Slow test_why_cap;
-          Alcotest.test_case "--rules answers as a plain closure does, and refuses what is undefined" `Slow test_rules ] ) ]
+          Alcotest.test_case "--rules answers as a plain closure does, and refuses what is undefined" `Slow test_rules;
+          Alcotest.test_case "forge check runs the project's rules" `Slow test_project_rules ] ) ]

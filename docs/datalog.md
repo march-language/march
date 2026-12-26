@@ -275,7 +275,8 @@ first step above, at run time, and returns a `Result`. It knows nothing of your 
 The same database value supports more than `run`:
 
 - `Datalog.add(db, facts)` and `Datalog.retract(db, facts)` update a database and report what
-  became true and what stopped being true.
+  became true and what stopped being true. The result equals a fresh run. Only the relations
+  the change reaches are worked out again, also in a program with `not` or a lattice.
 - `Datalog.run_with(prog, facts, Datalog.DlFirst, max_rounds)` records how each fact was
   derived; `Datalog.explain(db, fact)` then gives the proof tree, and
   `Datalog.proof_to_string` prints it.
@@ -319,8 +320,6 @@ The compiler does this by moving each literal to a private function of its modul
   relation written with the wrong columns is an error wherever it stands.
 - A query fixes columns to values. A query that joins relations, or compares columns, is
   written as a rule: give the answer its own record type and read it with `rows` or `where`.
-- A pattern that is refused is reported against the record type's name: `expected Reach` where
-  the pattern type is meant. The notes under the message name the field at fault.
 - Record types are structural. Two record types with the same fields are one type, so give
   each relation its own function: `Datalog.rows(db, reach_relation())` decides which rows you
   get, not the annotation on the result.

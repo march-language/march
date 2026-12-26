@@ -402,7 +402,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
                the same reason the round-1 fix insisted on byte-identical
                diagnostics rather than "close enough". *)
         let (cached_counter : int) = next () in
-        let (cached_record_names : (string * string option) list) =
+        let (cached_record_names :
+               (string * March_typecheck.Typecheck_types.record_name option) list) =
           next () in
         (* The stdlib's own type identities and what the type names in its
            files resolved to (Typecheck_nominal): a warm run never walks the

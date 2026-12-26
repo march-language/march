@@ -228,7 +228,8 @@ let check_cmd =
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "check"
-           ~doc:"Typecheck every .march file in the project without producing a binary")
+           ~doc:"Typecheck every .march file in the project without producing a binary, and run the \
+                 project's own rules (rules.dl) if it has them")
     Term.(const run $ const ())
 
 (* ------------------------------------------------------------------- forge fix *)

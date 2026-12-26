@@ -131,9 +131,10 @@ val _counter : int ref
 val fresh_var : int -> ty
 val repr : ty -> ty
 val reset_tvar_display_names : unit -> unit
-val _record_names : (string, string option) Hashtbl.t
-val record_names_dump : unit -> (string * string option) list
-val record_names_load : (string * string option) list -> unit
+val _record_names : (string, Typecheck_types.record_name option) Hashtbl.t
+val recover_record_name : (string * ty) list -> string option
+val record_names_dump : unit -> (string * Typecheck_types.record_name option) list
+val record_names_load : (string * Typecheck_types.record_name option) list -> unit
 val pp_ty : ?parens:bool -> ty -> string
 val pp_ty_pretty : ?indent:int -> ?width:int -> ty -> string
 val pp_session_ty : session_ty -> string
@@ -274,7 +275,7 @@ type env = {
   type_map : (Ast.span, ty) Hashtbl.t;
   vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Ast.span) list;
-  record_names_snapshot : (string * string option) list;
+  record_names_snapshot : (string * Typecheck_types.record_name option) list;
   refs : ref_record list ref;
   current_decl : string ref;
   scheme_witnesses : (int list, constraint_ list * ty) Hashtbl.t;
