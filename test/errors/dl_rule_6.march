@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: This is at line 1, column 35 of the rule text.
+-- An escape in the literal (\") breaks the one-to-one mapping from the text
+-- to the source, so the whole literal is the span and a note gives the place.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let rules = ~dl"reach(X, Y) :- edge(X, \"b c\", _), far(Y)."
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

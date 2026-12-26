@@ -1,4 +1,4 @@
-# Facts: project rules in `forge check`, and rules checked at compile time
+# Facts: project rules in `forge check`
 
 **Logged:** 2026-12-25. Follows `specs/progress/2026-12-25-march-facts.md`.
 
@@ -22,10 +22,14 @@ unsound past one).
 
 ## Rules checked at compile time
 
-`forge facts --rules` refuses a rule that reads a relation neither a rule
-nor the schema defines. That check runs in the March program. The same
-check, plus field counts and safety, could run in the compiler on a
-`Datalog.of_string` literal, so that a broken rule is a compile error.
+Done for rule literals in a program: `specs/progress/2026-12-25-checked-datalog-rules.md`
+(`~dl"..."` and `derive Relation`).
+
+Still open here: a project rules file is not a literal, so `forge check`
+would check it against the facts schema (`ForgeFacts` in
+`forge/march/facts.march`) the way `forge facts --rules` does at run time.
+The compiler's checker (`lib/dlcheck`) takes any schema, so the facts
+relations could be declared to it as record types.
 
 ## Uses waiting on this
 

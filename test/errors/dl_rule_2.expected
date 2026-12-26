@@ -1,0 +1,32 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_2.march
+
+`edge` has 3 columns, but it is written with 2 here. [dl_rule]
+
+14 |       reach(X, Y) :- edge(X, Y).
+                          ^^^^
+
+    `edge` is the relation of `Edge`, whose fields are: from : String, to : String, cost : Int.
+    run `march --explain dl_rule`
+
+
+-- RULES ------------------------- errors/dl_rule_2.march
+
+`edge` has 3 columns, but it is written with 2 here. [dl_rule]
+
+15 |       reach(X, Z) :- reach(X, Y), edge(Y, Z).
+                                       ^^^^
+
+    `edge` is the relation of `Edge`, whose fields are: from : String, to : String, cost : Int.
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_2.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+17 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

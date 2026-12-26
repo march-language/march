@@ -1,0 +1,15 @@
+-- EXPECT-ERROR: The variable `Z` is not bound by a positive atom in the rule's body.
+-- What the engine would refuse at run time is refused here: an unsafe variable.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let rules = ~dl"reach(X, Y) :- edge(X, Y, _), not reach(Y, Z)."
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

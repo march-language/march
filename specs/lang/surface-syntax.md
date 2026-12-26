@@ -682,6 +682,18 @@ let info = "x = ${to_string(x)}"
 
 Any uppercase letter can be a sigil prefix (`~H`, `~R`, etc.).
 
+A lowercase name is a sigil too: `~name"..."` calls `Sigil.name` with the text. The
+stdlib has `~toml`, `~xml`, `~yaml` and `~dl`. These parse their text, so they refuse
+`${...}` interpolation.
+
+```march
+~dl"reach(X, Y) :- edge(X, Y)."   -- Datalog rules, checked when the program is compiled
+```
+
+`~dl` is the one sigil the compiler checks: a syntax error in the rules, a relation
+nothing defines or a column of the wrong kind is a compile error (`dl_rule`) that points
+inside the literal. See the Datalog guide (`docs/datalog.md`).
+
 ---
 
 ## Tuples

@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/unknown_derive_4.march","start_line":5,"start_col":9,"end_line":5,"end_col":17,"message":"I can't derive `Relation` for `Shape`: a relation is derived from a record type, whose fields are its columns.\nDeclare it as `type T = { field : String, ... }`.","code":"unknown_derive","fix":null,"labels":[],"notes":[],"category":"INTERFACE"}
