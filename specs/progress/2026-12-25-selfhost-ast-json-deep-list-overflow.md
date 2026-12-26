@@ -38,3 +38,13 @@ seam, at a higher count: built with `--opt 2`, `selfhost/frontend.march`
 reads a 1000-element list literal and overflows on 5000. So `--opt 2` moves
 the limit and does not remove it. Item 1 of
 `2026-12-26-selfhost-seam-open-items.md`.
+
+## Done, 2026-12-26
+
+Fixed in the runtime, not in the writer: `main` now has a 256 MiB stack
+(`specs/progress/2026-12-26-main-stack-limit.md`). The `deep` inputs of
+`selfhost/test/test_selfhost.ml` hold a 4000-element list literal, 3000
+nested brackets and a 4000-term sum, and every group reads them: the JSON
+writer, the diagnostics, the wire writer and the seam. The generator's
+sixteen-at-a-time join (`selfhost/gen/gen_tables.ml`) is no longer needed
+and was left as it is.

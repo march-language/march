@@ -103,11 +103,11 @@ set would prove nothing.
 
 **Limits** (`specs/todos/2026-12-26-selfhost-seam-open-items.md`):
 
-- **Depth.** A March program runs on a 1 MiB stack. A list literal is one
-  nested `Cons` per element, and the frontend overflows somewhere between
-  1000 and 5000 elements (so does an expression nested that deep). The
-  compiler then stops with the frontend's exit status. The OCaml parser has
-  no such limit.
+- **Long lists are slow.** A list literal is one nested `Cons` per element,
+  and the writers build one string per level, so the time grows with the
+  square of the length: 5000 elements take 0.3 s, 20000 take 10 s. (Depth
+  itself is no longer a limit: `main` has a 256 MiB stack, and the `deep`
+  inputs of the test hold a 4000-element list and 3000 nested brackets.)
 - **A process per parse.** Fine for `march FILE` (a small program crosses
   7 times: the file and the stdlib modules not served from a cache). Too
   slow for the language server, which parses on every keystroke.

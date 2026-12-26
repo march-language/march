@@ -1280,16 +1280,16 @@ static void registry_remove(march_proc *p) {
  * Sets *alloc_size to the total reservation size and *mmap_base_out to the
  * base of the mmap (for munmap on process death).
  */
-static void *stack_alloc_lazy(size_t *alloc_size, void **mmap_base_out) {
+static void *stack_alloc_sized(size_t max, size_t *alloc_size, void **mmap_base_out) {
     size_t page  = sched_page_size();
-    size_t total = MARCH_STACK_MAX + page;   /* guard page + max usable */
+    size_t total = max + page;   /* guard page + max usable */
 
     /* Reserve the full range as PROT_NONE. */
     void *mem = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) return NULL;
 
     /* Make the top MARCH_STACK_INITIAL bytes read/write — the initial usable stack. */
-    void *usable_start = (char *)mem + MARCH_STACK_MAX;   /* = mem + total - page */
+    void *usable_start = (char *)mem + max;   /* = mem + total - page */
     if (mprotect(usable_start, MARCH_STACK_INITIAL, PROT_READ | PROT_WRITE) != 0) {
         munmap(mem, total);
         return NULL;
@@ -1298,6 +1298,41 @@ static void *stack_alloc_lazy(size_t *alloc_size, void **mmap_base_out) {
     *alloc_size    = total;
     *mmap_base_out = mem;
     return usable_start;   /* initial stack_base (bottom of usable region) */
+}
+
+static void *stack_alloc_lazy(size_t *alloc_size, void **mmap_base_out) {
+    return stack_alloc_sized(MARCH_STACK_MAX, alloc_size, mmap_base_out);
+}
+
+/* The compiled `main` green thread gets a larger reservation than every
+ * other proc: MARCH_MAIN_STACK_MAX, or MARCH_MAIN_STACK_MB megabytes from
+ * the environment.  A program that recurses over its input (a parser, a
+ * tree printer) does so on main, and 1 MiB ends at a few thousand levels.
+ * Only address space is reserved; pages are committed as the stack grows,
+ * exactly as for the others.  There is one main, so the cost is one
+ * mapping; the uniform size of all other reservations, which the free-list,
+ * the warm list and the host cache rely on, is untouched: a main stack is
+ * never put on any of them (reap_dead_proc unmaps it).
+ *
+ * Called once, from march_sched_spawn_main, before `main` runs, so the
+ * getenv here cannot race a setenv from March code. */
+static size_t main_stack_max(void) {
+    size_t max = MARCH_MAIN_STACK_MAX;
+    const char *e = getenv("MARCH_MAIN_STACK_MB");
+    if (e && *e) {
+        char *end = NULL;
+        long mb = strtol(e, &end, 10);
+        if (end && *end == '\0' && mb >= 1 && mb <= 65536)
+            max = (size_t)mb * 1024 * 1024;
+    }
+    if (max < MARCH_STACK_MAX) max = MARCH_STACK_MAX;
+    size_t page = sched_page_size();
+    return (max + page - 1) & ~(page - 1);
+}
+
+/* 1 for a reservation of the uniform size, which may be recycled. */
+static int stack_is_uniform(size_t alloc) {
+    return alloc == MARCH_STACK_MAX + sched_page_size();
 }
 
 /* ── Stack free-list (Task 12: recycle reservations on proc death) ─────
@@ -2790,8 +2825,16 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
      * bounded and diagnostic builds are not the workload this fixes). */
     p->stack_base = NULL;
     march_ctx  *cached_ctx = NULL;   /* with a stack from host->cache */
+    /* `main` (follow_current 3) takes its own, larger reservation and never a
+     * recycled one; see main_stack_max.  If the address space will not give
+     * that much, it falls through to an ordinary stack. */
+    if (follow_current == 3) {
+        size_t max = main_stack_max();
+        if (max > MARCH_STACK_MAX)
+            p->stack_base = stack_alloc_sized(max, &p->stack_alloc, &p->stack_mmap_base);
+    }
 #ifndef MARCH_ASAN_BUILD
-    if (host && host->ncache > 0) {
+    if (!p->stack_base && host && host->ncache > 0) {
         host->ncache--;
         p->stack_mmap_base = host->cache[host->ncache].mmap_base;
         p->stack_base      = host->cache[host->ncache].stack_base;
@@ -3321,6 +3364,13 @@ static void sched_reap_dead(march_proc *p) {
      * both are fine because a DEAD proc is never dispatched or
      * grown again. */
 #ifndef MARCH_ASAN_BUILD
+    /* A stack of another size than the uniform one (main's) is not recycled:
+     * every list below assumes the uniform size. */
+    if (p->stack_mmap_base && !stack_is_uniform(p->stack_alloc)) {
+        munmap(p->stack_mmap_base, p->stack_alloc);
+        p->stack_mmap_base = NULL;
+        p->stack_base      = NULL;
+    }
     /* A hosted proc's stack and context go back to its host, for the next
      * one (march_sched_host.cache); this runs on the host's thread. */
     if (p->host && p->stack_mmap_base && p->ctx && host_cache_put(p)) {

@@ -233,6 +233,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`main` no longer dies at a few thousand levels of recursion.** A compiled program's `main` now has a stack
+  limit of 256 MiB (it was 1 MiB, the limit of every green thread), committed as it grows;
+  `MARCH_MAIN_STACK_MB` changes it. Tasks and actors keep 1 MiB. See "Stack size" in the parallelism chapter.
+
 - **A syntax error inside `${...}` no longer disturbs the next parse in the same process.** The lexer kept its
   place inside a string interpolation in global state. A parse that stopped there left it set, so the next parse
   (the next file in the language server, the next REPL input) read its first stray `}` as the end of an

@@ -159,6 +159,15 @@ let keywords_source () =
   let words = Hashtbl.fold (fun kw _ acc -> kw :: acc) L.keyword_table [] |> List.sort compare in
   String.concat "\n" words ^ "\n" ^ String.concat " " (List.map (fun w -> w ^ "x " ^ String.capitalize_ascii w) words)
 
+(* Deep trees: a list literal is one nested [Cons] per element.  The March
+   frontend reads these on main's stack (MARCH_MAIN_STACK_MAX); on the 1 MiB
+   of an ordinary green thread it died on the first two. *)
+let deep_cases =
+  [ "mod T do\n  fn xs() do [" ^ String.concat ", " (List.init 4000 string_of_int) ^ "] end\nend\n";
+    "mod T do\n  fn x() do " ^ String.make 3000 '(' ^ "1" ^ String.make 3000 ')' ^ " end\nend\n";
+    "mod T do\n  fn x() do " ^ String.concat " + " (List.init 4000 string_of_int) ^ " end\nend\n";
+    "mod T do\n  fn x() do [" ^ String.concat ", " (List.init 3000 string_of_int) ^ " end\nend\n" ]
+
 let hard_cases =
   [ "\"a${ f(\"x\") }b\"";
     "\"a${ {x: 1} }b${ y }c\"";
@@ -559,6 +568,7 @@ let inputs =
      @ List.mapi (generated "filter") filter_cases
      @ List.mapi (fun i body -> generated "parser" i ("mod T do\n" ^ body ^ "\nend")) parser_cases
      @ List.mapi (generated "errors") error_cases
+     @ List.mapi (generated "deep") deep_cases
      @ damaged)
 
 (* The compiled dump program. *)
@@ -1500,6 +1510,7 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_parse "filter");
           Alcotest.test_case "parser cases" `Quick (check_parse "parser");
           Alcotest.test_case "error cases" `Quick (check_parse "errors");
+          Alcotest.test_case "deep trees" `Quick (check_parse "deep");
           Alcotest.test_case "the corpus" `Quick (check_parse "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_parse "damaged") ] );
       ( "errors",
@@ -1508,6 +1519,7 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_diag "filter");
           Alcotest.test_case "parser cases" `Quick (check_diag "parser");
           Alcotest.test_case "error cases" `Quick (check_diag "errors");
+          Alcotest.test_case "deep trees" `Quick (check_diag "deep");
           Alcotest.test_case "the corpus" `Quick (check_diag "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_diag "damaged") ] );
       ( "wire",
@@ -1516,6 +1528,7 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_wire "filter");
           Alcotest.test_case "parser cases" `Quick (check_wire "parser");
           Alcotest.test_case "error cases" `Quick (check_wire "errors");
+          Alcotest.test_case "deep trees" `Quick (check_wire "deep");
           Alcotest.test_case "the corpus" `Quick (check_wire "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_wire "damaged") ] );
       ( "seam",
@@ -1524,6 +1537,7 @@ let () =
           Alcotest.test_case "filter cases" `Quick (check_seam "filter");
           Alcotest.test_case "parser cases" `Quick (check_seam "parser");
           Alcotest.test_case "error cases" `Quick (check_seam "errors");
+          Alcotest.test_case "deep trees" `Quick (check_seam "deep");
           Alcotest.test_case "the caller's stuck text" `Quick check_seam_stuck;
           Alcotest.test_case "a broken frontend is reported" `Quick check_seam_broken ] );
       ( "ast",
