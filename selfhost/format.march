@@ -896,6 +896,86 @@ mod MarchFormat do
     end
   end
 
+  pfn starts_lower(t : String) : Bool do
+    let c = if blen(t) > 0 do string_byte_at(t, 0) else 0 end
+    (c >= 97 && c <= 122) || c == 95
+  end
+
+  pfn starts_upper(t : String) : Bool do
+    let c = if blen(t) > 0 do string_byte_at(t, 0) else 0 end
+    c >= 65 && c <= 90
+  end
+
+  pfn plain_lam(p : AstParam, body : AstExpr) : Option((AstPattern, AstExpr)) do
+    match (p.param_ty, p.param_lin) do
+      (None, LinUnrestricted) -> Some((PatVar(p.param_name), body))
+      _ -> None
+    end
+  end
+
+  -- The pattern and body of a lambda the parser built for a list
+  -- comprehension: a plain name is the parameter, any other pattern is one
+  -- `match` on the parameter `__celem`.
+  pfn comp_lambda(e : AstExpr) : Option((AstPattern, AstExpr)) do
+    match e do
+      ELam(Cons(p, Nil), body, _) ->
+        if p.param_name.txt != "__celem" do plain_lam(p, body)
+        else
+          match body do
+            EMatch(EVar(v), Cons(b, Nil), _) ->
+              if v.txt == "__celem" && !is_some(b.branch_guard) do Some((b.branch_pat, b.branch_body))
+              else plain_lam(p, body) end
+            _ -> plain_lam(p, body)
+          end
+        end
+      _ -> None
+    end
+  end
+
+  type FmtComp = { c_body : AstExpr, c_pat : AstPattern, c_src : AstExpr, c_pred : Option(AstExpr) }
+
+  -- A list comprehension.  The parser stores `[e for p in xs, c]` as calls
+  -- of the SINGLE names `List.map` and `List.filter`.  A written
+  -- `List.map(...)` is a field access on `List`, so a name with a dot in it
+  -- marks the comprehension; printed as the call it read back as a
+  -- different program.
+  pfn comprehension(e : AstExpr) : Option(FmtComp) do
+    match e do
+      EApp(EVar(f), Cons(src, Cons(lam, Nil)), _) ->
+        if f.txt != "List.map" do None
+        else
+          match comp_lambda(lam) do
+            None -> None
+            Some((pat, body)) ->
+              match src do
+                EApp(EVar(g), Cons(inner, Cons(flam, Nil)), _) ->
+                  if g.txt != "List.filter" do Some({ c_body: body, c_pat: pat, c_src: src, c_pred: None })
+                  else
+                    match comp_lambda(flam) do
+                      Some((_, pred)) -> Some({ c_body: body, c_pat: pat, c_src: inner, c_pred: Some(pred) })
+                      None -> None
+                    end
+                  end
+                _ -> Some({ c_body: body, c_pat: pat, c_src: src, c_pred: None })
+              end
+          end
+        end
+      _ -> None
+    end
+  end
+
+  -- `spawn(Worker, a, b)` is stored as `ESpawn(ECon(Worker, [a, b], _))`: the
+  -- actor's `init` arguments ride as the constructor's.  A written
+  -- `spawn(Worker(a, b))` is the same tree, so both print in the comma form;
+  -- it is the only one that can spell a lower-case name (`spawn(worker, a)`).
+  pfn spawn_with_args(e : AstExpr) : Option((AstName, List(AstExpr))) do
+    match e do
+      ECon(_, Nil, _) -> None
+      ECon(n, xs, _) -> Some((n, xs))
+      _ -> None
+    end
+  end
+
   pfn app_level(e : AstExpr, f : AstExpr, xs : List(AstExpr)) : Int do
     let op = match f do
       EVar(n) -> n.txt
@@ -924,7 +1004,7 @@ mod MarchFormat do
         EProof(_, _) -> 0
         EPipe(_, _, _) -> 10
         EBlock(Cons(x, Nil), _) -> level_of(x)
-        EApp(f, xs, _) -> app_level(e, f, xs)
+        EApp(f, xs, _) -> if is_some(comprehension(e)) do 90 else app_level(e, f, xs) end
         ECon(_, Nil, _) -> 90
         ECon(_, _, _) -> if is_some(as_list(e)) do 90 else 80 end
         _ -> 90
@@ -937,7 +1017,7 @@ mod MarchFormat do
   -- A call the renderer prints as `head(args)`: not an operator, an
   -- interpolation or a list literal, which are the same nodes.
   pfn plain_call(e : AstExpr) : Option((FmtHead, List(AstExpr))) do
-    if is_bounded(e) do None
+    if is_bounded(e) || is_some(comprehension(e)) do None
     else
       match e do
         EApp(_, Nil, _) -> None
@@ -1203,7 +1283,17 @@ mod MarchFormat do
       EVar(n) -> n.txt
       _ -> ""
     end
-    let call = fn -> callee(sx, ind, f) ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+    let call = fn ->
+      match comprehension(e) do
+        None -> callee(sx, ind, f) ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
+        Some(c) ->
+          let top = "[" ++ render(sx, ind, 0, c.c_body) ++ " for " ++ fmt_pat(sx, c.c_pat) ++ " in "
+            ++ render(sx, ind, 0, c.c_src)
+          match c.c_pred do
+            None -> top ++ "]"
+            Some(pred) -> top ++ ", " ++ render(sx, ind, 0, pred) ++ "]"
+          end
+      end
     match as_interp(e) do
       Some((prefix, parts)) -> render_interp(sx, ind, prefix, parts)
       None ->
@@ -1299,7 +1389,11 @@ mod MarchFormat do
           EAtom(name, Nil, _) -> ":" ++ name
           EAtom(name, xs, _) -> ":" ++ name ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")"
           ESend(target, msg, _) -> "send(" ++ render(sx, ind, 0, target) ++ ", " ++ render(sx, ind, 0, msg) ++ ")"
-          ESpawn(a, _) -> "spawn(" ++ render(sx, ind, 0, a) ++ ")"
+          ESpawn(a, _) ->
+            match spawn_with_args(a) do
+              Some((n, xs)) -> "spawn(" ++ n.txt ++ ", " ++ render_args(sx, ind, 0, xs) ++ ")"
+              None -> "spawn(" ++ render(sx, ind, 0, a) ++ ")"
+            end
           EResultRef(None) -> "v"
           EResultRef(Some(n)) -> "v(" ++ int_to_string(n) ++ ")"
           EDbg(None, _) -> "dbg()"
@@ -2005,9 +2099,12 @@ mod MarchFormat do
   end
 
   pfn variant_text(sx : FmtSrc, x : AstVariant) : String do
+    -- An atom variant (`:ok`) is stored without its colon, and is the only
+    -- variant whose name starts lower-case.
+    let name = if starts_lower(x.var_name.txt) do ":" ++ x.var_name.txt else x.var_name.txt end
     match x.var_args do
-      Nil -> x.var_name.txt
-      tys -> x.var_name.txt ++ "(" ++ string_join(List.map(tys, fn t -> fmt_ty(sx, t)), ", ") ++ ")"
+      Nil -> name
+      tys -> name ++ "(" ++ string_join(List.map(tys, fn t -> fmt_ty(sx, t)), ", ") ++ ")"
     end
   end
 
@@ -2051,7 +2148,7 @@ mod MarchFormat do
         else bar_lines(line(out, ind, top ++ " ="), ind + 1, true, texts) end
       TDRecord(fields) ->
         let texts = List.map(fields, fn f -> field_text(sx, f))
-        let inline = top ++ " = { " ++ string_join(texts, ", ") ++ " }"
+        let inline = if is_empty(texts) do top ++ " = {}" else top ++ " = { " ++ string_join(texts, ", ") ++ " }" end
         if !wide || blen(inline) <= 80 do line(out, ind, inline)
         else line(comma_lines(line(out, ind, top ++ " = {"), ind + 1, texts), ind, "}") end
     end
@@ -2077,12 +2174,30 @@ mod MarchFormat do
 
   -- One `@[...]` line.  A payload of expressions is kept apart from the
   -- name; a one-identifier payload is stored `name:value`.
-  pfn attr_text(sx : FmtSrc, ind : Int, f : AstFnDef, a : String) : String do
-    match assoc(f.fn_attr_args, a) do
+  pfn attr_text(sx : FmtSrc, ind : Int, payload : Option(List(AstExpr)), a : String) : String do
+    match payload do
       Some(xs) -> "@[" ++ a ++ "(" ++ render_args(sx, ind, 0, xs) ++ ")]"
       None ->
         let i = index_byte(a, 58, 0)
         if i < 0 do "@[" ++ a ++ "]" else "@[" ++ string_slice(a, 0, i) ++ "(" ++ from(a, i + 1) ++ ")]" end
+    end
+  end
+
+  -- The `@[...]` lines.  `waiting` holds the payloads in attribute order, one
+  -- entry per attribute that has one, so a name may appear twice, or once
+  -- with a payload and once bare.  Each entry is used once, by the first
+  -- attribute of its name still waiting.
+  pfn attr_lines(sx : FmtSrc, ind : Int, shown : List(String), waiting : List((String, List(AstExpr))),
+                 acc : List(String)) : List(String) do
+    match shown do
+      Nil -> List.reverse(acc)
+      Cons(a, rest) ->
+        match waiting do
+          Cons((n, xs), later) ->
+            if n == a do attr_lines(sx, ind, rest, later, Cons(attr_text(sx, ind, Some(xs), a), acc))
+            else attr_lines(sx, ind, rest, waiting, Cons(attr_text(sx, ind, None, a), acc)) end
+          Nil -> attr_lines(sx, ind, rest, waiting, Cons(attr_text(sx, ind, None, a), acc))
+        end
     end
   end
 
@@ -2096,7 +2211,15 @@ mod MarchFormat do
           None -> ""
           Some(g) -> " when " ++ render(sx, ind, 10, g)
         end
-        let top = kw ++ " " ++ f.fn_name.txt ++ "(" ++ ps ++ ")" ++ ret ++ guard ++ " do"
+        -- `fn f[a : Eq, b : Ord](...)`: the type-variable bounds, on every
+        -- clause like the return type; the parser keeps the first clause's.
+        let bounds = match f.fn_bounds do
+          Nil -> ""
+          bs -> "[" ++ string_join(List.map(bs, fn b -> match b do
+            (n, t) -> n.txt ++ " : " ++ fmt_ty(sx, t)
+          end), ", ") ++ "]"
+        end
+        let top = kw ++ " " ++ f.fn_name.txt ++ bounds ++ "(" ++ ps ++ ")" ++ ret ++ guard ++ " do"
         let out1 = line(emit_body(sx, ind + 1, line(lines(out, ind, attrs), ind, top), c.fc_body), ind, "end")
         -- A multi-clause function prints one declaration per clause.
         fn_clauses(sx, ind, if is_empty(rest) do out1 else nl(out1) end, f, kw, ret, attrs, rest)
@@ -2128,7 +2251,7 @@ mod MarchFormat do
       Some(d) -> line(out, ind, "doc " ++ triple_quote() ++ escape_triple(d) ++ triple_quote())
     end
     let shown = List.filter(f.fn_attrs, fn a -> a != "ghost" && !is_some(needs_var(a)))
-    let attrs = List.map(shown, fn a -> attr_text(sx, ind, f, a))
+    let attrs = attr_lines(sx, ind, shown, f.fn_attr_args, Nil)
     fn_clauses(sx, ind, out1, f, kw, ret, attrs, f.fn_clauses)
   end
 
@@ -2341,9 +2464,9 @@ mod MarchFormat do
   end
 
   pfn sig_type(t : (AstName, List(AstName))) : String do
+    -- A sig's type parameters are written bare: `type T a b`.
     match t do
-      (n, Nil) -> "type " ++ n.txt
-      (n, ps) -> "type " ++ n.txt ++ "(" ++ name_list(ps) ++ ")"
+      (n, ps) -> "type " ++ n.txt ++ string_join(List.map(ps, fn q -> " " ++ q.txt), "")
     end
   end
 
@@ -2419,7 +2542,11 @@ mod MarchFormat do
         let path = dotted(u.use_path)
         match u.use_sel do
           UseAll -> line(out, ind, "import " ++ path)
-          UseNames(ns) -> line(out, ind, "import " ++ path ++ ", only: [" ++ name_list(ns) ++ "]")
+          -- `only: [...]` takes lower-case names; a type or constructor
+          -- name can only be written in the brace form.
+          UseNames(ns) ->
+            if any(ns, fn n -> starts_upper(n.txt)) do line(out, ind, "import " ++ path ++ ".{" ++ name_list(ns) ++ "}")
+            else line(out, ind, "import " ++ path ++ ", only: [" ++ name_list(ns) ++ "]") end
           -- `use A` brings in the module name only.
           UseSingle -> line(out, ind, "use " ++ path)
           UseExcept(ns) -> line(out, ind, "import " ++ path ++ ", except: [" ++ name_list(ns) ++ "]")

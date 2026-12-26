@@ -1197,6 +1197,56 @@ end
 |} in
   Alcotest.(check string) "fn head and let" src (fmt src)
 
+(* ------------------------------------------------------------------ *)
+(* Forms the formatter once refused                                     *)
+(* ------------------------------------------------------------------ *)
+
+(* Each of these was printed as text that did not parse, or that parsed to
+   another program; the round-trip check caught it, so the file was left
+   alone and could never be formatted.  [body] is the module's body, already
+   in formatted form: it must come back unchanged and pass the check. *)
+let check_kept label body =
+  let src = "mod T do\n\n" ^ body ^ "\nend\n" in
+  match March_format.Format.format_source_checked ~filename:"t.march" src with
+  | Error why -> Alcotest.failf "%s: refused: %s" label why
+  | Ok formatted -> Alcotest.(check string) label src formatted
+
+let test_fmt_comprehension () =
+  check_kept "plain" "  fn f(xs) do\n    [x * 2 for x in xs]\n  end\n";
+  check_kept "pattern and filter" "  fn f(xs) do\n    [a for (a, _) in xs, a > 0]\n  end\n";
+  check_kept "nested" "  fn f(xs) do\n    [[y for y in ys, y != x] for (x, ys) in xs]\n  end\n";
+  (* It binds as tightly as a list literal: no parentheses under a field. *)
+  check_kept "field" "  fn f(xs) do\n    [x for x in xs].size\n  end\n";
+  (* A written call is still a call. *)
+  check_kept "a call" "  fn f(xs) do\n    List.map(List.filter(xs, fn x -> x > 0), fn x -> x * 2)\n  end\n"
+
+let test_fmt_spawn_args () =
+  check_kept "upper" "  fn f(p) do\n    spawn(Worker, 1, p)\n  end\n";
+  check_kept "lower" "  fn f(p) do\n    spawn(worker, 1)\n  end\n";
+  check_kept "none" "  fn f(p) do\n    spawn(Worker)\n  end\n"
+
+let test_fmt_atom_variant () =
+  check_kept "atoms" "  type A = B | :d | :e(Int)\n";
+  check_kept "empty record" "  type E = {}\n"
+
+let test_fmt_brace_import () =
+  check_kept "upper" "  import A.{B, c}\n";
+  check_kept "lower" "  import A, only: [b, c]\n"
+
+let test_fmt_attr_payloads () =
+  check_kept "one of two"
+    "  @[stdlib_internal(\"use X\")]\n  @[stdlib_internal]\n  fn f() do\n    1\n  end\n";
+  check_kept "both"
+    "  @[decreases(n, m)]\n  @[decreases(m)]\n  fn f(n, m) do\n    1\n  end\n"
+
+let test_fmt_fn_bounds () =
+  check_kept "one clause" "  fn f[a : Eq, b : Ord](x : a) : a do\n    x\n  end\n";
+  check_kept "two clauses"
+    "  fn g[a : Eq](0, y : a) do\n    y\n  end\n\n  fn g[a : Eq](n, y : a) do\n    y\n  end\n"
+
+let test_fmt_sig_type_params () =
+  check_kept "sig" "  sig S do\n    type T a b\n    type U\n    fn f : Int -> Int\n  end\n"
+
 let () =
   let open Alcotest in
   run "formatter" [
@@ -1275,6 +1325,15 @@ let () =
       test_case "small literals stay inline"    `Quick test_small_literals_stay_inline;
       test_case "record inside list breaks"     `Quick test_wide_record_inside_list_breaks;
       test_case "record let breaks"             `Quick test_wide_record_let_breaks;
+    ];
+    "once refused", [
+      test_case "list comprehension"       `Quick test_fmt_comprehension;
+      test_case "spawn with arguments"     `Quick test_fmt_spawn_args;
+      test_case "atom variant, empty record" `Quick test_fmt_atom_variant;
+      test_case "import of an upper-case name" `Quick test_fmt_brace_import;
+      test_case "attribute payloads"       `Quick test_fmt_attr_payloads;
+      test_case "type-variable bounds"     `Quick test_fmt_fn_bounds;
+      test_case "sig type parameters"      `Quick test_fmt_sig_type_params;
     ];
     "stdlib", [
       test_case "list"    `Quick test_stdlib_list;

@@ -45,7 +45,7 @@ refusal and its reason).
 | Inputs | Result |
 |---|---|
 | 2293 corpus files | equal: 2232 formatted, 61 do not parse |
-| 111 parser cases | equal: 54 formatted, 50 do not parse, 7 refused by both (`specs/todos/2026-12-26-fmt-refuses-seven-syntax-forms.md`) |
+| 111 parser cases | equal: 54 formatted, 50 do not parse, 7 refused by both (`specs/progress/2026-12-26-fmt-refuses-seven-syntax-forms.md`) |
 | 12 formatter cases, written for rules the corpus reaches rarely | equal |
 | 316 lexer, filter and error cases | equal (none parses) |
 | 3000 damaged copies | equal |
@@ -71,8 +71,8 @@ neither).
 ## Found on the way
 
 - The OCaml formatter refuses 7 of the 111 parser cases
-  (`specs/todos/2026-12-26-fmt-refuses-seven-syntax-forms.md`). The port
-  refuses the same ones.
+  (`specs/progress/2026-12-26-fmt-refuses-seven-syntax-forms.md`). The port
+  refused the same ones. Fixed since, in both.
 - A rewritten file gets its old permissions less the umask, from both
   forges. The first March version used `cp -p` and kept the full mode; the
   test caught the difference once a tree had a group-writable file.

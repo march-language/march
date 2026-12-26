@@ -263,7 +263,73 @@ let filter_cases =
    rarely: where a line breaks at 80 columns, a comment inside a declaration
    (that declaration is copied as written), parentheses a pipe stage needs. *)
 let format_cases =
-  [ {|mod T do
+  [ (* Seven forms the formatter once refused: each printed as text that did
+       not parse, or parsed to another program. *)
+    {|mod T do
+  fn c1(xs) do [x * 2 for x in xs] end
+  fn c2(xs) do [a for (a, _) in xs, a > 0] end
+  fn c3(xs) do [fn y -> y + x for x in xs, x > 0 && ok(x)] end
+  fn c4(xs) do [[y for y in ys, y != x] for (x, ys) in xs] end
+  fn c5(xs) do total([x for Some(x) in [f(y) for y in xs]], [x for _ in xs]) ++ [1] end
+  fn c6(xs) do List.map(xs, fn x -> x * 2) end
+  fn c7(xs) do List.map(List.filter(xs, fn x -> x > 0), fn x -> x) end
+  fn c8(xs) do [__celem for __celem in xs] end
+  fn c10(xs) do [x for x in xs].size + [x for x in xs, x > 0].head end
+  fn c9(first_list_of_values, second_list_of_values) do [combine_two(a, b) for (a, b) in zip_them(first_list_of_values, second_list_of_values), a != b] end
+end|};
+    {|mod T do
+  fn s1(p) do spawn(Worker) end
+  fn s2(p) do spawn(Worker, 1, p) end
+  fn s3(p) do spawn(worker, 1) end
+  fn s4(p) do spawn(Worker(1, p)) end
+  fn s5(p) do spawn(Worker, [x for x in p], spawn(Other, 2)) end
+  fn s6(p) do spawn(Mod.Worker) end
+end|};
+    {|mod T do
+  type A = B | C(Int, a -> b needs c) | :d | :e(Int)
+  type Status = :ok | :error(String) | :a_much_longer_atom_name(Int, Int) | :another_long_atom_name(String, String) | Plain
+  always_linear type L = :open | :closed(Int)
+  type E = {}
+  ptype R = { a : Int, linear b : T, affine c : T }
+  tag Phantom
+  use A.B.*
+  use A.{f, g}
+  use A.{}
+  use A.B.f
+  import A.{B, c}
+  import A.{b, c}
+  import A.B.{C}
+  import A.B, only: [f, g]
+  import A, except: [f]
+  sig S do
+    type T a b
+    type U
+    type V a
+    fn f : Int -> Int
+  end
+end|};
+    {|mod T do
+  @[local_delivery(Ok(1))]
+  @[stdlib_internal("use X")]
+  @[stdlib_internal]
+  fn a1() do 1 end
+  @[stdlib_internal]
+  @[stdlib_internal("use X")]
+  @[no_warn_recursion]
+  @[stdlib_internal("use Y")]
+  fn a2() do 1 end
+  @[decreases(n, m)]
+  @[decreases(m)]
+  fn a3(n, m) do 1 end
+  fn b1[a : Eq, b : Ord](x : a) : a needs c do x end
+  pfn b2[s : ConnState](x : s) do x end
+  fn b3[a : Eq](0, y : a) do y end
+  fn b3[a : Eq](n, y : a) when n > 0 do y end
+  doc "bounded"
+  @[no_warn_recursion]
+  fn b4[a : Show](x : a) : String do b4(x) end
+end|};
+    {|mod T do
   fn g(xs) do
     match build_it(first_argument_abcd, { name: "x", size: 12345678, flag: true }) do
       Nil -> 0
@@ -1606,6 +1672,22 @@ let check_format group () =
   Printf.printf "%d %s inputs, %d formatted, %d refused\n%!" (List.length mine) group !formatted !refused;
   write (Filename.concat (Lazy.force scratch) (Printf.sprintf "format.want.%s.txt" group))
     (String.concat "" (List.map (fun (_, path, src) -> ocaml_format path src) mine));
+  (* A refusal is the round-trip check catching a formatter bug: the output
+     did not parse, or parsed to another program.  Both formatters agreeing
+     on it is not enough. *)
+  let refusals =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_format path src in
+        if String.sub want (String.length path + 4) 2 = "re" then Some (String.trim want) else None)
+      mine
+  in
+  (match refusals with
+   | [] -> ()
+   | first :: _ ->
+     failed := true;
+     Alcotest.failf "the formatter refuses %d of %d %s inputs (inputs kept in %s). The first:\n%s"
+       (List.length refusals) (List.length mine) group (Lazy.force scratch) first);
   match bad with
   | [] -> ()
   | _ ->

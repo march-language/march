@@ -233,6 +233,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The formatter no longer refuses seven syntax forms.** `march fmt` and `forge format` left a
+  file unformatted ("This is a formatter bug") when it used a list comprehension, `spawn` with
+  arguments, an atom variant (`:ok`), `import A.{B, c}` with an upper-case name, one attribute
+  name with and without a payload, type-variable bounds (`fn f[a : Eq](...)`) or `type T a b` in
+  a `sig`. Each now prints as written. `spawn(Worker(a, b))` prints as `spawn(Worker, a, b)`
+  (the same program), and `type E = {}` no longer prints as `{  }`.
 - **`main` no longer dies at a few thousand levels of recursion.** A compiled program's `main` now has a stack
   limit of 256 MiB (it was 1 MiB, the limit of every green thread), committed as it grows;
   `MARCH_MAIN_STACK_MB` changes it. Tasks and actors keep 1 MiB. See "Stack size" in the parallelism chapter.
