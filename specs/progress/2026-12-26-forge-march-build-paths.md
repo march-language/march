@@ -44,7 +44,7 @@ code now does the same (`is_dir`).
 
 ## What the test compares
 
-`forge/test/test_forge_march.ml`, in the transcript: 20 projects on disk and
+`forge/test/test_forge_march.ml`, in the transcript: 25 projects on disk and
 one directory with none, a dev and a release build of each. Per build: the
 library path, the dependencies level by level, the grants text or the reason
 for refusing (against the build's own path and against the other build's),
@@ -62,3 +62,31 @@ with and without a toolchain, and with a `[refine]` limit.
 
 - A function named with a keyword (`within`) gives the bare parse error:
   added to `specs/todos/2026-12-25-keyword-as-record-field-bare-parse-error.md`.
+
+## Deliberate breaks
+
+60 single changes to `build_paths.march` and `md5.march`, each followed by
+the test. 59 fail it. One changes nothing observable (`len(name) > 5`
+to `> 4` in `is_test_file`: the `.march` suffix already needs more).
+
+Nine passed at first and showed inputs that were missing; each now fails:
+
+- a dependency locked at a version that is not installed, with one other
+  version there (the strict and the lenient lookup differ only then);
+- a path dependency given as an absolute path;
+- two dependencies that each grant their own dependencies (the order of
+  the nested lines);
+- one dependency declared twice with the same grant (written once);
+- a granting project reached through a link (the manifest's real path);
+- a project with no forge.lock;
+- a March home with no toolchain (the `march` on PATH, no prefix);
+- the grants file itself: the OCaml side had already written the same
+  file, so the March code never had to. The OCaml side now reads its file
+  and removes it.
+
+## Also in this change
+
+forge's March code uses the new stdlib functions: `ForgeRun.status` is
+`Process.run_inherit` and the toolchain link is read with `File.read_link`.
+`specs/todos/2026-12-25-no-readlink-in-stdlib.md` and
+`2026-12-25-stdlib-for-forge-build-commands.md` move to progress.

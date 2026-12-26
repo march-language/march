@@ -157,7 +157,7 @@ plain breadth-first walk.
    whether two manifests have drifted; the
    lockfile text for 27 sets of entries; the hash of 64 manifests; 21 tags,
    14 pin files, 56 `march` requirements and 7 drift pairs.
-   The build's library path, on 20 projects on disk, for a dev and a
+   The build's library path, on 25 projects on disk, for a dev and a
    release build of each: the directories, the dependencies found level by
    level, the grants text or the reason a grant is refused (for the build's
    own path and for the other build's), the shell prefix, and the grants
