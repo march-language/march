@@ -782,6 +782,7 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a
