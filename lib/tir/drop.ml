@@ -2213,6 +2213,12 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
     | _ -> ()
   in
   List.iter (fun (f : Tir.fn_def) -> record_allocs f.Tir.fn_body) fns;
+  (* A computed-once function's result is made immortal by running its deep
+     drop under the runtime's marking pass ([march_module_let_value]), so that
+     drop must exist even when the program never releases a value of the
+     type itself. *)
+  List.iter (fun (f : Tir.fn_def) ->
+      if Tir_names.is_once_fn f.Tir.fn_name then ignore (drop_fn_for env f.Tir.fn_ret_ty)) fns;
   (* Synthesized bodies are built already-rewritten (drop_fn_for is called
      directly when emitting each field op), so they are appended as-is. *)
   { m with Tir.tm_fns = fns @ clo_drops @ actor_drops @ List.rev env.fns }
