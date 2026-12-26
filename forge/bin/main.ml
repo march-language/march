@@ -228,10 +228,31 @@ let build_cmd =
 (* ----------------------------------------------------------------- forge check *)
 
 let check_cmd =
-  let run () =
+  let ocaml () =
     match Cmd_check.check () with
     | Ok msg  -> Printf.printf "%s\n%!" msg
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+  in
+  (* Half moved: the dependency preflight (it hashes cached trees and may
+     fetch one again) runs here, then the March program typechecks, then the
+     project's own rules run (Cmd_check.project_rules).  The March program
+     loads the project again; the preflight changes nothing it reads except a
+     dependency tree it had to replace. *)
+  let run () =
+    match March_program.locate () with
+    | None -> ocaml ()
+    | Some _ ->
+      match Cmd_check.prepare () with
+      | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+      | Ok (proj, _, _, _) ->
+        match March_program.run [ "check" ] with
+        | None -> ocaml ()
+        | Some 0 ->
+          (match Cmd_check.project_rules proj with
+           | Ok None -> ()
+           | Ok (Some held) -> Printf.printf "%s\n%!" held
+           | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
+        | Some status -> exit status
   in
   Cmd.v (Cmd.info "check"
            ~doc:"Typecheck every .march file in the project without producing a binary, and run the \

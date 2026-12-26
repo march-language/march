@@ -482,7 +482,7 @@ mod ForgeBuildPaths do
 
   doc "The grants file for one exact text: named by the text's digest, so two commands never read each other's."
   fn dep_grants_file(proj : ForgeProject.FpProject, text : String) : String do
-    join(proj.root, join(".forge", "dep-grants-" ++ ForgeMd5.hex(text)))
+    join(proj.root, join(".forge", "dep-grants-" ++ md5(text)))
   end
 
   pfn write_grants(file : String, text : String) : Unit do

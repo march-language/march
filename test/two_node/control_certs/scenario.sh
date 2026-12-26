@@ -94,7 +94,7 @@ ctl_until 20 "b to save its new certificate to its MARCH_NODE_CERT file" saved_i
 # ── refusals, by the node ───────────────────────────────────────────────────
 # A certificate item for a that names c: the leader passes it on (it checks
 # items for shape only, holding no operator key), and a refuses it.
-if FOLLOW_S=60 "$HCR" certs "$work/keys" "$eps" "cert:a:$PKI/c.cert" > "$work/other.out" 2> "$work/other.err"; then
+if FOLLOW_S=$(( 60 * TIME_SCALE )) "$HCR" certs "$work/keys" "$eps" "cert:a:$PKI/c.cert" > "$work/other.out" 2> "$work/other.err"; then
   fail "a took a certificate naming another node: $(cat "$work/other.out")"
 fi
 grep -q "HALTED on a: the certificate for a names spiffe://test.local/pool/main/node/c, not this node" "$work/other.err" \

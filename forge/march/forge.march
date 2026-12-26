@@ -31,6 +31,7 @@
 -- fails, and 2 when it does not understand the arguments.
 mod ForgeMain do
   needs IO.Console
+  needs IO.Clock
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
@@ -39,6 +40,7 @@ mod ForgeMain do
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
+                 | FmCheck
                  | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
@@ -183,6 +185,7 @@ mod ForgeMain do
       Cons("init", Nil) -> FmInit
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
+      Cons("check", Nil) -> FmCheck
       _ -> FmUsage
     end
   end
@@ -228,6 +231,14 @@ mod ForgeMain do
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
+      FmCheck ->
+        let tmp = match Authority.must(Process.env("TMPDIR")) do
+          Some(d) -> d
+          None -> "/tmp"
+        end
+        let env = { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
+                    stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
+        finish(ForgeCheck.run(world, env, cwd))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -243,6 +254,7 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
+        IO.warn("       forge-march check    (after forge's dependency preflight)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")

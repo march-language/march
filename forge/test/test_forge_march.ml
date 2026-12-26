@@ -425,7 +425,7 @@ let bp_fixture =
      pkg "main"
        ~rest:"[deps]\nd1 = { path = \"../d1\" }\ngitdep = { git = \"https://example.com/g.git\", tag = \"v1\" }\nreg = \"1.0.0\"\ntwo = \"1\"\nsolo = \"1\"\n[dev-deps]\nd3 = { path = \"../d3\" }\n[dev-only-deps]\nflat = { git = \"https://example.com/f.git\" }\nmissing = { path = \"../nowhere\" }\n[refine]\nrlimit = \"5000\"\n";
      List.iter (fun rel -> f ("main/" ^ rel) "")
-       [ "lib/main.march"; "lib/a/b/c.march"; "lib/a/x.march"; "lib/test_x.march"; "lib/y_test.march"; "lib/._junk.march"; "lib/notes.txt"; "lib/z/._d/e.march"; "config/c.march"; ".forge/generated/gen.march"; "test/t.march" ];
+       [ "lib/main.march"; "lib/a/x.march.spans"; "lib/.hidden/h.march"; "lib/.dot.march"; "lib/a/b/c.march"; "lib/a/x.march"; "lib/test_x.march"; "lib/y_test.march"; "lib/._junk.march"; "lib/notes.txt"; "lib/z/._d/e.march"; "config/c.march"; ".forge/generated/gen.march"; "test/t.march" ];
      f "main/.march-version" "1.0\n";
      Resolver_lockfile.write (Filename.concat t "main/forge.lock")
        [ { Resolver_lockfile.name = "gitdep"; version = None; source = "git:https://example.com/g.git"; commit = Some "abc123"; hash = "sha256:11"; checksum = None };
@@ -459,12 +459,13 @@ let bp_fixture =
      pkg "g_two" ~rest:"[deps]\nq = { path = \"../q\" }\nd1g = { path = \"../d1g\" }\n";
      pkg "g_dup" ~rest:"[deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n[dev-deps]\nd2 = { path = \"../d2\", grant = [\"IO.Console\"] }\n";
      pkg "nolock" ~rest:"[deps]\ngitdep = { git = \"https://example.com/g.git\", tag = \"v1\" }\nflat = { git = \"https://example.com/f.git\" }\n";
+     pkg "pinlink" ~rest:"[deps]\nd3 = { path = \"../d3\" }\n"; f "pinlink/.march-version" "linked\n"; f "pinlink/lib/p.march" "";
      pkg "empty";
      let sh cmd = if Sys.command (Printf.sprintf "cd %s && %s" (Filename.quote t) cmd) <> 0 then failwith cmd in
-     sh "ln -s versions/1.0 home/.march/current && ln -s . main/lib/loop && ln -s .. main/lib/a/up && ln -s no-such-target main/lib/dangling && ln -s no-such-target main/lib/gone.march && ln -s main mainlink && ln -s g_ok g_oklink && ln -s ../../d1/lib main/lib/linked";
+     sh "printf '#!/bin/sh\\n' > home/.march/versions/1.0/bin/march && chmod +x home/.march/versions/1.0/bin/march && ln -s 1.0 home/.march/versions/linked && ln -s versions/1.0 home/.march/current && ln -s . main/lib/loop && ln -s .. main/lib/a/up && ln -s no-such-target main/lib/dangling && ln -s no-such-target main/lib/gone.march && ln -s main mainlink && ln -s g_ok g_oklink && ln -s ../../d1/lib main/lib/linked";
      t)
 
-let bp_projects = [ "main"; "mainlink"; "d1"; "d2"; "d3"; "shadow"; "bastion"; "g_ok"; "d1g"; "g_missing"; "g_conflict"; "g_nbad"; "g_nbad2"; "g_nconf"; "g_nmiss"; "g_ainst"; "g_ndev"; "g_ndev2"; "pinned"; "absp"; "g_two"; "g_dup"; "g_oklink"; "nolock"; "empty"; "none" ]
+let bp_projects = [ "main"; "mainlink"; "d1"; "d2"; "d3"; "shadow"; "bastion"; "g_ok"; "d1g"; "g_missing"; "g_conflict"; "g_nbad"; "g_nbad2"; "g_nconf"; "g_nmiss"; "g_ainst"; "g_ndev"; "g_ndev2"; "pinned"; "absp"; "g_two"; "g_dup"; "g_oklink"; "nolock"; "pinlink"; "empty"; "none" ]
 
 (* Run [f] with HOME at the fixture's home, no MARCH_HOME, and [dir] as the
    working directory, which is what the OCaml code reads them from. *)
@@ -519,6 +520,69 @@ let expected_bp name =
                    (in_world ~march_home:(Filename.concat (Lazy.force bp_fixture) "no-march-home") root (fun () ->
                         esc (Cmd_build.lib_path_env ~release ~grants:false proj))) ])
              [ false; true ])
+
+(* Everything the March compiler needs, and a private HOME for its cache. *)
+let work =
+  lazy
+    (Unix.putenv "MARCH_RUNTIME_DIR" (resolve "MARCH_TEST_RUNTIME_DIR");
+     Unix.putenv "MARCH_STDLIB" (resolve "MARCH_TEST_STDLIB_DIR");
+     Unix.putenv "MARCH_LIB_PATH" (resolve "MARCH_TEST_FORGE_MARCH_DIR");
+     let dir = Filename.temp_dir "forge_march" "" in
+     Unix.putenv "HOME" dir;
+     dir)
+
+(* ── forge check: what it reads in the compiler's output, and its cache key ── *)
+
+let diag_texts =
+  [ ""; "\n"; "-- TYPE MISMATCH --- lib/a.march\n"; "-- WARNING: UNUSED -- lib/a.march\n"; "-- HINT -- x\n"; "-- CAPABILITY -- f\n-- WARNING -- g\n-- NAMING --\n";
+    "\027[31m-- TYPE MISMATCH --- a\027[0m\n\027[1;33m-- WARNING --- b\027[0m\n"; "a.march:1:2: error: no\nb.march:3: warning: hm\nc: error: x: warning: y\n";
+    "-- lower case -- x\n"; "--  -- x\n"; "-- A--\n"; "-- A -\n"; "-- A --"; "-- AB C: D -- e"; "--- TYPE --\n"; "-- TYPE MISMATCH\n"; " -- TYPE -- x\n"; "-- T1 -- x\n";
+    "\027[\027[m-- X -- y"; "\027[31"; "tail\027["; "\027x-- X -- y"; "plain \027[0;1;31mred\027[m text"; ": error: "; ": warning:"; "x: error:y\n"; "-- WARNINGS -- a\n-- HINTS: X -- b\n-- WARN -- c\n"; "-- TYPE-- x\n"; "-- TYPE -x\n"; "-- TYPE - - x\n" ]
+
+let expected_diag t =
+  let e, w = Cmd_build.count_diagnostics t in
+  Printf.sprintf "diag [%s]: %d %d [%s]" (esc t) e w (esc (Cmd_build.strip_ansi t))
+
+let summary_cases = [ (0, 0, 0); (230, 0, 0); (470, 3, 1); (10, 1, 0); (1000, 0, 1); (61230, 2, 2); (90, 1, 1); (123450, 0, 12) ]
+
+(* The line [Cmd_build.print_build_summary] prints, for a time that is a
+   whole number of hundredths of a second (the OCaml code reads a clock). *)
+let expected_summary (ms, e, w) =
+  let time = Printf.sprintf "%d.%02ds" (ms / 1000) (ms mod 1000 / 10) in
+  let plural n word = Printf.sprintf "%d %s%s" n word (if n = 1 then "" else "s") in
+  let parts = (if e > 0 then [ plural e "error" ] else []) @ (if w > 0 then [ plural w "warning" ] else []) in
+  Printf.sprintf "summary %d %d %d: [%s]" ms e w
+    (if parts = [] then "  " ^ time else Printf.sprintf "  %s \xe2\x80\x94 %s" (String.concat ", " parts) time)
+
+let libdir_texts =
+  env_texts
+  @ [ "MARCH_LIB_PATH='/a':'/b c':'/it'\\''s' "; "MARCH_LIB_PATH= "; "MARCH_LIB_PATH="; "xMARCH_LIB_PATH='/no' MARCH_LIB_PATH='/yes' "; "MARCH_LIB_PATH=/bare:/b\\ c:'/q'x "; "PATH='/p':$PATH MARCH_LIB_PATH='/a'::'/b' tail";
+      "MARCH_LIB_PATH='/unclosed"; "MARCH_LIB_PATH='/a':\\"; "MARCH_DEP_GRANTS='/g' MARCH_LIB_PATH='/a' " ]
+
+let expected_libdirs e = Printf.sprintf "libdirs [%s]: %s" (esc e) (strs (Cmd_build.lib_dirs_of_env e))
+
+(* The check cache's key for each project of the build fixture, and the
+   identity of the compiler its prefix runs. *)
+let expected_key name =
+  (* MARCH_STDLIB is part of the compiler's identity: set it as the driver will see it. *)
+  ignore (Lazy.force work);
+  let root = Filename.concat (Lazy.force bp_fixture) name in
+  in_world root (fun () ->
+      match Project.load_from_dir root with
+      | Error _ -> [ Printf.sprintf "key %s: no project" name ]
+      | Ok proj ->
+        let files = Cmd_build.find_march_files (Filename.concat root "lib") in
+        List.concat_map
+          (fun release ->
+            match Cmd_build.lib_path_env ~release proj with
+            | exception Cmd_build.Grant_error _ -> [ Printf.sprintf "key %s release %b: no prefix" name release ]
+            | env ->
+              [ Printf.sprintf "key %s release %b: %s %s sources %s" name release
+                  (Cmd_build.check_all_cache_key ~library:false ~lib_path_env:env ~compiler_id:"cid" files)
+                  (Cmd_build.check_all_cache_key ~library:true ~lib_path_env:env ~compiler_id:"other" (List.rev files))
+                  (strs (List.concat_map Cmd_build.lib_dir_sources (Cmd_build.lib_dirs_of_env env)));
+                Printf.sprintf "key %s release %b: compiler %s" name release (Compiler_identity.compiler_identity ~toolchain_prefix:env) ])
+          [ false; true ])
 
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
@@ -1252,7 +1316,7 @@ let driver =
   end
 
   fn md5_case(t : String) : Unit do
-    out("md5 [" ++ esc(t) ++ "]: " ++ ForgeMd5.hex(t))
+    out("md5 [" ++ esc(t) ++ "]: " ++ md5(t))
   end
 
   fn test_file_case(n : String) : Unit do
@@ -1318,6 +1382,43 @@ let driver =
     end
   end
 
+  fn diag_case(t : String) : Unit do
+    match ForgeCheck.count_diagnostics(t) do
+      (e, w) -> out("diag [" ++ esc(t) ++ "]: " ++ int_to_string(e) ++ " " ++ int_to_string(w) ++ " [" ++ esc(ForgeCheck.strip_ansi(t)) ++ "]")
+    end
+  end
+
+  fn summary_case(ms : Int, e : Int, w : Int) : Unit do
+    out("summary " ++ int_to_string(ms) ++ " " ++ int_to_string(e) ++ " " ++ int_to_string(w) ++ ": [" ++ ForgeCheck.summary(ms, e, w) ++ "]")
+  end
+
+  fn libdirs_case(e : String) : Unit do
+    out("libdirs [" ++ esc(e) ++ "]: " ++ strs(ForgeCheck.lib_dirs_of_env(e)))
+  end
+
+  fn key_release(world : ForgeProject.FpWorld, home : String, root : String, name : String, p : ForgeProject.FpProject, files : List(String), release : Bool) : Unit do
+    let tag = "key " ++ name ++ " release " ++ yes(release)
+    let march_home = ForgeProject.concat(home, ".march")
+    match ForgeBuildPaths.lib_path_env(world, Some(march_home), root, release, true, p) do
+      (Err(_), _) -> out(tag ++ ": no prefix")
+      (Ok(env), _) ->
+        out(tag ++ ": " ++ ForgeCheck.cache_key(false, env, "cid", files) ++ " " ++ ForgeCheck.cache_key(true, env, "other", List.reverse(files))
+            ++ " sources " ++ strs(List.flat_map(ForgeCheck.lib_dirs_of_env(env), fn d -> ForgeCheck.lib_dir_sources(d))))
+        out(tag ++ ": compiler " ++ ForgeCheck.compiler_identity(env, ForgeToolchain.global_version(march_home), Authority.must(Process.env("MARCH_STDLIB"))))
+    end
+  end
+
+  fn key_case(home : String, root : String, name : String) : Unit do
+    let world = { home: Some(home), offline: false, warned: Nil }
+    match ForgeProject.load_from_dir(root) do
+      (_, _, Err(_)) -> out("key " ++ name ++ ": no project")
+      (_, _, Ok(p)) ->
+        let files = ForgeBuildPaths.find_march_files(ForgeProject.concat(root, "lib"))
+        key_release(world, home, root, name, p, files, false)
+        key_release(world, home, root, name, p, files, true)
+    end
+  end
+
   fn offline_case(v : String) : Unit do
     out("offline [" ++ esc(v) ++ "]: " ++ yes(ForgeProject.offline_value(v)))
   end
@@ -1373,6 +1474,11 @@ let calls =
   @ List.map (fun e -> Printf.sprintf "    env_text_case(%s)" (march_string e)) env_texts
   @ (let t = Lazy.force bp_fixture in
      List.map (fun name -> Printf.sprintf "    bp_case(%s, %s, %s)" (march_string (Filename.concat t "home")) (march_string (Filename.concat t name)) (march_string name)) bp_projects)
+  @ List.map (fun t -> Printf.sprintf "    diag_case(%s)" (march_string t)) diag_texts
+  @ List.map (fun (ms, e, w) -> Printf.sprintf "    summary_case(%d, %d, %d)" ms e w) summary_cases
+  @ List.map (fun e -> Printf.sprintf "    libdirs_case(%s)" (march_string e)) libdir_texts
+  @ (let t = Lazy.force bp_fixture in
+     List.map (fun name -> Printf.sprintf "    key_case(%s, %s, %s)" (march_string (Filename.concat t "home")) (march_string (Filename.concat t name)) (march_string name)) bp_projects)
 
 let program =
   let parts = chunks 40 calls in
@@ -1397,19 +1503,11 @@ let expected_all () =
   @ List.concat_map expected_scaffold new_names @ expected_scaffold_fixed
   @ List.map expected_offline offline_values
   @ List.map expected_md5 md5_texts @ List.map expected_test_file test_file_names @ List.map expected_env_text env_texts
-  @ List.concat_map expected_bp bp_projects @ [ "== end" ]
+  @ List.concat_map expected_bp bp_projects
+  @ List.map expected_diag diag_texts @ List.map expected_summary summary_cases @ List.map expected_libdirs libdir_texts
+  @ List.concat_map expected_key bp_projects @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
-
-(* Everything the March compiler needs, and a private HOME for its cache. *)
-let work =
-  lazy
-    (Unix.putenv "MARCH_RUNTIME_DIR" (resolve "MARCH_TEST_RUNTIME_DIR");
-     Unix.putenv "MARCH_STDLIB" (resolve "MARCH_TEST_STDLIB_DIR");
-     Unix.putenv "MARCH_LIB_PATH" (resolve "MARCH_TEST_FORGE_MARCH_DIR");
-     let dir = Filename.temp_dir "forge_march" "" in
-     Unix.putenv "HOME" dir;
-     dir)
 
 let sh dir fmt = Printf.ksprintf (fun cmd -> Sys.command (Printf.sprintf "cd %s && %s" (Filename.quote dir) cmd)) fmt
 
@@ -1483,6 +1581,12 @@ let test_transcript_has_content () =
       ("a locked version that is not there", count (fun l -> starts "bp main release" l && has "/solo/1/lib" l && not (has "inner2" l)), 4);
       ("prefixes with a refine limit", count (fun l -> starts "bp " l && has "MARCH_REFINE_RLIMIT=5000 " l), 4);
       ("digests", count (starts "md5 ["), 12);
+      ("cache keys", count (fun l -> starts "key " l && has " sources [" l), 30);
+      ("cache keys over a spans file", count (fun l -> starts "key main" l && has "x.march.spans" l && not (has ".dot.march" l)), 2);
+      ("compilers found under a prefix", count (fun l -> starts "key " l && has ": compiler " l), 30);
+      ("prefixes whose compiler is behind a link", count (fun l -> starts "bp pinlink" l && has "env: ok PATH='" l && has "/versions/linked/bin'" l), 2);
+      ("outputs with errors and warnings", count (fun l -> starts "diag [" l && not (has "]: 0 0 [" l)), 8);
+      ("outputs with colour removed", count (fun l -> starts "diag [" l && has "\027[" l), 5);
       ("manifests", count (starts "== manifest"), 450);
       ("manifests the reader rejects", count (starts "toml error "), 100);
       ("manifests the reader accepts", count (starts "[] at 0"), 150);
@@ -2036,6 +2140,200 @@ let test_new_agrees () =
       ("ref/std", "new p", "new --syntax-reference " ^ Filename.concat c "ref/syntax_reference.md" ^ " -- p") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge check` ────────────────────────────────────────────────────── *)
+
+(* [text] with every time `N.NNs` written as `T`: the summary line gives the
+   wall time. *)
+let mask_times text =
+  let n = String.length text in
+  let digit c = c >= '0' && c <= '9' in
+  let b = Buffer.create n in
+  let rec go i =
+    if i >= n then ()
+    else if digit text.[i] then begin
+      let j = ref i in
+      while !j < n && digit text.[!j] do incr j done;
+      if !j + 3 < n && text.[!j] = '.' && digit text.[!j + 1] && digit text.[!j + 2] && text.[!j + 3] = 's' then begin
+        Buffer.add_char b 'T'; go (!j + 4)
+      end else begin
+        Buffer.add_string b (String.sub text i (!j - i)); go !j
+      end
+    end else begin
+      Buffer.add_char b text.[i]; go (i + 1)
+    end
+  in
+  go 0;
+  Buffer.contents b
+
+let check_file rel text = Printf.sprintf "mkdir -p %s && printf '%%s' %s > %s" (Filename.quote (Filename.dirname rel)) (Filename.quote text) (Filename.quote rel)
+let good name = Printf.sprintf "mod %s do\n  fn one() : Int do 1 end\nend\n" name
+let warns name = Printf.sprintf "mod %s do\n  fn one(x : Int) : Int do 1 end\nend\n" name
+let wrong name = Printf.sprintf "mod %s do\n  fn one() : Int do \"x\" end\nend\n" name
+
+(* (name, the directory forge runs in, how the tree is made). *)
+let check_trees =
+  let all = String.concat " && " in
+  let lib name = Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n" name in
+  let app ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest in
+  [ ("a library that passes", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P"); check_file "p/lib/sub/q.march" (good "Q") ]);
+    ("a library with a warning", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (warns "P") ]);
+    ("a library with an error", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (wrong "P"); check_file "p/lib/q.march" (warns "Q") ]);
+    ("an app whose entry is under lib/", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (good "App"); check_file "app/lib/other.march" (good "Other") ]);
+    ("an app whose entry is outside lib/", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"main.march\"\n" "app"); check_file "app/main.march" (good "Main"); check_file "app/lib/other.march" (warns "Other") ]);
+    ("an app with a warning in its entry", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (warns "App") ]);
+    ("an app with only an entry", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"main.march\"\n" "app"); check_file "app/main.march" (good "Main") ]);
+    ("an app whose entry is missing", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"gone.march\"\n" "app"); check_file "app/lib/other.march" (good "Other") ]);
+    ("a library with no files", "p", all [ check_file "p/forge.toml" (lib "p"); "mkdir -p p/lib"; check_file "p/lib/notes.txt" "x" ]);
+    ("test files only", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/test_p.march" (good "TestP") ]);
+    ("run from a subdirectory", "p/lib/sub", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P"); check_file "p/lib/sub/q.march" (warns "Q") ]);
+    ( "a path dependency with an unknown key, used by the library", "p",
+      all [ check_file "p/forge.toml" (lib "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\" }\n");
+            check_file "p/lib/p.march" "mod P do\n  fn two() : Int do D.one() + 1 end\nend\n";
+            check_file "d/forge.toml" (lib "d" ^ "shape = 2\n"); check_file "d/lib/d.march" (good "D") ] );
+    ( "a dependency that is granted nothing and prints", "p",
+      all [ check_file "p/forge.toml" (lib "p" ^ "[deps]\nd = { path = \"../d\", grant = [] }\n");
+            check_file "p/lib/p.march" "mod P do\n  needs IO.Console\n  fn two() : Unit do D.say() end\nend\n";
+            check_file "d/forge.toml" (lib "d");
+            check_file "d/lib/d.march" "mod D do\n  needs IO.Console\n  fn say() : Unit do\n    println(\"d\")\n    ()\n  end\nend\n" ] );
+    ( "a dependency that is granted what it uses", "p",
+      all [ check_file "p/forge.toml" (lib "p" ^ "[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n");
+            check_file "p/lib/p.march" "mod P do\n  needs IO.Console\n  fn two() : Unit do D.say() end\nend\n";
+            check_file "d/forge.toml" (lib "d");
+            check_file "d/lib/d.march" "mod D do\n  needs IO.Console\n  fn say() : Unit do\n    println(\"d\")\n    ()\n  end\nend\n" ] );
+    ("a grant for a dependency that is not installed", "p", all [ check_file "p/forge.toml" (lib "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [\"IO.Console\"] }\n"); check_file "p/lib/p.march" (good "P") ]);
+    ("a manifest that is rejected", "p", all [ check_file "p/forge.toml" "[package\n"; check_file "p/lib/p.march" (good "P") ]);
+    ("no manifest", "p", all [ check_file "p/lib/p.march" (good "P") ]);
+    ("a library with no file of its own name", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/other.march" (good "Other") ]);
+    ("a library with an entrypoint key", "p", all [ check_file "p/forge.toml" (lib "p" ^ "entrypoint = \"main.march\"\n"); check_file "p/main.march" (wrong "Main"); check_file "p/lib/p.march" (good "P") ]);
+    ( "a dependency for development only, used by the library", "p",
+      all [ check_file "p/forge.toml" (lib "p" ^ "[dev-deps]\nd = { path = \"../d\" }\n[dev-only-deps]\ne = { path = \"../e\" }\n");
+            check_file "p/lib/p.march" "mod P do\n  fn two() : Int do D.one() + E.one() end\nend\n";
+            check_file "d/forge.toml" (lib "d"); check_file "d/lib/d.march" (good "D"); check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E") ] );
+    ("a compiler that fails without an error line", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P") ]);
+    ("a compiler that prints an error and exits 0", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (good "P") ]) ]
+
+(* The line a `march` on PATH writes down for each call: its arguments,
+   whether colour was asked for, and the library path and grants file forge
+   gave it. *)
+let call_line = {|echo "march $* (colour: ${MARCH_COLOR:-none}) path: $MARCH_LIB_PATH grants: $MARCH_DEP_GRANTS" >> "$(dirname "$0")/../calls.log"|}
+
+(* A `march` that only records the call, then prints [says] on stderr and
+   exits with [status].  forge's part of a check (which files, which path,
+   what is stored and printed again) does not depend on what the compiler
+   is, and the compiler itself costs seconds a run: only three trees use it. *)
+let stand_in ?(says = []) ?(status = 0) () =
+  Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s '[ \"$1\" = check ] || exit 0' %s 'exit %d' > bin/march && chmod +x bin/march" (Filename.quote call_line)
+    (String.concat " " (List.map (fun l -> Filename.quote (Printf.sprintf "echo %s >&2" (Filename.quote l))) says))
+    status
+
+let real_compiler = [ "a library that passes"; "a library with a warning"; "a library with an error" ]
+let unused = "p.march:2:9: warning: Unused variable `x`. [unused_binding]"
+
+let check_trees =
+  List.map
+    (fun (name, dir, tree) ->
+      let march =
+        if List.mem name real_compiler then None
+        else if name = "a compiler that fails without an error line" then Some (stand_in ~says:[ "boom" ] ~status:3 ())
+        else if name = "a compiler that prints an error and exits 0" then Some (stand_in ~says:[ "p.march:1:1: error: made up"; "p.march:2:1: warning: also" ] ())
+        else if List.mem name [ "an app whose entry is outside lib/"; "run from a subdirectory"; "an app with a warning in its entry" ] then Some (stand_in ~says:[ unused ] ())
+        else Some (stand_in ())
+      in
+      (name, dir, match march with None -> tree | Some m -> tree ^ " && " ^ m))
+    check_trees
+
+(* The trees with no dependency: the preflight has nothing to do there, so
+   the March program alone must do what the OCaml code does. *)
+let check_no_deps name = not (List.exists (fun w -> let n = String.length w and m = String.length name in
+                                                    let rec at i = i + n <= m && (String.sub name i n = w || at (i + 1)) in at 0) [ "dependency" ])
+
+let test_check_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_check" "" in
+  let c = Filename.concat t "c" in
+  (* `march` on PATH is a script that records how it was called and runs the
+     compiler under test, so a check that ran no compiler shows as no line. *)
+  let wrapper =
+    Printf.sprintf "mkdir -p bin tmp && printf '%%s\\n' '#!/bin/sh' %s 'exec %s \"$@\"' > bin/march && chmod +x bin/march"
+      (Filename.quote call_line) (Filename.quote (resolve "MARCH_TEST_BIN"))
+  in
+  let env = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let inspect =
+    "echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -type f -print | sort; echo kept:; ls tmp | grep forge_diag; \
+     for f in */.forge/check-cache/* */.forge/dep-grants-*; do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done"
+  in
+  let passed = ref 0 and failed = ref 0 and replayed = ref 0 and ran_once = ref 0 and warned = ref 0 and alone = ref 0 in
+  let shown = ref [] in
+  let has needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+    at 0
+  in
+  let count needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i acc = if i + n > m then acc else at (i + 1) (if String.sub text i n = needle then acc + 1 else acc) in
+    at 0 0
+  in
+  List.iter
+    (fun (name, dir, tree) ->
+      (* Twice in one tree: the second run has the first one's cache. *)
+      let outcome ?(run = forge) bin =
+        let twice = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "%s check; echo \"status $?\"; echo \"status $?\" >&2; %s check; echo \"status $?\"" run run)) in
+        let status, out, err, left = fresh_outcome t ~setup:(wrapper ^ " && " ^ tree ^ " && chmod +x bin/march") ~inspect ~dir ~env:("FORGE_MARCH_BIN=" ^ bin ^ " " ^ env) twice in
+        (status, mask_times out, err, left)
+      in
+      let ((_, out, err, left) as ocaml) = outcome "off" in
+      check_same_outcome (name ^ ", forge with the program") ocaml (outcome march_forge);
+      if check_no_deps name && not (List.mem name real_compiler) then begin
+        incr alone;
+        check_same_outcome (name ^ ", the program alone") ocaml (outcome ~run:march_forge "off")
+      end;
+      if has "checked " out then incr passed;
+      if has "status 1" out then incr failed;
+      if has "warning" err then incr warned;
+      if count "checked " out = 2 && count "march check" left = 1 then incr ran_once;
+      (* The first run writes `status N` on stderr when it ends, so what
+         follows that line is the second run's. *)
+      let second =
+        let mark = "status " in
+        let n = String.length mark and m = String.length err in
+        let rec at i = if i + n > m then "" else if String.sub err i n = mark then String.sub err i (m - i) else at (i + 1) in
+        at 0
+      in
+      if has "warning: Unused" err then
+        shown := Printf.sprintf "%s: %d `checked`, %d compiler runs, %d warnings, %d of them in the second run" name
+                   (count "checked " out) (count "march check" left) (count "warning: Unused" err) (count "warning: Unused" second)
+                 :: !shown;
+      if count "checked " out = 2 && has "warning: Unused" second && count "march check" left = 1 then incr replayed)
+    check_trees;
+  if !passed < 8 then Alcotest.failf "only %d trees passed the check" !passed;
+  if !failed < 6 then Alcotest.failf "only %d trees failed it" !failed;
+  if !warned < 4 then Alcotest.failf "only %d trees had a warning" !warned;
+  (* The check run from inside lib/ uses the stand-in compiler.  With the
+     real one and z3 installed, the compiler leaves its proof cache in the
+     working directory, forge puts those directories on the library path, and
+     the second check misses
+     (specs/todos/2026-12-26-forge-check-from-lib-misses-its-cache.md). *)
+  if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
+  if !replayed < 3 then
+    Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
+  if !alone < 12 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
+  (* What forge passes on, and that the preflight's refusal stops it first. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  let _, _, lib_tree = List.hd check_trees in
+  let status, out, _, _ = fresh_outcome t ~setup:lib_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
+  Alcotest.(check string) "forge check: what the program is given" "got: check\n" out;
+  Alcotest.(check int) "forge check: the program's status" 7 status;
+  let _, _, empty_tree = List.find (fun (name, _, _) -> name = "a library with no files") check_trees in
+  let status, out, err, _ = fresh_outcome t ~setup:empty_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
+  Alcotest.(check string) "forge check with no files: the program is not run" "" out;
+  Alcotest.(check int) "forge check with no files: status" 1 status;
+  if not (has "no .march files found" err) then Alcotest.failf "forge check with no files said: %s" err;
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -2158,4 +2456,5 @@ let () =
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
           Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees;
-          Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees ] ) ]
+          Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees;
+          Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees ] ) ]
