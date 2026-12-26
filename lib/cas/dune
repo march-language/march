@@ -9,7 +9,7 @@
 
 (library
  (name march_cas)
- (modules blake3 blake3_flags serialize hash cas runtime_archive object_store scc pipeline hash_tables)
+ (modules blake3 blake3_flags serialize hash cas runtime_archive object_store tc_layer_store scc pipeline hash_tables)
  (libraries march_tir march_ast unix)
  (foreign_stubs (language c) (names blake3_stubs)
   (flags (:standard (:include blake3_cflags.sexp))))

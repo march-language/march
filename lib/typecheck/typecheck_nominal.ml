@@ -813,3 +813,25 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
     in
     List.iter (decl "" [ "" ]) m.A.mod_decls
   end
+
+(* ── The dependency typecheck layer's view of these tables ───────────────
+   [compute] runs over the whole program, so what it decides for a
+   dependency's declarations can change with the project's: a project type
+   named like a dependency's makes both identities qualified.  The layer key
+   ([Typecheck.check_module_core]) therefore holds everything the check of the
+   dependency modules can read here: the name-keyed tables whole, and the
+   span-keyed ones without the entries at a span in one of the project's own
+   files, which only the project's check looks up.  Sorted, so the bytes do
+   not depend on insertion order. *)
+let layer_key_view ~(project_file : string -> bool) : string =
+  let spans : 'v. (A.span, 'v) Hashtbl.t -> (A.span * 'v) list = fun h ->
+    List.sort compare
+      (Hashtbl.fold (fun (sp : A.span) v acc ->
+           if project_file sp.A.file then acc else (sp, v) :: acc) h []) in
+  let names : 'v. (string, 'v) Hashtbl.t -> (string * 'v) list = fun h ->
+    List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) h []) in
+  Digest.to_hex (Digest.string (Marshal.to_string
+    ( spans refs, spans user_reserved_refs, !current_entry, names arity_tbl,
+      names short_tbl, names std_identity_tbl, names display_short,
+      names base_shadow_tbl, spans record_refs, names record_short,
+      spans ambiguous_refs ) []))

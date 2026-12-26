@@ -463,9 +463,33 @@ type stdlib_seed = {
   seed_refs : (Ast.span * string) list;
 }
 val stdlib_seed : stdlib_seed ref
+
+(* What a check reads of its seed before it needs the seed's whole
+   environment; see the definition. *)
+type seed_summary = {
+  ss_variant_types : string list;
+  ss_identities : (string * int) list;
+  ss_record_names : (string * string option) list;
+  ss_json_derive_sites : (string * Ast.span) list;
+  ss_current_module : string;
+  ss_enclosing_package : string;
+  ss_own_records : string list;
+}
+val seed_summary_of : env -> seed_summary
+
+(* [?seed]: the seed as its summary and a lazy environment, forced only
+   when the check needs it (a check that takes the dependencies from a
+   stored layer does not).  [?seed_env] is the same seed given eagerly.
+   [?layer]: check the dependency modules ahead of the rest and store, or
+   reuse, the state that check ends in ([Typecheck_layer],
+   specs/features/typecheck-layer.md).  Only with a seed; without a usable
+   layer the check is the whole-program one. *)
 val check_module_core :
   ?errors:Err.ctx ->
-  ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
+  ?seed_env:env ->
+  ?seed:seed_summary * env Lazy.t ->
+  ?layer:Typecheck_layer.hooks ->
+  Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val test_build : bool ref
 
 val forget_module : string -> env -> env
@@ -484,7 +508,10 @@ val check_module_with_env_full :
   env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val check_module_full :
   ?errors:Err.ctx ->
-  ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
+  ?seed_env:env ->
+  ?seed:seed_summary * env Lazy.t ->
+  ?layer:Typecheck_layer.hooks ->
+  Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val check_letq_repl : env -> Ast.pattern -> Ast.expr -> env
 val check_letstar_repl : env -> Ast.pattern -> Ast.expr -> env
 
