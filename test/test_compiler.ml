@@ -16840,6 +16840,38 @@ let test_parse_diag_codes () =
     Alcotest.(check int) "hint is the one note" 1 (List.length d.notes)
   | _ -> Alcotest.fail "expected exactly one diagnostic"
 
+(* The lexer's interpolation depth is a global.  A parse that stops inside
+   `${ ... }` must not leave it set for the next parse in the process: there
+   a stray `}` would close an interpolation that is not open, and the lexer
+   would read the code after it as string text. *)
+let test_parse_resets_interpolation_state () =
+  let stuck_at src =
+    match March_parser.Parse.module_ src with
+    | Error [d] -> (d.span.March_ast.Ast.start_line, d.span.March_ast.Ast.start_col)
+    | _ -> Alcotest.fail "expected exactly one diagnostic" in
+  let stray = "mod T do\n  fn f() do g(}) end\n  fn h() do \"a\" end\nend" in
+  let fresh = stuck_at stray in
+  ignore (March_parser.Parse.module_ "mod T do\n  fn f() do \"a ${ ) \" end\nend");
+  Alcotest.(check (pair int int)) "same position after a parse that failed inside ${" fresh (stuck_at stray);
+  Alcotest.(check (pair int int)) "at the stray brace" (2, 14) fresh
+
+(* Two soft keywords in a row: the filter read `loop` to decide about `on`,
+   put `on`'s position back, then read `(` to decide about `loop`, and the
+   lexer gave `(` the line and column where `on` ended. *)
+let test_soft_keywords_in_a_row_keep_positions () =
+  let starts src =
+    let lexbuf = Lexing.from_string src in
+    let next = March_parser.Token_filter.make March_lexer.Lexer.token in
+    let rec go acc =
+      let tok = next lexbuf in
+      let p = lexbuf.Lexing.lex_start_p in
+      let acc = (p.Lexing.pos_lnum, p.pos_cnum - p.pos_bol) :: acc in
+      if tok = March_parser.Parser.EOF then List.rev acc else go acc in
+    go [] in
+  let check = Alcotest.(check (list (pair int int))) in
+  check "on one line" [ (1, 0); (1, 3); (1, 7); (1, 8); (1, 9); (1, 10) ] (starts "on loop(x)");
+  check "over three lines" [ (1, 0); (2, 1); (3, 2); (3, 3); (3, 4); (3, 5) ] (starts "on\n loop\n  (x)")
+
 (* D3: every rendered diagnostic ends its headline with ` [slug]` (appended to
    the FIRST line only, so a fragment grep of the headline still matches), and
    the explain pointer appears once per run per code that has a page. *)
@@ -17553,6 +17585,45 @@ end|} in
   let m = parse_module src in
   Alcotest.(check bool) "negative float-literal match arms parse to a module" true
     (List.length m.March_ast.Ast.mod_decls >= 1)
+
+(* A `match` inside a call, on a later line of an arm's body.  The newline
+   before `foo(` runs the arm lookahead, which leaves `foo ( match y do` in
+   the filter's buffer; the filter then peeked the token after `match` and
+   put it back BEHIND the buffered `do`, so the parser got `match do y` and
+   rejected the program.  The value check matters as much as the parse: a
+   reordering that still parsed would evaluate something else.
+   specs/progress/2026-12-25-token-filter-requeue-reorders-tokens.md *)
+let test_match_in_call_on_arm_body_line () =
+  let env = eval_module {|mod Reorder do
+  fn foo(n) do n end
+  fn f(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        foo(match y do
+          1 -> baz + 1
+          _ -> baz + 2
+        end)
+      _ -> 2
+    end
+  end
+  fn g(x, y) do
+    match x do
+      0 ->
+        let baz = 10
+        baz
+        |> foo
+        foo(
+          match y do 1 -> baz + 5 | _ -> 0 end)
+      _ -> 2
+    end
+  end
+end|} in
+  let int v = match v with March_eval.Eval.VInt n -> n | _ -> Alcotest.fail "not an Int" in
+  Alcotest.(check int) "f(0, 1)" 11 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "f(0, 7)" 12 (int (call_fn env "f" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 7 ]));
+  Alcotest.(check int) "f(3, 1)" 2 (int (call_fn env "f" [ March_eval.Eval.VInt 3; March_eval.Eval.VInt 1 ]));
+  Alcotest.(check int) "g(0, 1)" 15 (int (call_fn env "g" [ March_eval.Eval.VInt 0; March_eval.Eval.VInt 1 ]))
 
 (* Audit of simple_pattern (parser.mly ~1289-1308) against is_pattern_start:
    simple_pattern's id = soft_lower_name case accepts several keyword tokens
@@ -21598,6 +21669,8 @@ let compiler_suites =
         ] );
       ( "parser",
         [
+          Alcotest.test_case "a failed parse leaves no interpolation state" `Quick test_parse_resets_interpolation_state;
+          Alcotest.test_case "soft keywords in a row keep positions" `Quick test_soft_keywords_in_a_row_keep_positions;
           Alcotest.test_case "integer expr" `Quick test_parse_expr_int;
           Alcotest.test_case "atom expr" `Quick test_parse_expr_atom;
           Alcotest.test_case "pipe expr" `Quick test_parse_expr_pipe;
@@ -22580,6 +22653,7 @@ let compiler_suites =
       ( "token_filter_pattern_start", [
           Alcotest.test_case "FLOAT: newline-led float match arms parse"           `Quick test_float_literal_match_arm_parses;
           Alcotest.test_case "MINUS FLOAT: newline-led negative float arms parse"  `Quick test_negative_float_literal_match_arm_parses;
+        Alcotest.test_case "match in a call on a later arm-body line" `Quick test_match_in_call_on_arm_body_line;
           Alcotest.test_case "soft-keyword var pattern: newline-led arm parses"    `Quick test_soft_keyword_var_pattern_match_arm_parses;
         ] );
       ( "soft_keyword_names", [

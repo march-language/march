@@ -41,6 +41,66 @@ type line_info = {
   com       : bool array;
 }
 
+(** [src] with every bare carriage return that the lexer counts as a line
+    break written as a newline, so that splitting on ['\n'] gives the lexer's
+    lines.  The lexer breaks a line at a bare ['\r'] in code, in a comment
+    and in a triple-quoted string (where its value is a newline anyway); in a
+    plain string it is a character, and stays.  A ["\r\n"] pair is one break
+    already.  The result has the same length and parses to the same tree.
+
+    [depth] and [triple] are the lexer's [interp_depth] and [interp_triple]:
+    the braces open since the last `${`, and which kind of string to resume
+    when they close. *)
+let normalize_breaks src =
+  if not (String.contains src '\r') then src
+  else begin
+    let n = String.length src in
+    let b = Bytes.of_string src in
+    let at i c = i < n && src.[i] = c in
+    let quotes i = at i '"' && at (i + 1) '"' && at (i + 2) '"' in
+    let break i =
+      if src.[i] = '\r' && not (at (i + 1) '\n') then Bytes.set b i '\n' in
+    let rec code i depth triple =
+      if i < n then
+        if quotes i then triple_string (i + 3) depth triple
+        else if src.[i] = '"' then plain_string (i + 1) depth triple
+        else if src.[i] = '-' && at (i + 1) '-' then line_comment (i + 2) depth triple
+        else if src.[i] = '{' && at (i + 1) '-' then block_comment (i + 2) 1 depth triple
+        else if src.[i] = '{' && depth > 0 then code (i + 1) (depth + 1) triple
+        else if src.[i] = '}' && depth = 1 then
+          (if triple then triple_string (i + 1) 0 triple
+           else plain_string (i + 1) 0 triple)
+        else if src.[i] = '}' && depth > 0 then code (i + 1) (depth - 1) triple
+        else (break i; code (i + 1) depth triple)
+    and line_comment i depth triple =
+      if i < n then
+        if src.[i] = '\n' || src.[i] = '\r' then code i depth triple
+        else line_comment (i + 1) depth triple
+    and block_comment i nest depth triple =
+      if i < n then
+        if src.[i] = '{' && at (i + 1) '-' then block_comment (i + 2) (nest + 1) depth triple
+        else if src.[i] = '-' && at (i + 1) '}' then
+          (if nest = 1 then code (i + 2) depth triple
+           else block_comment (i + 2) (nest - 1) depth triple)
+        else (break i; block_comment (i + 1) nest depth triple)
+    (* A string with no `${` of its own leaves the depth around it alone. *)
+    and plain_string i depth triple =
+      if i < n then
+        if src.[i] = '"' then code (i + 1) depth triple
+        else if src.[i] = '\\' then plain_string (i + 2) depth triple
+        else if src.[i] = '$' && at (i + 1) '{' then code (i + 2) 1 false
+        else plain_string (i + 1) depth triple
+    and triple_string i depth triple =
+      if i < n then
+        if quotes i then code (i + 3) depth triple
+        else if src.[i] = '\\' && at (i + 1) '$' then triple_string (i + 2) depth triple
+        else if src.[i] = '$' && at (i + 1) '{' then code (i + 2) 1 true
+        else (break i; triple_string (i + 1) depth triple)
+    in
+    code 0 0 false;
+    Bytes.to_string b
+  end
+
 (** Scan [src] for [-- line comments] and [{- block comments -}],
     returning them in order with their 1-based start line numbers, plus the
     per-line facts in {!line_info}.  String literals are skipped so that
@@ -128,7 +188,7 @@ let scan_source src =
   done;
   (List.rev !comments, info)
 
-let extract_comments src = fst (scan_source src)
+let extract_comments src = fst (scan_source (normalize_breaks src))
 
 (** The source lines and per-line facts of the module being formatted.  Read
     only (never advanced), so speculative rendering may consult them freely.
@@ -483,6 +543,13 @@ let list_pat_elems (p : pattern) : pattern list option =
   | PatCon ({ txt = "Nil" | "Cons"; span }, _) when written_as_bracket span -> go span [] p
   | _ -> None
 
+(** A variant's name as written: an atom variant (`:ok`) is stored without
+    its colon, and is the only variant whose name starts lower-case. *)
+let variant_name (n : name) =
+  if String.length n.txt > 0
+     && (match n.txt.[0] with 'a' .. 'z' | '_' -> true | _ -> false)
+  then ":" ^ n.txt else n.txt
+
 let rec fmt_pat p =
   match list_pat_elems p with
   | Some elems -> Printf.sprintf "[%s]" (fmt_pats elems)
@@ -560,6 +627,44 @@ let lv_mul   = 60
 let lv_unary = 70  (* [-e], [!e] *)
 let lv_app   = 80  (* expr_app: [f(x)], [Con(x)] *)
 let lv_atom  = 90  (* expr_field / expr_atom: what a callee or field base must be *)
+
+(** The pattern and body of a lambda the parser built for a list
+    comprehension ([mk_comp_lambda] in parser.mly): a plain name is the
+    parameter, any other pattern is one `match` on the parameter `__celem`. *)
+let comp_lambda = function
+  | ELam ([ { param_name = { txt = "__celem"; _ }; _ } ],
+          EMatch (EVar { txt = "__celem"; _ },
+                  [ { branch_pat; branch_guard = None; branch_body } ], _), _) ->
+    Some (branch_pat, branch_body)
+  | ELam ([ { param_name; param_ty = None; param_lin = Unrestricted } ], body, _) ->
+    Some (PatVar param_name, body)
+  | _ -> None
+
+(** A list comprehension, as (body, pattern, source, filter).  The parser
+    stores `[e for p in xs, c]` as calls of the SINGLE names `List.map` and
+    `List.filter`.  A written `List.map(...)` is a field access on `List`, so
+    a name with a dot in it marks the comprehension; printed as the call, it
+    read back as a different program and the round-trip check refused it. *)
+let comprehension = function
+  | EApp (EVar { txt = "List.map"; _ }, [ src; lam ], _) ->
+    (match comp_lambda lam with
+     | None -> None
+     | Some (pat, body) ->
+       match src with
+       | EApp (EVar { txt = "List.filter"; _ }, [ s; flam ], _) ->
+         (match comp_lambda flam with
+          | Some (_, pred) -> Some (body, pat, s, Some pred)
+          | None -> None)
+       | _ -> Some (body, pat, src, None))
+  | _ -> None
+
+(** [spawn(Worker, a, b)] is stored as [ESpawn (ECon (Worker, [a; b], _))]:
+    the actor's `init` arguments ride as the constructor's.  A written
+    `spawn(Worker(a, b))` is the same tree, so both print in the comma form;
+    it is the only one that can spell a lower-case name (`spawn(worker, a)`). *)
+let spawn_with_args = function
+  | ECon (n, (_ :: _ as xs), _) -> Some (n, xs)
+  | _ -> None
 
 (** Binding level of a binary infix operator, or [None]. *)
 let infix_level = function
@@ -642,6 +747,7 @@ let rec level_of e =
   | EIf _ | ERestrict _ | EMock _ | EMatch _ | ECond _ | ELam _ | EAssert _ | EProof _ -> lv_expr
   | EPipe _ -> lv_pipe
   | EBlock ([x], _) -> level_of x
+  | EApp _ when comprehension e <> None -> lv_atom
   | EApp (EVar { txt = "++"; _ }, [_; _], _) when try_collect_interp e <> None -> lv_atom
   | EApp (EVar { txt = op; _ }, [_; _], _) when infix_level op <> None ->
     Option.get (infix_level op)
@@ -655,6 +761,7 @@ let rec level_of e =
     application or a list literal, which are also [EApp] / [ECon] nodes. *)
 let plain_call e =
   if March_ast.Bounded_pred.view e <> None then None else
+  if comprehension e <> None then None else
   match e with
   | EApp (EVar { txt = "++"; _ }, [_; _], _) when try_collect_interp e <> None -> None
   | EApp (EVar { txt; _ }, [_; _], _) when infix_level txt <> None -> None
@@ -859,6 +966,13 @@ and render_raw ind e =
     let s = r lv_unary x in
     if String.length s > 0 && s.[0] = '-' then "-(" ^ s ^ ")" else "-" ^ s
   | EApp (EVar { txt = "not"; _ }, [x], _) -> "!" ^ r lv_unary x
+  | EApp _ when comprehension e <> None ->
+    (match Option.get (comprehension e) with
+     | body, pat, src, None ->
+       Printf.sprintf "[%s for %s in %s]" (r lv_expr body) (fmt_pat pat) (r lv_expr src)
+     | body, pat, src, Some pred ->
+       Printf.sprintf "[%s for %s in %s, %s]"
+         (r lv_expr body) (fmt_pat pat) (r lv_expr src) (r lv_expr pred))
   | EApp (f, xs, _)             -> Printf.sprintf "%s(%s)" (callee ind f) (args xs)
   | ELam (params, body, _)      ->
     let ps = fmt_lam_params params in
@@ -901,7 +1015,10 @@ and render_raw ind e =
   | EAtom (name, [], _)         -> ":" ^ name
   | EAtom (name, xs, _)         -> Printf.sprintf ":%s(%s)" name (args xs)
   | ESend (cap, msg, _)         -> Printf.sprintf "send(%s, %s)" (r lv_expr cap) (r lv_expr msg)
-  | ESpawn (a, _)               -> Printf.sprintf "spawn(%s)" (r lv_expr a)
+  | ESpawn (a, _)               ->
+    (match spawn_with_args a with
+     | Some (n, xs) -> Printf.sprintf "spawn(%s, %s)" n.txt (args xs)
+     | None -> Printf.sprintf "spawn(%s)" (r lv_expr a))
   | EResultRef None             -> "v"
   | EResultRef (Some n)         -> Printf.sprintf "v(%d)" n
   | EDbg (None, _)              -> "dbg()"
@@ -1599,8 +1716,8 @@ and emit_decl ctx = function
      | TDVariant variants ->
        let var_str { var_name; var_args; var_vis = _ } =
          match var_args with
-         | []  -> var_name.txt
-         | tys -> Printf.sprintf "%s(%s)" var_name.txt (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
+         | []  -> variant_name var_name
+         | tys -> Printf.sprintf "%s(%s)" (variant_name var_name) (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
        in
        line ctx (Printf.sprintf "%s %s%s = %s" tkw name.txt ps
          (String.concat " | " (List.map var_str variants)))
@@ -1608,7 +1725,9 @@ and emit_decl ctx = function
        let fstrs = List.map (fun f ->
            Printf.sprintf "%s%s : %s" (fmt_lin f.fld_lin) f.fld_name.txt (fmt_ty f.fld_ty)
          ) fields in
-       line ctx (Printf.sprintf "%s %s%s = { %s }" tkw name.txt ps (String.concat ", " fstrs))
+       line ctx
+         (if fstrs = [] then Printf.sprintf "%s %s%s = {}" tkw name.txt ps
+          else Printf.sprintf "%s %s%s = { %s }" tkw name.txt ps (String.concat ", " fstrs))
     )
 
   (* `resource Name` parses to a variant type with no constructors; printed
@@ -1648,8 +1767,8 @@ and emit_decl ctx = function
      | TDVariant variants ->
        let var_str { var_name; var_args; var_vis = _ } =
          match var_args with
-         | []  -> var_name.txt
-         | tys -> Printf.sprintf "%s(%s)" var_name.txt (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
+         | []  -> variant_name var_name
+         | tys -> Printf.sprintf "%s(%s)" (variant_name var_name) (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
        in
        let all  = String.concat " | " (List.map var_str variants) in
        let full = Printf.sprintf "%s %s%s = %s" tkw name.txt ps all in
@@ -1671,8 +1790,9 @@ and emit_decl ctx = function
        let fstrs = List.map (fun f ->
            Printf.sprintf "%s%s : %s" (fmt_lin f.fld_lin) f.fld_name.txt (fmt_ty f.fld_ty)
          ) fields in
-       let inline = Printf.sprintf "%s %s%s = { %s }" tkw name.txt ps
-           (String.concat ", " fstrs) in
+       let inline =
+         if fstrs = [] then Printf.sprintf "%s %s%s = {}" tkw name.txt ps
+         else Printf.sprintf "%s %s%s = { %s }" tkw name.txt ps (String.concat ", " fstrs) in
        if String.length inline <= 80 then
          line ctx inline
        else begin
@@ -1785,8 +1905,15 @@ and emit_decl ctx = function
      | UseAll      ->
        line ctx (Printf.sprintf "import %s" path)
      | UseNames ns ->
-       line ctx (Printf.sprintf "import %s, only: [%s]" path
-         (String.concat ", " (List.map (fun n -> n.txt) ns)))
+       (* `only: [...]` takes lower-case names; a type or constructor name
+          can only be written in the brace form. *)
+       let upper (n : name) =
+         String.length n.txt > 0
+         && (match n.txt.[0] with 'A' .. 'Z' -> true | _ -> false) in
+       let names = String.concat ", " (List.map (fun n -> n.txt) ns) in
+       if List.exists upper ns
+       then line ctx (Printf.sprintf "import %s.{%s}" path names)
+       else line ctx (Printf.sprintf "import %s, only: [%s]" path names)
      | UseSingle   ->
        (* `use A` brings in the module name only; `import A` is [UseAll]. *)
        line ctx (Printf.sprintf "use %s" path)
@@ -1919,10 +2046,8 @@ and emit_decl ctx = function
     line ctx (Printf.sprintf "sig %s do" name.txt);
     indented ctx (fun () ->
       List.iter (fun (n, ps) ->
-        let pstr = match ps with
-          | [] -> ""
-          | ps' -> Printf.sprintf "(%s)" (String.concat ", " (List.map (fun p -> p.txt) ps'))
-        in
+        (* A sig's type parameters are written bare: `type T a b`. *)
+        let pstr = String.concat "" (List.map (fun (p : name) -> " " ^ p.txt) ps) in
         line ctx (Printf.sprintf "type %s%s" n.txt pstr)
       ) sig_.sig_types;
       List.iter (fun (n, ty) ->
@@ -2048,11 +2173,21 @@ and emit_fn ctx fn =
      builds. Emitted for every clause because a multi-head function is printed
      as one `fn` declaration per clause, and the attribute binds to the
      declaration in the grammar (`nonempty_list(fn_attr); fn_decl`). *)
+  (* [fn_attr_args] holds the payloads in attribute order, one entry per
+     attribute that has one, so the same name may appear twice, or once with
+     a payload and once bare.  Each entry is used once, by the first
+     attribute of its name still waiting; a lookup by name printed one
+     payload on every attribute of that name. *)
   let emit_attrs () =
+    let waiting = ref fn.fn_attr_args in
     List.iter
       (fun a ->
+        let payload =
+          match !waiting with
+          | (n, args) :: rest when n = a -> waiting := rest; Some args
+          | _ -> None in
         let text =
-          match List.assoc_opt a fn.fn_attr_args with
+          match payload with
           (* `@[decreases(e, ...)]`: the payload is expressions, kept apart
              from the name (termination design §2.1). *)
           | Some args ->
@@ -2068,6 +2203,16 @@ and emit_fn ctx fn =
         line ctx (Printf.sprintf "@[%s]" text))
       (List.filter (fun a -> a <> "ghost" && needs_vars_of_attrs [ a ] = []) fn.fn_attrs)
   in
+  (* `fn f[a : Eq, b : Ord](...)`: the type-variable bounds.  Dropping them
+     dropped a constraint the function was checked under.  Printed on every
+     clause, like the return type; the parser keeps the first clause's. *)
+  let bounds = match fn.fn_bounds with
+    | [] -> ""
+    | bs ->
+      Printf.sprintf "[%s]"
+        (String.concat ", "
+           (List.map (fun ((n : name), t) -> Printf.sprintf "%s : %s" n.txt (fmt_ty t)) bs))
+  in
   match fn.fn_clauses with
   | [] -> ()
   | [clause] ->
@@ -2077,7 +2222,7 @@ and emit_fn ctx fn =
       | Some g -> " when " ^ render ctx.indent lv_pipe g
     in
     emit_attrs ();
-    line ctx (Printf.sprintf "%s %s(%s)%s%s do" kw fn.fn_name.txt ps ret guard);
+    line ctx (Printf.sprintf "%s %s%s(%s)%s%s do" kw fn.fn_name.txt bounds ps ret guard);
     indented ctx (fun () -> emit_body ctx clause.fc_body);
     line ctx "end"
   | clauses ->
@@ -2090,7 +2235,7 @@ and emit_fn ctx fn =
         | Some g -> " when " ^ render ctx.indent lv_pipe g
       in
       emit_attrs ();
-      line ctx (Printf.sprintf "%s %s(%s)%s%s do" kw fn.fn_name.txt ps ret guard);
+      line ctx (Printf.sprintf "%s %s%s(%s)%s%s do" kw fn.fn_name.txt bounds ps ret guard);
       indented ctx (fun () -> emit_body ctx clause.fc_body);
       line ctx "end";
       if i < n - 1 then nl ctx
@@ -2139,6 +2284,7 @@ and emit_proto_step ctx = function
 (** Format a complete module.
     [src] is the original source text used to extract and re-insert comments. *)
 let format_module ?(src = "") m =
+  let src = normalize_breaks src in
   let comments, info = scan_source src in
   let ctx = make_ctx comments in
   let saved = (!cur_lines, !cur_info) in

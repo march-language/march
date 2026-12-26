@@ -1,0 +1,20 @@
+; march-frontend: the frontend written in March (selfhost/frontend.march:
+; lexer, token filter, parser and parse diagnostics) as a program, compiled
+; with the just-built march.  The compiler runs it in place of its own
+; frontend when MARCH_FRONTEND names it (lib/parser/selfhost_frontend.ml):
+;
+;   dune build selfhost/bin/march-frontend
+;   MARCH_FRONTEND=$PWD/_build/default/selfhost/bin/march-frontend march FILE
+;
+; A bare `dune build` builds it too.  HOME is private so the compile cache of
+; the person building is not touched; MARCH_FRONTEND is cleared so the
+; compiler that builds the frontend never asks a frontend to parse it.
+(rule
+ (target march-frontend)
+ (enabled_if (<> %{os_type} Win32))
+ (deps %{bin:march}
+       (source_tree %{workspace_root}/selfhost)
+       (source_tree %{workspace_root}/stdlib)
+       (source_tree %{workspace_root}/runtime))
+ (action
+  (system "root=$PWD/%{workspace_root}; out=$PWD/%{target}; home=$PWD/.march-frontend-home; mkdir -p $home && cd $home && HOME=$home MARCH_FRONTEND= MARCH_STDLIB=$root/stdlib MARCH_RUNTIME_DIR=$root/runtime MARCH_LIB_PATH=$root/selfhost $root/bin/main.exe --compile --opt 2 -o $out $root/selfhost/frontend.march > log.txt 2>&1 || { cat log.txt; exit 1; }; cd .. && rm -rf $home")))

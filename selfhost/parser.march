@@ -1,0 +1,3977 @@
+-- The parser: filtered tokens in, a `MarchAst` module out.
+--
+-- A port of the grammar in lib/parser/parser.mly, which menhir turns into an
+-- LR(1) parser.  This one is recursive descent, written by hand.  It reads
+-- the tokens `MarchFilter` hands on and builds the same tree, node for node
+-- and span for span.
+--
+-- How an LR rule becomes a function here:
+--
+--   * One function per nonterminal.  It takes the state before the rule and
+--     returns the value and the state after it.
+--   * A span is menhir's `$loc`: from the start of the rule's first token to
+--     the end of its last one (`span(before, after)`).
+--   * Where menhir decides on the next token, so does the function.  A few
+--     rules need two tokens (`fn name(` against `fn name ->`, `{ x: 1 }`
+--     against `{ x with ... }`); they are marked where they look ahead.
+--   * Where the grammar has a shift/reduce conflict, menhir shifts.  Here
+--     that means: take the longer reading (a `(` after a name is a call, a
+--     `by` belongs to the nearest `assert`, `_ ->` in a `match do` is the
+--     default arm).
+--
+-- A rejected program.  This parser alone says little about one: either
+-- `ParseReject` with the position where it gave up, which is not always
+-- menhir's position, or, where a grammar ACTION refuses the program (a
+-- repeated `backoff` label, clauses of one function that are not adjacent,
+-- an attribute payload it does not know), `ParseRaise` with what the OCaml
+-- action raises: its message, hint and position, and the rule and tokens it
+-- belongs to.  `MarchParse` (parse.march) turns either into the diagnostic
+-- the OCaml parser gives; it owns the grammar's `error` productions.
+--
+-- Also not ported: the REPL entry points (`repl_input`, `repl_sequence`,
+-- `expr_eof`, `ty_eof`).
+--
+-- selfhost/test/test_selfhost.ml holds this equal to the OCaml parser: both
+-- print the tree as JSON and the test compares the text.  A check's text is
+-- compared through MarchParse, in the test's `errors` group.
+mod MarchParser do
+  import MarchToken
+  import MarchFilter
+
+  -- The tokens not yet read, the file name for spans, and where the last
+  -- token read ended.
+  -- `n` counts the tokens read so far.
+  type ParseState = { toks : List(LexToken), file : String, el : Int, ec : Int, n : Int }
+
+  -- An edit that repairs a program, as `lib/errors/errors.ml` has it
+  -- (`FReplace`, `FInsert`, `FDelete`, `FMulti`).
+  type ParseFix =
+      FixReplace(AstSpan, String)
+    | FixInsert(Int, String)
+    | FixDelete(Int, Int)
+    | FixMulti(List(ParseFix))
+
+  -- What a grammar ACTION refuses: a rule parsed, and then its action called
+  -- `error_raise`.  `rule` is that rule's name in `parser.mly`; `from` and
+  -- `upto` are how many tokens were read before the rule's first token and
+  -- after its last.  MarchParse uses the three to ask the grammar's automaton
+  -- whether the OCaml parser gets as far as running that action.  The rest
+  -- is `error_raise`'s arguments: the message, the hint, the position, and
+  -- the code and the fix where the action sets them ("" and None otherwise).
+  type ParseCheck = {
+    rule : String, from : Int, upto : Int,
+    msg : String, hint : Option(String), line : Int, col : Int,
+    code : String, fix : Option(ParseFix)
+  }
+
+  -- A rejected program.  `ParseReject` is the line and column of the token
+  -- this parser could not use: it says only THAT the program is rejected
+  -- (the OCaml parser may stop at another token; MarchParse finds which).
+  type ParseError = ParseReject(Int, Int) | ParseRaise(ParseCheck)
+
+  -- ---- The token state ----
+
+  @[no_warn_recursion]
+  pfn peek(p : ParseState) : Tok do
+    match p.toks do
+      Cons(t, _) -> t.tok
+      Nil -> TkEof
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn advance(p : ParseState) : ParseState do
+    match p.toks do
+      Cons(t, rest) -> { toks: rest, file: p.file, el: t.end_line, ec: t.end_col, n: p.n + 1 }
+      Nil -> p
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn peek2(p : ParseState) : Tok do
+    peek(advance(p))
+  end
+
+  @[no_warn_recursion]
+  pfn tk(p : ParseState) : String do
+    MarchToken.name(peek(p))
+  end
+
+  @[no_warn_recursion]
+  pfn tk2(p : ParseState) : String do
+    MarchToken.name(peek2(p))
+  end
+
+  @[no_warn_recursion]
+  pfn file_of(p : ParseState) : String do
+    p.file
+  end
+
+  @[no_warn_recursion]
+  pfn fail(p : ParseState) : ParseError do
+    match p.toks do
+      Cons(t, _) -> ParseReject(t.start_line, t.start_col)
+      Nil -> ParseReject(p.el, p.ec)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn reject(p : ParseState) do
+    Err(fail(p))
+  end
+
+  @[no_warn_recursion]
+  pfn expect(p : ParseState, what : String) : Result(ParseState, ParseError) do
+    if tk(p) == what do Ok(advance(p)) else Err(fail(p)) end
+  end
+
+  -- ---- Checks the grammar's actions make ----
+
+  -- menhir's `$startpos(x)`: where the next token starts.
+  @[no_warn_recursion]
+  pfn start_of(p : ParseState) : (Int, Int) do
+    match p.toks do
+      Cons(t, _) -> (t.start_line, t.start_col)
+      Nil -> (p.el, p.ec)
+    end
+  end
+
+  -- Fail as the action of `rule` does.  `p0` is the state before the rule's
+  -- first token and `q` the state after its last; the position is where the
+  -- next token of `at` starts.
+  @[no_warn_recursion]
+  pfn check_code(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String),
+                 at : ParseState, code : String, fix : Option(ParseFix)) do
+    match start_of(at) do
+      (line, col) ->
+        Err(ParseRaise({ rule: rule, from: p0.n, upto: q.n, msg: msg, hint: hint, line: line, col: col,
+                         code: code, fix: fix }))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn check(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String), at : ParseState) do
+    check_code(rule, p0, q, msg, hint, at, "", None)
+  end
+
+  -- The same, at a position taken from a span.
+  @[no_warn_recursion]
+  pfn check_pos(rule : String, p0 : ParseState, q : ParseState, msg : String, hint : Option(String),
+                line : Int, col : Int) do
+    Err(ParseRaise({ rule: rule, from: p0.n, upto: q.n, msg: msg, hint: hint, line: line, col: col,
+                     code: "", fix: None }))
+  end
+
+  -- menhir's `$loc` of a rule: `a` is the state before it, `b` the state after.
+  @[no_warn_recursion]
+  pfn span(a : ParseState, b : ParseState) : AstSpan do
+    match a.toks do
+      Cons(t, _) ->
+        { file: a.file, start_line: t.start_line, start_col: t.start_col, end_line: b.el, end_col: b.ec }
+      Nil -> { file: a.file, start_line: b.el, start_col: b.ec, end_line: b.el, end_col: b.ec }
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn mk(txt : String, a : ParseState, b : ParseState) : AstName do
+    { txt: txt, span: span(a, b) }
+  end
+
+  @[no_warn_recursion]
+  pfn rename(n : AstName, txt : String) : AstName do
+    { txt: txt, span: n.span }
+  end
+
+  -- A name that is the next token alone.
+  @[no_warn_recursion]
+  pfn one(txt : String, p : ParseState) do
+    Ok((mk(txt, p, advance(p)), advance(p)))
+  end
+
+  -- `item (COMMA item)*`
+  @[no_warn_recursion]
+  pfn sep_more(p : ParseState, item, acc) do
+    match peek(p) do
+      TkComma ->
+        let? (x, p1) = item(advance(p))
+        sep_more(p1, item, Cons(x, acc))
+      _ -> Ok((List.reverse(acc), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn sep1(p : ParseState, item) do
+    let? (x, p1) = item(p)
+    sep_more(p1, item, Cons(x, Nil))
+  end
+
+  -- The same, or nothing when the closing token comes first.
+  @[no_warn_recursion]
+  pfn sep0(p : ParseState, close : String, item) do
+    if tk(p) == close do Ok((Nil, p)) else sep1(p, item) end
+  end
+
+  -- `item*`, for as long as `more` says the next token starts one.
+  @[no_warn_recursion]
+  pfn many(p : ParseState, more, item, acc) do
+    if more(peek(p)) do
+      let? (x, p1) = item(p)
+      many(p1, more, item, Cons(x, acc))
+    else
+      Ok((List.reverse(acc), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn dotted(ns : List(AstName)) : String do
+    string_join(List.map(ns, fn n -> n.txt), ".")
+  end
+
+  -- ---- Names ----
+
+  @[no_warn_recursion]
+  pfn lower_name(p : ParseState) do
+    match peek(p) do
+      TkLowerIdent(s) -> one(s, p)
+      TkTag -> one("tag", p)
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_lower(t : Tok) : Bool do
+    match t do
+      TkLowerIdent(_) -> true
+      TkTag -> true
+      _ -> false
+    end
+  end
+
+  -- Keywords that are also names where a name is bound.
+  @[no_warn_recursion]
+  pfn soft_text(t : Tok) : Option(String) do
+    match t do
+      TkLowerIdent(s) -> Some(s)
+      TkState -> Some("state")
+      TkInit -> Some("init")
+      TkInitParen -> Some("init")
+      TkLoop -> Some("loop")
+      TkOn -> Some("on")
+      TkProtocol -> Some("protocol")
+      TkApp -> Some("app")
+      TkAs -> Some("as")
+      TkWith -> Some("with")
+      TkWhen -> Some("when")
+      TkUse -> Some("use")
+      TkIn -> Some("in")
+      TkFor -> Some("for")
+      TkTag -> Some("tag")
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn soft_lower_name(p : ParseState) do
+    match soft_text(peek(p)) do
+      Some(s) -> one(s, p)
+      None -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn upper_name(p : ParseState) do
+    match peek(p) do
+      TkUpperIdent(s) -> one(s, p)
+      _ -> reject(p)
+    end
+  end
+
+  -- `A.B.C` as a list of names.  A dot commits to another name.
+  @[no_warn_recursion]
+  pfn upper_dot_path(p : ParseState) do
+    let? (n, p1) = upper_name(p)
+    match peek(p1) do
+      TkDot ->
+        let? (rest, p2) = upper_dot_path(advance(p1))
+        Ok((Cons(n, rest), p2))
+      _ -> Ok((Cons(n, Nil), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn any_name(p : ParseState) do
+    match peek(p) do
+      TkUpperIdent(_) -> upper_name(p)
+      _ -> lower_name(p)
+    end
+  end
+
+  -- ---- Patterns ----
+
+  @[no_warn_recursion]
+  pfn pattern(p : ParseState) do
+    let? (pat, p1) = pattern_no_as(p)
+    match peek(p1) do
+      TkAs ->
+        let? (n, p2) = lower_name(advance(p1))
+        Ok((PatAs(pat, n, span(p, p2)), p2))
+      _ -> Ok((pat, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pattern_alts(p : ParseState, acc : List(AstPattern)) do
+    match peek(p) do
+      TkPipe ->
+        let? (pat, p1) = pattern_alt(advance(p))
+        pattern_alts(p1, Cons(pat, acc))
+      _ -> Ok((List.reverse(acc), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pattern_no_as(p : ParseState) do
+    let? (first, p1) = pattern_alt(p)
+    match peek(p1) do
+      TkPipe ->
+        let? (alts, p2) = pattern_alts(p1, Cons(first, Nil))
+        Ok((PatOr(alts, span(p, p2)), p2))
+      _ -> Ok((first, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pattern_args(p : ParseState) do
+    let? (ps, p1) = sep1(advance(p), fn q -> pattern(q))
+    let? p2 = expect(p1, "RPAREN")
+    Ok((ps, p2))
+  end
+
+  @[no_warn_recursion]
+  pfn qualified_upper(p : ParseState, c : String) do
+    match peek2(p) do
+      TkDot ->
+        match peek2(advance(p)) do
+          TkUpperIdent(c2) ->
+            let p3 = advance(advance(advance(p)))
+            Ok((mk(c ++ "." ++ c2, p, p3), p3))
+          _ -> reject(advance(advance(p)))
+        end
+      _ -> one(c, p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pattern_alt(p : ParseState) do
+    match peek(p) do
+      TkUpperIdent(c) ->
+        let? (con, p1) = qualified_upper(p, c)
+        match peek(p1) do
+          TkLparen ->
+            let? (ps, p2) = pattern_args(p1)
+            Ok((PatCon(con, ps), p2))
+          _ -> Ok((PatCon(con, Nil), p1))
+        end
+      TkAtom(a) ->
+        let p1 = advance(p)
+        match peek(p1) do
+          TkLparen ->
+            let? (ps, p2) = pattern_args(p1)
+            Ok((PatAtom(a, ps, span(p, p2)), p2))
+          _ -> Ok((PatAtom(a, Nil, span(p, p1)), p1))
+        end
+      _ -> simple_pattern(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn record_field_pat(p : ParseState) do
+    let? (n, p1) = lower_name(p)
+    match peek(p1) do
+      TkColon ->
+        let? (pat, p2) = pattern(advance(p1))
+        Ok(((n, pat), p2))
+      _ -> Ok(((n, PatVar(n)), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn to_float(s : String) : Float do
+    unwrap(string_to_float(s))
+  end
+
+  @[no_warn_recursion]
+  pfn list_pattern(ps : List(AstPattern), a : ParseState, b : ParseState) : AstPattern do
+    match ps do
+      Nil -> PatCon(mk("Nil", a, b), Nil)
+      Cons(x, rest) -> PatCon(mk("Cons", a, b), Cons(x, Cons(list_pattern(rest, a, b), Nil)))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn paren_pattern(p : ParseState) do
+    let? (first, p1) = pattern(advance(p))
+    match peek(p1) do
+      TkComma ->
+        let? (rest, p2) = sep1(advance(p1), fn q -> pattern(q))
+        let? p3 = expect(p2, "RPAREN")
+        Ok((PatTuple(Cons(first, rest), span(p, p3)), p3))
+      _ ->
+        let? p2 = expect(p1, "RPAREN")
+        Ok((first, p2))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn simple_pattern(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p) do
+      TkLbrace ->
+        let? (fields, p2) = sep1(p1, fn q -> record_field_pat(q))
+        let? p3 = expect(p2, "RBRACE")
+        Ok((PatRecord(fields, span(p, p3)), p3))
+      TkUnderscore -> Ok((PatWild(span(p, p1)), p1))
+      TkInt(n) -> Ok((PatLit(AstLitInt(n), span(p, p1)), p1))
+      TkFloat(f) -> Ok((PatLit(AstLitFloat(to_float(f)), span(p, p1)), p1))
+      TkMinus ->
+        let p2 = advance(p1)
+        match peek(p1) do
+          TkInt(n) -> Ok((PatLit(AstLitInt(0 - n), span(p, p2)), p2))
+          TkFloat(f) -> Ok((PatLit(AstLitFloat(0.0 -. to_float(f)), span(p, p2)), p2))
+          _ -> reject(p1)
+        end
+      TkString(s) -> Ok((PatLit(AstLitString(s), span(p, p1)), p1))
+      TkBool(b) -> Ok((PatLit(AstLitBool(b), span(p, p1)), p1))
+      TkLparen -> paren_pattern(p)
+      TkLparenStmt -> paren_pattern(p)
+      TkLbracket ->
+        match peek(p1) do
+          TkRbracket -> Ok((PatCon(mk("Nil", p, advance(p1)), Nil), advance(p1)))
+          _ ->
+            let? (ps, p2) = sep1(p1, fn q -> pattern(q))
+            let? p3 = expect(p2, "RBRACKET")
+            Ok((list_pattern(ps, p, p3), p3))
+        end
+      other ->
+        match soft_text(other) do
+          Some(s) -> Ok((PatVar(mk(s, p, p1)), p1))
+          None -> reject(p)
+        end
+    end
+  end
+
+  -- ---- Capability paths and scopes ----
+
+  @[no_warn_recursion]
+  pfn cap_path(p : ParseState) do
+    upper_dot_path(p)
+  end
+
+  @[no_warn_recursion]
+  pfn scope_string_ok(s : String) : Bool do
+    !string_contains(s, ";")
+  end
+
+  @[no_warn_recursion]
+  pfn lower_text(p : ParseState) do
+    match peek(p) do
+      TkLowerIdent(s) -> Ok((s, advance(p)))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn bad_scope_string(rule : String, p0 : ParseState, q : ParseState, s : String, at : ParseState) do
+    check_code(rule, p0, q, "A scope string cannot contain `;`: `\"" ++ s ++ "\"`.",
+      Some("`;` separates a scope's parts; give each name as its own string."), at, "invalid_cap_scope", None)
+  end
+
+  -- `option(name, ...)` where only `methods` takes names.
+  @[no_warn_recursion]
+  pfn bad_scope_value(p : ParseState, q : ParseState, o : String, vs : List(String), sp : AstSpan) do
+    let msg = if o == "prefix" || o == "name" do "`" ++ o ++ "(...)` takes a quoted string, not a name."
+      else "`" ++ o ++ "(...)` is not a scope option that takes a value." end
+    let hint = if o == "name" do "A further name is a further string: `needs IO.Mut(\"a\", \"b\")`."
+      else if o == "prefix" do "Quote it: `prefix(\"" ++ string_join(vs, ", ") ++ "\")`."
+      else "Only `prefix(\"...\")` takes a string and `methods(...)` takes method names; `no_redirects` is written bare." end end
+    let fix = match vs do
+      Cons(v, Nil) -> if o == "prefix" do Some(FixReplace(sp, "\"" ++ v ++ "\"")) else None end
+      _ -> None
+    end
+    check_code("scope_option", p, q, msg, Some(hint), p, "invalid_cap_scope", fix)
+  end
+
+  @[no_warn_recursion]
+  pfn scope_option(p : ParseState) do
+    let? (o, p1) = lower_text(p)
+    match peek(p1) do
+      TkLparen ->
+        match peek2(p1) do
+          TkString(s) ->
+            let? p2 = expect(advance(advance(p1)), "RPAREN")
+            if o == "methods" do
+              check_code("scope_option", p, p2, "`methods(...)` takes HTTP method names, not a string.",
+                Some("Write the names bare: `methods(" ++ s ++ ")`."), p, "invalid_cap_scope", None)
+            else if o == "name" do
+              check_code("scope_option", p, p2, "`name(...)` is not a scope option.",
+                Some("A further name is a further string: `needs IO.Mut(\"a\", \"b\")`."), p, "invalid_cap_scope", None)
+            else if !scope_string_ok(s) do bad_scope_string("scope_option", p, p2, s, advance(p1))
+            else Ok((o ++ "=" ++ s, p2)) end end end
+          _ ->
+            let pv = advance(p1)
+            let? (vs, p2) = sep1(pv, fn q -> lower_text(q))
+            let? p3 = expect(p2, "RPAREN")
+            if o == "methods" do Ok((o ++ "=" ++ string_join(vs, ","), p3))
+            else bad_scope_value(p, p3, o, vs, span(pv, p2)) end
+        end
+      _ -> Ok((o, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn scope_options(p : ParseState, acc : List(String)) do
+    match peek(p) do
+      TkComma ->
+        let? (o, p1) = scope_option(advance(p))
+        scope_options(p1, Cons(o, acc))
+      _ -> Ok((List.reverse(acc), p))
+    end
+  end
+
+  -- The grammar's `scope_rest` is right-recursive, so it checks the LAST
+  -- string first, once everything up to the `)` is parsed.  `seen` is the
+  -- strings read, last first, each with the state at its comma.
+  @[no_warn_recursion]
+  pfn scope_strings_ok(seen : List((ParseState, String)), q : ParseState, value : List(String)) do
+    match seen do
+      Nil -> Ok((value, q))
+      Cons((at, s), more) ->
+        if scope_string_ok(s) do scope_strings_ok(more, q, value)
+        else bad_scope_string("scope_rest", at, q, s, advance(at)) end
+    end
+  end
+
+  -- After the first string: more strings, then options.
+  @[no_warn_recursion]
+  pfn scope_rest(p : ParseState, acc : List(String), seen : List((ParseState, String))) do
+    match peek(p) do
+      TkComma ->
+        match peek2(p) do
+          TkString(s) -> scope_rest(advance(advance(p)), Cons("name=" ++ s, acc), Cons((p, s), seen))
+          _ ->
+            let? (value, q) = scope_options(p, acc)
+            scope_strings_ok(seen, q, value)
+        end
+      _ -> scope_strings_ok(seen, p, List.reverse(acc))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn scoped_cap_path(p : ParseState) do
+    let? (path, p1) = cap_path(p)
+    match peek(p1) do
+      TkLparen ->
+        match peek2(p1) do
+          TkString(s) ->
+            let? (rest, p2) = scope_rest(advance(advance(p1)), Nil, Nil)
+            let? p3 = expect(p2, "RPAREN")
+            if !scope_string_ok(s) do bad_scope_string("scoped_cap_path", p, p3, s, advance(p1))
+            else if s == "" && !List.is_empty(rest) do
+              check_code("scoped_cap_path", p, p3, "A scope's first string cannot be empty.",
+                Some("Drop the empty string: `needs IO.Registry(prefix(\"w.\"))` scopes to a prefix alone."),
+                advance(p1), "invalid_cap_scope", None)
+            else Ok(((path, Some(string_join(Cons(s, rest), ";"))), p3)) end end
+          _ ->
+            let? (os, p2) = sep1(advance(p1), fn q -> scope_option(q))
+            let? p3 = expect(p2, "RPAREN")
+            Ok(((path, Some(";" ++ string_join(os, ";"))), p3))
+        end
+      _ -> Ok(((path, None), p1))
+    end
+  end
+
+  -- ---- Types ----
+
+  @[no_warn_recursion]
+  pfn needs_elem(p : ParseState) do
+    if is_lower(peek(p)) do
+      let? (n, p1) = lower_name(p)
+      Ok((NeedsVar(n), p1))
+    else
+      let? (sc, p1) = scoped_cap_path(p)
+      match sc do
+        (path, scope) -> Ok((NeedsScope(path, scope), p1))
+      end
+    end
+  end
+
+  -- After `needs`.
+  @[no_warn_recursion]
+  pfn needs_set(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkLparen ->
+        match peek2(p1) do
+          TkRparen -> Ok((Nil, advance(advance(p1))))
+          _ ->
+            let? (es, p2) = sep1(advance(p1), fn q -> needs_elem(q))
+            let? p3 = expect(p2, "RPAREN")
+            Ok((es, p3))
+        end
+      _ ->
+        let? (e, p2) = needs_elem(p1)
+        Ok((Cons(e, Nil), p2))
+    end
+  end
+
+  -- `a -> b -> c needs S` is `a -> (b -> c needs S)`.
+  @[no_warn_recursion]
+  pfn attach_needs(t : AstTy, es : List(AstNeedsElem)) : AstTy do
+    match t do
+      TyArrow(a, TyArrow(b, c)) -> TyArrow(a, attach_needs(TyArrow(b, c), es))
+      _ -> TyNeeds(t, es)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn scoped_outside(lin : AstLinearity, t : AstTy) : AstTy do
+    match t do
+      TyScoped(u) -> TyScoped(TyLinear(lin, u))
+      _ -> TyLinear(lin, t)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_needs(p : ParseState) do
+    let? (t, p1) = ty(p)
+    match peek(p1) do
+      TkNeeds ->
+        let? (es, p2) = needs_set(p1)
+        Ok((attach_needs(t, es), p2))
+      _ -> Ok((t, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_name(e : AstExpr, txt : String) : Bool do
+    match e do
+      EVar(n) -> n.txt == txt
+      _ -> false
+    end
+  end
+
+  -- The definer `{Bool | _ == p(args)}` that `abstract_definer_arrow` makes.
+  @[no_warn_recursion]
+  pfn marked_definer(t : AstTy) : Option((AstName, List(AstExpr), AstSpan)) do
+    match t do
+      TyRefine(TyCon(b, Nil), Some(u), EApp(eq, Cons(lhs, Cons(EApp(EVar(pn), args, sp), Nil)), _)) ->
+        if b.txt == "Bool" && u.txt == "_" && is_name(eq, "==") && is_name(lhs, "_") do Some((pn, args, sp))
+        else None end
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn definer_chain(cod : AstTy, depth : Int) : Option((AstName, List(AstExpr))) do
+    match cod do
+      TyArrow(_, c) ->
+        match marked_definer(c) do
+          Some((pn, args, _)) -> if List.length(args) == depth do Some((pn, args)) else None end
+          None -> definer_chain(c, depth + 1)
+        end
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn prepend_definer_arg(x : AstName, cod : AstTy) : AstTy do
+    match cod do
+      TyArrow(d, c) ->
+        match marked_definer(c) do
+          Some(_) ->
+            match c do
+              TyRefine(b, m, EApp(eq, Cons(u, Cons(EApp(pe, args, sp), Nil)), sp2)) ->
+                TyArrow(d, TyRefine(b, m, EApp(eq, Cons(u, Cons(EApp(pe, Cons(EVar(x), args), sp), Nil)), sp2)))
+              _ -> cod
+            end
+          None -> TyArrow(d, prepend_definer_arg(x, c))
+        end
+      _ -> cod
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn tuple_part(t : AstTy) : String do
+    match t do
+      TyArrow(_, _) -> "(" ++ MarchAst.show_ty(t) ++ ")"
+      _ -> MarchAst.show_ty(t)
+    end
+  end
+
+  -- The callback argument as a definer domain: its binder and the domain
+  -- carrying it.  Err is the message and the hint of the error the grammar
+  -- raises; `more` and `cod` are for that message alone.
+  @[no_warn_recursion]
+  pfn bind_domain(dom : AstTy, pn : AstName, synthetic : String, sp : AstSpan, more : Int, cod : AstTy)
+      : Result((AstName, AstTy), (String, String)) do
+    let unnamed = ("`Bool[p]` needs to name the callback's argument: write the domain as `{x : T | ...}`.",
+                   "keep : ({x : Int | x > 0}) -> Bool[p]")
+    match dom do
+      TyTuple(Nil) ->
+        Err(("`Bool[" ++ pn.txt ++ "]` defines an abstract refinement from the callback's arguments, and `()` is no argument to define it over.",
+             "keep : a -> Bool[p]"))
+      TyTuple(ts) ->
+        Err(("A tuple domain `" ++ MarchAst.show_ty(dom) ++ "` is ONE tuple argument, so `Bool[" ++ pn.txt
+               ++ "]` over it cannot relate its parts. A callback of " ++ int_to_string(List.length(ts) + more)
+               ++ " arguments is curried: write `" ++ string_join(List.map(ts, fn t -> tuple_part(t)), " -> ")
+               ++ " -> " ++ MarchAst.show_ty(cod) ++ "`.",
+             "keep : k -> v -> Bool[p]"))
+      TyRefine(_, Some(x), _) -> if x.txt == "_" do Err(unnamed) else Ok((x, dom)) end
+      TyRefine(_, None, _) -> Err(unnamed)
+      _ ->
+        let x = rename(pn, synthetic)
+        Ok((x, TyRefine(dom, Some(x), ELit(AstLitBool(true), sp))))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_bool_marker(b : AstTy, u : AstName, arg : AstExpr) : Bool do
+    match b do
+      TyCon(bn, Nil) -> bn.txt == "Bool" && u.txt == "_" && is_name(arg, "_")
+      _ -> false
+    end
+  end
+
+  -- `D -> Bool[p]` is the definer form of an abstract refinement.
+  @[no_warn_recursion]
+  pfn definer_arrow(dom : AstTy, cod : AstTy) : Result(AstTy, (String, String)) do
+    match cod do
+      TyRefine(b, Some(u0), EApp(EVar(pn), Cons(arg, Nil), sp)) ->
+        if is_bool_marker(b, u0, arg) do
+          match bind_domain(dom, pn, "\$x", sp, 0, cod) do
+            Err(e) -> Err(e)
+            Ok((x, dom1)) ->
+              let u = rename(pn, "_")
+              let call = EApp(EVar(pn), Cons(EVar(x), Nil), sp)
+              let pred = EApp(EVar(rename(pn, "==")), Cons(EVar(u), Cons(call, Nil)), sp)
+              Ok(TyArrow(dom1, TyRefine(b, Some(u), pred)))
+          end
+        else
+          Ok(TyArrow(dom, cod))
+        end
+      TyArrow(_, _) ->
+        match definer_chain(cod, 1) do
+          None -> Ok(TyArrow(dom, cod))
+          Some((pn, args)) ->
+            let n = List.length(args)
+            match bind_domain(dom, pn, "\$x" ++ int_to_string(n + 1), pn.span, n, cod) do
+              Err(e) -> Err(e)
+              Ok((x, dom1)) ->
+                if List.any(args, fn a -> is_name(a, x.txt)) do
+                  Err(("`Bool[" ++ pn.txt ++ "]` relates the callback's arguments, so each needs its own name; `"
+                         ++ x.txt ++ "` names two of them.",
+                       "keep : ({x : Int | x > 0}) -> ({y : Int | y > x}) -> Bool[p]"))
+                else Ok(TyArrow(dom1, prepend_definer_arg(x, cod))) end
+            end
+        end
+      _ -> Ok(TyArrow(dom, cod))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty(p : ParseState) do
+    let? (t, p1) = ty_nat_add(p)
+    match peek(p1) do
+      TkArrow ->
+        let? (u, p2) = ty(advance(p1))
+        match definer_arrow(t, u) do
+          Ok(arrow) -> Ok((arrow, p2))
+          Err((msg, hint)) -> check("ty", p, p2, msg, Some(hint), advance(p1))
+        end
+      _ -> Ok((t, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_add_loop(p : ParseState, a : AstTy) do
+    match peek(p) do
+      TkPlus ->
+        let? (b, p1) = ty_nat_mul(advance(p))
+        ty_add_loop(p1, TyNatOp(NatAdd, a, b))
+      _ -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_nat_add(p : ParseState) do
+    let? (a, p1) = ty_nat_mul(p)
+    ty_add_loop(p1, a)
+  end
+
+  @[no_warn_recursion]
+  pfn ty_mul_loop(p : ParseState, a : AstTy) do
+    match peek(p) do
+      TkStar ->
+        let? (b, p1) = ty_app(advance(p))
+        ty_mul_loop(p1, TyNatOp(NatMul, a, b))
+      _ -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_nat_mul(p : ParseState) do
+    let? (a, p1) = ty_app(p)
+    ty_mul_loop(p1, a)
+  end
+
+  @[no_warn_recursion]
+  pfn ty_args(p : ParseState) do
+    let? (args, p1) = sep1(advance(p), fn q -> ty_needs(q))
+    let? p2 = expect(p1, "RPAREN")
+    Ok((args, p2))
+  end
+
+  -- An upper-case type name, plain or dotted, then its arguments or `[p]`.
+  @[no_warn_recursion]
+  pfn ty_named(p : ParseState) do
+    let? (path, p1) = upper_dot_path(p)
+    let plain = match path do
+      Cons(n, Nil) -> Some(n)
+      _ -> None
+    end
+    match peek(p1) do
+      TkLparen ->
+        let? (args, p2) = ty_args(p1)
+        match plain do
+          Some(n) -> Ok((TyCon(n, args), p2))
+          None -> Ok((TyCon(mk(dotted(path), p, p2), args), p2))
+        end
+      _ ->
+        match plain do
+          Some(n) -> ty_post(p, TyCon(n, Nil), p1)
+          None -> ty_post(p, TyCon(mk(dotted(path), p, p1), Nil), p1)
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_app(p : ParseState) do
+    match peek(p) do
+      TkUpperIdent(_) -> ty_named(p)
+      _ ->
+        let? (t, p1) = ty_atom(p)
+        ty_post(p, t, p1)
+    end
+  end
+
+  -- `T[p]` after an atom: the refinement `{T | p(_)}`.
+  @[no_warn_recursion]
+  pfn ty_post(p0 : ParseState, t : AstTy, p : ParseState) do
+    match peek(p) do
+      TkLbracket ->
+        let? (pn, p1) = lower_name(advance(p))
+        let? p2 = expect(p1, "RBRACKET")
+        let u = mk("_", p0, p2)
+        Ok((TyRefine(t, Some(u), EApp(EVar(pn), Cons(EVar(u), Nil), span(p0, p2))), p2))
+      _ -> Ok((t, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_and(e : AstExpr) : Bool do
+    match e do
+      EApp(op, Cons(_, Cons(_, Nil)), _) -> is_name(op, "&&")
+      _ -> false
+    end
+  end
+
+  -- `else "message"` belongs to the last `&&` conjunct before it.
+  @[no_warn_recursion]
+  pfn attach_msg(e : AstExpr, msg : String, sp : AstSpan) : AstExpr do
+    match e do
+      EApp(op, Cons(a, Cons(b, Nil)), asp) ->
+        if is_and(e) do EApp(op, Cons(a, Cons(attach_msg(b, msg, sp), Nil)), asp)
+        else ERefineMsg(e, msg, sp) end
+      _ -> ERefineMsg(e, msg, sp)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn refine_pred(p : ParseState) do
+    let? (e, p1) = expr(p)
+    match peek(p1) do
+      TkElse ->
+        match peek2(p1) do
+          TkString(msg) ->
+            let p2 = advance(p1)
+            let p3 = advance(p2)
+            match peek(p3) do
+              TkAnd ->
+                let? (rest, p4) = refine_pred(advance(p3))
+                let left = attach_msg(e, msg, span(p2, p3))
+                Ok((EApp(EVar(mk("&&", p, p4)), Cons(left, Cons(rest, Nil)), span(p, p4)), p4))
+              _ -> Ok((attach_msg(e, msg, span(p, p3)), p3))
+            end
+          _ -> reject(advance(p1))
+        end
+      _ -> Ok((e, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_record_field(p : ParseState) do
+    let? (n, p1) = lower_name(p)
+    let? p2 = expect(p1, "COLON")
+    let? (t, p3) = ty_needs(p2)
+    Ok(((n, t), p3))
+  end
+
+  -- After `{`: a refinement (`{T | p}`, `{x : T | p}`) or a record type.
+  @[no_warn_recursion]
+  pfn ty_brace(p : ParseState) do
+    let p1 = advance(p)
+    if is_lower(peek(p1)) && tk2(p1) == "COLON" do
+      let? (n, p2) = lower_name(p1)
+      let? (t, p3) = ty(advance(p2))
+      match peek(p3) do
+        TkPipe ->
+          let? (pred, p4) = refine_pred(advance(p3))
+          let? p5 = expect(p4, "RBRACE")
+          Ok((TyRefine(t, Some(n), pred), p5))
+        _ ->
+          let? (t1, p4) = match peek(p3) do
+            TkNeeds ->
+              let? (es, q) = needs_set(p3)
+              Ok((attach_needs(t, es), q))
+            _ -> Ok((t, p3))
+          end
+          let? (more, p5) = sep_more(p4, fn q -> ty_record_field(q), Cons((n, t1), Nil))
+          let? p6 = expect(p5, "RBRACE")
+          Ok((TyRecord(more), p6))
+      end
+    else
+      let? (t, p2) = ty_app(p1)
+      let? p3 = expect(p2, "PIPE")
+      let? (pred, p4) = refine_pred(p3)
+      let? p5 = expect(p4, "RBRACE")
+      Ok((TyRefine(t, None, pred), p5))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn ty_atom(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p) do
+      TkInt(n) -> Ok((TyNat(n), p1))
+      TkLowerIdent(s) -> Ok((TyVar(mk(s, p, p1)), p1))
+      TkUpperIdent(_) ->
+        let? (path, p2) = upper_dot_path(p)
+        match path do
+          Cons(n, Nil) -> Ok((TyCon(n, Nil), p2))
+          _ -> Ok((TyCon(mk(dotted(path), p, p2), Nil), p2))
+        end
+      TkLinear ->
+        let? (t, p2) = ty_atom(p1)
+        Ok((scoped_outside(LinLinear, t), p2))
+      TkAffine ->
+        let? (t, p2) = ty_atom(p1)
+        Ok((scoped_outside(LinAffine, t), p2))
+      TkScoped ->
+        let? (t, p2) = ty_atom(p1)
+        Ok((TyScoped(t), p2))
+      TkLparen ->
+        match peek(p1) do
+          TkRparen -> Ok((TyTuple(Nil), advance(p1)))
+          _ ->
+            let? (t, p2) = ty(p1)
+            match peek(p2) do
+              TkNeeds ->
+                let? (es, p3) = needs_set(p2)
+                let? p4 = expect(p3, "RPAREN")
+                Ok((attach_needs(t, es), p4))
+              TkComma ->
+                let? (ts, p3) = sep1(advance(p2), fn q -> ty(q))
+                let? p4 = expect(p3, "RPAREN")
+                Ok((TyTuple(Cons(t, ts)), p4))
+              _ ->
+                let? p3 = expect(p2, "RPAREN")
+                Ok((t, p3))
+            end
+        end
+      TkLbrace -> ty_brace(p)
+      _ -> reject(p)
+    end
+  end
+
+  -- ---- Expressions ----
+
+  @[no_warn_recursion]
+  pfn starts_expr(t : Tok) : Bool do
+    match t do
+      TkForall -> true
+      TkExists -> true
+      TkAssert -> true
+      TkReveal -> true
+      TkWith -> true
+      TkCalc -> true
+      TkFn -> true
+      TkIf -> true
+      TkRestrict -> true
+      TkMock -> true
+      TkMatch -> true
+      TkMinus -> true
+      TkBang -> true
+      TkInt(_) -> true
+      TkFloat(_) -> true
+      TkString(_) -> true
+      TkInterpStart(_) -> true
+      TkSigilPrefix(_) -> true
+      TkBool(_) -> true
+      TkAtom(_) -> true
+      TkLowerIdent(_) -> true
+      TkUnderscore -> true
+      TkTag -> true
+      TkUpperIdent(_) -> true
+      TkQuestion -> true
+      TkLparen -> true
+      TkLparenStmt -> true
+      TkDo -> true
+      TkLbracket -> true
+      TkLbrace -> true
+      TkSpawn -> true
+      TkSend -> true
+      TkDbg -> true
+      TkState -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn starts_block(t : Tok) : Bool do
+    match t do
+      TkLet -> true
+      TkLinear -> true
+      TkAffine -> true
+      TkGhost -> true
+      _ -> starts_expr(t)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn starts_arg_stmt(t : Tok) : Bool do
+    match t do
+      TkLet -> true
+      TkLinear -> true
+      _ -> starts_expr(t)
+    end
+  end
+
+  -- A flat statement list as nested `let?` / `let*` continuations.
+  @[no_warn_recursion]
+  pfn fold_letq(es : List(AstExpr), sp : AstSpan) : AstExpr do
+    match es do
+      Nil -> EBlock(Nil, sp)
+      Cons(e, Nil) -> e
+      Cons(ELetQ(pat, res, _, lsp), rest) -> ELetQ(pat, res, fold_letq(rest, sp), lsp)
+      Cons(ELetStar(pat, res, _, lsp), rest) -> ELetStar(pat, res, fold_letq(rest, sp), lsp)
+      Cons(e, rest) ->
+        match fold_letq(rest, sp) do
+          EBlock(inner, bsp) -> EBlock(Cons(e, inner), bsp)
+          other -> EBlock(Cons(e, Cons(other, Nil)), sp)
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn plain_param(n : AstName) : AstParam do
+    { param_name: n, param_ty: None, param_lin: LinUnrestricted }
+  end
+
+  @[no_warn_recursion]
+  pfn typed_param(n : AstName, t : AstTy, lin : AstLinearity) : AstParam do
+    { param_name: n, param_ty: Some(t), param_lin: lin }
+  end
+
+  @[no_warn_recursion]
+  pfn binop(op : String, a : AstExpr, b : AstExpr, p0 : ParseState, p1 : ParseState) : AstExpr do
+    EApp(EVar(mk(op, p0, p1)), Cons(a, Cons(b, Nil)), span(p0, p1))
+  end
+
+  @[no_warn_recursion]
+  pfn opt_annot(p : ParseState) do
+    match peek(p) do
+      TkColon ->
+        let? (t, p1) = ty(advance(p))
+        Ok((Some(t), p1))
+      _ -> Ok((None, p))
+    end
+  end
+
+  -- `let p [: T] = e`, after the `let`; `p0` is where the statement began.
+  @[no_warn_recursion]
+  pfn plain_let(p0 : ParseState, p : ParseState, lin : AstLinearity) do
+    let? (pat, p1) = simple_pattern(p)
+    let? (annot, p2) = opt_annot(p1)
+    let? p3 = expect(p2, "EQUALS")
+    let? (e, p4) = expr(p3)
+    Ok((ELet({ bind_pat: pat, bind_ty: annot, bind_lin: lin, bind_expr: e }, span(p0, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn let_bind(p : ParseState) do
+    let? (pat, p1) = simple_pattern(advance(advance(p)))
+    let? _ = match (peek(p1), peek2(p)) do
+      (TkColon, TkQuestion) ->
+        check("block_expr", p, advance(p1),
+          "A `let?` binding can't have a type annotation — its type is inferred from the `Ok` payload of the `Result` on the right.",
+          Some("let? name = result_expr"), p1)
+      (TkColon, _) ->
+        check("block_expr", p, advance(p1),
+          "A `let*` binding can't have a type annotation — its type is inferred from the right-hand side.",
+          Some("let* name = expr"), p1)
+      _ -> Ok(())
+    end
+    let? p2 = expect(p1, "EQUALS")
+    let? (e, p3) = expr(p2)
+    Ok(((pat, e), p3))
+  end
+
+  -- Every statement that starts with `let`, or with a linearity and `let`.
+  @[no_warn_recursion]
+  pfn let_form(p : ParseState) do
+    match peek(p) do
+      TkLet ->
+        match peek2(p) do
+          TkQuestion ->
+            let? (b, p1) = let_bind(p)
+            match b do
+              (pat, e) -> Ok((ELetQ(pat, e, EBlock(Nil, span(p, p1)), span(p, p1)), p1))
+            end
+          TkStar ->
+            let? (b, p1) = let_bind(p)
+            match b do
+              (pat, e) -> Ok((ELetStar(pat, e, EBlock(Nil, span(p, p1)), span(p, p1)), p1))
+            end
+          _ -> plain_let(p, advance(p), LinUnrestricted)
+        end
+      TkLinear ->
+        let? p1 = expect(advance(p), "LET")
+        plain_let(p, p1, LinLinear)
+      TkAffine ->
+        let? p1 = expect(advance(p), "LET")
+        plain_let(p, p1, LinAffine)
+      TkGhost ->
+        let? p1 = expect(advance(p), "LET")
+        plain_let(p, p1, LinGhost)
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_let_start(t : Tok) : Bool do
+    match t do
+      TkLet -> true
+      TkLinear -> true
+      TkAffine -> true
+      TkGhost -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn param(p : ParseState) do
+    match peek(p) do
+      TkUnderscore -> Ok((plain_param(mk("_", p, advance(p))), advance(p)))
+      TkLinear -> typed_soft(advance(p), LinLinear)
+      TkAffine -> typed_soft(advance(p), LinAffine)
+      _ ->
+        let? (n, p1) = soft_lower_name(p)
+        match peek(p1) do
+          TkColon ->
+            let? (t, p2) = ty_needs(advance(p1))
+            Ok((typed_param(n, t, LinUnrestricted), p2))
+          _ -> Ok((plain_param(n), p1))
+        end
+    end
+  end
+
+  -- `name : T`, with the linearity already read.
+  @[no_warn_recursion]
+  pfn typed_soft(p : ParseState, lin : AstLinearity) do
+    let? (n, p1) = soft_lower_name(p)
+    let? p2 = expect(p1, "COLON")
+    let? (t, p3) = ty_needs(p2)
+    Ok((typed_param(n, t, lin), p3))
+  end
+
+  @[no_warn_recursion]
+  pfn fn_param(p : ParseState) do
+    match peek(p) do
+      TkLinear ->
+        let? (pr, p1) = typed_soft(advance(p), LinLinear)
+        Ok((FPNamed(pr), p1))
+      TkAffine ->
+        let? (pr, p1) = typed_soft(advance(p), LinAffine)
+        Ok((FPNamed(pr), p1))
+      TkGhost ->
+        let? (pr, p1) = typed_soft(advance(p), LinGhost)
+        Ok((FPNamed(pr), p1))
+      other ->
+        -- Two tokens: `name :` and `name \\` are named parameters, anything
+        -- else is a pattern.
+        match (soft_text(other), peek2(p)) do
+          (Some(_), TkColon) ->
+            let? (pr, p1) = typed_soft(p, LinUnrestricted)
+            match peek(p1) do
+              TkDslash ->
+                let? (d, p2) = expr(advance(p1))
+                Ok((FPDefault(pr, d), p2))
+              _ -> Ok((FPNamed(pr), p1))
+            end
+          (Some(_), TkDslash) ->
+            let? (n, p1) = soft_lower_name(p)
+            let? (d, p2) = expr(advance(p1))
+            Ok((FPDefault(plain_param(n), d), p2))
+          _ ->
+            let? (pat, p1) = pattern(p)
+            Ok((FPPat(pat), p1))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn lambda_params(p : ParseState) do
+    match peek(p) do
+      TkUnderscore -> Ok((Cons(plain_param(mk("_", p, advance(p))), Nil), advance(p)))
+      TkLparen ->
+        let? (ps, p1) = sep0(advance(p), "RPAREN", fn q -> param(q))
+        let? p2 = expect(p1, "RPAREN")
+        Ok((ps, p2))
+      _ ->
+        let? (n, p1) = soft_lower_name(p)
+        Ok((Cons(plain_param(n), Nil), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn end_at(sp : AstSpan, pe : ParseState) : AstSpan do
+    { file: sp.file, start_line: sp.start_line, start_col: sp.start_col, end_line: pe.el, end_col: pe.ec }
+  end
+
+  -- The grammar's rule for these statements is right-recursive
+  -- (`let ... rest`), so the span of each one runs to the end of the LAST
+  -- `let` statement of the body, not to its own end.
+  @[no_warn_recursion]
+  pfn stretch(e : AstExpr, pe : ParseState) : AstExpr do
+    match e do
+      ELet(b, sp) -> ELet(b, end_at(sp, pe))
+      ELetQ(pat, ev, EBlock(inner, s1), s2) -> ELetQ(pat, ev, EBlock(inner, end_at(s1, pe)), end_at(s2, pe))
+      ELetStar(pat, ev, EBlock(inner, s1), s2) -> ELetStar(pat, ev, EBlock(inner, end_at(s1, pe)), end_at(s2, pe))
+      _ -> e
+    end
+  end
+
+  -- A lambda body outside a call: `let` statements, then one expression.
+  @[no_warn_recursion]
+  pfn lambda_stmts(p : ParseState, acc : List(AstExpr)) do
+    if is_let_start(peek(p)) do
+      let? (s, p1) = let_form(p)
+      lambda_stmts(p1, Cons(s, acc))
+    else
+      let? (e, p1) = expr(p)
+      Ok((List.reverse(Cons(e, List.map(acc, fn s -> stretch(s, p)))), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn lambda_body(p : ParseState) do
+    let? (stmts, p1) = lambda_stmts(p, Nil)
+    Ok((fold_letq(stmts, span(p, p1)), p1))
+  end
+
+  -- A lambda body in a call argument also takes bare statements: the `,` or
+  -- `)` after it says where it ends.
+  @[no_warn_recursion]
+  pfn arg_stmt(p : ParseState) do
+    match peek(p) do
+      TkLet -> let_form(p)
+      TkLinear -> let_form(p)
+      _ -> expr(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn arg_lambda_body(p : ParseState) do
+    let? (first, p1) = arg_stmt(p)
+    let? (stmts, p2) = many(p1, fn t -> starts_arg_stmt(t), fn q -> arg_stmt(q), Cons(first, Nil))
+    Ok((fold_letq(stmts, span(p, p2)), p2))
+  end
+
+  @[no_warn_recursion]
+  pfn lambda(p : ParseState, arg : Bool) do
+    let p1 = advance(p)
+    let? (ps, p2) = match peek(p1) do
+      TkArrow -> Ok((Nil, p1))
+      _ -> lambda_params(p1)
+    end
+    let? p3 = expect(p2, "ARROW")
+    let? (body, p4) = if arg do arg_lambda_body(p3) else lambda_body(p3) end
+    Ok((ELam(ps, body, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn simple_param(fp : AstFnParam) : Option(AstParam) do
+    match fp do
+      FPNamed(pr) -> Some(pr)
+      FPPat(PatVar(n)) -> Some(plain_param(n))
+      FPDefault(pr, _) -> Some(pr)
+      FPPat(_) -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_params(p : ParseState) do
+    let? p1 = expect(p, "LPAREN")
+    let? (ps, p2) = sep0(p1, "RPAREN", fn q -> fn_param(q))
+    let? p3 = expect(p2, "RPAREN")
+    Ok((ps, p3))
+  end
+
+  @[no_warn_recursion]
+  pfn block_expr(p : ParseState) do
+    match peek(p) do
+      TkFn ->
+        -- Two tokens: `fn name(` is a local function, `fn name ->` a lambda.
+        if is_lower(peek2(p)) && tk2(advance(p)) == "LPAREN" do
+          let? (n, p1) = lower_name(advance(p))
+          let? (ps, p2) = fn_params(p1)
+          let? (ret, p3) = opt_annot(p2)
+          let? p4 = expect(p3, "DO")
+          let? (body, p5) = block_body(p4)
+          let? p6 = expect(p5, "END")
+          Ok((ELetFn(n, List.filter_map(ps, fn fp -> simple_param(fp)), ret, body, span(p, p6)), p6))
+        else
+          expr(p)
+        end
+      other -> if is_let_start(other) do let_form(p) else expr(p) end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn block_body(p : ParseState) do
+    let? (first, p1) = block_expr(p)
+    let? (es, p2) = many(p1, fn t -> starts_block(t), fn q -> block_expr(q), Cons(first, Nil))
+    Ok((fold_letq(es, span(p, p2)), p2))
+  end
+
+  @[no_warn_recursion]
+  pfn is_arm_sep(t : Tok) : Bool do
+    match t do
+      TkNl -> true
+      TkPipe -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn skip_arm_sep(p : ParseState) : ParseState do
+    if is_arm_sep(peek(p)) do advance(p) else p end
+  end
+
+  -- `item (arm_sep item)*`
+  @[no_warn_recursion]
+  pfn arms(p : ParseState, item, acc) do
+    let? (x, p1) = item(p)
+    if is_arm_sep(peek(p1)) do arms(advance(p1), item, Cons(x, acc))
+    else Ok((List.reverse(Cons(x, acc)), p1)) end
+  end
+
+  @[no_warn_recursion]
+  pfn opt_guard(p : ParseState) do
+    match peek(p) do
+      TkWhen ->
+        let? (g, p1) = expr(advance(p))
+        Ok((Some(g), p1))
+      _ -> Ok((None, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn branch(p : ParseState) do
+    let? (pat, p1) = pattern(p)
+    let? (guard, p2) = opt_guard(p1)
+    let? p3 = expect(p2, "ARROW")
+    let? (body, p4) = block_body(p3)
+    Ok(({ branch_pat: pat, branch_guard: guard, branch_body: body }, p4))
+  end
+
+  @[no_warn_recursion]
+  pfn cond_branch(p : ParseState) do
+    -- `_ ->` is the default arm, not the expression `_`.
+    if tk(p) == "UNDERSCORE" && tk2(p) == "ARROW" do
+      let? (body, p1) = block_body(advance(advance(p)))
+      Ok(((ELit(AstLitBool(true), span(p, advance(p))), body), p1))
+    else
+      let? (c, p1) = expr(p)
+      let? p2 = expect(p1, "ARROW")
+      let? (body, p3) = block_body(p2)
+      Ok(((c, body), p3))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn match_expr(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkDo ->
+        let? (bs, p2) = arms(skip_arm_sep(advance(p1)), fn q -> cond_branch(q), Nil)
+        let? p3 = expect(p2, "END")
+        Ok((ECond(bs, span(p, p3)), p3))
+      _ ->
+        let? (scrut, p2) = expr(p1)
+        let? p3 = expect(p2, "DO")
+        let? (bs, p4) = arms(skip_arm_sep(p3), fn q -> branch(q), Nil)
+        let? p5 = expect(p4, "END")
+        Ok((EMatch(scrut, bs, span(p, p5)), p5))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn if_expr(p : ParseState, arg : Bool) do
+    let? (c, p1) = expr(advance(p))
+    match peek(p1) do
+      TkDo ->
+        let? (t, p2) = block_body(advance(p1))
+        let? p3 = expect(p2, "ELSE")
+        let? (f, p4) = block_body(p3)
+        let? p5 = expect(p4, "END")
+        Ok((EIf(c, t, f, span(p, p5)), p5))
+      TkThen ->
+        -- `if c then a else b` is a call argument only.
+        if arg do
+          let? (t, p2) = expr(advance(p1))
+          let? p3 = expect(p2, "ELSE")
+          let? (f, p4) = expr(p3)
+          Ok((EIf(c, t, f, span(p, p4)), p4))
+        else
+          reject(p1)
+        end
+      _ -> reject(p1)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn with_binding(p : ParseState) do
+    let? (pat, p1) = pattern(p)
+    let? p2 = expect(p1, "GETS")
+    let? (e, p3) = expr(p2)
+    Ok(((pat, e), p3))
+  end
+
+  @[no_warn_recursion]
+  pfn build_with(bs : List((AstPattern, AstExpr)), body : AstExpr, else_arms : List(AstBranch), sp : AstSpan) : AstExpr do
+    match bs do
+      Nil -> body
+      Cons((pat, e), rest) ->
+        let inner = build_with(rest, body, else_arms, sp)
+        EMatch(e, Cons({ branch_pat: pat, branch_guard: None, branch_body: inner }, else_arms), sp)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn with_expr(p : ParseState) do
+    let p1 = advance(p)
+    -- Two tokens: `with fuel(` is a proof hint, anything else a binding.
+    if tk(p1) == "LOWER_IDENT" && tk2(p1) == "LPAREN" do
+      let? (word, p2) = lower_text(p1)
+      let? (f, p3) = expr_field(advance(p2))
+      let? p4 = expect(p3, "COMMA")
+      match peek(p4) do
+        TkInt(n) ->
+          let? p5 = expect(advance(p4), "RPAREN")
+          let? p6 = expect(p5, "DO")
+          let? (body, p7) = block_body(p6)
+          let? p8 = expect(p7, "END")
+          if word == "fuel" do Ok((EProof(PWithFuel(f, n, Cons(body, Nil)), span(p, p8)), p8))
+          else
+            check("proof_stmt", p, p8, "I was expecting `with fuel(f, N) do … end` here:",
+              Some("with fuel(f, 4) do\n    …\nend"), p1)
+          end
+        _ -> reject(p4)
+      end
+    else
+      let? (bs, p2) = sep1(p1, fn q -> with_binding(q))
+      let? p3 = expect(p2, "DO")
+      let? (body, p4) = block_body(p3)
+      match peek(p4) do
+        TkElse ->
+          let? (else_arms, p5) = arms(skip_arm_sep(advance(p4)), fn q -> branch(q), Nil)
+          let? p6 = expect(p5, "END")
+          Ok((build_with(bs, body, else_arms, span(p, p6)), p6))
+        _ ->
+          let? p5 = expect(p4, "END")
+          Ok((build_with(bs, body, Nil, span(p, p5)), p5))
+      end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn assert_expr(p : ParseState) do
+    let? (e, p1) = expr(advance(p))
+    match peek(p1) do
+      TkBy ->
+        let p2 = advance(p1)
+        -- Two tokens: `by witness = e` against a hint that starts with a name.
+        if tk(p2) == "LOWER_IDENT" && tk2(p2) == "EQUALS" do
+          let? (word, p3) = lower_text(p2)
+          let? (value, p4) = expr(advance(p3))
+          if word == "witness" do Ok((EProof(PExistsBy(e, value), span(p, p4)), p4))
+          else check("proof_stmt", p, p4, "I was expecting `by witness = expression` here.", None, p2) end
+        else
+          let? (h, p3) = expr_app(p2)
+          Ok((EProof(PAssertBy(e, Cons(h, Nil)), span(p, p3)), p3))
+        end
+      _ -> Ok((EAssert(e, span(p, p1)), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn calc_op(t : Tok) : Option(String) do
+    match t do
+      TkEqeq -> Some("==")
+      TkLt -> Some("<")
+      TkLeq -> Some("<=")
+      TkGt -> Some(">")
+      TkGeq -> Some(">=")
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn calc_steps(p : ParseState, acc : List(AstCalcStep)) do
+    match calc_op(peek(p)) do
+      None -> Ok((List.reverse(acc), p))
+      Some(op) ->
+        let? (rhs, p1) = expr_add(advance(p))
+        let? (hint, p2) = match peek(p1) do
+          TkBy ->
+            let? (h, q) = expr_app(advance(p1))
+            Ok((Cons(h, Nil), q))
+          _ -> Ok((Nil, p1))
+        end
+        calc_steps(p2, Cons({ cs_op: op, cs_rhs: rhs, cs_hint: hint, cs_span: span(p, p2) }, acc))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn calc_expr(p : ParseState) do
+    let? p1 = expect(advance(p), "DO")
+    let? (e0, p2) = expr_add(p1)
+    let? (steps, p3) = calc_steps(p2, Nil)
+    let? p4 = expect(p3, "END")
+    if List.is_empty(steps) do reject(p2) else Ok((EProof(PCalc(e0, steps), span(p, p4)), p4)) end
+  end
+
+  @[no_warn_recursion]
+  pfn is_set_domain(e : AstExpr) : Bool do
+    match e do
+      EApp(f, Cons(_, Nil), _) -> is_name(f, "elts") || is_name(f, "keys")
+      _ -> false
+    end
+  end
+
+  -- `forall x in lo..hi, body` and `exists x in elts(xs), body`.
+  @[no_warn_recursion]
+  pfn bounded(p : ParseState, kind : String) do
+    let? (binder, p1) = lower_name(advance(p))
+    let? p2 = expect(p1, "IN")
+    let? (lo, p3) = expr_add(p2)
+    let? (dom, p4) = match peek(p3) do
+      TkDotdot ->
+        let? (hi, q) = expr_add(advance(p3))
+        Ok(((Cons(lo, Cons(hi, Nil)), "_range"), q))
+      _ -> Ok(((Cons(lo, Nil), "_set"), p3))
+    end
+    let? p5 = expect(p4, "COMMA")
+    let? (body, p6) = expr(p5)
+    -- The grammar's action checks a set domain once the body is parsed.
+    let? _ = match dom do
+      (_, "_range") -> Ok(())
+      _ ->
+        if is_set_domain(lo) do Ok(())
+        else check("bounded_pred", p, p6, "A bounded set domain must be `elts(xs)` or `keys(map)`.", None, p2) end
+    end
+    let sp = span(p, p6)
+    match dom do
+      (args, suffix) ->
+        let lam = ELam(Cons(plain_param(binder), Nil), body, sp)
+        let head = EVar({ txt: "\$bounded_" ++ kind ++ suffix, span: sp })
+        Ok((EApp(head, List.append(args, Cons(lam, Nil)), sp), p6))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn restrict_expr(p : ParseState) do
+    let? (es, p1) = sep1(advance(p), fn q -> expr(q))
+    let? p2 = expect(p1, "DO")
+    let? (body, p3) = block_body(p2)
+    let? p4 = expect(p3, "END")
+    Ok((ERestrict(es, body, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn mock_expr(p : ParseState) do
+    let? (es, p1) = sep1(advance(p), fn q -> expr(q))
+    let? p2 = expect(p1, "WITH")
+    let? (h, p3) = expr(p2)
+    let? p4 = expect(p3, "DO")
+    let? (body, p5) = block_body(p4)
+    let? p6 = expect(p5, "END")
+    Ok((EMock(es, h, body, span(p, p6)), p6))
+  end
+
+  @[no_warn_recursion]
+  pfn expr(p : ParseState) do
+    expr_in(p, false)
+  end
+
+  @[no_warn_recursion]
+  pfn call_arg(p : ParseState) do
+    expr_in(p, true)
+  end
+
+  -- `arg` is true for a call argument, which differs in two forms: its
+  -- lambda bodies take statements, and it accepts `if c then a else b`.
+  @[no_warn_recursion]
+  pfn expr_in(p : ParseState, arg : Bool) do
+    match peek(p) do
+      TkForall -> bounded(p, "forall")
+      TkExists -> bounded(p, "exists")
+      TkAssert -> assert_expr(p)
+      TkReveal ->
+        let? (f, p1) = expr_field(advance(p))
+        Ok((EProof(PReveal(f), span(p, p1)), p1))
+      TkCalc -> calc_expr(p)
+      TkWith -> with_expr(p)
+      TkFn -> lambda(p, arg)
+      TkIf -> if_expr(p, arg)
+      TkRestrict -> restrict_expr(p)
+      TkMock -> mock_expr(p)
+      TkMatch -> match_expr(p)
+      _ -> expr_pipe(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pipe_loop(p0 : ParseState, l : AstExpr, p : ParseState) do
+    match peek(p) do
+      TkPipeArrow ->
+        let? (r, p1) = expr_or(advance(p))
+        pipe_loop(p0, EPipe(l, r, span(p0, p1)), p1)
+      _ -> Ok((l, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_pipe(p : ParseState) do
+    let? (l, p1) = expr_or(p)
+    pipe_loop(p, l, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn or_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
+    match peek(p) do
+      TkOr ->
+        let? (b, p1) = expr_and(advance(p))
+        or_loop(p0, binop("||", a, b, p0, p1), p1)
+      _ -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_or(p : ParseState) do
+    let? (a, p1) = expr_and(p)
+    or_loop(p, a, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn and_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
+    match peek(p) do
+      TkAnd ->
+        let? (b, p1) = expr_cmp(advance(p))
+        and_loop(p0, binop("&&", a, b, p0, p1), p1)
+      _ -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_and(p : ParseState) do
+    let? (a, p1) = expr_cmp(p)
+    and_loop(p, a, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn cmp_op(t : Tok) : Option(String) do
+    match t do
+      TkEqeq -> Some("==")
+      TkNeq -> Some("!=")
+      TkLt -> Some("<")
+      TkGt -> Some(">")
+      TkLeq -> Some("<=")
+      TkGeq -> Some(">=")
+      _ -> None
+    end
+  end
+
+  -- Comparisons do not chain: `a == b == c` is rejected.
+  @[no_warn_recursion]
+  pfn expr_cmp(p : ParseState) do
+    let? (a, p1) = expr_add(p)
+    match cmp_op(peek(p1)) do
+      Some(op) ->
+        let? (b, p2) = expr_add(advance(p1))
+        Ok((binop(op, a, b, p, p2), p2))
+      None -> Ok((a, p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn add_op(t : Tok) : Option(String) do
+    match t do
+      TkPlus -> Some("+")
+      TkMinus -> Some("-")
+      TkPlusplus -> Some("++")
+      TkPlusdot -> Some("+.")
+      TkMinusdot -> Some("-.")
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn add_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
+    match add_op(peek(p)) do
+      Some(op) ->
+        let? (b, p1) = expr_mul(advance(p))
+        add_loop(p0, binop(op, a, b, p0, p1), p1)
+      None -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_add(p : ParseState) do
+    let? (a, p1) = expr_mul(p)
+    add_loop(p, a, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn mul_op(t : Tok) : Option(String) do
+    match t do
+      TkStar -> Some("*")
+      TkSlash -> Some("/")
+      TkPercent -> Some("%")
+      TkStardot -> Some("*.")
+      TkSlashdot -> Some("/.")
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn mul_loop(p0 : ParseState, a : AstExpr, p : ParseState) do
+    match mul_op(peek(p)) do
+      Some(op) ->
+        let? (b, p1) = expr_unary(advance(p))
+        mul_loop(p0, binop(op, a, b, p0, p1), p1)
+      None -> Ok((a, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_mul(p : ParseState) do
+    let? (a, p1) = expr_unary(p)
+    mul_loop(p, a, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn expr_unary(p : ParseState) do
+    match peek(p) do
+      TkMinus ->
+        let? (e, p1) = expr_unary(advance(p))
+        Ok((EApp(EVar(mk("negate", p, p1)), Cons(e, Nil), span(p, p1)), p1))
+      TkBang ->
+        let? (e, p1) = expr_unary(advance(p))
+        Ok((EApp(EVar(mk("not", p, p1)), Cons(e, Nil), span(p, p1)), p1))
+      _ -> expr_app(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn call_args(p : ParseState) do
+    let? (args, p1) = sep0(advance(p), "RPAREN", fn q -> call_arg(q))
+    let? p2 = expect(p1, "RPAREN")
+    Ok((args, p2))
+  end
+
+  -- One call at most: `f(a)(b)` and `f(a).b` are not in the grammar.
+  @[no_warn_recursion]
+  pfn expr_app(p : ParseState) do
+    match (peek(p), peek2(p)) do
+      (TkUpperIdent(c), TkLparen) ->
+        let? (args, p1) = call_args(advance(p))
+        Ok((ECon(mk(c, p, p1), args, span(p, p1)), p1))
+      _ ->
+        let? (f, p1) = expr_field(p)
+        match peek(p1) do
+          TkLparen ->
+            let? (args, p2) = call_args(p1)
+            Ok((EApp(f, args, span(p, p2)), p2))
+          _ -> Ok((f, p1))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn field_loop(p0 : ParseState, e : AstExpr, p : ParseState) do
+    match peek(p) do
+      TkDot ->
+        let p1 = advance(p)
+        let p2 = advance(p1)
+        let? n = match peek(p1) do
+          TkLowerIdent(s) -> Ok(mk(s, p1, p2))
+          TkTag -> Ok(mk("tag", p1, p2))
+          TkUpperIdent(s) -> Ok(mk(s, p1, p2))
+          TkSend -> Ok(mk("send", p0, p2))
+          TkChoose -> Ok(mk("choose", p0, p2))
+          TkOffer -> Ok(mk("offer", p0, p2))
+          _ -> reject(p1)
+        end
+        field_loop(p0, EField(e, n, span(p0, p2)), p2)
+      _ -> Ok((e, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_field(p : ParseState) do
+    let? (e, p1) = expr_atom(p)
+    field_loop(p, e, p1)
+  end
+
+  @[no_warn_recursion]
+  pfn interp_parts(p : ParseState, acc : List((AstExpr, String))) do
+    let? (e, p1) = expr(p)
+    match peek(p1) do
+      TkInterpEnd(s) -> Ok((List.reverse(Cons((e, s), acc)), advance(p1)))
+      TkInterpMid(s) -> interp_parts(advance(p1), Cons((e, s), acc))
+      _ -> reject(p1)
+    end
+  end
+
+  -- `"a ${e} b"` as `"a" ++ $to_string(e) ++ " b"`.
+  @[no_warn_recursion]
+  pfn desugar_interp(acc : AstExpr, parts : List((AstExpr, String)), sp : AstSpan) : AstExpr do
+    match parts do
+      Nil -> acc
+      Cons((e, seg), rest) ->
+        let shown = EApp(EVar({ txt: "\$to_string", span: sp }), Cons(e, Nil), sp)
+        let with_e = EApp(EVar({ txt: "++", span: sp }), Cons(acc, Cons(shown, Nil)), sp)
+        if seg == "" do desugar_interp(with_e, rest, sp)
+        else
+          let lit = ELit(AstLitString(seg), sp)
+          desugar_interp(EApp(EVar({ txt: "++", span: sp }), Cons(with_e, Cons(lit, Nil)), sp), rest, sp)
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn interp(p0 : ParseState, prefix : String, p : ParseState) do
+    let? (parts, p1) = interp_parts(p, Nil)
+    let sp = span(p0, p1)
+    Ok((desugar_interp(ELit(AstLitString(prefix), sp), parts, sp), p1))
+  end
+
+  @[no_warn_recursion]
+  pfn list_expr(es : List(AstExpr), a : ParseState, b : ParseState) : AstExpr do
+    match es do
+      Nil -> ECon(mk("Nil", a, b), Nil, span(a, b))
+      Cons(x, rest) -> ECon(mk("Cons", a, b), Cons(x, Cons(list_expr(rest, a, b), Nil)), span(a, b))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn comp_lambda(pat : AstPattern, body : AstExpr, sp : AstSpan) : AstExpr do
+    match pat do
+      PatVar(n) -> ELam(Cons(plain_param(n), Nil), body, sp)
+      _ ->
+        let arg = { txt: "__celem", span: sp }
+        let br = { branch_pat: pat, branch_guard: None, branch_body: body }
+        ELam(Cons(plain_param(arg), Nil), EMatch(EVar(arg), Cons(br, Nil), sp), sp)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn list_comp(body : AstExpr, pat : AstPattern, src : AstExpr, pred : Option(AstExpr), sp : AstSpan) : AstExpr do
+    let source = match pred do
+      None -> src
+      Some(c) ->
+        EApp(EVar({ txt: "List.filter", span: sp }), Cons(src, Cons(comp_lambda(pat, c, sp), Nil)), sp)
+    end
+    EApp(EVar({ txt: "List.map", span: sp }), Cons(source, Cons(comp_lambda(pat, body, sp), Nil)), sp)
+  end
+
+  @[no_warn_recursion]
+  pfn bracket_expr(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkRbracket -> Ok((list_expr(Nil, p, advance(p1)), advance(p1)))
+      _ ->
+        let? (first, p2) = expr(p1)
+        match peek(p2) do
+          TkFor ->
+            let? (pat, p3) = pattern(advance(p2))
+            let? p4 = expect(p3, "IN")
+            let? (src, p5) = expr(p4)
+            match peek(p5) do
+              TkComma ->
+                let? (pred, p6) = expr(advance(p5))
+                let? p7 = expect(p6, "RBRACKET")
+                Ok((list_comp(first, pat, src, Some(pred), span(p, p7)), p7))
+              _ ->
+                let? p6 = expect(p5, "RBRACKET")
+                Ok((list_comp(first, pat, src, None, span(p, p6)), p6))
+            end
+          _ ->
+            let? (es, p3) = sep_more(p2, fn q -> expr(q), Cons(first, Nil))
+            let? p4 = expect(p3, "RBRACKET")
+            Ok((list_expr(es, p, p4), p4))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn record_field_expr(p : ParseState) do
+    let? (n, p1) = lower_name(p)
+    let? p2 = expect(p1, "COLON")
+    let? (e, p3) = expr(p2)
+    Ok(((n, e), p3))
+  end
+
+  @[no_warn_recursion]
+  pfn brace_expr(p : ParseState) do
+    let p1 = advance(p)
+    -- Two tokens: `{ x: 1 }` is a record, `{ x with ... }` an update.
+    if is_lower(peek(p1)) && tk2(p1) == "COLON" do
+      let? (fields, p2) = sep1(p1, fn q -> record_field_expr(q))
+      let? p3 = expect(p2, "RBRACE")
+      Ok((ERecord(fields, span(p, p3)), p3))
+    else
+      let? (base, p2) = expr(p1)
+      let? p3 = expect(p2, "WITH")
+      let? (fields, p4) = sep1(p3, fn q -> record_field_expr(q))
+      let? p5 = expect(p4, "RBRACE")
+      Ok((ERecordUpdate(base, fields, span(p, p5)), p5))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn paren_expr(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkRparen -> Ok((ETuple(Nil, span(p, advance(p1))), advance(p1)))
+      _ ->
+        let? (first, p2) = expr(p1)
+        match peek(p2) do
+          TkComma ->
+            let? (rest, p3) = sep1(advance(p2), fn q -> expr(q))
+            let? p4 = expect(p3, "RPAREN")
+            Ok((ETuple(Cons(first, rest), span(p, p4)), p4))
+          _ ->
+            let? p3 = expect(p2, "RPAREN")
+            Ok((first, p3))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn spawn_expr(p : ParseState) do
+    let? p1 = expect(advance(p), "LPAREN")
+    let? (e, p2) = expr(p1)
+    match peek(p2) do
+      TkComma ->
+        let? (args, p3) = sep1(advance(p2), fn q -> expr(q))
+        let? p4 = expect(p3, "RPAREN")
+        let sp = span(p, p4)
+        match e do
+          ECon(n, Nil, csp) -> Ok((ESpawn(ECon(n, args, csp), sp), p4))
+          EVar(n) -> Ok((ESpawn(ECon(n, args, n.span), sp), p4))
+          _ ->
+            check("expr_atom", p, p4, "`spawn` with `init` arguments needs the actor's name written directly:",
+              Some("spawn(Worker, config, 3)"), p1)
+        end
+      _ ->
+        let? p3 = expect(p2, "RPAREN")
+        Ok((ESpawn(e, span(p, p3)), p3))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn expr_atom(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p) do
+      TkInt(n) -> Ok((ELit(AstLitInt(n), span(p, p1)), p1))
+      TkFloat(f) -> Ok((ELit(AstLitFloat(to_float(f)), span(p, p1)), p1))
+      TkString(s) -> Ok((ELit(AstLitString(s), span(p, p1)), p1))
+      TkInterpStart(prefix) -> interp(p, prefix, p1)
+      TkSigilPrefix(c) ->
+        match peek(p1) do
+          TkString(s) ->
+            let p2 = advance(p1)
+            Ok((ESigil(c, ELit(AstLitString(s), span(p, p2)), span(p, p2)), p2))
+          TkInterpStart(prefix) ->
+            let? (e, p2) = interp(p, prefix, advance(p1))
+            Ok((ESigil(c, e, span(p, p2)), p2))
+          _ -> reject(p1)
+        end
+      TkBool(b) -> Ok((ELit(AstLitBool(b), span(p, p1)), p1))
+      TkAtom(a) ->
+        match peek(p1) do
+          TkLparen ->
+            let? (args, p2) = sep0(advance(p1), "RPAREN", fn q -> expr(q))
+            let? p3 = expect(p2, "RPAREN")
+            Ok((EAtom(a, args, span(p, p3)), p3))
+          _ -> Ok((EAtom(a, Nil, span(p, p1)), p1))
+        end
+      TkLowerIdent(s) -> Ok((EVar(mk(s, p, p1)), p1))
+      TkUnderscore -> Ok((EVar(mk("_", p, p1)), p1))
+      TkTag -> Ok((EVar(mk("tag", p, p1)), p1))
+      TkState -> Ok((EVar(mk("state", p, p1)), p1))
+      TkUpperIdent(c) -> Ok((ECon(mk(c, p, p1), Nil, span(p, p1)), p1))
+      TkQuestion ->
+        match peek(p1) do
+          TkLowerIdent(s) ->
+            let p2 = advance(p1)
+            Ok((EHole(Some(mk(s, p, p2)), span(p, p2)), p2))
+          _ -> Ok((EHole(None, span(p, p1)), p1))
+        end
+      TkLparen -> paren_expr(p)
+      TkLparenStmt -> paren_expr(p)
+      TkDo ->
+        let? (body, p2) = block_body(p1)
+        let? p3 = expect(p2, "END")
+        Ok((body, p3))
+      TkLbracket -> bracket_expr(p)
+      TkLbrace -> brace_expr(p)
+      TkSpawn -> spawn_expr(p)
+      TkSend ->
+        let? p2 = expect(p1, "LPAREN")
+        let? (target, p3) = expr(p2)
+        let? p4 = expect(p3, "COMMA")
+        let? (msg, p5) = expr(p4)
+        let? p6 = expect(p5, "RPAREN")
+        Ok((ESend(target, msg, span(p, p6)), p6))
+      TkDbg ->
+        let? p2 = expect(p1, "LPAREN")
+        match peek(p2) do
+          TkRparen -> Ok((EDbg(None, span(p, advance(p2))), advance(p2)))
+          _ ->
+            let? (e, p3) = expr(p2)
+            let? p4 = expect(p3, "RPAREN")
+            Ok((EDbg(Some(e), span(p, p4)), p4))
+        end
+      _ -> reject(p)
+    end
+  end
+
+  -- ---- Small token readers ----
+
+  @[no_warn_recursion]
+  pfn int_tok(p : ParseState) do
+    match peek(p) do
+      TkInt(n) -> Ok((n, advance(p)))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn string_tok(p : ParseState) do
+    match peek(p) do
+      TkString(s) -> Ok((s, advance(p)))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn has_prefix(s : String, pre : String) : Bool do
+    string_starts_with(s, pre)
+  end
+
+  -- ---- Attributes ----
+
+  @[no_warn_recursion]
+  pfn is_string_lit(args : List(AstExpr)) : Bool do
+    match args do
+      Cons(ELit(AstLitString(_), _), Nil) -> true
+      _ -> false
+    end
+  end
+
+  -- What `@[name(args)]` keeps: the expressions, or `name:value` for a
+  -- one-name payload.  Err where the grammar raises an error: 1 for a bad
+  -- `local_delivery`, 2 for a bad `deprecated`, 3 for a payload that is not
+  -- one name.
+  @[no_warn_recursion]
+  pfn attr_payload(name : String, args : List(AstExpr)) : Result((String, List(AstExpr)), Int) do
+    match name do
+      "decreases" -> Ok((name, args))
+      "local_delivery" -> if List.length(args) == 1 do Ok((name, args)) else Err(1) end
+      "deprecated" -> if is_string_lit(args) do Ok((name, args)) else Err(2) end
+      _ ->
+        if name == "stdlib_internal" && is_string_lit(args) do Ok((name, args))
+        else
+          match args do
+            Cons(EVar(v), Nil) ->
+              if string_contains(v.txt, ".") do Err(3) else Ok((name ++ ":" ++ v.txt, Nil)) end
+            _ -> Err(3)
+          end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn deprecated_form(p0 : ParseState, q : ParseState) do
+    check("fn_attr", p0, q, "`@[deprecated]` needs a message saying what to use instead:",
+      Some("@[deprecated(\"use `new_name` instead\")]"), p0)
+  end
+
+  @[no_warn_recursion]
+  pfn attr_bracket_args(p0 : ParseState, name : String, p : ParseState) do
+    match peek(p) do
+      TkTransient ->
+        let? p1 = expect(advance(p), "RPAREN")
+        let? p2 = expect(p1, "RBRACKET")
+        Ok(((name ++ ":transient", Nil), p2))
+      _ ->
+        -- Two tokens: `key: N` is the labelled payload of `@[reflect(fuel: N)]`.
+        if tk(p) == "LOWER_IDENT" && tk2(p) == "COLON" do
+          let? (key, p1) = lower_text(p)
+          let? (n, p2) = int_tok(advance(p1))
+          let? p3 = expect(p2, "RPAREN")
+          let? p4 = expect(p3, "RBRACKET")
+          if name == "reflect" && key == "fuel" do Ok((("reflect:fuel:" ++ int_to_string(n), Nil), p4))
+          else
+            check("fn_attr", p0, p4,
+              "`@[" ++ name ++ "(" ++ key ++ ": ...)]`: only `@[reflect(fuel: N)]` takes a labelled argument.", None, p)
+          end
+        else
+          let? (args, p1) = sep1(p, fn q -> expr(q))
+          let? p2 = expect(p1, "RPAREN")
+          let? p3 = expect(p2, "RBRACKET")
+          match attr_payload(name, args) do
+            Ok(a) -> Ok((a, p3))
+            Err(1) -> check("fn_attr", p0, p3, "`@[local_delivery(...)]` takes one expected result expression.", None, p)
+            Err(2) -> deprecated_form(p0, p3)
+            Err(_) -> check("fn_attr", p0, p3, "`@[" ++ name ++ "(...)]` takes a single name as its argument.", None, p)
+          end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_attr(p : ParseState) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkLbracket ->
+        let p2 = advance(p1)
+        match peek(p2) do
+          TkOpaque ->
+            let? p3 = expect(advance(p2), "RBRACKET")
+            Ok((("opaque", Nil), p3))
+          TkLowerIdent(name) ->
+            let p3 = advance(p2)
+            match peek(p3) do
+              TkRbracket ->
+                if name == "deprecated" do deprecated_form(p, advance(p3)) else Ok(((name, Nil), advance(p3))) end
+              TkLparen -> attr_bracket_args(p, name, advance(p3))
+              _ -> reject(p3)
+            end
+          _ -> reject(p2)
+        end
+      TkLowerIdent(name) ->
+        let? p2 = expect(advance(p1), "LPAREN")
+        let? p3 = match peek(p2) do
+          TkTransient -> Ok(advance(p2))
+          TkLowerIdent(_) -> Ok(advance(p2))
+          _ -> reject(p2)
+        end
+        let value = match peek(p2) do
+          TkLowerIdent(v) -> v
+          _ -> "transient"
+        end
+        let? p4 = expect(p3, "RPAREN")
+        Ok(((name ++ ":" ++ value, Nil), p4))
+      _ -> reject(p1)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_at(t : Tok) : Bool do
+    match t do
+      TkAt -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn attrs1(p : ParseState) do
+    let? (first, p1) = fn_attr(p)
+    many(p1, fn t -> is_at(t), fn q -> fn_attr(q), Cons(first, Nil))
+  end
+
+  @[no_warn_recursion]
+  pfn attr_names(aa : List((String, List(AstExpr)))) : List(String) do
+    List.map(aa, fn a -> match a do (n, _) -> n end)
+  end
+
+  @[no_warn_recursion]
+  pfn attr_args_of(aa : List((String, List(AstExpr)))) : List((String, List(AstExpr))) do
+    List.filter(aa, fn a -> match a do (_, args) -> !List.is_empty(args) end)
+  end
+
+  @[no_warn_recursion]
+  pfn bad_no_alloc(a : String) : Bool do
+    has_prefix(a, "no_alloc:") && string_byte_length(a) > 9 && a != "no_alloc:warn"
+      && a != "no_alloc:assume" && a != "no_alloc:transient"
+  end
+
+  -- ---- Functions ----
+
+  type ParseClauseElem = ClauseCaps(List((List(AstName), Option(String)))) | ClauseVar(String)
+
+  @[no_warn_recursion]
+  pfn clause_elem(p : ParseState) do
+    match peek(p) do
+      TkLparen ->
+        let? p1 = expect(advance(p), "RPAREN")
+        Ok((ClauseCaps(Nil), p1))
+      TkUpperIdent(_) ->
+        let? (sc, p1) = scoped_cap_path(p)
+        Ok((ClauseCaps(Cons(sc, Nil)), p1))
+      _ ->
+        let? (n, p1) = lower_name(p)
+        Ok((ClauseVar(n.txt), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn clause_caps(es : List(ParseClauseElem)) : List((List(AstName), Option(String))) do
+    List.flat_map(es, fn e -> match e do
+      ClauseCaps(cs) -> cs
+      ClauseVar(_) -> Nil
+    end)
+  end
+
+  @[no_warn_recursion]
+  pfn clause_vars(es : List(ParseClauseElem)) : List(String) do
+    List.flat_map(es, fn e -> match e do
+      ClauseCaps(_) -> Nil
+      ClauseVar(v) -> Cons("needs_var:" ++ v, Nil)
+    end)
+  end
+
+  @[no_warn_recursion]
+  pfn has_caps(es : List(ParseClauseElem)) : Bool do
+    List.any(es, fn e -> match e do
+      ClauseCaps(_) -> true
+      ClauseVar(_) -> false
+    end)
+  end
+
+  -- An optional `needs` clause of a function header: its capability bound
+  -- (None when it names capture variables only) and its `needs_var:` attributes.
+  @[no_warn_recursion]
+  pfn opt_fn_needs(p : ParseState) do
+    match peek(p) do
+      TkNeeds ->
+        let? (es, p1) = sep1(advance(p), fn q -> clause_elem(q))
+        let caps = if has_caps(es) do Some((clause_caps(es), span(p, p1))) else None end
+        Ok(((caps, clause_vars(es)), p1))
+      _ -> Ok(((None, Nil), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_bound(p : ParseState) do
+    let? (n, p1) = lower_name(p)
+    let? p2 = expect(p1, "COLON")
+    let? (t, p3) = ty(p2)
+    Ok(((n, t), p3))
+  end
+
+  @[no_warn_recursion]
+  pfn opt_bounds(p : ParseState) do
+    match peek(p) do
+      TkLbracket ->
+        let? (bs, p1) = sep1(advance(p), fn q -> fn_bound(q))
+        let? p2 = expect(p1, "RBRACKET")
+        Ok((bs, p2))
+      _ -> Ok((Nil, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_decl_name(p : ParseState) do
+    match peek(p) do
+      TkSend -> one("send", p)
+      _ -> lower_name(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_clause(p : ParseState, vis : AstVisibility) do
+    let? (name, p1) = fn_decl_name(advance(p))
+    let? (bounds, p2) = opt_bounds(p1)
+    let? (params, p3) = fn_params(p2)
+    let? (ret, p4) = opt_annot(p3)
+    let? (nc, p5) = opt_fn_needs(p4)
+    let? (guard, p6) = opt_guard(p5)
+    let? p7 = expect(p6, "DO")
+    let? (body, p8) = block_body(p7)
+    let? p9 = expect(p8, "END")
+    let sp = span(p, p9)
+    match nc do
+      (caps, vars) ->
+        let clause = { fc_params: params, fc_guard: guard, fc_body: body, fc_span: sp, fc_params_span: span(p2, p3) }
+        let def = {
+          fn_name: name, fn_vis: vis, fn_doc: None, fn_attrs: vars, fn_ret_ty: ret,
+          fn_clauses: Cons(clause, Nil), fn_bounds: bounds, fn_attr_args: Nil, fn_needs: caps
+        }
+        Ok((DFn(def, sp), p9))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn add_attrs(def : AstFnDef, names : List(String)) : AstFnDef do
+    { def with fn_attrs: List.append(names, def.fn_attrs) }
+  end
+
+  @[no_warn_recursion]
+  pfn set_attr_args(def : AstFnDef, aa : List((String, List(AstExpr)))) : AstFnDef do
+    { def with fn_attr_args: aa }
+  end
+
+  @[no_warn_recursion]
+  pfn set_doc(def : AstFnDef, s : String) : AstFnDef do
+    { def with fn_doc: Some(s) }
+  end
+
+  @[no_warn_recursion]
+  pfn attributed(d : AstDecl, aa : List((String, List(AstExpr)))) : AstDecl do
+    match d do
+      DFn(def, sp) -> DFn(set_attr_args(add_attrs(def, attr_names(aa)), attr_args_of(aa)), sp)
+      _ -> d
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn documented(d : AstDecl, s : String) : AstDecl do
+    match d do
+      DFn(def, sp) -> DFn(set_doc(def, s), sp)
+      _ -> d
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn fn_decl(p : ParseState) do
+    match peek(p) do
+      TkGhost ->
+        let? (d, p1) = fn_decl(advance(p))
+        match d do
+          DFn(def, sp) -> Ok((DFn(add_attrs(def, Cons("ghost", Nil)), sp), p1))
+          _ -> Ok((d, p1))
+        end
+      TkFn -> fn_clause(p, Public)
+      TkPfn -> fn_clause(p, Private)
+      _ -> reject(p)
+    end
+  end
+
+  -- `@[no_alloc(x)]` with an `x` the grammar's `decl` action does not know.
+  @[no_warn_recursion]
+  pfn unknown_no_alloc(p0 : ParseState, q : ParseState, a : String, at : ParseState) do
+    check("decl", p0, q,
+      "I don't recognize `@[no_alloc(" ++ string_slice(a, 9, string_byte_length(a) - 9)
+        ++ ")]` — the forms are `@[no_alloc]`, `@[no_alloc(warn)]`, `@[no_alloc(transient)]`, and `@[no_alloc(assume)]`.",
+      None, at)
+  end
+
+  -- Attributes and the function they are on.  `p0` is where the
+  -- declaration starts: at a `doc`, or at `p`.
+  @[no_warn_recursion]
+  pfn attributed_fn(p0 : ParseState, p : ParseState) do
+    let? (aa, p1) = attrs1(p)
+    let? (d, p2) = fn_decl(p1)
+    match List.filter(attr_names(aa), fn a -> bad_no_alloc(a)) do
+      Cons(a, _) -> unknown_no_alloc(p0, p2, a, p)
+      Nil -> Ok((attributed(d, aa), p2))
+    end
+  end
+
+  -- ---- Grouping the clauses of one function ----
+
+  @[no_warn_recursion]
+  pfn needs_key(ps : List((List(AstName), Option(String)))) : String do
+    string_join(List.map(ps, fn c -> match c do
+      (path, None) -> dotted(path)
+      (path, Some(s)) -> dotted(path) ++ "(" ++ s ++ ")"
+    end), ",")
+  end
+
+  type ParseGroup = ParseGroup(Option(AstTy), Option((List((List(AstName), Option(String))), AstSpan)), List(AstFnClause), List(AstDecl), Option(AstSpan))
+
+  -- The clauses that directly follow, of the function called `name`.  The
+  -- last field is the span of the first `needs` bound that differs from the
+  -- one before it.
+  @[no_warn_recursion]
+  pfn collect_same(name : String, ret : Option(AstTy), nd : Option((List((List(AstName), Option(String))), AstSpan)),
+                   clauses : List(AstFnClause), rest : List(AstDecl), bad : Option(AstSpan)) : ParseGroup do
+    match rest do
+      Cons(DFn(d, _), more) ->
+        if d.fn_name.txt == name do
+          let ret1 = match ret do
+            Some(_) -> ret
+            None -> d.fn_ret_ty
+          end
+          let bad1 = match (bad, nd, d.fn_needs) do
+            (None, Some((pa, _)), Some((pb, sb))) -> if needs_key(pa) == needs_key(pb) do None else Some(sb) end
+            _ -> bad
+          end
+          let nd1 = match nd do
+            Some(_) -> nd
+            None -> d.fn_needs
+          end
+          collect_same(name, ret1, nd1, List.append(clauses, d.fn_clauses), more, bad1)
+        else
+          ParseGroup(ret, nd, clauses, rest, bad)
+        end
+      _ -> ParseGroup(ret, nd, clauses, rest, bad)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn regroup(def : AstFnDef, ret : Option(AstTy), nd : Option((List((List(AstName), Option(String))), AstSpan)),
+              clauses : List(AstFnClause)) : AstFnDef do
+    { def with fn_ret_ty: ret, fn_needs: nd, fn_clauses: clauses }
+  end
+
+  -- What `group_fn_clauses` refuses: the message, the hint, the line and
+  -- the column.
+  type ParseGroupError = ParseGroupError(String, String, Int, Int)
+
+  -- `seen` is each function name with the line its clauses start on.  A name
+  -- seen before means its clauses were not adjacent; the grammar reports the
+  -- first such name (`apart`), but only once it has grouped every clause,
+  -- so a `needs` mismatch anywhere comes first.
+  @[no_warn_recursion]
+  pfn group_go(ds : List(AstDecl), acc : List(AstDecl), seen : List((String, Int)), apart : Option(ParseGroupError))
+      : Result(List(AstDecl), ParseGroupError) do
+    match ds do
+      Nil ->
+        match apart do
+          Some(e) -> Err(e)
+          None -> Ok(List.reverse(acc))
+        end
+      Cons(DFn(def, sp), rest) ->
+        let name = def.fn_name.txt
+        match collect_same(name, def.fn_ret_ty, def.fn_needs, def.fn_clauses, rest, None) do
+          ParseGroup(_, _, _, _, Some(sb)) ->
+            Err(ParseGroupError("clauses of `" ++ name ++ "` declare different `needs` bounds",
+                                "Write the bound on one clause, or the same bound on each.", sb.start_line, sb.start_col))
+          ParseGroup(ret, nd, clauses, rest1, None) ->
+            let d = DFn(regroup(def, ret, nd, clauses), sp)
+            match List.filter(seen, fn s -> match s do (n, _) -> n == name end) do
+              Cons((_, first_line), _) ->
+                let e = ParseGroupError(
+                  "clauses of `" ++ name ++ "` must be adjacent; earlier clauses at line " ++ int_to_string(first_line)
+                    ++ " would be silently unreachable",
+                  "Move the clauses next to each other:\nfn " ++ name ++ "(...) do ... end\nfn " ++ name ++ "(...) do ... end",
+                  sp.start_line, sp.start_col)
+                group_go(rest1, Cons(d, acc), seen, if Option.is_some(apart) do apart else Some(e) end)
+              Nil -> group_go(rest1, Cons(d, acc), Cons((name, sp.start_line), seen), apart)
+            end
+        end
+      Cons(d, rest) -> group_go(rest, Cons(d, acc), seen, apart)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn group_fn_clauses(ds : List(AstDecl)) : Result(List(AstDecl), ParseGroupError) do
+    group_go(ds, Nil, Nil, None)
+  end
+
+  -- ---- Types ----
+
+  type ParseTypeBody = BodyVariants(List(AstVariant)) | BodyRecord(List(AstField)) | BodyAlias(AstTy)
+
+  @[no_warn_recursion]
+  pfn type_param(p : ParseState) do
+    let? (n, p1) = lower_name(p)
+    match peek(p1) do
+      TkColon ->
+        let? (t, p2) = ty(advance(p1))
+        Ok(((n, Some(t)), p2))
+      _ -> Ok(((n, None), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn opt_type_params(p : ParseState) do
+    match peek(p) do
+      TkLparen ->
+        let? (ps, p1) = sep1(advance(p), fn q -> type_param(q))
+        let? p2 = expect(p1, "RPAREN")
+        Ok((ps, p2))
+      _ -> Ok((Nil, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn variant(p : ParseState) do
+    match peek(p) do
+      TkAtom(a) ->
+        let p1 = advance(p)
+        match peek(p1) do
+          TkLparen ->
+            let? (args, p2) = sep1(advance(p1), fn q -> ty(q))
+            let? p3 = expect(p2, "RPAREN")
+            Ok(({ var_name: mk(a, p, p3), var_args: args, var_vis: Public }, p3))
+          _ -> Ok(({ var_name: mk(a, p, p1), var_args: Nil, var_vis: Public }, p1))
+        end
+      _ ->
+        let? (n, p1) = upper_name(p)
+        match peek(p1) do
+          TkLparen ->
+            let? (args, p2) = ty_args(p1)
+            Ok(({ var_name: n, var_args: args, var_vis: Public }, p2))
+          _ -> Ok(({ var_name: n, var_args: Nil, var_vis: Public }, p1))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn variants(p : ParseState, acc : List(AstVariant)) do
+    let? (v, p1) = variant(p)
+    match peek(p1) do
+      TkPipe -> variants(advance(p1), Cons(v, acc))
+      _ -> Ok((List.reverse(Cons(v, acc)), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn field(p : ParseState) do
+    let pair = match peek(p) do
+      TkLinear -> (LinLinear, advance(p))
+      TkAffine -> (LinAffine, advance(p))
+      _ -> (LinUnrestricted, p)
+    end
+    match pair do
+      (lin, p1) ->
+        let? (n, p2) = lower_name(p1)
+        let? p3 = expect(p2, "COLON")
+        let? (t, p4) = ty_needs(p3)
+        Ok(({ fld_name: n, fld_ty: t, fld_lin: lin }, p4))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn record_body(p : ParseState) do
+    let? (fields, p1) = sep0(p, "RBRACE", fn q -> field(q))
+    let? p2 = expect(p1, "RBRACE")
+    Ok((BodyRecord(fields), p2))
+  end
+
+  -- After `=`: variants, a record, or a refinement alias.
+  @[no_warn_recursion]
+  pfn type_body(p : ParseState) do
+    match peek(p) do
+      TkLbrace ->
+        let p1 = advance(p)
+        if is_lower(peek(p1)) && tk2(p1) == "COLON" do
+          let? (n, p2) = lower_name(p1)
+          let? (t, p3) = ty(advance(p2))
+          match peek(p3) do
+            TkPipe ->
+              let? (pred, p4) = refine_pred(advance(p3))
+              let? p5 = expect(p4, "RBRACE")
+              Ok((BodyAlias(TyRefine(t, Some(n), pred)), p5))
+            _ ->
+              let? (t1, p4) = match peek(p3) do
+                TkNeeds ->
+                  let? (es, q) = needs_set(p3)
+                  Ok((attach_needs(t, es), q))
+                _ -> Ok((t, p3))
+              end
+              let first = { fld_name: n, fld_ty: t1, fld_lin: LinUnrestricted }
+              let? (fields, p5) = sep_more(p4, fn q -> field(q), Cons(first, Nil))
+              let? p6 = expect(p5, "RBRACE")
+              Ok((BodyRecord(fields), p6))
+          end
+        else
+          match peek(p1) do
+            TkRbrace -> record_body(p1)
+            TkLinear -> record_body(p1)
+            TkAffine -> record_body(p1)
+            _ ->
+              let? (t, p2) = ty_app(p1)
+              let? p3 = expect(p2, "PIPE")
+              let? (pred, p4) = refine_pred(p3)
+              let? p5 = expect(p4, "RBRACE")
+              Ok((BodyAlias(TyRefine(t, None, pred)), p5))
+          end
+        end
+      _ ->
+        let? (vs, p1) = variants(p, Nil)
+        Ok((BodyVariants(vs), p1))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn with_vis(v : AstVariant, vis : AstVisibility) : AstVariant do
+    { v with var_vis: vis }
+  end
+
+  @[no_warn_recursion]
+  pfn all_vis(vs : List(AstVariant), vis : AstVisibility) : List(AstVariant) do
+    List.map(vs, fn v -> with_vis(v, vis))
+  end
+
+  @[no_warn_recursion]
+  pfn basename(path : String) : String do
+    List.fold_left(string_split(path, "/"), "", fn (_, seg) -> seg)
+  end
+
+  -- A `ptype` whose constructors are API all the same.
+  @[no_warn_recursion]
+  pfn api_ctors(file : String, name : String) : Bool do
+    let key = basename(file) ++ ":" ++ name
+    key == "file.march:FileError" || key == "file.march:FileKind" || key == "file.march:FileStat"
+      || key == "seq.march:Step" || key == "csv.march:CsvError"
+  end
+
+  @[no_warn_recursion]
+  pfn kinded(ps : List((AstName, Option(AstTy)))) : Bool do
+    List.any(ps, fn tp -> match tp do
+      (_, Some(_)) -> true
+      (_, None) -> false
+    end)
+  end
+
+  @[no_warn_recursion]
+  pfn param_names(ps : List((AstName, Option(AstTy)))) : List(AstName) do
+    List.map(ps, fn tp -> match tp do (n, _) -> n end)
+  end
+
+  @[no_warn_recursion]
+  pfn param_values(ps : List((AstName, Option(AstTy)))) : List((AstName, AstTy)) do
+    List.flat_map(ps, fn tp -> match tp do
+      (n, Some(t)) -> Cons((n, t), Nil)
+      (_, None) -> Nil
+    end)
+  end
+
+  @[no_warn_recursion]
+  pfn type_of_kind(kind : String, file : String, name : AstName, tps : List(AstName), body : ParseTypeBody,
+                   sp : AstSpan) : Option(AstDecl) do
+    match (kind, body) do
+      ("type", BodyVariants(vs)) -> Some(DType(Public, name, tps, TDVariant(vs), sp))
+      ("type", BodyRecord(fs)) -> Some(DType(Public, name, tps, TDRecord(fs), sp))
+      ("opaque", BodyVariants(vs)) -> Some(DType(Public, name, tps, TDVariant(all_vis(vs, Private)), sp))
+      ("opaque", BodyRecord(fs)) -> Some(DType(Public, name, tps, TDRecord(fs), sp))
+      ("ptype", BodyVariants(vs)) ->
+        let vis = if api_ctors(file, name.txt) do Public else Private end
+        Some(DType(Private, name, tps, TDVariant(all_vis(vs, vis)), sp))
+      ("ptype", BodyRecord(fs)) -> Some(DType(Private, name, tps, TDRecord(fs), sp))
+      ("linear", BodyVariants(vs)) -> Some(DAlwaysLinearType(LinLinear, Public, name, tps, TDVariant(vs), sp))
+      ("linear", BodyRecord(fs)) -> Some(DAlwaysLinearType(LinLinear, Public, name, tps, TDRecord(fs), sp))
+      ("linear_opaque", BodyVariants(vs)) ->
+        Some(DAlwaysLinearType(LinLinear, Public, name, tps, TDVariant(all_vis(vs, Private)), sp))
+      ("affine", BodyVariants(vs)) -> Some(DAlwaysLinearType(LinAffine, Public, name, tps, TDVariant(vs), sp))
+      ("affine", BodyRecord(fs)) -> Some(DAlwaysLinearType(LinAffine, Public, name, tps, TDRecord(fs), sp))
+      ("affine_opaque", BodyVariants(vs)) ->
+        Some(DAlwaysLinearType(LinAffine, Public, name, tps, TDVariant(all_vis(vs, Private)), sp))
+      _ -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn type_rest(p0 : ParseState, p : ParseState, kind : String) do
+    let? (name, p1) = upper_name(p)
+    let? (tparams, p2) = opt_type_params(p1)
+    let? p3 = expect(p2, "EQUALS")
+    let? (body, p4) = type_body(p3)
+    let sp = span(p0, p4)
+    match body do
+      BodyAlias(rhs) ->
+        let aliased = TDAlias(rhs, param_values(tparams))
+        if kind == "type" do Ok((DType(Public, name, param_names(tparams), aliased, sp), p4))
+        else if kind == "ptype" do Ok((DType(Private, name, param_names(tparams), aliased, sp), p4))
+        else reject(p3) end end
+      _ ->
+        if kinded(tparams) do
+          -- `plain_tparams`: the first parameter written `n : T`.
+          match List.filter(tparams, fn tp -> kinded(Cons(tp, Nil))) do
+            Cons((n, _), _) ->
+              check_pos("type_decl", p0, p4,
+                "`" ++ n.txt ++ " : …` is a value parameter, which only a refinement alias can take:",
+                Some("type Vec(a, n : Int) = {List(a) | len(_) == n}"), n.span.start_line, n.span.start_col)
+            Nil -> reject(p1)
+          end
+        else
+          match type_of_kind(kind, file_of(p0), name, param_names(tparams), body, sp) do
+            Some(d) -> Ok((d, p4))
+            None -> reject(p3)
+          end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn always_type(p : ParseState, kind : String) do
+    let p1 = advance(p)
+    match peek(p1) do
+      TkOpaque ->
+        let? p2 = expect(advance(p1), "TYPE")
+        type_rest(p, p2, kind ++ "_opaque")
+      _ ->
+        let? p2 = expect(p1, "TYPE")
+        type_rest(p, p2, kind)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn type_decl(p : ParseState) do
+    match peek(p) do
+      TkTag ->
+        let? (n, p1) = upper_name(advance(p))
+        let ctor = { var_name: n, var_args: Nil, var_vis: Public }
+        Ok((DType(Public, n, Nil, TDVariant(Cons(ctor, Nil)), span(p, p1)), p1))
+      TkType -> type_rest(p, advance(p), "type")
+      TkPtype -> type_rest(p, advance(p), "ptype")
+      TkOpaque ->
+        let? p1 = expect(advance(p), "TYPE")
+        type_rest(p, p1, "opaque")
+      TkAlwayslinear -> always_type(p, "linear")
+      TkAlwaysaffine -> always_type(p, "affine")
+      _ -> reject(p)
+    end
+  end
+
+  -- ---- Actors ----
+
+  @[no_warn_recursion]
+  pfn init_param(p : ParseState) do
+    typed_soft(p, LinUnrestricted)
+  end
+
+  @[no_warn_recursion]
+  pfn actor_init(p : ParseState) do
+    match peek(p) do
+      TkInitParen ->
+        let? p1 = expect(advance(p), "LPAREN")
+        let? (ps, p2) = sep0(p1, "RPAREN", fn q -> init_param(q))
+        let? p3 = expect(p2, "RPAREN")
+        let? (e, p4) = expr(p3)
+        Ok(((ps, e), p4))
+      TkInit ->
+        let? (e, p1) = expr(advance(p))
+        Ok(((Nil, e), p1))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn mailbox_policy(s : String) : Int do
+    match s do
+      "drop_new" -> 1
+      "drop_old" -> 2
+      "block_sender" -> 3
+      _ -> 0
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn unknown_clause(kw : String) : String do
+    "I don't recognize `" ++ kw ++ "` here -- after `init`, an actor body continues with `mailbox N policy`, `migrate old -> { ... }`, a `supervise` block, or `on` handlers."
+  end
+
+  -- The clauses of an actor after `init`: the mailbox bound and the migrate
+  -- clause, and where a SECOND one of each starts.  The grammar takes any
+  -- number and its `actor_decl` action refuses a second one at the actor's
+  -- `end`.
+  type ParseClauses = {
+    mb : Option((Int, Int)), mig : Option((AstName, AstExpr)),
+    mb2 : Option(ParseState), mig2 : Option(ParseState)
+  }
+
+  @[no_warn_recursion]
+  pfn with_mailbox(c : ParseClauses, at : ParseState, m : (Int, Int)) : ParseClauses do
+    match c.mb do
+      None -> { c with mb: Some(m) }
+      Some(_) -> if Option.is_some(c.mb2) do c else { c with mb2: Some(at) } end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn with_migrate(c : ParseClauses, at : ParseState, m : (AstName, AstExpr)) : ParseClauses do
+    match c.mig do
+      None -> { c with mig: Some(m) }
+      Some(_) -> if Option.is_some(c.mig2) do c else { c with mig2: Some(at) } end
+    end
+  end
+
+  -- `mailbox N policy` and `migrate old -> e`, in either order.
+  @[no_warn_recursion]
+  pfn actor_clauses(p : ParseState, c : ParseClauses) do
+    if is_lower(peek(p)) do
+      let? (kw, p1) = lower_name(p)
+      match peek(p1) do
+        TkInt(n) ->
+          let? (pol, p2) = lower_name(advance(p1))
+          let code = mailbox_policy(pol.txt)
+          if kw.txt != "mailbox" do
+            check("mailbox_clause", p, p2, unknown_clause(kw.txt), Some("mailbox 1000 drop_old"), p)
+          else if code == 0 do
+            check("mailbox_clause", p, p2,
+              "I don't know the mailbox policy `" ++ pol.txt ++ "` -- it must be drop_new, drop_old or block_sender.",
+              Some("mailbox 1000 drop_old"), advance(p1))
+          else actor_clauses(p2, with_mailbox(c, p, (n, code))) end end
+        _ ->
+          let? (old, p2) = soft_lower_name(p1)
+          let? p3 = expect(p2, "ARROW")
+          let? (body, p4) = expr(p3)
+          if kw.txt != "migrate" do
+            check("actor_clause", p, p4, unknown_clause(kw.txt), Some("migrate old -> { total: old.count }"), p)
+          else actor_clauses(p4, with_migrate(c, p, (old, body))) end
+      end
+    else
+      Ok((c, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn actor_handler(p : ParseState) do
+    let? (msg, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "LPAREN")
+    let? (ps, p3) = sep0(p2, "RPAREN", fn q -> param(q))
+    let? p4 = expect(p3, "RPAREN")
+    let? (ens, p5) = match peek(p4) do
+      TkEnsures ->
+        let? (e, q) = expr(advance(p4))
+        Ok((Some(e), q))
+      _ -> Ok((None, p4))
+    end
+    let? p6 = expect(p5, "DO")
+    let? (body, p7) = block_body(p6)
+    let? p8 = expect(p7, "END")
+    Ok(({ ah_msg: msg, ah_params: ps, ah_ensures: ens, ah_body: body }, p8))
+  end
+
+  @[no_warn_recursion]
+  pfn do_block(p : ParseState) do
+    let? p1 = expect(p, "DO")
+    let? (body, p2) = block_body(p1)
+    let? p3 = expect(p2, "END")
+    Ok((body, p3))
+  end
+
+  -- `stop2` is where a second `on_stop` block starts (see ParseClauses).
+  @[no_warn_recursion]
+  pfn actor_items(p : ParseState, hs : List(AstActorHandler), stop : Option(AstActorHandler),
+                  stop2 : Option(ParseState)) do
+    match peek(p) do
+      TkOn ->
+        let? (h, p1) = actor_handler(p)
+        actor_items(p1, Cons(h, hs), stop, stop2)
+      TkOnStop ->
+        let? (body, p1) = do_block(advance(p))
+        let h = { ah_msg: mk("on_stop", p, advance(p)), ah_params: Nil, ah_ensures: None, ah_body: body }
+        if Option.is_some(stop) do
+          actor_items(p1, hs, stop, if Option.is_some(stop2) do stop2 else Some(p) end)
+        else actor_items(p1, hs, Some(h), stop2) end
+      _ -> Ok(((List.reverse(hs), stop, stop2), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn restart_type(p : ParseState) do
+    match peek(p) do
+      TkPermanent -> Ok((RestartPermanent, advance(p)))
+      TkTransient -> Ok((RestartTransient, advance(p)))
+      TkTemporary -> Ok((RestartTemporary, advance(p)))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn shutdown_spec(p : ParseState) do
+    match peek(p) do
+      TkInt(n) -> Ok((ShutdownMs(n), advance(p)))
+      _ ->
+        let? (w, p1) = lower_name(p)
+        if w.txt == "infinity" do Ok((ShutdownInfinity, p1))
+        else if w.txt == "brutal" do Ok((ShutdownBrutal, p1))
+        else
+          check_pos("shutdown_spec_tok", p, p1, "I don't recognize `shutdown " ++ w.txt ++ "`",
+            Some("`shutdown` takes a millisecond budget (`shutdown 5000`), `infinity`, or `brutal`."),
+            w.span.start_line, w.span.start_col)
+        end end
+    end
+  end
+
+  -- `twice` is the first modifier given a second time, or "": the grammar's
+  -- action reads the whole list before it refuses one.
+  @[no_warn_recursion]
+  pfn child_mods(p0 : ParseState, p : ParseState, child : String, r : Option(AstRestartType),
+                 s : Option(AstShutdownSpec), twice : String) do
+    match peek(p) do
+      TkRestart ->
+        let? (t, p1) = restart_type(advance(p))
+        if Option.is_some(r) do child_mods(p0, p1, child, r, s, if twice == "" do "restart" else twice end)
+        else child_mods(p0, p1, child, Some(t), s, twice) end
+      TkShutdown ->
+        let? (sd, p1) = shutdown_spec(advance(p))
+        if Option.is_some(s) do child_mods(p0, p1, child, r, s, if twice == "" do "shutdown" else twice end)
+        else child_mods(p0, p1, child, r, Some(sd), twice) end
+      _ ->
+        if twice == "" do
+          Ok(((Option.unwrap_or(r, RestartPermanent), Option.unwrap_or(s, MarchAst.default_shutdown())), p))
+        else
+          check("supervise_child", p0, p, "`" ++ twice ++ "` is given twice for child `" ++ child ++ "`",
+            Some("Each modifier may appear at most once per child."), p0)
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn supervise_child(p : ParseState) do
+    let? (actor_ty, p1) = upper_name(p)
+    let? (fname, p2) = lower_name(p1)
+    let? (args, p3) = match peek(p2) do
+      TkLparen ->
+        let? (xs, q) = sep0(advance(p2), "RPAREN", fn q -> expr(q))
+        let? q1 = expect(q, "RPAREN")
+        Ok((xs, q1))
+      _ -> Ok((Nil, p2))
+    end
+    let? (mods, p4) = child_mods(p, p3, fname.txt, None, None, "")
+    match mods do
+      (r, sd) ->
+        Ok(({ sf_name: fname, sf_ty: TyCon(actor_ty, Nil), sf_init_args: args, sf_restart: r, sf_shutdown: sd }, p4))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn backoff_kv(p : ParseState) do
+    let? (k, p1) = lower_name(p)
+    let? (n, p2) = int_tok(p1)
+    match peek(p2) do
+      TkPercent -> Ok(((k.txt, n, true), advance(p2)))
+      _ -> Ok(((k.txt, n, false), p2))
+    end
+  end
+
+  -- The `backoff` labels, checked as the grammar's action checks them.
+  -- Err is the message and the hint of the error the action raises.
+  @[no_warn_recursion]
+  pfn mk_backoff(kvs : List((String, Int, Bool)), seen : List(String), base : Int, cap_ms : Int, jitter : Int)
+      : Result(AstBackoffConfig, (String, String)) do
+    match kvs do
+      Nil ->
+        if cap_ms < base do
+          Err(("`backoff cap` is smaller than `backoff base`", "The cap is the ceiling the doubling saturates at, so it cannot                be below the first delay."))
+        else Ok({ bo_base_ms: base, bo_cap_ms: cap_ms, bo_jitter_pct: jitter }) end
+      Cons((label, v, pct), rest) ->
+        if List.any(seen, fn s -> s == label) do
+          Err(("`" ++ label ++ "` is given twice in this `backoff` clause",
+               "Each of `base`, `cap` and `jitter` may appear at most once."))
+        else if label == "base" || label == "cap" do
+          if pct do
+            Err(("`backoff " ++ label ++ "` is a duration in milliseconds, not a percentage",
+                 "Drop the `%` — write `base 25` or `cap 5000`."))
+          else if v <= 0 do
+            Err(("`backoff " ++ label ++ "` must be greater than 0", "A zero or negative delay would disable backoff entirely;                       omit the clause to keep the default curve."))
+          else if label == "base" do mk_backoff(rest, Cons(label, seen), v, cap_ms, jitter)
+          else mk_backoff(rest, Cons(label, seen), base, v, jitter) end end end
+        else if label == "jitter" do
+          if v < 0 || v > 100 do
+            Err(("`backoff jitter` must be between 0 and 100 percent", "`jitter 25%` spreads each delay by +/-25%; `jitter 0%`                       disables jitter."))
+          else mk_backoff(rest, Cons(label, seen), base, cap_ms, v) end
+        else
+          Err(("I don't recognize `" ++ label ++ "` as a `backoff` option", "`backoff` takes `base <ms>`, `cap <ms>` and `jitter <n>%`,                     in any order, e.g. `backoff base 25 cap 5000 jitter 25%`."))
+        end end end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn is_upper(t : Tok) : Bool do
+    match t do
+      TkUpperIdent(_) -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn supervise_block(p : ParseState) do
+    let? p1 = expect(advance(p), "DO")
+    let? p2 = expect(p1, "STRATEGY")
+    let? strat = match peek(p2) do
+      TkOneForOne -> Ok(StratOneForOne)
+      TkOneForAll -> Ok(StratOneForAll)
+      TkRestForOne -> Ok(StratRestForOne)
+      _ ->
+        -- `mk_strategy_word`: any other lower-case word is a misspelt strategy.
+        let? (w, q) = lower_name(p2)
+        check_pos("restart_strategy_tok", p2, q, "I don't recognize `strategy " ++ w.txt ++ "`",
+          Some("A supervise block's `strategy` is `one_for_one`, `one_for_all` or `rest_for_one`."),
+          w.span.start_line, w.span.start_col)
+    end
+    let? p3 = expect(advance(p2), "MAX_RESTARTS")
+    let? (max_r, p4) = int_tok(p3)
+    let? p5 = expect(p4, "WITHIN")
+    let? (win, p6) = int_tok(p5)
+    let? (bo, p7) = match peek(p6) do
+      TkBackoff ->
+        let? (first, q) = backoff_kv(advance(p6))
+        let? (kvs, q1) = many(q, fn t -> is_lower(t), fn q2 -> backoff_kv(q2), Cons(first, Nil))
+        match mk_backoff(kvs, Nil, 25, 5000, 25) do
+          Ok(b) -> Ok((b, q1))
+          Err((msg, hint)) -> check("backoff_clause", p6, q1, msg, Some(hint), p6)
+        end
+      _ -> Ok((MarchAst.default_backoff(), p6))
+    end
+    let? (children, p8) = many(p7, fn t -> is_upper(t), fn q -> supervise_child(q), Nil)
+    let? p9 = expect(p8, "END")
+    Ok(({
+      sc_fields: children, sc_strategy: strat, sc_max_restarts: max_r, sc_window_secs: win,
+      sc_order: List.map(children, fn c -> child_name(c)), sc_backoff: bo
+    }, p9))
+  end
+
+  @[no_warn_recursion]
+  pfn child_name(c : AstSuperviseField) : AstName do
+    c.sf_name
+  end
+
+  @[no_warn_recursion]
+  pfn actor_decl(p : ParseState) do
+    let? (name, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? p3 = expect(p2, "STATE")
+    let? p4 = expect(p3, "LBRACE")
+    let? (fields, p5) = sep0(p4, "RBRACE", fn q -> field(q))
+    let? p6 = expect(p5, "RBRACE")
+    let? (ini, p7) = actor_init(p6)
+    let? (clauses, p8) = actor_clauses(p7, { mb: None, mig: None, mb2: None, mig2: None })
+    let? (sup, p9) = match peek(p8) do
+      TkSupervise ->
+        let? (s, q) = supervise_block(p8)
+        Ok((Some(s), q))
+      _ -> Ok((None, p8))
+    end
+    let? (items, p10) = actor_items(p9, Nil, None, None)
+    let? p11 = expect(p10, "END")
+    match (ini, items) do
+      ((init_params, init_expr), (handlers, stop, stop2)) ->
+        match (second_clause(clauses), stop2) do
+          (Some((what, hint, at)), _) ->
+            check("actor_decl", p, p11, "An actor can declare only one `" ++ what ++ "` clause; this is the second:",
+              Some(hint), at)
+          (None, Some(at)) ->
+            check("actor_decl", p, p11, "An actor can declare only one `on_stop` block; this is the second:",
+              Some("on_stop do\n      flush(state)\n    end"), at)
+          (None, None) ->
+            let def = {
+              actor_state: fields, actor_init_params: init_params, actor_init: init_expr,
+              actor_handlers: handlers, actor_supervise: sup, actor_compat: "full", actor_invariant: None,
+              actor_mailbox: clause_mailbox(clauses), actor_remote: false, actor_on_stop: stop,
+              actor_migrate: clause_migrate(clauses), actor_internal: false
+            }
+            Ok((DActor(Public, name, def, span(p, p11)), p11))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn clause_mailbox(c : ParseClauses) : Option((Int, Int)) do c.mb end
+
+  @[no_warn_recursion]
+  pfn clause_migrate(c : ParseClauses) : Option((AstName, AstExpr)) do c.mig end
+
+  -- The clause given twice, with the hint for it: the mailbox first.
+  @[no_warn_recursion]
+  pfn second_clause(c : ParseClauses) : Option((String, String, ParseState)) do
+    match (c.mb2, c.mig2) do
+      (Some(at), _) -> Some(("mailbox", "mailbox 1000 drop_old", at))
+      (None, Some(at)) -> Some(("migrate", "migrate old -> { total: old.count }", at))
+      (None, None) -> None
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn actor_flags(a : AstActorDef, names : List(String)) : AstActorDef do
+    let compat = List.fold_left(names, "full", fn (acc, n) ->
+      if has_prefix(n, "compat:") && string_byte_length(n) > 7 do string_slice(n, 7, string_byte_length(n) - 7)
+      else acc end)
+    { a with actor_compat: compat, actor_remote: List.any(names, fn n -> n == "remote"),
+             actor_internal: List.any(names, fn n -> n == "stdlib_internal") }
+  end
+
+  @[no_warn_recursion]
+  pfn actor_invariant(a : AstActorDef, inv : AstExpr) : AstActorDef do
+    { a with actor_invariant: Some(inv) }
+  end
+
+  @[no_warn_recursion]
+  pfn no_alloc_attr(n : String) : Bool do
+    n == "no_alloc" || (has_prefix(n, "no_alloc:") && string_byte_length(n) > 9)
+  end
+
+  @[no_warn_recursion]
+  pfn attr_not_on_decl_hint(what : String) : String do
+    "`@[deprecated(\"...\")]` marks functions only for now. To deprecate " ++ what
+      ++ ", deprecate the functions that return or take it, and say so in its module's CHANGELOG entry."
+  end
+
+  -- Attributes, an invariant, or both, on an actor.
+  -- `pa` is the state at the first attribute (`$startpos(attrs)`).
+  @[no_warn_recursion]
+  pfn decorated_actor(p0 : ParseState, pa : ParseState, p : ParseState, names : Option(List(String)),
+                      inv : Option(AstExpr)) do
+    let? (d, p1) = actor_decl(p)
+    match d do
+      DActor(vis, name, a, sp) ->
+        let a1 = match names do
+          Some(ns) -> actor_flags(a, ns)
+          None -> a
+        end
+        let a2 = match inv do
+          Some(e) -> actor_invariant(a1, e)
+          None -> a1
+        end
+        let ns = Option.unwrap_or(names, Nil)
+        if List.any(ns, fn n -> no_alloc_attr(n)) do
+          check("decl", p0, p1, "`@[no_alloc]` only applies to `fn` and `pfn` declarations, not to actors.", None, pa)
+        else if List.any(ns, fn n -> n == "deprecated") do
+          check("decl", p0, p1, "`@[deprecated(\"...\")]` goes before a `fn` or `pfn`; an actor does not take it.",
+            Some(attr_not_on_decl_hint("an actor")), pa)
+        else Ok((DActor(vis, name, a2, sp), p1)) end end
+      _ -> Ok((d, p1))
+    end
+  end
+
+  -- ---- Protocols ----
+
+  @[no_warn_recursion]
+  pfn join_path(path : List(AstName)) : AstName do
+    match path do
+      Nil -> MarchAst.bare("")
+      Cons(first, _) ->
+        let last = List.fold_left(path, first, fn (_, n) -> n)
+        { txt: dotted(path), span: { file: first.span.file, start_line: first.span.start_line,
+                                     start_col: first.span.start_col, end_line: last.span.end_line,
+                                     end_col: last.span.end_col } }
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn starts_step(t : Tok) : Bool do
+    match t do
+      TkUpperIdent(_) -> true
+      TkLowerIdent(_) -> true
+      TkTag -> true
+      TkRole -> true
+      TkMay -> true
+      TkLoop -> true
+      TkChoose -> true
+      _ -> false
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn steps(p : ParseState) do
+    many(p, fn t -> starts_step(t), fn q -> protocol_step(q), Nil)
+  end
+
+  -- `A -> B : T`, then an optional `or crash do ... end`.
+  @[no_warn_recursion]
+  pfn message_step(p0 : ParseState, p : ParseState, label : Option(AstName)) do
+    let? (sender, p1) = upper_name(p)
+    let? p2 = expect(p1, "ARROW")
+    let? (receiver, p3) = upper_name(p2)
+    let? p4 = expect(p3, "COLON")
+    let? (t, p5) = ty(p4)
+    let msg = ProtoMsg(sender, receiver, t, label)
+    match peek(p5) do
+      TkOrword ->
+        let? (c, p6) = lower_name(advance(p5))
+        let? p7 = expect(p6, "DO")
+        let? (crash, p8) = steps(p7)
+        let? p9 = expect(p8, "END")
+        if c.txt == "crash" do Ok((ProtoCrashOr(msg, crash, span(p0, p9)), p9))
+        else
+          check("protocol_step", p0, p9,
+            "I don't recognize `or " ++ c.txt ++ "` here — a message step can only be followed by `or crash do ... end`.",
+            None, advance(p5))
+        end
+      _ -> Ok((msg, p5))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn choose_branch(p : ParseState) do
+    let p1 = match peek(p) do
+      TkPipe -> advance(p)
+      _ -> p
+    end
+    let? (label, p2) = lower_name(p1)
+    let? p3 = expect(p2, "ARROW")
+    let? (body, p4) = steps(p3)
+    Ok(((label, body), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn protocol_step(p : ParseState) do
+    match peek(p) do
+      TkUpperIdent(_) -> message_step(p, p, None)
+      TkRole ->
+        let? (r, p1) = upper_name(advance(p))
+        let? p2 = expect(p1, "NEEDS")
+        let? (caps, p3) = sep1(p2, fn q -> cap_path(q))
+        Ok((ProtoRoleNeeds(r, List.map(caps, fn c -> join_path(c)), span(p, p3)), p3))
+      TkMay ->
+        let? (c, p1) = lower_name(advance(p))
+        let? (roles, p2) = sep1(p1, fn q -> upper_name(q))
+        if c.txt == "crash" do Ok((ProtoMayCrash(roles, span(p, p2)), p2))
+        else
+          check("protocol_step", p, p2,
+            "I don't recognize `may " ++ c.txt ++ "` here — the only declaration step is `may crash Role, ...`.",
+            None, advance(p))
+        end
+      TkLoop ->
+        let p1 = advance(p)
+        match peek(p1) do
+          TkDo ->
+            let? (body, p2) = steps(advance(p1))
+            let? p3 = expect(p2, "END")
+            Ok((ProtoLoop(body, false), p3))
+          _ ->
+            let? (kw, p2) = lower_name(p1)
+            let? p3 = expect(p2, "DO")
+            let? (body, p4) = steps(p3)
+            let? p5 = expect(p4, "END")
+            if kw.txt == "atomic" do Ok((ProtoLoop(body, true), p5))
+            else
+              check("protocol_step", p, p5,
+                "I don't recognize `loop " ++ kw.txt ++ "` here — the only loop modifier is `atomic` (`loop atomic do ... end`, a loop whose head is not a drain point).",
+                None, p1)
+            end
+        end
+      TkChoose ->
+        let? p1 = expect(advance(p), "BY")
+        let? (chooser, p2) = upper_name(p1)
+        let? p3 = expect(p2, "COLON")
+        let? (bs, p4) = arms(skip_arm_sep(p3), fn q -> choose_branch(q), Nil)
+        let? p5 = expect(p4, "END")
+        Ok((ProtoChoice(chooser, bs), p5))
+      _ ->
+        let? (label, p1) = lower_name(p)
+        match peek(p1) do
+          TkColon -> message_step(p, advance(p1), Some(label))
+          _ ->
+            if label.txt == "stop" do Ok((ProtoStop(span(p, p1)), p1))
+            else
+              check("protocol_step", p, p1,
+                "I don't recognize `" ++ label.txt ++ "` here — the only protocol step allowed is `stop` (to exit an enclosing `loop`).",
+                None, p)
+            end
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn protocol_decl(p : ParseState) do
+    let? (name, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (body, p3) = steps(p2)
+    let? p4 = expect(p3, "END")
+    Ok((DProtocol(name, { proto_steps: body, proto_attrs: Nil }, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn with_proto_attrs(d : AstDecl, names : List(String)) : AstDecl do
+    match d do
+      DProtocol(name, def, sp) -> DProtocol(name, { proto_steps: def.proto_steps, proto_attrs: names }, sp)
+      _ -> d
+    end
+  end
+
+  -- ---- Interfaces, impls, sigs, externs ----
+
+  @[no_warn_recursion]
+  pfn constraint_expr(p : ParseState) do
+    let? (path, p1) = upper_dot_path(p)
+    let name = mk(dotted(path), p, p1)
+    let? p2 = expect(p1, "LPAREN")
+    let? (t, p3) = ty(p2)
+    let? p4 = expect(p3, "RPAREN")
+    Ok(((name, Cons(t, Nil)), p4))
+  end
+
+  type ParseIfaceItem = IfaceMethod(AstMethodDecl) | IfaceLaw(AstFnDef)
+
+  @[no_warn_recursion]
+  pfn method_sig(p : ParseState) do
+    let? (name, p1) = lower_name(advance(p))
+    let? p2 = expect(p1, "COLON")
+    let? (t, p3) = ty(p2)
+    let? (nd, p4) = match peek(p3) do
+      TkNeeds ->
+        let q = advance(p3)
+        match peek(q) do
+          TkLparen ->
+            let? q1 = expect(advance(q), "RPAREN")
+            Ok((Some((Nil, span(p3, q1))), q1))
+          _ ->
+            let? (caps, q1) = sep1(q, fn q2 -> cap_path(q2))
+            Ok((Some((caps, span(p3, q1))), q1))
+        end
+      _ -> Ok((None, p3))
+    end
+    let? (default, p5) = match peek(p4) do
+      TkDo ->
+        let? (e, q) = expr(advance(p4))
+        let? q1 = expect(q, "END")
+        Ok((Some(e), q1))
+      _ -> Ok((None, p4))
+    end
+    Ok((IfaceMethod({ md_name: name, md_ty: t, md_default: default, md_needs: nd }), p5))
+  end
+
+  @[no_warn_recursion]
+  pfn iface_law(p : ParseState) do
+    let? (aa, p1) = attrs1(p)
+    let? p2 = expect(p1, "FN")
+    let? (name, p3) = lower_name(p2)
+    let? (params, p4) = fn_params(p3)
+    let? p5 = expect(p4, "COLON")
+    let? (ret, p6) = ty(p5)
+    let sp = span(p, p6)
+    let clause = { fc_params: params, fc_guard: None, fc_body: ETuple(Nil, sp), fc_span: sp, fc_params_span: span(p3, p4) }
+    let def = {
+      fn_name: name, fn_vis: Public, fn_doc: None, fn_attrs: attr_names(aa), fn_ret_ty: Some(ret),
+      fn_clauses: Cons(clause, Nil), fn_bounds: Nil, fn_attr_args: attr_args_of(aa), fn_needs: None
+    }
+    if List.any(attr_names(aa), fn a -> a == "lemma") do Ok((IfaceLaw(def), p6))
+    else
+      check("iface_law", p, p6, "An interface can declare laws, written as `@[lemma]` signatures with no body:",
+        Some("interface Monoid(a) do\n    @[lemma]\n    fn combine_assoc(x : a, y : a, z : a) : {Unit | combine(combine(x, y), z) == combine(x, combine(y, z))}\nend"),
+        p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn iface_items(p : ParseState, acc : List(ParseIfaceItem)) do
+    match peek(p) do
+      TkFn ->
+        let? (m, p1) = method_sig(p)
+        iface_items(p1, Cons(m, acc))
+      TkAt ->
+        let? (l, p1) = iface_law(p)
+        iface_items(p1, Cons(l, acc))
+      _ -> Ok((List.reverse(acc), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn opt_constraints(p : ParseState, kw : String) do
+    if tk(p) == kw do sep1(advance(p), fn q -> constraint_expr(q)) else Ok((Nil, p)) end
+  end
+
+  @[no_warn_recursion]
+  pfn interface_decl(p : ParseState) do
+    let? (name, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "LPAREN")
+    let? (tparam, p3) = lower_name(p2)
+    let? p4 = expect(p3, "RPAREN")
+    let? (supers, p5) = opt_constraints(p4, "REQUIRES")
+    let? p6 = expect(p5, "DO")
+    let? (items, p7) = iface_items(p6, Nil)
+    let? p8 = expect(p7, "END")
+    let methods = List.flat_map(items, fn i -> match i do
+      IfaceMethod(m) -> Cons(m, Nil)
+      IfaceLaw(_) -> Nil
+    end)
+    let laws = List.flat_map(items, fn i -> match i do
+      IfaceMethod(_) -> Nil
+      IfaceLaw(l) -> Cons(l, Nil)
+    end)
+    Ok((DInterface({
+      iface_name: name, iface_param: tparam, iface_superclasses: supers, iface_assoc_types: Nil,
+      iface_methods: methods, iface_laws: laws
+    }, span(p, p8)), p8))
+  end
+
+  @[no_warn_recursion]
+  pfn impl_item(p : ParseState) do
+    match peek(p) do
+      TkAt ->
+        let? (aa, p1) = attrs1(p)
+        let? (d, p2) = fn_decl(p1)
+        Ok((attributed(d, aa), p2))
+      _ -> fn_decl(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn not_end(t : Tok) : Bool do
+    match t do
+      TkEnd -> false
+      TkEof -> false
+      _ -> true
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn impl_decl(p : ParseState) do
+    let p0 = advance(p)
+    let? (path, p1) = upper_dot_path(p0)
+    let iface = mk(dotted(path), p0, p1)
+    let? p2 = expect(p1, "LPAREN")
+    let? (t, p3) = ty(p2)
+    let? p4 = expect(p3, "RPAREN")
+    let? (cs, p5) = opt_constraints(p4, "WHEN")
+    let? p6 = expect(p5, "DO")
+    let? (items, p7) = many(p6, fn t1 -> not_end(t1), fn q -> impl_item(q), Nil)
+    let? p8 = expect(p7, "END")
+    let methods = List.flat_map(items, fn d -> match d do
+      DFn(def, _) -> Cons((fn_def_name(def), def), Nil)
+      _ -> Nil
+    end)
+    Ok((DImpl({
+      impl_iface: iface, impl_ty: t, impl_constraints: cs, impl_assoc_types: Nil, impl_methods: methods
+    }, span(p, p8)), p8))
+  end
+
+  @[no_warn_recursion]
+  pfn fn_def_name(def : AstFnDef) : AstName do
+    def.fn_name
+  end
+
+  type ParseSigItem = SigType(AstName, List(AstName)) | SigFn(AstName, AstTy)
+
+  @[no_warn_recursion]
+  pfn sig_item(p : ParseState) do
+    match peek(p) do
+      TkType ->
+        let? (name, p1) = upper_name(advance(p))
+        let? (params, p2) = many(p1, fn t -> is_lower(t), fn q -> lower_name(q), Nil)
+        Ok((SigType(name, params), p2))
+      TkFn ->
+        let? (name, p1) = lower_name(advance(p))
+        let? p2 = expect(p1, "COLON")
+        let? (t, p3) = ty(p2)
+        Ok((SigFn(name, t), p3))
+      _ -> reject(p)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn sig_decl(p : ParseState) do
+    let? (name, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (items, p3) = many(p2, fn t -> not_end(t), fn q -> sig_item(q), Nil)
+    let? p4 = expect(p3, "END")
+    let types = List.flat_map(items, fn i -> match i do
+      SigType(n, ps) -> Cons((n, ps), Nil)
+      SigFn(_, _) -> Nil
+    end)
+    let fns = List.flat_map(items, fn i -> match i do
+      SigType(_, _) -> Nil
+      SigFn(n, t) -> Cons((n, t), Nil)
+    end)
+    Ok((DSig(name, { sig_types: types, sig_fns: fns }, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn ffi_param(p : ParseState) do
+    let? (first, p1) = lower_name(p)
+    if is_lower(peek(p1)) do
+      let? (name, p2) = lower_name(p1)
+      let? p3 = expect(p2, "COLON")
+      let? (t, p4) = ty(p3)
+      if first.txt == "consume" do Ok((((name, t), true), p4))
+      else
+        check("ffi_param", p, p4,
+          "unexpected `" ++ first.txt ++ "` before extern parameter `" ++ name.txt ++ "`; the only parameter modifier is `consume`",
+          None, p)
+      end
+    else
+      let? p2 = expect(p1, "COLON")
+      let? (t, p3) = ty(p2)
+      Ok((((first, t), false), p3))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn extern_mods(p : ParseState, acc : List(String)) do
+    if is_lower(peek(p)) do
+      let? (kw, p1) = lower_name(p)
+      if kw.txt == "blocking" || kw.txt == "raises" do extern_mods(p1, Cons(kw.txt, acc))
+      else
+        check("extern_modifier", p, p1,
+          "unexpected `" ++ kw.txt ++ "` before `fn` in extern block; the only modifiers are `blocking` and `raises`",
+          None, p)
+      end
+    else
+      Ok((acc, p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn extern_fn(p : ParseState) do
+    let? (mods, p1) = extern_mods(p, Nil)
+    let? p2 = expect(p1, "FN")
+    let? (name, p3) = lower_name(p2)
+    let? p4 = expect(p3, "LPAREN")
+    let? (params, p5) = sep0(p4, "RPAREN", fn q -> ffi_param(q))
+    let? p6 = expect(p5, "RPAREN")
+    let? p7 = expect(p6, "COLON")
+    let? (ret, p8) = ty(p7)
+    let? (sym, p9) = match peek(p8) do
+      TkEquals ->
+        let? (s, q) = string_tok(advance(p8))
+        Ok((Some(s), q))
+      _ -> Ok((None, p8))
+    end
+    Ok(({
+      ef_name: name,
+      ef_params: List.map(params, fn fp -> match fp do (nt, _) -> nt end),
+      ef_param_consumed: List.map(params, fn fp -> match fp do (_, c) -> c end),
+      ef_blocking: List.any(mods, fn m -> m == "blocking"),
+      ef_raises: List.any(mods, fn m -> m == "raises"),
+      ef_ret_ty: ret, ef_symbol: sym
+    }, p9))
+  end
+
+  @[no_warn_recursion]
+  pfn extern_decl(p : ParseState) do
+    let? (lib, p1) = string_tok(advance(p))
+    let? p2 = expect(p1, "COLON")
+    let? (cap_ty, p3) = ty(p2)
+    let? p4 = expect(p3, "DO")
+    let? (fns, p5) = many(p4, fn t -> not_end(t), fn q -> extern_fn(q), Nil)
+    let? p6 = expect(p5, "END")
+    Ok((DExtern({ ext_lib_name: lib, ext_cap_ty: cap_ty, ext_fns: fns }, span(p, p6)), p6))
+  end
+
+  -- ---- use, import, alias ----
+
+  @[no_warn_recursion]
+  pfn lower_names_in(p : ParseState, close : String) do
+    let? (ns, p1) = sep0(p, close, fn q -> lower_name(q))
+    let? p2 = expect(p1, close)
+    Ok((ns, p2))
+  end
+
+  @[no_warn_recursion]
+  pfn use_tail(p : ParseState) do
+    match peek(p) do
+      TkDot ->
+        let p1 = advance(p)
+        match peek(p1) do
+          TkStar -> Ok(((Nil, UseAll), advance(p1)))
+          TkLbrace ->
+            let? (ns, p2) = lower_names_in(advance(p1), "RBRACE")
+            Ok(((Nil, UseNames(ns)), p2))
+          TkUpperIdent(_) ->
+            let? (seg, p2) = upper_name(p1)
+            let? (tail, p3) = use_tail(p2)
+            match tail do
+              (rest, sel) -> Ok(((Cons(seg, rest), sel), p3))
+            end
+          _ ->
+            let? (n, p2) = lower_name(p1)
+            Ok(((Nil, UseNames(Cons(n, Nil))), p2))
+        end
+      _ -> Ok(((Nil, UseSingle), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn import_tail(p : ParseState) do
+    match peek(p) do
+      TkComma ->
+        let p1 = advance(p)
+        let? p2 = expect(advance(p1), "COLON")
+        let? p3 = expect(p2, "LBRACKET")
+        let? (ns, p4) = lower_names_in(p3, "RBRACKET")
+        match peek(p1) do
+          TkOnly -> Ok(((Nil, UseNames(ns)), p4))
+          TkExcept -> Ok(((Nil, UseExcept(ns)), p4))
+          _ -> reject(p1)
+        end
+      TkDot ->
+        let p1 = advance(p)
+        match peek(p1) do
+          TkLbrace ->
+            let? (ns, p2) = sep0(advance(p1), "RBRACE", fn q -> any_name(q))
+            let? p3 = expect(p2, "RBRACE")
+            Ok(((Nil, UseNames(ns)), p3))
+          _ ->
+            let? (seg, p2) = upper_name(p1)
+            let? (tail, p3) = import_tail(p2)
+            match tail do
+              (rest, sel) -> Ok(((Cons(seg, rest), sel), p3))
+            end
+        end
+      _ -> Ok(((Nil, UseAll), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn use_decl(p : ParseState, is_import : Bool) do
+    let? (head, p1) = upper_name(advance(p))
+    let? (tail, p2) = if is_import do import_tail(p1) else use_tail(p1) end
+    match tail do
+      (rest, sel) -> Ok((DUse({ use_path: Cons(head, rest), use_sel: sel }, span(p, p2)), p2))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn alias_decl(p : ParseState) do
+    let? (path, p1) = upper_dot_path(advance(p))
+    match peek(p1) do
+      TkComma ->
+        let? p2 = expect(advance(p1), "AS")
+        let? p3 = expect(p2, "COLON")
+        let? (short, p4) = upper_name(p3)
+        Ok((DAlias({ alias_path: path, alias_name: short }, span(p, p4)), p4))
+      TkAs ->
+        let? (short, p2) = upper_name(advance(p1))
+        Ok((DAlias({ alias_path: path, alias_name: short }, span(p, p2)), p2))
+      _ ->
+        match List.reverse(path) do
+          Cons(last, _) -> Ok((DAlias({ alias_path: path, alias_name: last }, span(p, p1)), p1))
+          Nil -> reject(p)
+        end
+    end
+  end
+
+  -- ---- Tests and the small declarations ----
+
+  @[no_warn_recursion]
+  pfn test_decl(p : ParseState) do
+    let? (name, p1) = string_tok(advance(p))
+    let? (body, p2) = do_block(p1)
+    Ok((DTest({ test_name: name, test_body: body }, span(p, p2)), p2))
+  end
+
+  @[no_warn_recursion]
+  pfn describe_body(p : ParseState, acc : List(AstDecl)) do
+    match peek(p) do
+      TkTest ->
+        let? (d, p1) = test_decl(p)
+        describe_body(p1, Cons(d, acc))
+      TkDescribe ->
+        let? (d, p1) = describe_decl(p)
+        describe_body(p1, Cons(d, acc))
+      _ -> Ok((List.reverse(acc), p))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn describe_decl(p : ParseState) do
+    let? (name, p1) = string_tok(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (ds, p3) = describe_body(p2, Nil)
+    let? p4 = expect(p3, "END")
+    Ok((DDescribe(name, ds, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn app_decl(p : ParseState) do
+    let? (name, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (start, p3) = match peek(p2) do
+      TkOnStart ->
+        let? (b, q) = do_block(advance(p2))
+        Ok((Some(b), q))
+      _ -> Ok((None, p2))
+    end
+    let? (stop, p4) = match peek(p3) do
+      TkOnStop ->
+        let? (b, q) = do_block(advance(p3))
+        Ok((Some(b), q))
+      _ -> Ok((None, p3))
+    end
+    let? (body, p5) = block_body(p4)
+    let? p6 = expect(p5, "END")
+    Ok((DApp({ app_name: name, app_body: body, app_on_start: start, app_on_stop: stop }, span(p, p6)), p6))
+  end
+
+  @[no_warn_recursion]
+  pfn transition_arm(p : ParseState) do
+    let? (res, p1) = upper_name(p)
+    let? p2 = expect(p1, "COLON")
+    let? (from_st, p3) = upper_name(p2)
+    let? p4 = expect(p3, "ARROW")
+    let? (to_st, p5) = upper_name(p4)
+    let? p6 = expect(p5, "VIA")
+    let? (via_fn, p7) = lower_name(p6)
+    Ok(({ tr_resource: res, tr_from: from_st, tr_to: to_st, tr_via: via_fn, tr_span: span(p, p7) }, p7))
+  end
+
+  @[no_warn_recursion]
+  pfn transitions_decl(p : ParseState) do
+    let? (handle, p1) = upper_name(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (arms1, p3) = many(p2, fn t -> is_upper(t), fn q -> transition_arm(q), Nil)
+    let? p4 = expect(p3, "END")
+    Ok((DTransitions(handle, arms1, span(p, p4)), p4))
+  end
+
+  @[no_warn_recursion]
+  pfn opts(p : ParseState, what : String) do
+    Ok((DOpts(Cons(what, Nil), span(p, advance(p))), advance(p)))
+  end
+
+  @[no_warn_recursion]
+  pfn join_mod_path(path : List(AstName)) : AstName do
+    match path do
+      Cons(n, Nil) -> n
+      Cons(first, _) -> { txt: dotted(path), span: first.span }
+      Nil -> MarchAst.bare("")
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn mod_decl(p : ParseState) do
+    let? (path, p1) = upper_dot_path(advance(p))
+    let? p2 = expect(p1, "DO")
+    let? (ds, p3) = many(p2, fn t -> not_end(t), fn q -> decl(q), Nil)
+    let? p4 = expect(p3, "END")
+    match group_fn_clauses(ds) do
+      Ok(grouped) -> Ok((DMod(join_mod_path(path), Public, grouped, span(p, p4)), p4))
+      Err(ParseGroupError(msg, hint, line, col)) -> check_pos("mod_decl", p, p4, msg, Some(hint), line, col)
+    end
+  end
+
+  -- Attributes before `type`, `ptype`, `opaque` or `mod`, at `p1`.
+  @[no_warn_recursion]
+  pfn attr_not_on_decl(p : ParseState, p1 : ParseState, what : String) do
+    check("decl", p, advance(p1), "An attribute goes before a `fn` or `pfn`; this declaration does not take one.",
+      Some(attr_not_on_decl_hint(what)), p1)
+  end
+
+  -- `doc "..."` before `type`, `ptype`, `opaque` or `proof cap`, at `p1`.
+  @[no_warn_recursion]
+  pfn doc_not_on_decl(p : ParseState, p1 : ParseState, what : String) do
+    check("decl", p, advance(p1), "`doc` goes before a function; use a `--` comment here.",
+      Some("`doc \"...\"` attaches a doc string to a `fn` or `pfn`. " ++ what
+             ++ " don't carry one — write `-- ...` on the line above instead."),
+      p)
+  end
+
+  -- What follows one or more attributes: a function, a protocol or an actor.
+  @[no_warn_recursion]
+  pfn attributed_decl(p : ParseState) do
+    let? (aa, p1) = attrs1(p)
+    let names = attr_names(aa)
+    match peek(p1) do
+      TkProtocol ->
+        let? (d, p2) = protocol_decl(p1)
+        match List.filter(names, fn a -> a != "endpoints") do
+          Cons(a, _) ->
+            check("decl", p, p2,
+              "`@[" ++ a ++ "]` is not a protocol attribute. The only one is `@[endpoints]`, which generates typed endpoints for every role of the protocol.",
+              None, p)
+          Nil -> Ok((with_proto_attrs(d, names), p2))
+        end
+      TkActor -> decorated_actor(p, p, p1, Some(names), None)
+      TkType -> attr_not_on_decl(p, p1, "a type")
+      TkPtype -> attr_not_on_decl(p, p1, "a type")
+      TkOpaque -> attr_not_on_decl(p, p1, "a type")
+      TkMod -> attr_not_on_decl(p, p1, "a module")
+      _ ->
+        let? (d, p2) = fn_decl(p1)
+        match List.filter(names, fn a -> bad_no_alloc(a)) do
+          Cons(a, _) -> unknown_no_alloc(p, p2, a, p)
+          Nil -> Ok((attributed(d, aa), p2))
+        end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn invariant_actor(p : ParseState) do
+    let? p1 = expect(advance(advance(p)), "LPAREN")
+    let? (inv, p2) = expr(p1)
+    let? p3 = expect(p2, "RPAREN")
+    match peek(p3) do
+      TkAt ->
+        let? (aa, p4) = attrs1(p3)
+        decorated_actor(p, p3, p4, Some(attr_names(aa)), Some(inv))
+      _ -> decorated_actor(p, p3, p3, None, Some(inv))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn decl(p : ParseState) do
+    match peek(p) do
+      TkDoc ->
+        let? (s, p1) = string_tok(advance(p))
+        let? (d, p2) = match peek(p1) do
+          TkAt -> attributed_fn(p, p1)
+          TkType -> doc_not_on_decl(p, p1, "Type declarations")
+          TkPtype -> doc_not_on_decl(p, p1, "Type declarations")
+          TkOpaque -> doc_not_on_decl(p, p1, "Type declarations")
+          TkProofcap -> doc_not_on_decl(p, p1, "`proof cap` declarations")
+          _ -> fn_decl(p1)
+        end
+        Ok((documented(d, s), p2))
+      TkAt ->
+        match peek2(p) do
+          TkInvariant -> invariant_actor(p)
+          _ -> attributed_decl(p)
+        end
+      TkFn -> fn_decl(p)
+      TkPfn -> fn_decl(p)
+      TkGhost -> fn_decl(p)
+      TkLet ->
+        let? (pat, p1) = simple_pattern(advance(p))
+        let? (annot, p2) = opt_annot(p1)
+        let? p3 = expect(p2, "EQUALS")
+        let? (e, p4) = expr(p3)
+        Ok((DLet(Public, { bind_pat: pat, bind_ty: annot, bind_lin: LinUnrestricted, bind_expr: e }, span(p, p4)), p4))
+      TkType -> type_decl(p)
+      TkPtype -> type_decl(p)
+      TkOpaque -> type_decl(p)
+      TkAlwayslinear -> type_decl(p)
+      TkAlwaysaffine -> type_decl(p)
+      TkTag -> type_decl(p)
+      TkActor -> actor_decl(p)
+      TkInterface -> interface_decl(p)
+      TkImpl -> impl_decl(p)
+      TkSig -> sig_decl(p)
+      TkExtern -> extern_decl(p)
+      TkResource ->
+        let? (n, p1) = upper_name(advance(p))
+        Ok((DType(Public, n, Nil, TDVariant(Nil), span(p, p1)), p1))
+      TkMod -> mod_decl(p)
+      TkUse -> use_decl(p, false)
+      TkImport -> use_decl(p, true)
+      TkAlias -> alias_decl(p)
+      TkProtocol -> protocol_decl(p)
+      TkNeeds ->
+        let? (caps, p1) = sep1(advance(p), fn q -> scoped_cap_path(q))
+        Ok((DNeeds(caps, span(p, p1)), p1))
+      TkProofcap ->
+        let? (n, p1) = upper_name(advance(p))
+        match peek(p1) do
+          TkWith ->
+            let? (dict, p2) = upper_name(advance(p1))
+            Ok((DProofCap(n, Some(dict), span(p, p2)), p2))
+          _ -> Ok((DProofCap(n, None, span(p, p1)), p1))
+        end
+      TkCapNoPanic -> opts(p, "no_panic")
+      TkCapPure -> opts(p, "pure")
+      TkCapNoExtern -> opts(p, "no_extern")
+      TkCapDeterministic -> opts(p, "deterministic")
+      TkCapNoAlloc -> opts(p, "no_alloc")
+      TkCapVerified -> opts(p, "verified")
+      TkCapTotal -> opts(p, "total")
+      TkTransitions -> transitions_decl(p)
+      TkApp -> app_decl(p)
+      TkDerive ->
+        let? (ifaces, p1) = sep1(advance(p), fn q -> upper_name(q))
+        let? p2 = expect(p1, "FOR")
+        let? (type_name, p3) = upper_name(p2)
+        Ok((DDeriving(type_name, ifaces, span(p, p3)), p3))
+      TkSatisfy ->
+        let? (ifaces, p1) = sep1(advance(p), fn q -> upper_name(q))
+        let? p2 = expect(p1, "FOR")
+        let? (types, p3) = sep1(p2, fn q -> upper_name(q))
+        Ok((DSatisfy(ifaces, types, span(p, p3)), p3))
+      TkTest -> test_decl(p)
+      TkDescribe -> describe_decl(p)
+      TkSetup ->
+        let? (body, p1) = do_block(advance(p))
+        Ok((DSetup(body, span(p, p1)), p1))
+      TkSetupAll ->
+        let? (body, p1) = do_block(advance(p))
+        Ok((DSetupAll(body, span(p, p1)), p1))
+      _ -> reject(p)
+    end
+  end
+
+  -- ---- The module ----
+
+  @[no_warn_recursion]
+  pfn module_tokens(p : ParseState) do
+    let? p1 = expect(p, "MOD")
+    let? (path, p2) = upper_dot_path(p1)
+    let? p3 = expect(p2, "DO")
+    let? (ds, p4) = many(p3, fn t -> not_end(t), fn q -> decl(q), Nil)
+    let? p5 = expect(p4, "END")
+    let? p6 = expect(p5, "EOF")
+    match group_fn_clauses(ds) do
+      Ok(grouped) -> Ok(({ mod_name: join_mod_path(path), mod_decls: grouped }, p6))
+      Err(ParseGroupError(msg, hint, line, col)) -> check_pos("module_", p, p6, msg, Some(hint), line, col)
+    end
+  end
+
+  doc "Parse the text of one file, named `file` in every span, into its module."
+  fn module_(file : String, src : String) : Result(AstModule, ParseError) do
+    match MarchFilter.tokens(src) do
+      FilterFailed(_, e) ->
+        match MarchFilter.position(e) do
+          (line, col) -> Err(ParseReject(line, col))
+        end
+      FilterDone(toks) ->
+        match module_tokens({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
+          Ok((m, _)) -> Ok(m)
+          Err(e) -> Err(e)
+        end
+    end
+  end
+
+  doc "The module that the filtered tokens `toks` of the file `file` spell."
+  fn module_of_tokens(file : String, toks : List(LexToken)) : Result(AstModule, ParseError) do
+    match module_tokens({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
+      Ok((m, _)) -> Ok(m)
+      Err(e) -> Err(e)
+    end
+  end
+
+  doc "The text of a token the grammar's `soft_lower_name` takes: a lower-case name, or a keyword that is a name in that place."
+  fn soft_name(t : Tok) : Option(String) do
+    soft_text(t)
+  end
+
+  @[no_warn_recursion]
+  pfn param_text(pr : AstParam) : String do
+    pr.param_name.txt
+  end
+
+  doc "The names of the lambda parameters `toks` starts with, as the grammar's `lambda_params` reads them."
+  fn lambda_param_names(file : String, toks : List(LexToken)) : List(String) do
+    match lambda_params({ toks: toks, file: file, el: 1, ec: 0, n: 0 }) do
+      Ok((ps, _)) -> List.map(ps, fn pr -> param_text(pr))
+      Err(_) -> Nil
+    end
+  end
+
+  doc "Where a rejected program was rejected, as `line:col`."
+  fn where_(e : ParseError) : String do
+    match e do
+      ParseReject(line, col) -> int_to_string(line) ++ ":" ++ int_to_string(col)
+      ParseRaise(c) -> int_to_string(c.line) ++ ":" ++ int_to_string(c.col)
+    end
+  end
+end

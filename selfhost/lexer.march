@@ -1,0 +1,479 @@
+-- MarchLexer: the March lexer, written in March.
+--
+-- A port of `lib/lexer/lexer.mll`.  It reads source text a byte at a time
+-- and gives the same tokens with the same positions, and the same error at
+-- the same place.  selfhost/test/test_selfhost.ml holds the two equal over
+-- every `.march` file in the repository and a few thousand damaged copies.
+--
+-- The lexer is a pure function of the text and a small state:
+--
+--   next(src, st)   one token and the state after it, or an error
+--   tokens(src)     every token up to and including `EOF`
+--
+-- Positions are what `Lexing.position` gives: lines from 1, columns in
+-- bytes from 0.  A token also carries its byte offsets, so its text is
+-- `string_slice(src, start_off, end_off - start_off)`.
+--
+-- Things the OCaml lexer does that look like mistakes are kept, because the
+-- parser sees them.  The ones that matter:
+--
+--   * `proof cap` and `cap pure` (and the other `cap` words) are one token,
+--     and the match stops at the word: `cap purely` is `CAP_PURE` then the
+--     identifier `ly`.
+--   * There is one interpolation depth, not a stack.  A string with `${`
+--     inside another string's `${ ... }` resets it.
+--   * A string that resumes after `}` starts at its closing quote or its
+--     next `${`, not at the `}`.  A string that starts with `"` starts there.
+--   * In a `"..."` string only `\n` ends a line; a lone `\r` is a byte of
+--     the string.  In a `"""` string `\r`, `\n` and `\r\n` all end a line
+--     and all become `\n` in the value.
+mod MarchLexer do
+
+  -- Where the lexer is: byte offset, line (from 1), offset of the line's
+  -- first byte, `${` brace depth (0 outside an interpolation), and whether
+  -- that interpolation is in a `"""` string.
+  type LexState = { pos : Int, line : Int, bol : Int, depth : Int, triple : Bool }
+
+  -- A token and where it is: lines from 1, columns in bytes from 0, and
+  -- byte offsets into the source.
+  type LexToken = {
+    tok : Tok,
+    start_line : Int, start_col : Int, end_line : Int, end_col : Int,
+    start_off : Int, end_off : Int
+  }
+
+  -- Why the lexer stopped.  The Int of `LexUnexpectedChar` and
+  -- `LexInvalidEscape` is the byte; `LexUnterminated` names what was left
+  -- open; `LexIntTooLarge` holds the digits.
+  type LexError =
+      LexUnexpectedChar(Int)
+    | LexSemicolon
+    | LexInvalidEscape(Int)
+    | LexUnterminated(String)
+    | LexIntTooLarge(String)
+
+  -- One step: a token and the state after it, or an error with its line
+  -- and column.
+  type LexStep = LexTok(LexToken, LexState) | LexErr(LexError, Int, Int)
+
+  -- A whole text: its tokens ending in `EOF`, or the tokens before an
+  -- error and the error with its line and column.
+  type LexResult = LexDone(List(LexToken)) | LexFailed(List(LexToken), LexError, Int, Int)
+
+  doc "The state at the start of a text."
+  fn start() : LexState do
+    { pos: 0, line: 1, bol: 0, depth: 0, triple: false }
+  end
+
+  doc "The error as the OCaml lexer words it."
+  fn message(e : LexError) : String do
+    match e do
+      LexUnexpectedChar(b) -> "Unexpected character: " ++ byte_to_char(b)
+      LexSemicolon -> "Unexpected `;`: March separates expressions with newlines, not semicolons."
+      LexInvalidEscape(b) -> "Invalid escape sequence: \\" ++ byte_to_char(b)
+      LexUnterminated(what) -> "Unterminated " ++ what
+      LexIntTooLarge(digits) ->
+        "Integer literal `" ++ digits ++ "` exceeds the maximum March integer (4611686018427387903)"
+    end
+  end
+
+  -- ── bytes ─────────────────────────────────────────────────────────────
+
+  -- The byte at `i`, or -1 past the end.
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+
+  pfn is_digit(b : Int) : Bool do b >= 48 && b <= 57 end
+  pfn is_lower(b : Int) : Bool do b >= 97 && b <= 122 end
+  pfn is_upper(b : Int) : Bool do b >= 65 && b <= 90 end
+  pfn is_alpha(b : Int) : Bool do is_lower(b) || is_upper(b) || b == 95 end
+  pfn is_blank(b : Int) : Bool do b == 32 || b == 9 end
+
+  -- A hex digit's value, or -1.
+  pfn hex(b : Int) : Int do
+    if is_digit(b) do b - 48
+    else if b >= 97 && b <= 102 do b - 87
+    else if b >= 65 && b <= 70 do b - 55
+    else -1 end end end
+  end
+
+  pfn while_digit(s : String, i : Int) : Int do
+    if is_digit(at(s, i)) do while_digit(s, i + 1) else i end
+  end
+
+  -- `ident`: letters, digits, `_` and `'`.
+  pfn while_ident(s : String, i : Int) : Int do
+    let b = at(s, i)
+    if is_alpha(b) || is_digit(b) || b == 39 do while_ident(s, i + 1) else i end
+  end
+
+  -- `atom_name` after its first letter: letters, digits and `_`.
+  pfn while_atom(s : String, i : Int) : Int do
+    let b = at(s, i)
+    if is_alpha(b) || is_digit(b) do while_atom(s, i + 1) else i end
+  end
+
+  -- A lower-case sigil name after its first letter.
+  pfn while_sigil(s : String, i : Int) : Int do
+    let b = at(s, i)
+    if is_lower(b) || is_digit(b) || b == 95 do while_sigil(s, i + 1) else i end
+  end
+
+  pfn while_blank(s : String, i : Int) : Int do
+    if is_blank(at(s, i)) do while_blank(s, i + 1) else i end
+  end
+
+  -- Whether `word` stands at offset `i` of `s`.
+  pfn has_at(s : String, i : Int, word : String, k : Int) : Bool do
+    if k >= string_byte_length(word) do true
+    else if at(s, i + k) == at(word, k) do has_at(s, i, word, k + 1)
+    else false end end
+  end
+
+  -- ── tokens on one line ────────────────────────────────────────────────
+
+  -- The token `t`, `n` bytes long at offset `i`, on the state's line.
+  pfn one_line(st : LexState, i : Int, n : Int, t : Tok) : LexStep do
+    LexTok({ tok: t, start_line: st.line, start_col: i - st.bol, end_line: st.line,
+             end_col: i + n - st.bol, start_off: i, end_off: i + n },
+           { st with pos: i + n })
+  end
+
+  pfn bad_char(st : LexState, i : Int, b : Int) : LexStep do
+    LexErr(LexUnexpectedChar(b), st.line, i - st.bol)
+  end
+
+  -- `\r`, `\n` or `\r\n` at `i`: one `NL`, which ends on the next line.
+  pfn newline_at(s : String, st : LexState, i : Int) : LexStep do
+    let n = if at(s, i) == 13 && at(s, i + 1) == 10 do 2 else 1 end
+    LexTok({ tok: TkNl, start_line: st.line, start_col: i - st.bol, end_line: st.line + 1,
+             end_col: 0, start_off: i, end_off: i + n },
+           { st with pos: i + n, line: st.line + 1, bol: i + n })
+  end
+
+  -- ── comments ──────────────────────────────────────────────────────────
+
+  -- `-- ...`: ends in the line's `NL`, or in `EOF`.
+  pfn line_comment(s : String, st : LexState, i : Int) : LexStep do
+    let b = at(s, i)
+    if b < 0 do one_line(st, i, 0, TkEof)
+    else if b == 10 || b == 13 do newline_at(s, st, i)
+    else line_comment(s, st, i + 1) end end
+  end
+
+  -- `{- ... -}`, nested.  `depth` counts the comments opened inside this one.
+  pfn block_comment(s : String, st : LexState, i : Int, depth : Int, line : Int, bol : Int) : LexStep do
+    let b = at(s, i)
+    if b < 0 do LexErr(LexUnterminated("block comment"), line, i - bol)
+    else if b == 123 && at(s, i + 1) == 45 do block_comment(s, st, i + 2, depth + 1, line, bol)
+    else if b == 45 && at(s, i + 1) == 125 do
+      if depth == 0 do scan(s, { st with pos: i + 2, line: line, bol: bol })
+      else block_comment(s, st, i + 2, depth - 1, line, bol) end
+    else if b == 13 && at(s, i + 1) == 10 do block_comment(s, st, i + 2, depth, line + 1, i + 2)
+    else if b == 13 || b == 10 do block_comment(s, st, i + 1, depth, line + 1, i + 1)
+    else block_comment(s, st, i + 1, depth, line, bol) end end end end end
+  end
+
+  -- ── strings ───────────────────────────────────────────────────────────
+
+  -- The string's value: the pieces collected so far (newest first) and the
+  -- plain bytes from `seg` up to `i`.
+  pfn finish(s : String, seg : Int, i : Int, acc : List(String)) : String do
+    match acc do
+      Nil -> string_slice(s, seg, i - seg)
+      _ -> string_join(List.reverse(Cons(string_slice(s, seg, i - seg), acc)), "")
+    end
+  end
+
+  pfn unterminated(triple : Bool, resumed : Bool) : String do
+    if triple do
+      if resumed do "triple-quoted string interpolation" else "triple-quoted string" end
+    else
+      if resumed do "string interpolation" else "string literal" end
+    end
+  end
+
+  -- Whether the string's closing quote is at `i`.
+  pfn closes(s : String, i : Int, triple : Bool) : Bool do
+    if at(s, i) != 34 do false
+    else if triple do at(s, i + 1) == 34 && at(s, i + 2) == 34
+    else true end end
+  end
+
+  -- The token that ends a stretch of string at its terminator (`n` bytes at
+  -- `i`).  A string that began with a quote starts at that quote (`sl`,
+  -- `sc`, `so`); one that resumed after `}` starts at the terminator.
+  pfn string_token(t : Tok, resumed : Bool, i : Int, n : Int, line : Int, bol : Int,
+                   sl : Int, sc : Int, so : Int, depth : Int, triple : Bool) : LexStep do
+    let tk = if resumed do
+      { tok: t, start_line: line, start_col: i - bol, end_line: line, end_col: i + n - bol,
+        start_off: i, end_off: i + n }
+    else
+      { tok: t, start_line: sl, start_col: sc, end_line: line, end_col: i + n - bol,
+        start_off: so, end_off: i + n }
+    end
+    LexTok(tk, { pos: i + n, line: line, bol: bol, depth: depth, triple: triple })
+  end
+
+  -- The body of a string from `i`.  `seg` is where the current run of plain
+  -- bytes began and `acc` the pieces before it.  `triple` is a `"""`
+  -- string; `resumed` is the stretch after an interpolation's `}`.
+  pfn read_string(s : String, st : LexState, i : Int, seg : Int, acc : List(String),
+                  line : Int, bol : Int, triple : Bool, resumed : Bool,
+                  sl : Int, sc : Int, so : Int) : LexStep do
+    let b = at(s, i)
+    if b < 0 do LexErr(LexUnterminated(unterminated(triple, resumed)), line, i - bol)
+    else if closes(s, i, triple) do
+      let text = finish(s, seg, i, acc)
+      let t = if resumed do TkInterpEnd(text) else TkString(text) end
+      string_token(t, resumed, i, if triple do 3 else 1 end, line, bol, sl, sc, so, st.depth, st.triple)
+    else if b == 36 && at(s, i + 1) == 123 do
+      let text = finish(s, seg, i, acc)
+      let t = if resumed do TkInterpMid(text) else TkInterpStart(text) end
+      string_token(t, resumed, i, 2, line, bol, sl, sc, so, 1, triple)
+    else if b == 92 do
+      if triple do
+        if at(s, i + 1) == 36 do
+          read_string(s, st, i + 2, i + 2, Cons("$", Cons(string_slice(s, seg, i - seg), acc)),
+                      line, bol, triple, resumed, sl, sc, so)
+        else read_string(s, st, i + 1, seg, acc, line, bol, triple, resumed, sl, sc, so) end
+      else escape(s, st, i, seg, acc, line, bol, resumed, sl, sc, so) end
+    else if b == 10 do read_string(s, st, i + 1, seg, acc, line + 1, i + 1, triple, resumed, sl, sc, so)
+    else if b == 13 && triple do
+      let n = if at(s, i + 1) == 10 do 2 else 1 end
+      read_string(s, st, i + n, i + n, Cons("\n", Cons(string_slice(s, seg, i - seg), acc)),
+                  line + 1, i + n, triple, resumed, sl, sc, so)
+    else read_string(s, st, i + 1, seg, acc, line, bol, triple, resumed, sl, sc, so)
+    end end end end end end
+  end
+
+  -- A backslash at `i` in a `"..."` string.
+  pfn escape(s : String, st : LexState, i : Int, seg : Int, acc : List(String),
+             line : Int, bol : Int, resumed : Bool, sl : Int, sc : Int, so : Int) : LexStep do
+    let c = at(s, i + 1)
+    let hi = hex(at(s, i + 2))
+    let lo = hex(at(s, i + 3))
+    let piece = match c do
+      110 -> "\n"
+      116 -> "\t"
+      114 -> "\r"
+      98 -> "\b"
+      102 -> "\f"
+      48 -> "\0"
+      92 -> "\\"
+      34 -> "\""
+      36 -> "\$"
+      _ -> ""
+    end
+    if c < 0 do
+      -- A backslash as the last byte of the text is a plain byte; the
+      -- string is then unterminated.
+      read_string(s, st, i + 1, seg, acc, line, bol, false, resumed, sl, sc, so)
+    else if piece != "" do
+      read_string(s, st, i + 2, i + 2, Cons(piece, Cons(string_slice(s, seg, i - seg), acc)),
+                  line, bol, false, resumed, sl, sc, so)
+    else if c == 120 && hi >= 0 && lo >= 0 do
+      read_string(s, st, i + 4, i + 4,
+                  Cons(byte_to_char(hi * 16 + lo), Cons(string_slice(s, seg, i - seg), acc)),
+                  line, bol, false, resumed, sl, sc, so)
+    else LexErr(LexInvalidEscape(c), line, i - bol) end end end
+  end
+
+  -- ── numbers ───────────────────────────────────────────────────────────
+
+  pfn skip_zeros(s : String, i : Int) : Int do
+    if at(s, i) == 48 do skip_zeros(s, i + 1) else i end
+  end
+
+  -- -1, 0 or 1: two texts of the same length, byte by byte.
+  pfn order(a : String, b : String, i : Int) : Int do
+    if i >= string_byte_length(a) do 0
+    else if at(a, i) < at(b, i) do -1
+    else if at(a, i) > at(b, i) do 1
+    else order(a, b, i + 1) end end end
+  end
+
+  pfn digits_value(s : String, i : Int, acc : Int) : Int do
+    if i >= string_byte_length(s) do acc else digits_value(s, i + 1, acc * 10 + (at(s, i) - 48)) end
+  end
+
+  -- The value of a run of digits, or `None` above 2^62 - 1, the largest Int.
+  pfn int_value(digits : String) : Option(Int) do
+    let z = skip_zeros(digits, 0)
+    let rest = string_slice(digits, z, string_byte_length(digits) - z)
+    let n = string_byte_length(rest)
+    if n > 19 do None
+    else if n == 19 && order(rest, "4611686018427387903", 0) > 0 do None
+    else Some(digits_value(rest, 0, 0)) end end
+  end
+
+  -- `digit+ '.' digit+ (['e' 'E'] ['+' '-']? digit+)?` is a float, and
+  -- `digit+` an integer.  `1.` and `1.x` are an integer then a `.`; `1.5e`
+  -- is the float `1.5` then the identifier `e`.
+  pfn number(s : String, st : LexState, i : Int) : LexStep do
+    let j = while_digit(s, i)
+    if at(s, j) == 46 && is_digit(at(s, j + 1)) do
+      let k = while_digit(s, j + 1)
+      let e = at(s, k)
+      let sign = at(s, k + 1)
+      let m = if sign == 43 || sign == 45 do k + 2 else k + 1 end
+      let stop = if (e == 101 || e == 69) && is_digit(at(s, m)) do while_digit(s, m) else k end
+      one_line(st, i, stop - i, TkFloat(string_slice(s, i, stop - i)))
+    else
+      let digits = string_slice(s, i, j - i)
+      match int_value(digits) do
+        Some(v) -> one_line(st, i, j - i, TkInt(v))
+        None -> LexErr(LexIntTooLarge(digits), st.line, i - st.bol)
+      end
+    end
+  end
+
+  -- ── words ─────────────────────────────────────────────────────────────
+
+  -- The token for `cap`, blanks, and one of the capability words at `k`
+  -- (`n` is the length up to `k`); or `None`.
+  pfn cap_word(s : String, st : LexState, i : Int, k : Int) : Option(LexStep) do
+    let n = k - i
+    if has_at(s, k, "no_panic", 0) do Some(one_line(st, i, n + 8, TkCapNoPanic))
+    else if has_at(s, k, "pure", 0) do Some(one_line(st, i, n + 4, TkCapPure))
+    else if has_at(s, k, "no_extern", 0) do Some(one_line(st, i, n + 9, TkCapNoExtern))
+    else if has_at(s, k, "deterministic", 0) do Some(one_line(st, i, n + 13, TkCapDeterministic))
+    else if has_at(s, k, "no_alloc", 0) do Some(one_line(st, i, n + 8, TkCapNoAlloc))
+    else if has_at(s, k, "verified", 0) do Some(one_line(st, i, n + 8, TkCapVerified))
+    else if has_at(s, k, "total", 0) do Some(one_line(st, i, n + 5, TkCapTotal))
+    else None end end end end end end end
+  end
+
+  -- An identifier or keyword: `_`, a keyword, or a name whose first letter
+  -- says whether it is upper or lower.
+  pfn plain_word(st : LexState, i : Int, text : String, first : Int) : LexStep do
+    let n = string_byte_length(text)
+    if text == "_" do one_line(st, i, 1, TkUnderscore)
+    else if is_upper(first) do one_line(st, i, n, TkUpperIdent(text))
+    else
+      match MarchToken.keyword(text) do
+        Some(t) -> one_line(st, i, n, t)
+        None -> one_line(st, i, n, TkLowerIdent(text))
+      end
+    end end
+  end
+
+  pfn word(s : String, st : LexState, i : Int, first : Int) : LexStep do
+    let j = while_ident(s, i + 1)
+    let text = string_slice(s, i, j - i)
+    let k = while_blank(s, j)
+    if k > j && text == "proof" && has_at(s, k, "cap", 0) do one_line(st, i, k + 3 - i, TkProofcap)
+    else if k > j && text == "cap" do
+      match cap_word(s, st, i, k) do
+        Some(step) -> step
+        None -> plain_word(st, i, text, first)
+      end
+    else plain_word(st, i, text, first) end end
+  end
+
+  -- ── the token rule ────────────────────────────────────────────────────
+
+  -- `}`: an ordinary brace, or the end of an interpolation, where the
+  -- string resumes.
+  pfn close_brace(s : String, st : LexState, i : Int) : LexStep do
+    if st.depth > 1 do one_line({ st with depth: st.depth - 1 }, i, 1, TkRbrace)
+    else if st.depth == 1 do
+      read_string(s, { st with depth: 0 }, i + 1, i + 1, Nil, st.line, st.bol, st.triple, true, 0, 0, 0)
+    else one_line(st, i, 1, TkRbrace) end end
+  end
+
+  -- The token that starts with byte `b` at `i`; `c` is the byte after it.
+  pfn token_at(s : String, st : LexState, i : Int, b : Int, c : Int) : LexStep do
+    match b do
+      40 -> one_line(st, i, 1, TkLparen)
+      41 -> one_line(st, i, 1, TkRparen)
+      123 -> one_line(if st.depth > 0 do { st with depth: st.depth + 1 } else st end, i, 1, TkLbrace)
+      125 -> close_brace(s, st, i)
+      91 -> one_line(st, i, 1, TkLbracket)
+      93 -> one_line(st, i, 1, TkRbracket)
+      64 -> one_line(st, i, 1, TkAt)
+      44 -> one_line(st, i, 1, TkComma)
+      37 -> one_line(st, i, 1, TkPercent)
+      63 -> one_line(st, i, 1, TkQuestion)
+      45 ->
+        if c == 62 do one_line(st, i, 2, TkArrow)
+        else if c == 46 do one_line(st, i, 2, TkMinusdot)
+        else one_line(st, i, 1, TkMinus) end end
+      60 ->
+        if c == 45 do one_line(st, i, 2, TkGets)
+        else if c == 61 do one_line(st, i, 2, TkLeq)
+        else one_line(st, i, 1, TkLt) end end
+      62 -> if c == 61 do one_line(st, i, 2, TkGeq) else one_line(st, i, 1, TkGt) end
+      124 ->
+        if c == 62 do one_line(st, i, 2, TkPipeArrow)
+        else if c == 124 do one_line(st, i, 2, TkOr)
+        else one_line(st, i, 1, TkPipe) end end
+      61 -> if c == 61 do one_line(st, i, 2, TkEqeq) else one_line(st, i, 1, TkEquals) end
+      33 -> if c == 61 do one_line(st, i, 2, TkNeq) else one_line(st, i, 1, TkBang) end
+      38 -> if c == 38 do one_line(st, i, 2, TkAnd) else bad_char(st, i, b) end
+      92 -> if c == 92 do one_line(st, i, 2, TkDslash) else bad_char(st, i, b) end
+      46 -> if c == 46 do one_line(st, i, 2, TkDotdot) else one_line(st, i, 1, TkDot) end
+      43 ->
+        if c == 43 do one_line(st, i, 2, TkPlusplus)
+        else if c == 46 do one_line(st, i, 2, TkPlusdot)
+        else one_line(st, i, 1, TkPlus) end end
+      42 -> if c == 46 do one_line(st, i, 2, TkStardot) else one_line(st, i, 1, TkStar) end
+      47 -> if c == 46 do one_line(st, i, 2, TkSlashdot) else one_line(st, i, 1, TkSlash) end
+      58 ->
+        if is_lower(c) do
+          let j = while_atom(s, i + 2)
+          one_line(st, i, j - i, TkAtom(string_slice(s, i + 1, j - i - 1)))
+        else one_line(st, i, 1, TkColon) end
+      126 ->
+        if is_upper(c) do one_line(st, i, 2, TkSigilPrefix(string_slice(s, i + 1, 1)))
+        else if is_lower(c) do
+          let j = while_sigil(s, i + 2)
+          one_line(st, i, j - i, TkSigilPrefix(string_slice(s, i + 1, j - i - 1)))
+        else bad_char(st, i, b) end end
+      34 ->
+        if c == 34 && at(s, i + 2) == 34 do
+          read_string(s, st, i + 3, i + 3, Nil, st.line, st.bol, true, false, st.line, i - st.bol, i)
+        else
+          read_string(s, st, i + 1, i + 1, Nil, st.line, st.bol, false, false, st.line, i - st.bol, i)
+        end
+      59 -> LexErr(LexSemicolon, st.line, i - st.bol)
+      _ ->
+        if is_digit(b) do number(s, st, i)
+        else if is_alpha(b) do word(s, st, i, b)
+        else if b < 0 do one_line(st, i, 0, TkEof)
+        else bad_char(st, i, b) end end end
+    end
+  end
+
+  -- Blanks and comments, then a token.
+  pfn scan(s : String, st : LexState) : LexStep do
+    let i = st.pos
+    let b = at(s, i)
+    let c = at(s, i + 1)
+    if is_blank(b) do scan(s, { st with pos: i + 1 })
+    else if b == 10 || b == 13 do newline_at(s, st, i)
+    else if b == 45 && c == 45 do line_comment(s, st, i + 2)
+    else if b == 123 && c == 45 do block_comment(s, st, i + 2, 0, st.line, st.bol)
+    else token_at(s, st, i, b, c) end end end end
+  end
+
+  doc "The next token of `src` from the state `st`, and the state after it.  At the end of the text it gives `EOF`, again each time it is asked."
+  fn next(src : String, st : LexState) : LexStep do
+    scan(src, st)
+  end
+
+  pfn collect(src : String, st : LexState, acc : List(LexToken)) : LexResult do
+    match scan(src, st) do
+      LexErr(e, line, col) -> LexFailed(List.reverse(acc), e, line, col)
+      LexTok(t, st2) ->
+        match t.tok do
+          TkEof -> LexDone(List.reverse(Cons(t, acc)))
+          _ -> collect(src, st2, Cons(t, acc))
+        end
+    end
+  end
+
+  doc "Every token of `src`, the last one `EOF`; or the tokens before the first error, and that error."
+  fn tokens(src : String) : LexResult do
+    collect(src, start(), Nil)
+  end
+end

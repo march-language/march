@@ -17703,7 +17703,7 @@ static void obs_row_fill(march_actor_meta *m, int64_t pidx, march_obs_actor *r) 
         char *mb = __atomic_load_n((char **)&p->stack_mmap_base, __ATOMIC_RELAXED);
         if (sb && mb) {
             int64_t committed = (int64_t)((mb + p->stack_alloc) - sb);
-            if (committed > 0 && committed <= (int64_t)MARCH_STACK_MAX) r->stack_bytes = committed;
+            if (committed > 0 && committed <= (int64_t)p->stack_alloc) r->stack_bytes = committed;
         }
     }
     r->draining = atomic_load_explicit(&m->draining, memory_order_relaxed);

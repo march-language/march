@@ -1,0 +1,284 @@
+-- MarchToken: the tokens of the March lexer, as a March type.
+--
+-- One constructor for each token `lib/lexer/lexer.mll` can produce, named
+-- after the OCaml parser's token (`FN` is `TkFn`, `PIPE_ARROW` is
+-- `TkPipeArrow`).  `name` gives the OCaml spelling back.
+--
+-- The last eleven (`TkModuleKw` to `TkEnsures`) are the tokens only the
+-- token filter makes (`lib/parser/token_filter.ml`, selfhost/filter.march):
+-- the lexer never returns one.
+--
+-- A float keeps its source text (`TkFloat("1.5e3")`).  The parser turns it
+-- into a Float; the lexer test compares text, which both lexers have.
+--
+-- The keyword table and `name` are held equal to the OCaml lexer by
+-- selfhost/test/test_selfhost.ml, which lexes a file holding every keyword
+-- of `Lexer.keyword_table`.
+mod MarchToken do
+
+  type Tok =
+      TkInt(Int) | TkFloat(String) | TkString(String) | TkBool(Bool) | TkAtom(String)
+    | TkLowerIdent(String) | TkUpperIdent(String) | TkSigilPrefix(String)
+    | TkInterpStart(String) | TkInterpMid(String) | TkInterpEnd(String)
+    | TkFn | TkLet | TkDo | TkEnd | TkIf | TkRestrict | TkMock | TkThen | TkElse | TkMatch
+    | TkWith | TkWhen | TkType | TkMod | TkActor | TkOn | TkSend | TkSpawn | TkState | TkInit
+    | TkProtocol | TkLoop | TkLinear | TkAffine | TkInterface | TkImpl | TkSig | TkExtern
+    | TkAs | TkUse | TkNeeds | TkDbg | TkDoc | TkSupervise | TkStrategy | TkMaxRestarts
+    | TkWithin | TkRestart | TkBackoff | TkShutdown | TkMay | TkOrword | TkRole | TkPermanent
+    | TkTransient | TkTemporary | TkOneForOne | TkOneForAll | TkRestForOne | TkRequires
+    | TkImport | TkInvariant | TkAlias | TkOnly | TkExcept | TkDerive | TkSatisfy | TkFor
+    | TkIn | TkOpaque | TkResource | TkPfn | TkPtype | TkApp | TkOnStart | TkOnStop | TkChoose
+    | TkBy | TkOffer | TkTest | TkDescribe | TkAssert | TkSetup | TkSetupAll | TkAlwayslinear
+    | TkAlwaysaffine | TkTag | TkTransitions | TkVia | TkLparen | TkRparen | TkLbrace
+    | TkRbrace | TkLbracket | TkRbracket | TkAt | TkArrow | TkGets | TkPipeArrow | TkDslash
+    | TkEquals | TkColon | TkComma | TkPipe | TkDotdot | TkDot | TkPlusplus | TkPlusdot
+    | TkMinusdot | TkStardot | TkSlashdot | TkPlus | TkMinus | TkStar | TkSlash | TkPercent
+    | TkLt | TkGt | TkEqeq | TkNeq | TkLeq | TkGeq | TkAnd | TkOr | TkBang | TkUnderscore
+    | TkQuestion | TkProofcap | TkCapNoPanic | TkCapPure | TkCapNoExtern | TkCapDeterministic
+    | TkCapNoAlloc | TkCapVerified | TkCapTotal | TkNl | TkEof
+    | TkModuleKw | TkElif | TkScoped | TkInitParen | TkLparenStmt | TkCalc | TkReveal | TkForall
+    | TkExists | TkGhost | TkEnsures
+
+  doc "The token a keyword's text stands for, or `None` for any other identifier."
+  fn keyword(text : String) : Option(Tok) do
+    match text do
+      "fn" -> Some(TkFn)
+      "let" -> Some(TkLet)
+      "do" -> Some(TkDo)
+      "end" -> Some(TkEnd)
+      "if" -> Some(TkIf)
+      "restrict" -> Some(TkRestrict)
+      "mock" -> Some(TkMock)
+      "then" -> Some(TkThen)
+      "else" -> Some(TkElse)
+      "match" -> Some(TkMatch)
+      "with" -> Some(TkWith)
+      "when" -> Some(TkWhen)
+      "type" -> Some(TkType)
+      "mod" -> Some(TkMod)
+      "actor" -> Some(TkActor)
+      "on" -> Some(TkOn)
+      "send" -> Some(TkSend)
+      "spawn" -> Some(TkSpawn)
+      "state" -> Some(TkState)
+      "init" -> Some(TkInit)
+      "protocol" -> Some(TkProtocol)
+      "loop" -> Some(TkLoop)
+      "true" -> Some(TkBool(true))
+      "false" -> Some(TkBool(false))
+      "linear" -> Some(TkLinear)
+      "affine" -> Some(TkAffine)
+      "interface" -> Some(TkInterface)
+      "impl" -> Some(TkImpl)
+      "sig" -> Some(TkSig)
+      "extern" -> Some(TkExtern)
+      "as" -> Some(TkAs)
+      "use" -> Some(TkUse)
+      "needs" -> Some(TkNeeds)
+      "dbg" -> Some(TkDbg)
+      "doc" -> Some(TkDoc)
+      "supervise" -> Some(TkSupervise)
+      "strategy" -> Some(TkStrategy)
+      "max_restarts" -> Some(TkMaxRestarts)
+      "within" -> Some(TkWithin)
+      "restart" -> Some(TkRestart)
+      "backoff" -> Some(TkBackoff)
+      "shutdown" -> Some(TkShutdown)
+      "may" -> Some(TkMay)
+      "or" -> Some(TkOrword)
+      "role" -> Some(TkRole)
+      "permanent" -> Some(TkPermanent)
+      "transient" -> Some(TkTransient)
+      "temporary" -> Some(TkTemporary)
+      "one_for_one" -> Some(TkOneForOne)
+      "one_for_all" -> Some(TkOneForAll)
+      "rest_for_one" -> Some(TkRestForOne)
+      "requires" -> Some(TkRequires)
+      "import" -> Some(TkImport)
+      "invariant" -> Some(TkInvariant)
+      "alias" -> Some(TkAlias)
+      "only" -> Some(TkOnly)
+      "except" -> Some(TkExcept)
+      "derive" -> Some(TkDerive)
+      "satisfy" -> Some(TkSatisfy)
+      "for" -> Some(TkFor)
+      "in" -> Some(TkIn)
+      "opaque" -> Some(TkOpaque)
+      "resource" -> Some(TkResource)
+      "pfn" -> Some(TkPfn)
+      "ptype" -> Some(TkPtype)
+      "app" -> Some(TkApp)
+      "on_start" -> Some(TkOnStart)
+      "on_stop" -> Some(TkOnStop)
+      "choose" -> Some(TkChoose)
+      "by" -> Some(TkBy)
+      "offer" -> Some(TkOffer)
+      "test" -> Some(TkTest)
+      "describe" -> Some(TkDescribe)
+      "assert" -> Some(TkAssert)
+      "setup" -> Some(TkSetup)
+      "setup_all" -> Some(TkSetupAll)
+      "always_linear" -> Some(TkAlwayslinear)
+      "always_affine" -> Some(TkAlwaysaffine)
+      "tag" -> Some(TkTag)
+      "transitions" -> Some(TkTransitions)
+      "via" -> Some(TkVia)
+      _ -> None
+    end
+  end
+
+  doc "The token's name as the OCaml parser spells it (`Parser.token`): `FN`, `LOWER_IDENT`, `PIPE_ARROW`."
+  fn name(t : Tok) : String do
+    match t do
+      TkInt(_) -> "INT"
+      TkFloat(_) -> "FLOAT"
+      TkString(_) -> "STRING"
+      TkBool(_) -> "BOOL"
+      TkAtom(_) -> "ATOM"
+      TkLowerIdent(_) -> "LOWER_IDENT"
+      TkUpperIdent(_) -> "UPPER_IDENT"
+      TkSigilPrefix(_) -> "SIGIL_PREFIX"
+      TkInterpStart(_) -> "INTERP_START"
+      TkInterpMid(_) -> "INTERP_MID"
+      TkInterpEnd(_) -> "INTERP_END"
+      TkFn -> "FN"
+      TkLet -> "LET"
+      TkDo -> "DO"
+      TkEnd -> "END"
+      TkIf -> "IF"
+      TkRestrict -> "RESTRICT"
+      TkMock -> "MOCK"
+      TkThen -> "THEN"
+      TkElse -> "ELSE"
+      TkMatch -> "MATCH"
+      TkWith -> "WITH"
+      TkWhen -> "WHEN"
+      TkType -> "TYPE"
+      TkMod -> "MOD"
+      TkActor -> "ACTOR"
+      TkOn -> "ON"
+      TkSend -> "SEND"
+      TkSpawn -> "SPAWN"
+      TkState -> "STATE"
+      TkInit -> "INIT"
+      TkProtocol -> "PROTOCOL"
+      TkLoop -> "LOOP"
+      TkLinear -> "LINEAR"
+      TkAffine -> "AFFINE"
+      TkInterface -> "INTERFACE"
+      TkImpl -> "IMPL"
+      TkSig -> "SIG"
+      TkExtern -> "EXTERN"
+      TkAs -> "AS"
+      TkUse -> "USE"
+      TkNeeds -> "NEEDS"
+      TkDbg -> "DBG"
+      TkDoc -> "DOC"
+      TkSupervise -> "SUPERVISE"
+      TkStrategy -> "STRATEGY"
+      TkMaxRestarts -> "MAX_RESTARTS"
+      TkWithin -> "WITHIN"
+      TkRestart -> "RESTART"
+      TkBackoff -> "BACKOFF"
+      TkShutdown -> "SHUTDOWN"
+      TkMay -> "MAY"
+      TkOrword -> "ORWORD"
+      TkRole -> "ROLE"
+      TkPermanent -> "PERMANENT"
+      TkTransient -> "TRANSIENT"
+      TkTemporary -> "TEMPORARY"
+      TkOneForOne -> "ONE_FOR_ONE"
+      TkOneForAll -> "ONE_FOR_ALL"
+      TkRestForOne -> "REST_FOR_ONE"
+      TkRequires -> "REQUIRES"
+      TkImport -> "IMPORT"
+      TkInvariant -> "INVARIANT"
+      TkAlias -> "ALIAS"
+      TkOnly -> "ONLY"
+      TkExcept -> "EXCEPT"
+      TkDerive -> "DERIVE"
+      TkSatisfy -> "SATISFY"
+      TkFor -> "FOR"
+      TkIn -> "IN"
+      TkOpaque -> "OPAQUE"
+      TkResource -> "RESOURCE"
+      TkPfn -> "PFN"
+      TkPtype -> "PTYPE"
+      TkApp -> "APP"
+      TkOnStart -> "ON_START"
+      TkOnStop -> "ON_STOP"
+      TkChoose -> "CHOOSE"
+      TkBy -> "BY"
+      TkOffer -> "OFFER"
+      TkTest -> "TEST"
+      TkDescribe -> "DESCRIBE"
+      TkAssert -> "ASSERT"
+      TkSetup -> "SETUP"
+      TkSetupAll -> "SETUP_ALL"
+      TkAlwayslinear -> "ALWAYSLINEAR"
+      TkAlwaysaffine -> "ALWAYSAFFINE"
+      TkTag -> "TAG"
+      TkTransitions -> "TRANSITIONS"
+      TkVia -> "VIA"
+      TkLparen -> "LPAREN"
+      TkRparen -> "RPAREN"
+      TkLbrace -> "LBRACE"
+      TkRbrace -> "RBRACE"
+      TkLbracket -> "LBRACKET"
+      TkRbracket -> "RBRACKET"
+      TkAt -> "AT"
+      TkArrow -> "ARROW"
+      TkGets -> "GETS"
+      TkPipeArrow -> "PIPE_ARROW"
+      TkDslash -> "DSLASH"
+      TkEquals -> "EQUALS"
+      TkColon -> "COLON"
+      TkComma -> "COMMA"
+      TkPipe -> "PIPE"
+      TkDotdot -> "DOTDOT"
+      TkDot -> "DOT"
+      TkPlusplus -> "PLUSPLUS"
+      TkPlusdot -> "PLUSDOT"
+      TkMinusdot -> "MINUSDOT"
+      TkStardot -> "STARDOT"
+      TkSlashdot -> "SLASHDOT"
+      TkPlus -> "PLUS"
+      TkMinus -> "MINUS"
+      TkStar -> "STAR"
+      TkSlash -> "SLASH"
+      TkPercent -> "PERCENT"
+      TkLt -> "LT"
+      TkGt -> "GT"
+      TkEqeq -> "EQEQ"
+      TkNeq -> "NEQ"
+      TkLeq -> "LEQ"
+      TkGeq -> "GEQ"
+      TkAnd -> "AND"
+      TkOr -> "OR"
+      TkBang -> "BANG"
+      TkUnderscore -> "UNDERSCORE"
+      TkQuestion -> "QUESTION"
+      TkProofcap -> "PROOFCAP"
+      TkCapNoPanic -> "CAP_NO_PANIC"
+      TkCapPure -> "CAP_PURE"
+      TkCapNoExtern -> "CAP_NO_EXTERN"
+      TkCapDeterministic -> "CAP_DETERMINISTIC"
+      TkCapNoAlloc -> "CAP_NO_ALLOC"
+      TkCapVerified -> "CAP_VERIFIED"
+      TkCapTotal -> "CAP_TOTAL"
+      TkNl -> "NL"
+      TkEof -> "EOF"
+      TkModuleKw -> "MODULE_KW"
+      TkElif -> "ELIF"
+      TkScoped -> "SCOPED"
+      TkInitParen -> "INIT_PAREN"
+      TkLparenStmt -> "LPAREN_STMT"
+      TkCalc -> "CALC"
+      TkReveal -> "REVEAL"
+      TkForall -> "FORALL"
+      TkExists -> "EXISTS"
+      TkGhost -> "GHOST"
+      TkEnsures -> "ENSURES"
+    end
+  end
+end

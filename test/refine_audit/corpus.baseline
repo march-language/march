@@ -516,6 +516,8 @@ native_mailbox_decl: coverage audit (user + stdlib): 4188 enforced, 0 inert (war
 native_mailbox_decl: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_mailbox_depth: coverage audit (user + stdlib): 4188 enforced, 0 inert (warned), 0 unenforced
 native_mailbox_depth: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_main_deep_recursion: coverage audit (user + stdlib): 4188 enforced, 0 inert (warned), 0 unenforced
+native_main_deep_recursion: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_mainless_prunes_stdlib: coverage audit (user + stdlib): 4188 enforced, 0 inert (warned), 0 unenforced
 native_mainless_prunes_stdlib: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_map_float_key_leak_probe: coverage audit (user + stdlib): 4188 enforced, 0 inert (warned), 0 unenforced

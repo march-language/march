@@ -43,6 +43,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
+| `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
 | `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
@@ -61,7 +62,7 @@ port keeps every rule and every error message.
 forge executable (the rule is in `forge/bin/dune`). By hand:
 
 ```bash
-MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+MARCH_LIB_PATH=forge/march:selfhost march --compile -o forge-march forge/march/forge.march
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
@@ -72,6 +73,7 @@ forge-march licenses [--json] [--strict]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
+forge-march format [--check | --stdin-file FILE]
 forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 forge-march toolchain list
 forge-march toolchain which
@@ -80,6 +82,11 @@ forge-march toolchain uninstall [--] VERSION
 ```
 
 The toolchain commands also read `MARCH_HOME`.
+
+`selfhost/` is on the library path because `forge format` is the formatter
+written there. For `forge format --stdin`, forge reads standard input into a
+temporary file and names it with `--stdin-file`: a March program cannot read
+all of standard input.
 
 forge still parses the command line (options in any position, `--offline`,
 `--help`, completions). For a moved command it then runs `forge-march` with
@@ -127,7 +134,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, ten cases:
+`forge/test/test_forge_march.ml`, eleven cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -219,8 +226,13 @@ plain breadth-first walk.
    (`forge.toml`, the source and test files, the README, `.editorconfig`,
    `.gitignore`, `.march-lint.toml`) are compared in the transcript for 11
    names and the three kinds.
+10. `forge format`: 7 trees (files that need formatting, files that do not
+    parse, a linked directory, a directory named like a source file),
+    `format` and `format --check` on each, one from a subdirectory, a second
+    `format` after the first, and 6 texts through `--stdin`: stdout, stderr,
+    exit status, and every file's permissions and text afterwards.
 
-10. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
+11. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
     entry under lib/, outside it, alone, and missing; no files; test files
     only; a run from a subdirectory; a dependency with an unknown key; a
     dependency granted nothing, granted what it uses, and granted but not

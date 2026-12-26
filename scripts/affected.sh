@@ -104,6 +104,10 @@ classify() {
     # ── the distributed explainer: generator, data, scripts and their tests ──
     examples/lab_app/*|scripts/gen-explainer-data.py|scripts/gen-authority-data.py|scripts/gen-ownership-data.py|scripts/render-explainer-fallbacks.js|scripts/check-explainer-budget.py|docs/_data/explainer.json|docs/_data/authority.json|docs/_data/ownership.json|docs/deploy-authority.md|docs/one-owner.md|docs/assets/explainer/*|docs/_includes/explainer.html|docs/protocol-to-cluster.md|test/explainer/*)
       add CHECKS scripts/check-docs.sh scripts/check-explainer.sh; reason "$f" "explainer data + doc-lint" ;;
+    specs/lang/errors/*)
+      # A `march --explain` page.  selfhost/codes.march lists which codes have one.
+      add CHECKS scripts/check-docs.sh; add SUITES errors; add DUNE @selfhost/runtest
+      reason "$f" "doc-lint, errors, selfhost (the generated code table)" ;;
     # ── docs and design records: lint only ───────────────────────────────
     *.md|docs/*|specs/progress/*|specs/todos/*|specs/plans/*|specs/impl/*|specs/features/*)
       add CHECKS scripts/check-docs.sh; reason "$f" "doc-lint" ;;
@@ -118,12 +122,29 @@ classify() {
     # ── front end: reaches every suite ───────────────────────────────────
     lib/lexer/*|lib/parser/*)
       # dep_grants parses a grant's scope text with the real parser.
+      # selfhost/test holds the March lexer, token filter, parser and parse errors equal to
+      # these; selfhost/gen checks that selfhost/parser_tables.march matches the grammar.
       add SUITES compiler eval codegen stdlib stdlib_march errors dep_grants $ALL_LSP
-      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir
-      reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles" ;;
-    lib/ast/*|lib/desugar/*)
+      add CHECKS scripts/check-tree-sitter.sh; add ORACLES types ir; add DUNE @selfhost/runtest
+      reason "$f" "front-end suites, dep_grants, tree-sitter, types+ir oracles, selfhost" ;;
+    lib/ast/*)
+      # selfhost/test holds MarchAst's helpers equal to ast.ml's.
+      add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
+      add DUNE @selfhost/runtest
+      reason "$f" "front-end suites, types+ir oracles, selfhost" ;;
+    lib/desugar/*)
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
       reason "$f" "front-end suites, types+ir oracles" ;;
+    lib/wire/*)
+      # The AST wire format: the seam between the March frontend and the
+      # compiler.  selfhost/test compares both sides of it; lib/parser links it.
+      add SUITES compiler errors; add DUNE @selfhost/runtest
+      reason "$f" "compiler, errors, selfhost tests" ;;
+    selfhost/*)
+      # The frontend pieces written in March, the test that holds each equal
+      # to its OCaml module, and the generators (gen/).  forge-march links the
+      # formatter and the parser for `forge format`.
+      add DUNE @selfhost/runtest @forge/test/runtest; reason "$f" "selfhost tests, forge tests" ;;
     lib/fswalk/*)
       # The directory-walk cycle guard: every recursive walk (resolver,
       # refactor, bin, forge, LSP workspace index).
@@ -142,8 +163,9 @@ classify() {
       # pinned by test/errors/dl_rule_*.
       add SUITES compiler errors; reason "$f" "compiler, errors" ;;
     lib/errors/*)
-      add SUITES compiler errors test_reports $ALL_LSP; add ORACLES types
-      reason "$f" "compiler, errors, test_reports, lsp; types oracle" ;;
+      # selfhost/codes.march is generated from the code table, and selfhost/render.march is held equal to the renderer.
+      add SUITES compiler errors test_reports $ALL_LSP; add ORACLES types; add DUNE @selfhost/runtest
+      reason "$f" "compiler, errors, test_reports, lsp; types oracle; selfhost" ;;
 
     # ── back end ──────────────────────────────────────────────────────────
     lib/tir/*|lib/codegen/*)
@@ -234,7 +256,11 @@ classify() {
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
     lib/search/*|lib/query/*)
       add SUITES compiler query_cli lsp; reason "$f" "compiler, query_cli, lsp" ;;
-    lib/format/*|lib/lint/*|lib/refactor/*)
+    lib/format/*)
+      # selfhost/format.march is held equal to it; forge format has both.
+      add SUITES compiler lsp; add DUNE @selfhost/runtest @forge/test/runtest
+      reason "$f" "compiler, lsp, selfhost and forge tests" ;;
+    lib/lint/*|lib/refactor/*)
       add SUITES compiler lsp; reason "$f" "compiler, lsp" ;;
     lib/forge/*|forge/*)
       # dep_grants: its "forge" group runs `forge build` on a granted project.

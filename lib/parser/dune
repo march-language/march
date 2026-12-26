@@ -24,5 +24,5 @@
 
 (library
  (name march_parser)
- (modules parser token_filter lexer parse)
- (libraries march_ast march_errors))
+ (modules parser token_filter lexer selfhost_frontend parse)
+ (libraries march_ast march_errors march_wire))

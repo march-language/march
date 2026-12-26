@@ -404,6 +404,9 @@ lib/dlcheck/dl_check.ml     the compile-time check of a `~dl"..."` Datalog rule 
                              stratification, then the `derive Relation` types in scope); repeats the static stage of
                              stdlib/datalog.march, and test/test_dl_check.ml holds the two verdicts equal
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
+lib/wire/                   the AST wire format: how a tree (or a parse diagnostic) built by the March frontend reaches the compiler.
+                             ast_wire.ml (writer + reader) and selfhost/ast_wire.march (writer) are GENERATED from lib/ast/ast.ml by
+                             gen/gen_wire.ml: after changing ast.ml run `dune build @selfhost/gen/wire --auto-promote`
 lib/search/search.ml        Hoogle-style type/name search engine
 stdlib/datalog.march        Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
                              provenance), a March module; client: forge/march/depgraph.march. Held to a recorded
@@ -417,12 +420,22 @@ stdlib/                     149 March stdlib modules (list, map, enum, sort, cry
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
-                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `toolchain list|which|pin|uninstall` and `check` (after its dependency preflight, which stays in OCaml) as a program (forge.march, built to forge/bin/forge-march,
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `toolchain list|which|pin|uninstall` and `check` (after its dependency preflight, which stays in OCaml) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
                              (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml). forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
+selfhost/                   the compiler frontend written in March: the lexer (lexer.march, token.march),
+                             the token filter (filter.march), the AST types (ast.march), the AST-to-JSON writer (ast_json.march), the parser (parser.march)
+                             and its diagnostics (parse.march, over menhir's automaton in the generated parser_tables.march:
+                             after a grammar change run `dune build @selfhost/gen/tables --auto-promote`).
+                             The compiler runs it only when MARCH_FRONTEND names the built program (frontend.march,
+                             selfhost/bin/march-frontend; the seam is lib/parser/selfhost_frontend.ml); the default is the OCaml frontend.
+                             Also here, on the parser: the formatter (format.march, a port of lib/format; `forge format` runs it) and the
+                             diagnostic renderer (render.march). Generated beside them: ast_shape.march, ast_spans.march (gen_wire, as above)
+                             and codes.march (after a change to lib/errors/code.ml or specs/lang/errors/: `dune build @selfhost/gen/codes --auto-promote`).
+                             Each piece is held equal to its OCaml module by selfhost/test/test_selfhost.ml. selfhost/README.md says how a piece moves
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml
 specs/                      design specs, progress tracking, feature plans
 ```
