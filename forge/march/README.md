@@ -220,7 +220,7 @@ plain breadth-first walk.
    `.gitignore`, `.march-lint.toml`) are compared in the transcript for 11
    names and the three kinds.
 
-10. `forge check`: 21 trees (libraries and apps that pass, warn and fail; an
+10. `forge check`: 22 trees (libraries and apps that pass, warn and fail; an
     entry under lib/, outside it, alone, and missing; no files; test files
     only; a run from a subdirectory; a dependency with an unknown key; a
     dependency granted nothing, granted what it uses, and granted but not
@@ -228,7 +228,7 @@ plain breadth-first walk.
     its own name, and one with an `entrypoint` key; a compiler that fails
     with no error line, and one that prints an error and exits 0; a rejected
     manifest; none). In each tree forge runs `check` twice, with the OCaml
-    code and with the program. In the 16 trees with no dependency, where the
+    code and with the program. In the 17 trees with no dependency, where the
     preflight has nothing to do, the program alone runs it twice too.
     Compared are what both runs print (times masked), their statuses,
     stderr, every `march` command line that was run and whether colour was

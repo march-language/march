@@ -2180,6 +2180,7 @@ let check_trees =
     ("a library with an error", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/lib/p.march" (wrong "P"); check_file "p/lib/q.march" (warns "Q") ]);
     ("an app whose entry is under lib/", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (good "App"); check_file "app/lib/other.march" (good "Other") ]);
     ("an app whose entry is outside lib/", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"main.march\"\n" "app"); check_file "app/main.march" (good "Main"); check_file "app/lib/other.march" (warns "Other") ]);
+    ("an app with a warning in its entry", "app", all [ check_file "app/forge.toml" (app "app"); check_file "app/lib/app.march" (warns "App") ]);
     ("an app with only an entry", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"main.march\"\n" "app"); check_file "app/main.march" (good "Main") ]);
     ("an app whose entry is missing", "app", all [ check_file "app/forge.toml" (app ~rest:"entrypoint = \"gone.march\"\n" "app"); check_file "app/lib/other.march" (good "Other") ]);
     ("a library with no files", "p", all [ check_file "p/forge.toml" (lib "p"); "mkdir -p p/lib"; check_file "p/lib/notes.txt" "x" ]);
@@ -2285,6 +2286,11 @@ let test_check_agrees () =
   if !passed < 8 then Alcotest.failf "only %d trees passed the check" !passed;
   if !failed < 6 then Alcotest.failf "only %d trees failed it" !failed;
   if !warned < 4 then Alcotest.failf "only %d trees had a warning" !warned;
+  (* A check run from inside lib/ is not counted on: with z3 installed the
+     compiler leaves its proof cache in the working directory, forge puts
+     those directories on the library path, and the second check misses
+     (specs/todos/2026-12-26-forge-check-from-lib-misses-its-cache.md).  Both
+     implementations do the same, which the comparison above holds. *)
   if !ran_once < 8 then Alcotest.failf "only %d trees ran the compiler once for two checks" !ran_once;
   if !replayed < 3 then
     Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
@@ -2297,7 +2303,7 @@ let test_check_agrees () =
   let status, out, _, _ = fresh_outcome t ~setup:lib_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
   Alcotest.(check string) "forge check: what the program is given" "got: check\n" out;
   Alcotest.(check int) "forge check: the program's status" 7 status;
-  let _, _, empty_tree = List.nth check_trees 7 in
+  let _, _, empty_tree = List.find (fun (name, _, _) -> name = "a library with no files") check_trees in
   let status, out, err, _ = fresh_outcome t ~setup:empty_tree ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
   Alcotest.(check string) "forge check with no files: the program is not run" "" out;
   Alcotest.(check int) "forge check with no files: status" 1 status;
