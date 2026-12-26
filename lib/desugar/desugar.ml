@@ -1114,6 +1114,52 @@ let rewrite_property_call (f : expr) (args : expr list) (sp : span) : expr optio
       reported fsp g prop cfg
     | _ -> None
 
+(* ---- `~dl` literals are evaluated once ----
+
+   A `~dl"..."` literal is a constant: its text is fixed, and
+   `Datalog.of_string_exn` of it is the same program every time.  Left where
+   it stands it would be parsed and compiled again on each evaluation, about
+   as much work as running a small program.  So each literal moves to a
+   private zero-argument function of the module it stands in, named
+   [dl_once_prefix ^ n], and the literal becomes a call of it.  Compiled code
+   computes such a function's result once and keeps it
+   ([Tir_names.is_once_fn], [Llvm_toplevel.emit_fn]).
+
+   [dl_hoist] is the innermost module's list of those functions, newest
+   first; [None] outside a module (a REPL expression), where the literal
+   stays a plain call. *)
+let dl_once_prefix = "$dl"
+let dl_hoist : decl list ref option ref = ref None
+let dl_counter = ref 0
+
+let with_dl_hoist (f : unit -> 'a) : 'a * decl list =
+  let saved = !dl_hoist in
+  let acc = ref [] in
+  dl_hoist := Some acc;
+  match f () with
+  | r -> dl_hoist := saved; (r, List.rev !acc)
+  | exception e -> dl_hoist := saved; raise e
+
+(* The call that stands for a `~dl` literal: of a new once-function when a
+   module is collecting them and the text is a plain literal, of
+   `Datalog.of_string_exn` itself otherwise. *)
+let dl_literal_call (content : expr) (sp : span) : expr =
+  let call = EApp (EVar { txt = "Datalog.of_string_exn"; span = sp }, [content], sp) in
+  match !dl_hoist, content with
+  | Some acc, ELit (LitString _, _) ->
+    let name = Printf.sprintf "%s%d" dl_once_prefix !dl_counter in
+    incr dl_counter;
+    let fn_name = { txt = name; span = sp } in
+    let def =
+      { fn_name; fn_vis = Private; fn_doc = None; fn_attrs = [];
+        fn_ret_ty = Some (TyCon ({ txt = "Datalog.DlProgram"; span = sp }, []));
+        fn_bounds = []; fn_attr_args = []; fn_needs = None;
+        fn_clauses = [{ fc_params = []; fc_guard = None; fc_body = call;
+                        fc_span = sp; fc_params_span = sp }] } in
+    acc := DFn (def, sp) :: !acc;
+    EApp (EVar fn_name, [], sp)
+  | _ -> call
+
 let rec desugar_expr (e : expr) : expr =
   match e with
   (* --- Pipe: x |> f(a,b)  ⟶  f(x,a,b) --- *)
@@ -1388,12 +1434,10 @@ let rec desugar_expr (e : expr) : expr =
          is loaded for every program, and a call from it into `Datalog` changes
          which stdlib lemmas a check of `stdlib/list.march` re-proves
          (specs/todos/2026-12-25-lemma-digest-entry-file-reach.md). *)
-      let fn_name =
-        match String.lowercase_ascii name with
-        | "dl" -> "Datalog.of_string_exn"
-        | n -> "Sigil." ^ n
-      in
-      EApp (EVar { txt = fn_name; span = sp }, [content'], sp)
+      match String.lowercase_ascii name with
+      | "dl" when not has_hole -> dl_literal_call content' sp
+      | "dl" -> EApp (EVar { txt = "Datalog.of_string_exn"; span = sp }, [content'], sp)
+      | n -> EApp (EVar { txt = "Sigil." ^ n; span = sp }, [content'], sp)
     end
 
 (* ---- Multi-head fn desugaring ---- *)
@@ -1642,7 +1686,8 @@ let rec desugar_decl (d : decl) : decl =
                                     actor_supervise = sup'; actor_on_stop = on_stop' }, sp)
 
   | DMod (name, vis, decls, sp) ->
-    DMod (name, vis, List.map desugar_decl decls, sp)
+    let decls', once = with_dl_hoist (fun () -> List.map desugar_decl decls) in
+    DMod (name, vis, decls' @ once, sp)
 
   | DInterface (idef, sp) ->
     (* Desugar default method bodies *)
@@ -2823,9 +2868,13 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
   (* Auto-generate island bridge functions if this is an island module. *)
   let expanded = maybe_inject_island_bridges m.mod_decls expanded in
   let interfaces = collect_interfaces expanded in
-  let decls = List.map (fun d ->
+  dl_counter := 0;
+  let decls, once = with_dl_hoist (fun () -> List.map (fun d ->
       inject_defaults interfaces (desugar_decl d)
-    ) expanded in
+    ) expanded) in
+  (* After the module's own declarations: the check of a literal reads the
+     relations declared in the module, wherever in it they stand. *)
+  let decls = decls @ once in
   (* Interface laws: one lemma per impl, over copies of its methods. *)
   let decls = Interface_laws.expand decls in
   (* The entry file's own top-level mod name is unwrapped by TIR, so a

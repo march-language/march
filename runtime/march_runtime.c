@@ -1022,6 +1022,35 @@ static void *rc_mark_main(void *clo) {
     return NULL;
 }
 
+/* A value and the release that knows what it owns, for rc_mark_value_main. */
+struct rc_mark_job { void *v; void (*drop)(void *); };
+
+static void *rc_mark_value_main(void *arg) {
+    struct rc_mark_job *job = arg;
+    tl_rc_marking = 1;
+    if (job->drop) job->drop(job->v); else march_decrc(job->v);
+    return NULL;
+}
+
+/* Make [v] and everything it owns immortal by running [drop], its type's
+ * deep drop, under the marking pass (NULL: [v] is one cell).  The caller
+ * holds a reference and keeps it.  On a thread of its own, for the reason
+ * march_immortalize_closure gives.  If the thread cannot be made the value
+ * stays counted; the caller's reference, never released, keeps it alive. */
+static void march_immortalize_value(void *v, void (*drop)(void *)) {
+    if (!IS_HEAP_PTR(v)) return;
+    (void)gc_trace_on();   /* resolve the state before replacing it */
+    pthread_mutex_lock(&rc_mark_mu);
+    int saved = __atomic_load_n(&gc_trace_state, __ATOMIC_RELAXED);
+    if (saved == -1)
+        __atomic_store_n(&gc_trace_state, GC_TRACE_MARKING, __ATOMIC_RELAXED);
+    struct rc_mark_job job = { v, drop };
+    pthread_t t;
+    if (pthread_create(&t, NULL, rc_mark_value_main, &job) == 0) pthread_join(t, NULL);
+    __atomic_store_n(&gc_trace_state, saved, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&rc_mark_mu);
+}
+
 /* Make closure [clo] and everything it owns immortal (see rc_mark).  The
  * caller holds a reference and keeps it.  Runs on a thread of its own: a
  * release function has preemption points, and a green thread that switched
@@ -1618,6 +1647,21 @@ void *march_module_let_string(void **cell, void *(*init)(void)) {
     if (atomic_compare_exchange_strong_explicit(
             slot, &winner, s, memory_order_acq_rel, memory_order_acquire))
         return s;
+    return winner;
+}
+
+/* See march_runtime.h. */
+void *march_module_let_value(void **cell, void *(*init)(void), void (*drop)(void *)) {
+    _Atomic(void *) *slot = (_Atomic(void *) *)cell;
+    void *cached = atomic_load_explicit(slot, memory_order_acquire);
+    if (cached) return cached;
+    void *v = init();
+    if (!IS_HEAP_PTR(v)) return v;
+    march_immortalize_value(v, drop);
+    void *winner = NULL;
+    if (atomic_compare_exchange_strong_explicit(
+            slot, &winner, v, memory_order_acq_rel, memory_order_acquire))
+        return v;
     return winner;
 }
 

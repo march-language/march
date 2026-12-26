@@ -1553,6 +1553,7 @@ let runtime_only_declares : (string * string) list = [
   ("march_string_lit", "declare ptr  @march_string_lit(ptr %s, i64 %len)");
   ("march_string_lit_static", "declare ptr  @march_string_lit_static(ptr %s, i64 %len, ptr %cell)");
   ("march_module_let_string", "declare ptr  @march_module_let_string(ptr %cell, ptr %init)");
+  ("march_module_let_value", "declare ptr  @march_module_let_value(ptr %cell, ptr %init, ptr %drop)");
   ("march_ctor_table_ensure", "declare i32  @march_ctor_table_ensure(ptr %desc, ptr %cache)");
   ("march_value_to_string_typed", "declare ptr  @march_value_to_string_typed(ptr %v, i32 %type_id)");
   ("march_html_auto_escape_dyn", "declare ptr  @march_html_auto_escape_dyn(ptr %v)");
@@ -1717,6 +1718,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_string_lit";
   PDeclare "march_string_lit_static";
   PDeclare "march_module_let_string";
+  PDeclare "march_module_let_value";
   PDeclare "march_html_auto_escape";
   PDeclare "march_html_escape_ctx";
   PDeclare "march_ctor_table_ensure";

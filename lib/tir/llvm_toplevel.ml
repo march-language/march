@@ -686,7 +686,44 @@ let memoized_module_let ctx (fn : Tir.fn_def) : bool =
   && not ctx.Llvm_ctx.repl
   && Lower_state.is_module_init_fn fn.Tir.fn_name
 
+(** A `~dl` literal's function ([Tir_names.is_once_fn]), computed once.
+
+    The body is emitted as [<name>$init]; [<name>] returns the value
+    [march_module_let_value] caches.  The value is a compound one (a
+    `Datalog.DlProgram` record), so unlike a String it is immortal only once
+    every cell it owns is: the runtime runs the type's deep drop
+    ([Drop.run] synthesizes it for these functions) under its marking pass,
+    which marks where it would free.  An immortal cell is never unique, so no
+    caller updates the cached value in place.
+
+    Not in the REPL, whose fragments re-define functions, and not on wasm32,
+    whose runtime has no marking pass; there the function is an ordinary one
+    and the literal is evaluated at each call, as before. *)
+let once_fn ctx (fn : Tir.fn_def) : bool =
+  fn.Tir.fn_params = []
+  && Tir_names.is_once_fn fn.Tir.fn_name
+  && not ctx.Llvm_ctx.repl
+  && not ctx.Llvm_ctx.wasm32
+  && Kind.llvm_ty_of ctx.Llvm_ctx.k_table fn.Tir.fn_ret_ty = "ptr"
+
 let emit_fn ~emit_expr ctx (fn : Tir.fn_def) =
+  if once_fn ctx fn then begin
+    let init = { fn with Tir.fn_name = fn.Tir.fn_name ^ "$init" } in
+    emit_fn_plain ~emit_expr ctx init;
+    let name = Llvm_builtins.mangle_extern fn.Tir.fn_name in
+    let init_name = Llvm_builtins.mangle_extern init.Tir.fn_name in
+    let cell = Printf.sprintf "@%s$cell" name in
+    let drop =
+      match Llvm_calls.deep_drop_name ~has_fn:(Hashtbl.mem ctx.Llvm_ctx.top_fns) fn.Tir.fn_ret_ty with
+      | Some d -> "@" ^ Llvm_builtins.mangle_extern d
+      | None -> "null" in
+    Buffer.add_string ctx.Llvm_ctx.preamble
+      (Printf.sprintf "%s = internal global ptr null\n" cell);
+    Buffer.add_string ctx.Llvm_ctx.buf
+      (Printf.sprintf
+         "\ndefine ptr @%s() {\nentry:\n  %%v = call ptr @march_module_let_value(ptr %s, ptr @%s, ptr %s)\n  ret ptr %%v\n}\n"
+         name cell init_name drop)
+  end else
   if memoized_module_let ctx fn then begin
     let init = { fn with Tir.fn_name = fn.Tir.fn_name ^ "$init" } in
     emit_fn_plain ~emit_expr ctx init;

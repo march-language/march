@@ -30,7 +30,12 @@ let is_reloadable_name name =
     framed fn's layer builder ([Tir_names.is_auth_layer_fn]), whose call the
     emitters turn into a build-once ([Auth_rt]); inlined, the needs clause
     would be parsed on every frame entry. *)
-let never_inline name = is_reloadable_name name || Tir_names.is_auth_layer_fn name
+let never_inline name =
+  is_reloadable_name name || Tir_names.is_auth_layer_fn name
+  (* A `~dl` literal's function is computed once at its own definition
+     ([Tir_names.is_once_fn]); inlined, the literal would be parsed again on
+     every evaluation. *)
+  || Tir_names.is_once_fn name
 
 (** Count TIR nodes (approximate size). *)
 let rec node_count : Tir.expr -> int = function
