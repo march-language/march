@@ -219,9 +219,8 @@ $ forge audit --why IO.Network --explain
 
 The answer is a Datalog query over three sets of facts: the dependency edges,
 what each dependency needs, and the compiler's capability lattice. It runs in
-the `forge-march` program, the part of forge written in March. A forge without
-that program beside it says that it is missing; the release archives do not
-carry it yet.
+the `forge-march` program, the part of forge written in March. Release archives
+after 0.10.0 carry it in `libexec/`; a forge that cannot find it says so.
 
 <a id="auditing-grants"></a>
 ### Grants

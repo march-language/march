@@ -26,6 +26,9 @@ val validate_cap_scopes :
 
 val is_migrate_fn_name : string -> bool
 
+(** How an impl's type is spelled in its capability key, [Iface$Ty.method]. *)
+val impl_ty_key : Ast.ty -> string
+
 (** The literal-target scans the module-scope checks run, shared with
     {!Scoped_literal_check} (ocap phase 6, Q3). *)
 

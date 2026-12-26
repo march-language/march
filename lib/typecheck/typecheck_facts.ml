@@ -18,7 +18,14 @@
     unknown F              F calls a function value whose origin is not known
     module_needs M C       module M declares `needs C`
     cap_parent K P         in the capability lattice, P directly contains K
+    lemma F                user function F is marked `@[lemma]`
+    obligation ID F KIND VERDICT LINE
+                           a contract the refinement checker looked at in F
     v}
+
+    [obligation] lines need the refinement passes (z3), so only
+    [march facts --obligations] prints them; [bin/main.ml] builds them from
+    the ledger that `--refine-report` counts.
 
     Names are the typechecker's capability keys: [Mod.fn], the bare name for
     a function of the entry module, [Iface$Ty.method] for an impl method.
@@ -74,9 +81,9 @@ let resolved_refs (env : env) (q : string) : string list =
     schema line first.  [entry_module] names the module whose functions are
     keyed bare.  [sites] is (key, file, line) for declared functions and
     [modules] is (module, file); both may list more than the program keeps,
-    and only user entries are printed. *)
+    and only user entries are printed.  [extra] is printed as it is. *)
 let lines ~(entry_module : string) ?(sites : (string * string * int) list = [])
-    ?(modules : (string * string) list = []) (env : env) : string list =
+    ?(modules : (string * string) list = []) ?(extra : string list list = []) (env : env) : string list =
   (* The stdlib's functions.  [stdlib_fns] marks each function declared in a
      stdlib file, by span.  Code the compiler writes for a stdlib module (a
      derived `eq`, an actor's handlers) carries no such span, so a key is the
@@ -141,6 +148,7 @@ let lines ~(entry_module : string) ?(sites : (string * string * int) list = [])
        if Hashtbl.mem kept q && not (is_stdlib q) then add [ "at"; q; file; string_of_int ln ])
     sites;
   List.iter (fun (m, file) -> if user_mod m then add [ "module"; m; file ]) modules;
+  List.iter add extra;
   List.iter
     (function (k, Some p) -> add [ "cap_parent"; k; p ] | (_, None) -> ())
     March_caps.Cap_lattice.hierarchy;

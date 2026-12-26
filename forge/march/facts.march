@@ -12,12 +12,13 @@ mod ForgeFacts do
   fn schema() : Int do 1 end
 
   doc """
-  The relations of schema 1, with the number of fields of each. The first
-  six come from the compiler, the rest from forge.
+  The relations of schema 1, with the number of fields of each. `pkg`,
+  `depends` and `module_pkg` come from forge, the rest from the compiler.
   """
   fn relations() : List((String, Int)) do
     [("fn", 3), ("refs", 2), ("cap", 2), ("unknown", 1), ("module_needs", 2), ("cap_parent", 2),
-     ("at", 3), ("module", 2), ("pkg", 1), ("depends", 2), ("module_pkg", 2)]
+     ("at", 3), ("module", 2), ("lemma", 1), ("obligation", 5), ("pkg", 1), ("depends", 2),
+     ("module_pkg", 2)]
   end
 
   pfn unescape_go(cs : List(String), acc : List(String)) : String do

@@ -109,8 +109,9 @@
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
       (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
-       (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
-        (run %{exe:test_forge_march.exe})))))))))
+       (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+         (run %{exe:test_forge_march.exe}))))))))))
 
 ; test_audit_why.ml: `forge audit --why` (forge collects, the forge-march
 ; program answers with Datalog) against a plain reference, on projects it
@@ -135,7 +136,7 @@
 (executable
  (name test_facts)
  (modules test_facts)
- (libraries march_forge march_caps yojson alcotest unix))
+ (libraries march_forge march_caps yojson str alcotest unix))
 
 (rule
  (alias runtest)

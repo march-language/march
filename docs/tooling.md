@@ -460,6 +460,8 @@ forge check
 
 This catches type errors in every file under `lib/` (including orphaned modules that aren't reachable from the entry point), without paying for codegen or linking.
 
+If the project has a `rules.dl` at its root, `forge check` also runs [your project's own rules](#project-rules).
+
 ### Asking the Compiler Questions
 
 `forge query` asks the compiler one question about your project's build and prints the answer. It is for the moments `forge build` can't explain: why a function compiles to what it does, where a generated name came from, or why a build wasn't cached. It runs the compile up to the point it can answer, then stops. Nothing is built, linked, or written to the build cache.
@@ -501,6 +503,8 @@ A query uses existing `[ffi.rust]` archives to calculate its cache keys. Build o
 
 ### Program facts
 
+For a guided tour of this command and the others built on Datalog, with a primer on writing rules, see [Asking questions about a project]({{ site.baseurl }}/docs/datalog-tooling/).
+
 `forge facts` prints what the compiler knows about your project as facts: one per line, fields separated by tabs. With a flag it runs Datalog rules (the stdlib's `Datalog` module, see [stdlib.md](stdlib.md)) over them and prints the answers. Nothing is built.
 
 ```sh
@@ -535,7 +539,9 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `unknown F` | `F` calls a value whose origin the compiler could not trace |
 | `module_needs M C` | Module `M` declares `needs C` |
 | `cap_parent K P` | In the capability lattice, `P` directly contains `K` |
-| `at F FILE LINE` | Where a user function is declared |
+| `at F FILE LINE` | Where a user function, impl method or actor handler is declared |
+| `lemma F` | User function `F` is an `@[lemma]` |
+| `obligation ID F KIND VERDICT LINE` | A contract the refinement checker looked at in `F`. `VERDICT` is `proved`, `violated`, `trusted` or `skipped`; `KIND` is `precondition`, `postcondition`, `division`, `termination`, `overflow` or `assertion`. Only with `--obligations` |
 | `module M FILE` | The file that declares a user module |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
@@ -559,7 +565,43 @@ crosses(F, G, P, Q) :- refs(F, G), fn(F, user, M), fn(G, user, N),
 
 A rule that reads a relation nothing defines is an error, not an empty answer, so a misspelt `ref(F, G)` is caught. `--explain` prints the proof of each answer.
 
-`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge`; release archives do not carry it yet, and without it `forge facts` alone still prints the facts.
+`obligation` facts need z3, so plain `forge facts` leaves them out; `forge facts --obligations` prints them. Rules that mention `obligation` get them without the flag. This one finds the functions that reach a contract nobody has proved:
+
+```
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+unproved(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).
+```
+
+#### Project rules
+
+Put rules in a file named `rules.dl` at the project root, and `forge check` keeps them true. A relation named `violation`, or a name that starts with `violation_`, must have no answers:
+
+```
+% Nothing in Billing may reach the network.
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+within(C, C) :- cap(_, C).
+within(C, P) :- within(C, K), cap_parent(K, P).
+violation_billing(F, G) :- fn(F, user, "Billing"), reaches(F, G), cap(G, C), within(C, "IO.Network").
+```
+
+`forge check` typechecks first, then runs the rules. Each violation is printed with its proof, and the command fails:
+
+```
+project rules broken:
+  violation_billing("Billing.total", "Socket.connect")
+    violation_billing("Billing.total", "Socket.connect")  [violation_billing#1]
+      fn("Billing.total", user, "Billing")
+      reaches("Billing.total", "Socket.connect")  [reaches#2]
+      ...
+```
+
+- **A rule that cannot be checked fails too:** a relation nothing defines, a facts relation with the wrong number of fields, a `rules.dl` with no `violation` relation, or a missing `forge-march`.
+- **A function that calls a value of unknown origin hides what is behind it.** The rules cannot see past it, so `forge check` prints a note that names those functions. The note does not fail the check.
+- **`cap` holds the exact capability.** `Socket.connect` needs `IO.NetConnect`, a part of `IO.Network`, so `cap(G, "IO.Network")` alone misses it. The `within` rules above include the parts. `forge check` prints a note when a rule names a capability that has parts and no rule reads `cap_parent`.
+
+`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge` and release archives after 0.10.0 carry in `libexec/`. Without it, `forge facts` alone still prints the facts.
 
 ### Auto-fixing Diagnostics
 
@@ -1194,9 +1236,10 @@ reaches(app, depot)  [transitive]
 ```
 
 `tree --cycles` and `why --explain` run in `forge-march`, the part of forge
-that is written in March. A forge built from the repository has it. The
-release archives do not carry it yet; there, the two commands report that the
-program was not found.
+that is written in March. A forge built from the repository has it, and so do
+the release archives after 0.10.0 (`libexec/forge-march`). A forge installed
+with `opam` does not; there, the two commands report that the program was not
+found.
 
 ---
 

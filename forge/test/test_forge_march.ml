@@ -2415,6 +2415,35 @@ let test_handover () =
   Alcotest.(check string) "forge tree, nothing set: what it prints" ocaml_out out;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* The layout of a release archive: bin/forge and libexec/forge-march
+   (.github/workflows/build.yml).  scripts/check-forge-march.sh is what the
+   release build runs on the real archive; here it runs on a copy made from
+   this build, so a pull request that breaks the layout goes red.  It must
+   also go red when the program is missing, and forge must find the program
+   when it is started through a symlink from another directory. *)
+let test_release_layout () =
+  let check = Filename.quote (resolve "MARCH_TEST_CHECK_FORGE_MARCH") in
+  let forge = Unix.realpath (resolve "MARCH_TEST_FORGE_BIN") in
+  let t = Unix.realpath (Filename.temp_dir "forge_march_layout" "") in
+  let sh_ok what cmd = Alcotest.(check int) what 0 (Sys.command cmd) in
+  let q rel = Filename.quote (Filename.concat t rel) in
+  sh_ok "lay out bin/ and libexec/"
+    (Printf.sprintf "cd %s && mkdir -p dist/bin dist/libexec elsewhere home && cp %s dist/bin/forge && cp %s dist/libexec/forge-march"
+       (Filename.quote t) (Filename.quote forge)
+       (Filename.quote (Filename.concat (Filename.dirname forge) "forge-march")));
+  let run_check () = Sys.command (Printf.sprintf "sh %s %s > %s 2>&1" check (q "dist") (q "log")) in
+  let status = run_check () in
+  if status <> 0 then
+    Alcotest.failf "check-forge-march.sh on a full layout: status %d\n%s" status
+      (In_channel.with_open_bin (Filename.concat t "log") In_channel.input_all);
+  sh_ok "a symlink to forge in another directory" (Printf.sprintf "ln -s %s %s" (q "dist/bin/forge") (q "elsewhere/forge"));
+  write (Filename.concat t "elsewhere/forge.toml") "[package]\nname = \"p\"\nversion = \"0.1.0\"\ntype = \"app\"\n";
+  sh_ok "forge through the symlink finds the program"
+    (Printf.sprintf "cd %s && env -u FORGE_MARCH_BIN HOME=%s ./forge tree --cycles > /dev/null" (q "elsewhere") (q "home"));
+  Sys.remove (Filename.concat t "dist/libexec/forge-march");
+  Alcotest.(check int) "check-forge-march.sh without the program fails" 1 (run_check ());
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 let () =
   Alcotest.run "forge_march"
     [ ( "port",
@@ -2422,6 +2451,7 @@ let () =
           Alcotest.test_case "forge in March agrees with forge in OCaml" `Slow test_port_agrees;
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
+          Alcotest.test_case "a release archive's forge runs its libexec/forge-march" `Slow test_release_layout;
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;

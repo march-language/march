@@ -2832,7 +2832,287 @@ mod Datalog do
     end
   end
 
-  doc "Give more facts. For a program without negation or lattices the work is in proportion to what the new facts derive; otherwise the database is evaluated again from nothing. Either way the result equals a fresh `run` over all given facts."
+  -- With negation or a lattice a change can take conclusions back, so the
+  -- strata, split into `groups`, are walked in order and each is brought up
+  -- to date by the cheapest way that is right for it:
+  --
+  --   nothing it reads and no given fact of its own changed: leave it;
+  --   it reads only additions, and only in positive atoms: continue its
+  --     fixpoint from them, as in a program without negation;
+  --   otherwise: empty its relations and evaluate it again.
+  --
+  -- A relation belongs to one stratum, so by the time a stratum is reached
+  -- everything it reads is final, and what it holds then is what a fresh run
+  -- gives.  `up` holds the rows added so far, `down` the rows removed, and
+  -- `minus` the relations that lost a row (or hold lattice values and moved).
+  ptype DlWalk = { up : DlStore, down : List((DlPred, List(Int))), minus : List(Int) }
+
+  -- The live rows from row `r` on that belong to one of `pids`, oldest first.
+  pfn rows_of(sy : DlSyms, st : DlStore, pids : List(Int), r : Int, acc : List((DlPred, List(Int))))
+    : List((DlPred, List(Int))) do
+    if r >= st.count do
+      List.reverse(acc)
+    else
+      let at = rd(st.off, r)
+      let pid = rd(st.cells, at)
+      if rd(st.cells, at + 2) == 1 && has_int(pids, pid) do
+        let row = cells_list(st.cells, at + 4, 2 * rd(st.cells, at + 1), Nil)
+        rows_of(sy, st, pids, r + 1, Cons((pred_of(sy, pid), row), acc))
+      else
+        rows_of(sy, st, pids, r + 1, acc)
+      end
+    end
+  end
+
+  pfn put_rows(st : DlStore, cfs : List((DlPred, List(Int))), names : DlNames) : DlStore do
+    match cfs do
+      Nil -> st
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        match store_add(st, info, row, names) do
+          (st2, _, _) -> put_rows(st2, rest, names)
+        end
+    end
+  end
+
+  pfn set_rows(into : DlStore, cfs : List((DlPred, List(Int)))) : DlStore do
+    match cfs do
+      Nil -> into
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        set_rows(set_put(into, info, row), rest)
+    end
+  end
+
+  pfn add_pids(pids : List(Int), cfs : List((DlPred, List(Int)))) : List(Int) do
+    List.fold_left(cfs, pids, fn (acc, cf) ->
+      let (info, _) = cf
+      if has_int(acc, info.pid) do acc else Cons(info.pid, acc) end)
+  end
+
+  -- Empty the relations `pids`, give them their given facts again, run
+  -- `rules`, and note what moved.
+  pfn redo(cx : DlCx, sy : DlSyms, given : DlStore, pids : List(Int), rules : List(DlCRule), st : DlStore, w : DlWalk)
+    : Result((DlStore, DlWalk), DlError) do
+    let old = rows_of(sy, st, pids, 0, Nil)
+    let st1 = kill_rows(st, old, true)
+    -- Rows are only ever appended, so what is added from here on is new.
+    let base = st1.count
+    let st2 = put_rows(st1, rows_of(sy, given, pids, 0, Nil), sy.names)
+    match eval_stratum(cx, st2, rules) do
+      Err(e) -> Err(e)
+      Ok(st3) ->
+        let was = set_rows(store_new(), old)
+        let fresh = List.filter(rows_of(sy, st3, pids, base, Nil), fn cf ->
+          let (info, row) = cf
+          find(was, info.pid, row) < 0)
+        let gone = List.filter(old, fn cf ->
+          let (info, row) = cf
+          find(st3, info.pid, row) < 0)
+        let moved = List.filter(fresh, fn cf ->
+          let (info, _) = cf
+          is_lat(info))
+        match w do
+          { up: up, down: down, minus: minus } ->
+            Ok((st3, { up: set_rows(up, fresh), down: List.append(gone, down),
+                       minus: add_pids(add_pids(minus, gone), moved) }))
+        end
+    end
+  end
+
+  pfn is_lat(info : DlPred) : Bool do
+    match info.lat do
+      None -> false
+      Some(_) -> true
+    end
+  end
+
+  -- The relations read by `rules`: in positive atoms, or in negated ones.
+  pfn reads(sy : DlSyms, rules : List(DlCRule), negated : Bool) : List(Int) do
+    List.flat_map(rules, fn c ->
+      match c.src do
+        DlRule(_, _, body) ->
+          List.filter_map(body, fn l ->
+            match l do
+              DlPos(a) -> if negated do None else Some(sym_id(sy, atom_pred(a))) end
+              DlNeg(a) -> if negated do Some(sym_id(sy, atom_pred(a))) else None end
+              _ -> None
+            end)
+      end)
+  end
+
+  pfn union(xs : List(Int), ys : List(Int)) : List(Int) do
+    List.fold_left(ys, xs, fn (acc, y) -> if has_int(acc, y) do acc else Cons(y, acc) end)
+  end
+
+  -- Everything `todo` depends on, through `deps`, itself included.
+  pfn reach(deps : List((Int, List(Int))), todo : List(Int), seen : List(Int)) : List(Int) do
+    match todo do
+      Nil -> seen
+      Cons(p, rest) ->
+        if has_int(seen, p) do
+          reach(deps, rest, seen)
+        else
+          let next = List.flat_map(deps, fn d ->
+            let (h, rs) = d
+            if h == p do rs else Nil end)
+          reach(deps, List.append(next, rest), Cons(p, seen))
+        end
+    end
+  end
+
+  -- A stratum as the smallest groups of rules that can be evaluated one
+  -- after another: the relations of a group depend on each other, and on no
+  -- later group.  `stratify` keeps a stratum whole, because the order of
+  -- derivations follows it; here the groups let a change skip the rest of
+  -- the stratum.  What a relation depends on is a strictly smaller set than
+  -- what a relation that uses it depends on, which gives the order.
+  pfn groups(sy : DlSyms, rules : List(DlCRule)) : List(List(DlCRule)) do
+    let heads = List.fold_left(rules, Nil, fn (acc, c) -> union(acc, [c.head.pid]))
+    match heads do
+      Cons(_, Cons(_, _)) ->
+        let deps = List.map(rules, fn c ->
+          (c.head.pid, List.filter(reads(sy, [c], false), fn p -> has_int(heads, p))))
+        let closed = List.map(heads, fn h -> (h, reach(deps, [h], Nil)))
+        let sorted = List.sort_by(closed, fn (a, b) ->
+          let (_, xs) = a
+          let (_, ys) = b
+          List.length(xs) < List.length(ys))
+        group_rules(rules, sorted, Nil, Nil)
+      _ -> [rules]
+    end
+  end
+
+  pfn group_rules(rules : List(DlCRule), todo : List((Int, List(Int))), done : List(Int), acc : List(List(DlCRule)))
+    : List(List(DlCRule)) do
+    match todo do
+      Nil -> List.reverse(acc)
+      Cons((h, below), rest) ->
+        if has_int(done, h) do
+          group_rules(rules, rest, done, acc)
+        else
+          -- The relations that `h` depends on and that depend on `h`.
+          let mine = Cons(h, List.filter_map(rest, fn t ->
+            let (g, under) = t
+            if has_int(below, g) && has_int(under, h) do Some(g) else None end))
+          group_rules(rules, rest, List.append(mine, done),
+                      Cons(List.filter(rules, fn c -> has_int(mine, c.head.pid)), acc))
+        end
+    end
+  end
+
+  -- `dirty`: relations with rules whose own given facts changed in a way
+  -- that needs the stratum evaluated again.
+  pfn walk_strata(cx : DlCx, sy : DlSyms, given : DlStore, strata : List(List(DlCRule)), dirty : List(Int),
+                  st : DlStore, w : DlWalk)
+    : Result((DlStore, DlWalk), DlError) do
+    match strata do
+      Nil -> Ok((st, w))
+      Cons(rules, rest) ->
+        let heads = List.map(rules, fn c -> c.head.pid)
+        let pos = reads(sy, rules, false)
+        let neg = reads(sy, rules, true)
+        let lost = List.any(heads, fn p -> has_int(dirty, p))
+          || List.any(pos, fn p -> has_int(w.minus, p))
+          || List.any(neg, fn p -> has_int(w.minus, p) || set_has(w.up, p))
+        let gained = List.any(heads, fn p -> set_has(w.up, p)) || List.any(pos, fn p -> set_has(w.up, p))
+        if lost || (gained && List.any(rules, fn c -> is_lat(c.head))) do
+          match redo(cx, sy, given, heads, rules, st, w) do
+            Err(e) -> Err(e)
+            Ok((st2, w2)) -> walk_strata(cx, sy, given, rest, dirty, st2, w2)
+          end
+        else
+          if gained do
+            match w do
+              { up: up, down: down, minus: minus } ->
+                match resume_stratum(cx, sy, st, up, up, rules, 0) do
+                  Err(e) -> Err(e)
+                  Ok((st2, up2)) -> walk_strata(cx, sy, given, rest, dirty, st2, { up: up2, down: down, minus: minus })
+                end
+            end
+          else
+            walk_strata(cx, sy, given, rest, dirty, st, w)
+          end
+        end
+    end
+  end
+
+  -- The first step: apply the change to the relations it names.  Those with
+  -- rules that need their stratum evaluated again are returned as `dirty`,
+  -- and lattice relations without rules as `flat`.
+  pfn touch(st : DlStore, names : DlNames, headed : List(Int), cfs : List((DlPred, List(Int))), adding : Bool, w : DlWalk,
+            dirty : List(Int), flat : List(Int))
+    : (DlStore, DlWalk, List(Int), List(Int)) do
+    match cfs do
+      Nil -> (st, w, dirty, flat)
+      Cons(cf, rest) ->
+        let (info, row) = cf
+        let ruled = has_int(headed, info.pid)
+        if ruled && (is_lat(info) || !adding) do
+          touch(st, names, headed, rest, adding, w, Cons(info.pid, dirty), flat)
+        else
+          if is_lat(info) do
+            touch(st, names, headed, rest, adding, w, dirty, Cons(info.pid, flat))
+          else
+            match w do
+              { up: up, down: down, minus: minus } ->
+                if adding do
+                  match store_add(st, info, row, names) do
+                    (st2, fresh, _) ->
+                      let up2 = if fresh do set_put(up, info, row) else up end
+                      touch(st2, names, headed, rest, adding, { up: up2, down: down, minus: minus }, dirty, flat)
+                  end
+                else
+                  let r = find(st, info.pid, row)
+                  if r < 0 do
+                    touch(st, names, headed, rest, adding, { up: up, down: down, minus: minus }, dirty, flat)
+                  else
+                    touch(kill(st, r, true), names, headed, rest, adding,
+                          { up: up, down: Cons(cf, down), minus: add_pids(minus, [cf]) }, dirty, flat)
+                  end
+                end
+            end
+          end
+        end
+    end
+  end
+
+  pfn facts_of_rows(names : DlNames, cfs : List((DlPred, List(Int)))) : List(DlFact) do
+    List.map(cfs, fn cf ->
+      let (info, row) = cf
+      DlFact(sym_name(names, info.pid), decode_row(names, row, Nil)))
+  end
+
+  -- Bring `db` up to date after `cfs` were given (`adding`) or taken back.
+  -- `db.given` already says so; `db.st` does not.
+  pfn maintain(db : DlDb, cfs : List((DlPred, List(Int))), adding : Bool) : Result((DlDb, DlChange), DlError) do
+    let cx = cx_of(db)
+    let headed = List.flat_map(db.rules, fn rules -> List.map(rules, fn c -> c.head.pid))
+    match db do
+      { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
+        match touch(st, sy.names, headed, cfs, adding, { up: store_new(), down: Nil, minus: Nil }, Nil, Nil) do
+          (st1, w1, dirty, flat) ->
+            let based = if List.is_empty(flat) do Ok((st1, w1)) else redo(cx, sy, given, flat, Nil, st1, w1) end
+            match based do
+              Err(e) -> Err(e)
+              Ok((st2, w2)) ->
+                match walk_strata(cx, sy, given, List.flat_map(rules, fn level -> groups(sy, level)), dirty, st2, w2) do
+                  Err(e) -> Err(e)
+                  Ok((st3, w3)) ->
+                    let change = DlChange(sort_facts(store_facts(sy.names, w3.up, 0, Nil)),
+                                          sort_facts(facts_of_rows(sy.names, w3.down)))
+                    Ok(({ prog: prog, prov: prov, max_rounds: max_rounds, st: st3, given: given, sy: sy, rules: rules }, change))
+                end
+            end
+        end
+    end
+  end
+
+  -- Removed rows keep their cells.  Once they outnumber the live ones by
+  -- far, evaluating again from nothing also throws them away.
+  pfn mostly_dead(st : DlStore) : Bool do st.count > 4 * st.alive + 1024 end
+
+  doc "Give more facts. The result equals a fresh `run` over all given facts. For a program without negation or lattices the work is in proportion to what the new facts derive. For any other program each group of mutually recursive relations that reads a changed relation is brought up to date, by continuing from the new rows where that is right and by evaluating the group again where it is not; the other relations are left alone."
   fn add(db : DlDb, fs : List(DlFact)) : Result((DlDb, DlChange), DlError) do
     let? _ = check_facts(db.prog, fs)
     if db.prog.monotone do
@@ -2847,8 +3127,14 @@ mod Datalog do
           end
       end
     else
-      let before = all_facts(db)
-      rebuild_and_diff(before, give_marks(db, fs))
+      if mostly_dead(db.st) do
+        let before = all_facts(db)
+        rebuild_and_diff(before, give_marks(db, fs))
+      else
+        let db2 = give_marks(db, fs)
+        let cfs = List.filter_map(fs, fn f -> coded(db2.sy, f))
+        maintain(db2, cfs, true)
+      end
     end
   end
 
@@ -3018,7 +3304,7 @@ mod Datalog do
     end
   end
 
-  doc "Take given facts back (a fact that was not given is ignored). A fact that the rules still derive stays true. Same cost rule and same guarantee as `add`; the incremental path is delete-and-re-derive."
+  doc "Take given facts back (a fact that was not given is ignored). A fact that the rules still derive stays true. Same cost rule and same guarantee as `add`; without negation or lattices it deletes and re-derives."
   fn retract(db : DlDb, fs : List(DlFact)) : Result((DlDb, DlChange), DlError) do
     let taken = List.filter_map(fs, fn f ->
       match coded(db.sy, f) do
@@ -3028,11 +3314,13 @@ mod Datalog do
           if find(db.given, info.pid, row) >= 0 do Some(cf) else None end
       end)
     if !db.prog.monotone do
-      let before = all_facts(db)
+      let slow = mostly_dead(db.st)
+      let before = if slow do all_facts(db) else Nil end
       match db do
         { prog: prog, prov: prov, max_rounds: max_rounds, st: st, given: given, sy: sy, rules: rules } ->
-          rebuild_and_diff(before, { prog: prog, prov: prov, max_rounds: max_rounds, st: st,
-                                     given: kill_rows(given, taken, false), sy: sy, rules: rules })
+          let db2 = { prog: prog, prov: prov, max_rounds: max_rounds, st: st,
+                      given: kill_rows(given, taken, false), sy: sy, rules: rules }
+          if slow do rebuild_and_diff(before, db2) else maintain(db2, taken, false) end
       end
     else
       let all = List.concat(db.rules)

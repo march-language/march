@@ -21,3 +21,12 @@ the control plane, passed in the same run.
 **Next time it happens:** keep the sandbox (`--sandbox none`) and read both nodes' logs for when
 role 2's access point registers relative to the leader's deadline; run the case alone under
 `stress` to see whether load alone reproduces it.
+
+**A likely cause** (2026-12-26, not confirmed for this test). `hcr_role_policy` under
+`two-node.sh` failed with the same "no access point for role 2" line because one node could not
+bind its control API: that port is the node's port + 1000, and an outgoing connection held it
+(`specs/progress/2026-12-26-flake-two-node-control-port-in-ephemeral-range.md`). This test starts
+its nodes through `forge run`, whose ports come from `Procs.free_ports`: the kernel hands them
+out of the ephemeral range, and nothing checks that port + 1000 (`Topology_run.control_port_offset`)
+is free. Look for `control: cannot listen on port` in the nodes' logs. If it is there, pick ports
+whose control port can be bound too.

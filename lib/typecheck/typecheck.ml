@@ -10121,7 +10121,7 @@ let rec check_decl env (d : Ast.decl) : env =
            in
            (f.fld_name.txt, fty)
          ) fields in
-       register_record_name ~name:name.txt (List.map fst field_pairs);
+       register_record_name ~name:name.txt field_pairs;
        { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
      | Ast.TDAlias (rhs, _) ->
        (* A transparent alias: record the right-hand side so [surface_ty]
@@ -14718,8 +14718,8 @@ let fn_stdlib_mediated_caps (env : env) : string -> string list =
       [] (refs q)
     |> March_caps.Cap_lattice.normalize
 
-let program_facts ~(entry_module : string) ?sites ?modules (env : env) : string list =
-  Typecheck_facts.lines ~entry_module ?sites ?modules env
+let program_facts ~(entry_module : string) ?sites ?modules ?extra (env : env) : string list =
+  Typecheck_facts.lines ~entry_module ?sites ?modules ?extra env
 
 let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
     ~(entry_name : string) ~(entry_needs : string list)
@@ -15469,8 +15469,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                 to a structural TRecord, not an opaque TCon. *)
              let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
              let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-             register_record_name ~name:name.txt (List.map fst field_pairs);
-             register_record_name ~name:qname (List.map fst field_pairs);
+             register_record_name ~name:name.txt field_pairs;
+             register_record_name ~name:qname field_pairs;
              let e2 = { e1 with records = StrMap.add name.txt (param_names, field_pairs) e1.records } in
              { e2 with records = StrMap.add qname (param_names, field_pairs) e2.records }
            | Ast.TDAlias (rhs, _) ->
@@ -15556,7 +15556,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
          | Ast.TDRecord fields ->
            let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
            let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-           register_record_name ~name:name.txt (List.map fst field_pairs);
+           register_record_name ~name:name.txt field_pairs;
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->
@@ -16329,8 +16329,8 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
            | Ast.TDRecord fields ->
              let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
              let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-             register_record_name ~name:name.txt (List.map fst field_pairs);
-             register_record_name ~name:qname (List.map fst field_pairs);
+             register_record_name ~name:name.txt field_pairs;
+             register_record_name ~name:qname field_pairs;
              let e2 = { e1 with records = StrMap.add name.txt (param_names, field_pairs) e1.records } in
              { e2 with records = StrMap.add qname (param_names, field_pairs) e2.records }
            | Ast.TDAlias (rhs, _) ->
@@ -16397,7 +16397,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
          | Ast.TDRecord fields ->
            let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
            let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-           register_record_name ~name:name.txt (List.map fst field_pairs);
+           register_record_name ~name:name.txt field_pairs;
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->

@@ -91,7 +91,8 @@ forge looks for the program in this order:
 
 1. `FORGE_MARCH_BIN`: a path, or `off` to run the OCaml code.
 2. Next to the forge executable.
-3. `../libexec/forge-march` from the forge executable.
+3. `../libexec/forge-march` from the forge executable, symlinks followed. This
+   is where a release archive has it (`scripts/build-forge-march.sh`).
 
 If it finds none, it runs the OCaml code, which prints the same.
 `FORGE_MARCH_TRACE=1` makes forge say on stderr which program it runs.
@@ -125,9 +126,13 @@ generates projects from a model, requires the facts to equal the model and to
 sum to what `march caps` prints, and compares each `--why-cap` answer with a
 plain breadth-first walk.
 
+`forge check` runs a project's `rules.dl` through `forge-march facts-check`
+(`violations` in `cmd_facts.march`): every relation named `violation` or
+`violation_...` must come out empty. The same test holds it to a plain walk.
+
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, ten cases:
+`forge/test/test_forge_march.ml`, eleven cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -243,6 +248,10 @@ plain breadth-first walk.
     and sixty real compiler runs took this case past the time the CI shard
     has.
 
+11. A release archive's layout: `bin/forge` with `libexec/forge-march`, asked
+    by `scripts/check-forge-march.sh`, which must fail without the program;
+    and forge started through a symlink.
+
 forge finds the syntax reference (a file beside the stdlib of forge's own
 install) and gives its path to the program, so `forge new` is compared only
 through forge, not from the bare program.
@@ -263,18 +272,24 @@ nothing; both then report the same failure.
 
 ## A command that is half moved: `forge check`
 
-`forge check` does two things. First the dependency preflight
+`forge check` does three things. First the dependency preflight
 (`Cmd_build.deps_preflight`): it hashes every cached dependency against
 forge.lock and, online, fetches again one that does not match. Then the
 check itself: work out the library path and the grants, run one
 `march check` over the project's files, keep a passing result in
-`.forge/check-cache`, and print the summary.
+`.forge/check-cache`, and print the summary. Last, for a project with a
+`rules.dl`, the project's own rules.
 
 The preflight stays in OCaml (it needs the registry and git clients). forge
 runs it, then runs `forge-march check` for the rest. The program loads the
 project again; the preflight changes nothing the program reads, except a
 dependency tree it had to replace. With `FORGE_MARCH_BIN=off`, or with no
-program, the OCaml code does both parts.
+program, the OCaml code does the first two parts.
+
+The rules run after the program has passed the check
+(`Cmd_check.project_rules`, from `forge/bin/main.ml`). Collecting the facts
+they read is still OCaml (`cmd_facts.ml`); the rules themselves are
+`forge-march facts-check`. `forge-march check` on its own does not run them.
 
 The two write the same cache: the key is the same MD5 over the same bytes
 (the compiler has an `md5` builtin), so a check passed by one is a hit for
@@ -304,8 +319,9 @@ and the command prints them with `ForgeWarn.fresh`.
 
 ## What comes next
 
-Shipping. The release archives and `opam install forge` carry only `forge`,
-so a released forge still runs the OCaml code for `forge tree` and
+Shipping through opam. The release archives carry `forge-march`, but
+`opam install forge` installs only `forge`, so a forge from opam still runs
+the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
 `forge init`, `forge new`, `forge check` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and

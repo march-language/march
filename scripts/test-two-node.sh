@@ -77,4 +77,22 @@ printf 'start_node a\nwait_line a ready\nkill_node a\n' > "$dir/scenario.sh"
 start=$SECONDS
 run_case 0
 [ $((SECONDS - start)) -lt 20 ] || { echo "kill_node did not kill its own node" >&2; exit 1; }
+# Every port a scenario can bind is below the kernel's ephemeral range: the
+# three node ports and, a fixed offset above each, their control APIs.  Drawn
+# many times, and at the top of the range, where the offset used to cross it.
+cat > "$dir/scenario.sh" <<'SCENARIO'
+floor=$(ephemeral_floor)
+below() {
+  for p in "$PORT" "$PORT_A" "$PORT_C"; do
+    [ "$p" -ge "$port_lo" ] && [ $(( p + 1000 )) -lt "$floor" ] || fail "port $p or its control port reaches $floor"
+  done
+}
+for _ in $(seq 1 500); do pick_port; below; done
+PORT=$port_hi; PORT_A=$port_hi; PORT_C=$port_hi; below
+start_node a
+wait_exit a
+SCENARIO
+printf 'ready\n' > "$dir/node_a.expected"
+run_case 0
+rm "$dir/node_a.expected"
 echo 'test-two-node: all cases passed'

@@ -13,7 +13,11 @@
       facts gives, and each chain it prints is a real chain of references of
       the shortest length;
    4. `forge facts --rules` answers a closure rule as a plain closure does,
-      and refuses a relation nothing defines.
+      and refuses a relation nothing defines;
+   5. `forge check` finds exactly the violations of a layering rule in
+      rules.dl that a plain walk finds, and never skips rules in silence;
+   6. `--obligations` prints what `--refine-report` counts, each under the
+      function that holds it, and rules that read it get it unasked.
 
    Case 3 reads the graph from the facts, which case 1 has held to the model,
    because the stdlib's part of the graph is not in the model. *)
@@ -50,14 +54,22 @@ let mk root rel text =
   ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote (Filename.dirname file))));
   write file text
 
+(* The solver the test process finds, passed on: the fixed PATH may lack it. *)
+let z3_env =
+  lazy
+    (let ic = Unix.open_process_in "command -v z3" in
+     let p = try input_line ic with End_of_file -> "" in
+     ignore (Unix.close_process_in ic);
+     if p = "" then "" else "MARCH_Z3=" ^ Filename.quote p)
+
 (* Run a command in [dir] with a fixed environment: status, stdout, stderr. *)
 let run_cmd dir cmd =
   let t = Lazy.force work in
   let out = Filename.concat t "out.txt" and err = Filename.concat t "err.txt" in
   let status =
     Sys.command
-      (Printf.sprintf "cd %s && env -i PATH=%s:/usr/bin:/bin HOME=%s MARCH_STDLIB=%s %s > %s 2> %s" (Filename.quote dir)
-         (Filename.quote (Filename.concat t "bin")) (Filename.quote (Filename.concat t "home"))
+      (Printf.sprintf "cd %s && env -i PATH=%s:/usr/bin:/bin %s HOME=%s MARCH_STDLIB=%s %s > %s 2> %s" (Filename.quote dir)
+         (Filename.quote (Filename.concat t "bin")) (Lazy.force z3_env) (Filename.quote (Filename.concat t "home"))
          (Filename.quote (Lazy.force stdlib)) cmd (Filename.quote out) (Filename.quote err))
   in
   (status, read out, read err)
@@ -630,6 +642,180 @@ let test_rules () =
   program "schema\t1\nfun\ta\n" "no relation `fun`";
   program "schema\t1\nfn\ta\tuser\tA\n" "has no `main`"
 
+(* ── 5. Project rules in `forge check` ────────────────────────────────── *)
+
+let contains s needle =
+  let n = String.length needle in
+  let rec at i = i + n <= String.length s && (String.sub s i n = needle || at (i + 1)) in
+  at 0
+
+(* No function of module Fx1 may reach code that needs IO.FileRead. *)
+let layer_rules =
+  "reaches(F, F) :- fn(F, user, _).\n\
+   reaches(F, H) :- reaches(F, G), refs(G, H).\n\
+   violation_layer(F, G) :- fn(F, user, \"Fx1\"), reaches(F, G), fn(G, user, _), cap(G, \"IO.FileRead\").\n"
+
+let test_project_rules () =
+  let ps = List.filteri (fun i _ -> i < 5) (Lazy.force projects) in
+  let check_with p rules = write (Filename.concat p.dir "rules.dl") rules; run_forge p.dir "check" in
+  let broken = ref 0 in
+  List.iter
+    (fun p ->
+       let _, rows = facts_of p in
+       let g = graph_of rows in
+       let user f = Hashtbl.find_opt g.g_origin f = Some "user" in
+       let needs f = List.mem "IO.FileRead" (Option.value ~default:[] (Hashtbl.find_opt g.g_caps f)) in
+       let want =
+         List.concat_map
+           (fun f ->
+              if f.modl <> "Fx1" then []
+              else
+                Hashtbl.fold
+                  (fun h _ acc -> if user h && needs h then Printf.sprintf "  violation_layer(%S, %S)" f.key h :: acc else acc)
+                  (distances g f.key) [])
+           p.fns
+         |> List.sort String.compare
+       in
+       let status, out, err = check_with p layer_rules in
+       let what = p.dir ^ ": forge check with rules.dl" in
+       let got = List.filter (fun l -> String.length l > 2 && String.sub l 0 3 = "  v") (lines_of out) in
+       Alcotest.(check (list string)) (what ^ ": the violations") want got;
+       Alcotest.(check int) (what ^ ": exit") (if want = [] then 0 else 1) status;
+       if want = [] then Alcotest.(check bool) (what ^ ": says so") true (contains out "project rules hold")
+       else begin
+         incr broken;
+         Alcotest.(check bool) (what ^ ": the proof goes down to the capability") true
+           (List.exists (fun l -> contains l "    " && contains l "cap(" && contains l "IO.FileRead") (lines_of out));
+         Alcotest.(check bool) (what ^ ": fails as the project's rules") true (contains err "project rules failed")
+       end;
+       let blind = List.filter (fun f -> f.blind) p.fns in
+       Alcotest.(check bool) (what ^ ": names what the rules cannot see through") (blind <> [])
+         (contains out "the project rules cannot see through"))
+    ps;
+  Alcotest.(check bool) "some generated project breaks the rule" true (!broken > 0);
+  let p = List.hd ps in
+  let refused rules needle =
+    let status, _, err = check_with p rules in
+    Alcotest.(check int) (needle ^ ": exit") 1 status;
+    if not (contains err needle) then Alcotest.failf "stderr lacks %S:\n%s" needle err
+  in
+  refused "violation(F) :- ref(F, _).\n" "`ref` is read but never defined";
+  refused "bad(F) :- unknown(F).\n" "they check nothing";
+  refused "violation(F) :- fn(F, user).\n" "`fn` takes 3 fields";
+  refused "violation(F) :- fn(F, user\n" "the project rules";
+  let status, out, _ = check_with p "violation(F) :- fn(F, user, \"Nowhere\").\n" in
+  Alcotest.(check int) "a rule that holds: exit" 0 status;
+  Alcotest.(check bool) "a rule that holds: says so" true (contains out "project rules hold");
+  (* `cap` is exact: naming a capability with parts misses the parts. *)
+  let narrow = "violation(F) :- fn(F, user, _), cap(F, \"IO.FileSystem\").\n" in
+  let _, out, _ = check_with p narrow in
+  Alcotest.(check bool) "a capability with parts: a note" true (contains out "only a part of IO.FileSystem");
+  let _, out, _ = check_with p (narrow ^ "up(C, P) :- cap_parent(C, P).\n") in
+  Alcotest.(check bool) "with cap_parent: no note" false (contains out "only a part of");
+  (* Without the program that runs them, the rules are not silently skipped. *)
+  let status, _, err =
+    run_cmd p.dir ("FORGE_MARCH_BIN=off " ^ Filename.quote (Lazy.force forge) ^ " check") in
+  Alcotest.(check int) "no forge-march: exit" 1 status;
+  Alcotest.(check bool) "no forge-march: says the rules did not run" true (contains err "project rules not checked");
+  List.iter (fun p -> Sys.remove (Filename.concat p.dir "rules.dl")) ps;
+  let status, out, _ = run_forge p.dir "check" in
+  Alcotest.(check int) "no rules.dl: exit" 0 status;
+  Alcotest.(check bool) "no rules.dl: nothing about rules" false (contains out "project rules")
+
+(* ── 6. Obligations and lemmas ────────────────────────────────────────── *)
+
+(* The line of the first source line that holds [needle]. *)
+let contracts =
+  [ "mod Con do";
+    "  needs IO.Console";
+    "";
+    "  interface Sized(a) do";
+    "    fn size: a -> Int";
+    "  end";
+    "  type Box = { n : Int }";
+    "  fn at_least(n : {Int | _ > 0}) : Int do n end";
+    "  fn proved() : Int do at_least(3) end";
+    "  fn unproved(k : Int) : Int do at_least(string_byte_length(int_to_string(k)) - 5) end";
+    "  fn outer(k : Int) : Int do unproved(k) end";
+    "  fn clean(k : Int) : Int do k end";
+    "  fn grows(k : {Int | _ > 1}) : {Int | _ > 2} do k + 1 end";
+    "  impl Sized(Box) do";
+    "    fn size(b : Box) : Int do at_least(b.n) end";
+    "  end";
+    "  @[lemma]";
+    "  fn plus_zero(k : Int) : {Unit | k + 0 == k} do () end";
+    "";
+    "  fn main() do println(int_to_string(proved() + outer(4) + clean(1) + grows(2) + size({ n: 1 }))) end";
+    "end"; "" ]
+
+let line_of needle =
+  let rec go i = function
+    | [] -> Alcotest.failf "no line holds %S" needle
+    | l :: rest -> if contains l needle then i else go (i + 1) rest
+  in
+  go 1 contracts
+
+let test_obligations () =
+  if Lazy.force z3_env = "" then Alcotest.fail "this test needs z3 on PATH";
+  let dir = Filename.concat (Lazy.force work) "con" in
+  mk dir "src/con.march" (String.concat "\n" contracts);
+  mk dir "forge.toml" (manifest ~name:"con" ~kind:"app" ~deps:[] |> fun m ->
+                       Str.global_replace (Str.regexp_string "src/fx_app.march") "src/con.march" m);
+  let file = Filename.quote (Filename.concat dir "src/con.march") in
+  let march_ args =
+    let status, out, err = run_cmd dir (Filename.quote (Lazy.force march) ^ " " ^ args) in
+    if status <> 0 then Alcotest.failf "march %s exited %d:\n%s" args status err;
+    (out, err)
+  in
+  let rows_of text = List.map fields_of (lines_of text) in
+  let with_, _ = march_ ("facts --obligations " ^ file) in
+  let without, _ = march_ ("facts " ^ file) in
+  let rows = rows_of with_ in
+  let obs = rel "obligation" rows in
+  check_rows "without the flag: the same facts and no obligations"
+    (List.filter (fun r -> List.hd r <> "obligation") rows) (rows_of without);
+  Alcotest.(check bool) "the program has obligations" true (List.length obs >= 4);
+  check_rows "lemmas" [ [ "Con.plus_zero" ] ]
+    (List.map (function [ f ] when f = "plus_zero" -> [ "Con.plus_zero" ] | r -> r) (rel "lemma" rows));
+  (* The totals of `--refine-report`, over the user's code. *)
+  let _, report = march_ ("--check --refine-report " ^ file) in
+  let head = List.find (fun l -> contains l "refinement obligations (user code)") (lines_of report) in
+  let count v = List.length (List.filter (function [ _; _; _; w; _ ] -> w = v | _ -> false) obs) in
+  Alcotest.(check string) "totals per verdict"
+    head
+    (Printf.sprintf "refinement obligations (user code): %d proved, %d violated, %d trusted, %d skipped"
+       (count "proved") (count "violated") (count "trusted") (count "skipped"));
+  let verdicts name needle =
+    List.sort_uniq compare
+      (List.filter_map
+         (function
+           | [ _; f; _; v; ln ] when contains f name ->
+             Alcotest.(check string) (name ^ ": line") (string_of_int (line_of needle)) ln; Some v
+           | _ -> None) obs)
+  in
+  Alcotest.(check (list string)) "a call the checker proves" [ "proved" ] (verdicts ".proved" "fn proved(");
+  Alcotest.(check (list string)) "a call it cannot decide" [ "skipped" ] (verdicts "unproved" "fn unproved(");
+  Alcotest.(check bool) "an impl method owns its obligation" true (verdicts "Sized$Box.size" "at_least(b.n)" <> []);
+  Alcotest.(check bool) "every obligation has a function the facts declare" true
+    (let fns = List.map List.hd (rel "fn" rows) in
+     List.for_all (function _ :: f :: _ -> List.mem f fns | _ -> false) obs);
+  (* A rule that reads `obligation` gets them without asking. *)
+  write (Filename.concat dir "rules.dl")
+    "reaches(F, F) :- fn(F, user, _).\n\
+     reaches(F, H) :- reaches(F, G), refs(G, H).\n\
+     violation(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).\n";
+  let status, out, err = run_forge dir "check" in
+  Alcotest.(check int) "forge check with an obligation rule: exit" 1 status;
+  if not (contains out "violation(" && contains out "outer") then
+    Alcotest.failf "forge check did not report outer:\n%s%s" out err;
+  let status, out, err = run_forge dir "facts --rules rules.dl 'violation(F, G)'" in
+  Alcotest.(check int) "forge facts --rules: exit" 0 status;
+  if not (contains out "unproved") then Alcotest.failf "no answer:\n%s%s" out err;
+  (* No solver: refused, not reported as skipped. *)
+  let status, _, err =
+    run_cmd dir ("MARCH_Z3=/nonexistent/z3 " ^ Filename.quote (Lazy.force march) ^ " facts --obligations " ^ file) in
+  Alcotest.(check bool) "without z3: refused" true (status <> 0 && contains err "needs z3")
+
 let () =
   Alcotest.run "facts"
     [ ( "facts",
@@ -637,4 +823,6 @@ let () =
           Alcotest.test_case "march facts is sorted and repeatable" `Slow test_march_facts;
           Alcotest.test_case "capabilities sum to what march caps prints" `Slow test_caps_parity;
           Alcotest.test_case "--why-cap prints what a plain walk gives" `Slow test_why_cap;
-          Alcotest.test_case "--rules answers as a plain closure does, and refuses what is undefined" `Slow test_rules ] ) ]
+          Alcotest.test_case "--rules answers as a plain closure does, and refuses what is undefined" `Slow test_rules;
+          Alcotest.test_case "forge check runs the project's rules" `Slow test_project_rules;
+          Alcotest.test_case "obligations sum to what --refine-report prints" `Slow test_obligations ] ) ]
