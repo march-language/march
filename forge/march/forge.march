@@ -40,11 +40,51 @@ mod ForgeMain do
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
                  | FmCheck
+                 | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmCompile(String)
                  | FmRun(Bool, String, Option(String), List(String))
                  | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
+
+  -- build [--release] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  pfn build_args(args : List(String), o : ForgeCmdBuild.FbOptions, error_file : String) : FmCommand do
+    match args do
+      Cons("--release", rest) -> build_args(rest, { o with release: true }, error_file)
+      Cons("--dump-phases", rest) -> build_args(rest, { o with dump_phases: true }, error_file)
+      Cons("--target", Cons(t, rest)) -> build_args(rest, { o with target: Some(t) }, error_file)
+      Cons("--suffix", Cons(s, rest)) -> build_args(rest, { o with suffix: s }, error_file)
+      Cons("--flags", Cons(f, rest)) -> build_args(rest, { o with flags: f }, error_file)
+      Cons("--started", Cons(ms, rest)) ->
+        match ForgeText.int_of_string(ms) do
+          Some(n) -> build_args(rest, { o with started: n }, error_file)
+          None -> FmUsage
+        end
+      Cons("--error-file", Cons(f, rest)) -> build_args(rest, o, f)
+      Nil -> if error_file == "" do FmUsage else FmBuild(o, error_file) end
+      _ -> FmUsage
+    end
+  end
+
+  -- Give a failure back to forge, which prints it: other commands build too,
+  -- and do more with the error than print it.
+  pfn finish_to(file : String, r : Result((), String)) : Unit do
+    match r do
+      Ok(_) -> ()
+      Err(m) ->
+        Authority.ignore(File.write(file, m))
+        Authority.ignore(Process.exit(1))
+    end
+  end
+
+  pfn outside() : ForgeCheck.FxEnv do
+    let tmp = match Authority.must(Process.env("TMPDIR")) do
+      Some(d) -> d
+      None -> "/tmp"
+    end
+    { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
+      stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
+  end
 
   -- run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...
   pfn run_args(args : List(String), dump : Bool, ffi : String, file : Option(String)) : FmCommand do
@@ -195,6 +235,9 @@ mod ForgeMain do
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
       Cons("check", Nil) -> FmCheck
+      Cons("build", rest) ->
+        build_args(rest, { release: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+                           pmap_threshold: None, js_int_check: None }, "")
       Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
       Cons("run", rest) -> run_args(rest, false, "", None)
       _ -> FmUsage
@@ -246,14 +289,10 @@ mod ForgeMain do
       FmRun(dump, ffi, file, rest) ->
         let home = ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME")))
         finish(ForgeCmdRun.run(world, home, Authority.must(Process.env("FORGE_MARCH_GRANT")), cwd, dump, ffi, file, rest))
-      FmCheck ->
-        let tmp = match Authority.must(Process.env("TMPDIR")) do
-          Some(d) -> d
-          None -> "/tmp"
-        end
-        let env = { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
-                    stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
-        finish(ForgeCheck.run(world, env, cwd))
+      FmCheck -> finish(ForgeCheck.run(world, outside(), cwd))
+      FmBuild(o, error_file) ->
+        let full = { o with pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: Authority.must(Process.env("MARCH_JS_INT_CHECK")) }
+        finish_to(error_file, ForgeCmdBuild.run(world, outside(), cwd, full))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -271,6 +310,7 @@ mod ForgeMain do
         IO.warn("       forge-march check    (after forge's dependency preflight)")
         IO.warn("       forge-march run [--dump-phases] [--ffi-flags FLAGS] [--file FILE] -- ARGS...    (after forge's preparation)")
         IO.warn("       forge-march compile -- FILE")
+        IO.warn("       forge-march build [OPTIONS] --started MS --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")

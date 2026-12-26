@@ -1650,8 +1650,23 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
         if total > 0 then
           Printf.printf "Islands: %d/%d compiled to %s\n%!" built total islands_dir
       in
+      (* From here the March program does the work when there is one
+         (forge/march/cmd_build.march), with the flags worked out here. *)
+      let handed ~flags =
+        March_program.run_result
+          ([ "build" ] @ (if release then [ "--release" ] else [])
+           @ (if dump_phases then [ "--dump-phases" ] else [])
+           @ (match target with Some t -> [ "--target"; t ] | None -> [])
+           @ (if output_suffix = "" then [] else [ "--suffix"; output_suffix ])
+           @ (if flags = "" then [] else [ "--flags"; flags ])
+           @ [ "--started"; Printf.sprintf "%.0f" (t0 *. 1000.) ])
+      in
       match proj.Project.project_type with
       | Project.Lib ->
+        (match handed ~flags:"" with
+        | Some (Error e) -> Error e
+        | Some (Ok ()) -> Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
+        | None ->
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
         let (failed, errors, warnings) = check_all ~library:true ~lib_path_env ~cache_dir files in
         print_build_summary ~t0 ~errors ~warnings;
@@ -1660,7 +1675,7 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
         else begin
           do_islands ();
           Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
-        end
+        end)
       | Project.App | Project.Tool ->
         match Project.entry ~js:(match target with Some ("js" | "javascript") -> true | _ -> false) proj with
         | Error e -> Error e
@@ -1723,6 +1738,10 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
             | Some f -> f
             | None -> protocol_flags ~root:proj.Project.root (entry_path :: files)
           in
+          match handed ~flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags) with
+          | Some (Error e) -> Error e
+          | Some (Ok ()) -> Ok output
+          | None ->
           (* The orphan check and the compile run at the same time
              (specs/progress/2026-12-02-forge-build-typechecks-twice.md): the
              compile starts in the background, writing into a private staging

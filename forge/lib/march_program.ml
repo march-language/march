@@ -63,7 +63,8 @@ let spawn bin args =
   let quiet s = Sys.signal s (Sys.Signal_handle (fun _ -> ())) in
   let old_int = quiet Sys.sigint in
   let old_quit = quiet Sys.sigquit in
-  Fun.protect
+  let interrupted = ref false in
+  let status = Fun.protect
     ~finally:(fun () -> Sys.set_signal Sys.sigint old_int; Sys.set_signal Sys.sigquit old_quit)
     (fun () ->
        match
@@ -79,7 +80,13 @@ let spawn bin args =
          in
          match wait () with
          | Unix.WEXITED n -> n
-         | Unix.WSIGNALED _ | Unix.WSTOPPED _ -> 255)
+         | Unix.WSIGNALED n -> interrupted := n = Sys.sigint; 255
+         | Unix.WSTOPPED _ -> 255)
+  in
+  (* Ctrl-C ended the program: it ends forge too, as it would have without
+     the program (`forge watch` must not start the next build). *)
+  if !interrupted then Unix.kill (Unix.getpid ()) Sys.sigint;
+  status
 
 (** Run the March program with [args].  [Some status] when it ran, [None]
     when there is no program to run. *)
@@ -94,6 +101,23 @@ let run (args : string list) : int option =
     flush stdout;
     flush stderr;
     Some (spawn bin args)
+
+(** [run_result args]: like {!run}, for a command whose failure the caller
+    handles as a value.  The program writes its error into the file named by
+    `--error-file` and prints nothing about it. *)
+let run_result (args : string list) : (unit, string) result option =
+  match locate () with
+  | None -> None
+  | Some _ ->
+    let file = Filename.temp_file "forge_error" ".txt" in
+    let status = run (args @ [ "--error-file"; file ]) in
+    let text = try In_channel.with_open_bin file In_channel.input_all with Sys_error _ -> "" in
+    (try Sys.remove file with Sys_error _ -> ());
+    match status with
+    | None -> None
+    | Some 0 -> Some (Ok ())
+    | Some _ when text <> "" -> Some (Error text)
+    | Some n -> Some (Error (Printf.sprintf "%s ended with status %d" program_name n))
 
 (** [run args], or [fallback ()] when there is no March program.  Exits with
     the program's status when that is not 0. *)

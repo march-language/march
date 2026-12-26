@@ -766,6 +766,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge build` compiles through `forge-march`.** The checks and preparation before the compile stay
+  in OCaml; the compile, the check of the other files beside it, the summary and the islands run in
+  March. So do the builds `forge run --compiled`, `forge watch`, release and deploy make. Same output
+  and same files. `FORGE_MARCH_BIN=off` runs the OCaml code.
 - **`forge run` (interpreted) and `forge compile` run in March**, in `forge-march`. `forge run` keeps
   its first part in OCaml (the toolchain install, the dependency preflight, the FFI build, and every
   `--compiled` or topology run); the program then finds the entry and the library path and runs the
