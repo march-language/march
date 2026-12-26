@@ -419,6 +419,15 @@ let verdict_name = function
   | Trusted -> "trusted"
   | Skipped _ -> "skipped"
 
+(* Slug for a kind, for `march facts --obligations`. *)
+let kind_name = function
+  | Precondition -> "precondition"
+  | Postcondition -> "postcondition"
+  | Division -> "division"
+  | Termination -> "termination"
+  | Overflow -> "overflow"
+  | Assertion -> "assertion"
+
 let reason_name = function
   | Unreflectable_predicate _ -> "unreflectable-predicate"
   | Unreflectable_subject _ -> "unreflectable-subject"

@@ -8,7 +8,8 @@
     Where the program is looked for:
     - [FORGE_MARCH_BIN], when set: a path, or [off] to run the OCaml code;
     - next to the forge executable (where `dune build` puts it);
-    - in [../libexec] from the forge executable (an installed layout).
+    - in [../libexec] from the forge executable, symlinks followed (a release
+      archive: scripts/build-forge-march.sh).
 
     forge has often loaded the project's forge.toml before it gets here, and
     printed the warnings for its unknown keys.  The program is told which
@@ -33,7 +34,10 @@ let locate () : string option =
   | Some "off" -> None
   | Some path when path <> "" -> Some path
   | _ ->
-    let dir = Filename.dirname Sys.executable_name in
+    (* The real path, as march does for its z3: a user's own symlink to forge
+       (~/bin/forge) still finds the libexec/ of the install it points into. *)
+    let exe = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name in
+    let dir = Filename.dirname exe in
     List.find_opt Sys.file_exists
       [ Filename.concat dir program_name;
         Filename.concat (Filename.concat (Filename.dirname dir) "libexec") program_name ]

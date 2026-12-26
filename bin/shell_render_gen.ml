@@ -208,9 +208,8 @@ let rec render ?(outer = false) st (t : TC.ty) (v : string) : string =
         (String.concat ", " vars)
         (String.concat ", " (List.map2 (fun x t -> render st t x) vars ts)))
   | TC.TRecord fields as t -> call st t v (fun () ->
-      let sg = String.concat "," (List.sort compare (List.map fst fields)) in
-      let derived = match Hashtbl.find_opt TC._record_names sg with
-        | Some (Some n) when Hashtbl.find_opt st.shows (bare n) = Some false -> Some (bare n)
+      let derived = match TC.recover_record_name fields with
+        | Some n when Hashtbl.find_opt st.shows (bare n) = Some false -> Some (bare n)
         | _ -> None in
       let parts = List.map (fun (f, ft) ->
           Printf.sprintf "%s ++ %s"

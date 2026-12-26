@@ -336,7 +336,7 @@ type env = {
       [record_names_snapshot] so a check seeded from the stdlib env still sees
       stdlib's derives when it looks for a short-name collision
       ([check_json_derive_collisions] in typecheck.ml). *)
-  record_names_snapshot : (string * string option) list;
+  record_names_snapshot : (string * record_name option) list;
   (** The display-only record-name index ([Typecheck_types._record_names]) as
       it stood when this env was produced by a check. A check seeded from this
       env reloads the table from it, so the index is per-check, not
