@@ -789,6 +789,14 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking analyses reflection once per pass.** The checker decided which
+  functions are reflected twice in each pass (once assuming every missing termination proof,
+  to know which proofs to look for, and once for real), and the two runs repeated the same walk
+  over the whole program. They now share everything that does not depend on a termination
+  certificate. A scan of every call site per lambda of a specialised call is also gone. On the
+  forgepm application (4 cores) the refinement stage of a compile after an edit drops from
+  9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
+  Diagnostics are unchanged.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole

@@ -14492,6 +14492,41 @@ let pass_memo_suite =
         Alcotest.(check int) "the witness budget left is the reference's" ref_.pr_budget r.pr_budget;
         Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
         Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "install's two analyses share their first part and agree with two separate ones" (fun () ->
+        (* [down] is recursive on an Int with no `@[decreases]`: a candidate
+           of the optimistic analysis, which reflects it where the real one
+           blocks it on R2, so the two analyses of one [install] differ. *)
+        let src =
+          "mod M do\n\
+          \  fn down(n : Int) : Int do\n\
+          \    if n <= 0 do 0 else down(n - 1) end\n\
+          \  end\n\
+          \  fn main() : Int do down(3) end\n\
+           end\n"
+        in
+        let module RR = March_refinecheck.Refine_reflect in
+        let run ?perturb () =
+          let saved = Sys.getenv_opt "MARCH_REFLECT_PERTURB" in
+          RR.analyze_self_check := true;
+          Option.iter (Unix.putenv "MARCH_REFLECT_PERTURB") perturb;
+          Fun.protect
+            ~finally:(fun () ->
+              RR.analyze_self_check := false;
+              Unix.putenv "MARCH_REFLECT_PERTURB" (Option.value ~default:"" saved))
+            (fun () ->
+              let c0 = !RR.analyze_self_checks in
+              let r = pass_memo_run ~memo:true src in
+              (r.pr_passes, !RR.analyze_self_checks - c0))
+        in
+        let passes, compared = run () in
+        Alcotest.(check bool)
+          (Printf.sprintf "the comparison ran in every pass (%d passes, %d comparisons)" passes compared)
+          true (passes >= 1 && compared = passes);
+        (* RED control: the second analysis given the first one's answer. *)
+        match run ~perturb:"analyze-share-certs" () with
+        | exception Failure msg ->
+          Alcotest.(check bool) ("the difference is reported: " ^ msg) true (contains msg "differs from two separate ones")
+        | _ -> Alcotest.fail "the self-check did not see the real analysis given the optimistic one's rows")
   ; gated "a one-pass program is untouched" (fun () ->
         let r = pass_memo_run ~memo:true skip_src in
         Alcotest.(check int) "one pass" 1 r.pr_passes;
