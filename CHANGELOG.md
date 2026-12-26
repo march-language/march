@@ -169,6 +169,17 @@ git log is authoritative for exact commits.
   compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **A dev build compiles only the units that changed.** A build that is split into units keeps
+  each unit's compiled object in `~/.march/cas/objects-v1/`, keyed on the unit's exact LLVM IR
+  text, the compiler, the C compiler, the target, the build mode and the compile flags. The next
+  build links the stored object of every unit whose key it finds and runs `clang` on the rest.
+  `--hot-reload` server builds use it too; `--release` and other one-unit builds are unchanged.
+  The store trims itself to 2 GB, least recently used first (`MARCH_OBJECT_STORE_MAX_MB`), and
+  `forge clean --cas` removes it. `MARCH_NO_OBJECT_STORE=1` compiles every unit;
+  `MARCH_OBJECT_STORE_VERIFY=1` compiles every unit and fails the build if a stored object is not
+  byte-identical to the fresh one. On a large
+  application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
+  7.5 s less CPU; the saving depends on how many units an edit changes.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out
@@ -764,6 +775,15 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking does less repeated work on large programs.** The second pass of a
+  two-pass check (see the next entry) no longer evaluates the program again to reduce
+  `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
+  program per question are indexes: which datatype owns a constructor, which definition a
+  name in a recursive function refers to, which files a lemma depends on, which `use` applies
+  to a call. On the forgepm application (4 cores) the refinement stage of a compile after an
+  edit drops from 8.9 s to 5.9 s, the compile from 34.3 s to 30.5 s, and `march check` by
+  about 4 s (23.2 s to 19.7 s). Diagnostics are unchanged. `MARCH_REFINE_PROF=1` prints where
+  the stage spends its time.
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now

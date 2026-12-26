@@ -1263,6 +1263,39 @@ let measure_body_nonneg (self : string) (known : string list) (body : A.expr) : 
 (* [ctor_field_sorts] is defined near [mentions_float], which reads it. *)
 let adt_ctors : (string, string list) Hashtbl.t = Hashtbl.create 16
 
+(* Constructor -> the ADT [adt_of_ctor_scan] finds for it, built on first use
+   after [adt_ctors] changed.  [adt_ctors] is written only through
+   [adt_ctors_replace] / [adt_ctors_remove] / [adt_ctors_reset]; a hit is
+   also checked against the table, and anything else falls back to the scan,
+   so a stale entry can cost time but not change an answer unless two ADTs
+   list the same constructor AND some new code writes the table directly. *)
+let adt_of_ctor_index : (string, string) Hashtbl.t option ref = ref None
+let adt_ctors_changed () = adt_of_ctor_index := None
+let adt_ctors_replace k v = adt_ctors_changed (); Hashtbl.replace adt_ctors k v
+let adt_ctors_remove k = adt_ctors_changed (); Hashtbl.remove adt_ctors k
+let adt_ctors_reset () = adt_ctors_changed (); Hashtbl.reset adt_ctors
+(* [clear] keeps the bucket array, and with it the fold order of what is added next. *)
+let adt_ctors_clear () = adt_ctors_changed (); Hashtbl.clear adt_ctors
+
+(* The first ADT, in [Hashtbl.fold] order, whose constructor list holds [c]. *)
+let adt_of_ctor_scan (c : string) : string option =
+  Hashtbl.fold (fun adt ctors acc -> if acc = None && List.mem c ctors then Some adt else acc) adt_ctors None
+
+let adt_of_ctor (c : string) : string option =
+  let index =
+    match !adt_of_ctor_index with
+    | Some ix -> ix
+    | None ->
+      let ix = Hashtbl.create 256 in
+      (* Same order as the scan, first binding kept. *)
+      Hashtbl.iter (fun adt ctors -> List.iter (fun k -> if not (Hashtbl.mem ix k) then Hashtbl.replace ix k adt) ctors) adt_ctors;
+      adt_of_ctor_index := Some ix;
+      ix
+  in
+  match Hashtbl.find_opt index c with
+  | Some adt when (match Hashtbl.find_opt adt_ctors adt with Some cs -> List.mem c cs | None -> false) -> Some adt
+  | _ -> adt_of_ctor_scan c
+
 (* ── Constructor names: SOURCE vs SMT (2026-11-02) ────────────────────────
    March lets two datatypes declare the same constructor name (`Some` in a
    user `type Mb = Some(Int) | None` and in the built-in `Option`).  Every
@@ -2289,7 +2322,7 @@ let finalize_ctor_names () : unit =
       let cs = Hashtbl.find adt_ctors adt in
       let cs' = List.map (ctor_smt_name adt) cs in
       List.iter2 (fun c s -> Hashtbl.replace ctor_source s c) cs cs';
-      Hashtbl.replace adt_ctors adt cs')
+      adt_ctors_replace adt cs')
     keys
 
 let finalize_adt_canonical () : unit =
@@ -2310,8 +2343,8 @@ let finalize_adt_canonical () : unit =
         | (_, qualified) :: _ when qualified <> bare ->
           (match Hashtbl.find_opt adt_ctors qualified with
            | Some ctors ->
-             Hashtbl.replace adt_ctors bare ctors;
-             Hashtbl.remove adt_ctors qualified
+             adt_ctors_replace bare ctors;
+             adt_ctors_remove qualified
            | None -> ());
           (match Hashtbl.find_opt adt_arity qualified with
            | Some n ->
@@ -2334,7 +2367,7 @@ let finalize_adt_canonical () : unit =
            one (review round 1, C2). *)
         let entry_decl = List.find_opt (fun (p, _) -> p = "" || p = builtin_path) entries in
         if entry_decl = None then begin
-          Hashtbl.remove adt_ctors bare;
+          adt_ctors_remove bare;
           Hashtbl.remove adt_arity bare
         end;
         let preferred =
@@ -2402,7 +2435,7 @@ let tuple_adt (n : int) : string =
   let adt = Printf.sprintf "$Tup%d" n in
   if not (Hashtbl.mem adt_ctors adt) then begin
     let ctor = tuple_ctor n in
-    Hashtbl.replace adt_ctors adt [ ctor ];
+    adt_ctors_replace adt [ ctor ];
     Hashtbl.replace adt_arity adt n;
     set_ctor_fields adt ctor (List.init n (fun i -> Smt.SParam i));
     Hashtbl.replace ctor_param_fields ctor (List.init n (fun i -> Param i))
@@ -2711,13 +2744,13 @@ let rec register_adt_names ?(path : string = "") (decls : A.decl list) : unit =
       | A.DType (_, name, tparams, A.TDVariant variants, _)
       | A.DAlwaysLinearType (_, _, name, tparams, A.TDVariant variants, _) ->
         let key = record_key name in
-        Hashtbl.replace adt_ctors key
+        adt_ctors_replace key
           (List.map (fun (v : A.variant) -> ctor_smt_name key v.A.var_name.A.txt) variants);
         Hashtbl.replace adt_arity key (List.length tparams)
       | A.DType (_, name, tparams, A.TDRecord _, _)
       | A.DAlwaysLinearType (_, _, name, tparams, A.TDRecord _, _) ->
         let key = record_key name in
-        Hashtbl.replace adt_ctors key [ ctor_smt_name key name.A.txt ];
+        adt_ctors_replace key [ ctor_smt_name key name.A.txt ];
         Hashtbl.replace adt_arity key (List.length tparams)
       (* An actor's `state { ... }` is a record in every respect the checker
          cares about — named fields, one constructor — registered under the
@@ -2726,7 +2759,7 @@ let rec register_adt_names ?(path : string = "") (decls : A.decl list) : unit =
          (plan phase 4: actor state as an inductive invariant). *)
       | A.DActor (_, name, _, _) ->
         let key = record_key name in
-        Hashtbl.replace adt_ctors key [ ctor_smt_name key name.A.txt ];
+        adt_ctors_replace key [ ctor_smt_name key name.A.txt ];
         Hashtbl.replace adt_arity key 0;
         (* The typechecker synthesises `<Actor>_Msg` for the handlers'
            message constructors (review round 3): a declarant of that name,
@@ -4102,15 +4135,15 @@ let register_builtin_adts () : unit =
         ((builtin_path, bare) :: (try Hashtbl.find adt_decl_paths bare with Not_found -> [])))
     seeded_builtin_names;
   Hashtbl.reset stdlib_declared;
-  Hashtbl.replace adt_ctors list [ "Nil"; "Cons" ];
+  adt_ctors_replace list [ "Nil"; "Cons" ];
   Hashtbl.replace adt_arity list 1;
   set_ctor_fields list "Nil" [];
   set_ctor_fields list "Cons" [ Smt.SParam 0; Smt.SData (list, [ Smt.SParam 0 ]) ];
-  Hashtbl.replace adt_ctors option [ "None"; "Some" ];
+  adt_ctors_replace option [ "None"; "Some" ];
   Hashtbl.replace adt_arity option 1;
   set_ctor_fields option "None" [];
   set_ctor_fields option "Some" [ Smt.SParam 0 ];
-  Hashtbl.replace adt_ctors result [ "Ok"; "Err" ];
+  adt_ctors_replace result [ "Ok"; "Err" ];
   Hashtbl.replace adt_arity result 2;
   set_ctor_fields result "Ok" [ Smt.SParam 0 ];
   set_ctor_fields result "Err" [ Smt.SParam 1 ];
@@ -4255,9 +4288,6 @@ let infer_sorts ~formula (decls : (string * Smt.sort) list) (goal : Smt.term)
          && Hashtbl.mem ctor_field_sorts_poly ctor
       then Option.map (fun k -> (ctor, k)) (int_of_string_opt idx)
       else None
-  in
-  let adt_of_ctor (c : string) : string option =
-    Hashtbl.fold (fun adt ctors acc -> if acc = None && List.mem c ctors then Some adt else acc) adt_ctors None
   in
   (* Slots, in traversal order: a constructor's instance, a set node's element,
      an axiom-measure application's argument instance. *)
