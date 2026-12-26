@@ -1,0 +1,11 @@
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String }
+  derive Relation for Edge
+
+  fn main() do
+    let rules = ~dl"reach(X, Y) :- egde(X, Y)."
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

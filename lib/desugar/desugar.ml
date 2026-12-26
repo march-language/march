@@ -1384,7 +1384,15 @@ let rec desugar_expr (e : expr) : expr =
               interpolated value would be spliced into the source text and could \
               change the parsed structure rather than appear as a value in it."
              name);
-      let fn_name = "Sigil." ^ String.lowercase_ascii name in
+      (* `~dl` is the one sigil whose handler is not in `Sigil`: `stdlib/sigil.march`
+         is loaded for every program, and a call from it into `Datalog` changes
+         which stdlib lemmas a check of `stdlib/list.march` re-proves
+         (specs/todos/2026-12-25-lemma-digest-entry-file-reach.md). *)
+      let fn_name =
+        match String.lowercase_ascii name with
+        | "dl" -> "Datalog.of_string_exn"
+        | n -> "Sigil." ^ n
+      in
       EApp (EVar { txt = fn_name; span = sp }, [content'], sp)
     end
 
