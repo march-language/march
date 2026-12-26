@@ -503,6 +503,8 @@ A query uses existing `[ffi.rust]` archives to calculate its cache keys. Build o
 
 ### Program facts
 
+For a guided tour of this command and the others built on Datalog, with a primer on writing rules, see [Asking questions about a project]({{ site.baseurl }}/docs/datalog-tooling/).
+
 `forge facts` prints what the compiler knows about your project as facts: one per line, fields separated by tabs. With a flag it runs Datalog rules (the stdlib's `Datalog` module, see [stdlib.md](stdlib.md)) over them and prints the answers. Nothing is built.
 
 ```sh

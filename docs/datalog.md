@@ -282,7 +282,8 @@ The same database value supports more than `run`:
   `Datalog.proof_to_string` prints it.
 - `Datalog.query(db, atom)` matches one atom with variables.
 
-`forge facts` and `forge audit --why` are built on this engine; see [Tooling](tooling.md).
+`forge facts`, `forge audit --why` and project rules are built on this engine; see
+[Asking questions about a project]({{ site.baseurl }}/docs/datalog-tooling/).
 
 ## A literal is computed once
 

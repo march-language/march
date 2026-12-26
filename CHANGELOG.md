@@ -1102,6 +1102,10 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **New guide: [Asking questions about a project](docs/datalog-tooling.md).** One small project, taken through
+  `forge why`, `forge audit --why`, `forge facts --why-cap`, your own rules with `forge facts --rules`, project
+  rules in `forge check`, and contracts as facts. It starts with a short primer on writing Datalog rules and ends
+  with the same rules inside a March program, as a checked `~dl` literal.
 - **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
   longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
   referenced functions' capabilities); the Hot code reload row describes the two deploy
