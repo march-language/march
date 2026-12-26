@@ -15525,6 +15525,69 @@ void *march_file_delete(void *path_ptr) {
     return mk_ok_unit();
 }
 
+/* file_symlink(target, path): make [path] a symbolic link whose text is
+ * [target].  The link is an entry of path's directory, so it is pinned as an
+ * entry; the target is not opened. */
+void *march_file_symlink(void *target_ptr, void *path_ptr) {
+    march_string *ps = (march_string *)path_ptr;
+    march_string *ts = (march_string *)target_ptr;
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileWrite", ps->data, MFP_ENTRY) != 0)
+        return mk_err_errno_file_rw(ps->data);
+    int r = symlinkat(ts->data, fp.dirfd, fp.name);
+    if (r != 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    if (r != 0) return mk_err_errno_file_rw(ps->data);
+    return mk_ok_unit();
+}
+
+/* file_read_link(path): the text of the symbolic link at [path].  The entry
+ * itself is read, never followed. */
+void *march_file_read_link(void *path_ptr) {
+    march_string *ps = (march_string *)path_ptr;
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileRead", ps->data, MFP_ENTRY) != 0)
+        return mk_err_errno_file_rw(ps->data);
+    char buf[4097];
+    ssize_t n = readlinkat(fp.dirfd, fp.name, buf, sizeof(buf));
+    if (n >= (ssize_t)sizeof(buf)) { n = -1; errno = ENAMETOOLONG; }
+    int e = errno;
+    mfp_close(&fp);
+    errno = e;
+    if (n < 0) return mk_err_errno_file_rw(ps->data);
+    return mk_ok(march_string_lit(buf, (int64_t)n));
+}
+
+/* file_real_path(path): [path] with every symbolic link resolved, as
+ * realpath(3) gives it.
+ *
+ * Under a path scope the pin hook has already resolved the path and asked
+ * every layer whether that real location is admitted for IO.FileRead: a path
+ * whose real location is outside the scope is refused here exactly as a read
+ * of it is, so the answer never names a place the caller may not read.  The
+ * pinned parent is then used to confirm the last component is there and is
+ * not a link that was swapped in after the check. */
+void *march_file_real_path(void *path_ptr) {
+    march_string *ps = (march_string *)path_ptr;
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileRead", ps->data, MFP_FOLLOW) != 0)
+        return mk_err_errno_file_rw(ps->data);
+    if (!fp.nofollow) {
+        char *real = realpath(ps->data, NULL);
+        if (!real) return mk_err_errno_file_rw(ps->data);
+        void *out = march_string_lit(real, (int64_t)strlen(real));
+        free(real);
+        return mk_ok(out);
+    }
+    struct stat st;
+    int r = fstatat(fp.dirfd, fp.name, &st, AT_SYMLINK_NOFOLLOW);
+    if (r == 0 && S_ISLNK(st.st_mode)) { r = -1; errno = EACCES; }
+    void *out = r == 0 ? march_string_lit(fp.own, (int64_t)strlen(fp.own)) : NULL;
+    mfp_close(&fp);
+    if (r != 0) return mk_err_errno_file_rw(ps->data);
+    return mk_ok(out);
+}
+
 void *march_file_copy(void *src_ptr, void *dst_ptr) {
     march_string *src = (march_string *)src_ptr;
     march_string *dst = (march_string *)dst_ptr;
@@ -16316,6 +16379,35 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
     MARCH_FIELD(pr, 0) = exit_code;
     MARCH_FIELD(pr, 1) = (int64_t)out_str;
     MARCH_FIELD(pr, 2) = (int64_t)err_str;
+    return mk_ok(pr);
+}
+
+/* process_spawn_inherit(command, args) → Result(ProcessResult, String)
+   The child's stdin, stdout and stderr are this process's own, so what it
+   prints appears as it is printed and it sees a terminal when this process
+   does.  ProcessResult(code, "", ""): the exit code, or 128 + n for a child
+   that signal n ended, as a shell reports it.  Everything this process has
+   buffered on stdio is written out first, so the child's output follows it. */
+void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
+    live_proc_reap_sweep();
+    char **argv = spawn_argv_build((march_string *)cmd_obj, args_list);
+    fflush(NULL);
+    pid_t pid = -1;
+    int rc = spawn_child(argv, -1, -1, -1, &pid);
+    if (rc != 0) {
+        void *err = spawn_err(argv[0], rc);
+        spawn_argv_free(argv);
+        return err;
+    }
+    spawn_argv_free(argv);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
+                  : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+    void *pr = march_alloc(16 + 24);
+    MARCH_FIELD(pr, 0) = exit_code;
+    MARCH_FIELD(pr, 1) = (int64_t)march_string_lit("", 0);
+    MARCH_FIELD(pr, 2) = (int64_t)march_string_lit("", 0);
     return mk_ok(pr);
 }
 

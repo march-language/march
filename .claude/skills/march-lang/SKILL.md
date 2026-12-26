@@ -1030,7 +1030,7 @@ Directly callable without module qualification (built into the evaluator).
 | Builtin | Description |
 |---------|-------------|
 | `println(x)` | Print a line; returns `Result((), CapError)` |
-| `IO.write(s)` / `IO.puts(s)` / `IO.warn(s)` | Write (no newline) / line / stderr line; each returns `Result((), CapError)`. The raw `print`, `print_line`, `print_stderr` builtins are stdlib-only |
+| `IO.write(s)` / `IO.puts(s)` / `IO.warn(s)` / `IO.write_err(s)` | Write (no newline) / line / stderr line / stderr with no newline; each returns `Result((), CapError)`. The raw `print`, `print_line`, `print_stderr` builtins are stdlib-only |
 | `print_int(n)` / `print_float(f)` | Typed print |
 | `read_line()` | Read from stdin |
 | `tap(x)` | Print and return |
@@ -1135,7 +1135,8 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | `Process.cwd()` | Working directory |
 | `Process.exit(code)` | Exit process |
 | `Process.argv()` | Command-line args |
-| `Process.run(cmd, args)` | Run a subprocess to completion |
+| `Process.run(cmd, args)` | Run a subprocess to completion; its stdout and stderr are captured |
+| `Process.run_inherit(cmd, args)` | Run a subprocess that shares this program's stdin, stdout and stderr (output streams, colours kept); `Ok(Ok(exit_code))` |
 
 The raw `process_*`, `unix_time*` and `uuid_*` builtins are stdlib-only; each of the
 entry points above returns `Result(T, CapError)` (wrap in `Authority.must(...)` for the

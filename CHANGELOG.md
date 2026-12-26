@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Process.run_inherit(command, args)`** runs a child that shares the program's stdin, stdout and
+  stderr: its output appears as it is written and keeps its colours, and it can read the terminal.
+  It returns the exit code (128 + n for a child that signal n ended). `Process.run` still captures.
+- **`File.symlink(target, path)`, `File.read_link(path)` and `File.real_path(path)`.** Make a
+  symbolic link, read where one points, and resolve a path to its real location. Under a path scope
+  each is refused where a read or write of the same path would be, so `real_path` never names a
+  place outside the scope.
+- **`IO.write_err(s)`** writes to stderr with no newline added, as `IO.write` does to stdout.
 - **`Decimal` arithmetic, order and rounding are proved.** 44 new lemmas in `Decimal` state what
   the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
   coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,

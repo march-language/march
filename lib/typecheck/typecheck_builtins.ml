@@ -376,6 +376,9 @@ let builtin_cap_table : (string * string) list = [
      (File.open_dir_write): the same open, charged IO.FileWrite. *)
   ("dir_open_write",        "IO.FileWrite");
   ("file_delete",           "IO.FileWrite");
+  ("file_symlink",          "IO.FileWrite");
+  ("file_read_link",        "IO.FileRead");
+  ("file_real_path",        "IO.FileRead");
   ("file_rename",           "IO.FileWrite");
   ("dir_mkdir",             "IO.FileWrite");
   ("dir_mkdir_p",           "IO.FileWrite");
@@ -419,6 +422,7 @@ let builtin_cap_table : (string * string) list = [
   ("process_pid",           "IO.Process");
   ("process_exit",          "IO.Process");
   ("process_spawn_sync",    "IO.Process");
+  ("process_spawn_inherit", "IO.Process");
   ("process_spawn_lines",   "IO.Process");
   ("process_spawn_async",   "IO.Process");
   (* IO.Clock *)
@@ -1374,6 +1378,14 @@ let builtin_bindings : (string * scheme) list =
     ("file_append",     Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_append_sync", Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_delete",     Mono (TArrow (t_string, t_result t_unit (TCon ("FileError", [])))));
+    (* file_symlink(target, path): make `path` a symbolic link to `target`,
+       in the order of `ln -s`.  The path is argument 1: Path_ops and
+       Mock_target say so.
+       file_read_link(path): the target as it is written in the link.
+       file_real_path(path): the path with every link resolved. *)
+    ("file_symlink",    Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
+    ("file_read_link",  Mono (TArrow (t_string, t_result t_string (TCon ("FileError", [])))));
+    ("file_real_path",  Mono (TArrow (t_string, t_result t_string (TCon ("FileError", [])))));
     ("file_copy",       Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_rename",     Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_stat",       Mono (TArrow (t_string, t_result (TCon ("FileStat", [])) (TCon ("FileError", [])))));
@@ -1713,6 +1725,11 @@ let builtin_bindings : (string * scheme) list =
     ("process_spawn_lines", Mono
         (TArrow (t_string, TArrow (t_list t_string,
           t_result t_string t_string))));
+    (* The child inherits stdin, stdout and stderr.  The ProcessResult holds
+       its exit code and two empty strings; Process.run_inherit gives the code. *)
+    ("process_spawn_inherit", Mono
+        (TArrow (t_string, TArrow (t_list t_string,
+          t_result (TCon ("ProcessResult", [])) t_string))));
     (* Async (non-blocking) process spawn *)
     ("process_spawn_async", Mono
         (TArrow (t_string, TArrow (t_list t_string,

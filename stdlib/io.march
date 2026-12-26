@@ -66,6 +66,20 @@ mod IO do
   end
 
   doc """
+  Write a string to stderr exactly as it is, with no newline added: the
+  stderr counterpart of `write`.  Use it to pass on text that already has its
+  own line breaks, such as what a child process wrote.
+
+      IO.write_err("warning: ")
+      IO.write_err("disk almost full\n")
+  """
+  fn write_err(s : String) : Result((), CapError) do
+    let? _ = Authority.check("IO.Console", "stderr")
+    print_stderr(s)
+    Ok(())
+  end
+
+  doc """
   Write a string to stderr with a trailing newline.  Useful for
   diagnostics that should not mix with a program's stdout output.
 

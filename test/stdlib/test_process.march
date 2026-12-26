@@ -132,6 +132,33 @@ describe "Process" do
       end
     end
 
+    test "run_inherit gives the child's exit code" do
+      assert (Authority.must(Process.run_inherit("sh", ["-c", "exit 3"])) == Ok(3))
+      assert (Authority.must(Process.run_inherit("true", [])) == Ok(0))
+    end
+
+    test "run_inherit reports a child a signal ended as 128 + the signal" do
+      assert (Authority.must(Process.run_inherit("sh", ["-c", "kill -9 $$"])) == Ok(137))
+      assert (Authority.must(Process.run_inherit("sh", ["-c", "kill -15 $$"])) == Ok(143))
+    end
+
+    test "run_inherit does not capture: a redirect in the child is the only way to see its output" do
+      let out = "/tmp/march_tp_inherit_7c1.txt"
+      assert (Authority.must(Process.run_inherit("sh", ["-c", "echo seen > " ++ out])) == Ok(0))
+      match Authority.must(Process.run("cat", [out])) do
+        Ok(r) -> assert (Process.stdout(r) == "seen\n")
+        Err(msg) -> panic(msg)
+      end
+      let _ = Process.run("rm", ["-f", out])
+    end
+
+    test "run_inherit of a program that cannot run is an error with its name" do
+      match Authority.must(Process.run_inherit("/nonexistent-march-prog", [])) do
+        Err(msg) -> assert string_starts_with(msg, "cannot execute /nonexistent-march-prog: ")
+        Ok(code) -> panic("ran, exit " ++ int_to_string(code))
+      end
+    end
+
     test "a program that cannot run is ProcessFailed" do
       match Authority.must(Process.spawn_async("/nonexistent", [])) do
         Err(Process.ProcessFailed(_)) -> ()

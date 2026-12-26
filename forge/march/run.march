@@ -8,9 +8,9 @@ mod ForgeRun do
   needs IO.Process
 
   -- Print on stderr what a child process wrote there.  `IO.warn` adds a
-  -- line break and IO has no form that does not
-  -- (specs/todos/2026-12-24-io-no-stderr-write-without-newline.md), so the
-  -- text's last line break is dropped first.  git and rm end every message
+  -- line break, so the text's last line break is dropped first.  (This was
+  -- written before `IO.write_err` and `Process.run_inherit` existed; moving
+  -- to them is a separate change.)  git and rm end every message
   -- with one.
   pfn pass_on(text : String) : Unit do
     let n = string_byte_length(text)
