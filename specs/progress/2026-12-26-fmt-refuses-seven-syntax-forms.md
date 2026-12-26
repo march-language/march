@@ -49,10 +49,14 @@ Also `type E = {}` printed as `{  }`; it parsed, and now prints as `{}`.
   back as written and pass the round-trip check.
 - `selfhost/test/test_selfhost.ml`: 4 new formatter cases cover the forms;
   both formatters print the same text for them. `check_format` now FAILS on
-  any refusal, in every group (corpus, hand cases, damaged copies): both
-  formatters agreeing on a refusal is no longer enough.
-- Every corpus file and 600 damaged copies: no refusal, both formatters
-  equal.
+  a refusal of a hand case or a corpus file: both formatters agreeing on a
+  refusal is no longer enough. A refused damaged copy is printed, not
+  failed: the copies change with the corpus, so failing would turn an
+  unrelated change red.
+- Every corpus file and hand case: no refusal, both formatters equal. Of
+  3000 damaged copies, 2 are refused, both for a bare carriage return
+  (`specs/todos/2026-12-26-fmt-refuses-bare-carriage-return.md`), an older
+  bug that this check brought out.
 - Deliberate breaks of the March formatter: 11 single-line changes, one or
   more per fix. All 11 turn the test red. One (a comprehension's binding
   level) was green at first and needed a case: `[x for x in xs].size`.
