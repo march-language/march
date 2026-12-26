@@ -5,7 +5,7 @@ Logged 2026-12-25, after `specs/progress/2026-12-25-msgpack-wire-lemmas.md`.
 1. **`decode(encode(v)) == v` over the value tree.** `decode_one` and `decode_n_vals` /
    `decode_n_pairs` call each other and `decode_one` passes the same list on
    (`unproved:no-int-parameter`): the cycle needs a lexicographic metric (input length, then
-   which function). The round-trip laws are stated on `int_value_mp` and `read_size_mp`, ghost
+   which function). The round-trip laws are stated on `int_value` and `read_size`, ghost
    models of two branches of `decode_one` built from the helpers it calls, and on
    `take_bytes`. With `decode_one` reflected the models can go. Also blocked by item 2 of
    `2026-12-25-refine-constructor-named-as-builtin-type.md`.

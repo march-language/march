@@ -829,6 +829,12 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_append_sync(ptr %path, ptr %data)" };
   { march_name = "file_delete"; c_name = Some "march_file_delete"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_delete(ptr %path)" };
+  { march_name = "file_symlink"; c_name = Some "march_file_symlink"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_symlink(ptr %target, ptr %path)" };
+  { march_name = "file_read_link"; c_name = Some "march_file_read_link"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TCon ("FileError", [])]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_read_link(ptr %path)" };
+  { march_name = "file_real_path"; c_name = Some "march_file_real_path"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TCon ("FileError", [])]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_real_path(ptr %path)" };
   { march_name = "file_copy"; c_name = Some "march_file_copy"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_copy(ptr %src, ptr %dst)" };
   { march_name = "file_rename"; c_name = Some "march_file_rename"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
@@ -861,6 +867,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_dns_resolve(ptr %host)" };
   { march_name = "process_spawn_sync"; c_name = Some "march_process_spawn_sync"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_process_spawn_sync(ptr %cmd, ptr %args)" };
+  { march_name = "process_spawn_inherit"; c_name = Some "march_process_spawn_inherit"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_process_spawn_inherit(ptr %cmd, ptr %args)" };
   { march_name = "process_spawn_lines"; c_name = Some "march_process_spawn_lines"; ret_ty = Some (Tir.TCon ("Result", [Tir.TString; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_process_spawn_lines(ptr %cmd, ptr %args)" };
   { march_name = "process_spawn_async"; c_name = Some "march_process_spawn_async"; ret_ty = Some (Tir.TCon ("Result", [Tir.TCon ("LiveProcess", []); Tir.TString]));
@@ -2088,6 +2096,9 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_file_append";
   PDeclare "march_file_append_sync";
   PDeclare "march_file_delete";
+  PDeclare "march_file_symlink";
+  PDeclare "march_file_read_link";
+  PDeclare "march_file_real_path";
   PDeclare "march_file_copy";
   PDeclare "march_file_rename";
   PDeclare "march_file_stat";
@@ -2104,6 +2115,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_process_pid";
   PDeclare "march_dns_resolve";
   PDeclare "march_process_spawn_sync";
+  PDeclare "march_process_spawn_inherit";
   PDeclare "march_process_spawn_lines";
   PDeclare "march_process_spawn_async";
   PDeclare "march_process_read_line";

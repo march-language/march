@@ -79,6 +79,9 @@ let extern_borrow_table : (string * bool list) list = [
   ("file_open_at",      [false; true; false]);
   ("dir_list_at",       [false; true]);
   ("file_delete",   [true]);
+  ("file_symlink",  [true; true]);
+  ("file_read_link", [true]);
+  ("file_real_path", [true]);
   ("file_copy",     [true; true]);
   ("file_rename",   [true; true]);
   ("file_stat",     [true]);
@@ -680,6 +683,7 @@ let extern_borrow_table : (string * bool list) list = [
   ("observe_query",       [true]);
   ("process_set_env",     [true; true]);
   ("process_spawn_sync",  [true; true]);
+  ("process_spawn_inherit", [true; true]);
   ("process_spawn_lines", [true; true]);
   ("process_spawn_async", [true; true]);
   ("process_read_line",   [true]);

@@ -1,0 +1,589 @@
+-- ForgeBuildPaths: the library path and the dependency grants a build hands
+-- to the compiler (forge/lib/cmd_build.ml: `lib_paths`, `dep_grants_text`,
+-- `lib_path_env` and what they are built from).
+--
+-- Nothing here prints.  A function that reads a dependency's forge.toml
+-- gives back that file's path and warnings (`FbLoaded`), and the command
+-- prints them with `ForgeWarn.fresh`.
+mod ForgeBuildPaths do
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- A dependency in the walk: the root of the project that declared it, its
+  -- name, and where it comes from.
+  type FbDep = FbDep(String, String, ForgeProject.FpDep)
+
+  -- A manifest that was read on the way: its path and its warnings.
+  type FbLoaded = FbLoaded(String, List(String))
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(s)
+    let m = len(suffix)
+    n >= m && string_slice(s, n - m, m) == suffix
+  end
+
+  -- A directory's entries in byte order, which is the order OCaml's
+  -- `compare` sorts them in.
+  pfn sorted_entries(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) ->
+        List.sort_by(List.filter(names, fn n -> n != "." && n != ".."), fn (a, b) -> ForgeText.order(a, b) <= 0)
+      _ -> Nil
+    end
+  end
+
+  doc "The real location of `path`, or `path` itself when it cannot be resolved."
+  fn real(path : String) : String do
+    match File.real_path(path) do
+      Ok(Ok(p)) -> p
+      _ -> path
+    end
+  end
+
+  doc "`path` as an absolute path: under `cwd` when it is relative."
+  fn abs_path(cwd : String, path : String) : String do
+    if ForgeProject.is_relative(path) do join(cwd, path) else path end
+  end
+
+  -- A walk does not enter a directory that is already on its own path
+  -- (`sub -> .`), or two such links make it double at every level.  OCaml
+  -- forge knows a directory by its device and inode; here it is the real
+  -- path.  A directory that cannot be resolved is entered.
+  pfn enter(ancestors : List(String), dir : String) : Option(List(String)) do
+    match File.real_path(dir) do
+      Ok(Ok(id)) -> if List.any(ancestors, fn a -> a == id) do None else Some(Cons(id, ancestors)) end
+      _ -> Some(ancestors)
+    end
+  end
+
+  doc "True for a file named like a test (`test_*.march`, `*_test.march`): a build never compiles one."
+  fn is_test_file(name : String) : Bool do
+    (len(name) > 5 && string_slice(name, 0, 5) == "test_" && ends_with(name, ".march")) || ends_with(name, "_test.march")
+  end
+
+  pfn is_appledouble(name : String) : Bool do
+    len(name) >= 2 && string_slice(name, 0, 2) == "._"
+  end
+
+  @[no_warn_recursion]
+  pfn files_walk(ancestors : List(String), acc : List(String), d : String) : List(String) do
+    if !exists(d) do acc
+    else
+      match (if is_dir(d) do enter(ancestors, d) else Some(ancestors) end) do
+        None -> acc
+        Some(inside) -> files_each(inside, acc, d, sorted_entries(d))
+      end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn files_each(ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let path = join(d, name)
+        let acc2 =
+          if is_appledouble(name) do acc
+          else if is_dir(path) do files_walk(ancestors, acc, path)
+          else if ends_with(name, ".march") && !is_test_file(name) do Cons(path, acc)
+          else acc end end end
+        files_each(ancestors, acc2, d, rest)
+    end
+  end
+
+  doc """
+  Every `.march` file under `dir` that is not a test file, the last one found
+  first (OCaml forge builds this list by adding to its front).
+  """
+  fn find_march_files(dir : String) : List(String) do
+    files_walk(Nil, Nil, dir)
+  end
+
+  @[no_warn_recursion]
+  pfn dirs_walk(ancestors : List(String), acc : List(String), d : String) : List(String) do
+    if !is_dir(d) do acc
+    else
+      match enter(ancestors, d) do
+        None -> acc
+        Some(inside) -> dirs_each(inside, Cons(d, acc), d, sorted_entries(d))
+      end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn dirs_each(ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let path = join(d, name)
+        dirs_each(ancestors, (if is_dir(path) do dirs_walk(ancestors, acc, path) else acc end), d, rest)
+    end
+  end
+
+  doc """
+  `dir` and every directory under it, each before what it holds.  The
+  compiler looks in each directory on its library path but not below it, so
+  a library root goes on the path with all its subdirectories.
+  """
+  fn collect_lib_dirs(dir : String) : List(String) do
+    List.reverse(dirs_walk(Nil, Nil, dir))
+  end
+
+  -- ── Dependencies ──────────────────────────────────────────────────────
+
+  doc "The coordinates the project in `root` locked: none when it has no forge.lock that can be read."
+  fn coords_of(root : String) : List((String, String)) do
+    match File.read(join(root, "forge.lock")) do
+      Ok(Ok(text)) ->
+        match ForgeLockfile.of_text(text) do
+          (entries, _) -> ForgeProject.dep_coords(entries)
+        end
+      _ -> Nil
+    end
+  end
+
+  -- The directory a dependency that is not a path dependency puts on the
+  -- library path: lib/ of its place in the cache, or that place itself.
+  pfn cached_lib(world : ForgeProject.FpWorld, coords : List((String, String)), name : String) : Option(String) do
+    match ForgeProject.cache_dir(world, coords, false, name) do
+      None -> None
+      Some(dir) ->
+        let lib = join(dir, "lib")
+        if exists(lib) do Some(lib) else Some(dir) end
+    end
+  end
+
+  doc "The first directory a dependency puts on the library path, when it is installed."
+  fn dep_lib_root(world : ForgeProject.FpWorld, coords : List((String, String)), root : String, name : String, dep : ForgeProject.FpDep) : Option(String) do
+    match dep do
+      ForgeProject.FpPath(rel) ->
+        let at = if ForgeProject.is_relative(rel) do join(root, rel) else rel end
+        let lib = join(at, "lib")
+        if exists(lib) do Some(lib)
+        else if exists(at) do Some(at)
+        else None end end
+      _ -> cached_lib(world, coords, name)
+    end
+  end
+
+  doc "Every directory a dependency puts on the library path."
+  fn dep_to_lib_paths(world : ForgeProject.FpWorld, coords : List((String, String)), root : String, name : String, dep : ForgeProject.FpDep) : List(String) do
+    match dep_lib_root(world, coords, root, name, dep) do
+      Some(d) -> collect_lib_dirs(d)
+      None -> Nil
+    end
+  end
+
+  doc "Where a dependency is installed: a path dependency's own directory, any other at the place forge.lock names."
+  fn installed_dep_root(world : ForgeProject.FpWorld, coords : List((String, String)), root : String, name : String, dep : ForgeProject.FpDep) : Option(String) do
+    match dep do
+      ForgeProject.FpPath(rel) -> Some(if ForgeProject.is_relative(rel) do join(root, rel) else rel end)
+      _ -> ForgeProject.cache_dir(world, coords, true, name)
+    end
+  end
+
+  -- Pass A of one depth: every dependency not seen yet, in declared order.
+  pfn claim(level : List((String, List((String, ForgeProject.FpDep)))), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
+    match level do
+      Nil -> (seen, List.reverse(acc))
+      Cons((root, deps), rest) ->
+        match claim_deps(root, deps, seen, acc) do
+          (seen2, acc2) -> claim(rest, seen2, acc2)
+        end
+    end
+  end
+
+  pfn claim_deps(root : String, deps : List((String, ForgeProject.FpDep)), seen : List(String), acc : List(FbDep)) : (List(String), List(FbDep)) do
+    match deps do
+      Nil -> (seen, acc)
+      Cons((name, dep), rest) ->
+        if List.any(seen, fn s -> s == name) do claim_deps(root, rest, seen, acc)
+        else claim_deps(root, rest, Cons(name, seen), Cons(FbDep(root, name, dep), acc)) end
+    end
+  end
+
+  -- Pass B: the next depth, from the manifests of the dependencies just claimed.
+  pfn descend(world : ForgeProject.FpWorld, coords : List((String, String)), entries : List(FbDep),
+              next : List((String, List((String, ForgeProject.FpDep)))), loads : List(FbLoaded))
+      : (List((String, List((String, ForgeProject.FpDep)))), List(FbLoaded)) do
+    match entries do
+      Nil -> (List.reverse(next), loads)
+      Cons(FbDep(root, name, dep), rest) ->
+        match installed_dep_root(world, coords, root, name, dep) do
+          Some(dir) ->
+            if exists(join(dir, "forge.toml")) do
+              match ForgeProject.load_from_dir(dir) do
+                (path, ws, Ok(p)) -> descend(world, coords, rest, Cons((dir, p.deps), next), Cons(FbLoaded(path, ws), loads))
+                (path, ws, Err(_)) -> descend(world, coords, rest, next, Cons(FbLoaded(path, ws), loads))
+              end
+            else descend(world, coords, rest, next, loads) end
+          None -> descend(world, coords, rest, next, loads)
+        end
+    end
+  end
+
+  pfn levels(world : ForgeProject.FpWorld, coords : List((String, String)), frontier : List((String, List((String, ForgeProject.FpDep)))),
+             seen : List(String), out : List(FbDep), loads : List(FbLoaded)) : (List(FbDep), List(FbLoaded)) do
+    match frontier do
+      Nil -> (out, List.reverse(loads))
+      _ ->
+        match claim(frontier, seen, Nil) do
+          (seen2, entries) ->
+            match descend(world, coords, entries, Nil, loads) do
+              (next, loads2) -> levels(world, coords, next, seen2, List.append(out, entries), loads2)
+            end
+        end
+    end
+  end
+
+  doc """
+  `deps`, declared by the project in `root`, and the dependencies of each,
+  level by level: a dependency nearer the project wins over one of the same
+  name further away.  Also the manifests read on the way.
+  """
+  fn collect_transitive_deps(world : ForgeProject.FpWorld, coords : List((String, String)), root : String,
+                             deps : List((String, ForgeProject.FpDep))) : (List(FbDep), List(FbLoaded)) do
+    levels(world, coords, [(root, deps)], Nil, Nil, Nil)
+  end
+
+  doc "The dependencies a build sees: [deps] for a release, with [dev-deps] and [dev-only-deps] otherwise."
+  fn build_scope(release : Bool, proj : ForgeProject.FpProject) : List((String, ForgeProject.FpDep)) do
+    if release do proj.deps else List.append(proj.deps, List.append(proj.dev_deps, proj.dev_only_deps)) end
+  end
+
+  pfn all_lib_paths(world : ForgeProject.FpWorld, coords : List((String, String)), entries : List(FbDep)) : List(String) do
+    match entries do
+      Nil -> Nil
+      Cons(FbDep(root, name, dep), rest) ->
+        List.append(dep_to_lib_paths(world, coords, root, name, dep), all_lib_paths(world, coords, rest))
+    end
+  end
+
+  doc """
+  The directories of MARCH_LIB_PATH for a build of `proj`: each dependency's
+  library directories, the project's own lib/ with its subdirectories, then
+  .forge/generated and config/ when they are there.
+  """
+  fn lib_paths(world : ForgeProject.FpWorld, release : Bool, proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
+    let coords = coords_of(proj.root)
+    match collect_transitive_deps(world, coords, proj.root, build_scope(release, proj)) do
+      (entries, loads) ->
+        let gen = join(proj.root, ".forge/generated")
+        let config = join(proj.root, "config")
+        let tail = List.append((if exists(gen) do [gen] else Nil end), (if exists(config) do [config] else Nil end))
+        (List.append(all_lib_paths(world, coords, entries), List.append(collect_lib_dirs(join(proj.root, "lib")), tail)), loads)
+    end
+  end
+
+  -- ── Dependency grants ─────────────────────────────────────────────────
+
+  pfn grant_text(grant : List(String)) : String do
+    match grant do
+      Nil -> "()"
+      _ -> string_join(grant, ", ")
+    end
+  end
+
+  pfn is_under(root : String, dir : String) : Bool do
+    dir == root || string_starts_with(dir, root ++ "/")
+  end
+
+  pfn on_some(on_path : List(String), root : String) : Bool do
+    List.any(on_path, fn d -> is_under(root, d))
+  end
+
+  pfn mentions_grant(text : String, i : Int) : Bool do
+    if i + 5 > len(text) do false
+    else if string_slice(text, i, 5) == "grant" do true
+    else mentions_grant(text, i + 1) end end
+  end
+
+  pfn find_entry(closure : List(FbDep), name : String) : Option(FbDep) do
+    match closure do
+      Nil -> None
+      Cons(FbDep(r, n, d), rest) -> if n == name do Some(FbDep(r, n, d)) else find_entry(rest, name) end
+    end
+  end
+
+  pfn real_lib_root(world : ForgeProject.FpWorld, coords : List((String, String)), cwd : String, entry : Option(FbDep)) : Option(String) do
+    match entry do
+      None -> None
+      Some(FbDep(root, name, dep)) ->
+        match dep_lib_root(world, coords, root, name, dep) do
+          Some(r) -> Some(real(abs_path(cwd, r)))
+          None -> None
+        end
+    end
+  end
+
+  pfn nested_fail(at : String, a_name : String, b_name : String, text : String, why : String) : String do
+    at ++ ": '" ++ a_name ++ "' grants its dependency '" ++ b_name ++ "' `" ++ text ++ "`, but " ++ why ++ ", so the grant cannot be applied"
+  end
+
+  -- The library root `found` of `what`, when it is installed and on the path.
+  pfn placed(at : String, a_name : String, b_name : String, text : String, on_path : List(String), what : String,
+             found : Option(String)) : Result(String, String) do
+    match found do
+      None -> Err(nested_fail(at, a_name, b_name, text, what ++ " is not installed (run `forge deps`)"))
+      Some(r) ->
+        if on_some(on_path, r) do Ok(r)
+        else Err(nested_fail(at, a_name, b_name, text, "the library root " ++ r ++ " of " ++ what ++ " is not on the MARCH_LIB_PATH this command uses")) end
+    end
+  end
+
+  -- The lines for what package A grants its own dependencies.
+  pfn nested_of(world : ForgeProject.FpWorld, coords : List((String, String)), cwd : String, on_path : List(String),
+                closure : List(FbDep), a : FbDep, a_name : String, a_manifest : String, a_proj : ForgeProject.FpProject,
+                deps : List((String, ForgeProject.FpDep)), acc : List(String)) : Result(List(String), String) do
+    match deps do
+      Nil -> Ok(List.reverse(acc))
+      Cons((b_name, _), rest) ->
+        match ForgeProject.grant_of(a_proj, b_name) do
+          None -> nested_of(world, coords, cwd, on_path, closure, a, a_name, a_manifest, a_proj, rest, acc)
+          Some((grant, line)) ->
+            let text = grant_text(grant)
+            let at = a_manifest ++ ":" ++ int_to_string(line)
+            match placed(at, a_name, b_name, text, on_path, "'" ++ b_name ++ "'", real_lib_root(world, coords, cwd, find_entry(closure, b_name))) do
+              Err(e) -> Err(e)
+              Ok(b_root) ->
+                match placed(at, a_name, b_name, text, on_path, "'" ++ a_name ++ "'", real_lib_root(world, coords, cwd, Some(a))) do
+                  Err(e) -> Err(e)
+                  Ok(a_root) ->
+                    let row = string_join([b_name, b_root, at, text, a_name, a_root], "\t")
+                    nested_of(world, coords, cwd, on_path, closure, a, a_name, a_manifest, a_proj, rest, Cons(row, acc))
+                end
+            end
+        end
+    end
+  end
+
+  pfn nested_each(world : ForgeProject.FpWorld, coords : List((String, String)), cwd : String, on_path : List(String),
+                  closure : List(FbDep), todo : List(FbDep), acc : List(String), loads : List(FbLoaded))
+      : (Result(List(String), String), List(FbLoaded)) do
+    match todo do
+      Nil -> (Ok(acc), List.reverse(loads))
+      Cons(FbDep(a_root, a_name, a_dep), rest) ->
+        match installed_dep_root(world, coords, a_root, a_name, a_dep) do
+          None -> nested_each(world, coords, cwd, on_path, closure, rest, acc, loads)
+          Some(a_dir) ->
+            if !exists(join(a_dir, "forge.toml")) do nested_each(world, coords, cwd, on_path, closure, rest, acc, loads)
+            else
+              let a_manifest = join(real(abs_path(cwd, a_dir)), "forge.toml")
+              match ForgeProject.load_from_dir(a_dir) do
+                (path, ws, Err(err)) ->
+                  let text = match File.read(a_manifest) do
+                    Ok(Ok(t)) -> t
+                    _ -> ""
+                  end
+                  let loads2 = Cons(FbLoaded(path, ws), loads)
+                  if mentions_grant(text, 0) do
+                    (Err(a_manifest ++ ": the forge.toml of '" ++ a_name ++ "' could not be read (" ++ err ++ "), and it grants its dependencies something, so those grants cannot be applied; fix that manifest or use another version of '" ++ a_name ++ "'"), List.reverse(loads2))
+                  else nested_each(world, coords, cwd, on_path, closure, rest, acc, loads2) end
+                (path, ws, Ok(a_proj)) ->
+                  let loads2 = Cons(FbLoaded(path, ws), loads)
+                  match ForgeProject.grant_conflict(a_proj) do
+                    Some(msg) -> (Err(join(a_dir, "") ++ msg), List.reverse(loads2))
+                    None ->
+                      match nested_of(world, coords, cwd, on_path, closure, FbDep(a_root, a_name, a_dep), a_name, a_manifest, a_proj, a_proj.deps, Nil) do
+                        Err(e) -> (Err(e), List.reverse(loads2))
+                        Ok(rows) -> nested_each(world, coords, cwd, on_path, closure, rest, List.append(acc, rows), loads2)
+                      end
+                  end
+              end
+            end
+        end
+    end
+  end
+
+  -- The lines for what the project itself grants the dependencies in scope.
+  pfn own_lines(world : ForgeProject.FpWorld, coords : List((String, String)), cwd : String, on_path : List(String),
+                proj : ForgeProject.FpProject, root : String, manifest : String, scope : List((String, ForgeProject.FpDep)),
+                seen : List(String), acc : List(String)) : Result(List(String), String) do
+    match scope do
+      Nil -> Ok(List.reverse(acc))
+      Cons((name, dep), rest) ->
+        if List.any(seen, fn s -> s == name) do own_lines(world, coords, cwd, on_path, proj, root, manifest, rest, seen, acc)
+        else
+          let seen2 = Cons(name, seen)
+          match ForgeProject.grant_of(proj, name) do
+            None -> own_lines(world, coords, cwd, on_path, proj, root, manifest, rest, seen2, acc)
+            Some((grant, line)) ->
+              let text = grant_text(grant)
+              let at = manifest ++ ":" ++ int_to_string(line)
+              match dep_lib_root(world, coords, root, name, dep) do
+                None ->
+                  Err(at ++ ": dependency '" ++ name ++ "' is granted `" ++ text ++ "`, but it is not installed (run `forge deps`), so the grant cannot be applied")
+                Some(found) ->
+                  let lib_root = real(abs_path(cwd, found))
+                  if !on_some(on_path, lib_root) do
+                    Err(at ++ ": dependency '" ++ name ++ "' is granted `" ++ text ++ "`, but its library root " ++ lib_root ++ " is not on the MARCH_LIB_PATH this command uses, so the grant cannot be applied")
+                  else
+                    own_lines(world, coords, cwd, on_path, proj, root, manifest, rest, seen2, Cons(string_join([name, lib_root, at, text], "\t"), acc))
+                  end
+              end
+          end
+        end
+    end
+  end
+
+  doc """
+  The text of the grants file for the dependencies in `scope` that are
+  granted something, by the project or by another dependency, or `None` when
+  nothing is granted.  `paths` is the library path the command runs with.
+  An `Err` is a grant that cannot be placed: skipping it would run the
+  dependency with no limit.
+  """
+  fn dep_grants_text(world : ForgeProject.FpWorld, cwd : String, scope : List((String, ForgeProject.FpDep)), paths : List(String),
+                     proj : ForgeProject.FpProject) : (Result(Option(String), String), List(FbLoaded)) do
+    match ForgeProject.grant_conflict(proj) do
+      Some(msg) -> (Err(join(proj.root, "") ++ msg), Nil)
+      None ->
+        let coords = coords_of(proj.root)
+        let root = abs_path(cwd, proj.root)
+        let manifest = join(real(root), "forge.toml")
+        let on_path = List.map(paths, fn d -> real(abs_path(cwd, d)))
+        match own_lines(world, coords, cwd, on_path, proj, root, manifest, scope, Nil, Nil) do
+          Err(e) -> (Err(e), Nil)
+          Ok(own) ->
+            match collect_transitive_deps(world, coords, root, scope) do
+              (closure, _) ->
+                match nested_each(world, coords, cwd, on_path, closure, closure, Nil, Nil) do
+                  (Err(e), loads) -> (Err(e), loads)
+                  (Ok(nested), loads) ->
+                    match List.append(own, nested) do
+                      Nil -> (Ok(None), loads)
+                      rows ->
+                        let head = "# Dependency grants, written by forge from " ++ manifest ++ ". Do not edit."
+                        (Ok(Some(string_join(Cons(head, rows), "\n") ++ "\n")), loads)
+                    end
+                end
+            end
+        end
+    end
+  end
+
+  doc "The grants file for one exact text: named by the text's digest, so two commands never read each other's."
+  fn dep_grants_file(proj : ForgeProject.FpProject, text : String) : String do
+    join(proj.root, join(".forge", "dep-grants-" ++ md5(text)))
+  end
+
+  pfn write_grants(file : String, text : String) : Unit do
+    let current = match File.read(file) do
+      Ok(Ok(t)) -> Some(t)
+      _ -> None
+    end
+    if current == Some(text) do ()
+    else
+      let dir = ForgeProject.dirname(file)
+      Authority.ignore(Dir.mkdir_p(dir))
+      let pid = match Process.pid() do
+        Ok(n) -> int_to_string(n)
+        Err(_) -> "0"
+      end
+      let tmp = join(dir, "dep-grants." ++ pid ++ ".tmp")
+      Authority.ignore(File.write(tmp, text))
+      Authority.ignore(File.rename(tmp, file))
+      ()
+    end
+  end
+
+  doc """
+  Write the grants file and give the shell assignment that names it,
+  `MARCH_DEP_GRANTS='<path>' `, or "" when nothing is granted.  The file is
+  written under another name and renamed, so no reader sees half of it.
+  """
+  fn dep_grants_env(world : ForgeProject.FpWorld, cwd : String, scope : List((String, ForgeProject.FpDep)), paths : List(String),
+                    proj : ForgeProject.FpProject) : (Result(String, String), List(FbLoaded)) do
+    match dep_grants_text(world, cwd, scope, paths, proj) do
+      (Err(e), loads) -> (Err(e), loads)
+      (Ok(None), loads) -> (Ok(""), loads)
+      (Ok(Some(text)), loads) ->
+        let file = abs_path(cwd, dep_grants_file(proj, text))
+        write_grants(file, text)
+        (Ok("MARCH_DEP_GRANTS=" ++ ForgeText.shell_quoted(file) ++ " "), loads)
+    end
+  end
+
+  pfn unquote(env : String, i : Int, acc : List(String)) : Option(String) do
+    if i >= len(env) do None
+    else if string_slice(env, i, 1) == "'" do
+      if i + 3 < len(env) && string_slice(env, i, 4) == "'\\''" do unquote(env, i + 4, Cons("'", acc))
+      else Some(string_join(List.reverse(acc), "")) end
+    else unquote(env, i + 1, Cons(string_slice(env, i, 1), acc)) end end
+  end
+
+  pfn find_sub(s : String, sub : String, i : Int) : Option(Int) do
+    if i + len(sub) > len(s) do None
+    else if string_slice(s, i, len(sub)) == sub do Some(i)
+    else find_sub(s, sub, i + 1) end end
+  end
+
+  doc "The grants file a prefix from `dep_grants_env` names, if any."
+  fn dep_grants_file_of_env(env : String) : Option(String) do
+    let tag = "MARCH_DEP_GRANTS='"
+    match find_sub(env, tag, 0) do
+      None -> None
+      Some(i) -> unquote(env, i + len(tag), Nil)
+    end
+  end
+
+  doc "`PATH=<dir of the resolved march>:$PATH `, or \"\" when a build uses the `march` on PATH."
+  fn path_prefix(home : String, cwd : String) : Result(String, String) do
+    match ForgeToolchain.march_command(home, cwd) do
+      Err(e) -> Err(e)
+      Ok(exe) ->
+        if ForgeProject.is_relative(exe) do Ok("")
+        else Ok("PATH=" ++ ForgeText.shell_quoted(ForgeProject.dirname(exe)) ++ ":$PATH ") end
+    end
+  end
+
+  doc """
+  The shell prefix every `march` of a build runs under: the resolved
+  toolchain first on PATH, the [refine] limit, MARCH_DEP_GRANTS when
+  `grants` and something is granted, and MARCH_LIB_PATH.  `march_home` is
+  the toolchain directory (`ForgeToolchain.march_home`), when there is one.
+  """
+  fn lib_path_env(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, release : Bool, grants : Bool,
+                  proj : ForgeProject.FpProject) : (Result(String, String), List(FbLoaded)) do
+    match lib_paths(world, release, proj) do
+      (paths, loads) ->
+        let toolchain = match march_home do
+          None -> ""
+          Some(home) ->
+            match path_prefix(home, cwd) do
+              Ok(p) -> p
+              Err(_) -> ""
+            end
+        end
+        let quoted = string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":")
+        let rlimit = match proj.refine_rlimit do
+          Some(n) -> "MARCH_REFINE_RLIMIT=" ++ int_to_string(n) ++ " "
+          None -> ""
+        end
+        let granted =
+          if grants do dep_grants_env(world, cwd, build_scope(release, proj), paths, proj) else (Ok(""), Nil) end
+        match granted do
+          (Err(e), more) -> (Err(e), List.append(loads, more))
+          (Ok(g), more) -> (Ok(toolchain ++ rlimit ++ g ++ "MARCH_LIB_PATH=" ++ quoted ++ " "), List.append(loads, more))
+        end
+    end
+  end
+end
