@@ -1,0 +1,21 @@
+exit: 1
+-- SYNTAX ------------ errors/sigil_interpolation_1.march
+
+Cannot interpolate into a ~dl sigil. Its content is parsed, so an interpolated value would be spliced into the source text and could change the parsed structure rather than appear as a value in it. [sigil_interpolation]
+
+13 |     let rules = ~dl"reach(${who}, Y) :- edge(${who}, Y, _)."
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Build the value programmatically instead — e.g. parse a literal document and set fields on it — so the interpolated value is data rather than source text.
+
+
+-- HINT: REFINEMENT -- errors/sigil_interpolation_1.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+14 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

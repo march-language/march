@@ -25,7 +25,10 @@ written largely in March. This directory holds the parts that have moved.
 | `toml.march` | `forge/lib/toml.ml` | `ForgeToml`: forge's own reader for `forge.toml`, with the line of every section and key |
 | `text.march` | (OCaml's `%S`, `int_of_string_opt`, `String.compare`, `String.split_on_char`) | `ForgeText`: text read and written the way OCaml's standard library does it |
 | `semver.march` | `forge/lib/resolver_version.ml`, the bump in `versioning.ml` | `ForgeVersion`: a version: read, print, compare, bump |
-| `project.march` | part of `forge/lib/project.ml` | `ForgeProject`: a project's name, version, license and `[deps]`, every check that rejects a manifest, and where an installed dependency lives |
+| `constraint.march` | `forge/lib/resolver_constraint.ml` | `ForgeConstraint`: a constraint on a version: read, print, test a version against it |
+| `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
+| `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
+| `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm and show what it prints |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -41,7 +44,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
-Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`) because
+Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`, `Fc...`, `Fk...`) because
 March has one global namespace for modules and one for types, and these files
 are loaded next to the stdlib.
 
@@ -68,7 +71,13 @@ forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
 forge-march format [--check | --stdin-file FILE]
+forge-march toolchain list
+forge-march toolchain which
+forge-march toolchain pin [--] VERSION
+forge-march toolchain uninstall [--] VERSION
 ```
+
+The toolchain commands also read `MARCH_HOME`.
 
 `selfhost/` is on the library path because `forge format` is the formatter
 written there. For `forge format --stdin`, forge reads standard input into a
@@ -121,14 +130,20 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, seven cases:
+`forge/test/test_forge_march.ml`, eight cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
-2. 497 manifests (64 written by hand, 33 `rlimit` values, 400 damaged copies
+2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
    with one character removed, added or changed): the parsed document with
    its line numbers or the error, the unknown-key warnings, then the project
-   (name, version, license, dependencies) or the reason it is rejected. Also
-   15 paths and 11 `FORGE_OFFLINE` values.
+   or the reason it is rejected. A project is 17 lines: every field, every
+   dependency table with the source of each dependency, the grants with
+   their lines, the grant each dependency ends up with, and the message for
+   two declarations that disagree. Also 15 paths and 11 `FORGE_OFFLINE`
+   values.
+   On a cache built for the test: where 8 dependencies are found under 3
+   sets of lockfile coordinates, online and offline, strict and not (96
+   lookups); and the entry file of 9 projects, for a native and a JS build.
    44 sets of `forge licenses` rows (4 written by hand, 40 generated): their
    order, the table, the JSON, and whether a license is missing. The names
    and values hold quotes, backslashes, control characters and bytes outside
@@ -138,6 +153,13 @@ plain breadth-first walk.
    each one that is a version and its order against all the others; 70 pairs
    of current version and bump for `forge version`; and its rewrite of the
    `version` line in 71 manifests with 3 new versions each.
+   57 texts as constraints, each one that is a constraint printed and tested
+   against every version; 197 lockfiles (20 written by hand, 27 written by
+   the OCaml writer, 150 damaged copies): the entries, the manifest hash,
+   the format, the toolchain, the coordinate of each dependency, and
+   whether two manifests have drifted; the
+   lockfile text for 27 sets of entries; the hash of 64 manifests; 21 tags,
+   14 pin files, 56 `march` requirements and 7 drift pairs.
 3. The two programs on the same projects on disk, 54 runs (35 of `tree` and
    `why`, 19 of `licenses`): what they print, the exit status and stderr.
 4. The handover: `forge` with the March program against `forge` with
@@ -164,6 +186,13 @@ plain breadth-first walk.
 7. `forge init`: 7 directories (names with a space and a quote, a manifest
    that is there, `forge.toml` as a directory and as a dangling link, a
    directory inside another project), the same way.
+
+8. `forge toolchain list`, `which`, `pin` and `uninstall`: 13 trees (a March
+   home with installed toolchains and an active one, none at all, pins that
+   are good, not installed, not a tag, empty or a directory, an active link
+   that dangles, is a file, or is absolute, names that sort by byte, and
+   `~/.march` in place of `MARCH_HOME`), 11 forms each and 7 more command
+   lines, the same three runs.
 
 forge's front end loads the project around the current directory before any
 command runs, and prints its unknown-key warnings. `forge init` reads no

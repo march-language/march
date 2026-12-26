@@ -1115,17 +1115,27 @@ mod DateTime do
 
   -- The month search keeps (days before the month) + (day of month - 1),
   -- and ends on a day that month has.
+  --
+  -- `rem >= 0` is a premise of the statement, not a refinement of the
+  -- parameter. A caller passes `pair_b(year_of_days(days))`, and a
+  -- precondition on that term is skipped when this module is checked as a
+  -- library: the term goes through the year search, which is not reflected
+  -- there. A premise needs no check at the call.
   @[lemma]
-  pfn find_month_keeps(y : Int, m : {Int | _ >= 1}, rem : {Int | _ >= 0})
-    : {Unit | month_sum(y, pair_a(find_month(y, m, rem)), 1, 0) + pair_b(find_month(y, m, rem)) - 1 == month_sum(y, m, 1, 0) + rem &&
-              pair_b(find_month(y, m, rem)) >= 1 &&
-              pair_b(find_month(y, m, rem)) <= days_in_month(y, pair_a(find_month(y, m, rem))) &&
-              pair_a(find_month(y, m, rem)) >= m} do
-    month_len_range(y, m)
-    if rem < days_in_month(y, m) do ()
+  pfn find_month_keeps(y : Int, m : {Int | _ >= 1}, rem : Int)
+    : {Unit | rem < 0 ||
+              (month_sum(y, pair_a(find_month(y, m, rem)), 1, 0) + pair_b(find_month(y, m, rem)) - 1 == month_sum(y, m, 1, 0) + rem &&
+               pair_b(find_month(y, m, rem)) >= 1 &&
+               pair_b(find_month(y, m, rem)) <= days_in_month(y, pair_a(find_month(y, m, rem))) &&
+               pair_a(find_month(y, m, rem)) >= m)} do
+    if rem < 0 do ()
     else
-      month_sum_snoc(y, m, 1, 0)
-      find_month_keeps(y, m + 1, rem - days_in_month(y, m))
+      month_len_range(y, m)
+      if rem < days_in_month(y, m) do ()
+      else
+        month_sum_snoc(y, m, 1, 0)
+        find_month_keeps(y, m + 1, rem - days_in_month(y, m))
+      end
     end
   end
 
@@ -1163,11 +1173,12 @@ mod DateTime do
     month_sum_snoc(y, 12, 1, 0)
   end
 
-  -- A later month starts no earlier.
+  -- A later month starts no earlier. `m >= k` is a premise of the statement,
+  -- for the same reason as `rem >= 0` in `find_month_keeps`.
   @[lemma]
-  pfn month_sum_grows(y : Int, k : {Int | _ >= 1}, m : {Int | _ >= k})
-    : {Unit | month_sum(y, m, 1, 0) >= month_sum(y, k, 1, 0)} do
-    if m == k do ()
+  pfn month_sum_grows(y : Int, k : {Int | _ >= 1}, m : Int)
+    : {Unit | m < k || month_sum(y, m, 1, 0) >= month_sum(y, k, 1, 0)} do
+    if m <= k do ()
     else
       month_sum_grows(y, k, m - 1)
       month_sum_snoc(y, m - 1, 1, 0)
@@ -1193,9 +1204,7 @@ mod DateTime do
     year_of_days_keeps(days)
     find_month_keeps(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))
     months_fill_year(pair_a(year_of_days(days)))
-    if pair_a(find_month(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))) >= 13 do
-      month_sum_grows(pair_a(year_of_days(days)), 13, pair_a(find_month(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))))
-    else () end
+    month_sum_grows(pair_a(year_of_days(days)), 13, pair_a(find_month(pair_a(year_of_days(days)), 1, pair_b(year_of_days(days)))))
   end
 
   -- A timestamp splits into whole days and 0..86399 seconds, before 1970 too.

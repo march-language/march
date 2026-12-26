@@ -1762,14 +1762,16 @@ the bare string via `match iface with | "Eq" -> … | "Show" -> … | "Hash" ->
 … | "Ord" -> … | "Json" -> … | _ -> error` (branch line numbers re-grepped
 live: `"Eq"` at `:1128`, `"Show"` at `:1200`, `"Hash"` at `:1260`, `"Ord"` at
 `:1303`, `"Json"` at `:1398`, the catch-all error at `:1641–1647`). This is a
-**closed, hardcoded set of exactly five derivable interfaces**, not a
+**closed, hardcoded set of derivable interfaces**, not a
 general mechanism a user can extend by declaring their own `interface` and
-hoping `derive` notices it. An interface name outside the five is rejected,
-live-captured (`reject/t23_derive_unknown_interface`):
+hoping `derive` notices it. Those five and `Relation` (added 2026-12-25; it
+writes one function, `<snake>_relation()`, and no `DImpl`: see
+`interfaces.md`, "derive Relation") are the whole set. An interface name
+outside it is rejected, live-captured (`reject/t23_derive_unknown_interface`):
 
 ```
 Unknown derive target `Frobnicate` for type `Color`.
-Supported interfaces: Eq, Show, Hash, Ord, Json.
+Supported interfaces: Eq, Show, Hash, Ord, Json, Relation.
 ```
 
 - **`Eq`/`Show`/`Hash`/`Ord`** each produce exactly ONE `DImpl` via the local

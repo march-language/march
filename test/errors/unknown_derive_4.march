@@ -1,0 +1,8 @@
+-- EXPECT-ERROR: a relation is derived from a record type
+-- `derive Relation` on a variant type.
+mod Main do
+  type Shape = Circle(Int) | Square(Int)
+  derive Relation for Shape
+
+  fn main() : Int do 0 end
+end

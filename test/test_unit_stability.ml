@@ -290,8 +290,15 @@ let check_pins ?(units = "module") ~label ~flags pins () =
    top-level functions, so each gets an ownership specialization (`$own`),
    and those are emitted in the program's unit, where their string constants
    renumber with the edit.  The stdlib's unit is still byte for byte the base
-   build's.  See specs/todos/2026-12-24-own-specializations-in-program-unit.md. *)
-let provenance_dev_pins = [ "body", 1, 89; "string", 1, 84; "fn", 1, 4 ]
+   build's.  See specs/todos/2026-12-24-own-specializations-in-program-unit.md.
+
+   Raised by one on 2026-12-25 (89 to 90, 84 to 85) when `Msgpack`'s fix-form
+   headers changed from `int_or(160, len)` to `160 + len`.  `+` is checked,
+   and its overflow call names a source-position string constant.
+   `Msgpack.str_bytes$own0` inlines the header writer and is emitted in the
+   program's unit, as every `$own` copy is, so that constant renumbers with
+   the edit.  No function was added to the unit. *)
+let provenance_dev_pins = [ "body", 1, 90; "string", 1, 85; "fn", 1, 4 ]
 let provenance_hot_reload_pins = [ "body", 1, 29; "string", 1, 60; "fn", 1, 62 ]
 
 let tests =

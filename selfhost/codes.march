@@ -67,6 +67,7 @@ mod MarchCodes do
       "deterministic_violation" -> "CONTRACT"
       "diverges_conflict" -> "RECURSION"
       "division_by_zero" -> "REFINEMENT"
+      "dl_rule" -> "RULES"
       "duplicate_actor" -> "ACTOR"
       "duplicate_binder" -> "NAMING"
       "duplicate_constructor" -> "NAMING"
@@ -300,6 +301,7 @@ mod MarchCodes do
       "deprecated" -> true
       "diverges_conflict" -> true
       "division_by_zero" -> true
+      "dl_rule" -> true
       "duplicate_binder" -> true
       "duplicate_protocol" -> true
       "elif_keyword" -> true

@@ -199,6 +199,14 @@ void *march_module_let_string(void **cell, void *(*init)(void)) {
     return *cell;
 }
 
+/* See march_runtime.h.  The compiler does not emit a call of this for
+ * wasm32 (Llvm_toplevel.once_fn): this runtime has no marking pass.  Kept so
+ * the symbol exists; it computes the value each time. */
+void *march_module_let_value(void **cell, void *(*init)(void), void (*drop)(void *)) {
+    (void)cell; (void)drop;
+    return init();
+}
+
 int64_t march_string_eq(void *a, void *b) {
     march_string *sa = (march_string *)a;
     march_string *sb = (march_string *)b;

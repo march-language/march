@@ -662,6 +662,13 @@ forge clean --cas     # also remove the content-addressable cache (.march/cas/)
 forge clean --all     # remove the entire .march/ directory
 ```
 
+`--cas` and `--all` also remove the object store, `~/.march/cas/objects-v1/`.
+The compiler keeps one compiled object there per unit of a dev build, so that
+a rebuild after an edit compiles only the units that changed. The store is
+shared by all your projects and trims itself to 2 GB, least recently used
+first (`MARCH_OBJECT_STORE_MAX_MB` sets another limit; `0` turns the trim
+off). `MARCH_NO_OBJECT_STORE=1` makes a build compile every unit.
+
 ### Interactive Mode (REPL)
 
 ```sh

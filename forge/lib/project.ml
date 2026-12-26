@@ -1,4 +1,8 @@
-(** Project model: load and represent forge.toml *)
+(** Project model: load and represent forge.toml
+
+    Ported to March as forge/march/project.march (ForgeProject), which
+    forge/test/test_forge_march.ml holds equal to this module on every field.
+    A change here is a change there. *)
 
 type project_type = App | Lib | Tool
 

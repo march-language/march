@@ -2,7 +2,7 @@ exit: 1
 -- INTERFACE ------------------ errors/cap_grant_22.march
 
 Unknown derive target `Frobnicate` for type `Color`. [unknown_derive]
-Supported interfaces: Eq, Show, Hash, Ord, Json.
+Supported interfaces: Eq, Show, Hash, Ord, Json, Relation.
 
 13 |   derive Frobnicate for Color
               ^^^^^^^^^^

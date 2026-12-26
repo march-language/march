@@ -21361,6 +21361,7 @@ let compiler_suites =
       ("post_tir_cache", Test_post_tir_cache.tests);
       ("units", Test_units.tests);
       ("unit-stability", Test_unit_stability.tests);
+      ("object-store", Test_object_store.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);

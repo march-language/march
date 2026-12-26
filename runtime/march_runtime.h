@@ -859,6 +859,17 @@ void *march_string_lit_static(const char *utf8, int64_t len, void **cell);
  * thread that loses the race keeps its copy as an immortal leak (at most
  * one per thread, once). */
 void *march_module_let_string(void **cell, void *(*init)(void));
+/* A compound value computed once: the result of a `~dl"..."` literal's
+ * function (lib/tir/tir_names.ml, is_once_fn).  The first call runs [init],
+ * makes the value and every cell it owns immortal, and caches it in [cell];
+ * later calls return the cached value.  [drop] is the deep drop the compiler
+ * synthesized for the value's type (NULL when the value is one cell): it is
+ * run once under the marking pass (see rc_mark), where each release marks
+ * its cell immortal and frees nothing.  A cell that must still be released
+ * some day (a resource, a handle) stays counted, held by its immortal
+ * parent.  Thread-safe like march_module_let_string: a thread that loses the
+ * race leaves its copy as an immortal leak, at most once per thread. */
+void *march_module_let_value(void **cell, void *(*init)(void), void (*drop)(void *));
 void *march_int_to_string(int64_t n);
 void *march_float_to_string(double f);
 void  march_print_int(int64_t n);

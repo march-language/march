@@ -1,0 +1,19 @@
+-- EXPECT-ERROR: `edge` has 3 columns, but it is written with 2 here.
+-- A declared relation at the wrong width, in a triple-quoted literal: the
+-- caret is inside the literal, under each `edge`, on its own line.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let rules = ~dl"""
+      reach(X, Y) :- edge(X, Y).
+      reach(X, Z) :- reach(X, Y), edge(Y, Z).
+    """
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

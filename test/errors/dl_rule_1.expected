@@ -1,0 +1,22 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_1.march
+
+Nothing defines the relation `egde`. [dl_rule]
+
+8 |     let rules = ~dl"reach(X, Y) :- egde(X, Y)."
+                                       ^^^^
+
+    Did you mean `edge`?
+    run `march --explain dl_rule`
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_1.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+9 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

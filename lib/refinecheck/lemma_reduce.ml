@@ -45,9 +45,17 @@ let results = Hashtbl.create 128
    Rebuild it once, under the guard, and invalidate the witness cache since
    the interpreter also owns the dispatch tables. *)
 let environment = ref (lazy None)
+(* Environments built since the process started (tests observe that a
+   second pass builds none). *)
+let env_builds = ref 0
+(* Set by [restart]: the pass's first [prove] still owes the witness what
+   building the environment does to it. *)
+let owes_invalidation = ref false
 let reset (m : A.module_) =
   Hashtbl.clear results;
+  owes_invalidation := false;
   environment := lazy (
+    incr env_builds;
     Witness.env_state := `Unset;
     E.arm_reduction_budget 100000;
     (* Use the same proof erasure as the driver. For example, List.length
@@ -80,7 +88,25 @@ let reduce p =
       | P.Eval_error msg -> Error msg
       | exn -> Error (Printexc.to_string exn))
 
+(* [reset] again for the module it already holds, as a second pass of one
+   check needs it ([Refine_check.check_module], after [Witness.restart]): the
+   environment and every verdict are kept.  A verdict is a function of the
+   module and the lemma, and the first pass computed it in an environment
+   built the same way, so the second pass used to evaluate the whole program
+   again only to reduce the same theorems to the same answers.
+
+   What a rebuild did to the witness is kept too: the first [prove] of the
+   pass used to build the environment, which made the witness build its own
+   again and charge its budget ([Witness.env_state] above).  [prove] now tells
+   the witness so without building ([Witness.invalidate]), and the witness
+   has the same budget left as before. *)
+let restart () = owes_invalidation := Lazy.is_val !environment
+
 let prove fd p =
+  if !owes_invalidation then begin
+    owes_invalidation := false;
+    Witness.invalidate ()
+  end;
   let sp = fd.A.fn_name.A.span in
   match Hashtbl.find_opt results sp with
   | Some r -> r

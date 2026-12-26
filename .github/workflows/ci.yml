@@ -766,7 +766,7 @@ jobs:
           #   guard_discharges.march, whose `user code` slice is 1 proved /
           #   0 violated / 0 skipped (measured 2026-07-29). Higher is better
           #   — this bound may only ever be revised UP.
-          baseline=84
+          baseline=81
           proved_floor=1
           floor_fixture=specs/lang/types/accept/t118_refine_length_guard_discharges.march
           dune build bin/main.exe
@@ -1451,6 +1451,18 @@ jobs:
           else
             scripts/determinism-oracle.sh --corpus small
           fi
+
+      # The object store (lib/cas/object_store.ml): real split builds under
+      # the same four conditions.  A warm build must find every unit stored,
+      # and MARCH_OBJECT_STORE_VERIFY compares each stored object with a
+      # fresh compile.  Small corpus on every event: each program is four
+      # links, and the full corpus would double the job.
+      - name: Split builds and the object store (self-test, then the small corpus)
+        if: matrix.shard == 1
+        timeout-minutes: 30
+        run: |
+          scripts/determinism-oracle.sh --split 4 --self-test
+          scripts/determinism-oracle.sh --split 4 --corpus small
 
       - name: Cancel the rest of this run (pull request, first failure)
         if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')

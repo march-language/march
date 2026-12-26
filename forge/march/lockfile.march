@@ -1,0 +1,192 @@
+-- ForgeLockfile: forge.lock.
+--
+-- A port of forge/lib/resolver_lockfile.ml (see forge/march/README.md): the
+-- text of a lockfile to its entries and back, the three single values read
+-- from it (the manifest hash, the format version, the toolchain), and the
+-- check that forge.toml has not changed since it was written.  The reader
+-- is forge's own line reader, not a TOML reader: it takes what follows `=`
+-- on a line, drops one pair of double quotes, and undoes no escapes.
+-- forge/test/test_forge_march.ml holds the two equal.
+--
+-- Pure: the text of the file comes in as an argument.
+mod ForgeLockfile do
+
+  -- One resolved dependency.  `version` is absent for a branch or rev
+  -- dependency, `commit` is there for git, `hash` is the hash of the
+  -- extracted tree, `checksum` the registry's digest of the archive.
+  type FkEntry = { name : String, version : Option(String), source : String, commit : Option(String), hash : String,
+                   checksum : Option(String) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  doc "The format this forge writes: 2, where `hash` is always a tree hash."
+  fn current_format_version() : Int do 2 end
+
+  doc "The hash of a forge.toml's text, as `sha256:<hex>`."
+  fn compute_manifest_hash(content : String) : String do
+    "sha256:" ++ Crypto.sha256(content)
+  end
+
+  doc "A value with the blanks at both ends and one pair of double quotes dropped."
+  fn unquote(raw : String) : String do
+    let s = ForgeToml.trim(raw)
+    let n = len(s)
+    if n >= 2 && string_byte_at(s, 0) == 34 && string_byte_at(s, n - 1) == 34 do string_slice(s, 1, n - 2) else s end
+  end
+
+  -- Where the reader is: before any section it knows, in [manifest_hash],
+  -- or in a [[package]].
+  type FkWhere = FkTop | FkManifest | FkPackage
+
+  -- The entries so far (last first), the manifest hash, where the reader
+  -- is, and the package being read.
+  type FkState = FkState(List(FkEntry), Option(String), FkWhere, FkEntry)
+
+  pfn blank() : FkEntry do
+    { name: "", version: None, source: "", commit: None, hash: "", checksum: None }
+  end
+
+  -- A package with no name is dropped.
+  pfn flushed(entries : List(FkEntry), cur : FkEntry) : List(FkEntry) do
+    if cur.name == "" do entries else Cons(cur, entries) end
+  end
+
+  pfn with_key(cur : FkEntry, key : String, value : String) : FkEntry do
+    if key == "name" do { cur with name: value }
+    else if key == "version" do { cur with version: Some(value) }
+    else if key == "source" do { cur with source: value }
+    else if key == "commit" do { cur with commit: Some(value) }
+    else if key == "hash" do { cur with hash: value }
+    else if key == "checksum" do { cur with checksum: Some(value) }
+    else cur end end end end end end
+  end
+
+  -- A package that is flushed leaves its name behind as "", but the OCaml
+  -- reader resets every field only when the name was not empty.  So a
+  -- package with no name keeps its other fields for the next one.
+  pfn after_flush(cur : FkEntry) : FkEntry do
+    if cur.name == "" do cur else blank() end
+  end
+
+  pfn step(st : FkState, raw : String) : FkState do
+    match st do
+      FkState(entries, mhash, at, cur) ->
+        let line = ForgeToml.trim(raw)
+        if line == "" || string_byte_at(line, 0) == 35 do st
+        else if line == "[[package]]" do FkState(flushed(entries, cur), mhash, FkPackage, after_flush(cur))
+        else if line == "[manifest_hash]" do FkState(flushed(entries, cur), mhash, FkManifest, after_flush(cur))
+        else if len(line) >= 2 && string_byte_at(line, 0) == 91 do FkState(flushed(entries, cur), mhash, FkTop, after_flush(cur))
+        else
+          let eq = ForgeText.index_of(line, 61)
+          if eq < 0 do st
+          else
+            let key = ForgeToml.trim(string_slice(line, 0, eq))
+            let value = unquote(string_slice(line, eq + 1, len(line) - eq - 1))
+            match at do
+              FkTop -> st
+              FkManifest -> if key == "value" do FkState(entries, Some(value), at, cur) else st end
+              FkPackage -> FkState(entries, mhash, at, with_key(cur, key, value))
+            end
+          end
+        end end end end
+    end
+  end
+
+  pfn steps(st : FkState, lines : List(String)) : FkState do
+    match lines do
+      Nil -> st
+      Cons(l, more) -> steps(step(st, l), more)
+    end
+  end
+
+  doc "The entries of a lockfile's text, in file order, and its manifest hash."
+  fn of_text(text : String) : (List(FkEntry), Option(String)) do
+    match steps(FkState(Nil, None, FkTop, blank()), ForgeText.split_on(text, 10)) do
+      FkState(entries, mhash, _, cur) -> (List.reverse(flushed(entries, cur)), mhash)
+    end
+  end
+
+  -- inside, result
+  type FkScan = FkScan(Bool, Option(String))
+
+  pfn scan(st : FkScan, lines : List(String), section : String, key : String) : Option(String) do
+    match lines do
+      Nil -> match st do FkScan(_, r) -> r end
+      Cons(raw, more) ->
+        match st do
+          FkScan(inside, r) ->
+            let line = ForgeToml.trim(raw)
+            if line == section do scan(FkScan(true, r), more, section, key)
+            else if len(line) >= 2 && string_byte_at(line, 0) == 91 do scan(FkScan(false, r), more, section, key)
+            else if !inside do scan(st, more, section, key)
+            else
+              let eq = ForgeText.index_of(line, 61)
+              if eq >= 0 && ForgeToml.trim(string_slice(line, 0, eq)) == key do
+                scan(FkScan(inside, Some(unquote(string_slice(line, eq + 1, len(line) - eq - 1)))), more, section, key)
+              else scan(st, more, section, key) end
+            end end end
+        end
+    end
+  end
+
+  doc "The last value of `key` in the section whose header line is `section` (written with its brackets)."
+  fn section_key(text : String, section : String, key : String) : Option(String) do
+    scan(FkScan(false, None), ForgeText.split_on(text, 10), section, key)
+  end
+
+  doc "The format a lockfile declares; 1 when it declares none or one that is not a number."
+  fn format_version(text : String) : Int do
+    match section_key(text, "[lockfile]", "version") do
+      None -> 1
+      Some(v) ->
+        match ForgeText.int_of_string(ForgeToml.trim(v)) do
+          Some(n) -> n
+          None -> 1
+        end
+    end
+  end
+
+  doc "The toolchain version a lockfile records, if any."
+  fn toolchain(text : String) : Option(String) do
+    section_key(text, "[toolchain]", "version")
+  end
+
+  doc """
+  Has forge.toml changed since the lockfile was written?  True as well when
+  there is no lockfile (`lock` is None) or it holds no manifest hash.
+  """
+  fn has_drifted(lock : Option(String), toml : String) : Bool do
+    match lock do
+      None -> true
+      Some(text) ->
+        match of_text(text) do
+          (_, None) -> true
+          (_, Some(stored)) -> stored != compute_manifest_hash(toml)
+        end
+    end
+  end
+
+  pfn opt_line(key : String, v : Option(String)) : String do
+    match v do
+      None -> ""
+      Some(x) -> key ++ " = " ++ ForgeText.quoted(x) ++ "\n"
+    end
+  end
+
+  pfn entry_text(e : FkEntry) : String do
+    "\n[[package]]\nname   = " ++ ForgeText.quoted(e.name) ++ "\n" ++ opt_line("version", e.version)
+    ++ "source = " ++ ForgeText.quoted(e.source) ++ "\n" ++ opt_line("commit", e.commit)
+    ++ "hash   = " ++ ForgeText.quoted(e.hash) ++ "\n" ++ opt_line("checksum", e.checksum)
+  end
+
+  doc "The text of a lockfile with these entries, this manifest hash, and the toolchain that was active."
+  fn to_text(entries : List(FkEntry), manifest_hash : String, toolchain_version : Option(String)) : String do
+    let tc = match toolchain_version do
+      Some(v) -> "\n[toolchain]\nversion = " ++ ForgeText.quoted(v) ++ "\n"
+      None -> ""
+    end
+    "# This file is auto-generated by `forge deps`. Do not edit by hand.\n# Generated by Forge 0.1.0\n\n[lockfile]\nversion = "
+    ++ int_to_string(current_format_version()) ++ "\n\n[manifest_hash]\nvalue = " ++ ForgeText.quoted(manifest_hash) ++ "\n" ++ tc
+    ++ string_join(List.map(entries, fn e -> entry_text(e)), "")
+  end
+end

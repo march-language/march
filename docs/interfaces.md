@@ -557,6 +557,31 @@ type's short name, so it cannot tell them apart. The program is rejected at
 compile time (`json_derive_name_collision`), naming both types and both `derive`
 sites. Rename one, or derive Json for only one of them (that case works).
 
+### `derive Relation`: a record type as a Datalog relation
+
+`derive Relation for T` is not an interface impl. It writes two functions.
+`<name>_relation() : Datalog.DlRelation(T)` lets the stdlib's Datalog engine
+store `T` values as rows and give rows back as `T` values. `<name>_where(db, pattern)`
+gives the rows that agree with a pattern, a record with `T`'s fields in which each
+is an `Option` (`Some(v)` fixes the column, `None` leaves it open):
+
+```march
+type Edge = { from : String, to : String, cost : Int }
+derive Relation for Edge
+
+-- edge_relation() now exists; the relation is named `edge` in rules
+let facts = Datalog.encode_all(edge_relation(), [{ from: "a", to: "b", cost: 1 }])
+
+-- edge_where(db, pattern) exists too: the edges that leave `a`, as Edge values
+let from_a = edge_where(db, { from: Some("a"), to: None, cost: None })
+```
+
+The relation's name is the type's name in snake case (`PathStep` gives `path_step`,
+`HTTPHop` gives `http_hop`), and its columns are the fields in written order. `T` must
+be a record type without type parameters whose fields are all `String` or `Int`;
+anything else is refused at the `derive` (`unknown_derive`). A `~dl"..."` rule literal
+is checked against the relations in scope: see [Datalog]({{ site.baseurl }}/docs/datalog/).
+
 ---
 
 ## A Complete Example: Implementing a Container
