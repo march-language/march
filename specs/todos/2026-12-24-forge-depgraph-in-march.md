@@ -55,7 +55,10 @@ and fall back to OCaml in the same way. `forge audit` waits for a way to read
 The next commands to move, by the steps in `forge/march/README.md`: the ones
 that are mostly logic over files the project loader already reads. The
 version constraints, the lockfile and the whole project loader are ported
-(`specs/progress/2026-12-25-forge-march-project-loader.md`), so what is left
+(`specs/progress/2026-12-25-forge-march-project-loader.md`), and `forge new`
+has moved (`specs/progress/2026-12-25-forge-march-new.md`). The build
+commands wait for four stdlib additions
+(`2026-12-25-stdlib-for-forge-build-commands.md`). So what is left
 before `forge build` can move is `Cmd_build.lib_path_env` (the library path,
 the grants file, the toolchain prefix) and running `march`. The commands that
 read a lockfile come first: `forge outdated` (it also needs the registry

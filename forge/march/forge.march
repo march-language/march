@@ -19,6 +19,7 @@
 --   forge-march format [--check | --stdin-file FILE]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
+--   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march toolchain list
 --   forge-march toolchain which
 --   forge-march toolchain pin [--] VERSION
@@ -38,6 +39,7 @@ mod ForgeMain do
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
+                 | FmNew(String, String, Option(String))
                  | FmAuditWhy(Bool, String) | FmFormat(Bool) | FmFormatStdin(String)
                  | FmQuery(Bool, String, String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
@@ -101,6 +103,16 @@ mod ForgeMain do
       Cons("--", _) -> FmUsage
       Cons(arg, rest) ->
         if string_starts_with(arg, "-") || is_some(spec) do FmUsage else version_args(rest, tag, Some(arg)) end
+    end
+  end
+
+  pfn new_args(args : List(String), kind : String, reference : Option(String)) : FmCommand do
+    match args do
+      Cons("--lib", rest) -> new_args(rest, "lib", reference)
+      Cons("--tool", rest) -> new_args(rest, "tool", reference)
+      Cons("--syntax-reference", Cons(file, rest)) -> new_args(rest, kind, Some(file))
+      Cons("--", Cons(name, Nil)) -> FmNew(name, kind, reference)
+      _ -> FmUsage
     end
   end
 
@@ -170,6 +182,7 @@ mod ForgeMain do
       Cons("format", Cons("--stdin-file", Cons(file, Nil))) -> FmFormatStdin(file)
       Cons("version", rest) -> version_args(rest, false, None)
       Cons("init", Nil) -> FmInit
+      Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
       _ -> FmUsage
     end
@@ -217,6 +230,7 @@ mod ForgeMain do
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmFormat(check) -> finish(ForgeCmdFormat.run(world, cwd, check))
       FmFormatStdin(file) -> finish(ForgeCmdFormat.run_stdin(file))
+      FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -232,6 +246,7 @@ mod ForgeMain do
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
         IO.warn("       forge-march format [--check | --stdin-file FILE]")
+        IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")

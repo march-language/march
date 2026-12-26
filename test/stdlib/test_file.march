@@ -27,6 +27,62 @@ pfn read_ok(path) do
   end
 end
 
+pfn made(r : Result(Unit, File.FileError)) : Bool do
+  match r do
+  Ok(_)  -> true
+  Err(_) -> false
+  end
+end
+
+describe "File.symlink, File.read_link and File.real_path" do
+  test "a link is made, read back as written, and resolved" do
+    let dir = "/tmp/march_tf_links_3e9"
+    let _ = Dir.rm_rf(dir)
+    let _ = Authority.must(Dir.mkdir_p(dir ++ "/real/sub"))
+    assert made(Authority.must(File.symlink("real/sub", dir ++ "/link")))
+    assert (Authority.must(File.read_link(dir ++ "/link")) == Ok("real/sub"))
+    let want = Authority.must(File.real_path(dir ++ "/real/sub"))
+    assert (Authority.must(File.real_path(dir ++ "/link")) == want)
+    assert (Authority.must(File.real_path(dir ++ "/real/../link/.")) == want)
+    match want do
+      Ok(p) -> assert string_ends_with(p, "/march_tf_links_3e9/real/sub")
+      Err(e) -> panic("real_path failed: " ++ to_string(e))
+    end
+    let _ = Dir.rm_rf(dir)
+  end
+
+  test "a link over something that exists, a link in a missing directory" do
+    let dir = "/tmp/march_tf_links_b27"
+    let _ = Dir.rm_rf(dir)
+    let _ = Authority.must(Dir.mkdir_p(dir))
+    assert made(Authority.must(File.symlink("a", dir ++ "/l")))
+    assert (Authority.must(File.symlink("b", dir ++ "/l")) == Err(File.IoError(dir ++ "/l: File exists")))
+    assert (Authority.must(File.read_link(dir ++ "/l")) == Ok("a"))
+    assert (Authority.must(File.symlink("a", dir ++ "/none/l")) == Err(File.NotFound(dir ++ "/none/l")))
+    let _ = Dir.rm_rf(dir)
+  end
+
+  test "read_link of what is not a link, and of nothing" do
+    let dir = "/tmp/march_tf_links_c40"
+    let _ = Dir.rm_rf(dir)
+    let _ = Authority.must(Dir.mkdir_p(dir))
+    assert (Authority.must(File.read_link(dir)) == Err(File.IoError(dir ++ ": Invalid argument")))
+    assert (Authority.must(File.read_link(dir ++ "/none")) == Err(File.NotFound(dir ++ "/none")))
+    let _ = Dir.rm_rf(dir)
+  end
+
+  test "a dangling link can be read, and has no real path" do
+    let dir = "/tmp/march_tf_links_d51"
+    let _ = Dir.rm_rf(dir)
+    let _ = Authority.must(Dir.mkdir_p(dir))
+    assert made(Authority.must(File.symlink("gone", dir ++ "/l")))
+    assert (Authority.must(File.read_link(dir ++ "/l")) == Ok("gone"))
+    assert (Authority.must(File.real_path(dir ++ "/l")) == Err(File.NotFound(dir ++ "/l")))
+    assert (Authority.must(File.exists(dir ++ "/l")) == false)
+    let _ = Dir.rm_rf(dir)
+  end
+end
+
 describe "File.exists" do
   test "returns false for nonexistent path" do
     assert (not (Authority.must(File.exists("/tmp/march_tf_noexist_00"))))

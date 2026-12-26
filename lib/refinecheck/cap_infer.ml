@@ -54,6 +54,9 @@ let cap_table : (string * string) list = [
   ("file_open_write",       "IO.FileWrite");
   ("dir_open_write",        "IO.FileWrite");
   ("file_delete",           "IO.FileWrite");
+  ("file_symlink",          "IO.FileWrite");
+  ("file_read_link",        "IO.FileRead");
+  ("file_real_path",        "IO.FileRead");
   ("file_rename",           "IO.FileWrite");
   ("dir_mkdir",             "IO.FileWrite");
   ("dir_mkdir_p",           "IO.FileWrite");
@@ -89,6 +92,7 @@ let cap_table : (string * string) list = [
   ("process_pid",           "IO.Process");
   ("process_exit",          "IO.Process");
   ("process_spawn_sync",    "IO.Process");
+  ("process_spawn_inherit", "IO.Process");
   ("process_spawn_lines",   "IO.Process");
   ("process_spawn_async",   "IO.Process");
   (* IO.Clock *)
