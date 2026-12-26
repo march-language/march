@@ -123,10 +123,18 @@ let fnparam_binders : A.fn_param -> string list = function
   | A.FPPat pat -> pat_binders pat
 
 (* Enclosing-module prefixes of [mp], innermost first: "A.B" -> ["A.B"; "A"; ""]. *)
+let modpath_prefixes_memo : (string, string list) Hashtbl.t = Hashtbl.create 64
+
 let modpath_prefixes (mp : string) : string list =
-  let segs = if mp = "" then [] else String.split_on_char '.' mp in
-  let n = List.length segs in
-  List.init (n + 1) (fun i -> String.concat "." (List.filteri (fun j _ -> j < n - i) segs))
+  (* A function of the path alone, asked for at every call the walk resolves. *)
+  match Hashtbl.find_opt modpath_prefixes_memo mp with
+  | Some ps -> ps
+  | None ->
+    let segs = if mp = "" then [] else String.split_on_char '.' mp in
+    let n = List.length segs in
+    let ps = List.init (n + 1) (fun i -> String.concat "." (List.filteri (fun j _ -> j < n - i) segs)) in
+    Hashtbl.replace modpath_prefixes_memo mp ps;
+    ps
 
 (* Resolve a call name to a definition:
      Some (Some sig) -> a refined function (check it)
@@ -134,6 +142,28 @@ let modpath_prefixes (mp : string) : string list =
      None            -> unresolved / external (skip)
    Only Some (Some sig) leads to a check, so a wrong resolution can at worst
    *skip* — it can never check against the wrong predicate. *)
+(* [uses] by owning scope, each scope's in list order, for the list last
+   asked about (by identity: a module's bodies all carry the same list).
+   Every call the walk resolves asks at each enclosing prefix, and filtering
+   the whole list each time was a string comparison per `use` per prefix. *)
+let uses_index : ((string * A.use_selector * string) list * (string, (string * A.use_selector) list) Hashtbl.t) ref =
+  ref ([], Hashtbl.create 1)
+
+let uses_at (uses : (string * A.use_selector * string) list) (prefix : string) : (string * A.use_selector) list =
+  if uses = [] then []
+  else begin
+    if fst !uses_index != uses then begin
+      let tbl = Hashtbl.create 16 in
+      (* Back to front, so each scope's list comes out in [uses] order. *)
+      List.iter
+        (fun (m, sel, scope) ->
+          Hashtbl.replace tbl scope ((m, sel) :: Option.value ~default:[] (Hashtbl.find_opt tbl scope)))
+        (List.rev uses);
+      uses_index := (uses, tbl)
+    end;
+    Option.value ~default:[] (Hashtbl.find_opt (snd !uses_index) prefix)
+  end
+
 let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : 'a option =
   let lookup k = Hashtbl.find_opt defs k in
   let qualify p n = if p = "" then n else p ^ "." ^ n in
@@ -159,18 +189,16 @@ let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : strin
     if String.contains fname '.' then None
     else
       List.find_map
-        (fun (m, sel, scope) ->
-          if scope <> prefix then None
-          else
-            let imported =
-              match sel with
-              | A.UseAll -> true
-              | A.UseNames ns -> List.exists (fun (n : A.name) -> n.A.txt = fname) ns
-              | A.UseExcept ns -> not (List.exists (fun (n : A.name) -> n.A.txt = fname) ns)
-              | A.UseSingle -> false
-            in
-            if imported then lookup (qualify m fname) else None)
-        ctx.uses
+        (fun (m, sel) ->
+          let imported =
+            match sel with
+            | A.UseAll -> true
+            | A.UseNames ns -> List.exists (fun (n : A.name) -> n.A.txt = fname) ns
+            | A.UseExcept ns -> not (List.exists (fun (n : A.name) -> n.A.txt = fname) ns)
+            | A.UseSingle -> false
+          in
+          if imported then lookup (qualify m fname) else None)
+        (uses_at ctx.uses prefix)
   in
   match
     List.find_map

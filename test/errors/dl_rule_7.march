@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: depends on its own negation
+-- No stratification, and the handler called directly: `Datalog.of_string_exn("...")` is
+-- what `~dl"..."` stands for, and is checked the same way.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let rules = Datalog.of_string_exn("win(X) :- edge(X, Y, _), not win(Y).")
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

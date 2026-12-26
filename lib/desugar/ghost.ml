@@ -126,6 +126,14 @@ let decl_span = function
   | DApp (_, sp) | DExtern (_, sp) | DUse (_, sp) | DAlias (_, sp) -> sp
   | _ -> dummy_span
 
+(* The file a declaration is written in.  A module loaded from another file
+   (a stdlib module, a `MARCH_LIB_PATH` one) is spliced in with no span of
+   its own; its name still carries the file. *)
+let decl_file (d : decl) : string =
+  match d with
+  | DMod (n, _, _, sp) when sp.file = dummy_span.file -> n.span.file
+  | d -> (decl_span d).file
+
 let split_dots (s : string) = String.split_on_char '.' s
 
 (* A callee as (qualifier, name): `f`, `M.f` (one dotted [EVar], as the
@@ -440,7 +448,7 @@ let rec decl_names ?(file : string option) (acc : SS.t) (decls : decl list) : SS
   List.fold_left
     (fun acc d ->
       match d with
-      | d when (match file with Some f -> (decl_span d).file <> f | None -> false) -> acc
+      | d when (match file with Some f -> decl_file d <> f | None -> false) -> acc
       | DFn (fd, _) when is_special fd || Lemma_erase.is_lemma fd -> acc
       | DFn (fd, _) -> SS.add fd.fn_name.txt acc
       | DLet (_, b, _) -> Lemma_erase.pat_names acc b.bind_pat
@@ -461,12 +469,14 @@ let rec module_names (acc : SS.t) (decls : decl list) : SS.t =
 
 (* Names a `use` makes callable bare.  [exports] lists a module's public
    names when the program does not hold its declarations (a stdlib module);
-   [None] for a wildcard import means the names cannot be known. *)
-let rec imported_names ~(exports : string -> string list option) ~(own : SS.t) (decls : decl list) :
-    SS.t * (string * span) list =
+   [None] for a wildcard import means the names cannot be known.  [file]:
+   only the imports written in that file. *)
+let rec imported_names ?(file : string option) ~(exports : string -> string list option) ~(own : SS.t)
+    (decls : decl list) : SS.t * (string * span) list =
   List.fold_left
     (fun (names, unknown) d ->
       match d with
+      | DUse (_, sp) when (match file with Some f -> sp.file <> f | None -> false) -> (names, unknown)
       | DUse (u, sp) -> (
         let path = String.concat "." (List.map (fun (n : name) -> n.txt) u.use_path) in
         let last = match List.rev u.use_path with n :: _ -> n.txt | [] -> "" in
@@ -479,15 +489,42 @@ let rec imported_names ~(exports : string -> string list option) ~(own : SS.t) (
           | Some ns -> (List.fold_left (fun acc n -> SS.add n acc) names ns, unknown)
           | None -> (names, (path, sp) :: unknown)))
       | DMod (_, _, inner, _) | DDescribe (_, inner, _) ->
-        let n, u = imported_names ~exports ~own inner in
+        let n, u = imported_names ?file ~exports ~own inner in
         (SS.union names n, u @ unknown)
       | _ -> (names, unknown))
     (SS.empty, []) decls
 
+(* Whether [fd] is declared directly in a module that holds every
+   declaration of its file: the file's declarations at the top level of
+   [decls] are one `mod`, and [fd] is that module's own (not a nested
+   module's).  Every bare `f` in that file is then written inside the module
+   that declares ghost `f`, where the module's own declaration is what the
+   name means, whatever another file declares at its top level or imports.
+   A stdlib module is the usual case. *)
+let alone_in_file (decls : decl list) (fd : fn_def) : bool =
+  let f = fd.fn_name.span.file in
+  let rec roots acc = function
+    | [] -> acc
+    | DDescribe (_, inner, _) :: rest -> roots (roots acc inner) rest
+    | d :: rest -> roots (if decl_file d = f then d :: acc else acc) rest
+  in
+  let rec direct = function
+    | [] -> false
+    | DFn (g, _) :: _ when g == fd -> true
+    | DDescribe (_, inner, _) :: rest -> direct inner || direct rest
+    | _ :: rest -> direct rest
+  in
+  match roots [] decls with [ DMod (_, _, inner, _) ] -> direct inner | _ -> false
+
 (* Whether a bare call of [fd]'s name, in [fd]'s file, could mean something
    else: another declaration of that file, a global (a top-level or prelude
    declaration, a builtin) or a `use` import.  [unknown]: wildcard imports
-   whose names cannot be listed. *)
+   whose names cannot be listed.
+
+   A top-level declaration or an import of ANOTHER file counts only when a
+   bare name in [fd]'s file could reach it ([alone_in_file] says when none
+   can).  Without that, a program's own `fn count` made every loaded module's
+   ghost `count` an error, in a module the program never mentions. *)
 let collisions ~(reserved : string -> bool) ~(exports : string -> string list option) ~(globals : string -> bool)
     (decls : decl list) : (fn_def -> bool) * (string * span) list =
   let own = module_names SS.empty decls in
@@ -499,12 +536,15 @@ let collisions ~(reserved : string -> bool) ~(exports : string -> string list op
     | Some ns -> ns
     | None ->
       let ns = decl_names ~file:f SS.empty decls in
+      let ns = SS.union ns (fst (imported_names ~file:f ~exports ~own decls)) in
       Hashtbl.replace per_file f ns;
       ns
   in
   let collides (fd : fn_def) =
     let n = fd.fn_name.txt in
-    SS.mem n top || SS.mem n (file_names fd.fn_name.span.file) || globals n || reserved n
+    SS.mem n (file_names fd.fn_name.span.file)
+    || globals n || reserved n
+    || (SS.mem n top && not (alone_in_file decls fd))
   in
   (collides, unknown)
 

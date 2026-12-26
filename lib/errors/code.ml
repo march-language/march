@@ -68,6 +68,7 @@ let deprecated = "deprecated"
 let deterministic_violation = "deterministic_violation"
 let diverges_conflict = "diverges_conflict"
 let division_by_zero = "division_by_zero"
+let dl_rule = "dl_rule"
 let duplicate_actor = "duplicate_actor"
 let duplicate_binder = "duplicate_binder"
 let duplicate_constructor = "duplicate_constructor"
@@ -325,6 +326,7 @@ let all = [
   deterministic_violation;
   diverges_conflict;
   division_by_zero;
+  dl_rule;
   duplicate_actor;
   duplicate_binder;
   duplicate_constructor;
@@ -640,6 +642,7 @@ let category_table : (string * string list) list = [
   "COPY", [ copy_shared ];
   "RUNTIME", [ panic; runtime_error; actor_crashed ];
   "UNUSED", [ unused_binding; unused_import ];
+  "RULES", [ dl_rule ];
   (* Not compile errors: a failing `assert`, `Check.all` property or test
      body, rendered by the test runners (lib/errors/test_report.ml) through
      the same renderer, so a failed test reads like a diagnostic. *)

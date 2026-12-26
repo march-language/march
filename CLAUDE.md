@@ -240,9 +240,10 @@ them was certified "verified" by a review while in that state.
 scripts/ir-oracle.sh     baseline|check <dir>   # hashes --emit-llvm over ~240 programs
 scripts/refine-oracle.sh baseline|check <dir>   # refinement diagnostics over ~297 fixtures
 scripts/types-oracle.sh  baseline|check <dir>   # two-tier: core-AST inference results + diagnostic text
-scripts/determinism-oracle.sh [--corpus small|all] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical
+scripts/determinism-oracle.sh [--corpus small|all] [--split UNITS] [--self-test]  # same source, cold/warm HOME × two cwds: .ll + --dump-impl-hashes identical; --split: real split builds, cold and warm object store (unit IR, object keys, stored object = fresh compile)
 scripts/units-oracle.sh [--units "2 4 module provenance auto"] [--corpus bench|native|all] [--stability]  # MARCH_UNITS split vs MARCH_UNITS=1: same exit status and stdout (`auto`: the dev default, unset); --stability: provenance units keep their functions after an edit
 scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
+scripts/backend-oracle.sh baseline|check <dir> [--corpus bench|native|all] [--modes "dev units ..."]  # two compilers: same clang command lines (MARCH_ECHO_CC), cache behaviour and program output, per build mode
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;
@@ -273,6 +274,13 @@ What they do **not** cover, which matters when choosing one:
 - `types-oracle` is two-tier because neither channel suffices on its own: `--check`
   prints no output on an accepting program, and `--emit-core-ast`'s JSON keeps only
   each diagnostic's first line, dropping provenance and hint text.
+- `backend-oracle` is the only one that reaches the emit, clang and link region
+  (`bin/stage_backend.ml`). It takes about three hours a side on four cores over the full
+  corpus; `--corpus bench` or `--only REGEX` for the edit loop. Record the baseline with the
+  OLD compiler (`MARCH_ORACLE_EXE=<a saved copy>`), then check the new one with
+  `MARCH_ORACLE_BASE_EXE=<the same copy>`, so builds that differ only by parallel cache order are
+  rebuilt alone with both. `MARCH_BACKEND_ORACLE_RESUME=1` continues an interrupted run. It does not see
+  the post-TIR cache store (its second build is a source-level hit); `test/test_post_tir_cache.ml` does.
 - No oracle sees **match-arm order**, **module-initialisation order**, or any
   behaviour the corpus does not exercise. A reordering refactor can be green and
   wrong; check those properties directly.
@@ -328,6 +336,19 @@ Every build also writes its entry through to the global store `~/.march/cas/arti
 project-local miss is served from there, so clearing only the project's tree does **not** force a
 rebuild (a private `HOME`, as the oracles and `scripts/triage.sh` use, isolates both).
 
+**Object store.** A split dev build (see `MARCH_UNITS`) also keeps each unit's compiled object in
+`~/.march/cas/objects-v1/` (`lib/cas/object_store.ml`), keyed on the unit's exact IR text, the
+compiler, the C compiler, the target, the build mode and the unit compile flags. A rebuild links
+the stored object of every unit whose key it finds and runs `clang -c` on the rest;
+`MARCH_ECHO_CC=1` prints `MARCH_OBJ_HIT: unit K of N <key>` for the first kind and the clang
+command for the second, and `--timings` shows `object-store(<hits>/<units>)`. If a dev build
+misbehaves and the same build with `MARCH_NO_OBJECT_STORE=1` (compile every unit) does not, the
+store served a wrong object: keep `~/.march/cas/objects-v1/`, and run the build once more with
+`MARCH_OBJECT_STORE_VERIFY=1`, which compiles every unit anyway and fails (exit 1, naming the
+unit and keeping both objects) when a stored object is not byte-identical to the fresh one.
+`rm -rf ~/.march/cas/objects-v1/` or `forge clean --cas` empties it. It trims itself to
+`MARCH_OBJECT_STORE_MAX_MB` (default 2048), least recently used first.
+
 **Example (test_conduit_app):**
 ```bash
 cd /Users/80197052/code/march && \
@@ -354,6 +375,7 @@ Always use `forge search` before grepping or manually reading files when looking
 
 ```
 bin/main.ml                 compiler entry point (parse→desugar→typecheck→eval)
+bin/stage_backend.ml        the back-end stage of `compile`: LLVM emission, the clang commands, the link
 lib/ast/ast.ml              AST types (span, expr, pattern, decl, …)
 lib/lexer/lexer.mll         ocamllex lexer
 lib/parser/parser.mly       menhir parser
@@ -378,6 +400,9 @@ lib/refinecheck/            refinement/contract checking (SMT): refine_check (or
                              dependency order, each including the one before it; plus
                              division_safety, precond/postcond/return/cap_infer, obligation
 lib/jit/                    REPL JIT compiler
+lib/dlcheck/dl_check.ml     the compile-time check of a `~dl"..."` Datalog rule literal (syntax, widths, safety,
+                             stratification, then the `derive Relation` types in scope); repeats the static stage of
+                             stdlib/datalog.march, and test/test_dl_check.ml holds the two verdicts equal
 lib/errors/errors.ml        diagnostic type (Error/Warning/Hint + span)
 lib/search/search.ml        Hoogle-style type/name search engine
 stdlib/datalog.march        Datalog engine (stratified negation, lattice columns, semi-naive, add/retract, demand,
@@ -392,7 +417,7 @@ stdlib/                     149 March stdlib modules (list, map, enum, sort, cry
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader,
-                             and six commands (`tree`, `why`, `licenses`, `clean`, `version`, `init`) as a program (forge.march, built to forge/bin/forge-march,
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init` and `toolchain list|which|pin|uninstall` as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`

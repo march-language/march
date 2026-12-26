@@ -97,6 +97,9 @@ let record_example (span : A.span) (entries : (string * V.value) list) : unit =
   Hashtbl.replace examples span
     (prior @ List.filter (fun (n, _) -> not (List.mem_assoc n prior)) entries)
 
+(* [qualified_fn_name]'s index for one module (by identity). *)
+let fn_index : (A.module_ * (A.span, A.fn_def * string) Hashtbl.t) option ref = ref None
+
 let set_module (m : A.module_) : unit =
   active_lambda := None;
   Hashtbl.reset examples;
@@ -529,6 +532,21 @@ let rec module_env () : V.env option =
    program a second time was half a second of a large application's check. *)
 let restart () : unit =
   wall_budget := initial_wall_budget;
+  match !env_state, !env_cost with
+  | `Ready env, Some cost -> env_state := `Replay (Some env, cost)
+  | `Failed, Some cost -> env_state := `Replay (None, cost)
+  | (`Unset | `Replay _), _ -> ()
+  | (`Ready _ | `Failed), None -> env_state := `Unset
+
+(* Another interpreter environment of this same module was built
+   ([Lemma_reduce]'s, under its own guard), which re-registers the
+   interpreter's global dispatch tables: the next [module_env] must not go on
+   with the old environment as if nothing happened, so it builds again and
+   charges the budget again.  [invalidate] is that, for a caller that has NOT
+   rebuilt the other environment but stands where an earlier pass of the same
+   check did: the witness environment is used again at its first cost, by
+   the same rule as [restart] (same fuel, else a real build). *)
+let invalidate () : unit =
   match !env_state, !env_cost with
   | `Ready env, Some cost -> env_state := `Replay (Some env, cost)
   | `Failed, Some cost -> env_state := `Replay (None, cost)
@@ -1232,18 +1250,30 @@ let qualified_fn_name (fn : A.fn_def) : string option =
   match !current_module with
   | None -> None
   | Some m ->
-    let found = ref [] in
-    let rec walk prefix decls =
-      List.iter
-        (function
-          | A.DFn (fd, _) when fd == fn ->
-            found := (prefix ^ fd.A.fn_name.A.txt) :: !found
-          | A.DMod (name, _, inner, _) -> walk (prefix ^ name.A.txt ^ ".") inner
-          | _ -> ())
-        decls
+    (* Every [DFn] of the module tree with its qualified name, by the span of
+       its name, built once per module: each candidate used to walk the
+       whole program (the stdlib included) to find one definition.  A span
+       only narrows the search; identity still decides. *)
+    let index =
+      match !fn_index with
+      | Some (m', ix) when m' == m -> ix
+      | _ ->
+        let ix : (A.span, A.fn_def * string) Hashtbl.t = Hashtbl.create 1024 in
+        let rec walk prefix decls =
+          List.iter
+            (function
+              | A.DFn (fd, _) -> Hashtbl.add ix fd.A.fn_name.A.span (fd, prefix ^ fd.A.fn_name.A.txt)
+              | A.DMod (name, _, inner, _) -> walk (prefix ^ name.A.txt ^ ".") inner
+              | _ -> ())
+            decls
+        in
+        walk "" m.A.mod_decls;
+        fn_index := Some (m, ix);
+        ix
     in
-    walk "" m.A.mod_decls;
-    (match !found with [ q ] -> Some q | _ -> None)
+    (match List.filter (fun (fd, _) -> fd == fn) (Hashtbl.find_all index fn.A.fn_name.A.span) with
+     | [ (_, q) ] -> Some q
+     | _ -> None)
 
 (* Confirm a call-site precondition failure by DEMONSTRATING reachability:
    run the enclosing function on arguments the model assigns to its own

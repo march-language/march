@@ -176,6 +176,17 @@ let manifests =
     "[[ffi]]\nos = \"linux\"\nbad1 = 1\n[package]\nname = \"two ffi\"\n[[ffi]]\nbad2 = 2\n[project]\nbad3 = 3\n[package]\nbad4 = 4\n";
     "[package]\nname = \"w\"\nbad = 1\ntype = \"weird\"\n";
     "[s] \xc3\xa9\n";
+    (* Every field of a project. *)
+    "[package]\nname = \"full\"\nversion = \"1.2.3\"\ntype = \"lib\"\ndescription = \"a \\\"quoted\\\" thing\"\nauthor = \"A <a@example.com>\"\nentrypoint = \"lib/main.march\"\njs_entrypoint = \"web/main.march\"\nmarch = \"~> 0.10\"\nlicense = \"MIT\"\nrepository = \"https://example.com/r\"\nhomepage = \"https://example.com\"\npin_main = true\n";
+    "[deps]\na = { git = \"u\", tag = \"v1\", branch = \"b\", rev = \"r\" }\nb = { git = \"u\", branch = \"b\", rev = \"r\" }\nc = { git = \"u\", rev = \"r\" }\nd = { git = \"u\" }\ne = { registry = \"forge\" }\nf = { registry = \"forge\", version = \"~> 2\", git = \"ignored\" }\ng = { version = \"1\", path = \"p\" }\nh = { version = \"1\", git = \"u\" }\ni = { path = \"p\", git = \"u\", tag = \"t\" }\nj = \"0.2.1\"\n[dev-deps]\nk = \"1\"\n[dev-deps.l]\ngit = \"u\"\ntag = \"v2\"\n[dev-only-deps]\nm = { path = \"../m\" }\n[dev-only-deps.n]\nversion = \">= 1\"\n[test-deps]\no = \"3\"\n[test-deps.p]\npath = \"/abs\"\n[archive-deps]\nq = \"1\"\n[archive-deps.r]\ngit = \"u\"\nrev = \"abc\"\n";
+    "[package]\nname = \"g\"\n[deps]\na = { git = \"u\", grant = [' IO.Console ', \"IO.FileRead(\\\"/srv\\\")\"] }\nb = { path = \"p\", grant = [] }\nc = \"1\"\n[deps.d]\nversion = \"1\"\ngrant = ['IO.Clock']\n[dev-deps]\na = { git = \"u\", grant = ['IO.Console'] }\nb = { path = \"p\" }\n[test-deps.d]\nversion = \"1\"\ngrant = ['IO.Clock']\n[test-deps.e]\npath = \"e\"\n";
+    "[package]\nname = \"g\"\n[deps.a]\npath = \"a\"\ngrant = ['IO.Console']\n[deps]\na = { path = \"a\", grant = ['IO.Clock'] }\n";
+    "[package]\nname = \"g\"\n[deps]\na = { path = \"a\" }\n[test-deps.a]\npath = \"a\"\ngrant = []\n[dev-deps]\na = { path = \"a\" }\n";
+    "[patch.json]\ngit = \"https://example.com/fork\"\nbranch = \"fix\"\n[patch.local]\npath = \"../local\"\n[patch.none]\nfoo = 1\n[patch.]\npath = \"x\"\n[patch]\npath = \"y\"\n[archive.task.new]\ncommand = \"bastion.new\"\nmodule = \"forge/cmd_new.march\"\n[archive.task.half]\ncommand = \"only\"\n[archive.task.]\ncommand = \"c\"\nmodule = \"m\"\n[preprocessors]\n\".eex\" = \"eex --compile\"\nskip = true\n[js_deps]\nreact = \"18\"\nbad = [\"x\"]\n[contracts]\nno_alloc = [\"Dsp.*\", true, \"Audio.mix\"]\n";
+    "[[ffi]]\nos = \"macos\"\ndependencies = [\"a\", \"b\"]\nsources = [\"x.c\", true, \"y.c\"]\ninputs = [\"h.h\"]\nlink = [\"-lz\"]\n[[ffi]]\nsources = \"not a list\"\n[ffi.rust]\ncrate = \"native/my_binding\"\n[[ffi.rust]]\ncrate = \"a/b/\"\nlib = \"named\"\n[[ffi.rust]]\nlib = \"no crate\"\n[[ffi.rust]]\ncrate = \"/\"\n";
+    "[hot-reload]\nsocket = \"/run/s.sock\"\nssh_host = \"root@1.2.3.4\"\npublic_key = \"k\"\nhealth_check_url = \"http://h\"\nstrategy = \"simultaneous\"\ntarget = \"t\"\nmodule_prefix = \"App\"\ncompact_after = \"0x10\"\n[[hot-reload.env]]\nname = \"prod\"\nssh_host = \"a@b\"\n[[hot-reload.env]]\nname = \"no host\"\n[[hot-reload.env]]\nssh_host = \"c@d\"\nsocket = \"/s\"\npublic_key = \"pk\"\n";
+    "[[hot-reload.env]]\nssh_host = \"only@env\"\n"; "[hot-reload]\ncompact_after = \"many\"\n"; "[hot-reload]\ncompact_after = 3\n[refine]\nrlimit = \" 0x20 \"\n";
+    "[[hot-reload.env]]\nname = \"no host at all\"\n";
     "[package]\nname = \"lic\"\nversion = \"2.0.0\"\nlicense = \"MIT\"\n";
     "[project]\nname = \"lic\"\nversion = 3.1\nlicense = ' Apache-2.0 '\n[deps]\na = \"1\"\n";
     "[package]\nname = \"lic\"\nversion = \"\"\nlicense = \"\"\n";
@@ -246,18 +257,133 @@ let scratch = lazy (Filename.temp_dir "forge_march_ocaml" "")
 
 let write file text = Out_channel.with_open_bin file (fun oc -> output_string oc text)
 
-let project_line text =
+let opt = function Some v -> "some(" ^ esc v ^ ")" | None -> "none"
+let strs xs = "[" ^ String.concat "|" (List.map esc xs) ^ "]"
+
+let show_source = function
+  | Project.RegistryDep { version } -> "registry(" ^ esc version ^ ")"
+  | Project.GitTagDep { url; tag } -> "tag(" ^ esc url ^ "," ^ esc tag ^ ")"
+  | Project.GitBranchDep { url; branch } -> "branch(" ^ esc url ^ "," ^ esc branch ^ ")"
+  | Project.GitRevDep { url; rev } -> "rev(" ^ esc url ^ "," ^ esc rev ^ ")"
+  | Project.PathDep path -> "path(" ^ esc path ^ ")"
+
+let show_deps ds = String.concat " " (List.map (fun (name, d) -> esc name ^ "=" ^ show_source d) ds)
+let show_pairs ps = String.concat " " (List.map (fun (k, v) -> esc k ^ "=" ^ esc v) ps)
+
+(* Every field of the project, the grant each dependency has, and whether two
+   declarations disagree.  The first line is the name, version, license and
+   [deps]; the rest follow, indented. *)
+let project_lines text =
   let dir = Lazy.force scratch in
   write (Filename.concat dir "forge.toml") text;
   match Project.load_from_dir dir with
-  | Error m -> "project error: " ^ esc m
+  | Error m -> [ "project error: " ^ esc m ]
   | Ok p ->
-    let dep (name, d) = esc name ^ (match d with Project.PathDep path -> "=path(" ^ esc path ^ ")" | _ -> "=installed") in
-    let license = match p.Project.license with Some l -> "license(" ^ esc l ^ ")" | None -> "no license" in
-    "project " ^ esc p.Project.name ^ " " ^ esc p.Project.version ^ " " ^ license ^ ": "
-    ^ String.concat " " (List.map dep p.Project.deps) ^ "."
+    let open Project in
+    let license = match p.license with Some l -> "license(" ^ esc l ^ ")" | None -> "no license" in
+    let ffi (f : ffi_binding) =
+      Printf.sprintf "{os %s deps %s sources %s inputs %s link %s}"
+        (match f.ffi_os with Some Macos -> "macos" | Some Linux -> "linux" | None -> "none")
+        (strs f.ffi_dependencies) (strs f.ffi_sources) (strs f.ffi_inputs) (strs f.ffi_link)
+    in
+    let hot =
+      match p.hot_reload with
+      | None -> "none"
+      | Some h ->
+        Printf.sprintf "socket [%s] host [%s] key %s health %s strategy [%s] target %s prefix %s compact %s envs %s" (esc h.hr_socket)
+          (esc h.hr_ssh_host) (opt h.hr_public_key) (opt h.hr_health_check_url) (esc h.hr_strategy) (opt h.hr_target)
+          (opt h.hr_module_prefix)
+          (match h.hr_compact_after with Some n -> string_of_int n | None -> "none")
+          (String.concat " "
+             (List.map
+                (fun e -> Printf.sprintf "{%s,%s,%s,%s}" (esc e.hre_name) (esc e.hre_ssh_host) (esc e.hre_socket) (opt e.hre_public_key))
+                h.hr_envs))
+    in
+    let entry (name, (e : dep_entry)) =
+      Printf.sprintf "%s@%d=%s:%s" (esc name) e.grant_line (show_source e.source) (match e.grant with Some g -> strs g | None -> "none")
+    in
+    let granted name = match grant_of p name with Some (g, line) -> Printf.sprintf "%s:%s@%d" (esc name) (strs g) line | None -> esc name ^ ":none" in
+    [ "project " ^ esc p.name ^ " " ^ esc p.version ^ " " ^ license ^ ": " ^ show_deps p.deps ^ ".";
+      Printf.sprintf "  fields: kind %s desc [%s] author [%s] entry %s js %s march %s repo %s home %s pin %b rlimit %s"
+        (project_type_to_string p.project_type) (esc p.description) (esc p.author) (opt p.entrypoint) (opt p.js_entrypoint)
+        (opt p.march_req) (opt p.repository) (opt p.homepage) p.pin_main
+        (match p.refine_rlimit with Some n -> string_of_int n | None -> "none");
+      "  dev: " ^ show_deps p.dev_deps; "  dev-only: " ^ show_deps p.dev_only_deps; "  test: " ^ show_deps p.test_deps;
+      "  patches: " ^ show_deps (List.map (fun pt -> (pt.patch_name, pt.patch_source)) p.patches);
+      "  archive-deps: " ^ show_deps p.archive_deps;
+      "  tasks: " ^ show_pairs (List.map (fun t -> (t.task_command, t.task_module)) p.archive_tasks);
+      "  pre: " ^ show_pairs p.preprocessors; "  js: " ^ show_pairs p.js_deps; "  ffi: " ^ String.concat " " (List.map ffi p.ffi_bindings);
+      "  rust: " ^ show_pairs (List.map (fun r -> (r.frc_path, r.frc_lib)) p.ffi_rust); "  hot: " ^ hot;
+      "  no_alloc: " ^ strs p.contracts_no_alloc; "  entries: " ^ String.concat " " (List.map entry p.dep_entries);
+      "  grants: " ^ String.concat " " (List.map (fun (n, _) -> granted n) p.dep_entries);
+      "  conflict: " ^ opt (grant_conflict p) ]
 
-let expected_manifest text = ("== manifest" :: toml_lines text) @ [ project_line text ]
+let expected_manifest text = ("== manifest" :: toml_lines text) @ project_lines text
+
+(* ── On disk: the cache with a lockfile, and the entry file ───────────── *)
+
+let mkfile path text =
+  ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote (Filename.dirname path))));
+  write path text
+
+(* A home whose cache holds: a dependency at a coordinate, a flat install
+   (forge.toml), a flat install (lib/), two coordinates, a lone file, and one
+   coordinate.  And projects for the entry file. *)
+let fixture =
+  lazy
+    (let t = Filename.temp_dir "forge_march_fixture" "" in
+     let dep rel = mkfile (Filename.concat t ("home/.march/cas/deps/" ^ rel)) "x\n" in
+     List.iter dep [ "alpha/1.2.0/forge.toml"; "beta/forge.toml"; "delta/lib/delta.march"; "multi/1.0/a"; "multi/2.0/a"; "filecoord/a_file"; "single/7.7/a"; "flat-and-coord/forge.toml"; "flat-and-coord/3.0/a" ];
+     let proj name manifest files =
+       mkfile (Filename.concat t ("ent/" ^ name ^ "/forge.toml")) manifest;
+       List.iter (fun f -> mkfile (Filename.concat t ("ent/" ^ name ^ "/" ^ f)) "") files
+     in
+     proj "a" "[package]\nname = \"a\"\n" [ "lib/a.march" ];
+     proj "b" "[package]\nname = \"b\"\n" [ "src/b.march" ];
+     proj "c" "[package]\nname = \"c\"\n" [ "lib/other.march" ];
+     proj "d" "[package]\nname = \"d\"\nentrypoint = \"main.march\"\n" [ "main.march"; "lib/d.march" ];
+     proj "e" "[package]\nname = \"e\"\nentrypoint = \"gone.march\"\n" [ "lib/e.march" ];
+     proj "f" "[package]\nname = \"f\"\nentrypoint = \"gone.march\"\njs_entrypoint = \"web.march\"\n" [ "web.march" ];
+     proj "g" "[package]\nname = \"g\"\njs_entrypoint = \"gone.js.march\"\n" [ "lib/g.march"; "src/g.march" ];
+     proj "h" "name = \"h\"\n" [ "lib/unknown.march" ];
+     t)
+
+let coord_tables = [ []; [ ("alpha", "1.2.0"); ("multi", "2.0"); ("beta", "zzz"); ("missing", "1"); ("flat-and-coord", "3.0") ]; [ ("multi", "9.9"); ("alpha", "nope"); ("single", "7.7") ] ]
+let cache_names = [ "alpha"; "beta"; "delta"; "multi"; "filecoord"; "single"; "flat-and-coord"; "missing" ]
+
+let expected_cache () =
+  let t = Lazy.force fixture in
+  let saved = Sys.getenv_opt "HOME" in
+  Unix.putenv "HOME" (Filename.concat t "home");
+  let lines =
+    List.concat_map
+      (fun coords ->
+        let tbl = Hashtbl.create 8 in
+        List.iter (fun (n, c) -> Hashtbl.replace tbl n c) coords;
+        List.concat_map
+          (fun (offline, strict_locked) ->
+            Net_gate.set_offline offline;
+            List.map
+              (fun name ->
+                Printf.sprintf "cache [%s] offline %b strict %b %s: %s" (show_pairs coords) offline strict_locked name
+                  (opt (Project.dep_cache_dir ~coords:tbl ~strict_locked name)))
+              cache_names)
+          [ (false, false); (false, true); (true, false); (true, true) ])
+      coord_tables
+  in
+  Net_gate.set_offline false;
+  (match saved with Some h -> Unix.putenv "HOME" h | None -> ());
+  lines
+
+let entry_projects = [ "a"; "b"; "c"; "d"; "e"; "f"; "g"; "h"; "none" ]
+
+let expected_entry name =
+  let dir = Filename.concat (Lazy.force fixture) ("ent/" ^ name) in
+  let shown js = match Project.load_from_dir dir with
+    | Error _ -> "no project"
+    | Ok p -> (match Project.entry ~js p with Ok f -> "ok " ^ esc f | Error e -> "error " ^ esc e)
+  in
+  Printf.sprintf "entry %s: %s / js %s" name (shown false) (shown true)
 
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
@@ -359,6 +485,135 @@ let expected_rows rows =
     "json: " ^ esc (Cmd_licenses.format sorted ~json:true);
     Printf.sprintf "missing: %b" (Cmd_licenses.any_missing rows) ]
 
+(* ── Constraints, lockfiles, toolchains ───────────────────────────────── *)
+
+let constraint_texts =
+  [ "~> 1.2.3"; "~> 1.2"; "~> 1"; "~> 0.2"; "~> 0.2.1"; "~> 0"; "~>1.2"; "~>  1.2 "; "~> v1.2.3"; "~> 1.2.3-rc.1"; "~> 1.2-rc.1"; "~> 1+b";
+    ">= 2.0"; ">=2.0"; ">= "; ">="; "<= 2.5.0"; "<=2.5.0-beta"; "> 1.0.0"; ">1"; "> "; ">"; "< 3.0"; "<3"; "<"; "1.4.2"; "= 1.4.2"; "=1.4.2";
+    "="; "== 1.0"; ">= 1.5, < 2.0"; ">= 1.5,< 2.0"; ">= 1.5, < 2.0, > 1.5.3"; " >= 1.0 , <= 1.0 "; ">= 1.0,"; ",>= 1.0"; ","; ""; " ";
+    "~> 1.x"; ">= one"; "latest"; "*"; "^1.2"; "~ 1.2"; ">= 1.0.0-alpha, < 1.0.0"; "~> 1.0.0-0"; "1.0.0-rc.1"; "> 1.0.0-rc.1"; "<= v2";
+    ">= 1.0 < 2.0"; "~> 1.2.3.4"; ">= 0x10"; "~> 0.0"; "~> 0.0.0"; "\t>= 1.0\n"; ">= 1.0\012, < 2" ]
+
+let expected_constraint s =
+  match Resolver_constraint.parse s with
+  | Error e -> [ Printf.sprintf "constraint [%s]: error %s" (esc s) (esc e) ]
+  | Ok c ->
+    [ Printf.sprintf "constraint [%s]: %s" (esc s) (Resolver_constraint.to_string c);
+      Printf.sprintf "selects [%s]: %s" (esc s)
+        (String.concat "" (List.map (fun v -> if Resolver_constraint.satisfies v c then "1" else "0") parsed_versions)) ]
+
+let tag_texts =
+  [ ""; "."; ".."; "..."; "v1.0.0"; "nightly-20261201"; "a_b-c.d"; "A9"; "a/b"; "a b"; "a\tb"; "v1\n"; "caf\xc3\xa9"; "$x"; "-x"; "~";
+    String.make 128 'a'; String.make 129 'a'; "a;b"; "a'b"; "a\"b" ]
+
+let pin_texts =
+  [ ""; "\n"; "v1.0.0"; "v1.0.0\n"; "  v1.0.0 \r\nnext\n"; "\nv1.0.0\n"; "bad/tag\n"; "..\n"; " \t \n"; "v1 v2\n"; "\012v3\012\nx"; "a\rb\n";
+    String.make 129 'a' ^ "\n"; "nightly-20261201" ]
+
+(* The warning for a pin that is not a safe tag goes to stderr; the runs on
+   disk compare it.  Here only what is pinned. *)
+let expected_pin text =
+  let dir = Lazy.force scratch in
+  let file = Filename.concat dir ".march-version" in
+  write file text;
+  let null = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
+  let saved = Unix.dup Unix.stderr in
+  Unix.dup2 null Unix.stderr;
+  let pin = Toolchain.read_version_file file in
+  flush stderr;
+  Unix.dup2 saved Unix.stderr;
+  Unix.close null;
+  Unix.close saved;
+  Printf.sprintf "pin [%s]: %s" (esc text) (match pin with Some v -> "some " ^ esc v | None -> "none")
+
+let expected_tag s =
+  Printf.sprintf "tag [%s]: %b quoted %s" (esc s) (Toolchain.valid_tag s) (esc (Filename.quote s))
+
+let resolved_tags = [ "1.2.3"; "v1.2.3"; "0.9.0"; "2.0.0-rc.1"; "nightly-20261201"; ""; "1.5" ]
+let march_reqs = [ ">= 1.0"; "~> 1.2"; "< 1.0"; ">= 2.0.0-alpha"; "nonsense"; ""; "= 1.2.3"; ">= 1.0, < 1.2\"x" ]
+
+let expected_march_req resolved req =
+  Printf.sprintf "march [%s] [%s]: %s" (esc resolved) (esc req)
+    (match Toolchain.check_constraint ~resolved ~req with Ok () -> "ok" | Error e -> "error " ^ esc e)
+
+let drift_pairs =
+  [ (None, None); (Some "v1", None); (None, Some "v1"); (Some "v1", Some "v1"); (Some "v1", Some "v2"); (Some "", Some "v2"); (Some "a\"b", Some "") ]
+
+let show_opt = function Some v -> "some " ^ esc v | None -> "none"
+
+let expected_drift (locked, resolved) =
+  Printf.sprintf "drift [%s] [%s]: %s" (show_opt locked) (show_opt resolved) (show_opt (Toolchain.toolchain_drift ~locked ~resolved))
+
+(* Lockfile entries with every field there or not, and values that the
+   writer must escape. *)
+let lock_values = [ "json"; "1.4.7"; "registry:forge"; "git:https://example.com/x.git"; "sha256:aabb"; ""; "a\"b"; "c\\d"; "e = f"; " g "; "caf\xc3\xa9"; "[x]"; "#h"; "pending:1" ]
+
+let random_entry () : Resolver_lockfile.entry =
+  let v () = any lock_values in
+  let opt () = if pick 2 = 0 then None else Some (v ()) in
+  { name = (if pick 6 = 0 then "" else v ()); version = opt (); source = v (); commit = opt (); hash = v (); checksum = opt () }
+
+let lock_sets =
+  [ ([], "sha256:00", None);
+    ( [ { Resolver_lockfile.name = "json"; version = Some "1.4.7"; source = "registry:forge"; commit = None; hash = "sha256:aa"; checksum = Some "sha256:99" };
+        { name = "depot"; version = None; source = "git:https://example.com/depot.git"; commit = Some "f7a3b1c9"; hash = "sha256:11"; checksum = None } ],
+      "sha256:abc", Some "v0.10.0" ) ]
+  @ List.init 25 (fun _ -> (List.init (pick 5) (fun _ -> random_entry ()), any lock_values, (if pick 2 = 0 then None else Some (any lock_values))))
+
+(* What the OCaml writer writes for a set. *)
+let written (entries, manifest_hash, toolchain) =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  Resolver_lockfile.write ~toolchain file entries ~manifest_hash;
+  In_channel.with_open_bin file In_channel.input_all
+
+let lock_texts =
+  let hand =
+    [ ""; "\n"; "# only a comment\n"; "[manifest_hash]\nvalue = \"sha256:x\"\n";
+      (* One name twice: the later entry gives the coordinate.  A git entry gives its commit, and none when that is empty. *)
+      "[[package]]\nname = \"dup\"\nversion = \"1.0.0\"\nsource = \"registry:forge\"\n[[package]]\nname = \"dup\"\nversion = \"2.0.0\"\nsource = \"registry:forge\"\n\
+       [[package]]\nname = \"g\"\nversion = \"3\"\nsource = \"registry:forge\"\ncommit = \"abc\"\n[[package]]\nname = \"e\"\nversion = \"4\"\nsource = \"registry:forge\"\ncommit = \"\"\n\
+       [[package]]\nname = \"p\"\nversion = \"5\"\nsource = \"path:../p\"\n[[package]]\nname = \"dup\"\nsource = \"git:u\"\ncommit = \"c0ffee\"\n";
+      (* A lone `[` is not a section header: the package goes on. *)
+      "[[package]]\nname = \"a\"\n[\nhash = \"still a\"\n[manifest_hash]\n[\nvalue = \"still the hash\"\n"; "[manifest_hash]\nvalue = sha256:bare\nvalue = \"second\"\n";
+      "[[package]]\nname = \"a\"\nversion = \"1\"\n[[package]]\nversion = \"kept for the next\"\nhash = \"h\"\n[[package]]\nname = \"b\"\n";
+      "name = \"top\"\n[[package]]\n  name   =   \" spaced \"  \nsource=\"s\"\nunknown = 1\nhash = \"a=b\"\n[other]\nname = \"ignored\"\n";
+      "[lockfile]\nversion = 2\n[toolchain]\nversion = \"v1\"\n[[package]]\nname = \"p\"\n[toolchain]\nversion = \"v2\"\nother = 1\n";
+      "[lockfile]\nversion = \"3\"\n"; "[lockfile]\nversion = two\n"; "[lockfile]\nversion = 0x10\n"; "[lockfile]\nversion = -1\nversion =\n";
+      " [lockfile] \n version = 7 \n[lockfile]x\nversion = 8\n"; "[\nname = \"x\"\n[[package]]\nname = \"one\n[x\nname = \"gone\"\n";
+      "[[package]]\r\nname = \"crlf\"\r\nhash = \"h\"\r\n"; "[[package]]\nname = \"\"\"\nsource = \"\nhash = \"\\\"q\\\"\"\n";
+      "[[package]]\nname\n= \"x\"\nname = \"y\" # c\n"; "[toolchain]\nversion = \"v1\"\n[manifest_hash]\nvalue = \"m\"\n[[package]]\nname = \"z\"" ]
+  in
+  let base = Array.of_list (hand @ List.map written lock_sets) in
+  Array.to_list base @ List.init 150 (fun _ -> damage base.(pick (Array.length base)))
+
+let drift_tomls = [ ""; "[package]\nname = \"app\"\n" ]
+
+let expected_lock text =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  write file text;
+  let entry (e : Resolver_lockfile.entry) =
+    Printf.sprintf "  entry [%s] version %s source [%s] commit %s hash [%s] checksum %s" (esc e.name) (show_opt e.version) (esc e.source)
+      (show_opt e.commit) (esc e.hash) (show_opt e.checksum)
+  in
+  let entries, mhash = match Resolver_lockfile.read file with Ok r -> r | Error e -> failwith e in
+  let coords =
+    Hashtbl.fold (fun n c acc -> (n, c) :: acc) (Project.dep_coords ~project_root:(Lazy.force scratch)) [] |> List.sort compare
+  in
+  ("== lock" :: List.map entry entries)
+  @ [ Printf.sprintf "  manifest %s format %d toolchain %s drifted %s" (show_opt mhash) (Resolver_lockfile.read_format_version file)
+        (show_opt (Resolver_lockfile.read_toolchain file))
+        (String.concat " " (List.map (fun t -> string_of_bool (Resolver_lockfile.has_drifted file t)) drift_tomls));
+      "  coords: " ^ String.concat " " (List.map (fun (n, c) -> esc n ^ "=" ^ esc c) coords) ]
+
+(* A manifest whose hash the lockfile holds has not drifted. *)
+let expected_hash text =
+  let file = Filename.concat (Lazy.force scratch) "forge.lock" in
+  let h = Resolver_lockfile.compute_manifest_hash text in
+  Resolver_lockfile.write file [] ~manifest_hash:h;
+  Printf.sprintf "hash: %s drifted %b %b" h (Resolver_lockfile.has_drifted file text) (Resolver_lockfile.has_drifted file (text ^ " "))
+
+let expected_written set = "written: " ^ esc (written set)
+
 let offline_values = [ ""; "0"; "1"; "false"; "FALSE"; " no "; "Off"; "yes"; "true"; "offline"; "\t0\n" ]
 let expected_offline v = Printf.sprintf "offline [%s]: %b" (esc v) (Net_gate.env_truthy v)
 
@@ -392,6 +647,10 @@ let call g =
 
 let march_option = function None -> "None" | Some s -> "Some(" ^ march_string s ^ ")"
 
+let march_entry (e : Resolver_lockfile.entry) =
+  Printf.sprintf "{ name: %s, version: %s, source: %s, commit: %s, hash: %s, checksum: %s }" (march_string e.name) (march_option e.version)
+    (march_string e.source) (march_option e.commit) (march_string e.hash) (march_option e.checksum)
+
 let rows_call rows =
   Printf.sprintf "    rows_case(%s)"
     (march_list (fun (n, v, l) -> Printf.sprintf "FlRow(%s, %s, %s)" (march_string n) (march_option v) (march_option l)) rows)
@@ -399,6 +658,7 @@ let rows_call rows =
 let driver =
   {|mod ForgeMarchPort do
   needs IO.Console
+  needs IO.FileRead
 
   fn out(s : String) : Unit do
     println(s)
@@ -493,11 +753,131 @@ let driver =
     end
   end
 
-  fn show_dep(d : (String, ForgeProject.FpDep)) : String do
-    match d do
-      (name, FpPath(p)) -> esc(name) ++ "=path(" ++ esc(p) ++ ")"
-      (name, FpInstalled) -> esc(name) ++ "=installed"
+  fn opt(o : Option(String)) : String do
+    match o do
+      Some(v) -> "some(" ++ esc(v) ++ ")"
+      None -> "none"
     end
+  end
+
+  fn opt_int(o : Option(Int)) : String do
+    match o do
+      Some(n) -> int_to_string(n)
+      None -> "none"
+    end
+  end
+
+  fn strs(xs : List(String)) : String do
+    "[" ++ string_join(List.map(xs, fn x -> esc(x)), "|") ++ "]"
+  end
+
+  fn show_source(d : ForgeProject.FpDep) : String do
+    match d do
+      FpRegistry(v) -> "registry(" ++ esc(v) ++ ")"
+      FpGitTag(url, tag) -> "tag(" ++ esc(url) ++ "," ++ esc(tag) ++ ")"
+      FpGitBranch(url, branch) -> "branch(" ++ esc(url) ++ "," ++ esc(branch) ++ ")"
+      FpGitRev(url, rev) -> "rev(" ++ esc(url) ++ "," ++ esc(rev) ++ ")"
+      FpPath(p) -> "path(" ++ esc(p) ++ ")"
+    end
+  end
+
+  fn show_deps(ds : List((String, ForgeProject.FpDep))) : String do
+    string_join(List.map(ds, fn d -> match d do (name, src) -> esc(name) ++ "=" ++ show_source(src) end), " ")
+  end
+
+  fn show_pairs(ps : List((String, String))) : String do
+    string_join(List.map(ps, fn p -> match p do (k, v) -> esc(k) ++ "=" ++ esc(v) end), " ")
+  end
+
+  fn show_ffi(f : ForgeProject.FpFfi) : String do
+    let os = match f.os do
+      Some(o) -> o
+      None -> "none"
+    end
+    "{os " ++ os ++ " deps " ++ strs(f.dependencies) ++ " sources " ++ strs(f.sources) ++ " inputs " ++ strs(f.inputs) ++ " link "
+    ++ strs(f.link) ++ "}"
+  end
+
+  fn show_hot(h : Option(ForgeProject.FpHot)) : String do
+    match h do
+      None -> "none"
+      Some(x) ->
+        "socket [" ++ esc(x.hr_socket) ++ "] host [" ++ esc(x.hr_ssh_host) ++ "] key " ++ opt(x.hr_public_key) ++ " health "
+        ++ opt(x.hr_health_check_url) ++ " strategy [" ++ esc(x.hr_strategy) ++ "] target " ++ opt(x.hr_target) ++ " prefix "
+        ++ opt(x.hr_module_prefix) ++ " compact " ++ opt_int(x.hr_compact_after) ++ " envs "
+        ++ string_join(List.map(x.hr_envs, fn e ->
+             "{" ++ esc(e.env_name) ++ "," ++ esc(e.env_ssh_host) ++ "," ++ esc(e.env_socket) ++ "," ++ opt(e.env_public_key) ++ "}"), " ")
+    end
+  end
+
+  fn show_entry(t : (String, ForgeProject.FpEntry)) : String do
+    match t do
+      (name, e) ->
+        let grant = match e.grant do
+          Some(g) -> strs(g)
+          None -> "none"
+        end
+        esc(name) ++ "@" ++ int_to_string(e.grant_line) ++ "=" ++ show_source(e.source) ++ ":" ++ grant
+    end
+  end
+
+  fn show_granted(p : ForgeProject.FpProject, name : String) : String do
+    match ForgeProject.grant_of(p, name) do
+      Some((g, line)) -> esc(name) ++ ":" ++ strs(g) ++ "@" ++ int_to_string(line)
+      None -> esc(name) ++ ":none"
+    end
+  end
+
+  fn project_out(p : ForgeProject.FpProject) : Unit do
+    let license = match p.license do
+      Some(l) -> "license(" ++ esc(l) ++ ")"
+      None -> "no license"
+    end
+    out("project " ++ esc(p.name) ++ " " ++ esc(p.version) ++ " " ++ license ++ ": " ++ show_deps(p.deps) ++ ".")
+    out("  fields: kind " ++ p.kind ++ " desc [" ++ esc(p.description) ++ "] author [" ++ esc(p.author) ++ "] entry " ++ opt(p.entrypoint)
+        ++ " js " ++ opt(p.js_entrypoint) ++ " march " ++ opt(p.march_req) ++ " repo " ++ opt(p.repository) ++ " home " ++ opt(p.homepage)
+        ++ " pin " ++ yes(p.pin_main) ++ " rlimit " ++ opt_int(p.refine_rlimit))
+    out("  dev: " ++ show_deps(p.dev_deps))
+    out("  dev-only: " ++ show_deps(p.dev_only_deps))
+    out("  test: " ++ show_deps(p.test_deps))
+    out("  patches: " ++ show_deps(p.patches))
+    out("  archive-deps: " ++ show_deps(p.archive_deps))
+    out("  tasks: " ++ show_pairs(p.archive_tasks))
+    out("  pre: " ++ show_pairs(p.preprocessors))
+    out("  js: " ++ show_pairs(p.js_deps))
+    out("  ffi: " ++ string_join(List.map(p.ffi, fn f -> show_ffi(f)), " "))
+    out("  rust: " ++ show_pairs(p.ffi_rust))
+    out("  hot: " ++ show_hot(p.hot_reload))
+    out("  no_alloc: " ++ strs(p.contracts_no_alloc))
+    out("  entries: " ++ string_join(List.map(p.dep_entries, fn t -> show_entry(t)), " "))
+    out("  grants: " ++ string_join(List.map(p.dep_entries, fn t -> match t do (n, _) -> show_granted(p, n) end), " "))
+    out("  conflict: " ++ opt(ForgeProject.grant_conflict(p)))
+  end
+
+  fn cache_case(home : String, coords : List((String, String)), offline : Bool, strict : Bool, names : List(String)) : Unit do
+    match names do
+      Nil -> ()
+      Cons(name, rest) ->
+        let world = { home: Some(home), offline: offline, warned: Nil }
+        out("cache [" ++ show_pairs(coords) ++ "] offline " ++ yes(offline) ++ " strict " ++ yes(strict) ++ " " ++ name ++ ": "
+            ++ opt(ForgeProject.cache_dir(world, coords, strict, name)))
+        cache_case(home, coords, offline, strict, rest)
+    end
+  end
+
+  fn entry_shown(dir : String, js : Bool) : String do
+    match ForgeProject.load_from_dir(dir) do
+      (_, _, Err(_)) -> "no project"
+      (_, _, Ok(p)) ->
+        match ForgeProject.entry(p, js) do
+          Ok(f) -> "ok " ++ esc(f)
+          Err(e) -> "error " ++ esc(e)
+        end
+    end
+  end
+
+  fn entry_case(dir : String, name : String) : Unit do
+    out("entry " ++ name ++ ": " ++ entry_shown(dir, false) ++ " / js " ++ entry_shown(dir, true))
   end
 
   fn lines_out(lines : List(String)) : Unit do
@@ -518,13 +898,7 @@ let driver =
     lines_out(List.map(ForgeProject.warnings(text), fn w -> "warns: " ++ esc(w)))
     match ForgeProject.of_text("/r", text) do
       Err(m) -> out("project error: " ++ esc(m))
-      Ok(p) ->
-        let license = match p.license do
-          Some(l) -> "license(" ++ esc(l) ++ ")"
-          None -> "no license"
-        end
-        out("project " ++ esc(p.name) ++ " " ++ esc(p.version) ++ " " ++ license ++ ": "
-            ++ string_join(List.map(p.deps, fn d -> show_dep(d)), " ") ++ ".")
+      Ok(p) -> project_out(p)
     end
   end
 
@@ -592,6 +966,98 @@ let driver =
     end
   end
 
+  fn bits(c : ForgeConstraint.FcConstraint, versions : List(ForgeVersion.FvVersion)) : String do
+    string_join(List.map(versions, fn v -> if ForgeConstraint.satisfies(v, c) do "1" else "0" end), "")
+  end
+
+  fn constraint_case(s : String, versions : List(ForgeVersion.FvVersion)) : Unit do
+    match ForgeConstraint.parse(s) do
+      Err(e) -> out("constraint [" ++ esc(s) ++ "]: error " ++ esc(e))
+      Ok(c) ->
+        out("constraint [" ++ esc(s) ++ "]: " ++ ForgeConstraint.to_string(c))
+        out("selects [" ++ esc(s) ++ "]: " ++ bits(c, versions))
+    end
+  end
+
+  fn each_constraint(texts : List(String), versions : List(ForgeVersion.FvVersion)) : Unit do
+    match texts do
+      Nil -> ()
+      Cons(s, rest) ->
+        constraint_case(s, versions)
+        each_constraint(rest, versions)
+    end
+  end
+
+  fn constraints_case(texts : List(String), version_texts : List(String)) : Unit do
+    each_constraint(texts, parsed(version_texts))
+  end
+
+  fn show_opt(o : Option(String)) : String do
+    match o do
+      Some(v) -> "some " ++ esc(v)
+      None -> "none"
+    end
+  end
+
+  fn tag_case(s : String) : Unit do
+    out("tag [" ++ esc(s) ++ "]: " ++ yes(ForgeToolchain.valid_tag(s)) ++ " quoted " ++ esc(ForgeText.shell_quoted(s)))
+  end
+
+  fn pin_case(text : String) : Unit do
+    let pin = match ForgeToolchain.pin_of_text(text) do
+      Ok(p) -> p
+      Err(_) -> None
+    end
+    out("pin [" ++ esc(text) ++ "]: " ++ show_opt(pin))
+  end
+
+  fn march_req_case(resolved : String, req : String) : Unit do
+    let shown = match ForgeToolchain.check_constraint(resolved, req) do
+      Ok(_) -> "ok"
+      Err(e) -> "error " ++ esc(e)
+    end
+    out("march [" ++ esc(resolved) ++ "] [" ++ esc(req) ++ "]: " ++ shown)
+  end
+
+  fn drift_case(locked : Option(String), resolved : Option(String)) : Unit do
+    out("drift [" ++ show_opt(locked) ++ "] [" ++ show_opt(resolved) ++ "]: " ++ show_opt(ForgeToolchain.toolchain_drift(locked, resolved)))
+  end
+
+  fn entries_out(entries : List(ForgeLockfile.FkEntry)) : Unit do
+    match entries do
+      Nil -> ()
+      Cons(e, rest) ->
+        out("  entry [" ++ esc(e.name) ++ "] version " ++ show_opt(e.version) ++ " source [" ++ esc(e.source) ++ "] commit "
+            ++ show_opt(e.commit) ++ " hash [" ++ esc(e.hash) ++ "] checksum " ++ show_opt(e.checksum))
+        entries_out(rest)
+    end
+  end
+
+  fn lock_case(text : String, tomls : List(String)) : Unit do
+    out("== lock")
+    match ForgeLockfile.of_text(text) do
+      (entries, mhash) ->
+        entries_out(entries)
+        out("  manifest " ++ show_opt(mhash) ++ " format " ++ int_to_string(ForgeLockfile.format_version(text)) ++ " toolchain "
+            ++ show_opt(ForgeLockfile.toolchain(text)) ++ " drifted "
+            ++ string_join(List.map(tomls, fn t -> yes(ForgeLockfile.has_drifted(Some(text), t))), " "))
+        let coords = List.sort_by(ForgeProject.dep_coords(entries), fn (a, b) ->
+          match (a, b) do ((n, _), (m, _)) -> ForgeText.order(n, m) < 0 end)
+        out("  coords: " ++ show_pairs(coords))
+    end
+  end
+
+  fn hash_case(text : String) : Unit do
+    let h = ForgeLockfile.compute_manifest_hash(text)
+    let lock = ForgeLockfile.to_text(Nil, h, None)
+    out("hash: " ++ h ++ " drifted " ++ yes(ForgeLockfile.has_drifted(Some(lock), text)) ++ " "
+        ++ yes(ForgeLockfile.has_drifted(Some(lock), text ++ " ")))
+  end
+
+  fn written_case(entries : List(ForgeLockfile.FkEntry), manifest_hash : String, toolchain : Option(String)) : Unit do
+    out("written: " ++ esc(ForgeLockfile.to_text(entries, manifest_hash, toolchain)))
+  end
+
   fn resolve_case(cur : String, spec : String) : Unit do
     let shown = match ForgeCmdVersion.resolve_new(cur, spec) do
       Ok(v) -> "ok " ++ esc(v)
@@ -635,6 +1101,27 @@ let calls =
   @ [ Printf.sprintf "    versions_case(%s)" (march_list march_string version_texts) ]
   @ List.concat_map (fun cur -> List.map (fun spec -> Printf.sprintf "    resolve_case(%s, %s)" (march_string cur) (march_string spec)) bump_specs) bump_currents
   @ List.map (fun t -> Printf.sprintf "    rewrite_case(%s, %s)" (march_string t) (march_list march_string rewrite_versions)) rewrite_texts
+  @ [ Printf.sprintf "    constraints_case(%s, %s)" (march_list march_string constraint_texts) (march_list march_string version_texts) ]
+  @ List.map (fun s -> Printf.sprintf "    tag_case(%s)" (march_string s)) tag_texts
+  @ List.map (fun s -> Printf.sprintf "    pin_case(%s)" (march_string s)) pin_texts
+  @ List.concat_map (fun r -> List.map (fun q -> Printf.sprintf "    march_req_case(%s, %s)" (march_string r) (march_string q)) march_reqs) resolved_tags
+  @ List.map (fun (l, r) -> Printf.sprintf "    drift_case(%s, %s)" (march_option l) (march_option r)) drift_pairs
+  @ List.map (fun t -> Printf.sprintf "    lock_case(%s, %s)" (march_string t) (march_list march_string drift_tomls)) lock_texts
+  @ List.map (fun t -> Printf.sprintf "    hash_case(%s)" (march_string t)) manifests
+  @ List.map (fun (es, h, tc) -> Printf.sprintf "    written_case(%s, %s, %s)" (march_list march_entry es) (march_string h) (march_option tc)) lock_sets
+  @ (let home = Filename.concat (Lazy.force fixture) "home" in
+     List.concat_map
+       (fun coords ->
+         List.map
+           (fun (offline, strict) ->
+             Printf.sprintf "    cache_case(%s, %s, %b, %b, %s)" (march_string home)
+               (march_list (fun (n, c) -> Printf.sprintf "(%s, %s)" (march_string n) (march_string c)) coords)
+               offline strict (march_list march_string cache_names))
+           [ (false, false); (false, true); (true, false); (true, true) ])
+       coord_tables)
+  @ List.map
+      (fun name -> Printf.sprintf "    entry_case(%s, %s)" (march_string (Filename.concat (Lazy.force fixture) ("ent/" ^ name))) (march_string name))
+      entry_projects
   @ List.map (fun v -> Printf.sprintf "    offline_case(%s)" (march_string v)) offline_values
 
 let program =
@@ -653,6 +1140,10 @@ let expected_all () =
   @ List.map expected_path paths @ List.map expected_int int_texts @ List.concat_map expected_version version_texts
   @ List.concat_map (fun cur -> List.map (expected_resolve cur) bump_specs) bump_currents
   @ List.concat_map expected_rewrite rewrite_texts
+  @ List.concat_map expected_constraint constraint_texts @ List.map expected_tag tag_texts @ List.map expected_pin pin_texts
+  @ List.concat_map (fun r -> List.map (expected_march_req r) march_reqs) resolved_tags
+  @ List.map expected_drift drift_pairs @ List.concat_map expected_lock lock_texts @ List.map expected_hash manifests
+  @ List.map expected_written lock_sets @ expected_cache () @ List.map expected_entry entry_projects
   @ List.map expected_offline offline_values @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
@@ -729,7 +1220,7 @@ let test_transcript_has_content () =
       ("manifests the reader accepts", count (starts "[] at 0"), 150);
       ("manifests rejected after reading", count (fun l -> starts "project error: " l && not (has "forge.toml:" l) || has "grant" l || has "[ffi]" l), 30);
       ("projects with a path dependency", count (fun l -> starts "project " l && has "=path(" l), 20);
-      ("accepted rlimit values", count (fun l -> l = "project r 0.1.0 no license: ."), 8);
+      ("accepted rlimit values", count (fun l -> starts "  fields: " l && not (has " rlimit none" l)), 8);
       ("projects with a version of their own", count (fun l -> starts "project " l && not (starts "project error" l) && not (has " 0.1.0 " l)), 5);
       ("projects with a license", count (fun l -> starts "project " l && has " license(" l), 5);
       ("sets of rows", count (starts "== rows "), 40);
@@ -738,6 +1229,18 @@ let test_transcript_has_content () =
       ("tables with a name longer than its column", count (fun l -> starts "table: " l && has "more-than-twenty-four-chars-long " l), 5);
       ("JSON with an escaped byte", count (fun l -> starts "json: " l && has "\\\\195" l), 5);
       ("warnings for an unknown key", count (starts "warns: "), 40);
+      ("projects with a git dependency", count (fun l -> starts "project " l && (has "=tag(" l || has "=branch(" l || has "=rev(" l)), 8);
+      ("projects with dev or test dependencies", count (fun l -> (starts "  dev: " l || starts "  test: " l || starts "  dev-only: " l) && has "=" l), 10);
+      ("projects with a grant", count (fun l -> starts "  grants: " l && has ":[" l), 10);
+      ("projects with a grant conflict", count (fun l -> starts "  conflict: some" l), 3);
+      ("projects with hot-reload", count (fun l -> starts "  hot: socket" l), 8);
+      ("projects with ffi", count (fun l -> starts "  ffi: {" l), 8);
+      ("projects with a patch", count (fun l -> starts "  patches: " l && has "=" l), 3);
+      ("lockfiles with a coordinate", count (fun l -> starts "  coords: " l && has "=" l), 20);
+      ("cache lookups that find a directory", count (fun l -> starts "cache [" l && has ": some(" l), 30);
+      ("cache lookups that find none", count (fun l -> starts "cache [" l && has ": none" l), 30);
+      ("entry files found", count (fun l -> starts "entry " l && has "ok " l), 6);
+      ("entry files missing", count (fun l -> starts "entry " l && has "error " l), 4);
       ("integers read", count (fun l -> starts "int [" l && not (has ": none" l)), 40);
       ("negative integers read", count (fun l -> starts "int [" l && has "]: -" l), 12);
       ("texts that are not integers", count (fun l -> starts "int [" l && has ": none" l), 30);
@@ -745,6 +1248,16 @@ let test_transcript_has_content () =
       ("texts that are not versions", count (fun l -> starts "version [" l && has "]: error" l), 15);
       ("bumps resolved", count (fun l -> starts "resolve [" l && has "]: ok " l), 20);
       ("bumps refused", count (fun l -> starts "resolve [" l && has "]: error " l), 20);
+      ("constraints read", count (fun l -> starts "constraint [" l && not (has "]: error" l)), 30);
+      ("texts that are not constraints", count (fun l -> starts "constraint [" l && has "]: error" l), 15);
+      ("constraints that select some versions and not others", count (fun l -> starts "selects [" l && has "10" l && has "01" l), 20);
+      ("lockfiles", count (fun l -> l = "== lock"), 150);
+      ("lockfile entries", count (starts "  entry ["), 150);
+      ("lockfiles with a manifest hash", count (fun l -> starts "  manifest some" l), 80);
+      ("lockfiles with a toolchain", count (fun l -> starts "  manifest " l && has " toolchain some" l), 30);
+      ("lockfiles in format 1", count (fun l -> starts "  manifest " l && has " format 1 " l), 10);
+      ("manifests that have not drifted", count (fun l -> starts "hash: sha256:" l && has " drifted false true" l), 60);
+      ("`march` requirements refused", count (fun l -> starts "march [" l && has "]: error" l), 10);
       ("manifests with the version rewritten", count (fun l -> starts "rewrite [9.9.9]" l && has "version = \"9.9.9\"" l), 8) ]
 
 (* ── The two forge programs on the same projects ──────────────────────── *)
@@ -1119,6 +1632,87 @@ let test_init_agrees () =
   if !created < 5 then Alcotest.failf "only %d runs created a manifest" !created;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge toolchain list`, `which`, `pin`, `uninstall` ──────────────── *)
+
+(* A March home `mh` with three installed toolchains (one without a `march`
+   in it), a file among them, and v1.2.0 active; and a project. *)
+let toolchain_base =
+  "mkdir -p mh/versions/v1.0.0/bin mh/versions/v1.2.0/bin mh/versions/nightly-20261201 proj/sub/deep && \
+   touch mh/versions/v1.0.0/bin/march mh/versions/v1.2.0/bin/march mh/versions/a-file && ln -s versions/v1.2.0 mh/current"
+
+let toolchain_trees =
+  [ ("three installed, one active", toolchain_base);
+    ("no March home", "mkdir -p proj/sub/deep");
+    ("a pin", toolchain_base ^ " && echo v1.0.0 > proj/.march-version");
+    ("a pin that is not installed", toolchain_base ^ " && echo v9.9.9 > proj/.march-version");
+    ("a pin that is not a tag, a good one above", toolchain_base ^ " && printf 'bad/tag\\n' > proj/sub/.march-version && echo v1.0.0 > proj/.march-version");
+    ( "an empty pin, one with blanks above",
+      toolchain_base ^ " && : > proj/sub/deep/.march-version && printf '  v1.0.0 \\r\\nignored\\n' > proj/.march-version" );
+    ("a pin whose first line is blank", toolchain_base ^ " && printf '\\nv1.0.0\\n' > proj/sub/deep/.march-version");
+    ("the pin file is a directory", toolchain_base ^ " && mkdir proj/sub/deep/.march-version");
+    ("the active link dangles", toolchain_base ^ " && rm mh/current && ln -s versions/gone mh/current");
+    ("the active link is a file", toolchain_base ^ " && rm mh/current && echo v1.0.0 > mh/current");
+    ("the active link is absolute and ends in a slash", toolchain_base ^ " && rm mh/current && ln -s \"$PWD/mh/versions/v1.0.0/\" mh/current");
+    ( "names that sort by byte, and a link to a directory",
+      toolchain_base ^ " && mkdir mh/versions/V2 mh/versions/_x mh/versions/10 mh/versions/9 && ln -s v1.0.0 mh/versions/linked && \
+                        ln -s no-such-target mh/versions/dangling" );
+    ("the home is ~/.march", "mkdir hm && " ^ toolchain_base ^ " && mv mh hm/.march") ]
+
+let toolchain_forms =
+  [ "toolchain which"; "toolchain list"; "toolchain pin v1.0.0"; "toolchain pin v7"; "toolchain pin bad/tag"; "toolchain pin ..";
+    "toolchain uninstall v1.0.0"; "toolchain uninstall v1.2.0"; "toolchain uninstall v3"; "toolchain uninstall ../x";
+    "toolchain uninstall nightly-20261201" ]
+
+let toolchain_inspect =
+  listing ^ "; echo --; cat proj/sub/deep/.march-version; echo --; readlink mh/current hm/.march/current"
+
+let test_toolchain_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_toolchain" "" in
+  let c = Filename.concat t "c" in
+  let failed = ref 0 and removed = ref 0 and pinned = ref 0 and outputs = ref [] in
+  let compare_on ?program (name, setup) form =
+    let where = Printf.sprintf "tree `%s`, `forge %s`" name form in
+    (* MARCH_HOME is empty for the last tree, so that forge goes to $HOME/.march. *)
+    let env =
+      if name = "the home is ~/.march" then "MARCH_HOME= HOME=" ^ Filename.quote (Filename.concat c "hm")
+      else "MARCH_HOME=" ^ Filename.quote (Filename.concat c "mh")
+    in
+    let status, out, _, _ = compare_fresh t ~forge ~march_forge ?program ~setup ~inspect:toolchain_inspect ~dir:"proj/sub/deep" ~env where form in
+    let starts prefix = String.length out >= String.length prefix && String.sub out 0 (String.length prefix) = prefix in
+    if status <> 0 then incr failed;
+    if starts "Removed March" then incr removed;
+    if starts "Pinned March" then incr pinned;
+    if not (List.mem out !outputs) then outputs := out :: !outputs
+  in
+  (* Not compared: writing a pin where `.march-version` is a directory.  OCaml forge stops there with
+     an uncaught exception (status 125); the March program reports that the file cannot be written. *)
+  let unwritable (name, _) form = name = "the pin file is a directory" && (form = "toolchain pin v1.0.0" || form = "toolchain pin v7") in
+  List.iter (fun tree -> List.iter (fun form -> if not (unwritable tree form) then compare_on tree form) toolchain_forms) toolchain_trees;
+  (* Forms of the command line that only forge reads. *)
+  List.iter (compare_on ~program:false (List.hd toolchain_trees))
+    [ "toolchain pin"; "toolchain which extra"; "toolchain pin -- -x"; "toolchain uninstall -- v1.0.0"; "toolchain"; "toolchain list extra";
+      "--offline toolchain which" ];
+  if !failed < 40 then Alcotest.failf "only %d failing runs were compared" !failed;
+  if !removed < 15 then Alcotest.failf "only %d runs removed a toolchain" !removed;
+  if !pinned < 20 then Alcotest.failf "only %d runs wrote a pin" !pinned;
+  if List.length !outputs < 15 then Alcotest.failf "only %d different outputs" (List.length !outputs);
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ =
+        fresh_outcome t ~setup:toolchain_base ~inspect:"true" ~dir:"proj" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " " ^ args)
+      in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("toolchain list", "toolchain list"); ("toolchain which", "toolchain which"); ("toolchain pin v1", "toolchain pin -- v1");
+      ("toolchain uninstall v1", "toolchain uninstall -- v1"); ("toolchain pin -- -x", "toolchain pin -- -x") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -1209,4 +1803,5 @@ let () =
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
-          Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees ] ) ]
+          Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees;
+          Alcotest.test_case "forge toolchain list, which, pin and uninstall do the same from both" `Slow test_toolchain_agrees ] ) ]

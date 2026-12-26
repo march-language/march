@@ -40,6 +40,17 @@ mod ForgeText do
     "\"" ++ string_join(List.reverse(escaped_from(s, 0, 0, Nil)), "") ++ "\""
   end
 
+  pfn shell_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
+    else if at(s, i) == 39 do shell_from(s, i + 1, i + 1, Cons("'\\''", Cons(string_slice(s, start, i - start), acc)))
+    else shell_from(s, i + 1, start, acc) end end
+  end
+
+  doc "The text as one word for a shell, the way OCaml's `Filename.quote` writes it: in single quotes, each `'` as `'\\''`."
+  fn shell_quoted(s : String) : String do
+    "'" ++ string_join(List.reverse(shell_from(s, 0, 0, Nil)), "") ++ "'"
+  end
+
   -- ── String.compare, String.split_on_char, String.index_opt ────────────
 
   pfn compare_from(a : String, b : String, i : Int) : Int do

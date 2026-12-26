@@ -1,0 +1,8 @@
+-- EXPECT-ERROR: the field `weight` is neither `String` nor `Int`
+-- `derive Relation` needs every field to be a Datalog column.
+mod Main do
+  type Edge = { from : String, to : String, weight : Float }
+  derive Relation for Edge
+
+  fn main() : Int do 0 end
+end

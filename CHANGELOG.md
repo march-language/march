@@ -34,6 +34,19 @@ git log is authoritative for exact commits.
   each is refused where a read or write of the same path would be, so `real_path` never names a
   place outside the scope.
 - **`IO.write_err(s)`** writes to stderr with no newline added, as `IO.write` does to stdout.
+- **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
+  program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
+  variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of
+  the wrong kind are compile errors (`dl_rule`) with a caret inside the literal. `derive Relation for T` makes a
+  record type with `String` and `Int` fields a relation (`Edge` gives `edge`): it writes `edge_relation()`, and
+  `Datalog.encode_all`, `Datalog.rows`, `Datalog.holds` and `Datalog.decode_fact` turn values into facts and rows
+  back into values. See the new [Datalog guide](docs/datalog.md) and `march --explain dl_rule`.
+- **Typed Datalog queries, and a proof for each answer.** `derive Relation for T` now also writes
+  `<t>_where(db, pattern)`: the rows that agree with a pattern, as `T` values. The pattern is a record with `T`'s
+  fields, each an `Option` (`Some(v)` fixes a column, `None` leaves it open), so a wrong field name or value type
+  is a compile error. `Datalog.why(db, relation, value)` gives the proof that a typed row holds, and
+  `Datalog.select` is the positional form of `where`. The guide has a worked access-control policy whose every
+  decision prints the rule and facts it rests on.
 - **`Decimal` arithmetic, order and rounding are proved.** 44 new lemmas in `Decimal` state what
   the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
   coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,
@@ -170,6 +183,17 @@ git log is authoritative for exact commits.
   compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **A dev build compiles only the units that changed.** A build that is split into units keeps
+  each unit's compiled object in `~/.march/cas/objects-v1/`, keyed on the unit's exact LLVM IR
+  text, the compiler, the C compiler, the target, the build mode and the compile flags. The next
+  build links the stored object of every unit whose key it finds and runs `clang` on the rest.
+  `--hot-reload` server builds use it too; `--release` and other one-unit builds are unchanged.
+  The store trims itself to 2 GB, least recently used first (`MARCH_OBJECT_STORE_MAX_MB`), and
+  `forge clean --cas` removes it. `MARCH_NO_OBJECT_STORE=1` compiles every unit;
+  `MARCH_OBJECT_STORE_VERIFY=1` compiles every unit and fails the build if a stored object is not
+  byte-identical to the fresh one. On a large
+  application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
+  7.5 s less CPU; the saving depends on how many units an edit changes.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out
@@ -273,6 +297,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
+- **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
+  whose target is gone ended the command with an internal error. It is skipped now.
 - **`march fmt` keeps list patterns in brackets.** A pattern written `["packages", name]` was
   printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
   rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
@@ -737,6 +764,9 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge toolchain list`, `which`, `pin` and `uninstall` run in March**, in `forge-march`, with the
+  same output, exit status and files as the OCaml code, which stays as the fallback. `forge toolchain
+  install`, `use` and `list --remote` are unchanged.
 - **`forge licenses`, `forge clean`, `forge version` and `forge init` run in March.** A forge built
   from this repository now runs six commands in `forge-march`. What they print, the exit status and
   the warnings are the same, byte for byte; `forge clean` removes the same files, `forge version`
@@ -760,6 +790,15 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking does less repeated work on large programs.** The second pass of a
+  two-pass check (see the next entry) no longer evaluates the program again to reduce
+  `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
+  program per question are indexes: which datatype owns a constructor, which definition a
+  name in a recursive function refers to, which files a lemma depends on, which `use` applies
+  to a call. On the forgepm application (4 cores) the refinement stage of a compile after an
+  edit drops from 8.9 s to 5.9 s, the compile from 34.3 s to 30.5 s, and `march check` by
+  about 4 s (23.2 s to 19.7 s). Diagnostics are unchanged. `MARCH_REFINE_PROF=1` prints where
+  the stage spends its time.
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now

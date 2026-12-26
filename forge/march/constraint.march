@@ -1,0 +1,159 @@
+-- ForgeConstraint: a constraint on a version.
+--
+-- A port of forge/lib/resolver_constraint.ml (see forge/march/README.md).
+--
+--   ~> 1.2.3        at least 1.2.3, below 1.3.0
+--   ~> 1.2, ~> 1    at least that, below 2.0.0  (~> 0.2: below 0.3.0)
+--   >= <= > <       a bound
+--   1.4.2, = 1.4.2  that version
+--   >= 1.5, < 2.0   both
+--
+-- A pre-release version satisfies a constraint only when the constraint
+-- names a pre-release itself.  forge/test/test_forge_march.ml holds the two
+-- equal.
+mod ForgeConstraint do
+
+  type FcConstraint = FcGte(ForgeVersion.FvVersion) | FcLte(ForgeVersion.FvVersion) | FcGt(ForgeVersion.FvVersion)
+                    | FcLt(ForgeVersion.FvVersion) | FcEq(ForgeVersion.FvVersion) | FcAnd(FcConstraint, FcConstraint)
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn has_pre(c : FcConstraint) : Bool do
+    match c do
+      FcGte(v) -> !is_nil(v.pre)
+      FcLte(v) -> !is_nil(v.pre)
+      FcGt(v) -> !is_nil(v.pre)
+      FcLt(v) -> !is_nil(v.pre)
+      FcEq(v) -> !is_nil(v.pre)
+      FcAnd(a, b) -> has_pre(a) || has_pre(b)
+    end
+  end
+
+  pfn check(version : ForgeVersion.FvVersion, c : FcConstraint) : Bool do
+    match c do
+      FcGte(v) -> ForgeVersion.order(version, v) >= 0
+      FcLte(v) -> ForgeVersion.order(version, v) <= 0
+      FcGt(v) -> ForgeVersion.order(version, v) > 0
+      FcLt(v) -> ForgeVersion.order(version, v) < 0
+      FcEq(v) -> ForgeVersion.order(version, v) == 0
+      FcAnd(a, b) -> check(version, a) && check(version, b)
+    end
+  end
+
+  doc "Does the version satisfy the constraint?"
+  fn satisfies(version : ForgeVersion.FvVersion, c : FcConstraint) : Bool do
+    if is_nil(version.pre) || has_pre(c) do check(version, c) else false end
+  end
+
+  -- `~> v`, where the text of `v` had `components` parts.
+  pfn twiddle(components : Int, v : ForgeVersion.FvVersion) : FcConstraint do
+    let upper = if components == 3 do { major: v.major, minor: v.minor + 1, patch: 0, pre: Nil }
+      else if components == 2 && v.major == 0 do { major: 0, minor: v.minor + 1, patch: 0, pre: Nil }
+      else { major: v.major + 1, minor: 0, patch: 0, pre: Nil } end end
+    FcAnd(FcGte(v), FcLt(upper))
+  end
+
+  pfn upto(s : String, b : Int) : String do
+    let i = ForgeText.index_of(s, b)
+    if i < 0 do s else string_slice(s, 0, i) end
+  end
+
+  -- How many dot-separated parts the version's core has.
+  pfn count_components(vs : String) : Int do
+    let core = upto(upto(vs, 45), 43)
+    let bare = if len(core) > 0 && string_byte_at(core, 0) == 118 do string_slice(core, 1, len(core) - 1) else core end
+    List.length(ForgeText.split_on(bare, 46))
+  end
+
+  pfn version_of(vs : String) : Result(ForgeVersion.FvVersion, String) do
+    match ForgeVersion.parse(vs) do
+      Ok(v) -> Ok(v)
+      Err(e) -> Err("invalid version '" ++ vs ++ "': " ++ e)
+    end
+  end
+
+  pfn starts(s : String, prefix : String) : Bool do
+    len(s) >= len(prefix) && string_slice(s, 0, len(prefix)) == prefix
+  end
+
+  pfn rest(s : String, n : Int) : String do
+    ForgeToml.trim(string_slice(s, n, len(s) - n))
+  end
+
+  pfn parse_atom(text : String) : Result(FcConstraint, String) do
+    let s = ForgeToml.trim(text)
+    let n = len(s)
+    if n >= 3 && starts(s, "~> ") do
+      let vs = rest(s, 3)
+      match version_of(vs) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(twiddle(count_components(vs), v))
+      end
+    else if n >= 3 && starts(s, ">=") do
+      match version_of(rest(s, 2)) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcGte(v))
+      end
+    else if n >= 3 && starts(s, "<=") do
+      match version_of(rest(s, 2)) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcLte(v))
+      end
+    else if n >= 2 && starts(s, ">") do
+      match version_of(rest(s, 1)) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcGt(v))
+      end
+    else if n >= 2 && starts(s, "<") do
+      match version_of(rest(s, 1)) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcLt(v))
+      end
+    else if n >= 2 && starts(s, "=") do
+      match version_of(rest(s, 1)) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcEq(v))
+      end
+    else
+      match version_of(s) do
+        Err(e) -> Err(e)
+        Ok(v) -> Ok(FcEq(v))
+      end
+    end end end end end end
+  end
+
+  pfn parse_more(c : FcConstraint, parts : List(String)) : Result(FcConstraint, String) do
+    match parts do
+      Nil -> Ok(c)
+      Cons(p, more) ->
+        match parse_atom(p) do
+          Err(e) -> Err(e)
+          Ok(c2) -> parse_more(FcAnd(c, c2), more)
+        end
+    end
+  end
+
+  doc "Read a constraint; a comma joins constraints that must all hold."
+  fn parse(s : String) : Result(FcConstraint, String) do
+    match ForgeText.split_on(s, 44) do
+      Nil -> Err("empty constraint string")
+      Cons(first, more) ->
+        match parse_atom(first) do
+          Err(e) -> Err(e)
+          Ok(c) -> parse_more(c, more)
+        end
+    end
+  end
+
+  doc "The constraint as text, `~>` written out as its two bounds."
+  fn to_string(c : FcConstraint) : String do
+    match c do
+      FcGte(v) -> ">= " ++ ForgeVersion.to_string(v)
+      FcLte(v) -> "<= " ++ ForgeVersion.to_string(v)
+      FcGt(v) -> "> " ++ ForgeVersion.to_string(v)
+      FcLt(v) -> "< " ++ ForgeVersion.to_string(v)
+      FcEq(v) -> "= " ++ ForgeVersion.to_string(v)
+      FcAnd(a, b) -> to_string(a) ++ ", " ++ to_string(b)
+    end
+  end
+end

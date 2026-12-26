@@ -40,6 +40,22 @@
 # that depended on cache warmth (`Pid(b)` cold, `Pid(a)` warm; specs/progress/
 # 2026-11-04-type-var-letters-cold-vs-warm-cache.md).
 #
+# A third leg, `--split UNITS`, covers split builds and the object store
+# (lib/cas/object_store.ml; package B5 of
+# specs/plans/2026-12-21-compiler-speed-parallel-plan.md).  Instead of
+# `--emit-llvm` it runs a real `--compile` with MARCH_UNITS=UNITS under the
+# same four conditions: 1 and 3 fill an empty store, 2 and 4 build again from
+# the warm one with MARCH_OBJECT_STORE_VERIFY=1 (which also bypasses the
+# binary caches).  It demands that
+#   - every unit's IR text is identical across the four conditions;
+#   - a warm build finds every unit stored, and each stored object is
+#     byte-identical to a fresh compile (the verify switch; a difference
+#     fails that build);
+#   - the object keys are identical between the two HOMEs and cwds (a key
+#     that held a path would miss in every other checkout);
+#   - the four binaries print the same (a program whose first binary prints
+#     differently on two runs, or runs past 5 s, is not compared on output).
+#
 # The corpus is ir-oracle's (test/native, test/snapshots/src, bench) plus
 # examples/topology_app compiled with its `--topology` digest.  topology_app is
 # the program the known drift (#805) showed on: the ir-oracle corpus alone was
@@ -53,6 +69,8 @@
 #   scripts/determinism-oracle.sh --corpus all       # + test/native + bench + test/errors (~770 programs; CI)
 #   scripts/determinism-oracle.sh --corpus errors    # the --check leg alone (test/errors, ~345 programs)
 #   scripts/determinism-oracle.sh --corpus all --shard 1/2   # shard K of N (1-based), CI runs two
+#   scripts/determinism-oracle.sh --split 4          # the split-build leg over the same corpus (no --check leg)
+#   scripts/determinism-oracle.sh --split 4 --self-test   # must print RED for that leg
 #   scripts/determinism-oracle.sh --self-test        # must print RED: proves the oracle can fail
 #   scripts/determinism-oracle.sh -j 8 -w /tmp/det   # parallelism / keep the work dir
 #
@@ -104,6 +122,86 @@ if [ "${1:-}" = "--one" ]; then
   # The self-test (and anyone reproducing a red by hand) points conditions
   # 3/4 at a different stdlib tree; the real oracle leaves this unset.
   stdlib_b="${MARCH_DET_PERTURB_STDLIB:-}"
+  if [ "${mode%% *}" = split ]; then
+    units="${mode#split }"
+    run_split() { # <n> <cwd> <home> <stdlib-override-or-empty> <verify: 0|1>
+      local n="$1" cwd="$2" home="$3" sl="$4" verify="$5" rc
+      rm -f "$cwd"/"$base".ll "$cwd"/"$base".u*.ll "$cwd/prog"
+      # shellcheck disable=SC2086
+      (cd "$cwd" && env HOME="$home" MARCH_UNITS="$units" MARCH_ECHO_CC=1 \
+          ${sl:+"MARCH_STDLIB=$sl"} $( [ "$verify" = 1 ] && echo MARCH_OBJECT_STORE_VERIFY=1 ) \
+          "$EXE" --compile $flags "$base.march" -o prog) >"$out/$n.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ] || [ ! -x "$cwd/prog" ]; then echo "fail($rc)" > "$out/$n.status"; return; fi
+      echo ok > "$out/$n.status"
+      # Every unit's text, in unit order.
+      { cat "$cwd/$base.ll"
+        k=1; while [ -f "$cwd/$base.u$k.ll" ]; do echo "; ---- unit $k"; cat "$cwd/$base.u$k.ll"; k=$((k + 1)); done
+      } > "$out/$n.units"
+      sed -n 's/^MARCH_OBJ_HIT: \(unit [0-9]* of [0-9]* [0-9a-f]*\)$/\1/p' "$out/$n.log" > "$out/$n.keys"
+      sed -n 's/^MARCH_OBJ_VERIFY: \([0-9]* of [0-9]*\) units.*/\1/p' "$out/$n.log" > "$out/$n.verified"
+      (cd "$cwd" && timeout 5 ./prog </dev/null 2>/dev/null | sed "s#$cwd/#<cwd>/#g" > "$out/$n.run"; echo "exit ${PIPESTATUS[0]}" >> "$out/$n.run")
+    }
+    # The C runtime's object cache is copied into both HOMEs: it is keyed on
+    # the runtime sources and the flags, not on HOME, and compiling it twice
+    # per program would be most of the run.  Everything else starts empty.
+    if [ -d "$WORK/seed-home/.march/cache/runtime-objs" ]; then
+      for hh in "$homeA" "$homeB"; do
+        mkdir -p "$hh/.march/cache"
+        cp -R "$WORK/seed-home/.march/cache/runtime-objs" "$hh/.march/cache/"
+      done
+    fi
+    stdlib_b="${MARCH_DET_PERTURB_STDLIB:-}"
+    run_split 1 "$cwdX" "$homeA" "" 0
+    run_split 2 "$cwdX" "$homeA" "" 1
+    run_split 3 "$cwdY" "$homeB" "$stdlib_b" 0
+    run_split 4 "$cwdY" "$homeB" "$stdlib_b" 1
+    s1="$(cat "$out/1.status")"; s2="$(cat "$out/2.status")"
+    s3="$(cat "$out/3.status")"; s4="$(cat "$out/4.status")"
+    if [ "$s1" != ok ] && [ "$s3" != ok ]; then
+      # Not a program that builds (a negative fixture, or one with no main).
+      echo "SKIP  $tag" > "$out/result"; exit 0
+    fi
+    if [ "$s1" != ok ] || [ "$s2" != ok ] || [ "$s3" != ok ] || [ "$s4" != ok ]; then
+      why=""
+      for n in 2 4; do
+        if grep -q 'object store verify FAILED' "$out/$n.log" 2>/dev/null; then
+          why="; condition $n: $(grep -m1 'object store verify FAILED' "$out/$n.log")"
+        fi
+      done
+      echo "FAIL  $tag  build status differs: 1=$s1 2=$s2 3=$s3 4=$s4$why" > "$out/result"; exit 0
+    fi
+    for n in 2 3 4; do
+      if ! cmp -s "$out/1.units" "$out/$n.units"; then
+        first="$(diff "$out/1.units" "$out/$n.units" | grep '^[<>]' | head -1)"
+        echo "FAIL  $tag  conditions (1,$n) unit IR differs; first: $first" > "$out/result"; exit 0
+      fi
+    done
+    n_units="$(( $(grep -c '^; ---- unit ' "$out/1.units") + 1 ))"
+    for n in 2 4; do
+      # A program too small to split is one unit whatever MARCH_UNITS says,
+      # and a one-unit build does not use the store.
+      [ "$n_units" -gt 1 ] || continue
+      if [ "$(cat "$out/$n.verified")" != "$n_units of $n_units" ]; then
+        echo "FAIL  $tag  condition $n: a warm build found '$(cat "$out/$n.verified")' units stored, expected $n_units of $n_units" > "$out/result"; exit 0
+      fi
+    done
+    if ! cmp -s "$out/2.keys" "$out/4.keys"; then
+      echo "FAIL  $tag  object keys depend on HOME or cwd: $(diff "$out/2.keys" "$out/4.keys" | grep '^[<>]' | head -1)" > "$out/result"; exit 0
+    fi
+    # Output: only when the first binary is itself stable and in time.
+    (cd "$cwdX" && timeout 5 ./prog </dev/null 2>/dev/null | sed "s#$cwdX/#<cwd>/#g" > "$out/1b.run"; echo "exit ${PIPESTATUS[0]}" >> "$out/1b.run")
+    if cmp -s "$out/1.run" "$out/1b.run" && ! grep -qx 'exit 124' "$out/1.run"; then
+      for n in 2 3 4; do
+        if ! cmp -s "$out/1.run" "$out/$n.run"; then
+          echo "FAIL  $tag  conditions (1,$n) the program prints differently" > "$out/result"; exit 0
+        fi
+      done
+    fi
+    if [ "$n_units" -gt 1 ]; then echo "OK    $tag  units=$n_units" > "$out/result"
+    else echo "OK    $tag  units=1 (one unit: no store)" > "$out/result"; fi
+    exit 0
+  fi
   run_cond() { # <n> <cwd> <home> <stdlib-override-or-empty>
     local n="$1" cwd="$2" home="$3" sl="$4" rc
     if [ "$mode" = check ]; then
@@ -179,15 +277,16 @@ if [ "${1:-}" = "--one" ]; then
 fi
 
 # ── driver ───────────────────────────────────────────────────────────────────
-CORPUS=small; JOBS=""; WORK=""; SELF_TEST=0; SHARD=""
+CORPUS=small; JOBS=""; WORK=""; SELF_TEST=0; SHARD=""; SPLIT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --corpus) CORPUS="${2:?--corpus needs small or all}"; shift 2 ;;
     --shard) SHARD="${2:?--shard needs K/N}"; shift 2 ;;
+    --split) SPLIT="${2:?--split needs a MARCH_UNITS value}"; shift 2 ;;
     -j) JOBS="${2:?-j needs a number}"; shift 2 ;;
     -w) WORK="${2:?-w needs a directory}"; shift 2 ;;
     --self-test) SELF_TEST=1; shift ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,62p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)"; exit 2 ;;
   esac
 done
@@ -211,7 +310,7 @@ else
   mkdir -p "$WORK"; KEEP=1
 fi
 WORK="$(cd "$WORK" && pwd)"
-rm -rf "$WORK/out" "$WORK/cwdX" "$WORK/cwdY" "$WORK/homeA" "$WORK/homeB"
+rm -rf "$WORK/out" "$WORK/cwdX" "$WORK/cwdY" "$WORK/homeA" "$WORK/homeB" "$WORK/seed-home"
 mkdir -p "$WORK/out"
 
 # ── --self-test: the oracle must go RED on a deliberate perturbation ────────
@@ -238,7 +337,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
   prog="$ROOT/test/native/closure_scalar_abi.march"
   [ -f "$prog" ] || { echo "FATAL: self-test program $prog missing"; exit 2; }
   mkdir -p "$WORK/args"
-  printf '%s\n%s\n%s\n' native_closure_scalar_abi "$prog" "" > "$WORK/args/native_closure_scalar_abi"
+  printf '%s\n%s\n%s\n%s\n' native_closure_scalar_abi "$prog" "" "${SPLIT:+split $SPLIT}" > "$WORK/args/native_closure_scalar_abi"
   MARCH_DET_PERTURB_STDLIB="$WORK/stdlib_perturbed/stdlib" "$0" --one "$WORK" "$WORK/args/native_closure_scalar_abi"
   res="$(cat "$WORK/out/native_closure_scalar_abi/result")"
   echo "self-test: $res"
@@ -253,7 +352,14 @@ fi
 # ── corpus (shared with ir-oracle.sh; keep the globs in step) ───────────────
 ARGS="$WORK/args"; rm -rf "$ARGS"; mkdir -p "$ARGS"
 add_program() { # <tag> <src> <flags> [check]
-  printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "${4:-}" > "$ARGS/$1"
+  # With --split the --check leg is left out: it is the same with or
+  # without units.
+  if [ -n "$SPLIT" ]; then
+    [ -z "${4:-}" ] || return 0
+    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "split $SPLIT" > "$ARGS/$1"
+  else
+    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "${4:-}" > "$ARGS/$1"
+  fi
 }
 if [ "$CORPUS" = all ]; then
   globs="$ROOT/test/native/*.march $ROOT/test/snapshots/src/*.march $ROOT/bench/*.march"
@@ -304,8 +410,16 @@ if [ -n "$SHARD" ]; then
     [ $(( (i - 1) % SHARD_N + 1 )) -eq "$SHARD_K" ] || rm -f "$ARGS/$t"
   done
 fi
+if [ -n "$SPLIT" ]; then
+  # One build to compile the C runtime's objects, which every program's two
+  # HOMEs then start with (see the worker).
+  rm -rf "$WORK/seed-home" "$WORK/seed"; mkdir -p "$WORK/seed-home" "$WORK/seed"
+  printf 'mod Seed do\n  needs IO.Console\n  fn main() do println("seed") end\nend\n' > "$WORK/seed/seed.march"
+  (cd "$WORK/seed" && HOME="$WORK/seed-home" "$EXE" --compile seed.march -o seed) > "$WORK/seed/build.log" 2>&1 \
+    || { echo "FATAL: the seed build failed; see $WORK/seed/build.log"; exit 2; }
+fi
 total="$(ls "$ARGS" | wc -l | tr -d ' ')"
-echo "determinism-oracle: corpus=$CORPUS${SHARD:+ shard=$SHARD} programs=$total jobs=$JOBS work=$WORK"
+echo "determinism-oracle: corpus=$CORPUS${SPLIT:+ split=$SPLIT}${SHARD:+ shard=$SHARD} programs=$total jobs=$JOBS work=$WORK"
 start="$(date +%s)"
 # xargs -P fans the per-program worker out; each worker writes only under
 # its own $WORK/out/<tag>, so there is no shared state to race on.
@@ -316,6 +430,11 @@ ok="$(grep -c '^OK' "$WORK/results.txt")"
 skip="$(grep -c '^SKIP' "$WORK/results.txt")"
 fail="$(grep -c '^FAIL' "$WORK/results.txt")"
 echo "ok=$ok skipped=$skip failed=$fail elapsed=$(( $(date +%s) - start ))s"
+if [ -n "$SPLIT" ]; then
+  split_ok="$(grep -c '^OK .*units=[2-9]' "$WORK/results.txt")"
+  echo "split builds checked against the object store: $split_ok (the rest built as one unit)"
+  [ "$split_ok" -gt 0 ] || { echo "FATAL: no program was split; the store was not exercised"; exit 2; }
+fi
 
 min=10; [ "$CORPUS" = all ] && min=100
 if [ $((ok + fail)) -lt "$min" ]; then
