@@ -733,7 +733,7 @@ let test_failed_unit_fails_the_build () =
     p in
   if real = "" then Alcotest.fail "no clang on PATH";
   write_file (Filename.concat bin "clang") (Printf.sprintf
-    "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *.u1.tmp.ll) echo 'fake-clang: error: unit one is broken' >&2; exit 7;; esac; done\nexec %s \"$@\"\n"
+    "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in *.u1.tmp.ll|*.u1.*march_unit.ll) echo 'fake-clang: error: unit one is broken' >&2; exit 7;; esac; done\nexec %s \"$@\"\n"
     (Filename.quote real));
   Unix.chmod (Filename.concat bin "clang") 0o755;
   let log = Filename.concat dir "fail.log" in
@@ -774,8 +774,8 @@ let test_parallel_failures () =
   (* Unit 1 fails late and unit 2 at once, so unit 2 finishes first. *)
   write_file (Filename.concat bin "clang") (Printf.sprintf
     "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in\n\
-     *.u1.tmp.ll) sleep 1; echo 'fake-clang: error: unit one is broken' >&2; exit 7;;\n\
-     *.u2.tmp.ll) echo 'fake-clang: error: unit two is broken' >&2; exit 9;;\n\
+     *.u1.tmp.ll|*.u1.*march_unit.ll) sleep 1; echo 'fake-clang: error: unit one is broken' >&2; exit 7;;\n\
+     *.u2.tmp.ll|*.u2.*march_unit.ll) echo 'fake-clang: error: unit two is broken' >&2; exit 9;;\n\
      esac; done\nexec %s \"$@\"\n"
     (Filename.quote real));
   Unix.chmod (Filename.concat bin "clang") 0o755;

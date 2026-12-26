@@ -648,6 +648,92 @@ let check_codecs_available ~(cross : bool) : unit =
     exit 1
   end
 
+(* ── The object store (package B5, lib/cas/object_store.ml) ──────────────
+
+   A split dev build compiles each unit with its own `clang -c`.  With the
+   store, a unit whose key is already stored is not compiled: the build links
+   the stored object.  The key is the unit's exact IR text plus
+   [object_key_fields].
+
+   MARCH_NO_OBJECT_STORE=1     compile every unit, as before the store
+   MARCH_OBJECT_STORE_VERIFY=1 on a hit, compile the unit anyway and require
+                               the stored object to be byte-identical; a
+                               difference fails the build (exit 1).  It also
+                               bypasses the whole-binary caches
+                               ([source_cache_bypass] in bin/main.ml), so the
+                               build always reaches this stage.
+   MARCH_OBJECT_STORE_MAX_MB   size limit for the automatic trim (2048). *)
+let object_store_disabled () = Sys.getenv_opt "MARCH_NO_OBJECT_STORE" <> None
+let object_store_verify () = Sys.getenv_opt "MARCH_OBJECT_STORE_VERIFY" <> None
+
+(* The file the C compiler command resolves to, with its size and
+   modification time: `cc --version` alone does not tell two builds of one
+   version apart.  The command's first word is looked up on PATH as a shell
+   would. *)
+let cc_file_identity (cc : string) : string =
+  let word = match String.split_on_char ' ' (String.trim cc) with w :: _ -> w | [] -> cc in
+  let candidates =
+    if String.contains word '/' then [ word ]
+    else
+      String.split_on_char ':' (Option.value ~default:"" (Sys.getenv_opt "PATH"))
+      |> List.filter (fun d -> d <> "")
+      |> List.map (fun d -> Filename.concat d word) in
+  match List.find_opt (fun p -> Sys.file_exists p && not (Sys.is_directory p)) candidates with
+  | None -> "unresolved:" ^ word
+  | Some p ->
+    let real = try Unix.realpath p with Unix.Unix_error _ -> p in
+    (match Unix.stat real with
+     | st -> Printf.sprintf "%s|%d|%.6f" real st.Unix.st_size st.Unix.st_mtime
+     | exception Unix.Unix_error _ -> "unreadable:" ^ real)
+
+(* Environment variables that change what clang makes of an IR file. *)
+let object_key_env = [ "CCC_OVERRIDE_OPTIONS"; "MACOSX_DEPLOYMENT_TARGET"; "SDKROOT" ]
+
+(** Everything besides the IR text that decides a unit's object.  [None]
+    when the C compiler cannot be identified: no store then.
+
+    [unit_flags] is the whole unit compile command with its two paths
+    replaced, so a flag added to that command is in the key without anyone
+    remembering to add it here.  The target, the optimisation level and the
+    build modes are in it already (or in the IR text); they are listed again
+    by name because a field too many costs one compile and a field too few
+    links a stale object.  With `-g` the working directory joins the key:
+    debug information records it. *)
+let object_key_fields ~(target : March_tir.Llvm_emit.target_config) ~(cc_driver : string)
+    ~(unit_flags : string) ~(debug : bool) : (string * string) list option =
+  match March_cas.Runtime_archive.cc_identity cc_driver with
+  | None -> None
+  | Some cc_version ->
+    Some ([
+      "compiler", Lazy.force March_cas.Cas.compiler_identity;
+      "cc", cc_driver;
+      "cc-version", cc_version;
+      "cc-file", cc_file_identity cc_driver;
+      "target", !target_str;
+      "triple", March_tir.Llvm_emit.target_triple target;
+      "target-cpu", !target_cpu;
+      "opt", string_of_int (effective_opt ());
+      "sanitize", Option.value ~default:"" (sanitize_mode ());
+      "hot-reload", Option.value ~default:"" !hot_reload_prefix;
+      "compile-so", string_of_bool !compile_so;
+      "rc-trace", string_of_bool (rc_trace_enabled ());
+      "flags", unit_flags;
+      "input", March_cas.Object_store.input_name;
+    ]
+    @ List.map (fun v ->
+        ("env:" ^ v, match Sys.getenv_opt v with Some x -> "=" ^ x | None -> "unset"))
+      object_key_env
+    @ (if debug then [ "cwd", Sys.getcwd () ] else []))
+
+(* Put the unit's IR at the store's fixed input name: a symbolic link to the
+   IR file this process wrote, or a copy where a link cannot be made. *)
+let place_unit_ir ~(ll : string) ~(text : string) ~(at : string) : unit =
+  let abs = if Filename.is_relative ll then Filename.concat (Sys.getcwd ()) ll else ll in
+  try Unix.symlink abs at
+  with Unix.Unix_error _ ->
+    let oc = open_out_bin at in
+    Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () -> output_string oc text)
+
 (** Emit [tir], compile it and link [out_bin], then store the binary under
     the post-TIR key [ch] (and the source-level key, when there is one).
     Called by [compile] on a post-TIR cache miss.  The labelled arguments are
@@ -1544,10 +1630,63 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
             List.iter (fun (_, _, o) ->
                 if Sys.file_exists o then (try Sys.remove o with Sys_error _ -> ()))
               pairs);
-        let unit_cmd ll o = Printf.sprintf
+        let unit_cmd_raw ll o = Printf.sprintf
             "%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv -c %s -o %s"
-            cc_driver opt_flag dbg_flag san_flag arch_cflags section_cflags
-            (Filename.quote ll) (Filename.quote o) in
+            cc_driver opt_flag dbg_flag san_flag arch_cflags section_cflags ll o in
+        let unit_cmd ll o = unit_cmd_raw (Filename.quote ll) (Filename.quote o) in
+        let n_units = List.length pairs in
+        (* B5: the object store.  A unit whose key is stored is pinned at
+           its object path [o] and not compiled; the others (all of them
+           without a store) are compiled, into a private slot of the store
+           when there is one.  [texts] is what the IR files hold. *)
+        let texts = ir :: unit_irs in
+        let obj_store =
+          if object_store_disabled () then None
+          (* `--target-cpu native`: the object depends on the CPU of the
+             machine that compiled it, which no key field names, and a HOME
+             can be shared between machines.  No store. *)
+          else if String.lowercase_ascii !target_cpu = "native" then None
+          else
+            match March_cas.Object_store.open_store (),
+                  object_key_fields ~target ~cc_driver ~debug:(dbg_flag <> "")
+                    ~unit_flags:(unit_cmd_raw "<ll>" "<o>") with
+            | Some st, Some fields -> Some (st, fields)
+            | _ -> None in
+        let verify = object_store_verify () in
+        (* unit, IR file, object path, and with a store: key and whether the
+           lookup pinned the stored object. *)
+        let looked = List.map2 (fun (k, ll, o) text ->
+            match obj_store with
+            | None -> (k, ll, o, text, None)
+            | Some (st, fields) ->
+              let key = March_cas.Object_store.key ~ir:text ~fields in
+              let hit = March_cas.Object_store.find st ~key ~dest:o in
+              (if hit && Sys.getenv_opt "MARCH_ECHO_CC" <> None then
+                 Printf.eprintf "MARCH_OBJ_HIT: unit %d of %d %s\n%!" k n_units key);
+              (k, ll, o, text, Some (st, key, hit))) pairs texts in
+        (if obj_store <> None then begin
+           (* The hit count is in the label, so `--timings` shows it. *)
+           stamp (Printf.sprintf "object-store(%d/%d)"
+                    (List.length (List.filter (fun (_, _, _, _, s) ->
+                         match s with Some (_, _, true) -> true | _ -> false) looked))
+                    n_units);
+           (* An interrupted build still removes its pins and slots. *)
+           List.iter (fun (sg, code) ->
+               try Sys.set_signal sg (Sys.Signal_handle (fun _ -> exit code))
+               with Invalid_argument _ | Sys_error _ -> ())
+             [ Sys.sigint, 130; Sys.sigterm, 143 ]
+         end);
+        (* What clang has to run on: (unit, input, output, slot). *)
+        let builds = List.filter_map (fun (k, ll, o, text, st) ->
+            match st with
+            | None -> Some (k, ll, o, None)
+            | Some (_, _, true) when not verify -> None
+            | Some (store, key, _) ->
+              let s = March_cas.Object_store.slot ~label:(Printf.sprintf "u%d" k) store ~key in
+              at_exit (fun () -> March_cas.Object_store.discard s);
+              place_unit_ir ~ll ~text ~at:s.March_cas.Object_store.ll;
+              Some (k, s.March_cas.Object_store.ll, s.March_cas.Object_store.obj, Some s))
+            looked in
         (* B3p (experimental): the unit compiles run side by side,
            [units_jobs] at a time.  Each clang writes to its own log,
            and the logs are printed in unit order once all have
@@ -1555,15 +1694,15 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
            the compiles finished in.  One failure fails the build:
            no further unit is started, the running ones finish, and
            every failed unit is named. *)
-        let jobs = units_jobs (List.length pairs) in
-        let cmds = List.map (fun (k, ll, o) ->
+        let jobs = units_jobs (max 1 (List.length builds)) in
+        let cmds = List.map (fun (k, ll, o, _) ->
             let ucmd = unit_cmd ll o in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" ucmd);
             let log = Printf.sprintf "%s.%d.u%d.tmp.log" basename (Unix.getpid ()) k in
             at_exit (fun () ->
                 if Sys.file_exists log then (try Sys.remove log with Sys_error _ -> ()));
-            (k, ucmd, log)) pairs in
+            (k, ucmd, log)) builds in
         let results = run_unit_compiles ~jobs cmds in
         List.iter (fun (_, _, log) ->
             (try
@@ -1578,11 +1717,60 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
               match rc with
               | Some rc ->
                 Printf.eprintf "march: clang failed (exit %d) on unit %d of %d\n"
-                  rc k (List.length pairs)
+                  rc k n_units
               | None -> ()) failed;
           flush stderr;
           exit 1
         end;
+        (* Each compiled unit: pin its object at [o] and publish it.  Under
+           MARCH_OBJECT_STORE_VERIFY a unit that was a hit was compiled
+           again, and the two objects must be the same bytes. *)
+        let stored = ref 0 in
+        List.iter (fun (k, _, o, _, st) ->
+            match st, List.find_opt (fun (k', _, _, _) -> k' = k) builds with
+            | Some (store, key, hit), Some (_, _, _, Some s) ->
+              if hit then begin
+                if not (March_cas.Object_store.same_bytes s.March_cas.Object_store.obj o) then begin
+                  let kept = o ^ ".verify-rebuilt" in
+                  (try Sys.rename s.March_cas.Object_store.obj kept with Sys_error _ -> ());
+                  let stored_copy = o ^ ".verify-stored" in
+                  ignore (March_cas.Cas.copy_file_exec ~src:o ~dest:stored_copy);
+                  Printf.eprintf
+                    "march: object store verify FAILED on unit %d of %d (key %s)\n\
+                    \  the stored object is not what clang builds from this unit's IR\n\
+                    \  stored:  %s\n  rebuilt: %s\n%!" k n_units key stored_copy kept;
+                  exit 1
+                end;
+                March_cas.Object_store.discard s
+              end else begin
+                match March_cas.Object_store.commit store s ~dest:o with
+                | Ok () -> incr stored
+                | Error msg ->
+                  Printf.eprintf "march: unit %d of %d: %s\n%!" k n_units msg;
+                  exit 1
+              end
+            | _ -> ()) looked;
+        (match obj_store with
+         | Some (st, _) ->
+           (if verify && Sys.getenv_opt "MARCH_ECHO_CC" <> None then
+              Printf.eprintf "MARCH_OBJ_VERIFY: %d of %d units were stored and are byte-identical to a rebuild\n%!"
+                (List.length (List.filter (fun (_, _, _, _, s) ->
+                     match s with Some (_, _, true) -> true | _ -> false) looked)) n_units);
+           (* Test hook: every object is pinned.  Wait here until the test
+              has trimmed the store from another process. *)
+           (match Sys.getenv_opt "MARCH_OBJECT_STORE_TEST_PAUSE" with
+            | Some path when path <> "" ->
+              (try close_out (open_out (path ^ ".pinned")) with Sys_error _ -> ());
+              let waited = ref 0 in
+              while not (Sys.file_exists (path ^ ".go")) && !waited < 60_000 do
+                Unix.sleepf 0.01; waited := !waited + 10
+              done
+            | _ -> ());
+           (* Keep the store under its size limit; the pins above are this
+              build's own names for its objects, so trimming here is safe. *)
+           if !stored > 0 && March_cas.Object_store.max_bytes () > 0 then
+             ignore (March_cas.Object_store.trim st)
+         | None -> ());
         stamp "clang-units";
         String.concat " " (List.map (fun (_, _, o) -> Filename.quote o) pairs)
       end in

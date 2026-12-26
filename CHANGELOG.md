@@ -162,6 +162,17 @@ git log is authoritative for exact commits.
   compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **A dev build compiles only the units that changed.** A build that is split into units keeps
+  each unit's compiled object in `~/.march/cas/objects-v1/`, keyed on the unit's exact LLVM IR
+  text, the compiler, the C compiler, the target, the build mode and the compile flags. The next
+  build links the stored object of every unit whose key it finds and runs `clang` on the rest.
+  `--hot-reload` server builds use it too; `--release` and other one-unit builds are unchanged.
+  The store trims itself to 2 GB, least recently used first (`MARCH_OBJECT_STORE_MAX_MB`), and
+  `forge clean --cas` removes it. `MARCH_NO_OBJECT_STORE=1` compiles every unit;
+  `MARCH_OBJECT_STORE_VERIFY=1` compiles every unit and fails the build if a stored object is not
+  byte-identical to the fresh one. On a large
+  application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
+  7.5 s less CPU; the saving depends on how many units an edit changes.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out
