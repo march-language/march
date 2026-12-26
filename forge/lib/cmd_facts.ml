@@ -1,7 +1,7 @@
 (** forge facts: the project as facts, and Datalog rules over them.
 
     {v
-    forge facts                               print the facts
+    forge facts [--obligations]               print the facts
     forge facts --rules FILE GOAL [--explain] run Datalog rules over them
     forge check                               also runs the rules in rules.dl
     forge facts --why-cap CAP [--from FN] [--all] [--explain]
@@ -117,7 +117,7 @@ let fields_of (l : string) : string list =
   List.map unescape (String.split_on_char '\t' l)
 
 (** The project's facts as text: the schema line, then every fact sorted. *)
-let collect () : (string, string) result =
+let collect ?(obligations = false) () : (string, string) result =
   match Project.load () with
   | Error e -> Error e
   | Ok proj ->
@@ -130,7 +130,8 @@ let collect () : (string, string) result =
         let lib_path_env = Cmd_build.lib_path_env proj in
         let rc, out, err =
           Cmd_build.run_capture
-            (Printf.sprintf "%smarch facts %s" lib_path_env
+            (Printf.sprintf "%smarch facts %s%s" lib_path_env
+               (if obligations then "--obligations " else "")
                (String.concat " " (List.map Filename.quote files)))
         in
         if rc <> 0 then
@@ -152,11 +153,27 @@ let collect () : (string, string) result =
               "march facts printed no schema line. The project's compiler may predate `march facts`."
 
 (** `forge facts`. *)
-let print () : (unit, string) result =
-  Result.map print_string (collect ())
+let print ?(obligations = false) () : (unit, string) result =
+  Result.map print_string (collect ~obligations ())
 
-let with_facts_file (k : string -> (int, string) result) : (int, string) result =
-  match collect () with
+(* Do these rules read [obligation]?  Its facts cost a z3 run, so they are
+   collected on demand, and rules that read them without having them would find
+   nothing and look satisfied.  Any mention counts, a comment's too: a run too
+   many is only slower. *)
+let mentions_obligation (text : string) : bool =
+  let w = "obligation" in
+  let n = String.length w in
+  let rec at i = i + n <= String.length text && (String.sub text i n = w || at (i + 1)) in
+  at 0
+
+let reads_obligations ?(goal = "") (rules : string) : bool =
+  mentions_obligation goal
+  || (match In_channel.with_open_bin rules In_channel.input_all with
+      | text -> mentions_obligation text
+      | exception Sys_error _ -> false)
+
+let with_facts_file ?(obligations = false) (k : string -> (int, string) result) : (int, string) result =
+  match collect ~obligations () with
   | Error e -> Error e
   | Ok text ->
     let file = Filename.temp_file "forge-facts" ".facts" in
@@ -179,7 +196,7 @@ let query ?(explain = false) ~(rules : string) ~(goal : string) () : (int, strin
   else
     (* Before the project is left for the temporary file's directory. *)
     let rules = try Unix.realpath rules with _ -> rules in
-    with_facts_file (fun file ->
+    with_facts_file ~obligations:(reads_obligations ~goal rules) (fun file ->
         run_program ([ "facts-query" ] @ (if explain then [ "--explain" ] else []) @ [ file; rules; goal ]))
 
 (** `forge facts --why-cap CAP`.  Returns the exit code. *)
@@ -204,7 +221,7 @@ let rules_file (proj : Project.project) : string option =
     read, and when the program that runs them is missing: a rule that was not
     checked must not look like one that holds. *)
 let check_rules (rules : string) : (unit, string) result =
-  match with_facts_file (fun file -> run_program [ "facts-check"; file; rules ]) with
+  match with_facts_file ~obligations:(reads_obligations rules) (fun file -> run_program [ "facts-check"; file; rules ]) with
   | Ok 0 -> Ok ()
   | Ok _ -> Error (Printf.sprintf "project rules failed (%s)" rules)
   | Error e -> Error (Printf.sprintf "project rules not checked (%s): %s" rules e)

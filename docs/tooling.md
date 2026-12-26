@@ -537,7 +537,9 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `unknown F` | `F` calls a value whose origin the compiler could not trace |
 | `module_needs M C` | Module `M` declares `needs C` |
 | `cap_parent K P` | In the capability lattice, `P` directly contains `K` |
-| `at F FILE LINE` | Where a user function is declared |
+| `at F FILE LINE` | Where a user function, impl method or actor handler is declared |
+| `lemma F` | User function `F` is an `@[lemma]` |
+| `obligation ID F KIND VERDICT LINE` | A contract the refinement checker looked at in `F`. `VERDICT` is `proved`, `violated`, `trusted` or `skipped`; `KIND` is `precondition`, `postcondition`, `division`, `termination`, `overflow` or `assertion`. Only with `--obligations` |
 | `module M FILE` | The file that declares a user module |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
@@ -560,6 +562,14 @@ crosses(F, G, P, Q) :- refs(F, G), fn(F, user, M), fn(G, user, N),
 ```
 
 A rule that reads a relation nothing defines is an error, not an empty answer, so a misspelt `ref(F, G)` is caught. `--explain` prints the proof of each answer.
+
+`obligation` facts need z3, so plain `forge facts` leaves them out; `forge facts --obligations` prints them. Rules that mention `obligation` get them without the flag. This one finds the functions that reach a contract nobody has proved:
+
+```
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+unproved(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).
+```
 
 #### Project rules
 

@@ -436,7 +436,7 @@ val fn_stdlib_mediated_caps : env -> string -> string list
     the module whose functions are keyed bare. *)
 val program_facts :
   entry_module:string -> ?sites:(string * string * int) list -> ?modules:(string * string) list ->
-  env -> string list
+  ?extra:string list list -> env -> string list
 val fn_transitive_capability_closures : env -> (string * string list) list
 val subst_svar : string -> session_ty -> session_ty -> session_ty
 val dual_session_ty : session_ty -> session_ty

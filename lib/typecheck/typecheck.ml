@@ -14718,8 +14718,8 @@ let fn_stdlib_mediated_caps (env : env) : string -> string list =
       [] (refs q)
     |> March_caps.Cap_lattice.normalize
 
-let program_facts ~(entry_module : string) ?sites ?modules (env : env) : string list =
-  Typecheck_facts.lines ~entry_module ?sites ?modules env
+let program_facts ~(entry_module : string) ?sites ?modules ?extra (env : env) : string list =
+  Typecheck_facts.lines ~entry_module ?sites ?modules ?extra env
 
 let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
     ~(entry_name : string) ~(entry_needs : string list)

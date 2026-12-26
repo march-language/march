@@ -1015,6 +1015,26 @@ let warn_unused_needs (env : env) (mod_name : string) (need : string) (need_sp :
       MPCode ("Cap(" ^ need ^ ")"); MPText " or a sub-capability.";
       MPBreak; MPText "help: remove the unused capability declaration." ])
 
+(* An [impl]'s target type, keyed the way lib/tir/lower.ml keys it when it
+   builds the [Iface$Ty.method] mangled symbol — same four cases, same
+   arity-keyed tuple spelling.
+
+   NOT a full mirror, deliberately: lower.ml additionally applies a
+   COLLISION-CONDITIONAL module qualification (lower.ml:1299-1301) when a
+   short type name is declared more than once in the program, so two impls of
+   a general interface for same-short-named types get distinct symbols. This
+   key does not reproduce that, so two such impls in ONE module would share a
+   cap-closure key and their capabilities would merge. Harmless today —
+   nothing cross-references the TIR symbol from here, and the merge is a
+   union within a single module's own impls — but it is the one place where
+   these two manglings can disagree. *)
+let impl_ty_key (t : Ast.ty) : string =
+  match t with
+  | Ast.TyCon (n, _) -> n.Ast.txt
+  | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
+  | Ast.TyRecord _ -> "$Record"
+  | _ -> "$Unknown"
+
 let check_module_needs (env : env) (mod_name : Ast.name)
     ~(cap_qname_prefix : string) (decls : Ast.decl list) =
   (* [cap_qname_prefix] carries no trailing dot (e.g. "", "Lib", "Lib.Sub").
@@ -1673,26 +1693,6 @@ let check_module_needs (env : env) (mod_name : Ast.name)
     record_body_caps qname sp body_caps;
     record_fn_refs qname (List.map (fun e -> (bound, e)) es);
     record_restricts ~owner:qname (List.map (fun e -> (bound, e)) es)
-  in
-  (* An [impl]'s target type, keyed the way lib/tir/lower.ml keys it when it
-     builds the [Iface$Ty.method] mangled symbol — same four cases, same
-     arity-keyed tuple spelling.
-
-     NOT a full mirror, deliberately: lower.ml additionally applies a
-     COLLISION-CONDITIONAL module qualification (lower.ml:1299-1301) when a
-     short type name is declared more than once in the program, so two impls of
-     a general interface for same-short-named types get distinct symbols. This
-     key does not reproduce that, so two such impls in ONE module would share a
-     cap-closure key and their capabilities would merge. Harmless today —
-     nothing cross-references the TIR symbol from here, and the merge is a
-     union within a single module's own impls — but it is the one place where
-     these two manglings can disagree. *)
-  let impl_ty_key (t : Ast.ty) : string =
-    match t with
-    | Ast.TyCon (n, _) -> n.Ast.txt
-    | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
-    | Ast.TyRecord _ -> "$Record"
-    | _ -> "$Unknown"
   in
   (* Append a single reference edge without a body walk. Used only for the
      impl dispatch node, which owns no expression of its own. *)

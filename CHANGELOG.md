@@ -29,6 +29,9 @@ git log is authoritative for exact commits.
 - **Project rules in `forge check`.** Put Datalog rules over the facts of `forge facts` in a `rules.dl` at the
   project root, for example "nothing in `Billing` reaches `IO.Network`". `forge check` fails if a relation named
   `violation` or `violation_...` has an answer, and prints each answer with its proof. See `docs/tooling.md`.
+- **`forge facts` knows about contracts.** `--obligations` prints each refinement contract the checker looked at,
+  with its verdict and the function that holds it, and `lemma` facts name the lemmas. A rule can ask which
+  functions reach a contract that is not proved.
 - **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
   program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
   variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of

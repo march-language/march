@@ -6810,7 +6810,7 @@ let caps_env : March_typecheck.Typecheck.env option ref = ref None
    capability set to the package's OWN modules. *)
 let file_modules : (string, string list) Hashtbl.t = Hashtbl.create 32
 
-let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
+let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = false) files =
   (* `march facts` reports, as `march caps` does: every place below that
      skips a verdict for [emit_caps] skips it for facts too. *)
   let want_caps = emit_caps in
@@ -7056,8 +7056,9 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
   (* The refinement passes, as `march --check` runs them, once the combined
      program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
      checks).  `march caps` reports capabilities, not verdicts: none. *)
+  let refine_ledger = ref [] in
   let user_errors, user_warnings =
-    if user_errors <> [] || emit_caps then (user_errors, user_warnings)
+    if user_errors <> [] || (emit_caps && not obligations) then (user_errors, user_warnings)
     else begin
       let ctx = March_errors.Errors.create () in
       let whole = {
@@ -7071,11 +7072,19 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
           (Option.map
              (fun _ f -> not (List.mem f lib_files) && March_typecheck.Typecheck_builtins.file_is_stdlib f)
              (refine_skip_stdlib_bodies ~filename))
+        ~after_safety:(fun () ->
+            if obligations then
+              refine_ledger :=
+                List.filter (fun (o : March_refinecheck.Obligation.t) ->
+                    List.mem o.span.March_ast.Ast.file lib_files)
+                  (March_refinecheck.Obligation.all ()))
         ctx whole;
       let refine_diags sev =
         List.filter (fun (d : March_errors.Errors.diagnostic) -> is_user_file d && d.severity = sev)
           (March_errors.Errors.sorted ctx) in
-      (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
+      (* Facts report: a violated contract is a line, not a failure. *)
+      if emit_facts then (user_errors, user_warnings)
+      else (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
     end
   in
   List.iter (print_diag "warning") user_warnings;
@@ -7158,8 +7167,14 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
         | _ -> ""
       in
       (* Where each function and module is declared, from the declarations
-         themselves: the checker's tables keep names, not places. *)
-      let sites = ref [] and modules = ref [] in
+         themselves: the checker's tables keep names, not places.  An impl
+         method and an actor's handler are spelled as the capability tables
+         key them ([Typecheck_caps]); a name they do not hold is dropped. *)
+      let sites = ref [] and modules = ref [] and spans = ref [] and lemmas = ref [] in
+      let note q (sp : March_ast.Ast.span) =
+        sites := (q, sp.file, sp.start_line) :: !sites;
+        spans := (q, sp) :: !spans
+      in
       let rec walk prefix decls =
         List.iter (fun (d : March_ast.Ast.decl) ->
             match d with
@@ -7174,13 +7189,67 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
               walk q inner
             | March_ast.Ast.DFn (fd, sp) ->
               let name = fd.March_ast.Ast.fn_name.March_ast.Ast.txt in
-              sites := ((if prefix = "" then name else prefix ^ "." ^ name),
-                        sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites
+              let q = if prefix = "" then name else prefix ^ "." ^ name in
+              note q sp;
+              if List.mem "lemma" fd.March_ast.Ast.fn_attrs then lemmas := [ "lemma"; q ] :: !lemmas
+            | March_ast.Ast.DImpl (idef, _) ->
+              let ty = March_typecheck.Typecheck_caps.impl_ty_key idef.March_ast.Ast.impl_ty in
+              List.iter (fun ((m : March_ast.Ast.name), (fd : March_ast.Ast.fn_def)) ->
+                  let name = idef.March_ast.Ast.impl_iface.March_ast.Ast.txt ^ "$" ^ ty ^ "." ^ m.txt in
+                  let q = if prefix = "" then name else prefix ^ "." ^ name in
+                  List.iter (fun (c : March_ast.Ast.fn_clause) -> note q c.fc_span) fd.fn_clauses)
+                idef.March_ast.Ast.impl_methods
+            | March_ast.Ast.DActor (_, name, actor, _) ->
+              List.iter (fun (h : March_ast.Ast.actor_handler) ->
+                  let name = name.March_ast.Ast.txt ^ "_" ^ h.ah_msg.March_ast.Ast.txt in
+                  let q = if prefix = "" then name else prefix ^ "." ^ name in
+                  let sp = h.ah_msg.March_ast.Ast.span in
+                  let body = March_typecheck.Typecheck_types.span_of_expr h.ah_body in
+                  note q { sp with end_line = body.end_line; end_col = body.end_col })
+                (March_ast.Ast.actor_body_handlers actor)
             | _ -> ()) decls
       in
       walk "" all_decls;
+      let obligation_facts =
+        if not obligations then []
+        else begin
+          (* A program with a contract and no working solver would print every
+             obligation as skipped: refuse instead. *)
+          (match !refine_ledger, March_refine.Refine.run_report () with
+           | [], _ | _, (None | Some (March_refine.Solver.Healthy _)) -> ()
+           | _ ->
+             Printf.eprintf
+               "march facts: --obligations needs z3, and no working one was found. Reinstall the March \
+                toolchain (`forge toolchain install`), or set MARCH_Z3 to a z3 %s binary.\n"
+               March_refine.Z3_pin.version;
+             exit 1);
+          let within (o : March_ast.Ast.span) (f : March_ast.Ast.span) =
+            o.file = f.file
+            && compare (f.start_line, f.start_col) (o.start_line, o.start_col) <= 0
+            && compare (o.end_line, o.end_col) (f.end_line, f.end_col) <= 0
+          in
+          (* The innermost declaration around the obligation: the one that
+             starts last. *)
+          let owner sp =
+            List.fold_left (fun acc (q, f) ->
+                if not (within sp f) then acc
+                else match acc with
+                  | Some (_, (b : March_ast.Ast.span))
+                    when compare (b.start_line, b.start_col) (f.March_ast.Ast.start_line, f.start_col) >= 0 -> acc
+                  | _ -> Some (q, f)) None !spans
+            |> Option.fold ~none:"" ~some:fst
+          in
+          List.mapi (fun i (o : March_refinecheck.Obligation.t) ->
+              [ "obligation"; string_of_int i; owner o.span;
+                March_refinecheck.Obligation.kind_name o.kind;
+                March_refinecheck.Obligation.verdict_name o.verdict;
+                string_of_int o.span.March_ast.Ast.start_line ])
+            !refine_ledger
+        end
+      in
       List.iter print_endline
-        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules env);
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules
+           ~extra:(!lemmas @ obligation_facts) env);
       exit 0
   end;
   if want_caps then begin
@@ -7419,7 +7488,9 @@ let () =
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
-    run_check_cmd ~emit_facts:true rest
+    (* The contracts the refinement checker looked at, too: runs z3. *)
+    let obligations = List.mem "--obligations" rest in
+    run_check_cmd ~emit_facts:true ~obligations (List.filter (fun a -> a <> "--obligations") rest)
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
