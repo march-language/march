@@ -581,10 +581,10 @@ let i_cmd =
 
 let clean_cmd =
   let cas =
-    Arg.(value & flag & info ["cas"] ~doc:"Also remove .march/cas/")
+    Arg.(value & flag & info ["cas"] ~doc:"Also remove .march/cas/ and the object store ~/.march/cas/objects-v1/")
   in
   let all =
-    Arg.(value & flag & info ["all"] ~doc:"Remove the entire .march/ directory")
+    Arg.(value & flag & info ["all"] ~doc:"Remove the entire .march/ directory and the object store ~/.march/cas/objects-v1/")
   in
   (* Moved to March: see forge/lib/march_program.ml. *)
   let run c a =

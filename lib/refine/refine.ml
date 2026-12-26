@@ -283,15 +283,20 @@ type proof_query =
 
 let last_proof_query : proof_query option ref = ref None
 
-let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
+let rec discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
+  if Prof.on then Prof.span "discharge" (fun () -> discharge_raw_ ~root ~preamble vc)
+  else discharge_raw_ ~root ~preamble vc
+
+and discharge_raw_ ~root ~preamble (vc : Smt.vc) : outcome =
+  Prof.count "discharge: calls";
   last_core := [];
   last_assumed := [];
   last_proof_query := None;
-  if ground_verified vc then Verified else
-  if not (!well_formed preamble vc) then Unverified else
+  if ground_verified vc then (Prof.count "discharge: ground"; Verified) else
+  if not (Prof.span "discharge/well_formed" (fun () -> !well_formed preamble vc)) then Unverified else
   let assume = stage2_literals vc in
   last_assumed := assume;
-  let key = Vc_cache.key_of_vc ~preamble vc in
+  let key = Prof.span "discharge/key" (fun () -> Vc_cache.key_of_vc ~preamble vc) in
   let neg_key =
     if assume = [] then ""
     else key (* already carries the z3 version and the limits *)
@@ -299,6 +304,7 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   if assume <> [] && not !Solver.capture_query_details && Hashtbl.mem stage2_unknown neg_key
      && Sys.getenv_opt "MARCH_REFLECT_PERTURB" <> Some "no-negcache" then begin
     incr stage2_unknown_hits;
+    Prof.count "discharge: stage2-unknown memo";
     Unverified
   end else
   let global = global_root ~root in
@@ -313,6 +319,7 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   in
   let cache = ref "miss" in
   let cached =
+    Prof.span "discharge/cache-lookup" @@ fun () ->
     match Vc_cache.lookup ~root key with
     | Some r -> cache := "project-hit"; served root r; Some r
     | None -> (
@@ -343,9 +350,13 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   let answered = ref true in
   let result =
     match cached with
-    | Some r -> r
+    | Some r ->
+      if Prof.on then Prof.count ("discharge: " ^ !cache ^ (if assume <> [] then " stage2" else " stage1"));
+      r
     | None -> (
         if assume <> [] then incr stage2_queries;
+        Prof.count (if assume <> [] then "discharge: miss stage2" else "discharge: miss stage1");
+        Prof.span "discharge/solver" @@ fun () ->
         queried := true;
         incr queries_asked;
         let checked =

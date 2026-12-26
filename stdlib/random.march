@@ -609,4 +609,12 @@ mod Random do
   pfn span_pick_small(raw : {Int | _ >= 0}, lo : Int, hi : {Int | _ >= lo && raw <= _ - lo})
     : {Unit | span_pick(raw, lo, hi) == lo + raw} do () end
 
+
+  -- `remove_nth` panics on an index out of bounds; index 0 of a non-empty
+  -- list is in bounds, and there it takes the head off.
+  @[lemma]
+  pfn remove_nth_head(x : a, xs : List(a)) : {Unit | remove_nth(Cons(x, xs), 0) == (x, xs)} do
+    assert List.reverse(Nil) == Nil
+    assert List.append(Nil, xs) == xs
+  end
 end

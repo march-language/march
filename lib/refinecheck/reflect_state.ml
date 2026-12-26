@@ -153,8 +153,14 @@ let float_ops : (string * (Smt.sort list * Smt.sort)) list =
 
 let float_sym (op : string) : string = "|r:float:" ^ op ^ "|"
 
-let float_sig (f : string) : (Smt.sort list * Smt.sort) option =
-  List.find_map (fun (op, s) -> if float_sym op = f then Some s else None) float_ops
+(* By symbol, built once: [sig_of] asks for every base symbol it meets, and
+   spelling all eleven symbols per question was a string per operator. *)
+let float_sigs : (string, Smt.sort list * Smt.sort) Hashtbl.t =
+  let t = Hashtbl.create 16 in
+  List.iter (fun (op, s) -> Hashtbl.replace t (float_sym op) s) float_ops;
+  t
+
+let float_sig (f : string) : (Smt.sort list * Smt.sort) option = Hashtbl.find_opt float_sigs f
 
 (** The IEEE body of a Float operator's symbol: the SMT-LIB expression over
     the parameters [a] (and [b]). *)
@@ -352,6 +358,11 @@ let logic_by_name : (string, (string * string) list) Hashtbl.t = Hashtbl.create 
 (** The display name and declaring file of each reflected base symbol. *)
 let sym_origin : (string, string * string) Hashtbl.t = Hashtbl.create 64
 
+(** The reflected base symbols of `ghost fn`s.  A ghost function is erased
+    before the program runs, so the parity net ([Reflect_parity]) reads its
+    interpreter running out of fuel as "not compared", not as a failure. *)
+let ghost_syms : (string, unit) Hashtbl.t = Hashtbl.create 16
+
 (** Every reflected function in the frontier of ANY stage-2 query the
     current check ran (§7.2, I8): the frontier, not the unsat core, so a
     definition a cold run needed and a warm run did not still keys the
@@ -487,6 +498,7 @@ let reset () =
   Hashtbl.reset logic_hash;
   Hashtbl.reset logic_by_name;
   Hashtbl.reset sym_origin;
+  Hashtbl.reset ghost_syms;
   Hashtbl.reset check_frontier;
   contract_defs := lazy [||];
   contract_edges := lazy [];

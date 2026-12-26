@@ -26,6 +26,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Decimal` arithmetic, order and rounding are proved.** 44 new lemmas in `Decimal` state what
+  the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
+  coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,
+  `compare_by_value` with `compare_reflexive`, `compare_antisymmetric` and `compare_transitive`,
+  `add_commutative`, `add_associative`, `compare_add`, `sub_add_cancel`, `mul_distributes`, and
+  for `round` that the result is within half a unit of the last kept place with a tie going away
+  from zero (`round_within_half_unit`, `round_to_power_of_ten`). Call them from your own lemmas
+  as `Decimal.add_exact(a, b, s)`.
 - **`march facts` and `forge facts`: the program as facts, and Datalog rules over them.** `march facts FILE...`
   prints what the typechecker knows, one fact per line: each function and where it is declared, what its body
   refers to, the capabilities its own code needs, the functions that call a value of untraceable origin, each
@@ -64,7 +72,35 @@ git log is authoritative for exact commits.
   in range and keep the low word, the sign bit is one bit, the mask `range` draws under covers
   the span, and the narrow branch of `Random.range` lands in `[lo, hi]` and uses a draw below
   the span unchanged.
+- **`Msgpack` wire laws.** 41 verified lemmas on the codec every cluster message uses: an
+  encoded integer decodes to the same integer and leaves the bytes after it, for every `Int`
+  at every width and sign; each integer and each str/bin/array/map length header is written
+  as bytes in `[0, 255]` in the shortest form; a length header reads back as the same length
+  and kind; the decoder expects exactly the bytes the encoder wrote after a format byte; a
+  decoded 64-bit value never wraps; and a Bin body is read back whole. The decoder's width,
+  sign and join arithmetic moved into small private helpers so the laws are about the code
+  that runs; the bytes written and the values and errors read are unchanged.
+- **Proved laws for the capability checks in `Authority`.** 27 verified lemmas on the code that
+  decides whether a grant covers a request. The path "within" test is a partial order, so a
+  narrower scope never admits more than a wider one, never admits a parent directory, and admits
+  everything under an admitted path. Path normalization leaves no `..`, `.` or empty segment and
+  is idempotent. The method-list test of a host scope is a preorder, a frame is identified the
+  same way by every entry point, and `check_unmocked` removes every mock layer and no other
+  limit. Nothing changes at run time.
 
+- **Functions that can panic are usable in proofs.** The refinement checker now reflects a
+  function that calls `panic` or has a runtime `assert`, where it used to refuse it. It knows
+  the function's value only on the paths that return, so a law needs a hypothesis that rules
+  the panic out: `nth_opt(xs, n) == Some(List.nth(xs, n))` is proved for `0 <= n < len(xs)`
+  and is not provable without the bound. New verified lemmas tie the checked accessors to
+  their `Option` twins (`List.head_opt_is_head`, `tail_opt_is_tail`, `nth_opt_is_nth`,
+  `last_is_nth`, `head_opt_reverse_is_last`, `minimum_maximum_head`,
+  `Queue.peek_front_is_head`, `Queue.peek_back_is_last`, `Deque.peek_front_is_head`). In a
+  lemma, write such a call inside an `assert` or the theorem; `let y = List.head(xs)` in a
+  proof body is an `invalid_lemma`. `--reflect-report` marks these functions
+  `unfold, where it does not panic`. A function with a `Float` in its signature is not
+  covered yet. `MARCH_REFLECT_PARTIAL=0` turns it off. See "Functions that can panic" in the
+  refinement reference.
 - **More `List` laws for proofs.** 20 new verified lemmas that need induction, so a caller
   could not get them by unfolding. `take` and `drop` compose (`drop_drop`, `take_take`,
   `drop_take`, `take_cons`, `take_beyond`, `drop_beyond`), indexing follows them
@@ -126,6 +162,17 @@ git log is authoritative for exact commits.
   compiler chooses (see "Dev builds of larger programs compile in parallel" under Changed).
   `--hot-reload` server builds split too; `-O2` builds, `--debug-info`, `--rc-trace`, patches
   (`--compile-so`) and WASM/JS targets always stay one unit.
+- **A dev build compiles only the units that changed.** A build that is split into units keeps
+  each unit's compiled object in `~/.march/cas/objects-v1/`, keyed on the unit's exact LLVM IR
+  text, the compiler, the C compiler, the target, the build mode and the compile flags. The next
+  build links the stored object of every unit whose key it finds and runs `clang` on the rest.
+  `--hot-reload` server builds use it too; `--release` and other one-unit builds are unchanged.
+  The store trims itself to 2 GB, least recently used first (`MARCH_OBJECT_STORE_MAX_MB`), and
+  `forge clean --cas` removes it. `MARCH_NO_OBJECT_STORE=1` compiles every unit;
+  `MARCH_OBJECT_STORE_VERIFY=1` compiles every unit and fails the build if a stored object is not
+  byte-identical to the fresh one. On a large
+  application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
+  7.5 s less CPU; the saving depends on how many units an edit changes.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out
@@ -235,6 +282,8 @@ git log is authoritative for exact commits.
   printed back as `Cons("packages", Cons(name, Nil))`, and `[]` as `Nil`, so formatting a router
   rewrote every arm. A list pattern now prints as it was written, in match arms, function heads
   and `let`. A pattern written as `Cons(...)` or `Nil` still prints that way.
+- `march --check --reflect-parity` no longer fails on a `ghost fn` whose interpreter run cannot finish at the largest `Int` (a model that recurses once per unit of its argument, such as `Decimal`'s power-of-ten model). Ghost code never runs, so that input is skipped. A function the program runs is still reported.
+- `march --check --reflect-parity` no longer reports a false `MISMATCH` (and "this is a compiler bug") for a function that divides or takes a remainder by a divisor near the largest `Int`. The tool's own evaluator overflowed; the logic was right.
 - **A record that holds a native array, kept as a field of another record, is now updated in
   place.** Taking `db.st` out of `db` and writing an array inside `st` copied the whole array on
   every call, because the compiler left `db` with the caller. A loop of 200,000 such writes went
@@ -721,6 +770,15 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking does less repeated work on large programs.** The second pass of a
+  two-pass check (see the next entry) no longer evaluates the program again to reduce
+  `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
+  program per question are indexes: which datatype owns a constructor, which definition a
+  name in a recursive function refers to, which files a lemma depends on, which `use` applies
+  to a call. On the forgepm application (4 cores) the refinement stage of a compile after an
+  edit drops from 8.9 s to 5.9 s, the compile from 34.3 s to 30.5 s, and `march check` by
+  about 4 s (23.2 s to 19.7 s). Diagnostics are unchanged. `MARCH_REFINE_PROF=1` prints where
+  the stage spends its time.
 - **Refinement checking is faster on programs that are checked in two passes.** A reflected
   function whose termination metric is proved late (for example a `@[decreases]` function in
   a dependency such as bastion) makes the checker run its pass twice. The second pass now

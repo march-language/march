@@ -87,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_202 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_203 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_202 in
-let $rc_201 : '_ = ++("methods=", $t14) in
+$rc_203 in
+let $rc_202 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_201 in
+$rc_202 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -1229,9 +1229,9 @@ fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> dec_rc $t1;
-let $rc_197 : '_ = List.reverse$List_Int(acc) in
+let $rc_198 : '_ = List.reverse$List_Int(acc) in
 dec_rc acc;
-$rc_197
+$rc_198
   _ -> dec_rc $t1;
 let byte : '_ = Bytes.get(b, i) in
 let $t2 : '_ = inc_rc byte;
@@ -1427,9 +1427,9 @@ fn String.to_codepoints(s : String) : List(Int) =
   let b : '_ = Bytes.from_string(s) in
 let $t1 : '_ = Bytes.length(b) in
 let $t2 : '_ = alloc Nil() in
-let $rc_198 : '_ = String.decode_go(b, $t1, 0, $t2) in
+let $rc_199 : '_ = String.decode_go(b, $t1, 0, $t2) in
 dec_rc b;
-$rc_198
+$rc_199
 
 ## String.to_float
 fn String.to_float(s : '_) : '_ =
@@ -1565,9 +1565,9 @@ fn main() : () =
   let pair : (String, String) = ("hello", "world") in
 let $t2 : String = let $t1 : Int = process_pairs(pair, 3, 0) in
 int_to_string($t1) in
-let $rc_200 : () = println($t2) in
+let $rc_201 : () = println($t2) in
 dec_rc $t2;
-$rc_200
+$rc_201
 
 ## process_pairs
 fn process_pairs(pair : (String, String), n : Int, acc : Int) : Int =
@@ -1589,7 +1589,7 @@ let x : String = $f1 in
 x
   _ -> dec_rc pair;
 panic("non-exhaustive pattern match") in
-let $rc_199 : Int = String.byte_size(a) in
+let $rc_200 : Int = String.byte_size(a) in
 dec_rc a;
-$rc_199
+$rc_200
 

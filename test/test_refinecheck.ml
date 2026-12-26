@@ -14363,7 +14363,27 @@ let pass_memo_src =
   \  fn worse(xs : List(Int)) : Int do half(Cons(1, xs)) + half(Nil) end\n\
    end\n"
 
-type pass_memo_run = { pr_diags : string list; pr_passes : int; pr_terms : int; pr_envs : int }
+(* The same, with a lemma proved by reduction ([Lemma_reduce]) ahead of the
+   refuted call: reducing it builds a second interpreter environment, which
+   makes the witness build its own again. *)
+let pass_memo_lemma_src =
+  "mod PassMemoLemma do\n\
+  \  @[lemma]\n\
+  \  @[by_reduction]\n\
+  \  fn law_add() : {Unit | 1 + 2 == 3} do () end\n\
+  \  @[decreases(n)]\n\
+  \  fn count(n : {Int | _ >= 0}) : Int do\n\
+  \    if n == 0 do 0 else count(n - 1) + 1 end\n\
+  \  end\n\
+  \  fn pos(n : {Int | _ > 0}) : Int do n end\n\
+  \  fn ok() : Int do pos(3) + count(2) end\n\
+  \  fn bad(k : Int) : Int do pos(k) end\n\
+   end\n"
+
+type pass_memo_run =
+  { pr_diags : string list; pr_passes : int; pr_terms : int; pr_envs : int;
+    pr_lemma_envs : int;  (** [Lemma_reduce] environments built *)
+    pr_budget : int  (** what the witness budget has left after the check *) }
 
 let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
   let m = March_desugar.Desugar.desugar_module (parse src) in
@@ -14374,6 +14394,7 @@ let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
   let module RC = March_refinecheck.Refine_check in
   let module W = March_refinecheck.Witness in
   let p0 = !RC.passes_run and t0 = !RC.term_builds and e0 = !W.env_builds in
+  let l0 = !March_refinecheck.Lemma_reduce.env_builds in
   let saved = Sys.getenv_opt "MARCH_REFINE_PASS_MEMO" in
   Unix.putenv "MARCH_REFINE_PASS_MEMO" (if memo then "1" else "0");
   Fun.protect
@@ -14386,7 +14407,8 @@ let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
       (String.concat "\n" d.March_errors.Errors.notes)
   in
   { pr_diags = List.map show (March_errors.Errors.sorted errors);
-    pr_passes = !RC.passes_run - p0; pr_terms = !RC.term_builds - t0; pr_envs = !W.env_builds - e0 }
+    pr_passes = !RC.passes_run - p0; pr_terms = !RC.term_builds - t0; pr_envs = !W.env_builds - e0;
+    pr_lemma_envs = !March_refinecheck.Lemma_reduce.env_builds - l0; pr_budget = !W.wall_budget }
 
 let pass_memo_suite =
   (* The dependency of the warm-build tests: [three] meets [positive]'s
@@ -14450,6 +14472,24 @@ let pass_memo_suite =
   ; gated "the second pass's diagnostics are the ones it gives without the reuse" (fun () ->
         let r = pass_memo_run ~memo:true pass_memo_src in
         let ref_ = pass_memo_run ~memo:false pass_memo_src in
+        Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
+        Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "the second pass reduces no lemma again, and the witness is charged the same" (fun () ->
+        let r = pass_memo_run ~memo:true pass_memo_lemma_src in
+        let ref_ = pass_memo_run ~memo:false pass_memo_lemma_src in
+        Alcotest.(check int) "two passes" 2 r.pr_passes;
+        Alcotest.(check int) "reference: two passes" 2 ref_.pr_passes;
+        Alcotest.(check int) "reference: a lemma environment per pass" 2 ref_.pr_lemma_envs;
+        Alcotest.(check int) "one lemma environment" 1 r.pr_lemma_envs;
+        Alcotest.(check bool) "reference: the witness built again after each lemma environment" true
+          (ref_.pr_envs >= 2);
+        Alcotest.(check bool)
+          (Printf.sprintf "fewer witness environments (%d, reference %d)" r.pr_envs ref_.pr_envs)
+          true (r.pr_envs < ref_.pr_envs);
+        (* The exact property the reuse keeps: every environment the second
+           pass no longer builds is still charged to the witness budget, so
+           a later candidate has the same fuel as before. *)
+        Alcotest.(check int) "the witness budget left is the reference's" ref_.pr_budget r.pr_budget;
         Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
         Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
   ; gated "a one-pass program is untouched" (fun () ->
@@ -31994,6 +32034,7 @@ let () =
       ("reflect-fuel", Test_refine_fuel.tests);
       ("reflect-loops", Test_refine_loops.tests);
       ("reflect-int-ops", Test_refine_int_ops.tests);
+      ("reflect-partial", Test_refine_partial.tests);
       ("reflect-stdlib-list", Test_refine_stdlib_list.tests);
       ("reflect-stdlib-values", Test_refine_stdlib_list.value_tests);
       ("reflect-stdlib-data", Test_refine_stdlib_list.data_tests);

@@ -484,6 +484,46 @@ end
           Alcotest.failf "a run with no compared input says so:\n%s" out;
         if contains (run ~args:"--check --reflect-parity" parity_src) "NOTHING COMPARED" then
           Alcotest.fail "the parity program compares inputs");
+    gated "parity: division and remainder by a divisor near the largest Int agree" (fun () ->
+        (* The evaluator's Euclidean step once added |k| to a remainder
+           without a range check: `1 mod max_int` came out -1, and a correct
+           logic definition was reported as a MISMATCH.  The boundary inputs
+           put the largest Int in the divisor here. *)
+        let src =
+          {|mod PD do
+  fn md(raw : Int, d : {Int | _ > 0}) : Int do int_mod(raw, d) end
+  fn dv(raw : Int, d : {Int | _ > 0}) : Int do int_div(raw, d) end
+  fn ng(raw : Int, d : {Int | _ < -1}) : Int do raw % d + raw / d end
+  fn fl(raw : Int, d : {Int | _ > 0}) : Int do int_mod_floor(raw, d) + int_div_floor(raw, d) end
+end
+|}
+        in
+        let out = run ~args:"--check --reflect-parity" src in
+        List.iter (fun f -> Alcotest.(check string) f "agree" (parity_status out f)) [ "md"; "dv"; "ng"; "fl" ]);
+    gated "parity: a ghost function that runs out of fuel is not-compared; a program function is still RED" (fun () ->
+        (* A proof-only model that recurses once per unit of its Int is fine
+           in the logic and only slow in the interpreter at the largest Int.
+           The same recursion in a function the program runs stays a failure. *)
+        let src =
+          {|mod PG do
+  @[decreases(n)]
+  ghost fn steps_model(n : Int) : Int do
+    if n <= 0 do 0 else 1 + steps_model(n - 1) end
+  end
+  @[decreases(n)]
+  fn steps_run(n : Int) : Int do
+    if n <= 0 do 0 else 1 + steps_run(n - 1) end
+  end
+end
+|}
+        in
+        let out = run ~args:"--check --reflect-parity" src in
+        (match parity_row out "steps_model" with
+         | Some (st, d) ->
+           if st <> "agree" then Alcotest.failf "steps_model: %s %s\n%s" st d out
+         | None -> Alcotest.failf "no parity row for steps_model:\n%s" out);
+        Alcotest.(check string) "steps_run" "INTERPRETER-FAILURE" (parity_status out "steps_run");
+        if not (contains out "runs out of fuel") then Alcotest.failf "steps_run names the fuel:\n%s" out);
     (* §3.2: a tuple or record drawn as an input is a tuple or record to the
        interpreter, and a tuple or record result is read back as one. *)
     gated "parity: functions over tuples and records agree" (fun () ->
