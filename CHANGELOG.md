@@ -72,8 +72,7 @@ git log is authoritative for exact commits.
   each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
   capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
   refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
-  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
-  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
+  run on `stdlib/datalog.march` in the `forge-march` program. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
 - **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
   (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
   project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
@@ -783,6 +782,7 @@ git log is authoritative for exact commits.
 
 - **`Datalog.add` and `Datalog.retract` are incremental for every program.** With `not` or a lattice column they
   used to evaluate everything again. Now only the relations a change reaches are worked out again.
+- **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a
