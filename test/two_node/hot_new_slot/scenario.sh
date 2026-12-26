@@ -251,7 +251,7 @@ cp_release() {  # cp_release <build> <pools> <old build> <out>
     "$work/t$v/v$v.so" "$oldm" "$olds" > "$out" 2>&1
 }
 
-FOLLOW=90
+FOLLOW=$(( 90 * TIME_SCALE ))
 cp_start p main control ""
 sleep 1
 cp_start q edge "" "127.0.0.1:$(cp_port p)"

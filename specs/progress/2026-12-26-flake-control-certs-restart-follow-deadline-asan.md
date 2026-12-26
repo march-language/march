@@ -38,20 +38,24 @@ certificate, and the leader has to record the halt. That is the slow path the sc
 
 ## The fix
 
-The three literal `FOLLOW_S` values in the two-node scenarios are now multiplied by `TIME_SCALE`:
+The four literal release-follow deadlines in the two-node scenarios are now multiplied by
+`TIME_SCALE`:
 
 - `test/two_node/control_certs_restart/scenario.sh`: `$(( 60 * TIME_SCALE ))`, the one that failed.
 - `test/two_node/control_certs/scenario.sh`: `$(( 60 * TIME_SCALE ))`, also a release that must halt.
 - `test/two_node/hcr_role_policy/scenario.sh`: `$(( 90 * TIME_SCALE ))`.
+- `test/two_node/hot_new_slot/scenario.sh`: `FOLLOW=$(( 90 * TIME_SCALE ))`. The kill timer around
+  the release is `FOLLOW + 60`, so it grows with it.
 
-The last two were not seen failing; they had the same gap. Without `MARCH_SANITIZE`,
+The last three were not seen failing; they had the same gap. Without `MARCH_SANITIZE`,
 `TIME_SCALE` is 1, so the normal two-node job keeps the same deadlines.
 
 A longer follow does not hide a real failure. In the two `certs` steps the release must halt, and
 the scenario then greps for the exact `HALTED on ...` line, so a release that never halts still
 fails, only later.
 
-`test/two_node/hot_new_slot/scenario.sh` has its own `FOLLOW=90`, also unscaled. It was left alone.
+`hot_new_slot` also has its own poll helper, `cp_until`, whose limits (40 s and similar) are not
+scaled, unlike `ctl_until`. It was left alone.
 
 ## Not established
 
