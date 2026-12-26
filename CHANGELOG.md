@@ -793,7 +793,8 @@ git log is authoritative for exact commits.
   functions are reflected twice in each pass (once assuming every missing termination proof,
   to know which proofs to look for, and once for real), and the two runs repeated the same walk
   over the whole program. They now share everything that does not depend on a termination
-  certificate. A scan of every call site per lambda of a specialised call is also gone. On the
+  certificate. A scan of every call site per lambda of a specialised call is also gone, and the
+  function a call name refers to is looked up once per module scope. On the
   forgepm application (4 cores) the refinement stage of a compile after an edit drops from
   9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
   Diagnostics are unchanged.

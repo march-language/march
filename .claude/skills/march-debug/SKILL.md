@@ -307,6 +307,8 @@ source file. Two passes in the table mean a late metric certificate
 `Refine_reflect.install` runs its analysis for two certificate tables and shares the part
 that reads no certificate (`analyze_multi`); `MARCH_REFLECT_ANALYZE_CHECK=1` also runs the
 two analyses separately and fails the check if the rows or an exported table differ.
+`MARCH_REFINE_RESOLVE_CHECK=1` does the same for the call resolutions
+`Refine_resolve.resolve_call` remembers.
 
 **Don't:** use absolute-ms baselines as regression detectors. Only a same-box
 A/B against a compiler built from the base commit means anything; check the load

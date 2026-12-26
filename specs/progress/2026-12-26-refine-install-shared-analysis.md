@@ -82,7 +82,16 @@ Nothing here skips a body, a query or a diagnostic.
    reads are complete when `analyze` returns.
 3. `partial_ok` is computed once per unit and analysis (it was asked twice).
 
-## A check that the sharing is exact
+4. **`Refine_resolve.resolve_call` remembers which key a name resolves to**, per scope
+   (module path, `use`s, aliases), for the table last asked about. The walk asks for the same
+   few names again and again, and an operator or a builtin misses at every enclosing prefix.
+   Only the key is kept; the value is read every time, because the gates replace values while
+   they run. A table passed to it is built fresh and then has keys replaced or added, never
+   removed, so its identity and length fix its key set. `Refine_param.key_tbl` is reset and
+   refilled in place, so `resolve_call_gen` itself remembers nothing. Local names are asked
+   first, every time, outside the memo.
+
+## Checks that the reuse is exact
 
 `MARCH_REFLECT_ANALYZE_CHECK=1` (or `Refine_reflect.analyze_self_check`) makes `install` also
 run the two analyses separately, as it did before, and fail if the rows of either or any
@@ -90,6 +99,10 @@ exported table differ (`analysis_tables`: `partial_units`, `fail_call_spans`, `f
 `Refine_term.capture_params`, `spec_params`, `spec_sites`, `specialised`, `revealable`,
 `lemma_blocked`, `proof_blocks`, `lemma_value_uses`). `MARCH_REFLECT_PERTURB=analyze-share-certs`
 is its RED control: every table after the first is given the first one's rows.
+
+`MARCH_REFINE_RESOLVE_CHECK=1` (or `Refine_resolve.resolve_check`) resolves every remembered
+name again and fails if the key differs. Shown RED by hand with the scope left out of the
+memo: it stopped at `eq`, and without the check 172 lines of forgepm's diagnostics changed.
 
 ## Results
 
@@ -120,6 +133,11 @@ Per pass after the change (same timers, one quiet run of the compile, total 6.75
 phases as before (`diverges_conflicts` 0.55, `gate_unverified_posts_ih` 0.79 and 0.42,
 `gate_elem_returns` 0.56, the final walk 0.88 and 0.73). The discharge counts are the same on
 both sides (3 753, all answered by the cache or without a query).
+
+The table compares `main` with items 1 to 3. Item 4 came after it and was measured against
+the commit before it, on the same machine at a slower time of day (`MARCH_REFINE_PROF`'s stage
+total, six alternating rounds): 9.03 s (7.66 to 9.66) to 8.64 s (7.53 to 9.31), median
+difference within a round 0.43 s (0.05 to 1.13), faster in all six.
 
 ## Guards
 
@@ -153,8 +171,8 @@ both sides (3 753, all answered by the cache or without a query).
 - **The certificate-free part of the reflection analysis still runs once per pass**:
   `specs/todos/2026-12-26-refine-reflect-analysis-once-per-check.md`.
 - **Lookups**: polymorphic `compare` is about a fifth of the stage, spread over span-keyed
-  tables, and `resolve_call_gen` about 6%:
-  `specs/todos/2026-12-26-refine-span-keyed-lookups-and-call-resolution.md`.
+  tables:
+  `specs/todos/2026-12-26-refine-span-keyed-lookups.md`.
 - The stdlib-body skip still skips nothing on forgepm
   (`specs/todos/2026-12-23-refine-stdlib-skip-never-engages-with-dependency-metrics.md`); the
   stdlib's bodies are 0.6 to 0.8 s of the stage over both passes.
