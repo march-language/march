@@ -1091,6 +1091,27 @@ let is_drop_fn (name : string) : bool =
   String.length name >= String.length p
   && String.sub name 0 (String.length p) = p
 
+(** The function a `~dl"..."` literal was moved to by the desugarer
+    ([Desugar.dl_literal_call], which writes the same prefix): private, no
+    parameters, its body `Datalog.of_string_exn` of a literal text.  Its
+    result is a constant, so compiled code computes it once
+    ([Llvm_toplevel.emit_fn], [march_module_let_value]):
+    - [Inline.never_inline] keeps its calls calls;
+    - [Drop.run] synthesizes the deep drop of its result type, which the
+      runtime runs once, marking, to make the whole value immortal. *)
+let once_fn_prefix = "$dl"
+
+let is_once_fn (name : string) : bool =
+  let short = match String.rindex_opt name '.' with
+    | Some i -> String.sub name (i + 1) (String.length name - i - 1)
+    | None -> name in
+  let p = once_fn_prefix in
+  let n = String.length short and k = String.length p in
+  n > k && String.sub short 0 k = p
+  && (let ok = ref true in
+      String.iteri (fun i c -> if i >= k && not (c >= '0' && c <= '9') then ok := false) short;
+      !ok)
+
 (** Mono's rule for the impls an interface-method call [name] may dispatch
     to, over a dispatch table [tbl] ([Lower.get_iface_methods ()]): the name
     as written, else (with [to_string_alias], the default) the universal
