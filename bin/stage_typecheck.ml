@@ -10,9 +10,11 @@
     mode.
 
     {b The switch.}  [MARCH_TYPECHECK_LAYERS=0] (or [off]) turns layers off:
-    every check is whole-program.  [=verify] runs the whole-program check as
-    well, in a second process, and exits 3 if the two differ in any
-    diagnostic, in the type of any expression, or in any top-level scheme.
+    every check is whole-program.  [=eager] builds a missing layer at once
+    instead of on the second build that asks for it.  [=verify] (eager too)
+    runs the whole-program check as well, in a second process, and exits 3 if
+    the two differ in any diagnostic, in the type of any expression, in any
+    top-level scheme or in any function's own capabilities.
     [MARCH_TYPECHECK_LAYERS_DEBUG=1] prints one [[tclayer]] line per check to
     stderr saying what became of the layer.
 
@@ -22,7 +24,14 @@
     the file, exactly as a later build does.  So a build that made the layer
     and one that found it run the same code on the same bytes, and a table the
     layer forgot shows up as a difference from the whole-program check in
-    both, where the verify mode sees it, instead of only on a warm run. *)
+    both, where the verify mode sees it, instead of only on a warm run.
+
+    {b The second build makes the layer.}  A build that finds no layer for
+    its key records the key ([Store.set_last_key]) and checks the whole
+    program; the next build of the same command with the same key builds the
+    layer.  A project whose dependencies change on every build (a path
+    dependency being worked on) asks for a new key each time, and so never
+    builds a layer it will not use. *)
 
 module Tc = March_typecheck.Typecheck
 module Layer = March_typecheck.Typecheck_layer
@@ -30,11 +39,12 @@ module Store = March_cas.Tc_layer_store
 module Err = March_errors.Errors
 module Ast = March_ast.Ast
 
-type mode = Off | On | Verify
+type mode = Off | On | Eager | Verify
 
 let mode () : mode =
   match Sys.getenv_opt "MARCH_TYPECHECK_LAYERS" with
   | Some ("0" | "off" | "false" | "no") -> Off
+  | Some "eager" -> Eager
   | Some "verify" -> Verify
   | _ -> On
 
@@ -155,6 +165,15 @@ let full_key ~(stdlib_id : string) ~(for_js : bool) ~(dep_roots : string list)
   key_field b "check" check_key;
   Digest.to_hex (Digest.string (Buffer.contents b))
 
+(** One command in one directory: what [Store.last_key] is kept per. *)
+let slot_id ~(for_js : bool) : string =
+  let b = Buffer.create 1024 in
+  key_field b "js" (string_of_bool for_js);
+  key_field b "cwd" (try Sys.getcwd () with Sys_error _ -> "");
+  List.iter (key_field b "arg") (argv_for_key ());
+  List.iter (key_field b "env") (env_for_key ());
+  Digest.to_hex (Digest.string (Buffer.contents b))
+
 let rec waitpid_retry pid =
   match Unix.waitpid [] pid with
   | r -> r
@@ -233,7 +252,7 @@ let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
     | Some v -> note (Printf.sprintf "off: %s is set" v); None
     | None ->
       let dep_roots = dependency_roots ~entry_files in
-      if dep_roots = [] || Store.root () = None then None
+      if dep_roots = [] || not (Store.usable ()) then None
       else begin
         let layer_files : (string, string) Hashtbl.t = Hashtbl.create 64 in
         let is_layer (d : Ast.decl) : bool =
@@ -252,9 +271,15 @@ let hooks ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
           | Store.Hit blob -> note ("hit " ^ key); Ok blob
           | Store.Refused why -> Error why
           | Store.Miss ->
-            (match build_layer ~key ~build with
-             | Ok blob -> note ("built " ^ key); Ok blob
-             | Error _ as e -> e) in
+            let slot = slot_id ~for_js in
+            let asked_before = Store.last_key ~slot = Some key in
+            Store.set_last_key ~slot key;
+            if asked_before || mode () <> On then
+              (match build_layer ~key ~build with
+               | Ok blob -> note ("built " ^ key); Ok blob
+               | Error _ as e -> e)
+            else
+              Error "the first build with these dependencies; the next one makes the layer" in
         Some { Layer.lh_is_layer = is_layer; lh_obtain = obtain; lh_note = note }
       end
 

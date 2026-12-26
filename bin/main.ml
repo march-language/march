@@ -553,7 +553,18 @@ let get_stdlib_tc_seed ~for_js (stdlib_decls : March_ast.Ast.decl list)
     March_typecheck.Typecheck.stdlib_seed := seed;
     if counter > !March_typecheck.Typecheck._counter then
       March_typecheck.Typecheck._counter := counter;
-    (summary, lazy (get_stdlib_tc_env ~for_js stdlib_decls))
+    (summary,
+     lazy (
+       (* Forced inside a check.  If the environment file has gone since the
+          summary was read, loading it would typecheck the stdlib here, in
+          the middle of another check, and reset that check's tables. *)
+       if not (Sys.file_exists cache_path) then begin
+         Printf.eprintf
+           "march: the stdlib typecheck cache (%s) was removed while this build was running; \
+            run the build again.\n%!" cache_path;
+         exit 3
+       end;
+       get_stdlib_tc_env ~for_js stdlib_decls))
   | None ->
     let env = get_stdlib_tc_env ~for_js stdlib_decls in
     let summary = March_typecheck.Typecheck.seed_summary_of env in

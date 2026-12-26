@@ -182,8 +182,10 @@ let default_lib_path = "../deps/alpha:../deps/beta:lib"
 
 (* Run the compiler in <dir>/app.  Returns the exit code, what it printed
    without the [tclayer] lines, and those lines. *)
+(* [layers] is MARCH_TYPECHECK_LAYERS; "eager" builds a missing layer at
+   once, which is what most scenarios want of their first run. *)
 let march ?(exe = compiler_exe) ?(home = home ()) ?(lib_path = default_lib_path) ?(env = [])
-    ?(layers = "1") ~dir (args : string list) : int * string * string list =
+    ?(layers = "eager") ~dir (args : string list) : int * string * string list =
   let log = Filename.concat dir "run.log" in
   let cmd =
     Printf.sprintf
@@ -274,9 +276,9 @@ let test_emit_llvm_same () =
     if rc <> 0 then failf "--emit-llvm failed (rc=%d):\n%s" rc out;
     (Digest.to_hex (Digest.string (read_file ll)), notes) in
   let (off, _) = emit "0" in
-  let (cold, notes_cold) = emit "1" in
+  let (cold, notes_cold) = emit "eager" in
   expect_built "--emit-llvm, first run" notes_cold;
-  let (warm_ir, notes_warm) = emit "1" in
+  let (warm_ir, notes_warm) = emit "eager" in
   expect_hit "--emit-llvm, second run" notes_warm;
   chk_string "cold IR = layers-off IR" off cold;
   chk_string "warm IR = layers-off IR" off warm_ir
@@ -430,6 +432,36 @@ let test_project_edit_hits () =
                          ^ notes_text notes) true
     (List.exists (fun l -> contains l ("hit " ^ key)) notes)
 
+(* The default policy: the second build with the same dependencies makes the
+   layer, so dependencies that change on every build never get one. *)
+let test_second_build_makes_layer () =
+  with_project @@ fun dir ->
+  let run () = march ~layers:"1" ~dir check_args in
+  let (rc1, out1, n1) = run () in
+  chk_bool ("the first build makes no layer: " ^ notes_text n1) true
+    (has_note n1 "off: the first build with these dependencies");
+  let (rc2, out2, n2) = run () in
+  expect_built "the second build" n2;
+  let (rc3, out3, n3) = run () in
+  expect_hit "the third build" n3;
+  chk_int "second exit status" rc1 rc2;
+  chk_int "third exit status" rc1 rc3;
+  chk_string "second output" out1 out2;
+  chk_string "third output" out1 out3;
+  (* A comment added to a dependency changes nothing the typechecker is
+     given: still a hit. *)
+  let alpha = Filename.concat dir "deps/alpha/alpha.march" in
+  write_file alpha (read_file alpha ^ "-- a comment\n");
+  let (_, _, n) = run () in
+  expect_hit "after a comment-only edit of a dependency" n;
+  (* A dependency really edited before every build: never a layer. *)
+  List.iter (fun (from, by) ->
+      replace_in alpha ~from ~by;
+      let (_, _, n) = run () in
+      chk_bool (Printf.sprintf "dependency edit %s: no layer is built (%s)" by (notes_text n))
+        true (has_note n "off: the first build with these dependencies"))
+    [ "3 * r * r", "4 * r * r"; "4 * r * r", "5 * r * r" ]
+
 let test_dependency_names_project () =
   with_project @@ fun dir ->
   (* `Extra` is the project's and uses no dependency; `Beta` calls it. *)
@@ -480,7 +512,8 @@ let test_three_builders () =
   let app = Filename.concat dir "app" in
   let cmd i =
     Printf.sprintf
-      "(cd %s && env HOME=%s MARCH_LIB_PATH=%s MARCH_TYPECHECK_LAYERS_DEBUG=1 %s --check entry.march \
+      "(cd %s && env HOME=%s MARCH_LIB_PATH=%s MARCH_TYPECHECK_LAYERS=eager \
+       MARCH_TYPECHECK_LAYERS_DEBUG=1 %s --check entry.march \
        > %s 2>&1; echo $? > %s)"
       (Filename.quote app) (Filename.quote home) (Filename.quote default_lib_path)
       (Filename.quote compiler_exe)
@@ -668,6 +701,7 @@ let scenarios : (string * (unit -> unit)) list = [
   "an edit of the project's own modules hits", test_project_edit_hits;
   "a dependency that names a project module: layer off", test_dependency_names_project;
   "no dependency roots: no layer", test_no_dependencies_no_layer;
+  "by default the second build makes the layer", test_second_build_makes_layer;
   "three builders at once", test_three_builders;
 ]
 

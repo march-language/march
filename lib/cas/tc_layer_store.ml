@@ -4,6 +4,7 @@
     {v
     <key>.layer      the Marshal'd state of the dependency modules' check
     <key>.refused    one line: why no layer can be built for this key
+    <slot>.slot      the key the last build of one command asked for
     v}
 
     The key is the caller's ([bin/stage_typecheck.ml] and
@@ -26,7 +27,16 @@ let root () : string option =
 
 let mkdir_p = Runtime_archive.mkdir_p
 
+(** The store's directory, made if need be, when layers can be kept there. *)
+let usable () : bool =
+  match root () with
+  | None -> false
+  | Some root ->
+    (try mkdir_p root; Unix.access root [ Unix.W_OK; Unix.R_OK ]; true
+     with Unix.Unix_error _ | Sys_error _ -> false)
+
 let layer_path root key = Filename.concat root (key ^ ".layer")
+let slot_path root slot = Filename.concat root (slot ^ ".slot")
 let refused_path root key = Filename.concat root (key ^ ".refused")
 
 let read_all path : string option =
@@ -120,4 +130,22 @@ let refuse ~(key : string) (why : string) : unit =
     (try
        mkdir_p root;
        write_atomic (refused_path root key) (why ^ "\n")
+     with Unix.Unix_error _ | Sys_error _ -> ())
+
+(** The key the last build of [slot] (one command in one directory) asked
+    for.  A build that finds no layer makes one only when the build before it
+    asked for the same key: a project whose dependency sources change on
+    every build then never pays for a layer it cannot use again. *)
+let last_key ~(slot : string) : string option =
+  match root () with
+  | None -> None
+  | Some root -> Option.map String.trim (read_all (slot_path root slot))
+
+let set_last_key ~(slot : string) (key : string) : unit =
+  match root () with
+  | None -> ()
+  | Some root ->
+    (try
+       mkdir_p root;
+       write_atomic (slot_path root slot) (key ^ "\n")
      with Unix.Unix_error _ | Sys_error _ -> ())
