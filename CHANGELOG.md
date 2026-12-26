@@ -296,6 +296,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`Process.run_inherit` waits when Ctrl-C is pressed.** The program ended at once and left its child
+  running. It now ignores SIGINT and SIGQUIT while the child runs; the child still gets them.
+- **A `MARCH_GRANT` in the environment no longer breaks forge commands that run in March.**
+  `MARCH_GRANT=IO.Console forge tree` ended with "capability refused". The grant now reaches only
+  the program `forge run` starts.
 - **`forge build` no longer ends with an internal error for a dangling link under `lib/`.** A link
   whose target is gone stopped the walk over the library directories with an uncaught `Sys_error`.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
@@ -761,6 +766,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge run` (interpreted) and `forge compile` run in March**, in `forge-march`. `forge run` keeps
+  its first part in OCaml (the toolchain install, the dependency preflight, the FFI build, and every
+  `--compiled` or topology run); the program then finds the entry and the library path and runs the
+  interpreter with its own stdin, stdout and stderr. Same output and exit status.
+  `FORGE_MARCH_BIN=off` runs the OCaml code.
 - **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
   OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
   hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.

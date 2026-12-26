@@ -1160,7 +1160,7 @@ let compile_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"FILE" ~doc:"Path to the .march source file to compile")
   in
-  let run f = handle (Cmd_compile.run ~file:f ()) in
+  let run f = March_program.run_or [ "compile"; "--"; f ] (fun () -> handle (Cmd_compile.run ~file:f ())) in
   Cmd.v (Cmd.info "compile"
            ~doc:"Compile a single .march file and dump all compiler phases to trace/phases/phases.json")
     Term.(const run $ file)
