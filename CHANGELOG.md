@@ -704,6 +704,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge format` runs in March.** A forge built from this repository with `dune build` now formats with
+  a formatter written in March (`selfhost/format.march`, on the parser written in March), inside the
+  `forge-march` program. The output, the messages and the files left on disk are the same as before;
+  `FORGE_MARCH_BIN=off` runs the OCaml code. `march fmt` and the language server still use the OCaml
+  formatter. Release archives do not carry the program yet, so they keep running the OCaml code.
 - **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
   now runs these two commands in a program written in March, `forge-march`, which sits next to the forge
   executable. forge still reads the command line and the output is the same, byte for byte.

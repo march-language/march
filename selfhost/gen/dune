@@ -54,3 +54,55 @@
  (alias runtest)
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (action (diff %{workspace_root}/selfhost/ast_wire.march ast_wire.march.gen)))
+
+; Two more files from the same generator, for the formatter
+; (selfhost/format.march): ast_shape.march, a tree as text with every span left
+; out (its round-trip check), and ast_spans.march, the last source line of a
+; declaration.  `dune build @selfhost/gen/wire --auto-promote` rewrites them too.
+(rule
+ (deps (:ast %{workspace_root}/lib/ast/ast.ml))
+ (action (with-stdout-to ast_shape.march.gen (run %{exe:../../lib/wire/gen/gen_wire.exe} march-shape %{ast}))))
+
+(rule
+ (deps (:ast %{workspace_root}/lib/ast/ast.ml))
+ (action (with-stdout-to ast_spans.march.gen (run %{exe:../../lib/wire/gen/gen_wire.exe} march-spans %{ast}))))
+
+(rule
+ (alias wire)
+ (action (diff %{workspace_root}/selfhost/ast_shape.march ast_shape.march.gen)))
+
+(rule
+ (alias wire)
+ (action (diff %{workspace_root}/selfhost/ast_spans.march ast_spans.march.gen)))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (action (diff %{workspace_root}/selfhost/ast_shape.march ast_shape.march.gen)))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (action (diff %{workspace_root}/selfhost/ast_spans.march ast_spans.march.gen)))
+
+; selfhost/codes.march: each diagnostic code's category and whether it has an
+; explain page, for the March diagnostic renderer (selfhost/render.march).
+; After adding a code, a category or a page:
+;
+;   dune build @selfhost/gen/codes --auto-promote
+(executable
+ (name gen_codes)
+ (modules gen_codes)
+ (libraries march_errors))
+
+(rule
+ (action (with-stdout-to codes.march.gen (run %{exe:gen_codes.exe}))))
+
+(rule
+ (alias codes)
+ (action (diff %{workspace_root}/selfhost/codes.march codes.march.gen)))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (action (diff %{workspace_root}/selfhost/codes.march codes.march.gen)))

@@ -38,6 +38,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
 | `cmd_init.march` | `forge/lib/cmd_init.ml` | `ForgeCmdInit`: `forge init` |
+| `cmd_format.march` | `forge/lib/cmd_format.ml` | `ForgeCmdFormat`: `forge format`. The formatter and the parser under it are `selfhost/format.march` and `selfhost/parse.march` |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
 Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`) because
@@ -55,7 +56,7 @@ port keeps every rule and every error message.
 forge executable (the rule is in `forge/bin/dune`). By hand:
 
 ```bash
-MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+MARCH_LIB_PATH=forge/march:selfhost march --compile -o forge-march forge/march/forge.march
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
@@ -66,7 +67,13 @@ forge-march licenses [--json] [--strict]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
+forge-march format [--check | --stdin-file FILE]
 ```
+
+`selfhost/` is on the library path because `forge format` is the formatter
+written there. For `forge format --stdin`, forge reads standard input into a
+temporary file and names it with `--stdin-file`: a March program cannot read
+all of standard input.
 
 forge still parses the command line (options in any position, `--offline`,
 `--help`, completions). For a moved command it then runs `forge-march` with

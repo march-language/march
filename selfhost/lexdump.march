@@ -105,8 +105,54 @@ mod Lexdump do
     end
   end
 
+  -- The formatter's answer: `ok` and the text, each line after a `|` (a
+  -- formatted line may itself begin `== `), or why there is none.
+  pfn dump_format(path : String, src : String) : String do
+    match MarchFormat.format_source(path, src) do
+      FmtOk(text) -> "== " ++ path ++ "\nok\n" ++ bar_lines(text)
+      FmtNoParse(_) -> "== " ++ path ++ "\nnoparse\n"
+      FmtRefused(why) -> "== " ++ path ++ "\nrefused: " ++ why ++ "\n"
+    end
+  end
+
+  pfn bar_lines(text : String) : String do
+    string_join(List.map(string_split(text, "\n"), fn l -> "|" ++ l ++ "\n"), "")
+  end
+
+  -- A rejected program's diagnostic as the compiler prints it.  Each file
+  -- starts with no explain pointer shown yet.
+  pfn dump_render(path : String, src : String) : String do
+    match MarchParse.module_(path, src) do
+      Ok(_) -> "== " ++ path ++ "\nOK\n"
+      Err(d) ->
+        match MarchRender.render(src, path, d, Nil) do
+          (text, _) -> "== " ++ path ++ "\n" ++ bar_lines(text)
+        end
+    end
+  end
+
+  -- The round-trip check alone: `path` is a source, `path.fmt` a text
+  -- offered as its formatted form.
+  pfn dump_verify(path : String, src : String) : String do
+    match Authority.must(File.read(path ++ ".fmt")) do
+      Err(_) -> "== " ++ path ++ "\nno .fmt file\n"
+      Ok(formatted) ->
+        match MarchParse.module_(path, src) do
+          Err(_) -> "== " ++ path ++ "\nrefused: the input does not parse\n"
+          Ok(m) ->
+            match MarchFormat.verify(path, src, m, formatted) do
+              None -> "== " ++ path ++ "\nok\n"
+              Some(why) -> "== " ++ path ++ "\nrefused: " ++ why ++ "\n"
+            end
+        end
+    end
+  end
+
   pfn dump(mode : String, path : String, src : String) : String do
     match mode do
+      "render" -> dump_render(path, src)
+      "verify" -> dump_verify(path, src)
+      "format" -> dump_format(path, src)
       "parse" -> dump_parse(path, src)
       "diag" -> dump_diag(path, src)
       "wire" -> dump_wire(path, src)
@@ -151,15 +197,16 @@ mod Lexdump do
   fn main() : Unit do
     match Authority.must(Process.argv()) do
       Cons(_, Cons(mode, Cons(list_file, Nil))) ->
-        if mode != "lex" && mode != "filter" && mode != "parse" && mode != "diag" && mode != "wire" do
-          let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire LIST_FILE")
+        if mode != "lex" && mode != "filter" && mode != "parse" && mode != "diag" && mode != "wire" && mode != "format" && mode != "render" && mode != "verify" do
+          let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire|format|render|verify LIST_FILE")
         else
           match Authority.must(File.read(list_file)) do
-            Ok(text) -> each(mode, string_split(text, "\n"))
+            Ok(text) ->
+              each(mode, string_split(text, "\n"))
             Err(_) -> let _ = IO.warn("lexdump: cannot read " ++ list_file)
           end
         end
-      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire LIST_FILE")
+      _ -> let _ = IO.warn("usage: lexdump lex|filter|parse|diag|wire|format|render|verify LIST_FILE")
     end
   end
 end

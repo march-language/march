@@ -25,12 +25,20 @@ stays the default and is what builds the March one.
 | `parse.march` | `lib/parser/parse.ml`, the grammar's `error` productions, `make_with_state` in `lib/parser/token_filter.ml` | `MarchParse`: `module_` (the text of a file to its `AstModule`, or the diagnostic the OCaml parser gives), `show` |
 | `parser_tables.march` | nothing: generated from `lib/parser/parser.mly` by `gen/gen_tables.ml` | `MarchParserTables`: menhir's LR(1) automaton for the grammar, as strings |
 | `ast_wire.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstWire`: `w_module_` (a tree as wire text, the form the OCaml compiler reads back), `w_span`, `str` |
+| `format.march` | `lib/format/format.ml` | `MarchFormat`: `format_source` (a file's text to its formatted text, with the round-trip check), `format_module`, `verify`, `comments`; `fmt_ty`, `fmt_pat`, `expr_inline` |
+| `render.march` | `render_diagnostic` and `render_fix_block` in `lib/errors/errors.ml`, without colour | `MarchRender`: `render` (a parse diagnostic as the text the compiler prints: header, source line, carets, notes, the fix as changed lines, the explain pointer) |
+| `ast_shape.march`, `ast_spans.march` | nothing: generated from `lib/ast/ast.ml` by `lib/wire/gen/gen_wire.ml` | `MarchAstShape`: `w_module_` (a tree as text with every span left out; two trees are equal apart from spans when the texts are). `MarchAstSpans`: `e_decl` (the last source line of any span inside a declaration) |
+| `codes.march` | nothing: generated from `lib/errors/code.ml` and `specs/lang/errors/` by `gen/gen_codes.ml` | `MarchCodes`: `category` (the title of a diagnostic's header), `has_page` (whether `march --explain` has a page for the code) |
 | `frontend.march` | nothing | the program the compiler runs at the seam: a file's text in; the tree or one diagnostic out, as wire text. Built as `selfhost/bin/march-frontend` |
-| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, its parse diagnostic, or the frontend's answer as wire text; the test runs it |
+| `lexdump.march` | nothing | a program that prints a file's tokens, one a line, from the lexer or after the filter, its tree as JSON from the parser, its parse diagnostic (as data, or drawn), the frontend's answer as wire text, or its formatted text; the test runs it |
 
 Not here: the REPL entry points (`repl_input`, `repl_sequence`, `expr_eof`,
-`ty_eof`), and drawing a diagnostic with its source line and carets
-(`lib/errors`). See `specs/todos/2026-12-25-selfhost-repl-entry-points.md`.
+`ty_eof`). See `specs/todos/2026-12-25-selfhost-repl-entry-points.md`.
+
+The formatter and the diagnostic renderer are not frontend pieces: the
+compiler does not reach them through the seam. They are here because they
+sit on the parser, and their first user is `forge format`
+(`forge/march/cmd_format.march`). See "The formatter" below.
 
 ## The seam
 
@@ -401,3 +409,59 @@ The same steps as `forge/march/README.md`:
    Break the March module on purpose and see the test fail.
 3. A change to one side is a change to both, until the OCaml side is
    deleted.
+
+## The formatter
+
+`MarchFormat.format_source(file, src)` gives what
+`March_format.Format.format_source_checked` gives: the formatted text
+(`FmtOk`), the parse diagnostic of a source that does not parse
+(`FmtNoParse`), or why the output was refused (`FmtRefused`). The refusal is
+the round-trip check: the output must parse back to the same tree and keep
+every comment, in order. A formatter bug then refuses to format instead of
+destroying code.
+
+How the port is built:
+
+- **No mutable buffer.** The OCaml formatter appends to a `Buffer` and keeps
+  the next comment's index in a record. Here every emitter takes the lines
+  written so far (a list, newest first) and gives the list back, and the
+  functions that write comments also give back the comments not yet written.
+- **The source as lines.** The formatter looks at the source text for three
+  things: comments (they are not in the tree), blank lines between
+  statements, and the byte a list pattern starts with (`[a, b]` and
+  `Cons(a, Cons(b, Nil))` are one tree). `scan` reads the text once and
+  gives the comments and one flag byte per line.
+- **"The same tree apart from spans."** OCaml walks the two values with
+  `Obj`. Here both trees are written as text with every span left out
+  (`MarchAstShape`, generated), and the texts are compared.
+- **A declaration's last line** is the greatest end line of any span in it
+  (`MarchAstSpans.e_decl`, generated). The OCaml code finds spans by their
+  runtime shape.
+- **Floats.** OCaml prints a float literal with the fewest digits that read
+  back as the same number (`%.12g`, `%.15g`, `%.17g`). The port tries 1 to
+  17 digits the same way, on `BigInt` digits.
+
+`MarchRender.render(src, filename, d, shown)` draws a parse diagnostic as
+`Errors.render_diagnostic` does without colour. OCaml remembers in a global
+table which codes have already shown their `march --explain` pointer;
+`render` takes that list and gives it back.
+
+After a change to `lib/ast/ast.ml`, `lib/errors/code.ml` or the pages in
+`specs/lang/errors/`:
+
+```bash
+dune build @selfhost/gen/wire @selfhost/gen/codes --auto-promote
+```
+
+**What the test holds** (groups `format` and `render`). For every input the
+March formatter's answer equals the OCaml formatter's: the same text, or
+the same refusal with the same reason. The round-trip check is also asked
+directly about texts that are not a source's formatted form (a comment
+dropped, moved or added, another program, a text that does not parse),
+because the formatter's own output never fails it. Every rejected input's
+diagnostic is drawn by both renderers and compared.
+
+**What is not ported:** `march fmt` and the language server's formatting
+still run the OCaml formatter. Colour, labels and warnings in the renderer
+(a parse diagnostic has none). See
+`specs/todos/2026-12-26-selfhost-formatter-open-items.md`.

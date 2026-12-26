@@ -259,6 +259,173 @@ let filter_cases =
     "f(1) -- c\n(2)"; "f (1)"; "1(2)"; "f(1)[2](3)"; "f(1).g(2)"; "(1)\n(2)\n(3)"; ")(" ; "f(1))(2)";
     "match x do\n  A -> f(1)\n  (a, b) -> 2\nend"; "match x do\n  A -> 1\n  (a, b) -> 2\nend" ]
 
+(* Whole modules for the formatter, each for a rule the corpus reaches
+   rarely: where a line breaks at 80 columns, a comment inside a declaration
+   (that declaration is copied as written), parentheses a pipe stage needs. *)
+let format_cases =
+  [ {|mod T do
+  fn g(xs) do
+    match build_it(first_argument_abcd, { name: "x", size: 12345678, flag: true }) do
+      Nil -> 0
+      _ -> 1
+    end
+  end
+  fn g2(xs) do
+    match build_it(first_argument_number_one, { name: "x", size: 12345678, flag: true }) do
+      Nil -> 0
+      _ -> 1
+    end
+  end
+end|};
+    {|mod T do
+  fn h(xs) do
+    xs |> List.map(fn x -> x + 1) |> (fn ys -> List.length(ys)) |> pick(first_argument_here, second_argument_here)
+  end
+  fn k(xs) do
+    some_long_value_name_number_one |> (if flag_number_one do first_function else second_function end) |> third
+  end
+  fn short(xs) do xs |> (fn ys -> ys) |> third end
+end|};
+    {|-- a header
+
+-- a second header
+mod T do
+  -- above f
+  fn f(x) do
+    -- inside f: this declaration is copied
+      let y = x + 1   -- trailing
+    y
+  end
+  {- a block
+     comment -}
+  fn g(x) do x end
+
+  -- before the end
+end
+-- a trailer
+|};
+    {|mod T do
+      fn f(x) do
+        {- inside f, so f is copied
+      and this line starts in a block comment -}
+        let s = """
+    text
+        """
+        x
+      end
+end|};
+    {|mod T do
+  import A.B
+  import C, only: [d, e]
+  use F
+  alias G.H, as: I
+  needs IO.Console
+  cap no_panic
+  fn f() do 1 end
+  let x = 2
+  let y = 3
+end|};
+    {|mod T do
+  type Colour = Red | Green | Blue
+  type Shape = Circle(Float) | Rectangle(Float, Float) | Triangle(Float, Float, Float) | Polygon(List(Float))
+  type P = { x : Int, y : Int }
+  type LongRecord = { first_field_name : String, second_field_name : Int, third_field_name : List(String) }
+  ptype Q = A(Int) | B
+  resource Handle
+  type Pos = { n : Int | n > 0 }
+end|};
+    {|mod T do
+  doc "one line"
+  fn a(x : Int, y : Int \\ 2) : Int when x > 0 do x + y end
+  doc """
+  several
+  lines
+  """
+  @[inline]
+  pfn b(0) do 0 end
+  pfn b(n) do n * 2 end
+  fn c(f : Int -> Int needs IO.Console) : (Int -> Int) do f end
+end|};
+    {|mod T do
+  fn f() do
+    let a = 1.0
+    let b = 0.1
+    let c = 1.5e10
+    let d = 123456789.125
+    let e = 1e-7
+    let s = "tab\there \"q\" \\ back"
+    let t = :atom
+    let u = -3
+    let w = [1, 2, 3]
+    let z = (1, "two", 3.0)
+    a +. b
+  end
+end|};
+    {|mod T do
+  fn f(x) do
+    if x > 0 do 1 else 0 end
+  end
+  fn g(x) do
+    if some_long_condition_name(x, first_argument_here) && another_condition(x) do first_result(x) else second_result(x) end
+  end
+  fn h(x) do
+    if x > 0 do 1 else if x < 0 do -1 else 0 end end
+  end
+  fn k(x) do
+    let r = if x do
+      let y = 1
+      y
+    else
+      2
+    end
+    r
+  end
+end|};
+    {|mod T do
+  fn f(xs) do
+    let total = List.fold_left(xs, 0, fn (acc, x) -> acc + x)
+
+    let named = List.map(xs, fn x ->
+      let y = x + 1
+      y * 2)
+    let long = some_function_with_a_long_name(first_argument_value, second_argument_value, third_arg)
+    let rec = { name: "a name that is fairly long", size: 1234567890, other: [1, 2, 3], more: true }
+    total + List.length(named)
+  end
+end|};
+    {|mod T do
+  actor Counter do
+    state { value : Int, name : String }
+    init do { value: 0, name: "c" } end
+    on Increment(n : Int) do { state with value: state.value + n } end
+    on Reset() do
+      { state with value: 0 }
+    end
+  end
+  interface Show(a) do
+    fn show : a -> String
+  end
+  impl Show(Int) do
+    fn show(x) do int_to_string(x) end
+  end
+  test "adds" do
+    assert(1 + 1 == 2)
+  end
+end|};
+    {|mod T do
+  fn f(x) do
+    match x do
+      Some(v) when v > 0 ->
+        let y = v + 1
+        y
+      Some(_) | None -> 0
+    end
+  end
+  fn g(a, b) do a ++ " some long text number one " ++ b ++ " some long text number two " ++ a ++ " three" end
+  fn h(a) do not a || (a && true) end
+  fn i(a) do (a + 1) * 2 - a / 3 % 4 end
+end|} ]
+
 (* A damaged copy: a byte removed, added or changed, or the text cut short. *)
 let interesting = "\"\"\\\\$${{}}--;;\r\r\n\n~:..0019eE+ \t&|'_x\xff\xc3<>=!*/"
 
@@ -569,6 +736,7 @@ let inputs =
      @ List.mapi (fun i body -> generated "parser" i ("mod T do\n" ^ body ^ "\nend")) parser_cases
      @ List.mapi (generated "errors") error_cases
      @ List.mapi (generated "deep") deep_cases
+     @ List.mapi (generated "fmt") format_cases
      @ damaged)
 
 (* The compiled dump program. *)
@@ -1399,6 +1567,145 @@ let check_wire group () =
     Alcotest.failf "%d of %d %s inputs cross the seam differently (inputs kept in %s). The first:\n%s" (List.length bad)
       (List.length mine) group dir (String.concat "\n" shown)
 
+(* ── The formatter: selfhost/format.march against lib/format ───────────── *)
+
+let format_sections = march_sections "format"
+
+(* What `Format.format_source_checked` gives, as lexdump's `format` mode
+   prints it: the text, each line after a `|`; `noparse`; or why the output
+   was refused.  [Cmd_format.format_text] tells the last two apart the same
+   way. *)
+let ocaml_format path src =
+  match March_format.Format.format_source_checked ~filename:path src with
+  | Ok text ->
+    Printf.sprintf "== %s\nok\n%s" path
+      (String.concat "" (List.map (fun l -> "|" ^ l ^ "\n") (String.split_on_char '\n' text)))
+  | Error why -> (
+    match March_parser.Parse.module_ ~filename:path src with
+    | Error _ -> Printf.sprintf "== %s\nnoparse\n" path
+    | Ok _ -> Printf.sprintf "== %s\nrefused: %s\n" path why)
+  | exception e -> Printf.sprintf "== %s\nraised: %s\n" path (Printexc.to_string e)
+
+let check_format group () =
+  let table = Lazy.force format_sections in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let formatted = ref 0 and refused = ref 0 in
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_format path src in
+        let verdict = String.sub want (String.length path + 4) 2 in
+        if verdict = "ok" then incr formatted else if verdict = "re" then incr refused;
+        match Hashtbl.find_opt table path with
+        | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
+        | Some got when got <> want -> Some (Printf.sprintf "%s: %s" path (first_difference want got))
+        | Some _ -> None)
+      mine
+  in
+  Printf.printf "%d %s inputs, %d formatted, %d refused\n%!" (List.length mine) group !formatted !refused;
+  write (Filename.concat (Lazy.force scratch) (Printf.sprintf "format.want.%s.txt" group))
+    (String.concat "" (List.map (fun (_, path, src) -> ocaml_format path src) mine));
+  match bad with
+  | [] -> ()
+  | _ ->
+    failed := true;
+    let dir = Lazy.force scratch in
+    let shown = List.filteri (fun i _ -> i < (match Sys.getenv_opt "MARCH_TEST_SHOW" with Some n -> int_of_string n | None -> 1)) bad in
+    Alcotest.failf "%d of %d %s inputs are formatted differently (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group dir (String.concat "\n" shown)
+
+(* The round-trip check on its own.  The formatter's output passes it on
+   every input above, so the refusals are never reached there: here each
+   source comes with a text that is NOT its formatted form. *)
+let verify_cases =
+  let src = "mod T do\n  -- first\n  fn f() do 1 end\n  -- second\n  fn g() do 2 end\nend\n" in
+  let long = "-- " ^ String.make 70 'x' in
+  [ (src, src);
+    (src, "mod T do\n  -- first\n  fn f() do 1 end\n  fn g() do 2 end\nend\n");
+    (src, "mod T do\n  -- second\n  fn f() do 1 end\n  -- first\n  fn g() do 2 end\nend\n");
+    (src, "mod T do\n  -- first\n  fn f() do 1 end\n  -- second\n  fn g() do 2 end\n  -- third\nend\n");
+    (src, "mod T do\n  --   first  \n  fn f() do 1 end\n\n\n  -- second\n  fn g() do 2 end\nend\n");
+    (src, "mod T do\n  -- first  \t\n  fn f() do 1 end\n\n\n  -- second \n  fn g() do 2 end\nend\n");
+    (src, "mod T do\n  -- first\n  fn f() do 1 end\n  -- second\n  fn g() do 3 end\nend\n");
+    (src, "mod T do\n  -- first\n  fn f() do 1 end\n  -- second\n  fn g() do 2\nend\n");
+    (src, "");
+    ("mod T do\n  " ^ long ^ "\n  fn f() do 1 end\nend\n", "mod T do\n  fn f() do 1 end\nend\n");
+    ("mod T do\n  {- a\n     block -}\n  fn f() do 1 end\nend\n", "mod T do\n  {- a\n   block -}\n  fn f() do 1 end\nend\n");
+    ("mod T do\n  fn f() do 1 +\nend\n", "mod T do\n  fn f() do 1 end\nend\n") ]
+
+let check_verify () =
+  let dir = Lazy.force scratch in
+  Lazy.force lexdump;
+  let cases =
+    List.mapi
+      (fun i (src, formatted) ->
+        let path = Filename.concat dir (Printf.sprintf "in/verify_%04d.march" i) in
+        write path src;
+        write (path ^ ".fmt") formatted;
+        (path, src, formatted))
+      verify_cases
+  in
+  write (Filename.concat dir "verify_list.txt") (String.concat "\n" (List.map (fun (p, _, _) -> p) cases) ^ "\n");
+  if sh dir "./lexdump verify verify_list.txt > verify.out.txt 2> verify.err.txt" <> 0 then
+    Alcotest.failf "lexdump verify failed:\n%s" (read (Filename.concat dir "verify.err.txt"));
+  let want =
+    String.concat ""
+      (List.map
+         (fun (path, src, formatted) ->
+           match March_format.Format.verify_format ~filename:path ~src formatted with
+           | Ok () -> Printf.sprintf "== %s\nok\n" path
+           | Error why -> Printf.sprintf "== %s\nrefused: %s\n" path why)
+         cases)
+  in
+  let refusals = List.length (List.filter (fun l -> String.length l > 7 && String.sub l 0 7 = "refused") (String.split_on_char '\n' want)) in
+  Printf.printf "%d pairs, %d refused\n%!" (List.length cases) refusals;
+  let got = read (Filename.concat dir "verify.out.txt") in
+  if got <> want then begin
+    failed := true;
+    Alcotest.failf "the round-trip checks disagree (inputs kept in %s): %s" dir (first_difference want got)
+  end
+
+(* ── A parse diagnostic as text: selfhost/render.march ─────────────────── *)
+
+let render_sections = march_sections "render"
+
+(* [Errors.render_diagnostic] says where a code's explain page is only the
+   first time it renders that code; the March side starts each file anew. *)
+let ocaml_render path src =
+  match March_parser.Parse.module_ ~filename:path src with
+  | Ok _ -> Printf.sprintf "== %s\nOK\n" path
+  | Error ds ->
+    Hashtbl.reset E.explain_hints_shown;
+    let text = String.concat "\n" (List.map (fun d -> E.render_diagnostic ~src ~filename:path d) ds) in
+    Printf.sprintf "== %s\n%s" path (String.concat "" (List.map (fun l -> "|" ^ l ^ "\n") (String.split_on_char '\n' text)))
+
+let check_render group () =
+  let table = Lazy.force render_sections in
+  let mine = List.filter (fun (g, _, _) -> g = group) (Lazy.force inputs) in
+  if mine = [] then Alcotest.failf "no input in group %s" group;
+  let rejected = ref 0 in
+  let bad =
+    List.filter_map
+      (fun (_, path, src) ->
+        let want = ocaml_render path src in
+        if not (String.ends_with ~suffix:"\nOK\n" want) then incr rejected;
+        match Hashtbl.find_opt table path with
+        | None -> Some (Printf.sprintf "%s: the March program printed nothing for it" path)
+        | Some got when got <> want -> Some (Printf.sprintf "%s: %s" path (first_difference want got))
+        | Some _ -> None)
+      mine
+  in
+  Printf.printf "%d %s inputs, %d rejected\n%!" (List.length mine) group !rejected;
+  match bad with
+  | [] -> ()
+  | _ ->
+    failed := true;
+    let dir = Lazy.force scratch in
+    let shown = List.filteri (fun i _ -> i < (match Sys.getenv_opt "MARCH_TEST_SHOW" with Some n -> int_of_string n | None -> 1)) bad in
+    Alcotest.failf "%d of %d %s inputs are rendered differently (inputs kept in %s). The first:\n%s" (List.length bad)
+      (List.length mine) group dir (String.concat "\n" shown)
+
 (* ── Through the seam: the compiler's own parse entry points ────────────── *)
 
 (* selfhost/frontend.march, compiled: the program MARCH_FRONTEND names. *)
@@ -1522,6 +1829,23 @@ let () =
           Alcotest.test_case "deep trees" `Quick (check_diag "deep");
           Alcotest.test_case "the corpus" `Quick (check_diag "corpus");
           Alcotest.test_case "damaged copies" `Quick (check_diag "damaged") ] );
+      ( "format",
+        [ Alcotest.test_case "every keyword" `Quick (check_format "keywords");
+          Alcotest.test_case "hard cases" `Quick (check_format "hard");
+          Alcotest.test_case "filter cases" `Quick (check_format "filter");
+          Alcotest.test_case "parser cases" `Quick (check_format "parser");
+          Alcotest.test_case "error cases" `Quick (check_format "errors");
+          Alcotest.test_case "formatter cases" `Quick (check_format "fmt");
+          Alcotest.test_case "the corpus" `Quick (check_format "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_format "damaged");
+          Alcotest.test_case "the round-trip check" `Quick check_verify ] );
+      ( "render",
+        [ Alcotest.test_case "hard cases" `Quick (check_render "hard");
+          Alcotest.test_case "filter cases" `Quick (check_render "filter");
+          Alcotest.test_case "parser cases" `Quick (check_render "parser");
+          Alcotest.test_case "error cases" `Quick (check_render "errors");
+          Alcotest.test_case "the corpus" `Quick (check_render "corpus");
+          Alcotest.test_case "damaged copies" `Quick (check_render "damaged") ] );
       ( "wire",
         [ Alcotest.test_case "every keyword" `Quick (check_wire "keywords");
           Alcotest.test_case "hard cases" `Quick (check_wire "hard");

@@ -5,7 +5,7 @@
 ; plus the staged runtime/ and stdlib/ trees.
 (executable
  (name test_selfhost)
- (libraries march_lexer march_parser march_errors march_ast march_dump march_wire alcotest unix))
+ (libraries march_lexer march_parser march_errors march_ast march_dump march_wire march_format alcotest unix))
 
 (rule
  (alias runtest)

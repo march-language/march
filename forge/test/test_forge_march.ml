@@ -662,7 +662,8 @@ let work =
   lazy
     (Unix.putenv "MARCH_RUNTIME_DIR" (resolve "MARCH_TEST_RUNTIME_DIR");
      Unix.putenv "MARCH_STDLIB" (resolve "MARCH_TEST_STDLIB_DIR");
-     Unix.putenv "MARCH_LIB_PATH" (resolve "MARCH_TEST_FORGE_MARCH_DIR");
+     (* selfhost/: `forge format` is the formatter and parser written there. *)
+     Unix.putenv "MARCH_LIB_PATH" (resolve "MARCH_TEST_FORGE_MARCH_DIR" ^ ":" ^ resolve "MARCH_TEST_SELFHOST_DIR");
      let dir = Filename.temp_dir "forge_march" "" in
      Unix.putenv "HOME" dir;
      dir)
@@ -1006,6 +1007,92 @@ let test_clean_agrees () =
     [ ("clean", "clean"); ("clean --cas", "clean --cas"); ("clean --all --cas", "clean --cas --all") ];
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
 
+(* ── `forge format`: what it prints and what it writes ────────────────── *)
+
+(* The project is `p`.  Its files: one that is formatted, some that are not
+   (one of them executable and group-writable: the mode a rewrite gives it
+   depends on the umask, the same way for both; one with comments, one under
+   a linked directory), two that do not parse with the same code (the explain pointer
+   is printed once), and files that are not March. *)
+let format_base =
+  "mkdir -p p/lib/sub p/test p/other outside/linked && printf '[package]\\nname = \"p\"\\nversion = \"0.1.0\"\\n' > p/forge.toml"
+
+let format_tree_full =
+  "printf 'mod A do\\nfn f(x) do x+1 end\\n  -- a comment\\n  fn g(x) do\\n      x |> f\\n  end\\nend\\n' > p/lib/a.march && chmod 775 p/lib/a.march && \
+   printf 'mod B do\\n\\n  fn f() do\\n    1\\n  end\\n\\nend\\n' > p/lib/b.march && \
+   printf 'mod C do\\n  fn f() do 1 +\\nend\\n' > p/lib/sub/c.march && \
+   printf 'module E do\\n  fn f() do 2 end\\nend\\n' > p/lib/sub/e.march && \
+   printf 'module E2 do\\n  fn f() do 2 end\\nend\\n' > p/lib/sub/e2.march && \
+   printf 'mod T do\\n  test \"x\" do assert(true) end\\nend\\n' > p/test/t.march && \
+   printf 'mod O do\\nfn f() do 1 end\\nend\\n' > p/other/o.march && \
+   printf 'mod L do\\nfn f() do 1 end\\nend\\n' > outside/linked/l.march && ln -s ../../outside/linked p/lib/zlink && \
+   echo notes > p/lib/notes.txt && echo x > p/lib/a.march.bak && echo x > p/lib/nomarch && mkdir p/lib/dir.march"
+
+let format_trees =
+  [ ("full", format_tree_full);
+    ( "only files that parse",
+      "printf 'mod A do\\nfn f(x) do x+1 end\\nend\\n' > p/lib/a.march && printf 'mod T do\\nfn g() do 1 end\\nend\\n' > p/test/t.march" );
+    ("already formatted", "printf 'mod B do\\n\\n  fn f() do\\n    1\\n  end\\n\\nend\\n' > p/lib/b.march");
+    ("no March files", "echo notes > p/lib/notes.txt");
+    ("no lib or test", "rmdir p/lib/sub p/lib p/test");
+    ("a manifest that is rejected", "echo '[package' > p/forge.toml && printf 'mod A do\\nfn f() do 1 end\\nend\\n' > p/lib/a.march");
+    ("no manifest", "rm p/forge.toml && printf 'mod A do\\nfn f() do 1 end\\nend\\n' > p/lib/a.march") ]
+
+(* Every file with its permissions and its text; the linked directory too. *)
+let format_listing = "find . outside/linked -type f | sort | while read f; do stat -c '%a %n' \"$f\"; cat \"$f\"; done; find . -type l | sort"
+
+let format_outcome t tree = fresh_outcome t ~setup:(format_base ^ " && " ^ tree) ~inspect:format_listing
+
+let format_stdin_texts =
+  [ "mod A do\nfn f(x) do x+1 end\n  -- c\nend\n"; "mod B do\n\n  fn f() do\n    1\n  end\n\nend\n"; "mod C do\n  fn f() do 1 +\nend\n"; "";
+    "no newline at the end"; "mod D do\n  fn f() do \"caf\xc3\xa9 \\t\" end\nend" ]
+
+let test_format_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_format" "" in
+  let wrote = ref 0 and failed = ref 0 in
+  let compare_on ?(program = true) (name, tree) ~dir form =
+    let where = Printf.sprintf "tree `%s`, in %s, `forge %s`" name dir form in
+    let untouched = format_outcome t tree ~dir ~env:"" "true" in
+    let ocaml = format_outcome t tree ~dir ~env:"FORGE_MARCH_BIN=off" (forge ^ " " ^ form) in
+    let handed = format_outcome t tree ~dir ~env:("FORGE_MARCH_BIN=" ^ march_forge) (forge ^ " " ^ form) in
+    if program then check_same_outcome (where ^ ", the program") ocaml (format_outcome t tree ~dir ~env:"" (march_forge ^ " " ^ form));
+    check_same_outcome (where ^ ", forge with the program") ocaml handed;
+    let left (_, _, _, l) = l and status (s, _, _, _) = s in
+    if left handed <> left untouched then incr wrote;
+    if status handed <> 0 then incr failed
+  in
+  List.iter (fun tree -> List.iter (compare_on tree ~dir:"p") [ "format"; "format --check" ]) format_trees;
+  List.iter (compare_on (List.hd format_trees) ~dir:"p/lib/sub") [ "format"; "format --check" ];
+  (* Formatting what is already formatted changes nothing. *)
+  let twice = "sh -c \"" ^ forge ^ " format > /dev/null 2>&1; " ^ forge ^ " format\"" in
+  check_same_outcome "format twice"
+    (format_outcome t (snd (List.nth format_trees 1)) ~dir:"p" ~env:"FORGE_MARCH_BIN=off" twice)
+    (format_outcome t (snd (List.nth format_trees 1)) ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ march_forge) twice);
+  if !wrote < 3 then Alcotest.failf "only %d runs wrote a file" !wrote;
+  if !failed < 8 then Alcotest.failf "only %d failing runs were compared" !failed;
+  (* `--stdin`: forge reads the text and hands the program a file. *)
+  List.iteri
+    (fun i text ->
+      write (Filename.concat t "stdin.txt") text;
+      let run env = format_outcome t "true" ~dir:"p" ~env (forge ^ " format --stdin < ../../stdin.txt") in
+      let ((_, out, _, _) as ocaml) = run "FORGE_MARCH_BIN=off" in
+      check_same_outcome (Printf.sprintf "format --stdin, text %d" i) ocaml (run ("FORGE_MARCH_BIN=" ^ march_forge));
+      if i = 0 && (out = text || out = "") then Alcotest.fail "format --stdin did not format the first text")
+    format_stdin_texts;
+  (* What forge passes on. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\necho \"got: $1 $2\"\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  List.iter
+    (fun (args, passed) ->
+      let status, out, _, _ = format_outcome t "true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " " ^ args ^ " < /dev/null") in
+      Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
+      Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
+    [ ("format", "format "); ("format --check", "format --check"); ("format --stdin", "format --stdin-file"); ("format --check --stdin", "format --stdin-file") ];
+  ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
+
 (* ── `forge version` and `forge init`: the manifest and the repository ── *)
 
 (* The OCaml code, the March program alone ([program]), and forge handing
@@ -1208,5 +1295,6 @@ let () =
           Alcotest.test_case "the two forge programs print the same on the same projects" `Slow test_programs_agree;
           Alcotest.test_case "forge hands tree, why and licenses to the March program" `Slow test_handover;
           Alcotest.test_case "forge clean leaves the same on disk from both" `Slow test_clean_agrees;
+          Alcotest.test_case "forge format prints and writes the same from both" `Slow test_format_agrees;
           Alcotest.test_case "forge version leaves the same manifest and repository from both" `Slow test_version_agrees;
           Alcotest.test_case "forge init writes the same manifest from both" `Slow test_init_agrees ] ) ]

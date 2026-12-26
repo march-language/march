@@ -395,7 +395,7 @@ stdlib/                     149 March stdlib modules (list, map, enum, sort, cry
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader,
-                             and six commands (`tree`, `why`, `licenses`, `clean`, `version`, `init`) as a program (forge.march, built to forge/bin/forge-march,
+                             and seven commands (`tree`, `why`, `licenses`, `clean`, `version`, `init`, `format`) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
@@ -407,6 +407,9 @@ selfhost/                   the compiler frontend written in March: the lexer (l
                              after a grammar change run `dune build @selfhost/gen/tables --auto-promote`).
                              The compiler runs it only when MARCH_FRONTEND names the built program (frontend.march,
                              selfhost/bin/march-frontend; the seam is lib/parser/selfhost_frontend.ml); the default is the OCaml frontend.
+                             Also here, on the parser: the formatter (format.march, a port of lib/format; `forge format` runs it) and the
+                             diagnostic renderer (render.march). Generated beside them: ast_shape.march, ast_spans.march (gen_wire, as above)
+                             and codes.march (after a change to lib/errors/code.ml or specs/lang/errors/: `dune build @selfhost/gen/codes --auto-promote`).
                              Each piece is held equal to its OCaml module by selfhost/test/test_selfhost.ml. selfhost/README.md says how a piece moves
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml
 specs/                      design specs, progress tracking, feature plans

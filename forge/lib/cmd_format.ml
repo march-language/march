@@ -5,7 +5,12 @@
     [march] was first on PATH, which could be a release older than this
     forge: on 2026-12-05 that was a v0.5.0 with no round-trip check at all,
     and it wrote a file that no longer parsed over forgepm's
-    [web/pages.march] while dropping comments across the project. *)
+    [web/pages.march] while dropping comments across the project.
+
+    This is the fallback: forge runs the March program for this command when
+    it has one (forge/march/cmd_format.march, on selfhost/format.march), and
+    forge/test/test_forge_march.ml holds the two equal.  A change here is a
+    change there. *)
 
 let collect_march_files dir =
   let rec go ancestors dir =

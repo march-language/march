@@ -1,8 +1,9 @@
 -- forge, in March.  The commands that have moved: `tree`, `why`, `licenses`,
--- `clean`, `version` and `init`; and the parts of `audit --why` and `facts`
--- that answer from facts.
+-- `clean`, `version`, `init` and `format`; and the parts of `audit --why` and
+-- `facts` that answer from facts.
 --
--- Build it:  MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.march
+-- Build it:  MARCH_LIB_PATH=forge/march:selfhost march --compile -o forge-march forge/march/forge.march
+-- (selfhost/ holds the formatter and the parser `format` runs.)
 --
 -- OCaml forge still owns the command line (see forge/march/README.md), so
 -- this takes only the plain forms:
@@ -14,6 +15,7 @@
 --   forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
+--   forge-march format [--check | --stdin-file FILE]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
 --
@@ -30,7 +32,7 @@ mod ForgeMain do
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
-                 | FmInit | FmAuditWhy(Bool, String)
+                 | FmInit | FmAuditWhy(Bool, String) | FmFormat(Bool) | FmFormatStdin(String)
                  | FmQuery(Bool, String, String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
 
@@ -130,6 +132,9 @@ mod ForgeMain do
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
       Cons("clean", rest) -> clean_args(rest, false, false)
+      Cons("format", Nil) -> FmFormat(false)
+      Cons("format", Cons("--check", Nil)) -> FmFormat(true)
+      Cons("format", Cons("--stdin-file", Cons(file, Nil))) -> FmFormatStdin(file)
       Cons("version", rest) -> version_args(rest, false, None)
       Cons("init", Nil) -> FmInit
       _ -> FmUsage
@@ -167,6 +172,8 @@ mod ForgeMain do
       FmClean(cas, all) -> finish(ForgeCmdClean.run(world, cwd, cas, all))
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
+      FmFormat(check) -> finish(ForgeCmdFormat.run(world, cwd, check))
+      FmFormatStdin(file) -> finish(ForgeCmdFormat.run_stdin(file))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmWhyCap(explain, all, from, facts, cap) -> finish(ForgeCmdFacts.run_why_cap(facts, cap, from, all, explain))
@@ -177,6 +184,7 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
+        IO.warn("       forge-march format [--check | --stdin-file FILE]")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY")

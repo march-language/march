@@ -103,6 +103,10 @@ expect dune "@selfhost/runtest" -- lib/parser/parser.mly
 expect dune "@selfhost/runtest" -- selfhost/gen/gen_tables.ml
 expect dune "@selfhost/runtest" -- lib/wire/gen/gen_wire.ml
 expect dune "@selfhost/runtest" -- lib/parser/selfhost_frontend.ml
+expect dune "@selfhost/runtest" -- lib/format/format.ml
+expect dune "@selfhost/runtest" -- lib/errors/code.ml
+expect dune "@selfhost/runtest" -- specs/lang/errors/then_keyword.md
+expect dune "@forge/test/runtest" -- selfhost/format.march
 expect suites "!compiler" -- selfhost/test/test_selfhost.ml
 expect dune "@test/types-check" -- specs/lang/types/accept/t01_literals.march
 expect checks "specs/lang/refine/check_refine.sh" -- specs/lang/refine/reject/k01_precondition.march
