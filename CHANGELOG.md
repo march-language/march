@@ -791,6 +791,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
+  OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
+  hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.
 - **`forge clean` and `forge version`, run in March, show what rm and git print as they print it.**
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
@@ -800,6 +803,7 @@ git log is authoritative for exact commits.
   `forge-march` program. The output, the messages and the files left on disk are the same as before;
   `FORGE_MARCH_BIN=off` runs the OCaml code. `march fmt` and the language server still use the OCaml
   formatter. Release archives do not carry the program yet, so they keep running the OCaml code.
+- **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a

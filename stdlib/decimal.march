@@ -645,74 +645,74 @@ mod Decimal do
   -- ---- What the arithmetic computes ----
   --
   -- A Decimal stands for `coefficient / 10^scale`.  The laws below state
-  -- that without division: `scaled_to_dec(d, s)` is the coefficient `d` has when
+  -- that without division: `scaled_to(d, s)` is the coefficient `d` has when
   -- it is written with `s` decimal places (`s >= scale(d)`), so two
   -- decimals have the same value exactly when they agree at a common scale.
   -- All of them are about mathematical integers: they hold whenever no
   -- intermediate result overflows Int.
 
-  ghost pfn pow_model_dec(base : Int, exponent : Int) : Int do
-    if exponent <= 0 do 1 else base * pow_model_dec(base, exponent - 1) end
+  ghost pfn pow_model(base : Int, exponent : Int) : Int do
+    if exponent <= 0 do 1 else base * pow_model(base, exponent - 1) end
   end
 
   doc "Ten to the power `n`, and 1 when `n` is not positive. For predicates and lemmas only."
-  ghost fn ten_pow_dec(n : Int) : Int do
-    if n <= 0 do 1 else 10 * ten_pow_dec(n - 1) end
+  ghost fn ten_pow(n : Int) : Int do
+    if n <= 0 do 1 else 10 * ten_pow(n - 1) end
   end
 
   doc "The coefficient of `d` written with `s` decimal places, for `s >= scale(d)`. For predicates and lemmas only."
-  ghost fn scaled_to_dec(d : Decimal, s : Int) : Int do
-    coefficient(d) * ten_pow_dec(s - scale(d))
+  ghost fn scaled_to(d : Decimal, s : Int) : Int do
+    coefficient(d) * ten_pow(s - scale(d))
   end
 
   doc "The scale two decimals are aligned to: the larger of their scales. For predicates and lemmas only."
-  ghost fn common_scale_dec(a : Decimal, b : Decimal) : Int do
+  ghost fn common_scale(a : Decimal, b : Decimal) : Int do
     if scale(a) >= scale(b) do scale(a) else scale(b) end
   end
 
   doc "The sign of `x - y`: -1, 0 or 1. For predicates and lemmas only."
-  ghost fn order_of_dec(x : Int, y : Int) : Int do
+  ghost fn order_of(x : Int, y : Int) : Int do
     if x < y do 0 - 1 else if x > y do 1 else 0 end end
   end
 
   @[lemma]
   pfn pow_model_add(b : Int, m : {Int | _ >= 0}, n : {Int | _ >= 0})
-    : {Unit | pow_model_dec(b, m + n) == pow_model_dec(b, m) * pow_model_dec(b, n)} do
+    : {Unit | pow_model(b, m + n) == pow_model(b, m) * pow_model(b, n)} do
     if m <= 0 do ()
     else
       pow_model_add(b, m - 1, n)
-      assert pow_model_dec(b, m + n) == b * pow_model_dec(b, m + n - 1)
-      assert pow_model_dec(b, m) == b * pow_model_dec(b, m - 1)
-      assert b * (pow_model_dec(b, m - 1) * pow_model_dec(b, n)) == (b * pow_model_dec(b, m - 1)) * pow_model_dec(b, n)
+      assert pow_model(b, m + n) == b * pow_model(b, m + n - 1)
+      assert pow_model(b, m) == b * pow_model(b, m - 1)
+      assert b * (pow_model(b, m - 1) * pow_model(b, n)) == (b * pow_model(b, m - 1)) * pow_model(b, n)
     end
   end
 
   @[lemma]
   pfn pow_model_square(b : Int, k : Int)
-    : {Unit | pow_model_dec(b * b, k) == pow_model_dec(b, 2 * k)} do
+    : {Unit | pow_model(b * b, k) == pow_model(b, 2 * k)} do
     if k <= 0 do ()
     else
       pow_model_square(b, k - 1)
-      assert pow_model_dec(b * b, k) == (b * b) * pow_model_dec(b * b, k - 1)
-      assert pow_model_dec(b, 2 * k) == b * pow_model_dec(b, 2 * k - 1)
-      assert pow_model_dec(b, 2 * k - 1) == b * pow_model_dec(b, 2 * k - 2)
-      assert b * (b * pow_model_dec(b, 2 * k - 2)) == (b * b) * pow_model_dec(b, 2 * k - 2)
+      assert pow_model(b * b, k) == (b * b) * pow_model(b * b, k - 1)
+      assert pow_model(b, 2 * k) == b * pow_model(b, 2 * k - 1)
+      assert pow_model(b, 2 * k - 1) == b * pow_model(b, 2 * k - 2)
+      assert b * (b * pow_model(b, 2 * k - 2)) == (b * b) * pow_model(b, 2 * k - 2)
     end
   end
 
   @[lemma]
   pfn pow10_go_value(b : Int, e : Int, acc : Int)
-    : {Unit | pow10_go(b, e, acc) == acc * pow_model_dec(b, e)} do
+    : {Unit | pow10_go(b, e, acc) == acc * pow_model(b, e)} do
     if e <= 0 do ()
     else if e == 1 do
-      assert pow_model_dec(b, 1) == b * pow_model_dec(b, 0)
+      assert pow_model(b, 1) == b * pow_model(b, 0)
     else
       pow_model_square(b, e / 2)
       if e % 2 == 1 do
         pow10_go_value(b * b, e / 2, acc * b)
         assert e == 2 * (e / 2) + 1
-        assert pow_model_dec(b, e) == b * pow_model_dec(b, 2 * (e / 2))
-        assert (acc * b) * pow_model_dec(b, 2 * (e / 2)) == acc * (b * pow_model_dec(b, 2 * (e / 2)))
+        assert pow_model(b, e) == b * pow_model(b, 2 * (e / 2))
+        assert (acc * b) * pow_model(b, 2 * (e / 2)) == acc * (b * pow_model(b, 2 * (e / 2)))
       else
         pow10_go_value(b * b, e / 2, acc)
         assert e == 2 * (e / 2)
@@ -721,19 +721,19 @@ mod Decimal do
   end
 
   @[lemma]
-  pfn ten_pow_is_pow_model(n : Int) : {Unit | ten_pow_dec(n) == pow_model_dec(10, n)} do
+  pfn ten_pow_is_pow_model(n : Int) : {Unit | ten_pow(n) == pow_model(10, n)} do
     if n <= 0 do () else ten_pow_is_pow_model(n - 1) end
   end
 
   doc "Powers of ten multiply when their exponents add."
   @[lemma]
   fn ten_pow_add(m : {Int | _ >= 0}, n : {Int | _ >= 0})
-    : {Unit | ten_pow_dec(m + n) == ten_pow_dec(m) * ten_pow_dec(n)} do
+    : {Unit | ten_pow(m + n) == ten_pow(m) * ten_pow(n)} do
     if m <= 0 do ()
     else
       ten_pow_add(m - 1, n)
-      assert ten_pow_dec(m + n) == 10 * ten_pow_dec(m + n - 1)
-      assert ten_pow_dec(m) == 10 * ten_pow_dec(m - 1)
+      assert ten_pow(m + n) == 10 * ten_pow(m + n - 1)
+      assert ten_pow(m) == 10 * ten_pow(m - 1)
     end
   end
 
@@ -743,51 +743,51 @@ mod Decimal do
   -- to derive from definitions.
   @[lemma]
   pfn ten_pow_add_if(m : Int, n : Int)
-    : {Unit | if m >= 0 && n >= 0 do ten_pow_dec(m + n) == ten_pow_dec(m) * ten_pow_dec(n) else true end} do
+    : {Unit | if m >= 0 && n >= 0 do ten_pow(m + n) == ten_pow(m) * ten_pow(n) else true end} do
     if m >= 0 && n >= 0 do ten_pow_add(m, n) else () end
   end
 
   doc "A power of ten is positive."
   @[lemma]
-  fn ten_pow_positive(n : Int) : {Unit | ten_pow_dec(n) > 0} do
+  fn ten_pow_positive(n : Int) : {Unit | ten_pow(n) > 0} do
     if n <= 0 do () else ten_pow_positive(n - 1) end
   end
 
   doc "The square-and-multiply loop of `pow10` computes the power of ten."
   @[lemma]
-  pfn pow10_is_ten_pow(n : Int) : {Unit | pow10(n) == ten_pow_dec(n)} do
+  pfn pow10_is_ten_pow(n : Int) : {Unit | pow10(n) == ten_pow(n)} do
     pow10_go_value(10, n, 1)
     ten_pow_is_pow_model(n)
   end
 
   doc "`scale_up` multiplies by a power of ten, and by one for a shift that is not positive."
   @[lemma]
-  pfn scale_up_value(c : Int, n : Int) : {Unit | scale_up(c, n) == c * ten_pow_dec(n)} do
+  pfn scale_up_value(c : Int, n : Int) : {Unit | scale_up(c, n) == c * ten_pow(n)} do
     pow10_is_ten_pow(n)
   end
 
   doc "Aligning two decimals writes both at the larger scale: each keeps its value."
   @[lemma]
   fn align_keeps_values(a : Decimal, b : Decimal)
-    : {Unit | align(a, b) == (scaled_to_dec(a, common_scale_dec(a, b)), scaled_to_dec(b, common_scale_dec(a, b)), common_scale_dec(a, b))} do
+    : {Unit | align(a, b) == (scaled_to(a, common_scale(a, b)), scaled_to(b, common_scale(a, b)), common_scale(a, b))} do
     match a do
     Decimal(ca, sa) ->
       match b do
       Decimal(cb, sb) ->
-        assert ten_pow_dec(0) == 1
+        assert ten_pow(0) == 1
         if sa == sb do
-          assert common_scale_dec(a, b) == sa
-          assert scaled_to_dec(a, common_scale_dec(a, b)) == ca
-          assert scaled_to_dec(b, common_scale_dec(a, b)) == cb
+          assert common_scale(a, b) == sa
+          assert scaled_to(a, common_scale(a, b)) == ca
+          assert scaled_to(b, common_scale(a, b)) == cb
         else if sa > sb do
-          assert common_scale_dec(a, b) == sa
-          assert scaled_to_dec(a, common_scale_dec(a, b)) == ca
-          assert scaled_to_dec(b, common_scale_dec(a, b)) == cb * ten_pow_dec(sa - sb)
+          assert common_scale(a, b) == sa
+          assert scaled_to(a, common_scale(a, b)) == ca
+          assert scaled_to(b, common_scale(a, b)) == cb * ten_pow(sa - sb)
           scale_up_value(cb, sa - sb)
         else
-          assert common_scale_dec(a, b) == sb
-          assert scaled_to_dec(b, common_scale_dec(a, b)) == cb
-          assert scaled_to_dec(a, common_scale_dec(a, b)) == ca * ten_pow_dec(sb - sa)
+          assert common_scale(a, b) == sb
+          assert scaled_to(b, common_scale(a, b)) == cb
+          assert scaled_to(a, common_scale(a, b)) == ca * ten_pow(sb - sa)
           scale_up_value(ca, sb - sa)
         end end
       end
@@ -796,7 +796,7 @@ mod Decimal do
 
   -- The private helper lemmas below take their hypotheses in the theorem
   -- (`if h do ... else true end`), not as refined parameters: a caller then
-  -- has no precondition to prove about a term that goes through `ten_pow_dec`.
+  -- has no precondition to prove about a term that goes through `ten_pow`.
   @[lemma]
   pfn mul_assoc(x : Int, p : Int, q : Int, xp : Int, pq : Int)
     : {Unit | if xp == x * p && pq == p * q do x * pq == xp * q else true end} do
@@ -808,14 +808,14 @@ mod Decimal do
   doc "Writing a decimal with more places multiplies its coefficient by that power of ten."
   @[lemma]
   fn scaled_to_rescale(d : Decimal, s : {Int | _ >= scale(d)}, t : {Int | _ >= s})
-    : {Unit | scaled_to_dec(d, t) == scaled_to_dec(d, s) * ten_pow_dec(t - s)} do
+    : {Unit | scaled_to(d, t) == scaled_to(d, s) * ten_pow(t - s)} do
     ten_pow_add_if(s - scale(d), t - s)
-    mul_assoc(coefficient(d), ten_pow_dec(s - scale(d)), ten_pow_dec(t - s), scaled_to_dec(d, s), ten_pow_dec(t - scale(d)))
+    mul_assoc(coefficient(d), ten_pow(s - scale(d)), ten_pow(t - s), scaled_to(d, s), ten_pow(t - scale(d)))
   end
 
   @[lemma]
   pfn scaled_to_rescale_if(d : Decimal, s : Int, t : Int)
-    : {Unit | if s >= scale(d) && t >= s do scaled_to_dec(d, t) == scaled_to_dec(d, s) * ten_pow_dec(t - s)
+    : {Unit | if s >= scale(d) && t >= s do scaled_to(d, t) == scaled_to(d, s) * ten_pow(t - s)
               else true end} do
     if s >= scale(d) && t >= s do scaled_to_rescale(d, s, t) else () end
   end
@@ -823,26 +823,26 @@ mod Decimal do
   doc "The scale of a sum is the larger scale, and at that scale the coefficients add."
   @[lemma]
   fn add_at_own_scale(a : Decimal, b : Decimal)
-    : {Unit | scale(add(a, b)) == common_scale_dec(a, b) &&
-              coefficient(add(a, b)) == scaled_to_dec(a, common_scale_dec(a, b)) + scaled_to_dec(b, common_scale_dec(a, b))} do
+    : {Unit | scale(add(a, b)) == common_scale(a, b) &&
+              coefficient(add(a, b)) == scaled_to(a, common_scale(a, b)) + scaled_to(b, common_scale(a, b))} do
     align_keeps_values(a, b)
   end
 
   doc "Addition is exact: at any common scale, the coefficient of the sum is the sum of the coefficients."
   @[lemma]
   fn add_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
-    : {Unit | scaled_to_dec(add(a, b), s) == scaled_to_dec(a, s) + scaled_to_dec(b, s)} do
+    : {Unit | scaled_to(add(a, b), s) == scaled_to(a, s) + scaled_to(b, s)} do
     add_at_own_scale(a, b)
-    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
-    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
-    assert (scaled_to_dec(a, common_scale_dec(a, b)) + scaled_to_dec(b, common_scale_dec(a, b))) * ten_pow_dec(s - common_scale_dec(a, b))
-           == scaled_to_dec(a, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
-            + scaled_to_dec(b, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
+    scaled_to_rescale_if(a, common_scale(a, b), s)
+    scaled_to_rescale_if(b, common_scale(a, b), s)
+    assert (scaled_to(a, common_scale(a, b)) + scaled_to(b, common_scale(a, b))) * ten_pow(s - common_scale(a, b))
+           == scaled_to(a, common_scale(a, b)) * ten_pow(s - common_scale(a, b))
+            + scaled_to(b, common_scale(a, b)) * ten_pow(s - common_scale(a, b))
   end
 
   @[lemma]
   pfn add_exact_if(a : Decimal, b : Decimal, s : Int)
-    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to_dec(add(a, b), s) == scaled_to_dec(a, s) + scaled_to_dec(b, s)
+    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to(add(a, b), s) == scaled_to(a, s) + scaled_to(b, s)
               else true end} do
     if s >= scale(a) && s >= scale(b) do add_exact(a, b, s) else () end
   end
@@ -850,26 +850,26 @@ mod Decimal do
   doc "The scale of a difference is the larger scale, and at that scale the coefficients subtract."
   @[lemma]
   fn sub_at_own_scale(a : Decimal, b : Decimal)
-    : {Unit | scale(sub(a, b)) == common_scale_dec(a, b) &&
-              coefficient(sub(a, b)) == scaled_to_dec(a, common_scale_dec(a, b)) - scaled_to_dec(b, common_scale_dec(a, b))} do
+    : {Unit | scale(sub(a, b)) == common_scale(a, b) &&
+              coefficient(sub(a, b)) == scaled_to(a, common_scale(a, b)) - scaled_to(b, common_scale(a, b))} do
     align_keeps_values(a, b)
   end
 
   doc "Subtraction is exact: at any common scale, the coefficient of the difference is the difference of the coefficients."
   @[lemma]
   fn sub_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
-    : {Unit | scaled_to_dec(sub(a, b), s) == scaled_to_dec(a, s) - scaled_to_dec(b, s)} do
+    : {Unit | scaled_to(sub(a, b), s) == scaled_to(a, s) - scaled_to(b, s)} do
     sub_at_own_scale(a, b)
-    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
-    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
-    assert (scaled_to_dec(a, common_scale_dec(a, b)) - scaled_to_dec(b, common_scale_dec(a, b))) * ten_pow_dec(s - common_scale_dec(a, b))
-           == scaled_to_dec(a, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
-            - scaled_to_dec(b, common_scale_dec(a, b)) * ten_pow_dec(s - common_scale_dec(a, b))
+    scaled_to_rescale_if(a, common_scale(a, b), s)
+    scaled_to_rescale_if(b, common_scale(a, b), s)
+    assert (scaled_to(a, common_scale(a, b)) - scaled_to(b, common_scale(a, b))) * ten_pow(s - common_scale(a, b))
+           == scaled_to(a, common_scale(a, b)) * ten_pow(s - common_scale(a, b))
+            - scaled_to(b, common_scale(a, b)) * ten_pow(s - common_scale(a, b))
   end
 
   @[lemma]
   pfn sub_exact_if(a : Decimal, b : Decimal, s : Int)
-    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to_dec(sub(a, b), s) == scaled_to_dec(a, s) - scaled_to_dec(b, s)
+    : {Unit | if s >= scale(a) && s >= scale(b) do scaled_to(sub(a, b), s) == scaled_to(a, s) - scaled_to(b, s)
               else true end} do
     if s >= scale(a) && s >= scale(b) do sub_exact(a, b, s) else () end
   end
@@ -887,23 +887,23 @@ mod Decimal do
   doc "Multiplication is exact: the product written with `s + t` places has the product of the coefficients at `s` and at `t` places."
   @[lemma]
   fn mul_exact(a : Decimal, b : Decimal, s : {Int | _ >= scale(a)}, t : {Int | _ >= scale(b)})
-    : {Unit | scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)} do
+    : {Unit | scaled_to(mul(a, b), s + t) == scaled_to(a, s) * scaled_to(b, t)} do
     mul_fields(a, b)
     ten_pow_add_if(s - scale(a), t - scale(b))
-    mul_regroup(coefficient(a), coefficient(b), ten_pow_dec(s - scale(a)), ten_pow_dec(t - scale(b)),
-                coefficient(mul(a, b)), ten_pow_dec(s + t - scale(mul(a, b))), scaled_to_dec(a, s), scaled_to_dec(b, t))
+    mul_regroup(coefficient(a), coefficient(b), ten_pow(s - scale(a)), ten_pow(t - scale(b)),
+                coefficient(mul(a, b)), ten_pow(s + t - scale(mul(a, b))), scaled_to(a, s), scaled_to(b, t))
   end
 
   @[lemma]
   pfn mul_exact_if(a : Decimal, b : Decimal, s : Int, t : Int)
-    : {Unit | if s >= scale(a) && t >= scale(b) do scaled_to_dec(mul(a, b), s + t) == scaled_to_dec(a, s) * scaled_to_dec(b, t)
+    : {Unit | if s >= scale(a) && t >= scale(b) do scaled_to(mul(a, b), s + t) == scaled_to(a, s) * scaled_to(b, t)
               else true end} do
     if s >= scale(a) && t >= scale(b) do mul_exact(a, b, s, t) else () end
   end
 
   @[lemma]
   pfn order_of_scaled(x : Int, y : Int, p : Int)
-    : {Unit | if p > 0 do order_of_dec(x * p, y * p) == order_of_dec(x, y) else true end} do
+    : {Unit | if p > 0 do order_of(x * p, y * p) == order_of(x, y) else true end} do
     if p > 0 do
       assert y * p - x * p == (y - x) * p
     else () end
@@ -911,25 +911,25 @@ mod Decimal do
 
   @[lemma]
   pfn compare_at_common_scale(a : Decimal, b : Decimal)
-    : {Unit | compare(a, b) == order_of_dec(scaled_to_dec(a, common_scale_dec(a, b)), scaled_to_dec(b, common_scale_dec(a, b)))} do
+    : {Unit | compare(a, b) == order_of(scaled_to(a, common_scale(a, b)), scaled_to(b, common_scale(a, b)))} do
     align_keeps_values(a, b)
-    assert cmp(a, b) == order_of_dec(scaled_to_dec(a, common_scale_dec(a, b)), scaled_to_dec(b, common_scale_dec(a, b)))
+    assert cmp(a, b) == order_of(scaled_to(a, common_scale(a, b)), scaled_to(b, common_scale(a, b)))
   end
 
   doc "`compare` orders by value: it is the order of the two coefficients at any common scale."
   @[lemma]
   fn compare_by_value(a : Decimal, b : Decimal, s : {Int | _ >= scale(a) && _ >= scale(b)})
-    : {Unit | compare(a, b) == order_of_dec(scaled_to_dec(a, s), scaled_to_dec(b, s))} do
+    : {Unit | compare(a, b) == order_of(scaled_to(a, s), scaled_to(b, s))} do
     compare_at_common_scale(a, b)
-    scaled_to_rescale_if(a, common_scale_dec(a, b), s)
-    scaled_to_rescale_if(b, common_scale_dec(a, b), s)
-    ten_pow_positive(s - common_scale_dec(a, b))
-    order_of_scaled(scaled_to_dec(a, common_scale_dec(a, b)), scaled_to_dec(b, common_scale_dec(a, b)), ten_pow_dec(s - common_scale_dec(a, b)))
+    scaled_to_rescale_if(a, common_scale(a, b), s)
+    scaled_to_rescale_if(b, common_scale(a, b), s)
+    ten_pow_positive(s - common_scale(a, b))
+    order_of_scaled(scaled_to(a, common_scale(a, b)), scaled_to(b, common_scale(a, b)), ten_pow(s - common_scale(a, b)))
   end
 
   @[lemma]
   pfn compare_by_value_if(a : Decimal, b : Decimal, s : Int)
-    : {Unit | if s >= scale(a) && s >= scale(b) do compare(a, b) == order_of_dec(scaled_to_dec(a, s), scaled_to_dec(b, s))
+    : {Unit | if s >= scale(a) && s >= scale(b) do compare(a, b) == order_of(scaled_to(a, s), scaled_to(b, s))
               else true end} do
     if s >= scale(a) && s >= scale(b) do compare_by_value(a, b, s) else () end
   end
@@ -943,11 +943,11 @@ mod Decimal do
   doc "Swapping the arguments of `compare` negates the result."
   @[lemma]
   fn compare_antisymmetric(a : Decimal, b : Decimal) : {Unit | compare(a, b) == 0 - compare(b, a)} do
-    compare_by_value_if(a, b, common_scale_dec(a, b))
-    compare_by_value_if(b, a, common_scale_dec(a, b))
+    compare_by_value_if(a, b, common_scale(a, b))
+    compare_by_value_if(b, a, common_scale(a, b))
   end
 
-  ghost pfn scale_of_three_dec(a : Decimal, b : Decimal, c : Decimal) : Int do
+  ghost pfn scale_of_three(a : Decimal, b : Decimal, c : Decimal) : Int do
     if scale(a) >= scale(b) && scale(a) >= scale(c) do scale(a)
     else if scale(b) >= scale(c) do scale(b)
     else scale(c) end end
@@ -958,9 +958,9 @@ mod Decimal do
   fn compare_transitive(a : Decimal, b : Decimal, c : Decimal)
     : {Unit | (if compare(a, b) <= 0 && compare(b, c) <= 0 do compare(a, c) <= 0 else true end) &&
               (if compare(a, b) == 0 && compare(b, c) == 0 do compare(a, c) == 0 else true end)} do
-    compare_by_value_if(a, b, scale_of_three_dec(a, b, c))
-    compare_by_value_if(b, c, scale_of_three_dec(a, b, c))
-    compare_by_value_if(a, c, scale_of_three_dec(a, b, c))
+    compare_by_value_if(a, b, scale_of_three(a, b, c))
+    compare_by_value_if(b, c, scale_of_three(a, b, c))
+    compare_by_value_if(a, c, scale_of_three(a, b, c))
   end
 
   doc "`eq` is symmetric, and `a < b` is the same as `b > a`."
@@ -985,7 +985,7 @@ mod Decimal do
   fn add_commutative(a : Decimal, b : Decimal) : {Unit | add(a, b) == add(b, a)} do
     add_at_own_scale(a, b)
     add_at_own_scale(b, a)
-    assert common_scale_dec(a, b) == common_scale_dec(b, a)
+    assert common_scale(a, b) == common_scale(b, a)
     decimal_ext(add(a, b), add(b, a))
   end
 
@@ -995,12 +995,12 @@ mod Decimal do
     : {Unit | add(add(a, b), c) == add(a, add(b, c))} do
     add_at_own_scale(a, b)
     add_at_own_scale(b, c)
-    assert common_scale_dec(add(a, b), c) == scale_of_three_dec(a, b, c)
-    assert common_scale_dec(a, add(b, c)) == scale_of_three_dec(a, b, c)
+    assert common_scale(add(a, b), c) == scale_of_three(a, b, c)
+    assert common_scale(a, add(b, c)) == scale_of_three(a, b, c)
     add_at_own_scale(add(a, b), c)
     add_at_own_scale(a, add(b, c))
-    add_exact_if(a, b, scale_of_three_dec(a, b, c))
-    add_exact_if(b, c, scale_of_three_dec(a, b, c))
+    add_exact_if(a, b, scale_of_three(a, b, c))
+    add_exact_if(b, c, scale_of_three(a, b, c))
     decimal_ext(add(add(a, b), c), add(a, add(b, c)))
   end
 
@@ -1010,10 +1010,10 @@ mod Decimal do
     : {Unit | compare(add(a, c), add(b, c)) == compare(a, b)} do
     add_at_own_scale(a, c)
     add_at_own_scale(b, c)
-    add_exact_if(a, c, scale_of_three_dec(a, b, c))
-    add_exact_if(b, c, scale_of_three_dec(a, b, c))
-    compare_by_value_if(add(a, c), add(b, c), scale_of_three_dec(a, b, c))
-    compare_by_value_if(a, b, scale_of_three_dec(a, b, c))
+    add_exact_if(a, c, scale_of_three(a, b, c))
+    add_exact_if(b, c, scale_of_three(a, b, c))
+    compare_by_value_if(add(a, c), add(b, c), scale_of_three(a, b, c))
+    compare_by_value_if(a, b, scale_of_three(a, b, c))
   end
 
   doc "Subtracting `b` and adding it back gives a decimal equal to the original."
@@ -1021,33 +1021,33 @@ mod Decimal do
   fn sub_add_cancel(a : Decimal, b : Decimal) : {Unit | eq(add(sub(a, b), b), a)} do
     sub_at_own_scale(a, b)
     add_at_own_scale(sub(a, b), b)
-    sub_exact_if(a, b, common_scale_dec(a, b))
-    add_exact_if(sub(a, b), b, common_scale_dec(a, b))
-    compare_by_value_if(add(sub(a, b), b), a, common_scale_dec(a, b))
+    sub_exact_if(a, b, common_scale(a, b))
+    add_exact_if(sub(a, b), b, common_scale(a, b))
+    compare_by_value_if(add(sub(a, b), b), a, common_scale(a, b))
   end
 
   @[lemma]
   pfn mul_add_left(a : Decimal, b : Decimal, c : Decimal)
-    : {Unit | scaled_to_dec(mul(a, add(b, c)), scale(a) + common_scale_dec(b, c))
-              == scaled_to_dec(a, scale(a)) * (scaled_to_dec(b, common_scale_dec(b, c)) + scaled_to_dec(c, common_scale_dec(b, c)))} do
+    : {Unit | scaled_to(mul(a, add(b, c)), scale(a) + common_scale(b, c))
+              == scaled_to(a, scale(a)) * (scaled_to(b, common_scale(b, c)) + scaled_to(c, common_scale(b, c)))} do
     add_at_own_scale(b, c)
-    mul_exact_if(a, add(b, c), scale(a), common_scale_dec(b, c))
-    add_exact_if(b, c, common_scale_dec(b, c))
+    mul_exact_if(a, add(b, c), scale(a), common_scale(b, c))
+    add_exact_if(b, c, common_scale(b, c))
   end
 
   @[lemma]
   pfn mul_add_right(a : Decimal, b : Decimal, c : Decimal)
-    : {Unit | scale(add(mul(a, b), mul(a, c))) == scale(a) + common_scale_dec(b, c) &&
-              scaled_to_dec(add(mul(a, b), mul(a, c)), scale(a) + common_scale_dec(b, c))
-              == scaled_to_dec(a, scale(a)) * scaled_to_dec(b, common_scale_dec(b, c))
-               + scaled_to_dec(a, scale(a)) * scaled_to_dec(c, common_scale_dec(b, c))} do
+    : {Unit | scale(add(mul(a, b), mul(a, c))) == scale(a) + common_scale(b, c) &&
+              scaled_to(add(mul(a, b), mul(a, c)), scale(a) + common_scale(b, c))
+              == scaled_to(a, scale(a)) * scaled_to(b, common_scale(b, c))
+               + scaled_to(a, scale(a)) * scaled_to(c, common_scale(b, c))} do
     mul_fields(a, b)
     mul_fields(a, c)
     add_at_own_scale(mul(a, b), mul(a, c))
-    assert scale(add(mul(a, b), mul(a, c))) == scale(a) + common_scale_dec(b, c)
-    add_exact_if(mul(a, b), mul(a, c), scale(a) + common_scale_dec(b, c))
-    mul_exact_if(a, b, scale(a), common_scale_dec(b, c))
-    mul_exact_if(a, c, scale(a), common_scale_dec(b, c))
+    assert scale(add(mul(a, b), mul(a, c))) == scale(a) + common_scale(b, c)
+    add_exact_if(mul(a, b), mul(a, c), scale(a) + common_scale(b, c))
+    mul_exact_if(a, b, scale(a), common_scale(b, c))
+    mul_exact_if(a, c, scale(a), common_scale(b, c))
   end
 
   doc "Multiplication distributes over addition, up to the scale of the result."
@@ -1056,16 +1056,16 @@ mod Decimal do
     : {Unit | eq(mul(a, add(b, c)), add(mul(a, b), mul(a, c)))} do
     mul_add_left(a, b, c)
     mul_add_right(a, b, c)
-    assert scaled_to_dec(a, scale(a)) * (scaled_to_dec(b, common_scale_dec(b, c)) + scaled_to_dec(c, common_scale_dec(b, c)))
-           == scaled_to_dec(a, scale(a)) * scaled_to_dec(b, common_scale_dec(b, c))
-            + scaled_to_dec(a, scale(a)) * scaled_to_dec(c, common_scale_dec(b, c))
+    assert scaled_to(a, scale(a)) * (scaled_to(b, common_scale(b, c)) + scaled_to(c, common_scale(b, c)))
+           == scaled_to(a, scale(a)) * scaled_to(b, common_scale(b, c))
+            + scaled_to(a, scale(a)) * scaled_to(c, common_scale(b, c))
     add_at_own_scale(b, c)
     mul_fields(a, add(b, c))
-    compare_by_value_if(mul(a, add(b, c)), add(mul(a, b), mul(a, c)), scale(a) + common_scale_dec(b, c))
+    compare_by_value_if(mul(a, add(b, c)), add(mul(a, b), mul(a, c)), scale(a) + common_scale(b, c))
   end
 
   doc "What rounding `coef` to a multiple of `divisor` leaves over. For predicates and lemmas only."
-  ghost fn round_error_dec(coef : Int, divisor : Int, half : Int) : Int do
+  ghost fn round_error(coef : Int, divisor : Int, half : Int) : Int do
     coef - round_coef(coef, divisor, half) * divisor
   end
 
@@ -1074,14 +1074,14 @@ mod Decimal do
   is a half-up rounding error for steps of `unit`: at most half a unit
   either way, and a tie rounded away from zero. For predicates and lemmas only.
   """
-  ghost fn half_up_error_dec(err : Int, unit : Int, coef : Int) : Bool do
+  ghost fn half_up_error(err : Int, unit : Int, coef : Int) : Bool do
     if coef >= 0 do 0 - unit <= 2 * err && 2 * err < unit
     else 0 - unit < 2 * err && 2 * err <= unit end
   end
 
   @[lemma]
   pfn round_coef_half_up(coef : Int, half : Int, divisor : Int)
-    : {Unit | if half > 0 && divisor == 10 * half do half_up_error_dec(round_error_dec(coef, divisor, half), divisor, coef)
+    : {Unit | if half > 0 && divisor == 10 * half do half_up_error(round_error(coef, divisor, half), divisor, coef)
               else true end} do
     if half > 0 && divisor == 10 * half do
       if coef >= 0 do
@@ -1112,14 +1112,14 @@ mod Decimal do
   @[lemma]
   pfn round_coef_pow10(coef : Int, k : Int)
     : {Unit | if k >= 1 do
-                pow10(k) == ten_pow_dec(k) &&
-                half_up_error_dec(round_error_dec(coef, pow10(k), pow10(k - 1)), pow10(k), coef)
+                pow10(k) == ten_pow(k) &&
+                half_up_error(round_error(coef, pow10(k), pow10(k - 1)), pow10(k), coef)
               else true end} do
     if k >= 1 do
       pow10_is_ten_pow(k)
       pow10_is_ten_pow(k - 1)
       ten_pow_positive(k - 1)
-      assert ten_pow_dec(k) == 10 * ten_pow_dec(k - 1)
+      assert ten_pow(k) == 10 * ten_pow(k - 1)
       round_coef_half_up(coef, pow10(k - 1), pow10(k))
     else () end
   end
@@ -1128,7 +1128,7 @@ mod Decimal do
   pfn round_kept_places(coef : Int, sc : Int, places : Int)
     : {Unit | if sc > places && places >= 0 do
                 scale(round(Decimal(coef, sc), places)) == places &&
-                scaled_to_dec(round(Decimal(coef, sc), places), sc)
+                scaled_to(round(Decimal(coef, sc), places), sc)
                 == round_coef(coef, pow10(sc - places), pow10(sc - places - 1)) * pow10(sc - places)
               else true end} do
     if sc > places && places >= 0 do
@@ -1137,8 +1137,8 @@ mod Decimal do
       assert scale(round(Decimal(coef, sc), places)) == places
       assert coefficient(round(Decimal(coef, sc), places))
              == round_coef(coef, pow10(sc - places), pow10(sc - places - 1))
-      assert scaled_to_dec(round(Decimal(coef, sc), places), sc)
-             == coefficient(round(Decimal(coef, sc), places)) * ten_pow_dec(sc - places)
+      assert scaled_to(round(Decimal(coef, sc), places), sc)
+             == coefficient(round(Decimal(coef, sc), places)) * ten_pow(sc - places)
       pow10_is_ten_pow(sc - places)
     else () end
   end
@@ -1152,8 +1152,8 @@ mod Decimal do
   fn round_within_half_unit(d : Decimal, places : {Int | _ >= 0})
     : {Unit | if scale(d) <= places do round(d, places) == d
               else scale(round(d, places)) == places &&
-                   half_up_error_dec(coefficient(d) - scaled_to_dec(round(d, places), scale(d)),
-                                 ten_pow_dec(scale(d) - places), coefficient(d))
+                   half_up_error(coefficient(d) - scaled_to(round(d, places), scale(d)),
+                                 ten_pow(scale(d) - places), coefficient(d))
               end} do
     match d do
     Decimal(coef, sc) ->
@@ -1163,11 +1163,11 @@ mod Decimal do
         assert d == Decimal(coef, sc)
         round_kept_places(coef, sc, places)
         round_coef_pow10(coef, sc - places)
-        assert round_error_dec(coef, pow10(sc - places), pow10(sc - places - 1))
-               == coef - scaled_to_dec(round(d, places), sc)
-        assert half_up_error_dec(coef - scaled_to_dec(round(d, places), sc), ten_pow_dec(sc - places), coef)
-        assert half_up_error_dec(coefficient(d) - scaled_to_dec(round(d, places), scale(d)),
-                             ten_pow_dec(scale(d) - places), coefficient(d))
+        assert round_error(coef, pow10(sc - places), pow10(sc - places - 1))
+               == coef - scaled_to(round(d, places), sc)
+        assert half_up_error(coef - scaled_to(round(d, places), sc), ten_pow(sc - places), coef)
+        assert half_up_error(coefficient(d) - scaled_to(round(d, places), scale(d)),
+                             ten_pow(scale(d) - places), coefficient(d))
       end
     end
   end
@@ -1177,7 +1177,7 @@ mod Decimal do
     : {Unit | if sc >= 0 && places < 0 do
                 scale(round(Decimal(coef, sc), places)) == 0 &&
                 round_coef(coef, pow10(sc - places), pow10(sc - places - 1)) * pow10(sc - places)
-                == coefficient(round(Decimal(coef, sc), places)) * ten_pow_dec(sc)
+                == coefficient(round(Decimal(coef, sc), places)) * ten_pow(sc)
               else true end} do
     if sc >= 0 && places < 0 do
       assert round(Decimal(coef, sc), places)
@@ -1187,7 +1187,7 @@ mod Decimal do
       pow10_is_ten_pow(sc - places)
       pow10_is_ten_pow(0 - places)
       ten_pow_add_if(0 - places, sc)
-      mul_assoc(round_coef(coef, pow10(sc - places), pow10(sc - places - 1)), pow10(0 - places), ten_pow_dec(sc),
+      mul_assoc(round_coef(coef, pow10(sc - places), pow10(sc - places - 1)), pow10(0 - places), ten_pow(sc),
                 coefficient(round(Decimal(coef, sc), places)), pow10(sc - places))
     else () end
   end
@@ -1201,8 +1201,8 @@ mod Decimal do
   fn round_to_power_of_ten(d : Decimal, places : {Int | _ < 0})
     : {Unit | if scale(d) >= 0 do
                 scale(round(d, places)) == 0 &&
-                half_up_error_dec(coefficient(d) - coefficient(round(d, places)) * ten_pow_dec(scale(d)),
-                              ten_pow_dec(scale(d) - places), coefficient(d))
+                half_up_error(coefficient(d) - coefficient(round(d, places)) * ten_pow(scale(d)),
+                              ten_pow(scale(d) - places), coefficient(d))
               else true end} do
     match d do
     Decimal(coef, sc) ->
@@ -1211,11 +1211,11 @@ mod Decimal do
         assert d == Decimal(coef, sc)
         round_whole_number(coef, sc, places)
         round_coef_pow10(coef, sc - places)
-        assert round_error_dec(coef, pow10(sc - places), pow10(sc - places - 1))
-               == coef - coefficient(round(d, places)) * ten_pow_dec(sc)
-        assert half_up_error_dec(coef - coefficient(round(d, places)) * ten_pow_dec(sc), ten_pow_dec(sc - places), coef)
-        assert half_up_error_dec(coefficient(d) - coefficient(round(d, places)) * ten_pow_dec(scale(d)),
-                             ten_pow_dec(scale(d) - places), coefficient(d))
+        assert round_error(coef, pow10(sc - places), pow10(sc - places - 1))
+               == coef - coefficient(round(d, places)) * ten_pow(sc)
+        assert half_up_error(coef - coefficient(round(d, places)) * ten_pow(sc), ten_pow(sc - places), coef)
+        assert half_up_error(coefficient(d) - coefficient(round(d, places)) * ten_pow(scale(d)),
+                             ten_pow(scale(d) - places), coefficient(d))
       else () end
     end
   end

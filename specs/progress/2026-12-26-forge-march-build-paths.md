@@ -1,8 +1,7 @@
 # forge in March: what a build hands the compiler
 
 The first third of `forge/lib/cmd_build.ml` is ported to
-`forge/march/build_paths.march` (`ForgeBuildPaths`), with an MD5 in
-`forge/march/md5.march` (`ForgeMd5`). No command runs it yet: `forge build`,
+`forge/march/build_paths.march` (`ForgeBuildPaths`). No command runs it yet: `forge build`,
 `check`, `run` and `test` are still OCaml. Every one of them starts here, so
 this goes first.
 
@@ -17,7 +16,7 @@ this goes first.
 | `nested_grant_lines`, `dep_grants_text` | `dep_grants_text` (an `Err` where OCaml raises `Grant_error`) |
 | `dep_grants_file`, `dep_grants_env`, `dep_grants_file_of_env` | the same names |
 | `lib_path_env`, `Toolchain.path_prefix` | `lib_path_env`, `path_prefix` |
-| `Digest.to_hex (Digest.string s)` | `ForgeMd5.hex(s)` |
+| `Digest.to_hex (Digest.string s)` | the `md5` builtin (a first version carried its own MD5, `md5.march`, removed since) |
 
 The March functions take what OCaml reads from the process: `$HOME`
 (`world.home`), the toolchain directory, the working directory.
