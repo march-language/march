@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
+  `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
+  `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
+  installed with `opam` still lacks it.
 - **Project rules in `forge check`.** Put Datalog rules over the facts of `forge facts` in a `rules.dl` at the
   project root, for example "nothing in `Billing` reaches `IO.Network`". `forge check` fails if a relation named
   `violation` or `violation_...` has an answer, and prints each answer with its proof. See `docs/tooling.md`.

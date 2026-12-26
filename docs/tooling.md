@@ -599,7 +599,7 @@ project rules broken:
 - **A function that calls a value of unknown origin hides what is behind it.** The rules cannot see past it, so `forge check` prints a note that names those functions. The note does not fail the check.
 - **`cap` holds the exact capability.** `Socket.connect` needs `IO.NetConnect`, a part of `IO.Network`, so `cap(G, "IO.Network")` alone misses it. The `within` rules above include the parts. `forge check` prints a note when a rule names a capability that has parts and no rule reads `cap_parent`.
 
-`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge`; release archives do not carry it yet, and without it `forge facts` alone still prints the facts.
+`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge` and release archives after 0.10.0 carry in `libexec/`. Without it, `forge facts` alone still prints the facts.
 
 ### Auto-fixing Diagnostics
 
@@ -1234,9 +1234,10 @@ reaches(app, depot)  [transitive]
 ```
 
 `tree --cycles` and `why --explain` run in `forge-march`, the part of forge
-that is written in March. A forge built from the repository has it. The
-release archives do not carry it yet; there, the two commands report that the
-program was not found.
+that is written in March. A forge built from the repository has it, and so do
+the release archives after 0.10.0 (`libexec/forge-march`). A forge installed
+with `opam` does not; there, the two commands report that the program was not
+found.
 
 ---
 

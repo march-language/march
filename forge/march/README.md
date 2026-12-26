@@ -91,7 +91,8 @@ forge looks for the program in this order:
 
 1. `FORGE_MARCH_BIN`: a path, or `off` to run the OCaml code.
 2. Next to the forge executable.
-3. `../libexec/forge-march` from the forge executable.
+3. `../libexec/forge-march` from the forge executable, symlinks followed. This
+   is where a release archive has it (`scripts/build-forge-march.sh`).
 
 If it finds none, it runs the OCaml code, which prints the same.
 `FORGE_MARCH_TRACE=1` makes forge say on stderr which program it runs.
@@ -131,7 +132,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, nine cases:
+`forge/test/test_forge_march.ml`, ten cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -260,8 +261,9 @@ its path and warnings; the command that uses it prints them with
 
 ## What comes next
 
-Shipping. The release archives and `opam install forge` carry only `forge`,
-so a released forge still runs the OCaml code for `forge tree` and
+Shipping through opam. The release archives carry `forge-march`, but
+`opam install forge` installs only `forge`, so a forge from opam still runs
+the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
 `forge init`, `forge new` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
