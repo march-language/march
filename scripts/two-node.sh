@@ -271,8 +271,14 @@ ephemeral_floor() {
     echo 49152        # the IANA/BSD default, which is what macOS uses
   fi
 }
+# A control-plane scenario's API listens on its node's port + 1000
+# (MARCH_CONTROL_PORT_OFFSET), so that port must stay below the floor too.
+# With only the node's own port kept below it, node-b on 32106 put its API on
+# 33106, an outgoing connection held that, and the scenario "timed out waiting
+# for: a leader" (hcr_role_policy, 2026-12-26).
+control_port_offset=1000
 port_lo=20000
-port_hi=$(( $(ephemeral_floor) - 1 ))
+port_hi=$(( $(ephemeral_floor) - 1 - control_port_offset ))
 [ "$port_hi" -gt "$port_lo" ] || { port_lo=10000; port_hi=19999; }
 # $$ as well as $RANDOM: two harnesses started in the same second seed $RANDOM
 # identically and would otherwise pick the same "random" port as each other.
