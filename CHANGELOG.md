@@ -283,6 +283,10 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge build` no longer ends with an internal error for a dangling link under `lib/`.** A link
+  whose target is gone stopped the walk over the library directories with an uncaught `Sys_error`.
+  It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
+  says it cannot read the file.
 
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -743,6 +747,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge clean` and `forge version`, run in March, show what rm and git print as they print it.**
+  The March program used to collect a child's output and print it when the child had ended; it now
+  gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
 - **`forge tree` and `forge why` run in March.** A forge built from this repository with `dune build`
   now runs these two commands in a program written in March, `forge-march`, which sits next to the forge

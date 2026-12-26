@@ -29,7 +29,9 @@ written largely in March. This directory holds the parts that have moved.
 | `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
-| `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm and show what it prints |
+| `md5.march` | (OCaml's `Digest.string`) | `ForgeMd5`: the MD5 of a text, to name a file by its contents |
+| `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
+| `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
@@ -155,6 +157,19 @@ plain breadth-first walk.
    whether two manifests have drifted; the
    lockfile text for 27 sets of entries; the hash of 64 manifests; 21 tags,
    14 pin files, 56 `march` requirements and 7 drift pairs.
+   The build's library path, on 20 projects on disk, for a dev and a
+   release build of each: the directories, the dependencies found level by
+   level, the grants text or the reason a grant is refused (for the build's
+   own path and for the other build's), the shell prefix, and the grants
+   file it names. The projects hold path, git and registry dependencies, a
+   cache with a locked version beside another one, a cycle, a dependency
+   that shadows one further away, links that loop, lead nowhere or lead to
+   another library, a project reached through a link, a toolchain pin that
+   is and is not installed, and each way a grant is placed or refused
+   (the project's own and a dependency's: not installed, off the path, two
+   declarations that disagree, a manifest that cannot be read).
+   Also 13 texts through MD5, 12 file names as test files, and 9 prefixes
+   read back for their grants file.
 3. The two programs on the same projects on disk, 54 runs (35 of `tree` and
    `why`, 19 of `licenses`): what they print, the exit status and stderr.
 4. The handover: `forge` with the March program against `forge` with
@@ -216,6 +231,28 @@ compared only for other users. A major, minor or patch number at OCaml's
 largest int, where a bump overflows. A machine with no `git` or `rm` on
 `PATH`: OCaml forge shows the shell's "not found", the March program shows
 nothing; both then report the same failure.
+
+## The build's paths: ported, not yet used
+
+`build_paths.march` is the part of `forge build` that decides what the
+compiler sees, and no command runs it yet: `forge build`, `check`, `run` and
+`test` are still OCaml. It is here first because every one of them starts
+with it, and because it is where a difference would be worst (a dependency
+left off the path, or a grant dropped, changes what a program may do).
+
+Two things differ from the OCaml code, neither visible in the test:
+
+- A directory walk stops at a directory already on its own path. OCaml
+  knows a directory by device and inode; March has no such call, so the
+  March code compares real paths (`File.real_path`). The two agree except
+  for two names of one directory that are not links (a bind mount, a hard
+  link to a directory).
+- The grants file is written under a temporary name and renamed. OCaml
+  picks a random name; the March code uses its process id.
+
+Nothing here prints. A function that reads a dependency's manifest returns
+its path and warnings; the command that uses it prints them with
+`ForgeWarn.fresh`.
 
 ## What comes next
 

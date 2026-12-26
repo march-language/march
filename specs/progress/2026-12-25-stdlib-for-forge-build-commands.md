@@ -71,3 +71,16 @@ pin and the cache lookup are ported and held equal to OCaml
 (`forge/march/project.march`, `lockfile.march`, `constraint.march`,
 `toolchain.march`). `Cmd_build.lib_paths` and `lib_path_env` are the next
 port, and they stop at item 2.
+
+## Done (2026-12-26)
+
+All four exist: `Process.run_inherit`, `File.real_path`, `File.read_link` /
+`File.symlink`, `IO.write_err`
+(`specs/progress/2026-12-25-stdlib-run-inherit-links-real-path-write-err.md`).
+On the question in section 2: under a path scope `File.real_path` is refused
+wherever a read of the path is, so it never names a place outside the scope.
+
+forge uses them: `ForgeRun.status` is `Process.run_inherit`, the toolchain
+link is read with `File.read_link`, and the directory walks of
+`forge/march/build_paths.march` know a directory by `File.real_path`. MD5,
+which this file listed as a fifth need, is `forge/march/md5.march`.
