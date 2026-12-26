@@ -1,0 +1,30 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_3.march
+
+`W` is used as a String and as an Int: the column `to` of `reach` is a String, and the column `cost` of `edge` is an Int. [dl_rule]
+
+13 |     let rules = ~dl"reach(X, W) :- edge(X, _, W). reach(X, Y) :- edge(X, Y, cheap)."
+                                                   ^
+
+    run `march --explain dl_rule`
+
+
+-- RULES ------------------------- errors/dl_rule_3.march
+
+Column 3 of `edge` is used as an Int and as a String: the column `cost` of `edge` is an Int, and the constant `cheap` is a String. [dl_rule]
+
+13 |     let rules = ~dl"reach(X, W) :- edge(X, _, W). reach(X, Y) :- edge(X, Y, cheap)."
+                                                                                 ^^^^^
+
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_3.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+14 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

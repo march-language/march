@@ -1,0 +1,2 @@
+{"severity":"error","file":"errors/dl_rule_5.march","start_line":13,"start_col":47,"end_line":13,"end_col":48,"message":"Expected `.` here.","code":"dl_rule","fix":null,"labels":[],"notes":[],"category":"RULES"}
+{"severity":"hint","file":"errors/dl_rule_5.march","start_line":14,"start_col":51,"end_line":14,"end_col":89,"message":"precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here.\nthe argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built","code":"refinement_unverified","fix":null,"labels":[],"notes":[],"category":"REFINEMENT"}

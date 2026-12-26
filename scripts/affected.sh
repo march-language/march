@@ -136,6 +136,11 @@ classify() {
       add SUITES compiler eval codegen stdlib stdlib_march errors refinecheck dep_grants captures $ALL_LSP
       add ORACLES types refine
       reason "$f" "front-end suites + refinecheck + dep_grants + captures, types+refine oracles" ;;
+    lib/dlcheck/*)
+      # The `~dl` literal check: its own tests (and the parity run against
+      # stdlib/datalog.march) are in the compiler suite; its messages are
+      # pinned by test/errors/dl_rule_*.
+      add SUITES compiler errors; reason "$f" "compiler, errors" ;;
     lib/errors/*)
       add SUITES compiler errors test_reports $ALL_LSP; add ORACLES types
       reason "$f" "compiler, errors, test_reports, lsp; types oracle" ;;

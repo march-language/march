@@ -3680,6 +3680,132 @@ let check_call_site env ~errors_mark ~(callee : string * Ast.span * bool)
             `Actor.call_untyped`; `Actor.call` takes a call handler's constructor."
       (Some (Err.fix (Err.FReplace { span = sp; text })))
 
+(* ── Checked Datalog rule literals ──────────────────────────────────────
+
+   `~dl"..."` is `Datalog.of_string_exn("...")` after desugaring.  Here the text is checked while the program is
+   compiled ([March_dlcheck.Dl_check]): its syntax, one width per relation,
+   variable safety and stratification, as the engine will check them, and
+   then against the relations in scope.
+
+   A relation `edge` is in scope when a function `edge_relation` is, with
+   result type `Datalog.DlRelation(T)`: that is what `derive Relation for T`
+   writes, and how an `import` brings a relation along.  Its columns are T's
+   fields in written order. *)
+
+let dl_relation_of_name env (pred : string) : March_dlcheck.Dl_check.relation option =
+  (* Record types are structural here: the function's result reads
+     `DlRelation({ from : String, to : String })`, fields sorted.  The written
+     order is the declaration's, so find it: a record type whose name gives
+     this relation's name and whose fields are these. *)
+  let rec result t =
+    match repr t with
+    | TArrow (_, r) -> result r
+    | TCon (c, [ arg ]) when c = "DlRelation" || c = "Datalog.DlRelation" ->
+      (match repr arg with
+       | TRecord fs -> Some (List.map fst fs)
+       | _ -> None)
+    | _ -> None
+  in
+  let short tn =
+    match String.rindex_opt tn '.' with
+    | Some i -> String.sub tn (i + 1) (String.length tn - i - 1)
+    | None -> tn
+  in
+  match lookup_var (pred ^ "_relation") env with
+  | None -> None
+  | Some sch ->
+    let ty = match sch with Mono t -> t | Poly (_, _, t) -> t in
+    (match result ty with
+     | None -> None
+     | Some field_names ->
+       let col (f, (t : Ast.ty)) =
+         match t with
+         | Ast.TyCon ({ txt = "String"; _ }, []) -> Some (f, March_dlcheck.Dl_check.Sym)
+         | Ast.TyCon ({ txt = "Int"; _ }, []) -> Some (f, March_dlcheck.Dl_check.Int)
+         | _ -> None
+       in
+       StrMap.fold (fun name (tparams, fs) found ->
+           match found with
+           | Some _ -> found
+           | None ->
+             if tparams = []
+             && March_desugar.Desugar_derive.relation_name_of_type (short name) = pred
+             && List.sort compare (List.map fst fs) = field_names then
+               let cols = List.filter_map col fs in
+               if List.length cols = List.length fs then
+                 Some { March_dlcheck.Dl_check.rel_type = short name; rel_cols = cols }
+               else None
+             else None)
+         env.records None)
+
+(* Where byte [off] of the literal's text stands in the file, as a span of
+   [len] bytes.  The literal's span covers `~dl` and the quotes, and the text
+   is the source between the quotes unless an escape was written.  So the
+   layout is tried (sigil or plain call, one quote or three) and kept only if
+   it predicts the literal's own end; otherwise the whole literal is the
+   span. *)
+let dl_sub_span ~(app_span : Ast.span) ~(lit_span : Ast.span) (text : string) (off : int) (len : int)
+  : Ast.span option =
+  let n = String.length text in
+  let newlines = ref 0 and last_bol = ref 0 in
+  String.iteri (fun i c -> if c = '\n' then (incr newlines; last_bol := i + 1)) text;
+  let prefix = if app_span = lit_span then 3 else 0 in
+  let fits quote =
+    lit_span.end_line = lit_span.start_line + !newlines
+    && lit_span.end_col
+       = (if !newlines = 0 then lit_span.start_col + prefix + quote + n + quote
+          else n - !last_bol + quote)
+  in
+  match List.find_opt fits [ 1; 3 ] with
+  | None -> None
+  | Some quote ->
+    let pos o =
+      let line = ref 0 and bol = ref 0 in
+      String.iteri (fun i c -> if i < o && c = '\n' then (incr line; bol := i + 1)) text;
+      (lit_span.start_line + !line,
+       if !line = 0 then lit_span.start_col + prefix + quote + o else o - !bol)
+    in
+    let off = min off n in
+    let stop = min n (off + max len 1) in
+    (* One line only: a caret span that runs over a line break reads badly. *)
+    let stop =
+      match String.index_from_opt text off '\n' with
+      | Some nl when nl < stop -> max nl (off + 1)
+      | _ -> stop
+    in
+    let sl, sc = pos off in
+    let _, ec = pos stop in
+    Some { lit_span with start_line = sl; start_col = sc; end_line = sl;
+                         end_col = (if stop > off then max ec (sc + 1) else sc + 1) }
+
+let check_dl_literal env ~(app_span : Ast.span) ~(lit_span : Ast.span) (text : string) : unit =
+  let module D = March_dlcheck.Dl_check in
+  let known =
+    StrMap.fold (fun name _ acc ->
+        let suffix = "_relation" in
+        let ln = String.length name and ls = String.length suffix in
+        if ln > ls && String.sub name (ln - ls) ls = suffix && not (String.contains name '.') then
+          let pred = String.sub name 0 (ln - ls) in
+          (match dl_relation_of_name env pred with Some _ -> pred :: acc | None -> acc)
+        else acc)
+      env.vars []
+  in
+  let problems = D.check ~schema:(dl_relation_of_name env) ~known text in
+  List.iter (fun (p : D.problem) ->
+      let span, where =
+        match dl_sub_span ~app_span ~lit_span text p.off p.len with
+        | Some sp -> (sp, [])
+        | None ->
+          (lit_span,
+           [ Printf.sprintf "This is at line %d, column %d of the rule text." p.line p.col ])
+      in
+      Err.report env.errors
+        { severity = Err.Error; span; message = p.msg; labels = [];
+          notes = (match p.note with Some n -> [ n ] | None -> []) @ where;
+          code = Err.Code.dl_rule; fix = None })
+    problems
+
+
 let rec infer_expr env (e : Ast.expr) : ty =
   set_vault_type_map env;
   let errors_mark = env.errors.Err.diagnostics in
@@ -4647,6 +4773,13 @@ let rec infer_expr env (e : Ast.expr) : ty =
       demote_to_monomorphic f_ty;
       env.node_send_sites := (sp, callee, f_ty) :: !(env.node_send_sites);
       rty
+
+    (* A `~dl"..."` rule literal (desugared to `Datalog.of_string_exn("...")`): checked
+       here, against the relations in scope, before it is ever run. *)
+    | Ast.EApp ((Ast.EVar { txt = "Datalog.of_string_exn"; _ }) as fv,
+                [(Ast.ELit (Ast.LitString text, lit_sp)) as arg], sp) ->
+      check_dl_literal env ~app_span:sp ~lit_span:lit_sp text;
+      infer_app env sp (infer_expr env fv) [arg] 0
 
     | Ast.EApp ((Ast.EVar { txt = ("to_json" | "from_json" | "from_json_events"); _ }) as fv,
                 [arg], sp) ->

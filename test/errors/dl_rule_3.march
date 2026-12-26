@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: `W` is used as a String and as an Int
+-- A variable that stands in a String column (`to` of `reach`) and an Int
+-- column (`cost` of `edge`), and a symbol written where `cost` is an Int.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  type Reach = { from : String, to : String }
+  derive Relation for Edge
+  derive Relation for Reach
+
+  fn main() do
+    let rules = ~dl"reach(X, W) :- edge(X, _, W). reach(X, Y) :- edge(X, Y, cheap)."
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

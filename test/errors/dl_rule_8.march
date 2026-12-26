@@ -1,0 +1,17 @@
+-- EXPECT-ERROR: `edge` is written with 2 arguments here and 3 elsewhere.
+-- One relation at two widths is what the engine refuses first, before the
+-- record type is consulted; the caret is on the use that differs.
+mod Main do
+  needs IO.Console
+
+  type Edge = { from : String, to : String, cost : Int }
+  derive Relation for Edge
+
+  fn main() do
+    let rules = ~dl"""
+      reach(X, Y) :- edge(X, Y, _).
+      reach(X, Z) :- edge(X, Y), reach(Y, Z).
+    """
+    println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+  end
+end

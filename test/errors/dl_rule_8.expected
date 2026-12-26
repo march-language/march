@@ -1,0 +1,22 @@
+exit: 1
+-- RULES ------------------------- errors/dl_rule_8.march
+
+`edge` is written with 2 arguments here and 3 elsewhere. [dl_rule]
+
+13 |       reach(X, Z) :- edge(X, Y), reach(Y, Z).
+                          ^^^^
+
+    A relation has one number of columns in every rule and fact.
+    run `march --explain dl_rule`
+
+
+-- HINT: REFINEMENT -------------- errors/dl_rule_8.march
+
+precondition `is_Ok(_)` on `Result.unwrap` was NOT verified here. [refinement_unverified]
+the argument `Datalog.run(rules, Nil)` could not be translated to SMT, so no goal was built
+
+15 |     println(int_to_string(List.length(Datalog.dump(Result.unwrap(Datalog.run(rules, Nil))))))
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

@@ -34,6 +34,19 @@ git log is authoritative for exact commits.
   each is refused where a read or write of the same path would be, so `real_path` never names a
   place outside the scope.
 - **`IO.write_err(s)`** writes to stderr with no newline added, as `IO.write` does to stdout.
+- **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
+  program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
+  variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of
+  the wrong kind are compile errors (`dl_rule`) with a caret inside the literal. `derive Relation for T` makes a
+  record type with `String` and `Int` fields a relation (`Edge` gives `edge`): it writes `edge_relation()`, and
+  `Datalog.encode_all`, `Datalog.rows`, `Datalog.holds` and `Datalog.decode_fact` turn values into facts and rows
+  back into values. See the new [Datalog guide](docs/datalog.md) and `march --explain dl_rule`.
+- **Typed Datalog queries, and a proof for each answer.** `derive Relation for T` now also writes
+  `<t>_where(db, pattern)`: the rows that agree with a pattern, as `T` values. The pattern is a record with `T`'s
+  fields, each an `Option` (`Some(v)` fixes a column, `None` leaves it open), so a wrong field name or value type
+  is a compile error. `Datalog.why(db, relation, value)` gives the proof that a typed row holds, and
+  `Datalog.select` is the positional form of `where`. The guide has a worked access-control policy whose every
+  decision prints the rule and facts it rests on.
 - **`Decimal` arithmetic, order and rounding are proved.** 44 new lemmas in `Decimal` state what
   the operations compute, without division: `add_exact`, `sub_exact` and `mul_exact` (the
   coefficients add, subtract and multiply at a common scale, `scaled_to_dec`), `align_keeps_values`,
