@@ -845,6 +845,11 @@ static int rc_mark(void *p) {
      * that has already passed its immortal check may still subtract one. */
     atomic_fetch_add_explicit((_Atomic int64_t *)&((march_hdr *)p)->rc,
                               2 * MARCH_RC_IMMORTAL, memory_order_relaxed);
+    /* Under a real trace (the state is positive; the pass's own stand-in is
+     * not), say so: the leak report then counts the cell as immortal, not as
+     * live at exit. */
+    if (gc_trace_state > 0)
+        gc_emit("immortal", p, 0, MARCH_RC_IMMORTAL, ((march_hdr *)p)->tag);
     return 1;
 }
 
