@@ -3802,6 +3802,82 @@ mod Datalog do
     mem(db, encode(r, x))
   end
 
+  -- The name of the variable that stands for column `i` in a `select`: the
+  -- digits are padded so that the names sort in column order.
+  pfn select_var(i : Int) : String do
+    "C" ++ string_pad_left(int_to_string(i), 4, "0")
+  end
+
+  pfn select_terms(cols : List(Option(DlConst)), i : Int, acc : List(DlTerm)) : List(DlTerm) do
+    match cols do
+      Nil -> List.reverse(acc)
+      Cons(Some(c), rest) -> select_terms(rest, i + 1, Cons(DlVal(c), acc))
+      Cons(None, rest) -> select_terms(rest, i + 1, Cons(DlVar(select_var(i)), acc))
+    end
+  end
+
+  pfn binding_of(found : List((String, DlConst)), v : String) : Option(DlConst) do
+    match found do
+      Nil -> None
+      Cons((w, c), rest) -> if w == v do Some(c) else binding_of(rest, v) end
+    end
+  end
+
+  -- The whole row a match stands for: the given columns, and the found ones.
+  pfn select_row(cols : List(Option(DlConst)), i : Int, found : List((String, DlConst)),
+                 acc : List(DlConst)) : Option(List(DlConst)) do
+    match cols do
+      Nil -> Some(List.reverse(acc))
+      Cons(Some(c), rest) -> select_row(rest, i + 1, found, Cons(c, acc))
+      Cons(None, rest) ->
+        match binding_of(found, select_var(i)) do
+          Some(c) -> select_row(rest, i + 1, found, Cons(c, acc))
+          None -> None
+        end
+    end
+  end
+
+  pfn select_rows(of_row : List(DlConst) -> Option(a), cols : List(Option(DlConst)),
+                  found : List(List((String, DlConst))), acc : List(a)) : List(a) do
+    match found do
+      Nil -> List.reverse(acc)
+      Cons(b, rest) ->
+        match select_row(cols, 0, b, Nil) do
+          None -> select_rows(of_row, cols, rest, acc)
+          Some(row) ->
+            match of_row(row) do
+              Some(x) -> select_rows(of_row, cols, rest, Cons(x, acc))
+              None -> select_rows(of_row, cols, rest, acc)
+            end
+        end
+    end
+  end
+
+  doc """
+  The rows of a relation that agree with the given columns, as values, in the
+  order `rows` gives them. `cols` has one entry per column, in order:
+  `Some(c)` keeps the rows that hold `c` there, `None` accepts any value. A
+  list of another length than the relation's width matches nothing.
+
+  `derive Relation` writes `<t>_where(db, pattern)` over this, which takes
+  the columns by field name.
+  """
+  fn select(db : DlDb, r : DlRelation(a), cols : List(Option(DlConst))) : List(a) do
+    match r do
+      DlRelation(name, _, of_row) ->
+        select_rows(of_row, cols, query(db, DlAtom(name, select_terms(cols, 0, Nil))), Nil)
+    end
+  end
+
+  doc """
+  Why a value holds as a row of its relation: `explain` of its fact. `None`
+  when it does not hold, or when the database was run with `DlOff`, which
+  records no derivations (`run` keeps one per fact, which is enough).
+  """
+  fn why(db : DlDb, r : DlRelation(a), x : a) : Option(DlProof) do
+    explain(db, encode(r, x))
+  end
+
   doc """
   The program a rule text stands for; panics on a text that does not parse or
   compile. It is what a `~dl"..."` literal calls, and the compiler has already

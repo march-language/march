@@ -382,6 +382,153 @@ let test_e2e_compiled () =
         if rc <> 0 then Alcotest.failf "compiled run failed (rc=%d):\n%s" rc out;
         Alcotest.(check string) "compiled output" e2e_expected out)
 
+(* ── 4. Typed queries and a decision with its proof ─────────────────────────
+
+   An access policy for clinical charts: three rules, one of them with
+   negation.  Each decision is `Datalog.why` of a typed row, so an ALLOW
+   prints the facts and rules it rests on; the last two lines are typed
+   queries through the `<t>_where` function `derive Relation` writes.  The
+   same program is the worked example of docs/datalog.md. *)
+
+let policy_src = {|mod Policy do
+  needs IO.Console
+
+  -- The facts: who treats whom, who is on call where, where patients are,
+  -- which charts exist, which are restricted, and who was given consent.
+  type Treats     = { clinician : String, patient : String }
+  type OnCall     = { clinician : String, ward : String }
+  type Admitted   = { patient : String, ward : String }
+  type Chart      = { id : String, patient : String, kind : String }
+  type Restricted = { chart : String }
+  type Consent    = { chart : String, clinician : String }
+  -- The decision the rules derive.
+  type MayRead    = { clinician : String, chart : String }
+
+  derive Relation for Treats
+  derive Relation for OnCall
+  derive Relation for Admitted
+  derive Relation for Chart
+  derive Relation for Restricted
+  derive Relation for Consent
+  derive Relation for MayRead
+
+  fn policy() : Datalog.DlProgram do
+    ~dl"""
+      [treating] may_read(C, R) :- treats(C, P), chart(R, P, _), not restricted(R).
+      [on_call]  may_read(C, R) :- on_call(C, W), admitted(P, W), chart(R, P, _), not restricted(R).
+      [consent]  may_read(C, R) :- restricted(R), consent(R, C).
+    """
+  end
+
+  fn facts() : List(Datalog.DlFact) do
+    List.concat([
+      Datalog.encode_all(treats_relation(), [{ clinician: "dr_okafor", patient: "p1" }]),
+      Datalog.encode_all(on_call_relation(), [{ clinician: "dr_lind", ward: "w3" }]),
+      Datalog.encode_all(admitted_relation(), [{ patient: "p1", ward: "w3" }, { patient: "p2", ward: "w4" }]),
+      Datalog.encode_all(chart_relation(), [
+        { id: "c1", patient: "p1", kind: "labs" },
+        { id: "c2", patient: "p1", kind: "psych" },
+        { id: "c3", patient: "p2", kind: "labs" }]),
+      Datalog.encode_all(restricted_relation(), [{ chart: "c2" }]),
+      Datalog.encode_all(consent_relation(), [{ chart: "c2", clinician: "dr_okafor" }])
+    ])
+  end
+
+  -- One decision, with its reason: the proof when the rules allow it.
+  fn decide(db : Datalog.DlDb, clinician : String, chart : String) : String do
+    let ask = { clinician: clinician, chart: chart }
+    match Datalog.why(db, may_read_relation(), ask) do
+      Some(proof) -> "ALLOW " ++ clinician ++ " " ++ chart ++ "\n" ++ Datalog.proof_to_string(proof)
+      None -> "DENY  " ++ clinician ++ " " ++ chart ++ ": no rule allows it"
+    end
+  end
+
+  fn main() do
+    match Datalog.run(policy(), facts()) do
+      Err(e) -> println(Datalog.error_to_string(e))
+      Ok(db) ->
+        println(decide(db, "dr_okafor", "c1"))
+        println(decide(db, "dr_okafor", "c2"))
+        println(decide(db, "dr_lind", "c1"))
+        println(decide(db, "dr_lind", "c2"))
+        println(decide(db, "dr_lind", "c3"))
+        let readers = may_read_where(db, { clinician: None, chart: Some("c1") })
+        println("c1 readers: " ++ string_join(List.map(readers, fn r -> r.clinician), ", "))
+        let mine = may_read_where(db, { clinician: Some("dr_okafor"), chart: None })
+        println("dr_okafor reads: " ++ string_join(List.map(mine, fn r -> r.chart), ", "))
+    end
+  end
+end
+|}
+
+let policy_expected = 
+  "ALLOW dr_okafor c1\n"
+  ^ "may_read(dr_okafor, c1)  [treating]\n"
+  ^ "  treats(dr_okafor, p1)\n"
+  ^ "  chart(c1, p1, labs)\n"
+  ^ "  not restricted(c1)\n"
+  ^ "\n"
+  ^ "ALLOW dr_okafor c2\n"
+  ^ "may_read(dr_okafor, c2)  [consent]\n"
+  ^ "  restricted(c2)\n"
+  ^ "  consent(c2, dr_okafor)\n"
+  ^ "\n"
+  ^ "ALLOW dr_lind c1\n"
+  ^ "may_read(dr_lind, c1)  [on_call]\n"
+  ^ "  on_call(dr_lind, w3)\n"
+  ^ "  admitted(p1, w3)\n"
+  ^ "  chart(c1, p1, labs)\n"
+  ^ "  not restricted(c1)\n"
+  ^ "\n"
+  ^ "DENY  dr_lind c2: no rule allows it\n"
+  ^ "DENY  dr_lind c3: no rule allows it\n"
+  ^ "c1 readers: dr_lind, dr_okafor\n"
+  ^ "dr_okafor reads: c1, c2\n"
+
+let test_policy_interp () =
+  let main_exe = find_main_exe () in
+  in_temp_dir (fun dir ->
+      let src = Filename.concat dir "policy.march" in
+      write src policy_src;
+      let rc, out =
+        run_capture (Printf.sprintf "cd %s && %s %s 2>&1" (Filename.quote dir) (Filename.quote main_exe)
+                       (Filename.quote src))
+      in
+      if rc <> 0 then Alcotest.failf "interpreted run failed (rc=%d):\n%s" rc out;
+      Alcotest.(check string) "interpreted output" policy_expected out)
+
+let test_policy_compiled () =
+  let main_exe = find_main_exe () in
+  in_temp_dir (fun dir ->
+      let src = Filename.concat dir "policy.march" in
+      write src policy_src;
+      let bin = Filename.concat dir "policy" in
+      match compile_march ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote dir)) ~main_exe ~bin ~src () with
+      | `Skipped -> ()
+      | `Ok bin ->
+        let rc, out = run_capture (Filename.quote bin ^ " 2>&1") in
+        if rc <> 0 then Alcotest.failf "compiled run failed (rc=%d):\n%s" rc out;
+        Alcotest.(check string) "compiled output" policy_expected out)
+
+(* A pattern is checked like any record: a field the type lacks, a missing
+   field, a value of the wrong type and a bare value are all refused. *)
+let reject_pattern pat =
+  Printf.sprintf
+    {|mod R do
+  needs IO.Console
+  type Reach = { from : String, to : String }
+  derive Relation for Reach
+  fn main() do
+    match Datalog.run(~dl"reach(a, b).", Nil) do
+      Err(_) -> ()
+      Ok(db) ->
+        let found = reach_where(db, %s)
+        println(int_to_string(List.length(found)))
+    end
+  end
+end
+|} pat
+
 (* A literal the compiler refuses never reaches the engine: `--check` exits 1
    with `[dl_rule]`, and a derive on a type that is not a relation is refused
    at the derive. *)
@@ -429,4 +576,15 @@ let tests =
          (check_rejects "float" (reject_derive "type T = { name : String, x : Float }")
             "`x` is neither `String` nor `Int`");
        Alcotest.test_case "derive Relation on a generic record" `Slow
-         (check_rejects "generic" (reject_derive "type T(a) = { name : String, x : a }") "type parameters") ]) ]
+         (check_rejects "generic" (reject_derive "type T(a) = { name : String, x : a }") "type parameters");
+       Alcotest.test_case "a policy decision with its proof (interpreted)" `Slow test_policy_interp;
+       Alcotest.test_case "a policy decision with its proof (compiled)" `Slow test_policy_compiled;
+       Alcotest.test_case "a where pattern with an unknown field" `Slow
+         (check_rejects "pat_field" (reject_pattern {|{ from: Some("a"), too: None }|}) "Field `too`");
+       Alcotest.test_case "a where pattern with a missing field" `Slow
+         (check_rejects "pat_missing" (reject_pattern {|{ from: Some("a") }|}) "Field `to` is required");
+       Alcotest.test_case "a where pattern with a value of the wrong type" `Slow
+         (check_rejects "pat_type" (reject_pattern {|{ from: Some(1), to: None }|}) "expected `String` but got `Int`");
+       Alcotest.test_case "a where pattern with a bare value" `Slow
+         (check_rejects "pat_bare" (reject_pattern {|{ from: "a", to: None }|})
+            "expected `Option(String)` but got `String`") ]) ]

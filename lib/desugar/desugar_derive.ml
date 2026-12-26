@@ -1436,7 +1436,51 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
                   rel type_name.txt);
               fn_ret_ty = Some (TyCon (mk_name "Datalog.DlRelation", [self])) }
           in
-          [DFn (fd, sp)]))
+          (* `<snake>_where(db, pattern)`: the rows that agree with a pattern.
+             The pattern is a record with the type's fields, each an
+             `Option`: `Some(v)` fixes the column, `None` leaves it open.
+             The typechecker checks the field names and the value types. *)
+          let pat_ty =
+            TyRecord (List.map (fun (f : field) ->
+                (f.fld_name, TyCon (mk_name "Option", [f.fld_ty]))) fields)
+          in
+          let col_of (fname, _, ctor) =
+            EMatch (EField (EVar (mk_name "pattern"), mk_name fname, sp0),
+                    [{ branch_pat = PatCon (mk_name "Option.Some", [PatVar (mk_name "_rel_v")]);
+                       branch_guard = None;
+                       branch_body =
+                         ECon (mk_name "Option.Some",
+                               [ECon (mk_name ("Datalog." ^ ctor), [EVar (mk_name "_rel_v")], sp0)], sp0) };
+                     { branch_pat = PatCon (mk_name "Option.None", []); branch_guard = None;
+                       branch_body = ECon (mk_name "Option.None", [], sp0) }],
+                    sp0)
+          in
+          let where_body =
+            EApp (EVar (mk_name "Datalog.select"),
+                  [EVar (mk_name "db");
+                   EApp (EVar (mk_name (rel ^ "_relation")), [], sp0);
+                   list_of (List.map col_of cols)], sp0)
+          in
+          let wd = mk_fn_def (rel ^ "_where") [] where_body in
+          let wd =
+            { wd with
+              fn_vis = Public;
+              fn_doc = Some (Printf.sprintf
+                  "The rows of `%s` that agree with a pattern: `Some(v)` fixes a column, `None` leaves it open \
+                   (written by `derive Relation`)." rel);
+              fn_ret_ty = Some (TyCon (mk_name "List", [self]));
+              fn_clauses =
+                List.map (fun c ->
+                    { c with
+                      fc_params =
+                        [FPNamed { param_name = mk_name "db";
+                                   param_ty = Some (TyCon (mk_name "Datalog.DlDb", []));
+                                   param_lin = Unrestricted };
+                         FPNamed { param_name = mk_name "pattern"; param_ty = Some pat_ty;
+                                   param_lin = Unrestricted }] })
+                  wd.fn_clauses }
+          in
+          [DFn (fd, sp); DFn (wd, sp)]))
 
   | _ ->
     Err.error ~code:Err.Code.unknown_derive errors ~span:iface_span

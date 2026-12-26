@@ -347,6 +347,81 @@ describe "typed relations" do
     end
   end
 
+  test "where keeps the rows that agree with the fixed columns" do
+    let prog = ~dl"""
+      path_step(X, Y) :- link(X, Y, _).
+      path_step(X, Z) :- link(X, Y, _), path_step(Y, Z).
+    """
+    let links = [{ from: "b", to: "c", cost: 2 }, { from: "a", to: "b", cost: 1 }, { from: "d", to: "c", cost: 2 }]
+    match Datalog.run(prog, Datalog.encode_all(link_relation(), links)) do
+      Err(_) -> assert false
+      Ok(db) ->
+        let show = fn ss -> string_join(List.map(ss, fn s -> s.from ++ s.to), " ")
+        assert (show(path_step_where(db, { from: Some("a"), to: None })) == "ab ac")
+        assert (show(path_step_where(db, { from: None, to: Some("c") })) == "ac bc dc")
+        assert (show(path_step_where(db, { from: Some("a"), to: Some("c") })) == "ac")
+        assert (show(path_step_where(db, { from: Some("c"), to: None })) == "")
+        -- No column fixed: the same rows, in the same order, as `rows`.
+        assert (show(path_step_where(db, { from: None, to: None })) == show(Datalog.rows(db, path_step_relation())))
+        -- An Int column is fixed by an Int.
+        assert (List.length(link_where(db, { from: None, to: None, cost: Some(2) })) == 2)
+        assert (List.length(link_where(db, { from: Some("a"), to: None, cost: Some(2) })) == 0)
+    end
+  end
+
+  test "select takes the columns by position, and a wrong width matches nothing" do
+    match Datalog.of_string("link(a, b, 1). link(a, c, 2). link(b, c, 2).") do
+      Err(_) -> assert false
+      Ok(prog) ->
+        match Datalog.run(prog, Nil) do
+          Err(_) -> assert false
+          Ok(db) ->
+            let r = link_relation()
+            assert (List.length(Datalog.select(db, r, [Some(Datalog.sym("a")), None, None])) == 2)
+            assert (List.length(Datalog.select(db, r, [None, None, Some(Datalog.int(2))])) == 2)
+            assert (List.length(Datalog.select(db, r, [None, None, None])) == 3)
+            assert (List.length(Datalog.select(db, r, [None, None])) == 0)
+            assert (List.length(Datalog.select(db, r, [None, None, None, None])) == 0)
+            -- A symbol where the column holds integers matches nothing.
+            assert (List.length(Datalog.select(db, r, [None, None, Some(Datalog.sym("2"))])) == 0)
+        end
+    end
+  end
+
+  test "why gives the proof of a derived row, and nothing for a row that does not hold" do
+    let prog = ~dl"""
+      [step] path_step(X, Y) :- link(X, Y, _).
+      [hop]  path_step(X, Z) :- link(X, Y, _), path_step(Y, Z).
+    """
+    let links = [{ from: "a", to: "b", cost: 1 }, { from: "b", to: "c", cost: 2 }]
+    let facts = Datalog.encode_all(link_relation(), links)
+    match Datalog.run_with(prog, facts, Datalog.DlFirst, 1000) do
+      Err(_) -> assert false
+      Ok(db) ->
+        match Datalog.why(db, path_step_relation(), { from: "a", to: "c" }) do
+          None -> assert false
+          Some(proof) ->
+            assert (Datalog.proof_to_string(proof)
+                    == "path_step(a, c)  [hop]\n  link(a, b, 1)\n  path_step(b, c)  [step]\n    link(b, c, 2)\n")
+        end
+        assert Option.is_none(Datalog.why(db, path_step_relation(), { from: "c", to: "a" }))
+    end
+    -- `run` keeps one derivation per fact, which is what a proof needs.
+    match Datalog.run(prog, facts) do
+      Err(_) -> assert false
+      Ok(db) -> assert Option.is_some(Datalog.why(db, path_step_relation(), { from: "a", to: "c" }))
+    end
+    -- Under `DlOff` nothing is recorded: the row holds, and has no proof.
+    match Datalog.run_with(prog, facts, Datalog.DlOff, 1000) do
+      Err(_) -> assert false
+      Ok(db) ->
+        assert Datalog.holds(db, path_step_relation(), { from: "a", to: "c" })
+        assert Option.is_none(Datalog.why(db, path_step_relation(), { from: "a", to: "c" }))
+        -- A given row is its own proof in every mode.
+        assert Option.is_some(Datalog.why(db, link_relation(), { from: "a", to: "b", cost: 1 }))
+    end
+  end
+
   test "rows leaves out a row that is not a value of the type" do
     -- Built with `of_string`, which knows nothing of `Link`: the second fact
     -- has a symbol where `cost` is an Int.
