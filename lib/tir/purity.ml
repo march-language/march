@@ -51,7 +51,7 @@ let impure_builtins = [
   "actor_cast"; "actor_call"; "actor_call_untyped"; "actor_reply"; "actor_reply_untyped"; "actor_abandon"; "actor_reply_retain";
   "actor_send_after"; "actor_cancel_timer";
   (* Process control *)
-  "process_exit"; "process_spawn_sync";
+  "process_exit"; "process_spawn_sync"; "process_spawn_inherit";
   "process_set_env";
   (* Mutable state *)
   "march_set_global"; "vault_set"; "vault_drop"; "vault_update";
