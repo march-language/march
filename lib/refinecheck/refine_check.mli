@@ -374,3 +374,7 @@ val skipped_bodies : int ref
 val passes_run : int ref
 
 val term_builds : int ref
+
+(** Functions whose metric certificate was decided before the encoder was built,
+    since the process started (tests observe which route a certificate took). *)
+val early_certified : int ref

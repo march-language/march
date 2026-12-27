@@ -789,6 +789,11 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Programs that depend on a library with `@[decreases]` functions are checked once, not twice.** A
+  termination metric that follows from the guards around the recursive call is now proved before the
+  rest of the check. It used to be proved at the end, and the whole program was then checked again.
+  On the forgepm application (4 cores) the refinement stage of a compile after an edit drops from
+  9.3 s to 5.2 s, and `march check` from 21.5 s to 17.8 s. No diagnostic changes.
 - **Refinement checking analyses reflection once per pass.** The checker decided which
   functions are reflected twice in each pass (once assuming every missing termination proof,
   to know which proofs to look for, and once for real), and the two runs repeated the same walk

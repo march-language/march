@@ -10582,21 +10582,23 @@ let inferable_cert (c : string) : bool =
        (List.mem (String.sub c n (String.length c - n))
           [ "reference"; "non-positive"; "unresolved"; "invalid-decreases" ])
 
+(* [decls] cut down to the top-level functions named (by span) in [tops],
+   with the modules, aliases and `use`s their names are resolved through. *)
+let rec only_tops tops (ds : A.decl list) : A.decl list =
+  List.filter_map
+    (function
+      | A.DFn (fd, _) as d when Hashtbl.mem tops fd.A.fn_name.A.span -> Some d
+      | A.DMod (n, v, ds, sp) -> Some (A.DMod (n, v, only_tops tops ds, sp))
+      | (A.DAlias _ | A.DUse _) as d -> Some d
+      | _ -> None)
+    ds
+
 let infer_metrics ~root ?type_map (t : Refine_term.t) defs (decls : A.decl list) ~(targets : int list)
     ~(tried : int -> A.expr list option) : (int * (Refine_term.candidate option * int * int)) list =
   let module RT = Refine_term in
   let g = t.RT.graph in
   let cands = List.map (fun si -> (si, RT.candidates ?type_map ~is_measure ~tried t si)) targets in
   let found = Hashtbl.create 8 and checked = Hashtbl.create 8 in
-  let rec filter tops (ds : A.decl list) : A.decl list =
-    List.filter_map
-      (function
-        | A.DFn (fd, _) as d when Hashtbl.mem tops fd.A.fn_name.A.span -> Some d
-        | A.DMod (n, v, ds, sp) -> Some (A.DMod (n, v, filter tops ds, sp))
-        | (A.DAlias _ | A.DUse _) as d -> Some d
-        | _ -> None)
-      ds
-  in
   for k = 0 to RT.max_candidates - 1 do
     let round =
       List.filter_map
@@ -10625,7 +10627,7 @@ let infer_metrics ~root ?type_map (t : Refine_term.t) defs (decls : A.decl list)
         round;
       let verdicts =
         if Hashtbl.length tops = 0 then Hashtbl.create 1
-        else term_scratch_walk ~root defs (filter tops decls) ~sites ~after:ignore
+        else term_scratch_walk ~root defs (only_tops tops decls) ~sites ~after:ignore
       in
       let certs, _ =
         RT.finish t pl ~verdicts:(fun sp -> Option.value ~default:[] (Hashtbl.find_opt verdicts sp))
@@ -10661,9 +10663,150 @@ let record_inferred (t : Refine_term.t) res =
         g.RT.sccs.(si))
     res
 
+(* The functions no certificate can put in the logic: `@[opaque]` ones and
+   lemmas ([check_module]'s late certificates skip them). *)
+let rec nonreflecting_spans acc (ds : A.decl list) =
+  List.fold_left
+    (fun acc -> function
+      | A.DFn (fd, _) when List.mem "opaque" fd.A.fn_attrs || is_lemma fd -> fd.A.fn_name.A.span :: acc
+      | A.DMod (_, _, inner, _) -> nonreflecting_spans acc inner
+      | _ -> acc)
+    acc ds
+
+(* ── Metric certificates before the encoder ─────────────────────────────
+   A written `@[decreases]` metric is usually plain arithmetic over the
+   guards around the recursive call (`f(n - 1)` under `n > 0`).  Deciding
+   those before [Refine_reflect.install] lets the first pass reflect the
+   function, where it otherwise takes a second pass over the whole program
+   ([check_module]'s late certificates).
+
+   Why such a certificate is sound: a certificate must not rest on the
+   function's own equation, directly or through a fact that was proved with
+   it.  Here there is no equation at all (reflection is off: the encoder is
+   not built yet), and no fact another proof supplies: every callee's return
+   contract is removed from [defs], no lemma, induction hypothesis, element
+   return, constructor or handler contract is registered, and no measure has
+   axioms.  What is left is the path to the call, the caller's own parameter
+   refinements and the asserts proved on the way: a subset of what the late
+   route's first pass has, so nothing is certified here that it would not
+   certify.
+
+   A cycle not proved here takes the late route, as before.  The tables
+   emptied below are the ones a walk reads and the pass has not filled yet;
+   they still hold the previous module's rows, and each one is reset and
+   filled again further down the pass. *)
+type early_state =
+  | Early_untried
+  | Early_done of int  (** the pass has run it; how many functions it certified *)
+  | Early_off  (** given up for this module: see [Early_certs_abandoned] *)
+
+let early_state = ref Early_untried
+
+(* Cycles certified early since the process started (read by tests). *)
+let early_certified = ref 0
+
+(* The metric search after the walk found a metric in a pass that had early
+   certificates.  The late route searches with fewer functions reflected, so
+   it could fail there, or settle on another candidate, and it does not search
+   a cycle twice.  So that the answer cannot depend on the route,
+   [check_module] starts again without early certificates.  A search that
+   finds nothing needs no restart: the late route's has a subset of its
+   facts, so it finds nothing either. *)
+exception Early_certs_abandoned
+
+(* [MARCH_REFINE_EARLY_CERTS=0] turns it off (an A/B switch for the tests and
+   the oracle, not a user setting). *)
+let early_certs_on () =
+  Sys.getenv_opt "MARCH_REFINE_EARLY_CERTS" <> Some "0" && Sys.getenv_opt "MARCH_REFLECT" <> Some "0"
+
+(* Run [f] with a solver process, solver health and a proof ledger of its
+   own, so the pass that follows starts exactly where it would have. *)
+let with_private_solver (f : unit -> 'a) : 'a =
+  let module RS = Reflect_state in
+  let module Solver = March_refine.Solver in
+  let save cell = let value = !cell in fun () -> cell := value in
+  let restore = Reflect_stage.snapshot () in
+  let restore_state =
+    [ save RS.frontier_seen; save RS.links; save scope_fact_dropped;
+      save Refine.shared_solver; save Refine.solver_failure; save Refine.queried;
+      save Refine.consecutive_hangs; save Refine.queries_asked; save Refine.queries_unanswered;
+      save Refine.last_core; save Refine.last_assumed;
+      save Solver.malformed_count; save Solver.malformed_messages ]
+  in
+  let uses = Hashtbl.copy Obligation.uses_tbl in
+  Refine.shared_solver := None;
+  Fun.protect ~finally:(fun () ->
+    Refine.shutdown ();
+    List.iter (fun f -> f ()) restore_state;
+    restore ();
+    Hashtbl.reset Obligation.uses_tbl;
+    Hashtbl.iter (Hashtbl.replace Obligation.uses_tbl) uses) f
+
+let early_metric_certs ~root ?type_map (t : Refine_term.t) (decls : A.decl list) : A.span list =
+  let module RT = Refine_term in
+  let g = t.RT.graph in
+  let skip = Hashtbl.create 64 in
+  List.iter (fun sp -> Hashtbl.replace skip sp ()) (nonreflecting_spans [] decls);
+  let span_of u = g.RT.units.(u).RT.u_span in
+  let wanted si = List.exists (fun u -> not (Hashtbl.mem skip (span_of u))) g.RT.sccs.(si) in
+  let pl = RT.plan_metrics ?type_map ~is_measure ~demanded:(fun _ -> false) t in
+  let pending =
+    List.filter
+      (fun si -> pl.RT.pl_status.(si) = RT.St_pending && wanted si)
+      (List.init (Array.length g.RT.sccs) Fun.id)
+  in
+  if pending = [] then []
+  else begin
+    let picked = Hashtbl.create 16 and tops = Hashtbl.create 16 and sites = Hashtbl.create 16 in
+    List.iter
+      (fun si ->
+        Hashtbl.replace picked si ();
+        List.iter (fun u -> Hashtbl.replace tops (span_of g.RT.units.(u).RT.u_top) ()) g.RT.sccs.(si))
+      pending;
+    Hashtbl.iter
+      (fun sp (site : RT.metric_site) ->
+        if Hashtbl.mem picked g.RT.scc_of.(site.RT.ms_edge.RT.e_src) then Hashtbl.replace sites sp site)
+      pl.RT.pl_sites;
+    List.iter (fun tbl -> Hashtbl.reset tbl) [ lemma_valid; lemma_unadmitted; lemma_fact_spans; lemma_manifest_ok ];
+    Hashtbl.reset lemma_call_sites;
+    Hashtbl.reset proof_results;
+    Hashtbl.reset proof_assertions;
+    Hashtbl.reset ih_spans;
+    Hashtbl.reset Refine_reflect.proof_blocks;
+    Hashtbl.reset Refine_post.abstractions;
+    handler_sigs := Hashtbl.create 1;
+    ctor_sigs := { by_ctor = Hashtbl.create 1; by_fields = Hashtbl.create 1 };
+    impl_sigs := Hashtbl.create 1;
+    reset_param_tables ();
+    collect_param_tables decls;
+    compute_safety ();
+    let defs = collect_all_defs decls in
+    Hashtbl.filter_map_inplace
+      (fun _ sg -> Some (Option.map (fun sg -> { sg with ret = None; ret_sort = None; ret_ty = None }) sg))
+      defs;
+    let verdicts =
+      with_private_solver (fun () -> term_scratch_walk ~root defs (only_tops tops decls) ~sites ~after:ignore)
+    in
+    let certs, _ = RT.finish t pl ~verdicts:(fun sp -> Option.value ~default:[] (Hashtbl.find_opt verdicts sp)) in
+    List.concat_map
+      (fun si ->
+        if certs.(si) = "metric" then
+          List.filter (fun sp -> not (Hashtbl.mem skip sp)) (List.map span_of g.RT.sccs.(si))
+        else [])
+      pending
+  end
+
+let rec has_decreases (decls : A.decl list) : bool =
+  List.exists
+    (function
+      | A.DFn (fd, _) -> List.mem_assoc "decreases" fd.A.fn_attr_args
+      | A.DMod (_, _, ds, _) | A.DDescribe (_, ds, _) -> has_decreases ds
+      | _ -> false)
+    decls
+
 (* What one pass of [check_module] leaves for a second pass over the same
    module (a late metric certificate re-runs the whole check, see
-   [opaque_spans]): results that are functions of the module and its type map
+   [nonreflecting_spans]): results that are functions of the module and its type map
    alone, which no pass changes.
    - [pm_module]: the module as the pass prepared it (markers expanded,
      migration inputs strengthened, anonymous records lifted).  The same
@@ -11016,6 +11159,20 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
        | Some b -> b
        | None -> (not any_user) && not (List.mem sp.A.file user_negate_files));
   March_refine.Prof.mark "negate resolution";
+  if !early_state = Early_untried && early_certs_on () && has_decreases m.A.mod_decls then begin
+    let certified = early_metric_certs ~root ?type_map (Lazy.force term) m.A.mod_decls in
+    List.iter (fun sp -> Hashtbl.replace Refine_reflect.seed_certs sp "metric") certified;
+    let n = List.length certified in
+    early_certified := !early_certified + n;
+    early_state := Early_done n;
+    if n > 0 && Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+      List.iter
+        (fun (sp : A.span) ->
+          Printf.eprintf "reflect-early: %s:%d: metric certificate decided before the encoder\n%!" sp.A.file
+            sp.A.start_line)
+        certified
+  end;
+  March_refine.Prof.mark "early metric certificates";
   let reflection_off = Sys.getenv_opt "MARCH_REFLECT" = Some "0" in
   let has_proof_blocks =
     reflection_off && Array.exists (fun (u : Refine_term.unit_) ->
@@ -11728,14 +11885,6 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   Hashtbl.reset Refine_term.last_inferred;
   Hashtbl.reset Refine_term.last_inferred_exprs;
   Hashtbl.reset term_verdicts;
-  let rec has_decreases decls =
-    List.exists
-      (function
-        | A.DFn (fd, _) -> List.mem_assoc "decreases" fd.A.fn_attr_args
-        | A.DMod (_, _, ds, _) | A.DDescribe (_, ds, _) -> has_decreases ds
-        | _ -> false)
-      decls
-  in
   let total_tbl = cap_unit_spans "total" m.A.mod_decls in
   let has_total = Hashtbl.fold (fun _ v acc -> v || acc) total_tbl false in
   let plan_termination ~check_all =
@@ -12042,7 +12191,24 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      in
      if targets <> [] then begin
        List.iter (fun si -> List.iter (fun u -> Hashtbl.replace reflect_searched (span_of u) ()) g.RT.sccs.(si)) targets;
-       let found = infer_metrics ~root ?type_map t defs m.A.mod_decls ~targets ~tried:(fun _ -> None) in
+       let search () = infer_metrics ~root ?type_map t defs m.A.mod_decls ~targets ~tried:(fun _ -> None) in
+       let found =
+         match !early_state with
+         | Early_done n when n > 0 ->
+           (* On the late route the pass after this one starts these two
+              tables afresh, so the search leaves nothing in them.  Early
+              certificates spare that pass: put them back.  The frontier
+              reaches the hot-reload slot hashes
+              ([Reflect_state.used_logic_hash_of_name]). *)
+           let frontier = Hashtbl.copy Reflect_state.check_frontier and uses = Hashtbl.copy Obligation.uses_tbl in
+           let found = search () in
+           if List.exists (fun (_, (c, _, _)) -> c <> None) found then raise_notrace Early_certs_abandoned;
+           let put_back tbl saved = Hashtbl.reset tbl; Hashtbl.iter (Hashtbl.replace tbl) saved in
+           put_back Reflect_state.check_frontier frontier;
+           put_back Obligation.uses_tbl uses;
+           found
+         | _ -> search ()
+       in
        List.iter
          (fun (si, (c, _, _)) ->
            if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
@@ -12141,13 +12307,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
    `@[opaque]` function, whose body stays out of the logic whatever its
    certificate: the stdlib is checked with every program, so one opaque
    stdlib function with a metric would otherwise check every program twice. *)
-let rec nonreflecting_spans acc (ds : A.decl list) =
-  List.fold_left
-    (fun acc -> function
-      | A.DFn (fd, _) when List.mem "opaque" fd.A.fn_attrs || is_lemma fd -> fd.A.fn_name.A.span :: acc
-      | A.DMod (_, _, inner, _) -> nonreflecting_spans acc inner
-      | _ -> acc)
-    acc ds
+(* See [nonreflecting_spans], beside [early_metric_certs]. *)
 
 (* ── Whole-pass skip ─────────────────────────────────────────────────────
    Most programs give this pass nothing to check: no refinement, proof,
@@ -12380,6 +12540,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Hashtbl.reset reflect_searched;
   Hashtbl.reset reflect_metrics;
   reflect_rerun := false;
+  early_state := Early_untried;
   (* The whole-pass skip needs every condition the stdlib-body skip does
      ([final_hidden]; the driver decides the rest: no report, audit or debug
      switch reads what the walk produced, z3 is healthy, no hot reload);
@@ -12408,9 +12569,23 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   let memo = ref None in
   let nonreflecting = lazy (nonreflecting_spans [] m.A.mod_decls) in
   let rec check () =
+    match pass () with
+    | () -> after_pass ()
+    | exception Early_certs_abandoned ->
+      if Sys.getenv_opt "MARCH_REFLECT_DEBUG" <> None then
+        Printf.eprintf "reflect-early: abandoned (a metric search succeeded)\n%!";
+      early_state := Early_off;
+      Hashtbl.reset Refine_reflect.seed_certs;
+      Hashtbl.reset reflect_searched;
+      Hashtbl.reset reflect_metrics;
+      reflect_rerun := false;
+      errctx.Err.diagnostics <- before;
+      check ()
+  and pass () =
     (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map
            ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check ~memo errctx m
-     with Nothing_to_check -> ());
+     with Nothing_to_check -> ())
+  and after_pass () =
     let late =
       Hashtbl.fold
         (fun sp c acc ->

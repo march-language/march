@@ -164,7 +164,7 @@ difference within a round 0.43 s (0.05 to 1.13), faster in all six.
   `specs/todos/2026-12-23-refine-late-certificate-reruns-whole-check.md` (numbers updated).
   Keeping metric certificates between builds would make one pass enough. A design that proves
   each seeded certificate instead of trusting it, with the numbers, is now in
-  `specs/todos/2026-12-25-refine-metric-certificates-across-builds.md` for a decision.
+  `specs/progress/2026-12-27-refine-early-metric-certificates.md` for a decision.
 - **Three interpreter environments in the first pass**, now about 0.8 s of the stage:
   `specs/todos/2026-12-25-refine-first-pass-builds-three-interpreter-environments.md` (where
   the time inside one build goes is added there).
