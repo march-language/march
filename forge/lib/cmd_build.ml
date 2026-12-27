@@ -1374,8 +1374,8 @@ let find_files_with_ext ext dir =
     | Some ancestors ->
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk ancestors acc path
-          else if Filename.check_suffix name ext
+          if is_dir path then walk ancestors acc path
+          else if Filename.check_suffix name ext && Sys.file_exists path
           then path :: acc
           else acc)
         acc (Sys.readdir d)

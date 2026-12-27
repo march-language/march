@@ -305,6 +305,12 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
+  shell ended the compile with `not found`. `forge audit --laws` had the same fault.
+- **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test
+  files were named on the command line.
+- **`forge test` and `forge lint` no longer end with an internal error for a dangling link** under `lib/`,
+  `src/` or `test/`; nor does a preprocessor's search for its files.
 - **`Process.run_inherit` waits when Ctrl-C is pressed.** The program ended at once and left its child
   running. It now ignores SIGINT and SIGQUIT while the child runs; the child still gets them.
 - **A `MARCH_GRANT` in the environment no longer breaks forge commands that run in March.**
@@ -778,6 +784,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
+  dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
+  project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.
 - **`forge build` compiles through `forge-march`.** The checks and preparation before the compile stay
   in OCaml; the compile, the check of the other files beside it, the summary and the islands run in
   March. So do the builds `forge run --compiled`, `forge watch`, release and deploy make. Same output

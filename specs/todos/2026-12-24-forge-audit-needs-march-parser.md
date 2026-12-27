@@ -44,3 +44,8 @@ The rest of the command also needs, in `forge/march/`:
 
 The `--laws` and `--release` forms are separate commands in all but name
 (`run_laws`, `Cmd_audit_release`) and can move on their own.
+
+`forge lint` (`forge/lib/cmd_lint.ml`) waits for the same thing: its rules
+(`lib/lint/`) run over the parser's syntax tree. The rest of the command (the
+`.march-lint.toml` reader, the file walk, the report) could move, but the
+rules are the command.

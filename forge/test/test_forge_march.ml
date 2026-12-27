@@ -2714,6 +2714,145 @@ let test_build_agrees () =
   if has "built" out || not (has "error: forge-march ended with status 9" err) then Alcotest.failf "forge build with a broken program said: %s%s" out err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge test` and `forge interactive` ─────────────────────────────── *)
+
+(* A `march` whose answer is in the sources it is given.  A compile fails for
+   an entry that holds NOBUILD, and makes a program that prints how it was
+   started and fails for FAIL or CRASH.  A parity or a lemma run looks for
+   RED, NOTHING and BROKEN in the file. *)
+let test_stand_in =
+  march_script
+    [ "last=; out=; mode=; for a in \"$@\"; do case \"$a\" in --reflect-parity) mode=parity;; --lemma-test) mode=lemma-test;; esac; [ \"$last\" = -o ] && out=$a; last=$a; done";
+      "text=$(cat \"$last\" 2>/dev/null)";
+      "if [ -n \"$mode\" ]; then case \"$text\" in *\"$mode RED\"*) echo \"$mode: RED in f\"; echo other; exit 1;; *\"$mode BROKEN\"*) echo \"$mode: 1 f\"; echo \"$last:1:1: error: made up\" >&2; exit 1;; *\"$mode NOTHING\"*) echo \"$mode: NOTHING COMPARED\"; exit 0;; esac; echo \"checked\"; echo \"$mode: 2 f\"; exit 0; fi";
+      "if [ \"$1\" = test ]; then echo \"interpreted $*\"; case \"$text\" in *FAIL*) exit 1;; esac; exit 0; fi";
+      "if [ \"$1\" = repl ] || [ $# -eq 0 ]; then read l; echo \"repl read: $l, interp ${MARCH_REPL_INTERP-none}\"; case \"$text\" in *FAIL*) exit 4;; esac; exit 0; fi";
+      "case \"$text\" in *NOBUILD*) echo \"$last:1:1: error: made up\" >&2; exit 3;; esac";
+      "end='exit 0'; case \"$text\" in *FAIL*) end='exit 1';; *CRASH*) end='kill -KILL $$';; esac";
+      "printf '%s\\n' '#!/bin/sh' 'for a in \"$@\"; do printf \"[%s] \" \"$a\"; done' 'read l; echo \"ran, read: $l, seed ${MARCH_PROP_SEED-none}, skip ${MARCH_SKIP_PROPERTIES-none}, grant ${MARCH_GRANT-none}\"' 'echo on stderr >&2' \"$end\" > \"$out\" && chmod +x \"$out\"" ]
+
+(* (name, the directory forge runs in, how the tree is made, the environment, the forms). *)
+let test_trees =
+  let all = String.concat " && " in
+  let package ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest in
+  let lib name = Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n" name in
+  let a_test name = Printf.sprintf "mod %s do\n  test \"t\" do assert true end\nend\n" name in
+  let suite dir =
+    all
+      [ check_file (dir ^ "/forge.toml") (package "p"); check_file (dir ^ "/lib/p.march") (good "P"); check_file (dir ^ "/lib/sub/q.march") (good "Q");
+        check_file (dir ^ "/test/test_a.march") (a_test "TestA"); check_file (dir ^ "/test/sub/b_test.march") (a_test "TestB"); check_file (dir ^ "/test/test_c.march") (a_test "TestC");
+        check_file (dir ^ "/test/helper.march") (good "Helper"); check_file (dir ^ "/test/sub/deep/more.march") (good "More"); check_file (dir ^ "/test/notes.txt") "x" ]
+  in
+  let one ?(rest = "") ?(source = good "P") test = all [ check_file "p/forge.toml" (package ~rest "p"); check_file "p/lib/p.march" source; check_file "p/test/test_a.march" test ] in
+  let lemma text = "mod P do\n  @[lemma]\n  -- " ^ text ^ "\nend\n" in
+  [ ("a suite", "p", suite "p", "",
+      [ "test"; "test --verbose --filter 'a b' --seed 7"; "test --skip-properties"; "test --release"; "test --coverage --seed 'x y'"; "test --reflection-parity"; "test test/test_a.march";
+        "test test/sub/b_test.march ./test/test_a.march"; "test test/test_a.march test/test_a.march"; "test test/sub"; "test test"; "test test/test_a.march test/gone.march"; "test test/helper.march"; "test lib"; "interactive"; "i" ]);
+    ("from a subdirectory", "p/test", suite "p", "", [ "test"; "test test_a.march"; "test sub"; "interactive" ]);
+    ("the interpreter, asked for", "p", suite "p", "MARCH_TEST_INTERPRETER=1", [ "test"; "test --verbose --filter x --skip-properties --release"; "test test/test_a.march" ]);
+    ("the interpreter, not asked for", "p", suite "p", "MARCH_TEST_INTERPRETER=0", [ "test" ]);
+    ("a grant in the environment", "p", suite "p", "MARCH_GRANT='IO.Console, IO.Clock'", [ "test"; "test --coverage"; "test --reflection-parity"; "interactive" ]);
+    ("a path with a space and a quote", "it's p", suite "it's p", "", [ "test"; "test test/test_a.march"; "test --reflection-parity"; "interactive" ]);
+    ("a selection staged before", "p", all [ suite "p"; "mkdir -p p/.march/build/test-selected && echo old > p/.march/build/test-selected/test_old.march" ], "", [ "test test/test_c.march" ]);
+    ("a test outside test/", "p", all [ suite "p"; check_file "p/other/x_test.march" (a_test "X") ], "", [ "test other/x_test.march"; "test other"; "test other/x_test.march test/test_a.march" ]);
+    ("links: a helper, a test that leads nowhere, a loop", "p", all [ suite "p"; "ln -s ../lib/p.march p/test/linked.march && ln -s /nowhere-at-all p/test/test_gone.march && ln -s /nowhere-at-all p/test/gone_helper.march && ln -s . p/test/loop && ln -s test_a.march p/test/test_again.march" ], "",
+      [ "test"; "test test/test_a.march"; "test test/test_again.march"; "test test/test_gone.march" ]);
+    ("test/ is a link itself", "p", all [ suite "p"; "mv p/test elsewhere && ln -s ../elsewhere p/test && ln -s test_a.march p/test/test_again.march" ], "", [ "test"; "test test/test_a.march"; "test test/sub" ]);
+    ("a link that leads nowhere in lib/, and a loop", "p", all [ suite "p"; "ln -s /nowhere-at-all p/lib/gone.march && ln -s .. p/lib/up && mkdir p/src && echo x > p/src/s.march" ], "", [ "test"; "test --reflection-parity" ]);
+    ("a test program that fails", "p", one ~source:(lemma "x") "-- FAIL\n", "", [ "test"; "test --coverage" ]);
+    ("a test program that is killed", "p", one "-- CRASH\n", "", [ "test" ]);
+    ("a test that does not compile", "p", one "-- NOBUILD\n", "", [ "test --reflection-parity" ]);
+    ("lemmas", "p", one ~source:(lemma "x") (a_test "TestA"), "", [ "test"; "test --reflection-parity" ]);
+    ("a false lemma and one whose check fails", "p", all [ one ~source:(lemma "lemma-test RED") (a_test "TestA"); check_file "p/src/s.march" (lemma "lemma-test BROKEN"); check_file "p/lib/r.march" "mod R do\n\t@[lemma]\t\nend\n";
+        check_file "p/lib/none.march" "-- @[lemma]\n-- lemma-test RED\n" ], "", [ "test" ]);
+    ("parity: a mismatch, and a failed check", "p", all [ one ~source:"-- parity RED\n" (a_test "TestA"); check_file "p/src/s.march" "-- parity BROKEN\n"; check_file "p/src/t.march" "-- parity RED\n@[lemma]\n" ], "", [ "test --reflection-parity" ]);
+    ("parity: nothing compared", "p", one ~source:"-- parity NOTHING\n" (a_test "TestA"), "", [ "test --reflection-parity" ]);
+    ("parity: nothing compared in one file of two", "p", all [ one ~source:"-- parity NOTHING\n" (a_test "TestA"); check_file "p/src/s.march" (good "S") ], "", [ "test --reflection-parity" ]);
+    ("parity: no source files", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test --reflection-parity" ]);
+    ("no test/", "p", all [ check_file "p/forge.toml" (lib "p"); "mkdir p/empty" ], "", [ "test"; "test empty"; "test gone_test.march"; "interactive" ]);
+    ("no test files", "p", all [ check_file "p/forge.toml" (lib "p"); check_file "p/test/helper.march" (good "H") ], "", [ "test" ]);
+    ("no project", "p", all [ check_file "p/test/test_a.march" (a_test "TestA"); check_file "p/x.march" "-- FAIL\n" ], "", [ "test"; "test --seed 3 x.march"; "test --release test"; "interactive" ]);
+    ("no project and no test/", "p", "mkdir p", "", [ "test"; "test x.march"; "interactive" ]);
+    ("a forge.toml that cannot be read", "p", all [ check_file "p/forge.toml" "[package\n"; check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test"; "test test/test_a.march"; "interactive" ]);
+    ("a forge.toml that is refused", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nd = { path = \"../d\", grant = 3 }\n"); check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test"; "test test/test_a.march"; "interactive" ]);
+    ("a workspace", ".", all [ check_file "forge.toml" "[workspace]\nmembers = [\"p\", \"q\"]\n"; suite "p"; suite "q" ], "", [ "test --verbose"; "test -p q" ]);
+    ("generated files, config/, [refine] and [[ffi]]", "p",
+      all [ one ~rest:"[refine]\nrlimit = 5\n[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n" (a_test "TestA"); check_file "p/shim.c" "int x;\n"; check_file "p/.forge/generated/g.march" (good "G"); check_file "p/config/c.march" (good "C") ], "",
+      [ "test"; "test --coverage"; "interactive" ]);
+    ("a preprocessor", "p", all [ one ~rest:"[preprocessors]\n\".txt\" = \"pp\"\n" (a_test "TestA"); "printf '#!/bin/sh\\ncp $1 $2\\n' > bin/pp && chmod +x bin/pp"; check_file "p/lib/t.txt" (good "T"); "ln -s /nowhere-at-all p/lib/gone.txt" ], "", [ "test" ]);
+    ("dependencies of each kind, with grants and an unknown key", "p",
+      all [ check_file "p/forge.toml" (package "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[dev-deps]\ne = { path = \"../e\" }\n[test-deps]\nt = { path = \"../t\", grant = [] }\n[dev-only-deps]\no = { path = \"../o\" }\n");
+            check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" (a_test "TestA"); check_file "d/forge.toml" (lib "d" ^ "shape = 2\n[deps]\nf = { path = \"../f\" }\n"); check_file "d/lib/d.march" (good "D");
+            check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E"); check_file "f/forge.toml" (lib "f"); check_file "f/lib/f.march" (good "F"); check_file "t/forge.toml" (lib "t"); check_file "t/lib/t.march" (good "T");
+            check_file "o/forge.toml" (lib "o"); check_file "o/lib/o.march" (good "O") ], "", [ "test"; "test --coverage"; "interactive" ]);
+    ("a grant that cannot be placed", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" (a_test "TestA") ], "", [ "test"; "interactive" ]);
+    ("an entry the REPL refuses", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" "-- FAIL\n" ], "", [ "interactive" ]);
+    ("the real compiler", "p", all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P"); check_file "p/test/test_a.march" "mod TestA do\n  test \"one\" do assert (P.one() == 1) end\nend\n";
+        check_file "p/test/test_b.march" "mod TestB do\n  test \"two\" do assert (P.one() == 2) end\nend\n" ], "", [ "test"; "test test/test_a.march --verbose" ]) ]
+
+let test_test_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_test_cmd" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let inspect =
+    "echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -path '*/.march/cas' -prune -o -print | sort; echo links:; find . -type l -exec readlink {} ';' | sort; \
+     echo kept:; ls tmp; for f in */.forge/dep-grants-*; do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done"
+  in
+  let has needle text =
+    let n = String.length needle and m = String.length text in
+    let rec at i = i + n <= m && (String.sub text i n = needle || at (i + 1)) in
+    at 0
+  in
+  let count = Hashtbl.create 16 in
+  let saw what yes = if yes then Hashtbl.replace count what (1 + Option.value ~default:0 (Hashtbl.find_opt count what)) in
+  let setup march tree = String.concat " && " [ "mkdir -p tmp"; march; tree ] in
+  let with_input form = Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "echo 'a line' | %s %s" forge form)) in
+  List.iter
+    (fun (name, dir, tree, vars, forms) ->
+      let real = name = "the real compiler" in
+      let march = if real then march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] else test_stand_in in
+      List.iter
+        (fun form ->
+          let outcome bin =
+            let status, out, err, left = fresh_outcome t ~setup:(setup march tree) ~inspect ~dir ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ]) (with_input form) in
+            (status, mask_times out, err, left)
+          in
+          (* The compiler says whether its own cache had the result. *)
+          if real then ignore (outcome "off");
+          let ((status, out, err, left) as ocaml) = outcome "off" in
+          if has "uncaught exception" err then Alcotest.failf "%s, `forge %s`: %s" name form err;
+          check_same_outcome (Printf.sprintf "%s, `forge %s`" name form) ocaml (outcome march_forge);
+          saw "ran a program" (has "ran, read: a line" out && has "on stderr" err);
+          saw "interpreted" (has "interpreted test" out);
+          saw "a REPL" (has "repl read: a line" out);
+          saw "failed" (status <> 0);
+          saw "staged" (has "test-selected/test_" left);
+          saw "parity" (has "parity: " out);
+          saw "lemmas" (has "lemma-test: " out);
+          saw "skipped properties" (has "skip 1" out);
+          saw "a grant passed on" (has "grant IO.Console, IO.Clock" out))
+        forms)
+    test_trees;
+  List.iter
+    (fun (what, least) ->
+      let n = Option.value ~default:0 (Hashtbl.find_opt count what) in
+      if n < least then Alcotest.failf "only %d outcomes: %s" n what)
+    [ ("ran a program", 30); ("interpreted", 9); ("a REPL", 9); ("failed", 17); ("staged", 9); ("parity", 8); ("lemmas", 3); ("skipped properties", 1); ("a grant passed on", 2) ];
+  (* What forge passes on, and what it does with a failure. *)
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\nprintf 'got:'; while [ $# -gt 0 ]; do [ \"$1\" = --error-file ] && { printf 'made up' > \"$2\"; shift 2; continue; }; printf ' [%s]' \"$1\"; shift; done; echo\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  let _, _, suite, _, _ = List.hd test_trees in
+  List.iter
+    (fun (form, passed) ->
+      let status, out, err, _ = fresh_outcome t ~setup:(setup test_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
+      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
+    [ ("test", "[test]"); ("test -v --release --skip-properties --filter 'a b' test/sub 'x y'", "[test] [--verbose] [--skip-properties] [--release] [--filter] [a b] [--file] [test/sub] [--file] [x y]");
+      ("test --coverage --seed 7 --reflection-parity", "[test] [--coverage] [--reflection-parity] [--seed] [7]"); ("interactive", "[interactive]") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -2839,4 +2978,5 @@ let () =
           Alcotest.test_case "forge new writes the same project from both" `Slow test_new_agrees;
           Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees;
           Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees;
-          Alcotest.test_case "forge build compiles, checks and fails the same from both" `Slow test_build_agrees ] ) ]
+          Alcotest.test_case "forge build compiles, checks and fails the same from both" `Slow test_build_agrees;
+          Alcotest.test_case "forge test and forge interactive do the same from both" `Slow test_test_agrees ] ) ]
