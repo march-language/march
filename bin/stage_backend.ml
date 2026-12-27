@@ -1869,10 +1869,9 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
                     (March_cas.Object_store.ir_name e.March_tir.Llvm_units.e_text),
                   e.March_tir.Llvm_units.e_kept) [])
           | _ -> () in
-        List.iteri (fun i u ->
+        List.iter (fun u ->
             match u.u_emitted with
-            | Some ({ March_tir.Llvm_units.e_key = Some key; _ } as e) ->
-              ignore i; emit_skip_log key e
+            | Some ({ March_tir.Llvm_units.e_key = Some key; _ } as e) -> emit_skip_log key e
             | _ -> ()) units;
         (if obj_store <> None then begin
            (* The hit count is in the label, so `--timings` shows it; then
