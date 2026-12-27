@@ -4,13 +4,19 @@
     entry point for app/tool projects.  Emits no binary and skips island
     WASM generation.  Returns a non-zero exit status if any file fails.
 
+    A project with a [rules.dl] at its root also has its rules run over the
+    facts of [forge facts]: every relation named [violation] or
+    [violation_...] must come out empty ([Cmd_facts.check_rules]).
+
     This is the fast feedback command for editor / pre-commit use: it
     catches orphan modules that have bit-rotted without paying for codegen
     or linking.  [forge build] also runs the same checks, but additionally
     produces the binary and island sidecars. *)
 
-let check ?(_quiet = false) () =
-  let t0 = Unix.gettimeofday () in
+(** The first part of a check: load the project, find its files and its
+    entry, and run the dependency preflight.  [Ok] carries what the second
+    part needs. *)
+let prepare () =
   match Project.load () with
   | Error msg -> Error msg
   | Ok proj ->
@@ -27,7 +33,23 @@ let check ?(_quiet = false) () =
       match Cmd_build.deps_preflight
               ~scope:(Cmd_build.build_scope ~release:false proj) proj with
       | Error e -> Error e
-      | Ok () ->
+      | Ok () -> Ok (proj, lib_dir, files, entry)
+    end
+
+(** The last part of a check that passed so far: the project's own rules.
+    [Ok None] when the project has none.  [forge check] runs this also after
+    the March program has done the typechecking (forge/bin/main.ml), because
+    the facts the rules read are still collected in OCaml. *)
+let project_rules (proj : Project.project) : (string option, string) result =
+  match Cmd_facts.rules_file proj with
+  | None -> Ok None
+  | Some rules -> Result.map (fun () -> Some "project rules hold") (Cmd_facts.check_rules rules)
+
+let check ?(_quiet = false) () =
+  let t0 = Unix.gettimeofday () in
+  match prepare () with
+  | Error msg -> Error msg
+  | Ok (proj, lib_dir, files, entry) ->
       let lib_path_env = Cmd_build.lib_path_env proj in
       (* For app/tool: include the entry even if it lives outside lib/.
          For lib: files already covers everything. *)
@@ -53,5 +75,8 @@ let check ?(_quiet = false) () =
       if failed > 0 then
         Error "typecheck failed"
       else
-        Ok (Printf.sprintf "checked %d file(s) in %s" (List.length all_files) lib_dir)
-    end
+        let ok = Printf.sprintf "checked %d file(s) in %s" (List.length all_files) lib_dir in
+        match project_rules proj with
+        | Ok None -> Ok ok
+        | Ok (Some held) -> Ok (ok ^ "\n" ^ held)
+        | Error e -> Error e

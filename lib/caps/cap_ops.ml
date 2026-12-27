@@ -14,7 +14,7 @@ let table : (string * cls) list = [
   ("print",                  c ["IO.write"]);
   ("println",                c ["IO.puts"; "println"]);
   ("print_line",             c ["IO.puts"; "println"]);
-  ("print_stderr",           c ["IO.warn"]);
+  ("print_stderr",           c ["IO.warn"; "IO.write_err"]);
   ("io_read_line",           c ["IO.read_line"; "IO.gets"]);
   ("io_read_line_opt",       c ["IO.read_line_opt"]);
   ("io_read_byte",           c ["IO.read_byte"]);
@@ -28,6 +28,9 @@ let table : (string * cls) list = [
   ("file_append",            c ["File.append"]);
   ("file_append_sync",       c ["File.append_sync"]);
   ("file_delete",            c ["File.delete"]);
+  ("file_symlink",           c ["File.symlink"]);
+  ("file_read_link",         c ["File.read_link"]);
+  ("file_real_path",         c ["File.real_path"]);
   ("file_rename",            c ["File.rename"]);
   ("file_copy",              c ["File.copy"]);
   ("dir_mkdir",              c ["Dir.mkdir"]);
@@ -73,6 +76,7 @@ let table : (string * cls) list = [
   ("process_pid",            c ["Process.pid"; "System.pid"]);
   ("process_exit",           c ["Process.exit"; "System.exit"]);
   ("process_spawn_sync",     c ["Process.run"; "System.cmd"]);
+  ("process_spawn_inherit",  c ["Process.run_inherit"]);
   ("process_spawn_lines",    c ["Process.run_stream"]);
   ("process_spawn_async",    c ~gated:false ["Process.spawn_async"]);
   (* IO.Clock *)

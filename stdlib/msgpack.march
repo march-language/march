@@ -895,14 +895,14 @@ mod Msgpack do
   --
   -- Proved by the refinement checker (recorded in `stdlib/lemmas.verified`).
   -- They are about the helpers `encode` and `decode` really run. The round
-  -- trips go through `int_value_mp` and `read_size_mp`, models of two branches of
+  -- trips go through `int_value` and `read_size`, models of two branches of
   -- `decode_one` that call the same helpers.
 
   -- True when every element is one byte, 0..255.
-  ghost pfn all_bytes_mp(xs : List(Int)) : Bool do
+  ghost pfn all_bytes(xs : List(Int)) : Bool do
     match xs do
     Nil -> true
-    Cons(b, t) -> b >= 0 && b <= 255 && all_bytes_mp(t)
+    Cons(b, t) -> b >= 0 && b <= 255 && all_bytes(t)
     end
   end
 
@@ -910,7 +910,7 @@ mod Msgpack do
   -- the `Int(...)` wrapper (the checker cannot read `decode_one` itself: it
   -- is recursive through `decode_n_vals`). Everything it calls is what
   -- `decode_one` calls: [b] is the format byte, [rest] the input after it.
-  ghost pfn int_value_mp(b : Int, rest : List(Int)) : Result((Int, List(Int)), String) do
+  ghost pfn int_value(b : Int, rest : List(Int)) : Result((Int, List(Int)), String) do
     let w = int_body_width(b)
     if w == 0 do Ok((fixint_value(b), rest))
     else if w == 1 do
@@ -939,19 +939,19 @@ mod Msgpack do
     end end end end
   end
 
-  -- `int_value_mp` on an encoded value [bs] followed by [rest].
-  ghost pfn int_from_mp(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
+  -- `int_value` on an encoded value [bs] followed by [rest].
+  ghost pfn int_from(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
     match bs do
     Nil -> Err("unexpected end of input")
     Cons(t, body) ->
-      if is_int_tag(t) do int_value_mp(t, list_append(body, rest))
+      if is_int_tag(t) do int_value(t, list_append(body, rest))
       else Err("not an integer format byte") end
     end
   end
 
   -- A model of the header part of the str/bin/array/map branch of
   -- `decode_one`: the length it passes to `decode_sized`, and the body.
-  ghost pfn read_size_mp(b : Int, rest : List(Int)) : Result((Int, List(Int)), String) do
+  ghost pfn read_size(b : Int, rest : List(Int)) : Result((Int, List(Int)), String) do
     let w = size_width(b)
     if w == 0 do Ok((fix_size(b), rest))
     else if w == 1 do
@@ -972,16 +972,16 @@ mod Msgpack do
     end end end
   end
 
-  -- `read_size_mp` on a header [bs] followed by [rest].
-  ghost pfn size_from_mp(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
+  -- `read_size` on a header [bs] followed by [rest].
+  ghost pfn size_from(bs : List(Int), rest : List(Int)) : Result((Int, List(Int)), String) do
     match bs do
     Nil -> Err("unexpected end of input")
-    Cons(t, body) -> read_size_mp(t, list_append(body, rest))
+    Cons(t, body) -> read_size(t, list_append(body, rest))
     end
   end
 
   -- The first byte of [bs], or -1 for no bytes.
-  ghost pfn first_byte_mp(bs : List(Int)) : Int do
+  ghost pfn first_byte(bs : List(Int)) : Int do
     match bs do
     Nil -> -1
     Cons(t, _) -> t
@@ -989,7 +989,7 @@ mod Msgpack do
   end
 
   -- True when [r] is an error or an integer between [lo] and [hi].
-  ghost pfn ok_between_mp(r : Result((Int, List(Int)), String), lo : Int, hi : Int) : Bool do
+  ghost pfn ok_between(r : Result((Int, List(Int)), String), lo : Int, hi : Int) : Bool do
     match r do
     Err(_) -> true
     Ok(p) -> match p do (n, _) -> n >= lo && n <= hi end
@@ -997,10 +997,10 @@ mod Msgpack do
   end
 
   -- The number of elements, counted without an accumulator.
-  ghost pfn count_mp(xs : List(Int)) : Int do
+  ghost pfn count(xs : List(Int)) : Int do
     match xs do
     Nil -> 0
-    Cons(_, t) -> 1 + count_mp(t)
+    Cons(_, t) -> 1 + count(t)
     end
   end
 
@@ -1017,19 +1017,19 @@ mod Msgpack do
   -- same integer, over the whole range of the width, negative values too.
   @[lemma]
   pfn int8_round_trip(n : {Int | _ >= -128 && _ <= 127}, rest : List(Int))
-    : {Unit | int_value_mp(208, Cons(lo8(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(208, Cons(lo8(n), rest)) == Ok((n, rest))} do
     assert int_of_body(208, lo8(n)) == n
   end
 
   @[lemma]
   pfn uint16_round_trip(n : {Int | _ >= 0 && _ <= 65535}, rest : List(Int))
-    : {Unit | int_value_mp(205, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(205, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
     with fuel(list_append, 8) do () end
   end
 
   @[lemma]
   pfn int16_round_trip(n : {Int | _ >= -32768 && _ <= 32767}, rest : List(Int))
-    : {Unit | int_value_mp(209, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(209, list_append(uint16_bytes(n), rest)) == Ok((n, rest))} do
     assert int_of_body(209, be16(lo8(int_shr(n, 8)), lo8(n))) == n
     with fuel(list_append, 8) do () end
   end
@@ -1044,14 +1044,14 @@ mod Msgpack do
 
   @[lemma]
   pfn uint32_round_trip(n : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | int_value_mp(206, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(206, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
     uint32_split_join(n)
     with fuel(list_append, 8) do () end
   end
 
   @[lemma]
   pfn int32_round_trip(n : {Int | _ >= -2147483648 && _ <= 2147483647}, rest : List(Int))
-    : {Unit | int_value_mp(210, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(210, list_append(uint32_bytes(n), rest)) == Ok((n, rest))} do
     int32_split_join(n)
     with fuel(list_append, 8) do () end
   end
@@ -1117,14 +1117,14 @@ mod Msgpack do
 
   @[lemma]
   pfn uint64_round_trip(n : {Int | _ >= 0 && _ <= 4611686018427387903}, rest : List(Int))
-    : {Unit | int_value_mp(207, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(207, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
     int64_split_join(n)
     int64_bytes_then(n, rest)
   end
 
   @[lemma]
   pfn int64_round_trip(n : {Int | _ >= -4611686018427387903 - 1 && _ <= 4611686018427387903}, rest : List(Int))
-    : {Unit | int_value_mp(211, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
+    : {Unit | int_value(211, list_append(int64_bytes(n), rest)) == Ok((n, rest))} do
     int64_split_join(n)
     int64_bytes_then(n, rest)
   end
@@ -1133,18 +1133,18 @@ mod Msgpack do
   -- the bytes that followed it: every March Int, every width, both signs.
   @[lemma]
   pfn int_round_trip(n : {Int | _ >= -4611686018427387903 - 1 && _ <= 4611686018427387903}, rest : List(Int))
-    : {Unit | int_from_mp(encode_int(n), rest) == Ok((n, rest))} do
+    : {Unit | int_from(encode_int(n), rest) == Ok((n, rest))} do
     with fuel(list_append, 4) do
       if n >= 0 && n <= 127 do
         assert int_body_width(n) == 0 && fixint_value(n) == n
-        assert int_value_mp(n, rest) == Ok((n, rest))
+        assert int_value(n, rest) == Ok((n, rest))
       else if n >= -32 && n < 0 do
         assert int_body_width(lo8(n)) == 0 && fixint_value(lo8(n)) == n
-        assert int_value_mp(lo8(n), rest) == Ok((n, rest))
+        assert int_value(lo8(n), rest) == Ok((n, rest))
       else if n >= -128 && n <= -33 do
         int8_round_trip(n, rest)
       else if n >= 128 && n <= 255 do
-        assert int_value_mp(204, Cons(n, rest)) == Ok((n, rest))
+        assert int_value(204, Cons(n, rest)) == Ok((n, rest))
       else if n >= -32768 && n <= -129 do
         int16_round_trip(n, rest)
       else if n >= 256 && n <= 65535 do
@@ -1163,10 +1163,10 @@ mod Msgpack do
 
   -- An integer is written as bytes only, whatever its sign.
   @[lemma]
-  pfn encode_int_is_bytes(n : Int) : {Unit | all_bytes_mp(encode_int(n))} do
-    with fuel(all_bytes_mp, 8) do
-      assert all_bytes_mp(uint32_bytes(n))
-      assert all_bytes_mp(int64_bytes(n))
+  pfn encode_int_is_bytes(n : Int) : {Unit | all_bytes(encode_int(n))} do
+    with fuel(all_bytes, 8) do
+      assert all_bytes(uint32_bytes(n))
+      assert all_bytes(int64_bytes(n))
       if n >= 0 && n <= 127 do ()
       else if n >= -32 && n < 0 do ()
       else if n >= -128 && n <= -33 do ()
@@ -1210,8 +1210,8 @@ mod Msgpack do
   -- the encoder wrote after it, and takes the byte for an integer.
   @[lemma]
   pfn int_width_matches_encoder(n : Int)
-    : {Unit | is_int_tag(first_byte_mp(encode_int(n)))
-              && int_body_width(first_byte_mp(encode_int(n))) == list_len(encode_int(n), 0) - 1} do
+    : {Unit | is_int_tag(first_byte(encode_int(n)))
+              && int_body_width(first_byte(encode_int(n))) == list_len(encode_int(n), 0) - 1} do
     with fuel(list_len, 8) do
       assert list_len(uint32_bytes(n), 5) == 9
       if n >= 0 && n <= 127 do
@@ -1236,9 +1236,9 @@ mod Msgpack do
   @[lemma]
   pfn decoded_int64_fits(b0 : {Int | _ >= 0 && _ <= 255}, b1 : {Int | _ >= 0 && _ <= 255}, b2 : {Int | _ >= 0 && _ <= 255}, b3 : {Int | _ >= 0 && _ <= 255}, b4 : {Int | _ >= 0 && _ <= 255}, b5 : {Int | _ >= 0 && _ <= 255}, b6 : {Int | _ >= 0 && _ <= 255}, b7 : {Int | _ >= 0 && _ <= 255},
                          rest : List(Int))
-    : {Unit | ok_between_mp(int_value_mp(207, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
+    : {Unit | ok_between(int_value(207, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
                          0, 4611686018427387903)
-              && ok_between_mp(int_value_mp(211, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
+              && ok_between(int_value(211, Cons(b0, Cons(b1, Cons(b2, Cons(b3, Cons(b4, Cons(b5, Cons(b6, Cons(b7, rest))))))))),
                             -4611686018427387903 - 1, 4611686018427387903)} do
     assert b0 >= 64 || (from_int64(b0, b1, b2, b3, b4, b5, b6, b7) >= 0
                         && from_int64(b0, b1, b2, b3, b4, b5, b6, b7) <= 4611686018427387903)
@@ -1251,14 +1251,14 @@ mod Msgpack do
   @[lemma]
   pfn size16_round_trip(t : {Int | _ == 197 || _ == 218 || _ == 220 || _ == 222},
                         len : {Int | _ >= 0 && _ <= 65535}, rest : List(Int))
-    : {Unit | read_size_mp(t, list_append(uint16_bytes(len), rest)) == Ok((len, rest))} do
+    : {Unit | read_size(t, list_append(uint16_bytes(len), rest)) == Ok((len, rest))} do
     assert size_width(t) == 2
     with fuel(list_append, 8) do () end
   end
 
   @[lemma]
   pfn size32_round_trip(t : {Int | _ == 198 || _ == 219 || _ == 221 || _ == 223}, len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | read_size_mp(t, list_append(uint32_bytes(len), rest)) == Ok((len, rest))} do
+    : {Unit | read_size(t, list_append(uint32_bytes(len), rest)) == Ok((len, rest))} do
     assert size_width(t) == 4
     uint32_split_join(len)
     with fuel(list_append, 8) do () end
@@ -1268,16 +1268,16 @@ mod Msgpack do
   -- length back from it, leaving the bytes after the header.
   @[lemma]
   pfn str_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | is_str_tag(first_byte_mp(encode_str_header(len)))
-              && size_from_mp(encode_str_header(len), rest) == Ok((len, rest))} do
+    : {Unit | is_str_tag(first_byte(encode_str_header(len)))
+              && size_from(encode_str_header(len), rest) == Ok((len, rest))} do
     with fuel(list_append, 4) do
       if len <= 31 do
         assert is_str_tag(160 + len)
         assert size_width(160 + len) == 0 && fix_size(160 + len) == len
-        assert read_size_mp(160 + len, rest) == Ok((len, rest))
+        assert read_size(160 + len, rest) == Ok((len, rest))
       else if len <= 255 do
         assert is_str_tag(217)
-        assert read_size_mp(217, Cons(len, rest)) == Ok((len, rest))
+        assert read_size(217, Cons(len, rest)) == Ok((len, rest))
       else if len <= 65535 do
         assert is_str_tag(218)
         size16_round_trip(218, len, rest)
@@ -1290,12 +1290,12 @@ mod Msgpack do
 
   @[lemma]
   pfn bin_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | is_bin_tag(first_byte_mp(encode_bin_header(len)))
-              && size_from_mp(encode_bin_header(len), rest) == Ok((len, rest))} do
+    : {Unit | is_bin_tag(first_byte(encode_bin_header(len)))
+              && size_from(encode_bin_header(len), rest) == Ok((len, rest))} do
     with fuel(list_append, 4) do
       if len <= 255 do
         assert is_bin_tag(196)
-        assert read_size_mp(196, Cons(len, rest)) == Ok((len, rest))
+        assert read_size(196, Cons(len, rest)) == Ok((len, rest))
       else if len <= 65535 do
         assert is_bin_tag(197)
         size16_round_trip(197, len, rest)
@@ -1308,13 +1308,13 @@ mod Msgpack do
 
   @[lemma]
   pfn array_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | is_array_tag(first_byte_mp(encode_array_header(len)))
-              && size_from_mp(encode_array_header(len), rest) == Ok((len, rest))} do
+    : {Unit | is_array_tag(first_byte(encode_array_header(len)))
+              && size_from(encode_array_header(len), rest) == Ok((len, rest))} do
     with fuel(list_append, 4) do
       if len <= 15 do
         assert is_array_tag(144 + len)
         assert size_width(144 + len) == 0 && fix_size(144 + len) == len
-        assert read_size_mp(144 + len, rest) == Ok((len, rest))
+        assert read_size(144 + len, rest) == Ok((len, rest))
       else if len <= 65535 do
         assert is_array_tag(220)
         size16_round_trip(220, len, rest)
@@ -1327,13 +1327,13 @@ mod Msgpack do
 
   @[lemma]
   pfn map_header_round_trip(len : {Int | _ >= 0 && _ <= 4294967295}, rest : List(Int))
-    : {Unit | is_map_tag(first_byte_mp(encode_map_header(len)))
-              && size_from_mp(encode_map_header(len), rest) == Ok((len, rest))} do
+    : {Unit | is_map_tag(first_byte(encode_map_header(len)))
+              && size_from(encode_map_header(len), rest) == Ok((len, rest))} do
     with fuel(list_append, 4) do
       if len <= 15 do
         assert is_map_tag(128 + len)
         assert size_width(128 + len) == 0 && fix_size(128 + len) == len
-        assert read_size_mp(128 + len, rest) == Ok((len, rest))
+        assert read_size(128 + len, rest) == Ok((len, rest))
       else if len <= 65535 do
         assert is_map_tag(222)
         size16_round_trip(222, len, rest)
@@ -1348,7 +1348,7 @@ mod Msgpack do
   -- bytes the encoder wrote after it.
   @[lemma]
   pfn str_header_width(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | size_width(first_byte_mp(encode_str_header(len))) == list_len(encode_str_header(len), 0) - 1} do
+    : {Unit | size_width(first_byte(encode_str_header(len))) == list_len(encode_str_header(len), 0) - 1} do
     with fuel(list_len, 8) do
       assert list_len(uint16_bytes(len), 1) == 3
       assert list_len(uint32_bytes(len), 1) == 5
@@ -1363,7 +1363,7 @@ mod Msgpack do
 
   @[lemma]
   pfn bin_header_width(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | size_width(first_byte_mp(encode_bin_header(len))) == list_len(encode_bin_header(len), 0) - 1} do
+    : {Unit | size_width(first_byte(encode_bin_header(len))) == list_len(encode_bin_header(len), 0) - 1} do
     with fuel(list_len, 8) do
       assert list_len(uint16_bytes(len), 1) == 3
       assert list_len(uint32_bytes(len), 1) == 5
@@ -1376,7 +1376,7 @@ mod Msgpack do
 
   @[lemma]
   pfn array_header_width(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | size_width(first_byte_mp(encode_array_header(len))) == list_len(encode_array_header(len), 0) - 1} do
+    : {Unit | size_width(first_byte(encode_array_header(len))) == list_len(encode_array_header(len), 0) - 1} do
     with fuel(list_len, 8) do
       assert list_len(uint16_bytes(len), 1) == 3
       assert list_len(uint32_bytes(len), 1) == 5
@@ -1391,7 +1391,7 @@ mod Msgpack do
 
   @[lemma]
   pfn map_header_width(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | size_width(first_byte_mp(encode_map_header(len))) == list_len(encode_map_header(len), 0) - 1} do
+    : {Unit | size_width(first_byte(encode_map_header(len))) == list_len(encode_map_header(len), 0) - 1} do
     with fuel(list_len, 8) do
       assert list_len(uint16_bytes(len), 1) == 3
       assert list_len(uint32_bytes(len), 1) == 5
@@ -1408,12 +1408,12 @@ mod Msgpack do
   -- length: 1 byte for a fix form, then 2, 3 or 5.
   @[lemma]
   pfn str_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | all_bytes_mp(encode_str_header(len))
+    : {Unit | all_bytes(encode_str_header(len))
               && list_len(encode_str_header(len), 0) == (if len <= 31 do 1 else if len <= 255 do 2 else if len <= 65535 do 3 else 5 end end end)} do
-    with fuel(all_bytes_mp, 8) do
+    with fuel(all_bytes, 8) do
       with fuel(list_len, 8) do
-        assert all_bytes_mp(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
-        assert all_bytes_mp(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
         if len <= 31 do ()
         else if len <= 255 do ()
         else if len <= 65535 do ()
@@ -1425,12 +1425,12 @@ mod Msgpack do
 
   @[lemma]
   pfn bin_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | all_bytes_mp(encode_bin_header(len))
+    : {Unit | all_bytes(encode_bin_header(len))
               && list_len(encode_bin_header(len), 0) == (if len <= 255 do 2 else if len <= 65535 do 3 else 5 end end)} do
-    with fuel(all_bytes_mp, 8) do
+    with fuel(all_bytes, 8) do
       with fuel(list_len, 8) do
-        assert all_bytes_mp(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
-        assert all_bytes_mp(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
         if len <= 255 do ()
         else if len <= 65535 do ()
         else ()
@@ -1441,12 +1441,12 @@ mod Msgpack do
 
   @[lemma]
   pfn array_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | all_bytes_mp(encode_array_header(len))
+    : {Unit | all_bytes(encode_array_header(len))
               && list_len(encode_array_header(len), 0) == (if len <= 15 do 1 else if len <= 65535 do 3 else 5 end end)} do
-    with fuel(all_bytes_mp, 8) do
+    with fuel(all_bytes, 8) do
       with fuel(list_len, 8) do
-        assert all_bytes_mp(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
-        assert all_bytes_mp(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
         if len <= 15 do ()
         else if len <= 65535 do ()
         else ()
@@ -1457,12 +1457,12 @@ mod Msgpack do
 
   @[lemma]
   pfn map_header_is_smallest(len : {Int | _ >= 0 && _ <= 4294967295})
-    : {Unit | all_bytes_mp(encode_map_header(len))
+    : {Unit | all_bytes(encode_map_header(len))
               && list_len(encode_map_header(len), 0) == (if len <= 15 do 1 else if len <= 65535 do 3 else 5 end end)} do
-    with fuel(all_bytes_mp, 8) do
+    with fuel(all_bytes, 8) do
       with fuel(list_len, 8) do
-        assert all_bytes_mp(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
-        assert all_bytes_mp(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
+        assert all_bytes(uint16_bytes(len)) && list_len(uint16_bytes(len), 1) == 3
+        assert all_bytes(uint32_bytes(len)) && list_len(uint32_bytes(len), 1) == 5
         if len <= 15 do ()
         else if len <= 65535 do ()
         else ()
@@ -1513,7 +1513,7 @@ mod Msgpack do
   -- A Bin payload is written as bytes only, one for each element.
   @[lemma]
   pfn bytes_of_is_bytes(bs : List(Int))
-    : {Unit | all_bytes_mp(bytes_of(bs)) && list_len(bytes_of(bs), 0) == list_len(bs, 0)} do
+    : {Unit | all_bytes(bytes_of(bs)) && list_len(bytes_of(bs), 0) == list_len(bs, 0)} do
     match bs do
     Nil -> ()
     Cons(_, t) ->
@@ -1555,7 +1555,7 @@ mod Msgpack do
   -- bytes.
   @[lemma]
   pfn take_bytes_consumes(bs : List(Int), n : {Int | _ >= 0}, acc : List(Int), raw : List(Int), r : List(Int))
-    : {Unit | take_bytes(bs, n, acc) != Ok((raw, r)) || count_mp(r) == count_mp(bs) - n} do
+    : {Unit | take_bytes(bs, n, acc) != Ok((raw, r)) || count(r) == count(bs) - n} do
     if n <= 0 do ()
     else
       match bs do

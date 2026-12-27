@@ -1,0 +1,479 @@
+-- ForgeCheck: `forge check` after the dependency preflight (forge/lib/cmd_check.ml,
+-- and from forge/lib/cmd_build.ml: `check_all`, its cache, the diagnostic
+-- count and the summary line; forge/lib/compiler_identity.ml).
+--
+-- The preflight (`Cmd_build.deps_preflight`) hashes cached dependencies and
+-- may fetch one again, and stays in OCaml: forge runs it, then this.
+mod ForgeCheck do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+  needs IO.Clock
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn nul() : String do char_from_int(0) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(s)
+    let m = len(suffix)
+    n >= m && string_slice(s, n - m, m) == suffix
+  end
+
+  pfn has_sub(s : String, sub : String, i : Int) : Bool do
+    if i + len(sub) > len(s) do false
+    else if string_slice(s, i, len(sub)) == sub do true
+    else has_sub(s, sub, i + 1) end end
+  end
+
+  -- ── Diagnostics in what the compiler printed ──────────────────────────
+
+  -- Past an escape sequence that starts at `i` (after `ESC [`): to after its `m`.
+  pfn past_m(s : String, i : Int) : Int do
+    if i >= len(s) do i
+    else if at(s, i) == 109 do i + 1
+    else past_m(s, i + 1) end end
+  end
+
+  -- `start` is where the piece being kept began.
+  pfn strip_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
+    else if at(s, i) == 27 && i + 1 < len(s) && at(s, i + 1) == 91 do
+      let next = past_m(s, i + 2)
+      strip_from(s, next, next, Cons(string_slice(s, start, i - start), acc))
+    else strip_from(s, i + 1, start, acc) end end
+  end
+
+  doc "`s` without its colour sequences (`ESC [ ... m`)."
+  fn strip_ansi(s : String) : String do
+    string_join(List.reverse(strip_from(s, 0, 0, Nil)), "")
+  end
+
+  pfn title_end(l : String, i : Int) : Int do
+    if i >= len(l) do i
+    else
+      let c = at(l, i)
+      if (c >= 65 && c <= 90) || c == 32 || c == 58 do title_end(l, i + 1) else i end
+    end
+  end
+
+  -- The title of a rendered header, `-- <TITLE> --...`: capitals, spaces and colons.
+  pfn header(l : String) : Option(String) do
+    let n = len(l)
+    if n < 6 || string_slice(l, 0, 3) != "-- " do None
+    else
+      let e = title_end(l, 3)
+      if e > 4 && e + 1 < n && at(l, e) == 45 && at(l, e + 1) == 45 && at(l, e - 1) == 32 do Some(string_slice(l, 3, e - 4))
+      else None end
+    end
+  end
+
+  pfn count_lines(lines : List(String), e : Int, w : Int) : (Int, Int) do
+    match lines do
+      Nil -> (e, w)
+      Cons(raw, rest) ->
+        let l = strip_ansi(raw)
+        match header(l) do
+          Some(t) ->
+            if string_starts_with(t, "WARNING") do count_lines(rest, e, w + 1)
+            else if string_starts_with(t, "HINT") do count_lines(rest, e, w)
+            else count_lines(rest, e + 1, w) end end
+          None ->
+            if has_sub(l, ": error: ", 0) do count_lines(rest, e + 1, w)
+            else if has_sub(l, ": warning: ", 0) do count_lines(rest, e, w + 1)
+            else count_lines(rest, e, w) end end
+        end
+    end
+  end
+
+  doc "The errors and warnings in what the compiler printed on stderr: rendered headers and `file:line: error: ...` lines."
+  fn count_diagnostics(content : String) : (Int, Int) do
+    count_lines(ForgeText.split_on(content, 10), 0, 0)
+  end
+
+  pfn two(n : Int) : String do
+    if n < 10 do "0" ++ int_to_string(n) else int_to_string(n) end
+  end
+
+  pfn plural(n : Int, word : String) : String do
+    int_to_string(n) ++ " " ++ word ++ (if n == 1 do "" else "s" end)
+  end
+
+  doc """
+  The summary line of a check or build: the time, with the counts that are
+  not zero before it.  `elapsed_ms` is shown in seconds with two decimals.
+  """
+  fn summary(elapsed_ms : Int, errors : Int, warnings : Int) : String do
+    let cs = (elapsed_ms + 5) / 10
+    let time = int_to_string(cs / 100) ++ "." ++ two(cs % 100) ++ "s"
+    let parts = List.append((if errors > 0 do [plural(errors, "error")] else Nil end), (if warnings > 0 do [plural(warnings, "warning")] else Nil end))
+    match parts do
+      Nil -> "  " ++ time
+      _ -> "  " ++ string_join(parts, ", ") ++ " — " ++ time
+    end
+  end
+
+  -- ── The check cache's key ─────────────────────────────────────────────
+
+  pfn find_tag(env : String, tag : String, i : Int) : Option(Int) do
+    if i + len(tag) > len(env) do None
+    else if string_slice(env, i, len(tag)) == tag && (i == 0 || at(env, i - 1) == 32) do Some(i + len(tag))
+    else find_tag(env, tag, i + 1) end end
+  end
+
+  pfn flush(cur : List(String), items : List(String)) : List(String) do
+    match cur do
+      Nil -> items
+      _ -> Cons(string_join(List.reverse(cur), ""), items)
+    end
+  end
+
+  -- Outside quotes: `:` ends an entry, a space ends the value.
+  pfn bare(env : String, i : Int, cur : List(String), items : List(String)) : List(String) do
+    if i >= len(env) || at(env, i) == 32 do flush(cur, items)
+    else
+      let c = at(env, i)
+      if c == 58 do bare(env, i + 1, Nil, flush(cur, items))
+      else if c == 39 do quoted(env, i + 1, cur, items)
+      else if c == 92 && i + 1 < len(env) do bare(env, i + 2, Cons(string_slice(env, i + 1, 1), cur), items)
+      else bare(env, i + 1, Cons(string_slice(env, i, 1), cur), items) end end end
+    end
+  end
+
+  pfn quoted(env : String, i : Int, cur : List(String), items : List(String)) : List(String) do
+    if i >= len(env) do flush(cur, items)
+    else if at(env, i) == 39 do bare(env, i + 1, cur, items)
+    else quoted(env, i + 1, Cons(string_slice(env, i, 1), cur), items) end end
+  end
+
+  doc "The directories a prefix from `ForgeBuildPaths.lib_path_env` puts on MARCH_LIB_PATH, in order."
+  fn lib_dirs_of_env(env : String) : List(String) do
+    match find_tag(env, "MARCH_LIB_PATH=", 0) do
+      None -> Nil
+      Some(start) -> List.reverse(bare(env, start, Nil, Nil))
+    end
+  end
+
+  pfn sorted_entries(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) ->
+        List.sort_by(List.filter(names, fn n -> n != "." && n != ".."), fn (a, b) -> ForgeText.order(a, b) <= 0)
+      _ -> Nil
+    end
+  end
+
+  pfn enter(ancestors : List(String), dir : String) : Option(List(String)) do
+    match File.real_path(dir) do
+      Ok(Ok(id)) -> if List.any(ancestors, fn a -> a == id) do None else Some(Cons(id, ancestors)) end
+      _ -> Some(ancestors)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn sources_walk(ancestors : List(String), acc : List(String), d : String) : List(String) do
+    match enter(ancestors, d) do
+      None -> acc
+      Some(inside) -> sources_each(inside, acc, d, sorted_entries(d))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn sources_each(ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let p = join(d, name)
+        let acc2 =
+          if len(name) > 0 && at(name, 0) == 46 do acc
+          else if is_dir(p) do sources_walk(ancestors, acc, p)
+          else if !exists(p) do acc
+          else if ends_with(p, ".march") || ends_with(p, ".march.spans") do Cons(p, acc)
+          else acc end end end end
+        sources_each(ancestors, acc2, d, rest)
+    end
+  end
+
+  doc "Every source the compiler can read from a library directory: each `.march` file and `.march.spans` beside one, dot entries left out."
+  fn lib_dir_sources(dir : String) : List(String) do
+    if is_dir(dir) do List.reverse(sources_walk(Nil, Nil, dir)) else Nil end
+  end
+
+  -- A file in the key: its path and the digest of its bytes.
+  pfn file_part(f : String) : String do
+    let digest = match read(f) do
+      Some(bytes) -> md5(bytes)
+      None -> "<unreadable>"
+    end
+    f ++ nul() ++ digest ++ nul()
+  end
+
+  pfn dir_part(dir : String) : String do
+    nul() ++ "libdir:" ++ dir ++ nul() ++ string_join(List.map(lib_dir_sources(dir), fn f -> file_part(f)), "")
+  end
+
+  doc """
+  The key of a check: the files by path and contents, the prefix, every
+  source under each library directory, the grants file, the compiler, and
+  whether this is a library's check.  Any change to one of them is a new key.
+  """
+  fn cache_key(library : Bool, env : String, compiler_id : String, files : List(String)) : String do
+    let sorted = List.sort_by(files, fn (a, b) -> ForgeText.order(a, b) <= 0)
+    let grants = match ForgeBuildPaths.dep_grants_file_of_env(env) do
+      None -> ""
+      Some(f) ->
+        nul() ++ "grants:" ++ (match read(f) do
+          Some(text) -> text
+          None -> "<unreadable>"
+        end)
+    end
+    md5("forge-check-cache v2" ++ nul() ++ nul() ++ "compiler:" ++ compiler_id ++ nul()
+        ++ (if library do nul() ++ "library" ++ nul() else "" end)
+        ++ string_join(List.map(sorted, fn f -> file_part(f)), "")
+        ++ env
+        ++ string_join(List.map(lib_dirs_of_env(env), fn d -> dir_part(d)), "")
+        ++ grants)
+  end
+
+  -- ── The compiler a prefix runs ────────────────────────────────────────
+
+  pfn is_space(c : Int) : Bool do
+    c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+  end
+
+  pfn trim_start(s : String, i : Int) : Int do
+    if i < len(s) && is_space(at(s, i)) do trim_start(s, i + 1) else i end
+  end
+
+  pfn trim_end(s : String, i : Int) : Int do
+    if i > 0 && is_space(at(s, i - 1)) do trim_end(s, i - 1) else i end
+  end
+
+  pfn trim(s : String) : String do
+    let a = trim_start(s, 0)
+    let b = trim_end(s, len(s))
+    if b <= a do "" else string_slice(s, a, b - a) end
+  end
+
+  doc "The `march` a shell finds under `prefix`, if any."
+  fn resolve_march(prefix : String) : Option(String) do
+    match Process.run("sh", ["-c", prefix ++ "sh -c 'command -v march'"]) do
+      Ok(Ok(r)) ->
+        let o = trim(Process.stdout(r))
+        if Process.exit_code(r) == 0 && o != "" do Some(o) else None end
+      _ -> None
+    end
+  end
+
+  doc """
+  The compiler `march` resolves to under `prefix`, as one digest: its path,
+  real path and bytes, the active toolchain (`global`) and MARCH_STDLIB.
+  """
+  fn compiler_identity(prefix : String, global : Option(String), stdlib : Option(String)) : String do
+    let parts = match resolve_march(prefix) do
+      None -> ["march-unresolved"]
+      Some(p) ->
+        let real = ForgeBuildPaths.real(p)
+        let digest = match read(real) do
+          Some(bytes) -> md5(bytes)
+          None -> "unreadable"
+        end
+        [p, real, digest]
+    end
+    let g = match global do
+      Some(v) -> v
+      None -> ""
+    end
+    let s = match stdlib do
+      Some(v) -> v
+      None -> ""
+    end
+    md5(string_join(List.append(parts, [g, s]), nul()))
+  end
+
+  -- ── Running the check ─────────────────────────────────────────────────
+
+  -- What forge needs from outside to run a check.
+  type FxEnv = { march_home : Option(String), stdlib : Option(String), tmp : String }
+
+  pfn pid() : String do
+    match Process.pid() do
+      Ok(n) -> int_to_string(n)
+      Err(_) -> "0"
+    end
+  end
+
+  -- True when stderr is a terminal: a child that shares it can tell.
+  pfn stderr_is_tty() : Bool do
+    match Process.run_inherit("sh", ["-c", "test -t 2"]) do
+      Ok(Ok(0)) -> true
+      _ -> false
+    end
+  end
+
+  doc """
+  Run the shell command `cmd` with its stderr kept in a file, print that on
+  stderr, and give the exit status and the text.  The compiler is told to
+  colour its output when stderr is a terminal.
+  """
+  fn run_capturing_stderr(env : FxEnv, tty : Bool, cmd : String) : (Int, String) do
+    let colour = if tty do "MARCH_COLOR=always " else "" end
+    let tmp = join(env.tmp, "forge_diag" ++ pid() ++ ".tmp")
+    let rc = match Process.run_inherit("sh", ["-c", colour ++ cmd ++ " 2>" ++ ForgeText.shell_quoted(tmp)]) do
+      Ok(Ok(code)) -> code
+      _ -> 127
+    end
+    let content = match read(tmp) do
+      Some(text) -> text
+      None -> ""
+    end
+    Authority.ignore(IO.write_err(content))
+    Authority.ignore(File.delete(tmp))
+    (rc, content)
+  end
+
+  pfn write_atomically(path : String, text : String) : Unit do
+    let tmp = path ++ ".tmp." ++ pid()
+    Authority.ignore(File.write(tmp, text))
+    Authority.ignore(File.rename(tmp, path))
+    ()
+  end
+
+  doc """
+  Check `files` together in one `march check`.  A check that passes is kept
+  under `cache_dir` with what it printed; the same check again runs no
+  compiler and prints that text.  Gives 0 or 1 (failed), the errors and the
+  warnings.
+  """
+  fn check_all(env : FxEnv, library : Bool, prefix : String, cache_dir : String, files : List(String)) : (Int, Int, Int) do
+    match files do
+      Nil -> (0, 0, 0)
+      _ ->
+        let global = match env.march_home do
+          Some(home) -> ForgeToolchain.global_version(home)
+          None -> None
+        end
+        let key = cache_key(library, prefix, compiler_identity(prefix, global, env.stdlib), files)
+        let pass = join(cache_dir, key ++ ".pass")
+        let colour_path = pass ++ ".color"
+        match read(pass) do
+          Some(plain) ->
+            let text =
+              if plain != "" && stderr_is_tty() do
+                match read(colour_path) do
+                  Some(coloured) -> coloured
+                  None -> plain
+                end
+              else plain end
+            Authority.ignore(IO.write_err(text))
+            match count_diagnostics(plain) do
+              (e, w) -> (0, e, w)
+            end
+          None ->
+            let quoted = string_join(List.map(files, fn f -> ForgeText.shell_quoted(f)), " ")
+            let cmd = prefix ++ "march check" ++ (if library do " --library" else "" end) ++ " " ++ quoted
+            match run_capturing_stderr(env, stderr_is_tty(), cmd) do
+              (rc, content) ->
+                match count_diagnostics(content) do
+                  (e, w) ->
+                    if rc == 0 && e == 0 do
+                      let plain = strip_ansi(content)
+                      Authority.ignore(Dir.mkdir_p(cache_dir))
+                      if plain != content do write_atomically(colour_path, content)
+                      else
+                        Authority.ignore(File.delete(colour_path))
+                        ()
+                      end
+                      write_atomically(pass, plain)
+                    else () end
+                    ((if rc == 0 do 0 else 1 end), e, w)
+                end
+            end
+        end
+    end
+  end
+
+  pfn has_real(files : List(String), target : String) : Bool do
+    List.any(files, fn f -> ForgeBuildPaths.real(f) == target)
+  end
+
+  pfn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
+    match loads do
+      Nil -> printed
+      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
+    end
+  end
+
+  doc """
+  `forge check`, from after the dependency preflight: check every `.march`
+  file under lib/ and, for an app or a tool, the entry file.  Prints the
+  summary line and `checked N file(s) in <lib>`.
+  """
+  fn run(world : ForgeProject.FpWorld, env : FxEnv, cwd : String) : Result((), String) do
+    let t0 = Authority.must(System.now_ms())
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            let lib_dir = join(proj.root, "lib")
+            let files = ForgeBuildPaths.find_march_files(lib_dir)
+            let entry = if proj.kind == "lib" do None else Some(ForgeProject.entry(proj, false)) end
+            let has_entry = match entry do
+              Some(Ok(_)) -> true
+              _ -> false
+            end
+            if List.is_empty(files) && !has_entry do Err("no .march files found in " ++ lib_dir)
+            else
+              match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
+                (granted, loads) ->
+                  let _ = warn_loads(world, printed, loads)
+                  match (granted, entry) do
+                    (Err(e), _) -> Err(e)
+                    (_, Some(Err(e))) -> Err(e)
+                    (Ok(prefix), _) ->
+                      let all_files = match entry do
+                        Some(Ok(entry_path)) ->
+                          if has_real(files, ForgeBuildPaths.real(entry_path)) do files else Cons(entry_path, files) end
+                        _ -> files
+                      end
+                      let cache_dir = join(proj.root, join(".forge", "check-cache"))
+                      match check_all(env, proj.kind == "lib", prefix, cache_dir, all_files) do
+                        (failed, errors, warnings) ->
+                          println(summary(Authority.must(System.now_ms()) - t0, errors, warnings))
+                          if failed > 0 do Err("typecheck failed")
+                          else
+                            println("checked " ++ int_to_string(List.length(all_files)) ++ " file(s) in " ++ lib_dir)
+                            Ok(())
+                          end
+                      end
+                  end
+              end
+            end
+        end
+    end
+  end
+end

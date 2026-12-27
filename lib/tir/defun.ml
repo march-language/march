@@ -73,11 +73,12 @@ let builtin_names : StringSet.t =
       "file_open_write"; "file_write_handle"; "file_seek"; "file_flush";
       "dir_open"; "dir_open_write"; "file_open_at"; "dir_list_at";
       "file_write"; "file_append"; "file_append_sync"; "file_delete"; "file_copy"; "file_rename"; "file_stat";
+      "file_symlink"; "file_read_link"; "file_real_path";
       "file_create_dir"; "file_create_dir_all";
       "dir_mkdir"; "dir_mkdir_p"; "dir_rmdir"; "dir_rm_rf"; "dir_list";
       "process_argv";
       "process_env"; "process_set_env"; "process_cwd"; "process_exit";
-      "process_pid"; "process_spawn_sync"; "process_spawn_lines";
+      "process_pid"; "process_spawn_sync"; "process_spawn_inherit"; "process_spawn_lines";
       "process_spawn_async"; "process_read_line"; "process_write"; "process_kill_proc"; "process_wait_proc";
       (* TCP/network builtins *)
       "tcp_connect"; "tcp_connect_timeout"; "tcp_close"; "tcp_shutdown"; "sleep_ms"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout"; "tcp_local_port";

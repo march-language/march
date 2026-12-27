@@ -12,11 +12,13 @@
 --   forge-march why [--explain] [--] PACKAGE
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
+--   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 --   forge-march licenses [--json] [--strict]
 --   forge-march clean [--cas] [--all]
 --   forge-march version [--tag] [--] [SPEC]
 --   forge-march init
+--   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march toolchain list
 --   forge-march toolchain which
 --   forge-march toolchain pin [--] VERSION
@@ -29,6 +31,7 @@
 -- fails, and 2 when it does not understand the arguments.
 mod ForgeMain do
   needs IO.Console
+  needs IO.Clock
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
@@ -36,8 +39,11 @@ mod ForgeMain do
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
+                 | FmNew(String, String, Option(String))
+                 | FmCheck
                  | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
+                 | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
 
   pfn query_args(args : List(String), explain : Bool) : FmCommand do
@@ -102,6 +108,16 @@ mod ForgeMain do
     end
   end
 
+  pfn new_args(args : List(String), kind : String, reference : Option(String)) : FmCommand do
+    match args do
+      Cons("--lib", rest) -> new_args(rest, "lib", reference)
+      Cons("--tool", rest) -> new_args(rest, "tool", reference)
+      Cons("--syntax-reference", Cons(file, rest)) -> new_args(rest, kind, Some(file))
+      Cons("--", Cons(name, Nil)) -> FmNew(name, kind, reference)
+      _ -> FmUsage
+    end
+  end
+
   -- One argument, after an optional `--`.
   pfn one_arg(args : List(String)) : Option(String) do
     match args do
@@ -158,6 +174,8 @@ mod ForgeMain do
       Cons("tree", rest) -> tree_args(rest, false)
       Cons("why", rest) -> why_args(rest, false, None)
       Cons("facts-query", rest) -> query_args(rest, false)
+      Cons("facts-check", Cons(facts, Cons(rules, Nil))) ->
+        if string_starts_with(facts, "-") do FmUsage else FmCheckRules(facts, rules) end
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
@@ -165,7 +183,9 @@ mod ForgeMain do
       Cons("clean", rest) -> clean_args(rest, false, false)
       Cons("version", rest) -> version_args(rest, false, None)
       Cons("init", Nil) -> FmInit
+      Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
+      Cons("check", Nil) -> FmCheck
       _ -> FmUsage
     end
   end
@@ -210,12 +230,22 @@ mod ForgeMain do
       FmClean(cas, all) -> finish(ForgeCmdClean.run(world, cwd, cas, all))
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
+      FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
+      FmCheck ->
+        let tmp = match Authority.must(Process.env("TMPDIR")) do
+          Some(d) -> d
+          None -> "/tmp"
+        end
+        let env = { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
+                    stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
+        finish(ForgeCheck.run(world, env, cwd))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
+      FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmWhyCap(explain, all, from, facts, cap) -> finish(ForgeCmdFacts.run_why_cap(facts, cap, from, all, explain))
       FmUsage ->
         IO.warn("usage: forge-march tree [--cycles]")
@@ -224,9 +254,12 @@ mod ForgeMain do
         IO.warn("       forge-march clean [--cas] [--all]")
         IO.warn("       forge-march version [--tag] [SPEC]")
         IO.warn("       forge-march init")
+        IO.warn("       forge-march check    (after forge's dependency preflight)")
+        IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
+        IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY")
         Authority.ignore(Process.exit(2))
     end

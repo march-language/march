@@ -220,6 +220,65 @@ mod File do
     Ok(file_delete(path))
   end
   doc """
+  Make `path` a symbolic link to `target` (the order of `ln -s target path`).
+  `target` is stored as written: a relative target is relative to the
+  directory `path` is in. Returns `Ok(:ok)`, or `Err(FileError)` when `path`
+  exists already or its directory cannot be written.
+
+  The capability checked is `IO.FileWrite` on `path`. The target is text and
+  is not checked: under a path scope, an operation through the link is
+  checked where the link leads, when it is made.
+
+  ## Examples
+
+      File.symlink("versions/v1.2.0", "current")
+  """
+  fn symlink(target : String, path : String) : Result(Result(Unit, FileError), CapError) do
+    let? _ = Authority.check("IO.FileWrite", path)
+    Ok(file_symlink(target, path))
+  end
+
+  doc """
+  The target of the symbolic link at `path`, as it is written in the link
+  (not resolved). `Err(NotFound(path))` when nothing is there, and
+  `Err(IoError(...))` when `path` is not a symbolic link.
+
+  ## Examples
+
+      match File.read_link("current") do
+        Ok(Ok(target)) -> target
+        _ -> ""
+      end
+  """
+  fn read_link(path : String) : Result(Result(String, FileError), CapError) do
+    let? _ = Authority.check("IO.FileRead", path)
+    Ok(file_read_link(path))
+  end
+
+  doc """
+  The absolute path of `path` with every symbolic link, `.` and `..`
+  resolved. Two paths name the same file or directory exactly when their
+  real paths are equal. `Err(NotFound(path))` when `path` does not exist.
+
+  The capability checked is `IO.FileRead` on `path`. Under a path scope the
+  answer is given only when the real location is itself inside the scope;
+  otherwise the call is refused as a read of `path` would be
+  (`Err(Permission(path))`), so it never names a place the caller may not
+  read.
+
+  ## Examples
+
+      match File.real_path(".") do
+        Ok(Ok(dir)) -> dir
+        _ -> "."
+      end
+  """
+  fn real_path(path : String) : Result(Result(String, FileError), CapError) do
+    let? _ = Authority.check("IO.FileRead", path)
+    Ok(file_real_path(path))
+  end
+
+  doc """
   Copy the contents of `src` to `dest`, creating or overwriting `dest`.
   Returns `Ok(:ok)` or `Err(FileError)` (reported as `IoError(msg)`).
   """
