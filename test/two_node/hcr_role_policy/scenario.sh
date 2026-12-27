@@ -151,7 +151,7 @@ wait_line b "front: hosted answer 407"
 ctl_until 40 "a leader" ctl_leader
 ctl_until 40 "both nodes reporting" ctl_all_reporting back-a front-b
 eps="$(ctl_api_ep a),$(ctl_api_ep b)"
-CANARY=0 FOLLOW_S=90 "$HCR" release "$work/keys" "$eps" shared back "$work/v3/v3.so" "$work/v2/v2.so.hcr_manifest" \
+CANARY=0 FOLLOW_S=$(( 90 * TIME_SCALE )) "$HCR" release "$work/keys" "$eps" shared back "$work/v3/v3.so" "$work/v2/v2.so.hcr_manifest" \
   "$work/v2/v2.so.schemas.json" > "$work/release_v3.out" 2>&1 \
   || { cat "$work/release_v3.out" >&2; fail "the role body release (v3) through the control plane failed"; }
 grep -q "complete" "$work/release_v3.out" || fail "the v3 release did not complete: $(cat "$work/release_v3.out")"

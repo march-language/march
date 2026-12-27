@@ -84,7 +84,7 @@ wait_line c "control: certificate releases older than $floor are refused"
 ctl_until 60 "c to report again" presents c "$y_serial"
 
 # X again, in a new release: c refuses it, by issue order.
-if FOLLOW_S=60 "$HCR" certs "$work/keys" "$eps" "cert:c:$work/x/c.cert" > "$work/replay.out" 2> "$work/replay.err"; then
+if FOLLOW_S=$(( 60 * TIME_SCALE )) "$HCR" certs "$work/keys" "$eps" "cert:c:$work/x/c.cert" > "$work/replay.out" 2> "$work/replay.err"; then
   fail "c took back its superseded certificate X after a restart: $(cat "$work/replay.out")"
 fi
 grep -q "HALTED on c: cluster_node: the new certificate: certificate $x_serial was issued before $y_serial, the certificate in use" "$work/replay.err" \

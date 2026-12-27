@@ -1,4 +1,9 @@
-(** forge new <name> [--app|--lib|--tool]: scaffold a new project *)
+(** forge new <name> [--app|--lib|--tool]: scaffold a new project
+
+    Moved to March: forge/march/scaffold.march is what a forge with the
+    forge-march program beside it runs (forge/lib/march_program.ml).  This is
+    the fallback, held equal to it by forge/test/test_forge_march.ml.  A
+    change here is a change there, the texts of the files included. *)
 
 let write_file path content =
   let oc = open_out path in

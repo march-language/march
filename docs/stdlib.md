@@ -421,6 +421,7 @@ Enum.max_by(items, fn x -> x.score)   -- Option(a)
 IO.puts("Hello, World!")         -- print with newline
 IO.write("no newline")           -- print without newline
 IO.warn("warning message")       -- print to stderr
+IO.write_err("no newline added") -- write to stderr as it is
 IO.read_line()                   -- read a line from stdin -> String ("" at EOF)
 IO.read_line_opt()               -- Some(line), or None at end of input
 IO.gets("> ")                    -- print prompt, read line
@@ -639,6 +640,9 @@ File.append("log.txt", "line\n")   -- Result((), String)
 File.append_sync("audit.log", l)   -- like append, but fsyncs before Ok
 File.exists("config.json")         -- Bool
 File.delete("temp.txt")            -- Result((), String)
+File.symlink("versions/v1", "current")  -- make `current` a link to versions/v1
+File.read_link("current")          -- Ok("versions/v1"): the target as written
+File.real_path("current")          -- Ok("/abs/versions/v1"): every link resolved
 File.copy("src.txt", "dst.txt")    -- Result((), String)
 
 -- Directory

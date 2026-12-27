@@ -48,4 +48,4 @@ expected type is the pattern type, not `Reach`: record types are structural,
 and the printer recovers a declared name from the set of field names alone
 (`Typecheck_types._record_names`). The notes under the message name the
 field at fault. Filed:
-`specs/todos/2026-12-26-record-name-recovery-ignores-field-types.md`.
+`specs/progress/2026-12-26-record-name-recovery-checks-field-types.md`.

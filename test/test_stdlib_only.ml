@@ -430,10 +430,11 @@ let task8_raw_builtins = [
     "gpu_dispatch_check_raw"; "gpu_readback_check_raw";
     "print"; "print_line"; "print_stderr"; "io_read_line"; "io_read_line_opt"; "io_read_byte";
     "file_exists"; "file_read"; "file_stat"; "dir_exists"; "dir_list";
-    "file_write"; "file_append"; "file_append_sync"; "file_delete"; "file_rename"; "file_copy";
+    "file_write"; "file_append"; "file_append_sync"; "file_delete";
+    "file_symlink"; "file_read_link"; "file_real_path"; "file_rename"; "file_copy";
     "dir_mkdir"; "dir_mkdir_p"; "dir_rmdir"; "dir_rm_rf"; "dns_resolve";
     "process_env"; "process_set_env"; "process_cwd"; "process_argv"; "process_pid";
-    "process_exit"; "process_spawn_sync"; "process_spawn_lines";
+    "process_exit"; "process_spawn_sync"; "process_spawn_inherit"; "process_spawn_lines";
     "unix_time"; "unix_time_ms"; "uuid_v7"; "random_bytes"; "stdlib_random_bytes"; "uuid_v4"; "random_int";
     "signal_watch"; "signal_raise_self";
     "task_spawn"; "task_spawn_link"; "task_spawn_steal"; "task_spawn_with_cancel";

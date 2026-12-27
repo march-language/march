@@ -208,6 +208,10 @@ the job fails if a "static" binary has dynamic dependencies or won't run in a
 bare container, and on every leg if the packaged compiler cannot compile and
 run a program with only the archive's own runtime and stdlib (v0.5.0 shipped
 archives missing `runtime/third_party/` because only `--version` was checked).
+The packaged compiler also builds `libexec/forge-march`, the part of forge
+written in March (`scripts/build-forge-march.sh`, static on Linux), and the
+job fails if the packaged forge does not run it
+(`scripts/check-forge-march.sh`, also in the bare containers).
 `release.yml` calls it on a `v*` tag and publishes a release. Its `gate` job
 runs first and `build` needs it: `scripts/release-gate.sh SHA` exits 0 only if
 the tag's commit is on `main` and both `ci.yml` and `doc-lint.yml` have a

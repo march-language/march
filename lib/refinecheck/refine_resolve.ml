@@ -164,8 +164,10 @@ let uses_at (uses : (string * A.use_selector * string) list) (prefix : string) :
     Option.value ~default:[] (Hashtbl.find_opt (snd !uses_index) prefix)
   end
 
-let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : 'a option =
-  let lookup k = Hashtbl.find_opt defs k in
+(* The KEY of [defs] a call resolves to.  It reads which keys [defs] has,
+   never a value ([resolve_call]'s memo rests on that). *)
+let resolve_def_key (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : string option =
+  let lookup k = if Hashtbl.mem defs k then Some k else None in
   let qualify p n = if p = "" then n else p ^ "." ^ n in
   (* 0. A name an enclosing binder introduced is a LOCAL, not this module's
         function of that name — see [local_shadow].  Bail out before any
@@ -218,11 +220,78 @@ let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : strin
     in
     aliased
 
+let resolve_call_gen (ctx : rctx) (defs : (string, 'a) Hashtbl.t) (fname : string) : 'a option =
+  Option.bind (resolve_def_key ctx defs fname) (Hashtbl.find_opt defs)
+
 (* The same resolution rule over any table keyed like [defs]:
    [Refine_param.resolve_key] asks it WHICH definition a call reaches. *)
+(* [resolve_def_key] remembered per scope, for the table last asked about.
+   The walk asks for the same few names again and again (an operator or a
+   builtin misses at every enclosing prefix and every `use`), and each
+   question built and hashed one string per prefix.
+
+   Only the key is kept; the value is read on every call, because the gates
+   replace values while they run (a postcondition dropped until it is
+   proved).  The key depends on the scope and on which keys the table has.
+   A table given to [resolve_call] is built by [collect_all_defs] or copied
+   from one, and after that keys are replaced or added, never removed, so
+   the same table (by identity) with the same length has the same keys.
+   [Refine_param.key_tbl] does not qualify (it is reset and refilled in
+   place), which is why [resolve_call_gen] itself remembers nothing.
+   [ctx.locals] is not part of the scope: it is asked first, every time. *)
+type key_scope = {
+  ks_uses : (string * A.use_selector * string) list;
+  ks_aliases : (string * string) list;
+  ks_keys : (string, string option) Hashtbl.t;
+}
+
+type key_memo = {
+  km_defs : (string, fn_sig option) Hashtbl.t;
+  km_len : int;
+  km_scopes : (string, key_scope) Hashtbl.t;  (* by [modpath] *)
+}
+
+let key_memo : key_memo ref =
+  ref { km_defs = Hashtbl.create 1; km_len = 0; km_scopes = Hashtbl.create 1 }
+
+(* A check of the memo, off unless this is set or [MARCH_REFINE_RESOLVE_CHECK]
+   is in the environment: every remembered key is compared with a fresh
+   resolution.  [resolve_checks] counts the comparisons that passed. *)
+let resolve_check = ref (Sys.getenv_opt "MARCH_REFINE_RESOLVE_CHECK" <> None)
+let resolve_checks = ref 0
+
 let resolve_call (ctx : rctx) (defs : (string, fn_sig option) Hashtbl.t) (fname : string)
   : fn_sig option option =
-  resolve_call_gen ctx defs fname
+  if List.mem fname ctx.locals then None
+  else begin
+    let len = Hashtbl.length defs in
+    if !key_memo.km_defs != defs || !key_memo.km_len <> len then
+      key_memo := { km_defs = defs; km_len = len; km_scopes = Hashtbl.create 64 };
+    let scopes = !key_memo.km_scopes in
+    let keys =
+      match Hashtbl.find_opt scopes ctx.modpath with
+      | Some ks when ks.ks_uses == ctx.uses && ks.ks_aliases == ctx.aliases -> ks.ks_keys
+      | _ ->
+        let ks = { ks_uses = ctx.uses; ks_aliases = ctx.aliases; ks_keys = Hashtbl.create 32 } in
+        Hashtbl.replace scopes ctx.modpath ks;
+        ks.ks_keys
+    in
+    let key =
+      match Hashtbl.find_opt keys fname with
+      | Some k ->
+        if !resolve_check then begin
+          if resolve_def_key ctx defs fname <> k then
+            failwith ("Refine_resolve.resolve_call: the remembered key of `" ^ fname ^ "` is stale");
+          incr resolve_checks
+        end;
+        k
+      | None ->
+        let k = resolve_def_key ctx defs fname in
+        Hashtbl.replace keys fname k;
+        k
+    in
+    Option.bind key (Hashtbl.find_opt defs)
+  end
 
 (* [resolve_call], then the DEFAULT-ARGUMENT arity variant.  A function with
    a defaulted parameter, `fn f(a : Int, b : {Int | b > 0} \\ 1)`, does not

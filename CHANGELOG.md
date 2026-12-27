@@ -26,6 +26,24 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
+  `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
+  `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
+  installed with `opam` still lacks it.
+- **Project rules in `forge check`.** Put Datalog rules over the facts of `forge facts` in a `rules.dl` at the
+  project root, for example "nothing in `Billing` reaches `IO.Network`". `forge check` fails if a relation named
+  `violation` or `violation_...` has an answer, and prints each answer with its proof. See `docs/tooling.md`.
+- **`forge facts` knows about contracts.** `--obligations` prints each refinement contract the checker looked at,
+  with its verdict and the function that holds it, and `lemma` facts name the lemmas. A rule can ask which
+  functions reach a contract that is not proved.
+- **`Process.run_inherit(command, args)`** runs a child that shares the program's stdin, stdout and
+  stderr: its output appears as it is written and keeps its colours, and it can read the terminal.
+  It returns the exit code (128 + n for a child that signal n ended). `Process.run` still captures.
+- **`File.symlink(target, path)`, `File.read_link(path)` and `File.real_path(path)`.** Make a
+  symbolic link, read where one points, and resolve a path to its real location. Under a path scope
+  each is refused where a read or write of the same path would be, so `real_path` never names a
+  place outside the scope.
+- **`IO.write_err(s)`** writes to stderr with no newline added, as `IO.write` does to stdout.
 - **Datalog rules the compiler checks: `~dl"..."` and `derive Relation`.** A `~dl"..."` literal is a Datalog
   program, checked when your program is built. A syntax error, a relation written with two widths, an unsafe
   variable, rules with no stratification, a relation nothing defines, the wrong number of columns and a column of
@@ -54,8 +72,7 @@ git log is authoritative for exact commits.
   each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
   capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
   refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
-  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
-  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
+  run on `stdlib/datalog.march` in the `forge-march` program. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
 - **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
   (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
   project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
@@ -300,7 +317,14 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge build` no longer ends with an internal error for a dangling link under `lib/`.** A link
+  whose target is gone stopped the walk over the library directories with an uncaught `Sys_error`.
+  It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
+  says it cannot read the file.
 
+- **An error names a record type only when the field types match.** A record with the same field names as a
+  declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
+  now shows the pattern's own type.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -761,7 +785,16 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
+  OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
+  hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.
+- **`forge clean` and `forge version`, run in March, show what rm and git print as they print it.**
+  The March program used to collect a child's output and print it when the child had ended; it now
+  gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **`Datalog.add` and `Datalog.retract` are incremental for every program.** With `not` or a lattice column they
+  used to evaluate everything again. Now only the relations a change reaches are worked out again.
+- **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
   built at the first evaluation and reused, in compiled code (safely across threads) and in the interpreter, so a
@@ -775,6 +808,8 @@ git log is authoritative for exact commits.
   `FORGE_MARCH_BIN=off` runs the OCaml code, `FORGE_MARCH_BIN=PATH` picks another program, and
   `FORGE_MARCH_TRACE=1` says which one runs. Release archives do not carry the program yet, so they
   keep running the OCaml code.
+- **`forge new` runs in March**, in `forge-march`: the same files, the same repository, the same
+  messages. The OCaml code stays as the fallback.
 - **`forge toolchain list`, `which`, `pin` and `uninstall` run in March**, in `forge-march`, with the
   same output, exit status and files as the OCaml code, which stays as the fallback. `forge toolchain
   install`, `use` and `list --remote` are unchanged.
@@ -801,6 +836,15 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Refinement checking analyses reflection once per pass.** The checker decided which
+  functions are reflected twice in each pass (once assuming every missing termination proof,
+  to know which proofs to look for, and once for real), and the two runs repeated the same walk
+  over the whole program. They now share everything that does not depend on a termination
+  certificate. A scan of every call site per lambda of a specialised call is also gone, and the
+  function a call name refers to is looked up once per module scope. On the
+  forgepm application (4 cores) the refinement stage of a compile after an edit drops from
+  9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
+  Diagnostics are unchanged.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
@@ -1079,6 +1123,10 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **New guide: [Asking questions about a project](docs/datalog-tooling.md).** One small project, taken through
+  `forge why`, `forge audit --why`, `forge facts --why-cap`, your own rules with `forge facts --rules`, project
+  rules in `forge check`, and contracts as facts. It starts with a short primer on writing Datalog rules and ends
+  with the same rules inside a March program, as a checked `~dl` literal.
 - **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
   longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
   referenced functions' capabilities); the Hot code reload row describes the two deploy

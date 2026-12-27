@@ -25,6 +25,16 @@ mod DenialLaws do
 
   @[lemma]
   @[symbolic]
+  fn file_read_link_denial(path : String)
+    : {Unit | denial_propagates(File.read_link(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_real_path_denial(path : String)
+    : {Unit | denial_propagates(File.real_path(path), "IO.FileRead", path)} do () end
+
+  @[lemma]
+  @[symbolic]
   fn file_stat_denial(path : String)
     : {Unit | denial_propagates(File.stat(path), "IO.FileRead", path)} do () end
 
@@ -62,6 +72,11 @@ mod DenialLaws do
   @[symbolic]
   fn file_delete_denial(path : String)
     : {Unit | denial_propagates(File.delete(path), "IO.FileWrite", path)} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn file_symlink_denial(target : String, path : String)
+    : {Unit | denial_propagates(File.symlink(target, path), "IO.FileWrite", path)} do () end
 
   @[lemma]
   @[symbolic]
@@ -170,6 +185,11 @@ mod DenialLaws do
 
   @[lemma]
   @[symbolic]
+  fn process_run_inherit_denial(command : String, args : List(String))
+    : {Unit | denial_propagates(Process.run_inherit(command, args), "IO.Process", command)} do () end
+
+  @[lemma]
+  @[symbolic]
   fn process_run_denial(command : String, args : List(String))
     : {Unit | denial_propagates(Process.run(command, args), "IO.Process", command)} do () end
 
@@ -212,6 +232,11 @@ mod DenialLaws do
   @[symbolic]
   fn io_puts_denial(s : String)
     : {Unit | denial_propagates(IO.puts(s), "IO.Console", "stdout")} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn io_write_err_denial(s : String)
+    : {Unit | denial_propagates(IO.write_err(s), "IO.Console", "stderr")} do () end
 
   @[lemma]
   @[symbolic]
