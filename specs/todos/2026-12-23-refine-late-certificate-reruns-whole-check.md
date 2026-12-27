@@ -22,7 +22,7 @@ both passes made are indexes. On forgepm the second pass is now about 2.1 s and 
 `Refine_reflect.install` 0.5 s, `gate_unverified_posts_ih` 0.35 to 0.75 s, the final walk 0.85 s,
 the lemma gates and manifest 0.15 s, `collect_all_defs` and the tables 0.13 s. Keeping the
 certificates between builds is a design question of its own:
-`specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
+`specs/progress/2026-12-27-refine-early-metric-certificates.md`.
 
 **2026-12-26** (`specs/progress/2026-12-26-refine-install-shared-analysis.md`): `main` had
 grown since (the stage was 8.4 s again, `Refine_reflect.install` 1.3 to 1.5 s per pass). The
@@ -31,12 +31,14 @@ is about 4.2 s and the second about 2.5 s of a 6.75 s stage. Per pass: `Refine_r
 0.75 s, `gate_unverified_posts_ih` 0.8 s and 0.4 s, the final walk 0.9 s and 0.7 s, the lemma
 gates and manifest 0.15 s, `collect_all_defs` and the tables 0.13 s. The design question of
 keeping the certificates between builds now has a proposal that proves each one:
-`specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
+`specs/progress/2026-12-27-refine-early-metric-certificates.md`.
+
+**2026-12-27** (`specs/progress/2026-12-27-refine-early-metric-certificates.md`): a written metric that follows from the guards
+around the call is now decided before `Refine_reflect.install`, so bastion's functions no longer
+cause a second pass (forgepm's stage: 9.3 s to 5.2 s, median). What remains is a metric that needs a
+callee's return contract or another function's equation. No program we measure has one.
 
 Ideas, none measured:
-- Decide the metric certificates of R2-blocked functions before `Refine_reflect.install`, by
-  walking only the decls that hold their metric sites, so one pass is enough. The certificate
-  must still be proved without the function's own equation.
 - Keep the first pass but limit its final walk to the decls holding metric sites. This changes
   what a cold second pass reads from the VC cache (a cached counterexample loses a model value
   that contains a newline, `Vc_cache.result_of_string`), so compare diagnostics cold and warm.

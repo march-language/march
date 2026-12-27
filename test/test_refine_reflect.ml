@@ -442,7 +442,7 @@ end
         let trivial = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check" "mod Tv do\n  fn one() : Int do 1 end\nend\n" in
         Alcotest.(check (list string)) "no re-check for a trivial program" [] (rechecks trivial);
         let cnt =
-          run ~env:"MARCH_REFLECT_DEBUG=1"
+          run ~env:"MARCH_REFLECT_DEBUG=1 MARCH_REFINE_EARLY_CERTS=0"
             "mod Lc do\n  @[decreases(n)]\n  fn cnt(n : {Int | _ >= 0}) : Int do\n    if n == 0 do 0 else cnt(n - 1) + 1 end\n  end\nend\n"
         in
         reflected cnt "cnt";
@@ -450,7 +450,7 @@ end
         | [ l ] when contains l "m.march:3:" -> ()
         | ls -> Alcotest.failf "expected one re-check naming m.march:3, got:\n%s" (String.concat "\n" ls));
     gated "a late metric certificate can unlock a second reflected function" (fun () ->
-        let out = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check --refine-report-sites=all" {|mod MetricChain do
+        let out = run ~env:"MARCH_REFLECT_DEBUG=1 MARCH_REFINE_EARLY_CERTS=0" ~args:"--check --refine-report-sites=all" {|mod MetricChain do
   cap verified
   @[decreases(n)]
   fn drop_one(n : Int) : Int do
