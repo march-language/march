@@ -318,6 +318,9 @@ phase of each pass of `Refine_check.check_module_pass`, time and calls of the di
 (key, cache lookup, solver), the VC-cache hits and misses by stage, and `visit <file>` per
 source file. Two passes in the table mean a late metric certificate
 (`MARCH_REFLECT_DEBUG=1` names the functions). The switch only measures.
+A written metric the guards alone prove is decided before the encoder, which spares that second
+pass (`Refine_check.early_metric_certs`, a `reflect-early:` line per function);
+`MARCH_REFINE_EARLY_CERTS=0` puts every certificate back on the two-pass route, for an A/B.
 `Refine_reflect.install` runs its analysis for two certificate tables and shares the part
 that reads no certificate (`analyze_multi`); `MARCH_REFLECT_ANALYZE_CHECK=1` also runs the
 two analyses separately and fails the check if the rows or an exported table differ.

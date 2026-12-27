@@ -164,7 +164,7 @@ sources; the oracles already do.
 - **The second pass itself**, now about 2.1 s of the 5.9 s stage, behind a first pass of about 3.7 s:
   `specs/todos/2026-12-23-refine-late-certificate-reruns-whole-check.md` (numbers updated),
   and the design question of keeping metric certificates between builds:
-  `specs/todos/2026-12-25-refine-metric-certificates-across-builds.md`.
+  `specs/progress/2026-12-27-refine-early-metric-certificates.md`.
 - **Three interpreter environments in the first pass**:
   `specs/todos/2026-12-25-refine-first-pass-builds-three-interpreter-environments.md`.
 - `Refine_reflect.install` is still run in full by both passes. Its time is spread over the
