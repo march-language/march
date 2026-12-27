@@ -235,6 +235,7 @@ let refine_suggest_post : string option ref = ref None
 let refine_suggest_post_all = ref false
 
 let do_test        = ref false   (* --test: compile test blocks into a test-runner binary *)
+let test_facts     = ref false   (* --test-facts: write the test program's facts beside the binary *)
 let emit_io_ops    = ref false   (* --emit-io-ops: print the generated stdlib/io_ops.march *)
 
 (** Capability MOCKING: the dictionary types resolve for IO capabilities, the

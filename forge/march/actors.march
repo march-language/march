@@ -1,0 +1,215 @@
+-- ForgeActors: `forge facts --actors`, what a project's actors do to each
+-- other, as Datalog rules over its facts.
+--
+-- Three questions: which actors may block each other for good, which messages
+-- nobody makes, and which actors nobody starts.  The compiler's facts are
+-- lib/typecheck/actor_facts.ml; docs/tooling.md documents them.
+--
+-- The answers are about actors as declared, not as running processes.  Two
+-- processes of one actor look the same here, so a tree whose nodes call their
+-- children is a cycle by these rules and may never block.  The report says
+-- "may".
+--
+-- Pure: facts in, lines out.
+mod ForgeActors do
+
+  doc """
+  `runs(F, G)`: while `F` runs, `G` may run on the same process. It follows
+  `refs`, except the edge from an actor to its handlers: a spawn runs the
+  actor's `init`, but the handlers run on the new process.
+
+  `waits(A, B)`: a handler of `A`, or code it runs, calls `B` and waits for
+  the answer. Until then `A` takes no other message, so if `B` waits for `A`
+  too, neither answers.
+  """
+  fn rules() : String do
+    "starts(A, F) :- handler(A, _, F, _). "
+    ++ "[self] runs(F, F) :- handler(_, _, F, _). "
+    ++ "[step] runs(F, H) :- runs(F, G), refs(G, H), not starts(G, H). "
+    ++ "via(A, F, G, B, M) :- handler(A, _, F, _), runs(F, G), calls(G, B, M), actor(B, _). "
+    ++ "waits(A, B) :- via(A, _, _, B, _). "
+    ++ "far(A, B) :- waits(A, B). "
+    ++ "far(A, C) :- waits(A, B), far(B, C). "
+    ++ "loops(A) :- far(A, A). "
+    ++ "made(A, M) :- makes(_, A, M). "
+    ++ "unmade(A, M) :- handler(A, M, _, K), K != stop, not made(A, M). "
+    ++ "started(A) :- spawns(_, A). "
+    ++ "started(A) :- supervises(_, A). "
+    ++ "unstarted(A) :- actor(A, _), not started(A). "
+    ++ "[unsure] unsure(F) :- calls(F, \"?\", _). "
+    ++ "[blind] unsure(G) :- handler(_, _, F, _), runs(F, G), unknown(G), fn(G, user, _)."
+  end
+
+  pfn sym(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  pfn text(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(x) -> x
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  pfn rows(db : Datalog.DlDb, p : String) : List(List(String)) do
+    List.map(Datalog.facts(db, p), fn r -> List.map(r, fn c -> text(c)))
+  end
+
+  pfn mem(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  pfn firsts(rs : List(List(String))) : List(String) do
+    List.filter_map(rs, fn r ->
+      match r do
+        Cons(x, _) -> Some(x)
+        Nil -> None
+      end)
+  end
+
+  pfn next(edges : List((String, String)), a : String) : List(String) do
+    List.filter_map(edges, fn e -> if Tuple.first(e) == a do Some(Tuple.second(e)) else None end)
+  end
+
+  -- Breadth first from a list of paths, each with its last node first: a
+  -- shortest path that arrives at `goal`.
+  pfn search(edges : List((String, String)), goal : String, paths : List(List(String)), seen : List(String))
+      : Option(List(String)) do
+    match paths do
+      Nil -> None
+      Cons(path, rest) ->
+        match path do
+          Nil -> None
+          Cons(at, _) ->
+            let outs = next(edges, at)
+            if mem(outs, goal) do Some(List.reverse(Cons(goal, path)))
+            else
+              let fresh = List.filter(outs, fn o -> not mem(seen, o))
+              search(edges, goal, List.append(rest, List.map(fresh, fn o -> Cons(o, path))), List.append(fresh, seen))
+            end
+        end
+    end
+  end
+
+  doc "A shortest cycle through `a`, written with `a` at both ends."
+  fn cycle(edges : List((String, String)), a : String) : List(String) do
+    match search(edges, a, [[a]], [a]) do
+      Some(p) -> p
+      None -> Nil
+    end
+  end
+
+  -- One shortest cycle for each actor on one, without repeating an actor
+  -- that an earlier cycle already shows.
+  pfn cycles(edges : List((String, String)), looped : List(String), shown : List(String)) : List(List(String)) do
+    match looped do
+      Nil -> Nil
+      Cons(a, rest) ->
+        if mem(shown, a) do cycles(edges, rest, shown)
+        else
+          let c = cycle(edges, a)
+          Cons(c, cycles(edges, rest, List.append(c, shown)))
+        end
+    end
+  end
+
+  -- `  (file:line)` when the facts say where `f` is.
+  pfn place(places : List(List(String)), f : String) : String do
+    match List.find(places, fn r ->
+      match r do
+        Cons(g, _) -> g == f
+        Nil -> false
+      end) do
+      Some(Cons(_, Cons(file, Cons(ln, Nil)))) -> "  (" ++ file ++ ":" ++ ln ++ ")"
+      _ -> ""
+    end
+  end
+
+  -- The functions a proof of `runs(F, G)` walks, F first.
+  pfn walk(p : Datalog.DlProof) : List(String) do
+    match p do
+      Datalog.DlBy(Datalog.DlFact("runs", Cons(_, Cons(g, Nil))), label, premises, _) ->
+        if label == "self" do [text(g)]
+        else
+          let before = List.flat_map(premises, fn q ->
+            match q do
+              Datalog.DlBy(Datalog.DlFact("runs", _), _, _, _) -> walk(q)
+              _ -> Nil
+            end)
+          List.append(before, [text(g)])
+        end
+      _ -> Nil
+    end
+  end
+
+  -- Why `a` waits for `b`: one way per function that makes the call.
+  pfn reasons(db : Datalog.DlDb, vias : List(List(String)), places : List(List(String)), a : String, b : String)
+      : List(String) do
+    List.filter_map(vias, fn r ->
+      match r do
+        Cons(x, Cons(f, Cons(g, Cons(y, Cons(m, Nil))))) ->
+          if x == a && y == b do
+            let path = match Datalog.explain(db, Datalog.fact("runs", [sym(f), sym(g)])) do
+              Some(p) -> walk(p)
+              None -> [f]
+            end
+            Some("      " ++ string_join(path, " -> ") ++ " calls " ++ b ++ "." ++ m ++ place(places, g))
+          else None end
+        _ -> None
+      end)
+  end
+
+  pfn pairs(rs : List(List(String))) : List((String, String)) do
+    List.filter_map(rs, fn r ->
+      match r do
+        Cons(a, Cons(b, Nil)) -> Some((a, b))
+        _ -> None
+      end)
+  end
+
+  pfn legs(c : List(String)) : List((String, String)) do
+    match c do
+      Cons(a, Cons(b, rest)) -> Cons((a, b), legs(Cons(b, rest)))
+      _ -> Nil
+    end
+  end
+
+  pfn section(title : String, lines : List(String)) : List(String) do
+    match lines do
+      Nil -> Nil
+      _ -> Cons("", Cons(title, lines))
+    end
+  end
+
+  pfn count(n : Int, one : String) : String do
+    if n == 1 do "1 " ++ one else int_to_string(n) ++ " " ++ one ++ "s" end
+  end
+
+  doc "The lines `forge facts --actors` prints."
+  fn report(facts : List(Datalog.DlFact)) : Result(List(String), String) do
+    match Datalog.of_string(rules()) do
+      Err(e) -> Err(Datalog.error_to_string(e))
+      Ok(prog) ->
+        match Datalog.run_with(prog, facts, Datalog.DlFirst, 1000000) do
+          Err(e) -> Err(Datalog.error_to_string(e))
+          Ok(db) ->
+            let places = rows(db, "at")
+            let vias = rows(db, "via")
+            let edges = pairs(rows(db, "waits"))
+            let actors = rows(db, "actor")
+            let found = cycles(edges, firsts(rows(db, "loops")), Nil)
+            let blocked = List.flat_map(found, fn c ->
+              Cons("  " ++ string_join(c, " -> "),
+                   List.flat_map(legs(c), fn l -> reasons(db, vias, places, Tuple.first(l), Tuple.second(l)))))
+            let unmade = List.map(pairs(rows(db, "unmade")), fn r ->
+              "  " ++ Tuple.first(r) ++ "." ++ Tuple.second(r)
+              ++ place(places, Tuple.first(r) ++ "_" ++ Tuple.second(r)))
+            let idle = List.map(firsts(rows(db, "unstarted")), fn a -> "  " ++ a)
+            let unsure = List.map(firsts(rows(db, "unsure")), fn f -> "  " ++ f ++ place(places, f))
+            Ok(Cons(count(List.length(actors), "actor") ++ ", " ++ count(List.length(found), "cycle") ++ " of calls",
+              List.append(section("these may wait for each other until a call times out:", blocked),
+              List.append(section("no code makes these messages:", unmade),
+              List.append(section("no code starts these actors:", idle),
+                          section("not followed, because the actor called or the function called is not known here:", unsure))))))
+        end
+    end
+  end
+end

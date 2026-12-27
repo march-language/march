@@ -104,11 +104,43 @@ let find_test_dir () =
     if Sys.file_exists cwd_test && Sys.is_directory cwd_test then Ok (Some cwd_test)
     else Ok None
 
+(** `forge test --affected`: run the tests that a change can reach.  The
+    build left the test program's graph in [<output>.testfacts]; the choice
+    and the record of the last run are forge-march's
+    (forge/march/affected.march), which prints them.  Without that program
+    there is nothing to choose with, so every test runs.  The record is
+    written after a failed run too: it keeps what passed, and a test with no
+    passing run on record runs again. *)
+let run_affected ~explain ~output (run_binary : string -> (unit, string) result) : (unit, string) result =
+  let facts = output ^ ".testfacts" and record = output ^ ".affected"
+  and only = output ^ ".only" and results = output ^ ".results" in
+  let remove f = try Sys.remove f with Sys_error _ -> () in
+  remove only; remove results;
+  match March_program.run
+          ([ "test-affected" ] @ (if explain then [ "--explain" ] else []) @ [ facts; record; only ]) with
+  | None ->
+    prerr_endline "warning: this forge has no forge-march beside it, so --affected runs every test";
+    run_binary ""
+  | Some rc when rc <> 0 -> Error "cannot choose the affected tests"
+  | Some _ ->
+    let none = match In_channel.with_open_bin only In_channel.input_all with
+      | text -> text = ""
+      | exception Sys_error _ -> false in
+    let r = if none then Ok ()
+      else run_binary (Printf.sprintf " --only=%s --results=%s" (Filename.quote only) (Filename.quote results)) in
+    (match March_program.run [ "test-record"; facts; record; only; results ] with
+     | Some 0 -> ()
+     | _ ->
+       (* An old record is only an earlier starting point: it never hides a
+          change, so the run's own verdict stands. *)
+       prerr_endline "warning: the record for the next --affected run was not written");
+    r
+
 (** Compile and run test files using the compile pipeline (march --compile --test).
     [entry] is the single test entrypoint file (the one with test blocks).
     [lib_path_env] is the MARCH_LIB_PATH prefix (same as forge build).
     [seed] forwards to property tests via MARCH_PROP_SEED env var. *)
-let invoke_compiled ?(verbose=false) ?(filter="") ?(seed="") ?(skip_properties=false) ?(release=false) ?(ffi_flags="") ~lib_path_env ~output test_entry =
+let invoke_compiled ?(verbose=false) ?(filter="") ?(seed="") ?(skip_properties=false) ?(release=false) ?(ffi_flags="") ?affected ~lib_path_env ~output test_entry =
   let verbose_flag = if verbose then " --verbose" else "" in
   let filter_flag  = if filter = "" then ""
                      else Printf.sprintf " --filter=%s" (Filename.quote filter) in
@@ -124,8 +156,8 @@ let invoke_compiled ?(verbose=false) ?(filter="") ?(seed="") ?(skip_properties=f
      binary links the same native shims as `forge build` — without them the
      link fails on undefined FFI symbols. *)
   let build_cmd =
-    Printf.sprintf "%smarch --compile --test%s -o %s%s %s"
-      lib_path_env opt_flag (Filename.quote output) ffi_flags (Filename.quote test_entry)
+    Printf.sprintf "%smarch --compile --test%s%s -o %s%s %s"
+      lib_path_env (if affected = None then "" else " --test-facts") opt_flag (Filename.quote output) ffi_flags (Filename.quote test_entry)
   in
   let build_rc = Sys.command build_cmd in
   if build_rc <> 0 then
@@ -135,10 +167,14 @@ let invoke_compiled ?(verbose=false) ?(filter="") ?(seed="") ?(skip_properties=f
        doesn't block exec() while the scanning daemon catches up. *)
     let _ = Sys.command (Printf.sprintf "codesign --sign - --force %s 2>/dev/null" (Filename.quote output)) in
     (* Run the compiled test binary *)
-    let run_cmd = Printf.sprintf "%s%s%s%s%s" skip_env seed_env (Filename.quote output) verbose_flag filter_flag in
-    let run_rc = Sys.command run_cmd in
-    if run_rc = 0 then Ok ()
-    else Error (Printf.sprintf "tests failed (exit %d)" run_rc)
+    let run_binary extra =
+      let run_cmd = Printf.sprintf "%s%s%s%s%s%s" skip_env seed_env (Filename.quote output) verbose_flag filter_flag extra in
+      let run_rc = Sys.command run_cmd in
+      if run_rc = 0 then Ok ()
+      else Error (Printf.sprintf "tests failed (exit %d)" run_rc) in
+    match affected with
+    | None -> run_binary ""
+    | Some explain -> run_affected ~explain ~output run_binary
   end
 
 (** Interpreter fallback: invoke `march test` directly.
@@ -345,7 +381,7 @@ let run_lemma_tests ~lib_path_env (files : string list) : (unit, string) result 
          else [ Printf.sprintf "lemma tests: the check failed in %s" (String.concat ", " failed) ]))
 
 (** Run forge test for a given list of test files (after directory expansion). *)
-let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) test_files =
+let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?affected test_files =
   (* coverage is only supported on the interpreter path *)
   let use_interp = coverage || Sys.getenv_opt "MARCH_TEST_INTERPRETER" = Some "1" in
   match Project.load_optional () with
@@ -424,10 +460,19 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
       match Cmd_build.ffi_flags_full ~scope proj with
       | Error msg -> Error msg
       | Ok ffi_flags ->
-        invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ~lib_path_env:lib_path_with_test ~output entry
+        invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ?affected ~lib_path_env:lib_path_with_test ~output entry
     end
 
-let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?(files=[]) () =
+let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?affected ?(files=[]) () =
+  let no what = Error (Printf.sprintf "--affected cannot be combined with %s" what) in
+  if affected <> None && files <> [] then no "test files: it chooses among all of the project's tests"
+  else if affected <> None && coverage then no "--coverage"
+  else if affected <> None
+       && (skip_properties || Sys.getenv_opt "MARCH_SKIP_PROPERTIES" = Some "1")
+  then no "skipped properties: a skipped property would be recorded as passed"
+  else if affected <> None && Sys.getenv_opt "MARCH_TEST_INTERPRETER" = Some "1"
+  then no "MARCH_TEST_INTERPRETER=1"
+  else
   if files <> [] then begin
     let expanded = expand_paths files in
     if expanded = [] then begin
@@ -449,5 +494,5 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
           Printf.printf "no test files found under %s\n%!" test_dir;
           Ok ()
         end else
-          run_files ~verbose ~filter ~coverage ~seed ~release ~reflection_parity test_files
+          run_files ~verbose ~filter ~coverage ~seed ~release ~reflection_parity ?affected test_files
       end

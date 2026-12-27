@@ -454,7 +454,8 @@ let serialize_fn_def ?(canon_tvars = false) ?(canon_sites = false) (fd : fn_def)
 let serialize_fn_sig ?(canon_tvars = false) (fd : fn_def) : bytes =
   with_canon ~tvars:canon_tvars ~sites:false (fun () -> to_bytes write_fn_sig fd)
 
-let serialize_type_def (td : type_def) : bytes =
+let serialize_type_def ?(canon_tvars = false) (td : type_def) : bytes =
+  with_canon ~tvars:canon_tvars ~sites:false @@ fun () ->
   let buf = Buffer.create 64 in
   (match td with
    | TDVariant (name, ctors) ->

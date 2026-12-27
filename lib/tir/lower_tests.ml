@@ -34,7 +34,7 @@ let run
     (test_pairs : (string * string) list ref)
     (decls : Ast.decl list)
   : unit =
-  let test_counter = ref 0 in
+  let seen : (string * string, int) Hashtbl.t = Hashtbl.create 64 in
   (* Qualify references to module-local fns/lets inside a lowered test or
      setup body.  Test blocks written inside `mod X do ... end` call the
      module's own (often private) helpers UNQUALIFIED, but those helpers
@@ -48,8 +48,9 @@ let run
   in
   (* Lower a test-body expression to a zero-arg TIR function. *)
   let lower_test_body test_env ~mod_prefix ~direct_fn_names ~test_span display_name body =
-    let fn_name = Tir_names.test_fn_name !test_counter in
-    incr test_counter;
+    let nth = Option.value ~default:0 (Hashtbl.find_opt seen (mod_prefix, display_name)) in
+    Hashtbl.replace seen (mod_prefix, display_name) (nth + 1);
+    let fn_name = Tir_names.test_fn_name ~mod_prefix ~display:display_name ~nth in
     let body', locals = Lower_state.with_fn_body (fun () ->
         Lower_match.lower_expr test_env body) in
     Provenance.attach_locals fn_name locals;
@@ -68,7 +69,7 @@ let run
       fn_params = [];
       fn_ret_ty = Tir.TCon ("Unit", []);
       fn_body   = body';
-      (* `__march_test_N__` runner wrapper: an ordinary zero-arg top-level
+      (* `__march_test_KEY__` runner wrapper: an ordinary zero-arg top-level
          fn from every RC/codegen consumer's perspective (dce.ml's root-set
          detection and llvm_emit's --test driver key off Tir_names.test_fn_name
          directly, not fn_kind), so FnNormal is honest here. *)

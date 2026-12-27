@@ -80,11 +80,13 @@ trying to do, and the table after it goes from a task to the command.
 | Start a project | `forge new my_app`, or `forge init` in an existing directory |
 | Build, run, test | `forge build`, `forge run`, `forge test`; add `--compiled` or `--release` for native builds |
 | Typecheck without building | `forge check` |
+| Run only the tests a change can reach | `forge test --affected`, with `--explain` for the reason |
 | Rebuild on every save | `forge watch`, `forge watch test`, `forge watch run` |
 | Apply the fixes the compiler already knows | `forge fix` |
 | Find a function by name, type or docstring | `forge search "map"`, `forge search --type "List(a) -> (a -> b) -> List(b)"` |
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
+| See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
 | See what a binary may do, or run it in a sandbox | `forge cap inspect`, `forge cap run` |
@@ -547,6 +549,12 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `lemma F` | User function `F` is an `@[lemma]` |
 | `obligation ID F KIND VERDICT LINE` | A contract the refinement checker looked at in `F`. `VERDICT` is `proved`, `violated`, `trusted` or `skipped`; `KIND` is `precondition`, `postcondition`, `division`, `termination`, `overflow` or `assertion`. Only with `--obligations` |
 | `module M FILE` | The file that declares a user module |
+| `actor A MODULE` | An actor of yours or a dependency's |
+| `handler A M F KIND` | `F` is `A`'s code for message `M`. `KIND` is `call` (the handler takes a `Reply`), `message`, or `stop` (`on_stop`) |
+| `spawns F A`, `supervises A B` | `F`'s body starts actor `A`; `A`'s `supervise` block starts `B` |
+| `sends F A M` | `F`'s body sends message `M` to `A` and goes on: `send`, `send_checked`, `Actor.cast`, `Actor.send_after` |
+| `calls F A M` | `F`'s body calls `A` with `M` and waits: `Actor.call` |
+| `makes F A M` | `F`'s body builds `A`'s message `M`, whether or not it sends it |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
 
@@ -576,6 +584,50 @@ reaches(F, F) :- fn(F, user, _).
 reaches(F, H) :- reaches(F, G), refs(G, H).
 unproved(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).
 ```
+
+#### What the actors do to each other
+
+An `Actor.call` waits, and an actor that waits takes no other message. If `Stock` calls `Till` while `Till` calls `Stock`, neither answers, and both calls run until they time out. The types can't show this, because each call is fine alone. `forge facts --actors` looks for it:
+
+```
+$ forge facts --actors
+3 actors, 1 cycle of calls
+
+these may wait for each other until a call times out:
+  Shop.Stock -> Shop.Till -> Shop.Stock
+      Shop.Stock_Audit -> Shop.total calls Shop.Till.Total  (lib/shop.march:51)
+      Shop.Till_Sell -> Shop.ask calls Shop.Stock.Take  (lib/shop.march:44)
+
+no code makes these messages:
+  Shop.Idle.Nap  (lib/shop.march:41)
+  Shop.Stock.Recount  (lib/shop.march:16)
+
+no code starts these actors:
+  Shop.Idle
+```
+
+Under each cycle is the code that makes each wait: the handler, the functions it goes through, and the call. To break a cycle, make one side a `send`, or pass the value along in the message.
+
+It says "may" for two reasons:
+
+- **It sees actors as declared, not running processes.** A tree whose nodes call their children is a cycle of one actor with itself, and may never block.
+- **It doesn't see order.** The two calls may never happen at the same time.
+
+It can also miss a wait. A function that is generic in its message, or a handler that calls a function value of unknown origin, is listed at the end as not followed. In a library, a message that no code makes may be there for the library's users.
+
+The command only reports. To make `forge check` fail on a cycle, put this in `rules.dl`:
+
+```
+starts(A, F) :- handler(A, _, F, _).
+runs(F, F) :- handler(_, _, F, _).
+runs(F, H) :- runs(F, G), refs(G, H), not starts(G, H).
+waits(A, B) :- handler(A, _, F, _), runs(F, G), calls(G, B, _), actor(B, _).
+far(A, B) :- waits(A, B).
+far(A, C) :- waits(A, B), far(B, C).
+violation_cycle(A) :- far(A, A).
+```
+
+In these facts `A` or `M` is `?` where the source does not say which actor or message is meant. Two actors of the same name in one file are told apart by their module path, as in `Shop.Left.Left__Twin`.
 
 #### Project rules
 
@@ -655,7 +707,54 @@ forge test --coverage
 
 # Compile test binary at -O2 (slower build, faster runtime)
 forge test --release
+
+# Run only the tests a change can reach
+forge test --affected
 ```
+
+#### Only the affected tests
+
+`forge test --affected` builds the test binary as usual, then runs only the tests whose
+result could differ from their last passing run. The first time, that is all of them. Say
+you then edit `with_tax` in `lib/price.march`:
+
+```
+$ forge test --affected --explain
+affected: 3 of 8 tests
+  file
+    it uses Store.has, which uses File.exists, which uses the builtin file_exists, which needs IO.FileRead, so its inputs are not all in the program
+  price tax on food
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+  price books
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+...
+Finished: 3 tests, 0 failures
+```
+
+Without `--explain` it prints counts. A test runs when:
+
+- **It reaches a definition that changed**, through any chain of calls, closures, interface
+  methods, module-level `let`s and types. The compiler reads this from the lowered program,
+  not from the source, so a function kept in a list or an `Eq` impl counts too. Moving code
+  or adding a comment is not a change.
+- **It has no passing run on record**: it is new, it failed, or the last run ended before it.
+- **It reads something outside the program**: a file, the network, the environment, another
+  process or foreign code. forge can't see whether that changed.
+- **It shares state with a test that runs.** Two tests that use a vault or the actor registry
+  can depend on each other, so if one runs, both do.
+
+A new compiler, a new runtime or different build flags run everything.
+
+Three limits:
+
+- It saves the time tests take to **run**. The build before it takes as long as ever.
+- A test that uses the clock or random numbers is not rerun for that reason. A property test
+  that passed is not tried with new random inputs until something it uses changes.
+- It has to choose among all the project's tests, so it can't be combined with test files,
+  `--coverage` or `--skip-properties`.
+
+Run plain `forge test` before you merge. The record lives in `.march/build/test/`, so
+`forge clean` forgets it.
 
 ### Linting
 

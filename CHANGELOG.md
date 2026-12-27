@@ -32,6 +32,16 @@ git log is authoritative for exact commits.
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
+- **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
+  behind each wait, and the messages no code makes and the actors no code starts. The facts behind it (`actor`,
+  `handler`, `spawns`, `supervises`, `sends`, `calls`, `makes`) are there for your own rules. See `docs/tooling.md`.
+- **`forge test --affected`.** Runs only the tests that a change since their last passing run can reach, and with
+  `--explain` prints the chain of uses for each. Tests that read files, the network or the environment always run,
+  as do failed and new ones. See `docs/tooling.md`. The compiler flag behind it is `--test-facts` (with
+  `--compile --test`), and a compiled test binary now takes `--only=FILE` and `--results=FILE`.
+- **`march caps --declared` and `march caps --grant-diff`.** `march caps --declared DIR...` prints the `needs` each
+  directory's source declares, and `march caps --grant-diff --old E... --new E...` prints which grant entries were
+  gained and lost, compared as scopes. Both only parse, so they answer in milliseconds. `forge audit` uses them.
 - **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
   `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
   `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
@@ -311,6 +321,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
+  left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
+  program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error
+  (`cap_grant_exceeded`): add the capability to `main`'s `needs`. `march caps` and `forge facts` see these actors too.
 - **`Process.run_inherit` waits when Ctrl-C is pressed.** The program ended at once and left its child
   running. It now ignores SIGINT and SIGQUIT while the child runs; the child still gets them.
 - **A `MARCH_GRANT` in the environment no longer breaks forge commands that run in March.**
@@ -784,6 +799,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge audit` runs in March**, in `forge-march`: the plain audit, `--record`, `--inferred` and
+  `--allow-unanalyzable`. Same output, same exit status, same `forge.caps.lock`, and the same
+  `.forge/audit-cache`. It reads each dependency's `needs` with the project's toolchain
+  (`march caps --declared`); with a toolchain from before that command, or `FORGE_MARCH_BIN=off`, forge
+  runs the OCaml audit as before. `--why`, `--laws` and `--release` are unchanged.
 - **`forge build` compiles through `forge-march`.** The checks and preparation before the compile stay
   in OCaml; the compile, the check of the other files beside it, the summary and the islands run in
   March. So do the builds `forge run --compiled`, `forge watch`, release and deploy make. Same output
@@ -800,6 +820,14 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
+  typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
+  from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
+  the same, dependency warnings included. On a 230-module application with nine dependencies this takes about
+  2 s off the compile and about 3 s off `march check`. The result is kept under `~/.march/cas/tclayers-v1/`
+  (`forge clean --cas` removes it) and is made again when a dependency's source, the dependency order, a
+  compiler flag or the compiler changes. `MARCH_TYPECHECK_LAYERS=0` turns it off, and
+  `MARCH_TYPECHECK_LAYERS=verify` also runs the whole typecheck and stops if the two differ.
 - **`Datalog.add` and `Datalog.retract` are incremental for every program.** With `not` or a lattice column they
   used to evaluate everything again. Now only the relations a change reaches are worked out again.
 - **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.

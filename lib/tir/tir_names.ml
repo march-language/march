@@ -26,7 +26,7 @@
     '$' token), so no user identifier can ever collide with a synthetic one
     — see the synthetic-name catalogue in the deep-review doc §6. The sole
     exception is the double-underscore family ([__try_call], [__try_call_val],
-    [__march_test_N__], [__march_setup__], [__march_setup_all__]), which ARE
+    [__march_test_KEY__], [__march_setup__], [__march_setup_all__]), which ARE
     lexable and (per the deep-review doc) capturable in principle; that risk
     is out of scope for this pure-move chunk. *)
 
@@ -854,16 +854,22 @@ let synthetic_false_tag = "False"
 let bool_lit_tag (b : bool) : string = string_of_bool b
 
 (* ── Test/setup synthetic fn names ──────────────────────────────────────
-   Producer: lib/tir/lower.ml mints "__march_test_N__" (N = a per-module
-   counter) for each `test "..." do ... end` block, and the fixed names
+   Producer: lib/tir/lower_tests.ml mints "__march_test_KEY__" for each `test "..." do ... end` block, and the fixed names
    "__march_setup__" / "__march_setup_all__" for `setup`/`setup_all` blocks
    (last decl wins per lower.ml's comment).
    Consumers: lib/tir/dce.ml (keeps setup fns alive across DCE by exact
    name); lib/tir/llvm_emit.ml (locates the setup fns by exact name to wire
    test-harness entry points, 3 sites). *)
 
-(** Synthetic fn name for the Nth `test` block in a module. *)
-let test_fn_name (n : int) : string = Printf.sprintf "__march_test_%d__" n
+(** Synthetic fn name for a `test` block: a digest of the module it is in and
+    its display name ([describe] labels included), and its number among the
+    tests of the same module and name.  Not its position in the program: that
+    would rename every later test when one is added, and `forge test
+    --affected` compares a test with itself in the previous build. *)
+let test_fn_name ~(mod_prefix : string) ~(display : string) ~(nth : int) : string =
+  let d = String.sub (Digest.to_hex (Digest.string (mod_prefix ^ "\000" ^ display))) 0 16 in
+  if nth = 0 then Printf.sprintf "__march_test_%s__" d
+  else Printf.sprintf "__march_test_%s_%d__" d nth
 
 (** Fixed synthetic fn name for a module's `setup` block. *)
 let setup_fn_name = "__march_setup__"

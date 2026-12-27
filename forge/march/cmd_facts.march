@@ -14,6 +14,10 @@
 --       need the capability, and by which chain of references FN reaches
 --       each.  FN defaults to the program's `main`.
 --
+--   facts-actors FACTS
+--       `forge facts --actors`.  Cycles of calls, messages nobody makes and
+--       actors nobody starts (actors.march).
+--
 --   facts-check FACTS RULES
 --       The project rules `forge check` runs: every relation of RULES named
 --       `violation` or `violation_...` must have no answer.  Each answer is
@@ -365,6 +369,15 @@ mod ForgeCmdFacts do
         each_line(found)
         Err("the project breaks its own rules")
     end
+  end
+
+  doc "`forge facts --actors`: print what the project's actors do to each other."
+  fn run_actors(facts_file : String) : Result((), String) do
+    let? ftext = read(facts_file, "the facts file")
+    let? facts = ForgeFacts.parse(ftext)
+    let? lines = ForgeActors.report(facts)
+    each_line(lines)
+    Ok(())
   end
 
   -- ── why-cap ──────────────────────────────────────────────────────────
