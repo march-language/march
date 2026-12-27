@@ -1608,10 +1608,20 @@ let audit_cmd =
            ~doc:"With $(b,--why): print one proof per answer instead of the paths: \
                  the facts and the rule behind each step.")
   in
-  let run r inferred allow_unanalyzable laws strength why explain release against verify_download code_diff json registry insecure =
+  let narrow =
+    Arg.(value & flag &
+         info ["narrow"]
+           ~doc:"Instead of comparing against the baseline, propose for each \
+                 dependency the smallest $(b,grant) that covers what the \
+                 project's code and tests reach in it, with the call chain \
+                 behind each capability, and list the project's own modules \
+                 whose $(b,needs) is wider than their code. Changes nothing. \
+                 Runs in the forge-march program.")
+  in
+  let run r inferred allow_unanalyzable laws strength why explain narrow release against verify_download code_diff json registry insecure =
     let result =
       match release with
-      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain ->
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow ->
           Error "--release cannot be combined with local capability or law audit options"
       | Some spec ->
           let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
@@ -1620,6 +1630,17 @@ let audit_cmd =
       | None when Option.is_some against || verify_download || code_diff || json
                    || Option.is_some registry || insecure ->
           Error "release audit options require --release PACKAGE@VERSION"
+      | None when narrow ->
+          if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain then
+            Error "--narrow is a report of its own: it cannot be combined with other audit options"
+          else begin
+            match March_program.run [ "audit-narrow" ] with
+            | Some status -> Ok status
+            | None ->
+              Error
+                "--narrow runs in the forge-march program, which was not found next to forge (or \
+                 FORGE_MARCH_BIN is `off`). Set FORGE_MARCH_BIN to its path."
+          end
       | None ->
           match Cmd_audit.laws_flags ~laws ~strength, why with
           | Error e, _ -> Error e
@@ -1684,6 +1705,7 @@ let audit_cmd =
              `P "forge audit --record   # accept the current set, commit forge.caps.lock";
              `P "forge audit            # in CI: fail if a dependency gained authority";
              `P "forge audit --why IO.Network   # who holds it, and by which dependency paths";
+             `P "forge audit --narrow   # the smallest grant each dependency can work with";
              `S "PUBLISHED RELEASES";
              `P "forge audit --release example@1.2.0 --against 1.1.0 --code-diff";
              `P "Release audits report declared and publisher-inferred authority, where available, and check changes in dependency requirements. They can run outside a project and never execute package code. Code diffs compare the verified published source archives.";
@@ -1694,7 +1716,7 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow
           $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)

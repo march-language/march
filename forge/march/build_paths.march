@@ -84,28 +84,28 @@ mod ForgeBuildPaths do
   end
 
   @[no_warn_recursion]
-  pfn files_walk(ancestors : List(String), acc : List(String), d : String) : List(String) do
+  pfn files_walk(tests : Bool, ancestors : List(String), acc : List(String), d : String) : List(String) do
     if !exists(d) do acc
     else
       match (if is_dir(d) do enter(ancestors, d) else Some(ancestors) end) do
         None -> acc
-        Some(inside) -> files_each(inside, acc, d, sorted_entries(d))
+        Some(inside) -> files_each(tests, inside, acc, d, sorted_entries(d))
       end
     end
   end
 
   @[no_warn_recursion]
-  pfn files_each(ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
+  pfn files_each(tests : Bool, ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
     match names do
       Nil -> acc
       Cons(name, rest) ->
         let path = join(d, name)
         let acc2 =
           if is_appledouble(name) do acc
-          else if is_dir(path) do files_walk(ancestors, acc, path)
-          else if ends_with(name, ".march") && !is_test_file(name) do Cons(path, acc)
+          else if is_dir(path) do files_walk(tests, ancestors, acc, path)
+          else if ends_with(name, ".march") && is_test_file(name) == tests do Cons(path, acc)
           else acc end end end
-        files_each(ancestors, acc2, d, rest)
+        files_each(tests, ancestors, acc2, d, rest)
     end
   end
 
@@ -114,7 +114,12 @@ mod ForgeBuildPaths do
   first (OCaml forge builds this list by adding to its front).
   """
   fn find_march_files(dir : String) : List(String) do
-    files_walk(Nil, Nil, dir)
+    files_walk(false, Nil, Nil, dir)
+  end
+
+  doc "Every test file under `dir`: `test_*.march` and `*_test.march`."
+  fn find_test_files(dir : String) : List(String) do
+    files_walk(true, Nil, Nil, dir)
   end
 
   @[no_warn_recursion]
@@ -290,6 +295,35 @@ mod ForgeBuildPaths do
         let config = join(proj.root, "config")
         let tail = List.append((if exists(gen) do [gen] else Nil end), (if exists(config) do [config] else Nil end))
         (List.append(all_lib_paths(world, coords, entries), List.append(collect_lib_dirs(join(proj.root, "lib")), tail)), loads)
+    end
+  end
+
+  doc """
+  The directories of MARCH_LIB_PATH for the project with everything it can
+  run: the dependencies of `scope`, its own lib/, the generated and config/
+  directories, and test/.
+  """
+  fn lib_paths_with_tests(world : ForgeProject.FpWorld, scope : List((String, ForgeProject.FpDep)),
+                          proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
+    let coords = coords_of(proj.root)
+    match collect_transitive_deps(world, coords, proj.root, scope) do
+      (entries, loads) ->
+        let own = List.flat_map(["lib", ".forge/generated", "config", "test"], fn d ->
+          let dir = join(proj.root, d)
+          if exists(dir) do collect_lib_dirs(dir) else Nil end)
+        (List.append(all_lib_paths(world, coords, entries), own), loads)
+    end
+  end
+
+  doc "The toolchain's entry on PATH, as a shell prefix; empty when there is none."
+  fn toolchain_env(march_home : Option(String), cwd : String) : String do
+    match march_home do
+      None -> ""
+      Some(home) ->
+        match path_prefix(home, cwd) do
+          Ok(p) -> p
+          Err(_) -> ""
+        end
     end
   end
 
@@ -565,14 +599,7 @@ mod ForgeBuildPaths do
                   proj : ForgeProject.FpProject) : (Result(String, String), List(FbLoaded)) do
     match lib_paths(world, release, proj) do
       (paths, loads) ->
-        let toolchain = match march_home do
-          None -> ""
-          Some(home) ->
-            match path_prefix(home, cwd) do
-              Ok(p) -> p
-              Err(_) -> ""
-            end
-        end
+        let toolchain = toolchain_env(march_home, cwd)
         let quoted = string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":")
         let rlimit = match proj.refine_rlimit do
           Some(n) -> "MARCH_REFINE_RLIMIT=" ++ int_to_string(n) ++ " "

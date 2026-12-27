@@ -39,6 +39,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
 | `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
 | `audit.march` | `forge/lib/cmd_audit.ml`: `collect`, the baseline file, `diff_grants`, the reports, `record`, `check_proj`, `run` | `ForgeAudit`: `forge audit`, `--record`, `--inferred`, `--allow-unanalyzable`; asks the compiler for each dependency's declared `needs` and for how two grants compare |
+| `narrow.march` | nothing (the report has no OCaml version) | `ForgeNarrow`: `forge audit --narrow`: runs `march caps --reach` (what each dependency's reached code needs, from the grant check's own walk) and compares it with each grant. `forge/test/test_audit_narrow.ml` holds it to a plain reference and to the real grant check |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
 | `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
 | `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
@@ -72,6 +73,7 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
 forge-march audit [--record] [--inferred] [--allow-unanalyzable]
+forge-march audit-narrow
 forge-march audit-why [--explain] FACTS_FILE
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY

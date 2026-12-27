@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
+  tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
+  is wider than their code. It changes nothing. See the
+  [capability audit guide](docs/capability-audit.md#narrowing).
+- **The `wide_needs` hint.** A module that declares `needs IO` and only reads files is told to declare
+  `needs IO.FileRead`; `forge fix` rewrites the line. It is a hint, and stays silent for a module with `main`.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
   behind each wait, and the messages no code makes and the actors no code starts. The facts behind it (`actor`,
   `handler`, `spawns`, `supervises`, `sends`, `calls`, `makes`) are there for your own rules. See `docs/tooling.md`.

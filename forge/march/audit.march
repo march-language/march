@@ -112,7 +112,7 @@ mod ForgeAudit do
   doc "What the audit does not cover, printed with every report."
   fn scope_note(inferred : Bool) : String do
     if inferred do
-      "note: inferred from each package's own code. Does not cover capabilities\n          reached through a stdlib or dependency function, or through FFI.\n          `forge cap inspect <binary>` is the sound check for a built artifact."
+      "note: inferred from each package's own code. Does not cover capabilities\n          reached through another dependency's function, or through FFI.\n          `forge cap inspect <binary>` is the sound check for a built artifact."
     else
       "note: read from `needs` declarations. Does not cover a capability builtin\n          called directly in a body without a matching `needs` (a warning, not\n          an error), or anything reached through FFI. `forge cap inspect <binary>`\n          is the sound check for a built artifact."
     end
@@ -135,7 +135,8 @@ mod ForgeAudit do
     if string_contains(field, "\\") do unescape_go(string_chars(field), Nil) else field end
   end
 
-  pfn fields(line : String) : List(String) do
+  doc "The fields of a line the compiler printed: split at tabs, escapes undone."
+  fn fields(line : String) : List(String) do
     List.map(ForgeText.split_on(line, 9), fn f -> unescape(f))
   end
 

@@ -71,7 +71,7 @@ let inferred_caps_of_dir ~env_prefix (dir : string) : (string list, string) resu
 let scope_note ~inferred =
   if inferred then
     "note: inferred from each package's own code. Does not cover capabilities
-    \      reached through a stdlib or dependency function, or through FFI.
+    \      reached through another dependency's function, or through FFI.
     \      `forge cap inspect <binary>` is the sound check for a built artifact."
   else
     "note: read from `needs` declarations. Does not cover a capability builtin

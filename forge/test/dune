@@ -148,6 +148,25 @@
     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
      (run %{exe:test_audit_march.exe}))))))
 
+; test_audit_narrow.ml: `forge audit --narrow` (forge/march/narrow.march over
+; `march caps --reach`) against a plain reference and the real grant check, on
+; projects it generates. It runs the real forge, forge-march and march
+; (typecheck only: no runtime tree).
+(executable
+ (name test_audit_narrow)
+ (modules test_audit_narrow)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_audit_narrow.exe}))))))
+
 ; test_facts.ml: `march facts`, `forge facts` and the rules over them
 ; (forge/march/cmd_facts.march), on projects it generates. It runs the real
 ; forge, which runs the real march (typecheck only: no runtime tree), and the
