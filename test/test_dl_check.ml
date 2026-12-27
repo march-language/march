@@ -665,6 +665,135 @@ let test_once_ir () =
       Alcotest.(check int) "one cell per literal" 2 (count "$cell = internal global ptr null");
       if count "$dl0$init()" = 0 then Alcotest.fail "the literal's body was not emitted as $dl0$init")
 
+(* ── 6. add and retract equal a fresh run ───────────────────────────────────
+
+   60 random sequences of 40 updates over a program with recursion, negation
+   above it, two lattices, given facts for relations that also have rules,
+   and a chain of relations inside one stratum.  After each update: every
+   relation equals a fresh run's, the reported change is the difference, and
+   every fact has a proof.  The program prints how many sequences went
+   wrong.  Compiled only: interpreted it takes many minutes. *)
+let incremental_src = {|mod Inc do
+  needs IO.Console
+  fn src() : String do
+    "path(X, Y) :- edge(X, Y). path(X, Z) :- edge(X, Y), path(Y, Z). "
+    ++ "cut(X, Y) :- node(X), node(Y), not path(X, Y). "
+    ++ "island(X) :- node(X), not linked(X). linked(X) :- edge(X, _). linked(Y) :- edge(_, Y). "
+    ++ "lattice dist min. lattice cost min. "
+    ++ "dist(X, Y, C) :- road(X, Y, C). dist(X, Z, C) :- dist(X, Y, A), road(Y, Z, B), C := A + B. "
+    ++ "near(X, Y) :- dist(X, Y, C), C < 4. far(X, Y) :- node(X), node(Y), not near(X, Y). "
+    ++ "cheap(X) :- cost(X, C), C < 3. odd(X) :- cheap(X), not island(X). "
+    ++ "last(X) :- middle(X). middle(X) :- other(X), node(Y). other(X) :- tag(X)."
+  end
+  fn nxt(s : Int) : Int do int_mod_euclid(s * 1103515245 + 12345, 2147483648) end
+  fn pick(s : Int, n : Int) : Int do int_mod_euclid(int_shr(s, 12), n) end
+  fn f_of(s : Int) : (Datalog.DlFact, Int) do
+    let s1 = nxt(s)
+    let s2 = nxt(s1)
+    let s3 = nxt(s2)
+    let s4 = nxt(s3)
+    let a = Datalog.int(pick(s2, 6))
+    let b = Datalog.int(pick(s3, 6))
+    let c = Datalog.int(pick(s4, 6) + 1)
+    let k = pick(s1, 11)
+    let f = if k < 3 do Datalog.fact("edge", [a, b])
+      else if k < 5 do Datalog.fact("road", [a, b, c])
+      else if k == 5 do Datalog.fact("node", [a])
+      else if k == 6 do Datalog.fact("cost", [a, c])
+      else if k == 7 do Datalog.fact("path", [a, b])
+      else if k == 8 do Datalog.fact("dist", [a, b, c])
+      else if k == 9 do Datalog.fact("linked", [a])
+      else Datalog.fact("tag", [a]) end end end end end end end
+    (f, s4)
+  end
+  fn key(fs : List(Datalog.DlFact)) : String do string_join(List.map(fs, fn f -> Datalog.fact_to_string(f)), " ") end
+  fn preds() : List(String) do ["edge","road","node","cost","path","dist","linked","tag","cut","island","near","far","cheap","odd","other","middle","last"] end
+  fn all(db : Datalog.DlDb) : List(Datalog.DlFact) do
+    List.flat_map(preds(), fn p -> List.map(Datalog.facts(db, p), fn r -> Datalog.fact(p, r)))
+  end
+  fn minus(xs : List(Datalog.DlFact), ys : List(Datalog.DlFact)) : List(String) do
+    let k = List.map(ys, fn f -> Datalog.fact_to_string(f))
+    List.filter(List.map(xs, fn f -> Datalog.fact_to_string(f)), fn x -> !List.any(k, fn y -> y == x))
+  end
+  fn sorted(xs : List(String)) : String do string_join(List.sort_by(xs, fn (a, b) -> a < b), " ") end
+  fn has(xs : List(Datalog.DlFact), f : Datalog.DlFact) : Bool do
+    let k = Datalog.fact_to_string(f)
+    List.any(xs, fn g -> Datalog.fact_to_string(g) == k)
+  end
+  fn no_proof(o : Option(a)) : Bool do
+    match o do
+      Some(_) -> false
+      None -> true
+    end
+  end
+  fn unproved(db : Datalog.DlDb, fs : List(Datalog.DlFact)) : Int do
+    List.length(List.filter(fs, fn f -> no_proof(Datalog.explain(db, f))))
+  end
+  fn steps(prog : Datalog.DlProgram, db : Datalog.DlDb, given : List(Datalog.DlFact), n : Int, s : Int, prov : Datalog.DlProvenance) : Int do
+    if n == 0 do 0 else
+      let s1 = nxt(s)
+      let (f, s2) = f_of(s1)
+      let (g, s3) = f_of(s2)
+      let del = pick(s1, 5) < 2 && !List.is_empty(given)
+      let h = if del do List.nth(given, pick(s3, List.length(given))) else f end
+      let given2 = if del do List.filter(given, fn x -> Datalog.fact_to_string(x) != Datalog.fact_to_string(h))
+        else List.append(given, List.filter([f, g], fn x -> !has(given, x))) end
+      let r = if del do Datalog.retract(db, [h]) else Datalog.add(db, [f, g]) end
+      match r do
+        Err(_) -> 1
+        Ok((db2, Datalog.DlChange(up, down))) ->
+          match Datalog.run_with(prog, given2, prov, 1000000) do
+            Err(_) -> 1
+            Ok(fresh) ->
+              let a = all(db2)
+              let b = all(fresh)
+              let before = all(db)
+              let b1 = if key(a) != key(b) do 1 else 0 end
+              let b2 = if sorted(minus(a, before)) != sorted(List.map(up, fn f -> Datalog.fact_to_string(f))) do 1 else 0 end
+              let b3 = if sorted(minus(before, a)) != sorted(List.map(down, fn f -> Datalog.fact_to_string(f))) do 1 else 0 end
+              let bad = b1 + b2 + b3 + unproved(db2, a)
+              if bad > 0 do
+                println("BAD " ++ int_to_string(n) ++ " " ++ (if del do "retract " else "add " end) ++ Datalog.fact_to_string(h))
+                1
+              else
+                steps(prog, db2, given2, n - 1, s3, prov)
+              end
+          end
+      end
+    end
+  end
+  fn seeds(prog : Datalog.DlProgram, k : Int, acc : Int) : Int do
+    if k == 0 do acc else
+      let prov = if int_mod_euclid(k, 2) == 0 do Datalog.DlFirst else Datalog.DlAll end
+      match Datalog.run_with(prog, Nil, prov, 1000000) do
+        Ok(db) -> seeds(prog, k - 1, acc + steps(prog, db, Nil, 40, k * 7919, prov))
+        Err(_) -> 999
+      end
+    end
+  end
+  fn main() do
+    match Datalog.of_string(src()) do
+      Err(e) -> println(Datalog.error_to_string(e))
+      Ok(prog) ->
+        println("bad sequences: " ++ int_to_string(seeds(prog, 60, 0)))
+    end
+  end
+end
+|}
+
+let test_incremental () =
+  let main_exe = find_main_exe () in
+  in_temp_dir (fun dir ->
+      let file = Filename.concat dir "inc.march" in
+      write file incremental_src;
+      let bin = Filename.concat dir "inc" in
+      match compile_march ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote dir)) ~main_exe ~bin ~src:file () with
+      | `Skipped -> ()
+      | `Ok bin ->
+        let rc, out = run_capture (Filename.quote bin ^ " 2>&1") in
+        if rc <> 0 then Alcotest.failf "run failed (rc=%d):\n%s" rc out;
+        Alcotest.(check string) "sequences that differ from a fresh run" "bad sequences: 0\n" out)
+
 (* A literal the compiler refuses never reaches the engine: `--check` exits 1
    with `[dl_rule]`, and a derive on a type that is not a relation is refused
    at the derive. *)
@@ -728,6 +857,7 @@ let tests =
        Alcotest.test_case "literals in a nested module and around it" `Slow
          (run_both "once_nest" once_nested_src "2\n");
        Alcotest.test_case "the emitted IR caches each literal" `Slow test_once_ir;
+       Alcotest.test_case "add and retract equal a fresh run" `Slow test_incremental;
        Alcotest.test_case "a where pattern with a bare value" `Slow
          (check_rejects "pat_bare" (reject_pattern {|{ from: "a", to: None }|})
             "expected `Option(String)` but got `String`") ]) ]

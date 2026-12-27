@@ -13,6 +13,11 @@
 --       `forge facts --why-cap CAPABILITY`.  Which functions that FN reaches
 --       need the capability, and by which chain of references FN reaches
 --       each.  FN defaults to the program's `main`.
+--
+--   facts-check FACTS RULES
+--       The project rules `forge check` runs: every relation of RULES named
+--       `violation` or `violation_...` must have no answer.  Each answer is
+--       printed with its proof, and the command then fails.
 mod ForgeCmdFacts do
   needs IO.Console
   needs IO.FileRead
@@ -198,6 +203,167 @@ mod ForgeCmdFacts do
       _ ->
         each_line(lines)
         Ok(())
+    end
+  end
+
+  -- ── project rules ────────────────────────────────────────────
+
+  pfn atoms_of(r : Datalog.DlRule) : List(Datalog.DlAtom) do
+    match r do
+      Datalog.DlRule(_, h, body) ->
+        Cons(h, List.filter_map(body, fn l ->
+          match l do
+            Datalog.DlPos(a) -> Some(a)
+            Datalog.DlNeg(a) -> Some(a)
+            _ -> None
+          end))
+    end
+  end
+
+  pfn width_of(table : List((String, Int)), p : String) : Option(Int) do
+    match table do
+      Nil -> None
+      Cons((r, n), rest) -> if r == p do Some(n) else width_of(rest, p) end
+    end
+  end
+
+  doc """
+  The first use of a facts relation with the wrong number of fields. The
+  engine reports it only when the project has a fact of that relation, so a
+  rule could be wrong and look satisfied.
+  """
+  fn wrong_width(src : Datalog.DlSource) : Option(String) do
+    match src do
+      Datalog.DlSource(rules, _) ->
+        let bad = List.filter_map(List.flat_map(rules, fn r -> atoms_of(r)), fn a ->
+          match a do
+            Datalog.DlAtom(p, terms) ->
+              match width_of(ForgeFacts.relations(), p) do
+                Some(n) ->
+                  if n == List.length(terms) do None
+                  else Some("`" ++ Datalog.atom_to_string(a) ++ "`: `" ++ p ++ "` takes " ++ int_to_string(n) ++ " fields") end
+                None -> None
+              end
+          end)
+        match bad do
+          Cons(m, _) -> Some(m)
+          Nil -> None
+        end
+    end
+  end
+
+  doc "Is this a relation that must stay empty: `violation`, or a name that starts with `violation_`?"
+  fn is_violation(p : String) : Bool do
+    p == "violation" || string_starts_with(p, "violation_")
+  end
+
+  pfn distinct(xs : List(String), acc : List(String)) : List(String) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) -> if mem(acc, x) do distinct(rest, acc) else distinct(rest, Cons(x, acc)) end
+    end
+  end
+
+  -- The user's functions that call a value of unknown origin.  The rules may
+  -- use any relation name, so this is a program of its own.
+  pfn user_blind(facts : List(Datalog.DlFact)) : Result(List(String), String) do
+    let? prog = dl(Datalog.of_string("blind(F) :- unknown(F), fn(F, user, _)."), "unknown functions")
+    let? db = dl(Datalog.run_with(prog, facts, Datalog.DlOff, 1000000), "unknown functions")
+    Ok(List.filter_map(Datalog.facts(db, "blind"), fn row ->
+      match row do
+        Cons(f, Nil) -> Some(text_of(f))
+        _ -> None
+      end))
+  end
+
+  doc """
+  Capabilities that a rule names in `cap(F, "C")` although they have parts,
+  when no rule reads `cap_parent`. `cap` holds the exact capability, so such
+  a rule misses a function that needs only a part: a connection needs
+  `IO.NetConnect`, not `IO.Network`.
+  """
+  fn too_wide(src : Datalog.DlSource, facts : List(Datalog.DlFact)) : List(String) do
+    match src do
+      Datalog.DlSource(rules, _) ->
+        let atoms = List.flat_map(rules, fn r -> atoms_of(r))
+        if List.any(atoms, fn a -> atom_name(a) == "cap_parent") do Nil else
+          let whole = List.filter_map(facts, fn f ->
+            match f do
+              Datalog.DlFact("cap_parent", Cons(_, Cons(p, Nil))) -> Some(text_of(p))
+              _ -> None
+            end)
+          let named = List.filter_map(atoms, fn a ->
+            match a do
+              Datalog.DlAtom("cap", Cons(_, Cons(Datalog.DlVal(c), Nil))) -> Some(text_of(c))
+              _ -> None
+            end)
+          distinct(List.filter(named, fn c -> mem(whole, c)), Nil)
+        end
+    end
+  end
+
+  pfn atom_name(a : Datalog.DlAtom) : String do
+    match a do
+      Datalog.DlAtom(p, _) -> p
+    end
+  end
+
+  doc """
+  Run the project rules: the violations, each as its fact with the proof
+  under it, and notes on what the rules may have missed. An empty first list
+  means no violation was found.
+  """
+  fn violations(facts : List(Datalog.DlFact), rules : String) : Result((List(String), List(String)), String) do
+    let? src = dl(Datalog.parse(rules), "the project rules")
+    let goals = match src do
+      Datalog.DlSource(rs, _) -> distinct(List.filter(List.map(rs, fn r -> head_of(r)), fn p -> is_violation(p)), Nil)
+    end
+    match goals do
+      Nil ->
+        Err("the project rules define no relation named `violation` or `violation_...`, so they check nothing")
+      Cons(g, _) ->
+        match (undefined_relation(src, Datalog.atom(g, Nil)), wrong_width(src)) do
+          (Some(p), _) ->
+            Err("the project rules: `" ++ p ++ "` is read but never defined: no rule has it as its head, and the facts have no such relation")
+          (_, Some(m)) -> Err("the project rules: " ++ m)
+          _ ->
+            let? prog = dl(Datalog.compile(src), "the project rules")
+            let? db = dl(Datalog.run_with(prog, facts, Datalog.DlFirst, 1000000), "the project rules")
+            let found = List.flat_map(goals, fn p ->
+              List.flat_map(Datalog.facts(db, p), fn row ->
+                let f = Datalog.fact(p, row)
+                let proof = match Datalog.explain(db, f) do
+                  Some(pr) -> indent_lines(Datalog.proof_to_string(pr), "    ")
+                  None -> Nil
+                end
+                Cons("  " ++ Datalog.fact_to_string(f), proof)))
+            let? blind = user_blind(facts)
+            let unseen = match blind do
+              Nil -> Nil
+              _ -> ["note: the project rules cannot see through " ++ count(List.length(blind))
+                    ++ ", which call a value whose origin is not known: " ++ string_join(blind, ", ")]
+            end
+            let wide = List.map(too_wide(src, facts), fn c ->
+              "note: a project rule asks for `cap(_, \"" ++ c ++ "\")`, which misses functions that need only a part of "
+              ++ c ++ "; follow `cap_parent` to include them")
+            Ok((found, List.append(wide, unseen)))
+        end
+    end
+  end
+
+  doc "`forge check` with a rules file: print each violation with its proof, and fail if there is one."
+  fn run_check(facts_file : String, rules_file : String) : Result((), String) do
+    let? ftext = read(facts_file, "the facts file")
+    let? facts = ForgeFacts.parse(ftext)
+    let? rules = read(rules_file, "the rules file")
+    let? (found, notes) = violations(facts, rules)
+    each_line(notes)
+    match found do
+      Nil -> Ok(())
+      _ ->
+        out("project rules broken:")
+        each_line(found)
+        Err("the project breaks its own rules")
     end
   end
 

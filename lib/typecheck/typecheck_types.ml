@@ -256,9 +256,50 @@ let reset_tvar_display_names () =
    set, recovery would be unsound, so we mark that signature poisoned
    (mapped to [None]) and [pp_ty] then falls back to structural rendering.
 
+   The field names alone are not enough: `{ from : Option(String) }` is not
+   the declared `type Reach = { from : String }`.  So each name carries the
+   declared field types, as [field_shape]s, and is recovered only for a
+   record whose field types do not contradict them ([fields_agree]).
+
    This index only affects *rendering* — never unification, generalization,
    lowering, or codegen — so it cannot change type-checking semantics. *)
-let _record_names : (string, string option) Hashtbl.t = Hashtbl.create 64
+
+(** What a declared field type says about the types it can stand for.  Only
+    the parts that need no name resolution: a user type's name may be an
+    alias, so it is kept as [ShNamed] and contradicts almost nothing. *)
+type field_shape =
+  | ShAny
+  | ShBase of string * field_shape list  (** A built-in constructor. *)
+  | ShNamed of string                    (** A user type, by its last segment. *)
+  | ShTuple of field_shape list
+  | ShArrow of field_shape * field_shape
+
+type record_name = {
+  rn_name : string;
+  rn_shapes : (string * field_shape) list list;
+  (** One per declaration under this name (two modules may each declare an
+      `Edge` with the same field names), fields sorted by name. *)
+}
+
+let _record_names : (string, record_name option) Hashtbl.t = Hashtbl.create 64
+
+let bare_type_name s = match String.rindex_opt s '.' with
+  | Some i -> String.sub s (i + 1) (String.length s - i - 1)
+  | None -> s
+
+let is_base_type_name = function
+  | "Int" | "Float" | "String" | "Bool" | "List" | "Option" | "Result" -> true
+  | _ -> false
+
+let rec shape_of_surface (t : Ast.ty) : field_shape =
+  match t with
+  | Ast.TyCon (n, args) ->
+    if is_base_type_name n.txt then ShBase (n.txt, List.map shape_of_surface args)
+    else ShNamed (bare_type_name n.txt)
+  | Ast.TyTuple ts -> ShTuple (List.map shape_of_surface ts)
+  | Ast.TyArrow (a, b) -> ShArrow (shape_of_surface a, shape_of_surface b)
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) -> shape_of_surface t
+  | _ -> ShAny
 
 (** The index is process-global but must be per-check: a record declared in
     one [check_module] call must not decide how a later, unrelated check
@@ -269,10 +310,10 @@ let _record_names : (string, string option) Hashtbl.t = Hashtbl.create 64
     exactly the state its seed was produced in: stdlib entries survive (they
     are in the seed), a previous check's user entries do not.
     specs/2026-09-11-correctness-fixes-design.md §1. *)
-let record_names_dump () : (string * string option) list =
+let record_names_dump () : (string * record_name option) list =
   Hashtbl.fold (fun k v acc -> (k, v) :: acc) _record_names []
 
-let record_names_load (snapshot : (string * string option) list) : unit =
+let record_names_load (snapshot : (string * record_name option) list) : unit =
   Hashtbl.reset _record_names;
   List.iter (fun (k, v) -> Hashtbl.replace _record_names k v) snapshot
 
@@ -283,38 +324,71 @@ let record_field_sig (flds : (string * 'a) list) =
   |> List.sort String.compare
   |> String.concat ","
 
-(** Register that a record type named [name] has the given field-name list.
-    Idempotent for the same (signature, name) pair; poisons the signature if
-    a different name later claims the same field set.  Qualified names
-    (containing '.') do not poison a previously-registered bare name, and an
-    unqualified name is preferred for display. *)
-let register_record_name ~name (field_names : string list) =
-  let sg =
-    field_names |> List.sort String.compare |> String.concat ","
-  in
+(** Register that a record type named [name] is declared with [fields].
+    Idempotent for the same declaration; poisons the signature if a different
+    name later claims the same field set.  Qualified names (containing '.')
+    do not poison a previously-registered bare name, and an unqualified name
+    is preferred for display. *)
+let register_record_name ~name (fields : (string * Ast.ty) list) =
+  let sg = record_field_sig fields in
+  let shape =
+    fields
+    |> List.map (fun (n, t) -> (n, shape_of_surface t))
+    |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
   if sg <> "" then
     match Hashtbl.find_opt _record_names sg with
-    | None -> Hashtbl.replace _record_names sg (Some name)
-    | Some (Some existing) when existing = name -> ()
-    | Some (Some existing) ->
-      (* Prefer an unqualified (bare) name; treat a qualified alias of the
-         same underlying type as non-conflicting. *)
-      let bare s = match String.rindex_opt s '.' with
-        | Some i -> String.sub s (i + 1) (String.length s - i - 1)
-        | None -> s
-      in
-      if bare existing = bare name then begin
-        (* Same simple name (one is qualified) — keep the bare form. *)
-        if String.contains existing '.' && not (String.contains name '.') then
-          Hashtbl.replace _record_names sg (Some name)
-      end else
-        Hashtbl.replace _record_names sg None  (* genuine ambiguity: poison *)
+    | None -> Hashtbl.replace _record_names sg (Some { rn_name = name; rn_shapes = [shape] })
+    | Some (Some rn) when bare_type_name rn.rn_name = bare_type_name name ->
+      (* Same simple name: prefer the bare form, and keep this declaration's
+         field types beside the ones already there. *)
+      let rn_name =
+        if String.contains rn.rn_name '.' && not (String.contains name '.')
+        then name else rn.rn_name in
+      let rn_shapes =
+        if List.mem shape rn.rn_shapes then rn.rn_shapes else shape :: rn.rn_shapes in
+      Hashtbl.replace _record_names sg (Some { rn_name; rn_shapes })
+    | Some (Some _) ->
+      Hashtbl.replace _record_names sg None  (* genuine ambiguity: poison *)
     | Some None -> ()  (* already poisoned *)
 
-(** Recover the declared name for a record's field list, if unambiguous. *)
-let recover_record_name (flds : (string * 'a) list) =
+(** Is [name] the declared name of some record?  Such a type is a [TRecord],
+    never a base type. *)
+let names_a_record name =
+  Hashtbl.fold (fun _ rn found ->
+      found || match rn with
+      | Some rn -> bare_type_name rn.rn_name = name
+      | None -> false) _record_names false
+
+(** Can a field declared with shape [sh] have type [t]?  Answers [true]
+    unless the two contradict each other: an unsolved variable, a type
+    parameter and a possible alias all agree. *)
+let rec shape_agrees sh t =
+  match sh, repr t with
+  | ShAny, _ | _, (TVar _ | TError) -> true
+  | sh, TLin (_, t) -> shape_agrees sh t
+  | ShBase (n, args), TCon (m, args') ->
+    n = bare_type_name (Typecheck_nominal.display m)
+    && (List.length args <> List.length args' || List.for_all2 shape_agrees args args')
+  | ShTuple ss, TTuple ts ->
+    List.length ss = List.length ts && List.for_all2 shape_agrees ss ts
+  | ShArrow (a, b), TArrow (a', b') -> shape_agrees a a' && shape_agrees b b'
+  | ShNamed n, TCon (m, _) ->
+    not (is_base_type_name m && names_a_record n)
+  | ShNamed _, _ -> true
+  | (ShBase _ | ShTuple _ | ShArrow _), _ -> false
+
+let fields_agree shapes flds =
+  List.for_all (fun (n, t) ->
+      match List.assoc_opt n shapes with
+      | Some sh -> shape_agrees sh t
+      | None -> false) flds
+
+(** Recover the declared name for a record's field list, if unambiguous and
+    if the field types can be the declared ones. *)
+let recover_record_name (flds : (string * ty) list) =
   match Hashtbl.find_opt _record_names (record_field_sig flds) with
-  | Some (Some name) -> Some name
+  | Some (Some rn) when List.exists (fun sh -> fields_agree sh flds) rn.rn_shapes ->
+    Some rn.rn_name
   | _ -> None
 
 let rec pp_ty ?(parens = false) t =
