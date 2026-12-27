@@ -1,0 +1,175 @@
+-- ForgeCmdRun: `forge run` through the interpreter, and `forge compile FILE`
+-- (forge/lib/cmd_run.ml, forge/lib/cmd_compile.ml).
+--
+-- `forge run` is half moved.  forge's OCaml code decides what kind of run
+-- this is (a topology app and `--compiled` stay there), installs the
+-- toolchain when it is missing, runs the dependency preflight and builds
+-- the FFI flags (which may run cargo).  It hands those flags over, and this
+-- finds the entry, works out the library path and runs the interpreter.
+mod ForgeCmdRun do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  -- Run a shell command that shares this program's stdin, stdout and stderr.
+  pfn shell(cmd : String) : Int do
+    match Process.run_inherit("sh", ["-c", cmd]) do
+      Ok(Ok(code)) -> code
+      _ -> 127
+    end
+  end
+
+  doc """
+  The shell command of an interpreted run.  `args` is `None` to pass no
+  `--args` at all, and `Some` (even of nothing) to pass it: a single file
+  always gets it, so the program's argv is the file and its arguments.
+  """
+  fn interp_command(prefix : String, dump_flag : String, ffi_flags : String, args : Option(List(String)), entry : String) : String do
+    let args_flag = match args do
+      None -> ""
+      Some(Nil) -> " --args"
+      Some(xs) -> " --args " ++ string_join(List.map(xs, fn a -> ForgeText.shell_quoted(a)), " ")
+    end
+    prefix ++ "march" ++ dump_flag ++ ffi_flags ++ " " ++ ForgeText.shell_quoted(entry) ++ args_flag
+  end
+
+  pfn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
+    match loads do
+      Nil -> printed
+      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
+    end
+  end
+
+  -- The prefix a run in project `proj` gets.
+  pfn prefix_of(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, printed : List(String),
+                proj : ForgeProject.FpProject) : Result(String, String) do
+    match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+      (granted, loads) ->
+        let _ = warn_loads(world, printed, loads)
+        granted
+    end
+  end
+
+  pfn grant_env(grant : Option(String)) : String do
+    match grant do
+      Some(g) -> "MARCH_GRANT=" ++ ForgeText.shell_quoted(g) ++ " "
+      None -> ""
+    end
+  end
+
+  pfn interpret(prefix : String, dump_phases : Bool, ffi_flags : String, args : Option(List(String)), entry : String) : Result((), String) do
+    let rc = shell(interp_command(prefix, (if dump_phases do " --dump-phases" else "" end), ffi_flags, args, entry))
+    if rc == 0 do Ok(()) else Err("program exited with code " ++ int_to_string(rc)) end
+  end
+
+  doc """
+  An interpreted `forge run`, from after forge's own preparation.  `file` is
+  a single file to run, with `args` for the program; without it the
+  project's entry runs.  A file outside any project runs bare.  `grant` is
+  the MARCH_GRANT the program runs under, when there is one: forge keeps it
+  out of this program's own environment, where it would narrow this program.
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), grant : Option(String), cwd : String, dump_phases : Bool,
+         ffi_flags : String, file : Option(String), args : List(String)) : Result((), String) do
+    let granted = grant_env(grant)
+    match file do
+      Some(f) ->
+        if !exists(f) do Err("file not found: " ++ f)
+        else if is_dir(f) do Err("not a file: " ++ f)
+        else
+          match ForgeProject.find_root(cwd) do
+            None -> interpret(granted, dump_phases, "", Some(args), f)
+            Some(root) ->
+              match ForgeProject.load_from_dir(root) do
+                (path, ws, loaded) ->
+                  let printed = ForgeWarn.fresh(world, Nil, path, ws)
+                  match loaded do
+                    Err(e) -> Err(e)
+                    Ok(proj) ->
+                      match prefix_of(world, march_home, cwd, printed, proj) do
+                        Err(e) -> Err(e)
+                        Ok(prefix) -> interpret(granted ++ prefix, dump_phases, ffi_flags, Some(args), f)
+                      end
+                  end
+              end
+          end
+        end end
+      None ->
+        match ForgeProject.load(cwd) do
+          (path, ws, loaded) ->
+            let printed = ForgeWarn.fresh(world, Nil, path, ws)
+            match loaded do
+              Err(e) -> Err(e)
+              Ok(proj) ->
+                match ForgeProject.entry(proj, false) do
+                  Err(e) -> Err(e)
+                  Ok(entry) ->
+                    match prefix_of(world, march_home, cwd, printed, proj) do
+                      Err(e) -> Err(e)
+                      Ok(prefix) ->
+                        let passed = match args do
+                          Nil -> None
+                          _ -> Some(args)
+                        end
+                        interpret(granted ++ prefix, dump_phases, ffi_flags, passed, entry)
+                    end
+                end
+            end
+        end
+    end
+  end
+
+  -- ── forge compile ─────────────────────────────────────────────────────
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    let n = len(s)
+    let m = len(suffix)
+    n >= m && string_slice(s, n - m, m) == suffix
+  end
+
+  doc """
+  `forge compile FILE`: compile one file to `.forge/compile/<name>` with
+  every compiler phase written to trace/phases/phases.json.
+  """
+  fn compile(file : String) : Result((), String) do
+    if !exists(file) do Err("file not found: " ++ file)
+    else if !ends_with(file, ".march") do Err("expected a .march file, got: " ++ file)
+    else
+      let out_dir = ".forge/compile"
+      Authority.ignore(Dir.mkdir_p(out_dir))
+      let base = ForgeProject.basename(file)
+      let name = string_slice(base, 0, len(base) - 6)
+      let output = ForgeProject.concat(out_dir, name)
+      let rc = shell("march --dump-phases --compile -o " ++ ForgeText.shell_quoted(output) ++ " " ++ ForgeText.shell_quoted(file))
+      if rc == 0 do
+        out("compiled:  " ++ output)
+        out("phases:    trace/phases/phases.json")
+        out("           march-phases/phases.json  (legacy alias)")
+        out("tip: run 'forge phases' to view phases in the browser")
+        Ok(())
+      else Err("march compiler exited with code " ++ int_to_string(rc)) end
+    end end
+  end
+end

@@ -4803,6 +4803,16 @@ let base_env : env =
           let argv = Array.of_list (cmd :: args_of_list lst) in
           flush stdout;
           flush stderr;
+          (* Ctrl-C and Ctrl-\ are for the child while it runs, as in the
+             runtime.  A handler that does nothing, not [Signal_ignore]: an
+             ignored signal stays ignored across exec, a handled one goes
+             back to the default action in the child. *)
+          let quiet s = Sys.signal s (Sys.Signal_handle (fun _ -> ())) in
+          let old_int = quiet Sys.sigint in
+          let old_quit = quiet Sys.sigquit in
+          Fun.protect ~finally:(fun () ->
+              Sys.set_signal Sys.sigint old_int;
+              Sys.set_signal Sys.sigquit old_quit) @@ fun () ->
           (try
              let pid = Unix.create_process cmd argv Unix.stdin Unix.stdout Unix.stderr in
              let rec wait () =

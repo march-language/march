@@ -625,9 +625,28 @@ and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff exp
       | [] -> Option.to_list (Typecheck_suggest.conversion_note env expected found)
       | hs -> hs
   in
-  (* Same-printed-name explanation.  Two shapes reach here: a genuine
-     global-namespace collision, and (commoner) a parameterised record type
-     referenced with zero type arguments.
+  (* A record type declared WITH type parameters, referenced somewhere that
+     supplies none.
+     Read off the types, not off how they print: a record is printed by its
+     declared name only when its field types agree with the declaration
+     ([recover_record_name]), and the missing argument is as true when they
+     do not. *)
+  let bare_parameterised =
+    let field_names flds = List.sort String.compare (List.map fst flds) in
+    match repr expected, repr found with
+    | TCon (n, []), TRecord flds | TRecord flds, TCon (n, []) ->
+      let name = Typecheck_nominal.display n in
+      let decl = match StrMap.find_opt n env.records with
+        | Some _ as d -> d
+        | None -> StrMap.find_opt name env.records in
+      (match decl with
+       | Some ((_ :: _ as params), decl) when field_names decl = field_names flds ->
+         Some (name, params)
+       | _ -> None)
+    | _ -> None
+  in
+  (* Same-printed-name explanation, for a genuine global-namespace collision
+     (a parameterised record used bare is [bare_parameterised], above).
      March has a single global type namespace, so a user-defined type can share
      its printed name with a stdlib type (e.g. local `Config` vs `Config` from the
      standard library).  When that happens unification fails but both sides render
@@ -638,22 +657,19 @@ and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff exp
      when the types genuinely differ despite printing alike. *)
   let same_name_note =
     let pe = pp_ty (repr expected) in
-    if not same_printed then []
-    else
-      (* The commonest way to get here is not a collision at all: a record type
-         declared WITH type parameters, referenced somewhere that supplies
-         none.  Say that instead of blaming the namespace. *)
-      match StrMap.find_opt pe env.records with
-      | Some ((_ :: _) as params, _) ->
-        [ Printf.sprintf
-            "`%s` is declared with %d type parameter%s (`%s(%s)`), but here it \
-             is used with none. A bare `%s` never unifies with `%s(%s)`; \
-             supply the argument, or declare the type without parameters."
-            pe (List.length params)
-            (if List.length params = 1 then "" else "s")
-            pe (String.concat ", " params)
-            pe pe (String.concat ", " params) ]
-      | _ ->
+    match bare_parameterised with
+    | Some (name, params) ->
+      let applied = Printf.sprintf "%s(%s)" name (String.concat ", " params) in
+      [ Printf.sprintf
+          "`%s` is declared with %d type parameter%s (`%s`), but here it \
+           is used with none. A bare `%s` never unifies with `%s`; \
+           supply the argument, or declare the type without parameters."
+          name (List.length params)
+          (if List.length params = 1 then "" else "s")
+          applied name applied ]
+    | None ->
+      if not same_printed then []
+      else
       [ Printf.sprintf
           "Two distinct types are both named `%s` — they print the same but have \
            different definitions. March has a single global type namespace, so a \
