@@ -21,5 +21,11 @@ the run-time policy in `stdlib/authority.march`. Either expose that
 comparison, or have OCaml forge hand over `covered(P, Entry)` facts as it
 hands over the lattice today.
 
+**Update 2026-12-27.** The comparison is exposed: `march caps --grant-diff`
+prints the entries gained and lost (`lib/caps/declared_caps.ml`), and
+`forge/march/audit.march` already calls it, so `covered` facts can come from
+there. The diff itself is `ForgeAudit.diff_grants`, plain March, held equal to
+the OCaml one by `forge/test/test_audit_march.ml`.
+
 Hold the result equal to `Cmd_audit.diff_grants` on generated baselines before
 switching, the way `forge/test/test_forge_march.ml` holds the moved commands.

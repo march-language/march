@@ -1604,7 +1604,24 @@ let audit_cmd =
           | Ok (), Some cap -> Cmd_audit.why ~inferred ~explain ~cap ()
           | Ok (), None ->
             if laws then Cmd_audit.run_laws ~strength ()
-            else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            else begin
+              (* The audit is in the forge-march program.  It exits 3, with
+                 nothing printed, when the toolchain's `march` cannot answer
+                 it (no `march caps --declared`, or a pin that is not
+                 installed): then, and with no program, the OCaml audit. *)
+              let flag on name = if on then [ name ] else [] in
+              match March_program.run
+                      ("audit" :: flag r "--record" @ flag inferred "--inferred"
+                       @ flag allow_unanalyzable "--allow-unanalyzable") with
+              | Some status when status <> 3 -> Ok status
+              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+              | Some _ ->
+                (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
+                 | Some v when v <> "" && v <> "0" ->
+                   prerr_endline "forge: the toolchain cannot answer forge-march; running the OCaml audit"
+                 | _ -> ());
+                Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            end
     in
     match result with
     | Ok code -> exit code

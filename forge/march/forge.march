@@ -10,6 +10,7 @@
 --
 --   forge-march tree [--cycles]
 --   forge-march why [--explain] [--] PACKAGE
+--   forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
@@ -28,7 +29,9 @@
 -- by `:`, whose unknown-key warnings OCaml forge has already printed.
 --
 -- It exits 0 on success, 1 with `error: ...` on stderr when the command
--- fails, and 2 when it does not understand the arguments.
+-- fails, and 2 when it does not understand the arguments.  `audit` exits 1
+-- too when the audit fails, and 3, with nothing printed, when the toolchain's
+-- `march` cannot answer it: forge then runs its OCaml audit.
 mod ForgeMain do
   needs IO.Console
   needs IO.Clock
@@ -41,6 +44,7 @@ mod ForgeMain do
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
                  | FmNew(String, String, Option(String))
                  | FmCheck
+                 | FmAudit(Bool, Bool, Bool)
                  | FmAuditWhy(Bool, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
@@ -63,6 +67,16 @@ mod ForgeMain do
       Cons(facts, Cons(cap, Nil)) ->
         if string_starts_with(facts, "-") do FmUsage else FmWhyCap(explain, all, from, facts, cap) end
       _ -> FmUsage
+    end
+  end
+
+  pfn audit_args(args : List(String), record : Bool, inferred : Bool, allow : Bool) : FmCommand do
+    match args do
+      Nil -> FmAudit(record, inferred, allow)
+      Cons("--record", rest) -> audit_args(rest, true, inferred, allow)
+      Cons("--inferred", rest) -> audit_args(rest, record, true, allow)
+      Cons("--allow-unanalyzable", rest) -> audit_args(rest, record, inferred, true)
+      Cons(_, _) -> FmUsage
     end
   end
 
@@ -177,6 +191,7 @@ mod ForgeMain do
       Cons("facts-check", Cons(facts, Cons(rules, Nil))) ->
         if string_starts_with(facts, "-") do FmUsage else FmCheckRules(facts, rules) end
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
+      Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
       Cons("licenses", rest) -> licenses_args(rest, false, false)
@@ -208,6 +223,16 @@ mod ForgeMain do
     end
   end
 
+  -- What a check or an audit needs from the environment.
+  pfn check_env() : ForgeCheck.FxEnv do
+    let tmp = match Authority.must(Process.env("TMPDIR")) do
+      Some(d) -> d
+      None -> "/tmp"
+    end
+    { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
+      stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
+  end
+
   fn main() do
     let args = match Authority.must(Process.argv()) do
       Cons(_, rest) -> rest
@@ -231,14 +256,14 @@ mod ForgeMain do
       FmVersion(spec, tag) -> finish(ForgeCmdVersion.run(world, cwd, spec, tag))
       FmInit -> finish(ForgeCmdInit.run(cwd))
       FmNew(name, kind, reference) -> finish(ForgeScaffold.scaffold(name, kind, reference))
-      FmCheck ->
-        let tmp = match Authority.must(Process.env("TMPDIR")) do
-          Some(d) -> d
-          None -> "/tmp"
+      FmCheck -> finish(ForgeCheck.run(world, check_env(), cwd))
+      FmAudit(record, inferred, allow) ->
+        match ForgeAudit.run(world, check_env(), cwd, record, inferred, allow) do
+          Ok(ForgeAudit.FuDone(0)) -> ()
+          Ok(ForgeAudit.FuDone(code)) -> Authority.ignore(Process.exit(code))
+          Ok(ForgeAudit.FuOld) -> Authority.ignore(Process.exit(3))
+          Err(m) -> finish(Err(m))
         end
-        let env = { march_home: ForgeToolchain.march_home(Authority.must(Process.env("MARCH_HOME")), Authority.must(Process.env("HOME"))),
-                    stdlib: Authority.must(Process.env("MARCH_STDLIB")), tmp: tmp }
-        finish(ForgeCheck.run(world, env, cwd))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -257,6 +282,7 @@ mod ForgeMain do
         IO.warn("       forge-march check    (after forge's dependency preflight)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
+        IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")

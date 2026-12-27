@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`march caps --declared` and `march caps --grant-diff`.** `march caps --declared DIR...` prints the `needs` each
+  directory's source declares, and `march caps --grant-diff --old E... --new E...` prints which grant entries were
+  gained and lost, compared as scopes. Both only parse, so they answer in milliseconds. `forge audit` uses them.
+
 - **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
   `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
   `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
@@ -773,6 +777,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge audit` runs in March**, in `forge-march`: the plain audit, `--record`, `--inferred` and
+  `--allow-unanalyzable`. Same output, same exit status, same `forge.caps.lock`, and the same
+  `.forge/audit-cache`. It reads each dependency's `needs` with the project's toolchain
+  (`march caps --declared`); with a toolchain from before that command, or `FORGE_MARCH_BIN=off`, forge
+  runs the OCaml audit as before. `--why`, `--laws` and `--release` are unchanged.
 - **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
   OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
   hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.

@@ -9,7 +9,16 @@ exists only because reading `needs` out of a `.march` file takes the
 compiler's parser (`Cmd_audit.caps_of_dir`), and `--inferred` runs
 `march caps`.
 
-Two ways to move it:
+**Update 2026-12-27.** `march caps --declared DIR...` exists and `forge audit`
+proper has moved (`specs/progress/2026-12-27-forge-audit-in-march.md`).
+`ForgeAudit.collect` in `forge/march/audit.march` returns what OCaml
+`Cmd_audit.collect` returns, in both modes. What `--why` still takes from
+OCaml: the capability lattice (`Cap_lattice.hierarchy`; there is a March copy
+in `stdlib/authority.march`, written by `lib/caps/emit_march_lattice.ml`) and
+the check of the argument (`Cap_lattice.suggest_cap`). With those two,
+`run_why` can call `collect` itself and the facts file can go.
+
+Two ways to move it (the first is the one taken):
 
 - `march caps --declared DIR` (or a `--emit-facts` mode) that prints the
   declared set, so the March program runs the compiler as OCaml forge runs

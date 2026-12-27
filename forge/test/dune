@@ -129,6 +129,25 @@
   (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
    (run %{exe:test_audit_why.exe}))))
 
+; test_audit_march.ml: `forge audit` in OCaml (forge/lib/cmd_audit.ml) against
+; the forge-march program (forge/march/audit.march), on projects it generates.
+; It runs the real forge, the forge-march program and the real march
+; (`march caps`: parse only for declared mode, a typecheck for inferred).
+(executable
+ (name test_audit_march)
+ (modules test_audit_march)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_audit_march.exe}))))))
+
 ; test_facts.ml: `march facts`, `forge facts` and the rules over them
 ; (forge/march/cmd_facts.march), on projects it generates. It runs the real
 ; forge, which runs the real march (typecheck only: no runtime tree), and the

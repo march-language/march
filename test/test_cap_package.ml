@@ -169,8 +169,42 @@ let test_unanalyzable_package_fails_loudly () =
       Alcotest.(check string) "emits NO capability set" "" (String.trim out);
       Alcotest.(check bool) "says why" true (contains err "march caps:"))
 
+(* The two forms that only read (lib/caps/declared_caps.ml).  Their output is
+   a contract: forge/march/audit.march parses it, and it may come from a
+   compiler of another version. *)
+let test_declared_form () =
+  with_pkg
+    [ ("a.march", "mod A do\n  needs IO.FileRead(\"/etc\")\n  mod B do\n    needs IO.Network\n  end\nend\n");
+      (* The word in a comment and in a string declares nothing. *)
+      ("b.march", "mod C do\n  -- needs IO.Process\n  fn f() : String do \"needs IO.Random\" end\nend\n");
+      ("c.march", "mod D do\n  needs IO.Clock\n  fn (\n") ]
+    (fun dir _ ->
+      let none = Filename.concat dir "absent" in
+      let rc, out, _ = run_caps dir [ "--declared"; dir; none ] in
+      Alcotest.(check int) "exits 0" 0 rc;
+      Alcotest.(check string) "a file that does not parse declares nothing"
+        (Printf.sprintf "declared-caps 1\ndir\t%s\nneeds\tIO.FileRead(/etc)\nneeds\tIO.Network\ndir\t%s\n" dir none)
+        out;
+      let rc, out, _ = run_caps dir [ "--declared" ] in
+      Alcotest.(check (pair int string)) "no directory: the magic line alone" (0, "declared-caps 1\n") (rc, out))
+
+let test_grant_diff_form () =
+  with_pkg [] (fun dir _ ->
+      let rc, out, _ =
+        run_caps dir
+          [ "--grant-diff"; "--old"; "IO.Network"; "--old"; "IO.Clock"; "--new"; "IO.NetConnect(\"a.test\")"; "--new"; "not a grant" ]
+      in
+      Alcotest.(check int) "exits 0" 0 rc;
+      Alcotest.(check string) "compared as scopes; text that is not a grant is new"
+        "grant-diff 1\ngained\tnot a grant\nlost\tIO.Network\nlost\tIO.Clock\n" out;
+      let rc, out, err = run_caps dir [ "--grant-diff"; "IO.Network" ] in
+      Alcotest.(check (pair int string)) "an entry with no --old or --new is refused" (2, "") (rc, out);
+      Alcotest.(check bool) "says how to call it" true (contains err "usage: march caps --grant-diff"))
+
 let tests =
   [
+    Alcotest.test_case "--declared prints each directory's needs" `Quick test_declared_form;
+    Alcotest.test_case "--grant-diff compares grants as scopes" `Quick test_grant_diff_form;
     Alcotest.test_case "package union includes sibling capabilities" `Slow
       test_package_union_includes_sibling_caps;
     Alcotest.test_case "unanalyzable package fails loudly" `Slow

@@ -7477,6 +7477,30 @@ let () =
      Same loading path as `check` so sibling/dependency imports resolve. *)
   if Array.length argv >= 2 && argv.(1) = "caps" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
+    (* Two forms that only read: no stdlib is loaded and nothing is checked.
+       `--declared DIR...` prints the `needs` each directory's source
+       declares; `--grant-diff --old E... --new E...` compares two grants.
+       They are how the forge written in March asks what takes the parser
+       (lib/caps/declared_caps.ml). *)
+    (match rest with
+     | "--declared" :: dirs ->
+       print_string (March_caps.Declared_caps.declared_text dirs);
+       exit 0
+     | "--grant-diff" :: args ->
+       let rec split olds news = function
+         | [] -> Some (List.rev olds, List.rev news)
+         | "--old" :: e :: tl -> split (e :: olds) news tl
+         | "--new" :: e :: tl -> split olds (e :: news) tl
+         | _ -> None
+       in
+       (match split [] [] args with
+        | Some (olds, news) ->
+          print_string (March_caps.Declared_caps.grant_diff_text ~olds ~news);
+          exit 0
+        | None ->
+          prerr_endline "usage: march caps --grant-diff [--old ENTRY]... [--new ENTRY]...";
+          exit 2)
+     | _ -> ());
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
