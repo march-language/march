@@ -21,19 +21,52 @@ let empty_context = { lib_path_env = ""; ffi_flags = ""; pin_main = false }
     `--ffi-link <lib>.a` in both modes: compiled runs link it, and the
     interpreter force-loads it into its FFI shim (bin/main.ml,
     [setup_interpreter_ffi]). *)
-let context_of_project ?target proj =
+let prepare_context ?target proj =
   match Toolchain.ensure_installed () with
   | Error e -> Error e
   | Ok () ->
     match Cmd_build.deps_preflight
             ~scope:(Cmd_build.build_scope ~release:false proj) proj with
     | Error e -> Error e
-    | Ok () ->
-    match Cmd_build.ffi_flags_full ?target proj with
+    | Ok () -> Cmd_build.ffi_flags_full ?target proj
+
+let context_of_project ?target proj =
+  match prepare_context ?target proj with
+  | Error msg -> Error msg
+  | Ok ffi_flags ->
+    Ok { lib_path_env = Cmd_build.lib_path_env proj; ffi_flags;
+         pin_main = proj.Project.pin_main }
+
+(** What an interpreted run needs before the March program takes over
+    (forge/march/cmd_run.march): the same checks, in the same order, as
+    [resolve_entry], and the part of the context that stays here.  [Ok] is
+    the FFI flags; the program works out the entry and the library path. *)
+let prepare_interpreted ?file () =
+  match file with
+  | Some f ->
+    if not (Sys.file_exists f) then
+      Error (Printf.sprintf "file not found: %s" f)
+    else if Sys.is_directory f then
+      Error (Printf.sprintf "not a file: %s" f)
+    else
+      (match Project.load_optional () with
+       | Error _ as e -> e
+       | Ok None -> Ok ""
+       | Ok (Some proj) -> prepare_context proj)
+  | None ->
+    match Project.load () with
     | Error msg -> Error msg
-    | Ok ffi_flags ->
-      Ok { lib_path_env = Cmd_build.lib_path_env proj; ffi_flags;
-           pin_main = proj.Project.pin_main }
+    | Ok proj ->
+      match Project.entry proj with
+      | Error e -> Error e
+      | Ok _ -> prepare_context proj
+
+(** The March program's arguments for an interpreted run. *)
+let interpreted_handover ~dump_phases ~ffi_flags ?file ~args () =
+  [ "run" ] @ (if dump_phases then [ "--dump-phases" ] else [])
+  @ [ "--ffi-flags"; ffi_flags ]
+  @ (match file with Some f -> [ "--file"; f ] | None -> [])
+  @ ("--" :: args)
 
 (** Resolve what to run and the context to run it in.
 
@@ -179,7 +212,23 @@ let run ?(dump_phases = false) ?(compiled = false) ?target ?file ?(args = [])
      | Ok output -> exec_output ~target ~args output)
   | false, _ ->
     gated @@ fun () ->
-    (match resolve_entry ?file () with
+    (* Half moved: what stays here is [prepare_interpreted]; the March
+       program finds the entry, works out the library path and runs the
+       interpreter. *)
+    let handed =
+      match March_program.locate () with
+      | None -> None
+      | Some _ ->
+        match prepare_interpreted ?file () with
+        | Error msg -> Some (Error msg)
+        | Ok ffi_flags ->
+          match March_program.run (interpreted_handover ~dump_phases ~ffi_flags ?file ~args ()) with
+          | None -> None
+          | Some 0 -> Some (Ok ())
+          | Some status -> exit status
+    in
+    (match handed with Some r -> r | None ->
+    match resolve_entry ?file () with
      | Error msg -> Error msg
      | Ok (entry, ctx) ->
        let dump_flag = if dump_phases then " --dump-phases" else "" in
