@@ -251,13 +251,18 @@ let user_diag_file ~filename ~user_files f =
     that), and the user cannot edit what a `derive` expanded -- the flat
     constructor namespace makes a derived `Eq` on a type whose constructor
     name the stdlib also uses hint on every run.  Errors and warnings there
-    are kept: they are the generator's bugs and the user's problem. *)
+    are kept: they are the generator's bugs and the user's problem.
+
+    [wide_needs] in a dependency's file is dropped for the same reason: the
+    line to narrow is the dependency's, and its own build shows the hint. *)
 let user_diag ~filename ~user_files (d : March_errors.Errors.diagnostic) =
   let f = d.span.March_ast.Ast.file in
   if is_control_wiring_file f then d.severity = March_errors.Errors.Error
   else
     user_diag_file ~filename ~user_files f
     && not (f = synthetic_file && d.severity = March_errors.Errors.Hint)
+    && not (d.code = March_errors.Errors.Code.wide_needs
+            && Stage_typecheck.in_dependency ~entry:filename f)
 
 (* Diagnostics replay (observability plan B7.1): every diagnostic text a
    compile prints to stderr goes through [emit_diag_text], which also keeps

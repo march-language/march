@@ -1001,11 +1001,16 @@ let test_fix_capture_into_pure_cross_file () =
       write_file (lib "repo.march")
         "mod Repo do\n  fn transaction(f : Int -> Result(Int, String)) : Result(Int, String) do\n    f(1)\n  end\nend\n";
       (match Cmd_fix.run () with
-       | Ok m -> Alcotest.(check bool) ("the callee is fixed: " ^ m) true (contains m "1 file changed")
+       | Ok m ->
+         Alcotest.(check bool) ("the callee is fixed, and the caller's wide `needs`: " ^ m) true
+           (contains m "2 files changed, 3 fixes applied")
        | Error e -> Alcotest.failf "forge fix failed: %s" e);
       Alcotest.(check string) "the callee's parameter and result get `needs c`"
         "mod Repo do\n  fn transaction(f : Int -> Result(Int, String) needs c) : Result(Int, String) needs c do\n    f(1)\n  end\nend\n"
         (read_file_text (lib "repo.march"));
+      let caller = read_file_text (lib "caller.march") in
+      Alcotest.(check bool) ("the caller's `needs IO` is narrowed to what it reads:\n" ^ caller) true
+        (contains caller "mod Caller do\n  needs IO.FileRead\n");
       (match Cmd_fix.run () with
        | Ok m -> Alcotest.(check string) "nothing left" "no auto-fixable diagnostics found" m
        | Error e -> Alcotest.failf "second forge fix failed: %s" e))

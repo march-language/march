@@ -54,6 +54,8 @@ hint says to remove the wide one instead.
   so a wide one there is a choice.
 - The module holds tests, or declares a `protocol`.
 - A function's own `needs` clause names the wide capability.
+- The module belongs to a dependency. The hint shows in that package's own
+  build; `forge audit --narrow` is the place to hold a dependency to less.
 - The entry has a scope, such as `IO.FileSystem("/etc")`.
 - A body uses `restrict` or `mock`.
 - It imports a module that imports it back, so what the import requires is not

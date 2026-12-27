@@ -27,6 +27,9 @@ An actor is also keyed under a flat name with no module (`Topology__Anchor`), wh
 module's own; check 2b counts only the actors the entry module declares. Before that, every entry module was
 told to keep the standard library actors' capabilities.
 
+The hint is dropped for a file of a dependency (`user_diag` in `bin/main.ml`, `Stage_typecheck.in_dependency`):
+the line to narrow is not the app author's. The package's own build shows it.
+
 Tests: `forge/test/test_audit_narrow.ml` (generated projects: equal to a reference, accepted by `forge check`,
 refused with one entry less; one fixed project per rule), `test_cap_wide_needs`, `test/errors/wide_needs_*`.
 
