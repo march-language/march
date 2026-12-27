@@ -317,6 +317,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
+  `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
+  constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another
+  record. Likewise, a public function that runs a function from a `Plugin needs c` parameter must list `c`
+  (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
+  The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
+  `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
 - **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
   left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
   program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error

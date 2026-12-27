@@ -1498,7 +1498,197 @@ let test_entry_package_errors () =
   Alcotest.(check bool) ("the output has the slug:\n" ^ out) true (contains out "[capture_unlisted_call]")
 
 let bare_cases =
-  [ ( "a capturing closure into a bare parameter",
+  [ (* #1703: a record value's type is structural, and a bare record type bounded nothing in it. *)
+    ( "a bare record parameter takes a record whose function captures nothing",
+      finds
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Plugin) : Int do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`p` of `go` takes a `Plugin` that captures nothing, but this one captures `IO.FileRead" ] );
+    ( "a bare record parameter takes a pure record",
+      clean
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Plugin) : Int do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: fn n -> n + 1 })\n\
+        \    ()\n\
+        \  end" );
+    ( "a record type written out in the parameter",
+      finds
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : { run : Int -> Int }) : Int do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`p` of `go`" ] );
+    ( "a record inside a bare list",
+      finds
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(ps : List(Plugin)) : Int do List.length(ps) end\n\
+        \  fn main() do\n\
+        \    let _ = go([{ run: reads }])\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`ps` of `go`" ] );
+    ( "a record inside a bare record",
+      finds
+        "  type Outer = { inner : Plugin, k : Int }\n\
+        \  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(o : Outer) : Int do o.inner.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ inner: { run: reads }, k: 1 })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`o` of `go` takes a `Outer`" ] );
+    ( "a record parameter with a capture variable",
+      clean
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Plugin needs c) : Int needs c do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: reads })\n\
+        \    ()\n\
+        \  end" );
+    ( "running a record's function lists its capture variable",
+      finds
+        "  type Plugin = { run : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Plugin needs c) : Int do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_unlisted_call" [ "`go` runs `p`" ] );
+    ( "a record field that writes a set keeps it in a bare record",
+      clean
+        "  type Sink = { run : Int -> Int needs IO.FileRead }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Sink) : Int do p.run(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ run: reads })\n\
+        \    ()\n\
+        \  end" );
+    ( "a record's type variable holds what the caller's type holds",
+      clean
+        "  type Box(a) = { v : a, f : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Box(a)) : a do p.v end\n\
+        \  fn main() do\n\
+        \    let _ = go({ v: reads, f: fn n -> n })\n\
+        \    ()\n\
+        \  end" );
+    ( "a record's own function beside a type variable",
+      finds
+        "  type Box(a) = { v : a, f : Int -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Box(a)) : a do p.v end\n\
+        \  fn main() do\n\
+        \    let _ = go({ v: 1, f: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`p` of `go`" ] );
+    ( "a function written as a record's type argument",
+      finds
+        "  type Box(a) = { v : a }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(p : Box(Int -> Int)) : Int do p.v(1) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ v: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`p` of `go`" ] );
+    ( "a record's callback is not charged with what the callee hands it",
+      clean
+        "  type Hook = { on : (Int -> Int) -> Int }\n\
+        \  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  fn go(h : Hook) : Int do h.on(reads) end\n\
+        \  fn main() do\n\
+        \    let _ = go({ on: fn f -> f(1) })\n\
+        \    ()\n\
+        \  end" );
+    ( "two modules' records of one name: the one that writes a set",
+      clean
+        "  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  mod A do\n\
+        \    type Cfg = { f : Int -> Int }\n\
+        \    fn go(p : Cfg) : Int do p.f(1) end\n\
+        \  end\n\
+        \  mod B do\n\
+        \    type Cfg = { f : Int -> Int needs IO.FileRead }\n\
+        \    fn go(p : Cfg) : Int do p.f(1) end\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = B.go({ f: reads })\n\
+        \    ()\n\
+        \  end" );
+    ( "two modules' records of one name: the bare one",
+      finds
+        "  fn reads(n : Int) : Int do\n\
+        \    let _ = File.read(\"x.txt\")\n\
+        \    n\n\
+        \  end\n\
+        \  mod A do\n\
+        \    type Cfg = { f : Int -> Int }\n\
+        \    fn go(p : Cfg) : Int do p.f(1) end\n\
+        \  end\n\
+        \  mod B do\n\
+        \    type Cfg = { f : Int -> Int needs IO.FileRead }\n\
+        \    fn go(p : Cfg) : Int do p.f(1) end\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = A.go({ f: reads })\n\
+        \    ()\n\
+        \  end"
+        "capture_into_pure" [ "`p` of `A.go`" ] );
+    ( "a capturing closure into a bare parameter",
       finds
         (reads_a_file
          ^ "  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
