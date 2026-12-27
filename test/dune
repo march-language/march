@@ -6673,6 +6673,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;                                Option(Float) cell that llvm_case unboxes ->
 ;                                SIGSEGV in march_unbox_float /
 ;                                march_string_concat3
+;   record_from_list_float       a Float in the list was stored as its box's
+;                                address, not its value
 ;   vault_non_string_key         a non-String key: fixed by PR #315 without a
 ;                                fixture, pinned here
 ;   record_get_let_bound_eq      an un-annotated `let` LET-GENERALIZED the
@@ -6724,6 +6726,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        native/record_erased_field_repr.expected)
  (action (diff native/record_erased_field_repr.expected
                native_record_erased_field_repr.out)))
+
+(rule
+ (targets native_record_from_list_float native_record_from_list_float.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_float.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_float
+         native/record_from_list_float.march)
+    (with-stdout-to native_record_from_list_float.out
+         (system "./native_record_from_list_float"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_float.out
+       native/record_from_list_float.expected)
+ (action (diff native/record_from_list_float.expected
+               native_record_from_list_float.out)))
 
 (rule
  (targets native_record_get_let_bound_eq native_record_get_let_bound_eq.out)
