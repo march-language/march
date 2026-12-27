@@ -18,6 +18,13 @@ in `stdlib/authority.march`, written by `lib/caps/emit_march_lattice.ml`) and
 the check of the argument (`Cap_lattice.suggest_cap`). With those two,
 `run_why` can call `collect` itself and the facts file can go.
 
+**Wait for the toolchain floor.** Moving it today would delete nothing. A
+project may pin a `march` from before `march caps --declared`; the plain audit
+then falls back to the OCaml audit, but the `--why` query exists only in
+March, so OCaml `collect`, the facts file and `forge-march audit-why` would
+all have to stay for that case, beside the new path. Do it when forge no
+longer supports toolchains without `march caps --declared`; then all three go.
+
 Two ways to move it (the first is the one taken):
 
 - `march caps --declared DIR` (or a `--emit-facts` mode) that prints the
