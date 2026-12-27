@@ -394,6 +394,14 @@ let test_cmd =
                  interpreter on generated inputs, boundary Ints included (refinement reflection's \
                  parity net); fail on a mismatch or an interpreter failure")
   in
+  let affected =
+    Arg.(value & flag & info ["affected"]
+           ~doc:"Run only the tests that a change since their last passing run can reach. Tests that \
+                 read a file, the network or the environment always run")
+  in
+  let explain =
+    Arg.(value & flag & info ["explain"] ~doc:"With --affected: say why each test runs")
+  in
   let files =
     Arg.(value & pos_all string [] &
          info [] ~docv:"FILE" ~doc:"Test files to run (default: all test files under test/)")
@@ -408,7 +416,11 @@ let test_cmd =
                  test's own checks fail or the reload servers report dropped messages, \
                  hard-deadline kills or lost markers. Runs instead of the unit tests.")
   in
-  let run v c f s sp r rp fs pkg up =
+  let run v c f s sp r rp aff expl fs pkg up =
+    if expl && not aff then begin
+      prerr_endline "error: --explain needs --affected"; exit 1
+    end;
+    let affected = if aff then Some expl else None in
     match up with
     | Some ref_ ->
       (match Upgrade_test.run ~ref_ () with
@@ -421,14 +433,14 @@ let test_cmd =
       let members = Workspace.members_from_root root in
       if members <> [] then
         handle (Workspace.run_for_members ~root ~members ~package:pkg
-                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ()))
+                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ()))
       else
-        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
     | _ ->
-      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
   in
   Cmd.v (Cmd.info "test" ~doc:"Run the test suite")
-    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ files $ workspace_package_flag $ upgrade_from)
+    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ affected $ explain $ files $ workspace_package_flag $ upgrade_from)
 
 (* ------------------------------------------------------------------ forge lint *)
 
@@ -1170,7 +1182,7 @@ let compile_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"FILE" ~doc:"Path to the .march source file to compile")
   in
-  let run f = handle (Cmd_compile.run ~file:f ()) in
+  let run f = March_program.run_or [ "compile"; "--"; f ] (fun () -> handle (Cmd_compile.run ~file:f ())) in
   Cmd.v (Cmd.info "compile"
            ~doc:"Compile a single .march file and dump all compiler phases to trace/phases/phases.json")
     Term.(const run $ file)
@@ -1307,7 +1319,18 @@ let facts_cmd =
            ~doc:"Print $(b,obligation) facts too: each contract the refinement checker looked at, and \
                  its verdict. Needs z3. $(b,--rules) collects them by itself when the rules read them")
   in
-  let run rules goal why_cap from all explain obligations =
+  let actors =
+    Arg.(value & flag &
+         info ["actors"]
+           ~doc:"List the actors that may wait for each other's answers for good, the messages no \
+                 code makes and the actors no code starts")
+  in
+  let run rules goal why_cap from all explain obligations actors =
+    if actors then begin
+      if rules <> None || goal <> None || why_cap <> None || from <> None || all || explain || obligations then
+        fail "--actors is a question of its own and takes no other option";
+      finish (Cmd_facts.actors ())
+    end else begin
     if obligations && (rules <> None || why_cap <> None) then
       fail "--obligations is for printing the facts; --rules collects them when the rules read them";
     match rules, why_cap with
@@ -1324,6 +1347,7 @@ let facts_cmd =
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
       else handle (Cmd_facts.print ~obligations ())
+    end
   in
   Cmd.v (Cmd.info "facts"
            ~doc:"Print what the compiler knows about the project as facts, or run Datalog rules over them"
@@ -1337,8 +1361,9 @@ let facts_cmd =
              `Pre "  forge facts                                  # every fact\n\
                   \  forge facts --why-cap IO.Network             # where main reaches the network\n\
                   \  forge facts --why-cap IO.FileWrite --from Store.save --explain\n\
+                  \  forge facts --actors                         # may actors block each other?\n\
                   \  forge facts --rules rules.dl 'dead(F)'       # your own rules" ])
-    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain $ obligations)
+    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain $ obligations $ actors)
 
 (* ------------------------------------------------------------------ forge query *)
 
@@ -1604,7 +1629,24 @@ let audit_cmd =
           | Ok (), Some cap -> Cmd_audit.why ~inferred ~explain ~cap ()
           | Ok (), None ->
             if laws then Cmd_audit.run_laws ~strength ()
-            else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            else begin
+              (* The audit is in the forge-march program.  It exits 3, with
+                 nothing printed, when the toolchain's `march` cannot answer
+                 it (no `march caps --declared`, or a pin that is not
+                 installed): then, and with no program, the OCaml audit. *)
+              let flag on name = if on then [ name ] else [] in
+              match March_program.run
+                      ("audit" :: flag r "--record" @ flag inferred "--inferred"
+                       @ flag allow_unanalyzable "--allow-unanalyzable") with
+              | Some status when status <> 3 -> Ok status
+              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+              | Some _ ->
+                (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
+                 | Some v when v <> "" && v <> "0" ->
+                   prerr_endline "forge: the toolchain cannot answer forge-march; running the OCaml audit"
+                 | _ -> ());
+                Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            end
     in
     match result with
     | Ok code -> exit code

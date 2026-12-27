@@ -816,6 +816,235 @@ let test_obligations () =
     run_cmd dir ("MARCH_Z3=/nonexistent/z3 " ^ Filename.quote (Lazy.force march) ^ " facts --obligations " ^ file) in
   Alcotest.(check bool) "without z3: refused" true (status <> 0 && contains err "needs z3")
 
+(* ── actors ──────────────────────────────────────────────────────────── *)
+
+(* A generated program of actors: actor [i] has a call `Ask<i>` and a message
+   `Tell<i>`, whose handlers use helpers, and a helper calls, sends to, spawns
+   or calls another helper.  The model keeps who does what; plain closures
+   over it give the facts and the report's three answers. *)
+type use = Calls of int | Sends of int | Holds of int | Spawns of int | Helper of int
+
+let actors_n = 5
+let helpers_n = 7
+
+let uses_of st ~helpers =
+  let pick n = Random.State.int st n in
+  List.init (pick 3) (fun _ ->
+      match pick (if helpers > 0 then 8 else 5) with
+      | 0 -> Calls (pick actors_n) | 1 -> Sends (pick actors_n) | 2 -> Holds (pick actors_n)
+      | 3 | 4 -> Spawns (pick actors_n) | _ -> Helper (pick helpers))
+
+let test_actors seed () =
+  let st = Random.State.make [| 20261227; seed |] in
+  let helper = Array.init helpers_n (fun i -> uses_of st ~helpers:i) in
+  let ask = Array.init actors_n (fun _ -> uses_of st ~helpers:helpers_n) in
+  let tell = Array.init actors_n (fun _ -> uses_of st ~helpers:helpers_n) in
+  let init_uses = Array.init actors_n (fun _ -> if Random.State.int st 3 = 0 then Some (Random.State.int st helpers_n) else None) in
+  let entry = [ Helper 0; Helper (helpers_n - 1) ] in
+  let b = Buffer.create 4096 in
+  let pr fmt = Printf.bprintf b fmt in
+  let pid = "Pid({ n : Int })" in
+  let stmts uses =
+    List.iter (function
+        | Calls i -> pr "      let _ = Actor.call(p, Ask%d(p), 10)\n" i
+        | Sends i -> pr "      let _ = send(p, Tell%d(p))\n" i
+        | Holds i -> pr "      let m = Tell%d(p)\n      let _ = Actor.cast(p, m)\n" i
+        | Spawns i -> pr "      let _ = spawn(Act%d, p)\n" i
+        | Helper i -> pr "      let _ = h%d(p)\n" i) uses in
+  pr "mod Fx do\n  needs IO.Spawn\n";
+  Array.iteri (fun i us ->
+      pr "  actor Act%d do\n    state { n : Int }\n    init(p : %s) { n: %s }\n" i pid
+        (match init_uses.(i) with Some h -> Printf.sprintf "h%d(p)" h | None -> "0");
+      pr "    on Ask%d(reply_to : Reply(Int), p : %s) do\n" i pid;
+      stmts us;
+      pr "      Actor.reply(reply_to, 1)\n      state\n    end\n    on Tell%d(p : %s) do\n" i pid;
+      stmts tell.(i);
+      pr "      state\n    end\n  end\n") ask;
+  Array.iteri (fun i us -> pr "  fn h%d(p : %s) : Int do\n" i pid; stmts us; pr "      %d\n  end\n" i) helper;
+  pr "  fn go(p : %s) : Int do\n" pid;
+  stmts entry;
+  pr "      0\n  end\nend\n";
+  let dir = Filename.concat (Lazy.force work) (Printf.sprintf "actors%d" seed) in
+  mk dir "fx.march" (Buffer.contents b);
+  let status, out, err = run_cmd dir (Filename.quote (Lazy.force march) ^ " facts fx.march") in
+  if status <> 0 then Alcotest.failf "march facts:\n%s\n%s" err (Buffer.contents b);
+  let rows = List.map (String.split_on_char '\t') (String.split_on_char '\n' out) in
+  let rel name = List.filter_map (function r :: xs when r = name -> Some xs | _ -> None) rows |> List.sort compare in
+  (* Every body of the program, under its key. *)
+  let act i = Printf.sprintf "Fx.Act%d" i in
+  let msg k i = Printf.sprintf "%s%d" k i in
+  let bodies =
+    [ "Fx.go", entry ]
+    @ List.init helpers_n (fun i -> Printf.sprintf "Fx.h%d" i, helper.(i))
+    @ List.concat (List.init actors_n (fun i ->
+        [ act i, (match init_uses.(i) with Some h -> [ Helper h ] | None -> []);
+          act i ^ "_" ^ msg "Ask" i, ask.(i); act i ^ "_" ^ msg "Tell" i, tell.(i) ])) in
+  let expect f = List.sort_uniq compare (List.concat_map (fun (k, us) -> List.concat_map (f k) us) bodies) in
+  let check name want = Alcotest.(check (list (list string))) name want (rel name) in
+  check "calls" (expect (fun k -> function Calls i -> [ [ k; act i; msg "Ask" i ] ] | _ -> []));
+  check "sends" (expect (fun k -> function
+      | Sends i -> [ [ k; act i; msg "Tell" i ] ] | Holds i -> [ [ k; act i; "?" ] ] | _ -> []));
+  let makes = expect (fun k -> function
+      | Calls i -> [ [ k; act i; msg "Ask" i ] ] | Sends i | Holds i -> [ [ k; act i; msg "Tell" i ] ] | _ -> []) in
+  check "makes" makes;
+  let spawns = expect (fun k -> function Spawns i -> [ [ k; act i ] ] | _ -> []) in
+  check "spawns" spawns;
+  check "handler" (List.sort compare (List.concat (List.init actors_n (fun i ->
+      [ [ act i; msg "Ask" i; act i ^ "_" ^ msg "Ask" i; "call" ];
+        [ act i; msg "Tell" i; act i ^ "_" ^ msg "Tell" i; "message" ] ]))));
+  (* Which actors a handler may wait for: a spawn runs `init` here, and the
+     new actor's handlers elsewhere. *)
+  let waits = Array.make_matrix actors_n actors_n false in
+  for a = 0 to actors_n - 1 do
+    let seen = Hashtbl.create 16 in
+    let rec run key =
+      if not (Hashtbl.mem seen key) then begin
+        Hashtbl.replace seen key ();
+        List.iter (function
+            | Calls i -> waits.(a).(i) <- true
+            | Spawns i -> run (act i)
+            | Helper i -> run (Printf.sprintf "Fx.h%d" i)
+            | Sends _ | Holds _ -> ()) (List.assoc key bodies)
+      end in
+    run (act a ^ "_" ^ msg "Ask" a);
+    run (act a ^ "_" ^ msg "Tell" a)
+  done;
+  let far = Array.map Array.copy waits in
+  for k = 0 to actors_n - 1 do
+    for i = 0 to actors_n - 1 do
+      for j = 0 to actors_n - 1 do
+        if far.(i).(k) && far.(k).(j) then far.(i).(j) <- true
+      done
+    done
+  done;
+  let all = List.init actors_n Fun.id in
+  write (Filename.concat dir "f.facts") out;
+  let status, out, err = run_program dir "facts-actors f.facts" in
+  Alcotest.(check int) ("the report: exit " ^ err) 0 status;
+  let lines = String.split_on_char '\n' out in
+  let section title =
+    let rec find = function
+      | l :: rest when l = title ->
+        let rec take = function "" :: _ | [] -> [] | l :: r -> l :: take r in take rest
+      | _ :: rest -> find rest
+      | [] -> [] in
+    find lines in
+  let is_cycle l = String.length l > 2 && String.sub l 0 2 = "  " && l.[2] <> ' ' in
+  let split_arrow l = List.map String.trim (Str.split (Str.regexp_string " -> ") l) in
+  let cycles = List.map split_arrow (List.filter is_cycle (section "these may wait for each other until a call times out:")) in
+  let number a = int_of_string (String.sub a 6 (String.length a - 6)) in
+  List.iter (fun c ->
+      let rec legs = function
+        | a :: (b :: _ as r) ->
+          if not waits.(number a).(number b) then Alcotest.failf "the report invents %s -> %s" a b;
+          legs r
+        | _ -> () in
+      Alcotest.(check string) "a cycle ends where it starts" (List.hd c) (List.nth c (List.length c - 1));
+      legs c) cycles;
+  Alcotest.(check (list string)) "every actor on a cycle is shown, and no other"
+    (List.filter_map (fun i -> if far.(i).(i) then Some (act i) else None) all)
+    (List.sort_uniq compare (List.concat cycles));
+  let made = List.map (function [ _; a; m ] -> a ^ "." ^ m | _ -> "") makes in
+  Alcotest.(check (list string)) "messages no code makes"
+    (List.sort compare (List.concat_map (fun i ->
+         List.filter (fun m -> not (List.mem m made)) [ act i ^ "." ^ msg "Ask" i; act i ^ "." ^ msg "Tell" i ]) all))
+    (List.map (fun l -> List.hd (String.split_on_char ' ' (String.trim l))) (section "no code makes these messages:")
+     |> List.sort compare);
+  let started = List.map (fun r -> List.nth r 1) spawns in
+  Alcotest.(check (list string)) "actors no code starts"
+    (List.filter (fun a -> not (List.mem a started)) (List.map act all))
+    (List.map String.trim (section "no code starts these actors:"))
+
+(* What the generator leaves out: an actor name two files share, a generic
+   sender, a supervisor's child, `on_stop`, and an imported `call`. *)
+let test_actor_cases () =
+  let dir = Filename.concat (Lazy.force work) "actorcases" in
+  let twin m n other = Printf.sprintf {|mod %s do
+  needs IO.Spawn
+  actor Twin do
+    state { n : Int }
+    init { n: 0 }
+    on Ask%d(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, 1)
+      state
+    end
+  end
+  fn start() : Pid({ n : Int }) do spawn(Twin) end
+%s
+end
+|} m n other in
+  mk dir "left.march" (twin "Left" 0 "");
+  mk dir "right.march" (twin "Right" 1 {|  fn cross(p : Pid({ n : Int })) : () do
+    let _ = Actor.call(p, Left.Twin.Ask0(), 10)
+    ()
+  end|});
+  mk dir "top.march" {|mod Top do
+  needs IO.Spawn
+  import Actor
+  actor Kid do
+    state { n : Int }
+    init { n: 0 }
+    on Poke() do state end
+    on_stop do
+      let _ = tell_all([], 1)
+      ()
+    end
+  end
+  actor Boss do
+    state { kid : Int }
+    init { kid: 0 }
+    supervise do
+      strategy one_for_one
+      max_restarts 3 within 5
+      Kid kid
+    end
+  end
+  fn tell_all(ps : List(Pid(s)), m : msg) : () do
+    List.each(ps, fn p ->
+      let _ = send(p, m)
+      ())
+  end
+  fn main() do
+    let b = spawn(Boss)
+    let l = Left.start()
+    let _ = call(l, Left.Twin.Ask0(), 10)
+    ()
+  end
+end
+|};
+  let status, out, err =
+    run_cmd dir ("MARCH_LIB_PATH=. " ^ Filename.quote (Lazy.force march) ^ " facts top.march left.march right.march") in
+  if status <> 0 then Alcotest.failf "march facts:\n%s" err;
+  let has l = List.mem (String.concat "\t" l) (String.split_on_char '\n' out) in
+  let yes l = if not (has l) then
+      Alcotest.failf "missing: %s\n%s" (String.concat " " l)
+        (String.concat "\n" (List.filter (fun x -> contains x "Twin" || contains x "Top.") (String.split_on_char '\n' out))) in
+  let no l = if has l then Alcotest.failf "should not be there: %s" (String.concat " " l) in
+  yes [ "calls"; "Right.cross"; "Left.Twin"; "Ask0" ];
+  no [ "calls"; "Right.cross"; "Right.Twin"; "Ask0" ];
+  yes [ "calls"; "Top.main"; "Left.Twin"; "Ask0" ];
+  yes [ "spawns"; "Right.start"; "Right.Twin" ];
+  no [ "spawns"; "Right.start"; "Left.Twin" ];
+  yes [ "supervises"; "Top.Boss"; "Top.Kid" ];
+  yes [ "sends"; "Top.tell_all"; "?"; "?" ];
+  yes [ "handler"; "Top.Kid"; "on_stop"; "Top.Kid_on_stop"; "stop" ];
+  (* An `app` starts its actors through a spec. *)
+  mk dir "demo.march" {|mod Demo do
+  needs IO.Spawn
+  actor Wk do
+    state { n : Int }
+    init { n: 0 }
+    on Go() do state end
+  end
+  app Main do
+    Supervisor.spec(:one_for_one, [worker(Wk)])
+  end
+end
+|};
+  let status, out, err = run_cmd dir (Filename.quote (Lazy.force march) ^ " facts demo.march") in
+  if status <> 0 then Alcotest.failf "march facts demo:\n%s" err;
+  Alcotest.(check bool) "an app's worker is a start" true (contains out "\tDemo.Wk\n" && contains out "spawns\t")
+
 let () =
   Alcotest.run "facts"
     [ ( "facts",
@@ -825,4 +1054,7 @@ let () =
           Alcotest.test_case "--why-cap prints what a plain walk gives" `Slow test_why_cap;
           Alcotest.test_case "--rules answers as a plain closure does, and refuses what is undefined" `Slow test_rules;
           Alcotest.test_case "forge check runs the project's rules" `Slow test_project_rules;
+          Alcotest.test_case "generated actors: the facts and the report equal the model" `Slow (fun () ->
+              List.iter (fun seed -> test_actors seed ()) [ 1; 2; 3; 4; 5; 6; 7; 8 ]);
+          Alcotest.test_case "actors: a shared name, a generic sender, a supervisor, an import" `Slow test_actor_cases;
           Alcotest.test_case "obligations sum to what --refine-report prints" `Slow test_obligations ] ) ]

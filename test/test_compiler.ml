@@ -5197,6 +5197,31 @@ let test_actor_spawned_not_sent_still_charged () =
   Alcotest.(check bool) "spawning the actor charges its handler to the grant"
     true (has_error_with ctx "granted `needs IO.Console`")
 
+(* `spawn(A, x)` hands [x] to `init`.  The walk used to match a spawn with no
+   arguments only, so an actor started with one left the grant entirely: the
+   program compiled and wrote the file. *)
+let test_actor_spawned_with_init_args_is_charged () =
+  let ctx = typecheck {|mod SpawnArgs do
+    needs IO.Console
+    needs IO.FileWrite
+    actor Z do
+      state { p : String }
+      init(p : String) { p: p }
+      on Go() do
+        let _ = file_write(state.p, "x")
+        state
+      end
+    end
+    fn main() : () needs IO.Console do
+      let z = spawn(Z, "/tmp/cap_grant_actor_test4")
+      send(z, Go())
+      println("done")
+      ()
+    end
+  end|} in
+  Alcotest.(check bool) "a spawn with init arguments charges the handlers"
+    true (has_error_with ctx "granted `needs IO.Console`")
+
 (* Dead-code-is-free is preserved: an actor DEFINED but never spawned can never
    run, so its handler's caps must NOT be charged to the grant. *)
 let test_actor_defined_never_spawned_is_free () =
@@ -16980,15 +17005,15 @@ let test_record_name_index_does_not_leak_across_checks () =
    namespace collision that does not exist.  The record side must now be spelt
    out structurally, and the note must name the type parameter.
    See specs/todos/2026-09-02-cap-with-clause-is-monomorphic.md. *)
-let test_parameterised_type_arity_note () =
-  let ctx = typecheck {|mod P do
+let check_parameterised_type_arity_note emit =
+  let ctx = typecheck (Printf.sprintf {|mod P do
   needs IO
   type SessionOps(m) = { emit : (Int, m) -> Int }
   proof cap Live with SessionOps
   fn boot(c : Cap(IO)) : Cap(P.Live) do
-    cap_impl(mint_cap(c), { emit: fn (ep, msg) -> ep })
+    cap_impl(mint_cap(c), { emit: %s })
   end
-end|} in
+end|} emit) in
   let errors = List.filter (fun d ->
     d.March_errors.Errors.severity = March_errors.Errors.Error)
     (March_errors.Errors.sorted ctx) in
@@ -17010,6 +17035,14 @@ end|} in
     (not (List.exists (fun d ->
       List.exists (fun note -> _contains_substr note "Two distinct types")
         d.March_errors.Errors.notes) errors))
+
+(* The note must not depend on how the record prints. `fn (ep, msg) -> ep` is a
+   curried function and contradicts the declared tuple parameter, so the record
+   prints structurally; `fn _ -> 1` agrees with it, so both sides would print
+   as `SessionOps`. *)
+let test_parameterised_type_arity_note () =
+  check_parameterised_type_arity_note "fn (ep, msg) -> ep";
+  check_parameterised_type_arity_note "fn _ -> 1"
 
 (* ------------------------------------------------------------------ *)
 (* return_refine_infer guard tests                                     *)
@@ -21309,6 +21342,7 @@ let compiler_suites =
       ("unit-stability", Test_unit_stability.tests);
       ("object-store", Test_object_store.tests);
       ("emit-skip", Test_emit_skip.tests);
+      ("typecheck-layer", Test_typecheck_layer.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);
@@ -21907,6 +21941,7 @@ let compiler_suites =
           Alcotest.test_case "actor handler body IO, no needs: warns"    `Quick test_actor_handler_body_io_missing_needs_warns;
           Alcotest.test_case "actor handler body IO, needs declared: no warning" `Quick test_actor_handler_body_io_with_needs_no_warning;
           (* Actor grant bypass (2026-08-16): handler IO must count against main's grant *)
+          Alcotest.test_case "spawn with init arguments: handler charged to grant" `Quick test_actor_spawned_with_init_args_is_charged;
           Alcotest.test_case "actor handler escapes grant: caught" `Quick test_actor_handler_escapes_grant_is_caught;
           Alcotest.test_case "actor spawned not sent: charged" `Quick test_actor_spawned_not_sent_still_charged;
           Alcotest.test_case "actor defined never spawned: free" `Quick test_actor_defined_never_spawned_is_free;

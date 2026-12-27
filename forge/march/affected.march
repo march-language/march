@@ -1,0 +1,271 @@
+-- ForgeAffected: which tests a change can reach, as Datalog.
+--
+-- The compiler writes the lowered test program as a graph: every definition
+-- with a hash of its own text, and what each one mentions (`march --compile
+-- --test --test-facts`, lib/driver/test_facts.ml).  The rules compare the
+-- hashes with those of the last run and walk the graph.  A test runs when
+--
+--   1. it reaches a definition that changed;
+--   2. it has no passing run on record: it is new, it failed, or the last
+--      run stopped before it;
+--   3. it reaches an input the graph does not show: a file, the network, the
+--      environment, another process, foreign code;
+--   4. it shares process-wide state (a vault, the actor registry) with a test
+--      that runs, so its result can depend on that one.
+--
+-- Everything else kept its whole program since it last passed.
+--
+-- Pure: the texts of the files come in, and the new texts go out.
+mod ForgeAffected do
+  type FaProgram = FaProgram(String, List(Datalog.DlFact))
+
+  -- Why a test runs. Each chain starts at the test and ends at the cause;
+  -- its entries are names in the graph.
+  type FaReason = FaChanged(List(String)) | FaPending | FaOutside(String, List(String)) | FaShared(String)
+
+  type FaTest = FaTest(String, String, String)          -- position, function, display name
+
+  type FaPlan = FaPlan(List(FaTest), List((FaTest, FaReason)))   -- all tests, and those to run
+
+  fn schema() : String do "1" end
+
+  doc """
+  The rules. `harmless` lists the capabilities that give a test no input
+  worth a rerun, and `shared` those that reach state other tests can see.
+  Every other capability counts as outside, a new one included.
+  """
+  fn rules() : String do
+    "harmless(\"IO.Console\"). harmless(\"IO.Clock\"). harmless(\"IO.Random\"). harmless(\"IO.Spawn\"). "
+    ++ "harmless(\"IO.Telemetry\"). harmless(\"Actor.Introspect\"). harmless(\"Actor.Debug\"). "
+    ++ "shared(\"IO.Mut\"). shared(\"IO.Registry\"). "
+    ++ "[changed] dirty(D) :- def(D, H), not was(D, H). "
+    ++ "[uses] dirty(D) :- uses(D, E), dirty(E). "
+    ++ "[calls] outside(D, C) :- cap(D, C), not harmless(C), not shared(C). "
+    ++ "[uses] outside(D, C) :- uses(D, E), outside(E, C). "
+    ++ "[calls] holds(D, C) :- cap(D, C), shared(C). "
+    ++ "[uses] holds(D, C) :- uses(D, E), holds(E, C). "
+    ++ "[pending] run(T) :- test(_, T, _), not passed(T). "
+    ++ "[changed] run(T) :- test(_, T, _), dirty(T). "
+    ++ "[outside] run(T) :- test(_, T, _), outside(T, _). "
+    ++ "[shared] run(T) :- test(_, T, _), holds(T, C), stirred(C). "
+    ++ "[stirs] stirred(C) :- run(T), holds(T, C). "
+  end
+
+  -- ── Reading ──────────────────────────────────────────────────────────
+
+  pfn arity_of(rel : String) : Option(Int) do
+    match rel do
+      "def" -> Some(2)
+      "uses" -> Some(2)
+      "cap" -> Some(2)
+      "at" -> Some(4)
+      "test" -> Some(3)
+      "was" -> Some(2)
+      "passed" -> Some(1)
+      _ -> None
+    end
+  end
+
+  -- Every field is a symbol: a name made of digits is still a name.
+  pfn parse_lines(lines : List(String), acc : List(Datalog.DlFact)) : Result(List(Datalog.DlFact), String) do
+    match lines do
+      Nil -> Ok(List.reverse(acc))
+      Cons("", rest) -> parse_lines(rest, acc)
+      Cons(line, rest) ->
+        match string_split(line, "\t") do
+          Cons(rel, fields) ->
+            if arity_of(rel) == Some(List.length(fields)) do
+              parse_lines(rest, Cons(Datalog.fact(rel, List.map(fields, fn f -> Datalog.sym(ForgeFacts.unescape(f)))), acc))
+            else Err("a line that schema " ++ schema() ++ " does not have: `" ++ line ++ "`") end
+          Nil -> parse_lines(rest, acc)
+        end
+    end
+  end
+
+  doc "Read the compiler's facts, or a record of an earlier run: the build it came from, and the facts."
+  fn parse(text : String) : Result(FaProgram, String) do
+    match string_split(text, "\n") do
+      Cons(first, Cons(second, rest)) ->
+        if first != "schema\t" ++ schema() do Err("not schema " ++ schema()) else
+          match string_split(second, "\t") do
+            Cons("build", Cons(id, Nil)) ->
+              let? facts = parse_lines(rest, Nil)
+              Ok(FaProgram(id, facts))
+            _ -> Err("no `build` line")
+          end
+        end
+      _ -> Err("the file is empty")
+    end
+  end
+
+  pfn str(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(s) -> s
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  doc "The tests of the program, in the order the binary runs them."
+  fn tests(facts : List(Datalog.DlFact)) : List(FaTest) do
+    List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("test", Cons(i, Cons(n, Cons(d, Nil)))) -> Some(FaTest(str(i), str(n), str(d)))
+        _ -> None
+      end)
+  end
+
+  -- ── Choosing ─────────────────────────────────────────────────────────
+
+  pfn must(r : Result(a, Datalog.DlError)) : a do
+    match r do
+      Ok(x) -> x
+      Err(e) -> panic("ForgeAffected: " ++ Datalog.error_to_string(e))
+    end
+  end
+
+  -- The definitions a proof walks through, from the first to the cause.
+  pfn chain(p : Datalog.DlProof) : List(String) do
+    match p do
+      Datalog.DlBy(Datalog.DlFact(_, Cons(d, _)), "uses", Cons(_, Cons(next, Nil)), _) -> Cons(str(d), chain(next))
+      Datalog.DlBy(Datalog.DlFact(_, Cons(d, _)), _, _, _) -> Cons(str(d), Nil)
+      _ -> Nil
+    end
+  end
+
+  pfn chain_of(db : Datalog.DlDb, f : Datalog.DlFact) : List(String) do
+    match Datalog.explain(db, f) do
+      Some(p) -> chain(p)
+      None -> Nil
+    end
+  end
+
+  pfn reason(db : Datalog.DlDb, name : String) : Option(FaReason) do
+    match Datalog.explain(db, Datalog.fact("run", [Datalog.sym(name)])) do
+      Some(Datalog.DlBy(_, "changed", _, _)) -> Some(FaChanged(chain_of(db, Datalog.fact("dirty", [Datalog.sym(name)]))))
+      Some(Datalog.DlBy(_, "pending", _, _)) -> Some(FaPending)
+      Some(Datalog.DlBy(_, "outside", Cons(_, Cons(Datalog.DlBy(Datalog.DlFact(_, Cons(_, Cons(c, Nil))), l, ps, ns), Nil)), _)) ->
+        Some(FaOutside(str(c), chain(Datalog.DlBy(Datalog.fact("outside", [Datalog.sym(name), c]), l, ps, ns))))
+      Some(Datalog.DlBy(_, _, Cons(_, Cons(Datalog.DlBy(Datalog.DlFact(_, Cons(_, Cons(c, Nil))), _, _, _), _)), _)) ->
+        Some(FaShared(str(c)))
+      _ -> None
+    end
+  end
+
+  doc """
+  The tests to run and why, given the program and the record of the last run.
+  """
+  fn plan(now : List(Datalog.DlFact), before : List(Datalog.DlFact)) : FaPlan do
+    let prog = must(Datalog.of_string(rules()))
+    let db = must(Datalog.run(prog, List.append(now, before)))
+    let all = tests(now)
+    let chosen = List.filter_map(all, fn t ->
+      match t do
+        FaTest(_, n, _) -> Option.map(reason(db, n), fn r -> (t, r))
+      end)
+    FaPlan(all, chosen)
+  end
+
+  -- ── Recording ────────────────────────────────────────────────────────
+
+  pfn field(s : String) : String do
+    string_replace_all(string_replace_all(string_replace_all(s, "\\", "\\\\"), "\t", "\\t"), "\n", "\\n")
+  end
+
+  doc """
+  The record to keep after a run: the program's hashes, and the tests with a
+  passing run on it. A test that ran counts only if it reported `ok`; a test
+  that did not run keeps its earlier pass, because nothing it reaches changed.
+  `chosen` and `ok` hold positions.
+  """
+  fn record(id : String, now : List(Datalog.DlFact), before : List(Datalog.DlFact), chosen : List(String), ok : List(String)) : String do
+    let prog = must(Datalog.of_string(
+      "good(T) :- test(I, T, _), ok(I). good(T) :- test(I, T, _), passed(T), not chosen(I)."))
+    let marks = List.append(List.map(chosen, fn i -> Datalog.fact("chosen", [Datalog.sym(i)])),
+                            List.map(ok, fn i -> Datalog.fact("ok", [Datalog.sym(i)])))
+    let db = must(Datalog.run_with(prog, List.append(marks, List.append(now, before)), Datalog.DlOff, 1000))
+    let good = List.filter_map(Datalog.facts(db, "good"), fn row ->
+      match row do
+        Cons(t, Nil) -> Some("passed\t" ++ field(str(t)))
+        _ -> None
+      end)
+    let defs = List.filter_map(now, fn f ->
+      match f do
+        Datalog.DlFact("def", Cons(n, Cons(h, Nil))) -> Some("was\t" ++ field(str(n)) ++ "\t" ++ str(h))
+        _ -> None
+      end)
+    string_join(Cons("schema\t" ++ schema(), Cons("build\t" ++ id, List.append(defs, good))), "\n") ++ "\n"
+  end
+
+  -- ── Saying why ───────────────────────────────────────────────────────
+
+  pfn label_in(facts : List(Datalog.DlFact), name : String) : (String, String) do
+    match facts do
+      Nil -> (name, "")
+      Cons(Datalog.DlFact("at", Cons(n, Cons(l, Cons(f, Cons(k, Nil))))), rest) ->
+        if str(n) == name do
+          (str(l), if str(f) == "" do "" else " (" ++ str(f) ++ ":" ++ str(k) ++ ")" end)
+        else label_in(rest, name) end
+      Cons(_, rest) -> label_in(rest, name)
+    end
+  end
+
+  -- "calls A, which uses B, which uses C": the names after the test's own.
+  pfn path(at : List(Datalog.DlFact), names : List(String), last : String) : String do
+    match names do
+      Nil -> last
+      Cons(n, Nil) ->
+        match label_in(at, n) do (l, place) -> l ++ place ++ ", which " ++ last end
+      Cons(n, rest) ->
+        match label_in(at, n) do (l, _) -> l ++ ", which uses " ++ path(at, rest, last) end
+    end
+  end
+
+  doc "One line that says why a test runs."
+  fn why(at : List(Datalog.DlFact), r : FaReason) : String do
+    match r do
+      FaChanged(Cons(_, Nil)) -> "the test itself changed"
+      FaChanged(Cons(_, rest)) -> "it uses " ++ path(at, rest, "changed")
+      FaChanged(Nil) -> "it reaches a change"
+      FaPending -> "it has no passing run on record"
+      FaOutside(c, Cons(_, Nil)) -> "it needs " ++ c ++ ", so its inputs are not all in the program"
+      FaOutside(c, Cons(_, rest)) -> "it uses " ++ path(at, rest, "needs " ++ c ++ ", so its inputs are not all in the program")
+      FaOutside(c, Nil) -> "it needs " ++ c
+      FaShared(c) -> "it shares state (" ++ c ++ ") with a test that runs"
+    end
+  end
+
+  pfn count_if(xs : List((FaTest, FaReason)), p : FaReason -> Bool) : Int do
+    List.length(List.filter(xs, fn x -> match x do (_, r) -> p(r) end))
+  end
+
+  pfn row(n : Int, what : String) : List(String) do
+    if n == 0 do Nil else Cons("  " ++ int_to_string(n) ++ " " ++ what, Nil) end
+  end
+
+  doc "What `forge test --affected` prints before it runs the tests."
+  fn report(facts : List(Datalog.DlFact), p : FaPlan, explain : Bool) : List(String) do
+    match p do
+      FaPlan(all, chosen) ->
+        let head = "affected: " ++ int_to_string(List.length(chosen)) ++ " of " ++ int_to_string(List.length(all)) ++ " tests"
+        let lines =
+          if explain do
+            let at = List.filter(facts, fn f -> match f do Datalog.DlFact(p, _) -> p == "at" end)
+            List.flat_map(chosen, fn x ->
+              match x do
+                (FaTest(_, _, d), r) -> Cons("  " ++ d, Cons("    " ++ why(at, r), Nil))
+              end)
+          else
+            List.concat([
+              row(count_if(chosen, fn r -> match r do FaChanged(_) -> true
+                _ -> false end), "reach a change"),
+              row(count_if(chosen, fn r -> match r do FaPending -> true
+                _ -> false end), "have no passing run on record"),
+              row(count_if(chosen, fn r -> match r do FaOutside(_, _) -> true
+                _ -> false end), "read something outside the program"),
+              row(count_if(chosen, fn r -> match r do FaShared(_) -> true
+                _ -> false end), "share state with one of those")])
+          end
+        Cons(head, lines)
+    end
+  end
+end

@@ -3936,7 +3936,46 @@ static char *test_failure_names[MARCH_TEST_MAX_FAILURES];
 static char *test_failure_msgs[MARCH_TEST_MAX_FAILURES];
 static int   test_failure_count = 0;
 
-/* Parse --verbose / -v and --filter=... from argv. */
+/* `forge test --affected` names the tests to run by position and reads back
+   which ones ran.  --only=FILE holds one position per line (0 is the first
+   test of the binary); --results=FILE gets a line "<position> ok" or
+   "<position> fail" as each test ends, flushed, so a run that dies says
+   nothing about the test it died in. */
+static int            test_index    = 0;
+static unsigned char *test_only     = NULL;
+static long           test_only_len = 0;
+static FILE          *test_results  = NULL;
+
+static void test_read_only(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        /* Never fall back to running everything: the caller would believe
+           its selection was used. */
+        fprintf(stderr, "march: cannot read the test selection %s\n", path);
+        _exit(2);
+    }
+    test_only = (unsigned char *)calloc(1, 1);
+    long n;
+    while (fscanf(f, "%ld", &n) == 1) {
+        if (n < 0) continue;
+        if (n >= test_only_len) {
+            long len = n * 2 + 64;
+            test_only = (unsigned char *)realloc(test_only, (size_t)len);
+            memset(test_only + test_only_len, 0, (size_t)(len - test_only_len));
+            test_only_len = len;
+        }
+        test_only[n] = 1;
+    }
+    fclose(f);
+}
+
+static void test_result(int index, const char *verdict) {
+    if (!test_results) return;
+    fprintf(test_results, "%d %s\n", index, verdict);
+    fflush(test_results);
+}
+
+/* Parse --verbose / -v, --filter=..., --only=FILE and --results=FILE. */
 void march_test_init(int32_t argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0) {
@@ -3944,6 +3983,14 @@ void march_test_init(int32_t argc, char **argv) {
         } else if (strncmp(argv[i], "--filter=", 9) == 0) {
             strncpy(test_filter, argv[i] + 9, sizeof(test_filter) - 1);
             test_filter[sizeof(test_filter) - 1] = '\0';
+        } else if (strncmp(argv[i], "--only=", 7) == 0) {
+            test_read_only(argv[i] + 7);
+        } else if (strncmp(argv[i], "--results=", 10) == 0) {
+            test_results = fopen(argv[i] + 10, "w");
+            if (!test_results) {
+                fprintf(stderr, "march: cannot write the test results to %s\n", argv[i] + 10);
+                _exit(2);
+            }
         }
     }
 }
@@ -4052,6 +4099,9 @@ static void march_test_install_traps(void) {
 /* Run a single test function, with optional per-test setup.
    name is a NUL-terminated C string (from the LLVM constant). */
 void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
+    int index = test_index++;
+    if (test_only && (index >= test_only_len || !test_only[index]))
+        return;
     /* Apply filter (case-sensitive substring match). */
     if (test_filter[0] != '\0' && strstr(name, test_filter) == NULL)
         return;
@@ -4080,6 +4130,7 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
         march_test_in_test = 0;
         march_panic_handled = 0;
         /* Test passed */
+        test_result(index, "ok");
         if (test_verbose) {
             printf("  \xe2\x9c\x93 %s\n", name);
             fflush(stdout);
@@ -4092,6 +4143,7 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
         march_test_in_test = 0;
         march_panic_handled = 0;
         /* Test failed (panic / assertion) */
+        test_result(index, "fail");
         char *msg = test_failure_message();
         if (test_verbose) {
             printf("  \xe2\x9c\x97 %s\n", name);
@@ -16437,13 +16489,49 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
    does.  ProcessResult(code, "", ""): the exit code, or 128 + n for a child
    that signal n ended, as a shell reports it.  Everything this process has
    buffered on stdio is written out first, so the child's output follows it. */
+
+/* While a child shares this program's terminal, Ctrl-C and Ctrl-\ are for the
+   child: the terminal sends them to both, and a parent that died would leave
+   the child running with nobody waiting for it.  So SIGINT and SIGQUIT are
+   ignored from before the child starts until it has ended, as system(3) does.
+   The child gets the default action (spawn_child sets SETSIGDEF).  Signal
+   actions are per process, so calls on several threads are counted: the first
+   one in saves the old actions, the last one out puts them back. */
+static pthread_mutex_t inherit_sig_mu = PTHREAD_MUTEX_INITIALIZER;
+static int inherit_sig_depth = 0;
+static struct sigaction inherit_old_int, inherit_old_quit;
+
+static void inherit_sig_enter(void) {
+    pthread_mutex_lock(&inherit_sig_mu);
+    if (inherit_sig_depth++ == 0) {
+        struct sigaction ign;
+        memset(&ign, 0, sizeof ign);
+        ign.sa_handler = SIG_IGN;
+        sigemptyset(&ign.sa_mask);
+        sigaction(SIGINT, &ign, &inherit_old_int);
+        sigaction(SIGQUIT, &ign, &inherit_old_quit);
+    }
+    pthread_mutex_unlock(&inherit_sig_mu);
+}
+
+static void inherit_sig_leave(void) {
+    pthread_mutex_lock(&inherit_sig_mu);
+    if (--inherit_sig_depth == 0) {
+        sigaction(SIGINT, &inherit_old_int, NULL);
+        sigaction(SIGQUIT, &inherit_old_quit, NULL);
+    }
+    pthread_mutex_unlock(&inherit_sig_mu);
+}
+
 void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
     live_proc_reap_sweep();
     char **argv = spawn_argv_build((march_string *)cmd_obj, args_list);
     fflush(NULL);
     pid_t pid = -1;
+    inherit_sig_enter();
     int rc = spawn_child(argv, -1, -1, -1, &pid);
     if (rc != 0) {
+        inherit_sig_leave();
         void *err = spawn_err(argv[0], rc);
         spawn_argv_free(argv);
         return err;
@@ -16451,6 +16539,7 @@ void *march_process_spawn_inherit(void *cmd_obj, void *args_list) {
     spawn_argv_free(argv);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+    inherit_sig_leave();
     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
                   : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
     void *pr = march_alloc(16 + 24);

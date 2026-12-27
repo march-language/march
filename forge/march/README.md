@@ -31,14 +31,20 @@ written largely in March. This directory holds the parts that have moved.
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check` after the dependency preflight: one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
+| `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
+| `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
 | `cmd_tree.march` | `forge/lib/cmd_tree.ml` | `ForgeCmdTree`: `forge tree` and `forge why` |
 | `capgraph.march` | nothing | `ForgeCapgraph`: which dependencies hold a capability, as Datalog rules over the dependency edges, each package's needs and the capability lattice |
+| `audit.march` | `forge/lib/cmd_audit.ml`: `collect`, the baseline file, `diff_grants`, the reports, `record`, `check_proj`, `run` | `ForgeAudit`: `forge audit`, `--record`, `--inferred`, `--allow-unanalyzable`; asks the compiler for each dependency's declared `needs` and for how two grants compare |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
 | `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
 | `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
+| `actors.march` | nothing | `ForgeActors`: `forge facts --actors`: cycles of calls between actors, messages nobody makes, actors nobody starts, as Datalog rules over the actor facts |
+| `affected.march` | nothing | `ForgeAffected`: which tests a change reaches, as Datalog rules over the test program's graph and the record of the last run |
+| `cmd_affected.march` | nothing | `ForgeCmdAffected`: the two steps of `forge test --affected` around the run: choose the tests, then write the new record. The build and the run stay in `forge/lib/cmd_test.ml` |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
@@ -46,7 +52,7 @@ written largely in March. This directory holds the parts that have moved.
 | `scaffold.march` | `forge/lib/scaffold.ml` | `ForgeScaffold`: `forge new`: the files of a new project |
 | `forge.march` | the moved commands in `forge/bin/main.ml` | `ForgeMain`: the program |
 
-Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`, `Fc...`, `Fk...`) because
+Module and type names carry a prefix (`Forge...`, `Ft...`, `Fp...`, `Fl...`, `Fv...`, `Fx...`, `Fc...`, `Fk...`, `Fu...`) because
 March has one global namespace for modules and one for types, and these files
 are loaded next to the stdlib.
 
@@ -65,6 +71,7 @@ MARCH_LIB_PATH=forge/march march --compile -o forge-march forge/march/forge.marc
 
 forge-march tree [--cycles]
 forge-march why [--explain] [--] PACKAGE
+forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 forge-march audit-why [--explain] FACTS_FILE
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
@@ -101,6 +108,50 @@ forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
 
+## `forge audit`: the compiler answers two questions
+
+`forge audit` (with `--record`, `--inferred`, `--allow-unanalyzable`) is
+`audit.march`. Two things it needs take the compiler's parser, and a March
+program has none, so it asks the toolchain's `march`:
+
+```bash
+march caps --declared DIR...                              # the `needs` each directory's source declares
+march caps --grant-diff [--old ENTRY]... [--new ENTRY]... # entries gained and lost, compared as scopes
+```
+
+Both only read: no stdlib is loaded and nothing is typechecked. The code
+behind them is `lib/caps/declared_caps.ml`, the module OCaml forge is linked
+with, so the two forges get their answers from the same functions. The output
+is a magic line (`declared-caps 1`, `grant-diff 1`), then tab-separated lines
+with `\t`, `\n`, `\r` and `\\` escaped.
+
+The program runs `march caps --declared` once for all dependencies, and
+`--grant-diff` only for a dependency whose recorded grant and current grant
+differ as text. `--inferred` runs `march caps FILES` per dependency, as the
+OCaml code does, and the two share `.forge/audit-cache` (same key, same
+file).
+
+**An old toolchain.** A project can pin a `march` from before these two
+forms, and the declared mode of the OCaml audit needs no `march` at all. So
+the program first runs `march caps --declared` with no directory. If that
+does not print the magic line (an old compiler, a pin that is not installed,
+no `march` on `PATH`), it prints nothing and exits 3, and forge runs the
+OCaml audit. With `FORGE_MARCH_TRACE=1` forge says so on stderr.
+
+`forge/test/test_audit_march.ml` holds the two equal: 160 generated projects
+in declared mode (packages that depend on each other by path, `needs` in
+nested modules and several files, grants in the project's and the packages'
+manifests, an edit between the recorded baseline and the audit, damaged
+baselines), a grant rewritten inside a recorded one, three packages granting one
+dependency, a toolchain that cannot answer, and five runs in inferred mode. Each command runs twice on fresh
+copies at the same path, and stdout, stderr, the exit status and
+`forge.caps.lock` must be the same.
+
+Still OCaml: the collecting half of `--why` (next section), `--laws`,
+`--release`, and the gates `forge add`, `forge deps` and `forge outdated` put
+on a dependency change (`gate_dependency_change`, which needs the registry
+client).
+
 ## A command that is only half moved: `forge audit --why`
 
 `forge audit --why CAPABILITY` is split where the compiler's parser is. OCaml
@@ -132,7 +183,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, eleven cases:
+`forge/test/test_forge_march.ml`, thirteen cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -252,6 +303,45 @@ plain breadth-first walk.
     by `scripts/check-forge-march.sh`, which must fail without the program;
     and forge started through a symlink.
 
+12. `forge run` and `forge compile`: 13 trees for `run` (an app; one that
+    exits with 3; a run from a subdirectory; a missing entry; an entry for
+    the browser too; a file outside any project; a rejected manifest; a
+    program that does not typecheck; a dependency with an unknown key, one
+    for development only; a grant that cannot be placed; `[[ffi]]`
+    sources), with 30 forms of the command between them (the entry, a named
+    file, arguments with spaces, an empty argument and a `--`,
+    `--dump-phases`, a file that is not there, a directory), and 7 forms of
+    `compile` (files that compile, one that does not, one that is not
+    `.march`, one that is not there, a name that starts with a dash). Each
+    program is given a line on stdin, prints its arguments, and writes to
+    stderr. Compared, between the OCaml code, forge with the program and
+    (where there is no dependency) the program alone: what is printed, the
+    status, stderr, every `march` command line with the library path and
+    grants file it was given, and every file left. Two trees for `run` and
+    one for `compile` use the real compiler, the others a stand-in as in 10.
+    The interpreter's command line is also compared in the transcript, for
+    96 combinations of prefix, flags, arguments and entry. Also `--grant`,
+    and a `MARCH_GRANT` in the environment, for a program that needs less
+    than `forge-march` does; and a signal sent to forge while the program
+    runs.
+
+13. `forge build`: 18 trees and 26 forms of the command (an app, for a dev,
+    release, JS, Linux and browser build; `run --compiled`; warnings in the
+    entry and elsewhere; an entry that does not compile; a slow entry beside
+    a file that does not typecheck, whose compiler must be stopped; an
+    entry
+    outside lib/, missing, and one for the browser; libraries; islands; hot
+    reload, `pin_main`, `[[ffi]]` and generated files; what a forge that
+    died left behind; dependencies with grants). Each builds twice in one
+    tree, so the second replaces the first one's files. Compared as in 10,
+    with the calls to `march` sorted, since two run at once. One tree uses
+    the real compiler. The compiler's flags (180 combinations), the module
+    an `@island` marks and the renaming of the staging directory are in the
+    transcript.
+
+A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
+130 where OCaml's `Sys.command` gives 255.
+
 forge finds the syntax reference (a file beside the stdlib of forge's own
 install) and gives its path to the program, so `forge new` is compared only
 through forge, not from the bare program.
@@ -295,7 +385,59 @@ The two write the same cache: the key is the same MD5 over the same bytes
 (the compiler has an `md5` builtin), so a check passed by one is a hit for
 the other.
 
-What differs from the OCaml code, none of it visible in the test:
+## A second half-moved command: `forge run`
+
+`forge run` with no `--compiled` runs the entry, or one named file, through
+the interpreter. forge's OCaml code keeps what comes first: it decides what
+kind of run this is (a topology app and `--compiled` stay in OCaml whole),
+checks the topology, sets `MARCH_GRANT` for `--grant`, and for a run inside
+a project installs the toolchain when it is missing, runs the dependency
+preflight and builds the FFI flags, which may run cargo
+(`Cmd_run.prepare_interpreted`). It then runs
+`forge-march run [--dump-phases] --ffi-flags FLAGS [--file FILE] -- ARGS...`,
+and the program finds the entry, works out the library path and the grants,
+and runs the interpreter with its own stdin, stdout and stderr
+(`Process.run_inherit`).
+
+`forge compile FILE` is moved whole: it reads no project.
+
+## `forge build`: the last part
+
+`Cmd_build.build` does the topology check, the lockfile and toolchain
+checks, the preprocessors, the dependency preflight, the FFI and npm steps
+and the protocol flags. It then runs
+
+    forge-march build [--release] [--dump-phases] [--target T] [--suffix S]
+                      [--flags FLAGS] --started MS --error-file FILE
+
+with the compiler flags those steps produced. The program works out the
+library path and the output's name, compiles the entry into a staging
+directory while it checks every other file, prints the summary, and builds
+the islands.
+
+Eight places call `Cmd_build.build` (`forge build`, `forge run --compiled`,
+`forge watch`, release and deploy) and use its result as a value. So the
+program prints no closing line, and it writes its error into the file it is
+given; `March_program.run_result` turns that back into a `result`.
+
+One difference: when a built file cannot be moved into place, the March
+code's message does not say why.
+
+## What forge does around the program
+
+`March_program.spawn` starts the program directly, with no shell between.
+
+- **`MARCH_GRANT`** narrows the authority of a March program, and
+  `forge-march` is one. forge takes it out of the program's environment and
+  passes it as `FORGE_MARCH_GRANT`; `forge run` puts it back for the program
+  the person runs.
+- **Ctrl-C** reaches forge, the program and what it runs. forge and the
+  program both wait for the child to stop (`Process.run_inherit` ignores
+  SIGINT and SIGQUIT meanwhile), so a server that drains is not left behind.
+  When Ctrl-C ends the program itself, forge ends the same way, so
+  `forge watch` does not start another build.
+
+What differs from the OCaml code in `forge check`, none of it visible in the test:
 
 - **Is stderr a terminal?** OCaml asks `Unix.isatty`. March has no such
   call, so the program runs `test -t 2` in a child that shares its stderr.
@@ -323,7 +465,7 @@ Shipping through opam. The release archives carry `forge-march`, but
 `opam install forge` installs only `forge`, so a forge from opam still runs
 the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new`, `forge check` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

@@ -234,6 +234,9 @@ classify() {
       # dep_grants.ml (ocap phase 6) and capture_set.ml (phase 8a) have their
       # own runners.
       add SUITES compiler codegen dep_grants captures; reason "$f" "compiler, codegen, dep_grants, captures" ;;
+    lib/driver/test_facts.ml)
+      # `forge test --affected`: forge/test/test_affected.ml is what tests it.
+      add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
     lib/ctxesc/*|lib/effects/*|lib/cas/*|lib/driver/*)
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
     lib/search/*|lib/query/*)

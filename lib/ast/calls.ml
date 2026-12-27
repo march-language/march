@@ -209,7 +209,7 @@ let builtin_candidate_calls ?(bound = []) (e : Ast.expr)
     position inside [e], as a bare string.  The actor name in an [ESpawn] is
     always a plain nullary constructor or variable — [Typecheck]'s spawn arm
     rejects any computed actor expression — so it is matched here exactly the
-    way that arm extracts it ([ECon(n,[],_)] / [EVar n]).
+    way that arm extracts it ([ECon(n,init_args,_)] / [EVar n]).
 
     Why this exists: the whole-program capability GRANT ([check_main_grant])
     walks the static reference graph from [main].  An actor's message handlers
@@ -228,7 +228,8 @@ let rec spawned_actor_names (acc : string list) (e : Ast.expr) : string list =
   | Ast.ESpawn (inner, _) ->
     let acc =
       match inner with
-      | Ast.ECon (n, [], _) | Ast.EVar n -> n.Ast.txt :: acc
+      (* The arguments of `spawn(A, x)` are `init`'s; the actor is still [n]. *)
+      | Ast.ECon (n, _, _) | Ast.EVar n -> n.Ast.txt :: acc
       | _ -> acc
     in
     spawned_actor_names acc inner

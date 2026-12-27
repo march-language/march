@@ -329,16 +329,19 @@ let stdlib_module_names = March_driver.Cap_static.stdlib_module_names
     applied to stdlib alone first — so a cache hit here is behaviorally
     identical to what today's from-scratch combined check would have done
     for stdlib's own portion, not a reduced approximation of it. *)
-let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
+let stdlib_tc_content_hash (stdlib_decls : March_ast.Ast.decl list) : string =
   (* Keyed on what determines [stdlib_decls] (the stdlib load's directory,
      file digest and target, plus which loaded modules a shadowing filter
      dropped: [Toolchain.stdlib_decls_identity]), not on a Marshal of the
      whole AST, which cost 0.07-0.1 s per compile before the cache was even
      read.  Decls that are not a filtering of the last load fall back to the
      Marshal digest. *)
-  let content_hash = match stdlib_decls_identity stdlib_decls with
-    | Some h -> h
-    | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
+  match stdlib_decls_identity stdlib_decls with
+  | Some h -> h
+  | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls []))
+
+let stdlib_tc_cache_path ~for_js (stdlib_decls : March_ast.Ast.decl list) : string * string =
+  let content_hash = stdlib_tc_content_hash stdlib_decls in
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
@@ -348,8 +351,23 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
      otherwise be read back at the wrong shape.  See the note on the AST
      cache above. *)
   let build_id = String.sub (Lazy.force March_cas.Cas.compiler_identity) 0 12 in
-  let cache_path = Filename.concat cache_dir
-    (Printf.sprintf "stdlib_tcenv_cli%s_%s_%s.bin" js_suffix build_id short_hash) in
+  (cache_dir,
+   Filename.concat cache_dir
+     (Printf.sprintf "stdlib_tcenv_cli%s_%s_%s.bin" js_suffix build_id short_hash))
+
+(* The type-variable counter the stdlib's own check ended at, as the last
+   [get_stdlib_tc_env] read or computed it: what [get_stdlib_tc_seed] stores. *)
+let last_stdlib_tc_counter : int ref = ref 0
+
+(* Set when [get_stdlib_tc_env] typechecked the stdlib in this process (no
+   cached environment to load).  That check leaves entries in tables no later
+   check resets, so this process is not one to build a dependency layer in:
+   the layer would hold them, and a process that loaded the stdlib would not
+   have made the same one. *)
+let stdlib_tc_built_here : bool ref = ref false
+
+let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
+  let (cache_dir, cache_path) = stdlib_tc_cache_path ~for_js stdlib_decls in
   let type_map : (March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t =
     Hashtbl.create 4096 in
   (* Drop staging files left by processes that died mid-write — the REPL
@@ -411,6 +429,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
            of the stdlib left them. *)
         let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
         March_typecheck.Typecheck.stdlib_seed := cached_seed;
+        last_stdlib_tc_counter := cached_counter;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -441,6 +460,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       March_ast.Ast.mod_decls = stdlib_decls;
     } in
     let errors = March_errors.Errors.create () in
+    stdlib_tc_built_here := true;
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
     (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
@@ -504,6 +524,66 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         | p :: tl -> rest := tl; Marshal.from_string p 0
         | [] -> assert false
     end)
+
+(** The stdlib seed for a check that may take its dependencies from a stored
+    typecheck layer ([Stage_typecheck]): the seed's summary, and the
+    environment itself as a lazy value.  A check that finds its layer never
+    forces it, so it never reads the 23 MB environment file.
+
+    The summary sits beside that file, under the same key
+    ([stdlib_tc_cache_path]) with `.sum` appended, and is written the first
+    time this is called for a key.  It also carries the two process-global
+    values [get_stdlib_tc_env] restores (the type-variable counter and
+    [Typecheck.stdlib_seed]): they are set here, since the check reads them
+    before it could force the environment. *)
+let get_stdlib_tc_seed ~for_js (stdlib_decls : March_ast.Ast.decl list)
+    : March_typecheck.Typecheck.seed_summary * March_typecheck.Typecheck.env Lazy.t =
+  let (cache_dir, cache_path) = stdlib_tc_cache_path ~for_js stdlib_decls in
+  let sum_path = cache_path ^ ".sum" in
+  let load () :
+      (March_typecheck.Typecheck.seed_summary * int * March_typecheck.Typecheck.stdlib_seed) option =
+    if not (Sys.file_exists sum_path && Sys.file_exists cache_path) then None
+    else
+      try
+        let ic = open_in_bin sum_path in
+        Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> Some (Marshal.from_channel ic))
+      with _ -> None in
+  match load () with
+  | Some (summary, counter, seed) ->
+    March_typecheck.Typecheck.stdlib_seed := seed;
+    if counter > !March_typecheck.Typecheck._counter then
+      March_typecheck.Typecheck._counter := counter;
+    (summary,
+     lazy (
+       (* Forced inside a check.  If the environment file has gone since the
+          summary was read, loading it would typecheck the stdlib here, in
+          the middle of another check, and reset that check's tables. *)
+       if not (Sys.file_exists cache_path) then begin
+         Printf.eprintf
+           "march: the stdlib typecheck cache (%s) was removed while this build was running; \
+            run the build again.\n%!" cache_path;
+         exit 3
+       end;
+       get_stdlib_tc_env ~for_js stdlib_decls))
+  | None ->
+    let env = get_stdlib_tc_env ~for_js stdlib_decls in
+    let summary = March_typecheck.Typecheck.seed_summary_of env in
+    (try
+       mkdir_p cache_dir;
+       let tmp = Printf.sprintf "%s.%d.tmp" sum_path (Unix.getpid ()) in
+       let oc = open_out_bin tmp in
+       Fun.protect
+         ~finally:(fun () ->
+             (try close_out oc with _ -> ());
+             if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+         (fun () ->
+            Marshal.to_channel oc
+              (summary, !last_stdlib_tc_counter, !March_typecheck.Typecheck.stdlib_seed) [];
+            close_out oc;
+            Sys.rename tmp sum_path)
+     with _ -> ());
+    (summary, Lazy.from_val env)
 
 (* Substring test used by the MARCH_DUMP_TXT stage filter (see snap_tir). *)
 let contains_substring (hay : string) (needle : string) =
@@ -2480,6 +2560,11 @@ let codegen_cas_tags () =
      code without changing the compiler binary: without this tag an A/B run
      reuses whichever variant was cached first. *)
   @ (if Lazy.force March_tir.Contract_pipeline.unboxing_env_disabled then ["nounbox"] else [])
+  (* MARCH_TYPECHECK_LAYERS=0 checks a program's modules in another order
+     than a build with dependency layers ([Stage_typecheck]), which numbers
+     type variables differently; the post-TIR hash (and with it the
+     hot-reload manifest) sees those numbers. *)
+  @ Stage_typecheck.cas_tag ()
 
 (** The CAS key's opt component.  "O<n>" when program and runtime share a
     level, which is every explicit [--opt] build and every [--release] build,
@@ -4025,7 +4110,7 @@ let compile filename =
         (match March_cas.Cas.lookup_artifact store ch,
                March_cas.Cas.lookup_diagnostics store ch with
          | Some cached_bin, Some diag_text
-           when ((not !compile_so && !hot_reload_prefix = None) || March_cas.Cas.restore_sidecars store ch out_bin)
+           when ((not !compile_so && !hot_reload_prefix = None && not !test_facts) || March_cas.Cas.restore_sidecars store ch out_bin)
                 && March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin ->
            (* B7.1: print what the compile that produced this artifact
               printed.  No [.diag] record (an entry cached before replay
@@ -4434,8 +4519,24 @@ let compile filename =
      just cache-stale — mirrors [run_check_cmd]'s identical fallback. *)
   let (errors, type_map, typecheck_env) =
     if no_shadowing then
-      let seed_env = get_stdlib_tc_env ~for_js:is_js_target stdlib_decls in
-      March_typecheck.Typecheck.check_module_full ~seed_env user_only_desugared
+      (* The dependencies' modules come from a stored layer when there is
+         one ([Stage_typecheck]; MARCH_TYPECHECK_LAYERS=0 turns it off).  A
+         check that may use one takes the stdlib seed lazily: with the layer
+         found it never loads the seed's own environment. *)
+      Stage_typecheck.check ~entry_files:[ filename ]
+        ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js:is_js_target
+        (fun ~layer ->
+           match layer with
+           | None ->
+             let seed_env = get_stdlib_tc_env ~for_js:is_js_target stdlib_decls in
+             March_typecheck.Typecheck.check_module_full ~seed_env user_only_desugared
+           | Some layer ->
+             let seed = get_stdlib_tc_seed ~for_js:is_js_target stdlib_decls in
+             if !stdlib_tc_built_here then begin
+               Stage_typecheck.note "off: this process typechecked the stdlib itself";
+               March_typecheck.Typecheck.check_module_full ~seed user_only_desugared
+             end else
+               March_typecheck.Typecheck.check_module_full ~seed ~layer user_only_desugared)
     else
       March_typecheck.Typecheck.check_module_full desugared
   in
@@ -6403,12 +6504,25 @@ let compile filename =
           write_sidecar ".hcr_manifest" (hcr_manifest ch);
           write_sidecar ".schemas.json" hcr_schemas
         end);
+        (* --test-facts: what `forge test --affected` selects from. *)
+        if !test_facts then begin
+          let flags, _ = build_cas_key ~target ~target_label ~src_hash:"" in
+          let text =
+            March_driver.Test_facts.render
+              ~build:(March_cas.Cas.compilation_hash "test-facts" ~target:target_label ~flags)
+              ~hash_fn:(fun fd -> March_cas.Blake3.hash
+                           (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd))
+              ~hash_type:(fun td ->
+                  March_cas.Blake3.hash (March_cas.Serialize.serialize_type_def ~canon_tvars:true td))
+              pre_opt_tir in
+          Out_channel.with_open_bin (out_bin ^ ".testfacts") (fun oc -> output_string oc text)
+        end;
         (* Phase 5: emit .schemas.json sidecar for actor state schema checking
            at deploy time.  Each entry records the actor's state field names
            and types so forge deploy hot can diff old vs new schemas. *)
         (* Cache the sidecars just written with the artifact, under both
            keys, so the source-level early hit can restore them. *)
-        if !compile_so || !hot_reload_prefix <> None then
+        if !compile_so || !hot_reload_prefix <> None || !test_facts then
           List.iter (fun (st, key) -> March_cas.Cas.store_sidecars st key out_bin)
             ((store, ch) :: (match source_cas_state with Some p -> [ p ] | None -> []))
       end (* else begin: non-JS LLVM/clang path *)
@@ -7003,14 +7117,26 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
   } in
   let (errors, check_type_map) =
     if no_shadowing then begin
-      let seed_env = get_stdlib_tc_env
-        ~for_js:(parse_target !target_str = March_tir.Llvm_emit.Js) stdlib_decls in
+      let for_js = parse_target !target_str = March_tir.Llvm_emit.Js in
       let user_only = {
         March_ast.Ast.mod_name = { March_ast.Ast.txt = "LibCheck"; span = dummy_span };
         March_ast.Ast.mod_decls = all_decls;
       } in
       let (errs, tm, env) =
-        March_typecheck.Typecheck.check_module_core ~seed_env user_only in
+        Stage_typecheck.check ~entry_files:files
+          ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js
+          (fun ~layer ->
+             match layer with
+             | None ->
+               let seed_env = get_stdlib_tc_env ~for_js stdlib_decls in
+               March_typecheck.Typecheck.check_module_core ~seed_env user_only
+             | Some layer ->
+               let seed = get_stdlib_tc_seed ~for_js stdlib_decls in
+               if !stdlib_tc_built_here then begin
+                 Stage_typecheck.note "off: this process typechecked the stdlib itself";
+                 March_typecheck.Typecheck.check_module_core ~seed user_only
+               end else
+                 March_typecheck.Typecheck.check_module_core ~seed ~layer user_only) in
       caps_env := Some env;
       (errs, tm)
     end else begin
@@ -7192,7 +7318,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
          themselves: the checker's tables keep names, not places.  An impl
          method and an actor's handler are spelled as the capability tables
          key them ([Typecheck_caps]); a name they do not hold is dropped. *)
-      let sites = ref [] and modules = ref [] and spans = ref [] and lemmas = ref [] in
+      let sites = ref [] and modules = ref [] and actors = ref [] and spans = ref [] and lemmas = ref [] in
       let note q (sp : March_ast.Ast.span) =
         sites := (q, sp.file, sp.start_line) :: !sites;
         spans := (q, sp) :: !spans
@@ -7221,7 +7347,10 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
                   List.iter (fun (c : March_ast.Ast.fn_clause) -> note q c.fc_span) fd.fn_clauses)
                 idef.March_ast.Ast.impl_methods
-            | March_ast.Ast.DActor (_, name, actor, _) ->
+            | March_ast.Ast.DActor (_, name, actor, sp) ->
+              let key = if prefix = "" then name.March_ast.Ast.txt else prefix ^ "." ^ name.March_ast.Ast.txt in
+              actors := (key, prefix, actor) :: !actors;
+              sites := (key, sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites;
               List.iter (fun (h : March_ast.Ast.actor_handler) ->
                   let name = name.March_ast.Ast.txt ^ "_" ^ h.ah_msg.March_ast.Ast.txt in
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
@@ -7270,7 +7399,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
         end
       in
       List.iter print_endline
-        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules ~actors:!actors
            ~extra:(!lemmas @ obligation_facts) env);
       exit 0
   end;
@@ -7499,6 +7628,30 @@ let () =
      Same loading path as `check` so sibling/dependency imports resolve. *)
   if Array.length argv >= 2 && argv.(1) = "caps" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
+    (* Two forms that only read: no stdlib is loaded and nothing is checked.
+       `--declared DIR...` prints the `needs` each directory's source
+       declares; `--grant-diff --old E... --new E...` compares two grants.
+       They are how the forge written in March asks what takes the parser
+       (lib/caps/declared_caps.ml). *)
+    (match rest with
+     | "--declared" :: dirs ->
+       print_string (March_caps.Declared_caps.declared_text dirs);
+       exit 0
+     | "--grant-diff" :: args ->
+       let rec split olds news = function
+         | [] -> Some (List.rev olds, List.rev news)
+         | "--old" :: e :: tl -> split (e :: olds) news tl
+         | "--new" :: e :: tl -> split olds (e :: news) tl
+         | _ -> None
+       in
+       (match split [] [] args with
+        | Some (olds, news) ->
+          print_string (March_caps.Declared_caps.grant_diff_text ~olds ~news);
+          exit 0
+        | None ->
+          prerr_endline "usage: march caps --grant-diff [--old ENTRY]... [--new ENTRY]...";
+          exit 2)
+     | _ -> ());
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
@@ -7996,6 +8149,7 @@ let () =
     ("--refine-suggest-budget", Arg.Set_int refine_suggest_budget,
      "<N>  Cap the hypothesis re-checks --refine-suggest may spend per function (default 200)");
     ("--test",       Arg.Set do_test,     " Compile test blocks into a standalone test-runner binary (use with --compile, or --target js for a test-runner .mjs)");
+    ("--test-facts", Arg.Set test_facts,  " With --compile --test: also write OUT.testfacts, the test program's call graph and hashes (`forge test --affected`)");
     ("--emit-io-ops", Arg.Set emit_io_ops, " Print the generated per-IO-capability dictionary module (stdlib/io_ops.march) and exit");
     ("--target",     Arg.Set_string target_str,  "<target>  Compilation target: native, wasm64-wasi, wasm32-wasi, wasm32-unknown-unknown");
     ("--wasm-tracing-heap", Arg.Set wasm_tracing_heap,
