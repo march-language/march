@@ -23,6 +23,9 @@
                            a contract the refinement checker looked at in F
     v}
 
+    [actor], [handler], [spawns], [supervises], [sends], [calls] and [makes]
+    are documented in [actor_facts.ml].
+
     [obligation] lines need the refinement passes (z3), so only
     [march facts --obligations] prints them; [bin/main.ml] builds them from
     the ledger that `--refine-report` counts.
@@ -83,7 +86,8 @@ let resolved_refs (env : env) (q : string) : string list =
     [modules] is (module, file); both may list more than the program keeps,
     and only user entries are printed.  [extra] is printed as it is. *)
 let lines ~(entry_module : string) ?(sites : (string * string * int) list = [])
-    ?(modules : (string * string) list = []) ?(extra : string list list = []) (env : env) : string list =
+    ?(modules : (string * string) list = [])
+    ?(actors : (string * string * March_ast.Ast.actor_def) list = []) ?(extra : string list list = []) (env : env) : string list =
   (* The stdlib's functions.  [stdlib_fns] marks each function declared in a
      stdlib file, by span.  Code the compiler writes for a stdlib module (a
      derived `eq`, an actor's handlers) carries no such span, so a key is the
@@ -148,6 +152,7 @@ let lines ~(entry_module : string) ?(sites : (string * string * int) list = [])
        if Hashtbl.mem kept q && not (is_stdlib q) then add [ "at"; q; file; string_of_int ln ])
     sites;
   List.iter (fun (m, file) -> if user_mod m then add [ "module"; m; file ]) modules;
+  List.iter add (Actor_facts.facts env ~actors ~keep:(fun q -> Hashtbl.mem kept q && not (is_stdlib q)));
   List.iter add extra;
   List.iter
     (function (k, Some p) -> add [ "cap_parent"; k; p ] | (_, None) -> ())

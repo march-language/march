@@ -6,6 +6,8 @@
     forge check                               also runs the rules in rules.dl
     forge facts --why-cap CAP [--from FN] [--all] [--explain]
                                               which functions FN reaches need CAP, and how
+    forge facts --actors                      actors that may wait for each other, and
+                                              messages and actors nothing uses
     v}
 
     The facts are [march facts] on the files [forge check] checks, with the
@@ -211,6 +213,10 @@ let why_cap ?(explain = false) ?(all = false) ?from ~(cap : string) () : (int, s
            @ (if all then [ "--all" ] else [])
            @ (match from with Some f -> [ "--from"; f ] | None -> [])
            @ [ file; asked ]))
+
+(** `forge facts --actors`.  Returns the exit code. *)
+let actors () : (int, string) result =
+  with_facts_file (fun file -> run_program [ "facts-actors"; file ])
 
 (** The project rules [forge check] runs, when the project has them. *)
 let rules_file (proj : Project.project) : string option =

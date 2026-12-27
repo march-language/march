@@ -4110,7 +4110,7 @@ let compile filename =
         (match March_cas.Cas.lookup_artifact store ch,
                March_cas.Cas.lookup_diagnostics store ch with
          | Some cached_bin, Some diag_text
-           when ((not !compile_so && !hot_reload_prefix = None) || March_cas.Cas.restore_sidecars store ch out_bin)
+           when ((not !compile_so && !hot_reload_prefix = None && not !test_facts) || March_cas.Cas.restore_sidecars store ch out_bin)
                 && March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin ->
            (* B7.1: print what the compile that produced this artifact
               printed.  No [.diag] record (an entry cached before replay
@@ -6483,12 +6483,25 @@ let compile filename =
           write_sidecar ".hcr_manifest" (hcr_manifest ch);
           write_sidecar ".schemas.json" hcr_schemas
         end);
+        (* --test-facts: what `forge test --affected` selects from. *)
+        if !test_facts then begin
+          let flags, _ = build_cas_key ~target ~target_label ~src_hash:"" in
+          let text =
+            March_driver.Test_facts.render
+              ~build:(March_cas.Cas.compilation_hash "test-facts" ~target:target_label ~flags)
+              ~hash_fn:(fun fd -> March_cas.Blake3.hash
+                           (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd))
+              ~hash_type:(fun td ->
+                  March_cas.Blake3.hash (March_cas.Serialize.serialize_type_def ~canon_tvars:true td))
+              pre_opt_tir in
+          Out_channel.with_open_bin (out_bin ^ ".testfacts") (fun oc -> output_string oc text)
+        end;
         (* Phase 5: emit .schemas.json sidecar for actor state schema checking
            at deploy time.  Each entry records the actor's state field names
            and types so forge deploy hot can diff old vs new schemas. *)
         (* Cache the sidecars just written with the artifact, under both
            keys, so the source-level early hit can restore them. *)
-        if !compile_so || !hot_reload_prefix <> None then
+        if !compile_so || !hot_reload_prefix <> None || !test_facts then
           List.iter (fun (st, key) -> March_cas.Cas.store_sidecars st key out_bin)
             ((store, ch) :: (match source_cas_state with Some p -> [ p ] | None -> []))
       end (* else begin: non-JS LLVM/clang path *)
@@ -7283,7 +7296,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
          themselves: the checker's tables keep names, not places.  An impl
          method and an actor's handler are spelled as the capability tables
          key them ([Typecheck_caps]); a name they do not hold is dropped. *)
-      let sites = ref [] and modules = ref [] and spans = ref [] and lemmas = ref [] in
+      let sites = ref [] and modules = ref [] and actors = ref [] and spans = ref [] and lemmas = ref [] in
       let note q (sp : March_ast.Ast.span) =
         sites := (q, sp.file, sp.start_line) :: !sites;
         spans := (q, sp) :: !spans
@@ -7312,7 +7325,10 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
                   List.iter (fun (c : March_ast.Ast.fn_clause) -> note q c.fc_span) fd.fn_clauses)
                 idef.March_ast.Ast.impl_methods
-            | March_ast.Ast.DActor (_, name, actor, _) ->
+            | March_ast.Ast.DActor (_, name, actor, sp) ->
+              let key = if prefix = "" then name.March_ast.Ast.txt else prefix ^ "." ^ name.March_ast.Ast.txt in
+              actors := (key, prefix, actor) :: !actors;
+              sites := (key, sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites;
               List.iter (fun (h : March_ast.Ast.actor_handler) ->
                   let name = name.March_ast.Ast.txt ^ "_" ^ h.ah_msg.March_ast.Ast.txt in
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
@@ -7361,7 +7377,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
         end
       in
       List.iter print_endline
-        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules ~actors:!actors
            ~extra:(!lemmas @ obligation_facts) env);
       exit 0
   end;
@@ -7590,6 +7606,30 @@ let () =
      Same loading path as `check` so sibling/dependency imports resolve. *)
   if Array.length argv >= 2 && argv.(1) = "caps" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
+    (* Two forms that only read: no stdlib is loaded and nothing is checked.
+       `--declared DIR...` prints the `needs` each directory's source
+       declares; `--grant-diff --old E... --new E...` compares two grants.
+       They are how the forge written in March asks what takes the parser
+       (lib/caps/declared_caps.ml). *)
+    (match rest with
+     | "--declared" :: dirs ->
+       print_string (March_caps.Declared_caps.declared_text dirs);
+       exit 0
+     | "--grant-diff" :: args ->
+       let rec split olds news = function
+         | [] -> Some (List.rev olds, List.rev news)
+         | "--old" :: e :: tl -> split (e :: olds) news tl
+         | "--new" :: e :: tl -> split olds (e :: news) tl
+         | _ -> None
+       in
+       (match split [] [] args with
+        | Some (olds, news) ->
+          print_string (March_caps.Declared_caps.grant_diff_text ~olds ~news);
+          exit 0
+        | None ->
+          prerr_endline "usage: march caps --grant-diff [--old ENTRY]... [--new ENTRY]...";
+          exit 2)
+     | _ -> ());
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
@@ -8087,6 +8127,7 @@ let () =
     ("--refine-suggest-budget", Arg.Set_int refine_suggest_budget,
      "<N>  Cap the hypothesis re-checks --refine-suggest may spend per function (default 200)");
     ("--test",       Arg.Set do_test,     " Compile test blocks into a standalone test-runner binary (use with --compile, or --target js for a test-runner .mjs)");
+    ("--test-facts", Arg.Set test_facts,  " With --compile --test: also write OUT.testfacts, the test program's call graph and hashes (`forge test --affected`)");
     ("--emit-io-ops", Arg.Set emit_io_ops, " Print the generated per-IO-capability dictionary module (stdlib/io_ops.march) and exit");
     ("--target",     Arg.Set_string target_str,  "<target>  Compilation target: native, wasm64-wasi, wasm32-wasi, wasm32-unknown-unknown");
     ("--wasm-tracing-heap", Arg.Set wasm_tracing_heap,
