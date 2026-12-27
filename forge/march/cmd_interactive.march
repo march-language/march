@@ -1,0 +1,59 @@
+-- ForgeCmdInteractive: `forge interactive`, the REPL with a project's modules
+-- (forge/lib/cmd_interactive.ml).  forge's OCaml code runs the dependency
+-- preflight and the FFI step first, and gives this program the compiler
+-- flags they produced.
+mod ForgeCmdInteractive do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  doc """
+  The shell command of a project's REPL.  Without an entry module the REPL
+  starts bare.  The flags come after the entry, where an older `march` does
+  not take one for the file to load.
+  """
+  fn repl_command(prefix : String, flags : String, entry : Option(String)) : String do
+    match entry do
+      Some(e) -> prefix ++ " march repl " ++ ForgeText.shell_quoted(e) ++ flags
+      None -> prefix ++ " march" ++ flags
+    end
+  end
+
+  pfn start(cmd : String) : Result((), String) do
+    let rc = ForgeRun.status("sh", ["-c", cmd])
+    if rc == 0 do Ok(()) else Err("march REPL exited with code " ++ int_to_string(rc)) end
+  end
+
+  doc """
+  Start the REPL for the project `cwd` is in, or a bare one outside any
+  project.  `grant` is the assignment of the person's MARCH_GRANT, or "".
+  """
+  fn run(world : ForgeProject.FpWorld, march_home : Option(String), grant : String, cwd : String, flags : String) : Result((), String) do
+    match ForgeProject.find_root(cwd) do
+      None -> start(grant ++ "march")
+      Some(root) ->
+        match ForgeProject.load_from_dir(root) do
+          (path, ws, loaded) ->
+            let printed = ForgeWarn.fresh(world, Nil, path, ws)
+            match loaded do
+              Err(e) -> Err(e)
+              Ok(proj) ->
+                match ForgeBuildPaths.lib_path_env(world, march_home, cwd, false, true, proj) do
+                  (granted, loads) ->
+                    let _ = ForgeCheck.warn_loads(world, printed, loads)
+                    match granted do
+                      Err(e) -> Err(e)
+                      Ok(prefix) ->
+                        let entry = match ForgeProject.entry(proj, false) do
+                          Ok(e) -> Some(e)
+                          Err(_) -> None
+                        end
+                        start(repl_command(grant ++ prefix ++ "MARCH_REPL_INTERP=1", flags, entry))
+                    end
+                end
+            end
+        end
+    end
+  end
+end

@@ -1,14 +1,12 @@
--- ForgeCmdAffected: `forge test --affected`, the two steps around the run.
+-- ForgeCmdAffected: `forge test --affected`, the two steps around the run
+-- (ForgeCmdTest.run_affected).
 --
--- OCaml forge builds the test binary with its facts, then:
+--   run_select: compare the facts of the test program just built with the
+--       record of the last run, print what will run and why, and write the
+--       positions of those tests to a file.
 --
---   test-affected [--explain] FACTS RECORD ONLY
---       Compare the facts with the record of the last run, print what will
---       run and why, and write the positions of those tests to ONLY.
---
---   test-record FACTS RECORD ONLY RESULTS
---       After the binary ran the tests in ONLY and reported to RESULTS:
---       write the new record.
+--   run_record: after the program ran those tests and reported their
+--       results: write the new record.
 mod ForgeCmdAffected do
   needs IO.Console
   needs IO.FileRead

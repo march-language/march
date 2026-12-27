@@ -279,7 +279,7 @@ mod ForgeNarrow do
   -- The files the answer covers: what `forge check` checks, and the tests.
   pfn files_of(proj : ForgeProject.FpProject) : Result(List(String), String) do
     let own = ForgeBuildPaths.find_march_files(join(proj.root, "lib"))
-    let tests = ForgeBuildPaths.find_test_files(join(proj.root, "test"))
+    let tests = ForgeBuildPaths.files_named(join(proj.root, "test"), false, fn n -> ForgeBuildPaths.is_test_file(n))
     if proj.kind == "lib" do Ok(List.append(own, tests))
     else
       match ForgeProject.entry(proj, false) do
@@ -394,7 +394,7 @@ mod ForgeNarrow do
             match ForgeBuildPaths.lib_paths_with_tests(world, scope, proj) do
               (paths, loads) ->
                 let all_printed = ForgeCheck.warn_loads(world, printed, loads)
-                let prefix = ForgeBuildPaths.toolchain_env(env.march_home, cwd) ++ "MARCH_LIB_PATH="
+                let prefix = ForgeBuildPaths.toolchain_prefix(env.march_home, cwd) ++ "MARCH_LIB_PATH="
                   ++ string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":") ++ " "
                 let? packages = package_lines(world, proj, cwd, scope, Nil)
                 let? files = files_of(proj)

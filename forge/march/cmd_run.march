@@ -72,7 +72,8 @@ mod ForgeCmdRun do
     end
   end
 
-  pfn grant_env(grant : Option(String)) : String do
+  doc "The assignment that gives a program the person runs their MARCH_GRANT, or \"\"."
+  fn grant_env(grant : Option(String)) : String do
     match grant do
       Some(g) -> "MARCH_GRANT=" ++ ForgeText.shell_quoted(g) ++ " "
       None -> ""
