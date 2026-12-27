@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Browser islands (wasm32-unknown-unknown) that use `~H` holes and Json.parse.
+# What a browser program (wasm32-unknown-unknown) can use, and what it is told
+# about the rest.
 #
 #   1. test/wasm/island.march, driven through the exports the island JS uses;
 #   2. every program in PARITY prints the same bytes on wasm32 as natively:
 #      test/native fixtures against their .expected file, test/wasm ones
 #      against a native build of the same source.  The escapers are a security
 #      boundary, and these are the native runtime's own golden tests for them;
-#   3. an island that uses none of this stays small.
+#   3. a program that needs what a browser lacks (test/wasm/reject) is refused with
+#      the text in its .expected file (UPDATE_WASM_REJECT=1 rewrites them);
+#   4. an island that uses none of this stays small.
 #
 # Needs a built compiler (MARCH_BIN, default _build/default/bin/main.exe), Node,
 # and a Clang with the wasm32 target and wasm-ld (MARCH_WASM_CLANG to choose).
@@ -38,8 +41,22 @@ test/native/html_safe_raw.march
 test/wasm/holes.march
 test/wasm/json_parse.march
 test/wasm/floats.march
+test/wasm/values.march
+test/wasm/crypto.march
+test/wasm/records.march
+test/wasm/host.march
+test/native/json_encode_value.march
+test/native/json_number_shortest.march
+test/native/record_erased_field_repr.march
+test/native/bytes_typeid_base64_sha.march
+test/native/bytes_u8_bridge.march
+test/native/simd_fma_fuzz.march
+test/native/array_sort_by.march
+test/native/ring_buf_ops.march
+test/native/from_json_colliding_name.march
 "
-ISLANDS="test/wasm/island.march test/wasm/counter.march test/wasm/deep.march"
+ISLANDS="test/wasm/island.march test/wasm/counter.march test/wasm/deep.march test/wasm/msg.march"
+REJECT=$(ls test/wasm/reject/*.march)
 
 cat > "$scratch/run.cjs" <<'JS'
 // Run a wasm32 program's main and write what it prints to stdout.
@@ -50,8 +67,13 @@ const out = (data, len, newline) => {
   chunks.push(Buffer.from(new Uint8Array(wasm.memory.buffer, data, len)));
   if (newline) chunks.push(Buffer.from('\n'));
 };
+// What the driver says a page must supply (specs/wasm_target.md).
+const march = {
+  now_ms: () => Date.now(),
+  random_bytes: (into, len) => crypto.getRandomValues(new Uint8Array(wasm.memory.buffer, into, len)),
+};
 const program = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
-wasm = new WebAssembly.Instance(program, { test: { out } }).exports;
+wasm = new WebAssembly.Instance(program, { test: { out }, march, math: Math }).exports;
 let failed = null;
 try { wasm._start(); } catch (err) { failed = err; }
 fs.writeFileSync(process.argv[3], Buffer.concat(chunks));
@@ -73,6 +95,18 @@ one() {
             return ;;
     esac
     local expected=$root/${src%.march}.expected
+    case "$src" in
+        test/wasm/reject/*)
+            if "$march" --compile --target wasm32-unknown-unknown "$name.march" -o "$name.wasm" > log 2>&1; then
+                echo "compiled, but must be refused"; return 1
+            fi
+            # Temporary file names, and the clang command that follows a linker error.
+            sed -E -e 's#^[^ ]*wasm-ld[^ ]*: error: [^ ]*:#wasm-ld: error:#' \
+                -e '/^clang: error|^clang-[0-9]+: error|^  cmd: /d' log > refused
+            [ -z "${UPDATE_WASM_REJECT:-}" ] || cp refused "$expected"
+            diff "$expected" refused || return 1
+            return ;;
+    esac
     if [ ! -f "$expected" ]; then
         "$march" --compile "$name.march" -o native > log 2>&1 || { cat log; return 1; }
         ./native > native.out
@@ -99,7 +133,7 @@ run_one() {
 export -f one run_one
 export root march scratch ISLANDS
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-printf '%s\n' $PARITY $ISLANDS | xargs -P "${MARCH_WASM_JOBS:-$cpus}" -I{} bash -c 'run_one {}'
+printf '%s\n' $PARITY $ISLANDS $REJECT | xargs -P "${MARCH_WASM_JOBS:-$cpus}" -I{} bash -c 'run_one {}'
 
 cat > "$scratch/islands.cjs" <<'JS'
 const assert = require('node:assert/strict');
@@ -121,6 +155,7 @@ function load(name) {
                                     wasm.march_island_string_length(str)).toString();
   return {
     size: bytes.length,
+    wasm,
     update: (state, msg) => toJs(wasm.march_island_update(toMarch(state), toMarch(msg))),
     render: (state) => toJs(wasm.march_island_render_html(toMarch(state))),
   };
@@ -156,6 +191,17 @@ assert.equal(state, '2000|/a');
 
 const deep = load('deep');
 for (const n of ['1', '512', '100000']) assert.equal(deep.render(n), 'ok', `${n} levels`);
+
+// The tag of the message a constructor's name makes: its place in `type Msg`.
+const { wasm: msg } = load('msg');
+const tagOf = (name) => {
+  const utf8 = Buffer.from(name);
+  const data = msg.march_alloc_export(BigInt(utf8.length + 1));
+  new Uint8Array(msg.memory.buffer).set(utf8, data);
+  const cell = msg.march_island_msg_from_name(data, utf8.length);
+  return cell === 0 ? null : new DataView(msg.memory.buffer).getInt32(cell + 8, true);
+};
+assert.deepEqual(['Inc', 'Reset', 'Set', 'No'].map(tagOf), [1, 2, null, null]);
 
 const counter = load('counter');
 assert.equal(counter.update('1', ''), '2');

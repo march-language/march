@@ -5,8 +5,10 @@
  * Peters, and Schwabe.  See https://tweetnacl.cr.yp.to/.
  */
 #include "tweetnacl.h"
+#ifndef MARCH_RUNTIME_WASM   /* march_wasm_crypto.c includes this file */
 #include <stdio.h>
 #include <string.h>
+#endif
 #include <stdint.h>
 
 /* ── SHA-512 ──────────────────────────────────────────────────────────────── */
@@ -388,6 +390,7 @@ static void clamp(uint8_t a[32]) {
     a[31] |= 64;
 }
 
+#ifndef MARCH_RUNTIME_WASM
 /* ── PRNG (uses system entropy via /dev/urandom) ────────────────────────── */
 
 static int randombytes(uint8_t *out, size_t len) {
@@ -405,6 +408,7 @@ int crypto_sign_keypair(unsigned char *pk, unsigned char *sk) {
     if (randombytes(seed, 32) != 0) return -1;
     return crypto_sign_seed_keypair(pk, sk, seed);
 }
+#endif
 
 int crypto_sign_seed_keypair(unsigned char *pk, unsigned char *sk,
                              const unsigned char *seed) {

@@ -558,9 +558,8 @@ let test_declares_match_runtime_definitions () =
 (* ── The browser runtime (wasm32) ───────────────────────────────────────
 
    runtime/march_runtime_wasm.c defines a part of what the native runtime
-   does.  A program that reaches any other builtin fails to link for wasm32
-   with "undefined symbol", which is how islands that used `~H` holes or
-   Json.parse first failed.  runtime/wasm-missing.list names every declared
+   does.  A program that reaches any other builtin is refused for wasm32
+   (bin/wasm_report.ml).  runtime/wasm-missing.list names every declared
    runtime function it lacks, and must be exact: a new builtin is implemented
    there or listed, and a listed one that gains a definition is taken off.
 
@@ -572,19 +571,27 @@ let test_wasm_runtime_definitions () =
   let rt = runtime_dir () in
   let ll = Filename.temp_file "march_wasm_rt" ".ll" in
   let err = ll ^ ".err" in
-  let rc = Sys.command (Printf.sprintf
-      "clang --target=wasm32-unknown-unknown -ffreestanding -O0 -S -emit-llvm \
-       -w -o %s %s 2> %s" (Filename.quote ll)
-      (Filename.quote (Filename.concat rt "march_runtime_wasm.c"))
-      (Filename.quote err)) in
-  let ir = read_file ll and errors = read_file err in
-  Sys.remove ll; Sys.remove err;
+  (* Two files: the driver adds march_wasm_crypto.c to a program that calls one
+     of its functions. *)
+  let compile file =
+    let rc = Sys.command (Printf.sprintf
+        "clang --target=wasm32-unknown-unknown -ffreestanding -O0 -S -emit-llvm \
+         -w -I %s -o %s %s 2> %s"
+        (Filename.quote (Filename.concat rt "third_party/freestanding")) (Filename.quote ll)
+        (Filename.quote (Filename.concat rt file)) (Filename.quote err)) in
+    let ir = read_file ll and errors = read_file err in
+    Sys.remove ll; Sys.remove err;
+    rc, ir, errors in
+  let rc1, ir1, errors1 = compile "march_runtime_wasm.c" in
+  let rc2, ir2, errors2 =
+    if rc1 = 0 then compile "march_wasm_crypto.c" else 0, "", "" in
+  let rc = max rc1 rc2 and ir = ir1 ^ ir2 and errors = errors1 ^ errors2 in
   if rc <> 0 && Test_helpers.contains "No available targets" errors then
     (* Apple's clang has no wasm32 target; CI's Linux clang does. *)
     print_endline "skipped: this clang cannot target wasm32"
   else begin
     if rc <> 0 then
-      Alcotest.failf "clang could not compile march_runtime_wasm.c:\n%s" errors;
+      Alcotest.failf "clang could not compile the browser runtime:\n%s" errors;
     let defs = Hashtbl.create 512 in
     String.split_on_char '\n' ir
     |> List.iter (fun line ->

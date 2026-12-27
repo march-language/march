@@ -6438,7 +6438,11 @@ let compile filename =
              bare [;]: [;] binds looser than if/else, which would leave
              only this assignment in the else branch and run emission +
              clang on every cache hit too. *)
-          Stage_backend.run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ());
+          Stage_backend.run ~target ~tir ~pre_opt_tir ~entry:filename
+            ~is_user_file:(user_diag_file ~filename ~user_files)
+            ~report_diags:(List.iter (fun d ->
+                emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))))
+            ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ());
         (* When building a hot-reload .so, write a sidecar manifest so that
            forge deploy hot knows each function's impl_hash and sig_hash
            without having to dlopen the artifact.  Format:

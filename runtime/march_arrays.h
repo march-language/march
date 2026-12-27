@@ -341,7 +341,7 @@ static void *native_arr_alloc(int64_t len, int64_t elem_size, uint8_t kind) {
         body > INT64_MAX - NATIVE_ARR_HDR) {
         fputs("march: native array: array too large\n", stderr); exit(1);
     }
-    void *arr = march_alloc(NATIVE_ARR_HDR + body);
+    void *arr = MR_ALLOC_SCALAR(NATIVE_ARR_HDR + body);
     /* march_alloc returns 16-aligned memory and NATIVE_ARR_HDR is a multiple
      * of 16, so data is unconditionally 16-aligned — assert it so a future
      * allocator change fails loudly instead of faulting a vector load. */

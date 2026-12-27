@@ -287,7 +287,10 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
      (match msg_type_opt with
       | Some (Tir.TDVariant (_, ctors)) ->
         (* Filter to enum constructors (no fields) *)
-        let enum_ctors = List.filter (fun (_, fields) -> fields = []) ctors in
+        let enum_ctors =
+          List.mapi (fun tag (name, fields) -> (tag, name, fields)) ctors
+          |> List.filter_map (fun (tag, name, fields) ->
+              if fields = [] then Some (name, tag) else None) in
         if enum_ctors <> [] then begin
           let buf2 = Buffer.create 512 in
           (* Emit string constants for each constructor name *)
@@ -302,15 +305,11 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
                  base_name (String.length base_name + 1) base_name)
           ) enum_ctors;
           Buffer.add_string buf2
-            "\ndeclare i64 @march_string_eq(ptr, ptr)\n";
-          Buffer.add_string buf2
-            "\ndeclare i64 @march_poly_eq(ptr, ptr)\n";
-          Buffer.add_string buf2
             "\ndefine dllexport ptr @march_island_msg_from_name(ptr %data, i32 %len) \"wasm-export-name\"=\"march_island_msg_from_name\" {\nentry:\n";
           (* Allocate a temporary string for the input *)
           Buffer.add_string buf2
             "  %ilen = sext i32 %len to i64\n  %tmp = call ptr @march_string_lit(ptr %data, i64 %ilen)\n";
-          List.iteri (fun i (name, _) ->
+          List.iteri (fun i (name, tag) ->
             let base_name = match String.rindex_opt name '.' with
               | Some j -> String.sub name (j+1) (String.length name - j - 1)
               | None -> name
@@ -330,7 +329,7 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
             Buffer.add_string buf2
               (Printf.sprintf "  %%tp%d = getelementptr i8, ptr %%cell%d, i64 8\n" i i);
             Buffer.add_string buf2
-              (Printf.sprintf "  store i32 %d, ptr %%tp%d\n  ret ptr %%cell%d\nnext%d:\n" i i i i)
+              (Printf.sprintf "  store i32 %d, ptr %%tp%d\n  ret ptr %%cell%d\nnext%d:\n" tag i i i)
           ) enum_ctors;
           (* Default: return null (unknown message) *)
           Buffer.add_string buf2 "  ret ptr null\n}\n";
@@ -535,14 +534,15 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
      if wasm32 then Llvm_toplevel.check_wasm32_atoms names;
      if wanted then
        Buffer.add_string out
-         (Llvm_toplevel.atom_table_ir ~jit:false ~shape_meta:facts.Llvm_ctx.shape_meta
+         (Llvm_toplevel.atom_table_ir ~jit:false ~native_rt:facts.Llvm_ctx.native_rt
             ~wasm32 names)
    end);
   List.iter (fun u -> Buffer.add_string out u.Llvm_unit.u_ctor_desc) units;
 
   (* An embedder can link C implementations beyond the small WASM runtime
      preamble. LLVM still needs a declaration for each referenced symbol,
-     even when the linker will later discard the calling function. *)
+     even when the linker will later discard the calling function.  Some arms
+     write a runtime symbol into the IR themselves, so the text is read too. *)
   if Llvm_toplevel.is_wasm_target target then begin
     let declared = Hashtbl.copy preamble_declared in
     List.iter (fun (ed : Tir.extern_decl) ->
@@ -550,8 +550,16 @@ let emit_shared ?(foreign : Llvm_unit.unit_ir list = []) (p : Llvm_prepass.t)
     List.iter (fun (fn : Tir.fn_def) ->
         Hashtbl.replace declared
           (Llvm_builtins.c_symbol_of_march_name fn.Tir.fn_name) ()) m.Tir.tm_fns;
-    called_c_symbols ()
-    |> List.sort String.compare
+    let ir = Buffer.contents out in
+    let ident c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '_' in
+    let rec written from acc =
+      match String.index_from_opt ir from '@' with
+      | None -> acc
+      | Some i ->
+        let j = ref (i + 1) in
+        while !j < String.length ir && ident ir.[!j] do incr j done;
+        written !j (String.sub ir (i + 1) (!j - i - 1) :: acc) in
+    List.sort_uniq String.compare (called_c_symbols () @ written 0 [])
     |> List.iter (fun symbol ->
         if not (Hashtbl.mem declared symbol) then
           Option.iter (fun signature ->

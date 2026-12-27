@@ -1,0 +1,18 @@
+-- A file read behind a helper and a lambda: the error names `File.read`, points
+-- at the call, and shows how `render` reaches it.
+mod Island do
+  needs IO.FileRead
+
+  pfn load(path : String) : String do
+    match File.read(path) do
+    Ok(Ok(text)) -> text
+    _ -> "none"
+    end
+  end
+
+  fn update(state : String, _msg : String) : String do state end
+
+  fn render(state : String) : String do
+    String.join(List.map([state], fn path -> load(path)), ",")
+  end
+end

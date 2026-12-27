@@ -9,6 +9,33 @@
 
 void march_panic_owned(void *s);
 
+/* ── Ord: compare — returns -1 / 0 / 1 ─────────────────────────────────── */
+
+int64_t march_compare_int(int64_t x, int64_t y) {
+    return (x > y) - (x < y);
+}
+
+/* `compare` on Float (and the `compare_float` builtin): a total preorder that
+ * matches the interpreter (OCaml's Float.compare). NaN equals NaN and is LESS
+ * than every non-NaN value; otherwise the IEEE order, so -0.0 and +0.0 compare
+ * equal. A plain `(x > y) - (x < y)` returned 0 for any NaN operand, making NaN
+ * "equal" to everything and breaking sorts / Map keys built on compare.
+ * `==` / `<` stay IEEE (they are lowered inline with fcmp, not through here). */
+int64_t march_compare_float(double x, double y) {
+    int xn = x != x, yn = y != y;
+    if (xn || yn) return yn - xn;
+    return (x > y) - (x < y);
+}
+
+/* IEEE three-way compare (0 when either operand is NaN): the ordering the
+ * erased relational operators (`<`/`<=`/`>`/`>=` via [march_poly_compare])
+ * and SIMD lane ordering have always used. Kept separate from
+ * [march_compare_float] so the NaN-total `compare` fix does not turn an
+ * erased `nan < 1.0` true. */
+static int64_t march_ieee_compare_double(double x, double y) {
+    return (x > y) - (x < y);
+}
+
 /* ── IOList hash ─────────────────────────────────────────────────────── */
 
 /* IOList variant tags (must match iolist.march stdlib):
@@ -332,4 +359,65 @@ int64_t march_int_pow(int64_t base, int64_t exp) {
         exp >>= 1;
     }
     return (int64_t)result;
+}
+
+/* Render a boxed SIMD vector's Show output for [march_value_to_string]'s
+ * type-erased path — "F32x4[1., 2., 3., 4.]" etc, lane-for-lane identical
+ * to stdlib/simd.march's `impl Show(<Type>)` (`"F32x4[" ++
+ * to_string(extract(v,0)) ++ ", " ++ ... ++ "]"`), so a vector reaching
+ * this generic path (e.g. `show`/`to_string` on an erased/polymorphic
+ * slot) renders the same as a direct `show(v)` call instead of the
+ * previous "#<tag:-4>" placeholder. Reuses [march_float_to_string]'s exact
+ * %.12g-plus-trailing-dot algorithm for float lanes (byte-for-byte the
+ * interpreter's `string_of_float`) and [march_int_to_string]'s %lld for
+ * integer lanes (u8 lanes widen to Int first, matching
+ * `simd_u8x16_extract`'s zero-extend contract). Builds via repeated
+ * [march_string_concat] rather than one big buffer — Show is not a hot
+ * path, and this way every piece (literal, float, int) goes through the
+ * SAME formatting helper the rest of the runtime already uses, so a future
+ * change to float/int formatting can't silently diverge here. */
+static void *march_simd_to_string(void *v) {
+    int32_t kind = ((march_hdr *)v)->pad;
+    const char *pa = (const char *)v + 16;
+    static const char *const names[5] = { "F32x4", "F64x2", "I32x4", "I64x2", "U8x16" };
+    static const int lane_counts[5] = { 4, 2, 4, 2, 16 };
+    if (kind < 0 || kind > 4) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "#<tag:%d>", (int)MARCH_SIMD_TAG);
+        return march_string_lit(buf, n);
+    }
+    void *acc = march_string_lit(names[kind], (int64_t)strlen(names[kind]));
+    {
+        void *bracket = march_string_lit("[", 1);
+        void *next = march_string_concat(acc, bracket);
+        march_decrc(acc); march_decrc(bracket);
+        acc = next;
+    }
+    int n = lane_counts[kind];
+    for (int i = 0; i < n; i++) {
+        void *piece;
+        switch (kind) {
+            case 0: { float f;    memcpy(&f, pa + (size_t)i * 4, 4); piece = march_float_to_string((double)f); break; }
+            case 1: { double d;   memcpy(&d, pa + (size_t)i * 8, 8); piece = march_float_to_string(d); break; }
+            case 2: { int32_t x;  memcpy(&x, pa + (size_t)i * 4, 4); piece = march_int_to_string((int64_t)x); break; }
+            case 3: { int64_t x;  memcpy(&x, pa + (size_t)i * 8, 8); piece = march_int_to_string(x); break; }
+            default: { uint8_t x; memcpy(&x, pa + (size_t)i, 1);      piece = march_int_to_string((int64_t)x); break; }
+        }
+        void *next = march_string_concat(acc, piece);
+        march_decrc(acc); march_decrc(piece);
+        acc = next;
+        if (i + 1 < n) {
+            void *sep = march_string_lit(", ", 2);
+            next = march_string_concat(acc, sep);
+            march_decrc(acc); march_decrc(sep);
+            acc = next;
+        }
+    }
+    {
+        void *close = march_string_lit("]", 1);
+        void *next = march_string_concat(acc, close);
+        march_decrc(acc); march_decrc(close);
+        acc = next;
+    }
+    return acc;
 }

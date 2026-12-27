@@ -180,6 +180,7 @@ type ctx = Llvm_ctx.ctx = {
   repl : bool;
   wasm32 : bool;
   mutable shape_meta : bool;
+  mutable native_rt : bool;
   mutable atom_table_defined : bool;
   rec_shape_globals : (string, string * string) Hashtbl.t;
   mutable ctor_desc_globals : (string * string) option;
@@ -1928,7 +1929,7 @@ and emit_node ctx (e : Tir.expr) : string * string =
      names; they rely on the shape id stamped into the header pad word by
      emit_set_shape and pass call-site value-kind hints where the C side
      needs to know a value's natural representation.  See the "Record shape
-     registry" section in runtime/march_extras.c for the conventions. *)
+     registry" section in runtime/march_records.h for the conventions. *)
   | Tir.EApp (f, [r])
     when (match f.Tir.v_name with
           | "record_keys" | "record_values" | "record_entries" -> true

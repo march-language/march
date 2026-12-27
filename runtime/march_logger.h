@@ -267,6 +267,7 @@ static void logger_v2_print_fields(logger_line *b, void *lst) {
 /* Stores key and value in the new LogField (owned). */
 void *march_logger_add_field(void *key, void *value) {
     pthread_mutex_lock(&march_logger_mutex);
+    MR_ROOT(logger_v2_field_stack);
     void *field = march_alloc(32);  /* LogField(key,value): hdr(16)+key(8)+value(8) */
     *(void **)((char *)field + 16) = key;
     *(void **)((char *)field + 24) = value;
@@ -410,6 +411,7 @@ static void logger_appender_free_list(logger_appender *e) {
 
 void *march_logger_register_appender(void *name, void *cb) {
     LOG_ON_REGISTER();
+    MR_ROOT(logger_appenders);
     logger_appender *e = malloc(sizeof *e);
     e->name = name;
     e->cb = cb;
@@ -564,6 +566,7 @@ void *march_logger_set_module_level(void *mod, int64_t lv) {
     if (*pp) {
         (*pp)->level = lv;
     } else {
+        MR_ROOT(logger_mod_levels);
         logger_mod_level *e = malloc(sizeof *e);
         e->name = malloc((size_t)m->len + 1);
         memcpy(e->name, m->data, (size_t)m->len);

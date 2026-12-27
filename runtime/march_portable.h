@@ -15,9 +15,18 @@
 #define MR_ELEM_INT(w)    ((((uintptr_t)(w)) & 1u) ? MR_SLOT_INT(w) : (int64_t)(intptr_t)(w))
 #define MR_IS_INT(w)      ((((uintptr_t)(w)) & 1u) != 0)
 #define MR_IS_INT_BOX(w)  ((void)(w), 0)
+/* A Float as the compiler passes it to record_put: its bits; on wasm32, whose
+ * slots hold 32 bits, a march_alloc_float box. */
+#define MR_ARG_FLOAT_BITS(bits) (bits)
+/* What reading a Float field of unknown type gives, from the field's bits. */
+#define MR_FLOAT_RESULT(bits)   ((void *)(intptr_t)(bits))
 #define MR_REALLOC(p, used, n) realloc((p), (n))
 /* A per-thread scratch buffer larger than this is given back after use. */
 #define MR_SCRATCH_KEEP   (1u << 20)
+/* An object whose payload holds no pointers. */
+#define MR_ALLOC_SCALAR(n) march_alloc(n)
+/* [v] is a static that keeps a March value or malloc'd block between calls. */
+#define MR_ROOT(v)        ((void)0)
 /* march_alloc returns 16-byte aligned memory, which vector code relies on. */
 #define MR_VECTOR_ALIGN   1
 #endif

@@ -300,13 +300,16 @@ type ctx = {
      always single-threaded so the check is unnecessary there anyway. *)
   repl : bool;
   wasm32 : bool;
-  (* Native record shape metadata: when true (non-WASM targets), record
+  (* Record shape metadata: when true (always natively; on WASM only in a
+     program that needs it, [Llvm_emit_data.needs_record_shapes]), record
      allocations call march_record_set_shape to stamp the interned shape id
      into the header pad word so the record introspection builtins
      (record_keys/values/entries/get/put/has_key/from_list) and dynamic
      field reads can recover field names at runtime.  See the
-     "Record shape registry" section in runtime/march_extras.c. *)
+     "Record shape registry" section in runtime/march_records.h. *)
   mutable shape_meta : bool;
+  (* The program runs on the native C runtime: false on the WASM targets. *)
+  mutable native_rt : bool;
   (* [Llvm_toplevel.emit_atom_show_table] has defined @march_atom_to_string in
      this ctx's [extra_fns] (it is the only definer); a second call is a no-op. *)
   mutable atom_table_defined : bool;
@@ -477,6 +480,7 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   repl;
   wasm32;
   shape_meta = true;
+  native_rt = true;
   atom_table_defined = false;
   rec_shape_globals = Hashtbl.create 16;
   ctor_desc_globals = None;

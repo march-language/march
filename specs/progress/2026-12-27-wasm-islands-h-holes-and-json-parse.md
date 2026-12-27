@@ -60,4 +60,4 @@ The island in `test/wasm/island.march` is 219 KB in a dev build; use `--opt 2`.
   defined by the browser runtime with the same prototype, or is named in
   `runtime/wasm-missing.list`.
 
-What islands still cannot use: `specs/todos/2026-12-27-wasm-islands-missing-builtins.md`.
+The rest of the runtime: `2026-12-27-wasm-islands-library-code.md`.

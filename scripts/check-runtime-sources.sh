@@ -160,11 +160,17 @@ done
 # Check 7: march_runtime_wasm.c is one file that builds alone, so it #includes what it
 # shares with the native runtime. The `~H` escapers are a security boundary: a second
 # copy would drift, and nothing would say so.
-echo "== Check 7: the browser runtime shares the native \`~H\` code =="
+echo "== Check 7: the browser runtime shares the native code =="
 c7=0
-for shared in march_ctx_escape.c march_ctor_desc.h march_html_hole.h; do
+shared_headers="march_ctor_desc.h march_html_hole.h march_portable.h march_values.h march_text.h
+  march_json_text.h march_arrays.h march_records.h march_digest.h march_random.h march_logger.h"
+for shared in march_ctx_escape.c sha1.c base64.c $shared_headers; do
   grep -q "^#include \"$shared\"" runtime/march_runtime_wasm.c \
     || { problem "runtime/march_runtime_wasm.c no longer #includes \"$shared\""; c7=1; }
+done
+for shared in $shared_headers; do
+  grep -qE "^#include \"$shared\"" runtime/march_runtime.c runtime/march_extras.c \
+    || { problem "no native runtime file #includes \"$shared\""; c7=1; }
 done
 for fn in march_html_escape_ctx march_html_hole_dyn march_iolist_leaf march_ctx_escape; do
   grep -qE "^[a-z].*\b$fn\(.*\{" runtime/march_runtime_wasm.c \

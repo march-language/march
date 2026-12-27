@@ -320,7 +320,18 @@ git log is authoritative for exact commits.
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
-  types work too. `Json.to_string`, `println` and a `Map` with String keys still do not link there.
+  types work too.
+- **Most library code that needs no operating system now works in a browser island.** `Json.to_string` and
+  `derive Json`, a `Map` with String keys, `Base64`, `Crypto` hashes and signatures, `Bytes`, code points, native
+  arrays, sorting, `Logger`, capabilities and `record_keys` / `record_get` failed with `undefined symbol`.
+  They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
+- **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
+  names the function, points at the call, and says why it cannot work and what to do instead.
+- **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
+  module with `invalid redefinition of function 'march_string_eq'`.
+- **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
+  garbage number instead of `1.5`.
+- **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
 - **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the

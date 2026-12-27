@@ -1790,33 +1790,6 @@ void *march_string_concat(void *a, void *b) {
     return s;
 }
 
-/* ── Ord: compare — returns -1 / 0 / 1 ─────────────────────────────────── */
-
-int64_t march_compare_int(int64_t x, int64_t y) {
-    return (x > y) - (x < y);
-}
-
-/* `compare` on Float (and the `compare_float` builtin): a total preorder that
- * matches the interpreter (OCaml's Float.compare). NaN equals NaN and is LESS
- * than every non-NaN value; otherwise the IEEE order, so -0.0 and +0.0 compare
- * equal. A plain `(x > y) - (x < y)` returned 0 for any NaN operand, making NaN
- * "equal" to everything and breaking sorts / Map keys built on compare.
- * `==` / `<` stay IEEE (they are lowered inline with fcmp, not through here). */
-int64_t march_compare_float(double x, double y) {
-    int xn = x != x, yn = y != y;
-    if (xn || yn) return yn - xn;
-    return (x > y) - (x < y);
-}
-
-/* IEEE three-way compare (0 when either operand is NaN): the ordering the
- * erased relational operators (`<`/`<=`/`>`/`>=` via [march_poly_compare])
- * and SIMD lane ordering have always used. Kept separate from
- * [march_compare_float] so the NaN-total `compare` fix does not turn an
- * erased `nan < 1.0` true. */
-static int64_t march_ieee_compare_double(double x, double y) {
-    return (x > y) - (x < y);
-}
-
 /* ── Boxed Float (float-boxing design, stage 1 — additive) ─────────────── */
 
 /* Heap-box a Float for storage in a type-erased (ptr) slot: a 24-byte cell
@@ -16931,67 +16904,6 @@ void *march_pid_of_int(int64_t n) {
 
 /* ── Value pretty-printing ───────────────────────────────────────────── */
 
-/* Render a boxed SIMD vector's Show output for [march_value_to_string]'s
- * type-erased path — "F32x4[1., 2., 3., 4.]" etc, lane-for-lane identical
- * to stdlib/simd.march's `impl Show(<Type>)` (`"F32x4[" ++
- * to_string(extract(v,0)) ++ ", " ++ ... ++ "]"`), so a vector reaching
- * this generic path (e.g. `show`/`to_string` on an erased/polymorphic
- * slot) renders the same as a direct `show(v)` call instead of the
- * previous "#<tag:-4>" placeholder. Reuses [march_float_to_string]'s exact
- * %.12g-plus-trailing-dot algorithm for float lanes (byte-for-byte the
- * interpreter's `string_of_float`) and [march_int_to_string]'s %lld for
- * integer lanes (u8 lanes widen to Int first, matching
- * `simd_u8x16_extract`'s zero-extend contract). Builds via repeated
- * [march_string_concat] rather than one big buffer — Show is not a hot
- * path, and this way every piece (literal, float, int) goes through the
- * SAME formatting helper the rest of the runtime already uses, so a future
- * change to float/int formatting can't silently diverge here. */
-static void *march_simd_to_string(void *v) {
-    int32_t kind = ((march_hdr *)v)->pad;
-    const char *pa = (const char *)v + 16;
-    static const char *const names[5] = { "F32x4", "F64x2", "I32x4", "I64x2", "U8x16" };
-    static const int lane_counts[5] = { 4, 2, 4, 2, 16 };
-    if (kind < 0 || kind > 4) {
-        char buf[64];
-        int n = snprintf(buf, sizeof(buf), "#<tag:%d>", (int)MARCH_SIMD_TAG);
-        return march_string_lit(buf, n);
-    }
-    void *acc = march_string_lit(names[kind], (int64_t)strlen(names[kind]));
-    {
-        void *bracket = march_string_lit("[", 1);
-        void *next = march_string_concat(acc, bracket);
-        march_decrc(acc); march_decrc(bracket);
-        acc = next;
-    }
-    int n = lane_counts[kind];
-    for (int i = 0; i < n; i++) {
-        void *piece;
-        switch (kind) {
-            case 0: { float f;    memcpy(&f, pa + (size_t)i * 4, 4); piece = march_float_to_string((double)f); break; }
-            case 1: { double d;   memcpy(&d, pa + (size_t)i * 8, 8); piece = march_float_to_string(d); break; }
-            case 2: { int32_t x;  memcpy(&x, pa + (size_t)i * 4, 4); piece = march_int_to_string((int64_t)x); break; }
-            case 3: { int64_t x;  memcpy(&x, pa + (size_t)i * 8, 8); piece = march_int_to_string(x); break; }
-            default: { uint8_t x; memcpy(&x, pa + (size_t)i, 1);      piece = march_int_to_string((int64_t)x); break; }
-        }
-        void *next = march_string_concat(acc, piece);
-        march_decrc(acc); march_decrc(piece);
-        acc = next;
-        if (i + 1 < n) {
-            void *sep = march_string_lit(", ", 2);
-            next = march_string_concat(acc, sep);
-            march_decrc(acc); march_decrc(sep);
-            acc = next;
-        }
-    }
-    {
-        void *close = march_string_lit("]", 1);
-        void *next = march_string_concat(acc, close);
-        march_decrc(acc); march_decrc(close);
-        acc = next;
-    }
-    return acc;
-}
-
 /* Format a March value as a human-readable string.
    Handles tagged immediates (low bit == 1), actor Pids, and heap objects. */
 void *(*march_render_dyn_hook)(void *v, int repr) = NULL;
@@ -17324,57 +17236,6 @@ void march_signal_raise_self(int64_t code) {
 
 /* march_arrays.h: arrays, list sorting and RingBuf, shared with the browser runtime. */
 #include "march_arrays.h"
-
-/* ── UUID v7 ──────────────────────────────────────────────────────────── */
-#include <sys/time.h>
-
-static void uuid_v7_bytes(uint8_t bytes[16], int64_t ts_ms) {
-#if defined(__APPLE__)
-    arc4random_buf(bytes, 16);
-#else
-    {
-        ssize_t n;
-        int fd = open("/dev/urandom", O_RDONLY);
-        if (fd >= 0) { n = read(fd, bytes, 16); close(fd); }
-        (void)n;
-    }
-#endif
-    bytes[0] = (uint8_t)(ts_ms >> 40);
-    bytes[1] = (uint8_t)(ts_ms >> 32);
-    bytes[2] = (uint8_t)(ts_ms >> 24);
-    bytes[3] = (uint8_t)(ts_ms >> 16);
-    bytes[4] = (uint8_t)(ts_ms >>  8);
-    bytes[5] = (uint8_t)(ts_ms      );
-    bytes[6] = (uint8_t)((bytes[6] & 0x0f) | 0x70);  /* version 7 */
-    bytes[8] = (uint8_t)((bytes[8] & 0x3f) | 0x80);  /* variant 10xx */
-}
-
-/* uuid_v7_at(unix_ms) / uuid_v7(): March builtins, compiled through explicit
- * rows in lib/tir/llvm_builtins.ml.  Until 2026-09-25 these were the
- * unprefixed C functions `uuid_v7_at` / `uuid_v7`, reached only through
- * mangle_extern's identity fallthrough -- so no capability table knew the
- * symbol and a compiled uuid_v7() left no IO.Clock marker in the binary.
- * A negative timestamp is an error, as in the interpreter (eval_builtins.ml). */
-void *march_uuid_v7_at(int64_t ts_ms) {
-    if (ts_ms < 0) {
-        fprintf(stderr, "march: runtime error: uuid_v7_at: negative timestamp %lld\n",
-                (long long)ts_ms);
-        exit(1);
-    }
-    uint8_t b[16]; uuid_v7_bytes(b, ts_ms);
-    char buf[37];
-    snprintf(buf, sizeof(buf),
-        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-        b[0],b[1],b[2],b[3], b[4],b[5], b[6],b[7], b[8],b[9],
-        b[10],b[11],b[12],b[13],b[14],b[15]);
-    return march_string_lit(buf, 36);
-}
-
-void *march_uuid_v7(void) {
-    struct timeval tv; gettimeofday(&tv, NULL);
-    int64_t ts_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-    return march_uuid_v7_at(ts_ms);
-}
 
 /* An atom's name.  Atoms compile to nameless FNV-1a hashes; each compiled
  * module carries its own hash -> ":name" table as a generated INTERNAL

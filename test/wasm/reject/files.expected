@@ -1,0 +1,11 @@
+-- PROGRAM ---------------------------------- files.march
+
+`File.read` does not work on `wasm32-unknown-unknown`: a browser module has no file system. [wasm_unsupported]
+
+7 |     match File.read(path) do
+              ^^^^^^^^^
+
+    reached through `render` -> `load` -> `File.read`
+    instead, have the page's JavaScript fetch the data and pass it to the module as a String
+
+

@@ -49,6 +49,7 @@ expect suites "stdlib" -- runtime/march_http.c
 expect checks "!scripts/h2spec.sh" -- runtime/march_runtime.c
 expect checks "scripts/test-wasm-islands.sh" -- runtime/march_runtime_wasm.c
 expect checks "scripts/test-wasm-islands.sh" -- runtime/march_html_hole.h
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_digest.h runtime/march_wasm_crypto.c bin/wasm_report.ml
 expect suites "stdlib" -- runtime/march_ctx_escape.c
 expect suites "!ALL" -- test/wasm/holes.march runtime/wasm-missing.list scripts/test-wasm-islands.sh
 expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_conn.h test/hpack_rfc7541_vectors.h test/test_h2_conn.c

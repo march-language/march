@@ -38,11 +38,45 @@ The C runtime (`runtime/march_runtime.c` ~2,000 lines, `runtime/march_http.c` ~1
 
 ### What the browser runtime covers
 
-`runtime/march_runtime_wasm.c` defines part of what the native runtime does.
-`runtime/wasm-missing.list` names the functions it lacks; a program that reaches one fails
-to link with `undefined symbol`. `test/test_builtin_compiled_lowering.ml` keeps the list
-exact. The `~H` escapers and hole dispatch are the native runtime's own source, included
-by the browser runtime (`march_ctx_escape.c`, `march_html_hole.h`).
+`runtime/march_runtime_wasm.c` has everything that needs no operating system: strings,
+numbers, JSON, hashing, `~H` holes, records, native arrays, the logger and capabilities.
+Most of it is the native runtime's own source. Code both runtimes need lives in a header
+(`march_values.h`, `march_digest.h`, `march_records.h` and so on) that each includes after
+defining the `MR_` macros of `march_portable.h`; `march_wasm_libc.h` supplies the few C
+library functions that code calls. `march_wasm_crypto.c` (Ed25519, X25519, ML-KEM, ML-DSA)
+is compiled only for a program that calls one of them.
+
+`runtime/wasm-missing.list` names what a browser module cannot have: files, sockets,
+processes, threads, the actor scheduler, the Vault, catching a panic. A program that
+reaches one is refused with a diagnostic (`bin/wasm_report.ml`) that names the March
+function and the reason. `test/test_builtin_compiled_lowering.ml` keeps the list exact.
+
+### What the page must supply
+
+A module imports a function only if the program uses it, and the driver prints a note
+with the names when there are any. A module without them instantiates with `{}`.
+
+| Import module | Functions | Used by |
+|---|---|---|
+| `"march"` | `now_ms() -> f64` | `System.now`, `System.now_ms`, `System.monotonic_time`, `UUID.v7`, a `Logger` with an appender |
+| `"march"` | `random_bytes(ptr: i32, len: i32)` | `Crypto.random_bytes`, `Random.int`, `UUID.v4` and other random functions |
+| `"math"` | `sin`, `cos`, `exp`, `pow`, ... | the `Math` functions of the same names |
+
+```js
+let wasm;
+const imports = {
+  march: {
+    now_ms: () => Date.now(),
+    random_bytes: (ptr, len) =>
+      crypto.getRandomValues(new Uint8Array(wasm.memory.buffer, ptr, len)),
+  },
+  math: Math,
+};
+wasm = (await WebAssembly.instantiateStreaming(fetch("island.wasm"), imports)).instance.exports;
+```
+
+`println` does nothing in a browser module, and a panic is a WebAssembly trap. Both
+`march_print` and `march_println` are weak: a C file given with `--ffi-c` can define them.
 
 The driver links a browser module with `--stack-first` and a 1 MiB stack, so a stack
 overflow traps instead of overwriting static data. Pass both if you link one yourself:
