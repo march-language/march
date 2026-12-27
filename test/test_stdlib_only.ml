@@ -412,7 +412,9 @@ let task10_raw_builtins = [
     "tcp_close"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout"; "tcp_local_port";
     "udp_open"; "udp_resolve"; "udp_addr_to_string"; "udp_connect"; "udp_close";
     "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
-    "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
+      "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint";
+      "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close";
+      "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
     "tls_client_ctx"; "tls_server_ctx"; "tls_connect"; "tls_accept"; "tls_read";
     "tls_read_timeout"; "tls_write"; "tls_close"; "tls_ctx_free"; "tls_negotiated_alpn";
     "tls_peer_cn"; "tls_ctx_set_groups"; "tls_negotiated_group"; "tls_pq_available";
@@ -710,8 +712,8 @@ end|} call) in
       | Some hint ->
         Alcotest.(check bool) (name ^ "'s hint names a wrapper") true
           (List.exists (fun m -> contains ~needle:("`" ^ m ^ ".") hint)
-             [ "File"; "Csv"; "Socket"; "Udp"; "Tls"; "WebSocket"; "HttpServer"; "HttpTransport";
-               "Process" ]))
+             [ "File"; "Csv"; "Socket"; "Udp"; "Quic"; "Tls"; "WebSocket"; "HttpServer";
+               "HttpTransport"; "Process" ]))
     [ "file_open"; "file_open_write"; "file_read_line"; "file_read_chunk";
       "file_write_handle"; "file_seek"; "file_flush"; "file_close"; "dir_open"; "file_open_at";
       "dir_list_at"; "csv_open"; "csv_next_row"; "csv_close";
@@ -722,7 +724,9 @@ end|} call) in
       "tcp_local_port"; "tcp_close"; "tcp_shutdown"; "tcp_peer_addr";
       "udp_open"; "udp_resolve"; "udp_addr_to_string"; "udp_connect"; "udp_close";
       "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
-    "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
+      "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint";
+      "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close";
+      "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
       "tls_client_ctx"; "tls_server_ctx"; "tls_connect"; "tls_accept"; "tls_read";
       "tls_read_timeout"; "tls_write"; "tls_close"; "tls_ctx_free";
       "tls_negotiated_alpn"; "tls_peer_cn"; "tls_ctx_set_groups";
