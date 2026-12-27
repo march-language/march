@@ -6675,6 +6675,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;                                march_string_concat3
 ;   record_from_list_float       a Float in the list was stored as its box's
 ;                                address, not its value
+;   record_from_list_update      `{ r with b: v }` typed as a record of `b` alone;
+;                                a Float field read as raw bits -> SIGSEGV
 ;   vault_non_string_key         a non-String key: fixed by PR #315 without a
 ;                                fixture, pinned here
 ;   record_get_let_bound_eq      an un-annotated `let` LET-GENERALIZED the
@@ -6747,6 +6749,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        native/record_from_list_float.expected)
  (action (diff native/record_from_list_float.expected
                native_record_from_list_float.out)))
+
+(rule
+ (targets native_record_from_list_update native_record_from_list_update.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_update.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_update
+         native/record_from_list_update.march)
+    (with-stdout-to native_record_from_list_update.out
+         (system "./native_record_from_list_update"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_update.out
+       native/record_from_list_update.expected)
+ (action (diff native/record_from_list_update.expected
+               native_record_from_list_update.out)))
 
 (rule
  (targets native_record_get_let_bound_eq native_record_get_let_bound_eq.out)

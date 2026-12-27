@@ -662,16 +662,8 @@ void *march_record_from_list(void *list) {
     return march_record_from_list_k(list, (int64_t)'g');
 }
 
-/* Dynamic field read for statically-unknown record types.  Returns the value
- * in UNIFORM representation ('i' fields low-bit tagged, 'f' raw double bits,
- * heap pointers verbatim): consumers view the ptr result through their static
- * type, untagging scalar views conditionally (ashr iff odd).  No incrc here —
- * Perceus inserts any needed IncRC on the projection result itself, exactly
- * like a static EField load.  Shape 0 falls back to the legacy behavior (raw
- * slot-0 read) so non-record cells reaching this path behave as before. */
-void *march_record_field_dyn(void *rec, const char *name, int64_t len) {
-    march_record_shape *s = rec_shape_of(rec);
-    if (!s) return *(void **)((char *)rec + 16);
+/* The index of a field that must exist, for the dynamic reads below. */
+static int32_t rec_field_or_panic(march_record_shape *s, const char *name, int64_t len) {
     int32_t i = rec_find_field(s, name, len);
     if (i < 0) {
         char buf[160];
@@ -679,10 +671,39 @@ void *march_record_field_dyn(void *rec, const char *name, int64_t len) {
                  (int)(len < 100 ? len : 100), name);
         rec_panic(buf);
     }
+    return i;
+}
+
+/* Dynamic field read for statically-unknown record types.  Returns the value
+ * in UNIFORM representation ('i' fields low-bit tagged, an 'f' field a Float
+ * box, heap pointers verbatim): consumers view the ptr result through their
+ * static type, untagging scalar views conditionally (ashr iff odd).  No incrc
+ * here — Perceus inserts any needed IncRC on the projection result itself,
+ * exactly like a static EField load.  The box of an 'f' field is therefore
+ * never released; a read the compiler knows to be a Float goes through
+ * march_record_field_dyn_float, which makes none.  Shape 0 falls back to the
+ * legacy behavior (raw slot-0 read) so non-record cells reaching this path
+ * behave as before. */
+void *march_record_field_dyn(void *rec, const char *name, int64_t len) {
+    march_record_shape *s = rec_shape_of(rec);
+    if (!s) return *(void **)((char *)rec + 16);
+    int32_t i = rec_field_or_panic(s, name, len);
     int64_t raw = rec_field_raw(rec, i);
     if (s->kinds[i] == 'i') return MR_INT_SLOT(raw);
-    if (s->kinds[i] == 'f') return MR_FLOAT_RESULT(raw);
+    if (s->kinds[i] == 'f') return rec_box_erased_float(raw);
     return (void *)(intptr_t)raw;
+}
+
+/* The same read where the result is a Float. */
+double march_record_field_dyn_float(void *rec, const char *name, int64_t len) {
+    march_record_shape *s = rec_shape_of(rec);
+    if (!s) return march_unbox_float(*(void **)((char *)rec + 16));
+    int32_t i = rec_field_or_panic(s, name, len);
+    int64_t raw = rec_field_raw(rec, i);
+    if (s->kinds[i] != 'f') return march_unbox_float((void *)(intptr_t)raw);
+    double d;
+    memcpy(&d, &raw, sizeof d);
+    return d;
 }
 
 /* Record update (`{ r with f: v, ... }`) for statically-unknown record types

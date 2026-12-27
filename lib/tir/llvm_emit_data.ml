@@ -204,14 +204,26 @@ let dyn_record_obj ~emit_atom ctx (obj_atom : Tir.atom) (obj_ty : Tir.ty)
       field_name (Pp.string_of_atom obj_atom) (Pp.string_of_ty obj_ty) ty);
   v
 
-(** Body of the [EField] arm. *)
-let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
+(** Body of the [EField] arm.  [want_float]: the field is known to be a Float
+    even if the record's type does not say so. *)
+let emit_field ?(want_float = false) ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
   : string * string =
     let obj_ty = match obj_atom with
       | Tir.AVar v    -> v.Tir.v_ty
       | Tir.ADefRef _ -> Tir.TVar "_"
       | Tir.ALit _    -> Tir.TVar "_"
     in
+    (* Look the field up by name at run time.  [want_float]: the result is
+       bound at type Float, so it is read as one, without a box. *)
+    let dyn_read () =
+      let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
+      let ng = intern_string ctx field_name in
+      let res = fresh ctx "cr" in
+      let ty, fn = if want_float then "double", "march_record_field_dyn_float"
+        else "ptr", "march_record_field_dyn" in
+      emit ctx (Printf.sprintf "%s = call %s @%s(ptr %s, ptr %s, i64 %d)"
+                  res ty fn obj_val ng (String.length field_name));
+      (ty, res) in
     (* Closure free-variable fields: "$fvN" — parse index from name directly
        since the closure pointer is opaque (TPtr TUnit) with no field_map. *)
     if Tir_names.is_fv_field field_name then begin
@@ -228,13 +240,7 @@ let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
            convention (ints low-bit tagged) — consumers coerce ptr→i64 with
            an untagging ashr.  Cells without shape metadata fall back to the
            legacy raw slot-0 read inside the C helper. *)
-        let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
-        let ng = intern_string ctx field_name in
-        let res = fresh ctx "cr" in
-        emit ctx (Printf.sprintf
-          "%s = call ptr @march_record_field_dyn(ptr %s, ptr %s, i64 %d)"
-          res obj_val ng (String.length field_name));
-        ("ptr", res)
+        dyn_read ()
       | _ ->
         let (idx, field_ty) = field_index_for ctx obj_ty field_name in
         (match field_ty with
@@ -252,13 +258,7 @@ let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
               records.  It consults the runtime shape recorded at construction
               and returns ints low-bit tagged, which is exactly the generic
               ADT-slot convention the consuming coercion expects. *)
-           let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
-           let ng = intern_string ctx field_name in
-           let res = fresh ctx "cr" in
-           emit ctx (Printf.sprintf
-             "%s = call ptr @march_record_field_dyn(ptr %s, ptr %s, i64 %d)"
-             res obj_val ng (String.length field_name));
-           ("ptr", res)
+           dyn_read ()
          | _ ->
            let (_, obj_val) = emit_atom ctx obj_atom in
            let sty = Llvm_ctx.llvm_field_ty ctx field_ty in

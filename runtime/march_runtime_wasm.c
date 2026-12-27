@@ -1457,7 +1457,6 @@ void *march_iolist_flatten(void *iolist) {
 #define MR_IS_INT_BOX(w)  wasm_is_int_box(w)
 #define MR_IS_INT(w)      ((((uintptr_t)(w)) & 1u) != 0 || wasm_is_int_box(w))
 #define MR_ARG_FLOAT_BITS(bits) (*(const int64_t *)((const char *)(intptr_t)(bits) + 16))
-#define MR_FLOAT_RESULT(bits)   rec_box_erased_float(bits)
 #define MR_REALLOC(p, used, n) wl_realloc((p), (used), (n))
 #define MR_VECTOR_ALIGN   0
 #define MR_ALLOC_SCALAR(n) wasm_scalar_alloc(n)

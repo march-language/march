@@ -18,8 +18,6 @@
 /* A Float as the compiler passes it to record_put: its bits; on wasm32, whose
  * slots hold 32 bits, a march_alloc_float box. */
 #define MR_ARG_FLOAT_BITS(bits) (bits)
-/* What reading a Float field of unknown type gives, from the field's bits. */
-#define MR_FLOAT_RESULT(bits)   ((void *)(intptr_t)(bits))
 #define MR_REALLOC(p, used, n) realloc((p), (n))
 /* A per-thread scratch buffer larger than this is given back after use. */
 #define MR_SCRATCH_KEEP   (1u << 20)

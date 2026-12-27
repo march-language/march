@@ -750,6 +750,8 @@ native_record_field_tail_projection: coverage audit (user + stdlib): 4205 enforc
 native_record_field_tail_projection: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_from_list_float: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
 native_record_from_list_float: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_record_from_list_update: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
+native_record_from_list_update: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_get_let_bound_eq: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
 native_record_get_let_bound_eq: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_get_nested_option: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced

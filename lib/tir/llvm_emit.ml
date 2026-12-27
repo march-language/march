@@ -1338,7 +1338,10 @@ and emit_node ctx (e : Tir.expr) : string * string =
     let saved_ret = ctx.norm_ret_pos in
     ctx.tco_in_tail <- false;
     ctx.norm_ret_pos <- false;
-    let (rhs_ty, rhs_val) = emit_expr ctx rhs in
+    let (rhs_ty, rhs_val) = match v.Tir.v_ty, rhs with
+      | Tir.TFloat, Tir.EField (obj, name) ->
+        Llvm_emit_data.emit_field ~want_float:true ~emit_atom ctx obj name
+      | _ -> emit_expr ctx rhs in
     ctx.tco_in_tail <- saved_tail;
     ctx.norm_ret_pos <- saved_ret;
     if is_vec_ty rhs_ty then begin

@@ -348,6 +348,10 @@ git log is authoritative for exact commits.
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
   garbage number instead of `1.5`.
+- **Updating a record built by `record_from_list` or `record_put` keeps its other fields.** After
+  `let s = { r with b: 5 }`, a compiled program read another field for `s.b`, and `s.a` was refused with
+  "This record does not have a field called `a`".
+- **Reading a Float field of such a record no longer crashes a compiled program.**
 - **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
