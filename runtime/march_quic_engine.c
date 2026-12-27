@@ -35,6 +35,7 @@ typedef struct stream {
     struct stream *dprev, *dnext;         /* streams with an event */
     struct stream *sprev, *snext;         /* streams with something to send */
     int64_t id;
+    void *user;
     /* sending: chunks hold [acked rounded down, queued); [sent] of them went to ngtcp2 */
     bytes out;
     chunk *next_chunk; size_t next_off;   /* the first unsent byte */
@@ -49,6 +50,7 @@ typedef struct stream {
     unsigned rx_fin : 1, rx_reset : 1;
     unsigned tx_done : 1, rx_done : 1;    /* the host has ended this side */
     unsigned gone : 1;                    /* ngtcp2 has closed it */
+    unsigned kept : 1;                    /* outlives the connection: see streams_end */
 } stream;
 
 typedef struct cid_entry {
@@ -99,6 +101,7 @@ struct mq_endpoint {
     out_dgram *out_head, *out_tail; uint32_t nout;
     early *early; uint32_t nearly;
     uint32_t nconns, half_open, ncap;
+    int refusing;                         /* mq_endpoint_refuse */
     allowance strikes;                    /* connections that failed before their handshake was done */
     uint64_t cap_next;
     size_t buffered;
@@ -373,13 +376,15 @@ static void stream_drop(mq_conn_t *c, stream *s) {
 /* Forget [s] once ngtcp2 has closed it and the host has ended both sides.  Only
  * then may the peer open another: that bounds what a slow host holds. */
 static void stream_settle(mq_conn_t *c, stream *s) {
-    if (!s->gone || !s->tx_done || !s->rx_done) return;
+    if (s->kept ? !s->rx_done : !s->gone || !s->tx_done || !s->rx_done) return;
     int64_t id = s->id;
+    int kept = s->kept;
     stream **k = &c->table[sbucket(c->nbuckets, id)];
     while (*k != s) k = &(*k)->hnext;
     *k = s->hnext;
     c->nstreams--;
     stream_drop(c, s);
+    if (kept) return;
     if (is_local(c, id)) return;
     if (id & 2) ngtcp2_conn_extend_max_streams_uni(c->q, 1);
     else ngtcp2_conn_extend_max_streams_bidi(c->q, 1);
@@ -389,6 +394,27 @@ static void streams_clear(mq_conn_t *c) {
         for (stream *s = c->table[i], *nx; s; s = nx) { nx = s->hnext; stream_drop(c, s); }
     free(c->table);
     c->table = NULL; c->nbuckets = c->nstreams = 0;
+}
+/* The connection is over, and ngtcp2 sends no stream data from here on.  A
+ * stream the peer had finished stays until the host has read it: a peer that
+ * finishes and leaves must not cost a slow reader the end. */
+static void streams_end(mq_conn_t *c, int keep) {
+    for (size_t i = 0; i < c->nbuckets; i++)
+        for (stream **k = &c->table[i]; *k;) {
+            stream *s = *k;
+            if (keep && s->rx_fin && !s->rx_done && !s->rx_reset) {
+                s->ev_writable = s->ev_stopped = 0;
+                unmark_idle(c, s); send_off(c, s);
+                bytes_clear(c->ep, &s->out);
+                s->next_chunk = NULL;
+                s->kept = 1;
+                k = &s->hnext;
+                continue;
+            }
+            *k = s->hnext;
+            c->nstreams--;
+            stream_drop(c, s);
+        }
 }
 /* Throw away what was received and not read; the connection's window must not
  * shrink for it. */
@@ -693,7 +719,7 @@ static void conn_end(mq_conn_t *c, mq_close_kind why, uint64_t code, const uint8
     }
     c->linger_until = ce || why == MQ_CLOSED_PEER || why == MQ_CLOSED_TRANSPORT
                           ? now + 3 * ngtcp2_conn_get_pto2(c->q) : 0;
-    streams_clear(c); /* ngtcp2 sends no stream data from here on */
+    streams_end(c, why != MQ_CLOSED_LOCAL);
     cap_unblock(c);
     c->ev_streams = 0; c->ev_closed = 1;
     ERR_clear_error();
@@ -914,6 +940,14 @@ static mq_conn_t *feed_new(mq_endpoint_t *ep, const mq_path_t *path, uint8_t ecn
         ep->dropped++;
         return NULL;
     }
+    if (ep->refusing) {
+        uint8_t buf[MQ_MAX_DATAGRAM];
+        ngtcp2_ssize k = ngtcp2_crypto_write_connection_close(buf, sizeof buf, hd.version, &hd.scid, &hd.dcid,
+                                                              NGTCP2_CONNECTION_REFUSED, NULL, 0);
+        if (k > 0) out_push(ep, path, buf, (size_t)k);
+        ep->dropped++;
+        return NULL;
+    }
     if (hd.tokenlen > 0 && hd.token[0] == NGTCP2_CRYPTO_TOKEN_MAGIC_RETRY2) {
         ngtcp2_path ng = to_ng(path);
         if (ngtcp2_crypto_verify_retry_token2(&odcid, hd.token, hd.tokenlen, ep->cfg.secret, sizeof ep->cfg.secret,
@@ -1118,6 +1152,8 @@ void mq_endpoint_stats(mq_endpoint_t *ep, mq_endpoint_stats_t *o) {
     unlock(ep);
 }
 
+void mq_endpoint_refuse(mq_endpoint_t *ep) { ep->refusing = 1; }
+
 mq_conn_t *mq_accept(mq_endpoint_t *ep) {
     mq_conn_t *c = ep->accept_head;
     if (!c) return NULL;
@@ -1129,11 +1165,12 @@ mq_conn_t *mq_accept(mq_endpoint_t *ep) {
 /* ── Connections, for the host ────────────────────────────────────────── */
 
 int mq_conn_event(mq_conn_t *c, mq_event_t *ev) {
-    *ev = (mq_event_t){MQ_EV_NONE, -1, 0};
+    *ev = (mq_event_t){MQ_EV_NONE, -1, 0, NULL};
     if (c->ev_connected) { c->ev_connected = 0; ev->kind = MQ_EV_CONNECTED; return 1; }
     stream *s = c->dirty_head;
     if (s) {
         ev->stream = s->id;
+        ev->user = s->user;
         if (s->ev_opened) { s->ev_opened = 0; ev->kind = MQ_EV_OPENED; }
         else if (s->ev_stopped) { s->ev_stopped = 0; ev->kind = MQ_EV_STOPPED; ev->code = s->tx_code; }
         else if (s->ev_readable) { s->ev_readable = 0; ev->kind = MQ_EV_READABLE; }
@@ -1267,6 +1304,15 @@ void  mq_conn_path(const mq_conn_t *c, mq_path_t *out) {
 SSL *mq_conn_ssl(const mq_conn_t *c) { return c->ssl; }
 int  mq_conn_established(const mq_conn_t *c) { return c->hs_done && c->why == MQ_OPEN; }
 
+size_t mq_conn_streams(const mq_conn_t *c) { return c->nstreams; }
+void mq_conn_stats(const mq_conn_t *c, mq_conn_stats_t *o) {
+    memset(o, 0, sizeof *o);
+    if (!c->q) return;
+    ngtcp2_conn_info i;
+    ngtcp2_conn_get_conn_info2(c->q, &i);
+    *o = (mq_conn_stats_t){i.smoothed_rtt, i.cwnd, i.bytes_sent, i.bytes_recv, i.pkt_sent, i.pkt_recv, i.pkt_lost};
+}
+
 /* ── Streams, for the host ────────────────────────────────────────────── */
 
 mq_rc mq_stream_open(mq_conn_t *c, int uni, int64_t *id) {
@@ -1289,6 +1335,12 @@ mq_rc mq_stream_open(mq_conn_t *c, int uni, int64_t *id) {
     }
     *id = s->id;
     return MQ_OK;
+}
+
+int mq_stream_set_user(mq_conn_t *c, int64_t id, void *user) {
+    stream *s = stream_find(c, id);
+    if (s) s->user = user;
+    return s != NULL;
 }
 
 mq_rc mq_stream_write(mq_conn_t *c, int64_t id, const uint8_t *p, size_t n, size_t *taken, uint64_t *code) {
@@ -1344,7 +1396,7 @@ mq_rc mq_stream_reset(mq_conn_t *c, int64_t id, uint64_t code) {
 }
 mq_rc mq_stream_read(mq_conn_t *c, int64_t id, uint8_t *buf, size_t cap, size_t *got, uint64_t *code) {
     *got = 0;
-    stream *s = c->why == MQ_OPEN ? stream_find(c, id) : NULL;
+    stream *s = stream_find(c, id);
     if (!s || s->rx_done) return MQ_CLOSED;
     if (s->rx_reset) {
         *code = s->rx_code;
@@ -1361,6 +1413,7 @@ mq_rc mq_stream_read(mq_conn_t *c, int64_t id, uint8_t *buf, size_t cap, size_t 
     }
     if (*got > 0) {
         s->unread -= *got;
+        if (s->kept) return MQ_OK;
         if (!s->gone) ngtcp2_conn_extend_max_stream_offset(c->q, id, *got);
         ngtcp2_conn_extend_max_offset(c->q, *got);
         return MQ_OK;
@@ -1371,9 +1424,10 @@ mq_rc mq_stream_read(mq_conn_t *c, int64_t id, uint8_t *buf, size_t cap, size_t 
     return MQ_FIN;
 }
 mq_rc mq_stream_stop(mq_conn_t *c, int64_t id, uint64_t code) {
-    stream *s = c->why == MQ_OPEN ? stream_find(c, id) : NULL;
+    stream *s = stream_find(c, id);
     if (!s || s->rx_done) return MQ_CLOSED;
     s->rx_done = 1;
+    if (s->kept) { stream_settle(c, s); return MQ_OK; }
     s->ev_readable = 0;
     unmark_idle(c, s);
     discard_unread(c, s);

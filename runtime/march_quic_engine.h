@@ -88,6 +88,9 @@ uint64_t mq_endpoint_deadline(mq_endpoint_t *ep);
  * something to collect, and NULL when nothing is due. */
 mq_conn_t *mq_tick(mq_endpoint_t *ep, uint64_t now);
 
+/* From here on, new connections are refused.  Those that exist go on. */
+void mq_endpoint_refuse(mq_endpoint_t *ep);
+
 /* A connection whose handshake a client has completed, or NULL.  The host owns
  * it from here, and frees it. */
 mq_conn_t *mq_accept(mq_endpoint_t *ep);
@@ -121,6 +124,7 @@ typedef struct {
     mq_event_kind kind;
     int64_t       stream;
     uint64_t      code;
+    void         *user;           /* mq_stream_set_user's, or NULL */
 } mq_event_t;
 /* The next event; 0 when there is none. */
 int mq_conn_event(mq_conn_t *c, mq_event_t *ev);
@@ -141,7 +145,9 @@ typedef enum {
 } mq_close_kind;
 /* [reason] is NUL-terminated, cut to fit, and may hold any bytes the peer sent. */
 mq_close_kind mq_conn_closed(const mq_conn_t *c, uint64_t *code, const char **reason);
-/* Close with an application code.  Streams end at once; unsent data is lost. */
+/* Close with an application code.  Streams end at once; unsent data is lost.
+ * When the connection ends any other way, a stream that the peer had finished
+ * can still be read to its end, or stopped, until mq_conn_free. */
 void mq_conn_close(mq_conn_t *c, uint64_t code, const char *reason, size_t reason_len, uint64_t now);
 /* The host is done with [c].  It stays inside the
  * endpoint, unseen, while late packets must still be answered. */
@@ -152,6 +158,15 @@ void       *mq_conn_user(const mq_conn_t *c);
 void        mq_conn_path(const mq_conn_t *c, mq_path_t *out);
 SSL        *mq_conn_ssl(const mq_conn_t *c);     /* for ALPN and the peer's certificate */
 int         mq_conn_established(const mq_conn_t *c);
+
+typedef struct {
+    uint64_t rtt;                 /* smoothed; nanoseconds */
+    uint64_t cwnd, bytes_sent, bytes_recv, pkts_sent, pkts_recv, pkts_lost;
+} mq_conn_stats_t;
+void        mq_conn_stats(const mq_conn_t *c, mq_conn_stats_t *out);
+/* Streams that are not over: one lasts until the host has ended both its sides
+ * and the peer has all of it.  After MQ_EV_CLOSED: those still to be read. */
+size_t      mq_conn_streams(const mq_conn_t *c);
 
 /* ── Streams ─────────────────────────────────────────────────────────── */
 
@@ -166,6 +181,8 @@ typedef enum {
 } mq_rc;
 
 mq_rc mq_stream_open(mq_conn_t *c, int uni, int64_t *stream);
+/* What its events carry.  0: no such stream (any more). */
+int mq_stream_set_user(mq_conn_t *c, int64_t stream, void *user);
 /* Queue data (copied).  *taken may be less than n, or 0: the buffer is full,
  * and MQ_EV_WRITABLE follows. */
 mq_rc mq_stream_write(mq_conn_t *c, int64_t stream, const uint8_t *p, size_t n,
