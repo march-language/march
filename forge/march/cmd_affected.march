@@ -1,0 +1,111 @@
+-- ForgeCmdAffected: `forge test --affected`, the two steps around the run
+-- (ForgeCmdTest.run_affected).
+--
+--   run_select: compare the facts of the test program just built with the
+--       record of the last run, print what will run and why, and write the
+--       positions of those tests to a file.
+--
+--   run_record: after the program ran those tests and reported their
+--       results: write the new record.
+mod ForgeCmdAffected do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        println(l)
+        each_line(rest)
+    end
+  end
+
+  pfn read(path : String) : Result(String, String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Ok(text)
+      _ -> Err("cannot read " ++ path)
+    end
+  end
+
+  -- Through a temporary file, so a run that is stopped leaves the old one.
+  pfn write(path : String, text : String) : Result((), String) do
+    let tmp = path ++ ".tmp"
+    match File.write(tmp, text) do
+      Ok(Ok(_)) ->
+        match File.rename(tmp, path) do
+          Ok(Ok(_)) -> Ok(())
+          _ -> Err("cannot write " ++ path)
+        end
+      _ -> Err("cannot write " ++ path)
+    end
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  -- The record if it can be compared with this build, or why it cannot.
+  pfn usable(path : String, id : String) : Result(List(Datalog.DlFact), String) do
+    if !exists(path) do Err("there is no record of an earlier run") else
+      let? text = read(path)
+      match ForgeAffected.parse(text) do
+        Ok(ForgeAffected.FaProgram(old, facts)) ->
+          if old == id do Ok(facts) else Err("the compiler, the runtime or the build flags changed") end
+        Err(_) -> Err("the record of the earlier run cannot be read")
+      end
+    end
+  end
+
+  fn run_select(facts_file : String, record_file : String, only_file : String, explain : Bool) : Result((), String) do
+    let? text = read(facts_file)
+    let? prog = ForgeAffected.parse(text)
+    match prog do
+      ForgeAffected.FaProgram(id, facts) ->
+        match usable(record_file, id) do
+          Err(because) ->
+            let all = ForgeAffected.tests(facts)
+            each_line(["affected: all " ++ int_to_string(List.length(all)) ++ " tests, because " ++ because])
+            write(only_file, positions(all))
+          Ok(before) ->
+            let plan = ForgeAffected.plan(facts, before)
+            each_line(ForgeAffected.report(facts, plan, explain))
+            match plan do
+              ForgeAffected.FaPlan(_, chosen) -> write(only_file, positions(List.map(chosen, fn x -> match x do (t, _) -> t end)))
+            end
+        end
+    end
+  end
+
+  pfn positions(ts : List(ForgeAffected.FaTest)) : String do
+    string_join(List.map(ts, fn t -> match t do ForgeAffected.FaTest(i, _, _) -> i ++ "\n" end), "")
+  end
+
+  pfn lines_of(text : String) : List(String) do
+    List.filter(string_split(text, "\n"), fn l -> l != "")
+  end
+
+  fn run_record(facts_file : String, record_file : String, only_file : String, results_file : String) : Result((), String) do
+    let? text = read(facts_file)
+    let? prog = ForgeAffected.parse(text)
+    let? chosen = read(only_file)
+    -- No results file: the binary died before its first test, or none ran.
+    let results = if exists(results_file) do Result.unwrap_or(read(results_file), "") else "" end
+    let ok = List.filter_map(lines_of(results), fn l ->
+      match string_split(l, " ") do
+        Cons(i, Cons("ok", Nil)) -> Some(i)
+        _ -> None
+      end)
+    match prog do
+      ForgeAffected.FaProgram(id, facts) ->
+        let before = match usable(record_file, id) do
+          Ok(b) -> b
+          Err(_) -> Nil
+        end
+        write(record_file, ForgeAffected.record(id, facts, before, lines_of(chosen), ok))
+    end
+  end
+end

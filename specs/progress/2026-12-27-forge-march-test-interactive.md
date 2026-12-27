@@ -11,6 +11,7 @@ and `cmd_interactive.march` (`ForgeCmdInteractive`) ports
 | Library path, grants, toolchain | March |
 | The compiled run, the interpreted run, the REPL | March |
 | `--reflection-parity`, the lemma tests | March |
+| `--affected`: the choice, the run, the record (`cmd_affected.march`) | March, in the same process |
 | `--upgrade-from` | OCaml, not moved |
 
 The error comes back through `--error-file`, as for `forge build`:
@@ -49,7 +50,12 @@ again fails and changes nothing.
 Three passed at first and showed gaps, now closed: a helper that is a
 dangling link, and a `test/` that is itself a link.
 
+`--affected` landed on `main` while this was open. `run_affected` had eight
+breaks of its own against `test_affected.ml`: six fail it. The other two do
+not change which tests run: not removing the last run's results file first,
+and starting the test program with an empty list when no test was chosen.
+
 ## Not moved
 
 `forge bench` (`specs/todos/2026-12-27-system-clock-finer-than-milliseconds.md`)
-and `forge lint` (`specs/todos/2026-12-24-forge-audit-needs-march-parser.md`).
+and `forge lint` (`specs/todos/2026-12-27-forge-lint-in-march.md`).

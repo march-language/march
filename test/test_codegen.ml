@@ -226,8 +226,10 @@ let test_tir_names_try_call () =
     (March_tir.Tir_names.is_try_call "try_call")
 
 let test_tir_names_test_and_setup_fn_names () =
-  Alcotest.(check string) "test_fn_name 0" "__march_test_0__" (March_tir.Tir_names.test_fn_name 0);
-  Alcotest.(check string) "test_fn_name 7" "__march_test_7__" (March_tir.Tir_names.test_fn_name 7);
+  let name m d nth = March_tir.Tir_names.test_fn_name ~mod_prefix:m ~display:d ~nth in
+  Alcotest.(check string) "test_fn_name" "__march_test_0884e2039471b6c7__" (name "M." "adds" 0);
+  Alcotest.(check bool) "the second test of a name is another function" true (name "M." "adds" 0 <> name "M." "adds" 1);
+  Alcotest.(check bool) "the module is part of the name" true (name "M." "adds" 0 <> name "N." "adds" 0);
   Alcotest.(check string) "setup_fn_name" "__march_setup__" March_tir.Tir_names.setup_fn_name;
   Alcotest.(check string) "setup_all_fn_name" "__march_setup_all__" March_tir.Tir_names.setup_all_fn_name
 

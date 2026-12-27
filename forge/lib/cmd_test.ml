@@ -473,8 +473,23 @@ let prepare ~files () =
     | Error _ | Ok None -> Ok ""
     | Ok (Some proj) -> prepare_project proj
 
-let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?(files=[]) () =
+(** [affected]: `--affected` ([Some explain]), which runs the tests that a
+    change can reach.  The choice and the record of the last run are the March
+    program's (forge/march/affected.march); without that program there is
+    nothing to choose with, so every test runs. *)
+let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?affected ?(files=[]) () =
+  let no what = Error (Printf.sprintf "--affected cannot be combined with %s" what) in
+  if affected <> None && files <> [] then no "test files: it chooses among all of the project's tests"
+  else if affected <> None && coverage then no "--coverage"
+  else if affected <> None
+       && (skip_properties || Sys.getenv_opt "MARCH_SKIP_PROPERTIES" = Some "1")
+  then no "skipped properties: a skipped property would be recorded as passed"
+  else if affected <> None && Sys.getenv_opt "MARCH_TEST_INTERPRETER" = Some "1"
+  then no "MARCH_TEST_INTERPRETER=1"
+  else
   let here () =
+    if affected <> None then
+      prerr_endline "warning: this forge has no forge-march beside it, so --affected runs every test";
     run_here ~verbose ~filter ~coverage ~seed ~skip_properties ~release ~reflection_parity ~files () in
   match March_program.locate () with
   | None -> here ()
@@ -489,6 +504,7 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
           ([ "test" ] @ flag verbose "--verbose" @ flag coverage "--coverage"
            @ flag skip_properties "--skip-properties" @ flag release "--release"
            @ flag reflection_parity "--reflection-parity"
+           @ flag (affected <> None) "--affected" @ flag (affected = Some true) "--explain"
            @ value filter "--filter" @ value seed "--seed" @ value ffi_flags "--flags"
            @ List.concat_map (fun f -> [ "--file"; f ]) files)
       with

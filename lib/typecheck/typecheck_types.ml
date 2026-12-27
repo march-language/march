@@ -371,7 +371,20 @@ let rec shape_agrees sh t =
     && (List.length args <> List.length args' || List.for_all2 shape_agrees args args')
   | ShTuple ss, TTuple ts ->
     List.length ss = List.length ts && List.for_all2 shape_agrees ss ts
-  | ShArrow (a, b), TArrow (a', b') -> shape_agrees a a' && shape_agrees b b'
+  | ShArrow (a, b), TArrow (a', b') ->
+    (* `(A, B) -> C` and `A -> B -> C` are one type to the unifier, and a
+       two-parameter lambda is inferred as the second. *)
+    (shape_agrees a a' && shape_agrees b b')
+    || (let rec shapes = function
+          | ShArrow (ShTuple ss, r) -> ss @ shapes r
+          | ShArrow (a, r) -> a :: shapes r
+          | r -> [ r ] in
+        let rec tys t = match repr t with
+          | TArrow (a, r) ->
+            (match repr a with TTuple ts -> ts @ tys r | a -> a :: tys r)
+          | r -> [ r ] in
+        let ss = shapes sh and ts = tys t in
+        List.length ss = List.length ts && List.for_all2 shape_agrees ss ts)
   | ShNamed n, TCon (m, _) ->
     not (is_base_type_name m && names_a_record n)
   | ShNamed _, _ -> true

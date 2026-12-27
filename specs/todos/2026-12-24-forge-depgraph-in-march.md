@@ -38,9 +38,15 @@ done, a forge from opam has no `forge tree --cycles` and no
    one there.
 
 `forge licenses`, `forge clean`, `forge version` and `forge init` have moved
-and fall back to OCaml in the same way. `forge audit` waits for a way to read
-`needs` declarations from March source
-(`2026-12-24-forge-audit-needs-march-parser.md`).
+and fall back to OCaml in the same way. So has `forge audit`, since 2026-12-27
+(`specs/progress/2026-12-27-forge-audit-in-march.md`): the compiler prints the
+`needs` a directory declares, and the audit also falls back to OCaml when the
+project's toolchain is too old to do that.
+
+Still OCaml in the audit: `gate_dependency_change` (what `forge add`,
+`forge deps` and `forge outdated` run), `--laws` and `--release`. The gate
+needs the registry client and a diff of two `forge.lock` files; the lockfile
+reader is ported, the client is not.
 
 The next commands to move, by the steps in `forge/march/README.md`: the ones
 that are mostly logic over files the project loader already reads. The

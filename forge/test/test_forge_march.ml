@@ -2850,7 +2850,8 @@ let test_test_agrees () =
       let status, out, err, _ = fresh_outcome t ~setup:(setup test_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
       Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
     [ ("test", "[test]"); ("test -v --release --skip-properties --filter 'a b' test/sub 'x y'", "[test] [--verbose] [--skip-properties] [--release] [--filter] [a b] [--file] [test/sub] [--file] [x y]");
-      ("test --coverage --seed 7 --reflection-parity", "[test] [--coverage] [--reflection-parity] [--seed] [7]"); ("interactive", "[interactive]") ];
+      ("test --coverage --seed 7 --reflection-parity", "[test] [--coverage] [--reflection-parity] [--seed] [7]");
+      ("test --affected", "[test] [--affected]"); ("test --affected --explain --release", "[test] [--release] [--affected] [--explain]"); ("interactive", "[interactive]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The handover: forge runs the March program ───────────────────────── *)

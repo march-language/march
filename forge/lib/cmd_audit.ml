@@ -36,74 +36,14 @@ module A = March_ast.Ast
 (*  Capability extraction                                              *)
 (* ------------------------------------------------------------------ *)
 
-(** Every [needs] path declared anywhere in [decls], including nested modules.
-    Paths are dot-joined ("IO.FileRead"), matching how the compiler and
-    [forge cap] spell them. *)
-let rec needs_in_decls (decls : A.decl list) : string list =
-  List.concat_map
-    (function
-      | A.DNeeds (paths, _) ->
-        (* Render the scope into the reported string: a dependency narrowed to
-           IO.FileRead("/etc/app") must not audit identically to one that reads
-           anywhere, and the baseline diff compares these strings. *)
-        List.map
-          (fun (path, scope) ->
-             let p = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) path) in
-             match scope with None -> p | Some sc -> Printf.sprintf "%s(%s)" p sc)
-          paths
-      | A.DMod (_, _, inner, _) -> needs_in_decls inner
-      | _ -> [])
-    decls
-
-let parse_file path : A.decl list option =
-  try
-    let ic = open_in path in
-    let src = really_input_string ic (in_channel_length ic) in
-    close_in ic;
-    let lexbuf = Lexing.from_string src in
-    lexbuf.Lexing.lex_curr_p <-
-      { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = path };
-    let m =
-      March_parser.Parse.module_of_lexbuf lexbuf
-    in
-    Some m.A.mod_decls
-  with _ -> None
-
-(** Recursively collect .march files, skipping the build/cache directory so a
-    vendored copy of a dependency's own deps is not counted as this package's
-    surface. *)
-let march_files_under root =
-  let acc = ref [] in
-  let rec walk ancestors dir =
-    match March_fswalk.Fswalk.enter ancestors dir with
-    | None -> ()
-    | Some ancestors ->
-    match Sys.readdir dir with
-    | entries ->
-      Array.iter
-        (fun name ->
-          if name <> ".march" && name <> ".git" then begin
-            let path = Filename.concat dir name in
-            if Sys.is_directory path then walk ancestors path
-            else if Filename.check_suffix name ".march" then acc := path :: !acc
-          end)
-        entries
-    | exception Sys_error _ -> ()
-  in
-  if Sys.file_exists root && Sys.is_directory root then walk March_fswalk.Fswalk.root root;
-  List.sort compare !acc
-
+(* Reading `needs` out of source takes the compiler's parser.  It lives in
+   [March_caps.Declared_caps], which `march caps --declared` prints for the
+   forge written in March (forge/march/audit.march). *)
+let needs_in_decls = March_caps.Declared_caps.needs_in_decls
+let parse_file = March_caps.Declared_caps.parse_file
+let march_files_under = March_caps.Declared_caps.march_files_under
+let caps_of_dir = March_caps.Declared_caps.of_dir
 let sorted_uniq xs = List.sort_uniq compare xs
-
-(** The capability set a package declares, across every .march file it ships.
-    A file that fails to parse contributes nothing — [forge build] is where a
-    broken dependency should be reported, and failing the audit for it would
-    conflate "cannot read" with "asks for nothing". *)
-let caps_of_dir (dir : string) : string list =
-  march_files_under dir
-  |> List.filter_map parse_file
-  |> List.concat_map needs_in_decls
-  |> sorted_uniq
 
 (** The capability set a package's code INFERS, via `march caps`, rather than
     the set it declares.
@@ -561,34 +501,7 @@ let is_escalation = function
   | Widened _ | Grant_widened _ | Grant_removed _ -> true
   | Narrowed _ | Removed _ | Grant_narrowed _ | Grant_added _ -> false
 
-(** Whether grant entry [e] adds nothing to the entries [olds]: it is written
-    there, or every scope it names is covered by a scope of some entry there.
-    Compared as scopes, with the containment test the compiler uses for
-    `needs` ([Capture_set.scope_covers]: the capability lattice, then
-    [Cap_scope], [Host_scope] or [Name_scope] on the scope argument), so
-    [IO.NetConnect("a.test")] is inside [IO.Network], and a reordered option
-    list or a path with a trailing [/] is the same grant.  An entry that does
-    not parse as `needs` syntax is compared as text: unknown is "new". *)
-let grant_entry_covered ~(olds : string list) (e : string) : bool =
-  let module C = March_caps.Capture_set in
-  let scopes_of text =
-    match March_caps.Dep_grants.parse_scope_text text with
-    | Error _ -> None
-    | Ok entries ->
-      Some
-        (List.map
-           (fun ((path : A.name list), arg) ->
-              { C.kind = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) path);
-                arg })
-           entries)
-  in
-  List.mem e olds
-  ||
-  match scopes_of e with
-  | None -> false
-  | Some need ->
-    let have = List.concat (List.filter_map scopes_of olds) in
-    List.for_all (fun n -> List.exists (fun h -> C.scope_covers h n) have) need
+let grant_entry_covered = March_caps.Declared_caps.grant_entry_covered
 
 let diff_grants ~(baseline_grants : (string * string list) list)
     ~(baseline : (string * string list) list) ~(current : dep_caps list) : change list =
