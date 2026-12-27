@@ -46,6 +46,15 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 if [ -n "$san" ]; then export MARCH_SANITIZE=$san; else unset MARCH_SANITIZE; fi
 build() { "$march" --compile -o "$1" "$2" >"$1.log" 2>&1; } # NAME SOURCE
 
+# Whether PROGRAM has a symbol that matches PATTERN.  Not `nm | grep -q`: grep
+# stops at the first match, nm dies of SIGPIPE, and pipefail makes that "no".
+has_symbol() { # PROGRAM PATTERN
+  nm "$1" >"$1.sym" && [ -s "$1.sym" ] || { echo "quic-march: nm cannot read $1" >&2; exit 1; }
+  grep -qE "$2" "$1.sym"
+}
+# Not just "quic", which is in the sanitizer's QuickCheckForUnpoisonedRegion.
+quic_symbols='march_quic_|mq_endpoint_|mq_conn_|ngtcp2'
+
 # A program without QUIC links none of it.
 cat > plain.march <<'M'
 mod Plain do
@@ -54,7 +63,7 @@ mod Plain do
 end
 M
 build plain plain.march || { cat plain.log; exit 1; }
-if nm plain 2>/dev/null | grep -qiE 'quic|ngtcp2'; then fail "a program without QUIC has QUIC symbols"; else echo "ok nothing of QUIC in a program without it"; fi
+if has_symbol plain "$quic_symbols"; then fail "a program without QUIC has QUIC symbols"; else echo "ok nothing of QUIC in a program without it"; fi
 
 # Nor does a file that uses nothing, though the compiler keeps all of the stdlib
 # for it (hence a minute's build, once).  It must compile whatever the OpenSSL.
@@ -67,7 +76,7 @@ mod Tests do
 end
 M
 build tests tests.march || { cat tests.log; exit 1; }
-if nm tests 2>/dev/null | grep -qi ngtcp2; then fail "a file with only tests has ngtcp2"; else echo "ok nor in a file with only tests"; fi
+if has_symbol tests 'mq_endpoint_|ngtcp2'; then fail "a file with only tests has ngtcp2"; else echo "ok nor in a file with only tests"; fi
 fi
 
 if ! build closing "$root/test/quic/closing.march"; then
@@ -77,6 +86,10 @@ if ! build closing "$root/test/quic/closing.march"; then
   fi
   cat closing.log; exit 1
 fi
+# The control: the same looks find it in a program that has it.
+for s in march_quic_ mq_endpoint_ ngtcp2; do
+  has_symbol closing $s || fail "closing.march has no $s symbol: the checks above see nothing"
+done
 pids=()
 for p in chaos idle load peer; do
   build $p "$root/test/quic/$p.march" & pids+=($!)
