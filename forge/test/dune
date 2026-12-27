@@ -504,3 +504,23 @@
  (name test_schema_baseline)
  (modules test_schema_baseline)
  (libraries march_forge alcotest unix str yojson))
+
+; test_affected.ml: `forge test --affected` finds the failures a full run
+; finds, on a project it generates and edits. It runs the real forge, march
+; and forge-march, and compiles and links test binaries, so it needs the
+; runtime tree.
+(executable
+ (name test_affected)
+ (modules test_affected)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/runtime) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+      (run %{exe:test_affected.exe})))))))

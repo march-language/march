@@ -4025,7 +4025,7 @@ let compile filename =
         (match March_cas.Cas.lookup_artifact store ch,
                March_cas.Cas.lookup_diagnostics store ch with
          | Some cached_bin, Some diag_text
-           when ((not !compile_so && !hot_reload_prefix = None) || March_cas.Cas.restore_sidecars store ch out_bin)
+           when ((not !compile_so && !hot_reload_prefix = None && not !test_facts) || March_cas.Cas.restore_sidecars store ch out_bin)
                 && March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin ->
            (* B7.1: print what the compile that produced this artifact
               printed.  No [.diag] record (an entry cached before replay
@@ -6382,12 +6382,25 @@ let compile filename =
           write_sidecar ".hcr_manifest" (hcr_manifest ch);
           write_sidecar ".schemas.json" hcr_schemas
         end);
+        (* --test-facts: what `forge test --affected` selects from. *)
+        if !test_facts then begin
+          let flags, _ = build_cas_key ~target ~target_label ~src_hash:"" in
+          let text =
+            March_driver.Test_facts.render
+              ~build:(March_cas.Cas.compilation_hash "test-facts" ~target:target_label ~flags)
+              ~hash_fn:(fun fd -> March_cas.Blake3.hash
+                           (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd))
+              ~hash_type:(fun td ->
+                  March_cas.Blake3.hash (March_cas.Serialize.serialize_type_def ~canon_tvars:true td))
+              pre_opt_tir in
+          Out_channel.with_open_bin (out_bin ^ ".testfacts") (fun oc -> output_string oc text)
+        end;
         (* Phase 5: emit .schemas.json sidecar for actor state schema checking
            at deploy time.  Each entry records the actor's state field names
            and types so forge deploy hot can diff old vs new schemas. *)
         (* Cache the sidecars just written with the artifact, under both
            keys, so the source-level early hit can restore them. *)
-        if !compile_so || !hot_reload_prefix <> None then
+        if !compile_so || !hot_reload_prefix <> None || !test_facts then
           List.iter (fun (st, key) -> March_cas.Cas.store_sidecars st key out_bin)
             ((store, ch) :: (match source_cas_state with Some p -> [ p ] | None -> []))
       end (* else begin: non-JS LLVM/clang path *)
@@ -7998,6 +8011,7 @@ let () =
     ("--refine-suggest-budget", Arg.Set_int refine_suggest_budget,
      "<N>  Cap the hypothesis re-checks --refine-suggest may spend per function (default 200)");
     ("--test",       Arg.Set do_test,     " Compile test blocks into a standalone test-runner binary (use with --compile, or --target js for a test-runner .mjs)");
+    ("--test-facts", Arg.Set test_facts,  " With --compile --test: also write OUT.testfacts, the test program's call graph and hashes (`forge test --affected`)");
     ("--emit-io-ops", Arg.Set emit_io_ops, " Print the generated per-IO-capability dictionary module (stdlib/io_ops.march) and exit");
     ("--target",     Arg.Set_string target_str,  "<target>  Compilation target: native, wasm64-wasi, wasm32-wasi, wasm32-unknown-unknown");
     ("--wasm-tracing-heap", Arg.Set wasm_tracing_heap,

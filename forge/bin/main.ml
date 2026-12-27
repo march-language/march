@@ -394,6 +394,14 @@ let test_cmd =
                  interpreter on generated inputs, boundary Ints included (refinement reflection's \
                  parity net); fail on a mismatch or an interpreter failure")
   in
+  let affected =
+    Arg.(value & flag & info ["affected"]
+           ~doc:"Run only the tests that a change since their last passing run can reach. Tests that \
+                 read a file, the network or the environment always run")
+  in
+  let explain =
+    Arg.(value & flag & info ["explain"] ~doc:"With --affected: say why each test runs")
+  in
   let files =
     Arg.(value & pos_all string [] &
          info [] ~docv:"FILE" ~doc:"Test files to run (default: all test files under test/)")
@@ -408,7 +416,11 @@ let test_cmd =
                  test's own checks fail or the reload servers report dropped messages, \
                  hard-deadline kills or lost markers. Runs instead of the unit tests.")
   in
-  let run v c f s sp r rp fs pkg up =
+  let run v c f s sp r rp aff expl fs pkg up =
+    if expl && not aff then begin
+      prerr_endline "error: --explain needs --affected"; exit 1
+    end;
+    let affected = if aff then Some expl else None in
     match up with
     | Some ref_ ->
       (match Upgrade_test.run ~ref_ () with
@@ -421,14 +433,14 @@ let test_cmd =
       let members = Workspace.members_from_root root in
       if members <> [] then
         handle (Workspace.run_for_members ~root ~members ~package:pkg
-                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ()))
+                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ()))
       else
-        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
     | _ ->
-      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
   in
   Cmd.v (Cmd.info "test" ~doc:"Run the test suite")
-    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ files $ workspace_package_flag $ upgrade_from)
+    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ affected $ explain $ files $ workspace_package_flag $ upgrade_from)
 
 (* ------------------------------------------------------------------ forge lint *)
 

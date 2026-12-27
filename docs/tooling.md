@@ -80,6 +80,7 @@ trying to do, and the table after it goes from a task to the command.
 | Start a project | `forge new my_app`, or `forge init` in an existing directory |
 | Build, run, test | `forge build`, `forge run`, `forge test`; add `--compiled` or `--release` for native builds |
 | Typecheck without building | `forge check` |
+| Run only the tests a change can reach | `forge test --affected`, with `--explain` for the reason |
 | Rebuild on every save | `forge watch`, `forge watch test`, `forge watch run` |
 | Apply the fixes the compiler already knows | `forge fix` |
 | Find a function by name, type or docstring | `forge search "map"`, `forge search --type "List(a) -> (a -> b) -> List(b)"` |
@@ -651,7 +652,54 @@ forge test --coverage
 
 # Compile test binary at -O2 (slower build, faster runtime)
 forge test --release
+
+# Run only the tests a change can reach
+forge test --affected
 ```
+
+#### Only the affected tests
+
+`forge test --affected` builds the test binary as usual, then runs only the tests whose
+result could differ from their last passing run. The first time, that is all of them. Say
+you then edit `with_tax` in `lib/price.march`:
+
+```
+$ forge test --affected --explain
+affected: 3 of 8 tests
+  file
+    it uses Store.has, which uses File.exists, which uses the builtin file_exists, which needs IO.FileRead, so its inputs are not all in the program
+  price tax on food
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+  price books
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+...
+Finished: 3 tests, 0 failures
+```
+
+Without `--explain` it prints counts. A test runs when:
+
+- **It reaches a definition that changed**, through any chain of calls, closures, interface
+  methods, module-level `let`s and types. The compiler reads this from the lowered program,
+  not from the source, so a function kept in a list or an `Eq` impl counts too. Moving code
+  or adding a comment is not a change.
+- **It has no passing run on record**: it is new, it failed, or the last run ended before it.
+- **It reads something outside the program**: a file, the network, the environment, another
+  process or foreign code. forge can't see whether that changed.
+- **It shares state with a test that runs.** Two tests that use a vault or the actor registry
+  can depend on each other, so if one runs, both do.
+
+A new compiler, a new runtime or different build flags run everything.
+
+Three limits:
+
+- It saves the time tests take to **run**. The build before it takes as long as ever.
+- A test that uses the clock or random numbers is not rerun for that reason. A property test
+  that passed is not tried with new random inputs until something it uses changes.
+- It has to choose among all the project's tests, so it can't be combined with test files,
+  `--coverage` or `--skip-properties`.
+
+Run plain `forge test` before you merge. The record lives in `.march/build/test/`, so
+`forge clean` forgets it.
 
 ### Linting
 

@@ -421,7 +421,8 @@ forge/march/                the parts of forge already written in March: the for
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
-                             (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml). forge/march/README.md says how a module moves
+                             (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml), and the choice behind `forge test --affected`
+                             (`--test-facts`: lib/driver/test_facts.ml; affected.march; test_affected.ml). forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
 test/                       alcotest suites — run_{compiler,eval,codegen,stdlib}.ml drivers over test_*.ml
 specs/                      design specs, progress tracking, feature plans

@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge test --affected`.** Runs only the tests that a change since their last passing run can reach, and with
+  `--explain` prints the chain of uses for each. Tests that read files, the network or the environment always run,
+  as do failed and new ones. See `docs/tooling.md`. The compiler flag behind it is `--test-facts` (with
+  `--compile --test`), and a compiled test binary now takes `--only=FILE` and `--results=FILE`.
 - **`march caps --declared` and `march caps --grant-diff`.** `march caps --declared DIR...` prints the `needs` each
   directory's source declares, and `march caps --grant-diff --old E... --new E...` prints which grant entries were
   gained and lost, compared as scopes. Both only parse, so they answer in milliseconds. `forge audit` uses them.
