@@ -843,12 +843,14 @@ let run ~target ~tir ~pre_opt_tir ~entry ~is_user_file ~report_diags ~pipe ~type
         (* wasm-ld gives a module 64 KiB of stack, above its static data, so
            an overflow silently overwrites that data (a dev build releasing a
            500-level JSON value did).  With the stack first an overflow runs
-           below address 0 and traps.  1 MiB is what a green thread may use
-           (MARCH_STACK_MAX); it is zeroed address space, not file size.
+           below address 0 and traps.  256 KiB is twice what a dev build
+           needs to parse and release a 512-level JSON value, and leaves room in
+           a module whose embedder caps its memory at 1 MiB; it is zeroed
+           address space, not file size.
            An `--ffi-link` flag comes later on the line and overrides both. *)
         let flags =
           " -ffreestanding -nostdlib -Wl,--no-entry"
-          ^ " -Wl,--stack-first -Wl,-z,stack-size=1048576"
+          ^ " -Wl,--stack-first -Wl,-z,stack-size=262144"
           ^ " -Wl,--export-memory -Wl,--fatal-warnings -Wl,--error-limit=0" ^ tracing_flag ^ ffi_inc in
         (* Ed25519, X25519 and the post-quantum functions take a second to
            compile, so only a program that calls one gets them. *)

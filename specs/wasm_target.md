@@ -78,9 +78,9 @@ wasm = (await WebAssembly.instantiateStreaming(fetch("island.wasm"), imports)).i
 `println` does nothing in a browser module, and a panic is a WebAssembly trap. Both
 `march_print` and `march_println` are weak: a C file given with `--ffi-c` can define them.
 
-The driver links a browser module with `--stack-first` and a 1 MiB stack, so a stack
+The driver links a browser module with `--stack-first` and a 256 KiB stack, so a stack
 overflow traps instead of overwriting static data. Pass both if you link one yourself:
-`-Wl,--stack-first -Wl,-z,stack-size=1048576`.
+`-Wl,--stack-first -Wl,-z,stack-size=262144`.
 
 ### Custom allocators in freestanding wasm32
 

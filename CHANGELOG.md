@@ -335,7 +335,7 @@ git log is authoritative for exact commits.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
 - **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the
-  page then showed garbage. The stack is also larger (1 MiB, was 64 KiB), and freeing a deeply nested value no longer
+  page then showed garbage. The stack is also larger (256 KiB, was 64 KiB), and freeing a deeply nested value no longer
   overflows it.
 - **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
   left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the

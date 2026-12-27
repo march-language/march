@@ -36,7 +36,7 @@ Three bugs that these programs exposed:
 - **A stack overflow overwrote static data.** `wasm-ld` gives a module 64 KiB of
   stack placed above its data. A dev build that released a JSON value 400 levels
   deep ran past the end and corrupted literals; later output was garbage. The driver
-  now links with `--stack-first`, so an overflow traps, and a 1 MiB stack.
+  now links with `--stack-first`, so an overflow traps, and a 256 KiB stack.
 - **`march_drop_nested` recursed.** It now queues, as natively, so releasing a value
   nested 100,000 deep takes bounded stack.
 - **`float_to_string` cut digits off** instead of rounding: `99.99` gave `99.989999`,
