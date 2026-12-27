@@ -11,7 +11,11 @@
 
    The last two ask the real grant check, so they hold the reference to the
    compiler as well as the report to the reference.  Then one fixed project
-   for each rule the generator does not reach. *)
+   for each rule the generator does not reach.
+
+   `--apply` is held to the same reference: from grants that are wide enough
+   it must leave exactly the reference in forge.toml.  Its text edits are also
+   compared byte for byte, one case per form of a dependency. *)
 
 let resolve env_var =
   match Sys.getenv_opt env_var with
@@ -23,6 +27,7 @@ let resolve env_var =
 let forge = lazy (resolve "MARCH_TEST_FORGE_BIN")
 let march = lazy (resolve "MARCH_TEST_BIN")
 let stdlib = lazy (resolve "MARCH_TEST_STDLIB_DIR")
+let forge_march = lazy (resolve "MARCH_TEST_FORGE_MARCH_DIR")
 let read file = In_channel.with_open_bin file In_channel.input_all
 let write file text = Out_channel.with_open_bin file (fun oc -> output_string oc text)
 
@@ -106,6 +111,23 @@ let proposals (out : string) : (string * string list) list =
     | _ :: rest -> go name rest
   in
   go "" (String.split_on_char '\n' out)
+
+(* A dependency's grant on the report's line for it. *)
+let grant_shown (out : string) name : string list =
+  let pre = name ^ ": grant = [" in
+  match List.find_opt (String.starts_with ~prefix:pre) (String.split_on_char '\n' out) with
+  | None -> Alcotest.failf "no grant shown for %s in\n%s" name out
+  | Some l ->
+    let from = String.length pre in
+    (match String.sub l from (String.index_from l from ']' - from) with
+     | "" -> []
+     | inner -> List.map (fun s -> Scanf.sscanf (String.trim s) "%S" Fun.id) (String.split_on_char ',' inner))
+
+let apply ?env dir = run ?env dir "audit --narrow --apply"
+let applied dir =
+  match apply dir with
+  | 0, out, _ -> out
+  | st, out, err -> Alcotest.failf "forge audit --narrow --apply exited %d\n%s%s" st out err
 
 let narrow dir =
   match run dir "audit --narrow" with
@@ -225,6 +247,18 @@ let test_generated () =
           { d with d_grant = Some want })
         grants
     in
+    (* --apply, from grants that hold at least what is needed. *)
+    project
+      (List.map (fun d ->
+           { d with d_grant = Option.map (fun g -> List.sort_uniq String.compare (g @ want ~tests:true d.d_name)) d.d_grant })
+          grants);
+    ignore (applied dir);
+    let after = narrow dir in
+    has "nothing is left to narrow" after ", 0 proposals\n";
+    List.iter (fun d ->
+        Alcotest.(check (list string)) (d.d_name ^ ": applied grant\n" ^ after) (Option.get d.d_grant)
+          (sorted (grant_shown after d.d_name)))
+      final;
     project final;
     (match run dir "check" with
      | 0, _, _ -> incr safe
@@ -354,6 +388,7 @@ let test_refusals () =
     hasn't args out "propose"
   in
   fails "audit --narrow --record" "--narrow is a report of its own";
+  fails "audit --apply" "--apply needs --narrow";
   fails "audit --narrow --release a@1.0.0" "--release cannot be combined";
   fails ~env:"FORGE_MARCH_BIN=off" "audit --narrow" "forge-march program, which was not found";
   mk dir "test/test_a.march" "mod Same do\n  test \"a\" do\n    assert true\n  end\nend\n";
@@ -364,6 +399,139 @@ let test_refusals () =
   fails "audit --narrow" "the project must typecheck before its grants can be narrowed";
   mk dir "forge.toml" (manifest "app" [ { d_name = "gone"; d_grant = None } ]);
   fails "audit --narrow" "dependency 'gone' is not installed"
+
+(* ── --apply ──────────────────────────────────────────────────────────── *)
+
+(* `ForgeEdit.set_grant`, run by the interpreter: (name, line, before, after). *)
+let toml_forms =
+  let a = "[deps]\n" in
+  [ ("inline, no grant", 2, a ^ "x = { path = \"../x\" }\ny = \"1\"\n", a ^ "x = { path = \"../x\", grant = [G] }\ny = \"1\"\n");
+    ("inline, a grant in the middle", 2, a ^ "x = { path = \"x\", grant = [ \"IO\" ], version = \"1\" } # why\n",
+     a ^ "x = { path = \"x\", grant = [G], version = \"1\" } # why\n");
+    ("inline, a grant first, a bracket in a string", 2, a ^ "x = {grant=['IO.FileRead(\"/a]\")'],path='x'}\n",
+     a ^ "x = {grant=[G],path='x'}\n");
+    ("inline, a trailing comma", 2, a ^ "x = { path = \"x\", }\n", a ^ "x = { path = \"x\", grant = [G] }\n");
+    ("inline, over several lines with a comment", 2, a ^ "x = {\n  path = \"x}\" # a } b\n}\n",
+     a ^ "x = {\n  path = \"x}\", grant = [G] # a } b\n}\n");
+    ("inline, a value called grant", 2, a ^ "x = { path = \"grant = [1]\" }\n", a ^ "x = { path = \"grant = [1]\", grant = [G] }\n");
+    ("a dependency called grant", 2, a ^ "grant = { path = \"x\" }\n", a ^ "grant = { path = \"x\", grant = [G] }\n");
+    ("a quoted key", 2, a ^ "\"x\" = { \"path\" = \"x\", \"grant\" = [] }\n", a ^ "\"x\" = { \"path\" = \"x\", \"grant\" = [G] }\n");
+    ("a version", 2, a ^ "x = \"~> 1.0\" # pin\n", a ^ "x = { version = \"~> 1.0\", grant = [G] } # pin\n");
+    ("a section, no grant", 1, "[deps.x]\npath = \"x\"\n", "[deps.x]\ngrant = [G]\npath = \"x\"\n");
+    ("a section with a grant over lines", 3, "[deps.x]\npath = \"x\"\ngrant = [\n  \"IO\",\n]\n[test-deps]\n",
+     "[deps.x]\npath = \"x\"\ngrant = [G]\n[test-deps]\n");
+    ("CRLF", 1, "[deps.x]\r\npath = \"x\"\r\n", "[deps.x]\r\ngrant = [G]\r\npath = \"x\"\r\n");
+    ("a comment in the grant", 2, "[deps.x]\ngrant = [ # keep\n  \"IO\" ]\n", "error: its grant holds a comment, which would be lost") ]
+
+let test_toml_forms () =
+  let t = Lazy.force work in
+  let src =
+    "mod Forms do\n  needs IO.Console\n  pfn show(r : Result(String, String)) : Unit do\n    match r do\n\
+    \      Ok(s) -> println(s ++ \"@@\")\n      Err(e) -> println(\"error: \" ++ e ++ \"@@\")\n    end\n    ()\n  end\n\
+    \  fn main() : Unit do\n"
+    ^ String.concat ""
+        (List.map (fun (_, line, before, _) -> Printf.sprintf "    show(ForgeEdit.set_grant(%S, %d, \"[G]\"))\n" before line) toml_forms)
+    ^ "  end\nend\n" in
+  mk t "forms/forms.march" src;
+  let out = Filename.concat t "forms.out" in
+  let st =
+    Sys.command
+      (Printf.sprintf "cd %s && env -i PATH=/usr/bin:/bin HOME=%s MARCH_STDLIB=%s MARCH_LIB_PATH=%s %s forms.march > %s 2>&1"
+         (Filename.quote (Filename.concat t "forms")) (Filename.quote (Filename.concat t "home"))
+         (Filename.quote (Lazy.force stdlib)) (Filename.quote (Lazy.force forge_march)) (Filename.quote (Lazy.force march))
+         (Filename.quote out)) in
+  if st <> 0 then Alcotest.failf "the forms program failed\n%s" (read out);
+  let rec split s =
+    match Str.search_forward (Str.regexp_string "@@\n") s 0 with
+    | i -> String.sub s 0 i :: split (String.sub s (i + 3) (String.length s - i - 3))
+    | exception Not_found -> [] in
+  let got = split (read out) in
+  Alcotest.(check int) "one answer per form" (List.length toml_forms) (List.length got);
+  List.iter2 (fun (name, _, _, want) got -> Alcotest.(check string) name want got) toml_forms got
+
+(* The whole output, both files, and a second run that finds nothing. *)
+let test_apply_text () =
+  let dir = simple ~grant:[ "IO.FileSystem"; "IO.Clock" ] ~dep:sys_files
+      ~app:"mod App do\n  needs IO -- all of it\n  fn go() : Int do Sys.load(\"a\") end\nend\n" () in
+  let out = applied dir in
+  has "apply" out
+    "narrow: 2 changes\n  forge.toml: sys: grant = [\"IO.FileSystem\", \"IO.Clock\"] -> grant = [\"IO.FileRead\"]\n\
+    \  lib/app.march:2: needs IO -> needs IO.FileRead\n";
+  has "forge.toml" (read (Filename.concat dir "forge.toml")) "sys = { path = \"../sys\", grant = [\"IO.FileRead\"] }\n";
+  has "the module keeps its comment" (read (Filename.concat dir "lib/app.march")) "mod App do\n  needs IO.FileRead -- all of it\n";
+  has "the dependency is not touched" (read (Filename.concat dir "../sys/lib/sys.march")) "  needs IO\n";
+  Alcotest.(check string) "a second run" "narrow: nothing to change\n" (applied dir)
+
+(* Two entries of one line are both wide: one edit rewrites the whole line,
+   so it takes two rounds. *)
+let test_apply_two_entries () =
+  let app =
+    "mod App do\n  needs IO.FileSystem, IO.Network\n  fn go() : Int do\n    let _ = Socket.connect(\"a\", 1)\n    Sys.load(\"a\")\n  end\nend\n" in
+  let dir = simple ~grant:[ "IO.FileRead" ] ~dep:sys_files ~app () in
+  let before = narrow dir in
+  has "both are wide" before "declares `needs IO.FileSystem`";
+  has "both are wide" before "declares `needs IO.Network`";
+  ignore (applied dir);
+  hasn't "none is left" (narrow dir) "The project's own modules:"
+
+(* Never wider: a grant that is too small stays, and a call that cannot be
+   traced leaves its grant alone. *)
+let test_apply_never_widens () =
+  let test = "mod TestApp do\n  needs IO.FileWrite\n  test \"saves\" do\n    assert Sys.save(\"a\") == 1\n  end\nend\n" in
+  let dir = simple ~grant:[ "IO.FileRead" ] ~test ~dep:sys_files ~app:"mod App do\n  needs IO.FileRead\n  fn go() : Int do Sys.load(\"a\") end\nend\n" () in
+  let toml = read (Filename.concat dir "forge.toml") in
+  let out = applied dir in
+  has "too small" out "sys: its grant is too small already, and this only narrows";
+  has "too small" out "IO.FileWrite: needed, and not granted";
+  Alcotest.(check string) "too small: forge.toml" toml (read (Filename.concat dir "forge.toml"));
+  let hooked =
+    "mod Sys do\n  needs IO.Clock\n  type Hook = { run : Int -> Int }\n\
+    \  fn hooked(h : Hook) : Int do\n    let _ = System.now_ms()\n    h.run(1)\n  end\nend\n" in
+  let dir = simple ~dep:hooked ~app:"mod App do\n  fn go() : Int do Sys.hooked({ run: fn x -> x }) end\nend\n" () in
+  let toml = read (Filename.concat dir "forge.toml") in
+  has "untraced" (applied dir) "sys: what this call does is not known: App.go → Sys.hooked";
+  Alcotest.(check string) "untraced: forge.toml" toml (read (Filename.concat dir "forge.toml"))
+
+(* A compiler that refuses the narrowed project: every file is put back. *)
+let test_apply_puts_back () =
+  let t = Lazy.force work in
+  let dir = simple ~grant:[ "IO.FileSystem" ] ~dep:sys_files
+      ~app:"mod App do\n  needs IO\n  fn go() : Int do Sys.load(\"a\") end\nend\n" () in
+  let files () = (read (Filename.concat dir "forge.toml"), read (Filename.concat dir "lib/app.march")) in
+  let before = files () in
+  mk t "picky/march"
+    (Printf.sprintf "#!/bin/sh\nif [ \"$1\" = check ] && grep -q 'needs IO.FileRead' lib/app.march; then echo no >&2; exit 1; fi\nexec %s \"$@\"\n"
+       (Filename.quote (Lazy.force march)));
+  Unix.chmod (Filename.concat t "picky/march") 0o755;
+  let st, _, err = apply ~env:(Printf.sprintf "PATH=%s:/usr/bin:/bin" (Filename.quote (Filename.concat t "picky"))) dir in
+  Alcotest.(check bool) "it fails" true (st <> 0);
+  has "it says so" err "the narrowed project does not pass `forge check`";
+  has "it says so" err "Nothing was changed";
+  Alcotest.(check (pair string string)) "both files are as they were" before (files ());
+  (* A project that does not pass to begin with is not touched. *)
+  let small = simple ~grant:[] ~dep:sys_files ~app:"mod App do\n  needs IO\n  fn go() : Int do Sys.load(\"a\") end\nend\n" () in
+  let app = read (Filename.concat small "lib/app.march") in
+  let st, _, err = apply small in
+  Alcotest.(check bool) "a failing project is refused" true (st <> 0);
+  has "a failing project" err "the project must pass `forge check` before it can be narrowed";
+  Alcotest.(check string) "a failing project is not changed" app (read (Filename.concat small "lib/app.march"))
+
+(* A package only a dependency lists is not the project's: neither reported
+   as its module nor edited. *)
+let test_not_own () =
+  let base = fresh () in
+  mk base "low/forge.toml" (manifest "low" []);
+  mk base "low/lib/low.march" "mod Low do\n  needs IO\n  fn r() : Int do\n    let _ = File.read(\"a\")\n    1\n  end\nend\n";
+  mk base "sys/forge.toml" (manifest "sys" [ { d_name = "low"; d_grant = None } ]);
+  mk base "sys/lib/sys.march" "mod Sys do\n  needs IO\n  fn r() : Int do Low.r() end\nend\n";
+  mk base "app/forge.toml" (manifest "app" [ { d_name = "sys"; d_grant = None } ]);
+  mk base "app/lib/app.march" "mod App do\n  needs IO\n  fn r() : Int do Sys.r() end\nend\n";
+  let dir = Filename.concat base "app" in
+  let out = narrow dir in
+  has "the project's module" out "lib/app.march:2: Module `App`";
+  hasn't "a dependency's dependency" out "Module `Low`";
+  has "applied" (applied dir) "narrow: 2 changes\n";
+  has "low is not touched" (read (Filename.concat base "low/lib/low.march")) "  needs IO\n"
 
 let () =
   Alcotest.run "audit_narrow"
@@ -377,4 +545,11 @@ let () =
           Alcotest.test_case "C code counts package-wide" `Quick test_foreign;
           Alcotest.test_case "module-level bindings" `Quick test_module_let;
           Alcotest.test_case "the project's own modules" `Quick test_own_modules;
-          Alcotest.test_case "what it refuses" `Quick test_refusals ] ) ]
+          Alcotest.test_case "a dependency's dependency" `Quick test_not_own;
+          Alcotest.test_case "what it refuses" `Quick test_refusals ] );
+      ( "apply",
+        [ Alcotest.test_case "each form of a dependency" `Quick test_toml_forms;
+          Alcotest.test_case "the output and the files" `Quick test_apply_text;
+          Alcotest.test_case "two entries on one line" `Quick test_apply_two_entries;
+          Alcotest.test_case "it never widens" `Quick test_apply_never_widens;
+          Alcotest.test_case "it puts files back" `Quick test_apply_puts_back ] ) ]

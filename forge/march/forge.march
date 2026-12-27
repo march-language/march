@@ -51,7 +51,7 @@ mod ForgeMain do
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmCompile(String)
                  | FmRun(Bool, String, Option(String), List(String))
-                 | FmAuditWhy(Bool, String) | FmAuditNarrow
+                 | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmTestAffected(Bool, String, String, String) | FmTestRecord(String, String, String, String)
@@ -254,7 +254,8 @@ mod ForgeMain do
       Cons("facts-actors", Cons(facts, Nil)) ->
         if string_starts_with(facts, "-") do FmUsage else FmActors(facts) end
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
-      Cons("audit-narrow", Nil) -> FmAuditNarrow
+      Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
+      Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
@@ -334,7 +335,8 @@ mod ForgeMain do
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
-      FmAuditNarrow -> finish(ForgeNarrow.run(world, outside(), cwd))
+      FmAuditNarrow(false) -> finish(ForgeNarrow.run(world, outside(), cwd))
+      FmAuditNarrow(true) -> finish(ForgeNarrow.apply(world, outside(), cwd))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
@@ -356,7 +358,7 @@ mod ForgeMain do
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
-        IO.warn("       forge-march audit-narrow")
+        IO.warn("       forge-march audit-narrow [--apply]")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")

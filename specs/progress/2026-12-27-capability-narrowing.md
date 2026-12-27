@@ -20,6 +20,17 @@ changes. Test bodies have no key in the capability tables; in this mode `add_tes
 **`forge audit --narrow`**: `forge/march/narrow.march`, in March. Plain list code: there is no recursion for
 Datalog to do, because the compiler has already done the walk.
 
+**`--apply`** (`ForgeNarrow.apply`): the proposals go into forge.toml and the project's wide `needs` lines are
+rewritten, then `forge check` and a second `--reach` (which typechecks the tests) must pass, or every file is put
+back. `march caps --reach` prints the compiler's own fix for each wide line (`edit` rows), so there is one rule for
+what the narrower line says. `forge/march/edit.march` finds a grant's bytes in forge.toml; the result is read back
+and every other dependency and grant must be unchanged. A grant that is too small is never widened, since that
+is a person's decision.
+
+A package that only a dependency lists was reported among the project's own modules (the compiler calls a file
+the project's when no granted package holds it). `is_own` now asks for the nearest forge.toml; `--apply` would
+have edited that package.
+
 What was dropped from the first plan, and why: comparing a dependency's declared set with its inferred set
 says nothing about what THIS project reaches, and a grant proposed from declared `needs` is as wide as they are.
 

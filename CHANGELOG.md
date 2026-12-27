@@ -28,7 +28,8 @@ git log is authoritative for exact commits.
 
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
-  is wider than their code. It changes nothing. See the
+  is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
+  project again and puts every file back if that fails. It never widens a grant. See the
   [capability audit guide](docs/capability-audit.md#narrowing).
 - **The `wide_needs` hint.** A module that declares `needs IO` and only reads files is told to declare
   `needs IO.FileRead`; `forge fix` rewrites the line. It is a hint, and stays silent for a module with `main`.

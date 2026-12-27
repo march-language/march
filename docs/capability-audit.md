@@ -249,7 +249,7 @@ The project's own modules:
 
 Each capability comes with one chain of calls that needs it, from the project
 to the function. Nothing is written: copy a proposal into `forge.toml` if you
-agree with it. `forge check` then accepts the project, and taking any entry
+agree with it, or let [`--apply`](#narrowing-apply) write them all. `forge check` then accepts the project, and taking any entry
 out of the proposal makes it refuse, unless only a test needs the entry.
 
 - **It describes the code as it is.** A call you add later may need more, and
@@ -272,6 +272,41 @@ out of the proposal makes it refuse, unless only a test needs the entry.
 The last section lists the project's own modules whose `needs` is wider than
 their code, the [`wide_needs`]({{ site.baseurl }}/docs/errors/wide_needs/) hint.
 Like `--why`, the report is made by the `forge-march` program.
+
+<a id="narrowing-apply"></a>
+#### `--apply`: write the changes
+
+`forge audit --narrow --apply` writes every proposal into `forge.toml` and
+narrows your own modules' `needs` lines:
+
+```
+$ forge audit --narrow --apply
+narrow: checking the project as it is
+  0.23s
+checked 1 file(s) in /home/me/app/lib
+narrow: checking it with the changes
+  8.89s
+checked 1 file(s) in /home/me/app/lib
+narrow: 3 changes
+  forge.toml: legacy: no grant -> grant = ["IO.Clock"]
+  forge.toml: reader: grant = ["IO.FileSystem", "IO.Clock"] -> grant = ["IO.FileRead"]
+  lib/app.march:2: needs IO -> needs IO.Clock, IO.FileRead
+```
+
+- **All or nothing.** The project must pass `forge check` before the change and
+  after it, and its tests must still typecheck. If they do not, every file is
+  put back and the command exits 1. It does not run your tests.
+- **It never widens.** A grant that is too small for what the project (or its
+  tests) reaches is listed under `left as it is`, with what is missing.
+- **It leaves what it cannot be sure of.** That is a dependency with `no
+  proposal`, and a line whose edit would drop a comment. Each is listed.
+- **Only your project's files change**: `forge.toml` and the modules it owns,
+  never a dependency's. The rest of each file is kept byte for byte.
+- **A dependency with no grant gets one**, which is `grant = []` when the
+  project uses none of its capabilities. From then on a new use needs a wider grant.
+
+Review the result with `git diff`. `forge fix --only wide_needs` narrows the
+`needs` lines alone.
 
 <a id="auditing-grants"></a>
 ### Grants
