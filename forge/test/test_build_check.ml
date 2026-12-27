@@ -888,6 +888,17 @@ let test_walks_stop_at_symlink_cycles () =
   Alcotest.(check (list string)) "Cmd_test.project_sources"
     [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
     (sorted (fun () -> Cmd_test.project_sources dir));
+  (* A link that leads nowhere is no source file.  [Sys.is_directory] raises
+     on it, which ended `forge test` and `forge lint` with an internal error. *)
+  Unix.symlink "/nowhere-at-all" (Filename.concat dir "src/gone.march");
+  Alcotest.(check (list string)) "Cmd_test.project_sources, a dangling link"
+    [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.project_sources dir));
+  List.iter (fun (what, found) ->
+      Alcotest.(check (list string)) (what ^ ", a dangling link") []
+        (List.filter (fun p -> Filename.basename p = "gone.march") found))
+    [ ("Cmd_lint.collect_march_files", Cmd_lint.collect_march_files dir);
+      ("Cmd_build.find_files_with_ext", Cmd_build.find_files_with_ext ".march" dir) ];
   ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
 
 let check_lib proj =

@@ -1223,7 +1223,7 @@ let run_laws ~strength () : (int, string) result =
     let _, _, lib_paths, env_pfx = Cmd_test.project_env proj in
     let src = Filename.concat proj.Project.root "src" in
     let paths = lib_paths @ (if Sys.file_exists src then [ src ] else []) in
-    let lib_path_env = Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (String.concat ":" paths) in
+    let lib_path_env = Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (Cmd_test.quoted_paths paths) in
     let root = proj.Project.root ^ Filename.dir_sep in
     let display f =
       if String.starts_with ~prefix:root f then String.sub f (String.length root) (String.length f - String.length root) else f
