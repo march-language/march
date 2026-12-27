@@ -152,6 +152,16 @@ describe "Process" do
       let _ = Process.run("rm", ["-f", out])
     end
 
+    test "run_inherit waits for a child that Ctrl-C reached, and does not die of it itself" do
+      -- $PPID is this program: the terminal would send both signals to it too.
+      let script = "kill -INT $PPID; kill -QUIT $PPID; sleep 0.2; exit 4"
+      assert (Authority.must(Process.run_inherit("sh", ["-c", script])) == Ok(4))
+    end
+
+    test "run_inherit's child does not ignore Ctrl-C" do
+      assert (Authority.must(Process.run_inherit("sh", ["-c", "kill -INT $$; exit 5"])) == Ok(130))
+    end
+
     test "run_inherit of a program that cannot run is an error with its name" do
       match Authority.must(Process.run_inherit("/nonexistent-march-prog", [])) do
         Err(msg) -> assert string_starts_with(msg, "cannot execute /nonexistent-march-prog: ")
