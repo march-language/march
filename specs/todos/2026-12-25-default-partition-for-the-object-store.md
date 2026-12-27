@@ -122,6 +122,34 @@ next saving, and `module` is the partition that makes "this unit's inputs" a
 thing one can name (the functions of one source file). That is a second
 reason to head for `module`.
 
+## Measured again with emission skipped (2026-12-26)
+
+`specs/progress/2026-12-26-emit-skip.md`: a unit whose record and object the
+store has is no longer emitted. Same machine class, forgepm `0ace563`, this
+compiler for both rows, `MARCH_UNITS=module` and the default alternating, 5
+runs each, `forge build`. Seconds, median (lowest-highest).
+
+| scenario | driver | compiler | units reused | units not emitted | forge wall | compile wall | llvm-emit | unit compiles | link | back end | compiler CPU | n |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| edit_body | forge-build | default (8) | 7/8 | 7/8 | 33.3 (32.4-35.7) | 33.1 (32.2-35.5) | 3.2 (3.1-3.6) | 1.6 (1.5-2.4) | 0.6 (0.6-0.7) | 5.7 (5.3-6.4) | 33.0 (32.1-35.4) | 5 |
+| edit_body | forge-build | module | 238/240 | 238/240 | 33.9 (32.3-36.7) | 33.7 (32.1-36.5) | 3.4 (3.2-3.5) | 1.3 (1.3-1.5) | 0.7 (0.6-0.8) | 5.3 (5.1-5.6) | 33.6 (32.0-36.5) | 5 |
+| edit_type | forge-build | default (8) | 0/8 | 0/8 | 37.1 (35.7-42.1) | 36.9 (35.5-41.9) | 5.3 (4.9-6.4) | 3.2 (2.8-3.8) | 0.6 (0.5-0.7) | 9.3 (8.7-10.3) | 50.3 (48.3-55.5) | 5 |
+| edit_type | forge-build | module | 221/240 | 0/240 | 37.4 (34.8-42.2) | 37.1 (34.6-42.0) | 6.3 (5.6-7.7) | 1.6 (1.3-1.8) | 0.7 (0.7-0.8) | 8.8 (7.6-10.0) | 45.4 (43.0-50.6) | 5 |
+
+- Body edit: equal within noise. `module` leaves 238 of 240 units out and
+  has the shorter clang step, but `llvm-emit` is 3.2 to 3.4 s under both:
+  what is left of that stage is not unit emission.
+- Type edit: equal within noise on wall time. `module` reuses 221 of 240
+  objects (the size split: none) and saves 5 s of CPU, but no unit is left
+  out of emission under either partition (the pre-emit key hashes every
+  type), and emitting 240 units costs 1.0 s more than emitting 8.
+
+**Still not the default.** The gate below ("`llvm-emit` with a few hundred
+units must cost what 8 units cost") is met after a body edit and not after
+a type edit. It will be met for both once a type edit leaves units out:
+`specs/todos/2026-12-26-pre-emit-key-hashes-signatures-and-types-whole.md`.
+Measure again then.
+
 ## What has to be true first (this is package B7)
 
 - `MARCH_UNITS=module` over `scripts/units-oracle.sh` and the two-node

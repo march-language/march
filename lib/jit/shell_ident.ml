@@ -778,7 +778,7 @@ let stable_name (name : string) : bool =
     reload slot ([is_slot]: a deploy can replace it, and a fragment calling
     the baseline symbol would bypass the dispatch table), anything with no
     recorded modes, and the program's entry points and trampolines. *)
-let node_fns ~(ir : string) ~(is_slot : string -> bool)
+let node_fns_of_signatures ~(signatures : (string * string) list) ~(is_slot : string -> bool)
     ~(modes : string -> bool list option) : (string, string * string) Hashtbl.t =
   let out = Hashtbl.create 256 in
   List.iter (fun (name, sg) ->
@@ -793,8 +793,14 @@ let node_fns ~(ir : string) ~(is_slot : string -> bool)
           let m = if ms = [] then "-"
             else String.concat "" (List.map (fun b -> if b then "b" else "o") ms) in
           Hashtbl.replace out name (sg, m)
-        | None -> ()) (signatures ir);
+        | None -> ()) signatures;
   out
+
+(** {!node_fns_of_signatures} of [ir]'s own {!signatures}.  A build in
+    several units passes the units' signatures, in unit order, instead of
+    their joined text: the scan is line by line, so the result is the same. *)
+let node_fns ~(ir : string) ~is_slot ~modes : (string, string * string) Hashtbl.t =
+  node_fns_of_signatures ~signatures:(signatures ir) ~is_slot ~modes
 
 (* A type a fragment may pass to or get from a node function: no closure (a
    fragment's lambda has its own apply code) and no type variable (an erased

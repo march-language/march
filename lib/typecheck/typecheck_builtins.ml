@@ -403,6 +403,7 @@ let builtin_cap_table : (string * string) list = [
   ("tcp_listen",            "IO.NetListen");
   ("udp_open",              "IO.NetConnect");
   ("udp_resolve",           "IO.NetConnect");
+  ("quic_listen",           "IO.NetListen");
   ("http_server_listen",    "IO.NetListen");
   ("http_server_spawn_n",   "IO.NetListen");
   ("http_server_wait",      "IO.NetListen");
@@ -472,6 +473,7 @@ let builtin_cap_table : (string * string) list = [
      resulting TlsConn charge nothing. *)
   ("tls_client_ctx",        "IO.NetConnect.TLS");
   ("tls_server_ctx",        "IO.NetConnect.TLS");
+  ("quic_connect",          "IO.NetConnect.TLS");
   (* IO.Registry — naming and finding actors by name (ocap phase 2, spec §6).
      A lookup turns a string into a Pid, which is a capability; registering a
      name can impersonate the actor that name stands for; listing reveals
@@ -1493,6 +1495,22 @@ let builtin_bindings : (string * scheme) list =
     ("udp_send_batch",     Mono (TArrow (t_int, TArrow (t_string, TArrow (t_list t_string, t_result t_int t_string)))));
     ("udp_send_many",      Mono (TArrow (t_int, TArrow (t_list (TTuple [t_string; t_string]), t_result t_int t_string))));
     ("udp_recv_batch",     Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result (t_list (TTuple [t_string; t_string])) t_string))))));
+    (* QUIC (runtime/march_quic.c, stdlib/quic.march).  An error is (kind, code, message). *)
+    ("quic_listen", Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, TArrow (t_string, TArrow (t_int, TArrow (t_list t_string, TArrow (t_list t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))))))));
+    ("quic_connect", Mono (TArrow (t_string, TArrow (t_int, TArrow (t_int, TArrow (t_string, TArrow (t_list t_string, TArrow (t_list t_int, t_result t_int (TTuple [t_int; t_int; t_string])))))))));
+    ("quic_accept", Mono (TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string])))));
+    ("quic_local_port", Mono (TArrow (t_int, t_int)));
+    ("quic_close_endpoint", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
+    ("quic_open", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))));
+    ("quic_accept_stream", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))));
+    ("quic_conn_info", Mono (TArrow (t_int, TTuple [t_string; t_string])));
+    ("quic_stats", Mono (TArrow (t_int, t_list t_int)));
+    ("quic_close", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_string, t_unit)))));
+    ("quic_write", Mono (TArrow (t_int, TArrow (t_string, TArrow (t_int, t_result t_unit (TTuple [t_int; t_int; t_string]))))));
+    ("quic_finish", Mono (TArrow (t_int, t_result t_unit (TTuple [t_int; t_int; t_string]))));
+    ("quic_reset", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
+    ("quic_read", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_string (TTuple [t_int; t_int; t_string]))))));
+    ("quic_stop", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
     (* tcp_shutdown(fd): shutdown(SHUT_RDWR) without close -- wakes a reader parked on fd *)
     ("tcp_shutdown",            Mono (TArrow (t_int, t_unit)));
     (* sleep_ms(ms): park this green thread for ms, holding no scheduler thread *)

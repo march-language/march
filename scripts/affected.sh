@@ -148,8 +148,12 @@ classify() {
     # ── back end ──────────────────────────────────────────────────────────
     lib/tir/*|lib/codegen/*)
       add SUITES codegen stdlib compiler test_jit test_reports cap_conformance authority; add DUNE @test/runtest-run_snapshots
-      add ORACLES ir; add CHECKS "scripts/determinism-oracle.sh"
-      reason "$f" "codegen, stdlib, compiler, jit, test_reports, snapshots; ir + determinism oracles" ;;
+      add ORACLES ir; add CHECKS "scripts/determinism-oracle.sh" scripts/check-emit-state.sh
+      reason "$f" "codegen, stdlib, compiler, jit, test_reports, snapshots; ir + determinism oracles; emit-state list" ;;
+    lib/cas/unit_key.ml|scripts/check-emit-state.sh|scripts/emit-state.list)
+      # The pre-emit key of the object store and the list of what it must cover.
+      add SUITES compiler codegen; add CHECKS scripts/check-emit-state.sh
+      reason "$f" "compiler, codegen; emit-state list" ;;
     runtime/march_dispatch.*|runtime/march_reload.*|runtime/march_hcr_identity.*)
       # The C tests of the dispatch table and hot reload, plus everything any
       # runtime file selects (the runtime/* rule below, repeated).
@@ -180,13 +184,23 @@ classify() {
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
       reason "$f" "h2spec, h2 floods, runtime suites" ;;
+    runtime/march_quic.*)
+      # March's Quic: its own programs, then what any runtime file selects (the
+      # runtime/* rule below): the REPL links march_quic.c as a stub.
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/quic-march-test.sh
+      note "quic: sanitizers not run (scripts/quic-march-test.sh --sanitize, --tsan; CI's quic-march job runs them)"
+      reason "$f" "quic-march, runtime suites" ;;
+    test/quic/*|scripts/quic-march-test.sh|scripts/install-openssl35.sh)
+      add CHECKS scripts/quic-march-test.sh; reason "$f" "quic-march" ;;
     runtime/march_quic_engine.*|test/test_quic_engine.c|test/test_quic_threads.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
       add DUNE @test/runtest-quic-engine
+      add CHECKS scripts/quic-march-test.sh
       note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
       reason "$f" "@test/runtest-quic-engine" ;;
     runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
-      # Nothing links ngtcp2 yet, so no runtime suite can notice it.  When the
-      # driver compiles it (QUIC slice 3), third_party/ngtcp2 needs those too.
+      # Only a program that uses Quic links ngtcp2, and no suite holds one.
+      add CHECKS scripts/quic-march-test.sh
       add DUNE @test/runtest-quic-tls
       add DUNE @test/runtest-quic-engine
       note "quic: sanitizers not run (scripts/quic-tls-test.sh --sanitize; CI's quic-tls job runs them)"
@@ -260,6 +274,7 @@ classify() {
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
       reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog golden test)" ;;
     stdlib/*)
+      case "$f" in stdlib/quic.march) add CHECKS scripts/quic-march-test.sh ;; esac
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh
       reason "$f" "stdlib, stdlib_march, eval, codegen, compiler, errors, test_reports; refine+ir oracles" ;;

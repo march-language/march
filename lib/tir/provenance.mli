@@ -115,6 +115,9 @@ val origin_resolver : unit -> string -> string list
     use of the tables. *)
 
 val module_file : string option ref
+
+(** [!module_file], as emission reads it: a traced read ([Emit_trace]). *)
+val entry_file : unit -> string option
 (** The lowered module's source file (set by [seed_from_lowering]). *)
 
 (** A crash report's name for a source file: a stdlib file (its directory

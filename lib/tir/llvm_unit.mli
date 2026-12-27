@@ -26,9 +26,17 @@ type unit_ir = {
   u_hr_so_slots : (string * string) list;
   (** A hot patch's slot-id cells, name and global ([Llvm_ctx.hr_slot_id]). *)
   u_called_c_symbols : string list;
-  (** The C symbols resolved through [Llvm_builtins.mangle_extern] by the
-      time the unit was emitted, sorted. *)
+  (** The C symbols resolved through [Llvm_builtins.mangle_extern], sorted.
+      With one unit: every symbol resolved by the time it was emitted.  In a
+      split program ([multi]): the symbols this unit's own emission resolved
+      and no other's, so the record can be kept and used by a build that does
+      not emit the unit ([Llvm_units.skip]). *)
 }
+
+(** The mutual-TCO groups a unit holding the functions named in the table
+    emits: with [multi], the groups whose first member is one of them. *)
+val unit_groups :
+  multi:bool -> Llvm_prepass.t -> (string, unit) Hashtbl.t -> Tir.fn_def list list
 
 (** Emit [fns], and the mutual-TCO groups whose members they are, through a
     fresh [Llvm_ctx.unit_ctx] over the prepass facts.  [multi] (default

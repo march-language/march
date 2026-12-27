@@ -537,6 +537,12 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
   `MARCH_ECHO_CC` shows clang running on one unit.
 - Expected with two units: on topology (93% stdlib) about a third off a compile; on forgepm
   (30% stdlib) at most 30% of clang, about 8% of a compile. The forgepm value comes with B7.
+- Done 2026-12-25 (`specs/progress/2026-12-25-object-store.md`), keyed on the unit's IR text, so
+  every unit was still emitted.
+- Emission skipped 2026-12-26 (`specs/progress/2026-12-26-emit-skip.md`): a record per unit under
+  a key computed before emission. forgepm body edit, 8 units: 7 not emitted, `llvm-emit` 5.9 s to
+  3.3 s, back end 8.4 s to 5.6 s (medians of 5 alternating runs). A type edit leaves none out.
+  `module` against the size split, measured again: equal on wall time, so the default stays.
 
 **B6. `lld` on macOS.** Measure, then switch or record why not.
 

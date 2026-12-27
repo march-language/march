@@ -21,6 +21,7 @@
 #   tree-sitter   (ubuntu)              tree-sitter-march/ parses what the compiler accepts
 #   h2spec        (gate ubuntu) ── ubuntu  HTTP/2 conformance, when HTTP code changed
 #   quic-tls      (same gate) ── ubuntu    vendored ngtcp2 under ASAN, when it changed
+#   quic-march    (same gate) ── ubuntu    March programs over QUIC, when what they use changed
 #   refine-agreement (gate ubuntu) ── × darwin-arm64 | linux-x86_64 | linux-aarch64
 #                                       ── compare: refinement verdicts agree across platforms
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
@@ -2077,6 +2078,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       quic: ${{ steps.decide.outputs.quic }}
+      quic_march: ${{ steps.decide.outputs.quic_march }}
     steps:
       # The file list from the API, not a checkout (see refine-agreement-gate).
       - id: decide
@@ -2089,11 +2091,11 @@ jobs:
             push)
               before="${{ github.event.before }}"
               if [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ]; then
-                printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0
+                printf 'run=true\nquic=true\nquic_march=true\n' >> "$GITHUB_OUTPUT"; exit 0
               fi
               files=$(gh api "repos/${{ github.repository }}/compare/$before...${{ github.sha }}" --jq '.files[].filename') ;;
             *)
-              printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
+              printf 'run=true\nquic=true\nquic_march=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           changed=$(printf '%s\n' "$files" \
             | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|test/(test_)?h2_floods|scripts/h2spec\.sh)' || true)
@@ -2112,6 +2114,15 @@ jobs:
           else
             echo "no QUIC change; skipping quic-tls"
             echo "quic=false" >> "$GITHUB_OUTPUT"
+          fi
+          changed=$(printf '%s\n' "$files" \
+            | grep -E '^(runtime/(third_party/ngtcp2/|march_(quic|handle|scheduler|udp)[^/]*)|stdlib/quic\.march|test/quic/|scripts/(quic-march-test|install-openssl35)\.sh|bin/(stage_backend|static_link)\.ml)' || true)
+          if [ -n "$changed" ]; then
+            echo "files under March's Quic changed:"; echo "$changed"
+            echo "quic_march=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing under March's Quic changed; skipping quic-march"
+            echo "quic_march=false" >> "$GITHUB_OUTPUT"
           fi
 
   h2spec:
@@ -2192,6 +2203,70 @@ jobs:
         with:
           job-status: ${{ job.status }}
           name: quic-tls
+
+  # March programs over QUIC (scripts/quic-march-test.sh, test/quic/), against
+  # an OpenSSL 3.5 built here: the March toolchain is on ubuntu-24.04, whose
+  # OpenSSL is 3.0.
+  quic-march:
+    needs: [h2spec-gate]
+    if: needs.h2spec-gate.outputs.quic_march == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60  # +20 for a cold pinned-z3 build (march-setup)
+    env:
+      QUIC_REQUIRE: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up toolchain
+        timeout-minutes: 30
+        uses: ./.github/actions/march-setup
+
+      - name: OpenSSL 3.5 (cached)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/march-openssl35
+          key: openssl35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-openssl35.sh') }}
+
+      - name: OpenSSL 3.5 and aioquic
+        timeout-minutes: 15
+        run: |
+          scripts/install-openssl35.sh "$HOME/.cache/march-openssl35"
+          python3 -m venv "$RUNNER_TEMP/aioquic"
+          "$RUNNER_TEMP/aioquic/bin/pip" install -q aioquic==1.10.0
+          echo "MARCH_OPENSSL_PREFIX=$HOME/.cache/march-openssl35" >> "$GITHUB_ENV"
+          echo "QUIC_PYTHON=$RUNNER_TEMP/aioquic/bin/python" >> "$GITHUB_ENV"
+
+      - name: Build the compiler
+        timeout-minutes: 15
+        run: |
+          eval $(opam env)
+          dune build --root . bin/main.exe @test/stage-source-trees
+
+      - name: An older OpenSSL is a compile error
+        run: |
+          if env -u MARCH_OPENSSL_PREFIX _build/default/bin/main.exe --compile -o "$RUNNER_TEMP/load" test/quic/load.march >"$RUNNER_TEMP/log" 2>&1; then
+            echo "::error::a Quic program compiled against the system's OpenSSL"; exit 1
+          fi
+          grep '^march: Quic is used, but it needs OpenSSL 3.5' "$RUNNER_TEMP/log"
+
+      - name: Closing, load, idle connections, aioquic
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh
+
+      - name: Under ASAN and UBSan
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh --sanitize
+
+      - name: Under TSAN
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh --tsan
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: quic-march
 
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its

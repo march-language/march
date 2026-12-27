@@ -1,0 +1,585 @@
+-- QUIC connections and streams (RFC 9000), over ngtcp2 and OpenSSL.
+--
+-- One connection carries many streams.  A stream is a pipe of bytes with its
+-- own flow control: data lost on one stream does not hold up the others.  Every
+-- connection is encrypted (TLS 1.3), and both sides must agree on a protocol
+-- name (ALPN) when they connect.
+--
+-- Compiled programs only, and only where OpenSSL is 3.5 or later (3.x): with an
+-- older one, a program that uses this module does not compile.  Other programs
+-- link nothing of it.
+--
+-- Public API:
+--   Quic.listen(host, port, identity, config)  : Result(Result(QuicEndpoint, QuicError), CapError)
+--   Quic.connect(host, port, trust, config)    : Result(Result(QuicConnection, QuicError), CapError)
+--   Quic.defaults(alpn)                        : QuicConfig
+--   Quic.accept(endpoint, timeout_ms)          : Result(QuicConnection, QuicError)
+--   Quic.local_port(endpoint)                  : Result(Int, QuicError)
+--   Quic.close_endpoint(endpoint, drain_ms)    : ()
+--   Quic.open_bi(conn, timeout_ms)             : Result((QuicSendStream, QuicRecvStream), QuicError)
+--   Quic.accept_bi(conn, timeout_ms)           : Result((QuicSendStream, QuicRecvStream), QuicError)
+--   Quic.open_uni(conn, timeout_ms)            : Result(QuicSendStream, QuicError)
+--   Quic.accept_uni(conn, timeout_ms)          : Result(QuicRecvStream, QuicError)
+--   Quic.write(send, data, timeout_ms)         : Result((), QuicError)
+--   Quic.finish(send)                          : Result((), QuicError)
+--   Quic.reset(send, code)                     : ()
+--   Quic.read(recv, max_bytes, timeout_ms)     : Result(Option(String), QuicError)
+--   Quic.read_all(recv, max_bytes, timeout_ms) : Result(String, QuicError)
+--   Quic.stop(recv, code)                      : ()
+--   Quic.peer_addr(conn) / Quic.alpn(conn)     : Result(String, QuicError)
+--   Quic.stats(conn)                           : Result(QuicStats, QuicError)
+--   Quic.close(conn, code, reason)             : ()
+--   Quic.error_message(e)                      : String
+--
+-- Timeouts are in milliseconds.  0 does not wait, a negative one waits for as
+-- long as it takes.  A wait parks the green thread, not an OS thread.
+--
+-- Listening checks IO.NetListen on the port, and connecting checks
+-- IO.NetConnect.TLS on host:port: the outer Err(CapError(...)) is a refusal,
+-- which opens nothing.  Using a handle you hold needs no capability.
+--
+-- Closing a handle wakes every task that waits on it with
+-- Err(QuicError.Closed), and so is every use after that.  A handle that is
+-- dropped instead of closed ends like this:
+--
+-- - a connection closes with code 0 once its streams are over too, after 30
+--   seconds at most.  A server may take a stream from a connection and forget
+--   the connection;
+-- - a send stream that was not finished is reset, with code 0;
+-- - a receive stream that was not read to its end is stopped, with code 0;
+-- - an endpoint refuses new connections, and its open ones go on.
+--
+-- When the program exits, open connections close at once with code 0, and data
+-- not yet delivered is lost.  A client should read the reply before it leaves,
+-- and a server should call `close_endpoint` with time to drain.
+--
+-- Send one line to a server on the same machine, and print its answer.  The
+-- certificate is a file you have; `Insecure` skips checking it, for a test.
+--
+-- ```march
+-- mod QuicHello do
+--   needs IO
+--
+--   fn main() do
+--     let config = Quic.defaults(["hello"])
+--     match Authority.must(Quic.connect("localhost", 4433, Insecure, config)) do
+--       Err(e) -> println(Quic.error_message(e))
+--       Ok(conn) ->
+--         match Quic.open_bi(conn, 1000) do
+--           Err(e) -> println(Quic.error_message(e))
+--           Ok((out, back)) ->
+--             let _ = Quic.write(out, "hello", 1000)
+--             let _ = Quic.finish(out)
+--             match Quic.read_all(back, 65536, 5000) do
+--               Ok(reply) -> println(reply)
+--               Err(e) -> println(Quic.error_message(e))
+--             end
+--         end
+--     end
+--   end
+-- end
+-- ```
+
+mod Quic do
+  needs IO.NetListen
+  needs IO.NetConnect.TLS
+  -- Every refinement contract below is proved, not just checked where it
+  -- can be: an obligation the checker cannot discharge is a compile error.
+  cap verified
+
+  -- A listening socket.  Opaque, like the three below: a handle box
+  -- (runtime/march_handle.c) over runtime/march_quic.c's own object.
+  opaque type QuicEndpoint = QuicEndpoint(Socket)
+  opaque type QuicConnection = QuicConnection(Socket)
+  opaque type QuicSendStream = QuicSendStream(Socket)
+  opaque type QuicRecvStream = QuicRecvStream(Socket)
+
+  -- MARCH_HANDLE_QUIC_* (runtime/march_runtime.h).
+  pfn kind_endpoint() : Int do 10 end
+  pfn kind_conn() : Int do 11 end
+  pfn kind_send() : Int do 12 end
+  pfn kind_recv() : Int do 13 end
+
+  -- What went wrong.  Codes are the application's own numbers, chosen by the
+  -- peer; TransportError's are those of RFC 9000 §20.
+  --
+  -- - `OpenFailed`: no socket, no address, or an unusable certificate.
+  -- - `HandshakeFailed`: no connection was made.
+  -- - `TransportError`: the connection broke.
+  -- - `PeerClosed(code, reason)`: the peer closed the connection.
+  -- - `StreamReset(code)`: the peer gave up sending on this stream.
+  -- - `StreamStopped(code)`: the peer does not want more of this stream.
+  -- - `IdleTimeout`: nothing was heard from the peer for `idle_ms`.
+  -- - `TimedOut`: this call's own timeout ran out.  The handle still works.
+  -- - `Closed`: closed on this side.
+  type QuicError
+    = OpenFailed(String)
+    | HandshakeFailed(String)
+    | TransportError(Int, String)
+    | PeerClosed(Int, String)
+    | StreamReset(Int)
+    | StreamStopped(Int)
+    | IdleTimeout
+    | TimedOut
+    | Closed
+
+  -- A server's certificate chain and private key: the names of two PEM files,
+  -- or the PEM text itself.
+  type QuicIdentity = IdentityFiles(String, String) | IdentityPem(String, String)
+
+  -- Whom a client believes: the system's certificate authorities, those in a
+  -- PEM file, those in PEM text, or anybody.  `Insecure` checks nothing, so
+  -- whoever is on the network can pose as the server.
+  type QuicTrust = SystemRoots | TrustFile(String) | TrustPem(String) | Insecure
+
+  -- Limits for an endpoint or a client connection; start from `defaults`.  One
+  -- that makes no sense, such as a negative window, is Err(OpenFailed(...)).
+  --
+  -- - `alpn`: protocol names, the preferred one first.
+  -- - `idle_ms`: how long a silent connection lives; 0 is for ever.
+  -- - `handshake_ms`: how long connecting may take.
+  -- - `max_streams_bi`, `max_streams_uni`: how many streams the peer may have
+  --   open at once.
+  -- - `stream_window`, `conn_window`: how many received bytes may wait to be
+  --   read, for one stream and for all of a connection's.  The second is shared:
+  --   streams nobody reads can use it up and stall the rest.
+  -- - `send_buffer`: how many bytes a stream may have written that the peer has
+  --   not acknowledged; past that, `write` waits.
+  -- - `max_connections`, `max_buffered`: an endpoint's connections, and the bytes
+  --   all of them together may hold; past those it refuses new ones.
+  type QuicConfig = {
+    alpn:            List(String),
+    idle_ms:         Int,
+    handshake_ms:    Int,
+    max_streams_bi:  Int,
+    max_streams_uni: Int,
+    stream_window:   Int,
+    conn_window:     Int,
+    send_buffer:     Int,
+    max_connections: Int,
+    max_buffered:    Int
+  }
+
+  -- Counters for a connection.  `rtt_us` is the smoothed round trip in
+  -- microseconds, `window` how many bytes may be on their way at once.
+  type QuicStats = {
+    rtt_us:       Int,
+    window:       Int,
+    bytes_sent:   Int,
+    bytes_recv:   Int,
+    packets_sent: Int,
+    packets_recv: Int,
+    packets_lost: Int
+  }
+
+  doc """
+  The usual limits: 30 s idle, 10 s to connect, 100 streams of each kind, 256 KiB
+  a stream and 1 MiB a connection.
+
+  ## Examples
+
+      let config = { Quic.defaults(["echo"]) with idle_ms: 5000 }
+  """
+  fn defaults(alpn : List(String)) : QuicConfig do
+    { alpn: alpn, idle_ms: 30000, handshake_ms: 10000, max_streams_bi: 100, max_streams_uni: 100,
+      stream_window: 262144, conn_window: 1048576, send_buffer: 262144,
+      max_connections: 10000, max_buffered: 268435456 }
+  end
+
+  doc """
+  A human-readable description of a QuicError.
+
+  ## Examples
+
+      Quic.error_message(StreamReset(7))  -- "the peer reset the stream (code 7)"
+  """
+  fn error_message(e : QuicError) : String do
+    match e do
+    OpenFailed(m)        -> "open failed: " ++ m
+    HandshakeFailed(m)   -> "handshake failed: " ++ m
+    TransportError(c, m) -> "connection error " ++ int_to_string(c) ++ ": " ++ m
+    PeerClosed(c, m)     -> "the peer closed the connection (code " ++ int_to_string(c) ++ "): " ++ m
+    StreamReset(c)       -> "the peer reset the stream (code " ++ int_to_string(c) ++ ")"
+    StreamStopped(c)     -> "the peer stopped the stream (code " ++ int_to_string(c) ++ ")"
+    IdleTimeout          -> "the connection was silent for too long"
+    QuicError.TimedOut   -> "timed out"
+    QuicError.Closed     -> "closed"
+    end
+  end
+
+  -- The builtins' (kind, code, message): runtime/march_quic.c's QE_*.
+  pfn error_of(e : (Int, Int, String)) : QuicError do
+    match e do
+    (1, _, m) -> OpenFailed(m)
+    (2, _, m) -> HandshakeFailed(m)
+    (3, c, m) -> TransportError(c, m)
+    (4, c, m) -> PeerClosed(c, m)
+    (5, c, _) -> StreamReset(c)
+    (6, c, _) -> StreamStopped(c)
+    (7, _, _) -> IdleTimeout
+    (8, _, _) -> QuicError.TimedOut
+    (_, _, _) -> QuicError.Closed
+    end
+  end
+
+  -- The order march_quic.c reads them in.
+  pfn options(c : QuicConfig) : List(Int) do
+    [c.idle_ms, c.handshake_ms, c.max_streams_bi, c.max_streams_uni, c.stream_window,
+     c.conn_window, c.send_buffer, c.max_connections, c.max_buffered]
+  end
+
+  -- Run f on the raw value in b, or Err(Closed) when b is closed.
+  pfn using(b : Socket, kind : Int, f : Int -> Result(a, (Int, Int, String))) : Result(a, QuicError) do
+    let raw = handle_enter(b, kind)
+    if raw == -1 do Err(QuicError.Closed) else
+      let r = f(raw)
+      handle_leave(b)
+      match r do
+      Ok(v)  -> Ok(v)
+      Err(e) -> if handle_is_closed(b) do Err(QuicError.Closed) else Err(error_of(e)) end
+      end
+    end
+  end
+
+  -- Run f on the raw value in b, unless b is closed; then close b.
+  pfn ending(b : Socket, kind : Int, f : Int -> ()) : () do
+    let raw = handle_enter(b, kind)
+    if raw == -1 do () else
+      f(raw)
+      handle_leave(b)
+      let _ = handle_close(b)
+      ()
+    end
+  end
+
+  doc """
+  Listen for connections. host `""` or `"0.0.0.0"` is every IPv4 interface,
+  `"::"` every interface over IPv4 and IPv6; port 0 picks a free port (see
+  `local_port`). The port is a UDP port. A client that offers none of the
+  config's protocol names is turned away.
+
+  A refused capability check (IO.NetListen on the port) is the outer
+  `Err(CapError(...))`.
+
+  ## Examples
+
+      let server = Authority.must(
+        Quic.listen("", 4433, IdentityFiles("cert.pem", "key.pem"), Quic.defaults(["echo"])))
+  """
+  fn listen(host : String, port : {Int | _ >= 0 else "a port is at least 0" && _ <= 65535 else "a port is at most 65535"},
+            identity : QuicIdentity, config : QuicConfig) : Result(Result(QuicEndpoint, QuicError), CapError) do
+    let? _ = Authority.check("IO.NetListen", int_to_string(port))
+    let r = match identity do
+      IdentityFiles(cert, key) -> quic_listen(host, port, cert, key, 1, config.alpn, options(config))
+      IdentityPem(cert, key)   -> quic_listen(host, port, cert, key, 0, config.alpn, options(config))
+    end
+    match r do
+    Ok(raw) ->
+      let b : Socket = handle_new(kind_endpoint(), raw, 0)
+      Ok(Ok(QuicEndpoint(b)))
+    Err(e) -> Ok(Err(error_of(e)))
+    end
+  end
+
+  doc """
+  Connect to a server and finish the handshake. The server's certificate must
+  be one that `trust` accepts, and name `host`. A host with several addresses is
+  tried at one of them, an IPv4 one if it has any. Each connection has a socket
+  of its own.
+
+  A refused capability check (IO.NetConnect.TLS on `host:port`) is the outer
+  `Err(CapError(...))`.
+
+  ## Examples
+
+      let conn = Authority.must(
+        Quic.connect("example.com", 4433, SystemRoots, Quic.defaults(["echo"])))
+  """
+  fn connect(host : String, port : {Int | _ >= 0 else "a port is at least 0" && _ <= 65535 else "a port is at most 65535"},
+             trust : QuicTrust, config : QuicConfig) : Result(Result(QuicConnection, QuicError), CapError) do
+    let? _ = Authority.check("IO.NetConnect.TLS", host ++ ":" ++ int_to_string(port))
+    let r = match trust do
+      SystemRoots  -> quic_connect(host, port, 0, "", config.alpn, options(config))
+      TrustFile(f) -> quic_connect(host, port, 1, f, config.alpn, options(config))
+      TrustPem(p)  -> quic_connect(host, port, 2, p, config.alpn, options(config))
+      Insecure     -> quic_connect(host, port, 3, "", config.alpn, options(config))
+    end
+    match r do
+    Ok(raw) -> Ok(Ok(connection(raw)))
+    Err(e)  -> Ok(Err(error_of(e)))
+    end
+  end
+
+  pfn connection(raw : Int) : QuicConnection do
+    let b : Socket = handle_new(kind_conn(), raw, 0)
+    QuicConnection(b)
+  end
+
+  pfn sender(raw : Int) : QuicSendStream do
+    let b : Socket = handle_new(kind_send(), raw, 0)
+    QuicSendStream(b)
+  end
+
+  pfn receiver(raw : Int) : QuicRecvStream do
+    let b : Socket = handle_new(kind_recv(), raw, 0)
+    QuicRecvStream(b)
+  end
+
+  doc "Wait for the next connection. Its handshake is done."
+  fn accept(endpoint : QuicEndpoint, timeout_ms : Int) : Result(QuicConnection, QuicError) do
+    match endpoint do
+    QuicEndpoint(b) ->
+      match using(b, kind_endpoint(), fn raw -> quic_accept(raw, timeout_ms)) do
+      Ok(raw) -> Ok(connection(raw))
+      Err(e)  -> Err(e)
+      end
+    end
+  end
+
+  doc "The port this endpoint listens on (the one the OS picked for port 0)."
+  fn local_port(endpoint : QuicEndpoint) : Result({Int | _ >= 0 && _ <= 65535}, QuicError) do
+    match endpoint do
+    QuicEndpoint(b) ->
+      match using(b, kind_endpoint(), fn raw -> Ok(quic_local_port(raw))) do
+      Ok(p)  -> if p >= 0 && p <= 65535 do Ok(p) else Err(QuicError.Closed) end
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc """
+  Stop listening. New connections are refused at once. The open ones have
+  `drain_ms` to end on their own; those left then close with code 0. The port is
+  free when this returns.
+  """
+  fn close_endpoint(endpoint : QuicEndpoint, drain_ms : Int) : () do
+    match endpoint do
+    QuicEndpoint(b) -> ending(b, kind_endpoint(), fn raw -> quic_close_endpoint(raw, drain_ms))
+    end
+  end
+
+  doc """
+  Open a stream both sides can write to. Waits while the peer has as many open
+  as it allows. The peer sees the stream once something is written on it.
+  """
+  fn open_bi(conn : QuicConnection, timeout_ms : Int) : Result((QuicSendStream, QuicRecvStream), QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      match using(b, kind_conn(), fn raw -> quic_open(raw, 0, timeout_ms)) do
+      Ok(s)  -> Ok((sender(s), receiver(s)))
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc "Wait for the next two-way stream that the peer opened."
+  fn accept_bi(conn : QuicConnection, timeout_ms : Int) : Result((QuicSendStream, QuicRecvStream), QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      match using(b, kind_conn(), fn raw -> quic_accept_stream(raw, 0, timeout_ms)) do
+      Ok(s)  -> Ok((sender(s), receiver(s)))
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc "Open a stream only this side can write to. Waits as `open_bi` does."
+  fn open_uni(conn : QuicConnection, timeout_ms : Int) : Result(QuicSendStream, QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      match using(b, kind_conn(), fn raw -> quic_open(raw, 1, timeout_ms)) do
+      Ok(s)  -> Ok(sender(s))
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc "Wait for the next one-way stream that the peer opened."
+  fn accept_uni(conn : QuicConnection, timeout_ms : Int) : Result(QuicRecvStream, QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      match using(b, kind_conn(), fn raw -> quic_accept_stream(raw, 1, timeout_ms)) do
+      Ok(s)  -> Ok(receiver(s))
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc """
+  Send data on a stream. Returns when all of it is queued, not when it has
+  arrived; waits while the stream's send buffer is full. After `TimedOut`, some of
+  the data may be queued already, and there is no telling how much. Two tasks
+  writing on one stream at once can have their data mixed.
+  """
+  fn write(stream : QuicSendStream, data : String, timeout_ms : Int) : Result((), QuicError) do
+    match stream do
+    QuicSendStream(b) -> using(b, kind_send(), fn raw -> quic_write(raw, data, timeout_ms))
+    end
+  end
+
+  doc """
+  Say that nothing more will be written. The peer reads to the end of what was;
+  the stream is closed on this side.
+  """
+  fn finish(stream : QuicSendStream) : Result((), QuicError) do
+    match stream do
+    QuicSendStream(b) ->
+      let r = using(b, kind_send(), fn raw -> quic_finish(raw))
+      let _ = handle_close(b)
+      r
+    end
+  end
+
+  doc """
+  Give up on a stream: what has not arrived never will, and the peer's reads
+  fail with `StreamReset(code)`.
+  """
+  fn reset(stream : QuicSendStream, code : {Int | _ >= 0 else "an error code is at least 0"}) : () do
+    match stream do
+    QuicSendStream(b) -> ending(b, kind_send(), fn raw -> quic_reset(raw, code))
+    end
+  end
+
+  doc """
+  The next bytes of a stream, at most `max_bytes` of them (and 64 KiB), as soon
+  as there are any. `Ok(None)` is the end: the peer finished, and all of it has
+  been read.
+  """
+  fn read(stream : QuicRecvStream, max_bytes : {Int | _ > 0 else "read at least one byte"}, timeout_ms : Int) : Result(Option(String), QuicError) do
+    match stream do
+    QuicRecvStream(b) ->
+      match using(b, kind_recv(), fn raw -> quic_read(raw, max_bytes, timeout_ms)) do
+      Ok("") -> Ok(None)
+      Ok(s)  -> Ok(Some(s))
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc """
+  Everything up to the end of the stream. A stream with more than `max_bytes` is
+  stopped (code 0) and answers `Err(StreamStopped(0))`. `timeout_ms` is for each
+  read, not for the whole.
+  """
+  fn read_all(stream : QuicRecvStream, max_bytes : Int, timeout_ms : Int) : Result(String, QuicError) do
+    read_rest(stream, max_bytes, timeout_ms, [])
+  end
+
+  pfn read_rest(stream : QuicRecvStream, room : Int, timeout_ms : Int, got : List(String)) : Result(String, QuicError) do
+    match read(stream, 65536, timeout_ms) do
+    Err(e)   -> Err(e)
+    Ok(None) -> Ok(string_join(List.reverse(got), ""))
+    Ok(Some(s)) ->
+      let left = room - string_byte_length(s)
+      if left < 0 do
+        stop(stream, 0)
+        Err(StreamStopped(0))
+      else read_rest(stream, left, timeout_ms, Cons(s, got)) end
+    end
+  end
+
+  doc """
+  Say that this side will read no more. The peer's writes fail with
+  `StreamStopped(code)`.
+  """
+  fn stop(stream : QuicRecvStream, code : {Int | _ >= 0 else "an error code is at least 0"}) : () do
+    match stream do
+    QuicRecvStream(b) -> ending(b, kind_recv(), fn raw -> quic_stop(raw, code))
+    end
+  end
+
+  doc """
+  The peer's address now: `"192.0.2.1:4433"` or `"[2001:db8::1]:4433"`. It
+  changes when the peer moves to another network.
+  """
+  fn peer_addr(conn : QuicConnection) : Result(String, QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      using(b, kind_conn(), fn raw -> match quic_conn_info(raw) do (addr, _) -> Ok(addr) end)
+    end
+  end
+
+  doc "The protocol name the two sides agreed on."
+  fn alpn(conn : QuicConnection) : Result(String, QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      using(b, kind_conn(), fn raw -> match quic_conn_info(raw) do (_, name) -> Ok(name) end)
+    end
+  end
+
+  doc "The connection's counters. They stay after the connection has ended."
+  fn stats(conn : QuicConnection) : Result(QuicStats, QuicError) do
+    match conn do
+    QuicConnection(b) ->
+      match using(b, kind_conn(), fn raw -> Ok(quic_stats(raw))) do
+      Ok([rtt, window, bs, br, ps, pr, lost]) ->
+        Ok({ rtt_us: rtt, window: window, bytes_sent: bs, bytes_recv: br,
+             packets_sent: ps, packets_recv: pr, packets_lost: lost })
+      Ok(_)  -> Err(QuicError.Closed)
+      Err(e) -> Err(e)
+      end
+    end
+  end
+
+  doc """
+  Close a connection at once, with a code and a reason for the peer. Every
+  stream ends with it, and data not yet delivered is lost: to be sure that the
+  peer has it all, let the peer close.
+  """
+  fn close(conn : QuicConnection, code : {Int | _ >= 0 else "an error code is at least 0"}, reason : String) : () do
+    match conn do
+    QuicConnection(b) -> ending(b, kind_conn(), fn raw -> quic_close(raw, code, reason))
+    end
+  end
+
+  -- A closed handle answers Closed at once: no raw operation runs and nothing is
+  -- released twice.
+
+  @[lemma]
+  @[symbolic]
+  fn accept_closed(endpoint : QuicEndpoint, timeout_ms : Int)
+    : {Unit | on_result(accept(endpoint, timeout_ms),
+                handle_enter(match endpoint do QuicEndpoint(raw) -> raw end, 10), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_bi_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(open_bi(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_bi_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(accept_bi(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_uni_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(open_uni(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_uni_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(accept_uni(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn write_closed(stream : QuicSendStream, data : String, timeout_ms : Int)
+    : {Unit | on_result(write(stream, data, timeout_ms),
+                handle_enter(match stream do QuicSendStream(raw) -> raw end, 12), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn read_closed(stream : QuicRecvStream, max_bytes : Int, timeout_ms : Int)
+    : {Unit | on_result(read(stream, max_bytes, timeout_ms),
+                handle_enter(match stream do QuicRecvStream(raw) -> raw end, 13), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn stats_closed(conn : QuicConnection)
+    : {Unit | on_result(stats(conn),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+end

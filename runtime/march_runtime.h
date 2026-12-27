@@ -481,6 +481,10 @@ void march_open_calls_actor_died(int64_t pid);
 #define MARCH_HANDLE_TLS          7   /* raw: SSL*, aux: its TCP fd */
 #define MARCH_HANDLE_TLS_CTX      8   /* raw: SSL_CTX* */
 #define MARCH_HANDLE_PROCESS      9   /* raw: live-process slot handle */
+#define MARCH_HANDLE_QUIC_ENDPOINT 10 /* raw: march_quic.c's own structures */
+#define MARCH_HANDLE_QUIC_CONN     11
+#define MARCH_HANDLE_QUIC_SEND     12
+#define MARCH_HANDLE_QUIC_RECV     13
 void   *march_handle_new(int64_t kind, int64_t raw, int64_t aux);
 /* raw with the in-flight count raised, or -1 when closed.  Fatal (the fatal
  * hook runs, then abort) when h is not a handle or not of [kind]; a
@@ -537,6 +541,9 @@ void    march_handle_set_spare_free(void (*fn)(void *spare));
  * file (march_udp.c, march_tls.c register theirs from a constructor, so the
  * box itself stays a core file).  An unregistered UDP release is close(raw). */
 void    march_handle_set_releaser(int64_t kind, void (*fn)(int64_t raw, int64_t aux));
+/* What wakes the uses in flight when a box of [kind] is closed, for a kind whose
+ * waits are not on a descriptor.  Called by march_handle_close before the release. */
+void    march_handle_set_canceller(int64_t kind, void (*fn)(int64_t raw, int64_t aux));
 /* Test hook (test/test_handle.c): when set, replaces every release. */
 extern void (*march_handle_test_release_hook)(int64_t kind, int64_t raw, int64_t aux);
 /* Release a live-process slot the way process_wait_proc does, without

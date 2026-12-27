@@ -33,6 +33,12 @@ git log is authoritative for exact commits.
   [capability audit guide](docs/capability-audit.md#narrowing).
 - **The `wide_needs` hint.** A module that declares `needs IO` and only reads files is told to declare
   `needs IO.FileRead`; `forge fix` rewrites the line. It is a hint, and stays silent for a module with `main`.
+- **QUIC.** The `Quic` module has QUIC clients and servers: `Quic.listen` and `Quic.connect`, then many
+  streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
+  programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
+  names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
+- **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
+  instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
   behind each wait, and the messages no code makes and the actors no code starts. The facts behind it (`actor`,
   `handler`, `spawns`, `supervises`, `sends`, `calls`, `makes`) are there for your own rules. See `docs/tooling.md`.
@@ -43,7 +49,6 @@ git log is authoritative for exact commits.
 - **`march caps --declared` and `march caps --grant-diff`.** `march caps --declared DIR...` prints the `needs` each
   directory's source declares, and `march caps --grant-diff --old E... --new E...` prints which grant entries were
   gained and lost, compared as scopes. Both only parse, so they answer in milliseconds. `forge audit` uses them.
-
 - **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
   `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
   `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
@@ -221,6 +226,18 @@ git log is authoritative for exact commits.
   byte-identical to the fresh one. On a large
   application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
   7.5 s less CPU; the saving depends on how many units an edit changes.
+- **A dev build no longer writes LLVM IR for the units it does not compile.** The object store
+  above was keyed on a unit's IR text, so every unit was still emitted on every build. A build now
+  also stores a record per unit under a key computed before emission (the unit's own functions,
+  every signature and type of the program, and the compiler's switches). A rebuild that finds a
+  unit's record and object skips the unit: no IR, no `clang`. `--timings` shows
+  `emit-skip(<left out>/<units>)`, and a unit that was left out has no `<file>.u<k>.ll`. On a
+  large application (4 cores, `forge build`) a body edit leaves 7 of 8 units out: the `llvm-emit`
+  stage goes from 5.9 s to 3.3 s and the build uses 7 s less CPU. An edit that adds or removes a
+  function, a lambda or a type, or changes a signature, still emits every unit.
+  `MARCH_NO_EMIT_SKIP=1` emits every unit; `MARCH_OBJECT_STORE_VERIFY=1` now also emits every
+  unit it has a record for and fails the build if the record names another IR text.
+  `--release` and other one-unit builds are unchanged.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out

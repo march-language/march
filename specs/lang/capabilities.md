@@ -891,7 +891,8 @@ sequentially when spawning is refused, `IO.inspect` and `debug` still return
 their argument, and the Logger drops a line or a timestamp.
 
 **Handles need no capability.** A `File.Handle`, `File.Dir`, `Socket`,
-`Listener`, `Udp.UdpSocket`, `Tls.TlsConn`, `WebSocket.WsSocket` or `Process`
+`Listener`, `Udp.UdpSocket`, `Tls.TlsConn`, `WebSocket.WsSocket`, `Process` or one of the
+four `Quic` handles (`QuicEndpoint`, `QuicConnection`, `QuicSendStream`, `QuicRecvStream`)
 is an unforgeable, reference-counted handle: user code gets one only from a
 checked open (`File.open`, `Socket.connect`, `Socket.listen`,
 `Process.spawn_async`, ...), and the raw integer builtins under them
@@ -937,7 +938,9 @@ An operation is refused at run time when it lies outside the current
 authority: `main`'s request, narrowed by `--grant` or `MARCH_GRANT` at launch,
 and by each function `needs` clause and `restrict` block it runs under; see
 [Run-time authority](#run-time-authority). UDP sockets and TLS contexts are handles opened by a
-checked open (`Udp.open`, `Tls.client_ctx`). `HttpServer.listen`, `spawn_n` and
+checked open (`Udp.open`, `Tls.client_ctx`). `Quic.listen` checks `IO.NetListen` on the
+port and `Quic.connect` checks `IO.NetConnect.TLS` on `host:port`; using the connections and
+streams that follow needs nothing more. `HttpServer.listen`, `spawn_n` and
 `bind_host` check `IO.NetListen` (on the port, each extra `listener` or `plain_listener`
 port, the bind address) and return `Result((), CapError)` / `Result(Int, CapError)`;
 `Udp.resolve` checks `IO.NetConnect` on its `host:port` and returns

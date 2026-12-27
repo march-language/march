@@ -151,6 +151,10 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     end
   in
   let tir = Mono.monomorphize ?iface_methods ?pruned tir in
+  (* Dev builds: the type variables Mono leaves behind get names that do not
+     move with the type checker's counter ([Tvar_canon]), before any pass
+     builds a table from the module's types. *)
+  let tir = if !Tir_names.fn_local_counters then Tvar_canon.run tir else tir in
   snap "tir-mono" tir;
   stamp_tir "mono" tir;
   (* After mono, update tm_exports to use monomorphized names *)
