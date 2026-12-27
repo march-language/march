@@ -35,7 +35,7 @@ not the reason.
 
 ## What the test compares
 
-`forge/test/test_forge_march.ml`, case 12; see `forge/march/README.md`.
+`forge/test/test_forge_march.ml`, case 13; see `forge/march/README.md`.
 
 ## Deliberate breaks
 

@@ -134,7 +134,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, twelve cases:
+`forge/test/test_forge_march.ml`, thirteen cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -276,7 +276,7 @@ plain breadth-first walk.
     than `forge-march` does; and a signal sent to forge while the program
     runs.
 
-12. `forge build`: 18 trees and 26 forms of the command (an app, for a dev,
+13. `forge build`: 18 trees and 26 forms of the command (an app, for a dev,
     release, JS, Linux and browser build; `run --compiled`; warnings in the
     entry and elsewhere; an entry that does not compile; a slow entry beside
     a file that does not typecheck, whose compiler must be stopped; an
