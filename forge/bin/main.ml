@@ -1319,7 +1319,18 @@ let facts_cmd =
            ~doc:"Print $(b,obligation) facts too: each contract the refinement checker looked at, and \
                  its verdict. Needs z3. $(b,--rules) collects them by itself when the rules read them")
   in
-  let run rules goal why_cap from all explain obligations =
+  let actors =
+    Arg.(value & flag &
+         info ["actors"]
+           ~doc:"List the actors that may wait for each other's answers for good, the messages no \
+                 code makes and the actors no code starts")
+  in
+  let run rules goal why_cap from all explain obligations actors =
+    if actors then begin
+      if rules <> None || goal <> None || why_cap <> None || from <> None || all || explain || obligations then
+        fail "--actors is a question of its own and takes no other option";
+      finish (Cmd_facts.actors ())
+    end else begin
     if obligations && (rules <> None || why_cap <> None) then
       fail "--obligations is for printing the facts; --rules collects them when the rules read them";
     match rules, why_cap with
@@ -1336,6 +1347,7 @@ let facts_cmd =
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
       else handle (Cmd_facts.print ~obligations ())
+    end
   in
   Cmd.v (Cmd.info "facts"
            ~doc:"Print what the compiler knows about the project as facts, or run Datalog rules over them"
@@ -1349,8 +1361,9 @@ let facts_cmd =
              `Pre "  forge facts                                  # every fact\n\
                   \  forge facts --why-cap IO.Network             # where main reaches the network\n\
                   \  forge facts --why-cap IO.FileWrite --from Store.save --explain\n\
+                  \  forge facts --actors                         # may actors block each other?\n\
                   \  forge facts --rules rules.dl 'dead(F)'       # your own rules" ])
-    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain $ obligations)
+    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain $ obligations $ actors)
 
 (* ------------------------------------------------------------------ forge query *)
 

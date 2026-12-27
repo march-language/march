@@ -86,6 +86,7 @@ trying to do, and the table after it goes from a task to the command.
 | Find a function by name, type or docstring | `forge search "map"`, `forge search --type "List(a) -> (a -> b) -> List(b)"` |
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
+| See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
 | See what a binary may do, or run it in a sandbox | `forge cap inspect`, `forge cap run` |
@@ -544,6 +545,12 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `lemma F` | User function `F` is an `@[lemma]` |
 | `obligation ID F KIND VERDICT LINE` | A contract the refinement checker looked at in `F`. `VERDICT` is `proved`, `violated`, `trusted` or `skipped`; `KIND` is `precondition`, `postcondition`, `division`, `termination`, `overflow` or `assertion`. Only with `--obligations` |
 | `module M FILE` | The file that declares a user module |
+| `actor A MODULE` | An actor of yours or a dependency's |
+| `handler A M F KIND` | `F` is `A`'s code for message `M`. `KIND` is `call` (the handler takes a `Reply`), `message`, or `stop` (`on_stop`) |
+| `spawns F A`, `supervises A B` | `F`'s body starts actor `A`; `A`'s `supervise` block starts `B` |
+| `sends F A M` | `F`'s body sends message `M` to `A` and goes on: `send`, `send_checked`, `Actor.cast`, `Actor.send_after` |
+| `calls F A M` | `F`'s body calls `A` with `M` and waits: `Actor.call` |
+| `makes F A M` | `F`'s body builds `A`'s message `M`, whether or not it sends it |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
 
@@ -573,6 +580,50 @@ reaches(F, F) :- fn(F, user, _).
 reaches(F, H) :- reaches(F, G), refs(G, H).
 unproved(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).
 ```
+
+#### What the actors do to each other
+
+An `Actor.call` waits, and an actor that waits takes no other message. If `Stock` calls `Till` while `Till` calls `Stock`, neither answers, and both calls run until they time out. The types can't show this, because each call is fine alone. `forge facts --actors` looks for it:
+
+```
+$ forge facts --actors
+3 actors, 1 cycle of calls
+
+these may wait for each other until a call times out:
+  Shop.Stock -> Shop.Till -> Shop.Stock
+      Shop.Stock_Audit -> Shop.total calls Shop.Till.Total  (lib/shop.march:51)
+      Shop.Till_Sell -> Shop.ask calls Shop.Stock.Take  (lib/shop.march:44)
+
+no code makes these messages:
+  Shop.Idle.Nap  (lib/shop.march:41)
+  Shop.Stock.Recount  (lib/shop.march:16)
+
+no code starts these actors:
+  Shop.Idle
+```
+
+Under each cycle is the code that makes each wait: the handler, the functions it goes through, and the call. To break a cycle, make one side a `send`, or pass the value along in the message.
+
+It says "may" for two reasons:
+
+- **It sees actors as declared, not running processes.** A tree whose nodes call their children is a cycle of one actor with itself, and may never block.
+- **It doesn't see order.** The two calls may never happen at the same time.
+
+It can also miss a wait. A function that is generic in its message, or a handler that calls a function value of unknown origin, is listed at the end as not followed. In a library, a message that no code makes may be there for the library's users.
+
+The command only reports. To make `forge check` fail on a cycle, put this in `rules.dl`:
+
+```
+starts(A, F) :- handler(A, _, F, _).
+runs(F, F) :- handler(_, _, F, _).
+runs(F, H) :- runs(F, G), refs(G, H), not starts(G, H).
+waits(A, B) :- handler(A, _, F, _), runs(F, G), calls(G, B, _), actor(B, _).
+far(A, B) :- waits(A, B).
+far(A, C) :- waits(A, B), far(B, C).
+violation_cycle(A) :- far(A, A).
+```
+
+In these facts `A` or `M` is `?` where the source does not say which actor or message is meant. Two actors of the same name in one file are told apart by their module path, as in `Shop.Left.Left__Twin`.
 
 #### Project rules
 

@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
+  behind each wait, and the messages no code makes and the actors no code starts. The facts behind it (`actor`,
+  `handler`, `spawns`, `supervises`, `sends`, `calls`, `makes`) are there for your own rules. See `docs/tooling.md`.
 - **`forge test --affected`.** Runs only the tests that a change since their last passing run can reach, and with
   `--explain` prints the chain of uses for each. Tests that read files, the network or the environment always run,
   as do failed and new ones. See `docs/tooling.md`. The compiler flag behind it is `--test-facts` (with

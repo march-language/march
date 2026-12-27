@@ -14,6 +14,7 @@
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
+--   forge-march facts-actors FACTS_FILE
 --   forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 --   forge-march test-affected [--explain] FACTS_FILE RECORD_FILE ONLY_FILE
 --   forge-march test-record FACTS_FILE RECORD_FILE ONLY_FILE RESULTS_FILE
@@ -51,7 +52,7 @@ mod ForgeMain do
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmTestAffected(Bool, String, String, String) | FmTestRecord(String, String, String, String)
-                 | FmWhyCap(Bool, Bool, Option(String), String, String) | FmUsage
+                 | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
   pfn query_args(args : List(String), explain : Bool) : FmCommand do
     match args do
@@ -196,6 +197,8 @@ mod ForgeMain do
       Cons("test-affected", Cons("--explain", Cons(f, Cons(r, Cons(o, Nil))))) -> FmTestAffected(true, f, r, o)
       Cons("test-affected", Cons(f, Cons(r, Cons(o, Nil)))) -> FmTestAffected(false, f, r, o)
       Cons("test-record", Cons(f, Cons(r, Cons(o, Cons(q, Nil))))) -> FmTestRecord(f, r, o, q)
+      Cons("facts-actors", Cons(facts, Nil)) ->
+        if string_starts_with(facts, "-") do FmUsage else FmActors(facts) end
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
@@ -279,6 +282,7 @@ mod ForgeMain do
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmTestAffected(explain, f, r, o) -> finish(ForgeCmdAffected.run_select(f, r, o, explain))
       FmTestRecord(f, r, o, q) -> finish(ForgeCmdAffected.run_record(f, r, o, q))
+      FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
       FmWhyCap(explain, all, from, facts, cap) -> finish(ForgeCmdFacts.run_why_cap(facts, cap, from, all, explain))
       FmUsage ->
         IO.warn("usage: forge-march tree [--cycles]")
@@ -294,6 +298,7 @@ mod ForgeMain do
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
+        IO.warn("       forge-march facts-actors FACTS_FILE")
         IO.warn("       forge-march test-affected [--explain] FACTS_FILE RECORD_FILE ONLY_FILE")
         IO.warn("       forge-march test-record FACTS_FILE RECORD_FILE ONLY_FILE RESULTS_FILE")
         IO.warn("       forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY")

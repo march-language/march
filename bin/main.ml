@@ -7183,7 +7183,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
          themselves: the checker's tables keep names, not places.  An impl
          method and an actor's handler are spelled as the capability tables
          key them ([Typecheck_caps]); a name they do not hold is dropped. *)
-      let sites = ref [] and modules = ref [] and spans = ref [] and lemmas = ref [] in
+      let sites = ref [] and modules = ref [] and actors = ref [] and spans = ref [] and lemmas = ref [] in
       let note q (sp : March_ast.Ast.span) =
         sites := (q, sp.file, sp.start_line) :: !sites;
         spans := (q, sp) :: !spans
@@ -7212,7 +7212,10 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
                   List.iter (fun (c : March_ast.Ast.fn_clause) -> note q c.fc_span) fd.fn_clauses)
                 idef.March_ast.Ast.impl_methods
-            | March_ast.Ast.DActor (_, name, actor, _) ->
+            | March_ast.Ast.DActor (_, name, actor, sp) ->
+              let key = if prefix = "" then name.March_ast.Ast.txt else prefix ^ "." ^ name.March_ast.Ast.txt in
+              actors := (key, prefix, actor) :: !actors;
+              sites := (key, sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites;
               List.iter (fun (h : March_ast.Ast.actor_handler) ->
                   let name = name.March_ast.Ast.txt ^ "_" ^ h.ah_msg.March_ast.Ast.txt in
                   let q = if prefix = "" then name else prefix ^ "." ^ name in
@@ -7261,7 +7264,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
         end
       in
       List.iter print_endline
-        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules ~actors:!actors
            ~extra:(!lemmas @ obligation_facts) env);
       exit 0
   end;

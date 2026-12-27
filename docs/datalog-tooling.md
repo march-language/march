@@ -569,6 +569,15 @@ a string compared with `level`. For rule text that your program reads at run tim
 `Datalog.of_string(text)`, which returns a `Result`. The full guide, with a worked access
 policy, updates and typed queries, is [Datalog]({{ site.baseurl }}/docs/datalog/).
 
+## Actors that wait for each other
+
+`forge facts --actors` runs rules over what actors send, call and start. It lists cycles of
+`Actor.call`, where each actor waits for the next and none can answer, with the code behind
+each wait. It also lists messages that no code makes and actors that no code starts. The
+rules are in `forge/march/actors.march`, and
+[Tooling]({{ site.baseurl }}/docs/tooling/#what-the-actors-do-to-each-other) has a version
+of them for your `rules.dl`.
+
 ## Which tests a change reaches
 
 `forge test --affected` uses the same engine on a different set of facts: the graph of the
