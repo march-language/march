@@ -22,6 +22,7 @@ let impure_builtins = [
   (* Network / TLS *)
   "tcp_connect"; "tcp_connect_timeout"; "tcp_send_all"; "tcp_recv_all"; "tcp_recv_exact"; "tcp_close"; "tcp_shutdown"; "tcp_local_port";
   "udp_open"; "udp_resolve"; "udp_connect"; "udp_close"; "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
+  "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
   "sleep_ms";
   "tcp_recv_chunk_timeout"; "tcp_set_recv_timeout"; "tcp_recv_timeout";
   "tls_connect"; "tls_read"; "tls_read_timeout"; "tls_write"; "tls_close";
@@ -86,7 +87,7 @@ let impure_prefixes = [
   "task_"; "tcp_"; "tls_"; "http_"; "file_"; "dir_"; "process_"; "actor_";
   "vault_"; "dist_"; "signal_"; "ws_"; "logger_"; "ring_buf_"; "remote_";
   "diag_";
-  "csv_"; "dns_"; "socket_"; "udp_";
+  "csv_"; "dns_"; "socket_"; "udp_"; "quic_";
   (* handle boxes (ocap phase 2): handle_new mints a resource (two calls with
      the same arguments are two boxes), the rest read or change its state *)
   "handle_";

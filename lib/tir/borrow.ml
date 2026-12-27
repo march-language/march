@@ -372,6 +372,10 @@ let extern_borrow_table : (string * bool list) list = [
   ("udp_connect",          [false; true]);
   ("udp_send_batch",       [false; true; true]);
   ("udp_send_many",        [false; true]);
+  ("quic_listen", [true; false; true; true; false; true; true]);
+  ("quic_connect", [true; false; false; true; true; true]);
+  ("quic_close", [false; false; true]);
+  ("quic_write", [false; true; false]);
     (* march_http_server_bind_host copies the host's bytes into a stack
        buffer for inet_pton and keeps nothing. *)
   ("http_server_bind_host", [true]);

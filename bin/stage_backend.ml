@@ -574,10 +574,15 @@ let probe_test_root = Sys.getenv_opt "MARCH_TEST_LIBPROBE_ROOT"
 let probe_exists p =
   Sys.file_exists (match probe_test_root with Some r -> r ^ p | None -> p)
 
+(* MARCH_OPENSSL_PREFIX=DIR builds against the OpenSSL installed there, and runs
+   with it (an rpath): for a host whose own is too old for QUIC.  The flags are
+   part of the cache key (probe_cas_tag), so the switch needs none of its own. *)
 let openssl_probe_flags : string Lazy.t = lazy (
-  match find_runtime_file "march_tls.c" with
-  | None -> ""
-  | Some _ ->
+  match find_runtime_file "march_tls.c", Sys.getenv_opt "MARCH_OPENSSL_PREFIX" with
+  | None, _ -> ""
+  | Some _, Some d when d <> "" ->
+    Printf.sprintf " -I%s/include -L%s/lib -Wl,-rpath,%s/lib -lssl -lcrypto" d d d
+  | Some _, _ ->
     let dirs = [
       "/opt/homebrew/opt/openssl@3";
       "/opt/homebrew/opt/openssl";
@@ -647,6 +652,86 @@ let check_codecs_available ~(cross : bool) : unit =
       missing;
     exit 1
   end
+
+(* QUIC (stdlib/quic.march) needs what OpenSSL added in 3.5: a TLS stack that a
+   QUIC library can drive.  Like a missing codec, an older OpenSSL is a compile
+   error for a program that reaches QUIC, and nothing to any other. *)
+let reaches_quic () =
+  List.exists (String.starts_with ~prefix:"march_quic_")
+    (March_tir.Llvm_builtins.called_c_symbols ())
+
+(* The version of the OpenSSL the probe found: from the header its -I names,
+   else what pkg-config says. *)
+let openssl_version () : (int * int * string) option =
+  let version text =
+    match Scanf.sscanf_opt text "%d.%d" (fun a b -> (a, b)) with
+    | Some (a, b) -> Some (a, b, String.trim text)
+    | None -> None in
+  let line_of ic f =
+    let rec go () = match In_channel.input_line ic with
+      | None -> None
+      | Some l -> (match f l with Some v -> Some v | None -> go ()) in
+    go () in
+  let flags = String.split_on_char ' ' (Lazy.force openssl_probe_flags) in
+  match List.find_opt (String.starts_with ~prefix:"-I") flags with
+  | Some i ->
+    let dir = String.sub i 2 (String.length i - 2) in
+    (try
+       In_channel.with_open_text (Filename.concat dir "openssl/opensslv.h") (fun ic ->
+           line_of ic (fun l ->
+               Option.bind
+                 (Scanf.sscanf_opt l " # define OPENSSL_VERSION_STR \"%s@\"" Fun.id) version))
+     with Sys_error _ -> None)
+  | None when flags = [ "" ] -> None
+  | None ->
+    let ic = Unix.open_process_in "pkg-config --modversion openssl 2>/dev/null" in
+    let v = line_of ic version in
+    ignore (Unix.close_process_in ic);
+    v
+
+let check_quic_available ~(cross : bool) : unit =
+  if reaches_quic () then begin
+    let refuse why =
+      Printf.eprintf "march: Quic is used, but %s\n" why;
+      exit 1 in
+    if cross then refuse "it is not available for cross targets";
+    match openssl_version () with
+    | Some (3, minor, _) when minor >= 5 -> ()
+    | found ->
+      refuse (Printf.sprintf
+                "it needs OpenSSL 3.5 or later (3.x) and this host has %s \
+                 (MARCH_OPENSSL_PREFIX=DIR names another one)"
+                (match found with Some (_, _, v) -> v | None -> "none"))
+  end
+
+(* The QUIC runtime of a program that reaches it, as one archive: march_quic.c,
+   the engine and the vendored ngtcp2, which no other program compiles.  They
+   have flags of their own (ngtcp2's headers and its config.h), hence their own
+   entry in the object cache.  [cflags]: what the rest of the runtime gets. *)
+let quic_archive ~cc ~cflags ~runtime_dir : string =
+  let ng = Filename.concat runtime_dir "third_party/ngtcp2" in
+  let fail why = Printf.eprintf "march: cannot build the QUIC runtime: %s\n" why; exit 1 in
+  let lib = Filename.concat ng "lib" in
+  let sources =
+    List.map (Filename.concat runtime_dir) [ "march_quic.c"; "march_quic_engine.c" ]
+    @ List.map (Filename.concat ng) [ "crypto/shared.c"; "crypto/ossl/ossl.c" ]
+    @ (match Sys.readdir lib with
+       | files ->
+         Array.sort compare files;
+         Array.to_list files
+         |> List.filter (fun f -> Filename.check_suffix f ".c")
+         |> List.map (Filename.concat lib)
+       | exception Sys_error e -> fail e) in
+  let cflags =
+    cflags ^ " -DMARCH_QUIC -DHAVE_CONFIG_H -DNGTCP2_STATICLIB"
+    ^ String.concat "" (List.map (fun d -> " -I" ^ Filename.quote (Filename.concat ng d))
+                          [ "."; "lib/includes"; "lib"; "crypto/includes"; "crypto" ]) in
+  match March_cas.Runtime_archive.ensure ~cc ~cflags ~sources with
+  | Error e -> fail e
+  | Ok objs ->
+    match March_cas.Runtime_archive.ensure_opt_archive ~objs with
+    | Error e -> fail e
+    | Ok a -> a
 
 (* ── The object store (package B5, lib/cas/object_store.ml) ──────────────
 
@@ -867,6 +952,7 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
        this host (or target) lacks stops here with the package name,
        not at a link error (or, before Stage 3, a run-time Err). *)
     check_codecs_available ~cross:(linux_arch_str (parse_target !target_str) <> None);
+    check_quic_available ~cross:(linux_arch_str (parse_target !target_str) <> None);
     if !static_build then
       Static_link.check_supported ~hot_reload:(!hot_reload_prefix <> None)
         ~compile_so:!compile_so
@@ -1469,6 +1555,22 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
     let per_build_runtime_srcs =
       if signing_define = "" && hcr_identity_flags = "" then []
       else [ "march_sig.c"; "march_reload.c"; "march_shell.c"; "march_hcr_identity.c" ] in
+    (* What every runtime object is compiled with, minus the pieces that only
+       matter to a link or to user FFI: -L/-l are inert under -c (and
+       -Wno-unused-command-line-argument is passed), while the -D/-I inside the
+       openssl/compress/blake3 flags genuinely affect codegen and so must be in
+       the key. *)
+    let runtime_cflags =
+      (* cap_sandbox_define MUST be here, not only on the link
+         line: these objects are precompiled and cached, so a
+         define applied at link time never reaches
+         the runtime and --cap-sandbox silently becomes a
+         no-op.  Runtime_archive.ensure keys on cflags, so
+         including it also invalidates objects built without it. *)
+      Printf.sprintf
+        "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
+        (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
+        openssl_flags2 compress_flags2 blake3_flags2 (cap_sandbox_define ^ unwind_define) in
     let runtime_objs =
       let eligible =
         (match xtarget with March_tir.Llvm_emit.Native -> true | _ -> false)
@@ -1484,23 +1586,7 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
               |> List.filter (fun s -> s <> "")) in
         let per_build src = List.mem (Filename.basename src) per_build_runtime_srcs in
         let srcs = List.filter (fun src -> not (per_build src)) all_srcs in
-        (* Byte-identical to the compile half of the command below,
-           minus link-only/user-FFI pieces: -L/-l are inert under -c
-           (and -Wno-unused-command-line-argument is already passed),
-           while the -D/-I inside the openssl/compress/blake3 flags
-           genuinely affect codegen and so must be in the key. *)
-        let cflags =
-          (* cap_sandbox_define MUST be here, not only on the link
-             line: these objects are precompiled and cached, so a
-             define applied at link time never reaches
-             the runtime and --cap-sandbox silently becomes a
-             no-op.  Runtime_archive.ensure keys on cflags, so
-             including it also invalidates objects built without it. *)
-          Printf.sprintf
-            "%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s"
-            (Printf.sprintf " -O%d" (runtime_opt ())) dbg_flag san_flag arch_cflags section_cflags
-            openssl_flags2 compress_flags2 blake3_flags2 (cap_sandbox_define ^ unwind_define) in
-        match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags ~sources:srcs with
+        match March_cas.Runtime_archive.ensure ~cc:cc_driver ~cflags:runtime_cflags ~sources:srcs with
         | Ok objs ->
           (* Each per-build source back where it sat, between the
              objects, so the link order is the monolithic one. *)
@@ -1592,6 +1678,14 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
           else libs in
         ("", " " ^ Filename.quote a ^ bracketed)
     in
+    (* QUIC goes before the archive and the libraries it needs.  Without
+       [opt_archive] those came first, so OpenSSL is named again. *)
+    let post_ll_libs =
+      if !compile_so || not (reaches_quic ()) then post_ll_libs
+      else
+        " " ^ Filename.quote (quic_archive ~cc:cc_driver ~cflags:runtime_cflags ~runtime_dir)
+        ^ (if opt_archive = None && not !static_build then openssl_flags2 else "")
+        ^ post_ll_libs in
     (* [ffi_link] goes AFTER the program's own object ([ll_tmp]).
        GNU ld resolves an archive only against symbols already
        undefined when it reaches it, so an `--ffi-link lib.a` (an

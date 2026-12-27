@@ -1276,6 +1276,11 @@ int march_sched_getaddrinfo(const char *host, const char *port,
  * MARCH_FDWAIT_ERROR (-1): the same three-way shape as march_sched_wait_fd,
  * and the same contract -- never call it under the preempt mask. */
 int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms);
+/* The same for a runtime daemon that serves until the program ends: also
+ * returns MARCH_FDWAIT_ERROR with ECANCELED once the scheduler shuts down (or
+ * the proc is told to stop, march_sched_request_stop), and from then on at
+ * once.  The daemon must then end: the scheduler waits for it. */
+int march_sched_wait_fds_or_stop(const int *fds, int n, int64_t deadline_ms);
 /* pthread_join each of threads[0..n-1] without holding a scheduler.
  *
  * On a green thread the joins run on a detached helper thread and the caller

@@ -1,0 +1,43 @@
+-- Connections that do nothing cost nothing: 40 of them, half closed and half
+-- left open, and then two quiet seconds.  Ends with the endpoint and the open
+-- connections still there, which must not keep the process.  The script
+-- measures the processor time.  Run by scripts/quic-march-test.sh.
+mod Idle do
+  needs IO
+
+  pfn dial(port : Int, n : Int, open : List(QuicConnection)) : List(QuicConnection) do
+    if n == 0 do open
+    else
+      match Authority.must(Quic.connect("127.0.0.1", if port >= 0 && port <= 65535 do port else 0 end, Insecure, Quic.defaults(["echo"]))) do
+        Err(e) -> panic(Quic.error_message(e))
+        Ok(c) ->
+          if n % 2 == 0 do
+            Quic.close(c, 0, "")
+            dial(port, n - 1, open)
+          else dial(port, n - 1, Cons(c, open)) end
+      end
+    end
+  end
+
+  pfn still_open(cs : List(QuicConnection)) : Int do
+    List.length(List.filter(cs, fn c -> match Quic.accept_uni(c, 0) do
+      Err(QuicError.TimedOut) -> true
+      _ -> false
+    end))
+  end
+
+  fn main() : () do
+    match Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), Quic.defaults(["echo"]))) do
+      Err(e) -> panic(Quic.error_message(e))
+      Ok(ep) ->
+        let cs = dial(Result.unwrap_or(Quic.local_port(ep), 0), 40, [])
+        sleep_ms(2000)
+        println(int_to_string(still_open(cs)) ++ " open")
+        match Quic.accept(ep, 0) do
+          Ok(_) -> println("a client is waiting")
+          Err(e) -> println(Quic.error_message(e))
+        end
+        ()
+    end
+  end
+end

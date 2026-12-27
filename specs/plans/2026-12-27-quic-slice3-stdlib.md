@@ -72,8 +72,8 @@ connection ends, unless we closed it.
   names the version found and the version needed.
 - `MARCH_OPENSSL_PREFIX=DIR` names the OpenSSL to build against, for a host whose own is too old.
   It is part of the cache key.
-- The REPL's runtime library gets `march_quic.c` as a stub (`-DMARCH_QUIC_STUB`), as it does for
-  codecs. The interpreter says that QUIC needs a compiled program.
+- The REPL's runtime library gets `march_quic.c` without `-DMARCH_QUIC`, which makes it a stub that
+  says no. The interpreter says that QUIC needs a compiled program.
 
 ## Capabilities
 

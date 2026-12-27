@@ -1,0 +1,279 @@
+-- How things end over QUIC: every handle that closes wakes whoever waits on it,
+-- and every way a peer can end something arrives as its own error.
+-- Run by scripts/quic-march-test.sh with cert.pem and key.pem in the current
+-- directory; prints one line per check.
+mod Closing do
+  needs IO
+
+  pfn say(s : String) : () do
+    println(s)
+    ()
+  end
+
+  pfn check(name : String, got : String, want : String) : () do
+    say(if got == want do "ok " ++ name else "FAIL " ++ name ++ ": got \"" ++ got ++ "\", want \"" ++ want ++ "\"" end)
+  end
+
+  pfn told(r : Result(a, QuicError)) : String do
+    match r do
+      Ok(_) -> "ok"
+      Err(e) -> Quic.error_message(e)
+    end
+  end
+
+  pfn must(what : String, r : Result(a, QuicError)) : a do
+    match r do
+      Ok(v) -> v
+      Err(e) -> panic(what ++ ": " ++ Quic.error_message(e))
+    end
+  end
+
+  pfn config() : QuicConfig do Quic.defaults(["test"]) end
+
+  pfn server(cfg : QuicConfig) : QuicEndpoint do
+    must("listen", Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), cfg)))
+  end
+
+  pfn dial_with(ep : QuicEndpoint, cfg : QuicConfig) : Result(QuicConnection, QuicError) do
+    Authority.must(Quic.connect("localhost", must("port", Quic.local_port(ep)), TrustFile("cert.pem"), cfg))
+  end
+
+  -- A connection, seen from both sides: (client, server).
+  pfn both(ep : QuicEndpoint, cfg : QuicConfig) : (QuicConnection, QuicConnection) do
+    let c = must("connect", dial_with(ep, cfg))
+    (c, must("accept", Quic.accept(ep, 2000)))
+  end
+
+  -- What `wait` answers when `act` runs while it is parked, and "late" if that
+  -- took much longer than it should.
+  pfn woken(name : String, wait : () -> String, act : () -> (), want : String) : () do
+    let t = Authority.must(Task.async(fn () -> wait()))
+    sleep_ms(50)
+    let t0 = sys_uptime_ms()
+    act()
+    let got = Task.await_unwrap(t)
+    let took = sys_uptime_ms() - t0
+    check(name, if took > 1500 do got ++ ", late" else got end, want)
+  end
+
+  pfn endpoints() : () do
+    let ep = server(config())
+    woken("accept, endpoint closes", fn () -> told(Quic.accept(ep, -1)), fn () -> Quic.close_endpoint(ep, 0), "closed")
+    check("accept on a closed endpoint", told(Quic.accept(ep, 0)), "closed")
+    check("port of a closed endpoint", told(Quic.local_port(ep)), "closed")
+    let again = server(config())
+    check("accept, nobody comes", told(Quic.accept(again, 20)), "timed out")
+    check("accept without waiting", told(Quic.accept(again, 0)), "timed out")
+    Quic.close_endpoint(again, 0)
+    -- The port is free once close_endpoint returns.
+    let first = server(config())
+    let port = must("port", Quic.local_port(first))
+    let (c, s) = both(first, config())
+    Quic.close_endpoint(first, 0)
+    check("client of a closed endpoint", told(Quic.accept_bi(c, 2000)), "the peer closed the connection (code 0): ")
+    check("server side of a closed endpoint", told(Quic.accept_bi(s, 2000)), "closed")
+    let second = Authority.must(Quic.listen("127.0.0.1", port, IdentityFiles("cert.pem", "key.pem"), config()))
+    check("the port again", told(second), "ok")
+    match second do
+      Ok(e) -> Quic.close_endpoint(e, 0)
+      Err(_) -> ()
+    end
+  end
+
+  pfn connections() : () do
+    let one = { config() with max_streams_bi: 1, max_streams_uni: 1 }
+    let ep = server(one)
+    let (a, _sa) = both(ep, one)
+    woken("accept_bi, we close", fn () -> told(Quic.accept_bi(a, -1)), fn () -> Quic.close(a, 1, "x"), "closed")
+    let (b, _sb) = both(ep, one)
+    woken("accept_uni, we close", fn () -> told(Quic.accept_uni(b, -1)), fn () -> Quic.close(b, 1, "x"), "closed")
+    let (c, _sc) = both(ep, one)
+    let kept = must("open", Quic.open_bi(c, 1000))
+    check("open past the limit", told(Quic.open_bi(c, 30)), "timed out")
+    woken("open_bi, we close", fn () -> told(Quic.open_bi(c, -1)), fn () -> Quic.close(c, 1, "x"), "closed")
+    check("a stream of a closed connection", (match kept do (out, _) -> told(Quic.write(out, "x", 0)) end), "closed")
+    let (d, sd) = both(ep, one)
+    woken("accept_bi, the peer closes", fn () -> told(Quic.accept_bi(d, -1)), fn () -> Quic.close(sd, 42, "enough"),
+          "the peer closed the connection (code 42): enough")
+    check("open_uni after it", told(Quic.open_uni(d, -1)), "the peer closed the connection (code 42): enough")
+    check("stats after it", told(Quic.stats(d)), "ok")
+    let (e, se) = both(ep, one)
+    woken("open_uni, the peer closes",
+          fn () ->
+            let _first = Quic.open_uni(e, 1000)
+            told(Quic.open_uni(e, -1)),
+          fn () -> Quic.close(se, 7, ""), "the peer closed the connection (code 7): ")
+    let (f, sf) = both(ep, one)
+    woken("accept_uni, the endpoint closes", fn () -> told(Quic.accept_uni(sf, -1)), fn () -> Quic.close_endpoint(ep, 0), "closed")
+    check("its client", told(Quic.accept_uni(f, 2000)), "the peer closed the connection (code 0): ")
+  end
+
+  -- Writes until the stream takes no more.
+  pfn fill(out : QuicSendStream, chunk : String, timeout_ms : Int) : String do
+    match Quic.write(out, chunk, timeout_ms) do
+      Ok(_) -> fill(out, chunk, timeout_ms)
+      Err(e) -> Quic.error_message(e)
+    end
+  end
+
+  -- A stream with "hi" on it: (client's ends, server's ends).
+  pfn stream(c : QuicConnection, s : QuicConnection) : ((QuicSendStream, QuicRecvStream), (QuicSendStream, QuicRecvStream)) do
+    let mine = must("open", Quic.open_bi(c, 1000))
+    match mine do
+      (out, _) -> must("hi", Quic.write(out, "hi", 1000))
+    end
+    let theirs = must("accept_bi", Quic.accept_bi(s, 2000))
+    match theirs do
+      (_, inp) ->
+        match Quic.read(inp, 2, 1000) do
+          Ok(Some("hi")) -> ()
+          Ok(_) -> panic("not hi")
+          Err(e) -> panic("hi: " ++ Quic.error_message(e))
+        end
+    end
+    (mine, theirs)
+  end
+
+  pfn streams() : () do
+    let ep = server(config())
+    let (c, s) = both(ep, config())
+    let big = String.repeat("x", 65536)
+
+    let ((o1, i1), (so1, _si1)) = stream(c, s)
+    check("read, nothing comes", told(Quic.read(i1, 10, 20)), "timed out")
+    woken("read, we stop", fn () -> told(Quic.read(i1, 10, -1)), fn () -> Quic.stop(i1, 5), "closed")
+    sleep_ms(50)
+    check("write, the peer stopped", told(Quic.write(so1, "x", 0)), "the peer stopped the stream (code 5)")
+    check("finish, the peer stopped", told(Quic.finish(so1)), "the peer stopped the stream (code 5)")
+    Quic.reset(o1, 0)
+
+    let ((o2, _i2), (_so2, si2)) = stream(c, s)
+    woken("read, the peer resets", fn () -> told(Quic.read(si2, 10, -1)), fn () -> Quic.reset(o2, 9), "the peer reset the stream (code 9)")
+    check("write after reset", told(Quic.write(o2, "x", 0)), "closed")
+
+    let ((o3, _i3), (_so3, si3)) = stream(c, s)
+    check("write, full", fill(o3, big, 30), "timed out")
+    woken("write, the peer stops", fn () -> fill(o3, big, -1), fn () -> Quic.stop(si3, 6), "the peer stopped the stream (code 6)")
+
+    let ((o4, _i4), (_so4, si4)) = stream(c, s)
+    let _ = fill(o4, big, 30)
+    woken("write, we reset", fn () -> fill(o4, big, -1), fn () -> Quic.reset(o4, 6), "closed")
+    sleep_ms(50)
+    check("its reader", told(Quic.read(si4, 10, 1000)), "the peer reset the stream (code 6)")
+
+    let ((o5, _i5), (_so5, si5)) = stream(c, s)
+    must("write", Quic.write(o5, "last words", 1000))
+    must("finish", Quic.finish(o5))
+    check("finish twice", told(Quic.finish(o5)), "closed")
+    -- Finished data survives the peer's close.
+    sleep_ms(50)
+    let ((_o6, i6), _) = stream(c, s)
+    woken("read, the connection closes", fn () -> told(Quic.read(i6, 10, -1)), fn () -> Quic.close(c, 11, "over"), "closed")
+    sleep_ms(50)
+    check("the end of a finished stream", Result.unwrap_or(Quic.read_all(si5, 100, 1000), "?"), "last words")
+    check("a new stream after it", told(Quic.open_bi(s, 1000)), "the peer closed the connection (code 11): over")
+    Quic.close_endpoint(ep, 0)
+  end
+
+  -- Handles that are dropped, not closed.
+  pfn write_and_drop(c : QuicConnection) : () do
+    let out = must("open_uni", Quic.open_uni(c, 1000))
+    must("write", Quic.write(out, "abc", 1000))
+  end
+
+  pfn send_and_forget(ep : QuicEndpoint) : () do
+    let c = must("connect", dial_with(ep, config()))
+    let out = must("open_uni", Quic.open_uni(c, 1000))
+    must("write", Quic.write(out, "parting gift", 1000))
+    must("finish", Quic.finish(out))
+  end
+
+  pfn dropping() : () do
+    let ep = server(config())
+    let (c, s) = both(ep, config())
+    write_and_drop(c)
+    let inp = must("accept_uni", Quic.accept_uni(s, 2000))
+    sleep_ms(50)
+    check("an unfinished stream is dropped", told(Quic.read_all(inp, 100, 1000)), "the peer reset the stream (code 0)")
+    Quic.close(c, 0, "")
+    -- The connection goes on until the stream has arrived, and then closes.
+    send_and_forget(ep)
+    let late = must("accept", Quic.accept(ep, 2000))
+    let gift = must("accept_uni", Quic.accept_uni(late, 2000))
+    check("a dropped connection delivers", Result.unwrap_or(Quic.read_all(gift, 100, 1000), "?"), "parting gift")
+    check("and closes", told(Quic.accept_uni(late, 2000)), "the peer closed the connection (code 0): ")
+    Quic.close_endpoint(ep, 0)
+  end
+
+  pfn refusals() : () do
+    let ep = server(config())
+    check("another protocol", (match dial_with(ep, Quic.defaults(["other"])) do
+      Err(HandshakeFailed(_)) -> "refused"
+      Err(TransportError(_, _)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    let port = must("port", Quic.local_port(ep))
+    check("an unknown certificate", (match Authority.must(Quic.connect("localhost", port, SystemRoots, config())) do
+      Err(HandshakeFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    check("another name", (match Authority.must(Quic.connect("127.0.0.1", port, TrustFile("cert.pem"), config())) do
+      Err(HandshakeFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    check("no such file", (match Authority.must(Quic.connect("localhost", port, TrustFile("nope.pem"), config())) do
+      Err(OpenFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    check("anyone", told(Authority.must(Quic.connect("127.0.0.1", port, Insecure, config()))), "ok")
+    check("no certificate to serve", (match Authority.must(Quic.listen("127.0.0.1", 0, IdentityPem("", ""), config())) do
+      Err(OpenFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    check("a port in use", (match Authority.must(Quic.listen("127.0.0.1", port, IdentityFiles("cert.pem", "key.pem"), config())) do
+      Err(OpenFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    Quic.close_endpoint(ep, 0)
+    check("nobody there", (match Authority.must(Quic.connect("127.0.0.1", port, Insecure, { config() with handshake_ms: 300 })) do
+      Err(HandshakeFailed(_)) -> "refused"
+      r -> told(r)
+    end), "refused")
+    let quiet = { config() with idle_ms: 200 }
+    let silent = server(quiet)
+    let (c, _s) = both(silent, quiet)
+    check("silence", told(Quic.accept_bi(c, 3000)), "the connection was silent for too long")
+    Quic.close_endpoint(silent, 0)
+  end
+
+  -- close_endpoint waits for the connections that are still busy.
+  pfn draining() : () do
+    let ep = server(config())
+    let (c, s) = both(ep, config())
+    let out = must("open_uni", Quic.open_uni(s, 1000))
+    must("write", Quic.write(out, "slow ", 1000))
+    let inp = must("accept_uni", Quic.accept_uni(c, 2000))
+    let t = Authority.must(Task.async(fn () ->
+      sleep_ms(200)
+      let _ = Quic.write(out, "answer", 1000)
+      let _ = Quic.finish(out)
+      let got = Result.unwrap_or(Quic.read_all(inp, 100, 1000), "?")
+      Quic.close(c, 0, "")
+      got))
+    let t0 = sys_uptime_ms()
+    Quic.close_endpoint(ep, 5000)
+    let took = sys_uptime_ms() - t0
+    check("drained", Task.await_unwrap(t), "slow answer")
+    check("drained in time", if took >= 150 && took < 3000 do "yes" else int_to_string(took) ++ " ms" end, "yes")
+  end
+
+  fn main() : () do
+    endpoints()
+    connections()
+    streams()
+    dropping()
+    refusals()
+    draining()
+    say("done")
+  end
+end

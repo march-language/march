@@ -1,0 +1,121 @@
+-- One end of an echo, for talking to another QUIC implementation
+-- (test/quic/peer.py).  Run by scripts/quic-march-test.sh:
+--   ./peer server                 prints "port N", echoes every stream of one
+--                                 connection, and prints how it ended
+--   ./peer client PORT CA.pem     sends on both kinds of streams, prints one
+--                                 line per check
+mod Peer do
+  needs IO
+
+  pfn say(s : String) : () do
+    println(s)
+    ()
+  end
+
+  pfn check(name : String, good : Bool) : () do
+    say(if good do "ok " ++ name else "FAIL " ++ name end)
+  end
+
+  pfn echo(out : QuicSendStream, inp : QuicRecvStream) : () do
+    match Quic.read(inp, 65536, 10000) do
+      Ok(Some(s)) ->
+        let _ = Quic.write(out, s, 10000)
+        echo(out, inp)
+      Ok(None) ->
+        let _ = Quic.finish(out)
+        ()
+      Err(e) -> say("read: " ++ Quic.error_message(e))
+    end
+  end
+
+  pfn bi(c : QuicConnection) : () do
+    match Quic.accept_bi(c, 20000) do
+      Err(e) -> say(Quic.error_message(e))
+      Ok((out, inp)) ->
+        let _ = Authority.must(Task.async(fn () -> echo(out, inp)))
+        bi(c)
+    end
+  end
+
+  -- A one-way stream is answered on a one-way stream.
+  pfn uni(c : QuicConnection) : () do
+    match Quic.accept_uni(c, 20000) do
+      Err(_) -> ()
+      Ok(inp) ->
+        match (Quic.read_all(inp, 10000000, 10000), Quic.open_uni(c, 1000)) do
+          (Ok(s), Ok(out)) ->
+            let _ = Quic.write(out, s, 10000)
+            let _ = Quic.finish(out)
+            uni(c)
+          _ -> say("a one-way stream failed")
+        end
+    end
+  end
+
+  pfn server() : () do
+    match Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), Quic.defaults(["other", "echo"]))) do
+      Err(e) -> say(Quic.error_message(e))
+      Ok(ep) ->
+        say("port " ++ int_to_string(Result.unwrap_or(Quic.local_port(ep), 0)))
+        match Quic.accept(ep, 20000) do
+          Err(e) -> say("accept: " ++ Quic.error_message(e))
+          Ok(c) ->
+            say("protocol " ++ Result.unwrap_or(Quic.alpn(c), "?"))
+            let _ = Authority.must(Task.async(fn () -> uni(c)))
+            bi(c)
+        end
+        Quic.close_endpoint(ep, 0)
+    end
+  end
+
+  pfn client(port : Int, ca : String) : () do
+    match Authority.must(Quic.connect("localhost", if port >= 0 && port <= 65535 do port else 0 end, TrustFile(ca), Quic.defaults(["echo"]))) do
+      Err(e) -> say("connect: " ++ Quic.error_message(e))
+      Ok(c) ->
+        check("protocol", Result.unwrap_or(Quic.alpn(c), "?") == "echo")
+        let big = String.repeat("0123456789", 300000)
+        match Quic.open_bi(c, 1000) do
+          Err(e) -> say("open_bi: " ++ Quic.error_message(e))
+          Ok((out, inp)) ->
+            let t = Authority.must(Task.async(fn () -> Quic.write(out, big, 20000)))
+            let first = take(inp, string_byte_length(big), [])
+            check("3 MB there and back", first == big)
+            let _ = Task.await_unwrap(t)
+            let _ = Quic.finish(out)
+            check("the end", Result.unwrap_or(Quic.read_all(inp, 10, 5000), "?") == "")
+        end
+        match Quic.open_uni(c, 1000) do
+          Err(e) -> say("open_uni: " ++ Quic.error_message(e))
+          Ok(out) ->
+            let _ = Quic.write(out, "one way", 1000)
+            let _ = Quic.finish(out)
+            match Quic.accept_uni(c, 5000) do
+              Err(e) -> say("accept_uni: " ++ Quic.error_message(e))
+              Ok(inp) -> check("one way and back", Result.unwrap_or(Quic.read_all(inp, 100, 5000), "?") == "one way")
+            end
+        end
+        Quic.close(c, 17, "thanks")
+        -- Closing sends the peer one datagram; the process may leave now.
+        say("done")
+    end
+  end
+
+  -- Exactly n bytes, or fewer if the stream ends or fails.
+  pfn take(inp : QuicRecvStream, n : Int, got : List(String)) : String do
+    if n <= 0 do string_join(List.reverse(got), "")
+    else
+      match Quic.read(inp, if n > 0 do n else 1 end, 20000) do
+        Ok(Some(s)) -> take(inp, n - string_byte_length(s), Cons(s, got))
+        _ -> string_join(List.reverse(got), "")
+      end
+    end
+  end
+
+  fn main() : () do
+    match Authority.must(Process.argv()) do
+      [_, "server"] -> server()
+      [_, "client", port, ca] -> client(Option.unwrap_or(string_to_int(port), 0), ca)
+      _ -> say("usage: peer server | peer client PORT CA.pem")
+    end
+  end
+end
