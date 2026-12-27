@@ -669,6 +669,12 @@ shared by all your projects and trims itself to 2 GB, least recently used
 first (`MARCH_OBJECT_STORE_MAX_MB` sets another limit; `0` turns the trim
 off). `MARCH_NO_OBJECT_STORE=1` makes a build compile every unit.
 
+For a unit it has stored, the compiler also skips writing the unit's LLVM IR:
+it recognises the unit before emitting it, from the unit's own functions and
+the program's signatures and types. `--timings` shows how many units a build
+left out (`emit-skip(7/8)`). `MARCH_NO_EMIT_SKIP=1` makes a build write every
+unit's IR and keeps the store.
+
 ### Interactive Mode (REPL)
 
 ```sh

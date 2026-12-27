@@ -203,6 +203,18 @@ build names the unit whose stored object differs from a fresh compile (exit 1,
 both objects kept beside the output). `MARCH_ECHO_CC=1` shows which units were
 hits (`MARCH_OBJ_HIT`) and which went through clang.
 
+A unit whose record the store has is not emitted either (`MARCH_EMIT_SKIP: unit K of N`,
+`emit-skip(n/m)` under `--timings`; it has no `<file>.u<k>.ll`). The record's key is
+computed before emission (`lib/cas/unit_key.ml`). `MARCH_NO_EMIT_SKIP=1` emits every
+unit and keeps the store: if that fixes a build that `MARCH_NO_OBJECT_STORE=1` also
+fixes, the pre-emit key missed an input. `MARCH_OBJECT_STORE_VERIFY=1` then names the
+unit (`its pre-emit record names the text ..., and emitting the unit gives ...`).
+To see why a unit was NOT left out: `MARCH_EMIT_SKIP_DEBUG=<file>` writes one line per
+hashed input (diff two builds' files to find the input that changed) and prints, per
+unit, the key's three parts, `no record`, or how many traced reads changed.
+`scripts/check-emit-state.sh` fails when the emitter reads process state the key does
+not cover.
+
 A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
 reverse: besides clang's level, the TIR passes number their fresh names per
 function below `-O2` and in one sequence over the module from `-O2` up
@@ -298,6 +310,10 @@ near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
+**The `llvm-emit` stamp is large:** `MARCH_EMIT_PROF=1` breaks it down for a split build
+(prepass, keys and lookups, units, shared unit, the driver's rewrites), and
+`emit-skip(n/m)` says how many units were not emitted.
+
 **The `refine` stamp is large:** `MARCH_REFINE_PROF=1` (with `--check` or a compile, or
 `march check`) prints the stage's own table to stderr (`lib/refine/prof.ml`): wall time per
 phase of each pass of `Refine_check.check_module_pass`, time and calls of the discharge path

@@ -87,6 +87,19 @@ let finish_ir target ir =
 let units_finish target : (string -> string) option =
   if !shell_ident_decls <> None then None else Some (finish_ir target)
 
+(* A shell node's identity table lists the functions a fragment may call,
+   with the signatures this build emitted.  It is built from the units'
+   `define` lines as emitted, before [finish_ir]; the emitter takes them from
+   each unit's text where the unit is emitted ([Llvm_units.emit_units]'s
+   [summarize]) and keeps them with the unit's record, so the driver needs
+   no unit's text for the table. *)
+let shell_summarize () : (string -> string) option =
+  if !shell_ident_decls = None then None
+  else Some (fun text -> Marshal.to_string (March_jit.Shell_ident.signatures text) [])
+
+let shell_signatures (summary : string) : (string * string) list =
+  if summary = "" then [] else (Marshal.from_string summary 0 : (string * string) list)
+
 (* -DMARCH_RC_CHECKS turns on the runtime's checked extras (a march_free of a
    shared object aborts; the TRMC hole fill is verified, see
    Llvm_toplevel.rc_checks); it rides on the sanitize flag so the runtime
@@ -666,6 +679,69 @@ let check_codecs_available ~(cross : bool) : unit =
 let object_store_disabled () = Sys.getenv_opt "MARCH_NO_OBJECT_STORE" <> None
 let object_store_verify () = Sys.getenv_opt "MARCH_OBJECT_STORE_VERIFY" <> None
 
+(* ── Emission skipped for a stored unit (specs/progress/2026-12-26-emit-skip.md) ──
+
+   The store's key is a unit's IR text, so every unit had to be emitted
+   before the store could be asked.  A build now also stores, per unit, a
+   RECORD under a key computed before emission ([March_cas.Unit_key]): the
+   name of the text the unit was emitted to and what the shared unit needs
+   from it.  The next build leaves the unit out when it finds the record and
+   the object ([March_tir.Llvm_units.emit_units]); it writes no IR for it and
+   runs no clang on it.
+
+   MARCH_NO_EMIT_SKIP=1        emit every unit; the object store still works
+                               as before (it matches IR texts)
+   MARCH_OBJECT_STORE_VERIFY=1 also emits every unit a record was found for,
+                               and fails the build (exit 1) when the record
+                               names another text, or holds another unit
+                               record, than emission gives now
+   MARCH_EMIT_SKIP_LOG=<file>  append one line per emitted unit: pre-emit
+                               key, digest of its traced reads, name of its
+                               text, digest of its unit record (the test that
+                               no two texts share a key reads it)
+   MARCH_EMIT_SKIP_WEAKEN=own|program|unit
+                               test hook: leave that input out of the key.
+                               Such a build reads and writes no record. *)
+let emit_skip_disabled () = Sys.getenv_opt "MARCH_NO_EMIT_SKIP" <> None
+
+let emit_skip_weaken () : March_cas.Unit_key.weaken option =
+  Option.bind (Sys.getenv_opt "MARCH_EMIT_SKIP_WEAKEN") March_cas.Unit_key.weaken_of_string
+
+let emit_skip_log (key : string) (e : March_tir.Llvm_units.emitted) : unit =
+  match Sys.getenv_opt "MARCH_EMIT_SKIP_LOG" with
+  | Some path when path <> "" ->
+    (try
+       let kept : March_tir.Llvm_units.kept = Marshal.from_string e.March_tir.Llvm_units.e_kept 0 in
+       let h v = March_cas.Blake3.hash_string (Marshal.to_string v [ Marshal.No_sharing ]) in
+       let oc = open_out_gen [ Open_wronly; Open_append; Open_creat ] 0o644 path in
+       Printf.fprintf oc "%s\t%s\t%s\t%s\n" key
+         (h kept.March_tir.Llvm_units.k_reads)
+         (March_cas.Object_store.string_of_ir_name
+            (March_cas.Object_store.ir_name e.March_tir.Llvm_units.e_text))
+         (h kept.March_tir.Llvm_units.k_meta);
+       close_out oc
+     with Sys_error _ | Failure _ -> ())
+  | _ -> ()
+
+(* A unit of a split build other than the shared one, as the driver holds
+   it: emitted (its text), or left out on a record ([u_reused]) until
+   something needs the text ([unit_text] emits it then). *)
+type unit_state = {
+  mutable u_emitted : March_tir.Llvm_units.emitted option;
+  u_reused : (string * string * (unit -> March_tir.Llvm_units.emitted)) option;
+  (* [Llvm_units.emit_units]'s [summarize] of the unit's text. *)
+  u_summary : string;
+}
+
+let unit_text (u : unit_state) : string =
+  match u.u_emitted, u.u_reused with
+  | Some e, _ -> e.March_tir.Llvm_units.e_text
+  | None, Some (_, _, force) ->
+    let e = force () in
+    u.u_emitted <- Some e;
+    e.March_tir.Llvm_units.e_text
+  | None, None -> assert false
+
 (* The file the C compiler command resolves to, with its size and
    modification time: `cc --version` alone does not tell two builds of one
    version apart.  The command's first word is looked up on PATH as a shell
@@ -740,19 +816,75 @@ let place_unit_ir ~(ll : string) ~(text : string) ~(at : string) : unit =
     [compile]'s own values and the [bin/main.ml] helpers the stage still
     reads, under the names they have there.  Exits the process on a clang or
     link failure, as it did in place. *)
-let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files () =
+let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ~emit_key_extra () =
   let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
-  let ir, unit_irs =
+  let () = if Sys.getenv_opt "MARCH_EMIT_PROF" <> None then begin
+      let t0 = ref (Unix.gettimeofday ()) in
+      March_tir.Llvm_units.prof_hook := (fun l ->
+          let t = Unix.gettimeofday () in
+          Printf.eprintf "[emit-prof] %7.3fs %s\n%!" (t -. !t0) l; t0 := t) end in
+  (* The store, opened before emission, when this build may leave units
+     out: every condition under which the store is not used further down
+     ([obj_store]), and the builds that need every unit's emission (the
+     verifier's and the representation audit's findings accumulate as units
+     are emitted; debug information and RC tracing are one unit anyway). *)
+  let weaken = emit_skip_weaken () in
+  let skip_store =
+    if object_store_disabled () || emit_skip_disabled () || is_wasm
+       || String.lowercase_ascii !target_cpu = "native"
+       || March_tir.Tir_verify.enabled () || March_tir.Llvm_ctx.repr_audit_on_now ()
+       || !March_tir.Llvm_toplevel.debug_info || rc_trace_enabled ()
+    then None
+    else March_cas.Object_store.open_store () in
+  (if Sys.getenv_opt "MARCH_EMIT_SKIP_DEBUG" <> None then
+     Printf.eprintf "[emit-skip] store=%b no-store=%b no-skip=%b wasm=%b verify-tir=%b audit=%b dbg=%b rc-trace=%b\n%!"
+       (skip_store <> None) (object_store_disabled ()) (emit_skip_disabled ()) is_wasm
+       (March_tir.Tir_verify.enabled ())
+       (March_tir.Llvm_ctx.repr_audit_on_now ()) !March_tir.Llvm_toplevel.debug_info
+       (rc_trace_enabled ()));
+  let skip : March_tir.Llvm_units.skip option =
+    match skip_store, weaken, Sys.getenv_opt "MARCH_EMIT_SKIP_LOG" with
+    | None, None, _ -> None
+    | None, Some _, None -> None
+    | _ ->
+      (* The key's [extra]: the compiler and every switch that changes
+         emitted code, as the binary cache keys them, and the rewrites the
+         driver applies to a unit's text ([units_finish]). *)
+      let extra = lazy (String.concat "|" [
+          emit_key_extra ();
+          (match !shell_ident_decls with Some _ -> "shell-node" | None -> "no-shell");
+          string_of_bool (rc_trace_enabled ());
+          Option.value ~default:"" (sanitize_mode ()) ]) in
+      Some { March_tir.Llvm_units.
+             sk_key = (fun view -> March_cas.Unit_key.make ?weaken ~extra:(Lazy.force extra) view);
+             sk_find = (fun key ->
+                 match skip_store, weaken with
+                 | Some st, None ->
+                   Option.bind (March_cas.Object_store.get_record st ~key) (fun payload ->
+                       match (Marshal.from_string payload 0 : string * string) with
+                       | r -> Some r
+                       | exception _ -> None)
+                 | _ -> None);
+             sk_verify = object_store_verify () } in
+  (* The shared unit first; [units] are the others. *)
+  let ir, units =
     match effective_units target tir with
     | None ->
       March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
         ~k_table:pipe.March_tir.Contract_pipeline.k_table tir, []
     | Some units ->
-      (* The shared unit first; [unit_irs] are the others. *)
-      (match March_tir.Llvm_emit.emit_module_units ~units ~fork_map:units_fork_map ~jobs:(units_emit_jobs ()) ?finish:(units_finish target) ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
-               ~k_table:pipe.March_tir.Contract_pipeline.k_table tir with
-       | first :: rest -> first, rest
-       | [] -> assert false) in
+      March_tir.Llvm_emit.emit_module_units_skip ~units ~fork_map:units_fork_map ~jobs:(units_emit_jobs ()) ~finish:(finish_ir target) ?summarize:(shell_summarize ()) ?skip ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
+        ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
+  let units : unit_state list = List.map (function
+      | March_tir.Llvm_units.Emitted e ->
+        { u_emitted = Some e; u_reused = None; u_summary = e.March_tir.Llvm_units.e_summary }
+      | March_tir.Llvm_units.Reused { r_key; r_text; r_summary; r_force } ->
+        { u_emitted = None; u_reused = Some (r_key, r_text, r_force); u_summary = r_summary })
+      units in
+  !March_tir.Llvm_units.prof_hook "emit_module_units returned";
+  (if Sys.getenv_opt "MARCH_EMIT_SKIP_DEBUG" <> None then
+     Printf.eprintf "[emit-skip] hashed inputs that emission changed: [%s]\n%!"
+       (String.concat "; " (March_cas.Unit_key.changed_since_make ())));
   let ir = embed_hcr_metadata (hcr_manifest ch) ir in
   let ir = match !shell_ident_decls with
     | Some decls ->
@@ -765,21 +897,34 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
       ir ^ March_jit.Shell_ident.ir_global
         { March_jit.Shell_ident.decls;
           tags = March_jit.Shell_ident.tags_of_types tir.March_tir.Tir.tm_types;
-          fns = March_jit.Shell_ident.node_fns
-              ~ir:(if unit_irs = [] then ir else String.concat "\n" (ir :: unit_irs))
+          fns = March_jit.Shell_ident.node_fns_of_signatures
+              ~signatures:(March_jit.Shell_ident.signatures ir
+                           @ List.concat_map (fun u -> shell_signatures u.u_summary) units)
               ~is_slot
               ~modes:March_tir.Clo_flags.borrowed_params }
     | None -> ir in
   let ir = finish_ir target ir in
-  let unit_irs =
-    if units_finish target <> None then unit_irs
-    else List.map (finish_ir target) unit_irs in
+  !March_tir.Llvm_units.prof_hook "post";
   stamp "llvm-emit";
   (* clang reads the per-process temp, never the shared [ll_file]
      another concurrent compile of this source may be rewriting; see
      [ll_tmp] above. *)
   write_ll_tmp ir;
-  let unit_lls = write_unit_lls unit_irs in
+  let unit_lls =
+    write_unit_lls (List.map (fun u ->
+        Option.map (fun e -> e.March_tir.Llvm_units.e_text) u.u_emitted) units) in
+  (* The IR text of unit [k] >= 1, emitting it now if it was left out; the
+     text then goes to the unit's IR file as the others' did. *)
+  let force_unit (k : int) : string =
+    let u = List.nth units (k - 1) in
+    let was_out = u.u_emitted = None in
+    let text = unit_text u in
+    if was_out then begin
+      let oc = open_out (List.nth unit_lls (k - 1)) in
+      output_string oc text;
+      close_out oc
+    end;
+    text in
   if is_wasm then begin
     (* ── WASM compilation path ──────────────────────────────────── *)
     let wasm_runtime = match find_runtime_file "march_runtime_wasm.c" with
@@ -1639,7 +1784,6 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
            its object path [o] and not compiled; the others (all of them
            without a store) are compiled, into a private slot of the store
            when there is one.  [texts] is what the IR files hold. *)
-        let texts = ir :: unit_irs in
         let obj_store =
           if object_store_disabled () then None
           (* `--target-cpu native`: the object depends on the CPU of the
@@ -1653,35 +1797,108 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
             | Some st, Some fields -> Some (st, fields)
             | _ -> None in
         let verify = object_store_verify () in
-        (* unit, IR file, object path, and with a store: key and whether the
-           lookup pinned the stored object. *)
-        let looked = List.map2 (fun (k, ll, o) text ->
-            match obj_store with
-            | None -> (k, ll, o, text, None)
-            | Some (st, fields) ->
-              let key = March_cas.Object_store.key ~ir:text ~fields in
+        let echo = Sys.getenv_opt "MARCH_ECHO_CC" <> None in
+        let verify_failed k fmt =
+          Printf.ksprintf (fun msg ->
+              Printf.eprintf "march: object store verify FAILED on unit %d of %d\n  %s\n%!"
+                k n_units msg;
+              exit 1) fmt in
+        (* Units left out of emission whose object the store still has. *)
+        let skipped = ref 0 and claims_ok = ref 0 in
+        (* unit, IR file, object path, the unit's text (the shared unit's and
+           every emitted unit's; [None] for a unit left out and found), and
+           with a store: key and whether the lookup pinned the stored
+           object. *)
+        let looked = List.map (fun (k, ll, o) ->
+            let state = if k = 0 then None else Some (List.nth units (k - 1)) in
+            (* The key of a text, and what its emission claims. *)
+            let of_text (st, fields) text =
+              let name = March_cas.Object_store.ir_name text in
+              (match Option.bind state (fun u -> u.u_emitted) with
+               | Some { March_tir.Llvm_units.e_claim = Some c; _ } ->
+                 let got = March_cas.Object_store.string_of_ir_name name in
+                 if c.March_tir.Llvm_units.c_text <> got then
+                   verify_failed k
+                     "its pre-emit record names the text %s, and emitting the unit gives %s\n  \
+                      (a hole in the pre-emit key: lib/cas/unit_key.ml)"
+                     c.March_tir.Llvm_units.c_text got;
+                 if not c.March_tir.Llvm_units.c_meta_same then
+                   verify_failed k
+                     "its pre-emit record holds another unit record (atoms, C symbols, \
+                      record drops or slots) than emitting the unit gives";
+                 incr claims_ok
+               | _ -> ());
+              let key = March_cas.Object_store.key_of_name ~ir:name ~fields in
               let hit = March_cas.Object_store.find st ~key ~dest:o in
-              (if hit && Sys.getenv_opt "MARCH_ECHO_CC" <> None then
-                 Printf.eprintf "MARCH_OBJ_HIT: unit %d of %d %s\n%!" k n_units key);
-              (k, ll, o, text, Some (st, key, hit))) pairs texts in
+              (k, ll, o, Some text, Some (st, key, hit)) in
+            let r =
+              match obj_store, state with
+              | None, None -> (k, ll, o, Some ir, None)
+              | None, Some _ -> (k, ll, o, Some (force_unit k), None)
+              | Some sf, None -> of_text sf ir
+              | Some ((st, fields) as sf), Some u ->
+                (match u.u_emitted, u.u_reused with
+                 | None, Some (_, text_name, _) ->
+                   (* Left out of emission: the record names the text. *)
+                   let key = Option.map (fun ir -> March_cas.Object_store.key_of_name ~ir ~fields)
+                       (March_cas.Object_store.ir_name_of_string text_name) in
+                   (match key with
+                    | Some key when March_cas.Object_store.find st ~key ~dest:o ->
+                      incr skipped;
+                      (if echo then
+                         Printf.eprintf "MARCH_EMIT_SKIP: unit %d of %d\n%!" k n_units);
+                      (k, ll, o, None, Some (st, key, true))
+                    | _ ->
+                      (* The object is gone (a trim, another C compiler):
+                         emit the unit after all. *)
+                      of_text sf (force_unit k))
+                 | _ -> of_text sf (force_unit k)) in
+            (match r with
+             | (_, _, _, _, Some (_, key, true)) when echo ->
+               Printf.eprintf "MARCH_OBJ_HIT: unit %d of %d %s\n%!" k n_units key
+             | _ -> ());
+            r) pairs in
+        (* A unit that was emitted and has a pre-emit key: what the next
+           build needs to leave it out, stored once its object is. *)
+        let store_record k =
+          match skip_store, weaken, (if k >= 1 then List.nth_opt units (k - 1) else None) with
+          | Some st, None, Some { u_emitted = Some ({ March_tir.Llvm_units.e_key = Some key; _ } as e); _ } ->
+            March_cas.Object_store.put_record st ~key
+              (Marshal.to_string
+                 (March_cas.Object_store.string_of_ir_name
+                    (March_cas.Object_store.ir_name e.March_tir.Llvm_units.e_text),
+                  e.March_tir.Llvm_units.e_kept) [])
+          | _ -> () in
+        List.iteri (fun i u ->
+            match u.u_emitted with
+            | Some ({ March_tir.Llvm_units.e_key = Some key; _ } as e) ->
+              ignore i; emit_skip_log key e
+            | _ -> ()) units;
         (if obj_store <> None then begin
-           (* The hit count is in the label, so `--timings` shows it. *)
+           (* The hit count is in the label, so `--timings` shows it; then
+              how many of the hits were not emitted either. *)
            stamp (Printf.sprintf "object-store(%d/%d)"
                     (List.length (List.filter (fun (_, _, _, _, s) ->
                          match s with Some (_, _, true) -> true | _ -> false) looked))
                     n_units);
+           stamp (Printf.sprintf "emit-skip(%d/%d)" !skipped n_units);
            (* An interrupted build still removes its pins and slots. *)
            List.iter (fun (sg, code) ->
                try Sys.set_signal sg (Sys.Signal_handle (fun _ -> exit code))
                with Invalid_argument _ | Sys_error _ -> ())
              [ Sys.sigint, 130; Sys.sigterm, 143 ]
          end);
+        (* A hit on a text that was emitted: its record, for the next build. *)
+        List.iter (fun (k, _, _, _, st) ->
+            match st with Some (_, _, true) -> store_record k | _ -> ()) looked;
         (* What clang has to run on: (unit, input, output, slot). *)
         let builds = List.filter_map (fun (k, ll, o, text, st) ->
-            match st with
-            | None -> Some (k, ll, o, None)
-            | Some (_, _, true) when not verify -> None
-            | Some (store, key, _) ->
+            match st, text with
+            | None, _ -> Some (k, ll, o, None)
+            | Some (_, _, true), _ when not verify -> None
+            (* Under verify every unit was emitted, so every unit has text. *)
+            | Some (_, _, _), None -> None
+            | Some (store, key, _), Some text ->
               let s = March_cas.Object_store.slot ~label:(Printf.sprintf "u%d" k) store ~key in
               at_exit (fun () -> March_cas.Object_store.discard s);
               place_unit_ir ~ll ~text ~at:s.March_cas.Object_store.ll;
@@ -1744,7 +1961,7 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
                 March_cas.Object_store.discard s
               end else begin
                 match March_cas.Object_store.commit store s ~dest:o with
-                | Ok () -> incr stored
+                | Ok () -> incr stored; store_record k
                 | Error msg ->
                   Printf.eprintf "march: unit %d of %d: %s\n%!" k n_units msg;
                   exit 1
@@ -1752,10 +1969,13 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
             | _ -> ()) looked;
         (match obj_store with
          | Some (st, _) ->
-           (if verify && Sys.getenv_opt "MARCH_ECHO_CC" <> None then
+           (if verify && echo then begin
               Printf.eprintf "MARCH_OBJ_VERIFY: %d of %d units were stored and are byte-identical to a rebuild\n%!"
                 (List.length (List.filter (fun (_, _, _, _, s) ->
-                     match s with Some (_, _, true) -> true | _ -> false) looked)) n_units);
+                     match s with Some (_, _, true) -> true | _ -> false) looked)) n_units;
+              Printf.eprintf "MARCH_EMIT_SKIP_VERIFY: %d of %d units had a pre-emit record, and each names the text and unit record that emitting the unit gives\n%!"
+                !claims_ok n_units
+            end);
            (* Test hook: every object is pinned.  Wait here until the test
               has trimmed the store from another process. *)
            (match Sys.getenv_opt "MARCH_OBJECT_STORE_TEST_PAUSE" with

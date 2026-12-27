@@ -80,6 +80,9 @@ expect suites "!eval" -- lib/tir/perceus.ml
 expect suites "eval" -- lib/eval/eval.ml
 expect oracles "!ir" -- lib/eval/eval.ml
 expect checks "scripts/check-runtime-sources.sh" -- runtime/march_runtime.c
+expect checks "scripts/check-emit-state.sh" -- lib/tir/llvm_case.ml
+expect checks "scripts/check-emit-state.sh" -- lib/cas/unit_key.ml
+expect checks "scripts/check-emit-state.sh" -- scripts/emit-state.list
 expect checks "scripts/check-tree-sitter.sh" -- lib/parser/parser.mly
 expect oracles "types" -- lib/typecheck/typecheck.ml
 expect suites "stdlib_march" -- test/stdlib/test_list.march
