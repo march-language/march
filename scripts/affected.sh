@@ -148,8 +148,12 @@ classify() {
     # ── back end ──────────────────────────────────────────────────────────
     lib/tir/*|lib/codegen/*)
       add SUITES codegen stdlib compiler test_jit test_reports cap_conformance authority; add DUNE @test/runtest-run_snapshots
-      add ORACLES ir; add CHECKS "scripts/determinism-oracle.sh"
-      reason "$f" "codegen, stdlib, compiler, jit, test_reports, snapshots; ir + determinism oracles" ;;
+      add ORACLES ir; add CHECKS "scripts/determinism-oracle.sh" scripts/check-emit-state.sh
+      reason "$f" "codegen, stdlib, compiler, jit, test_reports, snapshots; ir + determinism oracles; emit-state list" ;;
+    lib/cas/unit_key.ml|scripts/check-emit-state.sh|scripts/emit-state.list)
+      # The pre-emit key of the object store and the list of what it must cover.
+      add SUITES compiler codegen; add CHECKS scripts/check-emit-state.sh
+      reason "$f" "compiler, codegen; emit-state list" ;;
     runtime/march_dispatch.*|runtime/march_reload.*|runtime/march_hcr_identity.*)
       # The C tests of the dispatch table and hot reload, plus everything any
       # runtime file selects (the runtime/* rule below, repeated).

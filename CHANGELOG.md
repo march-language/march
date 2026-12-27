@@ -219,6 +219,18 @@ git log is authoritative for exact commits.
   byte-identical to the fresh one. On a large
   application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
   7.5 s less CPU; the saving depends on how many units an edit changes.
+- **A dev build no longer writes LLVM IR for the units it does not compile.** The object store
+  above was keyed on a unit's IR text, so every unit was still emitted on every build. A build now
+  also stores a record per unit under a key computed before emission (the unit's own functions,
+  every signature and type of the program, and the compiler's switches). A rebuild that finds a
+  unit's record and object skips the unit: no IR, no `clang`. `--timings` shows
+  `emit-skip(<left out>/<units>)`, and a unit that was left out has no `<file>.u<k>.ll`. On a
+  large application (4 cores, `forge build`) a body edit leaves 7 of 8 units out: the `llvm-emit`
+  stage goes from 5.9 s to 3.3 s and the build uses 7 s less CPU. An edit that adds or removes a
+  function, a lambda or a type, or changes a signature, still emits every unit.
+  `MARCH_NO_EMIT_SKIP=1` emits every unit; `MARCH_OBJECT_STORE_VERIFY=1` now also emits every
+  unit it has a record for and fails the build if the record names another IR text.
+  `--release` and other one-unit builds are unchanged.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out

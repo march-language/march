@@ -144,3 +144,8 @@ val is_scalar_field : Tir.ty -> bool
     module prefix ignored); [None] for any other name. *)
 val simd_tag_of_name : string -> int option
 val max_unboxed_arity : int
+
+(** Everything a query of the table can depend on, as one marshalled value
+    in a fixed order (the pre-emit key of the object store,
+    [March_cas.Unit_key]).  The memo of answered queries is not in it. *)
+val facts : table -> string
