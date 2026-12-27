@@ -313,6 +313,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
+  left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
+  program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error
+  (`cap_grant_exceeded`): add the capability to `main`'s `needs`. `march caps` and `forge facts` see these actors too.
 - **`forge build` no longer ends with an internal error for a dangling link under `lib/`.** A link
   whose target is gone stopped the walk over the library directories with an uncaught `Sys_error`.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which

@@ -5197,6 +5197,31 @@ let test_actor_spawned_not_sent_still_charged () =
   Alcotest.(check bool) "spawning the actor charges its handler to the grant"
     true (has_error_with ctx "granted `needs IO.Console`")
 
+(* `spawn(A, x)` hands [x] to `init`.  The walk used to match a spawn with no
+   arguments only, so an actor started with one left the grant entirely: the
+   program compiled and wrote the file. *)
+let test_actor_spawned_with_init_args_is_charged () =
+  let ctx = typecheck {|mod SpawnArgs do
+    needs IO.Console
+    needs IO.FileWrite
+    actor Z do
+      state { p : String }
+      init(p : String) { p: p }
+      on Go() do
+        let _ = file_write(state.p, "x")
+        state
+      end
+    end
+    fn main() : () needs IO.Console do
+      let z = spawn(Z, "/tmp/cap_grant_actor_test4")
+      send(z, Go())
+      println("done")
+      ()
+    end
+  end|} in
+  Alcotest.(check bool) "a spawn with init arguments charges the handlers"
+    true (has_error_with ctx "granted `needs IO.Console`")
+
 (* Dead-code-is-free is preserved: an actor DEFINED but never spawned can never
    run, so its handler's caps must NOT be charged to the grant. *)
 let test_actor_defined_never_spawned_is_free () =
@@ -21906,6 +21931,7 @@ let compiler_suites =
           Alcotest.test_case "actor handler body IO, no needs: warns"    `Quick test_actor_handler_body_io_missing_needs_warns;
           Alcotest.test_case "actor handler body IO, needs declared: no warning" `Quick test_actor_handler_body_io_with_needs_no_warning;
           (* Actor grant bypass (2026-08-16): handler IO must count against main's grant *)
+          Alcotest.test_case "spawn with init arguments: handler charged to grant" `Quick test_actor_spawned_with_init_args_is_charged;
           Alcotest.test_case "actor handler escapes grant: caught" `Quick test_actor_handler_escapes_grant_is_caught;
           Alcotest.test_case "actor spawned not sent: charged" `Quick test_actor_spawned_not_sent_still_charged;
           Alcotest.test_case "actor defined never spawned: free" `Quick test_actor_defined_never_spawned_is_free;
