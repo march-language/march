@@ -16980,15 +16980,15 @@ let test_record_name_index_does_not_leak_across_checks () =
    namespace collision that does not exist.  The record side must now be spelt
    out structurally, and the note must name the type parameter.
    See specs/todos/2026-09-02-cap-with-clause-is-monomorphic.md. *)
-let test_parameterised_type_arity_note () =
-  let ctx = typecheck {|mod P do
+let check_parameterised_type_arity_note emit =
+  let ctx = typecheck (Printf.sprintf {|mod P do
   needs IO
   type SessionOps(m) = { emit : (Int, m) -> Int }
   proof cap Live with SessionOps
   fn boot(c : Cap(IO)) : Cap(P.Live) do
-    cap_impl(mint_cap(c), { emit: fn (ep, msg) -> ep })
+    cap_impl(mint_cap(c), { emit: %s })
   end
-end|} in
+end|} emit) in
   let errors = List.filter (fun d ->
     d.March_errors.Errors.severity = March_errors.Errors.Error)
     (March_errors.Errors.sorted ctx) in
@@ -17010,6 +17010,14 @@ end|} in
     (not (List.exists (fun d ->
       List.exists (fun note -> _contains_substr note "Two distinct types")
         d.March_errors.Errors.notes) errors))
+
+(* The note must not depend on how the record prints. `fn (ep, msg) -> ep` is a
+   curried function and contradicts the declared tuple parameter, so the record
+   prints structurally; `fn _ -> 1` agrees with it, so both sides would print
+   as `SessionOps`. *)
+let test_parameterised_type_arity_note () =
+  check_parameterised_type_arity_note "fn (ep, msg) -> ep";
+  check_parameterised_type_arity_note "fn _ -> 1"
 
 (* ------------------------------------------------------------------ *)
 (* return_refine_infer guard tests                                     *)
