@@ -349,6 +349,19 @@ unit and keeping both objects) when a stored object is not byte-identical to the
 `rm -rf ~/.march/cas/objects-v1/` or `forge clean --cas` empties it. It trims itself to
 `MARCH_OBJECT_STORE_MAX_MB` (default 2048), least recently used first.
 
+**Typecheck layer.** A program with dependencies (a `MARCH_LIB_PATH` directory outside the project's
+own directory) has its dependency modules typechecked once: the state that check ends in is kept in
+`~/.march/cas/tclayers-v1/` and the next builds typecheck only the project's modules
+(`specs/features/typecheck-layer.md`; `bin/stage_typecheck.ml`, `Typecheck.check_module_core ?layer`).
+The second build with the same dependencies makes the layer and the third uses it.
+`MARCH_TYPECHECK_LAYERS_DEBUG=1` prints `[tclayer] hit <key>`, `built <key>` or `off: <why>` per
+typecheck. If a build misbehaves and the same build with `MARCH_TYPECHECK_LAYERS=0` does not, run
+it once with `MARCH_TYPECHECK_LAYERS=verify`: it runs the whole-program typecheck too and exits 3,
+naming the lines that differ, when the layered one disagrees. A new module-level `ref` or `Hashtbl`
+in `lib/typecheck/` must be classified in `test/test_typecheck_layer.ml` (layer state, key input,
+or neither), or the `typecheck-layer` group of the `compiler` suite fails.
+`rm -rf ~/.march/cas/tclayers-v1/` or `forge clean --cas` empties the store.
+
 **Example (test_conduit_app):**
 ```bash
 cd /Users/80197052/code/march && \
