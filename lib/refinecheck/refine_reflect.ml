@@ -288,6 +288,10 @@ let pos_lt (a : A.span) (b : A.span) = compare (a.A.start_line, a.A.start_col) (
 
 type ev = { ev_rule : int; ev_text : string; ev_span : A.span }
 
+(* Not a rule: the place of a recursive unit's R2 event in its event list
+   while the certificate is not yet chosen ([analyze_multi]). *)
+let r2_pending = -2
+
 (** Scoped proof validation: a missing entry is outside a checked body,
     [None] is valid, and [Some reason] records a rejected proof body. *)
 let proof_blocks : (A.span, string option) Hashtbl.t = Hashtbl.create 16
@@ -352,7 +356,16 @@ let guarded_zero (u : RT.unit_) =
     | _ -> None)
   | _ -> None
 
-let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
+(** [analyze_multi inp certs_list t decls]: the analysis once per certificate
+    table of [certs_list], in order ([inp.certs] is not read).  A certificate
+    decides one thing, whether a recursive unit gets its R2 event; everything
+    before that (the walk over the declarations, captures, specialisation
+    parameters, every other event of every unit, the dependencies) is computed
+    once and shared.  The tables this module exports are left as the LAST
+    table's analysis leaves them, exactly as that many calls of [analyze] in
+    the same order would. *)
+let analyze_multi (inp : inputs) (certs_list : (A.span -> string option) list) (t : RT.t) (decls : A.decl list)
+    : row list list =
   let g = t.RT.graph in
   let n = Array.length g.RT.units in
   let units_at : (A.span, int) Hashtbl.t = Hashtbl.create 256 in
@@ -886,11 +899,6 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
     !evs
   in
   (* ── Per-unit local blockers ──────────────────────────────────────────── *)
-  let cert_of (u : RT.unit_) =
-    match inp.certs u.RT.u_span with
-    | Some c -> c
-    | None -> RT.cert_name t.RT.certs.(g.RT.scc_of.(u.RT.u_id))
-  in
   let param_ty (u : RT.unit_) i =
     let ast = match List.nth_opt u.RT.u_param_tys i with Some (Some t) -> Some t | _ -> None in
     let typed =
@@ -1093,17 +1101,19 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
        if withdrawn then add 6 "is a stdlib member this program's own module re-defines" sp);
     (* R2 *)
     if RT.is_recursive g u.RT.u_id then begin
-      match cert_of u with
-      | "structural" | "metric" -> ()
-      | _
-        when spec_perturb "spec-lambda-own-unit"
-             && List.for_all
-                  (fun (e : RT.edge) ->
-                    g.RT.scc_of.(e.RT.e_dst) <> g.RT.scc_of.(u.RT.u_id) || e.RT.e_kind = RT.Lambda)
-                  g.RT.out.(u.RT.u_id) ->
-        (* Test-only: the RED control of recursion through a lambda. *)
+      if spec_perturb "spec-lambda-own-unit"
+         && List.for_all
+              (fun (e : RT.edge) ->
+                g.RT.scc_of.(e.RT.e_dst) <> g.RT.scc_of.(u.RT.u_id) || e.RT.e_kind = RT.Lambda)
+              g.RT.out.(u.RT.u_id)
+      then
+        (* Test-only: the RED control of recursion through a lambda (a
+           certificate that is neither structural nor metric is not reported). *)
         ()
-      | c -> add 2 c sp
+      else
+        (* The certificate decides: a placeholder at this position of the
+           list, which each certificate table resolves ([resolve_r2]). *)
+        add r2_pending "" sp
     end
     else if RT.is_diverges u then add 2 "diverges" sp;
     (* R7: a function-typed parameter *)
@@ -1229,8 +1239,34 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
   in
   (* [local_all]: every event.  [local]: what blocks reflection, which for a
      unit [partial_ok] admits leaves out its own ways to stop the program. *)
-  let local_all = Array.map (fun u -> unit_events u) g.RT.units in
-  let admits i = partial_ok g.RT.units.(i) && not (Hashtbl.mem spec_params i) in
+  let base_all = Array.map (fun u -> unit_events u) g.RT.units in
+  let admits =
+    let a = Array.init n (fun i -> partial_ok g.RT.units.(i) && not (Hashtbl.mem spec_params i)) in
+    fun i -> a.(i)
+  in
+  (* ── Everything below depends on the certificates ─────────────────────── *)
+  let finish (certs : A.span -> string option) : row list =
+  (* What the shared part left in the two tables a finish writes. *)
+  Hashtbl.reset spec_sites;
+  Hashtbl.reset specialised;
+  let cert_of (u : RT.unit_) =
+    match certs u.RT.u_span with
+    | Some c -> c
+    | None -> RT.cert_name t.RT.certs.(g.RT.scc_of.(u.RT.u_id))
+  in
+  let resolve_r2 (u : RT.unit_) (evs : ev list) : ev list =
+    if not (List.exists (fun e -> e.ev_rule = r2_pending) evs) then evs
+    else
+      List.filter_map
+        (fun e ->
+          if e.ev_rule <> r2_pending then Some e
+          else
+            match cert_of u with
+            | "structural" | "metric" -> None
+            | c -> Some { e with ev_rule = 2; ev_text = c })
+        evs
+  in
+  let local_all = Array.mapi (fun i evs -> resolve_r2 g.RT.units.(i) evs) base_all in
   let is_fail_ev e = e.ev_rule = 4 && is_fail_event_text e.ev_text in
   let local = Array.mapi (fun i evs -> if admits i then List.filter (fun e -> not (is_fail_ev e)) evs else evs) local_all in
   (* The units that can stop the program, through any call. *)
@@ -1578,6 +1614,16 @@ let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
            Some
              { r_name = u.RT.u_name; r_span = u.RT.u_span; r_verdict = v;
                r_top = u.RT.u_kind = RT.Top && origin_of u = O_fn })
+  in
+  (* Test-only: the RED control of [analyze_self_check], the mistake a shared
+     analysis can make: every table after the first gets the first one's
+     answer. *)
+  if spec_perturb "analyze-share-certs" then
+    match certs_list with [] -> [] | c :: rest -> let r = finish c in r :: List.map (fun _ -> r) rest
+  else List.map finish certs_list
+
+let analyze (inp : inputs) (t : RT.t) (decls : A.decl list) : row list =
+  match analyze_multi inp [ inp.certs ] t decls with [ rows ] -> rows | _ -> assert false
 
 (** The [--reflect-report] block (§2.4): one row per function whose span
     [is_user] accepts, deduplicated by declaration site and in source order,
@@ -3175,6 +3221,22 @@ let seed_certs : (A.span, string) Hashtbl.t = Hashtbl.create 8
     each one and seeds the certificate it proves. *)
 let termination_wanted : (A.span, unit) Hashtbl.t = Hashtbl.create 16
 
+(* A check of [analyze_multi], off unless this is set or
+   [MARCH_REFLECT_ANALYZE_CHECK] is in the environment: [install] also runs
+   its two analyses separately, as it did before they shared their first
+   part, and fails if the rows or any table an analysis exports differ.
+   [analyze_self_checks] counts the comparisons that passed (a test reads it
+   to know the check ran).  It only compares: a verdict cannot change. *)
+let analyze_self_check = ref false
+let analyze_self_checks = ref 0
+
+(* Every table [analyze] leaves for its readers, in a comparable form. *)
+let analysis_tables () =
+  let l tbl = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) tbl []) in
+  ( (l partial_units, l fail_call_spans, l fn_captures, l RT.capture_params),
+    (l spec_params, l spec_sites, l specialised, l revealable),
+    (l lemma_blocked, l proof_blocks, List.sort compare !lemma_value_uses) )
+
 let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t option) (t : RT.t)
     (decls : A.decl list) : unit =
   RS.reset ();
@@ -3205,7 +3267,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
      for exactly those ([Refine_check]'s reflection demand).  Run first, so
      the tables [analyze] fills are the real run's. *)
   Hashtbl.reset termination_wanted;
-  let optimistic =
+  let optimistic_certs =
     if Sys.getenv_opt "MARCH_REFLECT_INFER" = Some "0" then None
     else begin
       let cand = Hashtbl.create 16 in
@@ -3226,18 +3288,45 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
           | Some c -> Some c
           | None -> if Hashtbl.mem cand sp then Some "metric" else None
         in
+        Some (cand, certs)
+      end
+    end
+  in
+  (* The two runs differ in their certificates alone, so they share the part
+     of the analysis that does not read one ([analyze_multi]); the real run
+     is the last, as before. *)
+  let optimistic, rows =
+    match optimistic_certs with
+    | None -> (None, analyze inputs t decls)
+    | Some (cand, certs) -> (
+      (* The check of the sharing ([analyze_self_check]): the two runs made
+         separately, as before the sharing, and what they left. *)
+      let separate =
+        if !analyze_self_check || Sys.getenv_opt "MARCH_REFLECT_ANALYZE_CHECK" <> None then begin
+          let o = analyze { inputs with certs } t decls in
+          let r = analyze inputs t decls in
+          Some (o, r, analysis_tables ())
+        end
+        else None
+      in
+      match analyze_multi inputs [ certs; inputs.certs ] t decls with
+      | [ opt_rows; rows ] ->
+        Option.iter
+          (fun (o, r, tables) ->
+            if o <> opt_rows || r <> rows || tables <> analysis_tables () then
+              failwith "Refine_reflect.install: the shared analysis differs from two separate ones";
+            incr analyze_self_checks)
+          separate;
         let would = Hashtbl.create 16 in
         List.iter
           (fun r ->
             match r.r_verdict with
             | Reflected _ when Hashtbl.mem cand r.r_span -> Hashtbl.replace would r.r_span ()
             | _ -> ())
-          (analyze { inputs with certs } t decls);
-        Some would
-      end
-    end
+          opt_rows;
+        (Some would, rows)
+      | _ -> assert false)
   in
-  let rows = analyze inputs t decls in
   Option.iter
     (fun would ->
       List.iter
@@ -3404,13 +3493,25 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
     | _ -> false
   in
   let pu v = Hashtbl.mem partial_units g.RT.units.(v).RT.u_span in
+  (* Asked for every lambda of every specialisation, and the answer used to
+     scan every site of the program: the call sites that can stop the
+     program are few, so they are listed once.  The tables read
+     ([fail_call_spans], [partial_units], the graph's sites) are complete
+     once [analyze] has returned and are not written again before the next
+     [install]. *)
+  let partial_call_sites : A.span list Lazy.t =
+    lazy
+      (List.filter_map
+         (fun (s : RT.site) ->
+           if s.RT.s_call
+              && (Hashtbl.mem fail_call_spans s.RT.s_span
+                  || match s.RT.s_target with RT.S_unit v -> pu v | _ -> false)
+           then Some s.RT.s_span
+           else None)
+         g.RT.sites)
+  in
   let lambda_calls_partial (lsp : A.span) =
-    List.exists
-      (fun (s : RT.site) ->
-        s.RT.s_call && span_within s.RT.s_span lsp
-        && (Hashtbl.mem fail_call_spans s.RT.s_span
-            || match s.RT.s_target with RT.S_unit v -> pu v | _ -> false))
-      g.RT.sites
+    List.exists (fun sp -> span_within sp lsp) (Lazy.force partial_call_sites)
   in
   let maybe_partial sym =
     match Hashtbl.find_opt owners sym with

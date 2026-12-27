@@ -14492,6 +14492,74 @@ let pass_memo_suite =
         Alcotest.(check int) "the witness budget left is the reference's" ref_.pr_budget r.pr_budget;
         Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
         Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "install's two analyses share their first part and agree with two separate ones" (fun () ->
+        (* [down] is recursive on an Int with no `@[decreases]`: a candidate
+           of the optimistic analysis, which reflects it where the real one
+           blocks it on R2, so the two analyses of one [install] differ. *)
+        let src =
+          "mod M do\n\
+          \  fn down(n : Int) : Int do\n\
+          \    if n <= 0 do 0 else down(n - 1) end\n\
+          \  end\n\
+          \  fn main() : Int do down(3) end\n\
+           end\n"
+        in
+        let module RR = March_refinecheck.Refine_reflect in
+        let run ?perturb () =
+          let saved = Sys.getenv_opt "MARCH_REFLECT_PERTURB" in
+          RR.analyze_self_check := true;
+          Option.iter (Unix.putenv "MARCH_REFLECT_PERTURB") perturb;
+          Fun.protect
+            ~finally:(fun () ->
+              RR.analyze_self_check := false;
+              Unix.putenv "MARCH_REFLECT_PERTURB" (Option.value ~default:"" saved))
+            (fun () ->
+              let c0 = !RR.analyze_self_checks in
+              let r = pass_memo_run ~memo:true src in
+              (r.pr_passes, !RR.analyze_self_checks - c0))
+        in
+        let passes, compared = run () in
+        Alcotest.(check bool)
+          (Printf.sprintf "the comparison ran in every pass (%d passes, %d comparisons)" passes compared)
+          true (passes >= 1 && compared = passes);
+        (* RED control: the second analysis given the first one's answer. *)
+        match run ~perturb:"analyze-share-certs" () with
+        | exception Failure msg ->
+          Alcotest.(check bool) ("the difference is reported: " ^ msg) true (contains msg "differs from two separate ones")
+        | _ -> Alcotest.fail "the self-check did not see the real analysis given the optimistic one's rows")
+  ; Alcotest.test_case "a remembered call resolution follows the scope, new keys and replaced values" `Quick (fun () ->
+        let module R = March_refinecheck.Refine_resolve in
+        let module A = March_ast.Ast in
+        let some_sig =
+          let m = March_desugar.Desugar.desugar_module (parse "mod M do\n  fn f(n : {Int | _ > 0}) : Int do n end\nend\n") in
+          match Hashtbl.find_opt (March_refinecheck.Refine_scope.collect_all_defs m.A.mod_decls) "f" with
+          | Some (Some sg) -> sg
+          | _ -> Alcotest.fail "the fixture has a contract"
+        in
+        let defs = Hashtbl.create 8 in
+        let show = function None -> "unresolved" | Some None -> "plain" | Some (Some _) -> "contract" in
+        let ask ctx what expected =
+          (* Twice: the first answer is computed, the second remembered. *)
+          Alcotest.(check string) what expected (show (R.resolve_call ctx defs "f"));
+          Alcotest.(check string) (what ^ ", remembered") expected (show (R.resolve_call ctx defs "f"))
+        in
+        let at modpath = { R.rctx0 with R.modpath } in
+        let saved = !R.resolve_check in
+        R.resolve_check := true;
+        Fun.protect ~finally:(fun () -> R.resolve_check := saved) (fun () ->
+            let c0 = !R.resolve_checks in
+            ask (at "A") "no such function" "unresolved";
+            Hashtbl.replace defs "f" None;
+            ask (at "A") "a key added after the miss" "plain";
+            Hashtbl.replace defs "f" (Some some_sig);
+            ask (at "A") "its value replaced (no key added)" "contract";
+            Hashtbl.replace defs "A.f" None;
+            ask (at "A") "a nearer definition added" "plain";
+            ask (at "B") "another module still reaches the outer one" "contract";
+            ask { (at "B") with R.uses = [ ("A", A.UseAll, "B") ] } "the same module after a `use`" "plain";
+            ask { (at "A") with R.locals = [ "f" ] } "a local of that name" "unresolved";
+            ask (at "A") "and without the local" "plain";
+            Alcotest.(check bool) "remembered answers were compared" true (!R.resolve_checks - c0 >= 7)))
   ; gated "a one-pass program is untouched" (fun () ->
         let r = pass_memo_run ~memo:true skip_src in
         Alcotest.(check int) "one pass" 1 r.pr_passes;

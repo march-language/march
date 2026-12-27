@@ -32,5 +32,15 @@ or the witness also evaluates the erased module, which makes one environment ser
 environment once per module (`is_own_key`, `List.remove_assoc` per function). The three
 builds are 11% of the stage after this change.
 
+**2026-12-26** (`specs/progress/2026-12-26-refine-install-shared-analysis.md`): unchanged.
+The three builds are 9.4% of the stage's samples before that change and about 10% after it
+(0.7 to 0.8 s of 6.75 s). Inside one build, by source line of `lib/eval/eval.ml`'s `DMod`
+arm, each a scan of the whole inherited environment once per module: the export filter
+(`is_own_key`) 3.8% of the stage, the stub and rebinding lookups in `eval_mod_decls` 3.3%, the
+`path_prebound` scan 1.2%, the bare-dispatcher filter 1.2%, `use M.*` 0.8%. The environment is
+one association list for the whole program, so each is (modules) times (bindings). An
+environment indexed by name would make a build cheap enough that the count matters less, but it
+is the interpreter's central data structure (`march run`, the REPL, the tests).
+
 Guard: `test/test_refinecheck.ml` group `refine-pass-memo` (the budget left to the witness is
 compared against the run without reuse), `scripts/oracle-base.sh refine`.
