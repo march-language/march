@@ -1070,6 +1070,13 @@ uint64_t mq_endpoint_deadline(mq_endpoint_t *ep) {
     return t;
 }
 
+int mq_endpoint_blocked(mq_endpoint_t *ep) {
+    lock(ep);
+    int r = ep->ncap > 0;
+    unlock(ep);
+    return r;
+}
+
 /* Writers that found the endpoint full: is there room again? */
 static mq_conn_t *cap_retry(mq_endpoint_t *ep, uint64_t now) {
     lock(ep);

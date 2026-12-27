@@ -228,7 +228,7 @@ struct quic_conn {
     struct sockaddr_storage remote;
     char alpn[256];
     int listed;                              /* under ep->mu */
-    quic_conn *look_next, *queue_next;
+    quic_conn *look_next, *queue_next, **queue_at;   /* queue_at: NULL unless it waits for accept */
     /* The driver's: */
     quic_conn *live_next, **live_at;
     quic_conn *linger_next, **linger_at;
@@ -461,7 +461,7 @@ static void set_end(quic_conn *qc) {
     qerr *e = &qc->end;
     qc->why = mq_conn_closed(qc->c, &e->code, &reason);
     int before = !qc->connected;
-    long bad = before && qc->ep->client ? SSL_get_verify_result(mq_conn_ssl(qc->c)) : X509_V_OK;
+    long bad = before && qc->ep->client && SSL_get_verify_mode(mq_conn_ssl(qc->c)) != SSL_VERIFY_NONE ? SSL_get_verify_result(mq_conn_ssl(qc->c)) : X509_V_OK;
     switch (qc->why) {
     case MQ_CLOSED_PEER:      e->kind = QE_PEER; break;
     case MQ_CLOSED_IDLE:      e->kind = QE_IDLE; break;
@@ -634,19 +634,55 @@ static void touch(quic_ep *ep, quic_conn *qc) {
     ep->touched = qc;
 }
 
+static void linger(quic_ep *ep, quic_conn *qc, uint64_t now) {
+    if (qc->linger_at) return;
+    qc->linger_until = now + LINGER_NS;
+    qc->linger_at = ep->linger_tail;
+    qc->linger_next = NULL;
+    *ep->linger_tail = qc;
+    ep->linger_tail = &qc->linger_next;
+}
+static void linger_end(quic_ep *ep, quic_conn *qc) {
+    if (!qc->linger_at) return;
+    *qc->linger_at = qc->linger_next;
+    if (qc->linger_next) qc->linger_next->linger_at = qc->linger_at;
+    else ep->linger_tail = qc->linger_at;
+    qc->linger_at = NULL;
+}
+
+/* Under ep->mu. */
+static void unqueue(quic_ep *ep, quic_conn *qc) {
+    *qc->queue_at = qc->queue_next;
+    if (qc->queue_next) qc->queue_next->queue_at = qc->queue_at;
+    else ep->queue_tail = qc->queue_at;
+    qc->queue_at = NULL;
+}
+
+/* It ended before anyone accepted it.  Forget it, or a peer that connects and
+ * leaves could fill the queue; if it left streams to read, wait a while first.
+ * Under qc->mu.  True when the queue's reference is now the caller's to drop. */
+static int forget_queued(quic_ep *ep, quic_conn *qc, uint64_t now) {
+    int streams = qc->arrived[0].head || qc->arrived[1].head;
+    int keep = streams && !(qc->linger_at && now >= qc->linger_until);
+    pthread_mutex_lock(&ep->mu);
+    int queued = qc->queue_at != NULL;
+    if (queued && !keep) unqueue(ep, qc);
+    pthread_mutex_unlock(&ep->mu);
+    if (!queued) return 0;
+    if (keep) { linger(ep, qc, now); return 0; }
+    if (--qc->users == 0) drop_arrived(qc);
+    return 1;
+}
+
 static void service(quic_ep *ep, quic_conn *qc, int kill) {
     mq_conn_t *over = NULL;
+    int forgot = 0;
     uint64_t now = march_mono_ns();
     pthread_mutex_lock(&qc->mu);
     if (qc->c) {
         take_events(qc);
         if (qc->users == 0 && !qc->ended) {
-            if (!qc->linger_at) {
-                qc->linger_until = now + LINGER_NS;
-                qc->linger_at = ep->linger_tail;
-                *ep->linger_tail = qc;
-                ep->linger_tail = &qc->linger_next;
-            }
+            linger(ep, qc, now);
             if (mq_conn_streams(qc->c) == 0 || now >= qc->linger_until) kill = 1;
         }
         if (kill && !qc->ended) {
@@ -654,6 +690,8 @@ static void service(quic_ep *ep, quic_conn *qc, int kill) {
             take_events(qc);
         }
         flush_conn(qc, 1);
+        if (qc->ended && qc->users > 0) forgot = forget_queued(ep, qc, now);
+        if (qc->users > 0 && now >= qc->linger_until) linger_end(ep, qc);    /* taken after all */
         if (qc->ended && !qc->flushing && (kill || qc->users == 0 || mq_conn_streams(qc->c) == 0)) {
             over = qc->c;
             mq_conn_stats(over, &qc->stats);
@@ -665,15 +703,12 @@ static void service(quic_ep *ep, quic_conn *qc, int kill) {
         }
     }
     pthread_mutex_unlock(&qc->mu);
+    if (forgot) conn_unref(qc);              /* the driver has its own */
     if (!over) return;
     mq_conn_free(over, now);
     *qc->live_at = qc->live_next;
     if (qc->live_next) qc->live_next->live_at = qc->live_at;
-    if (qc->linger_at) {
-        *qc->linger_at = qc->linger_next;
-        if (qc->linger_next) qc->linger_next->linger_at = qc->linger_at;
-        else ep->linger_tail = qc->linger_at;
-    }
+    linger_end(ep, qc);
     pthread_mutex_lock(&ep->mu);
     if (--ep->nlive == 0) wake_all(&ep->leaving);
     pthread_mutex_unlock(&ep->mu);
@@ -696,8 +731,12 @@ static void accept_new(quic_ep *ep) {
     for (mq_conn_t *c; (c = mq_accept(ep->mq));) {
         quic_conn *qc = adopt(ep, c);
         touch(ep, qc);
+        pthread_mutex_lock(&qc->mu);
+        take_events(qc);                     /* whoever accepts it may ask for its protocol at once */
+        pthread_mutex_unlock(&qc->mu);
         pthread_mutex_lock(&ep->mu);
         qc->queue_next = NULL;
+        qc->queue_at = ep->queue_tail;
         *ep->queue_tail = qc;
         ep->queue_tail = &qc->queue_next;
         wake_all(&ep->acceptors);
@@ -739,7 +778,12 @@ static void driver_main(void *arg) {
         /* It can be listed again from here on; we work from our own links. */
         for (quic_conn *q = look; q; q = q->look_next) { q->seen_next = q->look_next; q->listed = 0; }
         int closing = ep->closing || stop, kill = ep->kill || stop;
-        if (closing) { queued = ep->queue_head; ep->queue_head = NULL; ep->queue_tail = &ep->queue_head; }
+        if (closing) {
+            queued = ep->queue_head;
+            ep->queue_head = NULL;
+            ep->queue_tail = &ep->queue_head;
+            for (quic_conn *q = queued; q; q = q->queue_next) q->queue_at = NULL;
+        }
         pthread_mutex_unlock(&ep->mu);
         if (closing && !refusing) { mq_endpoint_refuse(ep->mq); refusing = 1; }
         for (quic_conn *q = queued, *next; q; q = next) {                /* nobody will take them */
@@ -839,10 +883,22 @@ static int choose_alpn(SSL *ssl, const unsigned char **out, unsigned char *outle
 }
 
 /* stdlib/quic.march's options_list, in its order. */
-static void read_options(void *list, mq_config_t *g) {
+static int read_options(void *list, mq_config_t *g, char *err, size_t errlen) {
+    /* In the order of Quic.options.  2^40 is far below what ngtcp2 can count. */
+    static const struct { const char *name; int64_t min, max; } opt[9] = {
+        {"idle_ms", 0, INT32_MAX}, {"handshake_ms", 1, INT32_MAX},
+        {"max_streams_bi", 0, INT32_MAX}, {"max_streams_uni", 0, INT32_MAX},
+        {"stream_window", 1, 1LL << 40}, {"conn_window", 1, 1LL << 40}, {"send_buffer", 1, 1LL << 40},
+        {"max_connections", 1, INT32_MAX}, {"max_buffered", 1, 1LL << 40}};
     int64_t v[9] = {0};
     int n = 0;
     for (void *l = list; list_is_cons(l) && n < 9; l = list_tail(l)) v[n++] = (int64_t)(intptr_t)list_head(l) >> 1;
+    for (n = 0; n < 9; n++)
+        if (v[n] < opt[n].min || v[n] > opt[n].max) {
+            snprintf(err, errlen, "%s is %lld, and must be from %lld to %lld", opt[n].name,
+                     (long long)v[n], (long long)opt[n].min, (long long)opt[n].max);
+            return -1;
+        }
     g->idle_timeout = (uint64_t)v[0] * MQ_MS;
     g->handshake_timeout = (uint64_t)v[1] * MQ_MS;
     g->max_streams_bidi = (uint32_t)v[2];
@@ -852,6 +908,7 @@ static void read_options(void *list, mq_config_t *g) {
     g->max_send_buffer = (size_t)v[6];
     g->max_conns = (uint32_t)v[7];
     g->max_buffered = (size_t)v[8];
+    return 0;
 }
 
 static void set_buffer(int fd, int force, int opt) {
@@ -974,7 +1031,8 @@ static int ep_socket(quic_ep *ep, void *host_str, int64_t port, char *err, size_
     int rc = march_sched_getaddrinfo(host, service_name, &hints, &res);
     if (rc != 0 || !res) { snprintf(err, errlen, "%s", gai_strerror(rc)); return -1; }
     struct addrinfo *ai = res;
-    if (ep->client) for (struct addrinfo *a = res; a; a = a->ai_next) if (a->ai_family == AF_INET) { ai = a; break; }
+    /* Both ends prefer IPv4, so that "localhost" names one address. */
+    for (struct addrinfo *a = res; a; a = a->ai_next) if (a->ai_family == AF_INET) { ai = a; break; }
     const char *what = "socket";
     ep->fd = open_socket(ai);
     ep->local_len = sizeof ep->local;
@@ -994,10 +1052,10 @@ static int ep_socket(quic_ep *ep, void *host_str, int64_t port, char *err, size_
     return ok ? 0 : -1;
 }
 
-static int ep_engine(quic_ep *ep, void *options) {
+static int ep_engine(quic_ep *ep, void *options, char *err, size_t errlen) {
     mq_config_t g;
-    if (mq_config_default(&g) != 0) return -1;
-    read_options(options, &g);
+    snprintf(err, errlen, "cannot start the QUIC engine");
+    if (mq_config_default(&g) != 0 || read_options(options, &g, err, errlen) != 0) return -1;
     g.server_ctx = ep->client ? NULL : ep->ctx;
     g.lock = leaf_lock; g.unlock = leaf_unlock;
     g.conn_lock = engine_lock; g.conn_unlock = engine_unlock;
@@ -1088,9 +1146,9 @@ void *march_quic_listen(void *host, int64_t port, void *cert, void *key, int64_t
         ep_discard(ep);
         return err_text(QE_OPEN, err);
     }
-    if (ep_engine(ep, options) != 0 || ep_start(ep) != 0) {
+    if (ep_engine(ep, options, err, sizeof err) != 0 || ep_start(ep) != 0) {
         ep_discard(ep);
-        return err_text(QE_OPEN, "cannot start the endpoint");
+        return err_text(QE_OPEN, err);
     }
     return ok_int((int64_t)(intptr_t)ep);
 }
@@ -1123,7 +1181,7 @@ void *march_quic_connect(void *host, int64_t port, int64_t trust_mode, void *tru
     mq_conn_t *c = NULL;
     if (client_ctx(ep, trust_mode, trust, err, sizeof err) == 0 &&
         ep_socket(ep, host, port, err, sizeof err) == 0 &&
-        ep_engine(ep, options) == 0 && (ssl = client_ssl(ep, host))) {
+        ep_engine(ep, options, err, sizeof err) == 0 && (ssl = client_ssl(ep, host))) {
         path.local = ep->local;
         path.remote = ep->peer;
         path.local_len = path.remote_len = ep->local_len;
@@ -1159,7 +1217,7 @@ void *march_quic_accept(int64_t raw, int64_t timeout_ms) {
     for (;;) {
         quic_conn *qc = ep->closing || ep->dead ? NULL : ep->queue_head;
         if (qc) {
-            if (!(ep->queue_head = qc->queue_next)) ep->queue_tail = &ep->queue_head;
+            unqueue(ep, qc);
             pthread_mutex_unlock(&ep->mu);
             pthread_mutex_lock(&qc->mu);
             /* One that has ended counts while it left something to read. */
@@ -1207,6 +1265,7 @@ static quic_conn *conn_of(int64_t raw) { return (quic_conn *)(intptr_t)raw; }
 /* Why an operation cannot go on.  Under qc->mu; the caller lets go before it
  * makes a March value. */
 static void why_not(quic_conn *qc, int closed_here, qerr *e) {
+    if (!qc->ended && qc->c) take_events(qc);    /* it may have ended with the driver yet to look */
     if (closed_here || !qc->ended) *e = (qerr){QE_CLOSED, 0, 0, ""};
     else *e = qc->end;
 }
@@ -1335,6 +1394,14 @@ void *march_quic_write(int64_t raw, void *data, int64_t timeout_ms) {
         off += took;
         if (took > 0) flush_conn(qc, 0);     /* lets go of the lock */
         if (off == n) break;
+        /* The endpoint as a whole is full: only its driver looks for room, so it
+         * must not sleep for long. */
+        if (took == 0 && mq_endpoint_blocked(qc->ep->mq)
+            && atomic_load(&qc->ep->asleep_until) > march_mono_ns() + 20 * MQ_MS) {
+            pthread_mutex_lock(&qc->ep->mu);
+            poke(qc->ep);
+            pthread_mutex_unlock(&qc->ep->mu);
+        }
         /* It may have become writable while we sent; the event is then past. */
         if (took == 0 && !wait_on(&qc->mu, &s->wr, deadline)) e.kind = QE_TIMEOUT;
     }

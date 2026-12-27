@@ -115,13 +115,17 @@ let macos_link_args ~(r : reach) ~(openssl_flags : string) ~(zstd_flags : string
 
 (* musl Linux: -l<name> for every reached library, each checked to have its
    archive, plus libucontext's (the scheduler's green threads). *)
-let musl_link_args ~(r : reach) : string =
-  let dirs = [ "/usr/lib"; "/lib"; "/usr/local/lib" ] in
+let musl_link_args ~(r : reach) ~(openssl_flags : string) : string =
+  (* An OpenSSL of its own (MARCH_OPENSSL_PREFIX) comes before the system's. *)
+  let own = List.filter_map (fun f ->
+      if String.starts_with ~prefix:"-L" f then Some (String.sub f 2 (String.length f - 2)) else None)
+      (String.split_on_char ' ' openssl_flags) in
+  let dirs = own @ [ "/usr/lib"; "/lib"; "/usr/local/lib" ] in
   let wanted = libs_of r @ [ ("ucontext", "the scheduler", "ucontext") ] in
   let missing = List.filter (fun (name, _, _) ->
       first_existing dirs ("lib" ^ name ^ ".a") = None) wanted in
   if missing <> [] then fail_missing missing ~macos:false;
-  " -static" ^ String.concat "" (List.map (fun (n, _, _) -> " -l" ^ n) wanted)
+  " -static" ^ String.concat "" (List.map (fun d -> " -L" ^ d) own) ^ String.concat "" (List.map (fun (n, _, _) -> " -l" ^ n) wanted)
 
 (* ── Post-link self-check ─────────────────────────────────────────────── *)
 

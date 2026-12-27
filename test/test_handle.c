@@ -694,6 +694,31 @@ static void test_unwind_leaves_abandoned_uses(void) {
     close(q[1]);
 }
 
+/* ── a kind released by another file (QUIC) ────────────────────────────── */
+static int64_t g_quic[4];                    /* releases, cancels, raw, aux */
+static void quic_release(int64_t raw, int64_t aux) { g_quic[0]++; g_quic[2] = raw; g_quic[3] = aux; }
+static void quic_cancel(int64_t raw, int64_t aux)  { (void)aux; g_quic[1]++; g_quic[2] = raw; }
+
+static void test_cancel_only_with_uses_in_flight(void) {
+    remove_counter();
+    march_handle_set_releaser(MARCH_HANDLE_QUIC_RECV, quic_release);
+    march_handle_set_canceller(MARCH_HANDLE_QUIC_RECV, quic_cancel);
+    void *h = march_handle_new(MARCH_HANDLE_QUIC_RECV, 77, 5);
+    CHECK(march_handle_enter(h, MARCH_HANDLE_QUIC_RECV) == 77, "enter gives the raw value");
+    CHECK(march_handle_close(h) == 1, "close with a use in flight");
+    CHECK(g_quic[1] == 1 && g_quic[2] == 77, "the use was told to stop");
+    CHECK(g_quic[0] == 0, "and still has the object");
+    march_handle_leave(h);
+    CHECK(g_quic[0] == 1 && g_quic[3] == 5, "its leave releases");
+    march_decrc(h);
+    h = march_handle_new(MARCH_HANDLE_QUIC_RECV, 78, 0);
+    CHECK(march_handle_close(h) == 1 && g_quic[0] == 2 && g_quic[2] == 78, "an idle box is released by close");
+    CHECK(g_quic[1] == 1, "with nothing to cancel");
+    march_decrc(h);
+    CHECK(g_quic[0] == 2, "and once");
+    CHECK(strcmp(march_handle_kind_name(MARCH_HANDLE_QUIC_SEND), "Quic.QuicSendStream") == 0, "its name");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     test_enter_after_close_refused();
@@ -714,6 +739,7 @@ int main(void) {
     test_drain_timeout_cancel_forgotten_on_accept();
     test_borrowed_spare_freed_by_dtor();
     test_drain_timeout_cancel_forgotten_on_close();
+    test_cancel_only_with_uses_in_flight();
     if (g_failed) {
         fprintf(stderr, "test_handle: %d of %d checks FAILED\n", g_failed, g_checks);
         return 1;

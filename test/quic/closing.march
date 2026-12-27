@@ -267,7 +267,81 @@ mod Closing do
     check("drained in time", if took >= 150 && took < 3000 do "yes" else int_to_string(took) ++ " ms" end, "yes")
   end
 
+  pfn text(r : Result(String, QuicError)) : String do
+    match r do
+      Ok(s) -> s
+      Err(e) -> Quic.error_message(e)
+    end
+  end
+
+  pfn drain(inp : QuicRecvStream, left : Int) : () do
+    if left <= 0 do () else
+      match Quic.read(inp, left, 2000) do
+        Ok(Some(d)) -> drain(inp, left - String.byte_size(d))
+        _ -> ()
+      end
+    end
+  end
+
+  -- An endpoint whose buffers are full of what nobody has read: a writer waits,
+  -- and goes on as soon as somebody reads.  So little is read that the peer is
+  -- told nothing, and no packet comes to wake the driver.
+  pfn full() : () do
+    let ep = server(config())
+    let (c, s) = both(ep, { config() with max_buffered: 40000 })
+    let out = must("open_uni", Quic.open_uni(s, 1000))
+    must("write", Quic.write(out, String.repeat("x", 45000), 2000))
+    let inp = must("accept_uni", Quic.accept_uni(c, 2000))
+    let mine = must("open_uni", Quic.open_uni(c, 1000))
+    sleep_ms(100)
+    check("a full endpoint takes nothing", told(Quic.write(mine, "a", 100)), "timed out")
+    woken("reading makes room for a writer", fn () -> told(Quic.write(mine, "b", 5000)),
+          fn () ->
+            drain(inp, 45000), "ok")
+    -- Both stay open until here: dropping one would send a packet.
+    must("finish", Quic.finish(out))
+    check("the rest", text(Quic.read_all(inp, 100, 2000)), "")
+    Quic.close_endpoint(ep, 0)
+  end
+
+  pfn bad(name : String, cfg : QuicConfig, want : String) : () do
+    check(name, told(Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), cfg))), want)
+  end
+
+  pfn configs() : () do
+    bad("a negative window", { config() with conn_window: -1 },
+        "open failed: conn_window is -1, and must be from 1 to 1099511627776")
+    bad("no send buffer", { config() with send_buffer: 0 },
+        "open failed: send_buffer is 0, and must be from 1 to 1099511627776")
+    let ep = server(config())
+    check("a client's too", told(dial_with(ep, { config() with idle_ms: -5 })),
+          "open failed: idle_ms is -5, and must be from 0 to 2147483647")
+    Quic.close_endpoint(ep, 0)
+  end
+
+  -- Clients that leave before anyone accepts them are forgotten.
+  pfn leave(ep : QuicEndpoint, n : Int) : () do
+    if n == 0 do () else
+      let c = must("connect", dial_with(ep, config()))
+      Quic.close(c, 0, "")
+      leave(ep, n - 1)
+    end
+  end
+
+  pfn unaccepted() : () do
+    let ep = server({ config() with max_connections: 4 })
+    leave(ep, 12)
+    sleep_ms(100)
+    check("clients that left are not accepted", told(Quic.accept(ep, 0)), "timed out")
+    let (_c, s) = both(ep, config())
+    check("the protocol, right after accept", text(Quic.alpn(s)), "test")
+    Quic.close_endpoint(ep, 0)
+  end
+
   fn main() : () do
+    configs()
+    full()
+    unaccepted()
     endpoints()
     connections()
     streams()

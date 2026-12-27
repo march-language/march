@@ -84,6 +84,9 @@ size_t mq_endpoint_send(mq_endpoint_t *ep, mq_path_t *path, uint8_t *buf);
 
 /* The earliest deadline of the endpoint and its connections, or MQ_NEVER. */
 uint64_t mq_endpoint_deadline(mq_endpoint_t *ep);
+/* Whether a writer waits for the endpoint to have room (max_buffered).  Only
+ * mq_tick notices room, so the driver must run it soon.  Any thread. */
+int mq_endpoint_blocked(mq_endpoint_t *ep);
 /* Run what is due.  Call repeatedly: each call returns one connection with
  * something to collect, and NULL when nothing is due. */
 mq_conn_t *mq_tick(mq_endpoint_t *ep, uint64_t now);

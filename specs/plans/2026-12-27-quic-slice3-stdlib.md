@@ -82,13 +82,13 @@ Using a handle needs none.
 
 ## Tasks
 
-- [ ] 1. Engine additions, each with a case in `test/test_quic_engine.c`.
-- [ ] 2. `march_quic.c`; handle kinds 10 to 13.
-- [ ] 3. Driver and link: probe, error, role, archive, stub, `--static`, cache key.
-- [ ] 4. Builtin tables and `stdlib/quic.march`.
-- [ ] 5. Tests: errors and closing (each handle wakes whoever is parked on it), 1,000 connections of
+- [x] 1. Engine additions, each with a case in `test/test_quic_engine.c`.
+- [x] 2. `march_quic.c`; handle kinds 10 to 13.
+- [x] 3. Driver and link: probe, error, role, archive, stub, `--static`, cache key.
+- [x] 4. Builtin tables and `stdlib/quic.march`.
+- [x] 5. Tests: errors and closing (each handle wakes whoever is parked on it), 1,000 connections of
       10 streams, TSAN, aioquic both ways, link unchanged without QUIC.
-- [ ] 6. Docs, CI, changelog, progress note. One fresh review, one fix pass.
+- [x] 6. Docs, CI, changelog, progress note. One fresh review, one fix pass.
 
 ## Review focus
 

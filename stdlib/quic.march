@@ -132,10 +132,11 @@ mod Quic do
   -- whoever is on the network can pose as the server.
   type QuicTrust = SystemRoots | TrustFile(String) | TrustPem(String) | Insecure
 
-  -- Limits for an endpoint or a client connection; start from `defaults`.
+  -- Limits for an endpoint or a client connection; start from `defaults`.  One
+  -- that makes no sense, such as a negative window, is Err(OpenFailed(...)).
   --
   -- - `alpn`: protocol names, the preferred one first.
-  -- - `idle_ms`: how long a silent connection lives.
+  -- - `idle_ms`: how long a silent connection lives; 0 is for ever.
   -- - `handshake_ms`: how long connecting may take.
   -- - `max_streams_bi`, `max_streams_uni`: how many streams the peer may have
   --   open at once.
@@ -530,4 +531,55 @@ mod Quic do
     QuicConnection(b) -> ending(b, kind_conn(), fn raw -> quic_close(raw, code, reason))
     end
   end
+
+  -- A closed handle answers Closed at once: no raw operation runs and nothing is
+  -- released twice.
+
+  @[lemma]
+  @[symbolic]
+  fn accept_closed(endpoint : QuicEndpoint, timeout_ms : Int)
+    : {Unit | on_result(accept(endpoint, timeout_ms),
+                handle_enter(match endpoint do QuicEndpoint(raw) -> raw end, 10), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_bi_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(open_bi(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_bi_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(accept_bi(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn open_uni_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(open_uni(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn accept_uni_closed(conn : QuicConnection, timeout_ms : Int)
+    : {Unit | on_result(accept_uni(conn, timeout_ms),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn write_closed(stream : QuicSendStream, data : String, timeout_ms : Int)
+    : {Unit | on_result(write(stream, data, timeout_ms),
+                handle_enter(match stream do QuicSendStream(raw) -> raw end, 12), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn read_closed(stream : QuicRecvStream, max_bytes : Int, timeout_ms : Int)
+    : {Unit | on_result(read(stream, max_bytes, timeout_ms),
+                handle_enter(match stream do QuicRecvStream(raw) -> raw end, 13), -1, Err(QuicError.Closed))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn stats_closed(conn : QuicConnection)
+    : {Unit | on_result(stats(conn),
+                handle_enter(match conn do QuicConnection(raw) -> raw end, 11), -1, Err(QuicError.Closed))} do () end
 end

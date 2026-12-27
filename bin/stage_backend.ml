@@ -581,7 +581,14 @@ let openssl_probe_flags : string Lazy.t = lazy (
   match find_runtime_file "march_tls.c", Sys.getenv_opt "MARCH_OPENSSL_PREFIX" with
   | None, _ -> ""
   | Some _, Some d when d <> "" ->
-    Printf.sprintf " -I%s/include -L%s/lib -Wl,-rpath,%s/lib -lssl -lcrypto" d d d
+    (* lib64 is where OpenSSL's own build puts them on 64-bit Linux. *)
+    let has dir = List.exists (fun f -> Sys.file_exists (Filename.concat dir f))
+        [ "libssl.so"; "libssl.dylib"; "libssl.a" ] in
+    (match List.find_opt has [ Filename.concat d "lib"; Filename.concat d "lib64" ] with
+     | Some lib -> Printf.sprintf " -I%s/include -L%s -Wl,-rpath,%s -lssl -lcrypto" d lib lib
+     | None ->
+       Printf.eprintf "march: MARCH_OPENSSL_PREFIX=%s: no libssl in its lib or lib64 directory\n" d;
+       exit 1)
   | Some _, _ ->
     let dirs = [
       "/opt/homebrew/opt/openssl@3";
@@ -966,7 +973,7 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
         Static_link.macos_link_args ~r ~openssl_flags:(Lazy.force openssl_probe_flags)
           ~zstd_flags:(Option.value ~default:"" (Lazy.force zstd_probe))
           ~brotli_flags:(Option.value ~default:"" (Lazy.force brotli_probe))
-      else Static_link.musl_link_args ~r in
+      else Static_link.musl_link_args ~r ~openssl_flags:(Lazy.force openssl_probe_flags) in
     let static_reached =
       Static_link.reached (March_tir.Llvm_builtins.called_c_symbols ()) in
     let static_libs_reached =

@@ -26,6 +26,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **QUIC.** The `Quic` module has QUIC clients and servers: `Quic.listen` and `Quic.connect`, then many
+  streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
+  programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
+  names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
+- **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
+  instead of the system's.
 - **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
   `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
   `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
