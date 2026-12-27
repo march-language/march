@@ -103,11 +103,13 @@ type value =
     9 PROCESS); [h_raw] the descriptor (or other raw value) the box guards;
     [h_aux] a second word (a TLS conn's socket fd).  [h_release] releases
     the raw resource; [h_released] makes that happen at most once (by
-    [handle_close], or by the GC finaliser for a box never closed). *)
+    [handle_close], or by the GC finaliser for a box never closed).
+    [h_peer] is the client's IP on a Socket the HTTP server made, else "". *)
 and handle_cell = {
   h_kind : int;
   h_raw : value;
   h_aux : value;
+  h_peer : string;
   mutable h_closed : bool;
   mutable h_released : bool;
   h_release : unit -> unit;

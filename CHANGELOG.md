@@ -334,6 +334,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
+  as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
+  the connection had been.
 - **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
   shell ended the compile with `not found`. `forge audit --laws` had the same fault.
 - **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test

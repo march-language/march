@@ -472,17 +472,34 @@ let http_split_crlf (s : string) : string list =
   in
   go 0 0 []
 
+(** The numeric IP of [sock]'s peer, or "" when it is not a connected INET
+    socket.  An IPv4-mapped IPv6 address (::ffff:1.2.3.4) reads as plain
+    IPv4, as in march_tcp_peer_addr. *)
+let peer_ip (sock : Unix.file_descr) : string =
+  match Unix.getpeername sock with
+  | Unix.ADDR_INET (addr, _) ->
+    let ip = Unix.string_of_inet_addr addr in
+    let mapped = "::ffff:" in
+    let n = String.length mapped in
+    if String.starts_with ~prefix:mapped ip && String.contains ip '.'
+    then String.sub ip n (String.length ip - n)
+    else ip
+  | Unix.ADDR_UNIX _ -> ""
+  | exception _ -> ""
+
 (** A request's Socket (HttpServer.Conn field 0): a TCP_BORROWED box over
     [sock], which the server owns; closing the box never closes the fd.
     The server closes the box once the request is done (Eval_handle.close),
-    so a Conn a handler kept reaches no descriptor afterwards. *)
+    so a Conn a handler kept reaches no descriptor afterwards; it still
+    answers HttpServer.peer_addr. *)
 let conn_socket (sock : Unix.file_descr) : value =
-  Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt (Obj.magic sock : int)) (VInt 1)
+  Eval_handle.make ~peer:(peer_ip sock) Eval_handle.kind_tcp_borrowed
+    (VInt (Obj.magic sock : int)) (VInt 1)
 
 (** Build a March Conn value from parsed request data.
     The [headers_raw] list contains (name, value) pairs.
     [sock] is the conn's Socket: a TCP_BORROWED box over the client fd
-    ([conn_socket]), so HttpServer.peer_addr can query the connection. *)
+    ([conn_socket]), which also carries what HttpServer.peer_addr answers. *)
 let build_conn_value ~sock ~method_str ~full_path ~headers_raw ~body () =
   let path, query_string =
     match String.index_opt full_path '?' with

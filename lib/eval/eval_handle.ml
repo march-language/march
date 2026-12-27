@@ -83,9 +83,9 @@ let finalise (c : handle_cell) : unit =
      compiled destructor drops it. *)
   try release_once c with _ -> ()
 
-let make (kind : int) (raw : value) (aux : value) : value =
+let make ?(peer = "") (kind : int) (raw : value) (aux : value) : value =
   let cell = {
-    h_kind = kind; h_raw = raw; h_aux = aux;
+    h_kind = kind; h_raw = raw; h_aux = aux; h_peer = peer;
     h_closed = false; h_released = false;
     h_release = (fun () ->
         match Hashtbl.find_opt releasers kind with
