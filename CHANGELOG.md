@@ -337,6 +337,12 @@ git log is authoritative for exact commits.
 - **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the
   page then showed garbage. The stack is also larger (256 KiB, was 64 KiB), and freeing a deeply nested value no longer
   overflows it.
+- **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
+  shell ended the compile with `not found`. `forge audit --laws` had the same fault.
+- **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test
+  files were named on the command line.
+- **`forge test` and `forge lint` no longer end with an internal error for a dangling link** under `lib/`,
+  `src/` or `test/`; nor does a preprocessor's search for its files.
 - **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
   left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
   program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error
@@ -814,6 +820,9 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
+  dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
+  project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.
 - **`forge audit` runs in March**, in `forge-march`: the plain audit, `--record`, `--inferred` and
   `--allow-unanalyzable`. Same output, same exit status, same `forge.caps.lock`, and the same
   `.forge/audit-cache`. It reads each dependency's `needs` with the project's toolchain

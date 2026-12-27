@@ -66,7 +66,9 @@ let collect_march_files dir =
       List.sort compare (Array.to_list (Sys.readdir dir))
       |> List.concat_map (fun name ->
           let path = Filename.concat dir name in
-          if Sys.is_directory path then go ancestors path
+          (* A dangling link is no source file, and [Sys.is_directory] raises on it. *)
+          if not (Sys.file_exists path) then []
+          else if Sys.is_directory path then go ancestors path
           else if Filename.check_suffix name ".march" then [path]
           else [])
   in

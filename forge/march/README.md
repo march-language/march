@@ -33,6 +33,8 @@ written largely in March. This directory holds the parts that have moved.
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check` after the dependency preflight: one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
+| `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors, the preflight and the FFI step | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
+| `cmd_interactive.march` | `forge/lib/cmd_interactive.ml`, but for the preflight and the FFI step | `ForgeCmdInteractive`: `forge interactive` |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -44,7 +46,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_facts.march` | nothing (the queries have no OCaml version) | `ForgeCmdFacts`: `forge facts --rules` and `forge facts --why-cap`: rules over a program's facts |
 | `actors.march` | nothing | `ForgeActors`: `forge facts --actors`: cycles of calls between actors, messages nobody makes, actors nobody starts, as Datalog rules over the actor facts |
 | `affected.march` | nothing | `ForgeAffected`: which tests a change reaches, as Datalog rules over the test program's graph and the record of the last run |
-| `cmd_affected.march` | nothing | `ForgeCmdAffected`: the two steps of `forge test --affected` around the run: choose the tests, then write the new record. The build and the run stay in `forge/lib/cmd_test.ml` |
+| `cmd_affected.march` | nothing | `ForgeCmdAffected`: the two steps of `forge test --affected` around the run: choose the tests, then write the new record. `cmd_test.march` builds and runs |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
@@ -339,6 +341,19 @@ plain breadth-first walk.
     an `@island` marks and the renaming of the staging directory are in the
     transcript.
 
+14. `forge test` and `forge interactive`: 33 trees and 88 forms of the
+    commands (every test file, one, several, a directory, one outside
+    `test/`, one that is not there, a helper; from a subdirectory; the
+    interpreter, by `--coverage` and by `MARCH_TEST_INTERPRETER`; no
+    project; a workspace; a path with a space and a quote; links that lead
+    nowhere and in a loop; a `test/` that is a link; an old staged selection; a test that does not
+    compile, one that fails, one that is killed; parity and lemma runs that
+    pass, find a mismatch, compare nothing, or fail to check; every kind of
+    dependency, with grants; a preprocessor; `[[ffi]]`; a `MARCH_GRANT` in
+    the environment). Compared as in 12, with the target of every link that
+    is left. The test program and the REPL each read a line of stdin. One
+    tree uses the real compiler.
+
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
 
@@ -423,14 +438,42 @@ given; `March_program.run_result` turns that back into a `result`.
 One difference: when a built file cannot be moved into place, the March
 code's message does not say why.
 
+## `forge test` and `forge interactive`
+
+forge's OCaml code runs the preprocessors (for `test`), the dependency
+preflight and the FFI step (`Cmd_test.prepare`, `Cmd_interactive.prepare`),
+then runs
+
+    forge-march test [--verbose] [--coverage] [--skip-properties] [--release]
+                     [--reflection-parity] [--affected [--explain]]
+                     [--filter P] [--seed S]
+                     [--flags FLAGS] [--file FILE]... --error-file FILE
+    forge-march interactive [--flags FLAGS] --error-file FILE
+
+`forge watch` and a workspace run go on after a failed test run, so the
+error comes back as for `forge build`. OCaml looks for a test file too, only
+to know whether there is anything to prepare for: `no test files found` is
+printed without a preflight.
+
+`forge test --affected` has no OCaml version: without the program, forge says
+so and runs every test. forge refuses the options that do not go with it
+before it prepares anything. `forge/test/test_affected.ml` tests it.
+
+`forge test --upgrade-from` is not moved.
+
+`forge bench` and `forge lint` have not moved. `bench` needs a clock finer
+than a millisecond (`specs/todos/2026-12-27-system-clock-finer-than-milliseconds.md`);
+`lint` runs its rules over the compiler's syntax tree
+(`specs/todos/2026-12-27-forge-lint-in-march.md`).
+
 ## What forge does around the program
 
 `March_program.spawn` starts the program directly, with no shell between.
 
 - **`MARCH_GRANT`** narrows the authority of a March program, and
   `forge-march` is one. forge takes it out of the program's environment and
-  passes it as `FORGE_MARCH_GRANT`; `forge run` puts it back for the program
-  the person runs.
+  passes it as `FORGE_MARCH_GRANT`; `forge run`, `forge test` and
+  `forge interactive` put it back for the program the person runs.
 - **Ctrl-C** reaches forge, the program and what it runs. forge and the
   program both wait for the child to stop (`Process.run_inherit` ignores
   SIGINT and SIGQUIT meanwhile), so a server that drains is not left behind.
@@ -465,7 +508,7 @@ Shipping through opam. The release archives carry `forge-march`, but
 `opam install forge` installs only `forge`, so a forge from opam still runs
 the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can
