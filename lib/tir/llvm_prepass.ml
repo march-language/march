@@ -174,3 +174,10 @@ let prepass
     p_type_decls = Buffer.contents ctx.Llvm_ctx.preamble;
     p_mutual_groups = mutual_groups; p_mutual_fn_names = mutual_fn_names }
 
+
+let unit_view (p : t) : t =
+  let m = p.p_module in
+  let stub (fn : Tir.fn_def) = { fn with Tir.fn_body = Tir.ETuple [] } in
+  { p with
+    p_module = { m with Tir.tm_fns = List.map stub m.Tir.tm_fns };
+    p_impl_hashes = Hashtbl.create 0 }

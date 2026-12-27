@@ -86,12 +86,18 @@ static inline void fd_forget_cancel(int64_t fd) {
 
 void (*march_handle_test_release_hook)(int64_t kind, int64_t raw, int64_t aux) = NULL;
 
-#define MARCH_HANDLE_MAX_KIND MARCH_HANDLE_PROCESS
+#define MARCH_HANDLE_MAX_KIND MARCH_HANDLE_QUIC_RECV
 static void (*_Atomic g_releasers[MARCH_HANDLE_MAX_KIND + 1])(int64_t raw, int64_t aux);
+static void (*_Atomic g_cancellers[MARCH_HANDLE_MAX_KIND + 1])(int64_t raw, int64_t aux);
 
 void march_handle_set_releaser(int64_t kind, void (*fn)(int64_t raw, int64_t aux)) {
     if (kind < 1 || kind > MARCH_HANDLE_MAX_KIND) return;
     atomic_store_explicit(&g_releasers[kind], fn, memory_order_release);
+}
+
+void march_handle_set_canceller(int64_t kind, void (*fn)(int64_t raw, int64_t aux)) {
+    if (kind < 1 || kind > MARCH_HANDLE_MAX_KIND) return;
+    atomic_store_explicit(&g_cancellers[kind], fn, memory_order_release);
 }
 
 /* Frees a TCP_BORROWED box's spare. Registered by march_http.c rather than
@@ -139,6 +145,10 @@ const char *march_handle_kind_name(int64_t kind) {
     case MARCH_HANDLE_TLS:          return "Tls.TlsConn";
     case MARCH_HANDLE_TLS_CTX:      return "Tls.TlsCtx";
     case MARCH_HANDLE_PROCESS:      return "Process";
+    case MARCH_HANDLE_QUIC_ENDPOINT: return "Quic.QuicEndpoint";
+    case MARCH_HANDLE_QUIC_CONN:    return "Quic.QuicConnection";
+    case MARCH_HANDLE_QUIC_SEND:    return "Quic.QuicSendStream";
+    case MARCH_HANDLE_QUIC_RECV:    return "Quic.QuicRecvStream";
     default:                        return "Handle?";
     }
 }
@@ -148,7 +158,7 @@ static void missing_releaser(int64_t kind) {
     char why[160];
     snprintf(why, sizeof why,
              "march: handle release: no closer registered for a %s box "
-             "(is march_tls.c linked?)", march_handle_kind_name(kind));
+             "(is its runtime file linked?)", march_handle_kind_name(kind));
     fprintf(stderr, "%s\n", why);
     march_abort(why);
     __builtin_unreachable();
@@ -188,6 +198,13 @@ static void release_kind(int64_t kind, int64_t raw, int64_t aux) {
         break;
     case MARCH_HANDLE_PROCESS:
         march_process_release_handle(raw);           /* closes, SIGTERMs, reaps */
+        break;
+    case MARCH_HANDLE_QUIC_ENDPOINT:
+    case MARCH_HANDLE_QUIC_CONN:
+    case MARCH_HANDLE_QUIC_SEND:
+    case MARCH_HANDLE_QUIC_RECV:
+        if (!fn) missing_releaser(kind);
+        fn(raw, aux);                                  /* march_quic.c */
         break;
     case MARCH_HANDLE_TCP_BORROWED:
     default:
@@ -348,6 +365,9 @@ int64_t march_handle_close(void *h) {
     } else if (k == MARCH_HANDLE_TLS && others) {
         (void)shutdown((int)h_auxv(h), SHUT_RD);      /* a reader parked in SSL_read */
         fd_cancel_waits(h_auxv(h));
+    } else if (others && k >= 1 && k <= MARCH_HANDLE_MAX_KIND) {
+        void (*cancel)(int64_t, int64_t) = atomic_load_explicit(&g_cancellers[k], memory_order_acquire);
+        if (cancel) cancel(h_raw(h), h_auxv(h));
     }
     handle_leave_count(h);                             /* releases if nothing else is in flight */
     return 1;

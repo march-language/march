@@ -69,9 +69,15 @@ type need = (Tir.var * use) SM.t option
 let table : (int, Tir.expr * Tir.expr list) Hashtbl.t = Hashtbl.create 64
 let fns_with_pads : (string, unit) Hashtbl.t = Hashtbl.create 16
 let active = ref false
+(* How many entries of [table] were recorded for calls of each top-level
+   function: [March_cas.Unit_key] finds a function's entries by walking its
+   body, and checks that it found this many. *)
+let recorded : (string, int) Hashtbl.t = Hashtbl.create 16
 
 let reset () =
-  Hashtbl.reset table; Hashtbl.reset fns_with_pads; active := false
+  Hashtbl.reset table; Hashtbl.reset fns_with_pads; Hashtbl.reset recorded; active := false
+
+let recorded_for name = Option.value ~default:0 (Hashtbl.find_opt recorded name)
 
 (** The releases to run if the call [e] is jumped over; [None] when [e] is not
     a call that can be. *)
@@ -703,6 +709,7 @@ let plan ~(k_table : Kind.table) ~(borrow_map : Borrow.borrow_map)
           | Clo -> Tir.EDecRC (Tir.AVar { v with Tir.v_ty = Tir.TFn ([], Tir.TUnit) }))
           owed in
       Hashtbl.add table (Hashtbl.hash e) (e, ops);
+      Hashtbl.replace recorded fd.Tir.fn_name (recorded_for fd.Tir.fn_name + 1);
       if ops <> [] then begin
         if Sys.getenv_opt "MARCH_DEBUG_UNWIND" = Some "2" then
           Printf.eprintf "[unwind] pad %s: %s owes %s\n" fd.Tir.fn_name

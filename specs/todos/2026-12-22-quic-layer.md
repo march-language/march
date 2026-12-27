@@ -12,6 +12,7 @@ connection without one (slice 5).
 
 Slice 1 (ngtcp2 vendored and tested) is done:
 `specs/progress/2026-12-22-quic-ngtcp2-vendored.md`. So is slice 2 (the engine):
-`specs/progress/2026-12-23-quic-engine.md`.
+`specs/progress/2026-12-23-quic-engine.md`. And slice 3 (the `Quic` module):
+`specs/progress/2026-12-27-quic-stdlib-module.md`; it has not been tried with `--static` or on macOS.
 
 Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.

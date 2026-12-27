@@ -160,3 +160,28 @@ val emit_fns_fragment :
   ?ffi_externs:Tir.extern_decl list ->
   ?session_wraps:session_wraps ->
   repl:bool -> unit -> string
+
+(** {!emit_module_units} for a build that may leave out units the object
+    store has ([Llvm_units.skip]): the shared unit's text, and the other
+    units, each emitted or left out.  With one unit: the module's text and
+    no other units. *)
+val emit_module_units_skip :
+  units:Llvm_units.spec ->
+  ?fork_map:Llvm_units.fork_map ->
+  ?jobs:int ->
+  ?finish:(string -> string) ->
+  ?summarize:(string -> string) ->
+  ?skip:Llvm_units.skip ->
+  ?fast_math:bool ->
+  ?pmap_threshold:int ->
+  ?target:target_config ->
+  ?hot_reload:Hot_reload.config option ->
+  ?impl_hashes:(string, string) Hashtbl.t ->
+  ?remote_impl_hashes:(string, string) Hashtbl.t ->
+  ?remote_sig_hashes:(string, string) Hashtbl.t ->
+  ?hr_sig_hashes:(string, string) Hashtbl.t ->
+  ?emit_main:bool ->
+  ?cap_attrib:(string * string) list ->
+  ?cap_decls:(string * string) list ->
+  ?cap_manifest:string ->
+  ?k_table:Kind.table -> Tir.tir_module -> string * Llvm_units.foreign_unit list

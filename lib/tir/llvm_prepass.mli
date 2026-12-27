@@ -50,3 +50,15 @@ val prepass :
   ?cap_decls:(string * string) list ->
   ?cap_manifest:string ->
   ?k_table:Kind.table -> Tir.tir_module -> t
+
+(** What the unit path of a split program ({!Llvm_units}) may read of the
+    prepass: [p] without the bodies of the program's functions and without
+    the per-function implementation hashes (only {!Llvm_shared.emit_shared}
+    reads those).  A unit is emitted from this and its own functions, so its
+    text cannot depend on another unit's bodies, and [March_cas.Unit_key]
+    hashes exactly this record.
+
+    The mutual-TCO groups keep their bodies: a group is emitted whole by the
+    unit that holds its first member ({!Llvm_unit.unit_groups}), and that
+    unit's key hashes them. *)
+val unit_view : t -> t

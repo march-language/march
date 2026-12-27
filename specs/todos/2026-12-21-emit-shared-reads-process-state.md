@@ -10,10 +10,11 @@ each blocks emitting more than one unit:
 2. `--debug-info` metadata ids come from a program-wide counter in
    `lib/tir/llvm_toplevel.ml` (`dbg_next_id` and its tables), and
    `attach_call_dbg` rewrites the finished text.
-3. `Llvm_builtins.called_syms` is process-wide; `unit_ir.u_called_c_symbols`
-   is a snapshot of it, not a per-unit set. A per-unit set needs
-   `mangle_extern` to record into the unit, or a reset between units plus a
-   union for `bin/main.ml`'s later reads.
+3. `Llvm_builtins.called_syms` is process-wide. Done for split builds
+   (2026-12-26, `specs/progress/2026-12-26-emit-skip.md`): with `multi`,
+   `Llvm_unit.emit_unit` empties the set, emits, takes the unit's own symbols
+   as `u_called_c_symbols`, and merges the earlier ones back. A one-unit build
+   still takes the snapshot, so its text is what it was.
 4. `Llvm_ctx._repr_audit` is process-wide (diagnostics and `--verify-tir`
    check 4 only).
 5. `closure_drop_wants` walks the whole TIR module for

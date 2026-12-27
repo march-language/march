@@ -5494,6 +5494,8 @@ let compile filename =
           tir.March_tir.Tir.tm_fns
       end
     in
+    keeps_whole_stdlib :=
+      mainless_roots = [] && March_tir.Dce.root_names ~fail_open:false tir = [];
     (* A shell node keeps each of the program's own actors' spawn fn
        (`Counter_spawn`), which the optimiser otherwise inlines into its
        callers and drops, so it is in the shell identity table and a shell
@@ -6194,15 +6196,24 @@ let compile filename =
          `<basename>.u<k>.ll` on every way out.  The temps' names, in unit
          order.  A `.u<k>.ll` a previous build with more units left is
          removed, so the files on disk are one build's. *)
-      let write_unit_lls (irs : string list) : string list =
+      let write_unit_lls (irs : string option list) : string list =
         let unit_ll k = Printf.sprintf "%s.u%d.ll" basename k in
         let lls = List.mapi (fun i ir ->
             let k = i + 1 in
             let tmp = Printf.sprintf "%s.%d.u%d.tmp.ll" basename (Unix.getpid ()) k in
             if Sys.file_exists tmp then Sys.remove tmp;
-            let oc = open_out tmp in
-            output_string oc ir;
-            close_out oc;
+            (match ir with
+             | Some ir ->
+               let oc = open_out tmp in
+               output_string oc ir;
+               close_out oc
+             | None ->
+               (* A unit this build did not emit (the object store has its
+                  object: [Stage_backend]).  The `.u<k>.ll` of an earlier
+                  build is not this build's IR for it, so it goes; the temp
+                  is written, and published like the others, only if the
+                  unit is emitted after all. *)
+               (try Sys.remove (unit_ll k) with Sys_error _ -> ()));
             at_exit (fun () ->
                 if Sys.file_exists tmp then
                   try Sys.rename tmp (unit_ll k)
@@ -6442,7 +6453,19 @@ let compile filename =
             ~is_user_file:(user_diag_file ~filename ~user_files)
             ~report_diags:(List.iter (fun d ->
                 emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))))
-            ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ());
+            ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files
+            ~emit_key_extra:(fun () ->
+                (* The compiler's identity and every switch that changes
+                   emitted code, as the binary cache keys them, for the
+                   pre-emit key of a unit ([Stage_backend]).  Without the
+                   shell identity tag: it stands for the source declarations
+                   in `__march_shell_ident`, a global of the shared unit,
+                   which is always emitted; with it, every unit's key would
+                   change on every edit. *)
+                let saved = !shell_ident_tag in
+                shell_ident_tag := None;
+                Fun.protect ~finally:(fun () -> shell_ident_tag := saved) (fun () ->
+                    snd (build_cas_key ~target ~target_label ~src_hash:"march-unit-pre-key"))) ());
         (* When building a hot-reload .so, write a sidecar manifest so that
            forge deploy hot knows each function's impl_hash and sig_hash
            without having to dlopen the artifact.  Format:
@@ -6550,8 +6573,9 @@ let compile filename =
         (* MARCH_UNITS: the other units go beside it as <basename>.u<k>.ll
            (renamed from their temps at exit). *)
         ignore (write_unit_lls
-                  (if units_finish target <> None then unit_irs
-                   else List.map (finish_ir target) unit_irs));
+                  (List.map Option.some
+                     (if units_finish target <> None then unit_irs
+                      else List.map (finish_ir target) unit_irs)));
         publish_ll ();
         Printf.eprintf "wrote %s\n" ll_file
       end

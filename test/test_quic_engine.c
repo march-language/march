@@ -531,6 +531,87 @@ static int case_close_code(uint64_t seed) {
   return teardown();
 }
 
+/* The peer finishes a stream and closes: the end of it can still be read, and
+ * one it had not finished cannot. */
+static int case_read_after_close(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  the_server.no_read = 1;
+  strm *whole = client_stream(1, 50000), *half = client_stream(1, 50000), *both = client_stream(0, 100);
+  CHECK(whole && half && both && whole->fin_sent && both->fin_sent);
+  int64_t open_id;
+  size_t took, got; uint64_t code; uint8_t b[64];
+  CHECK(mq_stream_open(the_client.c, 1, &open_id) == MQ_OK);
+  CHECK(mq_stream_write(the_client.c, open_id, (const uint8_t *)"abc", 3, &took, &code) == MQ_OK && took == 3);
+  RUN_UNTIL(the_server.opened == 4, 60000);
+  RUN_UNTIL(0, 500); /* all of it arrives */
+  CHECK(mq_conn_streams(the_client.c) == 2); /* [both], which the server has not ended, and the open one */
+  mq_conn_close(the_client.c, 0, "", 0, net.now);
+  RUN_UNTIL(the_server.closed, 60000);
+  CHECK(the_server.why == MQ_CLOSED_PEER);
+  CHECK(mq_conn_streams(the_server.c) == 3);
+  CHECK(mq_stream_read(the_server.c, open_id, b, sizeof b, &got, &code) == MQ_CLOSED);
+  CHECK(mq_stream_write(the_server.c, both->id, b, 1, &took, &code) == MQ_CLOSED);
+  the_server.no_read = 0;
+  strm *r = find(&the_server, whole->id);
+  pull(&the_server, r);
+  CHECK(r->rx == 50000 && r->fin_rx);
+  CHECK(mq_stream_stop(the_server.c, half->id, 0) == MQ_OK);
+  CHECK(mq_stream_read(the_server.c, half->id, b, sizeof b, &got, &code) == MQ_CLOSED);
+  CHECK(mq_conn_streams(the_server.c) == 1); /* [both], left for teardown to free */
+  return teardown();
+}
+
+/* Opened, finished and closed before the host has looked once. */
+static int case_close_at_once(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 200);
+  mq_conn_t *sv = the_server.c;
+  static int mark_;
+  the_server.c = NULL; /* nobody collects */
+  strm *s = client_stream(1, 500);
+  CHECK(s && s->fin_sent);
+  RUN_UNTIL(0, 200);
+  mq_conn_close(the_client.c, 0, "", 0, net.now);
+  RUN_UNTIL(0, 200);
+  the_server.c = sv;
+  CHECK(mq_stream_set_user(sv, s->id, &mark_) == 1 && mq_stream_set_user(sv, s->id + 4, &mark_) == 0);
+  mq_event_t ev;
+  CHECK(mq_conn_event(sv, &ev) && ev.kind == MQ_EV_OPENED && ev.stream == s->id && ev.user == &mark_);
+  collect(&the_server);
+  CHECK(the_server.closed && find(&the_server, s->id)->fin_rx && mq_conn_streams(sv) == 0);
+  return teardown();
+}
+
+/* mq_endpoint_refuse: a new connection hears so at once, an old one goes on. */
+static int case_refuse(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  mq_endpoint_refuse(net.ep[SERVER]);
+  static app late;
+  memset(&late, 0, sizeof late);
+  late.c = dial();
+  uint64_t from = net.now;
+  mq_event_t ev = {0};
+  for (; ev.kind != MQ_EV_CLOSED && net.now - from < 60000 * MQ_MS; mq_conn_event(late.c, &ev)) {
+    flush_conn(CLIENT, late.c);
+    RUN_UNTIL(0, 1);
+  }
+  CHECK(ev.kind == MQ_EV_CLOSED && net.now - from < 1000 * MQ_MS);
+  uint64_t code;
+  CHECK(mq_conn_closed(late.c, &code, NULL) == MQ_CLOSED_TRANSPORT && code == NGTCP2_CONNECTION_REFUSED);
+  mq_conn_free(late.c, net.now);
+  strm *s = client_stream(0, 5000);
+  RUN_UNTIL(s->fin_rx, 60000);
+  mq_conn_stats_t st;
+  mq_conn_stats(the_client.c, &st);
+  CHECK(s->rx == 5000 && st.rtt > 0 && st.bytes_sent > 5000 && st.pkts_recv > 0);
+  return teardown();
+}
+
 /* A close whose packet is lost is said again when the peer keeps talking. */
 static int case_close_lost(uint64_t seed) {
   setup(seed, NULL, NULL);
@@ -1173,6 +1254,9 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"stop", case_stop, 3},
   {"close_code", case_close_code, 3},
   {"close_lost", case_close_lost, 3},
+  {"read_after_close", case_read_after_close, 3},
+  {"close_at_once", case_close_at_once, 3},
+  {"refuse", case_refuse, 3},
   {"idle", case_idle, 2},
   {"handshake_timeout", case_handshake_timeout, 2},
   {"bad_alpn", case_bad_alpn, 2},

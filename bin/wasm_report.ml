@@ -45,7 +45,7 @@ let reasons : (string list * string * string) list = [
   "a browser module is not a process: it has no arguments, environment, standard input, \
    signals or child processes",
   "have the page's JavaScript pass the value in";
-  [ "tcp_"; "tls_"; "udp_"; "dns_"; "http_"; "ws_" ],
+  [ "tcp_"; "tls_"; "udp_"; "quic_"; "dns_"; "http_"; "ws_" ],
   "a browser module cannot open a socket",
   "have the page's JavaScript make the request (`fetch`, `WebSocket`) and pass the reply in";
   [ "vault_" ],

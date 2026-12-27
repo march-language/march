@@ -49,7 +49,7 @@ for p in runtime/*.c; do
 done
 for f in $(all_files); do
   [[ -e "runtime/$f" ]] || problem "STALE: $manifest lists $f but runtime/$f does not exist"
-  case "$(role_of "$f")" in core|codec|http|hcr|unit-test-only|wasm) ;; *) problem "MANIFEST: $f has unknown role '$(role_of "$f")'";; esac
+  case "$(role_of "$f")" in core|codec|http|hcr|quic|unit-test-only|wasm) ;; *) problem "MANIFEST: $f has unknown role '$(role_of "$f")'";; esac
 done
 [[ $fail -eq 0 ]] && echo "  ok — $nfiles files classified"
 
@@ -64,6 +64,12 @@ for drv in bin/stage_backend.ml bin/toolchain.ml; do
     case "$r" in
       core|codec|http|hcr)
         grep -qx "$f" <<<"$named" || { problem "$drv does not name $r file $f"; c2=1; } ;;
+      quic)   # the REPL's runtime has the stub alone
+        if [[ $drv == bin/stage_backend.ml || "$(jit_of "$f")" == jit ]]; then
+          grep -qx "$f" <<<"$named" || { problem "$drv does not name quic file $f"; c2=1; }
+        else
+          grep -qx "$f" <<<"$named" && { problem "$drv names $f, which needs ngtcp2"; c2=1; }
+        fi ;;
       unit-test-only)
         grep -qx "$f" <<<"$named" && { problem "$drv names unit-test-only file $f (the driver must not link the arena)"; c2=1; } ;;
       wasm)

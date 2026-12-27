@@ -100,6 +100,14 @@ jobs:
       - name: Check no plain store to an actor record's refcount word
         run: scripts/check-actor-rc-stores.sh
 
+      # The object store leaves a unit out of emission on a key computed
+      # before the unit's IR exists (lib/cas/unit_key.ml).  The key must cover
+      # every table and switch emission reads; this pins that list, so new
+      # emitter state or a new call into another pass's module fails here
+      # until someone decides whether it is an input.
+      - name: Check the process state unit emission reads against scripts/emit-state.list
+        run: scripts/check-emit-state.sh
+
       - name: Test the Markdown-only exception to the branch rule
         run: scripts/docs-only-checks.py --self-test
 

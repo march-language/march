@@ -23,7 +23,9 @@ let of_op (cap : string) (op : string) : t =
   | ("IO.FileRead" | "IO.FileWrite" | "IO.FileSystem"), _ -> Arg 0
   | "IO.NetConnect", ("tcp_connect" | "tcp_connect_timeout" | "udp_open" | "udp_resolve") ->
     Host_port (0, 1)
+  | "IO.NetConnect.TLS", "quic_connect" -> Host_port (0, 1)
   | "IO.NetListen", "tcp_listen" -> Int_arg 0
+  | "IO.NetListen", "quic_listen" -> Int_arg 1
   | "IO.Network", "dns_resolve" -> Arg 0
   | "IO.Process", ("process_env" | "process_set_env" | "process_spawn_async"
                   | "process_spawn_lines" | "process_spawn_sync" | "process_spawn_inherit") -> Arg 0

@@ -1,0 +1,128 @@
+-- Everything ends at once: tasks share handles and close, reset, stop, drop and
+-- use them at the same time.  There is nothing to get right except that every
+-- call returns and nothing breaks, so this one is for the sanitizers.  Run by
+-- scripts/quic-march-test.sh:  ./chaos CONNECTIONS
+mod Chaos do
+  needs IO
+
+  pfn start(f : () -> a) : Task(a) do Authority.must(Task.async(fn () -> f())) end
+
+  pfn serve(ep : QuicEndpoint, n : Int) : () do
+    match Quic.accept(ep, -1) do
+      Err(_) -> ()
+      Ok(c) ->
+        let _ = start(fn () -> server_side(c, n))
+        serve(ep, n + 1)
+    end
+  end
+
+  pfn server_side(c : QuicConnection, n : Int) : () do
+    let _ = start(fn () -> streams(c))
+    if n % 5 == 0 do
+      sleep_ms(n % 7)
+      Quic.close(c, n, "server")
+    else () end
+  end
+
+  pfn streams(c : QuicConnection) : () do
+    match Quic.accept_bi(c, -1) do
+      Err(_) -> ()
+      Ok((out, inp)) ->
+        let _ = start(fn () -> echo(out, inp, 0))
+        streams(c)
+    end
+  end
+
+  pfn echo(out : QuicSendStream, inp : QuicRecvStream, n : Int) : () do
+    match Quic.read(inp, 5000, -1) do
+      Ok(Some(s)) ->
+        match Quic.write(out, s, 50) do
+          Ok(_) -> if n == 20 do Quic.stop(inp, 1) else echo(out, inp, n + 1) end
+          Err(_) -> ()
+        end
+      Ok(None) ->
+        let _ = Quic.finish(out)
+        ()
+      Err(_) -> ()
+    end
+  end
+
+  pfn pump(out : QuicSendStream, data : String, n : Int) : () do
+    if n == 0 do
+      let _ = Quic.finish(out)
+      ()
+    else
+      match Quic.write(out, data, 100) do
+        Ok(_) -> pump(out, data, n - 1)
+        Err(_) -> ()
+      end
+    end
+  end
+
+  pfn drain(inp : QuicRecvStream) : () do
+    match Quic.read(inp, 3000, 500) do
+      Ok(Some(_)) -> drain(inp)
+      _ -> ()
+    end
+  end
+
+  pfn one_stream(c : QuicConnection, k : Int) : () do
+    match Quic.open_bi(c, 100) do
+      Err(_) -> ()
+      Ok((out, inp)) ->
+        let data = String.repeat("chaos ", 2000)
+        let a = start(fn () -> pump(out, data, 30))
+        let b = start(fn () -> pump(out, data, 10))
+        let r = start(fn () -> drain(inp))
+        let q = start(fn () -> drain(inp))
+        sleep_ms(k % 11)
+        if k % 4 == 0 do Quic.reset(out, k)
+        else if k % 4 == 1 do Quic.stop(inp, k)
+        else () end end
+        if k % 6 == 0 do Quic.stop(inp, k) else () end
+        Task.await_unwrap(a)
+        Task.await_unwrap(b)
+        Task.await_unwrap(r)
+        Task.await_unwrap(q)
+    end
+  end
+
+  pfn client(port : Int, k : Int) : () do
+    match Authority.must(Quic.connect("127.0.0.1", if port >= 0 && port <= 65535 do port else 0 end, Insecure, Quic.defaults(["echo"]))) do
+      Err(_) -> ()
+      Ok(c) ->
+        let ts = List.map(List.range(0, 6), fn i -> start(fn () -> one_stream(c, k + i)))
+        let _ = start(fn () ->
+          let _ = Quic.stats(c)
+          ())
+        if k % 3 == 0 do
+          let _ = start(fn () -> Quic.close(c, 1, "a"))
+          sleep_ms(k % 5)
+          Quic.close(c, 2, "b")
+        else () end
+        List.map(ts, fn t -> Task.await_unwrap(t))
+        ()
+    end
+  end
+
+  fn main() : () do
+    let conns = match Authority.must(Process.argv()) do
+      [_, n] -> Option.unwrap_or(string_to_int(n), 50)
+      _ -> 50
+    end
+    match Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), Quic.defaults(["echo"]))) do
+      Err(e) -> panic(Quic.error_message(e))
+      Ok(ep) ->
+        let _ = start(fn () -> serve(ep, 0))
+        let port = Result.unwrap_or(Quic.local_port(ep), 0)
+        let ts = List.map(List.range(0, conns), fn k -> start(fn () -> client(port, k)))
+        sleep_ms(400)
+        let a = start(fn () -> Quic.close_endpoint(ep, 100))
+        Quic.close_endpoint(ep, 50)
+        Task.await_unwrap(a)
+        List.map(ts, fn t -> Task.await_unwrap(t))
+        println("ok chaos")
+        ()
+    end
+  end
+end

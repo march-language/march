@@ -437,6 +437,10 @@ whose static archive is missing is an error naming the package to install. `--st
 cannot be combined with `--hot-reload` (hot patches are loaded with `dlopen`) or
 `--compile-so`, and not yet with `--target`.
 
+**Another OpenSSL.** `MARCH_OPENSSL_PREFIX=DIR` compiles and links against the OpenSSL installed
+in `DIR` (`DIR/include`, `DIR/lib`) instead of the system's. A program that uses `Quic` needs
+OpenSSL 3.5 or later, which older systems lack.
+
 **TLS certificates.** A static binary carries no CA bundle. Point it at one with OpenSSL's
 standard variables, `SSL_CERT_FILE` (a bundle file) or `SSL_CERT_DIR` (a directory), and copy
 the bundle into a `scratch` image:
@@ -809,6 +813,12 @@ a rebuild after an edit compiles only the units that changed. The store is
 shared by all your projects and trims itself to 2 GB, least recently used
 first (`MARCH_OBJECT_STORE_MAX_MB` sets another limit; `0` turns the trim
 off). `MARCH_NO_OBJECT_STORE=1` makes a build compile every unit.
+
+For a unit it has stored, the compiler also skips writing the unit's LLVM IR:
+it recognises the unit before emitting it, from the unit's own functions and
+the program's signatures and types. `--timings` shows how many units a build
+left out (`emit-skip(7/8)`). `MARCH_NO_EMIT_SKIP=1` makes a build write every
+unit's IR and keeps the store.
 
 ### Interactive Mode (REPL)
 

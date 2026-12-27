@@ -100,7 +100,7 @@ let md_escape s =
   Buffer.contents b
 
 let dbg_module_file () =
-  match !Provenance.module_file with Some f -> f | None -> "<unknown>.march"
+  match Provenance.entry_file () with Some f -> f | None -> "<unknown>.march"
 
 let dbg_file_node (path : string) : int =
   match Hashtbl.find_opt dbg_files path with
