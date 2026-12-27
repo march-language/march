@@ -697,7 +697,7 @@ let openssl_version () : (int * int * string) option =
     v
 
 let check_quic_available ~(cross : bool) : unit =
-  if reaches_quic () then begin
+  if reaches_quic () && not !keeps_whole_stdlib then begin
     let refuse why =
       Printf.eprintf "march: Quic is used, but %s\n" why;
       exit 1 in
@@ -714,7 +714,9 @@ let check_quic_available ~(cross : bool) : unit =
 (* The QUIC runtime of a program that reaches it, as one archive: march_quic.c,
    the engine and the vendored ngtcp2, which no other program compiles.  They
    have flags of their own (ngtcp2's headers and its config.h), hence their own
-   entry in the object cache.  [cflags]: what the rest of the runtime gets. *)
+   entry in the object cache.  [cflags]: what the rest of the runtime gets.
+   A build that holds quic.march only because it keeps the whole stdlib gets
+   march_quic.c without MARCH_QUIC: the same symbols, no engine and no OpenSSL. *)
 let quic_archive ~cc ~cflags ~runtime_dir : string =
   let ng = Filename.concat runtime_dir "third_party/ngtcp2" in
   let fail why = Printf.eprintf "march: cannot build the QUIC runtime: %s\n" why; exit 1 in
@@ -729,8 +731,9 @@ let quic_archive ~cc ~cflags ~runtime_dir : string =
          |> List.filter (fun f -> Filename.check_suffix f ".c")
          |> List.map (Filename.concat lib)
        | exception Sys_error e -> fail e) in
-  let cflags =
-    cflags ^ " -DMARCH_QUIC -DHAVE_CONFIG_H -DNGTCP2_STATICLIB"
+  let sources, cflags =
+    if !keeps_whole_stdlib then ([ Filename.concat runtime_dir "march_quic.c" ], cflags)
+    else sources, cflags ^ " -DMARCH_QUIC -DHAVE_CONFIG_H -DNGTCP2_STATICLIB"
     ^ String.concat "" (List.map (fun d -> " -I" ^ Filename.quote (Filename.concat ng d))
                           [ "."; "lib/includes"; "lib"; "crypto/includes"; "crypto" ]) in
   match March_cas.Runtime_archive.ensure ~cc ~cflags ~sources with

@@ -75,6 +75,10 @@ let shell_ident_tag : string option ref = ref None
 (* A digest of the --protocol-baseline files, for the CAS key: the baseline
    changes the generated `compat()`, so it changes the binary. *)
 let topology_isolate_foreign = ref false
+(* The program has no roots (it declares nothing, or only tests in a build without
+   --test), so codegen keeps the whole stdlib.  What the emitted code then calls
+   says nothing of what the program uses. *)
+let keeps_whole_stdlib = ref false
 (* --topology-isolate-foreign: reject an IO.Foreign role or hook in a pool
    that is not `isolate = true` (the opt-in check of plan section 4). *)
 

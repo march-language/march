@@ -28,6 +28,10 @@ Found on the way:
   deferred signal handler with every signal blocked, so the stack cannot grow by a fault. TSAN builds
   now touch the first 64 KiB of the stack when a green thread starts.
 
+- A file that declares only tests, compiled without `--test`, has no roots, so the whole stdlib is
+  emitted and it seemed to use QUIC: with an older OpenSSL it was refused (`cap_ceiling` caught it).
+  Such a build now links `march_quic.c` without the engine (`keeps_whole_stdlib`).
+
 What a fresh review found, all fixed:
 
 - A writer blocked because the whole endpoint was full (`max_buffered`) could sleep until the next packet:

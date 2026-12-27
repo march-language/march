@@ -56,6 +56,20 @@ M
 build plain plain.march || { cat plain.log; exit 1; }
 if nm plain 2>/dev/null | grep -qiE 'quic|ngtcp2'; then fail "a program without QUIC has QUIC symbols"; else echo "ok nothing of QUIC in a program without it"; fi
 
+# Nor does a file that uses nothing, though the compiler keeps all of the stdlib
+# for it (hence a minute's build, once).  It must compile whatever the OpenSSL.
+if [ -z "$san" ]; then
+cat > tests.march <<'M'
+mod Tests do
+  test "nothing" do
+    assert true
+  end
+end
+M
+build tests tests.march || { cat tests.log; exit 1; }
+if nm tests 2>/dev/null | grep -qi ngtcp2; then fail "a file with only tests has ngtcp2"; else echo "ok nor in a file with only tests"; fi
+fi
+
 if ! build closing "$root/test/quic/closing.march"; then
   if grep -q '^march: Quic is used, but' closing.log; then
     skip "quic-march: $(grep '^march: Quic is used' closing.log)"
