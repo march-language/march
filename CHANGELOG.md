@@ -317,6 +317,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
+  `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
+  escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
+  types work too. `Json.to_string`, `println` and a `Map` with String keys still do not link there.
+- **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
+  They now print as in a native program.
+- **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the
+  page then showed garbage. The stack is also larger (1 MiB, was 64 KiB), and freeing a deeply nested value no longer
+  overflows it.
 - **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
   left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
   program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error

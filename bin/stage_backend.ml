@@ -832,8 +832,15 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
         let ffi_inc =
           if !ffi_c_files = [] then ""
           else " -I" ^ Filename.quote (Filename.dirname wasm_runtime) in
+        (* wasm-ld gives a module 64 KiB of stack, above its static data, so
+           an overflow silently overwrites that data (a dev build releasing a
+           500-level JSON value did).  With the stack first an overflow runs
+           below address 0 and traps.  1 MiB is what a green thread may use
+           (MARCH_STACK_MAX); it is zeroed address space, not file size.
+           An `--ffi-link` flag comes later on the line and overrides both. *)
         let flags =
           " -ffreestanding -nostdlib -Wl,--no-entry"
+          ^ " -Wl,--stack-first -Wl,-z,stack-size=1048576"
           ^ " -Wl,--export-memory -Wl,--fatal-warnings" ^ tracing_flag ^ ffi_inc in
         (clang, flags, heap_sources @ List.rev !ffi_c_files, List.rev !ffi_link_flags)
     in

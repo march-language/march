@@ -36,6 +36,18 @@ The C runtime (`runtime/march_runtime.c` ~2,000 lines, `runtime/march_http.c` ~1
 | Capabilities & supervision | march_runtime.c | Depends on actor system | High |
 | dlopen/dlsym (JIT/REPL) | jit_stubs.c | Not applicable; JIT doesn't make sense in WASM | N/A |
 
+### What the browser runtime covers
+
+`runtime/march_runtime_wasm.c` defines part of what the native runtime does.
+`runtime/wasm-missing.list` names the functions it lacks; a program that reaches one fails
+to link with `undefined symbol`. `test/test_builtin_compiled_lowering.ml` keeps the list
+exact. The `~H` escapers and hole dispatch are the native runtime's own source, included
+by the browser runtime (`march_ctx_escape.c`, `march_html_hole.h`).
+
+The driver links a browser module with `--stack-first` and a 1 MiB stack, so a stack
+overflow traps instead of overwriting static data. Pass both if you link one yourself:
+`-Wl,--stack-first -Wl,-z,stack-size=1048576`.
+
 ### Custom allocators in freestanding wasm32
 
 The freestanding browser runtime uses a bump allocator by default. To link

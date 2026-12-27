@@ -5,6 +5,7 @@
  *   - Bump allocator by default, with an opt-in host-driven tracing heap
  *   - Opt-in reference counts for native-array copy-on-write
  *   - String operations (lit, concat, eq, conversion, etc.)
+ *   - `~H` holes, with the native runtime's own escapers (march_ctx_escape.c)
  *   - Math builtins (wasm intrinsics, or host imports with MARCH_WASM_HOST_MATH)
  *   - Float boxes, native float and int arrays, and __multi3
  *   - Panic (calls __wasm_unreachable)
@@ -135,7 +136,40 @@ void march_incrc_local(void *p) { march_incrc(p); }
 void march_decrc_local(void *p) { march_decrc(p); }
 int64_t march_decrc_last(void *p) { return march_decrc_freed(p); }
 void    march_free_last(void *p) { (void)p; }
-void    march_drop_nested(void *child, void (*drop)(void *)) { drop(child); }
+
+/* A deep drop past a fixed nesting depth (march_runtime.c): the outermost call
+ * drains a queue and a call made while it does only queues, so releasing a
+ * deeply nested value (a parsed JSON document) takes bounded stack.  A panic
+ * traps the instance, so there is no interrupted drain to reset. */
+typedef struct { void *p; void (*f)(void *); } wasm_drop_item;
+static wasm_drop_item *drop_q;
+static size_t drop_len, drop_cap;
+static int drop_draining;
+void march_drop_nested(void *child, void (*drop)(void *)) {
+    if (drop_draining) {
+        if (drop_len == drop_cap) {
+            size_t cap = drop_cap ? drop_cap * 2 : 256;
+            wasm_drop_item *q = march_alloc((int64_t)(cap * sizeof *q));
+            memcpy(q, drop_q, drop_len * sizeof *q);
+            drop_q = q;
+            drop_cap = cap;
+        }
+        drop_q[drop_len++] = (wasm_drop_item){ child, drop };
+        return;
+    }
+    drop_draining = 1;
+    drop(child);
+    while (drop_len > 0) {
+        wasm_drop_item it = drop_q[--drop_len];
+        it.f(it.p);
+    }
+    drop_draining = 0;
+#ifdef MARCH_WASM_TRACING_HEAP
+    /* Nothing roots the queue between calls, so a collection may take it. */
+    drop_q = 0;
+    drop_cap = 0;
+#endif
+}
 void    march_drop_depth_reset(void) {}
 void  march_clo_param_own(void *p) { (void)p; }
 void  march_clo_release(void *p) { (void)p; }
@@ -167,8 +201,14 @@ typedef struct {
     char   *data;
 } march_string;
 
+/* Every string carries this tag, as natively, so that a value whose type was
+ * erased can be told from a constructor cell.  Build a string only through
+ * march_string_lit. */
+#define MARCH_STRING_TAG ((int32_t)-1)
+
 void *march_string_lit(const char *s, int64_t len) {
     march_string *str = (march_string *)march_alloc(sizeof(march_string));
+    str->tag = MARCH_STRING_TAG;
     str->length = len;
     str->data = (char *)s;  /* string literals live in static data segment */
     return str;
@@ -225,10 +265,7 @@ void *march_string_concat(void *a, void *b) {
     for (int64_t i = 0; i < sa->length; i++) buf[i] = sa->data[i];
     for (int64_t i = 0; i < sb->length; i++) buf[sa->length + i] = sb->data[i];
     buf[new_len] = '\0';
-    march_string *result = (march_string *)march_alloc(sizeof(march_string));
-    result->length = new_len;
-    result->data = buf;
-    return result;
+    return march_string_lit(buf, new_len);
 }
 
 /* Interpolation passes a borrowed array of strings. Copy each part once so
@@ -263,6 +300,13 @@ int64_t march_string_byte_length(void *s) {
     return ((march_string *)s)->length;
 }
 
+/* The byte at [i], 0..255, or -1 when [i] is out of range (march_runtime.c). */
+int64_t march_string_byte_at(void *s, int64_t i) {
+    march_string *ss = (march_string *)s;
+    if (!ss || i < 0 || i >= ss->length) return -1;
+    return (int64_t)(unsigned char)ss->data[i];
+}
+
 int64_t march_string_is_empty(void *s) {
     return ((march_string *)s)->length == 0 ? 1 : 0;
 }
@@ -290,41 +334,10 @@ void *march_int_to_string(int64_t n) {
     char *data = (char *)march_alloc(len + 1);
     for (int i = 0; i < len; i++) data[i] = buf[i];
     data[len] = '\0';
-    march_string *s = (march_string *)march_alloc(sizeof(march_string));
-    s->length = len;
-    s->data = data;
-    return s;
+    return march_string_lit(data, len);
 }
 
-void *march_float_to_string(double f) {
-    /* Minimal float formatting — integer part + up to 6 decimal places */
-    char buf[64];
-    int pos = 0;
-    if (f < 0) { buf[pos++] = '-'; f = -f; }
-    int64_t ipart = (int64_t)f;
-    double fpart = f - (double)ipart;
-    pos += i64_to_buf(ipart, buf + pos);
-    buf[pos++] = '.';
-    for (int d = 0; d < 6; d++) {
-        fpart *= 10.0;
-        int digit = (int)fpart;
-        buf[pos++] = '0' + digit;
-        fpart -= digit;
-    }
-    /* Trim ALL trailing fractional zeros down to the bare '.', mirroring the
-     * interpreter's OCaml string_of_float (1.0 -> "1.", not "1.0"/"1"): the
-     * always-emitted '.' halts the trim, so the integer part is never touched.
-     * (Freestanding wasm keeps its 6-decimal precision cap for fractional
-     * values — full %.12g agreement there is a separate, deferred concern.) */
-    while (pos > 1 && buf[pos-1] == '0') pos--;
-    char *data = (char *)march_alloc(pos + 1);
-    for (int i = 0; i < pos; i++) data[i] = buf[i];
-    data[pos] = '\0';
-    march_string *s = (march_string *)march_alloc(sizeof(march_string));
-    s->length = pos;
-    s->data = data;
-    return s;
-}
+/* march_float_to_string is below, after the big integers it needs. */
 
 void *march_bool_to_string(int64_t b) {
     if (b) return march_string_lit("true", 4);
@@ -428,10 +441,7 @@ void *march_string_slice(void *s, int64_t start, int64_t len) {
     char *data = (char *)march_alloc(len + 1);
     for (int64_t i = 0; i < len; i++) data[i] = str->data[start + i];
     data[len] = '\0';
-    march_string *result = (march_string *)march_alloc(sizeof(march_string));
-    result->length = len;
-    result->data = data;
-    return result;
+    return march_string_lit(data, len);
 }
 
 /* ── String builtins that return new strings, lists or options ─────────────
@@ -727,6 +737,60 @@ void *march_string_last_index_of(void *s, void *sub) {
     return (void *)0;
 }
 
+/* ── Char builtins ──────────────────────────────────────────────────────
+ *
+ * A Char is a one-byte String.  As natively: only the first byte is looked at,
+ * ASCII only, and an empty string answers 0 (or ""). */
+static int wasm_char(void *c) {
+    march_string *sc = (march_string *)c;
+    return sc->length == 0 ? -1 : (unsigned char)sc->data[0];
+}
+static int wasm_is_digit(int ch) { return ch >= '0' && ch <= '9'; }
+static int wasm_is_upper(int ch) { return ch >= 'A' && ch <= 'Z'; }
+static int wasm_is_lower(int ch) { return ch >= 'a' && ch <= 'z'; }
+
+void *march_char_from_int(int64_t n) {
+    char c = (char)(n & 0xFF);
+    return wasm_str_new(&c, 1);
+}
+int64_t march_char_to_int(void *c) { int ch = wasm_char(c); return ch < 0 ? 0 : ch; }
+int64_t march_char_is_digit(void *c) { return wasm_is_digit(wasm_char(c)); }
+int64_t march_char_is_uppercase(void *c) { return wasm_is_upper(wasm_char(c)); }
+int64_t march_char_is_lowercase(void *c) { return wasm_is_lower(wasm_char(c)); }
+int64_t march_char_is_alpha(void *c) {
+    int ch = wasm_char(c);
+    return wasm_is_upper(ch) || wasm_is_lower(ch);
+}
+int64_t march_char_is_alphanumeric(void *c) {
+    int ch = wasm_char(c);
+    return wasm_is_upper(ch) || wasm_is_lower(ch) || wasm_is_digit(ch);
+}
+int64_t march_char_is_whitespace(void *c) {
+    int ch = wasm_char(c);
+    return ch == ' ' || (ch >= '\t' && ch <= '\r');
+}
+void *march_char_to_uppercase(void *c) {
+    int ch = wasm_char(c);
+    return ch < 0 ? march_string_lit("", 0) : march_char_from_int(wasm_is_lower(ch) ? ch - 32 : ch);
+}
+void *march_char_to_lowercase(void *c) {
+    int ch = wasm_char(c);
+    return ch < 0 ? march_string_lit("", 0) : march_char_from_int(wasm_is_upper(ch) ? ch + 32 : ch);
+}
+
+/* One String per BYTE, as natively (a code point of several bytes is split). */
+void *march_string_chars(void *s) {
+    march_string *ss = (march_string *)s;
+    wasm_list_builder b = { 0, 0 };
+    for (int64_t i = 0; i < ss->length; i++)
+        wasm_list_push(&b, wasm_str_new(ss->data + i, 1));
+    return wasm_list_finish(&b);
+}
+
+void *march_string_from_chars(void *chars) {
+    return march_string_join(chars, march_string_lit("", 0));
+}
+
 /* ── string_to_float ────────────────────────────────────────────────────────
  *
  * The native runtime checks the grammar (march_float_syntax_ok) and lets
@@ -948,6 +1012,89 @@ static double wasm_float_value(const char *p, const char *e) {
     return neg ? -v : v;
 }
 
+/* The text of "%.12g" for [f], with a '.' added to a bare integer: what
+ * march_format_float_ocaml (march_runtime.c) writes, and OCaml's
+ * string_of_float.  The digits are exact: |f| = m * 2^e is held as one big
+ * integer N and a power of ten (for e < 0, m * 5^-e / 10^-e), N is written out
+ * in full, and the 12 digits kept are rounded once, to nearest, ties to even,
+ * as printf rounds them. */
+#define WASM_FLT_SIG 12
+void *march_float_to_string(double f) {
+    char buf[32];
+    int len = 0;
+    uint64_t bits;
+    memcpy(&bits, &f, 8);
+    uint64_t m = bits & ((UINT64_C(1) << 52) - 1);
+    int e = (int)((bits >> 52) & 0x7FF);
+    if (e == 0x7FF && m) return march_string_lit("nan", 3);
+    if (bits >> 63) buf[len++] = '-';
+    if (e == 0x7FF) { memcpy(buf + len, "inf", 3); return wasm_str_new(buf, len + 3); }
+    if (e == 0 && m == 0) { buf[len++] = '0'; buf[len++] = '.'; return wasm_str_new(buf, len); }
+    if (e) m |= UINT64_C(1) << 52; else e = 1;
+    e -= 1075;                                  /* |f| = m * 2^e, m an integer */
+
+    wasm_big big;
+    big.limb[0] = (uint32_t)m;
+    big.limb[1] = (uint32_t)(m >> 32);
+    big.n = big.limb[1] ? 2 : 1;
+    int exp10 = e < 0 ? e : 0;                  /* |f| = N * 10^exp10 */
+    for (; e >= 31; e -= 31) wasm_big_mul_add(&big, UINT32_C(1) << 31, 0);
+    for (; e > 0; e--) wasm_big_mul_add(&big, 2, 0);
+    for (; e <= -13; e += 13) wasm_big_mul_add(&big, 1220703125u, 0);
+    for (; e < 0; e++) wasm_big_mul_add(&big, 5, 0);
+
+    /* N has at most 767 digits; least significant first. */
+    char dig[800];
+    int n = 0;
+    while (big.n > 0) {
+        uint32_t r = wasm_big_div(&big, 1000000000u);
+        for (int i = 0; i < 9; i++) { dig[n++] = (char)(r % 10); r /= 10; }
+    }
+    while (dig[n - 1] == 0) n--;
+
+    /* sig[0..WASM_FLT_SIG): the leading digits; |f| = sig[0].sig[1..] * 10^x. */
+    int sig[WASM_FLT_SIG];
+    int x = n - 1 + exp10;
+    for (int i = 0; i < WASM_FLT_SIG; i++) sig[i] = i < n ? dig[n - 1 - i] : 0;
+    int cut = n - 1 - WASM_FLT_SIG;             /* the first digit dropped */
+    if (cut >= 0) {
+        int up = dig[cut] > 5;
+        if (dig[cut] == 5) {
+            int below = 0;
+            for (int i = cut - 1; i >= 0 && !below; i--) below = dig[i] != 0;
+            up = below || (sig[WASM_FLT_SIG - 1] & 1);
+        }
+        for (int i = WASM_FLT_SIG - 1; up && i >= 0; i--) {
+            if (++sig[i] < 10) up = 0; else sig[i] = 0;
+        }
+        if (up) { sig[0] = 1; x++; }            /* 99..9 became 100..0 */
+    }
+    int last = WASM_FLT_SIG - 1;                /* %g drops trailing zeros */
+    while (last > 0 && sig[last] == 0) last--;
+
+    if (x < -4 || x >= WASM_FLT_SIG) {          /* d.ddde+XX */
+        buf[len++] = (char)('0' + sig[0]);
+        if (last > 0) buf[len++] = '.';
+        for (int i = 1; i <= last; i++) buf[len++] = (char)('0' + sig[i]);
+        buf[len++] = 'e';
+        buf[len++] = x < 0 ? '-' : '+';
+        int ax = x < 0 ? -x : x;
+        if (ax >= 100) buf[len++] = (char)('0' + ax / 100);
+        buf[len++] = (char)('0' + ax / 10 % 10);
+        buf[len++] = (char)('0' + ax % 10);
+    } else if (x < 0) {                         /* 0.000ddd */
+        buf[len++] = '0';
+        buf[len++] = '.';
+        for (int i = -1; i > x; i--) buf[len++] = '0';
+        for (int i = 0; i <= last; i++) buf[len++] = (char)('0' + sig[i]);
+    } else {                                    /* ddd.ddd, or ddd. */
+        for (int i = 0; i <= x; i++) buf[len++] = (char)('0' + sig[i]);
+        buf[len++] = '.';
+        for (int i = x + 1; i <= last; i++) buf[len++] = (char)('0' + sig[i]);
+    }
+    return wasm_str_new(buf, len);
+}
+
 /* Returns Option(Float), which stays a cell: tag 0 is None, tag 1 is Some
  * with a boxed Float in its field (see march_string_to_float in
  * march_runtime.c for why the field is a box, not the raw double). */
@@ -958,85 +1105,6 @@ void *march_string_to_float(void *s) {
     *(int32_t *)(cell + 8) = 1;
     *(void **)(cell + 16) = march_alloc_float(wasm_float_value(str->data, str->data + str->length));
     return cell;
-}
-
-/* ── IOList flattening for island WASM boundary ─────────────────────── */
-
-/* March IOList variant tags:
-     0 = Empty        (no fields)
-     1 = Str(String)  (field[0] = String ptr at offset 16)
-     2 = Segments(List(IOList))  (field[0] = List ptr at offset 16)
-   March List(IOList) variant tags:
-     0 = Nil
-     1 = Cons(head: IOList, tail: List(IOList))  fields at 16, 24 */
-
-static int64_t march_iolist_size(void *iolist) {
-    if (!iolist) return 0;
-    int32_t tag = *(int32_t *)((char *)iolist + 8);
-    switch (tag) {
-    case 0: return 0;  /* Empty */
-    case 1: {  /* Str(String) */
-        void *str = *(void **)((char *)iolist + 16);
-        if (!str) return 0;
-        return ((march_string *)str)->length;
-    }
-    case 2: {  /* Segments(List(IOList)) */
-        void *list = *(void **)((char *)iolist + 16);
-        int64_t total = 0;
-        while (list) {
-            int32_t ltag = *(int32_t *)((char *)list + 8);
-            if (ltag == 0) break;  /* Nil */
-            void *head = *(void **)((char *)list + 16);
-            list = *(void **)((char *)list + 24);
-            total += march_iolist_size(head);
-        }
-        return total;
-    }
-    default: return 0;
-    }
-}
-
-static int64_t march_iolist_copy(void *iolist, char *buf, int64_t offset) {
-    if (!iolist) return offset;
-    int32_t tag = *(int32_t *)((char *)iolist + 8);
-    switch (tag) {
-    case 0: return offset;  /* Empty */
-    case 1: {  /* Str(String) */
-        march_string *str = (march_string *)*(void **)((char *)iolist + 16);
-        if (!str) return offset;
-        for (int64_t i = 0; i < str->length; i++)
-            buf[offset++] = str->data[i];
-        return offset;
-    }
-    case 2: {  /* Segments(List(IOList)) */
-        void *list = *(void **)((char *)iolist + 16);
-        while (list) {
-            int32_t ltag = *(int32_t *)((char *)list + 8);
-            if (ltag == 0) break;  /* Nil */
-            void *head = *(void **)((char *)list + 16);
-            list = *(void **)((char *)list + 24);
-            offset = march_iolist_copy(head, buf, offset);
-        }
-        return offset;
-    }
-    default: return offset;
-    }
-}
-
-/* Flatten an IOList tree to a March String (for march_island_render_html). */
-void *march_iolist_flatten(void *iolist) {
-    if (!iolist) return march_string_lit("", 0);
-    int64_t total = march_iolist_size(iolist);
-    char *buf = (char *)march_alloc(total + 1);
-    int64_t written = march_iolist_copy(iolist, buf, 0);
-    buf[written] = '\0';
-    march_string *result = (march_string *)march_alloc(sizeof(march_string));
-    result->rc  = 1;
-    result->tag = 0;
-    result->pad = 0;
-    result->length = written;
-    result->data   = buf;
-    return result;
 }
 
 /* string_length — emitted by the compiler as a builtin (without march_ prefix). */
@@ -1285,7 +1353,6 @@ static int64_t wasm_slot_int(void *p) {
  * (Llvm_emit_alloc.atom_cell_desc), so nothing else is rendered by name. */
 #include <stdatomic.h>
 
-#define MARCH_STRING_TAG ((int32_t)-1)
 #define MARCH_FLOAT_TAG  ((int32_t)-3)
 #define MARCH_ATOM_TAG   ((int32_t)-11)
 #define MARCH_ATOM_FIELD_ANY  0
@@ -1360,8 +1427,7 @@ static void *wasm_buf_grow(void *old, size_t used, size_t n) {
     return p;
 }
 
-/* A value no descriptor names.  A String cannot be told from a constructor
- * cell here: this runtime's strings carry no tag. */
+/* A value no descriptor names. */
 static void *wasm_generic_to_string(void *v, int repr);
 /* Such a value is equal only to itself. */
 static int64_t wasm_generic_eq(void *a, void *b) { return a == b; }
@@ -1372,7 +1438,8 @@ static int64_t wasm_generic_eq(void *a, void *b) { return a == b; }
 #define CD_REALLOC(p, old, n) wasm_buf_grow((p), (old), (n))
 #define CD_FREE(p)           ((void)(p))
 #define CD_SLOT_INT(raw)     wasm_slot_int((void *)(uintptr_t)(raw))
-#define CD_IS_STRING(v)      ((void)(v), 0)
+#define CD_IS_STRING(v) \
+    (IS_HEAP_PTR(v) && ((const march_hdr *)(v))->tag == MARCH_STRING_TAG)
 #define CD_GENERIC_TO_STRING wasm_generic_to_string
 #define CD_GENERIC_EQ        wasm_generic_eq
 #define CD_ATOM_NAME         march_wasm_atom_name
@@ -1384,6 +1451,7 @@ static void *wasm_generic_to_string(void *v, int repr) {
     if (!v) return march_string_lit("nil", 3);
     if (((uintptr_t)v & 1) || wasm_is_int_box(v)) return march_int_to_string(wasm_slot_int(v));
     int32_t tag = ((const march_hdr *)v)->tag;
+    if (tag == MARCH_STRING_TAG) { march_incrc(v); return v; }
     if (tag == MARCH_FLOAT_TAG) return march_float_to_string(march_unbox_float(v));
     if (tag == MARCH_ATOM_TAG) return march_atom_value_to_string(v);
     void *named = ctor_render_dyn(v, repr);
@@ -1393,6 +1461,62 @@ static void *wasm_generic_to_string(void *v, int repr) {
     cb_put_i64(&b, tag);
     cb_putc(&b, '>');
     return march_string_lit(b.p, (int64_t)b.len);
+}
+
+/* `show` of a container element (march_extras.c): a String element is quoted
+ * and escaped, any other keeps its own [shown]. */
+void *march_show_elem(void *x, void *shown) {
+    if (!CD_IS_STRING(x)) { march_incrc(shown); return shown; }
+    ctor_buf b = { NULL, 0, 0 };
+    cb_put_escaped(&b, march_str_data(shown, NULL), march_str_len(shown));
+    return march_string_lit(b.p, (int64_t)b.len);
+}
+
+/* `to_string` on a value the compiler could not name: show form and repr form
+ * (march_runtime.h, march_value_to_string_mode). */
+void *march_value_to_string(void *v) { return wasm_generic_to_string(v, 0); }
+void *march_value_to_string_repr(void *v) { return wasm_generic_to_string(v, 1); }
+
+/* ── `~H` holes ─────────────────────────────────────────────────────────
+ *
+ * The escapers and the code that decides what a hole's value is are the native
+ * runtime's own source.  They are a security boundary: do not write a second
+ * version here. */
+#define MARCH_CTX_ESCAPE_FREESTANDING
+#include "march_ctx_escape.c"
+
+/* What march_html_hole.h needs.  Strings here are never stored inline in the
+ * word, so there is no scratch buffer to fill. */
+#define MARCH_SSO_MAX 7
+#define march_str_is_inline(p) ((void)(p), 0)
+static march_string *march_string_alloc(int64_t len) {
+    char *out;
+    return (march_string *)wasm_str_buf(len, &out);
+}
+static int32_t march_type_id_memo(int32_t *slot, const char *name) {
+    if (*slot == 0) *slot = march_type_id_of_name(name);
+    return *slot;
+}
+#define HH_DIE(...)    __builtin_trap()
+#define HH_SLOT_INT(v) wasm_slot_int(v)
+#include "march_html_hole.h"
+
+/* Flatten an IOList tree to a March String (for march_island_render_html). */
+void *march_iolist_flatten(void *iolist) {
+    int64_t total = mh_iolist_size(iolist);
+    march_string *r = march_string_alloc(total);
+    mh_iolist_copy(iolist, r->data, 0);
+    return r;
+}
+
+/* ── JSON ───────────────────────────────────────────────────────────── */
+
+/* Json.parse's native fast path.  [] says "not accepted here", and then
+ * stdlib/json.march parses the text itself; the interpreter and the JS runtime
+ * answer the same way. */
+void *march_json_parse_fast(void *s, int64_t max_depth) {
+    (void)s; (void)max_depth;
+    return wasm_nil();
 }
 
 /* ── Math builtins ──────────────────────────────────────────────────── */
@@ -1598,9 +1722,10 @@ void *march_list_concat(void *lists) {
 
 /* ── Print / Panic ──────────────────────────────────────────────────── */
 
-/* In WASM browser target, print is a no-op (or could call imported console.log) */
-void march_print(void *s) { (void)s; }
-void march_println(void *s) { (void)s; }
+/* Printing is a no-op in the browser.  Weak: a host bridge linked with
+ * --ffi-c may define its own (scripts/test-wasm-islands.sh does). */
+__attribute__((weak)) void march_print(void *s) { (void)s; }
+__attribute__((weak)) void march_println(void *s) { (void)s; }
 
 void march_panic(void *s) {
     (void)s;
