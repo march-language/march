@@ -767,7 +767,7 @@ checks and generates both halves.
 
 **Sending.** `msg`'s type must `derive Json`; a missing codec is a compile error at the call.
 A message can never hold a resource handle (`File.Handle`, `File.Dir`, `Socket`, `Listener`,
-`Process`, `UdpSocket`, `TlsConn`, `TlsCtx`, `WsSocket`), at any depth: a handle names a
+`Process`, `UdpSocket`, `TlsConn`, `TlsCtx`, `WsSocket`, the `Quic` handles), at any depth: a handle names a
 descriptor of this node's process, so `derive Json` over one is refused at the `derive`, and
 a `Node.send`, `Node.enqueue` or `@[remote]` handler whose message type reaches one is an
 error naming the handle type (`handle_not_sendable`). Send what the other node needs instead:

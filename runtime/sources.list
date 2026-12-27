@@ -17,6 +17,10 @@
 #                   its library resolves and refuses a program that reaches it otherwise;
 #                   the REPL/JIT .so always builds it (as a stub when the library is
 #                   missing). Named by both driver lists like a core file.
+#   quic            QUIC (march_quic.c, and the engine on the vendored ngtcp2): the driver
+#                   compiles these only for a program that reaches QUIC (quic_archive),
+#                   with -DMARCH_QUIC. The REPL/JIT .so builds the `jit` one without it,
+#                   as a stub.
 #   wasm            a separate wasm32 runtime; never linked into a native build
 # jit: `jit` if test/test_helpers.ml's REPL/JIT .so link list must include it, else `-`.
 march_runtime.c              core            jit
@@ -48,7 +52,8 @@ march_hpack.c                http            -
 march_h2_frame.c             http            -
 march_h2_conn.c              http            -
 march_udp.c                  http            -
-march_quic_engine.c          unit-test-only  -
+march_quic.c                 quic            jit
+march_quic_engine.c          quic            -
 march_tls.c                  http            -
 march_tls_session.c          http            -
 march_tls_server.c           http            -

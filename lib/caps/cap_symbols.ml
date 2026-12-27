@@ -76,6 +76,7 @@ let table : (string * string) list = [
   ("march_tcp_listen",             "IO.NetListen");
   ("march_udp_open",                      "IO.NetConnect");
   ("march_udp_resolve",                   "IO.NetConnect");
+  ("march_quic_listen",            "IO.NetListen");
   ("march_http_server_listen",     "IO.NetListen");
   ("march_http_server_spawn_n",    "IO.NetListen");
   ("march_http_server_wait",       "IO.NetListen");
@@ -144,6 +145,7 @@ let table : (string * string) list = [
   (* IO.NetConnect.TLS *)
   ("march_tls_client_ctx",         "IO.NetConnect.TLS");
   ("march_tls_server_ctx",         "IO.NetConnect.TLS");
+  ("march_quic_connect",           "IO.NetConnect.TLS");
   (* IO.Registry *)
   ("march_actor_register",         "IO.Registry");
   ("march_actor_unregister",       "IO.Registry");

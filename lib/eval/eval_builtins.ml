@@ -6947,6 +6947,13 @@ let base_env : env =
   ]
   (* UDP datagrams: lib/eval/eval_udp.ml mirrors runtime/march_udp.c. *)
   @ Eval_udp.builtins
+  (* QUIC is a C library (ngtcp2 on OpenSSL): only a compiled program has it. *)
+  @ List.map (fun name ->
+      (name, VBuiltin (name, fun _ ->
+         eval_error "Quic needs a compiled program: build it with `march --compile` or `forge build`")))
+    [ "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint";
+      "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close";
+      "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop" ]
 
 (* Actor.reply_untyped runs the same code as actor_reply: a reply does not
    depend on how the call was made (specs/2026-12-15-typed-actor-call-design.md). *)

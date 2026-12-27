@@ -437,6 +437,10 @@ whose static archive is missing is an error naming the package to install. `--st
 cannot be combined with `--hot-reload` (hot patches are loaded with `dlopen`) or
 `--compile-so`, and not yet with `--target`.
 
+**Another OpenSSL.** `MARCH_OPENSSL_PREFIX=DIR` compiles and links against the OpenSSL installed
+in `DIR` (`DIR/include`, `DIR/lib`) instead of the system's. A program that uses `Quic` needs
+OpenSSL 3.5 or later, which older systems lack.
+
 **TLS certificates.** A static binary carries no CA bundle. Point it at one with OpenSSL's
 standard variables, `SSL_CERT_FILE` (a bundle file) or `SSL_CERT_DIR` (a directory), and copy
 the bundle into a `scratch` image:

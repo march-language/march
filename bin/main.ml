@@ -5494,6 +5494,8 @@ let compile filename =
           tir.March_tir.Tir.tm_fns
       end
     in
+    keeps_whole_stdlib :=
+      mainless_roots = [] && March_tir.Dce.root_names ~fail_open:false tir = [];
     (* A shell node keeps each of the program's own actors' spawn fn
        (`Counter_spawn`), which the optimiser otherwise inlines into its
        callers and drops, so it is in the shell identity table and a shell

@@ -1,0 +1,115 @@
+-- An echo server under load, in one process: many connections, each with many
+-- streams at once, and every byte checked.  Run by scripts/quic-march-test.sh:
+--   ./load CONNECTIONS STREAMS BYTES
+-- needs about two descriptors per connection.
+mod Load do
+  needs IO
+
+  pfn say(s : String) : () do
+    println(s)
+    ()
+  end
+
+  pfn start(f : () -> a) : Task(a) do Authority.must(Task.async(fn () -> f())) end
+
+  pfn serve(ep : QuicEndpoint) : () do
+    match Quic.accept(ep, -1) do
+      Err(_) -> ()
+      Ok(c) ->
+        let _ = start(fn () -> streams(c))
+        serve(ep)
+    end
+  end
+
+  pfn streams(c : QuicConnection) : () do
+    match Quic.accept_bi(c, -1) do
+      Err(_) -> ()
+      Ok((out, inp)) ->
+        let _ = start(fn () -> echo(out, inp))
+        streams(c)
+    end
+  end
+
+  pfn echo(out : QuicSendStream, inp : QuicRecvStream) : () do
+    match Quic.read(inp, 65536, -1) do
+      Ok(Some(s)) ->
+        let _ = Quic.write(out, s, -1)
+        echo(out, inp)
+      Ok(None) ->
+        let _ = Quic.finish(out)
+        ()
+      Err(_) -> ()
+    end
+  end
+
+  -- "" when the stream came back whole.
+  pfn one_stream(c : QuicConnection, data : String) : String do
+    match Quic.open_bi(c, 30000) do
+      Err(e) -> "open_bi: " ++ Quic.error_message(e)
+      Ok((out, inp)) ->
+        let sending = start(fn () ->
+          let _ = Quic.write(out, data, 30000)
+          let _ = Quic.finish(out)
+          ())
+        let got = Quic.read_all(inp, string_byte_length(data) + 1, 30000)
+        Task.await_unwrap(sending)
+        match got do
+          Ok(s) -> if s == data do "" else "the bytes differ" end
+          Err(e) -> "read: " ++ Quic.error_message(e)
+        end
+    end
+  end
+
+  pfn one_connection(port : Int, k : Int, streams : Int, size : Int) : String do
+    let cfg = { Quic.defaults(["echo"]) with handshake_ms: 60000 }
+    match Authority.must(Quic.connect("127.0.0.1", port, Insecure, cfg)) do
+      Err(e) -> "connect: " ++ Quic.error_message(e)
+      Ok(c) ->
+        let tasks = List.map(List.range(0, streams), fn i ->
+          let data = String.repeat(int_to_string(k) ++ "/" ++ int_to_string(i) ++ " ", size)
+          start(fn () -> one_stream(c, data)))
+        let bad = first_bad(List.map(tasks, fn t -> Task.await_unwrap(t)))
+        Quic.close(c, 0, "")
+        bad
+    end
+  end
+
+  pfn first_bad(xs : List(String)) : String do
+    match xs do
+      Nil -> ""
+      Cons("", rest) -> first_bad(rest)
+      Cons(x, _) -> x
+    end
+  end
+
+  pfn arg(n : Int, default : Int) : Int do
+    match List.nth_opt(Authority.must(Process.argv()), n) do
+      Some(s) -> Option.unwrap_or(string_to_int(s), default)
+      None -> default
+    end
+  end
+
+  fn main() : () do
+    let conns = arg(1, 100)
+    let streams = arg(2, 10)
+    let size = arg(3, 100)
+    match Authority.must(Quic.listen("127.0.0.1", 0, IdentityFiles("cert.pem", "key.pem"), Quic.defaults(["echo"]))) do
+      Err(e) -> say(Quic.error_message(e))
+      Ok(ep) ->
+        let _ = start(fn () -> serve(ep))
+        let port = Result.unwrap_or(Quic.local_port(ep), 0)
+        let t0 = sys_uptime_ms()
+        let tasks = List.map(List.range(0, conns), fn k -> start(fn () -> one_connection(port, k, streams, size)))
+        let results = List.map(tasks, fn t -> Task.await_unwrap(t))
+        let bad = List.filter(results, fn r -> r != "")
+        let took = sys_uptime_ms() - t0
+        Quic.close_endpoint(ep, 5000)
+        IO.warn(int_to_string(took) ++ " ms")
+        if List.length(bad) == 0 do
+          say("ok " ++ int_to_string(conns) ++ " connections of " ++ int_to_string(streams) ++ " streams")
+        else
+          say("FAIL " ++ int_to_string(List.length(bad)) ++ " connections, one of them: " ++ first_bad(bad))
+        end
+    end
+  end
+end
