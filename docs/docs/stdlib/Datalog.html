@@ -1,0 +1,660 @@
+<!DOCTYPE html><html lang="en" data-theme="dark"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Datalog — March Docs</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,500;0,600;1,400;1,600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"><style>
+/* Dark theme (default) — deep navy with cyan accent, matching the March homepage */
+:root{--bg:#07101a;--sb:#0a1622;--bg-nav:rgba(7,16,26,.92);--card:#0c1928;--bdr:#0f2438;
+--acc:oklch(63% .12 207);--acc2:oklch(74% .11 200);--text:#cce5f5;--dim:#4a7898;
+--faint:#1e4060;--bright:#eaf4fb;--code:#0c1928;
+--fn:oklch(74% .13 165);--ty:oklch(82% .12 70);--if:oklch(78% .11 235);--prv:#3a5f7d;
+--hl-kw:oklch(74% .13 300);--hl-str:oklch(80% .12 140);--hl-num:oklch(80% .12 45);--hl-com:#5f89a8;--hl-ty:oklch(82% .1 80)}
+
+/* Light theme overrides */
+[data-theme='light']{--bg:#f0f6fc;--sb:#e3eef8;--bg-nav:rgba(240,246,252,.92);--card:#ddeaf5;--bdr:#b5cce0;
+--acc:oklch(37% .11 210);--acc2:oklch(45% .11 215);--text:#071828;--dim:#2e5c7c;
+--faint:#6a96b5;--bright:#071828;--code:#ddeaf5;
+--fn:oklch(45% .13 165);--ty:oklch(52% .12 70);--if:oklch(45% .11 235);--prv:#6a96b5;
+--hl-kw:oklch(45% .16 300);--hl-str:oklch(46% .13 145);--hl-num:oklch(50% .14 45);--hl-com:#4f7593;--hl-ty:oklch(47% .11 65)}
+
+/* Reset + base */
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Inter',sans-serif;font-size:15px;line-height:1.6;display:flex;flex-direction:column;min-height:100vh}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline;color:var(--acc2)}
+
+/* Top bar */
+#topbar{display:flex;align-items:center;justify-content:space-between;padding:0 24px;height:60px;background:var(--bg-nav);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--bdr);flex-shrink:0;position:sticky;top:0;z-index:100}
+#topbar .brand{font-family:'Lora',Georgia,serif;font-size:18px;font-weight:600;color:var(--text);letter-spacing:-.02em;display:flex;align-items:center;gap:9px}
+#topbar .brand svg{width:20px;height:20px}
+#topbar .actions{display:flex;align-items:center;gap:12px}
+#theme-toggle{background:none;border:1px solid var(--bdr);border-radius:6px;color:var(--dim);cursor:pointer;padding:5px 8px;font-size:13px;font-family:'JetBrains Mono',monospace;display:flex;align-items:center;gap:4px;transition:all .15s}
+#theme-toggle:hover{color:var(--text);border-color:var(--acc)}
+#search-trigger{background:var(--card);border:1px solid var(--bdr);border-radius:6px;color:var(--dim);cursor:pointer;padding:5px 14px;font-size:13px;display:flex;align-items:center;gap:8px;transition:all .15s;min-width:200px}
+#search-trigger:hover{border-color:var(--acc);color:var(--text)}
+#search-trigger kbd{font-size:10px;background:var(--bg);border:1px solid var(--bdr);border-radius:3px;padding:1px 5px;margin-left:auto;font-family:inherit}
+
+/* Content wrapper (sidebar + main) */
+.content-wrap{display:flex;flex:1;overflow:hidden}
+
+/* Typography */
+code,pre{font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;font-size:13px}
+pre{background:var(--code);border:1px solid var(--bdr);border-radius:6px;padding:14px 18px;overflow-x:auto;margin:12px 0;line-height:1.5}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-size:12px;color:var(--acc)}pre code{background:none;padding:0;color:var(--text);font-size:13px}
+/* Syntax highlighting (server-side spans from Highlight.highlight) */
+.tok-kw{color:var(--hl-kw)}.tok-str{color:var(--hl-str)}.tok-num{color:var(--hl-num)}
+.tok-com{color:var(--hl-com);font-style:italic}.tok-ty{color:var(--hl-ty)}
+h1{font-family:'Lora',Georgia,serif;font-size:2.1rem;color:var(--bright);margin-bottom:12px;font-weight:600;letter-spacing:-.02em}
+h2{font-family:'JetBrains Mono','Fira Code',monospace;font-size:.72rem;color:var(--acc);margin:38px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--bdr);font-weight:500;text-transform:uppercase;letter-spacing:.12em}
+p{margin:8px 0}
+
+/* Sidebar */
+#sb{width:248px;min-width:208px;background:var(--sb);border-right:1px solid var(--bdr);padding:8px 10px 28px;position:sticky;top:60px;height:calc(100vh - 60px);overflow-y:auto;flex-shrink:0}
+#sb::-webkit-scrollbar{width:5px}#sb::-webkit-scrollbar-thumb{background:var(--bdr);border-radius:3px}#sb::-webkit-scrollbar-thumb:hover{background:var(--dim)}
+.sb-section{padding:0}
+.sb-heading{font-family:'JetBrains Mono','Fira Code',monospace;font-size:10px;font-weight:500;color:var(--faint);text-transform:uppercase;letter-spacing:.16em;padding:20px 10px 8px;user-select:none}
+
+/* Generic nav link (top-level + sub-items) */
+.sl{display:block;padding:5px 10px;border-radius:6px;font-size:13px;line-height:1.45;color:var(--dim);transition:color .12s,background .12s}
+.sl:hover{background:color-mix(in oklab,var(--acc) 9%,transparent);color:var(--text);text-decoration:none}
+.sl.active{color:var(--acc);font-weight:500}
+.sb-section>.sl.active,.sb-sub .sl.active{background:color-mix(in oklab,var(--acc) 12%,transparent);box-shadow:inset 2px 0 0 var(--acc)}
+
+/* Hierarchical sidebar groups */
+.sb-group{margin:1px 0}
+.sb-group-hdr{display:flex;align-items:center;border-radius:6px;cursor:pointer;user-select:none;transition:background .12s}
+.sb-group-hdr:hover{background:color-mix(in oklab,var(--acc) 9%,transparent)}
+.sb-group-hdr:hover .sl,.sb-group-hdr:hover .sb-chevron{color:var(--text)}
+.sb-group-hdr:has(.sl.active){background:color-mix(in oklab,var(--acc) 12%,transparent);box-shadow:inset 2px 0 0 var(--acc)}
+.sb-group-hdr .sl{flex:1;padding-left:1px}
+.sb-chevron{font-size:9px;transition:transform .15s,color .12s;width:20px;align-self:stretch;display:flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--faint)}
+.sb-group.open>.sb-group-hdr .sb-chevron{transform:rotate(90deg);color:var(--acc)}
+.sb-sub{display:none;margin:1px 0 6px 19px;padding-left:8px;border-left:1px solid var(--bdr)}
+.sb-group.open .sb-sub{display:block}
+.sb-sub .sl{font-size:12px;padding:3px 8px;color:var(--dim)}
+.sb-sub .sl:hover{color:var(--text)}
+.sb-kind{display:inline-block;width:12px;font-family:'JetBrains Mono',monospace;font-size:8px;font-weight:700;letter-spacing:.03em;margin-right:8px;text-transform:uppercase;text-align:center}
+
+/* Main content */
+#main{flex:1;padding:40px max(52px,calc(50% - 574px));min-width:0;overflow-y:auto;height:calc(100vh - 60px)}
+
+/* Breadcrumb */
+.breadcrumb{font-size:12px;color:var(--dim);margin-bottom:16px;display:flex;align-items:center;gap:6px}
+.breadcrumb a{color:var(--dim);font-size:12px}.breadcrumb a:hover{color:var(--acc)}
+.breadcrumb .sep{color:var(--bdr)}
+
+/* Module doc card */
+.mdoc{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:20px 24px;margin-bottom:24px;color:var(--dim);font-size:14px;line-height:1.7}
+
+/* Items */
+.item{border:1px solid var(--bdr);border-radius:8px;margin-bottom:12px;overflow:hidden;transition:border-color .15s}
+.item:hover{border-color:color-mix(in srgb,var(--acc) 40%,var(--bdr))}
+.ih{display:flex;align-items:baseline;gap:10px;padding:12px 16px;background:var(--card);cursor:pointer;user-select:none;transition:background .1s}
+.ih:hover{background:color-mix(in srgb,var(--card) 80%,var(--acc) 20%)}
+
+/* Badges */
+.badge{font-family:'JetBrains Mono',monospace;font-size:9px;font-weight:500;letter-spacing:.08em;padding:2px 9px;border-radius:100px;text-transform:uppercase;flex-shrink:0;border:1px solid transparent}
+.bfn{background:color-mix(in oklab,var(--fn) 13%,transparent);color:var(--fn);border-color:color-mix(in oklab,var(--fn) 24%,transparent)}
+.bpfn{background:color-mix(in oklab,var(--prv) 18%,transparent);color:var(--prv);border-color:color-mix(in oklab,var(--prv) 30%,transparent)}
+.bty{background:color-mix(in oklab,var(--ty) 12%,transparent);color:var(--ty);border-color:color-mix(in oklab,var(--ty) 24%,transparent)}
+.bpt{background:color-mix(in oklab,var(--prv) 15%,transparent);color:var(--prv);border-color:color-mix(in oklab,var(--prv) 26%,transparent)}
+.bif{background:color-mix(in oklab,var(--if) 12%,transparent);color:var(--if);border-color:color-mix(in oklab,var(--if) 24%,transparent)}
+
+/* Item content */
+.name{font-family:'JetBrains Mono','Fira Code',monospace;font-size:13px;color:var(--bright);font-weight:600}
+.sig{font-family:'JetBrains Mono','Fira Code',monospace;font-size:12px;color:var(--dim);flex:1;margin-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.laws h4{margin:12px 0 4px;font-size:13px;color:var(--dim)}.laws ul{margin:0;padding-left:18px}.law-by{color:var(--dim);font-size:12px}.law-st{font-size:11px;padding:1px 6px;border-radius:8px;border:1px solid var(--bdr);color:var(--dim)}.law-ok{color:var(--acc)}
+.ib{padding:18px 20px;border-top:1px solid var(--bdr);display:none;font-size:14px;color:var(--text);line-height:1.7}
+.ib.open{display:block}
+
+/* Source + anchor links */
+.src-link{font-size:10px;color:var(--dim);background:var(--bg);border:1px solid var(--bdr);border-radius:4px;padding:1px 6px;margin-left:auto;opacity:0;transition:all .15s;text-decoration:none;flex-shrink:0}
+.ih:hover .src-link{opacity:1}.src-link:hover{color:var(--acc);border-color:var(--acc);text-decoration:none}
+.anchor-link{color:var(--bdr);font-size:14px;margin-left:6px;opacity:0;transition:opacity .15s;text-decoration:none}
+.ih:hover .anchor-link{opacity:1}.anchor-link:hover{color:var(--acc);text-decoration:none}
+
+/* Module cards (index page) */
+.mc{border:1px solid var(--bdr);border-radius:8px;padding:16px 20px;margin-bottom:12px;background:var(--card);transition:all .15s}
+.mc:hover{border-color:var(--acc);transform:translateY(-1px)}
+.mc h3{font-family:'Lora',Georgia,serif;color:var(--acc);font-size:1.05rem;font-weight:600;letter-spacing:-.01em}
+.mc p{font-size:13px;color:var(--dim);margin-top:6px}
+.st{font-size:12px;color:var(--dim);margin-top:8px;display:flex;gap:16px}
+.st span{display:flex;align-items:center;gap:4px}
+
+/* Copy button */
+.pre-wrap{position:relative}
+.copy-btn{position:absolute;top:8px;right:10px;background:var(--card);color:var(--dim);border:1px solid var(--bdr);border-radius:5px;padding:3px 10px;font-size:11px;font-family:-apple-system,sans-serif;cursor:pointer;opacity:0;transition:all .15s}
+.pre-wrap:hover .copy-btn{opacity:1}
+.copy-btn:hover{color:var(--text);border-color:var(--acc)}
+.copy-btn.copied{color:var(--fn);border-color:var(--fn);opacity:1}
+
+/* Search overlay (Cmd+K) */
+#search-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:200;align-items:flex-start;justify-content:center;padding-top:min(20vh,160px)}
+#search-overlay.open{display:flex}
+#search-modal{background:var(--sb);border:1px solid var(--bdr);border-radius:12px;width:560px;max-width:90vw;max-height:70vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.4)}
+#search-input{width:100%;background:transparent;border:none;border-bottom:1px solid var(--bdr);color:var(--text);padding:16px 20px;font-size:15px;outline:none;font-family:inherit}
+#search-input::placeholder{color:var(--dim)}
+#sr{max-height:50vh;overflow-y:auto;padding:8px}
+#sr:empty{display:none}
+.sr-item{display:flex;align-items:baseline;gap:8px;padding:8px 12px;border-radius:6px;cursor:pointer;text-decoration:none;color:var(--text);font-size:13px;transition:background .1s}
+.sr-item:hover{background:var(--card);text-decoration:none}
+.sr-kind{font-size:9px;font-weight:700;letter-spacing:.06em;padding:2px 6px;border-radius:4px;text-transform:uppercase;flex-shrink:0;min-width:32px;text-align:center}
+.sr-fn{background:color-mix(in oklab,var(--fn) 13%,transparent);color:var(--fn)}.sr-type{background:color-mix(in oklab,var(--ty) 12%,transparent);color:var(--ty)}
+.sr-interface{background:color-mix(in oklab,var(--if) 12%,transparent);color:var(--if)}.sr-module{background:color-mix(in oklab,var(--acc) 13%,transparent);color:var(--acc)}
+.sr-pfn{background:color-mix(in oklab,var(--prv) 18%,transparent);color:var(--prv)}.sr-ptype{background:color-mix(in oklab,var(--prv) 15%,transparent);color:var(--prv)}
+.sr-name{color:var(--bright);font-family:monospace;font-weight:600;white-space:nowrap}
+.sr-mod{color:var(--dim);font-size:11px;margin-left:auto;flex-shrink:0}
+.sr-doc{color:var(--dim);font-size:11px;padding:0 12px 6px 48px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sr-sep{border-top:1px solid var(--bdr);margin:2px 8px}
+
+/* Admonitions */
+.admonition{border-left:3px solid var(--acc);background:var(--card);border-radius:0 6px 6px 0;padding:12px 16px;margin:12px 0;font-size:14px;color:var(--text)}
+.admonition.warning{border-left-color:var(--ty)}
+.admonition.note{border-left-color:var(--acc2)}
+
+/* Lists */
+ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
+
+/* Guide body */
+.guide-body{line-height:1.8;font-size:15px}
+.guide-body h3{font-family:'Lora',Georgia,serif;font-size:1.4rem;margin:30px 0 12px;color:var(--bright);font-weight:600;letter-spacing:-.01em}
+.guide-body h4{font-family:'Lora',Georgia,serif;font-size:1.1rem;margin:24px 0 10px;color:var(--bright);font-weight:600}
+
+/* Code blocks follow theme tokens (light code surface in light mode, like the main page) */
+
+/* Responsive */
+@media(max-width:768px){#sb{display:none}#main{padding:24px 16px}#search-trigger{min-width:auto}}
+</style></head><body><header id="topbar"><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg> March Docs</div><div class="actions"><button id="search-trigger" onclick="openSearch()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg> Search&hellip;<kbd>&#8984;K</kbd></button><button id="theme-toggle" onclick="toggleTheme()"><svg id="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg id="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg></button></div></header><div id="search-overlay" onclick="closeSearch()"><div id="search-modal" onclick="event.stopPropagation()"><input id="search-input" type="text" placeholder="Search modules, functions, types&hellip;" autocomplete="off"><div id="sr"></div></div></div><div class="content-wrap"><nav id="sb"><div class="sb-section"><a href="index.html" class="sl">Overview</a><div class="sb-heading">Modules</div><div class="sb-group"><div class="sb-group-hdr" data-href="Actor.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Actor.html">Actor</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Actor.Theory.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Actor.Theory.html">Actor.Theory</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="AhoCorasick.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="AhoCorasick.html">AhoCorasick</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Array.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Array.html">Array</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Authority.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Authority.html">Authority</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Base64.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Base64.html">Base64</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="BigInt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="BigInt.html">BigInt</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Bytes.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Bytes.html">Bytes</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="CRDT.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="CRDT.html">CRDT</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Channel.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Channel.html">Channel</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ChannelServer.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ChannelServer.html">ChannelServer</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ChannelSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ChannelSocket.html">ChannelSocket</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Char.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Char.html">Char</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Check.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Check.html">Check</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Cli.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Cli.html">Cli</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Cluster.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Cluster.html">Cluster</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ClusterAuth.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ClusterAuth.html">ClusterAuth</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ClusterConn.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ClusterConn.html">ClusterConn</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ClusterLoad.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ClusterLoad.html">ClusterLoad</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ClusterNode.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ClusterNode.html">ClusterNode</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Compress.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Compress.html">Compress</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Config.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Config.html">Config</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ConsistentHash.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ConsistentHash.html">ConsistentHash</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Control.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Control.html">Control</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Crypto.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Crypto.html">Crypto</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Csv.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Csv.html">Csv</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DataFrame.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DataFrame.html">DataFrame</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Datalog.html"><span class="sb-chevron">&#9656;</span><a class="sl" href="Datalog.html">Datalog</a></div><div class="sb-sub"><a class="sl" href="Datalog.html#type-DlConst"><span class="sb-kind" style="color:var(--ty)">T</span>DlConst</a>
+<a class="sl" href="Datalog.html#type-DlTerm"><span class="sb-kind" style="color:var(--ty)">T</span>DlTerm</a>
+<a class="sl" href="Datalog.html#type-DlAtom"><span class="sb-kind" style="color:var(--ty)">T</span>DlAtom</a>
+<a class="sl" href="Datalog.html#type-DlCmp"><span class="sb-kind" style="color:var(--ty)">T</span>DlCmp</a>
+<a class="sl" href="Datalog.html#type-DlExpr"><span class="sb-kind" style="color:var(--ty)">T</span>DlExpr</a>
+<a class="sl" href="Datalog.html#type-DlLit"><span class="sb-kind" style="color:var(--ty)">T</span>DlLit</a>
+<a class="sl" href="Datalog.html#type-DlRule"><span class="sb-kind" style="color:var(--ty)">T</span>DlRule</a>
+<a class="sl" href="Datalog.html#type-DlLattice"><span class="sb-kind" style="color:var(--ty)">T</span>DlLattice</a>
+<a class="sl" href="Datalog.html#type-DlSource"><span class="sb-kind" style="color:var(--ty)">T</span>DlSource</a>
+<a class="sl" href="Datalog.html#type-DlFact"><span class="sb-kind" style="color:var(--ty)">T</span>DlFact</a>
+<a class="sl" href="Datalog.html#type-DlError"><span class="sb-kind" style="color:var(--ty)">T</span>DlError</a>
+<a class="sl" href="Datalog.html#type-DlProvenance"><span class="sb-kind" style="color:var(--ty)">T</span>DlProvenance</a>
+<a class="sl" href="Datalog.html#type-DlDerivation"><span class="sb-kind" style="color:var(--ty)">T</span>DlDerivation</a>
+<a class="sl" href="Datalog.html#type-DlProof"><span class="sb-kind" style="color:var(--ty)">T</span>DlProof</a>
+<a class="sl" href="Datalog.html#type-DlChange"><span class="sb-kind" style="color:var(--ty)">T</span>DlChange</a>
+<a class="sl" href="Datalog.html#type-DlStep"><span class="sb-kind" style="color:var(--ty)">T</span>DlStep</a>
+<a class="sl" href="Datalog.html#type-DlStore"><span class="sb-kind" style="color:var(--ty)">T</span>DlStore</a>
+<a class="sl" href="Datalog.html#type-DlPred"><span class="sb-kind" style="color:var(--ty)">T</span>DlPred</a>
+<a class="sl" href="Datalog.html#type-DlNames"><span class="sb-kind" style="color:var(--ty)">T</span>DlNames</a>
+<a class="sl" href="Datalog.html#type-DlSyms"><span class="sb-kind" style="color:var(--ty)">T</span>DlSyms</a>
+<a class="sl" href="Datalog.html#type-DlCTerm"><span class="sb-kind" style="color:var(--ty)">T</span>DlCTerm</a>
+<a class="sl" href="Datalog.html#type-DlCExpr"><span class="sb-kind" style="color:var(--ty)">T</span>DlCExpr</a>
+<a class="sl" href="Datalog.html#type-DlCStep"><span class="sb-kind" style="color:var(--ty)">T</span>DlCStep</a>
+<a class="sl" href="Datalog.html#type-DlCRule"><span class="sb-kind" style="color:var(--ty)">T</span>DlCRule</a>
+<a class="sl" href="Datalog.html#type-DlCompiled"><span class="sb-kind" style="color:var(--ty)">T</span>DlCompiled</a>
+<a class="sl" href="Datalog.html#type-DlProgram"><span class="sb-kind" style="color:var(--ty)">T</span>DlProgram</a>
+<a class="sl" href="Datalog.html#type-DlDb"><span class="sb-kind" style="color:var(--ty)">T</span>DlDb</a>
+<a class="sl" href="Datalog.html#type-DlCx"><span class="sb-kind" style="color:var(--ty)">T</span>DlCx</a>
+<a class="sl" href="Datalog.html#type-DlWalk"><span class="sb-kind" style="color:var(--ty)">T</span>DlWalk</a>
+<a class="sl" href="Datalog.html#type-DlTok"><span class="sb-kind" style="color:var(--ty)">T</span>DlTok</a>
+<a class="sl" href="Datalog.html#type-DlRelation"><span class="sb-kind" style="color:var(--ty)">T</span>DlRelation</a>
+<a class="sl" href="Datalog.html#fn-add"><span class="sb-kind" style="color:var(--fn)">F</span>add</a>
+<a class="sl" href="Datalog.html#fn-atom"><span class="sb-kind" style="color:var(--fn)">F</span>atom</a>
+<a class="sl" href="Datalog.html#fn-atom_builds"><span class="sb-kind" style="color:var(--fn)">F</span>atom_builds</a>
+<a class="sl" href="Datalog.html#fn-atom_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>atom_to_string</a>
+<a class="sl" href="Datalog.html#fn-base_pred"><span class="sb-kind" style="color:var(--fn)">F</span>base_pred</a>
+<a class="sl" href="Datalog.html#fn-compile"><span class="sb-kind" style="color:var(--fn)">F</span>compile</a>
+<a class="sl" href="Datalog.html#fn-const_le"><span class="sb-kind" style="color:var(--fn)">F</span>const_le</a>
+<a class="sl" href="Datalog.html#fn-const_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>const_to_string</a>
+<a class="sl" href="Datalog.html#fn-decode_fact"><span class="sb-kind" style="color:var(--fn)">F</span>decode_fact</a>
+<a class="sl" href="Datalog.html#fn-demand"><span class="sb-kind" style="color:var(--fn)">F</span>demand</a>
+<a class="sl" href="Datalog.html#fn-derivations"><span class="sb-kind" style="color:var(--fn)">F</span>derivations</a>
+<a class="sl" href="Datalog.html#fn-dump"><span class="sb-kind" style="color:var(--fn)">F</span>dump</a>
+<a class="sl" href="Datalog.html#fn-encode"><span class="sb-kind" style="color:var(--fn)">F</span>encode</a>
+<a class="sl" href="Datalog.html#fn-encode_all"><span class="sb-kind" style="color:var(--fn)">F</span>encode_all</a>
+<a class="sl" href="Datalog.html#fn-error_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>error_to_string</a>
+<a class="sl" href="Datalog.html#fn-explain"><span class="sb-kind" style="color:var(--fn)">F</span>explain</a>
+<a class="sl" href="Datalog.html#fn-fact"><span class="sb-kind" style="color:var(--fn)">F</span>fact</a>
+<a class="sl" href="Datalog.html#fn-fact_builds"><span class="sb-kind" style="color:var(--fn)">F</span>fact_builds</a>
+<a class="sl" href="Datalog.html#fn-fact_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>fact_to_string</a>
+<a class="sl" href="Datalog.html#fn-facts"><span class="sb-kind" style="color:var(--fn)">F</span>facts</a>
+<a class="sl" href="Datalog.html#fn-holds"><span class="sb-kind" style="color:var(--fn)">F</span>holds</a>
+<a class="sl" href="Datalog.html#fn-int"><span class="sb-kind" style="color:var(--fn)">F</span>int</a>
+<a class="sl" href="Datalog.html#fn-int_builds"><span class="sb-kind" style="color:var(--fn)">F</span>int_builds</a>
+<a class="sl" href="Datalog.html#fn-int_join"><span class="sb-kind" style="color:var(--fn)">F</span>int_join</a>
+<a class="sl" href="Datalog.html#fn-int_join_absorbs"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_absorbs</a>
+<a class="sl" href="Datalog.html#fn-int_join_add"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_add</a>
+<a class="sl" href="Datalog.html#fn-int_join_assoc"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_assoc</a>
+<a class="sl" href="Datalog.html#fn-int_join_comm"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_comm</a>
+<a class="sl" href="Datalog.html#fn-int_join_double"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_double</a>
+<a class="sl" href="Datalog.html#fn-int_join_idem"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_idem</a>
+<a class="sl" href="Datalog.html#fn-int_join_max_is_upper"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_max_is_upper</a>
+<a class="sl" href="Datalog.html#fn-int_join_min_is_lower"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_min_is_lower</a>
+<a class="sl" href="Datalog.html#fn-int_join_negate_swaps"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_negate_swaps</a>
+<a class="sl" href="Datalog.html#fn-int_join_picks_one"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_picks_one</a>
+<a class="sl" href="Datalog.html#fn-int_join_sub"><span class="sb-kind" style="color:var(--fn)">F</span>int_join_sub</a>
+<a class="sl" href="Datalog.html#fn-is_demand_pred"><span class="sb-kind" style="color:var(--fn)">F</span>is_demand_pred</a>
+<a class="sl" href="Datalog.html#fn-join"><span class="sb-kind" style="color:var(--fn)">F</span>join</a>
+<a class="sl" href="Datalog.html#fn-mem"><span class="sb-kind" style="color:var(--fn)">F</span>mem</a>
+<a class="sl" href="Datalog.html#fn-of_string"><span class="sb-kind" style="color:var(--fn)">F</span>of_string</a>
+<a class="sl" href="Datalog.html#fn-of_string_exn"><span class="sb-kind" style="color:var(--fn)">F</span>of_string_exn</a>
+<a class="sl" href="Datalog.html#fn-order"><span class="sb-kind" style="color:var(--fn)">F</span>order</a>
+<a class="sl" href="Datalog.html#fn-order_flips"><span class="sb-kind" style="color:var(--fn)">F</span>order_flips</a>
+<a class="sl" href="Datalog.html#fn-order_le_gt"><span class="sb-kind" style="color:var(--fn)">F</span>order_le_gt</a>
+<a class="sl" href="Datalog.html#fn-order_le_is_lt_or_equal"><span class="sb-kind" style="color:var(--fn)">F</span>order_le_is_lt_or_equal</a>
+<a class="sl" href="Datalog.html#fn-order_lt_ge"><span class="sb-kind" style="color:var(--fn)">F</span>order_lt_ge</a>
+<a class="sl" href="Datalog.html#fn-order_reads_sign"><span class="sb-kind" style="color:var(--fn)">F</span>order_reads_sign</a>
+<a class="sl" href="Datalog.html#fn-parse"><span class="sb-kind" style="color:var(--fn)">F</span>parse</a>
+<a class="sl" href="Datalog.html#fn-proof_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>proof_to_string</a>
+<a class="sl" href="Datalog.html#fn-query"><span class="sb-kind" style="color:var(--fn)">F</span>query</a>
+<a class="sl" href="Datalog.html#fn-relation_name"><span class="sb-kind" style="color:var(--fn)">F</span>relation_name</a>
+<a class="sl" href="Datalog.html#fn-retract"><span class="sb-kind" style="color:var(--fn)">F</span>retract</a>
+<a class="sl" href="Datalog.html#fn-rows"><span class="sb-kind" style="color:var(--fn)">F</span>rows</a>
+<a class="sl" href="Datalog.html#fn-rule_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>rule_to_string</a>
+<a class="sl" href="Datalog.html#fn-run"><span class="sb-kind" style="color:var(--fn)">F</span>run</a>
+<a class="sl" href="Datalog.html#fn-run_with"><span class="sb-kind" style="color:var(--fn)">F</span>run_with</a>
+<a class="sl" href="Datalog.html#fn-select"><span class="sb-kind" style="color:var(--fn)">F</span>select</a>
+<a class="sl" href="Datalog.html#fn-sym"><span class="sb-kind" style="color:var(--fn)">F</span>sym</a>
+<a class="sl" href="Datalog.html#fn-sym_builds"><span class="sb-kind" style="color:var(--fn)">F</span>sym_builds</a>
+<a class="sl" href="Datalog.html#fn-why"><span class="sb-kind" style="color:var(--fn)">F</span>why</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DateTime.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DateTime.html">DateTime</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Decimal.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Decimal.html">Decimal</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DenialLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DenialLaws.html">DenialLaws</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Deque.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Deque.html">Deque</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Diagnose.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnose.html">Diagnose</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Diagnostics.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnostics.html">Diagnostics</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Dir.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Dir.html">Dir</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DistLink.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DistLink.html">DistLink</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DistSupervisor.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DistSupervisor.html">DistSupervisor</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Dns.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Dns.html">Dns</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Duration.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Duration.html">Duration</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Enum.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Enum.html">Enum</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Env.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Env.html">Env</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="File.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="File.html">File</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Flow.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Flow.html">Flow</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Forge.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Forge.html">Forge</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="GeneralLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GeneralLaws.html">GeneralLaws</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HashMap.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HashMap.html">HashMap</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Html.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Html.html">Html</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Http.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Http.html">Http</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpAcme.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpAcme.html">HttpAcme</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpClient.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpClient.html">HttpClient</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpCompress.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpCompress.html">HttpCompress</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpServer.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpServer.html">HttpServer</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpStatic.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpStatic.html">HttpStatic</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="HttpTransport.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="HttpTransport.html">HttpTransport</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="IO.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="IO.html">IO</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="IOList.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="IOList.html">IOList</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Iterable.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Iterable.html">Iterable</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Js.Audio.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Js.Audio.html">Js.Audio</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Js.Canvas.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Js.Canvas.html">Js.Canvas</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Js.Dom.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Js.Dom.html">Js.Dom</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Json.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Json.html">Json</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="JsonStream.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="JsonStream.html">JsonStream</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="LazyNicheProbe.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="LazyNicheProbe.html">LazyNicheProbe</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="LinearMap.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="LinearMap.html">LinearMap</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="List.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="List.html">List</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Logger.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Logger.html">Logger</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Map.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Map.html">Map</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Math.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Math.html">Math</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Membership.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Membership.html">Membership</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Merkle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Merkle.html">Merkle</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="MlDsa.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="MlDsa.html">MlDsa</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="MlKem.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="MlKem.html">MlKem</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Msgpack.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Msgpack.html">Msgpack</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NativeArray.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NativeArray.html">NativeArray</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NetFrame.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NetFrame.html">NetFrame</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NetKernel.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NetKernel.html">NetKernel</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Node.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Node.html">Node</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeCall.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeCall.html">NodeCall</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeCert.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeCert.html">NodeCert</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeIdentity.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeIdentity.html">NodeIdentity</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeQueue.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeQueue.html">NodeQueue</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeRpc.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeRpc.html">NodeRpc</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="NodeSend.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="NodeSend.html">NodeSend</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Option.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Option.html">Option</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="OrderedMap.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="OrderedMap.html">OrderedMap</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Parallel.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Parallel.html">Parallel</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Parser.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Parser.html">Parser</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Path.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Path.html">Path</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="PeerReader.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="PeerReader.html">PeerReader</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="PeerRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="PeerRegistry.html">PeerRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Plot.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Plot.html">Plot</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Prelude.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Prelude.html">Prelude</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Presence.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Presence.html">Presence</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Process.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Process.html">Process</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="PubSub.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="PubSub.html">PubSub</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Queue.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Queue.html">Queue</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Quic.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Quic.html">Quic</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="RRB.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RRB.html">RRB</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Random.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Random.html">Random</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Range.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Range.html">Range</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Recon.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Recon.html">Recon</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Regex.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Regex.html">Regex</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="RemoteCall.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RemoteCall.html">RemoteCall</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Result.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Result.html">Result</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="RingBuf.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RingBuf.html">RingBuf</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Scheduler.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scheduler.html">Scheduler</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Scope.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scope.html">Scope</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Seq.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Seq.html">Seq</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Session.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Session.html">Session</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Session.Theory.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Session.Theory.html">Session.Theory</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="SessionAP.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="SessionAP.html">SessionAP</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="SessionNode.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="SessionNode.html">SessionNode</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Set.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Set.html">Set</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ShellRender.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ShellRender.html">ShellRender</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Sigil.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Sigil.html">Sigil</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Signal.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Signal.html">Signal</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Simd.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Simd.html">Simd</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Socket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Socket.html">Socket</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Sort.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Sort.html">Sort</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="SortedSet.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="SortedSet.html">SortedSet</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Stats.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Stats.html">Stats</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="String.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="String.html">String</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Swim.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Swim.html">Swim</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="SwimDriver.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="SwimDriver.html">SwimDriver</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="System.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="System.html">System</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Task.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Task.html">Task</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Test.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Test.html">Test</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Tls.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Tls.html">Tls</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Toml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Toml.html">Toml</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Topology.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Topology.html">Topology</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Trace.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Trace.html">Trace</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Tuple.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Tuple.html">Tuple</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="UUID.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="UUID.html">UUID</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Udp.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Udp.html">Udp</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="UnrestrictedLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="UnrestrictedLaws.html">UnrestrictedLaws</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Uri.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Uri.html">Uri</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ValueLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ValueLaws.html">ValueLaws</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Vault.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Vault.html">Vault</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="VectorClock.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="VectorClock.html">VectorClock</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="WorkDispatch.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WorkDispatch.html">WorkDispatch</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Xml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Xml.html">Xml</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Datalog</span></nav><h1>Datalog</h1><div class="mdoc"><p>Datalog: a small Datalog engine.</p><p>Stratified negation, comparison filters, integer arithmetic, lattice columns, semi-naive bottom-up evaluation, incremental add and retract, demand-driven queries and derivation provenance.</p><p>The result of a run does not depend on the order of rules or facts.  A program without <code>:=</code> always terminates.  One with <code>:=</code> terminates when the values it computes stop growing; <code>run</code> gives up with <code>DlDiverged</code> after <code>max_rounds</code> rounds otherwise.</p><p>The engine was first written in OCaml and ported here.  The OCaml one is gone; what it printed on about 190 generated scenarios is recorded, and forge/test/test_datalog_golden.ml holds this engine to that transcript: same programs, same facts, same answers, same derivations.</p><p>Laws of <code>int_join</code> and <code>order</code> are stated as lemmas next to them and proved by z3 on <code>march --check</code>.  Laws about whole relations are proved about a model in forge/test/datalog/theory.march.</p><p>A database is a value.  <code>add</code> and <code>retract</code> return a new one.  Inside, the facts, their indexes and their derivations are flat arrays of integers (<code>DlStore</code>): symbols and predicate names are interned, and a row is a run of cells.  A function that writes a store holds the only reference to it, so the write happens in place; the comment on <code>DlStore</code> says how the code is shaped to keep it that way.  A database you keep and also update is copied once, at the first write.  The interpreter copies on every write, so interpreted runs suit small inputs only.</p><p>The names are prefixed (<code>DlConst</code>, <code>DlAtom</code>, ...): March has one global type namespace, so a stdlib type named like a user's would collide.</p><pre><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleDatalog</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> rules = <span class="tok-str">&quot;path(X, Y) :- edge(X, Y). path(X, Z) :- edge(X, Y), path(Y, Z).&quot;</span>
+    <span class="tok-kw">let</span> facts = [<span class="tok-ty">Datalog</span>.fact(<span class="tok-str">&quot;edge&quot;</span>, [<span class="tok-ty">Datalog</span>.sym(<span class="tok-str">&quot;a&quot;</span>), <span class="tok-ty">Datalog</span>.sym(<span class="tok-str">&quot;b&quot;</span>)]),
+                 <span class="tok-ty">Datalog</span>.fact(<span class="tok-str">&quot;edge&quot;</span>, [<span class="tok-ty">Datalog</span>.sym(<span class="tok-str">&quot;b&quot;</span>), <span class="tok-ty">Datalog</span>.sym(<span class="tok-str">&quot;c&quot;</span>)])]
+    <span class="tok-kw">match</span> <span class="tok-ty">Datalog</span>.of_string(rules) <span class="tok-kw">do</span>
+      <span class="tok-ty">Err</span>(e) -&gt; println(<span class="tok-ty">Datalog</span>.error_to_string(e))
+      <span class="tok-ty">Ok</span>(prog) -&gt;
+        <span class="tok-kw">match</span> <span class="tok-ty">Datalog</span>.run(prog, facts) <span class="tok-kw">do</span>
+          <span class="tok-ty">Err</span>(e) -&gt; println(<span class="tok-ty">Datalog</span>.error_to_string(e))
+          <span class="tok-ty">Ok</span>(db) -&gt; println(string_join(<span class="tok-ty">Datalog</span>.dump(db), <span class="tok-str">&quot; &quot;</span>))
+        <span class="tok-kw">end</span>
+    <span class="tok-kw">end</span>
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre></div><h2>Types</h2><div class="item" id="type-DlConst"><div class="ih"><span class="badge bty">type</span><span class="name">DlConst</span><span class="sig"><a href="#type-DlConst">DlConst</a> = DlSym(String) | DlInt(Int)</span><a class="anchor-link" href="#type-DlConst" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlTerm"><div class="ih"><span class="badge bty">type</span><span class="name">DlTerm</span><span class="sig"><a href="#type-DlTerm">DlTerm</a> = DlVar(String) | DlVal(<a href="#type-DlConst">DlConst</a>)</span><a class="anchor-link" href="#type-DlTerm" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlAtom"><div class="ih"><span class="badge bty">type</span><span class="name">DlAtom</span><span class="sig"><a href="#type-DlAtom">DlAtom</a> = <a href="#type-DlAtom">DlAtom</a>(String, List(<a href="#type-DlTerm">DlTerm</a>))</span><a class="anchor-link" href="#type-DlAtom" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlCmp"><div class="ih"><span class="badge bty">type</span><span class="name">DlCmp</span><span class="sig"><a href="#type-DlCmp">DlCmp</a> = DlEq | DlNe | DlLt | DlLe | DlGt | DlGe</span><a class="anchor-link" href="#type-DlCmp" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlExpr"><div class="ih"><span class="badge bty">type</span><span class="name">DlExpr</span><span class="sig"><a href="#type-DlExpr">DlExpr</a> = DlLeaf(<a href="#type-DlTerm">DlTerm</a>) | DlAdd(<a href="#type-DlExpr">DlExpr</a>, <a href="#type-DlExpr">DlExpr</a>) | DlSub(<a href="#type-DlExpr">DlExpr</a>, <a href="#type-DlExpr">DlExpr</a>) | DlMul(<a href="#type-DlExpr">DlExpr</a>, <a href="#type-DlExpr">DlExpr</a>)</span><a class="anchor-link" href="#type-DlExpr" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlLit"><div class="ih"><span class="badge bty">type</span><span class="name">DlLit</span><span class="sig"><a href="#type-DlLit">DlLit</a> = DlPos(<a href="#type-DlAtom">DlAtom</a>) | DlNeg(<a href="#type-DlAtom">DlAtom</a>) | DlTest(<a href="#type-DlCmp">DlCmp</a>, <a href="#type-DlTerm">DlTerm</a>, <a href="#type-DlTerm">DlTerm</a>) | DlLet(String, <a href="#type-DlExpr">DlExpr</a>)</span><a class="anchor-link" href="#type-DlLit" title="Link">#</a></div><div class="ib"><p><code>DlNeg</code>: a variable whose name starts with <code>_</code> is existential there. <code>DlLet(v, e)</code> is <code>V := e</code>: bind <code>V</code>, or test it when it is already bound.</p></div></div>
+<div class="item" id="type-DlRule"><div class="ih"><span class="badge bty">type</span><span class="name">DlRule</span><span class="sig"><a href="#type-DlRule">DlRule</a> = <a href="#type-DlRule">DlRule</a>(String, <a href="#type-DlAtom">DlAtom</a>, List(<a href="#type-DlLit">DlLit</a>))</span><a class="anchor-link" href="#type-DlRule" title="Link">#</a></div><div class="ib"><p>A rule: label, head, body.  An empty body with a ground head is a fact.</p></div></div>
+<div class="item" id="type-DlLattice"><div class="ih"><span class="badge bty">type</span><span class="name">DlLattice</span><span class="sig"><a href="#type-DlLattice">DlLattice</a> = DlMin | DlMax</span><a class="anchor-link" href="#type-DlLattice" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlSource"><div class="ih"><span class="badge bty">type</span><span class="name">DlSource</span><span class="sig"><a href="#type-DlSource">DlSource</a> = <a href="#type-DlSource">DlSource</a>(List(<a href="#type-DlRule">DlRule</a>), List((String, <a href="#type-DlLattice">DlLattice</a>)))</span><a class="anchor-link" href="#type-DlSource" title="Link">#</a></div><div class="ib"><p>The rules, and the relations whose last column merges by a lattice.</p></div></div>
+<div class="item" id="type-DlFact"><div class="ih"><span class="badge bty">type</span><span class="name">DlFact</span><span class="sig"><a href="#type-DlFact">DlFact</a> = <a href="#type-DlFact">DlFact</a>(String, List(<a href="#type-DlConst">DlConst</a>))</span><a class="anchor-link" href="#type-DlFact" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlError"><div class="ih"><span class="badge bty">type</span><span class="name">DlError</span><span class="sig"><a href="#type-DlError">DlError</a> = DlArity(String, Int, Int)</span><a class="anchor-link" href="#type-DlError" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlProvenance"><div class="ih"><span class="badge bty">type</span><span class="name">DlProvenance</span><span class="sig"><a href="#type-DlProvenance">DlProvenance</a> = DlOff | DlFirst | DlAll</span><a class="anchor-link" href="#type-DlProvenance" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlDerivation"><div class="ih"><span class="badge bty">type</span><span class="name">DlDerivation</span><span class="sig"><a href="#type-DlDerivation">DlDerivation</a> = <a href="#type-DlDerivation">DlDerivation</a>(String, List(<a href="#type-DlFact">DlFact</a>), List(<a href="#type-DlAtom">DlAtom</a>))</span><a class="anchor-link" href="#type-DlDerivation" title="Link">#</a></div><div class="ib"><p>One rule instance: the rule's label, the positive body facts in written order, and the negated atoms that were checked to have no match.</p></div></div>
+<div class="item" id="type-DlProof"><div class="ih"><span class="badge bty">type</span><span class="name">DlProof</span><span class="sig"><a href="#type-DlProof">DlProof</a> = DlGiven(<a href="#type-DlFact">DlFact</a>) | DlBy(<a href="#type-DlFact">DlFact</a>, String, List(<a href="#type-DlProof">DlProof</a>), List(<a href="#type-DlAtom">DlAtom</a>))</span><a class="anchor-link" href="#type-DlProof" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlChange"><div class="ih"><span class="badge bty">type</span><span class="name">DlChange</span><span class="sig"><a href="#type-DlChange">DlChange</a> = <a href="#type-DlChange">DlChange</a>(List(<a href="#type-DlFact">DlFact</a>), List(<a href="#type-DlFact">DlFact</a>))</span><a class="anchor-link" href="#type-DlChange" title="Link">#</a></div><div class="ib"><p>What became true and what stopped being true, given and derived, sorted.</p></div></div>
+<div class="item" id="type-DlStep"><div class="ih"><span class="badge bty">type</span><span class="name">DlStep</span><span class="sig"><a href="#type-DlStep">DlStep</a> = DlScan(Bool, <a href="#type-DlAtom">DlAtom</a>, List(Int), List(<a href="#type-DlTerm">DlTerm</a>))</span><a class="anchor-link" href="#type-DlStep" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlStore"><div class="ih"><span class="badge bty">type</span><span class="name">DlStore</span><span class="sig"><a href="#type-DlStore">DlStore</a> = { cells : NativeIntArr, used : Int, off : NativeIntArr, count : Int, alive : Int,</span><a class="anchor-link" href="#type-DlStore" title="Link">#</a></div><div class="ib"><p>Facts are kept in flat integer arrays, not in maps.  A constant is two integers: a kind (0 integer, 1 symbol) and a value (the integer, or the symbol's id in <code>DlSyms</code>).  A row is</p><pre><code>[pred, arity, live, derivs, k0, v0, k1, v1, .., link0, link1, ..]</code></pre><p>in <code>cells</code>, at offset <code>off[row]</code>.  <code>table</code> is a hash set of rows (open addressing, row + 1 in a slot).  <code>idx</code> is a hash table from (pred, column set, values at those columns) to the newest row with those values; the row's <code>link</code> for that column set is the next older one.  A removed row stays where it is with <code>live</code> 0, and scans skip it.  <code>dcells</code> holds the recorded derivations, each [rule, next, k, v, ..], chained from <code>derivs</code>.</p><p>The arrays are written in place while the store has one owner, and that is the whole reason for this layout: one more fact costs a few array writes.  A store that is shared is copied by its first write (see <code>NativeArray</code>), so a <code>DlDb</code> still behaves as a value.  The functions that write take the record apart with a pattern and build it again; reading a field and writing it back with <code>{ st with .. }</code> would share the array for a moment and copy it on every call.  For the same reason a store that comes back in a tuple and is written next is taken out with <code>match</code>: <code>let (st2, r) = ..</code> keeps the tuple, and so a second owner, until the end of the block.</p></div></div>
+<div class="item" id="type-DlPred"><div class="ih"><span class="badge bty">type</span><span class="name">DlPred</span><span class="sig"><a href="#type-DlPred">DlPred</a> = { pid : Int, colsets : List(List(Int)), lat : Option(<a href="#type-DlLattice">DlLattice</a>), lat_ord : Int }</span><a class="anchor-link" href="#type-DlPred" title="Link">#</a></div><div class="ib"><p>A predicate: its id (the id of its name), the column sets that have an index (the empty set first: every row), and for a lattice relation which of them is the key (-1: found by a walk).</p></div></div>
+<div class="item" id="type-DlNames"><div class="ih"><span class="badge bty">type</span><span class="name">DlNames</span><span class="sig"><a href="#type-DlNames">DlNames</a> = DlNEnd | DlNNode(String, <a href="#type-DlNames">DlNames</a>, <a href="#type-DlNames">DlNames</a>)</span><a class="anchor-link" href="#type-DlNames" title="Link">#</a></div><div class="ib"><p>Symbol id to text: a binary tree read by the bits of the id plus one, lowest bit first.  Ids are dense, so its depth is log2 of their count.</p></div></div>
+<div class="item" id="type-DlSyms"><div class="ih"><span class="badge bty">type</span><span class="name">DlSyms</span><span class="sig"><a href="#type-DlSyms">DlSyms</a> = { ids : <a href="Map.html#type-Map">Map</a>(String, Int), names : <a href="#type-DlNames">DlNames</a>, n : Int, preds : List(<a href="#type-DlPred">DlPred</a>) }</span><a class="anchor-link" href="#type-DlSyms" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlCTerm"><div class="ih"><span class="badge bty">type</span><span class="name">DlCTerm</span><span class="sig"><a href="#type-DlCTerm">DlCTerm</a> = DlCVal(Int, Int) | DlCVar(Int)</span><a class="anchor-link" href="#type-DlCTerm" title="Link">#</a></div><div class="ib"><p>Rules as the evaluator runs them: variables are slots, constants and predicates are integers.</p></div></div>
+<div class="item" id="type-DlCExpr"><div class="ih"><span class="badge bty">type</span><span class="name">DlCExpr</span><span class="sig"><a href="#type-DlCExpr">DlCExpr</a> = DlCLeaf(<a href="#type-DlCTerm">DlCTerm</a>) | DlCAdd(<a href="#type-DlCExpr">DlCExpr</a>, <a href="#type-DlCExpr">DlCExpr</a>) | DlCSub(<a href="#type-DlCExpr">DlCExpr</a>, <a href="#type-DlCExpr">DlCExpr</a>) | DlCMul(<a href="#type-DlCExpr">DlCExpr</a>, <a href="#type-DlCExpr">DlCExpr</a>)</span><a class="anchor-link" href="#type-DlCExpr" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlCStep"><div class="ih"><span class="badge bty">type</span><span class="name">DlCStep</span><span class="sig"><a href="#type-DlCStep">DlCStep</a> = DlCScan(Bool, Int, Int, Int, List(Int), List(<a href="#type-DlCTerm">DlCTerm</a>), List(<a href="#type-DlCTerm">DlCTerm</a>))</span><a class="anchor-link" href="#type-DlCStep" title="Link">#</a></div><div class="ib"><p>Scan and Absent: predicate, arity, ordinal of the column set, its columns, the terms at those columns, every argument.</p></div></div>
+<div class="item" id="type-DlCRule"><div class="ih"><span class="badge bty">type</span><span class="name">DlCRule</span><span class="sig"><a href="#type-DlCRule">DlCRule</a> = { src : <a href="#type-DlRule">DlRule</a>, rid : Int, vars : List(String), head : <a href="#type-DlPred">DlPred</a>, head_args : List(<a href="#type-DlCTerm">DlCTerm</a>),</span><a class="anchor-link" href="#type-DlCRule" title="Link">#</a></div><div class="ib"><p><code>dnames</code>/<code>dslots</code>: the variables a derivation is made of (those in a positive or negated atom).  <code>twins</code>: other rules with the same label.</p></div></div>
+<div class="item" id="type-DlCompiled"><div class="ih"><span class="badge bty">type</span><span class="name">DlCompiled</span><span class="sig"><a href="#type-DlCompiled">DlCompiled</a> = { rule : <a href="#type-DlRule">DlRule</a>,</span><a class="anchor-link" href="#type-DlCompiled" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlProgram"><div class="ih"><span class="badge bty">type</span><span class="name">DlProgram</span><span class="sig"><a href="#type-DlProgram">DlProgram</a> = { strata : List(List(<a href="#type-DlCompiled">DlCompiled</a>)),</span><a class="anchor-link" href="#type-DlProgram" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlDb"><div class="ih"><span class="badge bty">type</span><span class="name">DlDb</span><span class="sig"><a href="#type-DlDb">DlDb</a> = { prog : <a href="#type-DlProgram">DlProgram</a>,</span><a class="anchor-link" href="#type-DlDb" title="Link">#</a></div><div class="ib"><p><code>st</code>: every fact that holds.  <code>given</code>: the facts that were given, in the order they were first given.</p></div></div>
+<div class="item" id="type-DlCx"><div class="ih"><span class="badge bpt">ptype</span><span class="name">DlCx</span><span class="sig"><a href="#type-DlCx">DlCx</a> = { cx_names : <a href="#type-DlNames">DlNames</a>, cx_prov : <a href="#type-DlProvenance">DlProvenance</a>, cx_rules : List(List(<a href="#type-DlCRule">DlCRule</a>)), cx_max : Int }</span><a class="anchor-link" href="#type-DlCx" title="Link">#</a></div><div class="ib"><p>What a fixpoint reads and never changes.</p></div></div>
+<div class="item" id="type-DlWalk"><div class="ih"><span class="badge bpt">ptype</span><span class="name">DlWalk</span><span class="sig"><a href="#type-DlWalk">DlWalk</a> = { up : <a href="#type-DlStore">DlStore</a>, down : List((<a href="#type-DlPred">DlPred</a>, List(Int))), minus : List(Int) }</span><a class="anchor-link" href="#type-DlWalk" title="Link">#</a></div><div class="ib"><p>With negation or a lattice a change can take conclusions back, so the strata, split into <code>groups</code>, are walked in order and each is brought up to date by the cheapest way that is right for it:</p><pre><code>nothing it reads and no given fact of its own changed: leave it;
+it reads only additions, and only <span class="tok-kw">in</span> positive atoms: continue its
+  fixpoint from them, <span class="tok-kw">as</span> <span class="tok-kw">in</span> a program without negation;
+otherwise: empty its relations and evaluate it again.</code></pre><p>A relation belongs to one stratum, so by the time a stratum is reached everything it reads is final, and what it holds then is what a fresh run gives.  <code>up</code> holds the rows added so far, <code>down</code> the rows removed, and <code>minus</code> the relations that lost a row (or hold lattice values and moved).</p></div></div>
+<div class="item" id="type-DlTok"><div class="ih"><span class="badge bty">type</span><span class="name">DlTok</span><span class="sig"><a href="#type-DlTok">DlTok</a> = DlTIdent(String) | DlTVar(String) | DlTStr(String) | DlTInt(Int) | DlTOp(<a href="#type-DlCmp">DlCmp</a>)</span><a class="anchor-link" href="#type-DlTok" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="type-DlRelation"><div class="ih"><span class="badge bty">type</span><span class="name">DlRelation</span><span class="sig"><a href="#type-DlRelation">DlRelation</a>(a) = <a href="#type-DlRelation">DlRelation</a>(String, a -&gt; List(<a href="#type-DlConst">DlConst</a>), List(<a href="#type-DlConst">DlConst</a>) -&gt; Option(a))</span><a class="anchor-link" href="#type-DlRelation" title="Link">#</a></div><div class="ib"><p>A relation whose rows are values of a record type: its name, how a value becomes a row, and how a row becomes a value again (<code>None</code> when the row has the wrong width or a column of the wrong kind).</p><p><code>derive Relation for T</code> writes one for a record type <code>T</code> whose fields are <code>String</code> or <code>Int</code>, as the function <code>&lt;t&gt;_relation()</code>: the relation is named after the type in snake case (<code>PathStep</code> gives <code>path_step</code>) and its columns are the fields in written order.  A <code>~dl&quot;...&quot;</code> rule literal is checked against the relations in scope when the program is compiled.</p></div></div><h2>Functions</h2><div class="item" id="fn-add"><div class="ih"><span class="badge bfn">fn</span><span class="name">add</span><span class="sig">add(db : <a href="#type-DlDb">DlDb</a>, fs : List(<a href="#type-DlFact">DlFact</a>)) : Result((<a href="#type-DlDb">DlDb</a>, <a href="#type-DlChange">DlChange</a>), <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-add" title="Link">#</a></div><div class="ib"><p>Give more facts. The result equals a fresh <code>run</code> over all given facts. For a program without negation or lattices the work is in proportion to what the new facts derive. For any other program each group of mutually recursive relations that reads a changed relation is brought up to date, by continuing from the new rows where that is right and by evaluating the group again where it is not; the other relations are left alone.</p></div></div>
+<div class="item" id="fn-atom"><div class="ih"><span class="badge bfn">fn</span><span class="name">atom</span><span class="sig">atom(pred : String, args : List(<a href="#type-DlTerm">DlTerm</a>)) : <a href="#type-DlAtom">DlAtom</a> do <a href="#type-DlAtom">DlAtom</a>(pred, args) end</span><a class="anchor-link" href="#fn-atom" title="Link">#</a></div><div class="ib"><p>An atom: a relation name and its terms.</p><div class="laws"><h4>Laws</h4><ul><li><code>atom(pred, args) == DlAtom(pred, args)</code> <span class="law-by">(lemma <code>atom_builds</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-atom_builds"><div class="ih"><span class="badge bfn">fn</span><span class="name">atom_builds</span><span class="sig">atom_builds(pred : String, args : List(<a href="#type-DlTerm">DlTerm</a>)) : {Unit | atom(pred, args) == <a href="#type-DlAtom">DlAtom</a>(pred, args)}</span><a class="anchor-link" href="#fn-atom_builds" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-atom_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">atom_to_string</span><span class="sig">atom_to_string(a : <a href="#type-DlAtom">DlAtom</a>) : String</span><a class="anchor-link" href="#fn-atom_to_string" title="Link">#</a></div><div class="ib"><p>An atom as the text syntax writes it.</p></div></div>
+<div class="item" id="fn-base_pred"><div class="ih"><span class="badge bfn">fn</span><span class="name">base_pred</span><span class="sig">base_pred(p : String) : String</span><a class="anchor-link" href="#fn-base_pred" title="Link">#</a></div><div class="ib"><p>The relation a rewritten name stands for; any other name unchanged.</p></div></div>
+<div class="item" id="fn-compile"><div class="ih"><span class="badge bfn">fn</span><span class="name">compile</span><span class="sig">compile(src : <a href="#type-DlSource">DlSource</a>) : Result(<a href="#type-DlProgram">DlProgram</a>, <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-compile" title="Link">#</a></div><div class="ib"><p>Check arities, safety, lattice declarations and stratification.</p></div></div>
+<div class="item" id="fn-const_le"><div class="ih"><span class="badge bfn">fn</span><span class="name">const_le</span><span class="sig">const_le(a : <a href="#type-DlConst">DlConst</a>, b : <a href="#type-DlConst">DlConst</a>) : Bool</span><a class="anchor-link" href="#fn-const_le" title="Link">#</a></div><div class="ib"><p>The total order behind <code>min</code> and <code>max</code>: integers by value, symbols by text, every integer below every symbol.</p></div></div>
+<div class="item" id="fn-const_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">const_to_string</span><span class="sig">const_to_string(c : <a href="#type-DlConst">DlConst</a>) : String</span><a class="anchor-link" href="#fn-const_to_string" title="Link">#</a></div><div class="ib"><p>A constant as the text syntax writes it.</p></div></div>
+<div class="item" id="fn-decode_fact"><div class="ih"><span class="badge bfn">fn</span><span class="name">decode_fact</span><span class="sig">decode_fact(r : <a href="#type-DlRelation">DlRelation</a>(a), f : <a href="#type-DlFact">DlFact</a>) : Option(a)</span><a class="anchor-link" href="#fn-decode_fact" title="Link">#</a></div><div class="ib"><p>A row as a value of its relation's type. <code>None</code> when the fact belongs to another relation, has the wrong width, or holds a column of the wrong kind.</p></div></div>
+<div class="item" id="fn-demand"><div class="ih"><span class="badge bfn">fn</span><span class="name">demand</span><span class="sig">demand(src : <a href="#type-DlSource">DlSource</a>, q : <a href="#type-DlAtom">DlAtom</a>) : (<a href="#type-DlSource">DlSource</a>, <a href="#type-DlAtom">DlAtom</a>)</span><a class="anchor-link" href="#fn-demand" title="Link">#</a></div><div class="ib"><p>Rewrite the source (magic sets) so that evaluating it derives only what the query needs, and return the atom to query in its place. The constants in the query are the bound arguments. The answers are the same as for the query on the original source.</p></div></div>
+<div class="item" id="fn-derivations"><div class="ih"><span class="badge bfn">fn</span><span class="name">derivations</span><span class="sig">derivations(db : <a href="#type-DlDb">DlDb</a>, f : <a href="#type-DlFact">DlFact</a>) : List(<a href="#type-DlDerivation">DlDerivation</a>)</span><a class="anchor-link" href="#fn-derivations" title="Link">#</a></div><div class="ib"><p>The recorded derivations of a fact, in discovery order. Empty for a fact that is only given, and under <code>DlOff</code>.</p></div></div>
+<div class="item" id="fn-dump"><div class="ih"><span class="badge bfn">fn</span><span class="name">dump</span><span class="sig">dump(db : <a href="#type-DlDb">DlDb</a>) : List(String)</span><a class="anchor-link" href="#fn-dump" title="Link">#</a></div><div class="ib"><p>Every fact that holds, as text, sorted.</p></div></div>
+<div class="item" id="fn-encode"><div class="ih"><span class="badge bfn">fn</span><span class="name">encode</span><span class="sig">encode(r : <a href="#type-DlRelation">DlRelation</a>(a), x : a) : <a href="#type-DlFact">DlFact</a></span><a class="anchor-link" href="#fn-encode" title="Link">#</a></div><div class="ib"><p>A value as a fact of its relation.</p></div></div>
+<div class="item" id="fn-encode_all"><div class="ih"><span class="badge bfn">fn</span><span class="name">encode_all</span><span class="sig">encode_all(r : <a href="#type-DlRelation">DlRelation</a>(a), xs : List(a)) : List(<a href="#type-DlFact">DlFact</a>)</span><a class="anchor-link" href="#fn-encode_all" title="Link">#</a></div><div class="ib"><p>Values as facts of their relation, in the order given.</p></div></div>
+<div class="item" id="fn-error_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">error_to_string</span><span class="sig">error_to_string(e : <a href="#type-DlError">DlError</a>) : String</span><a class="anchor-link" href="#fn-error_to_string" title="Link">#</a></div><div class="ib"><p>An error as a sentence.</p></div></div>
+<div class="item" id="fn-explain"><div class="ih"><span class="badge bfn">fn</span><span class="name">explain</span><span class="sig">explain(db : <a href="#type-DlDb">DlDb</a>, f : <a href="#type-DlFact">DlFact</a>) : Option(<a href="#type-DlProof">DlProof</a>)</span><a class="anchor-link" href="#fn-explain" title="Link">#</a></div><div class="ib"><p>A finite proof tree built from each fact's first derivation. <code>None</code> when the fact does not hold, or was derived under <code>DlOff</code>.</p></div></div>
+<div class="item" id="fn-fact"><div class="ih"><span class="badge bfn">fn</span><span class="name">fact</span><span class="sig">fact(pred : String, args : List(<a href="#type-DlConst">DlConst</a>)) : <a href="#type-DlFact">DlFact</a> do <a href="#type-DlFact">DlFact</a>(pred, args) end</span><a class="anchor-link" href="#fn-fact" title="Link">#</a></div><div class="ib"><p>A fact: a relation name and its constants.</p><div class="laws"><h4>Laws</h4><ul><li><code>fact(pred, args) == DlFact(pred, args)</code> <span class="law-by">(lemma <code>fact_builds</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-fact_builds"><div class="ih"><span class="badge bfn">fn</span><span class="name">fact_builds</span><span class="sig">fact_builds(pred : String, args : List(<a href="#type-DlConst">DlConst</a>)) : {Unit | fact(pred, args) == <a href="#type-DlFact">DlFact</a>(pred, args)}</span><a class="anchor-link" href="#fn-fact_builds" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-fact_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">fact_to_string</span><span class="sig">fact_to_string(f : <a href="#type-DlFact">DlFact</a>) : String</span><a class="anchor-link" href="#fn-fact_to_string" title="Link">#</a></div><div class="ib"><p>A fact as the text syntax writes it, without the final dot.</p></div></div>
+<div class="item" id="fn-facts"><div class="ih"><span class="badge bfn">fn</span><span class="name">facts</span><span class="sig">facts(db : <a href="#type-DlDb">DlDb</a>, pred : String) : List(List(<a href="#type-DlConst">DlConst</a>))</span><a class="anchor-link" href="#fn-facts" title="Link">#</a></div><div class="ib"><p>All tuples of a relation, sorted.</p></div></div>
+<div class="item" id="fn-holds"><div class="ih"><span class="badge bfn">fn</span><span class="name">holds</span><span class="sig">holds(db : <a href="#type-DlDb">DlDb</a>, r : <a href="#type-DlRelation">DlRelation</a>(a), x : a) : Bool</span><a class="anchor-link" href="#fn-holds" title="Link">#</a></div><div class="ib"><p>Does the value hold as a row of its relation?</p></div></div>
+<div class="item" id="fn-int"><div class="ih"><span class="badge bfn">fn</span><span class="name">int</span><span class="sig">int(n : Int) : <a href="#type-DlConst">DlConst</a> do DlInt(n) end</span><a class="anchor-link" href="#fn-int" title="Link">#</a></div><div class="ib"><p>An integer constant.</p><div class="laws"><h4>Laws</h4><ul><li><code>int(n) == DlInt(n)</code> <span class="law-by">(lemma <code>int_builds</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-int_builds"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_builds</span><span class="sig">int_builds(n : Int) : {Unit | int(n) == DlInt(n)}</span><a class="anchor-link" href="#fn-int_builds" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join</span><span class="sig">int_join(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int) : Int</span><a class="anchor-link" href="#fn-int_join" title="Link">#</a></div><div class="ib"><p>The join of two integers in a lattice: the smaller under <code>min</code>, the larger under <code>max</code>.</p><div class="laws"><h4>Laws</h4><ul><li><code>int_join(lat, x, x) == x</code> <span class="law-by">(lemma <code>int_join_idem</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>int_join(lat, x, y) == int_join(lat, y, x)</code> <span class="law-by">(lemma <code>int_join_comm</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-int_join_absorbs"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_absorbs</span><span class="sig">int_join_absorbs(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_absorbs" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_add"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_add</span><span class="sig">int_join_add(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int, k : Int)</span><a class="anchor-link" href="#fn-int_join_add" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_assoc"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_assoc</span><span class="sig">int_join_assoc(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int, z : Int)</span><a class="anchor-link" href="#fn-int_join_assoc" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_comm"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_comm</span><span class="sig">int_join_comm(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int) : {Unit | int_join(lat, x, y) == int_join(lat, y, x)}</span><a class="anchor-link" href="#fn-int_join_comm" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_double"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_double</span><span class="sig">int_join_double(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_double" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_idem"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_idem</span><span class="sig">int_join_idem(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int) : {Unit | int_join(lat, x, x) == x}</span><a class="anchor-link" href="#fn-int_join_idem" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_max_is_upper"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_max_is_upper</span><span class="sig">int_join_max_is_upper(x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_max_is_upper" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_min_is_lower"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_min_is_lower</span><span class="sig">int_join_min_is_lower(x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_min_is_lower" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_negate_swaps"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_negate_swaps</span><span class="sig">int_join_negate_swaps(x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_negate_swaps" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_picks_one"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_picks_one</span><span class="sig">int_join_picks_one(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int)</span><a class="anchor-link" href="#fn-int_join_picks_one" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-int_join_sub"><div class="ih"><span class="badge bfn">fn</span><span class="name">int_join_sub</span><span class="sig">int_join_sub(lat : <a href="#type-DlLattice">DlLattice</a>, x : Int, y : Int, k : Int)</span><a class="anchor-link" href="#fn-int_join_sub" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-is_demand_pred"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_demand_pred</span><span class="sig">is_demand_pred(p : String) : Bool do string_starts_with(p, &quot;m@&quot;) end</span><a class="anchor-link" href="#fn-is_demand_pred" title="Link">#</a></div><div class="ib"><p>True for the bookkeeping relations <code>demand</code> adds.</p></div></div>
+<div class="item" id="fn-join"><div class="ih"><span class="badge bfn">fn</span><span class="name">join</span><span class="sig">join(lat : <a href="#type-DlLattice">DlLattice</a>, a : <a href="#type-DlConst">DlConst</a>, b : <a href="#type-DlConst">DlConst</a>) : <a href="#type-DlConst">DlConst</a></span><a class="anchor-link" href="#fn-join" title="Link">#</a></div><div class="ib"><p>The join of two values in a lattice. Two integers go through <code>int_join</code>.</p></div></div>
+<div class="item" id="fn-mem"><div class="ih"><span class="badge bfn">fn</span><span class="name">mem</span><span class="sig">mem(db : <a href="#type-DlDb">DlDb</a>, f : <a href="#type-DlFact">DlFact</a>) : Bool</span><a class="anchor-link" href="#fn-mem" title="Link">#</a></div><div class="ib"><p>Does the fact hold?</p></div></div>
+<div class="item" id="fn-of_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">of_string</span><span class="sig">of_string(text : String) : Result(<a href="#type-DlProgram">DlProgram</a>, <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-of_string" title="Link">#</a></div><div class="ib"><p><code>parse</code> then <code>compile</code>.</p></div></div>
+<div class="item" id="fn-of_string_exn"><div class="ih"><span class="badge bfn">fn</span><span class="name">of_string_exn</span><span class="sig">of_string_exn(text : String) : <a href="#type-DlProgram">DlProgram</a></span><a class="anchor-link" href="#fn-of_string_exn" title="Link">#</a></div><div class="ib"><p>The program a rule text stands for; panics on a text that does not parse or compile. It is what a <code>~dl&quot;...&quot;</code> literal calls, and the compiler has already checked that literal, so there the panic cannot happen. For a text built at run time use <code>of_string</code>, which gives a <code>Result</code>.</p></div></div>
+<div class="item" id="fn-order"><div class="ih"><span class="badge bfn">fn</span><span class="name">order</span><span class="sig">order(op : <a href="#type-DlCmp">DlCmp</a>, c : Int) : Bool</span><a class="anchor-link" href="#fn-order" title="Link">#</a></div><div class="ib"><p>Does a three-way comparison result (negative, zero, positive) satisfy an ordering operator? False for <code>=</code> and <code>!=</code>, which <code>test</code> decides by equality.</p><div class="laws"><h4>Laws</h4><ul><li><code>order(DlLt, c) == !order(DlGe, c)</code> <span class="law-by">(lemma <code>order_lt_ge</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>order(DlLe, c) == !order(DlGt, c)</code> <span class="law-by">(lemma <code>order_le_gt</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>order(DlLe, c) == (order(DlLt, c) || c == 0)</code> <span class="law-by">(lemma <code>order_le_is_lt_or_equal</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>order(DlLt, c) == order(DlGt, 0 - c) &amp;&amp; order(DlLe, c) == order(DlGe, 0 - c)</code> <span class="law-by">(lemma <code>order_flips</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>order(op, c) == order(op, c + c)</code> <span class="law-by">(lemma <code>order_reads_sign</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-order_flips"><div class="ih"><span class="badge bfn">fn</span><span class="name">order_flips</span><span class="sig">order_flips(c : Int) : {Unit | order(DlLt, c) == order(DlGt, 0 - c) &amp;&amp; order(DlLe, c) == order(DlGe, 0 - c)}</span><a class="anchor-link" href="#fn-order_flips" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-order_le_gt"><div class="ih"><span class="badge bfn">fn</span><span class="name">order_le_gt</span><span class="sig">order_le_gt(c : Int) : {Unit | order(DlLe, c) == !order(DlGt, c)}</span><a class="anchor-link" href="#fn-order_le_gt" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-order_le_is_lt_or_equal"><div class="ih"><span class="badge bfn">fn</span><span class="name">order_le_is_lt_or_equal</span><span class="sig">order_le_is_lt_or_equal(c : Int) : {Unit | order(DlLe, c) == (order(DlLt, c) || c == 0)}</span><a class="anchor-link" href="#fn-order_le_is_lt_or_equal" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-order_lt_ge"><div class="ih"><span class="badge bfn">fn</span><span class="name">order_lt_ge</span><span class="sig">order_lt_ge(c : Int) : {Unit | order(DlLt, c) == !order(DlGe, c)}</span><a class="anchor-link" href="#fn-order_lt_ge" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-order_reads_sign"><div class="ih"><span class="badge bfn">fn</span><span class="name">order_reads_sign</span><span class="sig">order_reads_sign(op : <a href="#type-DlCmp">DlCmp</a>, c : Int) : {Unit | order(op, c) == order(op, c + c)}</span><a class="anchor-link" href="#fn-order_reads_sign" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-parse"><div class="ih"><span class="badge bfn">fn</span><span class="name">parse</span><span class="sig">parse(text : String) : Result(<a href="#type-DlSource">DlSource</a>, <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-parse" title="Link">#</a></div><div class="ib"><p>Parse the text syntax.</p><pre><code class="language-text">% comment
+depends(app, <span class="tok-str">&quot;http-client&quot;</span>).
+reaches(X, Y) :- depends(X, Y).
+[step] reaches(X, Z) :- depends(X, Y), reaches(Y, Z).
+leaf(X) :- node(X), not depends(X, _).
+big(X) :- size(X, N), N &gt;= <span class="tok-num">100.</span>
+
+lattice dist min.
+dist(root, <span class="tok-num">0</span>).
+dist(Y, D) :- dist(X, C), edge(X, Y, W), D := C + W.</code></pre><p>Variables start with an upper-case letter or <code>_</code>; a bare <code>_</code> is a fresh variable. <code>[name]</code> labels a rule for provenance; the default label is <code>pred#k</code>, the k-th rule for that head. Arithmetic is <code>+</code>, <code>-</code>, <code>*</code> with parentheses.</p></div></div>
+<div class="item" id="fn-proof_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">proof_to_string</span><span class="sig">proof_to_string(p : <a href="#type-DlProof">DlProof</a>) : String</span><a class="anchor-link" href="#fn-proof_to_string" title="Link">#</a></div><div class="ib"><p>A proof as an indented tree, one fact per line.</p></div></div>
+<div class="item" id="fn-query"><div class="ih"><span class="badge bfn">fn</span><span class="name">query</span><span class="sig">query(db : <a href="#type-DlDb">DlDb</a>, a : <a href="#type-DlAtom">DlAtom</a>) : List(List((String, <a href="#type-DlConst">DlConst</a>)))</span><a class="anchor-link" href="#fn-query" title="Link">#</a></div><div class="ib"><p>Bindings of the atom's variables, each sorted by variable name; the list is sorted too. Variables starting with <code>_</code> are not reported.</p></div></div>
+<div class="item" id="fn-relation_name"><div class="ih"><span class="badge bfn">fn</span><span class="name">relation_name</span><span class="sig">relation_name(r : <a href="#type-DlRelation">DlRelation</a>(a)) : String</span><a class="anchor-link" href="#fn-relation_name" title="Link">#</a></div><div class="ib"><p>The name a relation has in rules.</p></div></div>
+<div class="item" id="fn-retract"><div class="ih"><span class="badge bfn">fn</span><span class="name">retract</span><span class="sig">retract(db : <a href="#type-DlDb">DlDb</a>, fs : List(<a href="#type-DlFact">DlFact</a>)) : Result((<a href="#type-DlDb">DlDb</a>, <a href="#type-DlChange">DlChange</a>), <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-retract" title="Link">#</a></div><div class="ib"><p>Take given facts back (a fact that was not given is ignored). A fact that the rules still derive stays true. Same cost rule and same guarantee as <code>add</code>; without negation or lattices it deletes and re-derives.</p></div></div>
+<div class="item" id="fn-rows"><div class="ih"><span class="badge bfn">fn</span><span class="name">rows</span><span class="sig">rows(db : <a href="#type-DlDb">DlDb</a>, r : <a href="#type-DlRelation">DlRelation</a>(a)) : List(a)</span><a class="anchor-link" href="#fn-rows" title="Link">#</a></div><div class="ib"><p>All rows of a relation as values, sorted as <code>facts</code> sorts them. A row that is not a value of the type (a symbol where the record has an <code>Int</code>) is left out; rules checked as a <code>~dl&quot;...&quot;</code> literal cannot derive one.</p></div></div>
+<div class="item" id="fn-rule_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">rule_to_string</span><span class="sig">rule_to_string(r : <a href="#type-DlRule">DlRule</a>) : String</span><a class="anchor-link" href="#fn-rule_to_string" title="Link">#</a></div><div class="ib"><p>A rule as the text syntax writes it.</p></div></div>
+<div class="item" id="fn-run"><div class="ih"><span class="badge bfn">fn</span><span class="name">run</span><span class="sig">run(prog : <a href="#type-DlProgram">DlProgram</a>, facts : List(<a href="#type-DlFact">DlFact</a>)) : Result(<a href="#type-DlDb">DlDb</a>, <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-run" title="Link">#</a></div><div class="ib"><p>Evaluate to the fixpoint, keeping one derivation per fact, with a limit of one million rounds per stratum.</p></div></div>
+<div class="item" id="fn-run_with"><div class="ih"><span class="badge bfn">fn</span><span class="name">run_with</span><span class="sig">run_with(prog : <a href="#type-DlProgram">DlProgram</a>, facts : List(<a href="#type-DlFact">DlFact</a>), prov : <a href="#type-DlProvenance">DlProvenance</a>, max_rounds : Int) : Result(<a href="#type-DlDb">DlDb</a>, <a href="#type-DlError">DlError</a>)</span><a class="anchor-link" href="#fn-run_with" title="Link">#</a></div><div class="ib"><p>Evaluate to the fixpoint over the program's own facts plus the given ones, with a chosen provenance mode and round limit.</p></div></div>
+<div class="item" id="fn-select"><div class="ih"><span class="badge bfn">fn</span><span class="name">select</span><span class="sig">select(db : <a href="#type-DlDb">DlDb</a>, r : <a href="#type-DlRelation">DlRelation</a>(a), cols : List(Option(<a href="#type-DlConst">DlConst</a>))) : List(a)</span><a class="anchor-link" href="#fn-select" title="Link">#</a></div><div class="ib"><p>The rows of a relation that agree with the given columns, as values, in the order <code>rows</code> gives them. <code>cols</code> has one entry per column, in order: <code>Some(c)</code> keeps the rows that hold <code>c</code> there, <code>None</code> accepts any value. A list of another length than the relation's width matches nothing.</p><p><code>derive Relation</code> writes <code>&lt;t&gt;_where(db, pattern)</code> over this, which takes the columns by field name.</p></div></div>
+<div class="item" id="fn-sym"><div class="ih"><span class="badge bfn">fn</span><span class="name">sym</span><span class="sig">sym(s : String) : <a href="#type-DlConst">DlConst</a> do DlSym(s) end</span><a class="anchor-link" href="#fn-sym" title="Link">#</a></div><div class="ib"><p>A symbol constant.</p><div class="laws"><h4>Laws</h4><ul><li><code>sym(s) == DlSym(s)</code> <span class="law-by">(lemma <code>sym_builds</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-sym_builds"><div class="ih"><span class="badge bfn">fn</span><span class="name">sym_builds</span><span class="sig">sym_builds(s : String) : {Unit | sym(s) == DlSym(s)}</span><a class="anchor-link" href="#fn-sym_builds" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-why"><div class="ih"><span class="badge bfn">fn</span><span class="name">why</span><span class="sig">why(db : <a href="#type-DlDb">DlDb</a>, r : <a href="#type-DlRelation">DlRelation</a>(a), x : a) : Option(<a href="#type-DlProof">DlProof</a>)</span><a class="anchor-link" href="#fn-why" title="Link">#</a></div><div class="ib"><p>Why a value holds as a row of its relation: <code>explain</code> of its fact. <code>None</code> when it does not hold, or when the database was run with <code>DlOff</code>, which records no derivations (<code>run</code> keeps one per fact, which is enough).</p></div></div></main></div><script>
+/* Theme toggle */
+/* localStorage throws in sandboxed (opaque-origin) pages, e.g. registry-hosted docs */
+function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+function getTheme(){var t=lsGet('march-doc-theme');
+if(t)return t;return window.matchMedia('(prefers-color-scheme:light)').matches?'light':'dark';}
+function applyTheme(t){document.documentElement.setAttribute('data-theme',t);
+var moon=document.getElementById('icon-moon'),sun=document.getElementById('icon-sun');
+if(moon&&sun){moon.style.display=t==='dark'?'block':'none';sun.style.display=t==='light'?'block':'none';}}
+function toggleTheme(){var t=getTheme()==='dark'?'light':'dark';lsSet('march-doc-theme',t);applyTheme(t);}
+applyTheme(getTheme());
+
+/* Search overlay */
+function openSearch(){loadSI();document.getElementById('search-overlay').classList.add('open');
+var inp=document.getElementById('search-input');if(inp){inp.value='';inp.focus();}}
+function closeSearch(){document.getElementById('search-overlay').classList.remove('open');
+var sr=document.getElementById('sr');if(sr)sr.innerHTML='';}
+
+/* DOMContentLoaded */
+document.addEventListener('DOMContentLoaded',function(){
+
+/* Collapsible items */
+document.querySelectorAll('.ih').forEach(function(h){h.addEventListener('click',function(e){
+if(e.target.classList.contains('anchor-link'))return;
+var b=this.nextElementSibling;if(b)b.classList.toggle('open');});});
+
+/* Active sidebar link + auto-expand current module group */
+var path=window.location.pathname;
+document.querySelectorAll('.sl').forEach(function(a){var h=a.getAttribute('href');if(h&&path.endsWith(h)){a.classList.add('active');var g=a.closest('.sb-group');if(g)g.classList.add('open');}});
+
+/* Sidebar group toggle (chevron click expands/collapses) */
+document.querySelectorAll('.sb-group-hdr').forEach(function(hdr){hdr.addEventListener('click',function(e){
+if(e.target.tagName==='A')return;e.preventDefault();this.parentElement.classList.toggle('open');});});
+
+/* Copy buttons on pre blocks */
+document.querySelectorAll('.ib pre').forEach(function(pre){
+var wrap=document.createElement('div');wrap.className='pre-wrap';
+pre.parentNode.insertBefore(wrap,pre);wrap.appendChild(pre);
+var btn=document.createElement('button');btn.className='copy-btn';btn.textContent='Copy';
+btn.addEventListener('click',function(e){e.stopPropagation();
+var code=pre.querySelector('code');var text=code?code.textContent:pre.textContent;
+navigator.clipboard.writeText(text).then(function(){
+btn.textContent='Copied!';btn.classList.add('copied');
+setTimeout(function(){btn.textContent='Copy';btn.classList.remove('copied');},2000);
+}).catch(function(){btn.textContent='!';setTimeout(function(){btn.textContent='Copy';},1500);});});
+wrap.appendChild(btn);});
+
+/* Open anchor from URL hash */
+if(window.location.hash){var el=document.querySelector(window.location.hash);if(el){var ib=el.querySelector('.ib');if(ib)ib.classList.add('open');el.scrollIntoView({behavior:'smooth',block:'start'});}}
+
+/* Cmd+K search shortcut */
+document.addEventListener('keydown',function(e){
+if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();openSearch();}
+if(e.key==='Escape')closeSearch();});
+
+});
+
+/* Cross-module search: loads search-index.json, fuzzy matches, renders results */
+/* The index covers every module (~400 KB for the stdlib), so it is fetched the
+   first time search is opened (or the search button is hovered), not with every
+   page. A query typed before it arrives is re-run when it lands. */
+var SI=null,SIloading=false;
+function loadSI(){if(SI||SIloading)return;SIloading=true;
+fetch('search-index.json').then(function(r){return r.json();}).then(function(d){SI=d;
+var q=document.getElementById('search-input');if(q&&q.value.trim())q.dispatchEvent(new Event('input'));})
+.catch(function(){SIloading=false;});}
+var STR=document.getElementById('search-trigger');if(STR)STR.addEventListener('mouseenter',loadSI);
+
+/* Levenshtein distance */
+function ld(a,b){
+if(!a.length)return b.length;if(!b.length)return a.length;
+var m=[];for(var i=0;i<=b.length;i++)m[i]=[i];
+for(var j=0;j<=a.length;j++)m[0][j]=j;
+for(i=1;i<=b.length;i++)for(j=1;j<=a.length;j++){
+m[i][j]=b[i-1]===a[j-1]?m[i-1][j-1]:Math.min(m[i-1][j-1]+1,m[i][j-1]+1,m[i-1][j]+1);
+}return m[b.length][a.length];}
+
+/* Fuzzy scoring: returns 0 if no match */
+function fs(q,t){
+if(!t)return 0;var ql=q.toLowerCase(),tl=t.toLowerCase();
+/* Exact match */
+if(tl===ql)return 10000;
+/* Starts with */
+if(tl.indexOf(ql)===0)return 5000-tl.length;
+/* Substring */
+var idx=tl.indexOf(ql);if(idx>0)return 3000-idx;
+/* Word boundary match (camelCase, snake_case) */
+var words=tl.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ').split(' ');
+for(var w=0;w<words.length;w++){if(words[w].indexOf(ql)===0)return 2000-w*100;}
+/* Levenshtein for short queries */
+if(ql.length<=8&&tl.length<=40){var d=ld(ql,tl.substring(0,Math.max(ql.length+2,8)));
+if(d<=Math.ceil(ql.length*0.35))return 1000-d*100;}
+return 0;}
+
+/* Score an entry against a query */
+function scoreEntry(q,e){
+return Math.max(
+fs(q,e.n)*4, /* name match (highest weight) */
+fs(q,e.s)*2, /* signature match */
+fs(q,e.m)*2, /* module name match */
+fs(q,e.d) /* doc string match (lowest weight) */
+);}
+
+/* Render search results */
+function renderSR(results){
+var el=document.getElementById('sr');if(!el)return;
+if(!results.length){el.className='';el.innerHTML='';return;}
+el.className='open';var h='';
+for(var i=0;i<results.length;i++){
+var e=results[i].entry,k=e.k,href=e.m+'.html';
+if(k==='fn'||k==='pfn')href+='#fn-'+encodeURIComponent(e.n);
+else if(k==='type'||k==='ptype')href+='#type-'+encodeURIComponent(e.n);
+else if(k==='interface')href+='#iface-'+encodeURIComponent(e.n);
+var kc='sr-'+k;
+h+='<a class="sr-item" href="'+href+'">'+
+'<span class="sr-kind '+kc+'">'+k+'</span>'+
+'<span class="sr-name">'+esc(e.n)+'</span>'+
+'<span class="sr-mod">'+esc(e.m)+'</span></a>';
+if(e.d)h+='<div class="sr-doc">'+esc(e.d.substring(0,100))+'</div>';
+if(i<results.length-1)h+='<div class="sr-sep"></div>';
+}el.innerHTML=h;}
+
+/* HTML escape helper */
+function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+
+/* Search handler — uses the modal search input */
+var si=document.getElementById('search-input');
+if(si)si.addEventListener('input',function(){
+var q=this.value.trim();
+if(!q||!SI){renderSR([]);return;}
+var results=[];
+for(var i=0;i<SI.length;i++){
+var sc=scoreEntry(q,SI[i]);
+if(sc>0)results.push({entry:SI[i],score:sc});
+}
+results.sort(function(a,b){return b.score-a.score;});
+renderSR(results.slice(0,25));
+});
+</script></body></html>
