@@ -19,13 +19,15 @@ actor Box do
   state { n : Int }
   init { n: 0 }
   on Bump() do
-    { n: h(state) }
+    let p = h(state.n)
+    { n: String.byte_size(p.item) }     -- `p.item` is an Int
   end
 end
-fn h(s) do s.m end     -- the state has no field `m`
+fn h(x) do { item: x } end
 ```
 
-The same helper written above the actor is checked.
+The actor crashes with "string_byte_length: expected string". With `h` written
+above the actor, the mistake is a type error.
 
 **Cause.** Pass 1 binds every function to one placeholder variable, and a use
 that comes before the definition (an actor's handler, one member of a recursive
