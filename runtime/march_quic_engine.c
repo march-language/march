@@ -867,6 +867,13 @@ static mq_conn_t *conn_after(mq_conn_t *c, int rv) {
     mq_endpoint_t *ep = c->ep;
     uint64_t now = c->now;
     if (rv != 0) {
+        if (!c->accepted && c->hs_done) {
+            /* A client that is who it says, faster than the host accepts:
+             * what it sent before it heard of the close must find it. */
+            conn_fail(c, rv, now);
+            conn_linger(c, now);
+            return NULL;
+        }
         if (!c->accepted) {
             /* Gone at once.  Anyone can forge what brings us here, from any
              * address: it must not hold a place, and it counts towards Retry. */
