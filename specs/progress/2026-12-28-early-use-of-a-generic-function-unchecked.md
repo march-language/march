@@ -100,8 +100,9 @@ goes through another member, needs a full annotation. That is polymorphic recurs
 
 - A function that calls itself at another type is refused even with a full
   annotation, as before.
-- `fn dbl(x) do x + x end` is still generic: the `Num` constraint is not part of an
-  inferred scheme, with or without early uses.
+- A generic function that passes its argument on to one with a bound, and
+  `fn dbl(x) do x + x end`, lose the constraint in any order:
+  `specs/todos/2026-12-28-forwarded-when-bound-unchecked.md`.
 
 ## Tests
 

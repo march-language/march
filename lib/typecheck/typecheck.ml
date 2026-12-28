@@ -16136,7 +16136,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
         enclosing_package =
           (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
            else pre_env.enclosing_package) } in
-  let final_env = match staged with
+  let final_env =
+    Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+    match staged with
     | None -> check_decls_with_callarity pre_env m.Ast.mod_decls
     | Some (r, r_plan, _, _) -> check_decls_with_callarity ~plan:r_plan pre_env r in
   Tc_prof.stamp "pass2";
@@ -16165,7 +16167,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   check_linear_instantiations final_env;
   untyped_reply_handlers := [];
   check_untyped_call_form final_env;
-  early := outer_early;
   untyped_form_actors := outer_form_actors;
   untyped_form_calls := outer_form_calls;
   check_cap_dict_decls final_env;
@@ -16955,8 +16956,9 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
       always_linear_types =
         always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
         @ pre_env.always_linear_types } in
-  let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
-  early := outer_early;
+  let final_env =
+    Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+    check_decls_with_callarity pre_env m.Ast.mod_decls in
   last_with_env_final := { final_env with record_names_snapshot = record_names_dump () };
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
