@@ -1,0 +1,20 @@
+exit: 0
+-- HINT: CAPABILITY ----------- errors/wide_needs_2.march
+
+Module `Notes` declares `needs IO.FileSystem`, which is wider than its code uses. [wide_needs]
+help: declare `needs IO.FileRead, IO.FileWrite` instead.
+
+3 |   needs IO.Clock, IO.FileSystem
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+3 -   needs IO.Clock, IO.FileSystem
+3 +   needs IO.Clock, IO.FileRead, IO.FileWrite
+
+    run `march --explain wide_needs`
+
+
+
+after fix: exit 0

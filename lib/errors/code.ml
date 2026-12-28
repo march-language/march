@@ -263,6 +263,7 @@ let unused_binding = "unused_binding"
 let listener_closed_early = "listener_closed_early"
 let unused_import = "unused_import"
 let unused_needs = "unused_needs"
+let wide_needs = "wide_needs"
 let vectorize_failed = "vectorize_failed"
 let vault_check_then_act = "vault_check_then_act"
 let parallel_shared_write = "parallel_shared_write"
@@ -523,6 +524,7 @@ let all = [
   listener_closed_early;
   unused_import;
   unused_needs;
+  wide_needs;
   vault_check_then_act;
   vectorize_failed;
   copy_shared;
@@ -595,7 +597,7 @@ let category_table : (string * string list) list = [
     capture_unlisted_call; proof_cap_foreign;
     proof_cap_mint_private; proof_cap_return; role_grant_exceeded;
     role_grant_too_wide; role_grant_unverified; root_cap_reference;
-    undeclared_requirement; unknown_capability; unused_needs ];
+    undeclared_requirement; unknown_capability; unused_needs; wide_needs ];
   "LINEARITY", [
     linear_captured; linear_discarded; linear_field_untracked;
     linear_generic_param; linear_mixed_consumption; linear_module_let;
