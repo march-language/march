@@ -13,6 +13,9 @@ Slice 1 (ngtcp2 vendored and tested) is done:
 Slice 5 (a conn's address, scheme and version live on its handle, not in tables keyed by
 descriptor): `specs/progress/2026-12-27-conn-metadata-on-handle.md`.
 
+Slice 6 (HTTP/3) has begun: `specs/plans/2026-12-28-quic-slice6-http3.md`. Its first part, the protocol
+engine, is done: `specs/progress/2026-12-28-h3-connection-engine.md`. No program can serve HTTP/3 yet.
+
 HTTP/3 is QUIC's first use (owner, 2026-12-27), so slice 6 comes before slice 4.
 
 Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.

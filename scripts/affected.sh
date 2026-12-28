@@ -198,6 +198,12 @@ classify() {
       add CHECKS scripts/quic-march-test.sh
       note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
       reason "$f" "@test/runtest-quic-engine" ;;
+    runtime/march_h3_conn.*|runtime/third_party/nghttp3/*|test/test_h3_conn.c)
+      # No program links these until the event loop serves HTTP/3.
+      add DUNE @test/runtest-h3-conn
+      add CHECKS scripts/check-runtime-sources.sh
+      note "h3: sanitizers not run (scripts/quic-tls-test.sh --h3 --sanitize; CI's quic-tls job runs them)"
+      reason "$f" "@test/runtest-h3-conn" ;;
     runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
       # Only a program that uses Quic links ngtcp2, and no suite holds one.
       add CHECKS scripts/quic-march-test.sh
