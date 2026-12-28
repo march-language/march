@@ -13,7 +13,7 @@ let repl_command ~lib_path_env ~ffi_flags ~entry =
     Printf.sprintf "%s march repl %s%s" lib_path_env (Filename.quote e) ffi_flags
   | None -> Printf.sprintf "%s march%s" lib_path_env ffi_flags
 
-let run () =
+let run_here () =
   match Project.load_optional () with
   | Error _ as e -> e
   | Ok None ->
@@ -25,8 +25,6 @@ let run () =
     match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
     | Error _ as error -> error
     | Ok () ->
-    let lib_path_env = Cmd_build.lib_path_env proj ^ "MARCH_REPL_INTERP=1" in
-    let entry = Result.to_option (Project.entry proj) in
     (* Link the same FFI shims as `forge run` / `forge build` (see
        Cmd_run.run).  The REPL preloads the project entry through the
        interpreter, so without --ffi-c the compiler builds no shim .so and any
@@ -38,6 +36,8 @@ let run () =
     match Cmd_build.ffi_flags_full proj with
     | Error msg -> Error msg
     | Ok ffi_flags ->
+    let lib_path_env = Cmd_build.lib_path_env proj ^ "MARCH_REPL_INTERP=1" in
+    let entry = Result.to_option (Project.entry proj) in
     let cmd =
       repl_command ~lib_path_env ~ffi_flags
         ~entry
@@ -45,3 +45,25 @@ let run () =
     let rc = Sys.command cmd in
     if rc = 0 then Ok ()
     else Error (Printf.sprintf "march REPL exited with code %d" rc)
+
+(** forge's part of a REPL the March program starts (forge/march/cmd_interactive.march):
+    the dependency preflight and the FFI step.  The program reports a
+    forge.toml that cannot be read. *)
+let prepare () =
+  match Project.load_optional () with
+  | Error _ | Ok None -> Ok ""
+  | Ok (Some proj) ->
+    match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
+    | Error _ as error -> error
+    | Ok () -> Cmd_build.ffi_flags_full proj
+
+let run () =
+  match March_program.locate () with
+  | None -> run_here ()
+  | Some _ ->
+    match prepare () with
+    | Error e -> Error e
+    | Ok ffi_flags ->
+      match March_program.run_result ([ "interactive" ] @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])) with
+      | Some r -> r
+      | None -> run_here ()

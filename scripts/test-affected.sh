@@ -36,6 +36,11 @@ expect dune "@test/runtest-h2-codec" -- runtime/march_hpack.c test/test_h2_codec
 expect suites "stdlib" -- runtime/march_hpack.c runtime/march_h2_frame.h runtime/march_h2_conn.c
 expect dune "@test/runtest-h2-conn" -- runtime/march_h2_conn.c test/test_h2_conn.c
 expect dune "@test/runtest-quic-tls" -- runtime/third_party/ngtcp2/lib/ngtcp2_conn.c test/quic_sim.h test/test_quic_tls.c scripts/quic-tls-test.sh
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic.c
+expect checks "scripts/quic-march-test.sh" -- stdlib/quic.march
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_engine.c
+expect checks "scripts/quic-march-test.sh" -- test/quic/closing.march scripts/quic-march-test.sh
+expect suites "stdlib" -- stdlib/quic.march runtime/march_quic.h
 expect checks "scripts/h2spec.sh" -- runtime/march_h2_conn.c
 expect checks "scripts/h2spec.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/h2spec.sh" -- runtime/march_tls_session.c
@@ -80,6 +85,9 @@ expect suites "!eval" -- lib/tir/perceus.ml
 expect suites "eval" -- lib/eval/eval.ml
 expect oracles "!ir" -- lib/eval/eval.ml
 expect checks "scripts/check-runtime-sources.sh" -- runtime/march_runtime.c
+expect checks "scripts/check-emit-state.sh" -- lib/tir/llvm_case.ml
+expect checks "scripts/check-emit-state.sh" -- lib/cas/unit_key.ml
+expect checks "scripts/check-emit-state.sh" -- scripts/emit-state.list
 expect checks "scripts/check-tree-sitter.sh" -- lib/parser/parser.mly
 expect oracles "types" -- lib/typecheck/typecheck.ml
 expect suites "stdlib_march" -- test/stdlib/test_list.march

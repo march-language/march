@@ -111,7 +111,7 @@ let type_def_mentions_tycon (name : string) (td : Ast.type_def) : bool =
     [Listener], [Process]) are matched only under their own spelling: a bare
     [Handle] is the typestate [Handle(r, s)] of stdlib/handle.march, not a
     file.  The opaque wrappers over a [Socket] box ([UdpSocket], [TlsConn],
-    [TlsCtx], [WsSocket]) are matched bare or qualified by their module, and
+    [TlsCtx], [WsSocket], the four of [Quic]) are matched bare or qualified by their module, and
     named bare, the way a program usually writes them.  A wrapper is listed
     rather than found through its [Socket] field so the message names the
     type the program wrote.  Add a new handle-wrapping stdlib type here. *)
@@ -124,14 +124,20 @@ let handle_type_spellings : (string * string) list = [
   "UdpSocket", "UdpSocket";      "Udp.UdpSocket", "UdpSocket";
   "TlsConn", "TlsConn";          "Tls.TlsConn", "TlsConn";
   "TlsCtx", "TlsCtx";            "Tls.TlsCtx", "TlsCtx";
+  "QuicEndpoint", "QuicEndpoint"; "Quic.QuicEndpoint", "QuicEndpoint";
+  "QuicConnection", "QuicConnection"; "Quic.QuicConnection", "QuicConnection";
+  "QuicSendStream", "QuicSendStream"; "Quic.QuicSendStream", "QuicSendStream";
+  "QuicRecvStream", "QuicRecvStream"; "Quic.QuicRecvStream", "QuicRecvStream";
   "WsSocket", "WsSocket";        "WebSocket.WsSocket", "WsSocket";
 ]
 
-(** The four opaque wrappers, by their bare name.  [Typecheck_nominal]
+(** The opaque wrappers, by their bare name.  [Typecheck_nominal]
     forces a program's own type of one of these names to a qualified
     identity, as it does for [Socket]/[Listener]/[Process], so a solved
     [TCon "UdpSocket"] is always the stdlib's. *)
-let handle_wrapper_names = [ "UdpSocket"; "TlsConn"; "TlsCtx"; "WsSocket" ]
+let handle_wrapper_names = 
+  [ "UdpSocket"; "TlsConn"; "TlsCtx"; "WsSocket";
+    "QuicEndpoint"; "QuicConnection"; "QuicSendStream"; "QuicRecvStream" ]
 
 let handle_type_named (n : string) : string option =
   List.assoc_opt n handle_type_spellings

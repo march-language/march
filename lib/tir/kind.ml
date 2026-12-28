@@ -1009,3 +1009,16 @@ let of_ty (t : table) (ty : Tir.ty) : kind =
     } in
     Hashtbl.replace t.k_memo ty k;
     k
+
+(** Everything a query of [t] can depend on, as one marshalled value in a
+    fixed order, for the pre-emit key of the object store
+    ([March_cas.Unit_key]).  [k_memo] is left out: it caches answers that
+    are functions of the other fields. *)
+let facts (t : table) : string =
+  let sorted h = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) h []) in
+  let { k_type_defs; k_collision; k_unboxed; k_unboxed_by_llvm; k_unboxed_short;
+        k_memo = _; k_records } = t in
+  Marshal.to_string
+    (k_type_defs, sorted k_collision, sorted k_unboxed, sorted k_unboxed_by_llvm,
+     sorted k_unboxed_short, sorted k_records)
+    [ Marshal.No_sharing ]

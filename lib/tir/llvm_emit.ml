@@ -3057,6 +3057,28 @@ let emit_module_units ~(units : Llvm_units.spec) ?fork_map ?jobs ?finish ?fast_m
         ?cap_manifest ?k_table m in
     Llvm_units.emit ~emit_expr ?fork_map ?jobs ?finish p parts
 
+(** {!emit_module_units} for a build that may leave out units the object
+    store has ({!Llvm_units.skip}): the shared unit's text and the other
+    units.  One unit: the module's text and no other units. *)
+let emit_module_units_skip ~(units : Llvm_units.spec) ?fork_map ?jobs ?finish ?summarize ?skip ?fast_math
+    ?pmap_threshold ?target ?hot_reload
+    ?impl_hashes ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib
+    ?cap_decls ?cap_manifest ?k_table (m : Tir.tir_module) : string * Llvm_units.foreign_unit list =
+  match Llvm_units.partition units m.Tir.tm_fns with
+  | [] | [ _ ] ->
+    (emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+       ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+       ?cap_manifest ?k_table m, [])
+  | parts ->
+    !Llvm_units.prof_hook "partition";
+    let p =
+      Llvm_prepass.prepass
+        ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+        ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+        ?cap_manifest ?k_table m in
+    !Llvm_units.prof_hook "prepass";
+    Llvm_units.emit_units ~emit_expr ?fork_map ?jobs ?finish ?summarize ?skip p parts
+
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {
   rs_bare : string;

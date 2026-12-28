@@ -333,10 +333,6 @@ let foreign_text (p : Llvm_prepass.t) ~(want_fn_table : bool)
     is also linked into the browser build and does not use [Unix]. *)
 type fork_map = meanwhile:(unit -> unit) -> (unit -> string) list -> string list option
 
-(* What a child sends back for one unit: the unit without its text, and the
-   unit's finished text. *)
-type child_unit = Llvm_unit.unit_ir * string
-
 (* [items] cut into at most [n] runs of consecutive items, balanced by
    [weight], none empty: one item per run when there are no more than [n],
    otherwise an item goes to the run its midpoint falls in. *)
@@ -355,12 +351,90 @@ let balanced_runs (n : int) (weight : 'a -> int) (items : 'a list) : 'a list lis
     Array.to_list runs |> List.filter (fun l -> l <> []) |> List.map List.rev
   end
 
-(** Emit [p]'s program as the units [parts] (two or more).  The first text
-    is the shared unit.
+(* ── Units the object store already has ──────────────────────────────── *)
+
+(** What a build keeps about a unit it emitted, beside the unit's object, so
+    that a later build can leave the unit out: the unit's record without its
+    text (what the shared unit is built from), and what its emission read
+    from the traced tables ({!Emit_trace}). *)
+type kept = {
+  k_meta : Llvm_unit.unit_ir;
+  k_reads : Emit_trace.read list;
+  (* The driver's summary of the unit's text ([emit_units]'s [summarize]). *)
+  k_summary : string;
+}
+
+(** How {!emit_units} finds units it need not emit.  The driver supplies it
+    ([bin/stage_backend.ml]); the hashing and the store are in [lib/cas].
+
+    [sk_key view] is called once and returns the pre-emit key of a unit
+    ([None]: the unit has none and is emitted):
+    unit number, whether the program has function tables, the unit's own
+    functions and the mutual-TCO groups it emits.  Everything else the unit's
+    text depends on is [view] or process state, and the key covers it
+    ({!March_cas.Unit_key}).
+
+    [sk_find key] is what a previous build kept under [key]: the driver's
+    name for the unit's IR text, and a marshalled {!kept}.
+
+    [sk_verify]: emit every unit all the same, and report what was found for
+    it ({!emitted.e_claim}); the driver fails the build on a difference. *)
+type skip = {
+  sk_key : Llvm_prepass.t ->
+    (k:int -> want_fn_table:bool -> fns:Tir.fn_def list -> groups:Tir.fn_def list list
+     -> string option);
+  sk_find : string -> (string * string) option;
+  sk_verify : bool;
+}
+
+(** A unit that was emitted.  [e_key] and [e_kept] are for the driver to
+    store ([None] without a {!skip}).  [e_claim], under [sk_verify] only: an
+    entry was found under [e_key] and its reads hold; it names the text
+    [c_text] and [c_meta_same] says whether its record is the one this
+    emission produced. *)
+type emitted = {
+  e_text : string;
+  (* [summarize] of the text before [finish]; "" without one. *)
+  e_summary : string;
+  e_key : string option;
+  e_kept : string;
+  e_claim : claim option;
+}
+and claim = { c_text : string; c_meta_same : bool }
+
+(** A unit of the program other than the shared one. *)
+type foreign_unit =
+  | Emitted of emitted
+  (* Not emitted: a previous build emitted a unit with this key, and named
+     its text [r_text].  [r_force ()] emits it after all (the driver calls it
+     when the store no longer has the object). *)
+  | Reused of { r_key : string; r_text : string; r_summary : string;
+                r_force : unit -> emitted }
+
+let strip_text (u : Llvm_unit.unit_ir) : Llvm_unit.unit_ir =
+  { u with Llvm_unit.u_preamble = ""; u_body = ""; u_extra_fns = ""; u_ctor_desc = "" }
+
+(* What a child sends back for one unit: the unit without its text, the
+   unit's finished text, and its traced reads. *)
+type child_unit = Llvm_unit.unit_ir * (string * string) * Emit_trace.read list
+
+let prof_hook : (string -> unit) ref = ref (fun _ -> ())
+
+(** Emit [p]'s program as the units [parts] (two or more): the shared unit's
+    text, and the other units.
 
     [finish], when given, is applied to the text of every unit but the shared
     one (the driver's post-emission rewrites; it applies them to the shared
-    text itself, after appending to it).
+    text itself, after appending to it).  [summarize], when given, is applied
+    to that text before [finish]: what the driver needs from every unit's
+    text and can keep for a unit it does not emit (a shell node's signature
+    list).
+
+    With [skip], a unit other than the shared one is not emitted when a
+    previous build kept a record under the unit's pre-emit key and every
+    traced read in the record has the same answer now: the shared unit is
+    built from the kept record, and the unit comes back as [Reused].  The
+    shared unit is always emitted.
 
     With [fork_map] and [jobs] > 1 the units after the first are emitted in up
     to [jobs] forked children, each taking a run of consecutive units, while
@@ -374,16 +448,19 @@ let balanced_runs (n : int) (weight : 'a -> int) (items : 'a list) : 'a list lis
       capability markers, the driver's link set), comes back with each unit
       and is merged before the shared unit is built;
     - a unit needs one fact about the shared unit, whether the program has
-      function tables.  The children use {!Llvm_shared.fn_table_predicted};
+      function tables.  It is assumed to be {!Llvm_shared.fn_table_predicted};
       if the shared unit then says otherwise, everything is emitted again,
-      serially.
+      serially, with nothing reused.
     Emission is serial, as if [jobs] were 1, under [--verify-tir] and
     [MARCH_REPR_AUDIT]: their findings accumulate in this process as units
-    are emitted.  An exception in a child (a compiler error raised during
-    emission) also ends in serial emission, which raises it here. *)
-let emit ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string -> string) option)
-    (p : Llvm_prepass.t) (parts : Tir.fn_def list list) : string list =
-  let m = p.Llvm_prepass.p_module in
+    are emitted (the driver passes no [skip] then).  An exception in a child
+    (a compiler error raised during emission) also ends in serial emission,
+    which raises it here. *)
+let emit_units ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string -> string) option)
+    ?(summarize : (string -> string) option) ?(skip : skip option) (p : Llvm_prepass.t) (parts : Tir.fn_def list list)
+  : string * foreign_unit list =
+  let pu = Llvm_prepass.unit_view p in
+  let m = pu.Llvm_prepass.p_module in
   let by_llvm_name : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 4096 in
   let tir_names : (string, string) Hashtbl.t = Hashtbl.create 4096 in
   let defined : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
@@ -396,7 +473,7 @@ let emit ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string
   (* What every unit's text ends with: the declares for what other units
      define, and the personality routine. *)
   let with_declares (t : string) : string =
-    let t = t ^ cross_declares p by_llvm_name t in
+    let t = t ^ cross_declares pu by_llvm_name t in
     if !Unwind.active then t ^ "\ndeclare i32 @__gcc_personality_v0(...)\n" else t in
   (* Hot-reload slot ids ([Llvm_ctx.hr_slot_id]): one hidden constant per
      slot some unit calls through, defined in the shared unit and declared by
@@ -405,13 +482,14 @@ let emit ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string
   let slot_declares (u : Llvm_unit.unit_ir) =
     String.concat "" (List.map (fun (_, g) ->
         Printf.sprintf "%s = external hidden constant i32\n" g) (slot_cells u)) in
-  (* Unit [k]'s finished text, [k] >= 1. *)
-  let foreign_final ~(want_fn_table : bool) (k : int) (u : Llvm_unit.unit_ir) : string =
+  (* Unit [k]'s finished text and its summary, [k] >= 1. *)
+  let foreign_final ~(want_fn_table : bool) (k : int) (u : Llvm_unit.unit_ir) : string * string =
     let t =
-      foreign_text p ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined k u
+      foreign_text pu ~want_fn_table ~tir_name_of:(Hashtbl.find_opt tir_names) ~defined k u
       ^ slot_declares u in
     let t = with_declares t in
-    match finish with Some f -> f t | None -> t in
+    let summary = match summarize with Some f -> f t | None -> "" in
+    ((match finish with Some f -> f t | None -> t), summary) in
   (* The shared unit's text around [first], and whether the program has
      function tables.  [foreign] are the other units; only what the
      program-wide tables are built from is read from them, never their
@@ -449,48 +527,185 @@ let emit ~emit_expr ?(fork_map : fork_map option) ?(jobs = 1) ?(finish : (string
           | None -> failwith ("Llvm_units.emit: no hot-reload slot for " ^ n))
           all) in
     (with_declares shared, want_fn_table) in
-  let serial () : string list =
-    let units = List.map (Llvm_unit.emit_unit ~multi:true ~emit_expr p) parts in
-    let first, foreign = match units with
-      | u :: rest -> u, rest
-      | [] -> invalid_arg "Llvm_units.emit: no units" in
-    let shared, want_fn_table = shared_of first foreign in
-    shared :: List.mapi (fun i u -> foreign_final ~want_fn_table (i + 1) u) foreign in
-  let parallel (fork_map : fork_map) : string list =
-    let part0, rest = match parts with
-      | x :: rest -> x, rest
-      | [] -> invalid_arg "Llvm_units.emit: no units" in
+  let part0, rest = match parts with
+    | x :: rest -> x, rest
+    | [] -> invalid_arg "Llvm_units.emit: no units" in
+  let rest = List.mapi (fun i part -> (i + 1, part)) rest in
+  (* One unit other than the first: emitted, then finished, both under the
+     unit's own recorder. *)
+  let emit_recorded (part : Tir.fn_def list) : Llvm_unit.unit_ir * Emit_trace.recorder =
+    let r = Emit_trace.create () in
+    let u = Emit_trace.with_recorder r (fun () ->
+        Llvm_unit.emit_unit ~multi:true ~emit_expr pu part) in
+    (u, r) in
+  let finish_recorded ~want_fn_table k (u, r) : string * string =
+    Emit_trace.with_recorder r (fun () -> foreign_final ~want_fn_table k u) in
+  let kept_bytes (meta : Llvm_unit.unit_ir) (reads : Emit_trace.read list) (summary : string)
+    : string =
+    Marshal.to_string { k_meta = meta; k_reads = reads; k_summary = summary } [] in
+  (* The pre-emit keys, for a program assumed to have function tables or
+     not, and what a previous build kept under each: [None] for a unit with
+     no record, a damaged one, or one whose reads do not hold. *)
+  let keyer = lazy (Option.map (fun sk -> sk.sk_key pu) skip) in
+  let key_of ~(assumed : bool) (k, part) : string option =
+    Option.bind (Lazy.force keyer) (fun key_of ->
+        let in_unit = Hashtbl.create (List.length part) in
+        List.iter (fun (fn : Tir.fn_def) -> Hashtbl.replace in_unit fn.Tir.fn_name ()) part;
+        key_of ~k ~want_fn_table:assumed ~fns:part
+          ~groups:(Llvm_unit.unit_groups ~multi:true pu in_unit)) in
+  let found (key : string option) : (string * kept) option =
+    match skip, key with
+    | Some sk, Some key ->
+      let dbg = Sys.getenv_opt "MARCH_EMIT_SKIP_DEBUG" <> None in
+      (match sk.sk_find key with
+       | None -> if dbg then Printf.eprintf "[emit-skip] %s: no record\n%!" key; None
+       | Some (text_name, bytes) ->
+         (match (Marshal.from_string bytes 0 : kept) with
+          | kept when Emit_trace.holds kept.k_reads -> Some (text_name, kept)
+          | kept ->
+            if dbg then
+              Printf.eprintf "[emit-skip] %s: %d of %d traced reads changed\n%!" key
+                (List.length (List.filter (fun r -> not (Emit_trace.holds [ r ])) kept.k_reads))
+                (List.length kept.k_reads);
+            None
+          | exception _ -> None))
+    | _ -> None in
+  let verify = match skip with Some sk -> sk.sk_verify | None -> false in
+  let emitted_of ~key ~cand (meta : Llvm_unit.unit_ir) (reads : Emit_trace.read list)
+      ((text, summary) : string * string) : emitted =
+    { e_text = text; e_summary = summary; e_key = key; e_kept = kept_bytes meta reads summary;
+      e_claim =
+        (match cand with
+         | Some (text_name, kept) when verify ->
+           Some { c_text = text_name;
+                  c_meta_same = kept.k_meta = meta && String.equal kept.k_summary summary }
+         | _ -> None) } in
+  (* A unit that was not emitted, emitted after all.  The shared unit was
+     built from the kept record, so the record must be this emission's. *)
+  let force ~want_fn_table ~key (k, part) (kept : kept) () : emitted =
+    let u, r = emit_recorded part in
+    let text = finish_recorded ~want_fn_table k (u, r) in
+    let meta = strip_text u in
+    if meta <> kept.k_meta || not (String.equal (snd text) kept.k_summary) then
+      failwith (Printf.sprintf
+        "Llvm_units.emit: unit %d was left out on a kept record that is not what \
+         emitting it gives (a hole in the pre-emit key; MARCH_NO_EMIT_SKIP=1 builds \
+         without it)" k);
+    emitted_of ~key ~cand:None meta (Emit_trace.reads r) text in
+  let serial ~(use_kept : bool) ~(assumed : bool) () : (string * foreign_unit list) option =
+    !prof_hook "start";
+    (* Every key before any unit is emitted, as in [parallel]: a key is a
+       function of the program as the prepass left it. *)
+    let looked = List.map (fun (k, part) ->
+        let key = key_of ~assumed (k, part) in
+        ((k, part), key, if use_kept then found key else None)) rest in
+    !prof_hook "keys and lookups";
+    let first = Llvm_unit.emit_unit ~multi:true ~emit_expr pu part0 in
+    !prof_hook "unit 0";
+    let work = List.map (fun ((k, part), key, cand) ->
+        match cand with
+        | Some (_, kept) when not verify ->
+          Llvm_builtins.note_called_c_symbols kept.k_meta.Llvm_unit.u_called_c_symbols;
+          ((k, part), key, cand, None)
+        | _ -> ((k, part), key, cand, Some (emit_recorded part)))
+        looked in
+    !prof_hook "units";
+    let metas = List.map (fun (_, _, cand, e) ->
+        match e, cand with
+        | Some (u, _), _ -> u
+        | None, Some (_, kept) -> kept.k_meta
+        | None, None -> assert false) work in
+    let shared, want_fn_table = shared_of first metas in
+    !prof_hook "shared";
+    if want_fn_table <> assumed then None
+    else
+      Some (shared,
+            List.map (fun ((k, part), key, cand, e) ->
+                match e, cand, key with
+                | Some (u, r), _, _ ->
+                  let text = finish_recorded ~want_fn_table k (u, r) in
+                  Emitted (emitted_of ~key ~cand (strip_text u) (Emit_trace.reads r) text)
+                | None, Some (text_name, kept), Some key ->
+                  Reused { r_key = key; r_text = text_name; r_summary = kept.k_summary;
+                           r_force = force ~want_fn_table ~key:(Some key) (k, part) kept }
+                | None, _, _ -> assert false)
+              work) in
+  let serial_any () : string * foreign_unit list =
+    let predicted = Llvm_shared.fn_table_predicted p in
+    match serial ~use_kept:true ~assumed:predicted () with
+    | Some r -> r
+    | None ->
+      (match serial ~use_kept:false ~assumed:(not predicted) () with
+       | Some r -> r
+       | None -> failwith "Llvm_units.emit: the shared unit's function table is not stable") in
+  let parallel (fork_map : fork_map) : string * foreign_unit list =
     let predicted = Llvm_shared.fn_table_predicted p in
     let weight (_, part) =
       List.fold_left (fun acc (f : Tir.fn_def) -> acc + 8 + expr_weight f.Tir.fn_body) 0 part in
-    let runs = balanced_runs (min jobs (List.length rest)) weight
-        (List.mapi (fun i part -> (i + 1, part)) rest) in
+    let looked = List.map (fun (k, part) ->
+        let key = key_of ~assumed:predicted (k, part) in
+        ((k, part), key, found key)) rest in
+    !prof_hook "keys and lookups";
+    let to_emit = List.filter_map (fun (kp, _, cand) ->
+        if cand <> None && not verify then None else Some kp) looked in
+    let runs = balanced_runs (max 1 (min jobs (List.length to_emit))) weight to_emit in
     let child run () : string =
       let out : child_unit list =
         List.map (fun (k, part) ->
-            let u = Llvm_unit.emit_unit ~multi:true ~emit_expr p part in
-            let text = foreign_final ~want_fn_table:predicted k u in
-            ({ u with Llvm_unit.u_preamble = ""; u_body = ""; u_extra_fns = ""; u_ctor_desc = "" },
-             text))
+            let u, r = emit_recorded part in
+            let text = finish_recorded ~want_fn_table:predicted k (u, r) in
+            (strip_text u, text, Emit_trace.reads r))
           run in
       Marshal.to_string out [] in
     let first = ref None in
-    let meanwhile () = first := Some (Llvm_unit.emit_unit ~multi:true ~emit_expr p part0) in
-    match fork_map ~meanwhile (List.map child runs), !first with
-    | None, _ | _, None -> serial ()
+    let meanwhile () = first := Some (Llvm_unit.emit_unit ~multi:true ~emit_expr pu part0) in
+    let blobs =
+      if to_emit = [] then (meanwhile (); Some [])
+      else fork_map ~meanwhile (List.map child runs) in
+    match blobs, !first with
+    | None, _ | _, None -> serial_any ()
     | Some blobs, Some first ->
       let results : child_unit list =
         List.concat_map (fun b -> (Marshal.from_string b 0 : child_unit list)) blobs in
-      let foreign = List.map fst results in
-      (* As serial emission leaves it: every unit's symbols resolved before
-         the shared unit is built, and for the driver afterwards. *)
-      List.iter (fun (u : Llvm_unit.unit_ir) ->
-          Llvm_builtins.note_called_c_symbols u.Llvm_unit.u_called_c_symbols) foreign;
-      let shared, want_fn_table = shared_of first foreign in
-      if want_fn_table <> predicted || List.length results <> List.length rest then serial ()
-      else shared :: List.map snd results in
+      if List.length results <> List.length to_emit then serial_any ()
+      else begin
+        let by_k = Hashtbl.create 16 in
+        List.iter2 (fun (k, _) r -> Hashtbl.replace by_k k r) to_emit results;
+        (* As serial emission leaves it: every unit's symbols resolved before
+           the shared unit is built, and for the driver afterwards. *)
+        let metas = List.map (fun ((k, _), _, cand) ->
+            let meta = match Hashtbl.find_opt by_k k, cand with
+              | Some (meta, _, _), _ -> meta
+              | None, Some (_, kept) -> kept.k_meta
+              | None, None -> assert false in
+            Llvm_builtins.note_called_c_symbols meta.Llvm_unit.u_called_c_symbols;
+            meta) looked in
+        let shared, want_fn_table = shared_of first metas in
+        !prof_hook "shared";
+        if want_fn_table <> predicted then serial_any ()
+        else
+          (shared,
+           List.map (fun ((k, part), key, cand) ->
+               match Hashtbl.find_opt by_k k, cand, key with
+               | Some (meta, text, reads), _, _ ->
+                 Emitted (emitted_of ~key ~cand meta reads text)
+               | None, Some (text_name, kept), Some key ->
+                 Reused { r_key = key; r_text = text_name; r_summary = kept.k_summary;
+                          r_force = force ~want_fn_table ~key:(Some key) (k, part) kept }
+               | None, _, _ -> assert false)
+             looked)
+      end in
   match fork_map with
   | Some fm when jobs > 1 && List.length parts > 1
                  && not (Tir_verify.enabled ()) && not (Llvm_ctx.repr_audit_on_now ()) ->
     parallel fm
-  | _ -> serial ()
+  | _ -> serial_any ()
+
+(** {!emit_units} with nothing reused: one IR text per unit, the shared
+    unit's first. *)
+let emit ~emit_expr ?fork_map ?jobs ?finish (p : Llvm_prepass.t) (parts : Tir.fn_def list list)
+  : string list =
+  let shared, foreign = emit_units ~emit_expr ?fork_map ?jobs ?finish p parts in
+  shared :: List.map (function
+      | Emitted e -> e.e_text
+      | Reused r -> (r.r_force ()).e_text) foreign

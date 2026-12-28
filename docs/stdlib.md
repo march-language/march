@@ -9,7 +9,7 @@ permalink: /docs/stdlib-guide/
 
 The standard library is the set of modules every March program can use with no
 dependency to add and no import to write: collections, strings, files, HTTP, JSON,
-cryptography, clustering and more, 149 modules in all. You call a function by its
+cryptography, clustering and more, 150 modules in all. You call a function by its
 qualified name, `List.map` or `String.trim`, or bring names into scope with `import` or
 `use`. A few names, such as `panic`, `unwrap` and `head`, come from `Prelude` and are
 always in scope.
@@ -47,7 +47,7 @@ and function, with signatures and docs generated from the source, and is searcha
 
 **Networking**
 
-- [HTTP Client](#http-client), [TLS](#tls), [UDP](#udp)
+- [HTTP Client](#http-client), [TLS](#tls), [UDP](#udp), [QUIC](#quic)
 
 **JavaScript target**
 
@@ -905,6 +905,81 @@ fact at the call site.
 
 ---
 
+## QUIC
+
+`quic.march`: QUIC clients and servers (RFC 9000). One encrypted connection
+carries many streams, each with its own flow control, so data lost on one does
+not hold up the others. It runs over UDP. Both ends must agree on a protocol name.
+
+A server that sends every stream back as it came:
+
+```march
+mod QuicEcho do
+  needs IO
+
+  fn echo(out, back) do
+    match Quic.read(back, 65536, 30000) do
+      Ok(Some(data)) ->
+        match Quic.write(out, data, 30000) do
+          Ok(_) -> echo(out, back)
+          Err(_) -> ()
+        end
+      Ok(None) ->
+        let _ = Quic.finish(out)
+        ()
+      Err(_) -> ()
+    end
+  end
+
+  fn streams(conn) do
+    match Quic.accept_bi(conn, -1) do
+      Ok((out, back)) ->
+        let _ = Task.async(fn () -> echo(out, back))
+        streams(conn)
+      Err(_) -> ()
+    end
+  end
+
+  fn serve(endpoint) do
+    match Quic.accept(endpoint, -1) do
+      Ok(conn) ->
+        let _ = Task.async(fn () -> streams(conn))
+        serve(endpoint)
+      Err(e) -> println(Quic.error_message(e))
+    end
+  end
+
+  fn main() do
+    let identity = IdentityFiles("cert.pem", "key.pem")
+    match Authority.must(Quic.listen("0.0.0.0", 4433, identity, Quic.defaults(["echo"]))) do
+      Ok(endpoint) -> serve(endpoint)
+      Err(e) -> println(Quic.error_message(e))
+    end
+  end
+end
+```
+
+A client connects with `Quic.connect(host, port, trust, config)`, where `trust` is
+`SystemRoots`, `TrustFile(path)`, `TrustPem(text)` or `Insecure` (checks nothing;
+for tests). `open_bi` opens a stream both ends can write to and gives its two
+halves; `open_uni` opens one that only this end writes to. `write` waits while the
+peer is slow to read. `finish` ends a stream, and `reset` gives it up.
+
+Timeouts are in milliseconds: 0 does not wait, and a negative one waits for as long
+as it takes. A wait parks the calling task, not an OS thread. Closing a handle wakes
+every task waiting on it with `Err(QuicError.Closed)`.
+
+- **OpenSSL 3.5 or later (3.x) is needed.** With an older one, a program that uses
+  `Quic` does not compile, and the error says which version was found. Ubuntu 24.04
+  and Debian 12 have 3.0. Set `MARCH_OPENSSL_PREFIX=DIR` to build against an OpenSSL
+  you installed in `DIR`. Programs that do not use `Quic` link nothing of it.
+- **Compiled programs only.** The interpreter and the REPL answer with an error
+  that says so. Cross-compiling (`--target`) is refused.
+- **Open connections end with the program.** Read the reply before a client exits, and
+  call `Quic.close_endpoint(endpoint, drain_ms)` to let a server's connections finish.
+
+---
+
 ## Js.Dom (JS only)
 
 `dom.march`: Browser DOM bindings for `--target js` builds. Auto-loaded; no import needed.
@@ -1240,6 +1315,7 @@ read fails with `Err(RecvTimeout(0))` once it passes.
 | `Http` | HTTP client |
 | `HttpServer` | HTTP/WebSocket server |
 | `Udp` | High-rate UDP datagram sockets (batched, GSO/GRO) |
+| `Quic` | QUIC client and server: many streams on one encrypted connection |
 | `Task` | Structured concurrency |
 | `Seq` | Lazy sequences |
 | `IOList` | Lazy string builder |

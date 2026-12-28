@@ -20,7 +20,8 @@
 
     When it is not found, the caller runs the OCaml implementation of the
     plain forms (`forge tree`, `forge why PKG`, `forge licenses`, `forge clean`, `forge version`, `forge init`, `forge new`,
-    `forge toolchain list|which|pin|uninstall`, `forge check`, `forge audit`), kept until every way of
+    `forge toolchain list|which|pin|uninstall`, `forge check`, `forge run`, `forge compile`, `forge build`,
+    `forge test`, `forge interactive`, `forge audit`), kept until every way of
     shipping forge ships the program too; the two are held equal by
     forge/test/test_forge_march.ml.  `tree --cycles` and `why --explain` have
     no OCaml implementation: without the program they report that it is

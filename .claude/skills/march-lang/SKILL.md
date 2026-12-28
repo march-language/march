@@ -556,7 +556,7 @@ references inside interface method signatures and impl headers are not tracked
 
 ## 5. Stdlib Manifest
 
-149 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
+150 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
 below (use `forge search` to discover the rest):
 
 ### Auto-imported (Prelude)
@@ -671,6 +671,8 @@ Functions always in scope without `use`:
 **Socket** — handles `Socket` (connection) and `Listener`; a use after `close` is `Err(Closed)`, closing wakes a task parked in `recv`/`accept`: `connect`, `connect_timeout`, `write`, `recv`, `recv_timeout`, `recv_deadline`, `set_recv_timeout`, `peer_addr`, `close`, `with_connection`, `listen(port)` (0 = any free port), `accept`, `accept_timeout`, `local_port`, `close_listener`. `Tls.connect(s, ctx, host)` / `Tls.accept(s, ctx)` take the `Socket` over on success (`Tls.close` closes both)
 
 **Udp** — `open`, `open_with`, `open_sharded`, `defaults`, `resolve`, `connect`, `send_to`, `send`, `send_batch`, `send_batch_connected`, `send_many`, `recv`, `recv_batch`, `local_addr`, `local_port`, `addr_to_string`, `addr_port`, `stats`, `close`. Packets are `String`; types are `UdpSocket`/`UdpAddr`/`UdpOptions`/`UdpStats` (global type namespace)
+
+**Quic** — `listen(host, port, identity, config)`, `connect(host, port, trust, config)`, `defaults(alpn)`, `accept`, `local_port`, `close_endpoint`, `open_bi`, `accept_bi` (a send and a receive half), `open_uni`, `accept_uni`, `write`, `finish`, `reset`, `read` (`Ok(None)` at the end), `read_all`, `stop`, `peer_addr`, `alpn`, `stats`, `close`. Compiled programs only, over OpenSSL 3.5 or later (a compile error otherwise; `MARCH_OPENSSL_PREFIX` names another one). Handles `QuicEndpoint`/`QuicConnection`/`QuicSendStream`/`QuicRecvStream`; errors are `QuicError`
 
 **Session.Theory** — `project`, `project_bs`, `dual`, `erase`, `same`, `merge`, `informed`, `binary`; lemmas `dual_dual`, `project_dual`, `same_eq`. Types `SessionGlobal`/`SessionGBranches`/`SessionLocal`/`SessionLBranches` over `Int` ids. The spec the compiler's protocol projectors are validated against (`--validate-projections`)
 
@@ -1061,7 +1063,7 @@ fix. Using a handle (`Vault.set`, socket send/recv) is not an operation.
 ### Handles (files, sockets, processes)
 
 A `File.Handle`, `File.Dir`, `Socket`, `Listener`, `Udp.UdpSocket`, `Tls.TlsConn`,
-`WebSocket.WsSocket` or `Process` is an unforgeable, reference-counted box, not an `Int`.
+a `Quic` handle, `WebSocket.WsSocket` or `Process` is an unforgeable, reference-counted box, not an `Int`.
 Only a checked open makes one (`File.open`, `Socket.connect`, `Socket.listen`,
 `Process.spawn_async`, ... each returns `Result(Result(Handle, E), CapError)`), and using one
 you hold needs no capability (a `needs ()` function may read a `File.Handle`). A use after
@@ -1111,6 +1113,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | Listen / accept | `Socket.listen`, `Socket.accept`, `Listener` |
 | TLS | `Tls.connect(s, ctx, host)`, `Tls.read`, `Tls.write`, `Tls.close` |
 | UDP | `Udp.open`, `Udp.send_to`, `Udp.recv` |
+| QUIC | `Quic.listen`, `Quic.connect`, `Quic.open_bi`, `Quic.write`, `Quic.read` |
 
 ### Crypto
 
@@ -1286,7 +1289,7 @@ lib/tir/                    typed IR (lower/mono/defun/perceus/borrow/fusion/llv
 lib/jit/                    REPL JIT
 lib/errors/errors.ml        diagnostics
 lib/search/search.ml        Hoogle-style search
-stdlib/                     149 March stdlib modules
+stdlib/                     150 March stdlib modules
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool
 lsp/                        LSP server

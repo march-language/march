@@ -135,11 +135,18 @@ export -f flags_of
 # the cached runtime objects: its name is a key that includes the compiler's
 # own digest, so it differs between any two compilers.  What that key stands
 # for is compared through the objects themselves (runtime_digest).
+# The object store's names are replaced the same way (2026-12-26): a unit is
+# compiled in `objects-v1/tmp/<pid>.<n>.u<k>.<key>/`, and a stored unit is
+# reported as `MARCH_OBJ_HIT: unit K of N <key>`.  The key holds the
+# compiler's digest too, and the directory the process id, so before this
+# every split build differed between any two runs.  The unit number stays.
 normalise() {
   sed -E -e "s#$1#<dir>#g" -e "s#$WORK/$2/home#<home>#g" \
          -e "s#$MARCH_RUNTIME_DIR#<runtime>#g" -e "s#$ROOT#<root>#g" \
          -e 's#(prog|prog\.so)\.[0-9]+\.#\1.<pid>.#g' \
          -e 's#runtime-objs/[0-9a-f]{2}/[0-9a-f]{62}#runtime-objs/<key>#g' \
+         -e 's#objects-v1/tmp/[0-9]+\.[0-9]+\.(u[0-9]+)\.[0-9a-f]+/#objects-v1/tmp/<pid>.<n>.\1.<key>/#g' \
+         -e 's#^(MARCH_OBJ_HIT: unit [0-9]+ of [0-9]+) [0-9a-f]+$#\1 <key>#' \
          -e 's#/[^ :()]*/(prog|march_unit)-[0-9a-f]{6}\.o#<cc-tmp>.o#g' "$1/$3.raw" >"$1/$3.log"
 }
 export -f normalise
@@ -319,6 +326,8 @@ recheck_one() {
              -e "s#$MARCH_RUNTIME_DIR#<runtime>#g" -e "s#$ROOT#<root>#g" \
              -e 's#(prog|prog\.so)\.[0-9]+\.#\1.<pid>.#g' \
              -e 's#runtime-objs/[0-9a-f]{2}/[0-9a-f]{62}#runtime-objs/<key>#g' \
+             -e 's#objects-v1/tmp/[0-9]+\.[0-9]+\.(u[0-9]+)\.[0-9a-f]+/#objects-v1/tmp/<pid>.<n>.\1.<key>/#g' \
+             -e 's#^(MARCH_OBJ_HIT: unit [0-9]+ of [0-9]+) [0-9a-f]+$#\1 <key>#' \
              -e 's#/[^ :()]*/(prog|march_unit)-[0-9a-f]{6}\.o#<cc-tmp>.o#g' "$d/$l.raw" >"$d/$l.log"
     done
     if [ "$(cat "$d/cold.rc")" = 0 ] && [ "$m" != so ]; then

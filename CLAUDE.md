@@ -39,7 +39,8 @@ sibling, `scripts/check-runtime-sources.sh`, polices every hand-maintained runti
 list (drivers, JIT, dune rules) against `runtime/sources.list`; adding a runtime `.c`
 means adding one manifest line with a role. `scripts/check-actor-rc-stores.sh` (also CI)
 forbids a plain store to an actor record's refcount word (word 0); change it only
-through `march_incrc`/`march_decrc`. It does
+through `march_incrc`/`march_decrc`. `scripts/check-emit-state.sh` pins the process state
+LLVM emission reads (see "Units left out of emission" below). It does
 **not** lint the historical corpus (`specs/plans/`, dated design specs, `specs/todos/`,
 `specs/progress/`). If a current doc must reference a since-removed file or a frozen
 count, say so in words ("no longer exists", "removed") or add a `doc-lint:ignore-count` /
@@ -349,6 +350,21 @@ unit and keeping both objects) when a stored object is not byte-identical to the
 `rm -rf ~/.march/cas/objects-v1/` or `forge clean --cas` empties it. It trims itself to
 `MARCH_OBJECT_STORE_MAX_MB` (default 2048), least recently used first.
 
+**Units left out of emission.** The store also keeps, per unit, a record under a key computed
+*before* the unit's IR is emitted (`lib/cas/unit_key.ml`: the unit's own functions, the program
+without function bodies, the emitter's fact tables and the process state it reads). A rebuild
+that finds a unit's record and object does not emit the unit at all: `--timings` shows
+`emit-skip(<left out>/<units>)`, `MARCH_ECHO_CC=1` prints `MARCH_EMIT_SKIP: unit K of N`, and
+the unit has no `<file>.u<k>.ll`. `MARCH_NO_EMIT_SKIP=1` emits every unit (the store then
+matches IR texts, as before); try it when a dev build misbehaves and `MARCH_NO_OBJECT_STORE=1`
+fixes it. `MARCH_OBJECT_STORE_VERIFY=1` also emits every unit a record was found for and fails
+the build when the record names another text than emission gives. **When you add module-level
+state the emitter reads, or call from an `llvm_*.ml` file into another pass's module,
+`scripts/check-emit-state.sh` (CI: doc-lint) fails until the state is hashed in
+`Unit_key.process_parts`, traced (`Emit_trace`), or listed with a reason in
+`scripts/emit-state.list`.** A new field of `Llvm_ctx.ctx` or `Llvm_prepass.t` does not compile
+until `Unit_key` classifies it.
+
 **Typecheck layer.** A program with dependencies (a `MARCH_LIB_PATH` directory outside the project's
 own directory) has its dependency modules typechecked once: the state that check ends in is kept in
 `~/.march/cas/tclayers-v1/` and the next builds typecheck only the project's modules
@@ -426,11 +442,11 @@ lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,uti
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in
                              test_lsp_{harness,analysis,actions,perf,features,refactor,html,depot}
-stdlib/                     149 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
+stdlib/                     150 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
-                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
                              OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`

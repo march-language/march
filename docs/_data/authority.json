@@ -25,15 +25,15 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "f487e884",
-    "date": "2026-12-24",
+    "commit": "29f7e4d8",
+    "date": "2026-12-27",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
       "inside": 21,
       "none": 121,
-      "outside": 28
+      "outside": 29
     },
     "list": [
       {
@@ -1120,6 +1120,15 @@
       },
       {
         "cls": "outside",
+        "name": "Quic",
+        "needs": [
+          "IO.NetListen",
+          "IO.NetConnect.TLS"
+        ],
+        "own": false
+      },
+      {
+        "cls": "outside",
         "name": "Session",
         "needs": [
           "IO"
@@ -1255,7 +1264,7 @@
         "own": true
       }
     ],
-    "total": 170
+    "total": 171
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",

@@ -75,6 +75,7 @@ let stdlib_file_list = [
   "socket.march";
   "dns.march";
   "udp.march";
+  "quic.march";
   "process.march";
   "io.march";
   "system.march";

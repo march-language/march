@@ -1,0 +1,407 @@
+-- ForgeCmdTest: `forge test`, from after forge's own preparation
+-- (forge/lib/cmd_test.ml).
+--
+-- forge's OCaml code runs the preprocessors, the dependency preflight and
+-- the FFI step, and gives this program the compiler flags they produced.
+-- This finds the test files, compiles them into one program and runs it (or
+-- runs them in the interpreter), then runs the reflection parity net and the
+-- lemma tests.
+mod ForgeCmdTest do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  -- `pattern` is --filter's.  `flags` are compiler flags, each with a leading
+  -- space.  `grant` is the assignment of the person's MARCH_GRANT, or "".
+  -- `affected` is --affected, with whether to say why each test runs.
+  type FtOptions = { verbose : Bool, coverage : Bool, skip_properties : Bool, release : Bool, parity : Bool, pattern : String,
+                     seed : String, flags : String, files : List(String), interpreter : Bool, grant : String,
+                     affected : Option(Bool) }
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn quoted(s : String) : String do ForgeText.shell_quoted(s) end
+  pfn shell(cmd : String) : Int do ForgeRun.status("sh", ["-c", cmd]) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  pfn each(xs : List(String), f : String -> Unit) : Unit do
+    match xs do
+      Nil -> ()
+      Cons(x, rest) ->
+        f(x)
+        each(rest, f)
+    end
+  end
+
+  -- ── Which files ───────────────────────────────────────────────────────
+
+  pfn is_march(name : String) : Bool do len(name) >= 6 && string_slice(name, len(name) - 6, 6) == ".march" end
+
+  doc "The test files under `dir`."
+  fn find_test_files(dir : String) : List(String) do
+    ForgeBuildPaths.files_named(dir, true, fn n -> ForgeBuildPaths.is_test_file(n))
+  end
+
+  doc "The other `.march` files under `dir`: the helpers the tests use."
+  fn find_helper_files(dir : String) : List(String) do
+    ForgeBuildPaths.files_named(dir, true, fn n -> is_march(n) && !ForgeBuildPaths.is_test_file(n))
+  end
+
+  doc "Every `.march` file under a project's lib/ and src/."
+  fn project_sources(root : String) : List(String) do
+    List.flat_map(["lib", "src"], fn d ->
+      let dir = join(root, d)
+      if is_dir(dir) do ForgeBuildPaths.files_named(dir, false, fn n -> is_march(n)) else Nil end)
+  end
+
+  pfn expand(files : List(String)) : List(String) do
+    List.flat_map(files, fn f -> if is_dir(f) do find_test_files(f) else [f] end)
+  end
+
+  -- ── Running only some of the test files ───────────────────────────────
+
+  pfn relative_to(dir : String, path : String) : Option(String) do
+    let d = ForgeBuildPaths.real(dir) ++ "/"
+    let p = ForgeBuildPaths.real(path)
+    if len(p) > len(d) && string_slice(p, 0, len(d)) == d do Some(string_slice(p, len(d), len(p) - len(d))) else None end
+  end
+
+  pfn relatives(dir : String, paths : List(String)) : Option(List(String)) do
+    match paths do
+      Nil -> Some(Nil)
+      Cons(p, rest) ->
+        match (relative_to(dir, p), relatives(dir, rest)) do
+          (Some(r), Some(rs)) -> Some(Cons(r, rs))
+          _ -> None
+        end
+    end
+  end
+
+  pfn distinct(xs : List(String), acc : List(String)) : List(String) do
+    match xs do
+      Nil -> acc
+      Cons(x, rest) -> distinct(rest, (if List.any(acc, fn a -> a == x) do acc else Cons(x, acc) end))
+    end
+  end
+
+  pfn link(test_dir : String, stage_dir : String, rel : String) : Unit do
+    let target = join(stage_dir, rel)
+    Authority.ignore(Dir.mkdir_p(ForgeProject.dirname(target)))
+    if exists(target) do ()
+    else
+      Authority.ignore(File.symlink(ForgeBuildPaths.real(join(test_dir, rel)), target))
+      ()
+    end
+  end
+
+  doc """
+  The compiler loads every `.march` file on its library path and runs every
+  test it loaded.  So when only some of `test_dir`'s test files are asked
+  for, link those and the helpers into `stage_dir` (emptied first), and give
+  the link to the first of them.  `None` to use `test_dir` itself: all of
+  them are asked for, or one that is not in it.
+  """
+  fn stage(test_dir : String, stage_dir : String, requested : List(String)) : Option(String) do
+    if !is_dir(test_dir) do None
+    else
+      let all = List.map(find_test_files(test_dir), fn f -> ForgeBuildPaths.real(f))
+      let wanted = distinct(List.map(requested, fn f -> ForgeBuildPaths.real(f)), Nil)
+      match relatives(test_dir, requested) do
+        Some(Cons(first, others)) ->
+          if List.length(wanted) >= List.length(all) || List.any(wanted, fn w -> !List.any(all, fn a -> a == w)) do None
+          else
+            let _ = ForgeRun.status("rm", ["-rf", stage_dir])
+            each(Cons(first, others), fn rel -> link(test_dir, stage_dir, rel))
+            each(find_helper_files(test_dir), fn h ->
+              match relative_to(test_dir, h) do
+                Some(rel) -> link(test_dir, stage_dir, rel)
+                None -> ()
+              end)
+            Some(join(stage_dir, first))
+          end
+        _ -> None
+      end
+    end
+  end
+
+  -- ── The two ways to run them ──────────────────────────────────────────
+
+  pfn flag(on : Bool, text : String) : String do if on do text else "" end end
+
+  pfn value(before : String, v : String, after : String) : String do
+    if v == "" do "" else before ++ quoted(v) ++ after end
+  end
+
+  -- `march test`, the interpreter.
+  pfn interpret(o : FtOptions, prefix : String, flags : String, files : List(String)) : Result((), String) do
+    let rc = shell(o.grant ++ prefix ++ "march test" ++ flag(o.verbose, " --verbose") ++ flag(o.coverage, " --coverage")
+                   ++ value(" --filter=", o.pattern, "") ++ value(" --seed=", o.seed, "") ++ flag(o.skip_properties, " --skip-properties")
+                   ++ flags ++ " " ++ string_join(List.map(files, fn f -> quoted(f)), " "))
+    if rc == 0 do Ok(()) else Err("test run failed (exit " ++ int_to_string(rc) ++ ")") end
+  end
+
+  -- `--affected`: run the tests that a change can reach.  The compile left
+  -- the test program's graph in `<output>.testfacts`; ForgeCmdAffected makes
+  -- the choice, and the record of this run for the next one.  The record is
+  -- written after a failed run too: it keeps what passed, and a test with no
+  -- passing run on record runs again.
+  pfn run_affected(output : String, explain : Bool, run_with : String -> Result((), String)) : Result((), String) do
+    let facts = output ++ ".testfacts"
+    let record = output ++ ".affected"
+    let chosen = output ++ ".only"
+    let results = output ++ ".results"
+    Authority.ignore(File.delete(chosen))
+    Authority.ignore(File.delete(results))
+    match ForgeCmdAffected.run_select(facts, record, chosen, explain) do
+      Err(e) ->
+        Authority.ignore(IO.warn("error: " ++ e))
+        Err("cannot choose the affected tests")
+      Ok(_) ->
+        let r =
+          if read(chosen) == "" do Ok(())
+          else run_with(" --only=" ++ quoted(chosen) ++ " --results=" ++ quoted(results)) end
+        match ForgeCmdAffected.run_record(facts, record, chosen, results) do
+          Ok(_) -> ()
+          Err(e) ->
+            -- An old record is only an earlier starting point: it never hides
+            -- a change, so the run's own verdict stands.
+            Authority.ignore(IO.warn("error: " ++ e))
+            Authority.ignore(IO.warn("warning: the record for the next --affected run was not written"))
+            ()
+        end
+        r
+    end
+  end
+
+  -- `march --compile --test`, then the program it makes.
+  pfn compile_and_run(o : FtOptions, prefix : String, output : String, entry : String) : Result((), String) do
+    let built = shell(o.grant ++ prefix ++ "march --compile --test" ++ flag(o.affected != None, " --test-facts") ++ flag(o.release, " --opt 2") ++ " -o " ++ quoted(output) ++ o.flags
+                      ++ " " ++ quoted(entry))
+    if built != 0 do Err("test compilation failed (exit " ++ int_to_string(built) ++ ")")
+    else
+      -- On macOS a new binary may not start before it is scanned, unless it is signed.
+      let _ = shell("codesign --sign - --force " ++ quoted(output) ++ " 2>/dev/null")
+      let run_with = fn extra ->
+        let rc = shell(o.grant ++ flag(o.skip_properties, "MARCH_SKIP_PROPERTIES=1 ") ++ value("MARCH_PROP_SEED=", o.seed, " ")
+                       ++ quoted(output) ++ flag(o.verbose, " --verbose") ++ value(" --filter=", o.pattern, "") ++ extra)
+        if rc == 0 do Ok(()) else Err("tests failed (exit " ++ int_to_string(rc) ++ ")") end
+      match o.affected do
+        None -> run_with("")
+        Some(explain) -> run_affected(output, explain, run_with)
+      end
+    end
+  end
+
+  -- ── After the tests ───────────────────────────────────────────────────
+
+  type FtVerdict = FtPassed | FtNothing | FtRed | FtFailed
+  derive Eq for FtVerdict
+
+  pfn starting(lines : List(String), prefix : String) : Bool do List.any(lines, fn l -> string_starts_with(l, prefix)) end
+
+  -- Check one file with `check` (the compiler's flags): print the lines that
+  -- start with `tag` and say what they mean.  A failure without a `RED` line
+  -- is the ordinary check failing, so its own messages are printed too.
+  pfn verdict(o : FtOptions, env : ForgeCheck.FxEnv, prefix : String, check : String, tag : String, file : String) : FtVerdict do
+    let own = match Process.pid() do
+      Ok(n) -> int_to_string(n)
+      Err(_) -> "0"
+    end
+    let kept = join(env.tmp, "forge_test" ++ own ++ ".out")
+    let rc = shell(o.grant ++ prefix ++ "march --check " ++ check ++ " " ++ quoted(file) ++ " >" ++ quoted(kept) ++ " 2>&1")
+    let lines = ForgeText.split_on(read(kept), 10)
+    Authority.ignore(File.delete(kept))
+    each(lines, fn l -> if string_starts_with(l, tag) do out(l) else () end)
+    if rc == 0 do
+      if starting(lines, tag ++ ": NOTHING COMPARED") do FtNothing else FtPassed end
+    else if starting(lines, tag ++ ": RED") do FtRed
+    else
+      each(lines, fn l ->
+        if string_starts_with(l, tag) do ()
+        else
+          Authority.ignore(IO.warn(l))
+          ()
+        end)
+      FtFailed
+    end end
+  end
+
+  pfn with_verdict(verdicts : List((String, FtVerdict)), v : FtVerdict) : List(String) do
+    List.flat_map(verdicts, fn pair ->
+      match pair do
+        (file, w) -> if w == v do [file] else Nil end
+      end)
+  end
+
+  -- The errors for the red files and the ones whose check failed.
+  pfn conclude(verdicts : List((String, FtVerdict)), red_in : String, failed_in : String) : Result((), String) do
+    let part = fn (label, files) ->
+      match files do
+        Nil -> Nil
+        _ -> [label ++ string_join(files, ", ")]
+      end
+    match List.append(part(red_in, with_verdict(verdicts, FtRed)), part(failed_in, with_verdict(verdicts, FtFailed))) do
+      Nil -> Ok(())
+      parts -> Err(string_join(parts, "; "))
+    end
+  end
+
+  -- --reflection-parity: compare every reflected function's logic definition
+  -- with the interpreter.
+  pfn parity(o : FtOptions, env : ForgeCheck.FxEnv, prefix : String, files : List(String)) : Result((), String) do
+    let verdicts = List.map(files, fn f ->
+      out("reflection parity: " ++ f)
+      (f, verdict(o, env, prefix, "--reflect-parity", "parity", f)))
+    if files != Nil && List.length(with_verdict(verdicts, FtNothing)) == List.length(files) do
+      Err("reflection parity compared nothing: no input of any reflected function was compared in " ++ string_join(files, ", "))
+    else conclude(verdicts, "reflection parity RED in ", "reflection parity: the check failed (no parity verdict) in ") end
+  end
+
+  doc "True when `text` has a line that is `@[lemma]`."
+  fn declares_lemma(text : String) : Bool do
+    List.any(ForgeText.split_on(text, 10), fn l -> ForgeCheck.trim(l) == "@[lemma]")
+  end
+
+  -- The lemmas of each source file that declares one, on generated inputs.
+  pfn lemmas(o : FtOptions, env : ForgeCheck.FxEnv, prefix : String, files : List(String)) : Result((), String) do
+    let verdicts = List.flat_map(files, fn f ->
+      if !declares_lemma(read(f)) do Nil
+      else
+        out("lemma tests: " ++ f)
+        [(f, verdict(o, env, prefix, "--lemma-test", "lemma-test", f))]
+      end)
+    conclude(verdicts, "lemma tests RED in ", "lemma tests: the check failed in ")
+  end
+
+  -- ── forge test ────────────────────────────────────────────────────────
+
+  pfn run_in(env : ForgeCheck.FxEnv, o : FtOptions, proj : ForgeProject.FpProject, before : String, paths : List(String),
+             files : List(String)) : Result((), String) do
+    let library = before ++ "MARCH_LIB_PATH=" ++ ForgeBuildPaths.quoted_paths(paths)
+    let prefix = library ++ " "
+    let build_dir = join(proj.root, ".march/build")
+    let output_dir = join(build_dir, "test")
+    Authority.ignore(Dir.mkdir_p(output_dir))
+    let tested =
+      if o.interpreter do interpret(o, prefix, o.flags, files)
+      else
+        let whole = join(proj.root, "test")
+        let selected = join(build_dir, "test-selected")
+        let pair = match stage(whole, selected, files) do
+          Some(entry) -> (selected, entry)
+          None ->
+            match files do
+              Cons(first, _) -> (whole, first)
+              Nil -> (whole, "")
+            end
+        end
+        match pair do
+          (dir, entry) ->
+            -- lib/ before test/: the modules are checked in this order, and tests call into lib/.
+            let with_tests = if exists(dir) do library ++ ":" ++ quoted(dir) ++ " " else prefix end
+            compile_and_run(o, with_tests, join(output_dir, proj.name ++ "_test"), entry)
+        end
+      end
+    let? _ = tested
+    let sources = project_sources(proj.root)
+    let? _ = if o.parity do parity(o, env, prefix, sources) else Ok(()) end
+    lemmas(o, env, prefix, sources)
+  end
+
+  pfn run_files(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FtOptions, printed : List(String),
+                found : Option(ForgeProject.FpProject), files : List(String)) : Result((), String) do
+    match found do
+      None -> interpret(o, "", "", files)
+      Some(proj) ->
+        let scope = List.append(proj.deps, List.append(proj.dev_deps, proj.test_deps))
+        match ForgeBuildPaths.scoped_lib_paths(world, scope, proj) do
+          (paths, loads) ->
+            let toolchain = ForgeBuildPaths.toolchain_prefix(env.march_home, cwd)
+            match ForgeBuildPaths.dep_grants_env(world, cwd, scope, paths, proj) do
+              (granted, more) ->
+                let _ = ForgeCheck.warn_loads(world, printed, List.append(loads, more))
+                match granted do
+                  Err(e) -> Err(e)
+                  Ok(g) -> run_in(env, o, proj, toolchain ++ g, paths, files)
+                end
+            end
+        end
+    end
+  end
+
+  pfn discover(test_dir : String) : Result(List(String), String) do
+    if !exists(test_dir) do Err("no test/ directory found at " ++ test_dir)
+    else
+      match find_test_files(test_dir) do
+        Nil ->
+          out("no test files found under " ++ test_dir)
+          Ok(Nil)
+        files -> Ok(files)
+      end
+    end
+  end
+
+  doc """
+  `forge test` in the project `cwd` is in: the files named in `o`, or every
+  test file under test/.  Outside any project the files run in the
+  interpreter.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, o : FtOptions) : Result((), String) do
+    let named = expand(o.files)
+    if o.files != Nil && named == Nil do
+      out("no test files found")
+      Ok(())
+    else
+      let loaded = match ForgeProject.find_root(cwd) do
+        None -> (Nil, Ok(None))
+        Some(root) ->
+          match ForgeProject.load_from_dir(root) do
+            (path, ws, Ok(proj)) -> (ForgeWarn.fresh(world, Nil, path, ws), Ok(Some(proj)))
+            (path, ws, Err(e)) -> (ForgeWarn.fresh(world, Nil, path, ws), Err(e))
+          end
+      end
+      match loaded do
+        (_, Err(e)) -> Err(e)
+        (printed, Ok(found)) ->
+          let files = match (named, found) do
+            (Cons(_, _), _) -> Ok(named)
+            (Nil, Some(proj)) -> discover(join(proj.root, "test"))
+            (Nil, None) ->
+              let here = join(cwd, "test")
+              if is_dir(here) do discover(here) else Err("no test/ directory found (no forge.toml and no ./test/ directory)") end
+          end
+          match files do
+            Err(e) -> Err(e)
+            Ok(Nil) -> Ok(())
+            Ok(some) -> run_files(world, env, cwd, o, printed, found, some)
+          end
+      end
+    end
+  end
+end
