@@ -13,6 +13,8 @@ mkdir "$T/bin"
 cat > "$T/bin/gh" <<'G'
 #!/usr/bin/env bash
 url=$2
+# As the real one does: colour, even into a pipe, when CLICOLOR_FORCE says so.
+[ "${CLICOLOR_FORCE:-0}" = 0 ] || [[ "$*" == *--jq* ]] || printf '\033[1;37m'
 head=$(git -C "$T/remote.git" rev-parse refs/heads/bot/x)
 case "$url" in
   *"/pulls?"*)  cat "$T/open" 2>/dev/null || true ;;
@@ -29,6 +31,8 @@ esac
 G
 chmod +x "$T/bin/gh"
 export T PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GH_TOKEN=x BOT_PR_WAIT=0
+# The OCaml setup action exports this into every later step of the browser REPL job.
+export CLICOLOR_FORCE=1
 
 git init -q --bare "$T/remote.git"
 git init -q -b main "$T/w"; cd "$T/w"

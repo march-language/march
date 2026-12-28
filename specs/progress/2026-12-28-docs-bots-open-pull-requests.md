@@ -20,6 +20,11 @@ no job reads the committed copies.
 
 Test: `scripts/test-bot-pr.sh` (CI: doc-lint), with a local remote and a fake `gh`.
 
+The first run that updated an open pull request pushed its commit and then failed before
+passing the checks: the OCaml setup action exports `CLICOLOR_FORCE=1`, `gh` then colours
+its JSON even into a pipe, and `docs-only-checks.py` could not parse it. The script now
+turns that off for its `gh` calls, and the test runs with it on.
+
 ## Not covered
 
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must
