@@ -1132,7 +1132,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | Builtin | Description |
 |---------|-------------|
 | `System.now()` / `System.now_ms()` | Current Unix time (s / ms); returns `Result(_, CapError)` |
-| `sys_uptime_ms()` | Uptime in ms |
+| `sys_uptime_ms()` / `sys_uptime_ns()` | Uptime in ms / ns (`System.monotonic_time` / `System.monotonic_ns`) |
 | `sys_heap_bytes()` | Heap memory usage |
 | `sys_cpu_count()` | CPU count |
 | `sys_actor_count()` | Live actor count |

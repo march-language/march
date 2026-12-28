@@ -24,6 +24,7 @@
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march test [OPTIONS] [--file FILE]... --error-file FILE
 --   forge-march interactive [--flags FLAGS] --error-file FILE
+--   forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE
 --   forge-march toolchain list
 --   forge-march toolchain which
 --   forge-march toolchain pin [--] VERSION
@@ -52,6 +53,7 @@ mod ForgeMain do
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmTest(ForgeCmdTest.FtOptions, String)
                  | FmRepl(String, String)
+                 | FmBench(Bool, String, String, String)
                  | FmCompile(String)
                  | FmRun(Bool, String, Option(String), List(String))
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
@@ -107,6 +109,17 @@ mod ForgeMain do
       Cons("--flags", Cons(f, rest)) -> repl_args(rest, f, error_file)
       Cons("--error-file", Cons(f, rest)) -> repl_args(rest, flags, f)
       Nil -> if error_file == "" do FmUsage else FmRepl(flags, error_file) end
+      _ -> FmUsage
+    end
+  end
+
+  pfn bench_args(args : List(String), json : Bool, flags : String, pattern : String, error_file : String) : FmCommand do
+    match args do
+      Cons("--json", rest) -> bench_args(rest, true, flags, pattern, error_file)
+      Cons("--flags", Cons(f, rest)) -> bench_args(rest, json, f, pattern, error_file)
+      Cons("--filter", Cons(p, rest)) -> bench_args(rest, json, flags, p, error_file)
+      Cons("--error-file", Cons(f, rest)) -> bench_args(rest, json, flags, pattern, f)
+      Nil -> if error_file == "" do FmUsage else FmBench(json, flags, pattern, error_file) end
       _ -> FmUsage
     end
   end
@@ -317,6 +330,7 @@ mod ForgeMain do
         test_args(rest, { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
                           flags: "", files: Nil, interpreter: false, grant: "", affected: None }, "")
       Cons("interactive", rest) -> repl_args(rest, "", "")
+      Cons("bench", rest) -> bench_args(rest, false, "", "", "")
       Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
       Cons("run", rest) -> run_args(rest, false, "", None)
       _ -> FmUsage
@@ -387,6 +401,11 @@ mod ForgeMain do
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         let env = outside()
         finish_to(error_file, ForgeCmdInteractive.run(world, env.march_home, grant, cwd, flags))
+      FmBench(json, flags, pattern, error_file) ->
+        let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: flags, started: 0,
+                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
+        let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
+        finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -413,6 +432,7 @@ mod ForgeMain do
         IO.warn("       forge-march build [OPTIONS] --started MS --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march test [OPTIONS] [--file FILE]... --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march interactive [--flags FLAGS] --error-file FILE    (after forge's preparation)")
+        IO.warn("       forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")

@@ -387,7 +387,7 @@ let blocked_prefixes =
 
 let blocked_exact =
   [ "random_bytes"; "stdlib_random_bytes"; "random_int"; "unix_time"; "unix_time_ms"
-  ; "sys_uptime_ms"; "send_checked"; "mint_cap" ]
+  ; "sys_uptime_ms"; "sys_uptime_ns"; "send_checked"; "mint_cap" ]
 
 let blocked_name : string -> bool =
   let table = lazy (

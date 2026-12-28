@@ -16599,6 +16599,34 @@ let test_compiled_unix_time_ms_parity () =
     ~expected:"true\ntrue\ntrue\ntrue"
     ()
 
+(** sys_uptime_ns (System.monotonic_ns): the two clocks agree, and successive
+    reads find a step under a millisecond.  As above, this does not hold the
+    entry in lib/tir/purity.ml: it passes without it. *)
+let test_compiled_sys_uptime_ns_parity () =
+  assert_compiled_interp_parity
+    ~name:"march_sys_uptime_ns"
+    ~src:"mod UptimeNsParity do\n\
+    \  needs IO.Console\n\
+         \  fn step(tries : Int, best : Int) : Int do\n\
+         \    if tries == 0 do best\n\
+         \    else\n\
+         \      let a = System.monotonic_ns()\n\
+         \      let b = System.monotonic_ns()\n\
+         \      step(tries - 1, (if b > a && b - a < best do b - a else best end))\n\
+         \    end\n\
+         \  end\n\
+         \  fn main() needs IO.Console do\n\
+         \    let before = System.monotonic_time()\n\
+         \    let ns = System.monotonic_ns()\n\
+         \    let later = System.monotonic_time()\n\
+         \    println(ns / 1000000 >= before && ns / 1000000 <= later)\n\
+         \    let best = step(20000, 1000000)\n\
+         \    println(best > 0 && best < 1000000)\n\
+         \  end\n\
+          end\n"
+    ~expected:"true\ntrue"
+    ()
+
 (** int_div_euclid: native codegen must route through march_checked_ediv and
     match the interpreter's Euclidean quotient across all four sign quadrants.
     Pre-fix the builtin had no llvm_emit mapping, so compiling ANY caller failed
@@ -20926,6 +20954,7 @@ declare ptr  @march_brotli_encode(ptr %b, i64 %mode, i64 %quality)
 declare ptr  @march_brotli_decode(ptr %b)
 ; System introspection builtins
 declare i64  @march_sys_uptime_ms()
+declare i64  @march_sys_uptime_ns()
 declare i64  @march_sys_heap_bytes()
 declare i64  @march_sys_word_size()
 declare i64  @march_sys_minor_gcs()
@@ -25285,6 +25314,8 @@ let codegen_suites =
       ( "unix_time_ms", [
           Alcotest.test_case "unix_time_ms builtin links and matches interp" `Quick
             test_compiled_unix_time_ms_parity;
+          Alcotest.test_case "sys_uptime_ns: agrees with sys_uptime_ms, in finer steps" `Quick
+            test_compiled_sys_uptime_ns_parity;
         ] );
       ( "string_concat_n", [
           Alcotest.test_case "every argument is borrowed, at any arity" `Quick

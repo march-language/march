@@ -1071,8 +1071,9 @@ let builtin_bindings : (string * scheme) list =
        UUID.v4 / UUID.v7 wrap one each.  Capability: IO.Random (table above). *)
     ("uuid_v4",         Mono (TArrow (t_unit,  t_string)));
     (* System introspection (stdlib/system.march).  All ambient, like
-       peak_rss_bytes.  sys_uptime_ms (System.monotonic_time) stays ambient
-       too: it is process-relative elapsed time, not the wall clock
+       peak_rss_bytes.  sys_uptime_ms (System.monotonic_time) and
+       sys_uptime_ns (System.monotonic_ns) stay ambient
+       too: each is process-relative elapsed time, not the wall clock
        unix_time_ms reads, and gating it would break every existing timing
        caller granted only IO.Console.  Ambient for `needs` only: `cap pure`
        and `cap deterministic` still ban it, directly and through any stdlib
@@ -1087,6 +1088,7 @@ let builtin_bindings : (string * scheme) list =
     ("sys_mem_total_bytes",     Mono (TArrow (t_unit, t_int)));
     ("sys_mem_available_bytes", Mono (TArrow (t_unit, t_int)));
     ("sys_uptime_ms",           Mono (TArrow (t_unit, t_int)));
+    ("sys_uptime_ns",           Mono (TArrow (t_unit, t_int)));
     ("march_version",           Mono (TArrow (t_unit, t_string)));
     ("uuid_v7_at",      Mono (TArrow (t_int,   t_string)));
     ("float_from_string",Mono (TArrow (t_string, t_option t_float)));

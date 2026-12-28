@@ -630,6 +630,23 @@ let island_texts =
 let expected_island t =
   Printf.sprintf "island: %s" (opt (if Cmd_build.has_island_annotation t then Cmd_build.extract_island_module_name t else None))
 
+let bench_files =
+  [ "fib.march"; "a.b.march"; ".march"; "..march"; "...march"; ".x.march"; "a..march"; "it's a \"b\".march"; "\195\169.march"; "a_name_that_is_longer_than_the_column.march";
+    "exactly_twenty_eight_chars__.march" ]
+
+(* (nanoseconds, ended well).  No time falls half way between two decimals:
+   there OCaml rounds the nearest float, and March the exact number. *)
+let bench_times =
+  [ (0, true); (1, true); (499, true); (501, true); (999_999, true); (1_499_999, true); (1_500_001, true); (13_412_345, true); (999_499_999, true); (999_500_001, true);
+    (999_999_499, true); (999_999_501, true); (1_000_000_000, true); (61_020_003_000, true); (3_599_999_999_999, true); (0, false) ]
+
+let bench_results = List.mapi (fun i (ns, ok) -> (List.nth bench_files (i mod List.length bench_files), ns, ok)) bench_times
+let bench_reports = [] :: bench_results :: List.map (fun r -> [ r ]) bench_results
+
+let expected_bench results =
+  let rows = List.map (fun (file, ns, ok) -> (Cmd_bench.bench_name file, float_of_int ns /. 1e9, ok)) results in
+  Printf.sprintf "bench: [%s] [%s]" (esc (Cmd_bench.format_results rows ~json:false)) (esc (Cmd_bench.format_results rows ~json:true))
+
 let paths = [ ""; "/"; "//"; "a"; "a/"; "a/b"; "/a"; "/a/"; "/a/b"; "/a//b//"; "a//b"; "."; ".."; "./a"; "/a/b/c.d" ]
 
 let expected_path p =
@@ -1476,6 +1493,14 @@ let driver =
     out("replace: [" ++ esc(ForgeCmdBuild.replace_all(t, a, b)) ++ "]")
   end
 
+  fn bench_case(rows : List((String, Int, Bool))) : Unit do
+    let results = List.map(rows, fn r ->
+      match r do
+        (file, ns, ok) -> ForgeCmdBench.FbResult(ForgeCmdBench.bench_name(file), ns, ok)
+      end)
+    out("bench: [" ++ esc(ForgeCmdBench.report(results, false)) ++ "] [" ++ esc(ForgeCmdBench.report(results, true)) ++ "]")
+  end
+
   fn island_case(t : String) : Unit do
     out("island: " ++ opt(ForgeCmdBuild.island_name(t)))
   end
@@ -1558,6 +1583,7 @@ let calls =
       flag_cases
   @ List.map (fun (t, a, b) -> Printf.sprintf "    replace_case(%s, %s, %s)" (march_string t) (march_string a) (march_string b)) replace_cases
   @ List.map (fun t -> Printf.sprintf "    island_case(%s)" (march_string t)) island_texts
+  @ List.map (fun rows -> Printf.sprintf "    bench_case(%s)" (march_list (fun (f, ns, ok) -> Printf.sprintf "(%s, %d, %b)" (march_string f) ns ok) rows)) bench_reports
 
 let program =
   let parts = chunks 40 calls in
@@ -1585,7 +1611,7 @@ let expected_all () =
   @ List.concat_map expected_bp bp_projects
   @ List.map expected_diag diag_texts @ List.map expected_summary summary_cases @ List.map expected_libdirs libdir_texts
   @ List.concat_map expected_key bp_projects @ List.map expected_interp interp_cases
-  @ List.map expected_flags flag_cases @ List.map expected_replace replace_cases @ List.map expected_island island_texts @ [ "== end" ]
+  @ List.map expected_flags flag_cases @ List.map expected_replace replace_cases @ List.map expected_island island_texts @ List.map expected_bench bench_reports @ [ "== end" ]
 
 let read file = In_channel.with_open_bin file In_channel.input_all
 
@@ -2854,6 +2880,110 @@ let test_test_agrees () =
       ("test --affected", "[test] [--affected]"); ("test --affected --explain --release", "[test] [--release] [--affected] [--explain]"); ("interactive", "[interactive]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
+(* ── `forge bench` ────────────────────────────────────────────────────── *)
+
+(* A `march` whose answer is in the source: the program it makes prints how
+   it was started and sleeps for SLEEP, fails for FAIL, is killed for CRASH;
+   WARN compiles with a warning and NOBUILD does not compile. *)
+let bench_stand_in =
+  march_script
+    [ "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; last=$1; shift; done"; "[ -f \"$last\" ] || exit 4"; "text=$(cat \"$last\")"; "echo compiled";
+      "case \"$text\" in *WARN*) echo \"$last:1:1: warning: made up\" >&2;; *NOBUILD*) echo \"$last:1:1: error: made up\" >&2; exit 3;; esac";
+      "end='exit 0'; case \"$text\" in *FAIL*) end='exit 1';; *CRASH*) end='kill -KILL $$';; *SLEEP*) end='sleep 1';; esac";
+      "printf '%s\\n' '#!/bin/sh' 'read l; echo \"ran $0 $# read: $l, grant ${MARCH_GRANT-none}\"' 'echo on stderr >&2' \"$end\" > \"$out\" && chmod +x \"$out\"" ]
+
+(* [text] with the decimals of every time, `N.NNNs` or `N.NNNNNN`, as `#`. *)
+let mask_bench text =
+  let digits = Str.regexp "[0-9]+\\.\\([0-9][0-9][0-9][0-9][0-9][0-9]\\|[0-9][0-9][0-9]s\\)" in
+  Str.global_substitute digits (fun s -> if String.length (Str.matched_group 1 s) = 6 then "#.######" else "#.###s") text
+
+let bench_trees =
+  let all = String.concat " && " in
+  let package ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\n%s" name rest in
+  let lib name = Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n" name in
+  let project = all [ check_file "p/forge.toml" (package "p"); check_file "p/lib/p.march" (good "P") ] in
+  let suite = all [ project; check_file "p/bench/tree.march" "-- one\n"; check_file "p/bench/fib.march" "-- WARN\n"; check_file "p/bench/fib_big.march" "-- SLEEP\n"; check_file "p/bench/notes.txt" "x"; check_file "p/bench/more/deep.march" "x" ] in
+  [ ("a suite", "p", suite, "", [ "bench"; "bench fib"; "bench fib_big"; "bench --json"; "bench ee --json"; "bench nothing"; "bench 'no \"such\"'"; "bench ''"; "bench .march" ]);
+    ("from a subdirectory", "p/bench", suite, "", [ "bench tree" ]);
+    ("a grant and a setting in the environment", "p", suite, "MARCH_GRANT=IO.Console MARCH_PMAP_THRESHOLD=9", [ "bench tree" ]);
+    ("one fails, one is killed, one does not compile", "p", all [ suite; check_file "p/bench/a.march" "-- FAIL\n"; check_file "p/bench/b.march" "-- CRASH\n"; check_file "p/bench/c.march" "-- NOBUILD\n" ], "", [ "bench"; "bench --json"; "bench b"; "bench c" ]);
+    ("odd names", "it's p", all [ check_file "it's p/forge.toml" (package "p"); check_file "it's p/bench/it's \"q\".march" "x"; check_file "it's p/bench/a.b.march" "x"; check_file "it's p/bench/.march" "x" ], "", [ "bench"; "bench --json" ]);
+    ("a link that leads nowhere, and a directory", "p", all [ suite; "ln -s /nowhere-at-all p/bench/gone.march && mkdir p/bench/dir.march" ], "", [ "bench gone"; "bench dir" ]);
+    ("no bench/", "p", project, "", [ "bench"; "bench --json" ]);
+    ("a bench that is a file", "p", all [ project; "echo x > p/bench" ], "", [ "bench" ]);
+    ("no project", "p", check_file "p/bench/a.march" "x", "", [ "bench" ]);
+    ("a forge.toml that is refused", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nd = { path = \"../d\", grant = 3 }\n"); check_file "p/bench/a.march" "x" ], "", [ "bench" ]);
+    ("pin_main and [[ffi]]", "p", all [ check_file "p/forge.toml" (package ~rest:"pin_main = true\n[[ffi]]\nsources = [\"shim.c\"]\nlink = [\"-lm\"]\n" "p"); check_file "p/shim.c" "int x;\n"; check_file "p/bench/a.march" "x" ], "", [ "bench" ]);
+    ("dependencies, with a grant and an unknown key", "p",
+      all [ check_file "p/forge.toml" (package "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[dev-deps]\ne = { path = \"../e\" }\n"); check_file "p/bench/a.march" "x"; check_file "d/forge.toml" (lib "d" ^ "shape = 2\n"); check_file "d/lib/d.march" (good "D"); check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E") ], "", [ "bench" ]);
+    ("a grant that cannot be placed", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/bench/a.march" "x" ], "", [ "bench"; "bench nothing" ]);
+    ("the real compiler", "p", all [ project; check_file "p/bench/a.march" (exit_program "A" 0) ], "", [ "bench" ]) ]
+
+let test_bench_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_bench" "" in
+  let c = Filename.concat t "c" in
+  let path = Printf.sprintf "TMPDIR=%s PATH=%s:\"$PATH\"" (Filename.quote (Filename.concat c "tmp")) (Filename.quote (Filename.concat c "bin")) in
+  let inspect =
+    "echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -path '*/.march/cas' -prune -o -print | sort; \
+     echo kept:; ls tmp; for f in */.forge/dep-grants-*; do [ -f \"$f\" ] && { echo \"== $f\"; cat \"$f\"; }; done"
+  in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let setup march tree = String.concat " && " [ "mkdir -p tmp"; march; tree ] in
+  let ran = ref 0 and failed = ref 0 and none = ref 0 and timed = ref 0 in
+  List.iter
+    (fun (name, dir, tree, vars, forms) ->
+      let real = name = "the real compiler" in
+      let march = if real then march_script [ Printf.sprintf "exec %s \"$@\"" (Filename.quote (resolve "MARCH_TEST_BIN")) ] else bench_stand_in in
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let raw bin =
+            fresh_outcome t ~setup:(setup march tree) ~inspect ~dir ~env:(String.concat " " [ "FORGE_MARCH_BIN=" ^ bin; path; vars ])
+              (Printf.sprintf "sh -c %s" (Filename.quote (Printf.sprintf "echo 'a line' | %s %s" forge form)))
+          in
+          let mask (status, out, err, left) = (status, mask_bench out, err, left) in
+          if real then ignore (raw "off");
+          let ((status, out, err, _) as ocaml) = mask (raw "off") in
+          if has "uncaught exception" err then Alcotest.failf "%s: %s" where err;
+          let ((_, march_out, _, _) as handed) = raw march_forge in
+          check_same_outcome where ocaml (mask handed);
+          (* The time itself: the program that sleeps a second took at least
+             that, and one that does not, run after it, took less.  Times
+             counted from the start of forge would only grow. *)
+          let took name =
+            match Str.search_forward (Str.regexp ("^  " ^ name ^ " +\\([0-9.]+\\)s")) march_out 0 with
+            | _ -> Some (float_of_string (Str.matched_group 1 march_out))
+            | exception Not_found -> None
+          in
+          (match took "fib_big", took "tree" with
+           | Some slow, quick ->
+             incr timed;
+             if slow < 1. then Alcotest.failf "%s: a program that sleeps 1 s took %f s" where slow;
+             (match quick with
+              | Some quick when quick >= slow -> Alcotest.failf "%s: a program that sleeps 1 s took %f s, and one that does nothing %f s" where slow quick
+              | _ -> ())
+           | None, _ -> ());
+          if has "ran " out && has "on stderr" err then incr ran;
+          if status <> 0 then incr failed;
+          if has "no benchmarks found" out then incr none)
+        forms)
+    bench_trees;
+  List.iter
+    (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
+    [ ("runs ran a benchmark", !ran, 14); ("runs failed", !failed, 8); ("runs had nothing to run", !none, 6); ("times were checked", !timed, 3) ];
+  let fake = Filename.concat t "fake" in
+  write fake "#!/bin/sh\nprintf 'got:'; while [ $# -gt 0 ]; do [ \"$1\" = --error-file ] && { printf 'made up' > \"$2\"; shift 2; continue; }; printf ' [%s]' \"$1\"; shift; done; echo\nexit 7\n";
+  ignore (sh t "chmod +x fake");
+  let _, _, suite, _, _ = List.hd bench_trees in
+  List.iter
+    (fun (form, passed) ->
+      let status, out, err, _ = fresh_outcome t ~setup:(setup bench_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
+      Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
+    [ ("bench", "[bench]"); ("bench 'a b' --json", "[bench] [--json] [--filter] [a b]") ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
 (* forge parses the command line, then runs the March program
@@ -2980,4 +3110,5 @@ let () =
           Alcotest.test_case "forge check prints, caches and fails the same from both" `Slow test_check_agrees;
           Alcotest.test_case "forge run and forge compile do the same from both" `Slow test_run_agrees;
           Alcotest.test_case "forge build compiles, checks and fails the same from both" `Slow test_build_agrees;
-          Alcotest.test_case "forge test and forge interactive do the same from both" `Slow test_test_agrees ] ) ]
+          Alcotest.test_case "forge test and forge interactive do the same from both" `Slow test_test_agrees;
+          Alcotest.test_case "forge bench compiles, runs and reports the same from both" `Slow test_bench_agrees ] ) ]
