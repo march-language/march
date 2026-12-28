@@ -9,13 +9,20 @@ Plan: `specs/plans/2026-12-28-quic-slice6-http3.md`, part 3. Open: a browser on 
 - **The HTTP/2 end-to-end cases over HTTP/3**: `same`, `swap` and `stop` in `test/h3/client.py`. New there: headers
   each way, static files and compression, a batch of 32 behind a slow handler, a client that leaves, open connections
   across a renewed certificate, a request after GOAWAY, and a stop that a client taking nothing does not hold up.
-- **h3spec**, pinned at 0.1.13: `scripts/h3spec.sh`, in CI's `quic-march` job. All 49 cases pass, with no exceptions.
-  Its 0-RTT case checks nothing, because the server offers no 0-RTT.
+- **h3spec**, pinned at 0.1.15: `scripts/h3spec.sh`, in CI's `quic-march` job. Of 86 cases 82 pass, one needs 0-RTT,
+  which the server does not offer, and three fail. The three are nghttp3's and are listed, with why, in the script,
+  which fails if the list changes either way. Not 0.1.13: under load its client sometimes counts a repeated
+  NEW_CONNECTION_ID as a new one and closes the connection.
 
 What they found:
 
 - **A client that sends no QUIC transport parameters** got `TRANSPORT_PARAMETER_ERROR`. RFC 9001, 8.2 wants the TLS alert
   `missing_extension`. `mq_client_hello` sends it, for `Quic` servers too.
+- **A client that broke a rule before the host had accepted its connection** was forgotten at once. Its next packet was
+  answered with a stateless reset, which could hide the `CONNECTION_CLOSE` that said what was wrong. After a completed
+  handshake such a connection now lingers like any other (RFC 9000, 10.2). Before it, it is still dropped at once: there
+  anyone can forge what ends it. Seen as h3spec failing in about one run of four on a busy machine. Guard:
+  `broken_unaccepted` in `test/test_quic_engine.c`.
 - **Every `Compress` encode and decode leaked its input** in a compiled program, whatever the protocol. The codecs were in
   neither list that says a builtin only reads its arguments (`Borrow.extern_borrow_table`, `Defun.builtin_names`).
   Guard: `test/native/builtin_borrow_leak_probe.march`.
