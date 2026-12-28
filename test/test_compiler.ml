@@ -19846,7 +19846,7 @@ let test_let_record_destructure_unknown_field_rejected () =
 let test_record_field_mismatch_note_polarity () =
   let ctx = typecheck {|mod T do
   needs IO.Console
-    fn width({ w: w }) : Int do w end
+    fn width(r : { w : Int }) : Int do r.w end
     fn main() : Unit needs IO.Console do Authority.ignore(println(int_to_string(width({ w: 8, h: 9 })))) end
   end|} in
   let notes =
