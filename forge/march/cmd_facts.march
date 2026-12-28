@@ -434,7 +434,7 @@ mod ForgeCmdFacts do
   end
 
   -- The functions named `main` that are the user's.
-  pfn mains(facts : List(Datalog.DlFact)) : List(String) do
+  fn mains(facts : List(Datalog.DlFact)) : List(String) do
     List.filter_map(facts, fn f ->
       match f do
         Datalog.DlFact("fn", Cons(Datalog.DlSym(q), Cons(Datalog.DlSym("user"), _))) ->

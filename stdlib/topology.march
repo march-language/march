@@ -405,7 +405,7 @@ mod Topology do
   first evaluation has opened the offers it may open now (a ranked one held
   back opens on a later tick).
   """
-  fn place(node : Cap(ClusterNode.Live), roles : List(TopoRole)) : () do
+  fn place(node : Cap(ClusterNode.Live), roles : List(TopoRole) needs c) : () needs c do
     let st = state_of(node)
     Vault.set(st.roles, "roles", roles)
     Vault.set(st.roles, "base", roles)
@@ -918,7 +918,7 @@ mod Topology do
   placement and (unless fixed by the build, capacity 0) its capacity come
   from the digest.
   """
-  fn apply_desired(base : List(TopoRole), desired : List(TopoDesired)) : List(TopoRole) do
+  fn apply_desired(base : List(TopoRole) needs c, desired : List(TopoDesired)) : (List(TopoRole) needs c) needs c do
     List.map(base, fn r ->
       if r.pinned do r else
         match List.find(desired, fn d -> d.d_name == r.name) do
@@ -936,7 +936,7 @@ mod Topology do
   the topology (a signed push, SIGHUP, or a restart onto a verified copy)
   would place it nowhere, and the cluster would lose its leader.
   """
-  fn pinned(r : TopoRole) : TopoRole do
+  fn pinned(r : TopoRole needs c) : (TopoRole needs c) do
     { r with pinned: true }
   end
 

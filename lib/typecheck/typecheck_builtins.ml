@@ -1581,10 +1581,12 @@ let builtin_bindings : (string * scheme) list =
        listener for the next listen; tls 0/1, protos the packed ALPN list *)
     ("http_server_add_listener",
      poly1 (fun a -> TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (TArrow (a, a), t_unit))))));
-    (* http_conn_is_tls(fd) -> Bool: the connection on fd runs over TLS *)
-    ("http_conn_is_tls",          Mono (TArrow (t_int, t_bool)));
-    (* http_conn_is_h2(fd) -> Bool: the connection on fd speaks HTTP/2 *)
-    ("http_conn_is_h2",           Mono (TArrow (t_int, t_bool)));
+    (* What the server recorded on a Conn's Socket: the client's numeric IP
+       ("" when no server made the Socket), whether the connection runs over
+       TLS, and its HTTP major version. *)
+    ("http_conn_peer",            Mono (TArrow (TCon ("Socket", []), t_string)));
+    ("http_conn_is_tls",          Mono (TArrow (TCon ("Socket", []), t_bool)));
+    ("http_conn_version",         Mono (TArrow (TCon ("Socket", []), t_int)));
     ("http_send_early_hints", Mono (TArrow (TCon ("Socket", []), TArrow (t_list (TCon ("Header", [])), t_unit))));
     (* WebSocket builtins — WsFrame and SelectResult declared in websocket.march *)
     ("ws_recv",   Mono (TArrow (t_int, TCon ("WsFrame", []))));

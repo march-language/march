@@ -116,7 +116,7 @@ mod Session do
       let t = Session.in_process()
       let s = Authority.must(Session.attach(t.ops))
   """
-  fn attach(ops : Ops) : Result(Cap(Session.Live), CapError) do
+  fn attach(ops : Ops needs c) : Result(Cap(Session.Live), CapError) needs c do
     let? _ = Authority.check("IO.Cluster", "")
     Ok(cap_impl(mint_cap(), ops))
   end

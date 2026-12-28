@@ -1178,6 +1178,16 @@ let output_ext = function
 
 type hcr_build = { prefix : string; public_key : string }
 
+(** What a hot-reload build of [proj] is compiled with; [None] when its
+    forge.toml has no complete [hot-reload] section. *)
+let hcr_of (proj : Project.project) : hcr_build option =
+  match proj.Project.project_type, proj.Project.hot_reload with
+  | (Project.App | Project.Tool), Some hr ->
+    (match hr.Project.hr_module_prefix, hr.Project.hr_public_key with
+     | Some prefix, Some public_key -> Some { prefix; public_key }
+     | _ -> None)
+  | _ -> None
+
 (** The compiler flags a build passes for the build's own settings: optimisation
     level, [--pmap-threshold], [--target], [--pin-main], [--dump-phases],
     hot-reload and the FFI/protocol/topology flags in [ffi_flags].  Shared by
@@ -1549,7 +1559,7 @@ let protocol_flags ?(emit = true) ~root (sources : string list) : string =
     the compiler's baselines in [.forge/protocols/]): [forge deploy] builds
     against the environment's deploy baselines instead, and must not write
     the compiler's. *)
-let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
+let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
     ?(output_suffix = "") ?topology_env ?(extra_flags = "") ?protocol_flags:protocol_flags_override () =
   let t0 = Unix.gettimeofday () in
   (* Normalize cross-target aliases to the compiler's canonical form and derive
@@ -1655,6 +1665,7 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
       let handed ~flags =
         March_program.run_result
           ([ "build" ] @ (if release then [ "--release" ] else [])
+           @ (if hot_reload then [ "--hot-reload" ] else [])
            @ (if dump_phases then [ "--dump-phases" ] else [])
            @ (match target with Some t -> [ "--target"; t ] | None -> [])
            @ (if output_suffix = "" then [] else [ "--suffix"; output_suffix ])
@@ -1726,12 +1737,7 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
           if check_failed r then Error "typecheck failed" else Error e
         | Ok ffi_flags ->
           let hcr =
-            match proj.Project.project_type, proj.Project.hot_reload with
-            | (Project.App | Project.Tool), Some hr ->
-              (match hr.hr_module_prefix, hr.hr_public_key with
-               | Some prefix, Some public_key -> Some { prefix; public_key }
-               | _ -> None)
-            | _ -> None
+            if hot_reload then hcr_of proj else None
           in
           let protocol_flags =
             match protocol_flags_override with

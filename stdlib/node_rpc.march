@@ -67,7 +67,7 @@ mod NodeRpc do
       let t = NodeRpc.enroll(NodeRpc.empty(), "Math", "double",
         { sig_hash: sh, impl_hash: ih, invoke: fn args -> Ok(args) })
   """
-  fn enroll(t : Targets needs c, module_name : String, fn_name : String, target : Target) : (Targets needs (IO, c)) needs c do
+  fn enroll(t : Targets needs c, module_name : String, fn_name : String, target : Target needs c2) : (Targets needs (IO, c, c2)) needs c, c2 do
     match t do
       Targets(m) -> Targets(Map.insert(m, target_key(module_name, fn_name), target, Map.str_cmp))
     end

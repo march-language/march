@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
+- **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
+  they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
+  --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
+  refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
@@ -356,6 +361,16 @@ git log is authoritative for exact commits.
 - **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
   was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
   attribute value no longer stops the injection.
+- **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
+  as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
+  the connection had been.
+- **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
+  `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
+  constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another
+  record. Likewise, a public function that runs a function from a `Plugin needs c` parameter must list `c`
+  (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
+  The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
+  `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
@@ -863,6 +878,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
+  `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
+  `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
+  patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.

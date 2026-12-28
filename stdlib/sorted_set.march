@@ -250,7 +250,7 @@ mod SortedSet do
       march> SortedSet.size(SortedSet.add(SortedSet.from_list([1], compare), 1))
       1
   """
-  fn add(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, v : a) : {cmp: a -> a -> Int, tree: AvlTree(a)} do
+  fn add(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c, v : a) : ({cmp: a -> a -> Int, tree: AvlTree(a)} needs c) needs c do
     {cmp: s.cmp, tree: tree_insert(s.tree, s.cmp, v)}
   end
 
@@ -264,7 +264,7 @@ mod SortedSet do
       march> SortedSet.to_list(SortedSet.remove(SortedSet.from_list([1, 2, 3], compare), 9))
       [1, 2, 3]
   """
-  fn remove(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, v : a) : {cmp: a -> a -> Int, tree: AvlTree(a)} do
+  fn remove(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c, v : a) : ({cmp: a -> a -> Int, tree: AvlTree(a)} needs c) needs c do
     {cmp: s.cmp, tree: tree_delete(s.tree, s.cmp, v)}
   end
 
@@ -278,7 +278,7 @@ mod SortedSet do
       march> SortedSet.member(SortedSet.from_list(["a", "b"], compare), "c")
       false
   """
-  fn member(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, v : a) : Bool do
+  fn member(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c, v : a) : Bool needs c do
     tree_member(s.tree, s.cmp, v)
   end
 
@@ -292,7 +292,7 @@ mod SortedSet do
       march> SortedSet.to_list(SortedSet.new(compare))
       []
   """
-  fn to_list(s : {cmp: a -> a -> Int, tree: AvlTree(a)}) : List(a) do
+  fn to_list(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c) : List(a) do
     tree_to_list(s.tree, Nil)
   end
 
@@ -316,7 +316,7 @@ mod SortedSet do
       march> SortedSet.size(SortedSet.from_list([5, 5, 6], compare))
       2
   """
-  fn size(s : {cmp: a -> a -> Int, tree: AvlTree(a)}) : Int do
+  fn size(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c) : Int do
     tree_size(s.tree)
   end
 
@@ -330,7 +330,7 @@ mod SortedSet do
       march> SortedSet.min(SortedSet.new(compare))
       None
   """
-  fn min(s : {cmp: a -> a -> Int, tree: AvlTree(a)}) : Option(a) do
+  fn min(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c) : Option(a) do
     tree_min(s.tree)
   end
 
@@ -344,7 +344,7 @@ mod SortedSet do
       march> SortedSet.max(SortedSet.new(compare))
       None
   """
-  fn max(s : {cmp: a -> a -> Int, tree: AvlTree(a)}) : Option(a) do
+  fn max(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c) : Option(a) do
     tree_max(s.tree)
   end
 
@@ -357,7 +357,7 @@ mod SortedSet do
       march> SortedSet.to_list(SortedSet.union(SortedSet.from_list([1, 3], compare), SortedSet.from_list([2, 3], compare)))
       [1, 2, 3]
   """
-  fn union(a : {cmp: k -> k -> Int, tree: AvlTree(k)}, b : {cmp: k -> k -> Int, tree: AvlTree(k)}) : {cmp: k -> k -> Int, tree: AvlTree(k)} do
+  fn union(a : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c, b : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c2) : ({cmp: k -> k -> Int, tree: AvlTree(k)} needs c) needs c do
     List.fold_left(to_list(b), a, fn (s, v) -> add(s, v))
   end
 
@@ -372,7 +372,7 @@ mod SortedSet do
       march> SortedSet.is_empty(SortedSet.intersect(SortedSet.from_list([1], compare), SortedSet.from_list([2], compare)))
       true
   """
-  fn intersect(a : {cmp: k -> k -> Int, tree: AvlTree(k)}, b : {cmp: k -> k -> Int, tree: AvlTree(k)}) : {cmp: k -> k -> Int, tree: AvlTree(k)} do
+  fn intersect(a : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c, b : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c2) : ({cmp: k -> k -> Int, tree: AvlTree(k)} needs c) needs c, c2 do
     List.fold_left(to_list(a), new(a.cmp), fn (s, v) ->
       if tree_member(b.tree, b.cmp, v) do add(s, v) else s end)
   end
@@ -386,7 +386,7 @@ mod SortedSet do
       march> SortedSet.to_list(SortedSet.difference(SortedSet.from_list([1, 2, 3], compare), SortedSet.from_list([2, 9], compare)))
       [1, 3]
   """
-  fn difference(a : {cmp: k -> k -> Int, tree: AvlTree(k)}, b : {cmp: k -> k -> Int, tree: AvlTree(k)}) : {cmp: k -> k -> Int, tree: AvlTree(k)} do
+  fn difference(a : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c, b : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c2) : ({cmp: k -> k -> Int, tree: AvlTree(k)} needs c) needs c do
     List.fold_left(to_list(b), a, fn (s, v) -> remove(s, v))
   end
 
@@ -398,7 +398,7 @@ mod SortedSet do
       march> SortedSet.fold(SortedSet.from_list([3, 1, 2], compare), 0, fn (acc, x) -> acc * 10 + x)
       123
   """
-  fn fold(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, acc : b, f : b -> a -> b needs c) : b needs c do
+  fn fold(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c2, acc : b, f : b -> a -> b needs c) : b needs c do
     tree_fold(s.tree, acc, f)
   end
 
@@ -412,7 +412,7 @@ mod SortedSet do
       march> SortedSet.is_empty(SortedSet.from_list([1], compare))
       false
   """
-  fn is_empty(s : {cmp: a -> a -> Int, tree: AvlTree(a)}) : Bool do
+  fn is_empty(s : {cmp: a -> a -> Int, tree: AvlTree(a)} needs c) : Bool do
     match s.tree do
     AvlLeaf -> true
     _ -> false
@@ -432,7 +432,7 @@ mod SortedSet do
       march> SortedSet.subset(SortedSet.new(compare), SortedSet.from_list([1], compare))
       true
   """
-  fn subset(a : {cmp: k -> k -> Int, tree: AvlTree(k)}, b : {cmp: k -> k -> Int, tree: AvlTree(k)}) : Bool do
+  fn subset(a : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c, b : {cmp: k -> k -> Int, tree: AvlTree(k)} needs c2) : Bool needs c2 do
     List.all(to_list(a), fn v -> tree_member(b.tree, b.cmp, v))
   end
 

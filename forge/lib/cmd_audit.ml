@@ -798,6 +798,8 @@ let check_proj ?(inferred = false) ?(allow_unanalyzable = false) (proj : Project
         end
         else begin
           print_endline (escalation_summary escalations);
+          if List.exists (function Widened _ -> true | _ -> false) escalations then
+            print_endline "`forge audit --paths` shows which of your calls reach it.";
           print_endline "Review the change, then accept it with `forge audit --record`.";
           1
         end
@@ -948,8 +950,19 @@ let touched_entries ~(before : Resolver_lockfile.entry list)
     after
   |> sorted_uniq
 
-(** Merge [updates] into the baseline at [path], keeping every other entry and
-    the recorded mode. *)
+(** The [calls] section that `forge audit --record` keeps at the end of the
+    baseline (forge/march/paths.march), or "" when there is none. *)
+let calls_section path =
+  let rec from = function
+    | [] -> []
+    | l :: _ as ls when String.trim l = "[calls]" -> ls
+    | _ :: rest -> from rest
+  in
+  String.concat "\n"
+    (from (String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)))
+
+(** Merge [updates] into the baseline at [path], keeping every other entry,
+    the recorded calls and the recorded mode. *)
 let update_baseline ~inferred path (updates : dep_caps list) =
   let grants = read_baseline_grants path in
   let kept =
@@ -959,8 +972,11 @@ let update_baseline ~inferred path (updates : dep_caps list) =
         { dc_name = n; dc_caps = caps; dc_installed = true;
           dc_grant = List.assoc_opt n grants; dc_nested_grants = [] })
   in
+  let calls = calls_section path in
   write_baseline ~inferred path
-    (List.sort (fun a b -> compare a.dc_name b.dc_name) (kept @ updates))
+    (List.sort (fun a b -> compare a.dc_name b.dc_name) (kept @ updates));
+  if calls <> "" then
+    Out_channel.with_open_gen [ Open_append; Open_binary ] 0o644 path (fun oc -> output_string oc calls)
 
 (** The capability check `forge add` runs once the new dependency is resolved,
     before it is kept: the xz/event-stream moment, when a dependency arrives
@@ -975,8 +991,11 @@ let update_baseline ~inferred path (updates : dep_caps list) =
     inferred mode, is refused unless [accept] -- `--accept-caps` -- in which
     case the accepted sets are merged into forge.caps.lock, as a
     `forge audit --record` would, but without touching any other entry.
-    [Error] means the caller must undo the add. *)
-let gate_dependency_change ?(for_deps = false) ~(accept : bool)
+    [Error] means the caller must undo the add.  [on_refused] and
+    [on_accepted] are told [touched] while the new code is still in place
+    ([Cmd_audit_paths]: this module cannot call it). *)
+let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
+    ?(on_accepted = fun _ -> ()) ~(accept : bool)
     ~(touched : string list) (proj : Project.project) : (unit, string) result =
   if touched = [] then Ok ()
   else begin
@@ -1034,9 +1053,13 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
             Printf.printf "accepted with --accept-caps; %s updated for %s\n"
               (Filename.basename path)
               (String.concat ", " (List.map (fun d -> d.dc_name) c.deps));
+            flush stdout;
+            on_accepted touched;
             Ok ()
           end
-          else
+          else begin
+            flush stdout;
+            if escalations <> [] then on_refused touched;
             Error
               (Printf.sprintf
                  (if for_deps then
@@ -1058,6 +1081,7 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
                          | Narrowed (n, _) | Removed n | Grant_removed n -> n)
                        escalations
                      @ List.map fst c.unanalyzable)))
+          end
         end
     end
   end
@@ -1083,7 +1107,7 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
     The newly fetched code stays in the dependency cache, as after a refused
     `forge add`; a registry or git dependency is built from the coordinate
     forge.lock names, so the restored lock keeps the old version in use. *)
-let deps_with_gate ~(accept : bool) ~(resolve : unit -> (unit, string) result)
+let deps_with_gate ~on_refused ~on_accepted ~(accept : bool) ~(resolve : unit -> (unit, string) result)
     : (unit, string) result =
   match Project.load () with
   | Error e -> Error e
@@ -1103,7 +1127,7 @@ let deps_with_gate ~(accept : bool) ~(resolve : unit -> (unit, string) result)
       let touched = touched_entries ~before ~after:(entries ()) in
       (match
          Result.bind (Project.load ())
-           (gate_dependency_change ~for_deps:true ~accept ~touched)
+           (gate_dependency_change ~for_deps:true ~on_refused ~on_accepted ~accept ~touched)
        with
        | Ok () -> Ok ()
        | Error msg ->

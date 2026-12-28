@@ -380,6 +380,9 @@ let extern_borrow_table : (string * bool list) list = [
        buffer for inet_pton and keeps nothing. *)
   ("http_server_bind_host", [true]);
   ("http_send_early_hints", [true; true]);
+  ("http_conn_peer",        [true]);
+  ("http_conn_is_tls",      [true]);
+  ("http_conn_version",     [true]);
   (* march_https.c copies or reads its path / PEM Strings (into C buffers or
      an OpenSSL context) and keeps nothing. *)
   ("http_server_tls_configure", [false; true; true; false; false]);

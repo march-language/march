@@ -134,7 +134,13 @@ void *march_conn_from_h2(const struct march_h2_request *r, void *sock);
  * Conn, by every Conn built from it (march_conn_from_parsed). When the
  * connection ends, march_http_conn_sock_done closes it and drops the
  * server's reference; call it before close(fd). */
-void *march_http_conn_sock(int fd);
+struct sockaddr;
+#define MARCH_HTTP_V1 1                /* HTTP/1.x */
+#define MARCH_HTTP_V2 2
+/* [peer], [tls] and [version] are what HttpServer.peer_addr, scheme and
+ * http_version answer for every Conn over the box; they never change. A
+ * [peer] that is not an INET address (AF_UNSPEC) reads "". */
+void *march_http_conn_sock(int fd, const struct sockaddr *peer, int tls, int version);
 void march_http_conn_sock_done(void *sock);
 /* The same close for a connection whose fd is handed on (to a WebSocket
  * thread), not closed: no drain, no shutdown. */

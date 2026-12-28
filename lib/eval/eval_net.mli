@@ -120,3 +120,7 @@ val file_error_of_sys : string -> string -> value
 val csv_open_impl : value list -> value
 val csv_next_row_impl : value list -> value
 val csv_close_impl : value list -> value
+
+(** The numeric IP of a socket's peer, or "" when it is not a connected INET
+    socket. *)
+val peer_ip : Unix.file_descr -> string

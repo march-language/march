@@ -1,0 +1,457 @@
+-- ForgePaths: `forge audit --paths`.
+--
+-- Which calls from the project into its dependencies reach a capability that
+-- they did not reach when forge.caps.lock was recorded, each with one call
+-- chain.  `forge audit` compares what a package declares; this compares what
+-- the functions the project calls can do.
+--
+-- `forge audit --record` keeps, at the end of forge.caps.lock, every
+-- dependency function the project calls and the capabilities it reaches:
+--
+--   [calls]
+--   recorded = true
+--
+--   [[call]]
+--   function = "Netlib.rate"
+--   package = "netlib"
+--   reaches = ["IO.NetConnect"]
+--
+-- The keys are not `name`, `caps` or `grant`, so a forge that does not know
+-- the section reads the rest of the file as before.
+--
+-- The facts come from `forge facts` (docs/tooling.md, "Program facts"), the
+-- rules run on the Datalog engine.
+mod ForgePaths do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  -- One recorded call: the function, its package, and what it reached.
+  type FvCall = { target : String, package : String, reaches : List(String) }
+  derive Eq for FvCall
+
+  -- ── The lock file ─────────────────────────────────────────────────────
+
+  pfn heading() : String do "[calls]" end
+
+  pfn before_heading(lines : List(String), acc : List(String)) : List(String) do
+    match lines do
+      Nil -> List.reverse(acc)
+      Cons(l, rest) ->
+        if string_trim(l) == heading() do List.reverse(acc) else before_heading(rest, Cons(l, acc)) end
+    end
+  end
+
+  pfn has_heading(text : String) : Bool do
+    List.any(string_split(text, "\n"), fn l -> string_trim(l) == heading())
+  end
+
+  doc "The lock file without its calls section, ending in one empty line."
+  fn without_calls(text : String) : String do
+    let kept = string_join(before_heading(string_split(text, "\n"), Nil), "\n")
+    if string_trim(kept) == "" do "" else string_trim_end(kept) ++ "\n\n" end
+  end
+
+  pfn list_text(xs : List(String)) : String do
+    "[" ++ string_join(List.map(xs, fn x -> ForgeAudit.toml_string(x)), ", ") ++ "]"
+  end
+
+  pfn call_text(c : FvCall) : String do
+    "[[call]]\nfunction = " ++ ForgeAudit.toml_string(c.target) ++ "\npackage = " ++ ForgeAudit.toml_string(c.package)
+      ++ "\nreaches = " ++ list_text(c.reaches) ++ "\n"
+  end
+
+  doc "The calls section of a lock file."
+  fn calls_text(calls : List(FvCall)) : String do
+    string_join(Cons(heading() ++ "\nrecorded = true\n", List.map(calls, fn c -> call_text(c))), "\n")
+  end
+
+  pfn strings_of(items : List(ForgeToml.FtValue)) : List(String) do
+    List.filter_map(items, fn v ->
+      match v do
+        ForgeToml.FtStr(s) -> Some(s)
+        _ -> None
+      end)
+  end
+
+  doc "The recorded calls; `None` when the file has no calls section."
+  fn read_calls(text : String) : Result(Option(List(FvCall)), String) do
+    if !has_heading(text) do Ok(None)
+    else
+      match ForgeToml.parse(text) do
+        Err((ln, msg)) -> Err("forge.caps.lock:" ++ int_to_string(ln) ++ ": " ++ msg)
+        Ok(toml) ->
+          Ok(Some(List.filter_map(ForgeToml.sections_named(toml, "call"), fn sec ->
+            let pairs = ForgeToml.pairs_of(sec)
+            match (ForgeToml.get_string(pairs, "function"), ForgeToml.get_string(pairs, "package"), ForgeToml.find(pairs, "reaches")) do
+              (Some(f), Some(p), Some(ForgeToml.FtArray(items))) -> Some({ target: f, package: p, reaches: strings_of(items) })
+              _ -> None
+            end)))
+      end
+    end
+  end
+
+  -- ── The rules ─────────────────────────────────────────────────────────
+
+  doc """
+  `inside(F)`: the project's code, and stdlib code it reaches without going
+  through a dependency. `entry(F, P)`: the first dependency function on a
+  way out of it, of package `P`. `reach(F, C)`: some function that `F` leads
+  to needs `C`. `covered(F, C)`: the recorded call already reached `C` or a
+  capability that contains it. `fresh`: a recorded call reaches more.
+  `started`: a call that was not recorded. `gained(P, C)`: the package
+  declares a capability its recorded set does not cover, and `idle(F, P, C)`
+  is code of it that uses the capability and that the project cannot reach.
+  `near`, `arrive`: the way from `main`, for the chain that is printed.
+  """
+  fn rules() : String do
+    "[owner] owner(F, P) :- fn(F, _, M), module_pkg(M, P). "
+    ++ "[mine] mine(F) :- owner(F, P), project(P). "
+    ++ "[dep] dep_fn(F, P) :- owner(F, P), not project(P). "
+    ++ "[dep_code] dep_code(F) :- dep_fn(F, _). "
+    ++ "[start] inside(F) :- mine(F). "
+    ++ "[step] inside(G) :- inside(F), refs(F, G), not dep_code(G). "
+    ++ "[enter] entry(G, P) :- inside(F), refs(F, G), dep_fn(G, P). "
+    ++ "[main] near(F) :- main_fn(F). "
+    ++ "[near] near(G) :- near(F), refs(F, G), inside(G). "
+    ++ "[arrive] arrive(G) :- near(F), refs(F, G), dep_code(G). "
+    ++ "[own] reach(F, C) :- cap(F, C). "
+    ++ "[through] reach(F, C) :- refs(F, G), reach(G, C). "
+    ++ "[parent] under(K, P) :- cap_parent(K, P). "
+    ++ "[ancestor] under(K, A) :- cap_parent(K, P), under(P, A). "
+    ++ "[same] covered(F, C) :- before(F, C). "
+    ++ "[wider] covered(F, C) :- before(F, D), under(C, D). "
+    ++ "[fresh] fresh(F, P, C) :- entry(F, P), known(F), reach(F, C), not covered(F, C). "
+    ++ "[started] started(F, P, C) :- entry(F, P), reach(F, C), not known(F). "
+    ++ "[base] base_covers(P, C) :- base_cap(P, C). "
+    ++ "[base_wider] base_covers(P, C) :- base_cap(P, D), under(C, D). "
+    ++ "[gained] gained(P, C) :- module_pkg(M, P), module_needs(M, C), base_pkg(P), not base_covers(P, C). "
+    ++ "[used] used(F) :- entry(F, _). "
+    ++ "[used_on] used(G) :- used(F), refs(F, G). "
+    ++ "[holds] holder(F, P, C) :- dep_fn(F, P), cap(F, C). "
+    ++ "[holds_lib] holder(F, P, C) :- dep_fn(F, P), refs(F, S), fn(S, stdlib, _), reach(S, C). "
+    ++ "[idle] idle(F, P, C) :- gained(P, C), holder(F, P, C), not used(F). "
+    ++ "[idle_part] idle(F, P, C) :- gained(P, D), holder(F, P, C), under(C, D), not used(F). "
+    ++ "[blind_own] blind(F) :- inside(F), unknown(F). "
+    ++ "[blind_dep] blind(F) :- used(F), unknown(F)."
+  end
+
+  pfn s(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  pfn text_of(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(x) -> x
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  pfn kind_of(cap : String) : String do
+    match string_split_first(cap, "(") do
+      Some((k, _)) -> string_trim(k)
+      None -> cap
+    end
+  end
+
+  -- Forge names the package of each module that has a file.  A module inside
+  -- one belongs to the same package.
+  pfn package_of(known : List((String, String)), m : String) : Option(String) do
+    match List.find(known, fn k -> match k do (n, _) -> n == m end) do
+      Some((_, p)) -> Some(p)
+      None ->
+        match string_last_index_of(m, ".") do
+          Some(i) -> package_of(known, string_slice(m, 0, i))
+          None -> None
+        end
+    end
+  end
+
+  pfn inner_modules(facts : List(Datalog.DlFact)) : List(Datalog.DlFact) do
+    let known = List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("module_pkg", Cons(Datalog.DlSym(m), Cons(Datalog.DlSym(p), Nil))) -> Some((m, p))
+        _ -> None
+      end)
+    let named = ForgeAudit.sort_uniq(List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("fn", Cons(_, Cons(Datalog.DlSym("user"), Cons(Datalog.DlSym(m), Nil)))) -> Some(m)
+        _ -> None
+      end))
+    List.filter_map(named, fn m ->
+      if List.any(known, fn k -> match k do (n, _) -> n == m end) do None
+      else
+        match package_of(known, m) do
+          Some(p) -> Some(Datalog.fact("module_pkg", [s(m), s(p)]))
+          None -> None
+        end
+      end)
+  end
+
+  doc """
+  The database for one project: its facts, the recorded calls, and each
+  package's recorded capabilities. One proof is kept for each derived fact.
+  """
+  fn solve(facts : List(Datalog.DlFact), project : String, calls : List(FvCall), base : List((String, List(String))))
+      : Result(Datalog.DlDb, String) do
+    let mains = List.map(ForgeCmdFacts.mains(facts), fn m -> Datalog.fact("main_fn", [s(m)]))
+    let known = List.map(calls, fn c -> Datalog.fact("known", [s(c.target)]))
+    let before = List.flat_map(calls, fn c -> List.map(c.reaches, fn k -> Datalog.fact("before", [s(c.target), s(k)])))
+    let pkgs = List.map(base, fn b -> match b do (p, _) -> Datalog.fact("base_pkg", [s(p)]) end)
+    let caps = List.flat_map(base, fn b ->
+      match b do (p, cs) -> List.map(cs, fn c -> Datalog.fact("base_cap", [s(p), s(kind_of(c))])) end)
+    let given = List.concat([[Datalog.fact("project", [s(project)])], mains, known, before, pkgs, caps, inner_modules(facts), facts])
+    match Datalog.of_string(rules()) do
+      Err(e) -> Err("--paths: " ++ Datalog.error_to_string(e))
+      Ok(prog) ->
+        match Datalog.run_with(prog, given, Datalog.DlFirst, 1000000) do
+          Err(e) -> Err("--paths: " ++ Datalog.error_to_string(e))
+          Ok(db) -> Ok(db)
+        end
+    end
+  end
+
+  pfn triples(db : Datalog.DlDb, pred : String) : List((String, String, String)) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Cons(b, Cons(c, Nil))) -> Some((text_of(a), text_of(b), text_of(c)))
+        _ -> None
+      end)
+  end
+
+  pfn pairs(db : Datalog.DlDb, pred : String) : List((String, String)) do
+    List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Cons(b, Nil)) -> Some((text_of(a), text_of(b)))
+        _ -> None
+      end)
+  end
+
+  pfn str_le(a : String, b : String) : Bool do ForgeText.order(a, b) <= 0 end
+
+  doc "Every call from the project into a dependency, with the capabilities it reaches: what `--record` keeps."
+  fn current(db : Datalog.DlDb) : List(FvCall) do
+    let found = List.map(pairs(db, "entry"), fn e ->
+      match e do
+        (f, p) ->
+          let rows = Datalog.query(db, Datalog.atom("reach", [Datalog.DlVal(s(f)), Datalog.DlVar("C")]))
+          let caps = List.filter_map(rows, fn bs ->
+            match bs do
+              Cons((_, c), Nil) -> Some(text_of(c))
+              _ -> None
+            end)
+          { target: f, package: p, reaches: ForgeAudit.sort_uniq(caps) }
+      end)
+    List.sort_by(found, fn (a, b) -> str_le(a.target, b.target))
+  end
+
+  -- ── Chains ────────────────────────────────────────────────────────────
+
+  -- The functions a proof walks, `F` of `pred(F, ..)` first: it rests on a
+  -- `refs` edge and on one more proof of the relation `walk`.
+  pfn walked(p : Datalog.DlProof, walk : String) : List(String) do
+    match p do
+      Datalog.DlBy(Datalog.DlFact(_, Cons(f, _)), _, premises, _) ->
+        let deeper = List.flat_map(premises, fn q ->
+          match q do
+            Datalog.DlBy(Datalog.DlFact(pred, _), _, _, _) ->
+              if pred == walk do walked(q, walk) else Nil end
+            _ -> Nil
+          end)
+        Cons(text_of(f), deeper)
+      _ -> Nil
+    end
+  end
+
+  -- The way in, from `main` when there is one, else from the project
+  -- function nearest the call.  A proof is read from its end, so reversed.
+  pfn way_in(db : Datalog.DlDb, f : String, pkg : String) : List(String) do
+    match Datalog.explain(db, Datalog.fact("arrive", [s(f)])) do
+      Some(p) -> List.reverse(walked(p, "near"))
+      None ->
+        match Datalog.explain(db, Datalog.fact("entry", [s(f), s(pkg)])) do
+          Some(p) -> List.reverse(walked(p, "inside"))
+          None -> [f]
+        end
+    end
+  end
+
+  doc "One call chain from the project through the dependency function `f` to code that needs `cap`."
+  fn chain(db : Datalog.DlDb, f : String, pkg : String, cap : String) : List(String) do
+    let after = match Datalog.explain(db, Datalog.fact("reach", [s(f), s(cap)])) do
+      Some(p) -> List.drop(walked(p, "reach"), 1)
+      None -> Nil
+    end
+    List.append(way_in(db, f, pkg), after)
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  pfn chain_line(db : Datalog.DlDb, f : String, pkg : String, cap : String) : String do
+    "    " ++ string_join(chain(db, f, pkg, cap), " -> ")
+  end
+
+  -- The rows of one package, by function and then capability.
+  pfn of_package(rows : List((String, String, String)), pkg : String) : List((String, String)) do
+    let mine = List.filter_map(rows, fn r -> match r do (f, p, c) -> if p == pkg do Some((f, c)) else None end end)
+    List.sort_by(mine, fn (a, b) ->
+      match (a, b) do ((f, c), (g, d)) -> if f == g do str_le(c, d) else str_le(f, g) end end)
+  end
+
+  pfn caps_idle(rows : List((String, String))) : List(String) do
+    ForgeAudit.sort_uniq(List.map(rows, fn r -> match r do (_, c) -> c end))
+  end
+
+  pfn package_lines(db : Datalog.DlDb, recorded : Bool, pkg : String, fresh : List((String, String)),
+                    started : List((String, String)), idle : List((String, String))) : List(String) do
+    let a = List.flat_map(fresh, fn r ->
+      match r do (f, c) -> ["  " ++ f ++ " now reaches " ++ c, chain_line(db, f, pkg, c)] end)
+    let b = List.flat_map(started, fn r ->
+      match r do
+        (f, c) ->
+          let said = if recorded do " is a new call, and reaches " else " reaches " end
+          ["  " ++ f ++ said ++ c, chain_line(db, f, pkg, c)]
+      end)
+    let c = List.flat_map(caps_idle(idle), fn cap ->
+      Cons("  it also uses " ++ cap ++ " in code that yours does not reach:",
+           List.filter_map(idle, fn r -> match r do (f, k) -> if k == cap do Some("    " ++ f) else None end end)))
+    Cons(pkg, List.append(a, List.append(b, c)))
+  end
+
+  pfn blind_lines(db : Datalog.DlDb) : List(String) do
+    let names = List.sort_by(List.filter_map(Datalog.facts(db, "blind"), fn row ->
+      match row do
+        Cons(f, Nil) -> Some(text_of(f))
+        _ -> None
+      end), fn (a, b) -> str_le(a, b))
+    match names do
+      Nil -> Nil
+      _ ->
+        let n = List.length(names)
+        let who = if n == 1 do "1 function on the way calls" else int_to_string(n) ++ " functions on the way call" end
+        List.append(["", "This may not be everything: " ++ who ++ " a value whose origin is not known", ""],
+                    List.map(names, fn f -> "  " ++ f))
+    end
+  end
+
+  doc """
+  What `forge audit --paths` prints, and whether it found anything. `picked`
+  limits it to these packages; empty means all. `recorded` is false when the
+  lock file has no calls section: then nothing is known to be new.
+  """
+  fn render(db : Datalog.DlDb, recorded : Bool, picked : List(String)) : (List(String), Bool) do
+    let fresh = triples(db, "fresh")
+    let started = triples(db, "started")
+    let idle = triples(db, "idle")
+    let named = ForgeAudit.sort_uniq(List.map(List.concat([fresh, started, idle]), fn r -> match r do (_, p, _) -> p end))
+    let pkgs = List.filter(named, fn p -> List.is_empty(picked) || List.any(picked, fn o -> o == p))
+    let body = List.intersperse(List.map(pkgs, fn p ->
+      package_lines(db, recorded, p, of_package(fresh, p), of_package(started, p), of_package(idle, p))), [""])
+    let head = if recorded do Nil
+      else ["forge.caps.lock has no recorded calls, so this lists every path, not only the new ones.",
+            "`forge audit --record` records them.", ""] end
+    let main_part = match pkgs do
+      Nil ->
+        if recorded do ["no call into a dependency reaches a capability that was not recorded"]
+        else ["no call into a dependency reaches a capability"] end
+      _ -> List.concat(body)
+    end
+    (List.concat([head, main_part, blind_lines(db)]), !List.is_empty(pkgs))
+  end
+
+  -- ── The commands ──────────────────────────────────────────────────────
+
+  pfn read(file : String) : Option(String) do
+    match File.read(file) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        println(l)
+        each_line(rest)
+    end
+  end
+
+  pfn load(cwd : String, facts_file : String)
+      : Result((ForgeProject.FpProject, List(Datalog.DlFact)), String) do
+    match ForgeProject.load(cwd) do
+      (_, _, Err(e)) -> Err(e)
+      (_, _, Ok(proj)) ->
+        match read(facts_file) do
+          None -> Err("cannot read the facts file " ++ facts_file)
+          Some(text) ->
+            match ForgeFacts.parse(text) do
+              Err(e) -> Err(e)
+              Ok(facts) -> Ok((proj, facts))
+            end
+        end
+    end
+  end
+
+  pfn lock_path(proj : ForgeProject.FpProject) : String do proj.root ++ "/forge.caps.lock" end
+
+  doc """
+  `forge audit --paths`: print what is new since the recorded calls. `gate`
+  is `forge add` and `forge deps` explaining a refusal: only the packages
+  they changed, and nothing at all when there is nothing to show.
+  """
+  fn run(cwd : String, facts_file : String, gate : Bool, picked : List(String)) : Result((), String) do
+    let? (proj, facts) = load(cwd, facts_file)
+    let text = match read(lock_path(proj)) do
+      Some(t) -> t
+      None -> ""
+    end
+    let? recorded = read_calls(text)
+    let calls = match recorded do
+      Some(cs) -> cs
+      None -> Nil
+    end
+    let? db = solve(facts, proj.name, calls, ForgeAudit.read_baseline(text))
+    match render(db, recorded != None, picked) do
+      (lines, found) ->
+        if gate && !found do ()
+        else
+          each_line(if gate do [""] else Nil end)
+          each_line(lines)
+        end
+        Ok(())
+    end
+  end
+
+  doc """
+  Write the calls section of forge.caps.lock, which must exist. With `picked`,
+  replace the calls into those packages and keep the rest, and leave a file
+  without the section alone.
+  """
+  fn record(cwd : String, facts_file : String, picked : List(String)) : Result((), String) do
+    let? (proj, facts) = load(cwd, facts_file)
+    match read(lock_path(proj)) do
+      None -> Err("there is no forge.caps.lock to record calls in")
+      Some(text) ->
+        let? recorded = read_calls(text)
+        let? db = solve(facts, proj.name, Nil, Nil)
+        let now = current(db)
+        let touched = fn p -> List.any(picked, fn o -> o == p)
+        match (picked, recorded) do
+          (Cons(_, _), None) -> Ok(())
+          _ ->
+            let old = match recorded do
+              Some(cs) -> cs
+              None -> Nil
+            end
+            let calls = if List.is_empty(picked) do now
+              else
+                List.sort_by(List.append(List.filter(old, fn c -> !touched(c.package)), List.filter(now, fn c -> touched(c.package))),
+                             fn (a, b) -> str_le(a.target, b.target))
+              end
+            match File.write(lock_path(proj), without_calls(text) ++ calls_text(calls)) do
+              Ok(Ok(_)) -> Ok(())
+              _ -> Err("cannot write " ++ lock_path(proj))
+            end
+        end
+    end
+  end
+end

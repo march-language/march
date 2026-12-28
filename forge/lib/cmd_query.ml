@@ -98,12 +98,8 @@ let run ?(release = false) ?target ?at ?(json = false) (args : string list)
       let files = Cmd_build.find_march_files (Filename.concat root "lib") in
       let sources = match entry with Some e -> e :: files | None -> files in
       let hcr =
-        match proj.Project.project_type, proj.Project.hot_reload with
-        | (Project.App | Project.Tool), Some hr ->
-          (match hr.hr_module_prefix, hr.hr_public_key with
-           | Some prefix, Some public_key -> Some { Cmd_build.prefix; public_key }
-           | _ -> None)
-        | _ -> None in
+        (* As [forge build]: a dev build has no hot reload. *)
+        if release then Cmd_build.hcr_of proj else None in
       let ffi_flags =
         Cmd_build.ffi_query_flags ?target ~release proj
         ^ topology_flags ~root

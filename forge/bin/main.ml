@@ -182,6 +182,12 @@ let build_cmd =
                  cross-compile a dynamic-glibc Linux binary via $(b,zig cc). \
                  Use $(b,js) to emit an ES module (.mjs) for browsers and Node.js.")
   in
+  let hot_reload =
+    Arg.(value & flag & info ["hot-reload"]
+           ~doc:"Make a debug build hot-reloadable, as a $(b,--release) build of a project with a \
+                 $(b,[hot-reload]) section always is. A plain dev build is not, and \
+                 $(b,forge deploy hot) cannot patch it.")
+  in
   let wasm_tracing_heap =
     Arg.(value & flag & info ["wasm-tracing-heap"]
            ~doc:"Use the host-driven tracing heap with $(b,--target wasm32-unknown-unknown).")
@@ -194,12 +200,19 @@ let build_cmd =
      | Error _ -> ());
     Printf.printf "built: %s\n%!" binary
   in
-  let run r d f pkg tgt tracing_heap =
+  let run r hr d f pkg tgt tracing_heap =
     if tracing_heap && not (Cmd_build.is_browser_target tgt) then begin
       prerr_endline "error: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
       exit 1
     end;
     let extra_flags = if tracing_heap then " --wasm-tracing-heap" else "" in
+    let build () =
+      match Project.load () with
+      | Ok proj when hr && Cmd_build.hcr_of proj = None ->
+        Error "--hot-reload needs an app with module_prefix and public_key in forge.toml's [hot-reload]"
+      | _ ->
+        Cmd_build.build ~release:r ~hot_reload:(r || hr) ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags ()
+    in
     let cwd = Sys.getcwd () in
     match Workspace.find_root cwd with
     | Some root when root = cwd ->
@@ -207,23 +220,23 @@ let build_cmd =
       if members <> [] then
         (match Workspace.run_for_members ~root ~members ~package:pkg
                  (fun () ->
-                    match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+                    match build () with
                     | Ok binary -> report binary; Ok ()
                     | Error m   -> Error m) with
          | Ok ()   -> ()
          | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
       else begin
-        match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+        match build () with
         | Ok binary -> report binary
         | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
       end
     | _ ->
-      match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+      match build () with
       | Ok binary -> report binary
       | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "build" ~doc:"Build the current project")
-    Term.(const run $ release $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
+    Term.(const run $ release $ hot_reload $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
 
 (* ----------------------------------------------------------------- forge check *)
 
@@ -650,7 +663,8 @@ let deps_cmd =
   in
   let install_term =
     Term.(const (fun ac ->
-        handle (Cmd_audit.deps_with_gate ~accept:ac ~resolve:Cmd_deps.run))
+        handle (Cmd_audit.deps_with_gate ~on_refused:Cmd_audit_paths.explain_refusal
+                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:ac ~resolve:Cmd_deps.run))
           $ accept_caps)
   in
   Cmd.group ~default:install_term
@@ -1626,10 +1640,19 @@ let audit_cmd =
                  checked, tests included, and every file is put back if that \
                  fails. Never widens a grant.")
   in
-  let run r inferred allow_unanalyzable laws strength why explain narrow apply release against verify_download code_diff json registry insecure =
+  let paths =
+    Arg.(value & flag &
+         info ["paths"]
+           ~doc:"Instead of comparing what each dependency declares, list the \
+                 calls from the project into its dependencies that reach a \
+                 capability they did not reach when forge.caps.lock was \
+                 recorded, each with one call chain. Only reports: exits 0 \
+                 whatever it finds. Runs in the forge-march program.")
+  in
+  let run r inferred allow_unanalyzable laws strength why explain narrow apply paths release against verify_download code_diff json registry insecure =
     let result =
       match release with
-      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply ->
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply || paths ->
           Error "--release cannot be combined with local capability or law audit options"
       | Some spec ->
           let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
@@ -1638,6 +1661,10 @@ let audit_cmd =
       | None when Option.is_some against || verify_download || code_diff || json
                    || Option.is_some registry || insecure ->
           Error "release audit options require --release PACKAGE@VERSION"
+      | None when paths ->
+          if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply then
+            Error "--paths is a report of its own: it cannot be combined with other audit options"
+          else Cmd_audit_paths.report ()
       | None when narrow ->
           if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain then
             Error "--narrow is a report of its own: it cannot be combined with other audit options"
@@ -1665,11 +1692,15 @@ let audit_cmd =
                  it (no `march caps --declared`, or a pin that is not
                  installed): then, and with no program, the OCaml audit. *)
               let flag on name = if on then [ name ] else [] in
+              let done_ status =
+                if status = 0 && r then Cmd_audit_paths.record ();
+                Ok status
+              in
               match March_program.run
                       ("audit" :: flag r "--record" @ flag inferred "--inferred"
                        @ flag allow_unanalyzable "--allow-unanalyzable") with
-              | Some status when status <> 3 -> Ok status
-              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+              | Some status when status <> 3 -> done_ status
+              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
               | Some _ ->
                 (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
                  | Some v when v <> "" && v <> "0" ->
@@ -1726,7 +1757,7 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow $ apply
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow $ apply $ paths
           $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)

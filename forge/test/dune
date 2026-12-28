@@ -148,6 +148,24 @@
     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
      (run %{exe:test_audit_march.exe}))))))
 
+; test_audit_paths.ml: `forge audit --paths` (forge/march/paths.march over
+; `forge facts`) against a plain graph search, on generated upgrades. It runs
+; the real forge, forge-march and march (typecheck only: no runtime tree).
+(executable
+ (name test_audit_paths)
+ (modules test_audit_paths)
+ (libraries alcotest str unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_audit_paths.exe}))))))
+
 ; test_audit_narrow.ml: `forge audit --narrow` (forge/march/narrow.march over
 ; `march caps --reach`) against a plain reference and the real grant check, on
 ; projects it generates. It runs the real forge, forge-march and march
@@ -510,7 +528,8 @@
    (setenv FORGE_TEST_BIN %{bin:forge}
     (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
      (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
-      (run %{exe:test_release_build.exe})))))))
+      (setenv MARCH_TEST_FORGE_MARCH %{dep:../bin/forge-march}
+       (run %{exe:test_release_build.exe}))))))))
 
 ; test_so_exports_symbol.ml: Cmd_deploy_hot.so_exports_symbol, the check
 ; `forge deploy hot` uses to find a patch's migrate_state, on a real
