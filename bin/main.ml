@@ -5210,6 +5210,10 @@ let compile filename =
         then Some mod_name
         else None
       ) typecheck_env.March_typecheck.Typecheck.module_caps
+      (* A set.  The table's order is the order modules were checked in, which
+         the typecheck layer changes, and the list is part of every unit's
+         pre-emit key ([March_cas.Unit_key]). *)
+      |> List.sort_uniq String.compare
     in
     let tir = { tir with March_tir.Tir.tm_io_fns = io_modules } in
     (* Ocap phase 4: run-time frames for function `needs` clauses that carry
