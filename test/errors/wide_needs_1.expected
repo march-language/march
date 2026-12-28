@@ -1,0 +1,20 @@
+exit: 0
+-- HINT: CAPABILITY ----------- errors/wide_needs_1.march
+
+Module `Report` declares `needs IO.FileSystem`, which is wider than its code uses. [wide_needs]
+help: declare `needs IO.FileRead` instead.
+
+2 |   needs IO.FileSystem
+      ^^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+2 -   needs IO.FileSystem
+2 +   needs IO.FileRead
+
+    run `march --explain wide_needs`
+
+
+
+after fix: exit 0

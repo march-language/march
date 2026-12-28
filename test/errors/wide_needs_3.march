@@ -1,0 +1,10 @@
+-- `needs IO.Console` already covers all of it: the wide line goes.
+mod Notes do
+  needs IO
+  needs IO.Console
+
+  fn note(s : String) : Unit do
+    println(s)
+    ()
+  end
+end

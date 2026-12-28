@@ -558,6 +558,93 @@ let test_declares_match_runtime_definitions () =
   | ps -> Alcotest.failf "%d prototype problem(s):\n  %s" (List.length ps)
             (String.concat "\n  " ps)
 
+(* ── The browser runtime (wasm32) ───────────────────────────────────────
+
+   runtime/march_runtime_wasm.c defines a part of what the native runtime
+   does.  A program that reaches any other builtin is refused for wasm32
+   (bin/wasm_report.ml).  runtime/wasm-missing.list names every declared
+   runtime function it lacks, and must be exact: a new builtin is implemented
+   there or listed, and a listed one that gains a definition is taken off.
+
+   What it does define must have the declared prototype: a wasm call is
+   checked against its callee's signature, so a mismatch traps. *)
+let wasm_missing_list = "wasm-missing.list"
+
+let test_wasm_runtime_definitions () =
+  let rt = runtime_dir () in
+  let ll = Filename.temp_file "march_wasm_rt" ".ll" in
+  let err = ll ^ ".err" in
+  (* Two files: the driver adds march_wasm_crypto.c to a program that calls one
+     of its functions. *)
+  let compile file =
+    let rc = Sys.command (Printf.sprintf
+        "clang --target=wasm32-unknown-unknown -ffreestanding -O0 -S -emit-llvm \
+         -w -I %s -o %s %s 2> %s"
+        (Filename.quote (Filename.concat rt "third_party/freestanding")) (Filename.quote ll)
+        (Filename.quote (Filename.concat rt file)) (Filename.quote err)) in
+    let ir = read_file ll and errors = read_file err in
+    Sys.remove ll; Sys.remove err;
+    rc, ir, errors in
+  let rc1, ir1, errors1 = compile "march_runtime_wasm.c" in
+  let rc2, ir2, errors2 =
+    if rc1 = 0 then compile "march_wasm_crypto.c" else 0, "", "" in
+  let rc = max rc1 rc2 and ir = ir1 ^ ir2 and errors = errors1 ^ errors2 in
+  if rc <> 0 && Test_helpers.contains "No available targets" errors then
+    (* Apple's clang has no wasm32 target; CI's Linux clang does. *)
+    print_endline "skipped: this clang cannot target wasm32"
+  else begin
+    if rc <> 0 then
+      Alcotest.failf "clang could not compile the browser runtime:\n%s" errors;
+    let defs = Hashtbl.create 512 in
+    String.split_on_char '\n' ir
+    |> List.iter (fun line ->
+        if not (List.mem "internal" (String.split_on_char ' ' line)) then
+          Option.iter (fun (n, sg) -> Hashtbl.replace defs n sg)
+            (parse_sig ~kw:"define " line));
+    let decls =
+      let of_target is_wasm =
+        let buf = Buffer.create 65536 in
+        March_tir.Llvm_builtins.emit_preamble ~is_wasm ~triple:"x" buf;
+        String.split_on_char '\n' (Buffer.contents buf)
+        |> List.filter_map (fun l -> parse_sig ~kw:"declare " (String.trim l))
+        |> List.filter (fun (n, _) ->
+            not (has_prefix "llvm." n) && not (List.mem n declared_libc)) in
+      List.sort_uniq compare (of_target false @ of_target true) in
+    Alcotest.(check bool) "the preamble was read" true (List.length decls > 400);
+    let show (r, ps) = Printf.sprintf "%s(%s)" r (String.concat ", " ps) in
+    let mismatched = List.filter_map (fun (n, sg) ->
+        match Hashtbl.find_opt defs n with
+        | Some d when d <> sg ->
+          Some (Printf.sprintf "%s: declared %s, C defines %s" n (show sg) (show d))
+        | _ -> None) decls in
+    Alcotest.(check (list string)) "prototypes agree on wasm32" [] mismatched;
+    let missing =
+      List.filter_map (fun (n, _) -> if Hashtbl.mem defs n then None else Some n) decls
+      |> List.sort_uniq compare in
+    let path = Filename.concat rt wasm_missing_list in
+    let lines = String.split_on_char '\n' (read_file path) in
+    if Sys.getenv_opt "UPDATE_WASM_MISSING" = Some "1" then begin
+      let header = List.filter (has_prefix "#") lines in
+      let oc = open_out_bin (Filename.concat "runtime" wasm_missing_list) in
+      output_string oc (String.concat "\n" (header @ missing) ^ "\n");
+      close_out oc
+    end else begin
+      let listed = List.filter (fun l -> l <> "" && l.[0] <> '#') lines in
+      let minus a b = List.filter (fun x -> not (List.mem x b)) a in
+      match minus missing listed, minus listed missing with
+      | [], [] -> ()
+      | unlisted, stale ->
+        Alcotest.failf
+          "runtime/%s is out of date.\n\
+           Not defined by march_runtime_wasm.c and not listed: %s\n\
+           Listed, but defined or no longer declared: %s\n\
+           Define a new function in march_runtime_wasm.c if a browser program can \
+           use it; then, from the repository root, rerun this test binary with \
+           UPDATE_WASM_MISSING=1 and review the diff."
+          wasm_missing_list (String.concat " " unlisted) (String.concat " " stale)
+    end
+  end
+
 let tests =
   [ Alcotest.test_case "every typechecked builtin is lowered or listed" `Quick
       test_every_builtin_lowered_or_listed;
@@ -574,4 +661,7 @@ let tests =
       test_no_undeclared_identity_fallthrough;
     Alcotest.test_case "every declared runtime prototype matches its C \
                         definition" `Slow
-      test_declares_match_runtime_definitions ]
+      test_declares_match_runtime_definitions;
+    Alcotest.test_case "the wasm32 runtime defines or lists every declared \
+                        function" `Quick
+      test_wasm_runtime_definitions ]

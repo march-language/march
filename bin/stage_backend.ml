@@ -905,13 +905,21 @@ let place_unit_ir ~(ll : string) ~(text : string) ~(at : string) : unit =
     let oc = open_out_bin at in
     Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () -> output_string oc text)
 
+(** Run [cmd]; its exit code and what it wrote to stderr. *)
+let run_capturing_stderr (cmd : string) : int * string =
+  let err = Filename.temp_file "march_cc" ".err" in
+  let rc = Sys.command (Printf.sprintf "( %s ) 2> %s" cmd (Filename.quote err)) in
+  let text = In_channel.with_open_bin err In_channel.input_all in
+  Sys.remove err;
+  rc, text
+
 (** Emit [tir], compile it and link [out_bin], then store the binary under
     the post-TIR key [ch] (and the source-level key, when there is one).
     Called by [compile] on a post-TIR cache miss.  The labelled arguments are
     [compile]'s own values and the [bin/main.ml] helpers the stage still
     reads, under the names they have there.  Exits the process on a clang or
     link failure, as it did in place. *)
-let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ~emit_key_extra () =
+let run ~target ~tir ~pre_opt_tir ~entry ~is_user_file ~report_diags ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ~emit_key_extra () =
   let () = March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None in
   let () = if Sys.getenv_opt "MARCH_EMIT_PROF" <> None then begin
       let t0 = ref (Unix.gettimeofday ()) in
@@ -1072,10 +1080,31 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
         let ffi_inc =
           if !ffi_c_files = [] then ""
           else " -I" ^ Filename.quote (Filename.dirname wasm_runtime) in
+        (* wasm-ld gives a module 64 KiB of stack, above its static data, so
+           an overflow silently overwrites that data (a dev build releasing a
+           500-level JSON value did).  With the stack first an overflow runs
+           below address 0 and traps.  256 KiB is twice what a dev build
+           needs to parse and release a 512-level JSON value, and leaves room in
+           a module whose embedder caps its memory at 1 MiB; it is zeroed
+           address space, not file size.
+           An `--ffi-link` flag comes later on the line and overrides both. *)
         let flags =
           " -ffreestanding -nostdlib -Wl,--no-entry"
-          ^ " -Wl,--export-memory -Wl,--fatal-warnings" ^ tracing_flag ^ ffi_inc in
-        (clang, flags, heap_sources @ List.rev !ffi_c_files, List.rev !ffi_link_flags)
+          ^ " -Wl,--stack-first -Wl,-z,stack-size=262144"
+          ^ " -Wl,--export-memory -Wl,--fatal-warnings -Wl,--error-limit=0" ^ tracing_flag ^ ffi_inc in
+        (* Ed25519, X25519 and the post-quantum functions take a second to
+           compile, so only a program that calls one gets them. *)
+        let crypto_sources, crypto_inc =
+          let called = March_tir.Llvm_builtins.called_c_symbols () in
+          let wants p = List.exists (String.starts_with ~prefix:p) called in
+          if List.exists wants [ "march_ed25519_"; "march_x25519"; "march_mlkem768_"; "march_mldsa65_" ]
+          then match find_runtime_file "march_wasm_crypto.c" with
+            | Some p ->
+              [p], " -I" ^ Filename.quote (Filename.concat (Filename.dirname p) "third_party/freestanding")
+            | None -> prerr_endline "march: cannot find march_wasm_crypto.c"; exit 1
+          else [], "" in
+        let flags = flags ^ crypto_inc in
+        (clang, flags, crypto_sources @ heap_sources @ List.rev !ffi_c_files, List.rev !ffi_link_flags)
     in
     let wasm_dbg_flag = if !debug_mode || !debug_tui_mode || !debug_info then " -g" else "" in
     let inputs = String.concat " " (List.map Filename.quote
@@ -1084,9 +1113,21 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
       "%s --target=%s%s%s%s -DMARCH_WASM -Wno-unused-command-line-argument %s -o %s"
       (Filename.quote clang) triple target_flags opt_flag wasm_dbg_flag inputs
       (Filename.quote out_bin) in
-    let rc = Sys.command cmd in
+    let rc, cc_stderr = run_capturing_stderr cmd in
     publish_ll ();
+    let undefined, only_undefined = Wasm_report.undefined_symbols cc_stderr in
+    let diags, other =
+      if rc = 0 then [], []
+      else
+        Wasm_report.diagnose ~target:triple ~entry
+          ~is_user_file
+          ~decls:desugared.March_ast.Ast.mod_decls pre_opt_tir undefined in
+    if diags <> [] && other = [] && only_undefined then begin
+      report_diags diags; exit 1
+    end;
+    prerr_string cc_stderr;
     if rc <> 0 then begin
+      report_diags diags;
       Printf.eprintf "march: WASM compilation failed (exit %d)\n  cmd: %s\n" rc cmd; exit 1
     end else begin
       stamp "clang";
@@ -1099,7 +1140,11 @@ let run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~
          Option.iter (fun f -> f ~user_files ~artifact:out_bin
                          ~diag:(Buffer.contents replay_log)) !depend_store
        | None -> ());
-      Printf.eprintf "compiled %s (%s)\n" out_bin target_label
+      Printf.eprintf "compiled %s (%s)\n" out_bin target_label;
+      (match target with
+       | March_tir.Llvm_emit.Wasm32Unknown ->
+         Option.iter prerr_string (Wasm_report.import_note (Wasm_report.runtime_imports out_bin))
+       | _ -> ())
     end
   end else begin
     (* ── Native compilation path ────────────────────────────────── *)

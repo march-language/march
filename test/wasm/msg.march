@@ -1,0 +1,12 @@
+-- A `Msg` type: its constructors without arguments can be made from their names.
+mod Msg do
+  type Msg = Set(Int) | Inc | Reset
+  fn update(state : String, msg : String) : String do
+    match apply(msg) do
+    Inc -> "i"
+    _ -> state
+    end
+  end
+  pfn apply(s : String) : Msg do if s == "Inc" do Inc else if s == "r" do Reset else Set(3) end end end
+  fn render(state : String) : String do state end
+end

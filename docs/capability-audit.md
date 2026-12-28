@@ -222,6 +222,92 @@ what each dependency needs, and the compiler's capability lattice. It runs in
 the `forge-march` program, the part of forge written in March. Release archives
 after 0.10.0 carry it in `libexec/`; a forge that cannot find it says so.
 
+<a id="narrowing"></a>
+### `--narrow`: the smallest grant that still works
+
+`forge audit --narrow` proposes a `grant` for each dependency the project
+lists: exactly the capabilities that the code the project reaches in it needs.
+
+```
+$ forge audit --narrow
+narrow: 2 dependencies, 2 proposals
+
+legacy: no grant
+  propose: grant = ["IO.Clock"]
+    IO.Clock  App.report → Legacy.stamp → Legacy.now
+
+reader: grant = ["IO.FileSystem", "IO.Clock"]
+  propose: grant = ["IO.FileRead"]
+  IO.FileSystem: only IO.FileRead is needed
+  IO.Clock: nothing the project reaches needs it
+    IO.FileRead  App.go → Reader.load
+
+The project's own modules:
+  lib/app.march:2: Module `App` declares `needs IO`, which is wider than its code uses.
+    help: declare `needs IO.Clock, IO.FileRead` instead.
+```
+
+Each capability comes with one chain of calls that needs it, from the project
+to the function. Nothing is written: copy a proposal into `forge.toml` if you
+agree with it, or let [`--apply`](#narrowing-apply) write them all. `forge check` then accepts the project, and taking any entry
+out of the proposal makes it refuse, unless only a test needs the entry.
+
+- **It describes the code as it is.** A call you add later may need more, and
+  the build then says so. That refusal is the point of a tight grant.
+- **The project's tests count**, because `forge test` runs under the grants
+  too. A capability only a test needs shows the test in its chain. Doctests are
+  not read.
+- **C code counts for the whole package**, called or not, as the grant check
+  has it.
+- **A call that cannot be traced stops the proposal.** A dependency that calls
+  a function it finds in a record, say, gets `no proposal`, the chain to that
+  call, and what is known so far.
+- **An entry with a scope is kept as written**
+  (`IO.FileRead("/srv/data")`). The report compares kinds of capability, not
+  paths or hosts.
+- **A grant a dependency writes for its own dependencies** is not judged.
+  Neither is a package only a dependency lists: its calls count under the
+  dependency that makes them.
+
+The last section lists the project's own modules whose `needs` is wider than
+their code, the [`wide_needs`]({{ site.baseurl }}/docs/errors/wide_needs/) hint.
+Like `--why`, the report is made by the `forge-march` program.
+
+<a id="narrowing-apply"></a>
+#### `--apply`: write the changes
+
+`forge audit --narrow --apply` writes every proposal into `forge.toml` and
+narrows your own modules' `needs` lines:
+
+```
+$ forge audit --narrow --apply
+narrow: checking the project as it is
+  0.23s
+checked 1 file(s) in /home/me/app/lib
+narrow: checking it with the changes
+  8.89s
+checked 1 file(s) in /home/me/app/lib
+narrow: 3 changes
+  forge.toml: legacy: no grant -> grant = ["IO.Clock"]
+  forge.toml: reader: grant = ["IO.FileSystem", "IO.Clock"] -> grant = ["IO.FileRead"]
+  lib/app.march:2: needs IO -> needs IO.Clock, IO.FileRead
+```
+
+- **All or nothing.** The project must pass `forge check` before the change and
+  after it, and its tests must still typecheck. If they do not, every file is
+  put back and the command exits 1. It does not run your tests.
+- **It never widens.** A grant that is too small for what the project (or its
+  tests) reaches is listed under `left as it is`, with what is missing.
+- **It leaves what it cannot be sure of.** That is a dependency with `no
+  proposal`, and a line whose edit would drop a comment. Each is listed.
+- **Only your project's files change**: `forge.toml` and the modules it owns,
+  never a dependency's. The rest of each file is kept byte for byte.
+- **A dependency with no grant gets one**, which is `grant = []` when the
+  project uses none of its capabilities. From then on a new use needs a wider grant.
+
+Review the result with `git diff`. `forge fix --only wide_needs` narrows the
+`needs` lines alone.
+
 <a id="auditing-grants"></a>
 ### Grants
 
@@ -272,8 +358,9 @@ or `not applied: not installed` when the granted package is missing.
 
 `forge audit --inferred` runs `march caps` over each dependency to infer the
 capabilities its own code uses, instead of reading its `needs` declarations.
-It does not see a capability reached through a stdlib or dependency
-*function*. It also needs every dependency to typecheck. (It was written to
+A capability reached through a stdlib function counts. One reached through
+another dependency's *function* does not: it is listed under that dependency.
+It also needs every dependency to typecheck. (It was written to
 catch a capability builtin called directly with no matching `needs`, which
 the compiler only warned about before 2026-08-06; that is now a compile error.)
 

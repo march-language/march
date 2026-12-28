@@ -1,0 +1,36 @@
+-- Float text: "%.12g" plus a '.', the same digits natively and on wasm32
+-- (scripts/test-wasm-islands.sh).
+mod Floats do
+  needs IO.Console
+
+  pfn texts() : List(String) do
+    ["0", "-0", "1", "3.14", "0.1", "2.5", "99.99", "100", "-0.5", "0.30000000000000004",
+     "123456789.125", "999999999999", "1000000000000", "999999999999.5", "0.0001", "0.00001",
+     "1e-7", "1e21", "1e22", "1e100", "-1e-100", "1.7976931348623157e308", "5e-324",
+     "2.2250738585072014e-308", "9.999999999995", "9.99999999999949", "0.5000000000005",
+     "1.00000000000049", "1.0000000000005", "4503599627370497.5", "inf", "-inf", "nan"]
+  end
+
+  -- Many values over the whole exponent range.
+  pfn spread(i : Int, acc : List(String)) : List(String) do
+    if i == 0 do acc
+    else
+      let digits = int_to_string(i * 7919 * 104729 * 31 % 10000000000000)
+      let e = int_to_string(i * 37 % 616 - 320)
+      spread(i - 1, Cons(digits ++ "e" ++ e, acc))
+    end
+  end
+
+  pfn text(s : String) : String do
+    match string_to_float(s) do
+    Some(f) -> float_to_string(f)
+    None -> "none"
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    println(String.join(List.map(texts(), text), "\n"))
+    println(String.join(List.map(spread(2000, []), text), "\n"))
+    ()
+  end
+end

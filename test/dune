@@ -52,9 +52,9 @@
 ; ubuntu runner), so ci.yml runs each as its own job via its per-test alias
 ; (`dune build @test/runtest-run_codegen`, ...) and runs everything else with
 ; MARCH_CI_RUNTEST_SPLIT=1 set, which drops exactly these three stanzas (exe
-; and alias both) from `dune runtest`, along with run_cap_conformance,
+; and alias both) from `dune runtest`, along with
 ; run_errors and test_jit, which CI runs in the `forge` shard, and
-; run_dep_grants, which it runs in the `captures` shard,
+; run_dep_grants and run_cap_conformance, which it runs in the `captures` shard,
 ; and run_captures, which gives that shard its name. Unset --
 ; every local run -- nothing
 ; changes. Do not set it outside that CI job: a local `dune runtest` with it
@@ -6702,6 +6702,10 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;                                Option(Float) cell that llvm_case unboxes ->
 ;                                SIGSEGV in march_unbox_float /
 ;                                march_string_concat3
+;   record_from_list_float       a Float in the list was stored as its box's
+;                                address, not its value
+;   record_from_list_update      `{ r with b: v }` typed as a record of `b` alone;
+;                                a Float field read as raw bits -> SIGSEGV
 ;   vault_non_string_key         a non-String key: fixed by PR #315 without a
 ;                                fixture, pinned here
 ;   record_get_let_bound_eq      an un-annotated `let` LET-GENERALIZED the
@@ -6753,6 +6757,48 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        native/record_erased_field_repr.expected)
  (action (diff native/record_erased_field_repr.expected
                native_record_erased_field_repr.out)))
+
+(rule
+ (targets native_record_from_list_float native_record_from_list_float.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_float.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_float
+         native/record_from_list_float.march)
+    (with-stdout-to native_record_from_list_float.out
+         (system "./native_record_from_list_float"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_float.out
+       native/record_from_list_float.expected)
+ (action (diff native/record_from_list_float.expected
+               native_record_from_list_float.out)))
+
+(rule
+ (targets native_record_from_list_update native_record_from_list_update.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_update.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_update
+         native/record_from_list_update.march)
+    (with-stdout-to native_record_from_list_update.out
+         (system "./native_record_from_list_update"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_update.out
+       native/record_from_list_update.expected)
+ (action (diff native/record_from_list_update.expected
+               native_record_from_list_update.out)))
 
 (rule
  (targets native_record_get_let_bound_eq native_record_get_let_bound_eq.out)
@@ -18085,7 +18131,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ; UPDATE_CAP_CONFORMANCE=1 ./_build/default/test/run_cap_conformance.exe -e
 (test
  (name run_cap_conformance)
- ; Runs in CI's `forge` shard (ci.yml), not `rest` or `compiler`: its five
+ ; Runs in CI's `captures` shard (ci.yml), not `rest` or `compiler`: its five
  ; runtimes per fixture (~8 min there) pushed `rest`, then `compiler`
  ; (beside run_compiler), past the 75-minute step timeout.
  (enabled_if
