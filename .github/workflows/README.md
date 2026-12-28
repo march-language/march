@@ -33,8 +33,8 @@ and a job that leaves cores idle (see `MARCH_TEST_PROCS` in the `test` rows).
 | [`release.yml`](release.yml) | push of a `v*` tag; manual | Builds and publishes a versioned release, only if the tag's commit is green on `main` (`gate`). Run manually with a `tag` to rebuild an existing release's archives and replace them. |
 | [`build.yml`](build.yml) | called by nightly/release | Builds the three distributable archives. Not triggered on its own. |
 | [`gen-stdlib-docs.yml`](gen-stdlib-docs.yml) | push to `main` touching `stdlib/**` | Regenerates the committed stdlib API pages and search index. |
-| [`gen-browser-repl.yml`](gen-browser-repl.yml) | push to `main` touching `lib/**`, `stdlib/**`, `js/**`, the JS runtimes or the Tetris demo | Rebuilds the committed in-browser REPL, live compiler and Tetris playground files (`scripts/build-browser-repl.sh`), smoke-tests them, and commits them if they changed. |
-| [`sync-docs-search-index.yml`](sync-docs-search-index.yml) | push to `main` touching `docs/**` | Regenerates the committed Pagefind index (`docs/pagefind/`). |
+| [`gen-browser-repl.yml`](gen-browser-repl.yml) | push to `main` touching `lib/**`, `stdlib/**`, `js/**`, the JS runtimes or the Tetris demo | Rebuilds the committed in-browser REPL, live compiler and Tetris playground files (`scripts/build-browser-repl.sh`), smoke-tests them, and opens a PR from `bot/browser-repl` if they changed. |
+| [`sync-docs-search-index.yml`](sync-docs-search-index.yml) | push to `main` touching `docs/**` | Regenerates the Pagefind index (`docs/pagefind/`) when it is stale and opens a PR from `bot/search-index`. |
 | [`deploy-pages.yml`](deploy-pages.yml) | push to `main` touching `docs/**` | Publishes the separately built site to `march-language.github.io`. |
 | [`march-lean-dispatch.yml`](march-lean-dispatch.yml) | push to `main` touching the type corpus/checker | Tells the independent Lean re-checker (`march-lean`) to re-run. |
 | [`cleanup-decision-graphs.yml`](cleanup-decision-graphs.yml) | PR closed | Deletes that PR's decision-graph PNGs. |
@@ -60,7 +60,8 @@ apt retry failed downloads. A new job that calls `apt-get` without `march-setup`
 A change whose files are all `*.md` skips `ci.yml` entirely (`paths-ignore`);
 nothing in it reads the repo's Markdown. So does one that touches only the
 site's chrome under `docs/` (`_layouts/`, `_config.yml`, `Gemfile*`, `CNAME`,
-`pagefind/`, `.png`/`.webp` images), alone or with Markdown. The rest of `docs/`
+`pagefind/`, `.png`/`.webp` images) or the bot-owned in-browser March under
+`docs/assets/`, alone or with Markdown. The rest of `docs/`
 is read by `browser-repl` or `conformance` and is not ignored. Mix in any other
 file and it all runs. `doc-lint.yml` still runs on those changes, since its
 checks are the ones that read Markdown. `main`'s branch rule requires
@@ -245,15 +246,22 @@ generated files must be committed. Three bots keep them fresh after a merge:
 `sync-docs-search-index.yml` (search index, on any docs change) and
 `gen-browser-repl.yml` (the in-browser REPL, live compiler and Tetris files under
 `docs/assets/`, on compiler, stdlib or `js/` changes). A stdlib merge
-usually fires all three, and all push to `main`. The two index bots retry a rejected
-push by resetting onto the new `main` and regenerating the index there (never
-`git pull --rebase`: Pagefind's file names are not reproducible, so two indexes
-conflict). gen-stdlib-docs keeps its generated pages across a retry, and stops
-if `stdlib/**` changed meanwhile, since its newer queued run will publish those.
-gen-browser-repl never touches `docs/pagefind/`, so it retries with
-`git pull --rebase`. Their pushes use `GITHUB_TOKEN`, so they trigger no other
-workflow (not each other, not `deploy-pages.yml`); GitHub's Pages build still picks
-them up. PRs should not commit `docs/pagefind/`; `doc-lint` rejects it. PRs need not
+usually fires all three.
+
+`main` accepts no direct push, so the last two open pull requests, with
+`scripts/bot-pr.sh`: one branch each (`bot/search-index`, `bot/browser-repl`), and a
+newer run replaces the commit, so each bot has at most one PR open. **Someone has to
+merge them**; the site changes when they do. A PR opened with `GITHUB_TOKEN` starts no
+workflow, so the script passes the required checks itself through
+`scripts/docs-only-checks.py`, which does so only when `ci.yml` ignores every changed
+file. This needs Settings > Actions > General > "Allow GitHub Actions to create and
+approve pull requests".
+
+`gen-stdlib-docs.yml` still pushes to `main`, and the branch rule has rejected every
+push since 2026-12-22. `ci.yml` does read its pages (`docs/docs/stdlib/`), so its PR
+would need a real CI run, which `GITHUB_TOKEN` does not start.
+
+Other PRs must not commit `docs/pagefind/`; `doc-lint` rejects it. PRs need not
 regenerate the browser files. `deploy-pages.yml` is a
 separate path that publishes to the external `march-language.github.io` repo.
 
