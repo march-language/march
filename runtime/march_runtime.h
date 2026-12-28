@@ -100,14 +100,14 @@ static inline int32_t march_bytes_type_id(void) {
     return -(int32_t)(1u + (h & 0x3FFFFFFFu));
 }
 /* `~H` hole on an ERASED value: flattens iff the header id says IOList,
- * otherwise renders by name and escapes (march_extras.c). */
+ * otherwise renders by name and escapes (march_html_hole.h). */
 void   *march_html_auto_escape_dyn(void *v);
-/* Same decision under a context escaper id (march_extras.c). */
+/* Same decision under a context escaper id (march_html_hole.h). */
 void   *march_html_escape_ctx_dyn(int64_t escaper_id, void *v);
 /* `~H` hole returning an IOList (html_hole): shares a nested IOList in HTML
- * context, otherwise escapes and wraps (march_extras.c). */
+ * context, otherwise escapes and wraps (march_html_hole.h). */
 void   *march_html_hole_dyn(int64_t escaper_id, void *v);
-/* IOList.Str(s), taking ownership of [s] (march_extras.c). */
+/* IOList.Str(s), taking ownership of [s] (march_html_hole.h). */
 void   *march_iolist_leaf(void *s);
 void   *march_html_render(int64_t n, const int64_t *kinds, void *const *vals);
 int64_t march_hb_new(void);

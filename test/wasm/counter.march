@@ -1,0 +1,12 @@
+-- @island
+-- An island that parses nothing and has no `~H` hole.  Its size is checked by
+-- scripts/test-wasm-islands.sh: it must not pay for the escapers or for JSON.
+mod Counter do
+  fn update(state : String, _msg : String) : String do
+    int_to_string(Result.unwrap_or(String.to_int(state), 1) + 1)
+  end
+
+  fn render(state : String) : IOList do
+    IOList.from_string("<output>" ++ state ++ "</output><button data-on-click=\"More\">More</button>")
+  end
+end

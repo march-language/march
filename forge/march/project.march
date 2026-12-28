@@ -13,6 +13,7 @@ mod ForgeProject do
   -- a tag, a branch or a revision (the url first), or a path on disk.
   type FpDep = FpRegistry(String) | FpGitTag(String, String) | FpGitBranch(String, String) | FpGitRev(String, String)
              | FpPath(String)
+  derive Eq for FpDep
 
   -- A declared dependency with the grant the project gives it (`Some(Nil)`
   -- for `grant = []`, None for no `grant` key) and the line of that key, or
@@ -802,6 +803,14 @@ mod ForgeProject do
           Some(g) -> Some((g, e.grant_line))
           None -> None
         end
+      None -> None
+    end
+  end
+
+  doc "The line of dependency `name`'s grant, or of its declaration when it has none.  The first declaration wins."
+  fn declared_line(proj : FpProject, name : String) : Option(Int) do
+    match entry_of(proj.dep_entries, name) do
+      Some(e) -> Some(e.grant_line)
       None -> None
     end
   end

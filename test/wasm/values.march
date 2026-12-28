@@ -1,0 +1,61 @@
+-- Pure library code a browser program can use, compared with a native build:
+-- Json.to_string and derived encoders, a Map with String keys, Base64, digests,
+-- code points, integers, Bytes and native arrays.
+mod Values do
+  needs IO.Console
+
+  type Leaf = { id : Int, name : String }
+  derive Json for Leaf
+
+  type Shape = Dot | Circle(Float) | Box(Int, Int)
+  derive Json, Show, Eq for Shape
+
+  type Page = { title : String, leaf : Leaf, score : Float }
+  derive Json for Page
+
+  pfn texts() : List(String) do
+    ["", "a", "Zebra", "apple", "é", "日本語", "😀", "line\nbreak", "quote\"back\\slash", "ÿ", "0"]
+  end
+
+  fn main() do
+    println("json")
+    let page = { title: "A \"b\" <c>", leaf: { id: 1234567890123, name: "n" }, score: 99.99 }
+    let text = Json.to_string(to_json(page))
+    println(text)
+    println(to_string(Json.parse(text)))
+    println(Json.to_string(Json.Array(List.map([Dot, Circle(1.5), Box(3, 4)], fn s -> to_json(s)))))
+
+    println("map")
+    let m = List.fold_left(texts(), Map.empty(), fn (acc, t) ->
+      Map.insert(acc, t, String.byte_size(t), fn a -> fn b -> a < b))
+    println(int_to_string(Map.size(m)))
+    println(to_string(List.sort_by(Map.to_list(m), fn (a, b) -> to_string(a) < to_string(b))))
+    println(to_string(Map.get(m, "日本語", fn a -> fn b -> a < b)))
+    println(to_string(Map.get(m, "none", fn a -> fn b -> a < b)))
+
+    println("text")
+    List.each(texts(), fn t -> do
+      println(Base64.encode(Bytes.from_string(t)))
+      println(to_string(Base64.decode(Base64.encode(Bytes.from_string(t)))))
+      println(to_string(String.to_codepoints(t)))
+      println(Crypto.sha256(t))
+      println(Crypto.sha512(t))
+      println(Crypto.hmac(:sha256, "key", t) |> to_string)
+      println(to_string(Bytes.to_list(Bytes.from_string(t))))
+    end)
+
+    println("numbers")
+    println(int_to_string(int_pow(3, 30)))
+    println(int_to_string(int_pow(-2, 31)))
+    println(to_string(List.sort_by([1073741824, -5, 4000000000, 0, -4000000000, 7], fn (a, b) -> a < b)))
+    println(to_string([5, 3, 9] == [5, 3, 9]) ++ to_string(Box(1, 2) == Box(1, 3)))
+
+    println("arrays")
+    let xs = NativeArray.from_list_int([5, 4000000000, -7, 2])
+    println(int_to_string(NativeArray.sum_int(NativeArray.map_int(xs, fn x -> x * 2))))
+    println(to_string(NativeArray.to_list_int(NativeArray.sort_int(xs))))
+    let fs = NativeArray.from_list_float([2.5, -1.0, 99.99])
+    println(to_string(NativeArray.to_list_float(NativeArray.sort_float(fs))))
+    println(to_string(NativeArray.fold_u8(NativeArray.from_list_u8([1, 255, 7]), 0, fn (a, b) -> a * 10 + b)))
+  end
+end

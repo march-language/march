@@ -1,0 +1,217 @@
+-- ForgeEdit: changes to the text of a file that keep the rest of it, byte for
+-- byte: a replacement at a source position, and a dependency's `grant` in
+-- forge.toml.
+--
+-- The forge.toml reader (toml.march) gives values and lines, not positions,
+-- so this module finds the bytes itself.  The caller reads the result back
+-- and checks that nothing else changed (narrow.march).
+mod ForgeEdit do
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+  pfn is_blank(b : Int) : Bool do b == 32 || b == 9 || b == 10 || b == 13 || b == 12 end
+
+  doc "The text from byte `a` up to byte `b`."
+  fn between(s : String, a : Int, b : Int) : String do string_slice(s, a, b - a) end
+
+  doc "The text with the bytes from `a` up to `b` replaced."
+  fn splice(s : String, a : Int, b : Int, text : String) : String do
+    between(s, 0, a) ++ text ++ between(s, b, len(s))
+  end
+
+  pfn line_go(s : String, n : Int, i : Int, left : Int) : Option(Int) do
+    if left <= 1 do Some(i)
+    else if i >= n do None
+    else line_go(s, n, i + 1, (if at(s, i) == 10 do left - 1 else left end)) end end
+  end
+
+  doc "The byte a line starts at; lines count from 1.  None past the last line."
+  fn line_start(s : String, line : Int) : Option(Int) do line_go(s, len(s), 0, line) end
+
+  doc "The byte at a line and a column (in bytes, from 0).  None outside the text."
+  fn offset(s : String, line : Int, col : Int) : Option(Int) do
+    match line_start(s, line) do
+      Some(i) -> if i + col <= len(s) do Some(i + col) else None end
+      None -> None
+    end
+  end
+
+  -- ── TOML ──────────────────────────────────────────────────────────────
+  --
+  -- Where a scan is: 0 outside, 1 in a "..." string (backslash escapes),
+  -- 2 in a '...' string (none), 3 in a comment.
+
+  pfn step(st : Int, b : Int) : Int do
+    if st == 0 do
+      if b == 34 do 1 else if b == 39 do 2 else if b == 35 do 3 else 0 end end end
+    else if st == 1 do (if b == 34 do 0 else 1 end)
+    else if st == 2 do (if b == 39 do 0 else 2 end)
+    else (if b == 10 do 0 else 3 end) end end end
+  end
+
+  pfn width(st : Int, b : Int) : Int do if st == 1 && b == 92 do 2 else 1 end end
+
+  pfn opens(b : Int) : Bool do b == 91 || b == 123 end
+  pfn closes(b : Int) : Bool do b == 93 || b == 125 end
+
+  pfn close_go(s : String, n : Int, i : Int, st : Int, depth : Int) : Option(Int) do
+    if i >= n do None
+    else
+      let b = at(s, i)
+      if st == 0 && closes(b) && depth == 1 do Some(i + 1)
+      else
+        let d = if st == 0 && opens(b) do depth + 1 else if st == 0 && closes(b) do depth - 1 else depth end end
+        close_go(s, n, i + width(st, b), step(st, b), d)
+      end
+    end
+  end
+
+  -- The byte after the bracket that closes the one at `i`.
+  pfn close_of(s : String, i : Int) : Option(Int) do close_go(s, len(s), i, 0, 0) end
+
+  -- The byte after the string that starts at `i`.
+  pfn string_go(s : String, n : Int, i : Int, st : Int) : Option(Int) do
+    if st == 0 do Some(i)
+    else if i >= n do None
+    else
+      let b = at(s, i)
+      string_go(s, n, i + width(st, b), step(st, b))
+    end end
+  end
+  pfn string_end(s : String, i : Int) : Option(Int) do string_go(s, len(s), i + 1, step(0, at(s, i))) end
+
+  pfn comment_go(s : String, stop : Int, i : Int, st : Int) : Bool do
+    if st == 3 do true
+    else if i >= stop do false
+    else
+      let b = at(s, i)
+      comment_go(s, stop, i + width(st, b), step(st, b))
+    end end
+  end
+  pfn has_comment(s : String, a : Int, b : Int) : Bool do comment_go(s, b, a, 0) end
+
+  -- The byte after the last one from `a` up to `b` that is neither blank nor
+  -- part of a comment.
+  pfn last_go(s : String, stop : Int, i : Int, st : Int, last : Int) : Int do
+    if i >= stop do last
+    else
+      let b = at(s, i)
+      let next = step(st, b)
+      let w = width(st, b)
+      last_go(s, stop, i + w, next, (if st == 3 || next == 3 || (st == 0 && is_blank(b)) do last else i + w end))
+    end
+  end
+  pfn last_kept(s : String, a : Int, b : Int) : Int do last_go(s, b, a, 0, a) end
+
+  -- The next byte that is neither blank nor part of a comment.
+  pfn skip(s : String, i : Int, st : Int) : Int do
+    if i >= len(s) do i
+    else
+      let b = at(s, i)
+      let next = step(st, b)
+      if st == 3 || next == 3 || is_blank(b) do skip(s, i + 1, (if next == 3 do 3 else 0 end)) else i end
+    end
+  end
+
+  -- The `,` or closing bracket that ends the item at `i`.
+  pfn item_end(s : String, n : Int, i : Int, st : Int, depth : Int) : Int do
+    if i >= n do i
+    else
+      let b = at(s, i)
+      if st == 0 && depth == 0 && (b == 44 || closes(b)) do i
+      else
+        let d = if st == 0 && opens(b) do depth + 1 else if st == 0 && closes(b) do depth - 1 else depth end end
+        item_end(s, n, i + width(st, b), step(st, b), d)
+      end
+    end
+  end
+
+  pfn eq_go(s : String, n : Int, i : Int, st : Int) : Int do
+    if i >= n || (st == 0 && at(s, i) == 61) do i
+    else
+      let b = at(s, i)
+      eq_go(s, n, i + width(st, b), step(st, b))
+    end
+  end
+
+  pfn is_grant(key : String) : Bool do key == "grant" || key == "\"grant\"" || key == "'grant'" end
+
+  -- Where the value of `grant` starts in an inline table whose next item is
+  -- at or after `i`.
+  pfn table_grant(s : String, i : Int, stop : Int) : Option(Int) do
+    let k = skip(s, i, 0)
+    if k >= stop - 1 do None
+    else
+      let eq = eq_go(s, stop, k, 0)
+      let v = skip(s, eq + 1, 0)
+      if is_grant(between(s, k, last_kept(s, k, eq))) do Some(v)
+      else
+        let e = item_end(s, stop, v, 0, 0)
+        if e < stop && at(s, e) == 44 do table_grant(s, e + 1, stop) else None end
+      end
+    end
+  end
+
+  pfn array_replaced(s : String, v : Int, value : String) : Result(String, String) do
+    if at(s, v) != 91 do Err("its grant is not a list")
+    else
+      match close_of(s, v) do
+        None -> Err("its grant has no closing bracket")
+        Some(e) ->
+          if has_comment(s, v, e) do Err("its grant holds a comment, which would be lost")
+          else Ok(splice(s, v, e, value)) end
+      end
+    end
+  end
+
+  pfn newline_from(s : String, i : Int) : Int do
+    if i >= len(s) || at(s, i) == 10 do i else newline_from(s, i + 1) end
+  end
+
+  doc """
+  forge.toml with the grant of one dependency set to `value`, a TOML array.
+  `line` is the line of that grant, or of the dependency's declaration when it
+  has none (`ForgeProject.declared_line`).  The forms it knows:
+
+      [deps.a]              the grant's line, or a new line under the header
+      a = { path = "…" }    the grant in the table, or a new last key
+      a = "1.0"             becomes { version = "1.0", grant = … }
+  """
+  fn set_grant(s : String, line : Int, value : String) : Result(String, String) do
+    match line_start(s, line) do
+      None -> Err("its declaration was not found")
+      Some(start) ->
+        let first = skip(s, start, 0)
+        if first >= len(s) do Err("its declaration was not found")
+        else if at(s, first) == 91 do
+          let nl = newline_from(s, first)
+          let eol = if nl > 0 && at(s, nl - 1) == 13 do "\r\n" else "\n" end
+          if nl >= len(s) do Ok(s ++ eol ++ "grant = " ++ value ++ eol)
+          else Ok(splice(s, nl + 1, nl + 1, "grant = " ++ value ++ eol)) end
+        else
+          -- The reader ends a key at the line's first `=`.
+          let eq = eq_go(s, len(s), first, 0)
+          let v = skip(s, eq + 1, 0)
+          if v >= len(s) do Err("its declaration was not found")
+          else if at(s, v) == 91 do array_replaced(s, v, value)
+          else if at(s, v) == 34 || at(s, v) == 39 do
+            match string_end(s, v) do
+              None -> Err("its declaration was not understood")
+              Some(e) -> Ok(splice(s, v, e, "{ version = " ++ between(s, v, e) ++ ", grant = " ++ value ++ " }"))
+            end
+          else if at(s, v) == 123 do
+            match close_of(s, v) do
+              None -> Err("its declaration has no closing brace")
+              Some(e) ->
+                match table_grant(s, v + 1, e) do
+                  Some(g) -> array_replaced(s, g, value)
+                  None ->
+                    let last = last_kept(s, v, e - 1)
+                    let comma = if at(s, last - 1) == 44 do "" else "," end
+                    Ok(splice(s, last, last, comma ++ " grant = " ++ value))
+                end
+            end
+          else Err("its declaration was not understood") end end end end
+        end end
+    end
+  end
+end

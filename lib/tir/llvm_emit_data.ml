@@ -14,7 +14,7 @@
     The record introspection builtins cannot be plain C externs because record
     values carry no field names at runtime; they rely on the shape id stamped
     into the header pad word by [emit_set_shape] and pass call-site value-kind
-    hints.  See the "Record shape registry" section in runtime/march_extras.c. *)
+    hints.  See the "Record shape registry" section in runtime/march_records.h. *)
 
 open Llvm_ctx
 
@@ -26,6 +26,36 @@ let field_index_for = Llvm_data.field_index_for
 let atom_tir_ty = Llvm_data.atom_tir_ty
 let shape_kind_char = Llvm_data.shape_kind_char
 let emit_set_shape = Llvm_data.emit_set_shape
+
+(** Does [m] read a record by a name or a shape the compiler does not know: a
+    record introspection builtin, or a field access or update through an
+    erased type?  Those look the field up through the shape id that
+    [emit_set_shape] stamps; without it an erased field read returns a raw
+    slot, which is wrong for an Int. *)
+let needs_record_shapes ctx (m : Tir.tir_module) : bool =
+  let builtin (v : Tir.var) = match v.Tir.v_name with
+    | "record_keys" | "record_values" | "record_entries" | "record_get"
+    | "record_put" | "record_has_key" | "record_from_list" -> true
+    | _ -> false in
+  let atom = function Tir.AVar v -> builtin v | _ -> false in
+  let here = function
+    | Tir.EApp (f, args) -> builtin f || List.exists atom args
+    | Tir.EAtom a -> atom a
+    | Tir.ECallPtr (_, args) | Tir.ETuple args | Tir.EAlloc (_, args)
+    | Tir.EStackAlloc (_, args) | Tir.EReuse (_, _, args)
+    | Tir.EAllocHole (_, _, args, _) -> List.exists atom args
+    | Tir.ERecord fields -> List.exists (fun (_, a) -> atom a) fields
+    | Tir.EField (obj, name) when not (Tir_names.is_fv_field name) ->
+      let ty = atom_tir_ty obj in
+      get_record_fields ctx ty = []
+      || (match field_index_for ctx ty name with (_, Tir.TVar _) -> true | _ -> false)
+    | Tir.EUpdate (obj, updates) ->
+      (updates <> [] && get_record_fields ctx (atom_tir_ty obj) = [])
+      || List.exists (fun (_, a) -> atom a) updates
+    | _ -> false in
+  List.exists (fun (fn : Tir.fn_def) ->
+      Policy_dce.fold_expr (fun found e -> found || here e) false fn.Tir.fn_body)
+    m.Tir.tm_fns
 
 (** Body of the `record_keys` / `record_values` / `record_entries` arm. *)
 let emit_record_walk ~emit_atom ctx (f : Tir.var) (r : Tir.atom)
@@ -77,13 +107,15 @@ let emit_record_put ~emit_atom ctx (r : Tir.atom) (k : Tir.atom)
     let kp = coerce ctx kt kv "ptr" in
     let (vt, vv) = emit_atom ctx v in
     (* Pass the value in UNIFORM representation as a ptr-sized word: scalars
-       low-bit tagged (coerce i64→ptr), raw bits for floats, ptr as-is.
+       low-bit tagged (coerce i64→ptr), raw bits for floats (a box on wasm32,
+       whose pointers hold 32 bits), ptr as-is.
        Natural repr is ambiguous — an even Int >= 4096 is bit-identical to a
        heap pointer, so the runtime's plausible-heap sniff would incrc
        (dereference) the integer's value.  Tagged scalars are always odd and
        untag unambiguously in rec_field_norm_uniform. *)
     let vp = (match vt with
       | "i64" -> coerce ctx "i64" vv "ptr"
+      | "double" when ctx.wasm32 -> coerce ctx "double" vv "ptr"
       | "double" ->
         let b = fresh ctx "cv" in
         let t = fresh ctx "cv" in
@@ -172,14 +204,26 @@ let dyn_record_obj ~emit_atom ctx (obj_atom : Tir.atom) (obj_ty : Tir.ty)
       field_name (Pp.string_of_atom obj_atom) (Pp.string_of_ty obj_ty) ty);
   v
 
-(** Body of the [EField] arm. *)
-let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
+(** Body of the [EField] arm.  [want_float]: the field is known to be a Float
+    even if the record's type does not say so. *)
+let emit_field ?(want_float = false) ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
   : string * string =
     let obj_ty = match obj_atom with
       | Tir.AVar v    -> v.Tir.v_ty
       | Tir.ADefRef _ -> Tir.TVar "_"
       | Tir.ALit _    -> Tir.TVar "_"
     in
+    (* Look the field up by name at run time.  [want_float]: the result is
+       bound at type Float, so it is read as one, without a box. *)
+    let dyn_read () =
+      let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
+      let ng = intern_string ctx field_name in
+      let res = fresh ctx "cr" in
+      let ty, fn = if want_float then "double", "march_record_field_dyn_float"
+        else "ptr", "march_record_field_dyn" in
+      emit ctx (Printf.sprintf "%s = call %s @%s(ptr %s, ptr %s, i64 %d)"
+                  res ty fn obj_val ng (String.length field_name));
+      (ty, res) in
     (* Closure free-variable fields: "$fvN" — parse index from name directly
        since the closure pointer is opaque (TPtr TUnit) with no field_map. *)
     if Tir_names.is_fv_field field_name then begin
@@ -196,13 +240,7 @@ let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
            convention (ints low-bit tagged) — consumers coerce ptr→i64 with
            an untagging ashr.  Cells without shape metadata fall back to the
            legacy raw slot-0 read inside the C helper. *)
-        let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
-        let ng = intern_string ctx field_name in
-        let res = fresh ctx "cr" in
-        emit ctx (Printf.sprintf
-          "%s = call ptr @march_record_field_dyn(ptr %s, ptr %s, i64 %d)"
-          res obj_val ng (String.length field_name));
-        ("ptr", res)
+        dyn_read ()
       | _ ->
         let (idx, field_ty) = field_index_for ctx obj_ty field_name in
         (match field_ty with
@@ -220,13 +258,7 @@ let emit_field ~emit_atom ctx (obj_atom : Tir.atom) (field_name : string)
               records.  It consults the runtime shape recorded at construction
               and returns ints low-bit tagged, which is exactly the generic
               ADT-slot convention the consuming coercion expects. *)
-           let obj_val = dyn_record_obj ~emit_atom ctx obj_atom obj_ty field_name in
-           let ng = intern_string ctx field_name in
-           let res = fresh ctx "cr" in
-           emit ctx (Printf.sprintf
-             "%s = call ptr @march_record_field_dyn(ptr %s, ptr %s, i64 %d)"
-             res obj_val ng (String.length field_name));
-           ("ptr", res)
+           dyn_read ()
          | _ ->
            let (_, obj_val) = emit_atom ctx obj_atom in
            let sty = Llvm_ctx.llvm_field_ty ctx field_ty in
@@ -274,6 +306,7 @@ let emit_update ~emit_atom ctx (base_atom : Tir.atom)
            (dereference) the integer's value. *)
         let vp = (match vt with
           | "i64" -> coerce ctx "i64" vv "ptr"
+          | "double" when ctx.wasm32 -> coerce ctx "double" vv "ptr"
           | "double" ->
             let b = fresh ctx "ruv" in
             let t = fresh ctx "ruv" in

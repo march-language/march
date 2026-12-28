@@ -1,0 +1,15 @@
+-- An `extern` with no C file: not the runtime's function, so the linker's own
+-- error is shown.  The runtime function beside it still gets its own.
+mod Island do
+  needs Ffi, IO.Foreign
+
+  extern "c" : Cap(Ffi) do
+    fn island_missing(n : Int) : Int = "island_missing"
+  end
+
+  fn update(state : String, _msg : String) : String do
+    int_to_string(island_missing(String.byte_size(state)))
+  end
+
+  fn render(_state : String) : String do int_to_string(System.cpu_count()) end
+end

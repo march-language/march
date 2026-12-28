@@ -233,6 +233,22 @@ classify() {
       add CHECKS test/test_h2_floods.sh; reason "$f" "test/test_h2_floods.sh" ;;
     test/fuzz_h2.c|scripts/fuzz-h2.sh)
       add DUNE @test/runtest-h2-fuzz; reason "$f" "@test/runtest-h2-fuzz (scripts/fuzz-h2.sh runs the fuzzer)" ;;
+    runtime/march_runtime_wasm.c|runtime/march_wasm_*|runtime/third_party/freestanding/*|bin/wasm_report.ml|runtime/wasm-missing.list|test/wasm/*|scripts/test-wasm-*.sh)
+      # No native program links these.
+      add SUITES compiler
+      add CHECKS scripts/check-runtime-sources.sh scripts/test-wasm-runtime.sh scripts/test-wasm-allocator.sh scripts/test-wasm-islands.sh
+      reason "$f" "the browser runtime: compiler (wasm-missing.list), scripts/test-wasm-*.sh" ;;
+    runtime/march_ctx_escape.*|runtime/march_html_hole.h|runtime/march_ctor_desc.h|\
+    runtime/march_portable.h|runtime/march_values.h|runtime/march_text.h|runtime/march_json_text.h|\
+    runtime/march_arrays.h|runtime/march_records.h|runtime/march_digest.h|runtime/march_random.h|\
+    runtime/march_logger.h|runtime/sha1.c|runtime/base64.c|runtime/march_nacl.c|runtime/march_pqc.c|\
+    runtime/tweetnacl.c)
+      # Shared with the browser runtime; then everything any runtime file
+      # selects (the runtime/* rule below, repeated).
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority compiler
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/test-wasm-islands.sh
+      note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
+      reason "$f" "runtime suites, and the browser islands that compile it too" ;;
     runtime/*)
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh
@@ -264,6 +280,9 @@ classify() {
       add SUITES compiler codegen dep_grants captures; reason "$f" "compiler, codegen, dep_grants, captures" ;;
     lib/driver/test_facts.ml)
       # `forge test --affected`: forge/test/test_affected.ml is what tests it.
+      add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
+    lib/driver/reach_report.ml)
+      # `march caps --reach`: forge/test/test_audit_narrow.ml is what tests it.
       add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
     lib/ctxesc/*|lib/effects/*|lib/cas/*|lib/driver/*)
       add SUITES compiler codegen; reason "$f" "compiler, codegen" ;;
