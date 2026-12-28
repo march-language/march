@@ -119,7 +119,7 @@ let fields_of (l : string) : string list =
   List.map unescape (String.split_on_char '\t' l)
 
 (** The project's facts as text: the schema line, then every fact sorted. *)
-let collect ?(obligations = false) () : (string, string) result =
+let collect ?(obligations = false) ?(grants = true) () : (string, string) result =
   match Project.load () with
   | Error e -> Error e
   | Ok proj ->
@@ -129,7 +129,7 @@ let collect ?(obligations = false) () : (string, string) result =
       match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
       | Error e -> Error e
       | Ok () ->
-        let lib_path_env = Cmd_build.lib_path_env proj in
+        let lib_path_env = Cmd_build.lib_path_env ~grants proj in
         let rc, out, err =
           Cmd_build.run_capture
             (Printf.sprintf "%smarch facts %s%s" lib_path_env
@@ -174,8 +174,8 @@ let reads_obligations ?(goal = "") (rules : string) : bool =
       | text -> mentions_obligation text
       | exception Sys_error _ -> false)
 
-let with_facts_file ?(obligations = false) (k : string -> (int, string) result) : (int, string) result =
-  match collect ~obligations () with
+let with_facts_file ?(obligations = false) ?(grants = true) (k : string -> (int, string) result) : (int, string) result =
+  match collect ~obligations ~grants () with
   | Error e -> Error e
   | Ok text ->
     let file = Filename.temp_file "forge-facts" ".facts" in
