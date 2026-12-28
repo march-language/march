@@ -14,7 +14,9 @@ Slice 5 (a conn's address, scheme and version live on its handle, not in tables 
 descriptor): `specs/progress/2026-12-27-conn-metadata-on-handle.md`.
 
 Slice 6 (HTTP/3) has begun: `specs/plans/2026-12-28-quic-slice6-http3.md`. Its first part, the protocol
-engine, is done: `specs/progress/2026-12-28-h3-connection-engine.md`. No program can serve HTTP/3 yet.
+engine, is done: `specs/progress/2026-12-28-h3-connection-engine.md`. So is the second, `HttpServer.http3()`:
+`specs/progress/2026-12-28-http3-hosting.md`. Left: Alt-Svc, the HTTP/2 end-to-end suite over HTTP/3, h3spec, and a
+browser on a public host.
 
 HTTP/3 is QUIC's first use (owner, 2026-12-27), so slice 6 comes before slice 4.
 

@@ -39,6 +39,14 @@ expect dune "@test/runtest-quic-tls" -- runtime/third_party/ngtcp2/lib/ngtcp2_co
 expect dune "@test/runtest-h3-conn" -- runtime/march_h3_conn.c runtime/third_party/nghttp3/lib/nghttp3_conn.c test/test_h3_conn.c
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic.c
 expect checks "scripts/quic-march-test.sh" -- stdlib/quic.march
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_sock.c
+expect checks "scripts/http3-test.sh" -- runtime/march_quic_sock.c
+expect checks "scripts/http3-test.sh" -- runtime/march_h3_host.c
+expect checks "scripts/http3-test.sh" -- runtime/march_h3_conn.c runtime/march_h3_ops.h
+expect checks "scripts/http3-test.sh" -- runtime/march_http_evloop.c
+expect checks "scripts/http3-test.sh" -- stdlib/http_server.march
+expect checks "scripts/http3-test.sh" -- test/h3/client.py scripts/http3-test.sh
+expect suites "stdlib" -- runtime/march_h3_host.c
 expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_engine.c
 expect checks "scripts/quic-march-test.sh" -- test/quic/closing.march scripts/quic-march-test.sh
 expect suites "stdlib" -- stdlib/quic.march runtime/march_quic.h

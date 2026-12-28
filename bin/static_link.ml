@@ -32,7 +32,7 @@ let reached (called : string list) : reach =
       String.length s >= String.length prefix
       && String.sub s 0 (String.length prefix) = prefix) called in
   { tls = uses "march_tls_" || uses "march_http_server_tls_configure"
-          || uses "march_http_server_reload_tls" || uses "march_quic_";
+          || uses "march_http_server_reload_tls" || uses "march_http_server_set_http3" || uses "march_quic_";
     zlib = uses "march_gzip_" || uses "march_deflate_";
     zstd = uses "march_zstd_";
     brotli = uses "march_brotli_" }

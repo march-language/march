@@ -2518,21 +2518,21 @@ mod GeneralLaws do
   @[symbolic]
   fn server_timeouts(x : Int, y : Int, z : Int)
     : {Unit | match HttpServer.progress_timeout(HttpServer.header_timeout(HttpServer.new(x), y), z) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, h, p, _, _, _)) -> port == x && h == y && p == z
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, h, p, _, _, _, _)) -> port == x && h == y && p == z
                end} do () end
 
   @[lemma]
   @[symbolic]
   fn server_tls_options(x : Int, y : Int, z : Int)
     : {Unit | match HttpServer.tls_wait_for_cert(HttpServer.tls_poll_interval(HttpServer.tls_handshake_timeout(HttpServer.new(x), y), z)) do
-                 Server(port, _, _, _, ServerOpts(_, h, p, w, _, _, _, _, _)) -> port == x && w && h == y && p == z
+                 Server(port, _, _, _, ServerOpts(_, h, p, w, _, _, _, _, _, _)) -> port == x && w && h == y && p == z
                end} do () end
 
   @[lemma]
   @[symbolic]
   fn server_protocols(x : Int)
     : {Unit | match HttpServer.http2(HttpServer.new(x)) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, _, Cons(Http2, Cons(Http1, Nil)))) -> port == x && true
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, _, Cons(Http2, Cons(Http1, Nil)), _)) -> port == x && true
                  _ -> false
                end} do () end
 
@@ -2540,7 +2540,7 @@ mod GeneralLaws do
   @[symbolic]
   fn server_only(x : Int)
     : {Unit | match HttpServer.protocols(HttpServer.new(x), [Http2]) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, _, Cons(Http2, Nil))) -> port == x && true
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, _, Cons(Http2, Nil), _)) -> port == x && true
                  _ -> false
                end} do () end
 
@@ -2548,7 +2548,7 @@ mod GeneralLaws do
   @[symbolic]
   fn server_listener(x : Int, y : Int)
     : {Unit | match HttpServer.listener(HttpServer.new(x), y, Cleartext, [Http1]) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, Cons(ListenerSpec(p, Cleartext, Cons(Http1, Nil), None), Nil), _, _)) -> port == x && p == y
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, Cons(ListenerSpec(p, Cleartext, Cons(Http1, Nil), None), Nil), _, _, _)) -> port == x && p == y
                  _ -> false
                end} do () end
 
@@ -2556,7 +2556,7 @@ mod GeneralLaws do
   @[symbolic]
   fn server_plain(x : Int, y : Int)
     : {Unit | match HttpServer.plain_listener(HttpServer.new(x), y, Nil) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, Cons(ListenerSpec(p, Cleartext, _, Some(Nil)), Nil), _, _)) -> port == x && p == y
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, Cons(ListenerSpec(p, Cleartext, _, Some(Nil)), Nil), _, _, _)) -> port == x && p == y
                  _ -> false
                end} do () end
 
@@ -2564,7 +2564,7 @@ mod GeneralLaws do
   @[symbolic]
   fn server_max_bytes(x : Int)
     : {Unit | match HttpServer.max_request_bytes(HttpServer.new(x), 512) do
-                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, b, _)) -> port == x && b == 512
+                 Server(port, _, _, _, ServerOpts(_, _, _, _, _, _, _, b, _, _)) -> port == x && b == 512
                end} do () end
 
   @[lemma]

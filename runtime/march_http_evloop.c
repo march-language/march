@@ -27,6 +27,7 @@
 #include "march_reclaim.h"     /* the loop thread is a quiescent-state reader */
 #include "march_https.h"       /* g_march_https: phase timeouts, plain listener */
 #define MARCH_TLS_VIA_OPS       /* TLS through g_march_tls_ops: see march_tls_ops.h */
+#include "march_h3_ops.h"
 #include "march_tls_ops.h"      /* per-connection TLS, the fd -> session registry */
 #include "march_h2_conn.h"      /* the HTTP/2 connection engine */
 #include "march_http_mux.h"     /* jobs of HTTP/2 and HTTP/3 connections */
@@ -423,6 +424,7 @@ typedef struct {
 typedef struct {
     int               n;
     evloop_listener_t l[EVLOOP_MAX_LISTENERS];
+    march_h3_host_t  *h3;     /* NULL, or this thread serves HTTP/3 and nothing else */
 } evloop_thread_arg_t;
 
 /* epoll user data for listener i (a conn_state_t pointer otherwise; 3 is
@@ -1010,6 +1012,8 @@ static _Thread_local evloop_ctx_t *tl_evctx;
 
 /* epoll user data / kqueue udata for the host's wake. */
 #define EVLOOP_WAKE ((void *)3)
+/* HTTP/3's socket: nothing to do for the event itself, h3_wait_ms does it. */
+#define EVLOOP_H3   ((void *)4)
 
 /* Where a handler that parks finishes.  Default: it leaves the loop at its
  * first park and finishes on the schedulers (march_sched_host_set_release),
@@ -2113,6 +2117,31 @@ static void h2_close_all(int evfd) {
     }
 }
 
+/* Watch HTTP/3's UDP socket.  Level-triggered: a turn may leave datagrams in it. */
+static void evloop_watch_h3(int evfd, int fd) {
+#if EVLOOP_USE_KQUEUE
+    struct kevent ev;
+    EV_SET(&ev, fd, EVFILT_READ, EV_ADD, 0, 0, EVLOOP_H3);
+    kevent(evfd, &ev, 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+    struct epoll_event ev;
+    ev.events   = EPOLLIN;
+    ev.data.ptr = EVLOOP_H3;
+    epoll_ctl(evfd, EPOLL_CTL_ADD, fd, &ev);
+#endif
+}
+
+/* Give HTTP/3 its turn, after the finished jobs have answered.  How long the
+ * loop may wait, at most [cap_ms]: QUIC's timers are finer than the wheel. */
+static int h3_wait_ms(march_h3_host_t *h, int cap_ms) {
+    if (!h) return cap_ms;
+    if (g_march_h3_ops->turn(h)) return 0;
+    uint64_t d = g_march_h3_ops->deadline(h), now = march_mono_ns();
+    if (d <= now) return 0;
+    if (d - now >= (uint64_t)cap_ms * 1000000) return cap_ms;
+    return (int)((d - now + 999999) / 1000000);
+}
+
 /* Watch listener [k]'s socket for incoming connections (nothing for -1). */
 static void evloop_watch_listener(int evfd, int fd, int k) {
     if (fd < 0) return;
@@ -2136,6 +2165,7 @@ static void *evloop_run(void *arg) {
     int nl = targ->n;
     evloop_listener_t ls[EVLOOP_MAX_LISTENERS];
     memcpy(ls, targ->l, sizeof(evloop_listener_t) * (size_t)nl);
+    march_h3_host_t *h3 = targ->h3;
     free(targ);
 
     /* This OS thread runs compiled March code outside the scheduler — force
@@ -2174,6 +2204,7 @@ static void *evloop_run(void *arg) {
      * offline while it waits (march_reclaim.h). */
     tl_evctx = evloop_inline_handlers() ? NULL : evloop_ctx_new(evfd);
     if (tl_evctx) march_reclaim_sched_attach();
+    if (h3) evloop_watch_h3(evfd, g_march_h3_ops->fd(h3));
     int hosted_runnable = 0;   /* poll without blocking: procs are runnable */
 
     /* ── Main event loop ──────────────────────────────────────────── */
@@ -2189,7 +2220,8 @@ static void *evloop_run(void *arg) {
             }
         }
 
-        int wait_ms = hosted_runnable ? 0 : tw_wait_ms(1000);
+        int wait_ms = h3_wait_ms(h3, tw_wait_ms(1000));
+        if (hosted_runnable) wait_ms = 0;
         if (wait_ms > 0) march_http_maybe_release_memory();
         if (tl_evctx && wait_ms > 0) march_reclaim_offline();
 #if EVLOOP_USE_KQUEUE
@@ -2222,8 +2254,8 @@ static void *evloop_run(void *arg) {
                 accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
                 continue;
             }
-            if (events[i].filter == EVFILT_USER)
-                continue;                 /* hosted procs: run below */
+            if (events[i].filter == EVFILT_USER || (void *)c == EVLOOP_H3)
+                continue;                 /* hosted procs, HTTP/3: run below */
 
             if (events[i].flags & (EV_EOF | EV_ERROR)) {
                 if (c) evloop_close_event(evfd, c);
@@ -2246,6 +2278,7 @@ static void *evloop_run(void *arg) {
                 accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
                 continue;
             }
+            if ((void *)c == EVLOOP_H3) continue;
             if (c == EVLOOP_WAKE) {       /* hosted procs: run below */
                 uint64_t v;
                 (void)!read(tl_evctx->wake_fd, &v, sizeof v);
@@ -2286,17 +2319,19 @@ static void *evloop_run(void *arg) {
      * progress_secs for that once the last handler is back. */
     if (tl_evctx) tl_evctx->stopping = 1;
     h2_stop_all(evfd);
+    if (h3) g_march_h3_ops->stop(h3);
     int64_t give_up = 0;
     for (;;) {
         int parked = tl_evctx && (march_sched_host_live(tl_evctx->host) > 0
                                   || tl_evctx->outstanding > 0);
         if (!parked) {
-            if (!tl_h2_conns) break;
+            if (!tl_h2_conns && (!h3 || g_march_h3_ops->idle(h3))) break;
             if (!give_up) give_up = now_ms() + (int64_t)g_march_https.progress_secs * 1000;
             if (now_ms() >= give_up) { h2_close_all(evfd); break; }
         }
         if (tl_evctx) march_reclaim_quiescent();
-        int wait_ms = hosted_runnable ? 0 : tw_wait_ms(100);
+        int wait_ms = h3_wait_ms(h3, tw_wait_ms(100));
+        if (hosted_runnable) wait_ms = 0;
         if (tl_evctx && wait_ms > 0) march_reclaim_offline();
 #if EVLOOP_USE_KQUEUE
         struct timespec ts = { 0, (long)wait_ms * 1000000L };
@@ -2308,12 +2343,13 @@ static void *evloop_run(void *arg) {
         for (int i = 0; i < nev; i++) {
 #if EVLOOP_USE_KQUEUE
             conn_state_t *c = (conn_state_t *)events[i].udata;
-            if (events[i].filter == EVFILT_USER || !c || !c->h2) continue;
+            if (events[i].filter == EVFILT_USER || (void *)c == EVLOOP_H3 || !c || !c->h2) continue;
             if (events[i].flags & (EV_EOF | EV_ERROR)) close_conn(evfd, c);
             else if (events[i].filter == EVFILT_READ) handle_read(evfd, c);
             else if (events[i].filter == EVFILT_WRITE) handle_write(evfd, c);
 #elif EVLOOP_USE_EPOLL
             conn_state_t *c = (conn_state_t *)events[i].data.ptr;
+            if ((void *)c == EVLOOP_H3) continue;
             if (c == EVLOOP_WAKE) {
                 uint64_t v;
                 (void)!read(tl_evctx->wake_fd, &v, sizeof v);
@@ -2331,10 +2367,12 @@ static void *evloop_run(void *arg) {
         hosted_runnable = evloop_run_hosted(evfd);
         sweep_deadlines(evfd);
     }
+    if (h3) g_march_h3_ops->close(h3);
     if (tl_evctx) march_reclaim_sched_detach();
     evloop_ctx_close(tl_evctx);
     tl_evctx = NULL;
     h2_thread_done();
+    conn_state_thread_done();
     free(tl_tw);                             /* every connection is closed */
     tl_tw = NULL;
     close(evfd);
@@ -2351,6 +2389,25 @@ typedef struct {
     int        started;    /* out */
 } evloop_spawn_t;
 
+/* HTTP/3 has one thread, with the server's port number on UDP (march_h3_host.c
+ * says why one).  Like an extra port, one that cannot start is reported, and
+ * the server goes on without it: clients have HTTP/2 and HTTP/1.1. */
+static void evloop_spawn_h3(evloop_spawn_t *s) {
+    evloop_thread_arg_t *arg = calloc(1, sizeof *arg);
+    if (arg && (arg->h3 = g_march_h3_ops->open(s->port, s->pipeline))) {
+        int rc = pthread_create(&s->threads[s->started], NULL, evloop_run, arg);
+        if (rc == 0) {
+            s->started++;
+            fprintf(stderr, "march: HTTP/3 on UDP port %d\n", s->port);
+            return;
+        }
+        g_march_h3_ops->close(arg->h3);
+        errno = rc;
+    }
+    fprintf(stderr, "march: HTTP/3 on UDP port %d failed: %s\n", s->port, strerror(errno));
+    free(arg);
+}
+
 /* Open the listeners and start the event-loop threads.  Runs on the
  * scheduler's NATIVE stack (march_sched_run_on_sched_stack): the caller,
  * march_http_server_listen, is a green thread, and under ASAN pthread_create
@@ -2366,6 +2423,7 @@ static void evloop_spawn_all(void *argp) {
         if (!arg) continue;
         /* [0] the main port; then the extra listeners, in the order added. */
         arg->n = 0;
+        arg->h3 = NULL;
         evloop_listener_t *m = &arg->l[arg->n++];
         m->port = s->port; m->tls = g_march_https.tls;
         m->protos = g_march_https.main_protos; m->pipeline = s->pipeline;
@@ -2402,6 +2460,7 @@ static void evloop_spawn_all(void *argp) {
         }
         s->started++;
     }
+    if (g_march_https.http3 && s->started > 0) evloop_spawn_h3(s);
 }
 
 void march_evloop_server_listen(int port, void *pipeline) {
@@ -2423,7 +2482,7 @@ void march_evloop_server_listen(int port, void *pipeline) {
                 x->tls ? "HTTPS" : "plain HTTP", x->port);
     }
 
-    pthread_t *threads = malloc(sizeof(pthread_t) * (size_t)nthreads);
+    pthread_t *threads = malloc(sizeof(pthread_t) * (size_t)(nthreads + 1));   /* + HTTP/3's */
     if (!threads) {
         fprintf(stderr, "march: thread alloc failed\n");
         return;

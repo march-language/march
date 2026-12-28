@@ -538,7 +538,9 @@ mod HttpServer do
     Int,                 -- body/response progress timeout secs (default 30)
     List(ListenerSpec),  -- extra listeners, in the order added
     Int,                 -- max request bytes, headers + body (default 32 MiB)
-    List(Protocol)       -- what the server's own port speaks (default [Http1])
+    List(Protocol),      -- what the server's own port speaks (default [Http1])
+    Option(Int -> ())    -- http3 (None = off): the call that turns it on, so only
+                         -- a program that calls `http3` links QUIC
   )
 
   -- Server config type
@@ -562,7 +564,7 @@ mod HttpServer do
       |> HttpServer.listen())
   """
   fn new(port) do
-    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, Nil, 33554432, Cons(Http1, Nil)))
+    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, Nil, 33554432, Cons(Http1, Nil), None))
   end
 
   doc """
@@ -626,12 +628,12 @@ mod HttpServer do
   """
   fn tls(server, src) do
     match opts(server) do
-    ServerOpts(_, hs, poll, wait, hdr, prog, ls, mrb, mp) -> do
+    ServerOpts(_, hs, poll, wait, hdr, prog, ls, mrb, mp, h3) -> do
       let configure = match src do
         TlsFiles(c, k) -> tls_configure_call(0, c, k)
         TlsPem(c, k) -> tls_configure_call(1, c, k)
       end
-      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, ls, mrb, mp))
+      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, ls, mrb, mp, h3))
     end
     end
   end
@@ -656,8 +658,8 @@ mod HttpServer do
   doc "Close a connection whose TLS handshake has not finished within `secs` seconds (default 10)."
   fn tls_handshake_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, _, poll, wait, hdr, prog, ls, mrb, mp) ->
-      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, ls, mrb, mp))
+    ServerOpts(t, _, poll, wait, hdr, prog, ls, mrb, mp, h3) ->
+      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, ls, mrb, mp, h3))
     end
   end
 
@@ -668,8 +670,8 @@ mod HttpServer do
   """
   fn tls_poll_interval(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, _, wait, hdr, prog, ls, mrb, mp) ->
-      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, ls, mrb, mp))
+    ServerOpts(t, hs, _, wait, hdr, prog, ls, mrb, mp, h3) ->
+      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, ls, mrb, mp, h3))
     end
   end
 
@@ -682,16 +684,16 @@ mod HttpServer do
   """
   fn tls_wait_for_cert(server) do
     match opts(server) do
-    ServerOpts(t, hs, poll, _, hdr, prog, ls, mrb, mp) ->
-      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, ls, mrb, mp))
+    ServerOpts(t, hs, poll, _, hdr, prog, ls, mrb, mp, h3) ->
+      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, ls, mrb, mp, h3))
     end
   end
 
   doc "Close a connection that has not sent a request's complete headers within `secs` seconds of its first byte (default 30)."
   fn header_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, _, prog, ls, mrb, mp) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, ls, mrb, mp))
+    ServerOpts(t, hs, poll, wait, _, prog, ls, mrb, mp, h3) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, ls, mrb, mp, h3))
     end
   end
 
@@ -702,8 +704,8 @@ mod HttpServer do
   """
   fn progress_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, _, ls, mrb, mp) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, ls, mrb, mp))
+    ServerOpts(t, hs, poll, wait, hdr, _, ls, mrb, mp, h3) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, ls, mrb, mp, h3))
     end
   end
 
@@ -734,8 +736,8 @@ mod HttpServer do
       panic("HttpServer.max_request_bytes: want a positive byte count, got " ++ int_to_string(bytes))
     else
       match opts(server) do
-      ServerOpts(t, hs, poll, wait, hdr, prog, ls, _, mp) ->
-        with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, bytes, mp))
+      ServerOpts(t, hs, poll, wait, hdr, prog, ls, _, mp, h3) ->
+        with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, bytes, mp, h3))
       end
     end
   end
@@ -758,8 +760,8 @@ mod HttpServer do
   """
   fn protocols(server, ps : List(Protocol)) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, _) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, ps))
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, _, h3) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, ps, h3))
     end
   end
 
@@ -782,6 +784,35 @@ mod HttpServer do
   end
 
   doc """
+  Serve HTTP/3 as well, on the UDP side of the server's own port, to the same
+  plugs. It needs `tls`: HTTP/3 has no cleartext form, and `listen` refuses
+  without it. `protocols` still says what the TCP side speaks, and a client that
+  cannot use UDP needs that. The firewall has to let UDP through on the port.
+
+  A client does not find HTTP/3 by itself: it has to be told to use it, as with
+  `curl --http3-only`.
+
+  Needs OpenSSL 3.5 or later where the program is compiled, a compiled build,
+  and the event-loop server (the default).
+
+  ## Examples
+
+      Authority.must(HttpServer.new(443)
+      |> HttpServer.tls(HttpServer.TlsFiles(cert, key))
+      |> HttpServer.http2()
+      |> HttpServer.http3()
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  """
+  fn http3(server) do
+    match opts(server) do
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp, _) ->
+      let on = fn flag -> http_server_set_http3(flag)
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp, Some(on)))
+    end
+  end
+
+  doc """
   Also serve plain HTTP on `port`, with its own `plugs`, from the same
   `listen`. Typical use on an HTTPS server: answer ACME challenges and
   redirect everything else. This only records the port: `listen` (or
@@ -798,9 +829,9 @@ mod HttpServer do
   """
   fn plain_listener(server, port, plugs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp) ->
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp, h3) ->
       with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog,
-        List.append(ls, Cons(ListenerSpec(port, Cleartext, Cons(Http1, Nil), Some(plugs)), Nil)), mrb, mp))
+        List.append(ls, Cons(ListenerSpec(port, Cleartext, Cons(Http1, Nil), Some(plugs)), Nil)), mrb, mp, h3))
     end
   end
 
@@ -828,9 +859,9 @@ mod HttpServer do
   """
   fn listener(server, port : Int, transport : Transport, protocols : List(Protocol)) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp) ->
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp, h3) ->
       with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog,
-        List.append(ls, Cons(ListenerSpec(port, transport, protocols, None), Nil)), mrb, mp))
+        List.append(ls, Cons(ListenerSpec(port, transport, protocols, None), Nil)), mrb, mp, h3))
     end
   end
 
@@ -860,7 +891,7 @@ mod HttpServer do
   end
 
   doc """
-  The protocol the request came over: `"HTTP/2"` or `"HTTP/1.1"`, for a
+  The protocol the request came over: `"HTTP/3"`, `"HTTP/2"` or `"HTTP/1.1"`, for a
   request log or a metric. An HTTP/1.0 request and a `test_conn` read
   `"HTTP/1.1"`. A conn kept after its connection closed still answers.
 
@@ -869,7 +900,11 @@ mod HttpServer do
       Log.info(HttpServer.http_version(conn) ++ " " ++ HttpServer.path(conn))
   """
   fn http_version(conn) : String do
-    if http_conn_version(socket(conn)) == 2 do "HTTP/2" else "HTTP/1.1" end
+    match http_conn_version(socket(conn)) do
+    3 -> "HTTP/3"
+    2 -> "HTTP/2"
+    _ -> "HTTP/1.1"
+    end
   end
 
   -- ── Plugs for an HTTPS deployment ────────────────────────────────────
@@ -1005,7 +1040,7 @@ mod HttpServer do
   -- used, stops the program here, before anything is bound.
   pfn configure_runtime(main_port : Int, plugs, o) : Result((), CapError) do
     match o do
-    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp) -> do
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb, mp, h3) -> do
       let? _ = check_listener_ports(ls)
       let has_tls = match t do
         None -> false
@@ -1016,6 +1051,12 @@ mod HttpServer do
       None -> ()
       end
       if List.is_empty(mp) do panic("HttpServer.listen: the server's own port has no protocols") else () end
+      match h3 do
+      None -> ()
+      Some(on) ->
+        if has_tls do () else panic("HttpServer.listen: http3 needs a certificate (call HttpServer.tls)") end
+        on(1)   -- before the certificate is installed, which HTTP/3 has to see
+      end
       match t do
       None -> ()
       Some(configure) ->

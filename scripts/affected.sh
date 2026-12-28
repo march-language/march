@@ -181,9 +181,21 @@ classify() {
       # The HTTP server and TLS: h2spec (CI's h2spec job runs on these too),
       # then everything any runtime file selects (the runtime/* rule below).
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
-      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh test/test_h2_floods.sh scripts/http3-test.sh
       note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
-      reason "$f" "h2spec, h2 floods, runtime suites" ;;
+      reason "$f" "h2spec, h2 floods, http3, runtime suites" ;;
+    runtime/march_h3_host.*|runtime/march_h3_ops.h)
+      # HTTP/3 on the event loop.  Then the runtime/* rule below: the REPL links
+      # march_h3_host.c as a stub.
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/http3-test.sh
+      note "http3: sanitizers not run (scripts/http3-test.sh --sanitize; CI's quic-march job runs them)"
+      reason "$f" "http3, runtime suites" ;;
+    test/h3/*|scripts/http3-test.sh)
+      add CHECKS scripts/http3-test.sh; reason "$f" "http3" ;;
+    runtime/march_quic_sock.*)
+      add CHECKS scripts/check-runtime-sources.sh scripts/quic-march-test.sh scripts/http3-test.sh
+      reason "$f" "quic-march, http3" ;;
     runtime/march_quic.*)
       # March's Quic: its own programs, then what any runtime file selects (the
       # runtime/* rule below): the REPL links march_quic.c as a stub.
@@ -195,13 +207,13 @@ classify() {
       add CHECKS scripts/quic-march-test.sh; reason "$f" "quic-march" ;;
     runtime/march_quic_engine.*|test/test_quic_engine.c|test/test_quic_threads.c|test/fuzz_quic.c|scripts/fuzz-quic.sh)
       add DUNE @test/runtest-quic-engine
-      add CHECKS scripts/quic-march-test.sh
+      add CHECKS scripts/quic-march-test.sh scripts/http3-test.sh
       note "quic: sanitizers and libFuzzer not run (scripts/quic-tls-test.sh --engine --sanitize; scripts/fuzz-quic.sh)"
       reason "$f" "@test/runtest-quic-engine" ;;
     runtime/march_h3_conn.*|runtime/third_party/nghttp3/*|test/test_h3_conn.c)
-      # No program links these until the event loop serves HTTP/3.
+      # Only a program that calls HttpServer.http3 links these.
       add DUNE @test/runtest-h3-conn
-      add CHECKS scripts/check-runtime-sources.sh
+      add CHECKS scripts/check-runtime-sources.sh scripts/http3-test.sh
       note "h3: sanitizers not run (scripts/quic-tls-test.sh --h3 --sanitize; CI's quic-tls job runs them)"
       reason "$f" "@test/runtest-h3-conn" ;;
     runtime/third_party/ngtcp2/*|test/test_quic_tls.c|test/quic_sim.*|scripts/quic-tls-test.sh)
@@ -277,7 +289,10 @@ classify() {
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh; add DUNE @forge/test/runtest
       reason "$f" "stdlib suites; refine+ir oracles; forge tests (Datalog golden test)" ;;
     stdlib/*)
-      case "$f" in stdlib/quic.march) add CHECKS scripts/quic-march-test.sh ;; esac
+      case "$f" in
+        stdlib/quic.march) add CHECKS scripts/quic-march-test.sh ;;
+        stdlib/http_server.march) add CHECKS scripts/http3-test.sh ;;
+      esac
       add SUITES stdlib stdlib_march eval codegen compiler errors test_reports cap_conformance authority
       add ORACLES refine ir; add CHECKS scripts/check-docs.sh
       reason "$f" "stdlib, stdlib_march, eval, codegen, compiler, errors, test_reports; refine+ir oracles" ;;

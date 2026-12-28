@@ -247,6 +247,8 @@ conn_state_t *conn_state_alloc(void);
  * buffers freed), or to malloc when the list already holds
  * CONN_FREE_LIST_MAX.  Any parked results must already be released. */
 void conn_state_free(conn_state_t *c);
+/* A loop thread is ending: free the states it kept for its next connections. */
+void conn_state_thread_done(void);
 
 /* Free c->rbuf if it holds no unconsumed bytes (the connection is idle).
  * Called once the requests from a read have all been served. */
