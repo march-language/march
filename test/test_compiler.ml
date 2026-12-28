@@ -21345,6 +21345,12 @@ let unknown_record_tests =
       | es -> Alcotest.failf "expected one error with %S, got: %s" needle
                 (String.concat " | " es)) in
   let set_b = "fn set_b(r, v : Int) do { r with b: v } end\n" in
+  let actor =
+    "actor Box do\n state { n : Int }\n init { n: 0 }\n\
+     on Bump() do\n h(state)\n end\n end\n" in
+  let cycle record =
+    "mod B do\n fn g(r, k) do\n let s = { r with x: 1 }\n s.x + A.f(k)\n end\n end\n\
+     mod A do\n fn f(k) do if k == 0 do 0 else B.g(" ^ record ^ ", k - 1) end end\n end" in
   [ ok "the other fields of an updated record can be read"
       "fn f(r) do\n let s = { r with b: 5 }\n s.a + s.b\n end";
     ok "a caller's record may have more fields"
@@ -21385,6 +21391,19 @@ let unknown_record_tests =
     rejected "record_put changes the type of the field it replaces"
       "expected `Int` but got `String`"
       "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";
+    (* Uses checked before the definition: a helper written below the actor that
+       calls it, and one member of a module cycle. *)
+    ok "an actor's helper written below it"
+      (actor ^ "fn h(s) do { s with n: s.n + 1 } end");
+    rejected "an actor's helper that needs a field the state lacks"
+      "does not have a field called `m`"
+      (actor ^ "fn h(s) do { s with m: 1 } end");
+    rejected "an actor's helper that changes a state field's type"
+      "expected `String` but got `Int`"
+      (actor ^ "fn h(s) do { s with n: \"x\" } end");
+    ok "module cycle, a record with the field" (cycle "{ x: 1, y: k }");
+    rejected "module cycle, a record without the field"
+      "does not have a field called `x`" (cycle "{ y: k }");
   ]
 
 let compiler_suites =

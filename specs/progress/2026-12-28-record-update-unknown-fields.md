@@ -75,6 +75,18 @@ leaked:
 **REPL.** An erased result was printed as its raw word (`r.b` gave `15`), and a
 top-level `let` lost its pending fields before it was generalized.
 
+## Uses checked before the definition
+
+An actor's handler can call a helper written below the actor, and one member of
+a module cycle is checked before the other. Such a use unifies with the pass-1
+placeholder, which `check_fn` compared with the definition only when the
+definition was not generic. `fn h(s) do { s with n: "x" } end` is generic now, so
+a handler returning `h(state)` was no longer checked. `check_fn` therefore also
+unifies the placeholder with an instance of a scheme that carries a `CField`, and
+`close_dep_group` settles the fields its own instances ask for. The same hole for
+other generic functions is older and still open:
+`specs/todos/2026-12-28-early-use-of-a-generic-function-unchecked.md`.
+
 ## Not covered
 
 - What a list or a variant in a field of a record built at run time holds is not

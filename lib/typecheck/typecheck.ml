@@ -8208,10 +8208,20 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
      type, so unifying every forward use site with it is always sound.  A
      POLYMORPHIC function must keep its per-use instantiation (a caller may use
      it at several types — see the "forward-ref pfn called at two element
-     types" test), so we leave the placeholder alone in that case. *)
+     types" test), so we leave the placeholder alone in that case.
+
+     Unless it is polymorphic in a record it needs fields of (a [CField]).
+     The early uses share the one placeholder, so they are one instance
+     already, and comparing them with an instance is what checks that the
+     record they pass has those fields: an actor handler that calls a
+     `fn h(s) do { s with n: "x" } end` written below the actor. *)
   (match placeholder, sch with
    | Some pv, Mono t ->
      unify env' ~span:fn_span ~reason:None pv t
+   | Some pv, Poly (_, cs, _)
+     when List.exists (function CField _ -> true | _ -> false) cs ->
+     unify env ~span:fn_span ~reason:None pv (instantiate env.level env sch);
+     settle_fields env ~span:fn_span
    | _ -> ());
 
   ignore (leave_level env');
@@ -9038,7 +9048,8 @@ let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list
             order_trace [ "reconcile"; p.ph_qname; pp_ty (repr p.ph_var); pp_ty (repr inst) ];
           (* An unlinked placeholder is unified too: a use that only
              aliased another variable to it left it [Unbound]. *)
-          unify env ~span:p.ph_span ~reason:None p.ph_var inst
+          unify env ~span:p.ph_span ~reason:None p.ph_var inst;
+          settle_fields env ~span:p.ph_span
         | None -> ())
     (List.rev !order_placeholders);
   (* The reconciliation links every placeholder of the group; they are not
