@@ -73,7 +73,7 @@
 #   scripts/determinism-oracle.sh                    # --corpus small (snapshots + topology_app, ~30 programs)
 #   scripts/determinism-oracle.sh --corpus all       # + test/native + bench + test/errors (~770 programs; CI)
 #   scripts/determinism-oracle.sh --corpus errors    # the --check leg alone (test/errors, ~345 programs)
-#   scripts/determinism-oracle.sh --corpus all --shard 1/2   # shard K of N (1-based), CI runs two
+#   scripts/determinism-oracle.sh --corpus all --shard 1/4   # shard K of N (1-based), CI runs four
 #   scripts/determinism-oracle.sh --split 4          # the split-build leg over the same corpus (no --check leg)
 #   scripts/determinism-oracle.sh --split 4 --self-test   # must print RED for that leg
 #   scripts/determinism-oracle.sh --self-test        # must print RED: proves the oracle can fail

@@ -27,7 +27,7 @@
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
 #   ocaml-build   (ubuntu) ─┬─ property-tests × 3
 #                           ├─ cross-linux-oracle
-#                           ├─ determinism (small corpus on PRs, full on main as 2 shards)
+#                           ├─ determinism (small corpus on PRs, full on main as 4 shards)
 #                           └─ property-oracle × 2 (4 case lists each)
 #
 # Two other changes cut the per-job floor and the per-compile cost:
@@ -1407,10 +1407,13 @@ jobs:
     # 2026-11-04: `--corpus all` also runs the `--check` leg over test/errors
     # (~340 programs at ~6.5 CPU-s each, measured locally), about 5 more
     # minutes per shard at the dev box's speed.
+    # 2026-12-28: the corpus had grown to ~1,270 programs and both shards hit
+    # the 60-minute step limit on nearly every main push, so a push runs four
+    # shards of ~320.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2]' || '[1]') }}
+        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2, 3, 4]' || '[1]') }}
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
@@ -1446,11 +1449,11 @@ jobs:
         timeout-minutes: 5
         run: scripts/determinism-oracle.sh --self-test
 
-      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/2', matrix.shard) || 'small corpus' }})
+      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/4', matrix.shard) || 'small corpus' }})
         timeout-minutes: 60
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then
-            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/2
+            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/4
           else
             scripts/determinism-oracle.sh --corpus small
           fi
