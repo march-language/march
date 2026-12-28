@@ -1403,7 +1403,7 @@ jobs:
   #
   # Corpus by event (2026-10-07): pull requests run `--corpus small` (the
   # TIR snapshot programs + topology_app, ~30 programs, ~2 min), pushes to
-  # main run `--corpus all` (~417 programs, ~50 min). The full corpus was the
+  # main run `--corpus all` (then ~417 programs, ~50 min). The full corpus was the
   # slowest job on every PR. A drift that only a program outside the small
   # corpus shows is caught by the next main run, which the nightly gate reads.
   determinism:
@@ -1419,9 +1419,10 @@ jobs:
     # 2026-11-04: `--corpus all` also runs the `--check` leg over test/errors
     # (~340 programs at ~6.5 CPU-s each, measured locally), about 5 more
     # minutes per shard at the dev box's speed.
-    # 2026-12-28: the corpus had grown to ~1,270 programs and both shards hit
-    # the 60-minute step limit on nearly every main push, so a push runs four
-    # shards of ~320.
+    # 2026-12-28: four shards. With ~1260 programs, two shards took 57-58 of
+    # the 60 minutes on 2026-12-23 and hit the limit on nearly every main push
+    # after it. A shard is now ~320 programs, ~30 min at that rate; the extra
+    # cost is two more set-ups (~30 s each).
     strategy:
       fail-fast: false
       matrix:

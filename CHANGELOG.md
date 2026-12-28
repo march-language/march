@@ -346,6 +346,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
+  `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
+  constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another
+  record. Likewise, a public function that runs a function from a `Plugin needs c` parameter must list `c`
+  (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
+  The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
+  `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own

@@ -528,7 +528,7 @@ mod ClusterNode do
   dropped). [seed] seeds SWIM's probe-order randomness. Registry sync counts
   as done at once when `cfg.seeds` is empty.
   """
-  fn core_new(cfg : CnConfig, seed : Int) : CnState do
+  fn core_new(cfg : CnConfig needs c, seed : Int) : (CnState needs c) needs c do
     let me = node_id_of(cfg.name)
     let self_m = Membership.member(me, cfg.name, cfg.advertise, cfg.creation, Alive, 1)
     let ms = Membership.observe(Membership.empty(), self_m)
@@ -592,7 +592,7 @@ mod ClusterNode do
   `Err` on a shared-secret node: it has no operator and accepts no
   revocations.
   """
-  fn check_revocation(cfg : CnConfig, r : NodeCert.SignedRevocation) : Result(NodeCert.Revocation, String) do
+  fn check_revocation(cfg : CnConfig needs c, r : NodeCert.SignedRevocation) : Result(NodeCert.Revocation, String) do
     match operator_key(cfg) do
       None -> Err("this node runs in shared-secret mode; revocations need certificate mode")
       Some(op) -> NodeCert.verify_revocation(r, op)
@@ -600,14 +600,14 @@ mod ClusterNode do
   end
 
   doc "The (verified) revocations the core knows, newest first."
-  fn core_revocations(st : CnState) : List(NodeCert.Revocation) do List.map(st.revs, fn r -> r.rev) end
+  fn core_revocations(st : CnState needs c) : List(NodeCert.Revocation) do List.map(st.revs, fn r -> r.rev) end
 
   doc """
   Add a revocation (from the API or a peer): kept and passed on to every
   linked peer if it is the operator's and new here, ignored otherwise. The
   certificates it names are dropped at the next tick.
   """
-  fn core_revoke(st : CnState, r : NodeCert.SignedRevocation) : (CnState, List(CnEffect)) do
+  fn core_revoke(st : CnState needs c, r : NodeCert.SignedRevocation) : ((CnState, List(CnEffect)) needs c) do
     let known = List.any(st.revs, fn k -> k.body == r.body)
     if known || Result.is_err(check_revocation(st.cfg, r)) do (st, Nil)
     else
@@ -630,7 +630,7 @@ mod ClusterNode do
   link of one that has expired or been revoked, and queue the member Dead
   with that reason (the tick that follows reports it).
   """
-  fn core_check_certs(st : CnState, now_s : Int) : (CnState, List(CnEffect)) do
+  fn core_check_certs(st : CnState needs c, now_s : Int) : ((CnState, List(CnEffect)) needs c) do
     List.fold_left(Map.entries(st.links), (st, Nil), fn (acc, kv) ->
       match (acc, kv) do
         ((s, effs), (id, l)) ->
@@ -656,7 +656,7 @@ mod ClusterNode do
   answers and step 11b checks. `None` (shared-secret mode) leaves [st]
   unchanged.
   """
-  fn core_peer_cert(st : CnState, id : String, cert : Option(NodeCert.Cert)) : CnState do
+  fn core_peer_cert(st : CnState needs c, id : String, cert : Option(NodeCert.Cert)) : (CnState needs c) do
     match cert do
       Some(c) -> { st with certs: Map.insert(st.certs, id, c, Map.str_cmp) }
       None -> st
@@ -764,7 +764,7 @@ mod ClusterNode do
   already checked: `replace_cert`). Dials handshake with it from now on, and
   every linked peer is sent a CERT_UPDATE. A shared-secret node is unchanged.
   """
-  fn core_replace_cert(st : CnState, signed : NodeCert.Signed, sk : Bytes) : (CnState, List(CnEffect)) do
+  fn core_replace_cert(st : CnState needs c, signed : NodeCert.Signed, sk : Bytes) : ((CnState, List(CnEffect)) needs c) needs c do
     match st.cfg.auth do
       ClusterAuth.Secret(_) -> (st, Nil)
       ClusterAuth.Certified(cr) ->
@@ -799,8 +799,8 @@ mod ClusterNode do
   (holding it as [from]'s certificate) and the certificate, or Err with why
   it was refused.
   """
-  fn core_peer_cert_update(st : CnState, from : String, frame : List(Int), now_s : Int)
-      : Result((CnState, NodeCert.Cert), String) do
+  fn core_peer_cert_update(st : CnState needs c, from : String, frame : List(Int), now_s : Int)
+      : (Result((CnState, NodeCert.Cert), String) needs c) do
     match (operator_key(st.cfg), Map.get(st.certs, from, Map.str_cmp), Map.get(st.links, from, Map.str_cmp)) do
       (None, _, _) -> Err("this node runs in shared-secret mode")
       (_, None, _) -> Err("no certificate on record for this peer")
@@ -837,10 +837,10 @@ mod ClusterNode do
   end
 
   doc "Every member in the core's SWIM view, in any status, this node included."
-  fn core_members(st : CnState) : List(Member) do Membership.members(st.driver.swim.members) end
+  fn core_members(st : CnState needs c) : List(Member) do Membership.members(st.driver.swim.members) end
 
   doc "The core's membership entry for node [id], or None if it has never heard of it."
-  fn core_member(st : CnState, id : String) : Option(Member) do Membership.get(st.driver.swim.members, id) end
+  fn core_member(st : CnState needs c, id : String) : Option(Member) do Membership.get(st.driver.swim.members, id) end
 
   pfn linked_ids(st : CnState) : List(String) do Map.keys(st.links) end
 
@@ -1033,7 +1033,7 @@ mod ClusterNode do
   an anti-entropy REGISTRY_SYNC_REQ to the peers due one, and report changes
   to visible name bindings. Returns the new state and the effects to perform.
   """
-  fn core_tick(st0 : CnState, now : Int) : (CnState, List(CnEffect)) do
+  fn core_tick(st0 : CnState needs c, now : Int) : ((CnState, List(CnEffect)) needs c) needs c do
     let (st, cert_effs) = core_check_certs(st0, now / 1000)
     let before = st.driver.swim.members
     let timed_out = List.filter_map(Map.entries(st.driver.swim.suspect_deadlines), fn kv ->
@@ -1104,14 +1104,14 @@ mod ClusterNode do
   retaining Dead records that neither can independently refute. It then sends
   our whole member view.
   """
-  fn core_linked(st : CnState, id : String, name : String, addr : String, creation : Int,
-                 cfd : Int, dfd : Int, dialer : String, cw : Int) : (CnState, List(CnEffect)) do
+  fn core_linked(st : CnState needs c, id : String, name : String, addr : String, creation : Int,
+                 cfd : Int, dfd : Int, dialer : String, cw : Int) : ((CnState, List(CnEffect)) needs c) do
     core_linked_bound(st, id, name, addr, creation, cfd, dfd, dialer, cw, Bytes.empty())
   end
 
   doc "`core_linked`, for a link whose control-connection handshake transcript is [binding] (`NetKernel.link_binding`)."
-  fn core_linked_bound(st : CnState, id : String, name : String, addr : String, creation : Int,
-                       cfd : Int, dfd : Int, dialer : String, cw : Int, binding : Bytes) : (CnState, List(CnEffect)) do
+  fn core_linked_bound(st : CnState needs c, id : String, name : String, addr : String, creation : Int,
+                       cfd : Int, dfd : Int, dialer : String, cw : Int, binding : Bytes) : ((CnState, List(CnEffect)) needs c) do
     let gen = st.gen + 1
     let l = { node_id: id, gen: gen, cfd: cfd, dfd: dfd, dialer: dialer, cw: cw, creation: creation,
               binding: binding, cu_sent: 0, cu_seen: 0 }
@@ -1169,14 +1169,14 @@ mod ClusterNode do
   spelled differently from the peer's advertised [peer_addr]) is up: record
   which node that address reaches, clear its dial state, and link it.
   """
-  fn core_dialed(st : CnState, dialed : String, id : String, name : String, peer_addr : String,
-                 creation : Int, cfd : Int, dfd : Int, cw : Int) : (CnState, List(CnEffect)) do
+  fn core_dialed(st : CnState needs c, dialed : String, id : String, name : String, peer_addr : String,
+                 creation : Int, cfd : Int, dfd : Int, cw : Int) : ((CnState, List(CnEffect)) needs c) do
     core_dialed_bound(st, dialed, id, name, peer_addr, creation, cfd, dfd, cw, Bytes.empty())
   end
 
   doc "`core_dialed`, for a link whose control-connection handshake transcript is [binding] (`NetKernel.link_binding`)."
-  fn core_dialed_bound(st : CnState, dialed : String, id : String, name : String, peer_addr : String,
-                       creation : Int, cfd : Int, dfd : Int, cw : Int, binding : Bytes) : (CnState, List(CnEffect)) do
+  fn core_dialed_bound(st : CnState needs c, dialed : String, id : String, name : String, peer_addr : String,
+                       creation : Int, cfd : Int, dfd : Int, cw : Int, binding : Bytes) : ((CnState, List(CnEffect)) needs c) do
     let a = if String.is_empty(peer_addr) do dialed else peer_addr end
     let st1 = { st with seed_ids: Map.insert(st.seed_ids, dialed, id, Map.str_cmp),
                         dialing: Map.remove(st.dialing, dialed, Map.str_cmp),
@@ -1185,7 +1185,7 @@ mod ClusterNode do
   end
 
   doc "A dial of [addr] reached this node itself (a seed list naming us): never dial it again."
-  fn core_seed_self(st : CnState, addr : String) : CnState do
+  fn core_seed_self(st : CnState needs c, addr : String) : (CnState needs c) do
     { st with seed_ids: Map.insert(st.seed_ids, addr, st.me, Map.str_cmp),
               dialing: Map.remove(st.dialing, addr, Map.str_cmp) }
   end
@@ -1195,7 +1195,7 @@ mod ClusterNode do
   from a replaced generation is ignored. Otherwise the link is gone, the
   member is suspected (a hint, not a verdict) and redialled at once.
   """
-  fn core_link_closed(st : CnState, id : String, gen : Int) : (CnState, List(CnEffect)) do
+  fn core_link_closed(st : CnState needs c, id : String, gen : Int) : ((CnState, List(CnEffect)) needs c) do
     match Map.get(st.links, id, Map.str_cmp) do
       None -> (st, Nil)
       Some(l) ->
@@ -1220,7 +1220,7 @@ mod ClusterNode do
   (PeerDown: Dead at the next tick, cause "connection refused"). Either way
   the address backs off, doubling to redial_max_ms.
   """
-  fn core_dial_failed(st : CnState, now : Int, addr : String, refused : Bool) : CnState do
+  fn core_dial_failed(st : CnState needs c, now : Int, addr : String, refused : Bool) : (CnState needs c) needs c do
     let delay = match Map.get(st.backoff, addr, Map.str_cmp) do
       None -> st.cfg.redial_min_ms
       Some((_, d)) -> if d * 2 > st.cfg.redial_max_ms do st.cfg.redial_max_ms else d * 2 end
@@ -1261,7 +1261,7 @@ mod ClusterNode do
   Frames of other families are ignored here (the registry and the data
   plane handle theirs).
   """
-  fn core_frame(st : CnState, from : String, tag : Int, frame : List(Int)) : (CnState, List(CnEffect)) do
+  fn core_frame(st : CnState needs c, from : String, tag : Int, frame : List(Int)) : ((CnState, List(CnEffect)) needs c) needs c do
     if tag == 13 do
       match SwimDriver.decode_member_gossip(frame) do
         Ok(m) -> (queue(st, SwimDriver.GossipFrame(m)), Nil)
@@ -1334,10 +1334,10 @@ mod ClusterNode do
   end
 
   doc "How many peer member views have shown this node as rejoining (`self_stale`); for tests of the core."
-  fn core_remembered(st : CnState) : Int do st.remembered end
+  fn core_remembered(st : CnState needs c) : Int do st.remembered end
 
   doc "Has a peer's registry been merged here (or did this node start with no seeds to wait for)? For tests of the core."
-  fn core_reg_synced(st : CnState) : Bool do st.reg_synced end
+  fn core_reg_synced(st : CnState needs c) : Bool do st.reg_synced end
 
   -- ── names ──────────────────────────────────────────────────────────────
 
@@ -1346,7 +1346,7 @@ mod ClusterNode do
   bindings, whose holder is Dead or restarted, give None); the pure
   counterpart of `lookup`.
   """
-  fn core_lookup(st : CnState, name : String) : Option(GlobalPid.Pid) do
+  fn core_lookup(st : CnState needs c, name : String) : Option(GlobalPid.Pid) do
     Map.get(st.vis, name, Map.str_cmp)
   end
 
@@ -1448,7 +1448,7 @@ mod ClusterNode do
   node that registered it, as this replica recorded it; "" when unknown), if
   the registry holds a present binding for it. Unlike `lookup`, not hidden.
   """
-  fn core_registrant(st : CnState, name : String) : Option(String) do
+  fn core_registrant(st : CnState needs c, name : String) : Option(String) do
     match GlobalRegistry.entry(st.reg, name) do
       Some(e) -> if e.present do Some(e.registrant) else None end
       None -> None
@@ -1616,7 +1616,7 @@ mod ClusterNode do
   first, so that is a race lost: the watcher is retired and the name's
   watchers get `Lost(name, holder)`.
   """
-  fn core_register(st : CnState, name : String, pid : Int, watcher : Int) : (CnState, List(CnEffect)) do
+  fn core_register(st : CnState needs c, name : String, pid : Int, watcher : Int) : ((CnState, List(CnEffect)) needs c) needs c do
     match core_lookup(st, name) do
       Some(p) ->
         if p.node_id == st.me && p.local_pid == pid do
@@ -1648,7 +1648,7 @@ mod ClusterNode do
   end
 
   doc "Unregister [name] if this node holds it (compare-and-delete)."
-  fn core_unregister(st : CnState, name : String) : (CnState, List(CnEffect)) do
+  fn core_unregister(st : CnState needs c, name : String) : ((CnState, List(CnEffect)) needs c) needs c do
     match Map.get(st.regs, name, Map.str_cmp) do
       None -> (st, Nil)
       Some((pid, w)) ->
@@ -1668,7 +1668,7 @@ mod ClusterNode do
   end
 
   doc "A locally registered process died: unregister every name it held."
-  fn core_local_down(st : CnState, pid : Int) : (CnState, List(CnEffect)) do
+  fn core_local_down(st : CnState needs c, pid : Int) : ((CnState, List(CnEffect)) needs c) needs c do
     let names = List.filter_map(Map.entries(st.regs), fn kv ->
       match kv do (name, (p, _)) -> if p == pid do Some(name) else None end end)
     List.fold_left(names, (st, Nil), fn (acc, name) ->
@@ -2815,7 +2815,7 @@ mod ClusterNode do
   `{ ClusterNode.ops_stub(id) with members: ..., subscribe: ... }`) and hands
   the cap to code written against a real node.
   """
-  fn attach(ops : ClusterOps) : Result(Cap(ClusterNode.Live), CapError) do
+  fn attach(ops : ClusterOps needs c) : Result(Cap(ClusterNode.Live), CapError) needs c do
     let? _ = Authority.check("IO.Cluster", "")
     -- `attach_session` is filled in here and nowhere else, over whatever the
     -- caller put in the field: it is the one power over sessions a node
@@ -3350,7 +3350,7 @@ mod ClusterNode do
   hold the capability kind `IO.Cluster`. The node is a
   `Cap(ClusterNode.Live)`; pass it on to everything that uses the cluster.
   """
-  fn start(cfg : CnConfig) : Result(Cap(ClusterNode.Live), String) do
+  fn start(cfg : CnConfig needs c) : Result(Cap(ClusterNode.Live), String) needs c do
     match Authority.check("IO.Cluster", "") do
     Err(e) -> Err(Authority.describe(e))
     Ok(_) ->
@@ -3451,7 +3451,7 @@ mod ClusterNode do
   which the caller built. The capability is handed to [body] and not returned:
   only `Session` may return one.
   """
-  fn with_session(c : Cap(ClusterNode.Live), sops : Session.Ops, body : Cap(Session.Live) -> Unit needs c2) : Unit needs c2 do
+  fn with_session(c : Cap(ClusterNode.Live), sops : Session.Ops needs c3, body : Cap(Session.Live) -> Unit needs c2) : Unit needs c2 do
     let d = ops(c)
     body(d.attach_session(sops))
   end
