@@ -112,6 +112,7 @@ static void on_cert(const char *cert, size_t cert_len, const char *key, size_t k
     }
     SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
     SSL_CTX_set_alpn_select_cb(ctx, choose_h3, NULL);
+    SSL_CTX_set_client_hello_cb(ctx, mq_client_hello, NULL);
     pthread_mutex_lock(&g_cert.mu);
     SSL_CTX *old = g_cert.ctx;
     g_cert.ctx = ctx;

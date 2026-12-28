@@ -2278,7 +2278,8 @@ static int detect_keep_alive(void *raw_s, void *req_headers) {
  * head_only=1 → omit the body and the generated Content-Length. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive, int head_only) {
+                                 void *body, int keep_alive, int head_only,
+                                 const char *alt_svc) {
     resp->iov_count = 0;   /* reset iovecs only; scratch_used carries forward */
 
     /* Status line (static string for common codes, scratch for others). */
@@ -2295,11 +2296,15 @@ void march_populate_response_ka(march_response_t *resp,
         march_response_add_header(resp,
                                   hname->data, (size_t)hname->len,
                                   hval->data,  (size_t)hval->len);
+        if (alt_svc && hname->len == 7 && istrncmp(hname->data, "alt-svc", 7) == 0)
+            alt_svc = NULL;                  /* the handler knows better */
         cur = tail;
     }
 
     /* Date header (cached, zero syscall cost on most requests). */
     march_response_add_date_header(resp);
+
+    if (alt_svc) march_response_add_header(resp, "Alt-Svc", 7, alt_svc, strlen(alt_svc));
 
     /* Connection header. */
     if (keep_alive)
@@ -2337,7 +2342,7 @@ int march_send_response_with_ka(int fd, int64_t status, void *headers,
     march_response_t resp;
     resp.iov_count    = 0;
     resp.scratch_used = 0;
-    march_populate_response_ka(&resp, status, headers, body, keep_alive, head_only);
+    march_populate_response_ka(&resp, status, headers, body, keep_alive, head_only, NULL);
     return march_response_send(&resp, fd);
 }
 
@@ -3164,7 +3169,7 @@ static void *connection_thread(void *arg) {
 
                     march_populate_response_ka(&bresp, resp_status,
                                                 resp_headers, resp_body,
-                                                keep_alive, head_only);
+                                                keep_alive, head_only, NULL);
 
                     /* If this response would overflow the batch, flush and
                      * restart.  In normal operation (≤16 headers/response)
@@ -3177,7 +3182,7 @@ static void *connection_thread(void *arg) {
                         bresp.scratch_used = 0;
                         march_populate_response_ka(&bresp, resp_status,
                                                     resp_headers, resp_body,
-                                                    keep_alive, head_only);
+                                                    keep_alive, head_only, NULL);
                     }
 
                     memcpy(batch_iov + batch_n, bresp.iov,

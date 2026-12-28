@@ -1146,6 +1146,15 @@ int mq_config_default(mq_config_t *g) {
     return RAND_bytes(g->secret, sizeof g->secret) == 1 ? 0 : -1;
 }
 
+int mq_client_hello(SSL *ssl, int *alert, void *arg) {
+    (void)arg;
+    const unsigned char *p;
+    size_t n;
+    if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_quic_transport_parameters, &p, &n)) return SSL_CLIENT_HELLO_SUCCESS;
+    *alert = SSL_AD_MISSING_EXTENSION;
+    return SSL_CLIENT_HELLO_ERROR;
+}
+
 mq_endpoint_t *mq_endpoint_new(const mq_config_t *cfg) {
     mq_endpoint_t *ep = calloc(1, sizeof *ep);
     if (!ep) return NULL;

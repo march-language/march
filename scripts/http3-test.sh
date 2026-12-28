@@ -66,8 +66,15 @@ if grep -qE "$h3_symbols" without.sym; then fail "a server without http3 links i
 # The control: the same look finds it where it is.
 for s in nghttp3 ngtcp2 mq_endpoint_ march_h3_conn; do grep -q "$s" server.sym || fail "the server has no $s symbol: the check above sees nothing"; done
 
-port=$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-export H3_PORT=$port H3_CERT=$work/live-cert.pem H3_KEY=$work/live-key.pem
+read -r port tls2 clear < <("$python" -c '
+import socket
+ss = [socket.socket() for _ in range(3)]
+for s in ss: s.bind(("127.0.0.1", 0))
+print(*[s.getsockname()[1] for s in ss])')
+mkdir static
+printf 'body { color: red }' >static/app.css
+printf 'BROTLI-COPY' >static/app.css.br
+export H3_PORT=$port H3_TLS2_PORT=$tls2 H3_CLEAR_PORT=$clear H3_STATIC=$work/static H3_CERT=$work/live-cert.pem H3_KEY=$work/live-key.pem
 
 refused() { # NAME WANT ENV...
   local name=$1 want=$2 rc=0; shift 2
@@ -109,6 +116,7 @@ install_cert first
 sleep 2.5
 talk 15 cert "$port" first.pem
 talk 90 run "$port" first.pem
+talk 30 same "$port" first.pem
 
 # A client that takes none of its answers.  Two are 8 MB, and over 4 MiB no
 # handler starts: the 58 requests that follow wait.
@@ -122,9 +130,27 @@ else fail "$started of 60 large answers made for a client that reads none (want 
 got=$(curl -sS --cacert first.pem --resolve "localhost:$port:127.0.0.1" "https://localhost:$port/meta" 2>&1) || true
 case $got in "HTTP/2 https 127.0.0.1"|"HTTP/1.1 https 127.0.0.1") echo "ok TCP beside it: $got" ;; *) fail "TCP: $got" ;; esac
 
+# Alt-Svc sends clients of the server's own port to HTTP/3.
+alt() { # WANT CURL-ARGS...
+  local want=$1 got; shift
+  got=$(curl -sS -o /dev/null -D - --cacert first.pem --resolve "localhost:$port:127.0.0.1" --resolve "localhost:$tls2:127.0.0.1" "$@" 2>&1 |
+    tr -d '\r' | tr A-Z a-z | grep -E '^alt-svc|^curl' | tr '\n' ' ') || true
+  if [ "$got" = "$want" ]; then echo "ok Alt-Svc '${want% }': curl $*"; else fail "Alt-Svc '$got', want '$want': curl $*"; fi
+}
+own="alt-svc: h3=\":$port\" "
+alt "$own" --http1.1 "https://localhost:$port/meta"
+alt "$own" --http1.1 -I "https://localhost:$port/meta"
+alt "$own" --http1.1 "https://localhost:$port/meta/slow"
+if curl -V | grep -q HTTP2; then
+  alt "$own$own" --http2 "https://localhost:$port/meta" -o /dev/null "https://localhost:$port/meta/slow"
+  alt 'alt-svc: h3=":1" ' --http2 "https://localhost:$port/alt"
+fi
+alt 'alt-svc: h3=":1" ' --http1.1 "https://localhost:$port/alt"
+alt '' "https://localhost:$tls2/meta"
+alt '' "http://127.0.0.1:$clear/meta"
+
 # A renewed certificate.
-install_cert second
-sleep 2.5
+talk 25 swap "$port" first.pem second.pem second-key.pem "$work"
 talk 15 cert "$port" second.pem
 
 # 20 connections that wait for a handler: a loop that spins would use the two seconds.
@@ -141,7 +167,8 @@ if [ -z "$san" ] && [ -r "/proc/$srv/stat" ]; then
 fi
 
 talk 40 stop "$port" second.pem "$srv"
-rc=0; wait "$srv" || rc=$?; srv=
+SECONDS=0; rc=0; wait "$srv" || rc=$?; srv=
+[ $SECONDS -le 4 ] || fail "a client that takes nothing held the server up for $SECONDS s"
 [ $rc = 0 ] && echo "ok the server ended" || { fail "the server ended with $rc"; tail -n 60 srv.err; }
 # The pipeline and its list of plugs live as long as the process: two
 # allocations, however many requests there were.

@@ -39,6 +39,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -417,6 +418,7 @@ typedef struct {
     int      tls;         /* serves HTTPS */
     uint32_t protos;      /* its ALPN list (march_tls_session.h); 0 = [http/1.1] */
     void    *pipeline;    /* March closure (Conn → Conn) */
+    int      h3;          /* HTTP/3 has the port too: the server's own, over TLS */
 } evloop_listener_t;
 
 #define EVLOOP_MAX_LISTENERS (1 + MARCH_HTTP_MAX_LISTENERS)
@@ -431,6 +433,17 @@ typedef struct {
  * EVLOOP_WAKE).  No allocation lives at these addresses. */
 #define EVLOOP_LISTENER_TAG_BASE 16u
 #define EVLOOP_LISTENER_TAG(i) ((void *)(uintptr_t)(EVLOOP_LISTENER_TAG_BASE + (unsigned)(i)))
+
+/* ── Alt-Svc ──────────────────────────────────────────────────────────── */
+
+/* How a browser finds HTTP/3 (RFC 7838): the server's answers over HTTP/1.1 and
+ * HTTP/2 name it, and the browser remembers it for a day.  NULL until the UDP
+ * socket is open. */
+static const char *_Atomic g_alt_svc;
+
+static const char *alt_svc_for(int h3) {
+    return h3 ? atomic_load_explicit(&g_alt_svc, memory_order_acquire) : NULL;
+}
 
 /* ── Create a SO_REUSEPORT listener ───────────────────────────────────── */
 
@@ -475,14 +488,13 @@ static int protos_has(uint32_t protos, uint32_t id) {
     return 0;
 }
 
-static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t protos,
-                               void *pipeline) {
+static void accept_connections(const evloop_listener_t *l, int evfd) {
     /* Accept in a loop — edge-triggered kqueue/epoll may batch multiple
      * ready connections into a single event. */
     for (;;) {
         struct sockaddr_in6 client_addr = {0};   /* room for either family */
         socklen_t client_len = sizeof(client_addr);
-        int cfd = accept(listener_fd,
+        int cfd = accept(l->fd,
                           (struct sockaddr *)&client_addr, &client_len);
         if (cfd < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -508,18 +520,19 @@ static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t p
         c->fd       = cfd;
         c->peer     = client_addr;
         c->phase    = CONN_PHASE_READING;
-        c->pipeline = pipeline;
-        c->protos   = protos;
+        c->pipeline = l->pipeline;
+        c->protos   = l->protos;
+        c->h3       = l->h3;
         /* A listener that offers HTTP/2 decides per connection: by ALPN
          * after the handshake, or (cleartext) by the client's first bytes. */
-        c->h2_mode  = protos_has(protos, MTS_PROTO_H2) ? 1 : 0;
-        if (is_tls) {
+        c->h2_mode  = protos_has(l->protos, MTS_PROTO_H2) ? 1 : 0;
+        if (l->tls) {
             /* The session takes its own reference to the current context;
              * a later certificate swap leaves this connection's alone. */
             march_tls_session_t *s = mts_new_from_slot();
             if (!s) { close(cfd); conn_state_free(c); continue; }
             /* ALPN follows the listener the client connected to. */
-            if (protos) mts_set_protocols(s, protos);
+            if (l->protos) mts_set_protocols(s, l->protos);
             c->tls = s;
             mts_registry_put(cfd, s);
             conn_set_phase(c, PH_HANDSHAKE);
@@ -1109,10 +1122,10 @@ static int result_is_upgrade(void *result_conn) {
 }
 
 /* The most iovecs march_populate_response_ka can give this result: status
- * line, 4 per header, Date, Connection (4), then Content-Length, the blank
+ * line, 4 per header, Date, Alt-Svc (4), Connection (4), then Content-Length, the blank
  * line and the body.  Keep in step with march_populate_response_ka. */
 static int result_iov_bound(void *r) {
-    int   n   = 1 + 1 + 4 + 3;
+    int   n   = 1 + 1 + 4 + 4 + 3;
     void *cur = *(void **)((char *)r + 80);         /* resp_headers */
     while (cur && *(int32_t *)((char *)cur + 8) != 0 && n < MARCH_RESPONSE_MAX_IOVEC) {
         n  += 4;
@@ -1132,7 +1145,7 @@ static int evloop_flush_for_hints(void *arg) {
         march_response_init(&resp);
         march_populate_response_ka(&resp, status ? status : 200,
             *(void **)(conn + 80), *(void **)(conn + 88), j->keep_alives[j->sent],
-            j->head_only[j->sent]);
+            j->head_only[j->sent], alt_svc_for(j->c->h3));
         char scratch[MARCH_RESPONSE_SCRATCH_SIZE];
         march_http_snapshot_scratch(resp.iov, resp.iov_count, scratch, resp.scratch_used);
         if (march_http_write_iov(j->c->fd, j->c->tls, resp.iov, resp.iov_count) < 0)
@@ -1310,7 +1323,7 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
 
         march_response_clear_no_free(&bresp);
         march_populate_response_ka(&bresp, resp_status,
-                                    resp_headers, resp_body, keep_alive, head_only[i]);
+                                    resp_headers, resp_body, keep_alive, head_only[i], alt_svc_for(c->h3));
         /* Cannot happen: evloop_run_handlers ran no handler whose response
          * might not fit (result_iov_bound).  Should it ever, close rather
          * than overrun batch_iov or drop a response quietly.  (Until 2026-12
@@ -1701,13 +1714,14 @@ static void mux_answer(march_mux_t *m, uint64_t sid, void *r, int head_only) {
          cur = *(void **)((char *)cur + 24))
         n++;
     march_h2_field_t  stackf[32];
-    march_h2_field_t *fs = n <= 32 ? stackf : malloc(n * sizeof *fs);
+    march_h2_field_t *fs = n < 32 ? stackf : malloc((n + 1) * sizeof *fs);
     if (!fs) {
         m->ops->reset(m, sid);
         march_http_release_conn(r);
         return;
     }
     size_t k = 0;
+    const char *alt = alt_svc_for(m->say_h3);
     for (void *cur = hdrs; cur && *(int32_t *)((char *)cur + 8) != 0;
          cur = *(void **)((char *)cur + 24)) {
         void *hdr = *(void **)((char *)cur + 16);
@@ -1715,8 +1729,10 @@ static void mux_answer(march_mux_t *m, uint64_t sid, void *r, int head_only) {
         march_string *hv = *(march_string **)((char *)hdr + 24);
         fs[k].name  = hn->data; fs[k].name_len  = (size_t)hn->len;
         fs[k].value = hv->data; fs[k].value_len = (size_t)hv->len;
+        if (hn->len == 7 && strncasecmp(hn->data, "alt-svc", 7) == 0) alt = NULL;
         k++;
     }
+    if (alt) fs[k++] = (march_h2_field_t){"alt-svc", 7, alt, strlen(alt)};
     march_string *b = *(march_string **)((char *)r + 88);
     int st = status == 0 ? 200 : (status < 0 || status > 999) ? 500 : (int)status;
     m->ops->respond(m, sid, st, fs, k,
@@ -2034,6 +2050,7 @@ static void h2_handle_read(int evfd, conn_state_t *c) {
         c->mux.ops = &h2_mux_ops;
         c->mux.pipeline = c->pipeline;
         c->mux.sock = c->sock;
+        c->mux.say_h3 = c->h3;
         h2_conn_link(c);
     }
     if (c->rbuf_len) {
@@ -2251,7 +2268,7 @@ static void *evloop_run(void *arg) {
             int lk = -1;
             for (int k = 0; k < nl; k++) if (ls[k].fd >= 0 && ident == ls[k].fd) { lk = k; break; }
             if (lk >= 0) {
-                accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
+                accept_connections(&ls[lk], evfd);
                 continue;
             }
             if (events[i].filter == EVFILT_USER || (void *)c == EVLOOP_H3)
@@ -2275,7 +2292,7 @@ static void *evloop_run(void *arg) {
             if ((uintptr_t)c >= EVLOOP_LISTENER_TAG_BASE
                     && (uintptr_t)c < EVLOOP_LISTENER_TAG_BASE + (uintptr_t)nl) {
                 int lk = (int)((uintptr_t)c - EVLOOP_LISTENER_TAG_BASE);
-                accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
+                accept_connections(&ls[lk], evfd);
                 continue;
             }
             if ((void *)c == EVLOOP_H3) continue;
@@ -2399,6 +2416,11 @@ static void evloop_spawn_h3(evloop_spawn_t *s) {
         if (rc == 0) {
             s->started++;
             fprintf(stderr, "march: HTTP/3 on UDP port %d\n", s->port);
+            if (s->port > 0) {               /* 0: any port, and not TCP's */
+                static char v[16];
+                snprintf(v, sizeof v, "h3=\":%d\"", s->port);
+                atomic_store_explicit(&g_alt_svc, v, memory_order_release);
+            }
             return;
         }
         g_march_h3_ops->close(arg->h3);
@@ -2427,10 +2449,12 @@ static void evloop_spawn_all(void *argp) {
         evloop_listener_t *m = &arg->l[arg->n++];
         m->port = s->port; m->tls = g_march_https.tls;
         m->protos = g_march_https.main_protos; m->pipeline = s->pipeline;
+        m->h3 = m->tls;
         for (int k = 0; k < g_march_https.nlisteners; k++) {
             const march_http_listener_t *x = &g_march_https.listeners[k];
             evloop_listener_t *e = &arg->l[arg->n++];
             e->port = x->port; e->tls = x->tls; e->protos = x->protos; e->pipeline = x->pipeline;
+            e->h3 = 0;
         }
         /* Bind now, except a TLS listener while no certificate exists: the
          * loop binds it once one is installed. */

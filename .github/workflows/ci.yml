@@ -2149,7 +2149,7 @@ jobs:
             echo "quic=false" >> "$GITHUB_OUTPUT"
           fi
           changed=$(printf '%s\n' "$files" \
-            | grep -E '^(runtime/(third_party/(ngtcp2|nghttp3)/|march_(quic|h3_|h2_|http|tls|handle|scheduler|udp)[^/]*)|stdlib/(quic|http_server)\.march|test/(quic|h3)/|scripts/(quic-march-test|http3-test|install-openssl35)\.sh|bin/(stage_backend|static_link)\.ml)' || true)
+            | grep -E '^(runtime/(third_party/(ngtcp2|nghttp3)/|march_(quic|h3_|h2_|http|tls|handle|scheduler|udp)[^/]*)|stdlib/(quic|http_server)\.march|test/(quic|h3)/|scripts/(quic-march-test|http3-test|h3spec|install-openssl35)\.sh|bin/(stage_backend|static_link)\.ml)' || true)
           if [ -n "$changed" ]; then
             echo "files under March's Quic changed:"; echo "$changed"
             echo "quic_march=true" >> "$GITHUB_OUTPUT"
@@ -2306,6 +2306,10 @@ jobs:
       - name: HttpServer.http3 under ASAN and UBSan
         timeout-minutes: 10
         run: scripts/http3-test.sh --sanitize
+
+      - name: h3spec, QUIC and HTTP/3 conformance
+        timeout-minutes: 5
+        run: scripts/h3spec.sh
 
       - name: Cancel the rest of this run (pull request, first failure)
         if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')

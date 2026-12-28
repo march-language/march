@@ -44,8 +44,8 @@ git log is authoritative for exact commits.
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
 - **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
   HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
-  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers do not find it by
-  themselves yet: the server does not send `Alt-Svc`.
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers find it through the
+  `Alt-Svc` header on the server's other answers; a handler that sets `alt-svc` itself decides instead.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
@@ -350,6 +350,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
+  it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
   as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
   the connection had been.

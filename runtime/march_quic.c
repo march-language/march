@@ -894,6 +894,7 @@ static int server_ctx(quic_ep *ep, void *cert, void *key, int files, char *err, 
     if (mts_ctx_from_pem(c, cn, k, kn, 0, &ep->ctx, err, errlen) != 0) goto done;
     SSL_CTX_set_min_proto_version(ep->ctx, TLS1_3_VERSION);
     SSL_CTX_set_alpn_select_cb(ep->ctx, choose_alpn, ep);
+    SSL_CTX_set_client_hello_cb(ep->ctx, mq_client_hello, NULL);
     rc = 0;
 done:
     free(cf);
