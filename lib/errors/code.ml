@@ -654,10 +654,10 @@ let category_table : (string * string list) list = [
      the same renderer, so a failed test reads like a diagnostic. *)
   "TEST FAILURE", [ assert_failed; property_failed; test_panicked ];
   "PROGRAM", [
-    attribute_no_effect; compiled_unsupported; deprecated; internal_error; island_tag_invalid; listener_closed_early;
+    attribute_no_effect; compiled_unsupported; deprecated; internal_error; listener_closed_early;
     main_and_app;
     redundant_csrf_token; stdlib_internal; unknown_attribute;
-    wasm_unsupported ];
+    island_tag_invalid; wasm_unsupported ];
 ]
 
 (** The category of a code (its slug; an argument after `:` is ignored).
