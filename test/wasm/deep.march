@@ -1,0 +1,11 @@
+-- Parsing and releasing a deeply nested JSON value takes bounded stack.
+mod Deep do
+  fn update(s : String, _msg : String) : String do s end
+  fn render(s : String) : IOList do
+    let n = Result.unwrap_or(String.to_int(s), 1)
+    match Json.parse_with_max_depth(string_repeat("[", n) ++ string_repeat("]", n), 200000) do
+    Ok(_) -> IOList.from_string("ok")
+    Err(e) -> IOList.from_string(e)
+    end
+  end
+end

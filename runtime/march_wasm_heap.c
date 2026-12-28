@@ -129,6 +129,15 @@ void *march_alloc(int64_t bytes) {
 
 void *march_wasm_heap_alloc_atomic(int64_t bytes) { return allocate_block(bytes, ATOMIC_LIVE); }
 
+static void **static_roots[16];
+static size_t static_root_count;
+
+void march_wasm_heap_add_root(void **address) {
+    for (size_t i = 0; i < static_root_count; i++) if (static_roots[i] == address) return;
+    if (static_root_count == sizeof static_roots / sizeof static_roots[0]) __builtin_trap();
+    static_roots[static_root_count++] = address;
+}
+
 void march_wasm_heap_pin_literal(void *allocation) {
     Block *block = (Block *)allocation - 1;
     block->next_literal = literal_roots;
@@ -180,6 +189,7 @@ static void sweep(void) {
 void march_wasm_heap_collect(void *const *roots, size_t count) {
     for (size_t i = 0; i < count; ++i) mark_candidate((uintptr_t)roots[i]);
     for (Block *block = literal_roots; block; block = block->next_literal) mark(block);
+    for (size_t i = 0; i < static_root_count; i++) mark_candidate((uintptr_t)*static_roots[i]);
     while (pending) {
         Block *block = pending;
         pending = block->next;

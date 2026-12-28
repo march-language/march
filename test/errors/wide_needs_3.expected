@@ -1,0 +1,19 @@
+exit: 0
+-- HINT: CAPABILITY ----------- errors/wide_needs_3.march
+
+Module `Notes` declares `needs IO`, which is wider than its code uses. [wide_needs]
+help: remove `IO`; the module's other `needs` cover everything it does.
+
+3 |   needs IO
+      ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+3 -   needs IO
+
+    run `march --explain wide_needs`
+
+
+
+after fix: exit 0

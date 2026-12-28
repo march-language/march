@@ -524,3 +524,6 @@ val check_letstar_repl : env -> Ast.pattern -> Ast.expr -> env
 val capture_analyse :
   ?unsound:[ `Drop_callee_effect | `Drop_arg_flow | `Narrow_values | `Escape ] ->
   ?all:bool -> ?migrate:bool -> env -> Ast.decl list -> Capture.result
+
+(** Call the function on an expression and on every expression inside it. *)
+val iter_expr : (March_ast.Ast.expr -> unit) -> March_ast.Ast.expr -> unit

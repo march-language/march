@@ -1,0 +1,57 @@
+-- The public-key functions a browser program can use, compared with a native
+-- build.  Every key comes from a fixed seed, so the bytes must be the same.
+mod CryptoParity do
+  needs IO.Console
+
+  pfn seed(first : Int) : Bytes do
+    Bytes.from_list(List.map(List.range(0, 32), fn i -> int_mod(first + i * 7, 256)))
+  end
+
+  pfn show_digest(label : String, b : Bytes) do
+    println(label ++ " " ++ int_to_string(Bytes.length(b)) ++ " " ++ Crypto.sha256(Bytes.to_hex(b)))
+  end
+
+  fn main() do
+    let keys = ed25519_seed_keypair(seed(1))
+    show_digest("ed25519 keys", keys)
+    let msg = Bytes.from_string("a message")
+    let pk = Bytes.slice(keys, Bytes.length(keys) - 32, 32)
+    let mark = ed25519_sign(keys, msg)
+    show_digest("ed25519 signature", mark)
+    println(to_string(ed25519_verify(pk, msg, mark)))
+    println(to_string(ed25519_verify(pk, Bytes.from_string("another"), mark)))
+
+    let base = Bytes.from_list(Cons(9, List.map(List.range(0, 31), fn _ -> 0)))
+    let a = x25519(seed(2), base)
+    let b = x25519(seed(3), base)
+    show_digest("x25519", x25519(seed(2), b))
+    show_digest("x25519", x25519(seed(3), a))
+
+    match MlKem.keypair_from_seed(Bytes.concat(seed(4), seed(5))) do
+    Err(e) -> println(e)
+    Ok(kp) ->
+      match MlKem.encapsulate_with_coins(kp.public_key, seed(6)) do
+      Err(e) -> println(e)
+      Ok((ct, shared)) ->
+        show_digest("ml-kem ciphertext", ct)
+        show_digest("ml-kem shared", shared)
+        match MlKem.decapsulate(kp.secret_key, ct) do
+        Ok(again) -> println(to_string(Bytes.to_hex(again) == Bytes.to_hex(shared)))
+        Err(e) -> println(e)
+        end
+      end
+    end
+
+    match MlDsa.keypair_from_seed(seed(7)) do
+    Err(e) -> println(e)
+    Ok(kp) ->
+      match MlDsa.sign_deterministic(kp.secret_key, msg) do
+      Err(e) -> println(e)
+      Ok(signed) ->
+        show_digest("ml-dsa signature", signed)
+        println(to_string(MlDsa.verify(kp.public_key, msg, signed)))
+        println(to_string(MlDsa.verify(kp.public_key, seed(8), signed)))
+      end
+    end
+  end
+end

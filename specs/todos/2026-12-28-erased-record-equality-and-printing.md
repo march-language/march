@@ -12,6 +12,6 @@ older than that change.
 
 `march_poly_eq` compares two heap cells it cannot classify by pointer, and
 `march_value_to_string` prints their tag. Both could use the shape id in the
-header pad word (`rec_shape_of`, `runtime/march_extras.c`): same field names,
+header pad word (`rec_shape_of`, `runtime/march_records.h`): same field names,
 then compare or print field by field by kind. Printing has to match the
 interpreter's byte for byte.

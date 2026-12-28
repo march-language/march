@@ -1,0 +1,687 @@
+-- ForgeNarrow: `forge audit --narrow`.
+--
+-- For each dependency the project lists: which capabilities the code the
+-- project reaches in it needs, and so what is the smallest `grant` that
+-- still lets the project build.  `--narrow` alone writes nothing.  With
+-- `--apply` the proposals go into forge.toml and the project's own wide
+-- `needs` lines are narrowed (the last part of this file).
+--
+-- The compiler does the analysis (`march caps --reach`, the same walk that
+-- checks a grant), so a proposal names what the check would ask for.  This
+-- module compares it with the grant written today.
+mod ForgeNarrow do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+
+  pfn out(s : String) : Unit do
+    println(s)
+    ()
+  end
+
+  pfn mem(xs : List(String), x : String) : Bool do List.any(xs, fn y -> y == x) end
+
+  -- ── What the compiler printed ─────────────────────────────────────────
+
+  -- One package: whether anything uses it, each capability with a call
+  -- chain that reaches it, and the first call that cannot be traced.
+  type FnReach = { used : Bool, caps : List((String, String)), unknown : Option(String) }
+
+  -- What narrows a wide `needs`: text for what is between two positions.
+  type FnEdit = { file : String, l1 : Int, c1 : Int, l2 : Int, c2 : Int, text : String }
+
+  type FnReport = { reached : List((String, FnReach)), wide : List((String, String, String)), edits : List(FnEdit),
+                    parents : List((String, String)) }
+
+  pfn edit_of(file : String, places : List(String), text : String) : Option(FnEdit) do
+    match List.filter_map(places, fn p -> ForgeText.int_of_string(p)) do
+      Cons(l1, Cons(c1, Cons(l2, Cons(c2, Nil)))) -> Some({ file: file, l1: l1, c1: c1, l2: l2, c2: c2, text: text })
+      _ -> None
+    end
+  end
+
+  pfn update(rs : List((String, FnReach)), name : String, f : FnReach -> FnReach) : List((String, FnReach)) do
+    List.map(rs, fn e ->
+      match e do
+        (n, r) -> if n == name do (n, f(r)) else (n, r) end
+      end)
+  end
+
+  pfn report_go(lines : List(String), acc : FnReport) : FnReport do
+    match lines do
+      Nil -> acc
+      Cons(line, rest) ->
+        let next = match ForgeAudit.fields(line) do
+          Cons("package", Cons(name, Cons(how, Nil))) ->
+            { acc with reached: Cons((name, { used: how == "used", caps: Nil, unknown: None }), acc.reached) }
+          Cons("reach", Cons(name, Cons(cap, Cons(chain, Nil)))) ->
+            { acc with reached: update(acc.reached, name, fn r -> { r with caps: List.append(r.caps, [(cap, chain)]) }) }
+          Cons("unknown", Cons(name, Cons(chain, Nil))) ->
+            { acc with reached: update(acc.reached, name, fn r -> { r with unknown: Some(chain) }) }
+          Cons("wide", Cons(file, Cons(line_no, Cons(msg, Nil)))) ->
+            { acc with wide: List.append(acc.wide, [(file, line_no, msg)]) }
+          Cons("edit", Cons(file, Cons(l1, Cons(c1, Cons(l2, Cons(c2, Cons(text, Nil))))))) ->
+            match edit_of(file, [l1, c1, l2, c2], text) do
+              Some(e) -> { acc with edits: Cons(e, acc.edits) }
+              None -> acc
+            end
+          Cons("parent", Cons(cap, Cons(parent, Nil))) -> { acc with parents: Cons((cap, parent), acc.parents) }
+          _ -> acc
+        end
+        report_go(rest, next)
+    end
+  end
+
+  doc "Read what `march caps --reach` printed.  None when the text is not that command's output."
+  fn parse(text : String) : Option(FnReport) do
+    match ForgeText.split_on(text, 10) do
+      Cons("schema\t1", rest) -> Some(report_go(rest, { reached: Nil, wide: Nil, edits: Nil, parents: Nil }))
+      _ -> None
+    end
+  end
+
+  -- ── Comparing it with the grant ───────────────────────────────────────
+
+  doc "Does capability `wide` include `cap`, by the lattice's `parents`?"
+  fn covers(parents : List((String, String)), wide : String, cap : String) : Bool do
+    if wide == cap do true
+    else
+      match List.find(parents, fn e -> match e do (c, _) -> c == cap end) do
+        Some((_, parent)) -> covers(parents, wide, parent)
+        None -> false
+      end
+    end
+  end
+
+  doc "The list without what another of its capabilities includes, and without repeats."
+  fn normalize(parents : List((String, String)), caps : List(String)) : List(String) do
+    let uniq = List.fold_left(caps, Nil, fn (acc, c) -> if mem(acc, c) do acc else Cons(c, acc) end)
+    List.reverse(List.filter(uniq, fn c -> !List.any(uniq, fn w -> w != c && covers(parents, w, c))))
+  end
+
+  -- `"IO.FileRead(\"/etc\")"` has a scope; the kind is what is before it.
+  pfn is_scoped(entry : String) : Bool do ForgeText.index_of(entry, 40) >= 0 end
+
+  pfn kind(entry : String) : String do
+    let i = ForgeText.index_of(entry, 40)
+    if i < 0 do entry else string_slice(entry, 0, i) end
+  end
+
+  -- One grant string may hold several entries, as a `needs` line does:
+  -- "IO.Clock, IO.FileRead".  One with a scope is kept whole, since a scope
+  -- may hold a comma.
+  pfn entries(grant : List(String)) : List(String) do
+    List.flat_map(grant, fn g ->
+      if is_scoped(g) do [g]
+      else List.filter(List.map(ForgeText.split_on(g, 44), fn e -> string_trim(e)), fn e -> e != "" && e != "()") end)
+  end
+
+  -- FnKeep    the grant has nothing to take away
+  -- FnPropose the smallest grant that covers what is reached
+  -- FnUnsure  a call cannot be traced, so nothing is proposed
+  type FnVerdict = FnKeep | FnPropose(List(String)) | FnUnsure(String)
+
+  pfn same_set(a : List(String), b : List(String)) : Bool do
+    List.all(a, fn x -> mem(b, x)) && List.all(b, fn x -> mem(a, x))
+  end
+
+  doc """
+  What to say about one dependency.  An entry with a scope is kept as it is:
+  the compiler reports kinds, not the paths or hosts used, and a scope is
+  already narrower than its kind.  A capability that only a scoped entry
+  covers stays covered by that entry.
+  """
+  fn judge(parents : List((String, String)), grant : Option(List(String)), r : FnReach) : FnVerdict do
+    let written = match grant do
+      Some(g) -> entries(g)
+      None -> Nil
+    end
+    let scoped = List.filter(written, fn e -> is_scoped(e))
+    let plain = List.filter(written, fn e -> !is_scoped(e))
+    let bare = List.filter(List.map(r.caps, fn e -> match e do (c, _) -> c end), fn c ->
+      List.any(plain, fn e -> covers(parents, e, c)) || !List.any(scoped, fn e -> covers(parents, kind(e), c)))
+    let least = List.append(scoped, normalize(parents, bare))
+    match r.unknown do
+      Some(chain) -> FnUnsure(chain)
+      None ->
+        match grant do
+          None -> FnPropose(least)
+          Some(_) -> if same_set(written, least) do FnKeep else FnPropose(least) end
+        end
+    end
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────
+
+  doc "A grant as forge.toml writes it."
+  fn grant_toml(grant : List(String)) : String do
+    "grant = [" ++ string_join(List.map(grant, fn e -> ForgeText.quoted(e)), ", ") ++ "]"
+  end
+
+  pfn pad(s : String, width : Int) : String do
+    s ++ string_repeat(" ", int_max(0, width - string_byte_length(s)))
+  end
+
+  pfn int_max(a : Int, b : Int) : Int do if a > b do a else b end end
+
+  pfn chain_lines(indent : String, caps : List((String, String))) : List(String) do
+    let width = List.fold_left(caps, 0, fn (w, e) -> match e do (c, _) -> int_max(w, string_byte_length(c)) end)
+    List.map(caps, fn e -> match e do (c, chain) -> indent ++ pad(c, width) ++ "  " ++ chain end)
+  end
+
+  -- Why each entry of the grant goes: nothing reached needs it, or only a
+  -- part of it is needed.
+  pfn entry_lines(parents : List((String, String)), written : List(String), proposed : List(String), r : FnReach) : List(String) do
+    List.flat_map(written, fn e ->
+      if is_scoped(e) || mem(proposed, e) do Nil
+      else
+        let under = List.filter(List.map(r.caps, fn c -> match c do (k, _) -> k end), fn c -> covers(parents, e, c))
+        match under do
+          Nil -> ["  " ++ e ++ ": nothing the project reaches needs it"]
+          _ -> ["  " ++ e ++ ": only " ++ string_join(normalize(parents, under), ", ") ++ " is needed"]
+        end
+      end)
+  end
+
+  -- What is reached and no entry covers: `forge check` refuses it today.
+  pfn missing_lines(parents : List((String, String)), written : List(String), r : FnReach) : List(String) do
+    List.flat_map(r.caps, fn c ->
+      match c do
+        (k, _) ->
+          if List.any(written, fn e -> covers(parents, kind(e), k)) do Nil
+          else ["  " ++ k ++ ": needed, and not granted"] end
+      end)
+  end
+
+  doc "The lines about one dependency."
+  fn lines_for(parents : List((String, String)), name : String, grant : Option(List(String)), r : FnReach) : List(String) do
+    let now = match grant do
+      Some(g) -> grant_toml(g)
+      None -> "no grant"
+    end
+    let written = match grant do
+      Some(g) -> entries(g)
+      None -> Nil
+    end
+    let scoped = List.any(written, fn e -> is_scoped(e))
+    let scope_line = if scoped do ["  entries with a scope are kept as written: only the kind of capability is compared"] else Nil end
+    let idle = if r.used do Nil else ["  nothing outside the package uses it"] end
+    match judge(parents, grant, r) do
+      FnKeep -> List.concat([[name ++ ": " ++ now ++ ", as small as it can be"], idle, scope_line, chain_lines("    ", r.caps)])
+      FnPropose(least) ->
+        let why = match grant do
+          Some(_) -> List.append(missing_lines(parents, written, r), entry_lines(parents, written, least, r))
+          None -> Nil
+        end
+        List.concat([[name ++ ": " ++ now, "  propose: " ++ grant_toml(least)], why, idle, scope_line, chain_lines("    ", r.caps)])
+      FnUnsure(chain) ->
+        let known = match r.caps do
+          Nil -> Nil
+          caps -> Cons("  what is known so far:", chain_lines("    ", caps))
+        end
+        List.concat([[name ++ ": " ++ now, "  no proposal: what this call does is not known: " ++ chain], known])
+    end
+  end
+
+  pfn is_proposal(parents : List((String, String)), grant : Option(List(String)), r : FnReach) : Bool do
+    match judge(parents, grant, r) do
+      FnPropose(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        out(l)
+        each_line(rest)
+    end
+  end
+
+  pfn plural(n : Int, one : String, many : String) : String do
+    int_to_string(n) ++ " " ++ (if n == 1 do one else many end)
+  end
+
+  -- ── Running it ────────────────────────────────────────────────────────
+
+  -- The first of each name: a dependency may be listed in two tables.
+  pfn once(deps : List((String, ForgeProject.FpDep))) : List((String, ForgeProject.FpDep)) do
+    List.reverse(List.fold_left(deps, Nil, fn (acc, d) ->
+      match d do
+        (name, _) -> if List.any(acc, fn e -> match e do (n, _) -> n == name end) do acc else Cons(d, acc) end
+      end))
+  end
+
+  -- The packages file: the grants file's format.  Its grant text is not judged.
+  pfn package_lines(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, cwd : String,
+                    scope : List((String, ForgeProject.FpDep)), acc : List(String)) : Result(List(String), String) do
+    match scope do
+      Nil -> Ok(List.reverse(acc))
+      Cons((name, dep), rest) ->
+        match ForgeBuildPaths.dep_lib_root(world, ForgeBuildPaths.coords_of(proj.root), proj.root, name, dep) do
+          None -> Err("dependency '" ++ name ++ "' is not installed (run `forge deps`), so what the project reaches is not known")
+          Some(found) ->
+            let root = ForgeBuildPaths.real(ForgeBuildPaths.abs_path(cwd, found))
+            let line_no = match ForgeProject.grant_of(proj, name) do
+              Some((_, n)) -> n
+              None -> 1
+            end
+            let row = string_join([name, root, join(proj.root, "forge.toml") ++ ":" ++ int_to_string(line_no), "IO"], "\t")
+            package_lines(world, proj, cwd, rest, Cons(row, acc))
+        end
+    end
+  end
+
+  -- The files the answer covers: what `forge check` checks, and the tests.
+  pfn files_of(proj : ForgeProject.FpProject) : Result(List(String), String) do
+    let own = ForgeBuildPaths.find_march_files(join(proj.root, "lib"))
+    let tests = ForgeBuildPaths.files_named(join(proj.root, "test"), false, fn n -> ForgeBuildPaths.is_test_file(n))
+    if proj.kind == "lib" do Ok(List.append(own, tests))
+    else
+      match ForgeProject.entry(proj, false) do
+        Err(e) -> Err(e)
+        Ok(entry) ->
+          let at = ForgeBuildPaths.real(entry)
+          Ok(Cons(entry, List.append(List.filter(own, fn f -> ForgeBuildPaths.real(f) != at), tests)))
+      end
+    end
+  end
+
+  pfn relative(root : String, file : String) : String do
+    let pre = ForgeBuildPaths.real(root) ++ "/"
+    let at = ForgeBuildPaths.real(file)
+    if string_starts_with(at, pre) do
+      let n = string_byte_length(pre)
+      string_slice(at, n, string_byte_length(at) - n)
+    else file end
+  end
+
+  -- Run `march caps --reach` with the packages file in the temporary directory.
+  pfn ask(env : ForgeCheck.FxEnv, prefix : String, packages : List(String), files : List(String)) : Result(FnReport, String) do
+    let pid = match Process.pid() do
+      Ok(n) -> int_to_string(n)
+      Err(_) -> "0"
+    end
+    let list = join(env.tmp, "forge_narrow_" ++ pid ++ ".packages")
+    Authority.ignore(File.write(list, string_join(packages, "\n") ++ "\n"))
+    let cmd = prefix ++ "march caps --reach " ++ string_join(List.map(Cons(list, files), fn f -> ForgeText.shell_quoted(f)), " ")
+    let ran = Process.run("sh", ["-c", cmd])
+    Authority.ignore(File.delete(list))
+    match ran do
+      Ok(Ok(r)) ->
+        let text = Process.stdout(r)
+        if Process.exit_code(r) == 0 do
+          match parse(text) do
+            Some(report) -> Ok(report)
+            None -> Err("`march caps --reach` printed no report. The project's compiler may predate `forge audit --narrow`.")
+          end
+        else
+          Authority.ignore(IO.write_err(Process.stderr(r)))
+          Err("the project must typecheck before its grants can be narrowed (march caps --reach exited " ++ int_to_string(Process.exit_code(r)) ++ ")")
+        end
+      _ -> Err("could not run march")
+    end
+  end
+
+  pfn own_lines(root : String, wide : List((String, String, String))) : List(String) do
+    match wide do
+      Nil -> Nil
+      _ ->
+        Cons("", Cons("The project's own modules:", List.flat_map(wide, fn w ->
+          match w do
+            (file, line, msg) ->
+              match ForgeText.split_on(msg, 10) do
+                Nil -> Nil
+                Cons(first, rest) ->
+                  Cons("  " ++ relative(root, file) ++ ":" ++ line ++ ": " ++ first, List.map(rest, fn l -> "    " ++ l))
+              end
+          end)))
+    end
+  end
+
+  pfn dep_lines(proj : ForgeProject.FpProject, report : FnReport, names : List(String)) : (List(String), Int) do
+    List.fold_left(names, (Nil, 0), fn (acc, name) ->
+      match (acc, List.find(report.reached, fn e -> match e do (n, _) -> n == name end)) do
+        ((lines, n), Some((_, r))) ->
+          let grant = match ForgeProject.grant_of(proj, name) do
+            Some((g, _)) -> Some(g)
+            None -> None
+          end
+          let more = if is_proposal(report.parents, grant, r) do 1 else 0 end
+          (List.append(lines, Cons("", lines_for(report.parents, name, grant, r))), n + more)
+        _ -> acc
+      end)
+  end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn has_manifest_above(root : String, dir : String) : Bool do
+    if dir == root do true
+    else if exists(join(dir, "forge.toml")) do false
+    else
+      let up = ForgeProject.dirname(dir)
+      if up == dir do false else has_manifest_above(root, up) end
+    end end
+  end
+
+  -- A file is the project's when the nearest forge.toml above it is.  The
+  -- compiler also reports a package that only a dependency lists.
+  pfn is_own(root : String, file : String) : Bool do
+    has_manifest_above(ForgeBuildPaths.real(root), ForgeProject.dirname(ForgeBuildPaths.real(file)))
+  end
+
+  -- The project, what the compiler says about it, the names of its
+  -- dependencies in order, and the forge.toml warnings printed so far.
+  type FnSurvey = { proj : ForgeProject.FpProject, report : FnReport, names : List(String), printed : List(String) }
+
+  pfn survey(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, before : List(String)) : Result(FnSurvey, String) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, before, path, ws)
+        match loaded do
+          Err(e) -> Err(e)
+          Ok(proj) ->
+            let scope = once(List.concat([proj.deps, proj.dev_deps, proj.dev_only_deps, proj.test_deps]))
+            match ForgeBuildPaths.lib_paths_with_tests(world, scope, proj) do
+              (paths, loads) ->
+                let all_printed = ForgeCheck.warn_loads(world, printed, loads)
+                let prefix = ForgeBuildPaths.toolchain_prefix(env.march_home, cwd) ++ "MARCH_LIB_PATH="
+                  ++ string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":") ++ " "
+                let? packages = package_lines(world, proj, cwd, scope, Nil)
+                let? files = files_of(proj)
+                if List.is_empty(files) do Err("no .march files found in " ++ join(proj.root, "lib"))
+                else
+                  let? all = ask(env, prefix, packages, files)
+                  let report : FnReport = {
+                    reached: all.reached, parents: all.parents,
+                    wide: List.filter(all.wide, fn w -> match w do (file, _, _) -> is_own(proj.root, file) end),
+                    edits: List.filter(all.edits, fn e -> is_own(proj.root, e.file)) }
+                  let names = List.sort_by(List.map(scope, fn d -> match d do (n, _) -> n end), fn (a, b) -> ForgeText.order(a, b) <= 0)
+                  Ok({ proj: proj, report: report, names: names, printed: all_printed })
+                end
+            end
+        end
+    end
+  end
+
+  doc "`forge audit --narrow`."
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String) : Result((), String) do
+    let? s = survey(world, env, cwd, Nil)
+    print_report(s.proj, s.report, s.names)
+    Ok(())
+  end
+
+  pfn print_report(proj : ForgeProject.FpProject, report : FnReport, names : List(String)) : Unit do
+    match dep_lines(proj, report, names) do
+      (lines, n) ->
+        out("narrow: " ++ plural(List.length(names), "dependency", "dependencies") ++ ", " ++ plural(n, "proposal", "proposals"))
+        each_line(lines)
+        each_line(own_lines(proj.root, report.wide))
+        out("")
+        out("note: read from the code as it is now, the project's tests included. Each line")
+        out("      after a proposal is one call chain that needs the capability. A grant a")
+        out("      dependency writes for its own dependencies is not judged.")
+    end
+  end
+
+  -- ── Applying it ───────────────────────────────────────────────────────
+  --
+  -- All or nothing: the files are changed, the project is checked as `forge
+  -- check` does it, its tests are typechecked, and if either fails every
+  -- file is put back.  No grant is ever widened.
+
+  -- What was done: each changed file with its first text, the lines to
+  -- print about it, and why it stopped, if it did.
+  type FnDone = { saved : List((String, String)), lines : List(String), wrong : Option(String) }
+
+  pfn save(done : FnDone, path : String, old : String, text : String, lines : List(String)) : FnDone do
+    let saved = if List.any(done.saved, fn e -> match e do (p, _) -> p == path end) do done.saved else Cons((path, old), done.saved) end
+    match File.write(path, text) do
+      Ok(Ok(_)) -> { done with saved: saved, lines: List.append(done.lines, lines) }
+      _ -> { done with saved: saved, wrong: Some("could not write " ++ path) }
+    end
+  end
+
+  pfn restore(saved : List((String, String))) : List(String) do
+    List.filter_map(saved, fn e ->
+      match e do
+        (path, old) ->
+          match File.write(path, old) do
+            Ok(Ok(_)) -> None
+            _ -> Some(path)
+          end
+      end)
+  end
+
+  -- A dependency's grant today, its new one, and why it is left alone.
+  type FnPlan = FnSet(String, String, List(String)) | FnLeave(List(String))
+
+  pfn plan_for(proj : ForgeProject.FpProject, report : FnReport, name : String) : Option(FnPlan) do
+    match List.find(report.reached, fn e -> match e do (n, _) -> n == name end) do
+      None -> None
+      Some((_, r)) ->
+        let grant = match ForgeProject.grant_of(proj, name) do
+          Some((g, _)) -> Some(g)
+          None -> None
+        end
+        let missing = match grant do
+          Some(g) -> missing_lines(report.parents, entries(g), r)
+          None -> Nil
+        end
+        match judge(report.parents, grant, r) do
+          FnUnsure(chain) -> Some(FnLeave([name ++ ": what this call does is not known: " ++ chain]))
+          FnKeep -> None
+          FnPropose(least) ->
+            match missing do
+              Nil ->
+                let now = match grant do
+                  Some(g) -> grant_toml(g)
+                  None -> "no grant"
+                end
+                Some(FnSet(name, now, least))
+              _ -> Some(FnLeave(Cons(name ++ ": its grant is too small already, and this only narrows", missing)))
+            end
+        end
+    end
+  end
+
+  pfn same_entries(old : List((String, ForgeProject.FpEntry)), new : List((String, ForgeProject.FpEntry)), name : String,
+                   grant : List(String), seen : Bool) : Bool do
+    match (old, new) do
+      (Nil, Nil) -> seen
+      (Cons((n, a), old2), Cons((m, b), new2)) ->
+        let hit = n == name && !seen
+        let want = if hit do Some(grant) else a.grant end
+        n == m && a.source == b.source && b.grant == want && same_entries(old2, new2, name, grant, seen || hit)
+      _ -> false
+    end
+  end
+
+  -- forge.toml with one grant set.  The result is read back: every other
+  -- dependency and grant must be what it was.
+  pfn with_grant(root : String, text : String, name : String, grant : List(String)) : Result(String, String) do
+    let? proj = ForgeProject.of_text(root, text)
+    match ForgeProject.declared_line(proj, name) do
+      None -> Err("its declaration was not found")
+      Some(line) ->
+        let array = "[" ++ string_join(List.map(grant, fn e -> ForgeText.quoted(e)), ", ") ++ "]"
+        let? next = ForgeEdit.set_grant(text, line, array)
+        match ForgeProject.of_text(root, next) do
+          Ok(p) -> if same_entries(proj.dep_entries, p.dep_entries, name, grant, false) do Ok(next) else Err("its declaration was not understood") end
+          Err(_) -> Err("its declaration was not understood")
+        end
+    end
+  end
+
+  pfn grant_go(root : String, plans : List(FnPlan), text : String, lines : List(String), left : List(String)) : (String, List(String), List(String)) do
+    match plans do
+      Nil -> (text, lines, left)
+      Cons(FnLeave(why), rest) -> grant_go(root, rest, text, lines, List.append(left, why))
+      Cons(FnSet(name, now, least), rest) ->
+        match with_grant(root, text, name, least) do
+          Ok(next) -> grant_go(root, rest, next, List.append(lines, ["forge.toml: " ++ name ++ ": " ++ now ++ " -> " ++ grant_toml(least)]), left)
+          Err(why) -> grant_go(root, rest, text, lines, List.append(left, [name ++ ": " ++ why ++ "; write " ++ grant_toml(least) ++ " by hand"]))
+        end
+    end
+  end
+
+  pfn has_dashes(s : String, i : Int) : Bool do
+    if i + 1 >= string_byte_length(s) do false
+    else (string_byte_at(s, i) == 45 && string_byte_at(s, i + 1) == 45) || has_dashes(s, i + 1) end
+  end
+
+  -- The text with one edit made, and what it replaced.  None when the edit
+  -- would drop a comment.
+  pfn edited(text : String, e : FnEdit) : Option((String, String)) do
+    match (ForgeEdit.offset(text, e.l1, e.c1), ForgeEdit.offset(text, e.l2, e.c2)) do
+      (Some(a), Some(b)) ->
+        let old = ForgeEdit.between(text, a, b)
+        if b < a || has_dashes(old, 0) do None else Some((ForgeEdit.splice(text, a, b, e.text), string_trim(old))) end
+      _ -> None
+    end
+  end
+
+  -- One file's edits from the last to the first, so that the positions of
+  -- the others still hold.  Two edits of one `needs` line each rewrite the
+  -- whole of it, so the second waits for the next round.
+  pfn file_go(root : String, path : String, edits : List(FnEdit), below : Int, text : String, lines : List(String)) : (String, List(String)) do
+    match edits do
+      Nil -> (text, lines)
+      Cons(e, rest) ->
+        if e.l2 > below || e.l1 == below do file_go(root, path, rest, below, text, lines)
+        else
+          match edited(text, e) do
+            None -> file_go(root, path, rest, below, text, lines)
+            Some((next, old)) ->
+              let now = if e.text == "" do "removed" else e.text end
+              let said = relative(root, path) ++ ":" ++ int_to_string(e.l1) ++ ": " ++ old ++ " -> " ++ now
+              file_go(root, path, rest, e.l1, next, Cons(said, lines))
+          end
+        end
+    end
+  end
+
+  pfn edit_files(root : String, edits : List(FnEdit), done : FnDone) : FnDone do
+    match (edits, done.wrong) do
+      (Nil, _) -> done
+      (_, Some(_)) -> done
+      (Cons(e, _), None) ->
+        let mine = List.sort_by(List.filter(edits, fn x -> x.file == e.file), fn (a, b) -> a.l1 >= b.l1)
+        let others = List.filter(edits, fn x -> x.file != e.file)
+        match File.read(e.file) do
+          Ok(Ok(old)) ->
+            match file_go(root, e.file, mine, 1000000000, old, Nil) do
+              (text, lines) -> edit_files(root, others, (if text == old do done else save(done, e.file, old, text, lines) end))
+            end
+          _ -> { done with wrong: Some("could not read " ++ e.file) }
+        end
+    end
+  end
+
+  -- Edit the project's modules until nothing more can be: a line may hold
+  -- two entries to narrow.  Ends with a survey of the text as it then is,
+  -- which has typechecked the project and its tests.
+  pfn rounds(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, s : FnSurvey, done : FnDone, left : Int) : (FnDone, FnSurvey) do
+    let next = edit_files(s.proj.root, s.report.edits, done)
+    match next.wrong do
+      Some(_) -> (next, s)
+      None ->
+        match survey(world, env, cwd, s.printed) do
+          Err(e) -> ({ next with wrong: Some(e) }, s)
+          Ok(after) ->
+            if List.length(next.lines) == List.length(done.lines) || left <= 1 do (next, after)
+            else rounds(world, env, cwd, after, next, left - 1) end
+        end
+    end
+  end
+
+  pfn indent(lines : List(String)) : List(String) do List.map(lines, fn l -> "  " ++ l) end
+
+  pfn print_left(s : FnSurvey, left : List(String)) : Unit do
+    let own = List.flat_map(s.report.wide, fn w ->
+      match w do
+        (file, line, msg) ->
+          match ForgeText.split_on(msg, 10) do
+            Nil -> Nil
+            Cons(first, rest) -> Cons(relative(s.proj.root, file) ++ ":" ++ line ++ ": " ++ first, indent(rest))
+          end
+      end)
+    match List.append(left, own) do
+      Nil -> ()
+      lines ->
+        out("")
+        out("left as it is:")
+        each_line(indent(lines))
+    end
+  end
+
+  pfn put_back(done : FnDone, why : String) : Result((), String) do
+    match restore(done.saved) do
+      Nil -> Err(why ++ ". Nothing was changed")
+      stuck -> Err(why ++ ", and these files could not be put back: " ++ string_join(stuck, ", "))
+    end
+  end
+
+  doc "`forge audit --narrow --apply`."
+  fn apply(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String) : Result((), String) do
+    let? s = survey(world, env, cwd, Nil)
+    let manifest = join(s.proj.root, "forge.toml")
+    match File.read(manifest) do
+      Ok(Ok(old)) ->
+        match grant_go(s.proj.root, List.filter_map(s.names, fn n -> plan_for(s.proj, s.report, n)), old, Nil, Nil) do
+          (text, lines, left) ->
+            if is_nil(lines) && is_nil(s.report.edits) do
+              out("narrow: nothing to change")
+              print_left(s, left)
+              Ok(())
+            else
+              -- A project that fails now would fail afterwards too, and the
+              -- change would be blamed for it.
+              out("narrow: checking the project as it is")
+              match ForgeCheck.run(world, env, cwd) do
+                Err(e) -> Err("the project must pass `forge check` before it can be narrowed (" ++ e ++ "). Nothing was changed")
+                Ok(_) ->
+                  let start = { saved: Nil, lines: Nil, wrong: None }
+                  let first = if text == old do start else save(start, manifest, old, text, lines) end
+                  match first.wrong do
+                    Some(why) -> put_back(first, why)
+                    None ->
+                      match rounds(world, env, cwd, s, first, 8) do
+                        (done, after) ->
+                          match done.wrong do
+                            Some(why) -> put_back(done, why)
+                            None ->
+                              if is_nil(done.lines) do
+                                out("narrow: nothing to change")
+                                print_left(after, left)
+                                Ok(())
+                              else
+                                out("narrow: checking it with the changes")
+                                match ForgeCheck.run(world, env, cwd) do
+                                  Err(e) -> put_back(done, "the narrowed project does not pass `forge check` (" ++ e ++ ")")
+                                  Ok(_) ->
+                                    out("narrow: " ++ plural(List.length(done.lines), "change", "changes"))
+                                    each_line(indent(done.lines))
+                                    print_left(after, left)
+                                    Ok(())
+                                end
+                              end
+                          end
+                      end
+                  end
+              end
+            end
+        end
+      _ -> Err("could not read " ++ manifest)
+    end
+  end
+end

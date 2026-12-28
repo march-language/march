@@ -93,6 +93,11 @@ calls as one (two clock reads CSE'd into one).
 A cap-bearing builtin needs `("march_foo", "IO.FileRead")` here as well.
 `test/test_cap_symbols.ml`'s "no drift from builtin_cap_table" names any row you missed.
 
+### 8b. Browser runtime: `runtime/march_runtime_wasm.c`
+
+Define the function there if a browser program can use it, else add its C name to
+`runtime/wasm-missing.list`. `test/test_builtin_compiled_lowering.ml` fails until one is done.
+
 ### 9. JS backend (optional): `lib/tir/js_emit.ml` + `runtime/march_runtime.mjs`
 
 A builtin with no JS mapping is rejected when compiling `--target js`, which is a fine answer

@@ -581,7 +581,7 @@ registers the empty table and shows the same program allocating. A compiled
 
 ## 8. The shallow-free RC contract (record update)
 
-**Governing text:** `runtime/march_extras.c`'s `march_record_update_dyn` doc
+**Governing text:** `runtime/march_records.h`'s `march_record_update_dyn` doc
 comment; contrasted with `march_record_field_dyn` immediately above it in the
 same file.
 

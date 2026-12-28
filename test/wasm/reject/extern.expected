@@ -1,0 +1,13 @@
+wasm-ld: error: undefined symbol: island_missing
+wasm-ld: error: undefined symbol: march_sys_cpu_count
+-- PROGRAM --------------------------------- extern.march
+
+`System.cpu_count` does not work on `wasm32-unknown-unknown`: a browser module cannot ask about the machine or the process it runs in. [wasm_unsupported]
+
+14 |   fn render(_state : String) : String do int_to_string(System.cpu_count()) end
+                                                            ^^^^^^^^^^^^^^^^
+
+    instead, have the page's JavaScript pass the value in
+
+
+march: WASM compilation failed (exit 1)

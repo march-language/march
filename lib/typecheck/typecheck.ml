@@ -12826,6 +12826,36 @@ let rec iter_expr (f : Ast.expr -> unit) (e : Ast.expr) : unit =
    within the grant and reaches no untraceable call (decision 7).
 
    Without a grants file this returns at once. *)
+
+(* `march caps --reach` counts what the project's tests make a package do; the
+   check itself does not see test bodies, which have no key of their own
+   (specs/todos/2026-12-27-dep-grant-check-skips-test-bodies.md).  Each test,
+   `setup` and `setup_all` of the project's own files becomes a key of its
+   module, with no capability row: only its references are read. *)
+let add_test_keys (env : env) (decls : Ast.decl list) : unit =
+  let add prefix label (sp : Ast.span) e =
+    if March_caps.Dep_grants.package_of_file sp.Ast.file = None
+       && not (Typecheck_builtins.span_is_stdlib sp) then begin
+      let key =
+        Printf.sprintf "%s%s (line %d)" (if prefix = "" then "" else prefix ^ ".") label
+          sp.Ast.start_line in
+      Hashtbl.replace env.fn_scopes key prefix;
+      Hashtbl.replace env.fn_refs key
+        (List.sort_uniq compare (free_vars_expr [] e @ March_ast.Calls.spawned_actor_names [] e));
+      Hashtbl.replace env.fn_row_bodies key [ ([], e) ]
+    end
+  in
+  let rec go prefix = function
+    | Ast.DMod (n, _, inner, _) ->
+      List.iter (go (if prefix = "" then n.Ast.txt else prefix ^ "." ^ n.Ast.txt)) inner
+    | Ast.DDescribe (_, inner, _) -> List.iter (go prefix) inner
+    | Ast.DTest (t, sp) -> add prefix (Printf.sprintf "test %S" t.Ast.test_name) sp t.Ast.test_body
+    | Ast.DSetup (e, sp) -> add prefix "setup" sp e
+    | Ast.DSetupAll (e, sp) -> add prefix "setup_all" sp e
+    | _ -> ()
+  in
+  List.iter (go "") decls
+
 let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
     ~(entry_mod : Ast.name) (env : env) : unit =
   let module G = March_caps.Dep_grants in
@@ -13284,7 +13314,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        package).  A reference that resolves to nothing and is no builtin is
        an unknown target: such a function is never proven.  Returns each
        reached capability with the path to the key that holds it (the
-       start excluded), and whether the reach is unknown. *)
+       start excluded), and, when the reach is unknown, the path to the first
+       place that makes it so. *)
     let builtin_names = Hashtbl.create 512 in
     List.iter (fun (n, _) -> Hashtbl.replace builtin_names n ())
       (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings
@@ -13319,7 +13350,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        kind" guards that.  A stdlib function forwarding a caller's kind
        String would need adding here. *)
     let authority_check_key = "Authority.check" in
-    let full_reach (start : string) : (string * string list) list * bool =
+    let full_reach (start : string) : (string * string list) list * string list option =
       let caps = Hashtbl.create 8 in
       let order = ref [] in
       let note c path =
@@ -13328,7 +13359,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           order := c :: !order
         end
       in
-      let unknown = ref false in
+      let unknown = ref None in
+      let lost path = if !unknown = None then unknown := Some path in
       let visited = Hashtbl.create 32 in
       let queue = Queue.create () in
       Queue.push (start, []) queue;
@@ -13338,7 +13370,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           Hashtbl.replace visited v ();
           List.iter (fun c -> note c path)
             (Option.value ~default:[] (Hashtbl.find_opt env.own_cap_closures v));
-          if seed_unknown v then unknown := true;
+          if seed_unknown v then lost path;
           List.iter (fun w ->
               match resolve v w with
               | Some q when Hashtbl.mem env.stdlib_fns q ->
@@ -13346,9 +13378,9 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                  | Some row ->
                    List.iter (fun c -> note c (path @ [ q ])) row.March_caps.Cap_rows.caps
                  | None -> ());
-                if stdlib_unknown q || q = authority_check_key then unknown := true
+                if stdlib_unknown q || q = authority_check_key then lost (path @ [ q ])
               | Some q -> if not (Hashtbl.mem visited q) then Queue.push (q, path @ [ q ]) queue
-              | None -> if not (Hashtbl.mem builtin_names w) then unknown := true)
+              | None -> if not (Hashtbl.mem builtin_names w) then lost (path @ [ w ]))
             (refs_of v)
         end
       done;
@@ -13368,6 +13400,36 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       compare
         (a.Ast.file <> entry_file, a.Ast.file, a.Ast.start_line, a.Ast.start_col)
         (b.Ast.file <> entry_file, b.Ast.file, b.Ast.start_line, b.Ast.start_col)
+    in
+    (* `march caps --reach`: say what the package needs instead of judging it.
+       The same reach and the same package-wide rule for C code as below, so
+       a grant naming exactly these kinds is one the check accepts. *)
+    G.reached := [];
+    let record_reach pkg ~roots ~chain_head =
+      let caps = Hashtbl.create 8 and unknown = ref None in
+      let note chain (c, path) =
+        if March_caps.Cap_lattice.is_authority c && not (Hashtbl.mem caps c) then
+          Hashtbl.replace caps c (render_cap_chain (chain @ List.map shown path)) in
+      List.iter (fun (r, _, caller) ->
+          let reached, lost = full_reach r in
+          let head = chain_head r caller in
+          List.iter (note head) reached;
+          match lost with
+          | Some path when !unknown = None ->
+            unknown := Some (render_cap_chain (head @ List.map shown path))
+          | _ -> ())
+        roots;
+      Hashtbl.fold (fun k _ acc -> if pkg_of_key k = Some pkg then k :: acc else acc) rows []
+      |> List.sort String.compare
+      |> List.iter (fun k ->
+          List.iter (fun (c, path) ->
+              if cap_subsumes "IO.Foreign" c then note [ shown k ] (c, path))
+            (fst (full_reach k)));
+      G.reached :=
+        { G.r_pkg = pkg; r_used = roots <> []; r_unknown = !unknown;
+          r_caps =
+            List.sort compare (Hashtbl.fold (fun c chain acc -> (c, chain) :: acc) caps []) }
+        :: !G.reached
     in
     List.iter (fun (g : G.grant) ->
         let pkg = g.G.g_pkg in
@@ -13402,6 +13464,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         let chain_head r caller =
           match caller with Some c -> [ shown c; shown r ] | None -> [ shown r ]
         in
+        if !G.reach_only then record_reach pkg ~roots ~chain_head
+        else begin
         let seen = Hashtbl.create 4 in
         List.iter (fun (r, sp, caller) ->
               let reached, _ = full_reach r in
@@ -13498,6 +13562,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                 end
               done)
             roots
+        end
         end)
       grants;
     (* ── What the frame-drop rule may rely on (decision 7) ── *)
@@ -13509,7 +13574,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           let reached, unknown = full_reach k in
           if not (List.exists (outside ks) row.March_caps.Cap_rows.caps)
              && not (List.exists (fun (c, _) -> outside ks c) reached)
-             && not unknown
+             && unknown = None
           then Hashtbl.replace G.proven k ())
       rows;
     (* ── Nested grants: one check per edge A -> B ──
@@ -13792,7 +13857,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                   let reached, unknown = full_reach k in
                   if not (List.exists (outside ks) row.March_caps.Cap_rows.caps)
                      && not (List.exists (fun (c, _) -> outside ks c) reached)
-                     && not unknown
+                     && unknown = None
                   then Hashtbl.replace G.edge_proven (e.G.e_index, k) ()
                 end)
               edge_list)
@@ -16065,6 +16130,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   check_restrict_reach ~rows:cap_rows final_env;
   (* Dependency grants: the reached code of each granted package, held
      under its grant.  No-op without a grants file. *)
+  if !March_caps.Dep_grants.reach_only then add_test_keys final_env m.Ast.mod_decls;
   check_dep_grants ~rows:cap_rows ~entry_mod:m.Ast.mod_name final_env;
   (* Per-role grants: the same walk from each runner-entry callback, bounded
      by `role R needs ...` (distributed-deploys step 4).  No-op for a

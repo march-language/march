@@ -16252,7 +16252,9 @@ let test_cap_infer_pure_no_hint () =
     (has_hints ctx)
 
 let test_cap_infer_parent_cap_covers () =
-  (* needs IO covers all IO.* children — no hint for random_bytes *)
+  (* needs IO covers all IO.* children: random_bytes is declared, so nothing
+     asks for IO.Random to be added.  [wide_needs] does name it here, as the
+     narrower line to write, and is a different finding. *)
   let ctx = check_cap_infer {|mod M do
     needs IO
     fn f() : Int do
@@ -16260,8 +16262,13 @@ let test_cap_infer_parent_cap_covers () =
       0
     end
   end|} in
-  Alcotest.(check bool) "needs IO covers IO.Random child: no hint" false
-    (has_hint_with ctx "IO.Random")
+  Alcotest.(check bool) "needs IO covers IO.Random child: no cap_needs finding" false
+    (List.exists (fun (d : March_errors.Errors.diagnostic) ->
+         (* The code carries the kind: [cap_needs:IO.Random]. *)
+         String.starts_with ~prefix:March_errors.Errors.Code.cap_needs d.code)
+       (March_errors.Errors.sorted ctx));
+  Alcotest.(check bool) "the wide line is hinted at instead" true
+    (has_hint_with ctx "needs IO.Random")
 
 let test_cap_infer_nested_mod_inner_declared () =
   (* Inner mod has its own needs IO.Random — no hint for the inner call *)

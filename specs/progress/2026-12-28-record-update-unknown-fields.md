@@ -18,7 +18,10 @@ fields alone, so `s : { b : Int }`. Compiled code then trusted that type and
 read `b` from slot 0. The cell has `a` there. Nothing ever contradicts the
 closed type, since `'a` unifies with it.
 
-The same step went wrong in other places, all compiled only:
+`2026-12-27-record-update-unknown-shape.md` kept the base's type open when no
+later use could settle it, which fixed the `let` above. The base's type is
+settled later in a function parameter, a lambda, a `match` arm or a tuple, so
+those stayed wrong, all compiled only:
 
 | Program | Before |
 |---|---|
@@ -30,7 +33,8 @@ The same step went wrong in other places, all compiled only:
 ## Fix
 
 **Types.** An update or a record pattern asks an unknown record for a field and
-leaves its type a variable. The new constraint `CField (record, field, type)`
+leaves its type a variable, whichever scope it comes from (this replaces the
+level test of 2026-12-27). The new constraint `CField (record, field, type)`
 waits in `env.pending_fields`. `settle_fields` (`lib/typecheck/typecheck_unify.ml`)
 checks it when the record becomes known, `lift_pending_constraints` puts it in
 the scheme of a function that generalizes over the record, and `instantiate`
@@ -44,10 +48,6 @@ where it used to take only a record with that field and no other. A type
 variable written in the signature (`fn f(r : a) : a`) is still refused.
 
 `record_put` with a literal key is typed as the record it makes.
-
-**A Float read by name.** `march_record_field_dyn` returned the raw bits of the
-double and the reader unboxed them as a pointer (SIGSEGV). It returns a box now,
-and `march_record_field_dyn_float` reads one without a box.
 
 **Reference counts.** More programs now go through the by-name paths, and those
 leaked:

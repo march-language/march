@@ -2,8 +2,10 @@
  * No dynamic allocation; uses alloca for the padded message buffer.
  * Not intended for general cryptographic use — WebSocket handshake only. */
 #include <stdint.h>
+#ifndef MARCH_RUNTIME_WASM   /* which includes this file and has no C library */
 #include <string.h>
 #include <alloca.h>
+#endif
 
 static uint32_t sha1_rotate(uint32_t x, int n) {
     return (x << n) | (x >> (32 - n));

@@ -1,0 +1,14 @@
+-- An actor: one error for the `spawn`, one for the `send`.
+mod Island do
+  actor Counter do
+    state { value : Int }
+    init { value: 0 }
+    on Inc() do { state with value: state.value + 1 } end
+  end
+  fn update(state : String, _msg : String) : String do
+    let c = spawn(Counter)
+    send(c, Inc())
+    state
+  end
+  fn render(state : String) : String do state end
+end
