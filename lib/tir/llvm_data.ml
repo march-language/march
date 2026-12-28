@@ -276,7 +276,7 @@ let field_index_for ctx (ty : Tir.ty) (field_name : string) : int * Tir.ty =
 let atom_tir_ty : Tir.atom -> Tir.ty = Tir_names.atom_ty
 
 (** Field kind char for the runtime shape descriptor — describes the natural
-    in-slot representation (must match runtime/march_extras.c):
+    in-slot representation (must match runtime/march_records.h):
     'i' raw i64 scalar, 'f' raw double bits, 'p' heap pointer, 'g' unknown. *)
 let shape_kind_char : Tir.ty -> char = function
   | Tir.TInt | Tir.TBool | Tir.TUnit -> 'i'

@@ -1,0 +1,10 @@
+mod Report do
+  needs IO.FileSystem
+
+  fn load(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+end

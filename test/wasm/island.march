@@ -1,0 +1,37 @@
+-- @island
+-- A browser island that parses its message and has `~H` holes: a String in
+-- text and in attributes, a URL, an IOList and an Int.  The state is
+-- "<count>|<link>".  scripts/test-wasm-islands.sh drives it under Node.
+mod Island do
+  pfn count(state : String) : Int do
+    match String.split_first(state, "|") do
+    Some((n, _)) -> Result.unwrap_or(String.to_int(n), 1)
+    None -> 1
+    end
+  end
+
+  pfn link(state : String) : String do
+    match String.split_first(state, "|") do
+    Some((_, l)) -> l
+    None -> ""
+    end
+  end
+
+  fn update(state : String, msg_json : String) : String do
+    match Json.parse(msg_json) do
+    Ok(msg) ->
+      match (Json.get(msg, "tag"), Json.get(msg, "to")) do
+      (Some(Json.Str("More")), _) -> int_to_string(count(state) + 1) ++ "|" ++ link(state)
+      (Some(Json.Str("Go")), Some(Json.Str(to))) -> int_to_string(count(state)) ++ "|" ++ to
+      _ -> state
+      end
+    Err(_) -> state
+    end
+  end
+
+  fn render(state : String) : IOList do
+    let l = link(state)
+    let label = ~H"<b>${l}</b>"
+    ~H"""<output>${count(state)}</output><a href="${l}" title="${l}">${label}</a>"""
+  end
+end

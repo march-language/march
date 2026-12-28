@@ -915,10 +915,10 @@ let emit_callptr_closure ~emit_atom ctx (fn_atom : Tir.atom)
     Llvm_ctx.disown_closure_value ctx clo_ptr;
     (* [f()] through a closure whose arity is unknown here: see [unit_arg].  A
        zero-parameter apply fn ignores the extra argument register.  Native
-       only ([shape_meta] is false on the WASM targets): [call_indirect] checks
+       only ([native_rt]): [call_indirect] checks
        the signature there, so this would trap in [fn -> e], and a
        one-parameter callee traps rather than read garbage. *)
-    let pass_unit = nargs = 0 && ctx.shape_meta in
+    let pass_unit = nargs = 0 && ctx.native_rt in
     let fn_ty_str =
       if pass_unit then Printf.sprintf "%s (ptr, ptr)" ret_ty else fn_ty_str in
     let all_arg_strs =

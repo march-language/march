@@ -1263,6 +1263,8 @@ the grant (and with the function's own `needs`, as always). A grant never widens
 it cannot give a dependency a capability its caller lacks, and it adds nothing the
 dependency's own `needs` lines do not already declare. `grant = []` grants nothing, so the
 dependency may still compute but no capability operation it reaches is allowed.
+`forge audit --narrow` proposes the smallest grant for each dependency, from the code the
+project reaches in it.
 
 **A dependency with no grant** is unchanged: it is limited only by
 its own `needs` and by its caller's authority. It gets no frame and costs nothing.

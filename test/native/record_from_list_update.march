@@ -1,0 +1,35 @@
+-- A record whose fields are known only at run time (record_from_list,
+-- record_put): `{ r with b: 5 }` used to be typed as a record of `b` alone, so a
+-- later `.b` read the first field and `.a` was refused.  Reading a Float field of
+-- one crashed.
+mod RecordFromListUpdate do
+  needs IO.Console
+  type In = { a : Int, b : Int, c : Float }
+  type Out = { inner : In, k : Int }
+  pfn deep(s) do
+    let t = { s.inner with b: 5 }
+    t.b
+  end
+  pfn mk() do record_from_list([("a", 1), ("b", 7), ("c", 9)]) end
+  pfn total(r) do r.a * 100 + r.b * 10 + r.c end
+  fn main() do
+    println(int_to_string(deep({ inner: { a: 1, b: 7, c: 1.5 }, k: 3 })))
+    let i = mk()
+    let i2 = { i with c: 5 }
+    println(int_to_string(i2.c))
+    println(int_to_string(i2.a))
+    println(int_to_string(total(i2)))
+    let i3 = { { i2 with a: 3 } with b: 4 }
+    println(int_to_string(total(i3)))
+    println(to_string(record_entries(i3)))
+    println(int_to_string({ record_put(i, "z", 2) with z: 8 }.z))
+    let f = record_from_list([("p", 1.5), ("q", 2.5)])
+    println(float_to_string(f.q +. 1.0))
+    let f2 = { f with q: 0.25 }
+    println(float_to_string(f2.q +. 1.0))
+    println(float_to_string(f2.p +. 1.0))
+    let st = { record_from_list([("n", "x"), ("m", "y")]) with n: "new" }
+    println(st.n ++ st.m)
+    println(int_to_string({ { a: 1, b: 2 } with b: 3 }.b))
+  end
+end

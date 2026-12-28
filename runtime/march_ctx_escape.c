@@ -3,14 +3,33 @@
  * specs/security/README.md for which escaper applies in which parse context.
  *
  * Deliberately free of runtime dependencies (no allocator, no march_string) so
- * test/test_ctx_escape.c can link it on its own. */
+ * test/test_ctx_escape.c can link it on its own.
+ *
+ * The browser runtime runs this same code: march_runtime_wasm.c #includes this
+ * file with MARCH_CTX_ESCAPE_FREESTANDING defined, since a wasm32 module links
+ * no C library.  The escapers are a security boundary, so there must be one
+ * copy of them. */
 
 #include "march_ctx_escape.h"
 
+#include <stdint.h>
+
+#ifdef MARCH_CTX_ESCAPE_FREESTANDING
+/* -ffreestanding turns off the compiler's own expansion of memcpy, and this
+ * code copies words with it. */
+#define memcpy(d, s, n) __builtin_memcpy((d), (s), (n))
+static size_t esc_strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+static int esc_streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdint.h>
+#define esc_strlen strlen
+#define esc_streq(a, b) (strcmp((a), (b)) == 0)
+#endif
 
 /* Small append helper. [out] may be NULL, in which case we only count. */
 typedef struct { char *out; size_t n; } sink;
@@ -25,7 +44,7 @@ static void put1(sink *s, char c) {
     s->n += 1;
 }
 
-static void put_str(sink *s, const char *z) { put(s, z, strlen(z)); }
+static void put_str(sink *s, const char *z) { put(s, z, esc_strlen(z)); }
 
 static void put_hex2(sink *s, unsigned char c) {
     static const char hexd[] = "0123456789ABCDEF";
@@ -346,11 +365,11 @@ static int url_scheme_is_allowed(const char *src, size_t len) {
         if (c == ':') {
             if (n == 0) return 0;  /* ":" with no scheme -- not a URL we know */
             scheme[n] = '\0';
-            return strcmp(scheme, "http") == 0
-                || strcmp(scheme, "https") == 0
-                || strcmp(scheme, "mailto") == 0
-                || strcmp(scheme, "tel") == 0
-                || strcmp(scheme, "ftp") == 0;
+            return esc_streq(scheme, "http")
+                || esc_streq(scheme, "https")
+                || esc_streq(scheme, "mailto")
+                || esc_streq(scheme, "tel")
+                || esc_streq(scheme, "ftp");
         }
         /* Anything that ends the scheme means there was none: the value is a
            relative reference (path, query or fragment), which is safe. */
@@ -495,7 +514,7 @@ static int css_fn_allowed(const char *name, size_t len) {
     }
     low[len] = '\0';
     for (int i = 0; css_fn_allow[i]; i++)
-        if (strcmp(low, css_fn_allow[i]) == 0) return 1;
+        if (esc_streq(low, css_fn_allow[i])) return 1;
     return 0;
 }
 
@@ -627,12 +646,20 @@ size_t march_ctx_escape(int escaper_id, const char *src, size_t len, char *out) 
         /* An id the runtime does not know means the emitter and the runtime
            disagree. Passing the value through unescaped would be the wrong way
            to fail. */
+#ifdef MARCH_CTX_ESCAPE_FREESTANDING
+        __builtin_trap();
+#else
         fprintf(stderr,
                 "march_ctx_escape: unknown escaper id %d (valid 0..%d). The "
                 "emitter in lib/tir and runtime/march_ctx_escape.h have "
                 "diverged.\n",
                 escaper_id, MARCH_ESC__COUNT - 1);
         abort();
+#endif
     }
     return s.n;
 }
+
+#ifdef MARCH_CTX_ESCAPE_FREESTANDING
+#undef memcpy
+#endif

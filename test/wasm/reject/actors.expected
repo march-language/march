@@ -1,0 +1,20 @@
+-- PROGRAM --------------------------------- actors.march
+
+`spawn(Counter)` does not work on `wasm32-unknown-unknown`: a browser module runs on one thread and has no scheduler, so it has no actors, tasks, channels or timers. [wasm_unsupported]
+
+9 |     let c = spawn(Counter)
+                ^^^^^^^^^^^^^^
+
+    instead, do the work in the call itself, or let the page's JavaScript schedule the calls
+
+
+-- PROGRAM --------------------------------- actors.march
+
+`send` does not work on `wasm32-unknown-unknown`: a browser module runs on one thread and has no scheduler, so it has no actors, tasks, channels or timers. [wasm_unsupported]
+
+10 |     send(c, Inc())
+         ^^^^^^^^^^^^^^
+
+    instead, do the work in the call itself, or let the page's JavaScript schedule the calls
+
+

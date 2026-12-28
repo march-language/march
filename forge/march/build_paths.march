@@ -320,6 +320,23 @@ mod ForgeBuildPaths do
     end
   end
 
+  doc """
+  The directories of MARCH_LIB_PATH for the project with everything it can
+  run: the dependencies of `scope`, its own lib/, the generated and config/
+  directories, and test/.
+  """
+  fn lib_paths_with_tests(world : ForgeProject.FpWorld, scope : List((String, ForgeProject.FpDep)),
+                          proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
+    let coords = coords_of(proj.root)
+    match collect_transitive_deps(world, coords, proj.root, scope) do
+      (entries, loads) ->
+        let own = List.flat_map(["lib", ".forge/generated", "config", "test"], fn d ->
+          let dir = join(proj.root, d)
+          if exists(dir) do collect_lib_dirs(dir) else Nil end)
+        (List.append(all_lib_paths(world, coords, entries), own), loads)
+    end
+  end
+
   -- ── Dependency grants ─────────────────────────────────────────────────
 
   pfn grant_text(grant : List(String)) : String do
