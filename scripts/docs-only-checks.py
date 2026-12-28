@@ -54,7 +54,9 @@ def first_checked_file(files, globs):
 
 
 def gh(*args):
-    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    # setup-ocaml sets CLICOLOR_FORCE=1 for the whole job, and gh then colours its JSON.
+    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True,
+                       env={**os.environ, "CLICOLOR_FORCE": "0"})
     if r.returncode:
         raise SystemExit(f"docs-only-checks: gh api {args[0]} failed: {r.stderr.strip()}")
     return json.loads(r.stdout) if r.stdout.strip() else None

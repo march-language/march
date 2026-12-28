@@ -18,6 +18,14 @@ needed a real CI run, which `GITHUB_TOKEN` cannot start.
 - The workflow opens its pull request from `bot/stdlib-docs`. It no longer regenerates the
   search index: merging the pages starts `sync-docs-search-index.yml`, which does.
 
+**A second bug, in `scripts/docs-only-checks.py`**
+
+On the first bot pull request that was open (#1719), `gen-browser-repl.yml` pushed its
+commit and then crashed before it passed the required checks. `setup-ocaml` sets
+`CLICOLOR_FORCE=1` for the whole job, `gh` then colours its JSON, and the script could not
+parse it. It now calls `gh` with colour off. `scripts/test-bot-pr.sh` runs with colour
+forced, and its fake `gh` colours its output as the real one does.
+
 **Still needs a person**
 
 - All three bots need the repository setting "Allow GitHub Actions to create and approve
