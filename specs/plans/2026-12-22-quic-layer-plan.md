@@ -66,7 +66,7 @@ The quicly, lsquic and picoquic rows are from general knowledge, not tested here
 **Pin: v1.27.0** (2026-12-20, commit `7e02290f4b90f7986eb7ff298e90e0cd30e10403`). It is two days old
 as this is written, but it is the right one: it carries two OpenSSL-backend fixes (upstream PRs 2426
 and 2449). Two security advisories have been published, both in qlog, both fixed before it. We do not
-turn qlog on. nghttp3 (v1.20.0 today) is pinned when slice 6 starts.
+turn qlog on. nghttp3 is vendored at v1.20.0 beside it.
 
 **Rules slice 1 taught us.** The engine must follow these. `test/test_quic_tls.c` exercises 2, 3, 4
 and 6, and pins ngtcp2's own answer to 1; rule 5 is slice 2's to build and test.
@@ -242,7 +242,7 @@ validation, limits and handler dispatch stay common.
    app that sets its cookies' `Secure` flag from `scheme` would drop it. The conn's handle must
    carry its own peer address, scheme and version. **This lands first, as its own change, before any HTTP/3 request is served.**
 2. **The timing wheel ticks every 32 ms** (`TW_TICK_MS`). QUIC loss detection and pacing need about
-   1 ms or better. QUIC connections get their own per-loop min-heap; the wheel stays as it is.
+   1 ms or better. QUIC connections use the engine's own heap, on a loop thread of their own; the wheel stays as it is.
 3. **Jobs point at a `conn_state_t`**, which is one TCP socket. The job's owner becomes "an HTTP/2
    or HTTP/3 connection" before HTTP/3 is added.
 4. **The event loop is always linked and OpenSSL is not.** HTTP/3 goes through an ops table, as TLS
@@ -355,7 +355,7 @@ No QUIC needed; it can run alongside 1 to 4.
 *Done when* HTTP/1.1 and HTTP/2 tests pass with the fd lookups gone.
 
 **6. HTTP/3.** nghttp3, `march_h3_conn`, event loop hosting, `http3()`, Alt-Svc, certificate
-reload, graceful stop.
+reload, graceful stop. In three parts: `2026-12-28-quic-slice6-http3.md`.
 *Done when* a browser moves to HTTP/3 through Alt-Svc on a public host; the HTTP/2 end-to-end
 suite passes over HTTP/3; `peer_addr` and `scheme` are checked over it; and h3spec passes, with any
 exception listed.

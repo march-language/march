@@ -20056,6 +20056,146 @@ let test_csrf_get_form_never_injected () =
   let (_, n) = csrf_tokens_in {|~H"<form method=\"get\">a</form>"|} in
   Alcotest.(check int) "a GET form is never injected" 0 n
 
+(* ── ~H CSRF injection when the <form> tag contains holes ─────────────────
+   A hole splits the opening tag across several string literals. The injection
+   used to look for the whole tag inside ONE literal, so such a form silently
+   got no token. The stub token here is real markup, unlike the "[TOK]" above,
+   so an HTML-escaped token (which protects nothing) does not count as one. *)
+
+let csrf_input = {|<input type="hidden" name="_csrf_token" value="t0">|}
+
+let csrf_hole_src ?(params = "conn, a, b, m") body =
+  Printf.sprintf
+    {|mod T do
+      mod CSRF do
+        fn tag_string(_c) : String do "<input type=\"hidden\" name=\"_csrf_token\" value=\"t0\">" end
+        fn tag(c) : IOList do IOList.from_string(tag_string(c)) end
+      end
+      fn render(%s) do IOList.to_string(~H"""%s""") end
+    end|} params body
+
+(* Diagnostics the desugar reports for the template: (severity, code). *)
+let csrf_diags src =
+  let errors = March_errors.Errors.create () in
+  ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+  List.map (fun (d : March_errors.Errors.diagnostic) -> (d.severity, d.code))
+    (March_errors.Errors.sorted errors)
+
+let csrf_warnings src =
+  List.map (fun (sev, code) ->
+      if sev <> March_errors.Errors.Warning then
+        Alcotest.failf "unexpected desugar error [%s]" code;
+      code) (csrf_diags src)
+
+(* [body] marks each place a token must appear with "@@"; the rendered page
+   must equal it exactly, with a = "A", b = "B", m = [meth]. *)
+let check_csrf_page ?(meth = "post") ?(warnings = []) ?expect name body () =
+  let strip = Str.global_replace (Str.regexp_string "@@") "" body in
+  let src = csrf_hole_src strip in
+  let expected =
+    let e = Option.value expect ~default:body in
+    List.fold_left (fun acc (pat, v) ->
+        Str.global_substitute (Str.regexp_string pat) (fun _ -> v) acc)
+      e [ ("@@", csrf_input); ("${a}", "A"); ("${b}", "B"); ("${m}", meth);
+          ("${CSRF.tag(conn)}", csrf_input);
+          ("${CSRF.tag_string(conn)}", csrf_input) ] in
+  Alcotest.(check (list string)) (name ^ ": warnings") warnings (csrf_warnings src);
+  let v s = March_eval.Eval.VString s in
+  match call_fn (eval_with_html src) "render" [v "c"; v "A"; v "B"; v meth] with
+  | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+  | _ -> Alcotest.fail "render did not return a String"
+
+let test_csrf_hole_no_conn () =
+  let src = csrf_hole_src ~params:"c, a, m"
+      {|<form method="post" action="/r/${a}">x</form><form method="${m}">${c}</form>|} in
+  Alcotest.(check (list string)) "no warnings without conn" [] (csrf_warnings src);
+  let v s = March_eval.Eval.VString s in
+  match call_fn (eval_with_html src) "render" [v "c"; v "A"; v "post"] with
+  | March_eval.Eval.VString out ->
+    Alcotest.(check string) "no conn, no token"
+      {|<form method="post" action="/r/A">x</form><form method="post">c</form>|} out
+  | _ -> Alcotest.fail "render did not return a String"
+
+(* A form in a <script> string cannot take a token there. That is a compile
+   error for a literal tag, so it is one for a tag with a hole too. *)
+let test_csrf_hole_in_script_is_loud () =
+  let codes src = List.map snd (csrf_diags src) in
+  let script tag = csrf_hole_src ({|<script>var f = '|} ^ tag ^ {|</form>';</script>|}) in
+  Alcotest.(check (list string)) "literal tag" ["template_fragment_position"]
+    (codes (script {|<form method="post">|}));
+  Alcotest.(check (list string)) "tag with a hole" ["template_fragment_position"]
+    (codes (script {|<form method="post" action="/r/${a}">|}));
+  (* The author's own token works there, and nothing calls it redundant. *)
+  Alcotest.(check (list string)) "explicit token" []
+    (codes (script {|<form method="post" action="/r/${a}">${CSRF.tag(conn)}|}))
+
+let csrf_hole_suite =
+  let case ?meth ?warnings ?expect name body =
+    Alcotest.test_case name `Quick
+      (check_csrf_page ?meth ?warnings ?expect name body) in
+  let redundant = ["redundant_csrf_token"] in
+  let dynamic = ["csrf_method_unknown"] in
+  ( "h_csrf_hole_in_form_tag", [
+      case "hole in action" {|<form method="post" action="/reset/${a}">@@<b>x</b></form>|};
+      case "hole before method" {|<form action="/reset/${a}" method="post">@@x</form>|};
+      case "hole in another attribute" {|<form method="put" class="${a}">@@x</form>|};
+      case "several holes" {|<form id="${a}" method="patch" action="/${a}/x/${b}">@@x</form>|};
+      case "two adjacent holes" {|<form method="delete" class="${a}${b}">@@x</form>|};
+      case "single quotes" {|<form action='/r/${a}' method='post'>@@x</form>|};
+      case "unquoted hole last" {|<form method=post class=${a}>@@x</form>|}
+        ~expect:{|<form method=post class="A">@@x</form>|};
+      case "unquoted hole before method" {|<form class=${a} method=post>@@x</form>|}
+        ~expect:{|<form class="A" method=post>@@x</form>|};
+      case "self-closing spelling" {|<form class="${a}" method=post/>@@x</form>|};
+      case "> in a quoted value, with a hole" {|<form data-q="1>${a}>2" method="post">@@x</form>|};
+      case "> in a quoted value, no hole" {|<form data-q="1>2" method="post" title='>'>@@x</form>|};
+      case "> in a hole's expression"
+        {|<form method="post" class="${if 2 > 1 do a else b end}">@@x</form>|}
+        ~expect:{|<form method="post" class="A">@@x</form>|};
+      case "markup in a hole's expression"
+        {|<form method="post" class="${a ++ "<form>"}">@@x</form>|}
+        ~expect:{|<form method="post" class="A&lt;form&gt;">@@x</form>|};
+      case "upper case, spaces and newlines"
+        "<FORM\n  ACTION=\"/r/${a}\"\n  Method = \"POST\"\n>@@x</FORM>";
+      case "GET form" {|<form method="get" action="/s/${a}">x</form>|};
+      case "form with no method" {|<form action="/s/${a}">x</form>|};
+      case "method in another attribute's value"
+        {|<form action="/s/${a}" title="method=post">x</form>|};
+      case "data-method is not method" {|<form data-method="post" action="/s/${a}">x</form>|};
+      case "first method attribute wins"
+        {|<form method="get" action="/s/${a}" method="post">x</form>|};
+      case "formdata tag" {|<formdata method="post" class="${a}">x</formdata>|};
+      case "each form judged alone"
+        {|<form method="post" action="/${a}">@@1</form><form action="/${b}">2</form><form class="${a}" method="post">@@3</form><form method="post">@@4</form>|};
+      case "explicit tag" ~warnings:redundant
+        {|<form method="post" action="/r/${a}"><p>${CSRF.tag(conn)}</p></form>|};
+      case "explicit tag_string is real markup" ~warnings:redundant
+        {|<form method="post" action="/r/${a}">${CSRF.tag_string(conn)}</form>|};
+      case "explicit tag_string, literal tag" ~warnings:redundant
+        {|<form method="post">${CSRF.tag_string(conn)}</form>|};
+      case "explicit token after a formdata tag" ~warnings:redundant
+        {|<form method="post"><formdata></formdata>${CSRF.tag(conn)}</form>|};
+      case "explicit token in one form of two" ~warnings:redundant
+        {|<form method="post" action="/${a}">${CSRF.tag(conn)}</form><form method="post" action="/${b}">@@</form>|};
+      case "a token in an attribute value protects nothing"
+        {|<form method="post"><i title="${CSRF.tag_string(conn)}"></i></form>|}
+        ~expect:{|<form method="post">@@<i title="&lt;input type=&quot;hidden&quot; name=&quot;_csrf_token&quot; value=&quot;t0&quot;&gt;"></i></form>|};
+      case "a token in a script inside the form protects nothing"
+        {|<form method="post" class="${a}"><script>var t = '${CSRF.tag(conn)}';</script></form>|}
+        ~expect:({|<form method="post" class="${a}">@@<script>var t = '|}
+                 ^ {|\u003cinput type\u003d\u0022hidden\u0022 name\u003d\u0022_csrf_token\u0022 value\u003d\u0022t0\u0022\u003e';</script></form>|});
+      case "text with a bare < before the form"
+        {|<p>1 < 2</p>a < b <form method="post" action="/${a}">@@x</form>|};
+      case "method hole" ~warnings:dynamic {|<form method="${m}">@@x</form>|};
+      case "method hole, unquoted" ~warnings:dynamic {|<form method=${m} action="/${a}">@@x</form>|}
+        ~expect:{|<form method="post" action="/A">@@x</form>|};
+      case "method partly a hole" ~warnings:dynamic ~meth:"st"
+        {|<form method="po${m}">@@x</form>|};
+      case "method hole with an explicit token" {|<form method="${m}">${CSRF.tag(conn)}</form>|};
+      Alcotest.test_case "no conn in scope" `Quick test_csrf_hole_no_conn;
+      Alcotest.test_case "form inside a script" `Quick test_csrf_hole_in_script_is_loud;
+    ] )
+
 let csrf_suite =
   ( "h_csrf_explicit_token", [
       Alcotest.test_case "auto-injection emits one" `Quick
@@ -21412,6 +21552,7 @@ let compiler_suites =
       handle_types_suite;
       sigil_interp_suite;
       csrf_suite;
+      csrf_hole_suite;
       ("repl_cache", Test_repl_cache.tests);
       ("tcenv_cli_cache", Test_tcenv_cli_cache.tests);
       ("cap_strip", Test_cap_strip.tests);

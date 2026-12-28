@@ -99,6 +99,7 @@ void    march_quic_close_endpoint(int64_t e, int64_t d)              { (void)e; 
 #else
 
 #include "march_quic_engine.h"
+#include "march_quic_sock.h"
 #include "march_tls_server.h"
 
 #include <errno.h>
@@ -118,11 +119,9 @@ void    march_quic_close_endpoint(int64_t e, int64_t d)              { (void)e; 
 #  include <sys/eventfd.h>
 #endif
 
-#define BATCH      16                 /* datagrams a system call sends or receives */
-#define RX_SIZE    2048               /* more than we let a peer send at once */
+#define BATCH      MARCH_QUIC_BATCH
 #define LINGER_NS  (30000 * MQ_MS)    /* for a connection nobody holds to deliver what it was given */
 #define TX_WAIT_MS 20                 /* for room in the socket; then the datagrams are lost */
-#define SOCK_BUF   (4 << 20)
 #define MAX_CODE   ((INT64_C(1) << 62) - 1)
 #define FOREVER    INT64_MAX
 
@@ -190,11 +189,8 @@ typedef struct quic_ep {
     SSL_CTX *ctx;
     unsigned char *alpn;                     /* the server's, which ctx's callback reads */
     unsigned alpn_len;
-    int fd, wake_rd, wake_wr;
-    int client, port, wildcard;
-    struct sockaddr_storage local, peer;     /* peer: a client's */
-    socklen_t local_len;
-    atomic_int no_ecn;                       /* the kernel refuses to mark */
+    march_quic_sock_t so;
+    int wake_rd, wake_wr, port;
     /* The driver sleeps until then; 0 while it is awake or has been poked. */
     _Atomic uint64_t asleep_until;
     /* Under mu: */
@@ -207,7 +203,7 @@ typedef struct quic_ep {
     unsigned dead : 1;                       /* the driver has gone, and the port with it */
     /* The driver's own: */
     quic_conn *live, *linger_head, **linger_tail, *touched;
-    struct rx *rx;
+    march_quic_rx_t *rx;
 } quic_ep;
 
 struct quic_conn {
@@ -286,172 +282,17 @@ static void engine_unlock(void *ud, mq_conn_t *c) {
     if (qc) pthread_mutex_unlock(&qc->mu);
 }
 
-/* ── Datagrams ────────────────────────────────────────────────────────── */
-
-typedef union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(struct in6_pktinfo)) + CMSG_SPACE(sizeof(int))]; } control;
-
-typedef struct {
-    int n;
-    struct { size_t len; uint8_t ecn; mq_path_t path; } m[BATCH];
-    uint8_t buf[BATCH][MQ_MAX_DATAGRAM];
-} tx_batch;
-
-struct rx {
-#if defined(__linux__)
-    struct mmsghdr mm[BATCH];
-#else
-    struct { struct msghdr msg_hdr; unsigned msg_len; } mm[BATCH];
-#endif
-    struct iovec iov[BATCH];
-    struct sockaddr_storage from[BATCH];
-    control ctl[BATCH];
-    uint8_t buf[BATCH][RX_SIZE];
-};
-
-static int is_v4(const struct sockaddr_storage *a) {
-    return a->ss_family == AF_INET || IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)a)->sin6_addr);
-}
-static int is_any(const struct sockaddr_storage *a) {
-    if (a->ss_family == AF_INET) return ((const struct sockaddr_in *)a)->sin_addr.s_addr == htonl(INADDR_ANY);
-    return IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)a)->sin6_addr);
-}
-
-static void put_cmsg(struct msghdr *h, int level, int type, const void *p, size_t n) {
-    struct cmsghdr *k = (struct cmsghdr *)(void *)((char *)h->msg_control + h->msg_controllen);
-    k->cmsg_level = level;
-    k->cmsg_type = type;
-    k->cmsg_len = CMSG_LEN(n);
-    memcpy(CMSG_DATA(k), p, n);
-    h->msg_controllen += CMSG_SPACE(n);
-}
-
-/* Which of our addresses it leaves from, when the socket has them all, and its
- * congestion mark. */
-static void tx_header(quic_ep *ep, tx_batch *b, int i, struct msghdr *h, struct iovec *iov, control *ctl) {
-    mq_path_t *p = &b->m[i].path;
-    *iov = (struct iovec){b->buf[i], b->m[i].len};
-    memset(h, 0, sizeof *h);
-    memset(ctl, 0, sizeof *ctl);
-    h->msg_iov = iov;
-    h->msg_iovlen = 1;
-    if (!ep->client) { h->msg_name = &p->remote; h->msg_namelen = p->remote_len; }
-    h->msg_control = ctl;
-    if (ep->wildcard && !is_any(&p->local)) {
-        if (p->local.ss_family == AF_INET) {
-            struct in_pktinfo pi;
-            memset(&pi, 0, sizeof pi);
-            pi.ipi_spec_dst = ((struct sockaddr_in *)&p->local)->sin_addr;
-            put_cmsg(h, IPPROTO_IP, IP_PKTINFO, &pi, sizeof pi);
-        } else {
-            struct in6_pktinfo pi;
-            memset(&pi, 0, sizeof pi);
-            pi.ipi6_addr = ((struct sockaddr_in6 *)&p->local)->sin6_addr;
-            if (IN6_IS_ADDR_LINKLOCAL(&pi.ipi6_addr)) pi.ipi6_ifindex = ((struct sockaddr_in6 *)&p->remote)->sin6_scope_id;
-            put_cmsg(h, IPPROTO_IPV6, IPV6_PKTINFO, &pi, sizeof pi);
-        }
-    }
-    if (b->m[i].ecn && !atomic_load_explicit(&ep->no_ecn, memory_order_relaxed)) {
-        int tos = b->m[i].ecn;
-        if (is_v4(&p->remote)) put_cmsg(h, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
-        else put_cmsg(h, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof tos);
-    }
-    if (h->msg_controllen == 0) h->msg_control = NULL;
-}
-
 /* Send them all.  What the network will not take is lost, as it could be
  * anywhere on its way: the engine sends again what matters.  May park; no lock
  * is held. */
 __attribute__((noinline))
-static void tx_send(quic_ep *ep, tx_batch *b) {
-    struct iovec iov[BATCH];
-    control ctl[BATCH];
-#if defined(__linux__)
-    struct mmsghdr mm[BATCH];
-#else
-    struct { struct msghdr msg_hdr; } mm[BATCH];
-#endif
-    int retried = 0;
-    for (int i = 0; i < b->n;) {
-        for (int k = i; k < b->n; k++) tx_header(ep, b, k, &mm[k].msg_hdr, &iov[k], &ctl[k]);
-#if defined(__linux__)
-        int r = sendmmsg(ep->fd, mm + i, (unsigned)(b->n - i), MSG_DONTWAIT);
-#else
-        int r = 0;
-        while (i + r < b->n && sendmsg(ep->fd, &mm[i + r].msg_hdr, MSG_DONTWAIT) >= 0) r++;
-        if (r == 0) r = -1;
-#endif
-        if (r > 0) { i += r; retried = 0; continue; }
-        int e = march_errno_now();
-        if (e == EINTR) continue;
-        if (e == EAGAIN || e == EWOULDBLOCK || e == ENOBUFS) {
-            /* A socket with a full interface queue behind it may call itself
-             * writable, so wait once for each datagram and no longer. */
-            if (retried++ || march_sched_wait_fd(ep->fd, 1, march_now_ms() + TX_WAIT_MS) != MARCH_FDWAIT_READY) return;
-            continue;
-        }
-        if (e == EINVAL && b->m[i].ecn && !atomic_exchange(&ep->no_ecn, 1)) continue;
-        /* An ICMP error of an earlier datagram is told once, and then gone. */
-        if (e == ECONNREFUSED && !retried++) continue;
-        i++;                                 /* too large for this path, or no route */
-        retried = 0;
-    }
-}
-
-static int rx_receive(quic_ep *ep) {
-    struct rx *x = ep->rx;
-    for (int i = 0; i < BATCH; i++) {
-        x->iov[i] = (struct iovec){x->buf[i], RX_SIZE};
-        struct msghdr *h = &x->mm[i].msg_hdr;
-        memset(h, 0, sizeof *h);
-        h->msg_name = &x->from[i];
-        h->msg_namelen = sizeof x->from[i];
-        h->msg_iov = &x->iov[i];
-        h->msg_iovlen = 1;
-        h->msg_control = &x->ctl[i];
-        h->msg_controllen = sizeof x->ctl[i];
-    }
-    for (int tries = 0;;) {
-#if defined(__linux__)
-        int n = recvmmsg(ep->fd, x->mm, BATCH, MSG_DONTWAIT, NULL);
-#else
-        int n = 0;
-        ssize_t k = 0;
-        while (n < BATCH && (k = recvmsg(ep->fd, &x->mm[n].msg_hdr, MSG_DONTWAIT)) >= 0) x->mm[n++].msg_len = (unsigned)k;
-        if (n == 0) n = -1;
-#endif
-        if (n > 0) return n;
-        int e = march_errno_now();
-        /* Otherwise an ICMP error, which anyone can forge: the engine's own
-         * timers decide. */
-        if (e == EAGAIN || e == EWOULDBLOCK || ++tries > BATCH) return 0;
-    }
-}
-
-static void rx_path(quic_ep *ep, int i, mq_path_t *path, uint8_t *ecn) {
-    struct msghdr *h = &ep->rx->mm[i].msg_hdr;
-    memset(path, 0, sizeof *path);
-    path->local = ep->local;
-    path->local_len = ep->local_len;
-    *ecn = 0;
-    if (ep->client) { path->remote = ep->peer; path->remote_len = ep->local_len; }
-    else { path->remote = ep->rx->from[i]; path->remote_len = h->msg_namelen; }
-    for (struct cmsghdr *k = CMSG_FIRSTHDR(h); k; k = CMSG_NXTHDR(h, k)) {
-        if (k->cmsg_level == IPPROTO_IP && k->cmsg_type == IP_PKTINFO && ep->wildcard && ep->local.ss_family == AF_INET) {
-            struct in_pktinfo pi;
-            memcpy(&pi, CMSG_DATA(k), sizeof pi);
-            ((struct sockaddr_in *)&path->local)->sin_addr = pi.ipi_addr;
-        } else if (k->cmsg_level == IPPROTO_IPV6 && k->cmsg_type == IPV6_PKTINFO && ep->wildcard) {
-            struct in6_pktinfo pi;
-            memcpy(&pi, CMSG_DATA(k), sizeof pi);
-            ((struct sockaddr_in6 *)&path->local)->sin6_addr = pi.ipi6_addr;
-        } else if (k->cmsg_level == IPPROTO_IP && (k->cmsg_type == IP_TOS || k->cmsg_type == IP_RECVTOS)) {
-            *ecn = *(uint8_t *)CMSG_DATA(k) & 3;
-        } else if (k->cmsg_level == IPPROTO_IPV6 && k->cmsg_type == IPV6_TCLASS) {
-            int t;
-            memcpy(&t, CMSG_DATA(k), sizeof t);
-            *ecn = (uint8_t)(t & 3);
-        }
-    }
+static void tx_send(quic_ep *ep, march_quic_tx_t *b) {
+    /* A socket with a full interface queue behind it may call itself writable,
+     * so wait once for each datagram and no longer. */
+    b->from = 0;
+    for (int waited = -1; march_quic_sock_send(&ep->so, b); waited = b->from)
+        if (waited == b->from
+            || march_sched_wait_fd(ep->so.fd, 1, march_now_ms() + TX_WAIT_MS) != MARCH_FDWAIT_READY) return;
 }
 
 /* ── Connections ──────────────────────────────────────────────────────── */
@@ -461,7 +302,7 @@ static void set_end(quic_conn *qc) {
     qerr *e = &qc->end;
     qc->why = mq_conn_closed(qc->c, &e->code, &reason);
     int before = !qc->connected;
-    long bad = before && qc->ep->client && SSL_get_verify_mode(mq_conn_ssl(qc->c)) != SSL_VERIFY_NONE ? SSL_get_verify_result(mq_conn_ssl(qc->c)) : X509_V_OK;
+    long bad = before && qc->ep->so.client && SSL_get_verify_mode(mq_conn_ssl(qc->c)) != SSL_VERIFY_NONE ? SSL_get_verify_result(mq_conn_ssl(qc->c)) : X509_V_OK;
     switch (qc->why) {
     case MQ_CLOSED_PEER:      e->kind = QE_PEER; break;
     case MQ_CLOSED_IDLE:      e->kind = QE_IDLE; break;
@@ -561,7 +402,7 @@ static void take_events(quic_conn *qc) {
  * sends for them. */
 static void flush_conn(quic_conn *qc, int driver) {
     if (qc->flushing) { qc->reflush = 1; return; }
-    tx_batch *b = NULL;
+    march_quic_tx_t *b = NULL;
     qc->flushing = 1;
     for (;;) {
         qc->reflush = 0;
@@ -716,7 +557,7 @@ static void service(quic_ep *ep, quic_conn *qc, int kill) {
 }
 
 /* What the engine returned from feed or tick. */
-static void attend(quic_ep *ep, mq_conn_t *c, tx_batch *b) {
+static void attend(quic_ep *ep, mq_conn_t *c, march_quic_tx_t *b) {
     quic_conn *qc = mq_conn_user(c);
     if (qc) { touch(ep, qc); return; }
     do {                                     /* a handshake: ours alone, and it may be gone at the next call */
@@ -748,18 +589,18 @@ static void accept_new(quic_ep *ep) {
 __attribute__((noinline))
 static void driver_main(void *arg) {
     quic_ep *ep = arg;
-    tx_batch *b = malloc(sizeof *b);
+    march_quic_tx_t *b = malloc(sizeof *b);
     if (!b) { fputs("march: out of memory (QUIC driver)\n", stderr); abort(); }
     int stop = 0, refusing = 0;
     for (;;) {
-        int got = rx_receive(ep);
+        int got = march_quic_sock_recv(&ep->so, ep->rx);
         uint64_t now = march_mono_ns();
         mq_conn_t *c;
         for (int i = 0; i < got; i++) {
             mq_path_t path;
             uint8_t ecn;
             if (ep->rx->mm[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
-            rx_path(ep, i, &path, &ecn);
+            march_quic_sock_path(&ep->so, ep->rx, i, &path, &ecn);
             if ((c = mq_feed(ep->mq, &path, ecn, ep->rx->buf[i], ep->rx->mm[i].msg_len, now))) attend(ep, c, b);
         }
         accept_new(ep);
@@ -824,7 +665,7 @@ static void driver_main(void *arg) {
         int poked = !atomic_compare_exchange_strong(&ep->asleep_until, &expect, until);
         int woken = 0;
         if (!poked && until > march_mono_ns() && mq_endpoint_deadline(ep->mq) >= until) {
-            int fds[2] = {ep->fd, ep->wake_rd};
+            int fds[2] = {ep->so.fd, ep->wake_rd};
             int64_t ms = until == MQ_NEVER ? 0 : (int64_t)((until + MQ_MS - 1) / MQ_MS);
             woken = march_sched_wait_fds_or_stop(fds, 2, ms);
             if (woken == MARCH_FDWAIT_ERROR && march_errno_now() == ECANCELED) stop = 1;
@@ -839,7 +680,7 @@ static void driver_main(void *arg) {
     mq_endpoint_free(ep->mq);
     pthread_mutex_lock(&ep->mu);
     ep->dead = 1;
-    close(ep->fd);
+    close(ep->so.fd);
     close(ep->wake_rd);
     if (ep->wake_wr != ep->wake_rd) close(ep->wake_wr);
     wake_all(&ep->leaving);
@@ -911,56 +752,6 @@ static int read_options(void *list, mq_config_t *g, char *err, size_t errlen) {
     return 0;
 }
 
-static void set_buffer(int fd, int force, int opt) {
-    int v = SOCK_BUF;
-#if defined(__linux__)
-    if (setsockopt(fd, SOL_SOCKET, force, &v, sizeof v) == 0) return;   /* past rmem_max, when allowed */
-#else
-    (void)force;
-#endif
-    for (; v >= 65536; v /= 2) if (setsockopt(fd, SOL_SOCKET, opt, &v, sizeof v) == 0) return;
-}
-static void set_on(int fd, int level, int opt) { int one = 1; (void)setsockopt(fd, level, opt, &one, sizeof one); }
-
-/* -1 with errno. */
-static int open_socket(const struct addrinfo *ai) {
-#if defined(__linux__)
-    int fd = socket(ai->ai_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return -1;
-    int probe = IP_PMTUDISC_PROBE;           /* never fragment; the engine finds the size */
-    (void)setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &probe, sizeof probe);
-    if (ai->ai_family == AF_INET6) {
-        probe = IPV6_PMTUDISC_PROBE;
-        (void)setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &probe, sizeof probe);
-    }
-    set_buffer(fd, SO_RCVBUFFORCE, SO_RCVBUF);
-    set_buffer(fd, SO_SNDBUFFORCE, SO_SNDBUF);
-#else
-    int fd = socket(ai->ai_family, SOCK_DGRAM, 0);
-    if (fd < 0) return -1;
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-#  ifdef IP_DONTFRAG
-    set_on(fd, IPPROTO_IP, IP_DONTFRAG);
-#  endif
-#  ifdef IPV6_DONTFRAG
-    if (ai->ai_family == AF_INET6) set_on(fd, IPPROTO_IPV6, IPV6_DONTFRAG);
-#  endif
-    set_buffer(fd, 0, SO_RCVBUF);
-    set_buffer(fd, 0, SO_SNDBUF);
-#endif
-    set_on(fd, IPPROTO_IP, IP_RECVTOS);
-    if (ai->ai_family == AF_INET6) {
-        int off = 0;
-        (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
-        set_on(fd, IPPROTO_IPV6, IPV6_RECVTCLASS);
-        set_on(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO);
-    } else {
-        set_on(fd, IPPROTO_IP, IP_PKTINFO);
-    }
-    return fd;
-}
-
 static int open_wake(quic_ep *ep) {
 #if defined(__linux__)
     ep->wake_rd = ep->wake_wr = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -982,8 +773,8 @@ static quic_ep *ep_new(int client, void *alpn, char *err, size_t errlen) {
     pthread_mutex_init(&ep->mu, NULL);
     pthread_mutex_init(&ep->leaf, NULL);
     atomic_init(&ep->refs, 1);
-    ep->client = client;
-    ep->fd = ep->wake_rd = ep->wake_wr = -1;
+    ep->so.client = client;
+    ep->so.fd = ep->wake_rd = ep->wake_wr = -1;
     ep->queue_tail = &ep->queue_head;
     ep->linger_tail = &ep->linger_head;
     ep->rx = malloc(sizeof *ep->rx);
@@ -998,7 +789,7 @@ static quic_ep *ep_new(int client, void *alpn, char *err, size_t errlen) {
 /* One whose driver never ran. */
 static void ep_discard(quic_ep *ep) {
     if (ep->mq) mq_endpoint_free(ep->mq);
-    if (ep->fd >= 0) close(ep->fd);
+    if (ep->so.fd >= 0) close(ep->so.fd);
     if (ep->wake_rd >= 0) close(ep->wake_rd);
     if (ep->wake_wr >= 0 && ep->wake_wr != ep->wake_rd) close(ep->wake_wr);
     free(ep->rx);
@@ -1023,9 +814,9 @@ static int ep_socket(quic_ep *ep, void *host_str, int64_t port, char *err, size_
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
-    if (!ep->client) hints.ai_flags = AI_PASSIVE;
+    if (!ep->so.client) hints.ai_flags = AI_PASSIVE;
     if (!host[0]) {
-        if (ep->client) { snprintf(err, errlen, "no host"); return -1; }
+        if (ep->so.client) { snprintf(err, errlen, "no host"); return -1; }
         snprintf(host, sizeof host, "0.0.0.0");
     }
     int rc = march_sched_getaddrinfo(host, service_name, &hints, &res);
@@ -1034,19 +825,19 @@ static int ep_socket(quic_ep *ep, void *host_str, int64_t port, char *err, size_
     /* Both ends prefer IPv4, so that "localhost" names one address. */
     for (struct addrinfo *a = res; a; a = a->ai_next) if (a->ai_family == AF_INET) { ai = a; break; }
     const char *what = "socket";
-    ep->fd = open_socket(ai);
-    ep->local_len = sizeof ep->local;
-    int ok = ep->fd >= 0 && open_wake(ep) == 0;
+    ep->so.fd = march_quic_socket(ai->ai_family);
+    ep->so.local_len = sizeof ep->so.local;
+    int ok = ep->so.fd >= 0 && open_wake(ep) == 0;
     if (ok) {
-        what = ep->client ? "connect" : "bind";
-        ok = (ep->client ? connect(ep->fd, ai->ai_addr, ai->ai_addrlen) : bind(ep->fd, ai->ai_addr, ai->ai_addrlen)) == 0
-             && getsockname(ep->fd, (struct sockaddr *)&ep->local, &ep->local_len) == 0;
+        what = ep->so.client ? "connect" : "bind";
+        ok = (ep->so.client ? connect(ep->so.fd, ai->ai_addr, ai->ai_addrlen) : bind(ep->so.fd, ai->ai_addr, ai->ai_addrlen)) == 0
+             && getsockname(ep->so.fd, (struct sockaddr *)&ep->so.local, &ep->so.local_len) == 0;
     }
     if (!ok) snprintf(err, errlen, "%s: %s", what, strerror(march_errno_now()));
     else {
-        ep->port = port_of(&ep->local);
-        ep->wildcard = !ep->client && is_any(&ep->local);
-        if (ep->client) memcpy(&ep->peer, ai->ai_addr, ai->ai_addrlen);
+        ep->port = port_of(&ep->so.local);
+        ep->so.wildcard = !ep->so.client && march_quic_addr_is_any(&ep->so.local);
+        if (ep->so.client) memcpy(&ep->so.peer, ai->ai_addr, ai->ai_addrlen);
     }
     freeaddrinfo(res);
     return ok ? 0 : -1;
@@ -1056,7 +847,7 @@ static int ep_engine(quic_ep *ep, void *options, char *err, size_t errlen) {
     mq_config_t g;
     snprintf(err, errlen, "cannot start the QUIC engine");
     if (mq_config_default(&g) != 0 || read_options(options, &g, err, errlen) != 0) return -1;
-    g.server_ctx = ep->client ? NULL : ep->ctx;
+    g.server_ctx = ep->so.client ? NULL : ep->ctx;
     g.lock = leaf_lock; g.unlock = leaf_unlock;
     g.conn_lock = engine_lock; g.conn_unlock = engine_unlock;
     g.ud = ep;
@@ -1182,9 +973,9 @@ void *march_quic_connect(void *host, int64_t port, int64_t trust_mode, void *tru
     if (client_ctx(ep, trust_mode, trust, err, sizeof err) == 0 &&
         ep_socket(ep, host, port, err, sizeof err) == 0 &&
         ep_engine(ep, options, err, sizeof err) == 0 && (ssl = client_ssl(ep, host))) {
-        path.local = ep->local;
-        path.remote = ep->peer;
-        path.local_len = path.remote_len = ep->local_len;
+        path.local = ep->so.local;
+        path.remote = ep->so.peer;
+        path.local_len = path.remote_len = ep->so.local_len;
         c = mq_connect(ep->mq, ssl, &path, march_mono_ns());
     }
     if (!c) { ep_discard(ep); return err_text(QE_OPEN, err); }
@@ -1330,9 +1121,9 @@ void *march_quic_conn_info(int64_t raw) {
     pthread_mutex_unlock(&qc->mu);
     char ip[INET6_ADDRSTRLEN] = "", out[INET6_ADDRSTRLEN + 16];
     if (a.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, ip, sizeof ip);
-    else if (is_v4(&a)) inet_ntop(AF_INET, (char *)&((struct sockaddr_in6 *)&a)->sin6_addr + 12, ip, sizeof ip);
+    else if (march_quic_addr_is_v4(&a)) inet_ntop(AF_INET, (char *)&((struct sockaddr_in6 *)&a)->sin6_addr + 12, ip, sizeof ip);
     else inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&a)->sin6_addr, ip, sizeof ip);
-    snprintf(out, sizeof out, is_v4(&a) ? "%s:%d" : "[%s]:%d", ip, port_of(&a));
+    snprintf(out, sizeof out, march_quic_addr_is_v4(&a) ? "%s:%d" : "[%s]:%d", ip, port_of(&a));
     void *addr = march_string_lit(out, (int64_t)strlen(out));
     return pair(addr, march_string_lit(alpn, (int64_t)strlen(alpn)));
 }

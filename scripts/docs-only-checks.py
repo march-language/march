@@ -54,7 +54,9 @@ def first_checked_file(files, globs):
 
 
 def gh(*args):
-    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    # setup-ocaml sets CLICOLOR_FORCE=1 for the whole job, and gh then colours its JSON.
+    r = subprocess.run(["gh", "api", *args], capture_output=True, text=True,
+                       env={**os.environ, "CLICOLOR_FORCE": "0"})
     if r.returncode:
         raise SystemExit(f"docs-only-checks: gh api {args[0]} failed: {r.stderr.strip()}")
     return json.loads(r.stdout) if r.stdout.strip() else None
@@ -101,7 +103,7 @@ def self_test():
     globs = ignored_globs(text)
     assert ignored_globs(text, "push") == globs, "ci.yml's two paths-ignore lists differ"
     skipped = ["README.md", "specs/a/b.md", "docs/x.md", "docs/_layouts/a/b.html", "docs/_config.yml",
-               "docs/Gemfile.lock", "docs/CNAME", "docs/pagefind/x/y.js", "docs/a.png", "docs/a/b/c.webp",
+               "docs/Gemfile.lock", "docs/CNAME", "docs/pagefind/x/y.js", "docs/docs/stdlib/List.html", "docs/a.png", "docs/a/b/c.webp",
                "docs/assets/march.js", "docs/assets/stdlib/list.js", "docs/assets/tetris/tetris.mjs"]
     for f in skipped:
         assert first_checked_file([f], globs) is None, f"ci.yml skips {f}"

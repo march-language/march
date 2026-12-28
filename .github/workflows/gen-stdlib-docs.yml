@@ -9,15 +9,12 @@ name: Regenerate Stdlib Docs
 # published docs).
 #
 # This workflow regenerates the stdlib API reference (docs/docs/stdlib/, served at
-# /docs/stdlib/) on every stdlib change and commits the result, so the committed HTML
-# can never drift from the stdlib source.
+# /docs/stdlib/) after every stdlib change and opens a pull request with the result
+# (scripts/bot-pr.sh), which a person merges.
 #
-# It must also regenerate docs/pagefind/ in the same commit. doc-lint.yml runs
-# scripts/gen-docs-search-index.sh --check, whose digest is computed over every tracked
-# file under docs/ (git ls-files -- docs) — that includes docs/docs/stdlib/**, so any
-# bot-authored change to the stdlib pages invalidates the committed index digest. Without
-# regenerating it here, this workflow leaves main's doc-lint red until someone notices and
-# fixes it by hand (as happened after the docs/docs/stdlib/** commit on 2026-07-31).
+# It does not touch the search index (docs/pagefind/). Merging the pages is a push that
+# changes docs/**, so sync-docs-search-index.yml then regenerates the index over them. One
+# bot owns the index: two would conflict on its hash-named files.
 
 on:
   push:
@@ -30,15 +27,19 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+  statuses: write
 
-# Avoid races / duplicate commits if several stdlib pushes land in quick succession.
+# One run at a time, so older pages cannot replace newer ones on bot/stdlib-docs.
 concurrency:
   group: gen-stdlib-docs
   cancel-in-progress: false
 
 jobs:
   regenerate:
+    if: github.ref == 'refs/heads/main'  # the pull request is against main
     runs-on: ubuntu-24.04
+    timeout-minutes: 60  # +20 for a cold pinned-z3 build (march-setup)
     steps:
       - uses: actions/checkout@v7
 
@@ -54,101 +55,40 @@ jobs:
           eval $(opam env)
           scripts/gen-stdlib-docs.sh
 
-      # Needed for scripts/gen-docs-search-index.sh in the commit step: it runs `bundle
-      # install` + `jekyll build` over docs/ and then `npx pagefind` on the built site.
-      # Mirrors the toolchain versions deploy-pages.yml uses to build the same site.
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-          bundler-cache: true
-          working-directory: docs
-
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '20'
-
       # The bot must not publish a page set that omits a public symbol: compare
-      # each regenerated page to its stdlib source before anything is pushed
+      # each regenerated page to its stdlib source before anything is proposed
       # (scripts/check-docs.sh Check D; see
       # specs/2026-09-11-ci-tooling-fixes-design.md §1).
       - name: Check every public stdlib symbol is on its generated page
         run: CHECK_STDLIB_HTML=1 scripts/check-docs.sh
 
-      # Commit the pages, with an index regenerated over them, and push, retrying against a
-      # moving main. A single `git push` lost the race on 9 of 10 runs 2026-10-09..14:
-      # sync-docs-search-index.yml fires on the same merge (stdlib PRs touch docs/ too),
-      # pushes its index first, and this ~10-minute job is then rejected (fetch first).
-      #
-      # Not `git pull --rebase` (as a docs-free bot could): docs/pagefind/ is
-      # content-hash named and NOT reproducible, so two bots' indexes conflict file by
-      # file. Instead, on a rejected push: reset to the new main, put our generated pages
-      # back, and regenerate the index over THAT tree. The pages are kept from this run
-      # (they need the compiler, which only a stdlib change invalidates); the index is
-      # rebuilt because whatever else landed may have changed what it must cover.
-      #
-      # Not a concurrency group shared with sync-docs-search-index.yml: a group holds one
-      # pending run, and a newer pending run CANCELS the older one, so a docs push queued
-      # behind this job would silently drop a pending stdlib regeneration (or vice versa).
-      # Not "let sync-docs-search-index rebuild the index": a push made with GITHUB_TOKEN
-      # triggers no `on: push` workflow, so this job's commit would never start it.
-      - name: Commit regenerated docs
+      # The one check ci.yml makes on these pages (job browser-repl), run here on the
+      # new ones: ci.yml skips a pull request that changes only docs/docs/stdlib/.
+      - name: Build the in-browser REPL
+        timeout-minutes: 10
         run: |
-          set -euo pipefail
-          # The generator clones march_doc into ./march_doc; never commit that.
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          eval $(opam env)
+          scripts/build-browser-repl.sh --out "$RUNNER_TEMP/browser"
 
-          pages="$RUNNER_TEMP/stdlib-pages"
-          rm -rf "$pages"
-          cp -a docs/docs/stdlib "$pages"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
 
-          for attempt in 1 2 3 4 5; do
-            if [ "$attempt" -gt 1 ]; then
-              git fetch origin main
-              git reset --hard origin/main
-              # If the stdlib (or this generator) changed since our trigger, our pages are
-              # out of date and a newer run of this workflow is already queued behind us in
-              # the gen-stdlib-docs group; it will publish the right ones.
-              if ! git diff --quiet "$GITHUB_SHA" origin/main -- \
-                   stdlib scripts/gen-stdlib-docs.sh .github/workflows/gen-stdlib-docs.yml; then
-                echo "::notice::stdlib changed on main since ${GITHUB_SHA}; leaving the pages to the queued newer run."
-                exit 0
-              fi
-              rm -rf docs/docs/stdlib
-              cp -a "$pages" docs/docs/stdlib
-            fi
+      - name: Check the "Try it" examples on the regenerated pages
+        timeout-minutes: 3
+        run: node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
 
-            # Stage first: the index digest covers TRACKED docs files only (git ls-files),
-            # so a page for a brand-new module counts only once it is added.
-            git add -A docs/docs/stdlib
-            # Commit guard is the pages diff plus the digest, never `git status
-            # docs/pagefind`: Pagefind filenames differ on every regeneration, so that
-            # would commit a fresh index on every run whether or not anything changed.
-            if git diff --cached --quiet -- docs/docs/stdlib && scripts/gen-docs-search-index.sh --check; then
-              echo "docs/docs/stdlib and docs/pagefind already up to date on main; nothing to commit."
-              exit 0
-            fi
-            if ! scripts/gen-docs-search-index.sh --check; then
-              scripts/gen-docs-search-index.sh
-            fi
-            git add -A docs/pagefind
-            # No [skip ci], though it would change nothing: a push made with GITHUB_TOKEN
-            # starts no `on: push` workflow (so neither this one, nor
-            # sync-docs-search-index, nor deploy-pages runs on it). The live site is GitHub's
-            # legacy Pages build over main:/docs, which does rebuild on this push.
-            git commit -m "docs(stdlib): regenerate API docs from stdlib source"
-
-            if git push origin HEAD:main; then
-              echo "Pushed the regenerated docs (attempt $attempt)."
-              exit 0
-            fi
-            echo "Push rejected (main moved); resetting onto the new main and retrying (attempt $attempt)."
-          done
-
-          echo "::error::Could not push the regenerated stdlib docs after 5 attempts (main kept moving)." >&2
-          exit 1
+      # main rejects a direct push, so the pages go on a pull request from the branch
+      # bot/stdlib-docs. Only docs/docs/stdlib is committed: the generator also clones
+      # march_doc into ./march_doc.
+      - name: Propose the regenerated pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/bot-pr.sh bot/stdlib-docs \
+            "docs(stdlib): regenerate API docs from stdlib source" \
+            "Built from ${GITHUB_SHA} by \`gen-stdlib-docs.yml\`, which checked that every public symbol has an entry and that the \"Try it\" examples run. march-lang.org serves these pages once this is merged. A newer run replaces the commit on this branch." \
+            docs/docs/stdlib
 
       - name: Explain a red run on the commit that caused it
         if: failure()
@@ -157,6 +97,7 @@ jobs:
             echo "## Stdlib docs regeneration FAILED"
             echo "Triggered by \`${GITHUB_SHA}\`. The published stdlib pages were NOT updated;"
             echo "the site is stale until this is fixed. Usual causes: march_doc needs updating"
-            echo "for a compiler change, a generated page omits a public symbol (Check D), or the"
-            echo "push lost to a moving main on all 5 attempts (re-run the workflow)."
+            echo "for a compiler change, a generated page omits a public symbol (Check D), a"
+            echo "\"Try it\" example fails, or GitHub Actions may not open pull requests (the"
+            echo "last step names the setting)."
           } >> "$GITHUB_STEP_SUMMARY"

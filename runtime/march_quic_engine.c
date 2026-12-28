@@ -76,6 +76,7 @@ struct mq_conn {
     stream **table; size_t nbuckets, nstreams;
     stream *dirty_head, *dirty_tail, *send_head, *send_tail;
     allowance resets, paths;
+    size_t out_held;                      /* the streams' out.held together */
     size_t burst;                         /* bytes written since the pacer was told */
     mq_path_t path;                       /* once closed: where the close went */
     uint8_t *close_pkt; size_t close_len;
@@ -166,6 +167,7 @@ static void bytes_pop(mq_endpoint_t *ep, bytes *b) {
     free(h);
 }
 static void bytes_clear(mq_endpoint_t *ep, bytes *b) { while (b->head) bytes_pop(ep, b); }
+static void out_clear(mq_conn_t *c, stream *s) { c->out_held -= s->out.held; bytes_clear(c->ep, &s->out); }
 
 /* ── The ID table ─────────────────────────────────────────────────────── */
 
@@ -369,7 +371,7 @@ static void send_on(mq_conn_t *c, stream *s) {
 }
 static void stream_drop(mq_conn_t *c, stream *s) {
     unmark(c, s); send_off(c, s);
-    bytes_clear(c->ep, &s->out);
+    out_clear(c, s);
     bytes_clear(c->ep, &s->in);
     free(s);
 }
@@ -405,7 +407,7 @@ static void streams_end(mq_conn_t *c, int keep) {
             if (keep && s->rx_fin && !s->rx_done && !s->rx_reset) {
                 s->ev_writable = s->ev_stopped = 0;
                 unmark_idle(c, s); send_off(c, s);
-                bytes_clear(c->ep, &s->out);
+                out_clear(c, s);
                 s->next_chunk = NULL;
                 s->kept = 1;
                 k = &s->hnext;
@@ -506,6 +508,18 @@ static int on_stream_data(ngtcp2_conn *q, uint32_t flags, int64_t id, uint64_t o
     mark(c, s);
     return 0;
 }
+/* What [s] may hold unacknowledged. */
+static size_t send_limit(const mq_conn_t *c, const stream *s) {
+    size_t base = c->ep->cfg.max_send_buffer, most = c->ep->cfg.max_send_growth;
+    if (most <= base) return base;
+    ngtcp2_conn_info i;
+    ngtcp2_conn_get_conn_info2(c->q, &i);
+    size_t others = c->out_held - s->out.held;
+    size_t share = 2 * i.cwnd > others ? (size_t)(2 * i.cwnd) - others : 0;
+    if (share > most) share = most;
+    return share > base ? share : base;
+}
+
 static int on_acked(ngtcp2_conn *q, int64_t id, uint64_t off, uint64_t n, void *ud, void *sud) {
     (void)q;
     mq_conn_t *c = ud;
@@ -520,9 +534,10 @@ static int on_acked(ngtcp2_conn *q, int64_t id, uint64_t off, uint64_t n, void *
         left -= k;
         /* The tail may still take more bytes; keep it unless it is full or idle. */
         if (s->next_chunk == h) s->next_chunk = NULL;
+        c->out_held -= h->cap;
         bytes_pop(c->ep, &s->out);
     }
-    if (s->want_writable && s->queued - s->acked <= c->ep->cfg.max_send_buffer / 4 * 3) {
+    if (s->want_writable && s->queued - s->acked <= send_limit(c, s) / 4 * 3) {
         s->want_writable = 0; s->ev_writable = 1;
         mark(c, s);
     }
@@ -542,7 +557,7 @@ static int on_stream_close(ngtcp2_conn *q, uint32_t flags, int64_t id, uint64_t 
     s->gone = 1;
     send_off(c, s);
     s->next_chunk = NULL;
-    bytes_clear(c->ep, &s->out); /* ngtcp2 no longer refers to it */
+    out_clear(c, s); /* ngtcp2 no longer refers to it */
     stream_settle(c, s);
     return 0;
 }
@@ -1141,6 +1156,11 @@ mq_endpoint_t *mq_endpoint_new(const mq_config_t *cfg) {
     if (cfg->server_ctx) SSL_CTX_up_ref(cfg->server_ctx);
     return ep;
 }
+void mq_endpoint_set_server_ctx(mq_endpoint_t *ep, SSL_CTX *ctx) {
+    if (ctx) SSL_CTX_up_ref(ctx);
+    SSL_CTX_free(ep->cfg.server_ctx);        /* connections hold their own */
+    ep->cfg.server_ctx = ctx;
+}
 void mq_endpoint_free(mq_endpoint_t *ep) {
     if (!ep) return;
     while (ep->conns) conn_destroy(ep->conns);
@@ -1303,6 +1323,7 @@ void mq_conn_free(mq_conn_t *c, uint64_t now) {
     conn_linger(c, at(c, now));
 }
 
+void  mq_conn_keep_alive(mq_conn_t *c, uint64_t every) { if (c->q) ngtcp2_conn_set_keep_alive_timeout(c->q, every); }
 void  mq_conn_set_user(mq_conn_t *c, void *user) { c->user = user; }
 void *mq_conn_user(const mq_conn_t *c) { return c->user; }
 void  mq_conn_path(const mq_conn_t *c, mq_path_t *out) {
@@ -1360,7 +1381,7 @@ mq_rc mq_stream_write(mq_conn_t *c, int64_t id, const uint8_t *p, size_t n, size
         stream_settle(c, s);
         return MQ_STOPPED;
     }
-    size_t held = (size_t)(s->queued - s->acked), max = c->ep->cfg.max_send_buffer;
+    size_t held = (size_t)(s->queued - s->acked), max = send_limit(c, s);
     size_t room = held < max ? max - held : 0, k = n < room ? n : room;
     if (k > 0) {
         lock(c->ep);
@@ -1371,8 +1392,9 @@ mq_rc mq_stream_write(mq_conn_t *c, int64_t id, const uint8_t *p, size_t n, size
         }
         unlock(c->ep);
     }
-    size_t added;
+    size_t added, before = s->out.held;
     int rc = bytes_add(c->ep, &s->out, p, k, &added);
+    c->out_held += s->out.held - before;
     s->queued += added;
     *taken = added;
     if (added < n) s->want_writable = 1;
