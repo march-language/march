@@ -167,144 +167,6 @@ let fold_concat3 (parts : expr list) (sp : span) : expr =
   | [x; y; z]     -> EApp (EVar { txt = "string_concat3"; span = sp }, [x; y; z], sp)
   | _             -> EApp (EVar { txt = "string_concat_n"; span = sp }, parts, sp)
 
-(* ── Island tag parsing in ~H ──────────────────────────────────────────── *)
-
-(** Try to extract the value of an attribute (name='value' or name="value")
-    from a raw HTML-like string.  Returns [Some value] or [None]. *)
-let extract_attr (attr_name : string) (s : string) : string option =
-  let pat_sq = attr_name ^ "='" in
-  let pat_dq = attr_name ^ "=\"" in
-  let try_quote pat close_char =
-    match String.split_on_char pat.[0] s with
-    | _ ->
-      (* Simple substring search *)
-      let plen = String.length pat in
-      let slen = String.length s in
-      let rec scan i =
-        if i + plen > slen then None
-        else if String.sub s i plen = pat then begin
-          let start = i + plen in
-          let rec find_end j =
-            if j >= slen then None
-            else if s.[j] = close_char then
-              Some (String.sub s start (j - start))
-            else find_end (j + 1)
-          in
-          find_end start
-        end
-        else scan (i + 1)
-      in
-      scan 0
-  in
-  match try_quote pat_sq '\'' with
-  | Some _ as r -> r
-  | None -> try_quote pat_dq '"'
-
-(** Check if a string literal starts an island tag: [<island ...].
-    Returns the module name if found, and whether the tag is self-closing
-    within this literal (i.e. contains [/>]). *)
-let detect_island_start (s : string) : string option =
-  let trimmed = String.trim s in
-  if String.length trimmed >= 7 &&
-     String.sub trimmed 0 7 = "<island" then
-    extract_attr "name" trimmed
-  else
-    None
-
-(** Check if a string contains the self-closing end of an island tag [/>]. *)
-let has_island_close (s : string) : bool =
-  let len = String.length s in
-  let rec scan i =
-    if i + 1 >= len then false
-    else if s.[i] = '/' && s.[i+1] = '>' then true
-    else scan (i + 1)
-  in
-  scan 0
-
-(** Process a list of parts from an ~H sigil, replacing <island> tags with
-    calls to [IslandView.island_ssr].
-
-    Recognises:
-      ~H"<island name='Counter' />                  — no props
-      ~H"<island name='Counter' props=${expr} />     — with props
-
-    Desugars to:
-      IslandView.island_ssr(name, Json.to_string(to_json(Mod.init(props))),
-                            IOList.to_string(Mod.render(Mod.init(props))))
-
-    When no props are given, uses the record literal [{}] as a dummy.
-    The props expression comes from the next interpolated part after the
-    opening string that contains [props=]. *)
-let process_island_tags (parts : expr list) (sp : span) : expr list =
-  let v s = EVar { txt = s; span = sp } in
-  let app f args = EApp (v f, args, sp) in
-  let rec go acc = function
-    | [] -> List.rev acc
-    (* String literal that contains an island tag *)
-    | ELit (LitString s, lsp) :: rest when detect_island_start s <> None ->
-      let module_name = match detect_island_start s with
-        | Some n -> n | None -> assert false in
-      (* Determine if props= appears in the string.  If so, the next
-         interpolated part is the props expression. *)
-      let has_props =
-        let len = String.length s in
-        let rec scan i =
-          if i + 6 > len then false
-          else if String.sub s i 6 = "props=" then true
-          else scan (i + 1)
-        in
-        scan 0
-      in
-      if has_props then begin
-        (* Expect: EApp(to_string, [props_expr]) :: ELit(" />") :: rest' *)
-        match rest with
-        | EApp (EVar { txt = "$to_string"; _ }, [props_expr], _) :: tail ->
-          (* Skip the closing " />" literal if present *)
-          let rest' = match tail with
-            | ELit (LitString closing, _) :: r when has_island_close closing -> r
-            | _ -> tail
-          in
-          let init_call = app (module_name ^ ".create") [props_expr] in
-          let state_json = app "Json.to_string" [app "to_json" [init_call]] in
-          let render_call = app "IOList.to_string" [
-            app (module_name ^ ".render") [
-              app (module_name ^ ".create") [props_expr]
-            ]
-          ] in
-          let island_expr =
-            app "IslandView.island_ssr" [
-              ELit (LitString module_name, sp);
-              state_json;
-              render_call
-            ]
-          in
-          go (island_expr :: acc) rest'
-        | _ ->
-          (* Malformed — treat as a no-props island *)
-          let island_expr = app "IslandView.island" [
-            ELit (LitString module_name, sp);
-            ELit (LitString "{}", lsp)
-          ] in
-          go (island_expr :: acc) rest
-      end
-      else begin
-        (* No props — skip to closing /> *)
-        let rest' = if has_island_close s then rest
-          else match rest with
-            | ELit (LitString closing, _) :: r when has_island_close closing -> r
-            | _ -> rest
-        in
-        let island_expr = app "IslandView.island" [
-          ELit (LitString module_name, sp);
-          ELit (LitString "{}", lsp)
-        ] in
-        go (island_expr :: acc) rest'
-      end
-    | part :: rest ->
-      go (part :: acc) rest
-  in
-  go [] parts
-
 (* ── CSRF token injection in ~H ──────────────────────────────────────────── *)
 
 (* B16 note: ~H used to auto-inject a `CSRF.tag_string(conn)` call after
@@ -576,6 +438,214 @@ let inject_csrf_tokens (parts : expr list) (sp : span) : expr list =
   go parts
 
 
+
+(* ── Island tags in ~H ─────────────────────────────────────────────────── *)
+
+(** The attributes of the opening tag whose name ends at [i] in [text], as
+    [(name, value_start, value_stop)] in order (an attribute without a value is
+    left out), with the offset just after the tag's [>] and whether it ends in
+    [/>].  [None] when the text ends inside the tag.
+
+    Read the way the HTML standard's tokenizer does: a [>] inside a quoted value
+    does not end the tag, and spaces may surround the [=].  An unquoted value
+    ends at [/>], as in the escaper's table (specs/security/html-contexts.tbl). *)
+let html_tag_attrs (text : string) (i : int)
+    : ((string * int * int) list * int * bool) option =
+  let len = String.length text in
+  let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+  let rec skip f i = if i < len && f text.[i] then skip f (i + 1) else i in
+  let closes j = j + 1 < len && text.[j] = '/' && text.[j + 1] = '>' in
+  let rec go acc i =
+    let i = skip is_ws i in
+    if i >= len then None
+    else if text.[i] = '>' then Some (List.rev acc, i + 1, false)
+    else if closes i then Some (List.rev acc, i + 2, true)
+    else if text.[i] = '/' then go acc (i + 1)
+    else begin
+      let name_end =
+        skip (fun c -> not (is_ws c || c = '/' || c = '>' || c = '=')) (i + 1) in
+      let name = String.lowercase_ascii (String.sub text i (name_end - i)) in
+      let eq = skip is_ws name_end in
+      if eq >= len || text.[eq] <> '=' then go acc name_end
+      else begin
+        let v = skip is_ws (eq + 1) in
+        if v < len && (text.[v] = '"' || text.[v] = '\'') then
+          let stop = skip (fun c -> c <> text.[v]) (v + 1) in
+          go ((name, v + 1, stop) :: acc) (stop + 1)
+        else begin
+          let rec unquoted j =
+            if j >= len || is_ws text.[j] || text.[j] = '>' || closes j
+            then j else unquoted (j + 1) in
+          let stop = unquoted v in
+          go ((name, v, stop) :: acc) stop
+        end
+      end
+    end
+  in
+  go [] i
+
+(** Replace each [<island>] tag in an ~H sigil's parts with a call that renders
+    the component:
+
+      <island name='Counter' />                 -- no props
+      <island name='Counter' props=${expr} />   -- with props
+
+    become
+
+      IslandView.island("Counter", "{}")
+      IslandView.island_ssr("Counter", Json.to_string(to_json(Counter.create(expr))),
+                            IOList.to_string(Counter.render(Counter.create(expr))))
+
+    A hole splits a tag across several literals, and one literal can hold a tag
+    and other markup, so the scan reads the whole template: its literals with
+    one placeholder byte for each hole.  Only the tag itself is replaced, with
+    an [</island>] that follows it directly.  (Until 2026-12-28 this looked at
+    the START of one literal at a time and replaced the whole literal: markup
+    after a tag was dropped, and a tag after other markup was sent as is.)
+
+    A tag inside a comment, a script or an attribute value is text there, and
+    stays; the context automaton says which those are.  A tag this cannot turn
+    into a call, or a value in it that has no effect, is reported. *)
+let process_island_tags (parts : expr list) (sp : span) : expr list =
+  let module A = March_ctxesc.Automaton in
+  let tag = "<island" in
+  let find_tag text from =
+    let len = String.length text and n = String.length tag in
+    let rec go i =
+      match String.index_from_opt text i '<' with
+      | Some i when i + n > len -> None
+      | Some i ->
+        if String.sub text i n = tag
+           && (i + n = len
+               || (match text.[i + n] with
+                   | ' ' | '\t' | '\n' | '\r' | '\012' | '/' | '>' -> true
+                   | _ -> false))
+        then Some i else go (i + 1)
+      | None -> None
+    in
+    if from >= len then None else go from
+  in
+  let has_tag = function
+    | ELit (LitString s, _) -> find_tag s 0 <> None
+    | _ -> false in
+  if not (List.exists has_tag parts) then parts
+  else begin
+    let buf = Buffer.create 256 in
+    let placed = List.map (fun part ->
+        let ofs = Buffer.length buf in
+        (match part with
+         | ELit (LitString s, _) -> Buffer.add_string buf s
+         | _ -> Buffer.add_char buf '\000');
+        (ofs, Buffer.length buf, part)) parts in
+    let text = Buffer.contents buf in
+    let len = String.length text in
+    (* The holes and other non-literal parts that start in [a, b). *)
+    let holes a b = List.filter_map (fun (ofs, _, part) ->
+        match part with
+        | ELit (LitString _, _) -> None
+        | _ -> if ofs >= a && ofs < b then Some part else None) placed in
+    (* The parts of [a, b), with literals cut at its ends. *)
+    let slice a b = List.filter_map (fun (ofs, stop, part) ->
+        match part with
+        | ELit (LitString s, lsp) ->
+          let from = max a ofs and til = min b stop in
+          if from >= til then None
+          else Some (ELit (LitString (String.sub s (from - ofs) (til - from)), lsp))
+        | _ -> if ofs >= a && ofs < b then Some part else None) placed in
+    let tbl = Lazy.force A.default in
+    (* [None] at a position the automaton rejects: the escaping pass reports
+       that as an error. *)
+    let advance ctx ps = List.fold_left (fun ctx part ->
+        match ctx, part with
+        | None, _ -> None
+        | Some c, ELit (LitString s, _) ->
+          (match A.consume_literal tbl c s with
+           | Ok o -> Some o.A.ctx | Error _ -> None)
+        | Some c, EApp (EVar { txt = "$to_string"; _ }, _, _) ->
+          (match A.consume_interp tbl c with
+           | Ok (_, _, c) -> Some c | Error _ -> None)
+        | Some c, _ -> Some c) (Some ctx) ps in
+    (* A span of its own for each generated node.  The typechecker records types
+       by span and TIR lowering reads them back, so with one span for all of
+       them `to_json` got the template's type (IOList) as its argument's, and
+       no compiled program could have an island with props. *)
+    let fresh = Desugar_simulation.fresh_span sp in
+    let app f args = let s = fresh () in EApp (EVar { txt = f; span = s }, args, s) in
+    let str s = ELit (LitString s, fresh ()) in
+    let warn ?hint msg =
+      desugar_expr_warning ~code:Err.Code.island_tag_invalid ~sp ?hint msg in
+    let call name props =
+      match props with
+      | None -> app "IslandView.island" [str name; str "{}"]
+      | Some e ->
+        let create () = app (name ^ ".create") [e] in
+        app "IslandView.island_ssr" [
+          str name;
+          app "Json.to_string" [app "to_json" [create ()]];
+          app "IOList.to_string" [app (name ^ ".render") [create ()]] ] in
+    (* The component call for a tag with these attributes, if it has a usable
+       name. *)
+    let component attrs =
+      let attr n = List.find_opt (fun (a, _, _) -> a = n) attrs in
+      match attr "name" with
+      | Some (_, a, b) when a < b && holes a b = [] ->
+        let name = String.sub text a (b - a) in
+        let props = match attr "props" with
+          | None -> None
+          | Some (_, a, b) ->
+            (match holes a b with
+             | [EApp (EVar { txt = "$to_string"; _ }, [e], _)] when b - a = 1 -> Some e
+             | _ ->
+               warn ~hint:(Printf.sprintf
+                             "Interpolate one March value as the whole of `props`; \
+                              it is passed to `%s.create`." name)
+                 (Printf.sprintf
+                    "The `props` of the `%s` island is not a single \
+                     interpolated value, so the island is rendered without props."
+                    name);
+               None) in
+        List.iter (fun (n, a, b) ->
+            if n <> "name" && n <> "props" && holes a b <> [] then
+              warn ~hint:"Pass the value in `props`, or put it on an element around the island."
+                (Printf.sprintf
+                   "An <island> tag has only the attributes `name` and `props`, \
+                    so the value of `%s` is not used." n)) attrs;
+        Some (call name props)
+      | _ ->
+        warn ~hint:"Write the component's module name as the literal value of `name`."
+          "This <island> has no literal `name`, so ~H cannot tell which \
+           component to render. The tag is sent to the browser as it is.";
+        None in
+    (* An `</island>` directly after a tag that did not end in `/>`. *)
+    let skip_closing_tag i =
+      let rec ws i =
+        if i < len && (text.[i] = ' ' || text.[i] = '\t' || text.[i] = '\n' || text.[i] = '\r')
+        then ws (i + 1) else i in
+      let j = ws i and closing = "</island>" in
+      let n = String.length closing in
+      if j + n <= len && String.sub text j n = closing then j + n else i in
+    (* Everything before [from] is in [acc], and [ctx] is the context there. *)
+    let rec go acc ctx from search =
+      let rest () = List.rev (List.rev_append (slice from len) acc) in
+      match find_tag text search with
+      | None -> rest ()
+      | Some i ->
+        let before = slice from i in
+        (match advance ctx before with
+         | None -> rest ()
+         | Some at when at.March_ctxesc.Context.state = March_ctxesc.Context.Pcdata ->
+           (match html_tag_attrs text (i + String.length tag) with
+            | None -> rest ()
+            | Some (attrs, close, self_closing) ->
+              (match component attrs with
+               | None -> go acc ctx from close
+               | Some call ->
+                 let next = if self_closing then close else skip_closing_tag close in
+                 go (call :: List.rev_append before acc) at next next))
+         | Some _ -> go acc ctx from (i + String.length tag))
+    in
+    go [] March_ctxesc.Context.initial 0 0
+  end
 
 (** Build an IOList directly from the parts of an ~H sigil interpolation.
 

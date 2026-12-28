@@ -346,6 +346,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`<island>` tags in `~H` no longer lose the markup around them.** `<island name='X' /><p>text</p>` rendered
+  without the `<p>`; a second island was lost too. A tag after other markup, as in `<div><island name='X' /></div>`,
+  was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
+  `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
+  warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
   as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
   the connection had been.

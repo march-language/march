@@ -39,6 +39,7 @@ in depth.
 - [What will not compile](#what-will-not-compile)
 - [Trusted content, and why trust does not travel](#trusted-content-and-why-trust-does-not-travel)
 - [Composing templates](#composing-templates)
+- [Interactive components: the `<island>` tag](#interactive-components-the-island-tag)
 - [A gotcha worth knowing: CSRF injection](#a-gotcha-worth-knowing-csrf-injection)
 
 **Reference**
@@ -296,6 +297,26 @@ function over a list, producing one combined `IOList`) is the idiomatic way to r
 collection, and ordinary recursion works too for anything more custom. See [HTML
 cookbook]({{ site.baseurl }}/docs/cookbook/html/) for a complete worked example
 (layouts, partials, a full user-list page) built entirely from these pieces.
+
+### Interactive components: the `<island>` tag
+
+In an app with an `IslandView` module (the Bastion web framework has one), an `<island>` tag
+renders a component. The tag can go anywhere in element content, any number of times:
+
+```march
+~H"""
+<main>
+  <island name='Counter' props=${start} />
+  <p>Text around an island is kept.</p>
+  <island name='Clock' />
+</main>
+"""
+```
+
+`name` is the component's module, written literally. `props` is one interpolated value, passed to the
+module's `create`; its `render` gives the first HTML. The tag has no other attributes. A tag without a
+literal `name`, and a value that isn't used, get an `island_tag_invalid` warning. In a comment, a script or
+an attribute value, `<island` is plain text.
 
 ### A gotcha worth knowing: CSRF injection
 

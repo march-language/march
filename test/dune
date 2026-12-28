@@ -4277,6 +4277,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_csrf_fragment.expected native_h_sigil_csrf_fragment.out)))
 
+; ── <island> tags in a ~H template: two islands with different state types and
+; the markup around them. Red on main: an island with props did not compile
+; (its generated nodes shared one span, so `to_json` got the wrong type).
+(rule
+ (targets native_h_sigil_islands native_h_sigil_islands.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_islands.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_islands
+        native/h_sigil_islands.march)
+   (with-stdout-to native_h_sigil_islands.out
+        (system "./native_h_sigil_islands")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_islands.expected native_h_sigil_islands.out)))
+
 ; ── A Vault write released only the displaced value's own cell, never its
 ; children; a closed table must be freed. live_allocs() deltas per operation,
 ; booleans in the golden. Red on main: every displaced-value leg.

@@ -20072,6 +20072,81 @@ let csrf_suite =
         test_csrf_get_form_never_injected;
     ] )
 
+(* ── <island> tags in ~H ──────────────────────────────────────────────────
+   The pass used to look at the start of ONE string literal at a time and
+   replace the whole literal: markup after a tag was dropped, and a tag after
+   other markup was sent to the browser as it was. *)
+
+let island_src body =
+  Printf.sprintf
+    {|mod T do
+      mod IslandView do
+        fn island(n, s) : String do "[" ++ n ++ s ++ "]" end
+        fn island_ssr(n, j, h) : String do "[" ++ n ++ " " ++ j ++ " " ++ h ++ "]" end
+      end
+      mod Json do
+        fn to_string(s) : String do s end
+      end
+      mod Box do
+        fn create(p) : String do "<" ++ p ++ ">" end
+        fn render(s) : IOList do ~H"<b>${s}</b>" end
+      end
+      fn to_json(s) : String do "json" ++ s end
+      fn render(a, b) do IOList.to_string(~H"""%s""") end
+    end|} body
+
+let check_island ?(warnings = 0) name body expected =
+  Alcotest.test_case name `Quick (fun () ->
+      let src = island_src body in
+      let errors = March_errors.Errors.create () in
+      ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+      Alcotest.(check (list string)) "diagnostics"
+        (List.init warnings (fun _ -> "island_tag_invalid"))
+        (List.map (fun (d : March_errors.Errors.diagnostic) -> d.code)
+           (March_errors.Errors.sorted errors));
+      let v s = March_eval.Eval.VString s in
+      match call_fn (eval_with_html src) "render" [v "A"; v "B"] with
+      | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+      | _ -> Alcotest.fail "render did not return a String")
+
+let island_suite =
+  let box p = Printf.sprintf "[Box json<%s> <b>&lt;%s&gt;</b>]" p p in
+  ( "h_island_tags", [
+      check_island "markup after the tag is kept"
+        {|<island name='X' /><p>kept</p>|} "[X{}]<p>kept</p>";
+      check_island "markup after a tag with props is kept"
+        {|<island name='Box' props=${a} /><p>kept</p>${b}|} (box "A" ^ "<p>kept</p>B");
+      check_island "tag after other markup"
+        {|<div class="${b}"><island name="X"/></div>|} {|<div class="B">[X{}]</div>|};
+      check_island "tag with props after other markup"
+        {|<div><island name="Box" props=${a} /></div>|} ("<div>" ^ box "A" ^ "</div>");
+      check_island "several tags"
+        {|<island name='X' /><island name='Box' props=${a} /> - <island name='Box' props=${b} />|}
+        ("[X{}]" ^ box "A" ^ " - " ^ box "B");
+      check_island "props before name, quoted, spaced"
+        "<island props = \"${a}\"\n  name = 'Box'\n/>." (box "A" ^ ".");
+      check_island "> in another attribute" {|<island data-x="a>b" name='X' />.|} "[X{}].";
+      check_island "data-name is not name" {|<island data-name='Y' name='X' />|} "[X{}]";
+      check_island "closing tag directly after" {|<island name='X'> </island><p>k</p>|} "[X{}]<p>k</p>";
+      check_island "form after a tag"
+        {|<island name='X' /><form method="post"><b>f</b></form>|}
+        {|[X{}]<form method="post"><b>f</b></form>|};
+      check_island "longer tag names are not islands"
+        {|<island-map name='X'></island-map>|} {|<island-map name='X'></island-map>|};
+      check_island "tag in a comment, a script and an attribute"
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|}
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|};
+      check_island ~warnings:1 "literal props take no value from the page"
+        {|<island name='X' props='{}' /><p>${a}</p>|} "[X{}]<p>A</p>";
+      check_island ~warnings:1 "props with text around the value"
+        {|<island name='X' props="n${a}" />.|} "[X{}].";
+      check_island ~warnings:1 "value in another attribute"
+        {|<island name='X' data-id=${a} />.|} "[X{}].";
+      check_island ~warnings:1 "no name" {|<p><island class="c" /></p>|} {|<p><island class="c" /></p>|};
+      check_island ~warnings:1 "name is a hole"
+        {|<island name="${a}" /><island name='X' />|} {|<island name="A" />[X{}]|};
+    ] )
+
 (* ---- restrict: the block form (ocap phase 5) ---- *)
 (* Parse [src] as the body of a function, the way real code reaches it. *)
 let parse_restrict_expr_of src =
@@ -21333,6 +21408,7 @@ let compiler_suites =
       handle_types_suite;
       sigil_interp_suite;
       csrf_suite;
+      island_suite;
       ("repl_cache", Test_repl_cache.tests);
       ("tcenv_cli_cache", Test_tcenv_cli_cache.tests);
       ("cap_strip", Test_cap_strip.tests);
