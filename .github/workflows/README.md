@@ -32,7 +32,7 @@ and a job that leaves cores idle (see `MARCH_TEST_PROCS` in the `test` rows).
 | [`perf-ab.yml`](perf-ab.yml) | 03:00 UTC; manual | Same-box performance A/B of the last release tag against `main` (`scripts/perf-ab.sh`); uploads the table. A report: red only on an invalid comparison, a failed self-test, or a regression when dispatched with `fail_on_regression`. |
 | [`release.yml`](release.yml) | push of a `v*` tag; manual | Builds and publishes a versioned release, only if the tag's commit is green on `main` (`gate`). Run manually with a `tag` to rebuild an existing release's archives and replace them. |
 | [`build.yml`](build.yml) | called by nightly/release | Builds the three distributable archives. Not triggered on its own. |
-| [`gen-stdlib-docs.yml`](gen-stdlib-docs.yml) | push to `main` touching `stdlib/**` | Regenerates the stdlib API pages (`docs/docs/stdlib/`), checks them, and opens a PR from `bot/stdlib-docs`. |
+| [`gen-stdlib-docs.yml`](gen-stdlib-docs.yml) | push to `main` touching `stdlib/**` | Regenerates the committed stdlib API pages (`docs/docs/stdlib/`), checks them, and opens a PR from `bot/stdlib-docs` if they changed. |
 | [`gen-browser-repl.yml`](gen-browser-repl.yml) | push to `main` touching `lib/**`, `stdlib/**`, `js/**`, the JS runtimes or the Tetris demo | Rebuilds the committed in-browser REPL, live compiler and Tetris playground files (`scripts/build-browser-repl.sh`), smoke-tests them, and opens a PR from `bot/browser-repl` if they changed. |
 | [`sync-docs-search-index.yml`](sync-docs-search-index.yml) | push to `main` touching `docs/**` | Regenerates the Pagefind index (`docs/pagefind/`) when it is stale and opens a PR from `bot/search-index`. |
 | [`deploy-pages.yml`](deploy-pages.yml) | push to `main` touching `docs/**` | Publishes the separately built site to `march-language.github.io`. |
@@ -60,8 +60,8 @@ apt retry failed downloads. A new job that calls `apt-get` without `march-setup`
 A change whose files are all `*.md` skips `ci.yml` entirely (`paths-ignore`);
 nothing in it reads the repo's Markdown. So does one that touches only the
 site's chrome under `docs/` (`_layouts/`, `_config.yml`, `Gemfile*`, `CNAME`,
-`pagefind/`, `.png`/`.webp` images) or the bot-owned in-browser March under
-`docs/assets/` and stdlib pages under `docs/docs/stdlib/`, alone or with Markdown. The rest of `docs/`
+`pagefind/`, `.png`/`.webp` images), the bot-owned in-browser March under
+`docs/assets/` or the bot-owned stdlib pages (`docs/docs/stdlib/`), alone or with Markdown. The rest of `docs/`
 is read by `browser-repl` or `conformance` and is not ignored. Mix in any other
 file and it all runs. `doc-lint.yml` still runs on those changes, since its
 checks are the ones that read Markdown. `main`'s branch rule requires
@@ -158,8 +158,8 @@ ocaml-build (ubuntu) ─┬─ property-tests × soundness | tir | rest ─┐
 | `lazy-lower-gate` | `scripts/lazy-lower-gate.sh`: every program in the IR-oracle corpus (`test/native`, its `*/entry.march` multi-file fixtures with their `lib/`, `test/snapshots/src`, `bench`) compiled with `--emit-llvm` as is and with `--disable-pass lazy-lower`, same compiler, same HOME; the two `.ll` must be byte-identical and both runs must agree on whether it compiles. Lazy lowering must have engaged on at least 100 programs. Runs `--self-test` first (a real difference must make it red). | Lazy lowering of stdlib bodies (`Lower.lower_module ~lazy_bodies`, specs/progress/2026-11-26-lazy-stdlib-lowering.md) changed a program: a body lowered late saw state eager lowering did not (an alias, a scope, a module load), or missed a root or an edge (then the lazy compile fails at the pre-mono prune's tripwire). The log names the program and the first differing line; `scripts/lazy-lower-gate.sh -w DIR FILE` keeps both `.ll` under `DIR`. A red self-test means the gate itself is broken. |
 | `refine-skip-gate` (three shards) | `scripts/refine-skip-gate.sh`: every program of `test/native` (and its `*/entry.march`), `test/snapshots/src`, `bench`, `test/cap_conformance`, `test/stdlib`, `test/refine/reflect`, `test/session`, `specs/lang/refine/reject`, `specs/lang/golden`, `specs/lang/types/{accept,reject}` and `test/errors` checked with `--check`, fresh HOME and cwd per run, as is and with `MARCH_REFINE_SKIP=0`; the output and exit code must be identical. The skip must have engaged on at least 100 programs per shard. Shard 1 runs `--self-test` first (forcing the skip on a refinement reject must make it red). Runs when `refine-agreement-gate` says the checker or the z3 pin changed. | The whole-pass refinement skip (`Refine_check.nothing_to_check`, specs/progress/2026-12-05-refine-skip-when-nothing-to-check.md) skipped a program that had something to check: a new kind of obligation, or a stdlib contract the decision does not see. The log names the program and the first differing lines; `scripts/refine-skip-gate.sh -w DIR FILE` keeps both outputs under `DIR`. A red self-test means the gate itself is broken. |
 | `h2spec` (gate, one job) | HTTP/2 conformance: `scripts/h2spec.sh` compiles `test/h2spec/server.march` (a TLS listener offering `h2` and an HTTP/2-only cleartext port) and runs the pinned h2spec (version and SHA-256 in the script) with `--strict` over TLS and h2c; any failed case is red. Then `test/test_h2_floods.sh` attacks a server with each HTTP/2 flood (rapid reset, CONTINUATION, HPACK bomb, control frames, clients that never read) and checks its answer, its peak memory and that it still serves. Runs only when HTTP code changed: the gate reads the PR's files (on a push to `main`, the pushed range) and runs the job if any matches `runtime/march_{http,h2,hpack,tls}*`, `stdlib/http_server.march`, `stdlib/tls.march`, `test/h2spec/` or the script; a manual run always runs it. | The server broke an HTTP/2 rule. The log lists each failed case with its RFC section and what h2spec expected; the JUnit reports are uploaded as `h2spec-junit`. Reproduce with `scripts/h2spec.sh` (it downloads h2spec to `~/.cache/march-h2spec/`; `H2SPEC=PATH` uses your own). |
-| `quic-tls` (h2spec's gate, one job) | The vendored ngtcp2 over OpenSSL: `scripts/quic-tls-test.sh` runs a QUIC client and server on a simulated lossy link (15 cases: loss, HelloRetryRequest, key update, resumption, early frees, garbage) with ngtcp2 built under ASAN and UBSan, then with the runtime's `free`/`realloc` defines. Runs when ngtcp2, the test or the script changed. On `ubuntu-26.04`: it needs OpenSSL 3.5. Then March's QUIC engine on it (`--engine`, `--fuzz`). | `scripts/quic-tls-test.sh --sanitize -- --only CASE --seed N` with the case and seed from the log. |
-| `quic-march` (h2spec's gate, one job) | March programs over `Quic`: `scripts/quic-march-test.sh` compiles `test/quic/*.march` and runs them: every way of closing and every error, an echo server with 1,000 connections of 10 streams, idle connections (which must use no processor time), everything ending at once, and aioquic as the other end in both directions. Plain, then under ASAN and UBSan, then under TSAN. Also: a program without QUIC links none of it, and an OpenSSL older than 3.5 is a compile error. It builds OpenSSL 3.5 (`scripts/install-openssl35.sh`, cached). Runs when the QUIC runtime, `stdlib/quic.march`, the scheduler, handles, UDP, `bin/stage_backend.ml` or `bin/static_link.ml` changed. | `scripts/install-openssl35.sh DIR`, then `MARCH_OPENSSL_PREFIX=DIR scripts/quic-march-test.sh` (`--sanitize`, `--tsan`; `QUIC_PYTHON` names a python with aioquic). |
+| `quic-tls` (h2spec's gate, one job) | The vendored ngtcp2 over OpenSSL: `scripts/quic-tls-test.sh` runs a QUIC client and server on a simulated lossy link (15 cases: loss, HelloRetryRequest, key update, resumption, early frees, garbage) with ngtcp2 built under ASAN and UBSan, then with the runtime's `free`/`realloc` defines. Runs when ngtcp2, the test or the script changed. On `ubuntu-26.04`: it needs OpenSSL 3.5. Then March's QUIC engine on it (`--engine`, `--fuzz`), and HTTP/3 on that (`--h3`; also runs when nghttp3 or the HTTP/2 connection code changed). | `scripts/quic-tls-test.sh --sanitize -- --only CASE --seed N` with the case and seed from the log. |
+| `quic-march` (h2spec's gate, one job) | March programs over `Quic`: `scripts/quic-march-test.sh` compiles `test/quic/*.march` and runs them: every way of closing and every error, an echo server with 1,000 connections of 10 streams, idle connections (which must use no processor time), everything ending at once, and aioquic as the other end in both directions. Plain, then under ASAN and UBSan, then under TSAN. Also: a program without QUIC links none of it, and an OpenSSL older than 3.5 is a compile error. Then `HttpServer.http3`, plain and under ASAN and UBSan (`scripts/http3-test.sh`, `test/h3/`): requests, slow and failing handlers, a client that changes its port, timeouts, a first and a renewed certificate, stopping. It builds OpenSSL 3.5 (`scripts/install-openssl35.sh`, cached). Runs when the QUIC, HTTP or TLS runtime, `stdlib/quic.march`, `stdlib/http_server.march`, the scheduler, handles, UDP, `bin/stage_backend.ml` or `bin/static_link.ml` changed. | `scripts/install-openssl35.sh DIR`, then `MARCH_OPENSSL_PREFIX=DIR scripts/quic-march-test.sh` (`--sanitize`, `--tsan`; `QUIC_PYTHON` names a python with aioquic), or `scripts/http3-test.sh` the same way (`--sanitize`). |
 | `refine-agreement` (gate, three platform legs, compare) | Cross-platform refinement agreement: on each tier-1 platform, with the pinned z3 (`z3.version`, built by `scripts/install-z3.sh` and cached), `scripts/refine-verdicts.sh` writes every refinement verdict of `test/native`, the conformance corpus and the stdlib sites; the compare job fails on any line that differs from linux-x86_64, or on a leg with fewer than 1000 verdicts. Runs on pushes to `main` and on PRs touching `lib/refine`, `lib/refinecheck`, `z3.version` or the two scripts (the gate decides). | A verdict that depends on the platform: same z3 version and rlimit, different answer. The diff names the fixture and site; run `scripts/refine-verdicts.sh <dir>` on two machines and diff `verdicts.txt`. A z3 cache miss on a leg is slow (a from-source build), not red. |
 
 **What CI does not cover:** Linux arm64 (only built, by `build.yml`), Windows,
@@ -248,19 +248,23 @@ generated files must be committed. Three bots keep them fresh after a merge:
 `docs/assets/`, on compiler, stdlib or `js/` changes). A stdlib merge
 usually fires all three.
 
-`main` accepts no direct push, so each opens a pull request, with
+`main` accepts no direct push, so all three open pull requests, with
 `scripts/bot-pr.sh`: one branch each (`bot/stdlib-docs`, `bot/search-index`,
-`bot/browser-repl`), and a
-newer run replaces the commit, so each bot has at most one PR open. **Someone has to
-merge them**; the site changes when they do. A PR opened with `GITHUB_TOKEN` starts no
+`bot/browser-repl`), and a newer run replaces the commit, so each bot has at most one
+PR open. **Someone has to merge them**; the site changes when they do. A PR opened with `GITHUB_TOKEN` starts no
 workflow, so the script passes the required checks itself through
 `scripts/docs-only-checks.py`, which does so only when `ci.yml` ignores every changed
 file. This needs Settings > Actions > General > "Allow GitHub Actions to create and
 approve pull requests".
 
-`ci.yml` ignores the generated stdlib pages because `gen-stdlib-docs.yml` itself runs
-the one check CI has for them (`scripts/check-doc-try-it.js`). Merging its PR changes
-`docs/`, so the search index bot then opens one for the index.
+Each builds from the newest `main` when it starts, not from the commit that triggered it.
+Merging a bot's PR while that bot is running can still leave its next PR with a conflict;
+run the workflow again (Actions > Run workflow) to rebuild it.
+
+Merge `bot/stdlib-docs` first: that merge makes the search index stale, and
+`sync-docs-search-index.yml` then updates its PR to cover the new pages. `ci.yml`'s one
+check on the stdlib pages (the "Try it" examples) runs in `gen-stdlib-docs.yml` instead,
+before it proposes them.
 
 Other PRs must not commit `docs/pagefind/`; `doc-lint` rejects it. PRs need not
 regenerate the browser files. `deploy-pages.yml` is a

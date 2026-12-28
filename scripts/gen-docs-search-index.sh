@@ -16,8 +16,9 @@
 # (see gen-stdlib-docs.sh, whose header describes the same serving path).
 #
 # WHO WRITES IT: bots only. sync-docs-search-index.yml regenerates it after a push
-# to main touching docs/** (the generated stdlib pages included) and opens a pull
-# request from bot/search-index. Any other pull request must NOT carry docs/pagefind/ changes — doc-lint.yml
+# to main touching docs/** and opens a pull request from bot/search-index;
+# gen-stdlib-docs.yml regenerates it after a stdlib change. Any other pull request must
+# NOT carry docs/pagefind/ changes — doc-lint.yml
 # rejects one that does — because two PRs that each regenerated the index conflict on
 # every hash-named file plus pagefind-entry.json, and the index is not reproducible so
 # the conflict has no textual resolution. If you regenerated it locally, drop it before

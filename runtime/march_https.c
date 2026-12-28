@@ -5,6 +5,7 @@
  * program links only when it reaches TLS (see march_tls_ops.h). */
 
 #include "march_https.h"
+#include "march_h3_ops.h"
 #include "march_tls_ops.h"
 
 #include <pthread.h>
@@ -20,6 +21,7 @@ march_https_config_t g_march_https = {
 };
 
 const march_tls_ops_t *g_march_tls_ops = NULL;
+const march_h3_ops_t *g_march_h3_ops = NULL;
 
 void march_http_server_set_timeouts(int64_t handshake_secs, int64_t header_secs,
                                     int64_t progress_secs) {

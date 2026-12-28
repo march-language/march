@@ -4,6 +4,7 @@
 #
 #   scripts/quic-tls-test.sh                        # as runtest does
 #   scripts/quic-tls-test.sh --engine               # the engine's test
+#   scripts/quic-tls-test.sh --h3                   # test/test_h3_conn.c: HTTP/3 on the engine
 #   scripts/quic-tls-test.sh --threads [--tsan]    # test/test_quic_threads.c: its locking contract
 #   scripts/quic-tls-test.sh --fuzz                 # test/fuzz_quic.c, seeded inputs
 #   scripts/quic-tls-test.sh --libfuzzer -- ARGS    # the same under libFuzzer (scripts/fuzz-quic.sh)
@@ -27,6 +28,7 @@ while [ $# -gt 0 ]; do
     --sanitize) sanitize=1; shift ;;
     --runtime-flags) runtime_flags=1; shift ;;
     --engine) test=test_quic_engine; shift ;;
+    --h3) test=test_h3_conn; shift ;;
     --fuzz) test=fuzz_quic; shift ;;
     --threads) test=test_quic_threads; shift ;;
     --tsan) tsan=1; shift ;;
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
 done
 root=$(cd "$(dirname "$0")/.." && pwd)
 ng=$root/runtime/third_party/ngtcp2
+h3=$root/runtime/third_party/nghttp3
 
 # OpenSSL: the named prefix, then Homebrew's openssl@3 (the order bin/main.ml's
 # openssl_probe_flags uses), then pkg-config.  openssl@3 comes first because
@@ -120,6 +123,7 @@ link=() quiet=()
 if [ $libfuzzer = 1 ]; then flags+=(-fsanitize=fuzzer-no-link); link=(-fsanitize=fuzzer); fi
 [ $test = fuzz_quic ] && quiet=(-Wno-unused-function) # it includes the engine test
 [ $test = fuzz_quic ] && [ $libfuzzer = 0 ] && flags+=(-DFUZZ_QUIC_STANDALONE)
+[ $test = test_h3_conn ] && quiet=(-Wno-unused-function -I"$h3/lib/includes") # so does this one
 alloc=()
 [ $runtime_flags = 1 ] && alloc=(-Dfree=march_free_any -Drealloc=march_realloc_any)
 incs=(-I"$ng" -I"$ng/lib/includes" -I"$ng/lib" -I"$ng/crypto/includes" -I"$ng/crypto")
@@ -139,6 +143,13 @@ compile() { # SRC FLAGS...
 for f in "$ng"/lib/*.c; do compile "$f" -DBUILDING_NGTCP2 ${alloc[@]+"${alloc[@]}"}; done
 compile "$ng/crypto/shared.c" ${alloc[@]+"${alloc[@]}"}
 compile "$ng/crypto/ossl/ossl.c" ${alloc[@]+"${alloc[@]}"}
+if [ $test = test_h3_conn ]; then
+  # nghttp3 has a config.h of its own: look there first.
+  for f in "$h3"/lib/*.c "$h3/lib/sfparse/sfparse.c"; do
+    compile "$f" -DBUILDING_NGHTTP3 -DNGHTTP3_STATICLIB -I"$h3" -I"$h3/lib/includes" -I"$h3/lib" ${alloc[@]+"${alloc[@]}"}
+  done
+  for f in march_h2_conn march_h2_frame march_hpack; do compile "$root/runtime/$f.c" -Wall -Wextra ${alloc[@]+"${alloc[@]}"}; done
+fi
 srcs=("$root/test/quic_sim.c" "$root/test/$test.c")
 for f in "${srcs[@]}"; do
   compile "$f" -Wall -Wextra ${quiet[@]+"${quiet[@]}"} -I"$root/runtime" ${alloc[@]+"${alloc[@]}"}

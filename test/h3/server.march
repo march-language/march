@@ -1,0 +1,78 @@
+-- The server scripts/http3-test.sh drives over HTTP/3 (and HTTP/2 beside it).
+-- The timeouts are short so that the test sees them pass.
+mod H3Server do
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.Console
+
+  fn env_str(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  fn env_int(name) do
+    match string_to_int(env_str(name)) do
+    Some(n) -> n
+    None -> 0
+    end
+  end
+
+  fn meta(conn) do
+    HttpServer.http_version(conn) ++ " " ++ HttpServer.scheme(conn) ++ " " ++ HttpServer.peer_addr(conn)
+  end
+
+  fn router(conn) needs IO.Console do
+    match HttpServer.path(conn) do
+    "/meta" -> conn |> HttpServer.text(200, meta(conn))
+    -- as a handler that has parked sees it
+    "/meta/slow" ->
+      sleep_ms(50)
+      conn |> HttpServer.text(200, meta(conn))
+    "/slow" ->
+      sleep_ms(1500)
+      conn |> HttpServer.text(200, "slow")
+    -- still being sent when the last handler is back
+    "/slow/big" ->
+      sleep_ms(1500)
+      conn |> HttpServer.text(200, String.repeat("0123456789abcdef", 262144))
+    -- longer than a silent connection may live
+    "/slower" ->
+      sleep_ms(9000)
+      conn |> HttpServer.text(200, "slower")
+    "/held" ->
+      sleep_ms(4000)
+      conn |> HttpServer.text(200, "held")
+    "/echo" -> conn |> HttpServer.text(200, HttpServer.req_body(conn))
+    "/big" ->
+      println("big")
+      conn |> HttpServer.text(200, String.repeat("0123456789abcdef", 262144))
+    "/boom" -> panic("boom")
+    _ -> conn |> HttpServer.text(404, "nothing here")
+    end
+  end
+
+  fn configure(server) do
+    match env_str("H3_CASE") do
+    "no_tls" -> server
+    _ ->
+      server
+      |> HttpServer.tls(HttpServer.TlsFiles(env_str("H3_CERT"), env_str("H3_KEY")))
+      |> HttpServer.tls_wait_for_cert()
+      |> HttpServer.tls_poll_interval(1)
+      |> HttpServer.http2()
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.Console do
+    Authority.must(HttpServer.new(env_int("H3_PORT"))
+    |> configure()
+    |> HttpServer.http3()
+    |> HttpServer.idle_timeout(2)
+    |> HttpServer.header_timeout(2)
+    |> HttpServer.progress_timeout(2)
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end

@@ -9,15 +9,12 @@ name: Regenerate Stdlib Docs
 # published docs).
 #
 # This workflow regenerates the stdlib API reference (docs/docs/stdlib/, served at
-# /docs/stdlib/) on every stdlib change and proposes the result.
+# /docs/stdlib/) after every stdlib change and opens a pull request with the result
+# (scripts/bot-pr.sh), which a person merges.
 #
-# main rejects a direct push, so the pages go on a pull request from the branch
-# bot/stdlib-docs (scripts/bot-pr.sh), which a person merges. The search index covers
-# these pages too: merging that pull request starts sync-docs-search-index.yml, which
-# proposes the new index. This workflow does not touch docs/pagefind/.
-#
-# ci.yml ignores these pages. The one check it has for them, that every "Try it" example
-# runs in the browser REPL, runs here before the pull request is opened.
+# It does not touch the search index (docs/pagefind/). Merging the pages is a push that
+# changes docs/**, so sync-docs-search-index.yml then regenerates the index over them. One
+# bot owns the index: two would conflict on its hash-named files.
 
 on:
   push:
@@ -42,8 +39,14 @@ jobs:
   regenerate:
     if: github.ref == 'refs/heads/main'  # the pull request is against main
     runs-on: ubuntu-24.04
+    timeout-minutes: 60  # +20 for a cold pinned-z3 build (march-setup)
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       # Shared with ci.yml: pins setup-ocaml, caches the opam switch (_opam),
       # and installs the same system libraries. Previously this job did all
@@ -57,34 +60,39 @@ jobs:
           eval $(opam env)
           scripts/gen-stdlib-docs.sh
 
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
       # The bot must not publish a page set that omits a public symbol: compare
-      # each regenerated page to its stdlib source before anything is pushed
+      # each regenerated page to its stdlib source before anything is proposed
       # (scripts/check-docs.sh Check D; see
       # specs/2026-09-11-ci-tooling-fixes-design.md §1).
       - name: Check every public stdlib symbol is on its generated page
         run: CHECK_STDLIB_HTML=1 scripts/check-docs.sh
 
-      # The check ci.yml's browser-repl job makes on the committed pages, on the new
-      # ones, against the REPL built from the same source.
-      - name: Every "Try it" example runs in the browser REPL
-        timeout-minutes: 12
+      # The one check ci.yml makes on these pages (job browser-repl), run here on the
+      # new ones: ci.yml skips a pull request that changes only docs/docs/stdlib/.
+      - name: Build the in-browser REPL
+        timeout-minutes: 10
         run: |
           eval $(opam env)
           scripts/build-browser-repl.sh --out "$RUNNER_TEMP/browser"
-          node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check the "Try it" examples on the regenerated pages
+        timeout-minutes: 3
+        run: node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
+
+      # main rejects a direct push, so the pages go on a pull request from the branch
+      # bot/stdlib-docs. Only docs/docs/stdlib is committed: the generator also clones
+      # march_doc into ./march_doc.
       - name: Propose the regenerated pages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           scripts/bot-pr.sh bot/stdlib-docs \
             "docs(stdlib): regenerate API docs from stdlib source" \
-            "Built from ${GITHUB_SHA} by \`gen-stdlib-docs.yml\`, which checked that every public symbol has its entry and that every \"Try it\" example runs. march-lang.org serves these pages once this is merged. A newer run replaces the commit on this branch." \
+            "Built from $(git rev-parse HEAD) by \`gen-stdlib-docs.yml\`, which checked that every public symbol has an entry and that the \"Try it\" examples run. march-lang.org serves these pages once this is merged. A newer run replaces the commit on this branch." \
             docs/docs/stdlib
 
       - name: Explain a red run on the commit that caused it
@@ -95,5 +103,6 @@ jobs:
             echo "Triggered by \`${GITHUB_SHA}\`. The published stdlib pages were NOT updated;"
             echo "the site is stale until this is fixed. Usual causes: march_doc needs updating"
             echo "for a compiler change, a generated page omits a public symbol (Check D), a"
-            echo "'Try it' example fails, or GitHub Actions may not open pull requests."
+            echo "\"Try it\" example fails, or GitHub Actions may not open pull requests (the"
+            echo "last step names the setting)."
           } >> "$GITHUB_STEP_SUMMARY"

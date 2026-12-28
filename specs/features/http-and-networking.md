@@ -195,8 +195,14 @@ Authority.must(HttpServer.new(443)
   gets HTTP/2 by ALPN and an HTTP/1.1-only client (a WebSocket upgrade) still
   gets HTTP/1.1; on a cleartext port it adds h2c with prior knowledge. Same
   limits as an `Http2` listener (event-loop server, compiled build).
+- **`http3(server)`**: HTTP/3 on the UDP port with the server's own number, for the same plugs. Needs `tls` and the
+  event-loop server (`listen` refuses otherwise), a compiled build, and OpenSSL 3.5 or later where the program is
+  compiled (a compile error otherwise). A loop thread of its own runs it (`runtime/march_h3_host.c`, with the engine
+  `runtime/march_h3_conn.c`), and only a program that calls `http3` links QUIC. It takes the server's certificate,
+  also a renewed one, and its timeouts and `max_request_bytes`. There is no Alt-Svc yet, so a browser does not find
+  it by itself. If the UDP port cannot be opened, the server says so and goes on without HTTP/3.
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
-- **`http_version(conn)`**: `"HTTP/2"` or `"HTTP/1.1"`.
+- **`http_version(conn)`**: `"HTTP/3"`, `"HTTP/2"` or `"HTTP/1.1"`.
 - **`peer_addr(conn)`**: the client's numeric IP. The server records it, the
   scheme and the version on the connection's `Socket` box when it makes the box
   (`conn_meta_t`, `runtime/march_http.c`), so none of the three looks anything up
@@ -617,7 +623,7 @@ Performance benchmarks under `bench/`:
 
 ## Known Limitations
 
-1. **HTTP/2 is server-only**: the client speaks HTTP/1.1, and the server offers HTTP/2 only when asked (`HttpServer.http2`), on the event-loop server
+1. **HTTP/2 is server-only**: the client speaks HTTP/1.1, and the server offers HTTP/2 only when asked (`HttpServer.http2`), on the event-loop server; HTTP/3 likewise (`HttpServer.http3`)
 2. **WebSocket Frame Size**: Limited to 16MB per frame
 3. **No Trailers**: HTTP/1.1 trailers not supported
 4. **No Proxy Support**: No CONNECT method or proxy-related handling
