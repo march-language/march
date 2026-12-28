@@ -1,0 +1,50 @@
+-- Json.parse on the browser target: scripts/test-wasm-islands.sh runs this
+-- natively and on wasm32 and requires the same report from both.  Natively the
+-- C fast path parses; on wasm32 the March parser in stdlib/json.march does.
+mod JsonParse do
+  needs IO.Console
+
+  pfn cases() : List(String) do
+    ["{\"tag\":\"More\",\"n\":3,\"list\":[1,-2,[true,false,null]],\"o\":{\"p\":{\"q\":\"r\"}}}",
+     "  [ ]  ", "{}", "{\"a\":1,\"a\":2}", "1.5e3", "-0.25", "5000000000", "0",
+     -- escapes, and text that is not ASCII
+     "\"q\\\" b\\\\ s\\/ n\\n t\\t r\\r b\\b f\\f\"",
+     "\"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"", "\"raw é € 😀\"",
+     "\"\\u003cscript\\u003ealert(1)</script>\"",
+     -- invalid input
+     "", " ", "nul", "true x", "nope", "01", "1.", "+1", "-", "1e",
+     "[1,2", "[1,]", "[1 2]", "{\"a\" 1}", "{\"a\":1,}", "{a:1}", "{\"a\":1", "}",
+     "\"open", "\"\\x\"", "\"\\u12\"", "\"\\ud83d\"", "\"\\ude00\"", "\"a\nb\"",
+     string_repeat("[", 600)]
+  end
+
+  pfn nested_limit() : String do
+    match Json.parse(string_repeat("[", 512) ++ string_repeat("]", 512)) do
+    Ok(_) -> "512 levels: ok"
+    Err(e) -> "512 levels: " ++ e
+    end
+  end
+
+  -- Parsed text that goes into a template is escaped there.
+  pfn link(src : String) : String do
+    match Json.parse(src) do
+    Err(e) -> e
+    Ok(v) ->
+      match (Json.get(v, "name"), Json.get(v, "url")) do
+      (Some(Json.Str(n)), Some(Json.Str(u))) ->
+        IOList.to_string(~H"""<a href="${u}" title="${n}">${n}</a>""")
+      _ -> "missing: " ++ to_string(Json.get(v, "name"))
+      end
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    let parsed = List.map(cases(), fn s -> to_string(Json.parse(s)))
+    println(String.join(parsed, "\n"))
+    println(nested_limit())
+    println(link("{\"name\":\"<b>\\\"Al\\\"</b>\",\"url\":\"javascript:alert(1)\"}"))
+    println(link("{\"name\":\"\\u0027x\\u0060\",\"url\":\"/u?a=1&b=2\"}"))
+    println(link("{\"url\":3}"))
+    ()
+  end
+end

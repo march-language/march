@@ -251,13 +251,18 @@ let user_diag_file ~filename ~user_files f =
     that), and the user cannot edit what a `derive` expanded -- the flat
     constructor namespace makes a derived `Eq` on a type whose constructor
     name the stdlib also uses hint on every run.  Errors and warnings there
-    are kept: they are the generator's bugs and the user's problem. *)
+    are kept: they are the generator's bugs and the user's problem.
+
+    [wide_needs] in a dependency's file is dropped for the same reason: the
+    line to narrow is the dependency's, and its own build shows the hint. *)
 let user_diag ~filename ~user_files (d : March_errors.Errors.diagnostic) =
   let f = d.span.March_ast.Ast.file in
   if is_control_wiring_file f then d.severity = March_errors.Errors.Error
   else
     user_diag_file ~filename ~user_files f
     && not (f = synthetic_file && d.severity = March_errors.Errors.Hint)
+    && not (d.code = March_errors.Errors.Code.wide_needs
+            && Stage_typecheck.in_dependency ~entry:filename f)
 
 (* Diagnostics replay (observability plan B7.1): every diagnostic text a
    compile prints to stderr goes through [emit_diag_text], which also keeps
@@ -6449,7 +6454,11 @@ let compile filename =
              bare [;]: [;] binds looser than if/else, which would leave
              only this assignment in the else branch and run emission +
              clang on every cache hit too. *)
-          Stage_backend.run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files
+          Stage_backend.run ~target ~tir ~pre_opt_tir ~entry:filename
+            ~is_user_file:(user_diag_file ~filename ~user_files)
+            ~report_diags:(List.iter (fun d ->
+                emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))))
+            ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files
             ~emit_key_extra:(fun () ->
                 (* The compiler's identity and every switch that changes
                    emitted code, as the binary cache keys them, for the
@@ -6948,11 +6957,11 @@ let caps_env : March_typecheck.Typecheck.env option ref = ref None
    capability set to the package's OWN modules. *)
 let file_modules : (string, string list) Hashtbl.t = Hashtbl.create 32
 
-let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = false) files =
+let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = false) ?(obligations = false) files =
   (* `march facts` reports, as `march caps` does: every place below that
      skips a verdict for [emit_caps] skips it for facts too. *)
   let want_caps = emit_caps in
-  let emit_caps = emit_caps || emit_facts in
+  let emit_caps = emit_caps || emit_facts || emit_reach in
   if files = [] then begin
     Printf.eprintf "march check: no files specified\n"; exit 1
   end;
@@ -7066,6 +7075,25 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
       else begin Hashtbl.add seen_mod_names mn (); true end
     | _ -> true
   ) all_decls in
+  (* The same rule drops a listed file whose module another listed file also
+     declares.  For the reach report that would leave a file's calls out and
+     call the answer complete, so it is an error there. *)
+  if emit_reach then begin
+    let owner = Hashtbl.create 16 in
+    List.iter (fun f ->
+        match Hashtbl.find_opt file_modules f with
+        | Some names when names <> [] ->
+          let m = List.nth names (List.length names - 1) in
+          (match Hashtbl.find_opt owner m with
+           | Some g ->
+             Printf.eprintf
+               "march caps --reach: `%s` and `%s` both declare module `%s`; one check cannot hold both\n"
+               g f m;
+             exit 1
+           | None -> Hashtbl.replace owner m f)
+        | _ -> ())
+      (List.sort_uniq String.compare files)
+  end;
   (* Interface laws whose impl and interface are in different files. *)
   let all_decls = March_desugar.Desugar.link_program all_decls in
   (* If a checked file's own module name shadows a stdlib module (e.g. a
@@ -7304,6 +7332,15 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(obligations = fal
               (if d.severity = March_errors.Errors.Error then "error" else "warning") d)
         fs;
       if cap_findings_rejected fs then exit 1
+  end;
+  if emit_reach then begin
+    print_string
+      (March_driver.Reach_report.render
+         ~wide:(List.filter (fun (d : March_errors.Errors.diagnostic) ->
+             d.code = March_errors.Errors.Code.wide_needs && is_user_file d
+             && March_caps.Dep_grants.package_of_file d.span.March_ast.Ast.file = None) diags)
+         (List.rev !March_caps.Dep_grants.reached));
+    exit 0
   end;
   if emit_facts then begin
     match !caps_env with
@@ -7653,6 +7690,15 @@ let () =
         | None ->
           prerr_endline "usage: march caps --grant-diff [--old ENTRY]... [--new ENTRY]...";
           exit 2)
+     | "--reach" :: packages :: (_ :: _ as files) ->
+       (* What each package of PACKAGES (a grants file, whose grants are not
+          judged) reaches in this program: `forge audit --narrow`. *)
+       install_dep_grants ~flag:packages ();
+       March_caps.Dep_grants.reach_only := true;
+       run_check_cmd ~emit_reach:true files
+     | "--reach" :: _ ->
+       prerr_endline "usage: march caps --reach PACKAGES FILE...";
+       exit 2
      | _ -> ());
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();

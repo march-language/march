@@ -1,0 +1,10 @@
+-- The wide entry shares its line with another: the fix keeps the other one.
+mod Notes do
+  needs IO.Clock, IO.FileSystem
+
+  fn stamp(path : String) : Int do
+    let _ = File.write(path, "x")
+    let _ = File.read(path)
+    Authority.must(System.now_ms())
+  end
+end

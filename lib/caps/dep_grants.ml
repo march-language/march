@@ -506,3 +506,15 @@ let preload_check_verdict (st : Unix.process_status) (out : string) : preload_ve
       Refuse (Printf.sprintf "its grant check (`march --check`) was killed by signal %d" n)
     | Unix.WSTOPPED n ->
       Refuse (Printf.sprintf "its grant check (`march --check`) was stopped by signal %d" n)
+
+(* `march caps --reach`: what each package named in the file reaches, recorded
+   by [Typecheck.check_dep_grants] in place of its verdict. *)
+type reach = {
+  r_pkg : string;
+  r_used : bool;
+  r_caps : (string * string) list;
+  r_unknown : string option;
+}
+
+let reach_only : bool ref = ref false
+let reached : reach list ref = ref []

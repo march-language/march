@@ -20,6 +20,8 @@
 #   5. runtime/march_ffi.h never names the string struct or its fields.
 #   6. lib/eval/eval_beneath_stubs.c still #includes runtime/march_file_beneath.c
 #      and lib/eval/dune names it in extra_deps (the interpreter's copy).
+#   7. the browser runtime still compiles the native `~H` escapers and hole
+#      dispatch rather than a copy of its own.
 #
 # Usage: scripts/check-runtime-sources.sh     # exit 1 on any problem
 set -euo pipefail
@@ -160,6 +162,27 @@ for pair in "lib/eval/eval_beneath_stubs.c:march_file_beneath.c"; do
   grep -q "\.\./\.\./runtime/$rt" lib/eval/dune || { problem "lib/eval/dune does not name ../../runtime/$rt in extra_deps"; c6=1; }
 done
 [[ $c6 -eq 0 ]] && echo "  ok — eval_beneath_stubs.c compiles runtime/march_file_beneath.c"
+
+# Check 7: march_runtime_wasm.c is one file that builds alone, so it #includes what it
+# shares with the native runtime. The `~H` escapers are a security boundary: a second
+# copy would drift, and nothing would say so.
+echo "== Check 7: the browser runtime shares the native code =="
+c7=0
+shared_headers="march_ctor_desc.h march_html_hole.h march_portable.h march_values.h march_text.h
+  march_json_text.h march_arrays.h march_records.h march_digest.h march_random.h march_logger.h"
+for shared in march_ctx_escape.c sha1.c base64.c $shared_headers; do
+  grep -q "^#include \"$shared\"" runtime/march_runtime_wasm.c \
+    || { problem "runtime/march_runtime_wasm.c no longer #includes \"$shared\""; c7=1; }
+done
+for shared in $shared_headers; do
+  grep -qE "^#include \"$shared\"" runtime/march_runtime.c runtime/march_extras.c \
+    || { problem "no native runtime file #includes \"$shared\""; c7=1; }
+done
+for fn in march_html_escape_ctx march_html_hole_dyn march_iolist_leaf march_ctx_escape; do
+  grep -qE "^[a-z].*\b$fn\(.*\{" runtime/march_runtime_wasm.c \
+    && { problem "runtime/march_runtime_wasm.c defines $fn itself"; c7=1; }
+done
+[[ $c7 -eq 0 ]] && echo "  ok — march_runtime_wasm.c includes the shared sources"
 
 echo
 if [[ $fail -ne 0 ]]; then echo "check-runtime-sources FAILED"; exit 1; fi

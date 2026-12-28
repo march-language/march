@@ -112,6 +112,13 @@ let dependency_roots ~(entry_files : string list) : string list =
     |> List.filter (fun r -> not (under ~root:proj r) && not (under ~root:r proj))
     |> List.sort_uniq String.compare
 
+(** Whether [file] belongs to a dependency of the project [entry] is in. *)
+let in_dependency ~(entry : string) (file : string) : bool =
+  file <> ""
+  && (match dependency_roots ~entry_files:[ entry ] with
+      | [] -> false
+      | roots -> let f = realpath file in List.exists (fun root -> under ~root f) roots)
+
 let key_field (b : Buffer.t) (name : string) (value : string) : unit =
   Buffer.add_string b name;
   Buffer.add_char b ' ';

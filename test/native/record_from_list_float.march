@@ -1,0 +1,11 @@
+-- record_from_list with Float values: each came back as the bits of a pointer.
+mod RecordFromListFloat do
+  needs IO.Console
+  fn main() do
+    let r = record_from_list([("a", 1.5), ("b", 99.99)])
+    println(to_string(record_get(r, "a")))
+    println(to_string(record_values(r)))
+    let r2 = { r with b: 0.25 }
+    println(to_string(record_entries(r2)))
+  end
+end
