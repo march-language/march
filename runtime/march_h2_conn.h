@@ -99,7 +99,7 @@ typedef struct {
  * and split cookie fields are one field joined with "; ". */
 typedef struct march_h2_request {
     struct march_h2_request *next;
-    uint32_t          stream_id;
+    uint64_t          stream_id; /* 64 bits for HTTP/3, whose ids are QUIC's */
     const char       *method;   size_t method_len;
     const char       *path;     size_t path_len;   /* with the query, as sent */
     march_h2_field_t *fields;   size_t nfields;

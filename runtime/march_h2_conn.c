@@ -1,6 +1,7 @@
 /* runtime/march_h2_conn.c — one HTTP/2 server connection.  See the header. */
 
 #include "march_h2_conn.h"
+#include "march_h2_fields.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -477,24 +478,6 @@ void march_h2_conn_shutdown(march_h2_conn_t *c, uint32_t code) {
 
 /* ── Request header blocks (RFC 9113 §8.2, §8.3) ─────────────────────── */
 
-enum { PS_METHOD, PS_SCHEME, PS_PATH, PS_AUTHORITY, PS_N };
-
-typedef struct { size_t no, nl, vo, vl; } hb_field_t;
-
-typedef struct {
-    int      trailers;     /* a trailer block: no pseudo-headers, nothing kept */
-    int      malformed;
-    int      regular_seen;
-    march_hpack_buf_t bytes;
-    hb_field_t *f; size_t nf, fcap;
-    long     ps_off[PS_N]; size_t ps_len[PS_N];
-    int      has_cl;
-    uint64_t cl;
-    size_t   list_bytes;   /* §6.5.2 counting */
-    size_t   cookie_bytes; size_t ncookies;
-    int      nomem;
-} hb_ctx_t;
-
 static int buf_append(march_hpack_buf_t *b, const void *p, size_t n) {
     if (n == 0) return 0;
     if (march_hpack_buf_reserve(b, n) != 0) return -1;
@@ -525,10 +508,10 @@ static int connection_specific(const uint8_t *n, size_t l) {
         || eq(n, l, "transfer-encoding") || eq(n, l, "upgrade");
 }
 
-static int hb_emit(void *ud, const uint8_t *name, size_t nl,
+int march_h2_fields_emit(void *ud, const uint8_t *name, size_t nl,
                    const uint8_t *value, size_t vl, int never_indexed) {
     (void)never_indexed;
-    hb_ctx_t *x = ud;
+    march_h2_fields_t *x = ud;
     if (x->malformed || x->nomem) return 0;    /* keep decoding: the table must stay in step */
     x->list_bytes += nl + vl + 32;
     if (nl == 0 || bad_value_byte(value, vl)) { x->malformed = 1; return 0; }
@@ -575,12 +558,16 @@ static int hb_emit(void *ud, const uint8_t *name, size_t nl,
     return 0;
 }
 
-static void hb_ctx_free(hb_ctx_t *x) {
+void march_h2_fields_init(march_h2_fields_t *x, int trailers) {
+    memset(x, 0, sizeof *x);
+    for (int k = 0; k < PS_N; k++) x->ps_off[k] = -1;
+    x->trailers = trailers;
+}
+
+void march_h2_fields_free(march_h2_fields_t *x) {
     march_hpack_buf_free(&x->bytes);
     free(x->f);
 }
-
-enum { BUILD_OK = 0, BUILD_MALFORMED, BUILD_400, BUILD_NOMEM };
 
 /* A host (from :authority or a host field) an HTTP/1.1-shaped Conn may
  * carry: not empty, no whitespace or control bytes, no userinfo (§8.3.1),
@@ -593,7 +580,7 @@ static int bad_host(const uint8_t *h, size_t n) {
 }
 
 /* The request a validated header block describes. */
-static int build_request(const hb_ctx_t *x, uint32_t sid, march_h2_request_t **out) {
+int march_h2_fields_request(const march_h2_fields_t *x, uint64_t sid, march_h2_request_t **out) {
     const uint8_t *B = x->bytes.data;
 #define PS(k) (B + x->ps_off[k])
     if (x->ps_off[PS_METHOD] < 0 || x->ps_off[PS_SCHEME] < 0 || x->ps_off[PS_PATH] < 0)
@@ -775,7 +762,7 @@ static void head_keep(march_h2_conn_t *c, const march_hpack_path_t *ps, march_h2
 /* ── Responses ───────────────────────────────────────────────────────── */
 
 /* The Date field (RFC 9110 §6.6.1), refreshed once a second. */
-static const char *http_date(size_t *len) {
+const char *march_http_date(size_t *len) {
     static _Thread_local time_t last;
     static _Thread_local char   cached[64];
     static _Thread_local size_t cached_len;
@@ -838,23 +825,13 @@ static void flush_all(march_h2_conn_t *c) {
     }
 }
 
-static int any_bad(const march_h2_field_t *f, size_t n) {
+int march_h2_fields_bad(const march_h2_field_t *f, size_t n) {
     for (size_t i = 0; i < n; i++)
         if (bad_value_byte((const uint8_t *)f[i].name, f[i].name_len)
             || bad_value_byte((const uint8_t *)f[i].value, f[i].value_len)
             || f[i].name_len == 0) return 1;
     return 0;
 }
-
-/* What becomes of a response field. */
-enum {
-    RF_STABLE = 0,    /* the same from one response to the next: indexed, and remembered */
-    RF_DATE,          /* as RF_STABLE; and we add no Date of our own */
-    RF_VARIES,        /* differs per response: never put in the table, where it would
-                       * push out the fields that do repeat */
-    RF_SECRET,        /* never indexed (RFC 7541 §7.1.3) */
-    RF_DROP,          /* connection management, or replaced by ours */
-};
 
 /* [name] is [lower] in any case. */
 static int name_is(const char *name, const char *lower, size_t n) {
@@ -866,7 +843,7 @@ static int name_is(const char *name, const char *lower, size_t n) {
     return 1;
 }
 
-static int resp_field_kind(const march_h2_field_t *f, int head_only) {
+int march_h2_resp_field_kind(const march_h2_field_t *f, int head_only) {
     const char *n = f->name;
 #define IS(s) name_is(n, s, sizeof(s) - 1)
     switch (f->name_len) {
@@ -919,7 +896,7 @@ static int resp_key(march_h2_conn_t *c, int status, const march_h2_field_t *fiel
     if (buf_append(&c->key, &status, sizeof status) != 0) return -1;
     for (size_t i = 0; i < nfields; i++) {
         const march_h2_field_t *f = &fields[i];
-        int kind = resp_field_kind(f, head_only);
+        int kind = march_h2_resp_field_kind(f, head_only);
         if (kind != RF_STABLE && kind != RF_DATE) continue;
         if (kind == RF_DATE) have_date = 1;
         size_t lens[2] = { f->name_len, f->value_len };
@@ -929,7 +906,7 @@ static int resp_key(march_h2_conn_t *c, int status, const march_h2_field_t *fiel
     }
     if (!have_date) {
         size_t n, none[2] = { 0, 0 };                  /* no field has an empty name */
-        const char *d = http_date(&n);
+        const char *d = march_http_date(&n);
         if (buf_append(&c->key, none, sizeof none) != 0
             || buf_append(&c->key, d, n) != 0) return -1;
     }
@@ -980,13 +957,13 @@ static int encode_response(march_h2_conn_t *c, int status, const march_h2_field_
         snprintf(st, sizeof st, "%03d", status);
         if (encode_lit(c, ":status", 7, st, 3, MARCH_HPACK_INDEX) != 0) return -1;
         for (size_t i = 0; i < nfields; i++) {
-            int kind = resp_field_kind(&fields[i], head_only);
+            int kind = march_h2_resp_field_kind(&fields[i], head_only);
             if ((kind == RF_STABLE || kind == RF_DATE)
                 && encode_resp_field(c, &fields[i], MARCH_HPACK_INDEX) != 0) return -1;
         }
         if (!have_date) {
             size_t n;
-            const char *d = http_date(&n);
+            const char *d = march_http_date(&n);
             /* The clock may have ticked since the key was built. */
             if (n > c->key.len || memcmp(c->key.data + c->key.len - n, d, n) != 0) update = 1;
             if (encode_lit(c, "date", 4, d, n, MARCH_HPACK_INDEX) != 0) return -1;
@@ -994,7 +971,7 @@ static int encode_response(march_h2_conn_t *c, int status, const march_h2_field_
         if (!update && gen == c->enc.table.gen) resp_keep(c);
     }
     for (size_t i = 0; i < nfields; i++) {
-        int kind = resp_field_kind(&fields[i], head_only);
+        int kind = march_h2_resp_field_kind(&fields[i], head_only);
         if ((kind == RF_VARIES || kind == RF_SECRET)
             && encode_resp_field(c, &fields[i], kind == RF_SECRET ? MARCH_HPACK_NEVER_INDEX
                                                                   : MARCH_HPACK_NO_INDEX) != 0)
@@ -1011,7 +988,7 @@ static int encode_response(march_h2_conn_t *c, int status, const march_h2_field_
 /* Fields that need checking when the rest match a kept (so checked) set. */
 static int any_varying_bad(const march_h2_field_t *f, size_t n, int head_only) {
     for (size_t i = 0; i < n; i++)
-        if (resp_field_kind(&f[i], head_only) > RF_DATE && any_bad(&f[i], 1)) return 1;
+        if (march_h2_resp_field_kind(&f[i], head_only) > RF_DATE && march_h2_fields_bad(&f[i], 1)) return 1;
     return 0;
 }
 
@@ -1023,7 +1000,7 @@ static int send_response(march_h2_conn_t *c, h2_stream_t *s, int status,
     int have_date = resp_key(c, status, fields, nfields, head_only);
     if (have_date < 0) goto nomem;
     const resp_slot_t *kept = resp_find(c);
-    if (kept ? any_varying_bad(fields, nfields, head_only) : any_bad(fields, nfields)) {
+    if (kept ? any_varying_bad(fields, nfields, head_only) : march_h2_fields_bad(fields, nfields)) {
         fprintf(stderr, "march: http2: a response header holds CR, LF or NUL; answered 500\n");
         status = 500; fields = NULL; nfields = 0;
         body = (const uint8_t *)ise; body_len = sizeof ise - 1;
@@ -1184,14 +1161,12 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     march_h2_request_t *r = stable ? request_from_kept(c, sid, &ps) : NULL;
     if (r) { open_request(c, sid, end_stream, frame_error, r); return; }
 
-    hb_ctx_t x;
-    memset(&x, 0, sizeof x);
-    for (int k = 0; k < PS_N; k++) x.ps_off[k] = -1;
-    x.trailers = !is_new;
+    march_h2_fields_t x;
+    march_h2_fields_init(&x, !is_new);
     int rc = march_hpack_decode(&c->dec, c->hb.data, c->hb.len, c->cfg.max_header_list,
-                                c->cfg.max_header_fields, hb_emit, &x);
+                                c->cfg.max_header_fields, march_h2_fields_emit, &x);
     if (rc < 0 || x.nomem) {
-        hb_ctx_free(&x);
+        march_h2_fields_free(&x);
         conn_error(c, rc == MARCH_HPACK_ERR_COMPRESSION ? MARCH_H2_COMPRESSION_ERROR
                                                         : MARCH_H2_INTERNAL_ERROR);
         return;
@@ -1200,7 +1175,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
 
     if (!is_new) {
         if (!s || s->state != ST_OPEN) {
-            hb_ctx_free(&x);
+            march_h2_fields_free(&x);
             if (was_cut(c, sid)) return;
             /* After END_STREAM: half-closed (remote), a stream error; a
              * stream that is gone: closed, a connection error (§5.1). */
@@ -1211,18 +1186,18 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
         s->progress_ms = clock_now(c);
         /* Trailers: checked, then dropped.  They must end the stream. */
         int bad = x.malformed || !end_stream || frame_error;
-        hb_ctx_free(&x);
+        march_h2_fields_free(&x);
         if (bad) { stream_error(c, sid, frame_error ? frame_error : MARCH_H2_PROTOCOL_ERROR); return; }
         complete_request(c, s);
         return;
     }
 
     s = open_stream(c, sid, end_stream, frame_error);
-    if (!s) { hb_ctx_free(&x); return; }
-    if (x.malformed) { hb_ctx_free(&x); stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
-    if (over) { hb_ctx_free(&x); answer_early(c, s, 431); return; }
-    int b = build_request(&x, sid, &r);
-    hb_ctx_free(&x);
+    if (!s) { march_h2_fields_free(&x); return; }
+    if (x.malformed) { march_h2_fields_free(&x); stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
+    if (over) { march_h2_fields_free(&x); answer_early(c, s, 431); return; }
+    int b = march_h2_fields_request(&x, sid, &r);
+    march_h2_fields_free(&x);
     if (b == BUILD_NOMEM) { oom(c); return; }
     if (b == BUILD_MALFORMED) { stream_error(c, sid, MARCH_H2_PROTOCOL_ERROR); return; }
     if (b == BUILD_400) { answer_early(c, s, 400); return; }
