@@ -105,6 +105,21 @@ async def run(port, ca):
         r = await c.get("/slow")
         check("a cancelled request", r == (200, b"slow"), r)
 
+        # The answer is lost and the client owes nothing: the server has to send it
+        # again by its own clock.
+        worst = 0
+        real = c.datagram_received
+        for _ in range(5):
+            t = time.monotonic()
+            fut = c.start("/meta/slow")[1]
+            await asyncio.sleep(0.03)       # the request is acknowledged; the answer comes after 50 ms
+            c.datagram_received = lambda data, addr: None
+            await asyncio.sleep(0.05)
+            c.datagram_received = real
+            r = await asyncio.wait_for(fut, 10)
+            worst = max(worst, time.monotonic() - t)
+        check("a lost answer is sent again soon", r[0] == 200 and worst < 0.6, worst)
+
         # A new port, as after a NAT forgot the old one.
         old = c._transport
         await asyncio.get_running_loop().create_datagram_endpoint(lambda: c, local_addr=(old.get_extra_info("sockname")[0], 0))
@@ -158,7 +173,7 @@ async def cert(port, ca):
 async def stop(port, ca, pid):
     async with open_(port, ca) as c, open_(port, ca) as other:
         await other.get("/meta")
-        asked = [c.start(p)[1] for p in ("/slow", "/slow", "/big")]
+        asked = [c.start(p)[1] for p in ("/slow", "/slow/big", "/big")]
         await asyncio.sleep(0.3)
         os.kill(int(pid), signal.SIGTERM)
         t = time.monotonic()
@@ -167,7 +182,7 @@ async def stop(port, ca, pid):
         took = time.monotonic() - t
         check("a connection that waits for nothing is closed at once", code == 0x100 and took < 1.4, (code, took))
         r = await asyncio.wait_for(asyncio.gather(*asked), 10)
-        check("requests under way are answered", [(s, len(b)) for s, b in r] == [(200, 4), (200, 4), (200, 4 << 20)],
+        check("requests under way are answered", [(s, len(b)) for s, b in r] == [(200, 4), (200, 4 << 20), (200, 4 << 20)],
               [(s, len(b)) for s, b in r])
         code = await asyncio.wait_for(asyncio.shield(c.ended), 5)
         check("... and then the connection is closed", code == 0x100, code)
@@ -194,7 +209,7 @@ async def hold(port, ca, n, secs):
             await c.get("/meta")
             ready.release()
             # Requests with a handler: nothing times out, and nothing should run.
-            await c.get("/slower")
+            await c.get("/held")
 
     ready = asyncio.Semaphore(0)
     jobs = [asyncio.ensure_future(one()) for _ in range(int(n))]

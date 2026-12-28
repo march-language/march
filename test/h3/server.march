@@ -33,10 +33,17 @@ mod H3Server do
     "/slow" ->
       sleep_ms(1500)
       conn |> HttpServer.text(200, "slow")
+    -- still being sent when the last handler is back
+    "/slow/big" ->
+      sleep_ms(1500)
+      conn |> HttpServer.text(200, String.repeat("0123456789abcdef", 262144))
     -- longer than a silent connection may live
     "/slower" ->
       sleep_ms(9000)
       conn |> HttpServer.text(200, "slower")
+    "/held" ->
+      sleep_ms(4000)
+      conn |> HttpServer.text(200, "held")
     "/echo" -> conn |> HttpServer.text(200, HttpServer.req_body(conn))
     "/big" ->
       println("big")

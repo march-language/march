@@ -128,8 +128,10 @@ sleep 2.5
 talk 15 cert "$port" second.pem
 
 # 20 connections that wait for a handler: a loop that spins would use the two seconds.
+# The handlers are back before this ends, or the stop below would wait for them and
+# hide one that does not wait for its own answers.
 if [ -z "$san" ] && [ -r "/proc/$srv/stat" ]; then
-  within 60 "$python" "$client" hold "$port" second.pem 20 4 >held 2>&1 & h=$!
+  within 60 "$python" "$client" hold "$port" second.pem 20 5 >held 2>&1 & h=$!
   for _ in $(seq 100); do ! grep -q ready held || break; sleep 0.1; done
   grep -q ready held || { fail "hold"; cat held; }
   ticks() { awk '{ print $14 + $15 }' "/proc/$srv/stat"; }
