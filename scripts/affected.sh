@@ -263,6 +263,9 @@ classify() {
     lib/driver/test_facts.ml)
       # `forge test --affected`: forge/test/test_affected.ml is what tests it.
       add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
+    lib/driver/api_facts.ml)
+      # `forge impact`: forge/test/test_impact.ml is what tests it.
+      add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;
     lib/driver/reach_report.ml)
       # `march caps --reach`: forge/test/test_audit_narrow.ml is what tests it.
       add SUITES compiler codegen; add DUNE @forge/test/runtest; reason "$f" "compiler, codegen, forge tests" ;;

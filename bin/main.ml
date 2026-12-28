@@ -6957,7 +6957,8 @@ let caps_env : March_typecheck.Typecheck.env option ref = ref None
    capability set to the package's OWN modules. *)
 let file_modules : (string, string list) Hashtbl.t = Hashtbl.create 32
 
-let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = false) ?(obligations = false) files =
+let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = false) ?(obligations = false)
+    ?(api = false) ?(diagnostics = false) files =
   (* `march facts` reports, as `march caps` does: every place below that
      skips a verdict for [emit_caps] skips it for facts too. *)
   let want_caps = emit_caps in
@@ -7235,8 +7236,9 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
      checks).  `march caps` reports capabilities, not verdicts: none. *)
   let refine_ledger = ref [] in
+  let typecheck_failed = user_errors <> [] in
   let user_errors, user_warnings =
-    if user_errors <> [] || (emit_caps && not obligations) then (user_errors, user_warnings)
+    if user_errors <> [] || (emit_caps && not (obligations || diagnostics)) then (user_errors, user_warnings)
     else begin
       let ctx = March_errors.Errors.create () in
       let whole = {
@@ -7261,13 +7263,15 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         List.filter (fun (d : March_errors.Errors.diagnostic) -> is_user_file d && d.severity = sev)
           (March_errors.Errors.sorted ctx) in
       (* Facts report: a violated contract is a line, not a failure. *)
-      if emit_facts then (user_errors, user_warnings)
+      if emit_facts && not diagnostics then (user_errors, user_warnings)
       else (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
     end
   in
-  List.iter (print_diag "warning") user_warnings;
-  List.iter (print_diag "error") user_errors;
-  if user_errors <> [] then begin
+  if not diagnostics then begin
+    List.iter (print_diag "warning") user_warnings;
+    List.iter (print_diag "error") user_errors
+  end;
+  if user_errors <> [] && not diagnostics then begin
     if emit_facts then
       Printf.eprintf
         "march facts: %d error(s). A program that does not typecheck has no facts.\n"
@@ -7400,6 +7404,21 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
             | _ -> ()) decls
       in
       walk "" all_decls;
+      let within (o : March_ast.Ast.span) (f : March_ast.Ast.span) =
+        o.file = f.file
+        && compare (f.start_line, f.start_col) (o.start_line, o.start_col) <= 0
+        && compare (o.end_line, o.end_col) (f.end_line, f.end_col) <= 0
+      in
+      (* The innermost declaration around a span: the one that starts last. *)
+      let enclosing sp =
+        List.fold_left (fun acc (q, f) ->
+            if not (within sp f) then acc
+            else match acc with
+              | Some (_, (b : March_ast.Ast.span))
+                when compare (b.start_line, b.start_col) (f.March_ast.Ast.start_line, f.start_col) >= 0 -> acc
+              | _ -> Some (q, f)) None !spans
+        |> Option.fold ~none:"" ~some:fst
+      in
       let obligation_facts =
         if not obligations then []
         else begin
@@ -7413,33 +7432,36 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
                 toolchain (`forge toolchain install`), or set MARCH_Z3 to a z3 %s binary.\n"
                March_refine.Z3_pin.version;
              exit 1);
-          let within (o : March_ast.Ast.span) (f : March_ast.Ast.span) =
-            o.file = f.file
-            && compare (f.start_line, f.start_col) (o.start_line, o.start_col) <= 0
-            && compare (o.end_line, o.end_col) (f.end_line, f.end_col) <= 0
-          in
-          (* The innermost declaration around the obligation: the one that
-             starts last. *)
-          let owner sp =
-            List.fold_left (fun acc (q, f) ->
-                if not (within sp f) then acc
-                else match acc with
-                  | Some (_, (b : March_ast.Ast.span))
-                    when compare (b.start_line, b.start_col) (f.March_ast.Ast.start_line, f.start_col) >= 0 -> acc
-                  | _ -> Some (q, f)) None !spans
-            |> Option.fold ~none:"" ~some:fst
-          in
           List.mapi (fun i (o : March_refinecheck.Obligation.t) ->
-              [ "obligation"; string_of_int i; owner o.span;
+              [ "obligation"; string_of_int i; enclosing o.span;
                 March_refinecheck.Obligation.kind_name o.kind;
                 March_refinecheck.Obligation.verdict_name o.verdict;
                 string_of_int o.span.March_ast.Ast.start_line ])
             !refine_ledger
         end
       in
-      List.iter print_endline
+      let api_facts =
+        if not api then []
+        else
+          March_driver.Api_facts.declared env (List.rev !pre_desugar)
+          @ March_driver.Api_facts.uses env ~files:lib_files
+      in
+      let diag_facts =
+        if not diagnostics then []
+        else List.map (March_driver.Api_facts.diagnostic ~owner:enclosing) (user_errors @ user_warnings)
+      in
+      let extra = !lemmas @ obligation_facts @ api_facts @ diag_facts in
+      (* After an error the reference tables are not complete, so only the
+         rows that stand by themselves are printed: a `refs` that is missing
+         would read as "calls nothing". *)
+      let partial = typecheck_failed in
+      List.iter
+        (fun l ->
+           let rel = match String.index_opt l '\t' with Some i -> String.sub l 0 i | None -> l in
+           if (not partial) || List.mem rel [ "schema"; "module"; "at"; "api_fn"; "api_type"; "api_ctor"; "api_in"; "code"; "diag" ]
+           then print_endline l)
         (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules ~actors:!actors
-           ~extra:(!lemmas @ obligation_facts) env);
+           ~extra env);
       exit 0
   end;
   if want_caps then begin
@@ -7713,7 +7735,11 @@ let () =
     install_dep_grants ?flag ();
     (* The contracts the refinement checker looked at, too: runs z3. *)
     let obligations = List.mem "--obligations" rest in
-    run_check_cmd ~emit_facts:true ~obligations (List.filter (fun a -> a <> "--obligations") rest)
+    (* `forge impact`: types and code of the listed files, and what the check
+       says as lines rather than a refusal (lib/driver/api_facts.ml). *)
+    let api = List.mem "--api" rest and diagnostics = List.mem "--diagnostics" rest in
+    run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
+      (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in

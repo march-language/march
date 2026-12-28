@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge impact NAME`.** Shows what another version of a dependency would change for your project, before you
+  install it: the code that would stop compiling, with the type change behind each error, and the code that still
+  compiles but would run changed code. Compares with the newest release, `--to VERSION` (a git tag, branch or
+  commit for a git dependency) or `--path DIR`.
 - **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
 - **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
   they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
