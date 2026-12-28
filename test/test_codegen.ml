@@ -25388,6 +25388,7 @@ let codegen_suites =
   @ Test_trmc.suites (* TRMC Phase 1: tail-recursion-modulo-cons eligibility *)
   @ Test_dce_pre_mono.suites (* the pre-mono prune and Mono's pruned-name tripwire *)
   @ Test_lazy_lower.suites (* lazy lowering of stdlib bodies: stubs, walk, tripwire *)
+  @ Test_opt_memo.suites (* the optimiser's per-function memory and one-walk DCE *)
   @ prune_roots_tests
   @ Test_provenance.suites (* A2: provenance side table + --debug-info *)
   @ Test_fresh_names.suites (* function-local fresh-name counters *)
