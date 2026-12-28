@@ -354,6 +354,8 @@ classify() {
       add CHECKS scripts/test-two-node.sh; reason "$f" "test-two-node.sh" ;;
     scripts/release-gate.sh|scripts/test-release-gate.sh)
       add CHECKS scripts/test-release-gate.sh; reason "$f" "test-release-gate.sh" ;;
+    scripts/bot-pr.sh|scripts/test-bot-pr.sh)
+      add CHECKS scripts/test-bot-pr.sh; reason "$f" "test-bot-pr.sh" ;;
     scripts/affected.sh|scripts/test-affected.sh)
       add CHECKS scripts/test-affected.sh; reason "$f" "test-affected.sh" ;;
     scripts/determinism-oracle.sh)

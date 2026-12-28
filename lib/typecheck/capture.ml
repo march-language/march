@@ -307,6 +307,7 @@ type st = {
 
 and signature = {
   g_name : Ast.name;  (** as declared *)
+  g_home : string;  (** the module it is declared in, whose type names it writes *)
   g_params : (string * Ast.ty option) list;  (** the first clause's parameters *)
   g_ret : Ast.ty option;
   g_vars : string list;  (** the clause's capture variables *)
@@ -466,7 +467,7 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
                      cl.Ast.fc_params
                  in
                  Hashtbl.replace s.sigs (qual prefix def.Ast.fn_name.Ast.txt)
-                   { g_name = def.Ast.fn_name; g_params = params; g_ret = def.Ast.fn_ret_ty;
+                   { g_name = def.Ast.fn_name; g_home = prefix; g_params = params; g_ret = def.Ast.fn_ret_ty;
                      g_vars = Ast.needs_vars_of_attrs def.Ast.fn_attrs;
                      g_pspans =
                        List.map
@@ -1022,12 +1023,53 @@ let written_scopes (es : Ast.needs_elem list) : S.t =
 let written_vars (es : Ast.needs_elem list) : string list =
   List.filter_map (function Ast.NeedsVar n -> Some n.Ast.txt | Ast.NeedsScope _ -> None) es
 
-(* Each set a parameter's annotated type holds, with the set written on it
-   ([None]: a bare position). *)
+(* The declared record types, and the module whose source writes the names
+   looked up among them. *)
+type records = { r_decls : (string list * (string * Ast.ty) list) StrMap.t; r_home : string }
+
+let records_of (s : st) (g : signature) : records = { r_decls = s.env.records; r_home = g.g_home }
+
+let enclosing (m : string) : string = match String.rindex_opt m '.' with Some i -> String.sub m 0 i | None -> ""
+
+(* The declaration of the record type written [n], given [arity] arguments,
+   whose value has the fields [names], with the records as that declaration
+   sees them.  A record value's type is structural, so its fields' types are
+   read from here.  Two modules may each declare one bare name: the nearest
+   module around the one that writes it wins, then the one declaration that
+   fits, and several that differ are not guessed among. *)
+let record_declaration (recs : records) (n : string) ~(arity : int) (names : string list) :
+    (records * string list * (string * Ast.ty) list) option =
+  let want = List.sort compare names in
+  let fits (params, fields) = List.length params = arity && List.sort compare (List.map fst fields) = want in
+  let found k (params, fields) = Some ({ recs with r_home = enclosing k }, params, fields) in
+  let rec around home =
+    let k = qual home n in
+    match StrMap.find_opt k recs.r_decls with
+    | Some d when fits d -> found k d
+    | _ -> if home = "" then None else around (enclosing home)
+  in
+  match around recs.r_home with
+  | Some _ as d -> d
+  | None ->
+    let shown (params, fields) = (params, List.map (fun (f, w) -> (f, Ast.show_ty w)) fields) in
+    let same k d acc = if T.bare k = T.bare n && fits d then (k, d) :: acc else acc in
+    (match StrMap.fold same recs.r_decls [] with
+     | (k, d) :: rest when List.for_all (fun (_, d') -> shown d' = shown d) rest -> found k d
+     | _ -> None)
+
 (* Each set a written type holds, with the set that bounds it: the one
    written on it, or else the nearest one written above it ([above]; the
-   value it sits in), or [None] for a bare position. *)
-let rec written_positions ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+   value it sits in), or [None] for a bare position.
+
+   [subst] is given inside a record type's declaration, and maps its type
+   parameters to the positions of the arguments written for them.  A bare
+   arrow there captures what the record captures ([above]), and a field that
+   writes a set keeps it (design §4.2).  [~declared:false] leaves out what a
+   call has nothing to check in: those fields, which building the record
+   checked ([record_bounds]), and what a field's function is given, which the
+   callee supplies. *)
+let rec written_positions (recs : records) ?(declared = true) ?subst ?above (w : Ast.ty) (t : T.t) :
+    (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
   (* A type variable's set is parametric (what the caller's type carries),
      not a set written or bounded here. *)
@@ -1035,22 +1077,47 @@ let rec written_positions ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem
   match strip_written w with
   (* written as a type variable: whatever the caller's type holds, at any
      instance (a `List(a)` parameter given a list of closures) *)
-  | Ast.TyVar _ -> []
-  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below ~above:es inner t
+  | Ast.TyVar n ->
+    (match Option.bind subst (List.assoc_opt n.Ast.txt) with Some positions -> positions t | None -> [])
+  | w when Option.is_some subst && (not declared) && written_top w <> None -> []
+  | Ast.TyNeeds (inner, es) ->
+    List.map (fun v -> (v, Some es)) (top_of t) @ written_below recs ~declared ?subst ~above:es inner t
   | w ->
     let own = match spine_set w with Some es -> Some es | None -> above in
-    List.map (fun v -> (v, own)) (top_of t) @ written_below ?above:own w t
+    List.map (fun v -> (v, own)) (top_of t) @ written_below recs ~declared ?subst ?above:own w t
 
-and written_below ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+and written_below (recs : records) ?(declared = true) ?subst ?above (w : Ast.ty) (t : T.t) :
+    (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+  let positions w t = written_positions recs ~declared ?subst ?above w t in
   match strip_written w, t with
-  | Ast.TyNeeds (inner, _), _ -> written_below ?above inner t
-  (* What the function returns sits in it; what it is given does not. *)
-  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions ?above b pb
-  | Ast.TyCon (_, ws), T.Con (_, ts, _) when List.length ws = List.length ts ->
-    List.concat (List.map2 (written_positions ?above) ws ts)
-  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts ->
-    List.concat (List.map2 (written_positions ?above) ws ts)
+  | Ast.TyNeeds (inner, _), _ -> written_below recs ~declared ?subst ?above inner t
+  (* What the function returns sits in it; what it is given does not.  In a
+     declared field every bare arrow is the record's, that one included, as
+     every arrow of a constructor's field shares the value's set. *)
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) ->
+    (if Option.is_none subst then written_positions recs ~declared a pa
+     else if declared then positions a pa
+     else [])
+    @ positions b pb
+  | Ast.TyCon (_, ws), T.Con (_, ts, _) when List.length ws = List.length ts -> List.concat (List.map2 positions ws ts)
+  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts -> List.concat (List.map2 positions ws ts)
+  | Ast.TyRecord ws, T.Record fs ->
+    List.concat_map
+      (fun ((n : Ast.name), w) -> match List.assoc_opt n.Ast.txt fs with Some t -> positions w t | None -> [])
+      ws
+  | Ast.TyCon (n, ws), T.Record fs ->
+    (match record_declaration recs n.Ast.txt ~arity:(List.length ws) (List.map fst fs) with
+     | Some (there, params, fields) ->
+       let subst = List.map2 (fun p w -> (p, positions w)) params ws in
+       List.concat_map
+         (fun (f, w) ->
+            match List.assoc_opt f fs with
+            | Some t -> written_positions there ~declared ~subst ?above w t
+            | None -> [])
+         fields
+     (* Which declaration it is cannot be told: all it holds sits in it. *)
+     | None -> List.map (fun v -> (v, above)) (T.held t))
   | _ -> []
 
 (* Each set of scopes alone written in [w], with the variables of [t] (the
@@ -1067,51 +1134,6 @@ let rec tvar_sets (t : T.t) : svar list =
   | T.Hole { h_ty = Some t; _ } -> tvar_sets t
   | T.Plain | T.Opaque | T.Hole { h_ty = None; _ } -> []
 
-(* With [~public], a bare position is the set [()] (a public signature,
-   design §5): each bound says whether it came from one, and whether it is the
-   value's own set. *)
-let scope_bounds ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.needs_elem list * bool * bool) list =
-  let t' = match t with T.Hole { h_ty = Some x; _ } -> x | x -> x in
-  let own = match t' with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> [ v ] | _ -> [] in
-  let top =
-    match written_top w with
-    | Some es when written_vars es = [] -> [ (T.held t, es, false, true) ]
-    | _ -> []
-  in
-  top
-  @ List.filter_map
-      (fun (v, e) ->
-         match e with
-         | Some es when written_vars es = [] -> Some ([ v ], es, false, List.mem v own)
-         | None when public -> Some ([ v ], [], true, List.mem v own)
-         | _ -> None)
-      (written_positions w t)
-
-(* The sets of [t] that a capture variable written at the top of the bare
-   written type [w] bounds: its own set and every bare position inside it the
-   variable reaches (a nested bare position takes the set written above it,
-   ocap phase 8c-2), as an arrow inside a type argument does in
-   `fs : List(Int -> Int) needs c`, but not what an arrow is given. *)
-let covered_by_top (w : Ast.ty) (t : T.t) : svar list =
-  let c = { Ast.txt = "c"; span = Ast.dummy_span } in
-  List.filter_map
-    (fun (v, e) -> match e with Some [ Ast.NeedsVar n ] when n == c (* this very name, not one written in [w] *) -> Some v | _ -> None)
-    (written_positions (Ast.TyNeeds (w, [ Ast.NeedsVar c ])) t)
-
-(* Whether the parameter fix, a variable at the top of [w], bounds [vs]. *)
-let top_reaches (w : Ast.ty) (t : T.t) (vs : svar list) : bool =
-  written_top w = None && vs <> [] && (let pos = covered_by_top w t in List.for_all (fun v -> List.mem v pos) vs)
-
-(* The parameters of the function value a written result type describes,
-   each with the instance type at that position: [: (A -> B -> C needs S)]
-   gives [A] and [B]. *)
-let rec returned_params (w : Ast.ty) (t : T.t) : (Ast.ty * T.t) list =
-  let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
-  match strip_written w, t with
-  | Ast.TyNeeds (inner, _), _ -> returned_params inner t
-  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> (a, pa) :: returned_params b pb
-  | _ -> []
-
 (* Each set in [t] with whether it is an output of the function ([true]:
    what the function hands out, at [pos]) or an input (what it is given):
    a function's parameter flips the side. *)
@@ -1125,6 +1147,65 @@ let rec polarities ~(pos : bool) (t : T.t) : (svar * bool) list =
   | T.Record fs -> List.concat_map (fun (_, x) -> polarities ~pos x) fs
   | T.Var (_, v) -> [ (v, pos) ]
 
+(* With [~public], a bare position is the set [()] (a public signature,
+   design §5): each bound says whether it came from one, and whether it is the
+   value's own set. *)
+let scope_bounds (recs : records) ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.needs_elem list * bool * bool) list =
+  let t' = match t with T.Hole { h_ty = Some x; _ } -> x | x -> x in
+  let own =
+    match strip_written w, t' with
+    | _, (T.Arrow (_, _, v) | T.Con (_, _, Some v)) -> [ v ]
+    (* a declared record has no set of its own: it is what its fields hand out *)
+    | Ast.TyCon _, T.Record _ -> List.filter_map (fun (v, out) -> if out then Some v else None) (polarities ~pos:true t')
+    | _ -> []
+  in
+  let top =
+    match written_top w with
+    | Some es when written_vars es = [] -> [ (T.held t, es, false, true) ]
+    | _ -> []
+  in
+  let positions = written_positions recs ~declared:false w t in
+  (* A declared record's fields are one value to the reader: one bound. *)
+  let whole, positions =
+    match t' with
+    | T.Record _ when public -> List.partition (fun (v, e) -> e = None && List.mem v own) positions
+    | _ -> ([], positions)
+  in
+  top
+  @ (if whole = [] then [] else [ (List.sort_uniq compare (List.map fst whole), [], true, true) ])
+  @ List.filter_map
+      (fun (v, e) ->
+         match e with
+         | Some es when written_vars es = [] -> Some ([ v ], es, false, List.mem v own)
+         | None when public -> Some ([ v ], [], true, List.mem v own)
+         | _ -> None)
+      positions
+
+(* The sets of [t] that a capture variable written at the top of the bare
+   written type [w] bounds: its own set and every bare position inside it the
+   variable reaches (a nested bare position takes the set written above it,
+   ocap phase 8c-2), as an arrow inside a type argument does in
+   `fs : List(Int -> Int) needs c`, but not what an arrow is given. *)
+let covered_by_top (recs : records) (w : Ast.ty) (t : T.t) : svar list =
+  let c = { Ast.txt = "c"; span = Ast.dummy_span } in
+  List.filter_map
+    (fun (v, e) -> match e with Some [ Ast.NeedsVar n ] when n == c (* this very name, not one written in [w] *) -> Some v | _ -> None)
+    (written_positions recs (Ast.TyNeeds (w, [ Ast.NeedsVar c ])) t)
+
+(* Whether the parameter fix, a variable at the top of [w], bounds [vs]. *)
+let top_reaches (recs : records) (w : Ast.ty) (t : T.t) (vs : svar list) : bool =
+  written_top w = None && vs <> [] && (let pos = covered_by_top recs w t in List.for_all (fun v -> List.mem v pos) vs)
+
+(* The parameters of the function value a written result type describes,
+   each with the instance type at that position: [: (A -> B -> C needs S)]
+   gives [A] and [B]. *)
+let rec returned_params (w : Ast.ty) (t : T.t) : (Ast.ty * T.t) list =
+  let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+  match strip_written w, t with
+  | Ast.TyNeeds (inner, _), _ -> returned_params inner t
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> (a, pa) :: returned_params b pb
+  | _ -> []
+
 (* What callers of a public function see (ocap phase 8c, after 8c-2): each
    set at a position its signature writes is the set written there, not the
    one inferred from the body.  An output's bounds are its written scopes and
@@ -1135,7 +1216,7 @@ let rec polarities ~(pos : bool) (t : T.t) : (svar * bool) list =
    The checks bound the inferred scheme by this one, so a caller only ever
    sees more than the body does, and a body edit that stays inside the
    signature cannot change a caller's verdict. *)
-let written_view (g : signature) (sc : scheme) : scheme =
+let written_view (recs : records) (g : signature) (sc : scheme) : scheme =
   if List.length g.g_params <> List.length sc.sc_params then sc
   else begin
     let tbl : (svar, Ast.needs_elem list * bool) Hashtbl.t = Hashtbl.create 16 in
@@ -1146,7 +1227,7 @@ let written_view (g : signature) (sc : scheme) : scheme =
            match List.assoc_opt v pol with
            | Some out when not (Hashtbl.mem tbl v) -> Hashtbl.replace tbl v (Option.value ~default:[] e, out)
            | _ -> ())
-        (written_positions w t)
+        (written_positions recs w t)
     in
     List.iteri
       (fun k p -> match List.nth_opt g.g_params k with Some (_, Some w) -> note ~pos:false w p | _ -> ())
@@ -1221,7 +1302,7 @@ let rec field_bound (s : st) ~(owner : string) ~(field : string) (written : Ast.
            b_callee = owner; b_param = field; b_field = true; b_bare = false; b_sig = None; b_top = top;
            b_reach = false; b_owner = ""; b_returned = false }
          :: s.store.bounds)
-    (scope_bounds written t)
+    (scope_bounds { r_decls = s.env.records; r_home = "" } written t)
 
 and record_bounds (s : st) (ty : ty option) (fields : (Ast.name * Ast.expr) list) (fts : (string * T.t) list) : unit =
   match record_decl s ty (List.map fst fts) with
@@ -1770,10 +1851,10 @@ and named_value (s : st) (c : ctx) (n : Ast.name) (key : string) : T.t =
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = n.Ast.span;
                      b_callee = n.Ast.txt; b_param = fst (List.nth g.g_params i); b_field = false; b_bare = bare;
-                     b_sig = Some (key, i); b_top = top; b_reach = top || top_reaches w p vs; b_owner = c.owner;
+                     b_sig = Some (key, i); b_top = top; b_reach = top || top_reaches (records_of s g) w p vs; b_owner = c.owner;
                      b_returned = false }
                    :: s.store.bounds)
-              (scope_bounds ~public:true w p)
+              (scope_bounds (records_of s g) ~public:true w p)
           | None -> ());
          go r (i + 1)
        | _ -> ()
@@ -1984,10 +2065,10 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es;
                      b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false; b_bare = bare;
-                     b_sig = Some (key, k); b_top = top; b_reach = top || top_reaches w a vs; b_owner = c.owner;
+                     b_sig = Some (key, k); b_top = top; b_reach = top || top_reaches (records_of s g) w a vs; b_owner = c.owner;
                      b_returned = false }
                    :: s.store.bounds)
-              (scope_bounds ~public:true w a)
+              (scope_bounds (records_of s g) ~public:true w a)
           | _ -> ())
        g.g_params
    | None -> ());
@@ -2008,7 +2089,7 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
                    b_callee = n.Ast.txt; b_param = thing; b_field = false; b_bare = bare; b_sig = None; b_top = top;
                    b_reach = false; b_owner = c.owner; b_returned = true }
                  :: s.store.bounds)
-            (scope_bounds ~public:true pw pt))
+            (scope_bounds (records_of s g) ~public:true pw pt))
        (returned_params w join)
    | _ -> ());
   (* An open or lookup may return a table populated elsewhere. A concrete
@@ -2236,7 +2317,7 @@ and state_of (s : st) (key : string) : fstate =
            let schemes = List.map (generalise s k value) acts in
            let schemes =
              match Hashtbl.find_opt s.sigs k with
-             | Some g -> List.map (written_view g) schemes
+             | Some g -> List.map (written_view (records_of s g) g) schemes
              | None -> schemes
            in
            (* The body sees a written input as what the signature lets in. *)
@@ -2705,7 +2786,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   let line_of (sp : Ast.span) = sp.Ast.start_line in
   let first_scheme key = match Hashtbl.find_opt s.states key with Some (Done (sc :: _)) -> Some sc | _ -> None in
   (* A bare parameter the capture fix can give a variable. *)
-  let fixable_param (w : Ast.ty) (p : T.t) : bool = written_top w = None && covered_by_top w p <> [] in
+  let fixable_param (g : signature) (w : Ast.ty) (p : T.t) : bool = written_top w = None && covered_by_top (records_of s g) w p <> [] in
   (* A fresh capture variable for a public function's [i]th parameter: the
      same name from every call site, so that `forge fix` applies it once. *)
   let param_var (key : string) (g : signature) (i : int) : string option =
@@ -2714,7 +2795,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
       let taken = Capture_fix.words ~params:g.g_params_span h in
       let bare_at j =
         match List.nth_opt g.g_params j, List.nth_opt sc.sc_params j with
-        | Some (_, Some w), Some p -> fixable_param w p
+        | Some (_, Some w), Some p -> fixable_param g w p
         | _ -> false
       in
       let rank = List.length (List.filter bare_at (List.init i Fun.id)) in
@@ -2760,7 +2841,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
            match List.nth_opt g.g_params i with
            | Some (pname, Some w)
              when List.exists (fun (v, e) -> v = u && match e with Some es -> written_vars es <> [] | None -> false)
-                    (written_positions w p) ->
+                    (written_positions (records_of s g) w p) ->
              Some pname
            | _ -> None)
         (List.mapi (fun i p -> (i, p)) sc.sc_params)
@@ -2778,7 +2859,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                        match e with
                        | Some es when v = u -> (match written_vars es with x :: _ -> Some x | [] -> None)
                        | _ -> None)
-                    (written_positions pw pt))
+                    (written_positions (records_of s g) pw pt))
                (returned_params w sc.sc_result)
            | None -> None))
     | _ -> None
@@ -2813,7 +2894,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                           | Some es when List.mem (v, sc.sc_val) sc.sc_flows && not (List.exists listed (written_vars es)) ->
                             (match written_vars es with x :: _ -> Some (pname, x) | [] -> None)
                           | _ -> None)
-                       (written_positions w p)
+                       (written_positions (records_of s g) w p)
                    | _ -> [])
                 sc.sc_params))
         schemes
@@ -2887,7 +2968,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                (List.mapi
                   (fun i p ->
                      match List.nth_opt g.g_params i with
-                     | Some (_, Some w) when fixable_param w p -> [ i ]
+                     | Some (_, Some w) when fixable_param g w p -> [ i ]
                      | _ -> [])
                   sc.sc_params)
            in
@@ -2905,7 +2986,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
            List.iteri
              (fun i p ->
                 match List.nth_opt g.g_params i with
-                | Some (_, Some w) when fixable_param w p ->
+                | Some (_, Some w) when fixable_param g w p ->
                   Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
                 | _ -> ())
              sc.sc_params
@@ -2931,7 +3012,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
            the function's value. *)
         let runs i =
           match List.nth_opt g.g_params i, List.nth_opt sc.sc_params i with
-          | Some (_, Some w), Some p -> List.exists (fun v -> List.mem (v, sc.sc_val) sc.sc_flows) (covered_by_top w p)
+          | Some (_, Some w), Some p -> List.exists (fun v -> List.mem (v, sc.sc_val) sc.sc_flows) (covered_by_top (records_of s g) w p)
           | _ -> false
         in
         let clause =
@@ -3012,7 +3093,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                (fun i ->
                   match List.nth_opt g.g_params i, List.nth_opt sc.sc_params i with
                   | Some (_, Some w), Some p ->
-                    List.exists (fun v -> List.exists (fun r -> List.mem (v, r) sc.sc_flows) results) (covered_by_top w p)
+                    List.exists (fun v -> List.exists (fun r -> List.mem (v, r) sc.sc_flows) results) (covered_by_top (records_of s g) w p)
                   | _ -> false)
                is
            | None -> true
@@ -3176,7 +3257,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                  (* A bare position here is the set [()] (8c-2): it takes the
                     set written nearest above it, or none. *)
                  let top_es = written_top w in
-                 let written = written_positions w sc.sc_result in
+                 let written = written_positions (records_of s g) w sc.sc_result in
                  let checks =
                    List.map
                      (fun (v, e) ->
@@ -3222,7 +3303,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                                                          && List.mem i (Option.value ~default:[] (Hashtbl.find_opt fix_params key)) ->
                                                param_var key g i
                                              | _ -> None)
-                                          (written_positions pw p)
+                                          (written_positions (records_of s g) pw p)
                                       | _ -> None)
                                    (List.mapi (fun i p -> (i, p)) sc.sc_params))
                               (back rv))
@@ -3298,7 +3379,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                            match List.nth_opt g.g_params i with
                            | Some (pname, Some w) ->
                              (* a written bare position captures nothing (8c-2) *)
-                             List.map (fun (v, e) -> (v, (pname, Some (Option.value ~default:[] e)))) (written_positions w p)
+                             List.map (fun (v, e) -> (v, (pname, Some (Option.value ~default:[] e)))) (written_positions (records_of s g) w p)
                            | Some (pname, None) ->
                              List.filter_map
                                (fun v -> if List.mem v (tvar_sets p) then None else Some (v, (pname, None)))

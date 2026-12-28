@@ -1006,6 +1006,10 @@ mod ForgeAudit do
           0
         else
           println(escalation_summary(escalations))
+          if List.any(escalations, fn ch -> match ch do
+                FuWidened(_, _) -> true
+                _ -> false
+              end) do say(["`forge audit --paths` shows which of your calls reach it."]) else () end
           println("Review the change, then accept it with `forge audit --record`.")
           1
         end

@@ -365,7 +365,7 @@ let test_outdated_preview_line () =
 let gated_deps ?(accept_caps = false) f =
   in_fixture f (fun () ->
       capture (fun () ->
-          Cmd_audit.deps_with_gate ~accept:accept_caps ~resolve:Cmd_deps.run))
+          Cmd_audit.deps_with_gate ~on_refused:ignore ~on_accepted:ignore ~accept:accept_caps ~resolve:Cmd_deps.run))
 
 (* The hand edit the todo describes: forge.toml now points `clock` at a
    different release (here a second path, clock2, whose copy also needs

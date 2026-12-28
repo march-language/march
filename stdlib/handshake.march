@@ -193,7 +193,7 @@ mod Handshake do
   and its node id is that name's (NodeIdentity.name_id). Returns the
   certificate and the node's public key, or a reason.
   """
-  fn verify_peer_cert(creds : NodeCert.Credentials, peer : Hello, now : Int) : Result((NodeCert.Cert, Bytes), String) do
+  fn verify_peer_cert(creds : NodeCert.Credentials needs c, peer : Hello, now : Int) : Result((NodeCert.Cert, Bytes), String) needs c do
     match peer.cert do
       None -> Err("Handshake: the peer sent no certificate")
       Some(hc) ->

@@ -697,7 +697,7 @@ mod SessionNode do
   when a "SessionNode.Deliver" frame arrives; it must run in that actor's
   turn.
   """
-  fn deliver(p : Party, ep : Int, from : Int, msg : Bytes) : Int do
+  fn deliver(p : Party needs c, ep : Int, from : Int, msg : Bytes) : Int needs c do
     let want = Vault.get_or(p.waiting, ekey(ep), 0)
     if ep_done(p) do
       -- Our endpoint closed or was cancelled: discard. Drained: the message
@@ -1131,7 +1131,7 @@ mod SessionNode do
   does not know which role connects next.
   """
   @[stdlib_internal]
-  fn accept_from(p : Party, conn : Peer) : (Party needs IO) do
+  fn accept_from(p : Party needs c, conn : Peer) : (Party needs (IO, c)) needs c do
     announce(PeerRegistry.raw_fd(conn), p.my_role, GlobalPid.make(p.node_id, pid_to_int(p.ep), 1), "")
     match await_hello(PeerRegistry.raw_fd(conn)) do
       (their_role, peer_pid, _fp) -> start_link(p, their_role, conn, peer_pid)
@@ -1144,7 +1144,7 @@ mod SessionNode do
   wiring mistake and fails loudly.
   """
   @[stdlib_internal]
-  fn connect_to(p : Party, their_role : Int, conn : Peer) : (Party needs IO) do
+  fn connect_to(p : Party needs c, their_role : Int, conn : Peer) : (Party needs (IO, c)) needs c do
     match await_hello(PeerRegistry.raw_fd(conn)) do
       (announced, peer_pid, _fp) ->
         if announced != their_role && announced != 0 && their_role != 0 do
@@ -1256,7 +1256,7 @@ mod SessionNode do
   whatever the role numbers say (the two-party case, where `open` never asked
   for them).
   """
-  fn require(p : Party, peers : List(Int)) : Party do
+  fn require(p : Party needs c, peers : List(Int)) : (Party needs c) needs c do
     match p.links do
       Cons(_, Nil) -> p
       _ ->
@@ -1283,7 +1283,7 @@ mod SessionNode do
   end
 
   doc "The `Session.Ops` for [p]: hand it to `Session.attach`."
-  fn ops(p : Party) : (Session.Ops needs IO) do
+  fn ops(p : Party needs c) : (Session.Ops needs (IO, c)) do
     let links = p.links
     let meta = p.meta
     let handlers = p.handlers
@@ -1594,7 +1594,7 @@ mod SessionNode do
   node's endpoint actor, so call it after driving the local role to its
   first suspension. `serve` panics on a cancellation; `run` returns it.
   """
-  fn serve_outcome(p : Party) : List((Int, String)) do
+  fn serve_outcome(p : Party needs c) : List((Int, String)) needs c do
     send(p.ep, Expect(List.length(p.links)))
     -- The heartbeats are already running (`start_link`); from here they
     -- also count the silence on each connection.
@@ -1627,7 +1627,7 @@ mod SessionNode do
   end
 
   doc "`serve_outcome`, panicking if our endpoint was cancelled; the transport's original contract."
-  fn serve(p : Party) : Unit do
+  fn serve(p : Party needs c) : Unit needs c do
     match serve_outcome(p) do
       Nil -> ()
       Cons((role, why), _) -> panic("session_node: cancelled (role " ++ int_to_string(role) ++ "): " ++ why)
@@ -1660,7 +1660,7 @@ mod SessionNode do
   end
 
   doc "Tear every connection down: close data, Bye on control, await the control reader, close control, and end the party's Endpoint actor (a cluster-mode party owns no connection: only the actor ends). Then retire the party's tables: call it once `serve` / `serve_outcome` has returned."
-  fn finish(p : Party) : Unit do
+  fn finish(p : Party needs c) : Unit needs c do
     finish_links(p)
     close_party(p)
   end
@@ -3420,7 +3420,7 @@ mod SessionNode do
   Sessions already running finish; the offer's actor ends once none is left
   (at once when none runs). Closing an offer twice is harmless.
   """
-  fn close_offer(o : Offer) : () do
+  fn close_offer(o : Offer needs c) : () do
     let live = is_alive(o.worker)
     if live do Vault.set(o.flags, "c" ++ o.id, 1) else () end
     ClusterNode.unregister(o.node, o.name)

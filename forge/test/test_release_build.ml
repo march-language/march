@@ -274,6 +274,35 @@ let test_hot_reload_sidecars () =
       let pub = String.trim (read_file (Filename.concat dir "etc/pubkey")) in
       Alcotest.(check string) "pubkey" "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" pub)
 
+(* Only a hot-reload build carries the hot-reload ABI string, which the server
+   compares with a patch's.  Both forges are asked: the
+   March one (dune passes its path) and the OCaml one. *)
+let forge_march = Option.map Unix.realpath (Sys.getenv_opt "MARCH_TEST_FORGE_MARCH")
+
+let test_only_deployable_builds_hot_reload () =
+  let abi = "march-hcr-v" in
+  let old = Sys.getenv_opt "FORGE_MARCH_BIN" in
+  let restore () = Unix.putenv "FORGE_MARCH_BIN" (Option.value old ~default:"") in
+  let hot what expected = function
+    | Ok binary -> Alcotest.(check bool) what expected (contains (read_file binary) abi)
+    | Error e -> Alcotest.failf "%s: %s" what e
+  in
+  Fun.protect ~finally:restore (fun () ->
+      List.iter (fun (forge, set) ->
+          set ();
+          with_project ~hot:true (fun _root ->
+              hot (forge ^ ": dev build") false (Cmd_build.build ~release:false ());
+              hot (forge ^ ": dev build --hot-reload") true
+                (Cmd_build.build ~release:false ~hot_reload:true ());
+              hot (forge ^ ": release build") true (Cmd_build.build ~release:true ());
+              hot (forge ^ ": debug bundle") true
+                (Result.map (fun (dir, _) -> Filename.concat dir ("lib/" ^ app))
+                   (Cmd_release_build.build ~profile:"debug" ()))))
+        ((match forge_march with
+          | Some bin -> [ ("March forge", fun () -> Unix.putenv "FORGE_MARCH_BIN" bin) ]
+          | None -> Alcotest.fail "MARCH_TEST_FORGE_MARCH is not set (run through dune)")
+         @ [ ("OCaml forge", fun () -> Unix.putenv "FORGE_MARCH_BIN" "off") ]))
+
 let test_cross_linux_amd64 () =
   (* The hermetic setup above points MARCH_CROSS_SYSROOT_AMD64 at the cache
      when it exists.  Without a sysroot, march refuses the cross build, so skip
@@ -301,6 +330,7 @@ let tests = [
   Alcotest.test_case "build, daemon, ping, version, stop (real binary)" `Slow test_build_and_run;
   Alcotest.test_case "stop escalates to SIGKILL after the grace" `Slow test_stop_escalates_to_sigkill;
   Alcotest.test_case "hot-reload sidecars" `Slow test_hot_reload_sidecars;
+  Alcotest.test_case "only deployable builds are hot-reload builds" `Slow test_only_deployable_builds_hot_reload;
   Alcotest.test_case "cross build linux/amd64" `Slow test_cross_linux_amd64;
 ]
 
