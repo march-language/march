@@ -1073,8 +1073,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_max_connections_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.max_connections(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == x &&
                   b3 == a3 &&
@@ -1091,8 +1091,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_idle_timeout_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.idle_timeout(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == x &&
@@ -1109,8 +1109,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_tls_handshake_timeout_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.tls_handshake_timeout(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1127,8 +1127,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_tls_poll_interval_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.tls_poll_interval(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1145,8 +1145,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_tls_wait_for_cert_fields(s : Server)
     : {Unit | match (s, HttpServer.tls_wait_for_cert(s)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1163,8 +1163,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_header_timeout_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.header_timeout(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1181,8 +1181,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_progress_timeout_fields(s : Server, x : Int)
     : {Unit | match (s, HttpServer.progress_timeout(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1200,8 +1200,8 @@ mod UnrestrictedLaws do
   fn server_max_request_bytes_fields(s : Server, x : Int)
     : {Unit | if x < 1 do true else
               match (s, HttpServer.max_request_bytes(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1219,8 +1219,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_protocols_fields(s : Server, x : List(Protocol))
     : {Unit | match (s, HttpServer.protocols(s, x)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1237,8 +1237,8 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn server_http2_fields(s : Server)
     : {Unit | match (s, HttpServer.http2(s)) do
-                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12)),
-                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12))) ->
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
                   b0 == a0 &&
                   b2 == a2 &&
                   b3 == a3 &&
@@ -1249,6 +1249,24 @@ mod UnrestrictedLaws do
                   b9 == a9 &&
                   b11 == a11 &&
                   b12 == [Http2, Http1]
+              end} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn server_http3_fields(s : Server)
+    : {Unit | match (s, HttpServer.http3(s)) do
+                (Server(a0, _, a2, a3, ServerOpts(_, a5, a6, a7, a8, a9, _, a11, a12, _)),
+                 Server(b0, _, b2, b3, ServerOpts(_, b5, b6, b7, b8, b9, _, b11, b12, _))) ->
+                  b0 == a0 &&
+                  b2 == a2 &&
+                  b3 == a3 &&
+                  b5 == a5 &&
+                  b6 == a6 &&
+                  b7 == a7 &&
+                  b8 == a8 &&
+                  b9 == a9 &&
+                  b11 == a11 &&
+                  b12 == a12
               end} do () end
 
   -- Frame metadata survives changes to the storage representation.
@@ -3392,20 +3410,20 @@ mod UnrestrictedLaws do
   @[symbolic]
   fn append_plain_listener(s : Server, port : Int, plugs : List(Conn -> Conn))
     : {Unit | match s do
-                Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog, ls, max_bytes, prefs)) ->
+                Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog, ls, max_bytes, prefs, h3)) ->
                   same_value(HttpServer.plain_listener(s, port, plugs),
                     Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog,
-                      List.append(ls, [ListenerSpec(port, Cleartext, [Http1], Some(plugs))]), max_bytes, prefs)))
+                      List.append(ls, [ListenerSpec(port, Cleartext, [Http1], Some(plugs))]), max_bytes, prefs, h3)))
               end} do () end
 
   @[lemma]
   @[symbolic]
   fn append_listener(s : Server, port : Int, transport : Transport, protocols : List(Protocol))
     : {Unit | match s do
-                Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog, ls, max_bytes, prefs)) ->
+                Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog, ls, max_bytes, prefs, h3)) ->
                   same_value(HttpServer.listener(s, port, transport, protocols),
                     Server(p, pipe, mc, idle, ServerOpts(t, hs, poll, wait, hdr, prog,
-                      List.append(ls, [ListenerSpec(port, transport, protocols, None)]), max_bytes, prefs)))
+                      List.append(ls, [ListenerSpec(port, transport, protocols, None)]), max_bytes, prefs, h3)))
               end} do () end
 
   -- Range orientation, congruence and traversal order.

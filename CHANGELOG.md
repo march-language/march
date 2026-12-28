@@ -45,6 +45,10 @@ git log is authoritative for exact commits.
   streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
   programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
+- **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
+  HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers do not find it by
+  themselves yet: the server does not send `Alt-Svc`.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
@@ -349,6 +353,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
+  `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
+  `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
+  contains `>` or there are spaces around `method = "post"`. **Rebuild apps that use `~H` forms.** What
+  can change in existing templates:
+  - A form whose method is itself interpolated (`method="${m}"`) gets a token and a new warning,
+    `csrf_method_unknown`.
+  - A `${CSRF.tag(conn)}` you added by hand to work around this is still the only token, and now gets the
+    `redundant_csrf_token` warning. A token from a variable or a partial is now sent twice.
+  - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
+    already was without the hole. The message says what to write.
+  - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
+  was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
+  attribute value no longer stops the injection.
 - **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
   as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
   the connection had been.

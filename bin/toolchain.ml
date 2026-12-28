@@ -1039,6 +1039,7 @@ let ensure_runtime_so () =
       ^ (opt_file (Filename.concat runtime_dir "march_observe_debug.c")) (* signed debug verbs *)
       ^ (opt_file (Filename.concat runtime_dir "march_sig.c")) (* deploy-key signatures, nonces, audit log *)
       ^ (opt_file (Filename.concat runtime_dir "march_authority.c")) (* the run-time authority's policy (ocap p4) *)
+      ^ (opt_file (Filename.concat runtime_dir "march_h3_host.c"))  (* http_server_set_http3, likewise a stub *)
       ^ (opt_file (Filename.concat runtime_dir "march_quic.c"))  (* quic_* builtins, without -DMARCH_QUIC: stubs that say no *)
       ^ (opt_file (Filename.concat runtime_dir "march_reclaim.c"))  (* epoch reclamation of dead procs; referenced by march_scheduler.c *)
     in
