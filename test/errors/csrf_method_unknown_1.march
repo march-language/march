@@ -1,0 +1,12 @@
+-- A ~H form whose method is a hole: the compiler cannot tell whether it needs
+-- a CSRF token, so it injects one and says so.
+mod CsrfMethodUnknown do
+  mod CSRF do
+    fn tag(conn : String) : IOList do IOList.from_string(conn) end
+    fn tag_string(conn : String) : String do conn end
+  end
+
+  fn page(conn : String, m : String) : IOList do
+    ~H"""<form method="${m}" action="/save"><button>Go</button></form>"""
+  end
+end

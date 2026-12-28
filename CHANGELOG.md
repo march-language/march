@@ -346,6 +346,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
+  `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
+  `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
+  contains `>` or there are spaces around `method = "post"`. **Rebuild apps that use `~H` forms.** What
+  can change in existing templates:
+  - A form whose method is itself interpolated (`method="${m}"`) gets a token and a new warning,
+    `csrf_method_unknown`.
+  - A `${CSRF.tag(conn)}` you added by hand to work around this is still the only token, and now gets the
+    `redundant_csrf_token` warning. A token from a variable or a partial is now sent twice.
+  - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
+    already was without the hole. The message says what to write.
+  - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
+  was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
+  attribute value no longer stops the injection.
 - **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
   as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
   the connection had been.

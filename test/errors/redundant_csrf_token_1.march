@@ -1,0 +1,12 @@
+-- The author's own token in a ~H form whose tag has a hole: the form keeps
+-- exactly that one, and the warning says it is not needed.
+mod RedundantCsrfToken do
+  mod CSRF do
+    fn tag(conn : String) : IOList do IOList.from_string(conn) end
+    fn tag_string(conn : String) : String do conn end
+  end
+
+  fn page(conn : String, id : String) : IOList do
+    ~H"""<form method="post" action="/reset/${id}">${CSRF.tag(conn)}</form>"""
+  end
+end
