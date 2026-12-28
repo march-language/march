@@ -11,6 +11,7 @@
 --   forge-march tree [--cycles]
 --   forge-march why [--explain] [--] PACKAGE
 --   forge-march audit [--record] [--inferred] [--allow-unanalyzable]
+--   forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 --   forge-march audit-why [--explain] FACTS_FILE
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
@@ -54,6 +55,8 @@ mod ForgeMain do
                  | FmCompile(String)
                  | FmRun(Bool, String, Option(String), List(String))
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
+                 -- FmAuditPaths(record, gate, only, facts)
+                 | FmAuditPaths(Bool, Bool, List(String), String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -155,6 +158,17 @@ mod ForgeMain do
       Cons("--from", Cons(name, rest)) -> why_cap_args(rest, explain, all, Some(name))
       Cons(facts, Cons(cap, Nil)) ->
         if string_starts_with(facts, "-") do FmUsage else FmWhyCap(explain, all, from, facts, cap) end
+      _ -> FmUsage
+    end
+  end
+
+  -- audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
+  pfn paths_args(args : List(String), record : Bool, gate : Bool, picked : List(String)) : FmCommand do
+    match args do
+      Cons("--record", rest) -> paths_args(rest, true, gate, picked)
+      Cons("--gate", rest) -> paths_args(rest, record, true, picked)
+      Cons("--only", Cons(p, rest)) -> paths_args(rest, record, gate, Cons(p, picked))
+      Cons(file, Nil) -> if string_starts_with(file, "-") do FmUsage else FmAuditPaths(record, gate, picked, file) end
       _ -> FmUsage
     end
   end
@@ -284,6 +298,7 @@ mod ForgeMain do
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
+      Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
       Cons("audit-why", Cons(file, Nil)) -> if string_starts_with(file, "-") do FmUsage else FmAuditWhy(false, file) end
@@ -377,6 +392,8 @@ mod ForgeMain do
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
       FmAuditNarrow(false) -> finish(ForgeNarrow.run(world, outside(), cwd))
       FmAuditNarrow(true) -> finish(ForgeNarrow.apply(world, outside(), cwd))
+      FmAuditPaths(true, _, picked, file) -> finish(ForgePaths.record(cwd, file, picked))
+      FmAuditPaths(false, gate, picked, file) -> finish(ForgePaths.run(cwd, file, gate, picked))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
@@ -399,6 +416,7 @@ mod ForgeMain do
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-narrow [--apply]")
+        IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")

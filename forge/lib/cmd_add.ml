@@ -160,7 +160,8 @@ let run ?(accept_caps = false) ~name ~git ~tag ~branch ~rev ~path ~dev ~dev_only
           in
           (match
              Result.bind (Project.load ())
-               (Cmd_audit.gate_dependency_change ~accept:accept_caps ~touched)
+               (Cmd_audit.gate_dependency_change ~on_refused:Cmd_audit_paths.explain_refusal
+                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:accept_caps ~touched)
            with
            | Ok () ->
              Printf.printf "done.\n%!";

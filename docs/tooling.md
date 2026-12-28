@@ -1178,6 +1178,7 @@ forge audit                                      # exit 1 if a dependency gained
 forge audit --inferred                           # infer each set from the code (`march caps`), not `needs`
 forge audit --inferred --allow-unanalyzable      # gate on the deps that typecheck; list the rest
 forge audit --why IO.Network                     # which dependencies hold it, and by which dependency paths
+forge audit --paths                              # which of your calls reach a capability they did not reach when recorded
 forge audit --narrow                             # the smallest grant each dependency can work with
 forge audit --narrow --apply                     # write those grants, and narrow your own needs lines
 forge audit --why IO.Network --explain           # one proof per answer: the facts and the rule behind each step

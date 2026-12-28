@@ -27,7 +27,7 @@
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
 #   ocaml-build   (ubuntu) ─┬─ property-tests × 3
 #                           ├─ cross-linux-oracle
-#                           ├─ determinism (small corpus on PRs, full on main as 2 shards)
+#                           ├─ determinism (small corpus on PRs, full on main as 4 shards)
 #                           └─ property-oracle × 2 (4 case lists each)
 #
 # Two other changes cut the per-job floor and the per-compile cost:
@@ -1403,7 +1403,7 @@ jobs:
   #
   # Corpus by event (2026-10-07): pull requests run `--corpus small` (the
   # TIR snapshot programs + topology_app, ~30 programs, ~2 min), pushes to
-  # main run `--corpus all` (~417 programs, ~50 min). The full corpus was the
+  # main run `--corpus all` (then ~417 programs, ~50 min). The full corpus was the
   # slowest job on every PR. A drift that only a program outside the small
   # corpus shows is caught by the next main run, which the nightly gate reads.
   determinism:
@@ -1419,10 +1419,14 @@ jobs:
     # 2026-11-04: `--corpus all` also runs the `--check` leg over test/errors
     # (~340 programs at ~6.5 CPU-s each, measured locally), about 5 more
     # minutes per shard at the dev box's speed.
+    # 2026-12-28: four shards. With ~1260 programs, two shards took 57-58 of
+    # the 60 minutes on 2026-12-23 and hit the limit on nearly every main push
+    # after it. A shard is now ~320 programs, ~30 min at that rate; the extra
+    # cost is two more set-ups (~30 s each).
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2]' || '[1]') }}
+        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2, 3, 4]' || '[1]') }}
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
@@ -1458,11 +1462,11 @@ jobs:
         timeout-minutes: 5
         run: scripts/determinism-oracle.sh --self-test
 
-      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/2', matrix.shard) || 'small corpus' }})
+      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/4', matrix.shard) || 'small corpus' }})
         timeout-minutes: 60
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then
-            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/2
+            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/4
           else
             scripts/determinism-oracle.sh --corpus small
           fi
