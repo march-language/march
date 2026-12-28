@@ -304,6 +304,7 @@ type field_need = {
   need_name : string;
   need_ty   : ty;
   need_site : constraint_site option;
+  need_read : bool;   (** the program reads the field: only the message differs *)
 }
 
 type env = {
@@ -2964,65 +2965,76 @@ let lift_pending_constraints env level sch =
     in
     let fields = List.filter_map (fun n ->
         match var_id n.need_rec with
-        | Some _ ->
+        | Some id when not (List.exists (function
+            | CField (r, f, _) -> f = n.need_name && var_id r = Some id
+            | _ -> false) cs) ->
           quantify n.need_ty;
           Some (CField (n.need_rec, n.need_name, n.need_ty))
-        | None -> None) !(env.pending_fields)
+        | _ -> None) !(env.pending_fields)
     in
     if lifted = [] && fields = [] then sch
     else Poly (ids @ List.rev !extra, cs @ List.rev lifted @ fields, t)
 
-(** [instantiate level env sch] replaces each quantified variable in [sch]
-    with a fresh unification variable at [level].  Any class constraints
-    carried by [sch] are instantiated and appended to [env.pending_constraints]
-    so they can be discharged at the enclosing declaration boundary. *)
-let instantiate ?use_span ?use_name level env = function
+(** [t] with each variable whose id [subst] maps replaced by its image.  A
+    refinement wrapper is kept, so a call site still sees the predicate on the
+    parameter type. *)
+let rec subst_vars (subst : (int * ty) list) t =
+  let go = subst_vars subst in
+  match t with
+  | TRefine (base, b, p) -> TRefine (go base, b, p)
+  | _ ->
+    match repr t with
+    | TVar r ->
+      (match !r with
+       | Unbound (id, _) -> Option.value ~default:t (List.assoc_opt id subst)
+       | Link _ -> assert false (* repr always follows links; this is unreachable *))
+    | TCon   (n, args)   -> TCon   (n, List.map go args)
+    | TArrow (a, b)      -> TArrow (go a, go b)
+    | TTuple ts          -> TTuple (List.map go ts)
+    | TRecord flds       -> TRecord (List.map (fun (n, t) -> (n, go t)) flds)
+    | TLin   (l, t)      -> TLin   (l, go t)
+    | TNatOp (op, a, b)  -> TNatOp (op, go a, go b)
+    | TChan  _           -> t   (* session_ty has no polymorphic variables *)
+    | TRefine (base, _, _) -> go base  (* unreachable: a behind-a-link refinement, repr-stripped *)
+    | TNat _ | TError    -> t
+
+(** Raise the constraints [cs] of a scheme, instantiated by [subst], on
+    behalf of the use at [site]. *)
+let push_scheme_constraints env ~site subst cs =
+  let inst = subst_vars subst in
+  List.iter (function
+      | CField (r, need_name, t) ->
+        env.pending_fields :=
+          { need_rec = inst r; need_name; need_ty = inst t;
+            need_site = site; need_read = false }
+          :: !(env.pending_fields)
+      | c ->
+        let c = match c with
+          | CNum t -> CNum (inst t)
+          | CAdd t -> CAdd (inst t)
+          | COrd t -> COrd (inst t)
+          | CInterface (n, t) -> CInterface (n, inst t)
+          | CADTBound (n, t) -> CADTBound (n, inst t)
+          | CTNatBound t -> CTNatBound (inst t)
+          | CField _ -> c in
+        env.pending_constraints := (c, site) :: !(env.pending_constraints))
+    (List.rev cs)
+
+(** [instantiate_known ~skip level env sch] replaces each quantified variable
+    in [sch] with a fresh unification variable at [level].  Any class
+    constraints carried by [sch], after the first [skip], are instantiated
+    and appended to [env.pending_constraints] so they can be discharged at the
+    enclosing declaration boundary. *)
+let instantiate_known ?use_span ?use_name ?(skip = 0) level env = function
   | Mono ty -> ty
   | Poly (ids, cs, ty) ->
     let subst = List.map (fun id -> (id, fresh_var level)) ids in
-    let rec inst t =
-      (* Preserve a refinement wrapper through instantiation so call sites see
-         the predicate on the parameter type; only the base is instantiated. *)
-      match t with
-      | TRefine (base, b, p) -> TRefine (inst base, b, p)
-      | _ ->
-      match repr t with
-      | TVar r ->
-        (match !r with
-         | Unbound (id, _) ->
-           (match List.assoc_opt id subst with
-            | Some t' -> t'
-            | None    -> t)
-         | Link _ -> assert false  (* repr always follows links; this is unreachable *))
-      | TCon   (n, args)   -> TCon   (n, List.map inst args)
-      | TArrow (a, b)      -> TArrow (inst a, inst b)
-      | TTuple ts          -> TTuple (List.map inst ts)
-      | TRecord flds       -> TRecord (List.map (fun (n, t) -> (n, inst t)) flds)
-      | TLin   (l, t)      -> TLin   (l, inst t)
-      | TNatOp (op, a, b)  -> TNatOp (op, inst a, inst b)
-      | TChan  _           -> t   (* session_ty has no polymorphic variables *)
-      | TRefine (base, _, _) -> inst base  (* unreachable: a behind-a-link refinement, repr-stripped *)
-      | TNat _ | TError    -> t
-    in
-    let inst_cs = List.map (function
-        | CNum t -> CNum (inst t)
-        | CAdd t -> CAdd (inst t)
-        | COrd t -> COrd (inst t)
-        | CInterface (n, t) -> CInterface (n, inst t)
-        | CADTBound (n, t) -> CADTBound (n, inst t)
-        | CTNatBound t -> CTNatBound (inst t)
-        | CField (r, n, t) -> CField (inst r, n, inst t)) cs
-    in
     let site = match use_span, use_name with
       | Some cs_span, Some cs_name -> Some { cs_span; cs_name }
       | _ -> None
     in
-    List.iter (function
-        | CField (need_rec, need_name, need_ty) ->
-          env.pending_fields :=
-            { need_rec; need_name; need_ty; need_site = site } :: !(env.pending_fields)
-        | c -> env.pending_constraints := (c, site) :: !(env.pending_constraints))
-      (List.rev inst_cs);
+    push_scheme_constraints env ~site subst
+      (if skip = 0 then cs else List.filteri (fun i _ -> i >= skip) cs);
     (* A1 witnesses: record the scheme (deduped by ids) and, if this call
        site supplied a span, the instantiation's type-argument vector. The
        fresh vars in `subst` are ordinary unification vars; they resolve
@@ -3037,4 +3049,188 @@ let instantiate ?use_span ?use_name level env = function
        Hashtbl.replace env.linear_generic_uses sp
          (name, ids, List.map snd subst, ty, env.trusted_linear_body)
      | _ -> ());
-    inst ty
+    subst_vars subst ty
+
+(* =================================================================
+   Early uses: a use of a function checked before the function's type is
+   final (specs/lang/core-march-types.md §2.5).
+
+   Every function has one [early_fn] for the length of a check, reached from
+   the scheme it is pre-bound to.  A use of it before its type is final gets
+   an instance OF ITS OWN and is remembered here; [Typecheck.settle_early]
+   compares each one with the definition once that is known, and generalizes a
+   function whose type rests on such a use only after the use is settled, with
+   the whole recursive group it belongs to.
+   ================================================================= *)
+
+(** The level of a variable that stands for a part of a function's type that
+    is not known yet.  Above 0, so the function that used it can still be
+    generalized over it once it is settled; below the level of every body, so
+    nothing generalizes over it before. *)
+let open_level = 1
+
+type early_state =
+  | Unchecked              (** the definition has not been reached *)
+  | Checking of ty         (** its body is being checked; the type recursion sees *)
+  | Open of scheme         (** checked, but its type rests on uses not settled yet:
+                               the variables at [open_level] are still to be found *)
+  | Closed of scheme       (** final *)
+
+(** What an annotation says about a function before its body is checked. *)
+type early_shape =
+  | Declared of scheme     (** every parameter and the result are annotated *)
+  | Partly of scheme       (** the arity and the annotated parts; the rest is unknown *)
+
+type early_fn = {
+  ef_name   : string;
+  ef_module : string;            (** the path it is defined under *)
+  ef_def    : Ast.fn_def option; (** [None] for a module-level [let] *)
+  ef_span   : Ast.span;
+  ef_ph     : ty;                (** the variable it is pre-bound to *)
+  mutable ef_prebound : scheme option;  (** the scheme pass 1 read off its annotations,
+                                        for other modules ([prebind_fn_scheme]) *)
+  mutable ef_state    : early_state;
+  mutable ef_uses     : early_use list;   (** early uses OF it *)
+  mutable ef_deps     : early_use list;   (** early uses its own body made *)
+  mutable ef_on_close : (unit -> unit) option;
+}
+
+and early_use = {
+  eu_span   : Ast.span option;
+  eu_name   : string;
+  eu_ty     : ty;
+  eu_env    : env;
+  eu_target : early_fn;
+  eu_owner  : early_fn option;   (** the function or [let] whose body it is in *)
+  mutable eu_skip : int;         (** how many of the target's constraints it has raised *)
+  mutable eu_args : Ast.span list; (** the arguments, when it is a call *)
+  mutable eu_done : bool;
+}
+
+type early_table = {
+  et_by_id  : (int, early_fn) Hashtbl.t;
+  et_by_key : (string * Ast.span, early_fn) Hashtbl.t;
+  mutable et_owner      : early_fn option;
+  mutable et_open       : early_fn list;
+  mutable et_unsettled  : int;
+  mutable et_last       : early_use option;
+  mutable et_later      : (ty * (unit -> unit)) list;
+                           (** judgements that wait for a type an early use gives *)
+}
+
+let new_early_table () =
+  { et_by_id = Hashtbl.create 256; et_by_key = Hashtbl.create 256; et_owner = None;
+    et_open = []; et_unsettled = 0; et_last = None; et_later = [] }
+
+(** This check's table; [Typecheck.check_module_core] installs a fresh one. *)
+let early : early_table ref = ref (new_early_table ())
+
+(** The type [f]'s annotations give it, wired to [surface_ty]'s reading by
+    [Typecheck]. *)
+let early_shape_of : (env -> early_fn -> early_shape) ref =
+  ref (fun _ _ -> Partly (Mono (fresh_var 0)))
+
+let early_register_scheme f = function
+  | Mono (TVar { contents = Unbound (id, _) }) | Poly (id :: _, _, _) ->
+    Hashtbl.replace !early.et_by_id id f
+  | _ -> ()
+
+(** The [early_fn] of the function [name] defined at [span] in module [path],
+    made on first request.  The span tells an entry module's `f` from the `f`
+    of a nested module that shares the entry's name. *)
+let early_fn ~path ~name ~span def =
+  let key = (path ^ "." ^ name, span) in
+  match Hashtbl.find_opt !early.et_by_key key with
+  | Some f -> f
+  | None ->
+    let ph = fresh_var 0 in
+    let f = { ef_name = name; ef_module = path; ef_def = def; ef_span = span; ef_ph = ph;
+              ef_prebound = None; ef_state = Unchecked; ef_uses = []; ef_deps = [];
+              ef_on_close = None } in
+    Hashtbl.replace !early.et_by_key key f;
+    early_register_scheme f (Mono ph);
+    f
+
+let early_fn_of_scheme sch =
+  match sch with
+  | Mono (TVar { contents = Unbound (id, _) }) | Poly (id :: _, _, _) ->
+    Hashtbl.find_opt !early.et_by_id id
+  | _ -> None
+
+(** What a name bound to [sch] is bound to now: an [early_fn]'s final scheme
+    once it has one, else [sch]. *)
+let early_resolve sch =
+  match early_fn_of_scheme sch with
+  | Some { ef_state = Closed s; _ } -> s
+  | _ -> sch
+
+(** The unbound variables above level 0 in [tys], outside [except]. *)
+let open_vars ?(except = []) tys =
+  let acc = ref [] in
+  let rec go t = match repr t with
+    | TVar { contents = Unbound (id, l) } ->
+      if l > 0 && not (List.mem id except || List.mem id !acc) then acc := id :: !acc
+    | TVar _ | TChan _ | TNat _ | TError -> ()
+    | TCon (_, ts) | TTuple ts -> List.iter go ts
+    | TArrow (a, b) | TNatOp (_, a, b) -> go a; go b
+    | TRecord flds -> List.iter (fun (_, t) -> go t) flds
+    | TLin (_, t) | TRefine (t, _, _) -> go t in
+  List.iter go tys;
+  List.rev !acc
+
+let constraint_types = function
+  | CNum t | CAdd t | COrd t | CInterface (_, t) | CADTBound (_, t) | CTNatBound t -> [ t ]
+  | CField (r, _, t) -> [ r; t ]
+
+let scheme_open_vars = function
+  | Mono t -> open_vars [ t ]
+  | Poly (ids, cs, t) -> open_vars ~except:ids (t :: List.concat_map constraint_types cs)
+
+(** Remember a use of [f], whose type is not final, and return its type.
+    Each use gets its own copy of the parts still unknown, so two early uses
+    of a generic function can differ; they sit at [open_level] (level 0 when
+    no function or [let] owns the use: nothing will be generalized over it). *)
+let use_early ?use_span ?use_name level env (f : early_fn) =
+  let site = match use_span, use_name with
+    | Some cs_span, Some cs_name -> Some { cs_span; cs_name }
+    | _ -> None in
+  let unknown = if !early.et_owner = None then 0 else open_level in
+  let copy ~bound sch =
+    let ids, cs, t = match sch with Mono t -> ([], [], t) | Poly (ids, cs, t) -> (ids, cs, t) in
+    let subst =
+      List.map (fun id -> (id, fresh_var bound)) ids
+      @ List.map (fun id -> (id, fresh_var unknown)) (scheme_open_vars sch) in
+    push_scheme_constraints env ~site subst cs;
+    (subst_vars subst t, List.length cs) in
+  let ty, eu_skip = match f.ef_state with
+    | Open sch -> copy ~bound:level sch
+    | _ ->
+      let shape = !early_shape_of env f in
+      (match shape with
+       | Declared sch -> copy ~bound:level sch
+       | Partly sch -> copy ~bound:unknown sch) in
+  let u = { eu_span = use_span; eu_name = Option.value ~default:f.ef_name use_name;
+            eu_ty = ty; eu_env = env; eu_target = f; eu_owner = !early.et_owner;
+            eu_skip; eu_args = []; eu_done = false } in
+  f.ef_uses <- u :: f.ef_uses;
+  (match u.eu_owner with Some o -> o.ef_deps <- u :: o.ef_deps | None -> ());
+  !early.et_unsettled <- !early.et_unsettled + 1;
+  !early.et_last <- Some u;
+  ty
+
+(** Give the early use that is the callee at [callee], if there is one, the
+    call's argument spans, so a mismatch found when it is settled can point at
+    the argument. *)
+let note_early_args ~callee args =
+  match !early.et_last with
+  | Some u when u.eu_span = Some callee -> u.eu_args <- args
+  | _ -> ()
+
+(** The type of one use of a name bound to [sch]: a fresh instance, or, for a
+    function whose type is not final, [use_early]'s. *)
+let instantiate ?use_span ?use_name level env sch =
+  match early_fn_of_scheme sch with
+  | None -> instantiate_known ?use_span ?use_name level env sch
+  | Some { ef_state = Closed s; _ } -> instantiate_known ?use_span ?use_name level env s
+  | Some { ef_state = Checking t; _ } -> t
+  | Some f -> use_early ?use_span ?use_name level env f

@@ -165,6 +165,7 @@ type field_need = {
   need_name : string;
   need_ty : Typecheck_types.ty;
   need_site : Typecheck_types.constraint_site option;
+  need_read : bool;
 }
 
 type env = {
@@ -489,3 +490,88 @@ val instantiate :
   env ->
   Typecheck_types.scheme ->
   Typecheck_types.ty
+
+(** [instantiate] for a scheme known to be final; raises the scheme's
+    constraints after the first [skip]. *)
+val instantiate_known :
+  ?use_span:Typecheck_types.Ast.span ->
+  ?use_name:string ->
+  ?skip:int ->
+  int ->
+  env ->
+  Typecheck_types.scheme ->
+  Typecheck_types.ty
+val subst_vars :
+  (int * Typecheck_types.ty) list -> Typecheck_types.ty -> Typecheck_types.ty
+
+(* Early uses: see the .ml. *)
+
+(** The level of a variable that stands for a part of a function's type that
+    is not known yet.  Above 0, so the function that used it can still be
+    generalized over it once it is settled; below the level of every body, so
+    nothing generalizes over it before. *)
+val open_level : int
+
+type early_state =
+  | Unchecked              (** the definition has not been reached *)
+  | Checking of Typecheck_types.ty         (** its body is being checked; the type recursion sees *)
+  | Open of Typecheck_types.scheme         (** checked, but its type rests on uses not settled yet:
+                               the variables at [open_level] are still to be found *)
+  | Closed of Typecheck_types.scheme       (** final *)
+
+(** What an annotation says about a function before its body is checked. *)
+type early_shape =
+  | Declared of Typecheck_types.scheme     (** every parameter and the result are annotated *)
+  | Partly of Typecheck_types.scheme       (** the arity and the annotated parts; the rest is unknown *)
+
+type early_fn = {
+  ef_name   : string;
+  ef_module : string;            (** the path it is defined under *)
+  ef_def    : Typecheck_types.Ast.fn_def option; (** [None] for a module-level [let] *)
+  ef_span   : Typecheck_types.Ast.span;
+  ef_ph     : Typecheck_types.ty;                (** the variable it is pre-bound to *)
+  mutable ef_prebound : Typecheck_types.scheme option;  (** the scheme pass 1 read off its annotations,
+                                        for other modules ([prebind_fn_scheme]) *)
+  mutable ef_state    : early_state;
+  mutable ef_uses     : early_use list;   (** early uses OF it *)
+  mutable ef_deps     : early_use list;   (** early uses its own body made *)
+  mutable ef_on_close : (unit -> unit) option;
+}
+
+and early_use = {
+  eu_span   : Typecheck_types.Ast.span option;
+  eu_name   : string;
+  eu_ty     : Typecheck_types.ty;
+  eu_env    : env;
+  eu_target : early_fn;
+  eu_owner  : early_fn option;   (** the function or [let] whose body it is in *)
+  mutable eu_skip : int;         (** how many of the target's constraints it has raised *)
+  mutable eu_args : Typecheck_types.Ast.span list; (** the arguments, when it is a call *)
+  mutable eu_done : bool;
+}
+
+type early_table = {
+  et_by_id  : (int, early_fn) Hashtbl.t;
+  et_by_key : (string * Typecheck_types.Ast.span, early_fn) Hashtbl.t;
+  mutable et_owner      : early_fn option;
+  mutable et_open       : early_fn list;
+  mutable et_unsettled  : int;
+  mutable et_last       : early_use option;
+  mutable et_later      : (Typecheck_types.ty * (unit -> unit)) list;
+                           (** judgements that wait for a type an early use gives *)
+}
+
+val new_early_table : unit -> early_table
+val early : early_table ref
+val early_shape_of : (env -> early_fn -> early_shape) ref
+val early_register_scheme : early_fn -> Typecheck_types.scheme -> unit
+val early_fn :
+  path:string -> name:string -> span:Typecheck_types.Ast.span ->
+  Typecheck_types.Ast.fn_def option -> early_fn
+val early_fn_of_scheme : Typecheck_types.scheme -> early_fn option
+val early_resolve : Typecheck_types.scheme -> Typecheck_types.scheme
+val open_vars : ?except:int list -> Typecheck_types.ty list -> int list
+val constraint_types : Typecheck_types.constraint_ -> Typecheck_types.ty list
+val scheme_open_vars : Typecheck_types.scheme -> int list
+val note_early_args :
+  callee:Typecheck_types.Ast.span -> Typecheck_types.Ast.span list -> unit

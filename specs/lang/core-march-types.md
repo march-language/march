@@ -2267,7 +2267,9 @@ seeds every module member's **qualified** key (`App.id`, and for the entry
 module its own `Main.id`) into the environment so siblings can typecheck against
 each other before their own declarations are reached; for an *unannotated* fn,
 `prebind_fn_scheme` returns `None`, so the qualified key is seeded as a fresh
-`Mono (fresh_var)` **placeholder**. Meanwhile desugar's `qualify_module_refs`
+`Mono (fresh_var)` **placeholder**. (A use that meets the placeholder before the
+definition is checked is an *early use*; see "Uses checked before the definition"
+at the end of this section.) Meanwhile desugar's `qualify_module_refs`
 (`lib/desugar/desugar.ml`) rewrites every intra-nested-module reference to that
 qualified form. The main check pass then runs `check_fn` on each declaration and
 **reconciles** the placeholder to the real body-checked scheme. `(T-QualRef)`
@@ -2323,6 +2325,47 @@ the fix:
 (Full root-cause narrative and the 25-case `nested_mod_prebind_erasure` unit
 group: `.superpowers/sdd/prebind-fix-report.md`; the `specs/todos/`
 "Nested-module qualified-prebind type-erasure" Done entry.)
+
+**Uses checked before the definition.** Functions are checked in dependency order
+where the declarations allow it: a run of functions callees first, sibling modules
+by the modules they refer to. A use can still come first: one member of a recursive
+group, an actor's handler, an `impl`, a test or a module-level `let` above the
+function, a function above such a `let`, one module of a cycle, a nested module that
+calls the module around it. The rule is the same for all of them, and is
+Hindley-Milner's rule for a binding group:
+
+```
+(T-Early)  f is used at uᵢ before its scheme is known
+           uᵢ : τᵢ     τᵢ fresh, or an instance of f's annotation if f is fully annotated
+           later  Γ ⊢ f : σ_f
+           ────────────────────────────────────────────────
+           each τᵢ must be an instance of σ_f, and satisfies σ_f's constraints
+
+(T-Rec)    f₁ … fₙ use each other
+           ────────────────────────────────────────────────
+           their types are generalized together, after the last one is checked;
+           inside the group an unannotated member has one type
+```
+
+(lib/typecheck/typecheck_early.ml.) What follows from it:
+
+- Each early use has an instance of its own, so `id(1)` and `id("s")` above
+  `fn id(x) do x end` both typecheck.
+- A function whose type rests on an early use is generalized only when that use is
+  settled. `fn wrap(x) do id(x) end` above `id` is still generic for its own callers.
+- In `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with
+  `fn a(r, k) do if k == 0 do r else b(r, k - 1) end end`, both take an `Int`, and
+  `a("s", 3)` is an error.
+- A member of a group that is used at two types inside the group, in a parameter
+  whose type goes through the other members, needs a full annotation (polymorphic
+  recursion). A function that calls *itself* at another type is refused even when
+  annotated.
+- A mismatch is reported at the early use, with a label on the definition.
+
+Before 2026-12-28 the uses were compared with the definition only when the
+definition was not generic, so `a("s", 3)` typechecked and compiled code added 1 to
+the string's address. Witnesses: the `early_use` group of `test/test_compiler.ml`,
+`test/errors/type_mismatch_67`–`_70`, `test/native/early_use_generic.march`.
 
 ### 2.6 Actors: declaration, spawn, and `Pid` typing
 

@@ -1760,8 +1760,9 @@ let () = expand_record_ref := (fun env ty ->
 let needed_field_ty env rec_ty name =
   List.assoc_opt name (unknown_record_fields env rec_ty)
 
-(** Require field [name] of type [ty] of the unknown record [rec_ty]. *)
-let need_field env ~span rec_ty name ty =
+(** Require field [name] of type [ty] of the unknown record [rec_ty].  [read]:
+    the program reads the field, rather than updating or matching it. *)
+let need_field ?(read = false) env ~span rec_ty name ty =
   match needed_field_ty env rec_ty name with
   | Some known ->
     unify env ~span
@@ -1770,7 +1771,7 @@ let need_field env ~span rec_ty name ty =
       known ty
   | None ->
     env.pending_fields :=
-      { need_rec = rec_ty; need_name = name; need_ty = ty;
+      { need_rec = rec_ty; need_name = name; need_ty = ty; need_read = read;
         need_site = Some { cs_span = span; cs_name = "" } } :: !(env.pending_fields)
 
 (** Check one need against the type its record turned out to have. *)
@@ -1787,7 +1788,9 @@ let check_field_need env ~span (n : field_need) =
      | Some fty ->
        unify env ~span
          ~reason:(Some (RBuiltin
-           (Printf.sprintf "field `%s` must keep its original type" n.need_name)))
+           (Printf.sprintf
+              (if n.need_read then "The record's field `%s` has another type."
+               else "field `%s` must keep its original type") n.need_name)))
          fty n.need_ty
      | None ->
        Err.report env.errors

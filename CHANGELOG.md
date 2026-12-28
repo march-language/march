@@ -350,6 +350,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
+  `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
+  native code added 1 to the string's address. The same went for a function used above its definition from an actor,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested module. The error is at the wrong
+  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Updating a record whose fields are known only at run time works in compiled programs.** After
   `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
   `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
