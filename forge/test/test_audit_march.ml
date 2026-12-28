@@ -191,8 +191,15 @@ let has ~sub text =
 
 let drop_trace err =
   String.split_on_char '\n' err
-  |> List.filter (fun l -> not (String.length l >= 7 && String.sub l 0 7 = "forge: "))
+  |> List.filter (fun l -> not (String.starts_with ~prefix:"forge: " l || String.starts_with ~prefix:"note: calls into" l))
   |> String.concat "\n"
+
+(* The calls that `--record` adds at the end of the file are only written with
+   the program, which is not what is compared here (test_audit_paths.ml). *)
+let without_calls text =
+  let rec before = function l :: rest when l <> "[calls]" -> l :: before rest | [] | _ :: _ -> [] in
+  let lines = String.split_on_char '\n' text in
+  if List.mem "[calls]" lines then String.concat "\n" (before lines @ [ "" ]) else text
 
 (* One run of [sc] in a fresh copy at [t]/w, the same path for both sides. *)
 let run_scenario ~t ~bin ~forge ~march_forge ~stdlib (sc : scenario) (side : side) : outcome =
@@ -224,7 +231,7 @@ let run_scenario ~t ~bin ~forge ~march_forge ~stdlib (sc : scenario) (side : sid
     sh "cd %s && %s %s %s > %s 2> %s" (q app) (env (match side with Ocaml -> "off" | Handed -> q march_forge)) (q forge) sc.command (q out) (q err)
   in
   let err_text = read err in
-  { status; out = read out; err = drop_trace err_text; lock = read lock;
+  { status; out = read out; err = drop_trace err_text; lock = without_calls (read lock);
     ran_program = has ~sub:"forge: running " err_text; handed_back = has ~sub:"forge: the toolchain cannot answer" err_text }
 
 let describe (sc : scenario) =
