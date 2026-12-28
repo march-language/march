@@ -14,6 +14,7 @@
 
 #include "march_http_response.h"
 #include "march_http_parse_simd.h"
+#include "march_http_mux.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/uio.h>
@@ -173,11 +174,12 @@ struct conn_state {
     uint32_t      protos;
     int           h2_mode;
     struct march_h2_conn *h2;   /* freed by the event loop (close_conn) */
-    /* HTTP/2 jobs parked on green threads (the connection is never `busy`:
-     * it keeps reading and starting jobs).  A close while any is out only
-     * sets close_pending and stops the connection's events; the last job
-     * back closes it, since the jobs hold its Conns. */
-    int           h2_jobs;
+    /* What its jobs see of it.  mux.jobs counts those parked on green threads
+     * (the connection is never `busy`: it keeps reading and starting jobs).  A
+     * close while any is out only sets close_pending and stops the
+     * connection's events; the last job back closes it, since the jobs hold
+     * its Conns. */
+    march_mux_t   mux;
     /* The thread's list of HTTP/2 connections (those with an [h2]): a
      * stopping loop says GOAWAY to each and sees them out. */
     conn_state_t *h2_next, *h2_prev;
@@ -245,6 +247,8 @@ conn_state_t *conn_state_alloc(void);
  * buffers freed), or to malloc when the list already holds
  * CONN_FREE_LIST_MAX.  Any parked results must already be released. */
 void conn_state_free(conn_state_t *c);
+/* A loop thread is ending: free the states it kept for its next connections. */
+void conn_state_thread_done(void);
 
 /* Free c->rbuf if it holds no unconsumed bytes (the connection is idle).
  * Called once the requests from a read have all been served. */

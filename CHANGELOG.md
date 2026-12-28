@@ -42,6 +42,10 @@ git log is authoritative for exact commits.
   streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
   programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
+- **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
+  HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers do not find it by
+  themselves yet: the server does not send `Alt-Svc`.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
