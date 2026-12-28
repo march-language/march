@@ -39,7 +39,7 @@ Handshake.make_hello_cert(identity,nonce,role,addr,cert,eph) => {addr=addr,cert=
 Handshake.make_hello_role(identity,nonce,role) => {addr="",cert=None,identity=identity,nonce=nonce,role=role}
 HashMap.new() => HamtHashMap(HEmpty)
 HttpClient.new_client() => Client(Nil,Nil,Nil,0,0,0)
-HttpServer.new(port) => Server(port,Nil,1000,60,ServerOpts(None,10,60,false,30,30,Nil,33554432,Cons(Http1,Nil)))
+HttpServer.new(port) => Server(port,Nil,1000,60,ServerOpts(None,10,60,false,30,30,Nil,33554432,Cons(Http1,Nil),None))
 IOList.empty() => Empty
 Json.encode_array(xs) => Array(xs)
 Json.encode_bool(b) => Bool(b)
