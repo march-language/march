@@ -1,0 +1,11 @@
+exit: 1
+-- SYNTAX ----- errors/template_fragment_position_1.march
+
+This template has a mutating <form> that is not in element content: it is inside a JS string literal in a <script> body. ~H cannot inject its CSRF token there. [template_fragment_position]
+
+10 |     ~H"""<script>var f = '<form method="post" action="/r/${id}"></form>';</script>"""
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    If a script builds this form, interpolate `CSRF.tag(conn)` right after its opening tag. If the form is commented out, delete it.
+
+

@@ -182,29 +182,18 @@ let fold_concat3 (parts : expr list) (sp : span) : expr =
    never see an unbound-`conn` error; templates following the Bastion
    convention keep automatic CSRF protection.
 
-   DO NOT ALSO INTERPOLATE A TOKEN YOURSELF. An earlier version of this comment
-   claimed an explicit `${CSRF.tag_string(conn)}` "still works either way". It
-   does not — injection is unconditional once `conn` is in scope, so an explicit
-   token is emitted IN ADDITION to the injected one. Measured:
+   A token the author interpolates in the form as well (`${CSRF.tag(conn)}`,
+   `${CSRF.tag_string(conn)}`) replaces the injected one, with a
+   [redundant_csrf_token] warning, so the form has exactly one either way.
+   `tag_string` returns a String, which the contextual escaper would render as
+   visible `&lt;input ...` text, leaving the form with no token. So in such a
+   form its hole becomes the same unescaped fragment the injected call is.
 
-     ~H"<form method=\"post\"></form>"
-       -> <form method="post"><input _csrf ...></form>          correct
-
-     ~H"<form method=\"post\">${CSRF.tag(conn)}</form>"
-       -> <form ...><input _csrf ...><input _csrf ...></form>   DUPLICATE
-
-     ~H"<form method=\"post\">${CSRF.tag_string(conn)}</form>"
-       -> <form ...><input _csrf ...>&lt;input name=&quot;...   ESCAPED GARBAGE
-
-   The `tag_string` case is the worse-looking one — it returns `String`, so the
-   contextual escaper treats it as untrusted text and renders a visible chunk of
-   escaped markup on the page. The `tag` case returns `IOList`, which passes
-   through unescaped and duplicates SILENTLY, which is the more dangerous of the
-   two.
-
-   Inside a ~H template with `conn` in scope, write the bare form tag and let
-   the injection do it. Explicit token helpers are for markup built OUTSIDE ~H
-   (see bastion's Form.render, which concatenates strings and is correct). *)
+   The opening tag may contain holes. The scan therefore reads the whole
+   template (see [scan_csrf_forms]), never one literal at a time: a hole splits
+   `<form method="post" action="/reset/${t}">` into two literals, neither of
+   which holds the whole tag, and looking for the tag inside one literal left
+   such forms silently unprotected until 2026-12-28. *)
 
 (** Is a `conn` binding lexically in scope at the expression currently being
     desugared?  Maintained imperatively (like [expr_err_ctx]) because
@@ -242,63 +231,103 @@ let params_bind_conn (ps : fn_param list) : bool =
 let lam_params_bind_conn (ps : param list) : bool =
   List.exists (fun (p : param) -> p.param_name.txt = "conn") ps
 
-(** Check whether [s] contains a [<form] opening tag whose [method] attribute
-    specifies a mutating HTTP method (post, put, patch, delete).
+(* What a <form>'s opening tag says about its method. *)
+type csrf_method =
+  | Csrf_mutating   (* post, put, patch or delete *)
+  | Csrf_safe       (* anything else, or no method: a browser sends GET *)
+  | Csrf_unknown    (* the method's value contains a hole *)
 
-    Returns [Some close_pos] where [close_pos] is the byte index just after
-    the [>] closing the form opening tag, or [None].
+type csrf_form = {
+  cf_method : csrf_method;
+  cf_close : int;  (* offset just after the opening tag's [>] *)
+  cf_end : int;    (* offset where the form's contents end *)
+}
 
-    Detection is case-insensitive on both tag name and method value.
-    Only the first mutating form tag within [s] is detected; call recursively
-    on the remainder to handle multiple forms in one literal. *)
-let csrf_form_close_pos (s : string) : int option =
-  let lower = String.lowercase_ascii s in
-  let len   = String.length lower in
-  let is_boundary c =
-    c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '>' in
-  let find_sub needle hay from =
-    let nlen = String.length needle in
-    let hlen = String.length hay in
-    let rec loop i =
-      if i + nlen > hlen then -1
-      else if String.sub hay i nlen = needle then i
-      else loop (i + 1)
-    in
-    loop from
-  in
-  let mutating = ["post"; "put"; "patch"; "delete"] in
-  let rec scan i =
-    let fi = find_sub "<form" lower i in
-    if fi = -1 then None
+(* Stands for one non-literal part in the text [scan_csrf_forms] reads. *)
+let csrf_hole_char = '\000'
+
+(** Every [<form>] opening tag in [src], in order.
+
+    [src] is the WHOLE template: its literal parts with one [csrf_hole_char]
+    in place of each hole, so a tag reads as one piece however many holes it
+    has. A `>` inside a hole's expression is not in [src] at all.
+
+    Attributes are read the way the HTML standard's tokenizer reads them: a
+    `>` inside a quoted value does not end the tag, names are case-insensitive,
+    spaces may surround the `=`, and the first [method] wins.
+
+    A `<form` is looked for everywhere, comments and scripts included, because
+    each error is on the loud side: a token injected where markup cannot go is
+    a [template_fragment_position] error, and a form missed is silent. The
+    scan resumes right after each `<form`, so an odd one (an open quote in a
+    script's string) cannot hide a later one.
+
+    A form's contents end at the next `</form` or `<form`. *)
+let scan_csrf_forms (src : string) : csrf_form list =
+  let low = String.lowercase_ascii src in
+  let len = String.length low in
+  let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' || c = '\012' in
+  (* [tag] at [i], followed by something that ends a tag name, so that
+     "<formdata" and "<format" are not forms. *)
+  let tag_at tag i =
+    let e = i + String.length tag in
+    e <= len && String.sub low i (String.length tag) = tag
+    && (e = len || is_ws low.[e] || low.[e] = '>' || low.[e] = '/') in
+  let rec skip_while f i = if i < len && f low.[i] then skip_while f (i + 1) else i in
+  let classify v =
+    if String.contains v csrf_hole_char then Csrf_unknown
+    else if List.mem v ["post"; "put"; "patch"; "delete"] then Csrf_mutating
+    else Csrf_safe in
+  (* Reads attributes from [i]: the method and the offset after the closing
+     `>`, or [None] when the template ends inside the tag. *)
+  let rec attrs meth i =
+    let i = skip_while (fun c -> is_ws c || c = '/') i in
+    if i >= len then None
+    else if low.[i] = '>' then Some (Option.value meth ~default:Csrf_safe, i + 1)
     else begin
-      let after_tag = fi + 5 in
-      (* Require whitespace or '>' immediately after "<form" so we don't
-         match "<format", "<formdata", etc. *)
-      if after_tag < len && not (is_boundary lower.[after_tag]) then
-        scan (fi + 1)
+      let name_end =
+        skip_while (fun c -> not (is_ws c || c = '/' || c = '>' || c = '=')) (i + 1) in
+      let name = String.sub low i (name_end - i) in
+      let eq = skip_while is_ws name_end in
+      if eq >= len || low.[eq] <> '=' then attrs meth name_end
       else begin
-        (* Find the closing '>' of this form tag *)
-        let rec find_close j =
-          if j >= len then -1
-          else if lower.[j] = '>' then j + 1
-          else find_close (j + 1)
-        in
-        let close = find_close after_tag in
-        if close = -1 then None
-        else begin
-          let tag_src = String.sub lower fi (close - fi) in
-          let has_method = List.exists (fun m ->
-            find_sub ("method=\"" ^ m ^ "\"") tag_src 0 >= 0 ||
-            find_sub ("method='" ^ m ^ "'") tag_src 0 >= 0 ||
-            find_sub ("method=" ^ m) tag_src 0 >= 0
-          ) mutating in
-          if has_method then Some close
-          else scan (fi + 1)
-        end
+        let v = skip_while is_ws (eq + 1) in
+        let start, stop, next =
+          if v < len && (low.[v] = '"' || low.[v] = '\'') then
+            let e = skip_while (fun c -> c <> low.[v]) (v + 1) in
+            (v + 1, e, e + 1)
+          else
+            (* `/>` ends an unquoted value, as in the escaper's table
+               (specs/security/html-contexts.tbl). *)
+            let rec go j =
+              if j >= len || is_ws low.[j] || low.[j] = '>'
+                 || (low.[j] = '/' && j + 1 < len && low.[j + 1] = '>')
+              then j else go (j + 1) in
+            let e = go v in
+            (v, e, e) in
+        let meth =
+          if name = "method" && meth = None
+          then Some (classify (String.sub low start (stop - start))) else meth in
+        attrs meth next
       end
     end
   in
-  scan 0
+  let rec contents_end i =
+    if i >= len then len
+    else if low.[i] = '<' && (tag_at "</form" i || tag_at "<form" i) then i
+    else contents_end (i + 1) in
+  let rec scan acc i =
+    match String.index_from_opt low i '<' with
+    | None -> List.rev acc
+    | Some i when tag_at "<form" i ->
+      let acc = match attrs None (i + 5) with
+        | Some (cf_method, cf_close) ->
+          { cf_method; cf_close; cf_end = contents_end cf_close } :: acc
+        | None -> acc in
+      scan acc (i + 5)
+    | Some i -> scan acc (i + 1)
+  in
+  scan [] 0
 
 (** Diagnostic sink for expression-level desugar errors.
 
@@ -338,106 +367,160 @@ let desugar_expr_warning ~code ~(sp : span) ?hint msg : unit =
         code; fix = None }
   | None -> ()
 
-(** Inject CSRF hidden-input string expressions into a ~H parts list.
+(* Is [n] the function [f], bare or behind a module path? *)
+let is_csrf_fn f n = n = f || String.ends_with ~suffix:("." ^ f) n
 
-    For each [ELit (LitString s, _)] that contains a [<form method="post/...">]
-    opening tag, split the literal at the closing [>] and insert an
-    [EApp(CSRF.tag_string, [EVar "conn"])] call between the two halves.
-
-    The injected call returns [String] (not IOList), so it is valid as an
-    part of the template once [html_interp_to_iolist] wraps it as a leaf.
-
-    Only called when [csrf_conn_in_scope] holds — the caller guarantees a
-    [conn] variable is lexically in scope (the standard Bastion convention
-    for request-handler functions that use ~H templates). *)
-(* Is this part an explicit CSRF token interpolation -- `${CSRF.tag(conn)}` or
-   `${CSRF.tag_string(conn)}`? At this point in the pipeline a hole is still
-   `to_string(inner)`; the contextual escaper is applied later.
+(* Is this part an explicit CSRF token hole, `${CSRF.tag(conn)}` or
+   `${CSRF.tag_string(conn)}`? Then [Some (call, returns_string)]. At this
+   point in the pipeline a hole is still `$to_string(inner)`; the contextual
+   escaper is applied later.
 
    Matched EXACTLY (or as a dotted suffix of a module path), never as a loose
    substring. The asymmetry matters: a false negative leaves a duplicate token,
    which is ugly. A FALSE POSITIVE suppresses injection and leaves the form
    unprotected. So this errs towards not matching. *)
-let is_explicit_csrf_token (e : expr) : bool =
-  let is_token_name n =
-    n = "CSRF.tag" || n = "CSRF.tag_string"
-    || (let suffix s = String.length n > String.length s
-                       && String.sub n (String.length n - String.length s)
-                            (String.length s) = s in
-        suffix ".CSRF.tag" || suffix ".CSRF.tag_string")
-  in
+let explicit_csrf_token (e : expr) : (expr * bool) option =
   match e with
-  | EApp (EVar { txt = "$to_string"; _ }, [inner], _) ->
-    (match inner with
-     | EApp (EVar { txt; _ }, _, _) -> is_token_name txt
-     | _ -> false)
-  | EApp (EVar { txt; _ }, _, _) -> is_token_name txt
-  | _ -> false
+  | EApp (EVar { txt = "$to_string"; _ },
+          [EApp (EVar { txt = n; _ }, _, _) as call], _) ->
+    if is_csrf_fn "CSRF.tag" n then Some (call, false)
+    else if is_csrf_fn "CSRF.tag_string" n then Some (call, true)
+    else None
+  | _ -> None
 
-(* Does an explicit token appear inside THIS form -- after its opening tag and
-   before the form ends?
-
-   Scoped PER FORM on purpose. A template-wide check would be actively harmful:
-   a template with two forms, only one carrying an explicit token, would lose
-   injection on BOTH, turning a cosmetic duplicate into an unprotected form.
-   Scanning stops at `</form` or at the next `<form`, so each form is judged on
-   its own contents. *)
-let explicit_token_in_this_form (after : string) (rest : expr list) : bool =
-  let lower s = String.lowercase_ascii s in
-  let ends_scope s =
-    let l = lower s in
-    let contains sub =
-      let n = String.length l and m = String.length sub in
-      let rec go i = i + m <= n && (String.sub l i m = sub || go (i + 1)) in
-      m = 0 || go 0
-    in
-    contains "</form" || contains "<form"
+(* The parse context at the start of each part of a template, for the parts
+   the context walk reaches (it stops at the first position it rejects, which
+   is a compile error anyway). *)
+let part_contexts (parts : expr list) : March_ctxesc.Context.t list =
+  let module A = March_ctxesc.Automaton in
+  let tbl = Lazy.force A.default in
+  let rec go ctx acc = function
+    | [] -> List.rev acc
+    | part :: rest ->
+      let acc = ctx :: acc in
+      let next = match part with
+        | ELit (LitString s, _) ->
+          (match A.consume_literal tbl ctx s with
+           | Ok o -> Some o.A.ctx | Error _ -> None)
+        | EApp (EVar { txt = "$to_string"; _ }, _, _) ->
+          (match A.consume_interp tbl ctx with
+           | Ok (_, _, c) -> Some c | Error _ -> None)
+        | _ -> Some ctx in
+      (match next with Some c -> go c acc rest | None -> List.rev acc)
   in
-  if ends_scope after then false
-  else
-    let rec scan = function
-      | [] -> false
-      | ELit (LitString s, _) :: tl -> if ends_scope s then false else scan tl
-      | p :: tl -> if is_explicit_csrf_token p then true else scan tl
-    in
-    scan rest
+  go March_ctxesc.Context.initial [] parts
 
+(** Put a [CSRF.tag_string(conn)] call right after the opening tag of each
+    mutating [<form>] in a ~H parts list, splitting the literal there. The
+    call returns [String]; [html_interp_to_iolist] wraps it as a leaf.
+
+    Each form is judged on its own. A template-wide check would be harmful: of
+    two forms, one with an explicit token, BOTH would lose injection.
+
+    - Method known to mutate: one token. An explicit one in the form's contents
+      is used instead of an injected one, with a warning that it is redundant.
+    - Method contains a hole: a token too, with a warning. The two mistakes are
+      not equal: a missing token leaves a form that posts unprotected, an extra
+      one puts the token in the URL of a form that turns out to be GET. The
+      warning is there because the second is a leak. An explicit token settles
+      the question, so then there is neither injection nor warning.
+    - Any other method: nothing.
+
+    Only called when [csrf_conn_in_scope] holds. *)
 let inject_csrf_tokens (parts : expr list) (sp : span) : expr list =
   let v s = EVar { txt = s; span = sp } in
   let csrf_call = EApp (v "CSRF.tag_string", [v "conn"], sp) in
-  let rec go = function
-    | [] -> []
-    | ELit (LitString s, lsp) :: rest ->
-      (match csrf_form_close_pos s with
-       | None -> ELit (LitString s, lsp) :: go rest
-       | Some close_pos ->
-         let before = String.sub s 0 close_pos in
-         let after  = String.sub s close_pos (String.length s - close_pos) in
-         if explicit_token_in_this_form after rest then begin
-           (* The author wrote their own token in this form. Injecting as well
-              would emit TWO hidden inputs -- silently, when the explicit call
-              returns IOList. Skip, and say so: the explicit call is now
-              redundant, and silence would leave the author believing it is
-              load-bearing. *)
-           desugar_expr_warning ~code:Err.Code.redundant_csrf_token ~sp
-             ~hint:("Remove the explicit token — ~H injects one automatically \
-                     for a mutating <form> whenever `conn` is in scope.")
-             "This <form> already interpolates a CSRF token, so ~H did not \
-              inject one. Emitting both would put two hidden _csrf_token \
-              inputs in the form.";
-           ELit (LitString before, lsp)
-           :: go (ELit (LitString after, lsp) :: rest)
-         end else
-           (* Recurse on the remainder to handle multiple forms in one literal *)
-           ELit (LitString before, lsp)
-           :: csrf_call
-           :: go (ELit (LitString after, lsp) :: rest))
-    | part :: rest ->
-      part :: go rest
-  in
-  go parts
-
-
+  let buf = Buffer.create 256 in
+  let placed = List.map (fun part ->
+      let ofs = Buffer.length buf in
+      (match part with
+       | ELit (LitString s, _) -> Buffer.add_string buf s
+       | _ -> Buffer.add_char buf csrf_hole_char);
+      (ofs, part)) parts in
+  let forms = List.filter (fun f -> f.cf_method <> Csrf_safe)
+      (scan_csrf_forms (Buffer.contents buf)) in
+  if forms = [] then parts
+  else begin
+    (* An author's token counts for a form only when both are in element
+       content, or both in a raw-text element's body: a script that builds a
+       form puts the token in its string. A token in an attribute value, or in
+       a script inside a real form, gives that form no hidden input. *)
+    let contexts = Array.of_list (part_contexts parts) in
+    let state_at at =
+      List.find_mapi (fun i (ofs, part) ->
+          if i >= Array.length contexts then None
+          else match part with
+            | ELit (LitString s, _) when at > ofs && at <= ofs + String.length s ->
+              (match March_ctxesc.Automaton.consume_literal
+                       (Lazy.force March_ctxesc.Automaton.default) contexts.(i)
+                       (String.sub s 0 (at - ofs)) with
+               | Ok o -> Some o.March_ctxesc.Automaton.ctx.March_ctxesc.Context.state
+               | Error _ -> None)
+            | ELit _ -> None
+            | _ when at = ofs -> Some contexts.(i).March_ctxesc.Context.state
+            | _ -> None) placed in
+    let markup = Some March_ctxesc.Context.Pcdata
+    and raw_text = Some March_ctxesc.Context.Rcdata in
+    let tokens = List.filter_map (fun (ofs, part) ->
+        Option.map (fun (call, is_string) -> (ofs, call, is_string))
+          (explicit_csrf_token part)) placed in
+    (* The author's tokens in form [f], and whether they are in markup. *)
+    let explicit_in f =
+      let st = state_at f.cf_close in
+      if st <> markup && st <> raw_text then ([], false)
+      else
+        (List.filter (fun (ofs, _, _) ->
+             ofs >= f.cf_close && ofs < f.cf_end && state_at ofs = st) tokens,
+         st = markup) in
+    let inject_at =
+      List.filter_map (fun f ->
+          match f.cf_method, explicit_in f with
+          | Csrf_mutating, (_ :: _, true) ->
+            desugar_expr_warning ~code:Err.Code.redundant_csrf_token ~sp
+              ~hint:("Remove the explicit token — ~H injects one automatically \
+                      for a mutating <form> whenever `conn` is in scope.")
+              "This <form> already interpolates a CSRF token, so ~H did not \
+               inject one. Emitting both would put two hidden _csrf_token \
+               inputs in the form.";
+            None
+          (* In a script's string the author's token is the only one there can
+             be, so it is not redundant. *)
+          | (Csrf_mutating | Csrf_unknown), (_ :: _, _) -> None
+          | Csrf_unknown, ([], _) ->
+            desugar_expr_warning ~code:Err.Code.csrf_method_unknown ~sp
+              ~hint:("Write one <form> per method, each with a literal \
+                      `method`. If this form never uses GET, \
+                      interpolate `CSRF.tag(conn)` in it to say so.")
+              "This <form>'s method is an interpolated value, so ~H cannot \
+               tell whether the form needs a CSRF token. It injected one. If \
+               the method is GET at run time, the browser puts the token in \
+               the URL, where logs and other sites can see it.";
+            Some f.cf_close
+          | _, ([], _) -> Some f.cf_close
+          | Csrf_safe, _ -> None) forms in
+    let raw_strings =
+      List.concat_map (fun f ->
+          match explicit_in f with
+          | own, true ->
+            List.filter_map (fun (ofs, call, is_string) ->
+                if is_string then Some (ofs, call) else None) own
+          | _, false -> []) forms in
+    List.concat_map (fun (ofs, part) ->
+        match part with
+        | ELit (LitString s, lsp) ->
+          let stop = ofs + String.length s in
+          let lit a b = ELit (LitString (String.sub s (a - ofs) (b - a)), lsp) in
+          (* An opening tag's `>` is always literal text, so each offset falls
+             in exactly one literal, after at least one of its bytes. *)
+          let rec cut from = function
+            | [] -> [lit from stop]
+            | at :: rest -> lit from at :: csrf_call :: cut at rest in
+          cut ofs (List.filter (fun at -> at > ofs && at <= stop) inject_at)
+        | _ ->
+          (match List.assoc_opt ofs raw_strings with
+           | Some call -> [call]
+           | None -> [part])) placed
+  end
 
 (* ── Island tags in ~H ─────────────────────────────────────────────────── *)
 
@@ -657,8 +740,8 @@ let process_island_tags (parts : expr list) (sp : span) : expr list =
 
     Form tags with mutating methods ([<form method="post/put/patch/delete">])
     have a [CSRF.tag_string(conn)] call injected immediately after the opening
-    tag — but only when a [conn] binding is lexically in scope (see the B16
-    note above [csrf_conn_in_scope]).
+    tag, whatever holes the tag has, but only when a [conn] binding is
+    lexically in scope (see the B16 note above [csrf_conn_in_scope]).
 
     The result is:
       IOList.from_list([IOList.from_string("static1"), html_hole(id, e1),
@@ -756,9 +839,21 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
          content. If the walk says we are anywhere else, the template is
          malformed in a way that would splice into a tag. *)
       (if (!ctx).March_ctxesc.Context.state <> March_ctxesc.Context.Pcdata then
-         desugar_expr_error ~code:Err.Code.template_fragment_position ~sp
-           "A template fragment can only be inserted in element content, not \
-            inside a tag or attribute.");
+         let is_csrf = match part with
+           | EApp (EVar { txt; _ }, _, _) -> is_csrf_fn "CSRF.tag_string" txt
+           | _ -> false in
+         if is_csrf then
+           desugar_expr_error ~code:Err.Code.template_fragment_position ~sp
+             ~hint:"If a script builds this form, interpolate `CSRF.tag(conn)` \
+                    right after its opening tag. If the form is commented out, delete it."
+             (Printf.sprintf
+                "This template has a mutating <form> that is not in element \
+                 content: it is %s. ~H cannot inject its CSRF token there."
+                (March_ctxesc.Context.describe !ctx))
+         else
+           desugar_expr_error ~code:Err.Code.template_fragment_position ~sp
+             "A template fragment can only be inserted in element content, not \
+              inside a tag or attribute.");
       [leaf part sp]
   ) parts in
   (* A template must not end mid-tag, mid-attribute or mid-comment: whatever

@@ -2121,7 +2121,7 @@ static void box_spare_free(void *spare) {
  * one UDP socket) can each have their own. */
 typedef struct {
     box_spare_t spare;                 /* first */
-    int32_t     version;               /* MARCH_HTTP_V1 or MARCH_HTTP_V2 */
+    int32_t     version;               /* MARCH_HTTP_V1, _V2 or _V3 */
     int32_t     tls;
     char        peer[INET6_ADDRSTRLEN];
 } conn_meta_t;
@@ -3746,9 +3746,9 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
         int h1only = g_march_https.main_protos == 0
                      || g_march_https.main_protos == MTS_PROTO_HTTP1;
         if (n > 1 || (n == 1 && (l[0].tls || (l[0].protos != 0 && l[0].protos != MTS_PROTO_HTTP1)))
-                || !h1only) {
+                || !h1only || g_march_https.http3) {
             fprintf(stderr, "march: HttpServer: the thread-pool server (MARCH_HTTP_EVLOOP=0) "
-                            "serves one extra plain HTTP/1.1 listener at most and no HTTP/2; "
+                            "serves one extra plain HTTP/1.1 listener at most and no HTTP/2 or HTTP/3; "
                             "this server needs the event-loop server\n");
             exit(1);
         }

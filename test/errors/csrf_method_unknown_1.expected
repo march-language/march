@@ -1,0 +1,11 @@
+exit: 0
+-- WARNING: PROGRAM -- errors/csrf_method_unknown_1.march
+
+This <form>'s method is an interpolated value, so ~H cannot tell whether the form needs a CSRF token. It injected one. If the method is GET at run time, the browser puts the token in the URL, where logs and other sites can see it. [csrf_method_unknown]
+
+10 |     ~H"""<form method="${m}" action="/save"><button>Go</button></form>"""
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Write one <form> per method, each with a literal `method`. If this form never uses GET, interpolate `CSRF.tag(conn)` in it to say so.
+
+
