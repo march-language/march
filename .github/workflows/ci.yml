@@ -53,7 +53,9 @@ name: CI
 # mixes .md with anything else runs everything.
 #
 # The same goes for the site's chrome under docs/ (Jekyll layouts and config,
-# the bot-owned search index, raster images): no job reads those either. The
+# the bot-owned search index, raster images) and for the bot-owned in-browser
+# March under docs/assets: no job reads those either (browser-repl builds its own
+# copy, and gen-browser-repl.yml smoke-tests the one it proposes). The
 # rest of docs/ is NOT ignored, and docs/_includes and the SVGs stay out of
 # the list on purpose: browser-repl reads docs/_includes/error-playground.html,
 # docs/docs/stdlib and the cookbook pages, and conformance compares docs/_data
@@ -74,6 +76,12 @@ on:
       - 'docs/Gemfile*'
       - 'docs/CNAME'
       - 'docs/pagefind/**'
+      - 'docs/assets/march.js'
+      - 'docs/assets/march_compile.js'
+      - 'docs/assets/march_stdlib.js'
+      - 'docs/assets/march_stdlib_index.js'
+      - 'docs/assets/stdlib/**'
+      - 'docs/assets/tetris/**'
       - 'docs/**/*.png'
       - 'docs/**/*.webp'
   pull_request:
@@ -85,6 +93,12 @@ on:
       - 'docs/Gemfile*'
       - 'docs/CNAME'
       - 'docs/pagefind/**'
+      - 'docs/assets/march.js'
+      - 'docs/assets/march_compile.js'
+      - 'docs/assets/march_stdlib.js'
+      - 'docs/assets/march_stdlib_index.js'
+      - 'docs/assets/stdlib/**'
+      - 'docs/assets/tetris/**'
       - 'docs/**/*.png'
       - 'docs/**/*.webp'
   # Manual: a verdict for a commit that has none. Pushes to main share one

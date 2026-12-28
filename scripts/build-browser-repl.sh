@@ -9,7 +9,8 @@
 # could not compile anything), and they were development builds ten times larger than
 # needed. This script is the one way to produce them. The committed copies are
 # BOT-OWNED: .github/workflows/gen-browser-repl.yml reruns this on every push to main
-# that can change them and commits the result, so a pull request never has to. PR CI
+# that can change them and opens a pull request with the result, so no other pull
+# request has to carry them. PR CI
 # (ci.yml, job browser-repl) builds them with --out and runs
 # scripts/browser-repl-smoke.js against the fresh build.
 #
