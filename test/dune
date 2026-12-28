@@ -18292,6 +18292,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/erased_record_deep_release_probe.expected native_erased_record_deep_release_probe.out)))
 
+; ── A record whose fields are known only at run time (record_from_list,
+; record_put, any record a function takes): `{ r with b: 5 }` used to type it as
+; a record of `b` alone, so native code read the wrong slot and dropped the other
+; fields.  The interpreter must print the same.  The probe checks that such a
+; record, and what it holds, is released once.
+; specs/progress/2026-12-28-record-update-unknown-fields.md
+(rule
+ (targets native_record_update_unknown native_record_update_unknown.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_update_unknown.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_update_unknown
+        native/record_update_unknown.march)
+   (with-stdout-to native_record_update_unknown.out
+        (system "./native_record_update_unknown")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_unknown.expected native_record_update_unknown.out)))
+
+(rule
+ (targets interp_record_update_unknown.out)
+ (deps (source_tree ../stdlib) (file native/record_update_unknown.march))
+ (action (with-stdout-to interp_record_update_unknown.out
+          (run %{exe:../bin/main.exe} native/record_update_unknown.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_unknown.expected interp_record_update_unknown.out)))
+
+(rule
+ (targets native_record_unknown_release_probe native_record_unknown_release_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_unknown_release_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_record_unknown_release_probe
+        native/record_unknown_release_probe.march)
+   (with-stdout-to native_record_unknown_release_probe.out
+        (system "./native_record_unknown_release_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_unknown_release_probe.expected native_record_unknown_release_probe.out)))
+
 ; ── Leak guard: file_open / csv_open handles were heap cells passed around as
 ; Ints, never freed (a second close must stay a no-op). Handles are now
 ; runtime table entries freed on close. Red before the fix: both open/close

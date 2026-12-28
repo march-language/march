@@ -467,17 +467,16 @@ Red | Green               -- or-pattern over nullary constructors
 In a `match` arm, a record pattern's field list is open: `{ x: a }` matches
 any record with (at least) an `x` field, whatever else it has, and fields it
 doesn't mention are simply not bound. Naming a field the record lacks is a
-compile error. A `let` binding and a bare record-pattern function parameter
-still require naming every field of the scrutinee, since neither has an
-independent expected type to open the pattern against:
+compile error. The same holds in a `let` and in a function parameter, where
+each caller's record is checked for the fields the pattern names:
 
 ```march
 match point do
   { x: 0 } -> "on y-axis"   -- y need not be named
   _        -> "elsewhere"
 end
-let { x: px, y: py } = point   -- let: every field still required
-fn area({ w: w, h: h }) do w * h end   -- fn param: every field still required
+let { x: px } = point                  -- let: `y` need not be named
+fn area({ w: w, h: h }) do w * h end   -- fn param: any record with `w` and `h`
 ```
 
 An or-pattern's alternatives may **not** bind variables: `A(x) | B(x) -> x`
@@ -749,6 +748,16 @@ Functional update:
 ```march
 { p with x: 3.0 }
 { state with count: state.count + 1, name: "new" }
+```
+
+The result has every field of the original. A function that updates a
+parameter without a type takes any record with those fields:
+
+```march
+fn rename(r, n : String) do { r with name: n } end
+
+rename({ name: "a", age: 3 }, "b")   -- { age: 3, name: "b" }
+rename({ age: 3 }, "b")              -- error: no field called `name`
 ```
 
 ---

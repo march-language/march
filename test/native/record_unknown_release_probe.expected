@@ -1,0 +1,6 @@
+warmup 237 7.5
+reads: total 1384, growth 0
+updates: total 13552, growth 0
+floats: total 500., growth 0
+nested: total 2184, growth 0
+puts: total 2476, growth 0

@@ -1744,6 +1744,105 @@ let () = expand_record_ref := (fun env ty ->
   | TCon (name, _) when name_is_variant env name -> None
   | _ -> expand_record env ty)
 
+(* -----------------------------------------------------------------
+   Fields of a record whose type is not known yet.
+
+   `{ r with b: 5 }` and the pattern `{ b: x }` say that a record has a field
+   [b], not that [b] is its only one.  When [r]'s type is still a variable,
+   the field is remembered as a [field_need] and the type stays a variable.
+   Unifying it with the closed record `{ b : Int }` instead is wrong for a
+   record whose fields are known only at run time ([record_from_list]):
+   nothing ever contradicts the closed type, so compiled code read [b] from
+   the slot of the first field and an update kept only [b].
+   ----------------------------------------------------------------- *)
+
+(** The type already required of field [name] of the unknown record [rec_ty]. *)
+let needed_field_ty env rec_ty name =
+  List.assoc_opt name (unknown_record_fields env rec_ty)
+
+(** Require field [name] of type [ty] of the unknown record [rec_ty]. *)
+let need_field env ~span rec_ty name ty =
+  match needed_field_ty env rec_ty name with
+  | Some known ->
+    unify env ~span
+      ~reason:(Some (RBuiltin
+        (Printf.sprintf "field `%s` must keep its original type" name)))
+      known ty
+  | None ->
+    env.pending_fields :=
+      { need_rec = rec_ty; need_name = name; need_ty = ty;
+        need_site = Some { cs_span = span; cs_name = "" } } :: !(env.pending_fields)
+
+(** Check one need against the type its record turned out to have. *)
+let check_field_need env ~span (n : field_need) =
+  let span, caller = match n.need_site with
+    | Some { cs_span; cs_name } when cs_span.Ast.start_line > 0 -> cs_span, cs_name
+    | _ -> span, "" in
+  let at_call msg =
+    if caller = "" then msg
+    else Printf.sprintf "%s\nThe call to `%s` needs it here." msg caller in
+  match expand_nominal_record env (strip_lin n.need_rec) with
+  | Some (TRecord flds) ->
+    (match List.assoc_opt n.need_name flds with
+     | Some fty ->
+       unify env ~span
+         ~reason:(Some (RBuiltin
+           (Printf.sprintf "field `%s` must keep its original type" n.need_name)))
+         fty n.need_ty
+     | None ->
+       Err.report env.errors
+         { Err.severity = Err.Error; span;
+           message = at_call (Printf.sprintf
+             "This record does not have a field called `%s`." n.need_name);
+           labels = [];
+           notes = [ Printf.sprintf "The fields I know about are: %s"
+                       (String.concat ", " (List.map fst flds)) ];
+           code = Err.Code.unknown_record_field; fix = None })
+  | _ ->
+    (match strip_lin n.need_rec with
+     | TError -> ()
+     | other ->
+       Err.error ~code:Err.Code.record_update_non_record env.errors ~span
+         (at_call (Printf.sprintf
+            "I need a record with a field `%s` here, but this has type `%s`."
+            n.need_name (pp_ty other))))
+
+(** Check every need whose record is known by now, and make two needs of one
+    field of one record agree.  A need that stays has its field type lowered
+    to its record's level: a function may not be generic in the type of a
+    field of a record it does not own.  Call before generalizing. *)
+let settle_fields env ~span =
+  let rec go () =
+    if !(env.pending_fields) <> [] then begin
+      let progress = ref false in
+      let seen = Hashtbl.create 8 in
+      (* Oldest first, so a mismatch is reported at the later use. *)
+      let work = List.rev !(env.pending_fields) in
+      env.pending_fields := List.fold_left (fun kept n ->
+          match unknown_record_var n.need_rec with
+          | None -> progress := true; check_field_need env ~span n; kept
+          | Some { contents = Unbound (id, level) } ->
+            (match Hashtbl.find_opt seen (id, n.need_name) with
+             | Some first ->
+               progress := true;
+               check_field_need env ~span
+                 { n with need_rec = TRecord [ (n.need_name, first) ] };
+               kept
+             | None ->
+               Hashtbl.replace seen (id, n.need_name) n.need_ty;
+               demote_to_level level n.need_ty;
+               n :: kept)
+          | Some _ -> kept) [] work;
+      if !progress then go ()
+    end in
+  go ()
+
+(** Give the unknown record [rec_ty] exactly the fields asked of it so far. *)
+let close_unknown_record env ~span rec_ty =
+  match unknown_record_fields env rec_ty with
+  | [] -> ()
+  | flds -> unify env ~span rec_ty (TRecord flds)
+
 (** A type whose values must be consumed exactly once: a [TLin Linear] wrapper
     (session channels excluded; they are tracked affine) or an
     [always_linear] type. *)

@@ -42,6 +42,7 @@ val emit_record :
 
 (** Body of the [EField] arm. *)
 val emit_field :
+  ?want_float:bool ->
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
   Llvm_ctx.ctx -> Tir.atom -> string -> string * string
 

@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A function that updates or destructures a record takes any record with those fields.** `fn set(r) do
+  { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
+  with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
+  the call.
 - **QUIC.** The `Quic` module has QUIC clients and servers: `Quic.listen` and `Quic.connect`, then many
   streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
   programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
@@ -334,6 +338,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Updating a record whose fields are known only at run time works in compiled programs.** After
+  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
+  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
+  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
+  Reading a Float field of such a record no longer crashes.
+- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
+  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
+- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
+  reference to such a record at each field read, and never freed its Strings.
+- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
 - **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
   shell ended the compile with `not found`. `forge audit --laws` had the same fault.
 - **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test

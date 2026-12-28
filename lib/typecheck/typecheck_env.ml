@@ -298,6 +298,14 @@ let actor_msg_alias_target (name : string) : string option =
       | Some i -> String.sub prefix (i + 1) (String.length prefix - i - 1) in
     Some (actor_msg_type_name actor)
 
+(** One [CField] constraint waiting for the record's type to be known. *)
+type field_need = {
+  need_rec  : ty;
+  need_name : string;
+  need_ty   : ty;
+  need_site : constraint_site option;
+}
+
 type env = {
   in_symbolic_predicate : bool;
   in_logical_predicate : bool;
@@ -325,6 +333,12 @@ type env = {
   errors  : Err.ctx;
   pending_constraints : (constraint_ * constraint_site option) list ref;
   (** Accumulated use-site constraints, each with the use that produced it *)
+  pending_fields : field_need list ref;
+  (** What the code checked so far needs of records whose type is not known
+      yet (the [CField] constraints).  Kept apart from [pending_constraints]
+      because a field read looks a field's type up here, and because the
+      entries are settled before each generalization, not only at the end of a
+      declaration: see [Typecheck.settle_fields]. *)
   decl_sites : (string, Ast.span) Hashtbl.t;
   (** ["fn|Iface"] -> the span of that function's [when Iface(..)] bound, so a
       [missing_impl] at a call can say where the requirement comes from *)
@@ -915,7 +929,7 @@ let make_env errors type_map = {
   vars = StrMap.empty; types = StrMap.empty; ctors = StrMap.empty; records = StrMap.empty;
   ty_aliases = StrMap.empty;
   level = 0; lin = [];
-  errors; pending_constraints = ref []; decl_sites = Hashtbl.create 16; type_map; vault_calls = Hashtbl.create 64; record_names_snapshot = []; json_derive_sites = [];
+  errors; pending_constraints = ref []; pending_fields = ref []; decl_sites = Hashtbl.create 16; type_map; vault_calls = Hashtbl.create 64; record_names_snapshot = []; json_derive_sites = [];
   refs = ref []; current_decl = ref "";
   scheme_witnesses = Hashtbl.create 64;
   inst_witnesses = Hashtbl.create 256;
@@ -2872,6 +2886,24 @@ let generalize level ty =
     Poly (!ids, [], copy ty)
   end
 
+(** The variable a record type still is, seen through [linear]/[affine]. *)
+let rec unknown_record_var t = match repr t with
+  | TVar r -> Some r
+  | TLin (_, inner) -> unknown_record_var inner
+  | _ -> None
+
+(** The fields asked so far of a record whose type is still a variable
+    ([env.pending_fields]), sorted by name. *)
+let unknown_record_fields env t =
+  match unknown_record_var t with
+  | None -> []
+  | Some r ->
+    List.filter_map (fun n ->
+        match unknown_record_var n.need_rec with
+        | Some r' when r' == r -> Some (n.need_name, n.need_ty)
+        | _ -> None) !(env.pending_fields)
+    |> List.sort_uniq (fun (a, _) (b, _) -> String.compare a b)
+
 (** Interfaces whose use-site constraint on a type variable a function is
     about to generalize is carried into that function's scheme, so the
     function's own callers are checked.  Only [Hash]: a hashing call on a key
@@ -2915,7 +2947,29 @@ let lift_pending_constraints env level sch =
            | _ -> None)
         | _ -> None) !(env.pending_constraints)
     in
-    if lifted = [] then sch else Poly (ids, cs @ List.rev lifted, t)
+    (* The fields the body needs of a record that is one of [ids].  A field's
+       type may mention a variable the function's own type does not (`{ r with
+       xs: [] }`), which is then quantified too. *)
+    let extra = ref [] in
+    let rec quantify ty = match repr ty with
+      | TVar { contents = Unbound (id, l) } ->
+        if l > level && not (List.mem id ids || List.mem id !extra) then
+          extra := id :: !extra
+      | TVar _ | TNat _ | TError | TChan _ | TRefine _ -> ()
+      | TCon (_, ts) | TTuple ts -> List.iter quantify ts
+      | TArrow (a, b) | TNatOp (_, a, b) -> quantify a; quantify b
+      | TRecord flds -> List.iter (fun (_, t) -> quantify t) flds
+      | TLin (_, t) -> quantify t
+    in
+    let fields = List.filter_map (fun n ->
+        match var_id n.need_rec with
+        | Some _ ->
+          quantify n.need_ty;
+          Some (CField (n.need_rec, n.need_name, n.need_ty))
+        | None -> None) !(env.pending_fields)
+    in
+    if lifted = [] && fields = [] then sch
+    else Poly (ids @ List.rev !extra, cs @ List.rev lifted @ fields, t)
 
 (** [instantiate level env sch] replaces each quantified variable in [sch]
     with a fresh unification variable at [level].  Any class constraints
@@ -2955,14 +3009,19 @@ let instantiate ?use_span ?use_name level env = function
         | COrd t -> COrd (inst t)
         | CInterface (n, t) -> CInterface (n, inst t)
         | CADTBound (n, t) -> CADTBound (n, inst t)
-        | CTNatBound t -> CTNatBound (inst t)) cs
+        | CTNatBound t -> CTNatBound (inst t)
+        | CField (r, n, t) -> CField (inst r, n, inst t)) cs
     in
     let site = match use_span, use_name with
       | Some cs_span, Some cs_name -> Some { cs_span; cs_name }
       | _ -> None
     in
-    env.pending_constraints :=
-      List.map (fun c -> (c, site)) inst_cs @ !(env.pending_constraints);
+    List.iter (function
+        | CField (need_rec, need_name, need_ty) ->
+          env.pending_fields :=
+            { need_rec; need_name; need_ty; need_site = site } :: !(env.pending_fields)
+        | c -> env.pending_constraints := (c, site) :: !(env.pending_constraints))
+      (List.rev inst_cs);
     (* A1 witnesses: record the scheme (deduped by ids) and, if this call
        site supplied a span, the instantiation's type-argument vector. The
        fresh vars in `subst` are ordinary unification vars; they resolve

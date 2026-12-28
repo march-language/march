@@ -1109,10 +1109,10 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
        instead, and return the expected type unchanged so the caller's unify
        is a no-op.
 
-       With no expected type available (an unannotated scrutinee whose type is
-       still a fresh var), fall back to the old closed-record synthesis: it is
-       the only thing that can constrain the scrutinee at all, and it matches
-       the pre-existing behaviour for full destructures. *)
+       When the expected type is still a variable, ask it for the mentioned
+       fields ([need_field]) and leave it open, as an update does.  With no
+       expected type at all, fall back to the old closed-record synthesis: it
+       is the only thing that can constrain the scrutinee. *)
     let expected_rec =
       match expected with
       | Some t -> expand_record env (repr t)
@@ -1150,6 +1150,22 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
           this span is the only place the record type can be recovered from. *)
        Hashtbl.replace env.type_map sp (TRecord expected_flds);
        !bindings, TRecord expected_flds
+     | _ when Option.bind expected unknown_record_var <> None ->
+       let rec_ty = Option.get expected in
+       let bindings = List.fold_left (fun acc ((name : Ast.name), pat) ->
+           let fty = match needed_field_ty env rec_ty name.Ast.txt with
+             | Some t -> t
+             | None ->
+               let t = fresh_var env.level in
+               need_field env ~span:name.Ast.span rec_ty name.Ast.txt t;
+               t in
+           let bs, pty = infer_pattern ~expected:fty env pat in
+           unify env ~span:name.Ast.span ~reason:(Some (RMatchArm sp)) fty pty;
+           bs @ acc) [] flds in
+       (* The variable itself: lowering reads the record type it ends up as,
+          and reads the fields by name if it never becomes one. *)
+       Hashtbl.replace env.type_map sp rec_ty;
+       bindings, rec_ty
      | _ ->
        let bindings = ref [] in
        let fld_tys = List.map (fun ((name : Ast.name), pat) ->
@@ -4829,6 +4845,33 @@ let rec infer_expr env (e : Ast.expr) : ty =
       demote_to_monomorphic rty;
       rty
 
+    (* [record_put]'s scheme gives the result the type of the record it was
+       given, which is wrong when the call adds a field or changes one's type:
+       compiled code would then read the result by the old layout.  A literal
+       key says which field it is, so the result's type is known here. *)
+    | Ast.EApp (Ast.EVar { txt = "record_put"; _ } as fv,
+                ([_; Ast.ELit (Ast.LitString key, _); value] as args), sp)
+      when lookup_var "record_put" env
+           = List.assoc_opt "record_put" builtin_bindings ->
+      let rec_ty = infer_app env sp (infer_expr env fv) args 0 in
+      let value_ty = Hashtbl.find_opt env.type_map (span_of_expr value) in
+      (match value_ty, expand_record env (strip_lin rec_ty) with
+       | Some value_ty, Some (TRecord flds) ->
+         (match List.assoc_opt key flds with
+          | Some fty when type_diffs env value_ty fty = [] ->
+            unify env ~span:sp fty value_ty;
+            rec_ty
+          | _ ->
+            TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b)
+                       ((key, value_ty) :: List.remove_assoc key flds)))
+       | Some value_ty, None when unknown_record_var rec_ty <> None ->
+         (* Not the variable of the record it was given: that one may be known
+            to hold this field at another type, or turn out not to hold it. *)
+         let result = fresh_var env.level in
+         need_field env ~span:sp result key value_ty;
+         result
+       | _ -> rec_ty)
+
     (* Variadic builtins.  The generic path below cannot type these: a builtin's
        type comes from its name via [instantiate], with no view of the argument
        list, so the arity is fixed before the call is in scope.  Here it is in
@@ -5530,11 +5573,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | _ ->
        (match repr base_ty with
        | TVar _ ->
-         (* Base type not yet known — build a partial record constraint *)
-         let partial =
-           TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b)
-                      (List.map (fun (n, _, t) -> (n, t)) update_tys)) in
-         unify env ~span:sp base_ty partial;
+         (* Base type not yet known, or known only at run time: ask for the
+            updated fields and leave the rest of the record open. *)
+         List.iter (fun (n, _, t) -> need_field env ~span:sp base_ty n t) update_tys;
          base_ty
        | other ->
          Err.error ~code:Err.Code.record_update_non_record env.errors ~span:sp
@@ -5645,9 +5686,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | _ ->
          (match repr e_ty with
           | TVar _ ->
-            (* Field-access on an unknown record type — return a fresh var for now.
+            (* Field-access on an unknown record type: the type an update or
+               a pattern asked of this field, else a fresh var for now.
                A row-polymorphism extension would constrain this properly. *)
-            fresh_var env.level
+            (match needed_field_ty env e_ty name.txt with
+             | Some t -> t
+             | None -> fresh_var env.level)
           | other ->
             (* Name what the user actually wrote when we can. A bare variable
                is by far the common shape (`l.value`), and "`l` has type ..."
@@ -7026,6 +7070,7 @@ and infer_block env exprs =
     if not (is_syntactic_value b.bind_expr)
        && (match repr rhs_ty with TArrow _ | TVar _ -> false | _ -> true)
     then demote_to_level env.level rhs_ty;
+    settle_fields env ~span:sp;
     let gen_binding bnd = match bnd with
       | (name, Mono t) ->
         (name, lift_pending_constraints env env.level (generalize env.level t))
@@ -7305,6 +7350,7 @@ and infer_block env exprs =
         ~span:sp ~reason:None fn_ty arrow_ty
     else
       unify env ~span:sp ~reason:None fn_ty arrow_ty;
+    settle_fields env ~span:sp;
     let gen_ty =
       lift_pending_constraints env (env.level - 1)
         (generalize (env.level - 1) arrow_ty) in
@@ -8105,8 +8151,13 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
          rather than leaving the first caller at another type to report a
          mismatch at the call.  Skipped when the body reported an error: its
          unifications are then unreliable evidence of what the author meant. *)
-      if not (Err.error_since env.errors diag_mark) then
-        check_annotated_tyvar_fixings env def !fn_tvars;
+      settle_fields env ~span:fn_span;
+      if not (Err.error_since env.errors diag_mark) then begin
+        (* A type variable written in the signature promises any type at all,
+           so a body that needs a field of it does fix it. *)
+        List.iter (fun (_, t) -> close_unknown_record env ~span:fn_span t) !fn_tvars;
+        check_annotated_tyvar_fixings env def !fn_tvars
+      end;
 
       (* Generalize; attach bound constraints and any when-clause class constraints *)
       let all_constraints = bound_constraints @ class_constraints in
@@ -8124,7 +8175,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
               are properly generalized even when not referenced in the type *)
            let constraint_tv = function
              | CInterface (_, tv) | CADTBound (_, tv) | CTNatBound tv -> Some tv
-             | CNum tv | CAdd tv | COrd tv -> Some tv
+             | CNum tv | CAdd tv | COrd tv | CField (tv, _, _) -> Some tv
            in
            let extra_ids = List.filter_map (fun c ->
                match constraint_tv c with
@@ -8627,8 +8678,12 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
 
 (** Discharge all pending Num/Ord/CInterface constraints accumulated during
     inference.  Called at each declaration boundary (DFn, DLet) to verify
-    that constrained type variables were unified with a compatible type. *)
-let discharge_constraints env span =
+    that constrained type variables were unified with a compatible type.
+    [keep_fields]: leave the fields asked of a record that is still unknown,
+    for the binding about to be generalized over it. *)
+let discharge_constraints ?(keep_fields = false) env span =
+  settle_fields env ~span;
+  if not keep_fields then env.pending_fields := [];
   (* Linearity is transparent to constraint discharge: `linear T` satisfies
      exactly the constraints `T` satisfies.  impl_matches_ty already strips
      TLin (its TLin/TLin arm) and unification coerces TLin transparently —
@@ -8773,6 +8828,7 @@ let discharge_constraints env span =
            Err.error ~code:Err.Code.not_a_nat env.errors ~span
              (Printf.sprintf "Expected a type-level natural number (Nat), got `%s`."
                 (pp_ty ty)))
+      | CField _ -> ()   (* in [pending_fields], settled above *)
     ) !(env.pending_constraints);
   env.pending_constraints := []
 
@@ -8785,6 +8841,7 @@ let discharge_constraints env span =
     unchecked, as at a top-level [let]. *)
 let infer_repl_expr env (e : Ast.expr) : ty =
   env.pending_constraints := [];
+  env.pending_fields := [];
   let t = infer_expr env e in
   discharge_constraints env (span_of_expr e);
   t
@@ -9977,7 +10034,7 @@ let rec check_decl env (d : Ast.decl) : env =
       unify env' ~span:sp ~reason:(Some (RLetBind sp))
         ~provided:(provided_of_expr b.bind_expr rhs_ty) rhs_ty pat_ty;
       (rhs_ty, bindings) in
-    discharge_constraints env sp;
+    discharge_constraints ~keep_fields:true env sp;
     ignore (leave_level env');
     (* Part C, Phase C2 (specs/2026-10-06-linear-ringbuf-and-sendable-arrays-
        design.md section 3.5): an always_linear type, or a type that holds
@@ -10014,6 +10071,7 @@ let rec check_decl env (d : Ast.decl) : env =
       | Ast.PatVar _ -> List.map gen_bnd bindings
       | _            -> bindings
     in
+    env.pending_fields := [];
     (match b.bind_pat with
      | Ast.PatVar n -> Hashtbl.replace cap_module_let_names n.Ast.txt ()
      | _ -> ());

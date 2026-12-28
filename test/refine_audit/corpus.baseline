@@ -762,6 +762,10 @@ native_record_pattern_partial: coverage audit (user + stdlib): 4205 enforced, 0 
 native_record_pattern_partial: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_record_shared_release: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
 native_record_shared_release: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_record_unknown_release_probe: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
+native_record_unknown_release_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_record_update_unknown: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
+native_record_update_unknown: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_remote_actor_dispatch: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced
 native_remote_actor_dispatch: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_remote_ref_hashes: coverage audit (user + stdlib): 4205 enforced, 0 inert (warned), 0 unenforced

@@ -357,6 +357,13 @@ let rec example_of (ty : ty) : string =
   | TNatOp _            -> "_"
   | TRefine (base, _, _) -> example_of base  (* unreachable: repr strips it *)
 
+(** [ty], or for a record of unknown type the fields its patterns ask for:
+    they are all a pattern can test. *)
+let shape_of env ty =
+  match unknown_record_fields env ty with
+  | [] -> repr ty
+  | flds -> TRecord flds
+
 (** Core exhaustiveness algorithm (Maranget-style).
 
     [find_missing_mc env tys matrix] tries to find an example value
@@ -375,7 +382,7 @@ let rec find_missing_mc (env : env) (tys : ty list) (matrix : spat list list)
     (* No columns left: exhaustive iff matrix has ≥1 row covering this point. *)
     if matrix = [] then Some [] else None
   | ty :: rest_tys ->
-    let ty = repr ty in
+    let ty = shape_of env ty in
     (* Does any row start with a wildcard?  This must NOT short-circuit to the
        default matrix on its own: the default matrix keeps only the wildcard
        rows, so it forgets every value the constructor rows cover.  With rows
@@ -586,7 +593,7 @@ let rec is_useful (env : env) (tys : ty list) (matrix : spat list list)
   match tys, row with
   | [], _ | _, [] -> matrix = []
   | ty :: rest_tys, q :: row_rest ->
-    let ty = repr ty in
+    let ty = shape_of env ty in
     (match q with
      | SPWild ->
        (match ty with
