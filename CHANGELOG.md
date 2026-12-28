@@ -26,6 +26,7 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
@@ -824,6 +825,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
+  `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
+  `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
+  patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.

@@ -20,7 +20,7 @@ mod ForgeCmdBuild do
   -- `started` is when forge started, in milliseconds since 1970.
   -- `pmap_threshold` and `js_int_check` are MARCH_PMAP_THRESHOLD and
   -- MARCH_JS_INT_CHECK.
-  type FbOptions = { release : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
+  type FbOptions = { release : Bool, hot_reload : Bool, dump_phases : Bool, target : Option(String), suffix : String, flags : String,
                      started : Int, pmap_threshold : Option(String), js_int_check : Option(String) }
 
   pfn len(s : String) : Int do string_byte_length(s) end
@@ -367,7 +367,7 @@ mod ForgeCmdBuild do
     let real_entry = ForgeBuildPaths.real(entry)
     let others = List.filter(files, fn f -> ForgeBuildPaths.real(f) != real_entry)
     let output = join(build_dir(proj.root, o), proj.name ++ o.suffix ++ output_ext(o.target))
-    let flags = compile_flags(o, proj.pin_main, hot_reload_of(proj))
+    let flags = compile_flags(o, proj.pin_main, (if o.hot_reload do hot_reload_of(proj) else None end))
     match start(env, ForgeCheck.stderr_is_tty(), prefix, output, flags, entry) do
       Err(e) -> Err(e)
       Ok(job) ->

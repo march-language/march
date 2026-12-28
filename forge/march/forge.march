@@ -58,10 +58,11 @@ mod ForgeMain do
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
 
-  -- build [--release] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
+  -- build [--release] [--hot-reload] [--dump-phases] [--target T] [--suffix S] [--flags FLAGS] --started MS --error-file FILE
   pfn build_args(args : List(String), o : ForgeCmdBuild.FbOptions, error_file : String) : FmCommand do
     match args do
       Cons("--release", rest) -> build_args(rest, { o with release: true }, error_file)
+      Cons("--hot-reload", rest) -> build_args(rest, { o with hot_reload: true }, error_file)
       Cons("--dump-phases", rest) -> build_args(rest, { o with dump_phases: true }, error_file)
       Cons("--target", Cons(t, rest)) -> build_args(rest, { o with target: Some(t) }, error_file)
       Cons("--suffix", Cons(s, rest)) -> build_args(rest, { o with suffix: s }, error_file)
@@ -295,7 +296,7 @@ mod ForgeMain do
       Cons("toolchain", rest) -> toolchain_args(rest)
       Cons("check", Nil) -> FmCheck
       Cons("build", rest) ->
-        build_args(rest, { release: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
+        build_args(rest, { release: false, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: "", started: 0,
                            pmap_threshold: None, js_int_check: None }, "")
       Cons("test", rest) ->
         test_args(rest, { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",

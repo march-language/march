@@ -182,6 +182,12 @@ let build_cmd =
                  cross-compile a dynamic-glibc Linux binary via $(b,zig cc). \
                  Use $(b,js) to emit an ES module (.mjs) for browsers and Node.js.")
   in
+  let hot_reload =
+    Arg.(value & flag & info ["hot-reload"]
+           ~doc:"Make a debug build hot-reloadable, as a $(b,--release) build of a project with a \
+                 $(b,[hot-reload]) section always is. A plain dev build is not, and \
+                 $(b,forge deploy hot) cannot patch it.")
+  in
   let wasm_tracing_heap =
     Arg.(value & flag & info ["wasm-tracing-heap"]
            ~doc:"Use the host-driven tracing heap with $(b,--target wasm32-unknown-unknown).")
@@ -194,12 +200,19 @@ let build_cmd =
      | Error _ -> ());
     Printf.printf "built: %s\n%!" binary
   in
-  let run r d f pkg tgt tracing_heap =
+  let run r hr d f pkg tgt tracing_heap =
     if tracing_heap && not (Cmd_build.is_browser_target tgt) then begin
       prerr_endline "error: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
       exit 1
     end;
     let extra_flags = if tracing_heap then " --wasm-tracing-heap" else "" in
+    let build () =
+      match Project.load () with
+      | Ok proj when hr && Cmd_build.hcr_of proj = None ->
+        Error "--hot-reload needs an app with module_prefix and public_key in forge.toml's [hot-reload]"
+      | _ ->
+        Cmd_build.build ~release:r ~hot_reload:(r || hr) ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags ()
+    in
     let cwd = Sys.getcwd () in
     match Workspace.find_root cwd with
     | Some root when root = cwd ->
@@ -207,23 +220,23 @@ let build_cmd =
       if members <> [] then
         (match Workspace.run_for_members ~root ~members ~package:pkg
                  (fun () ->
-                    match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+                    match build () with
                     | Ok binary -> report binary; Ok ()
                     | Error m   -> Error m) with
          | Ok ()   -> ()
          | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
       else begin
-        match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+        match build () with
         | Ok binary -> report binary
         | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
       end
     | _ ->
-      match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+      match build () with
       | Ok binary -> report binary
       | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "build" ~doc:"Build the current project")
-    Term.(const run $ release $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
+    Term.(const run $ release $ hot_reload $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
 
 (* ----------------------------------------------------------------- forge check *)
 
