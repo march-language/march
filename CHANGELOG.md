@@ -346,6 +346,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
+  as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
+  the connection had been.
 - **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
   `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
   constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another

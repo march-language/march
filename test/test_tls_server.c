@@ -206,12 +206,10 @@ static void t_registry(void) {
     g_case = "registry";
     march_tls_session_t *s = (march_tls_session_t *)(uintptr_t)0x1234;  /* stored, never dereferenced */
     mts_registry_put(7, s);
-    CHECK(mts_registry_get(7) == s, "get after put");
     CHECK(mts_registry_take(7) == s, "take");
-    CHECK(mts_registry_get(7) == NULL, "get after take");
-    CHECK(mts_registry_get(123456) == NULL, "get of never-put fd");
+    CHECK(mts_registry_acquire(7, 0) == NULL, "acquire after take");
+    CHECK(mts_registry_acquire(123456, 0) == NULL, "acquire of never-put fd");
     mts_registry_put(70000, s);
-    CHECK(mts_registry_get(70000) == s, "large fd");
     CHECK(mts_registry_take(70000) == s, "take large fd");
     printf("ok %s\n", g_case);
 }

@@ -1739,6 +1739,126 @@ let h2_idle_with_pings port =
                                       lor Char.code bytes.[off + 2]))) in
       if has_goaway 0 then Ok t else Error (Printf.sprintf "closed after %.1fs without a GOAWAY" t))
 
+(* ── What a Conn knows of its connection ──────────────────────────────── *)
+
+(* /who answers "<peer_addr> <scheme> <http_version>". /keep answers at once and
+   hands its Conn to a task, which logs the same line after the connection is
+   gone. *)
+let metadata_server_src = {|mod ConnMetadata do
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  fn env_int(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn env_str(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  fn who(conn) do
+    HttpServer.peer_addr(conn) ++ " " ++ HttpServer.scheme(conn) ++ " " ++ HttpServer.http_version(conn)
+  end
+
+  fn router(conn) do
+    match HttpServer.path(conn) do
+    "/keep" ->
+      let _ = Task.async(fn () ->
+        sleep_ms(1000)
+        println("kept: " ++ who(conn)))
+      conn |> HttpServer.text(200, "ok")
+    _ -> conn |> HttpServer.text(200, who(conn))
+    end
+  end
+
+  -- MARCH_TEST_CASE: "plain" (no TLS), "tls" (TLS on the main port), or
+  -- "h2" (TLS and cleartext, each with HTTP/2 and HTTP/1.1).
+  fn configure(server) do
+    let files = HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY"))
+    match env_str("MARCH_TEST_CASE") do
+    "tls" -> server |> HttpServer.tls(files)
+    "h2" ->
+      server
+      |> HttpServer.tls(files)
+      |> HttpServer.http2()
+      |> HttpServer.listener(env_int("MARCH_TEST_CLEAR_PORT"), HttpServer.Cleartext, [HttpServer.Http2, HttpServer.Http1])
+    _ -> server
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.Console, IO.Clock, IO.Spawn do
+    Authority.must(HttpServer.new(env_int("MARCH_TEST_HTTP_PORT"))
+    |> configure()
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end
+|}
+
+(* The addresses a client on this machine can send from: two on Linux, where
+   all of 127.0.0.0/8 is loopback, so that one client's address cannot pass
+   for another's. *)
+let client_addrs () =
+  if Sys.file_exists "/proc/sys/kernel/ostype" then [ "127.0.0.1"; "127.0.0.2" ]
+  else [ "127.0.0.1" ]
+
+let test_conn_metadata ?(interpreted = false) ~slug ~evloop ~case () =
+  if case = "h2" && not (curl_has_http2 ()) then
+    Alcotest.fail "conn metadata: this curl has no HTTP/2 support (curl -V lists no HTTP2)";
+  let dir = fresh_dir slug in
+  let pki = make_pki ~dir ~name:"a" () in
+  let clear, tls2, plain = listener_ports () in
+  let extra_env = listener_env ~pki ~clear ~tls2 ~plain ~case in
+  Test_http_native.with_compiled_server ~extra_env ~interpreted
+    ~variant:("conn metadata, " ^ slug) ~slug ~evloop ~server_src:metadata_server_src (fun ctx ->
+      let tls = [ "--cacert"; pki.ca; "--resolve"; Printf.sprintf "localhost:%d:127.0.0.1" ctx.port ] in
+      let tls_url = Printf.sprintf "https://localhost:%d" ctx.port in
+      let clear_url port = Printf.sprintf "http://127.0.0.1:%d" port in
+      (* curl options, base URL, and what the server says after the address *)
+      let transports = match case with
+        | "plain" -> [ [ "--http1.1" ], clear_url ctx.port, "http HTTP/1.1" ]
+        | "tls" -> [ tls @ [ "--http1.1" ], tls_url, "https HTTP/1.1" ]
+        | _ ->
+          [ tls @ [ "--http2" ], tls_url, "https HTTP/2";
+            tls @ [ "--http1.1" ], tls_url, "https HTTP/1.1";
+            [ "--http2-prior-knowledge" ], clear_url clear, "http HTTP/2";
+            [ "--http1.1" ], clear_url clear, "http HTTP/1.1" ] in
+      let clients = List.concat_map (fun (opts, url, says) ->
+          List.map (fun ip -> (opts @ [ "--interface"; ip ], url, ip ^ " " ^ says)) (client_addrs ()))
+          transports in
+      (* Twice over: descriptors are reused between the rounds, by a client
+         with another address on another transport. *)
+      List.iter (fun (opts, url, want) ->
+          let got = curl ~ctx (opts @ [ url ^ "/who" ]) in
+          if got <> want then ctx.bail (Printf.sprintf "/who: got %S, want %S" got want))
+        (clients @ List.rev clients);
+      List.iter (fun (opts, url, _) -> ignore (curl ~ctx (opts @ [ url ^ "/keep" ]))) clients;
+      (* Now other connections take the numbers of the closed ones. *)
+      List.iter (fun (opts, url, _) -> ignore (curl ~ctx (opts @ [ url ^ "/who" ]))) (List.rev clients);
+      let missing () = List.filter (fun (_, _, want) ->
+          not (contains (ctx.read_log ()) ("kept: " ^ want ^ "\n"))) clients in
+      let rec wait deadline =
+        match missing () with
+        | [] -> ()
+        | (_, _, want) :: _ ->
+          if Unix.gettimeofday () > deadline then
+            ctx.bail (Printf.sprintf "no \"kept: %s\" in the log:\n%s" want (ctx.read_log ()));
+          Unix.sleepf 0.1; wait deadline in
+      wait (Unix.gettimeofday () +. 15.);
+      assert_alive ctx "conn metadata")
+
 let test_http2 () =
   if not (curl_has_http2 ()) then
     Alcotest.fail "http2: this curl has no HTTP/2 support (curl -V lists no HTTP2)";
@@ -2018,6 +2138,14 @@ let suites =
         Alcotest.test_case "listeners" `Quick test_listeners;
         Alcotest.test_case "listener_refusals" `Quick test_listener_refusals;
         Alcotest.test_case "listeners_pool_refuses" `Quick test_listeners_pool_refuses;
+        Alcotest.test_case "conn metadata: event loop" `Quick
+          (test_conn_metadata ~slug:"metaevloop" ~evloop:true ~case:"h2");
+        Alcotest.test_case "conn metadata: thread pool, TLS" `Quick
+          (test_conn_metadata ~slug:"metapooltls" ~evloop:false ~case:"tls");
+        Alcotest.test_case "conn metadata: thread pool, cleartext" `Quick
+          (test_conn_metadata ~slug:"metapool" ~evloop:false ~case:"plain");
+        Alcotest.test_case "conn metadata: interpreter" `Quick
+          (test_conn_metadata ~interpreted:true ~slug:"metainterp" ~evloop:false ~case:"plain");
         Alcotest.test_case "http2" `Quick test_http2;
         Alcotest.test_case "http2_stop" `Quick test_http2_stop;
         Alcotest.test_case "http2_reload" `Quick test_http2_reload;

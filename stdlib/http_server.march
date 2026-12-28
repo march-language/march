@@ -216,17 +216,6 @@ mod HttpServer do
   end
 
   doc """
-  The descriptor under the conn's socket, for standard-library code that
-  hands it to the runtime; -1 when no live connection backs the conn: a
-  `test_conn`, or a conn kept after the server closed its socket (compiled:
-  when the connection ends; interpreted: when its request is done).
-  """
-  @[stdlib_internal("use the handle API in `HttpServer`")]
-  fn fd(conn) do
-    Socket.raw_fd(socket(conn))
-  end
-
-  doc """
   Return the numeric IP address of the connected peer (the socket's
   remote address), e.g. "203.0.113.7" or "2001:db8::1".
 
@@ -234,13 +223,11 @@ mod HttpServer do
   headers, unlike `X-Forwarded-For`.  Behind a reverse proxy it is the
   proxy's address, not the end client's.
 
-  Returns "" when no live socket backs the conn (e.g. test conns).
+  A conn kept after its connection closed still answers.  Returns "" for a
+  `test_conn`.
   """
-  fn peer_addr(conn) do
-    match Socket.peer_addr(socket(conn)) do
-    Ok(addr) -> addr
-    Err(_) -> ""
-    end
+  fn peer_addr(conn) : String do
+    http_conn_peer(socket(conn))
   end
 
   doc """
@@ -864,22 +851,25 @@ mod HttpServer do
     end
   end
 
-  doc "`\"https\"` when the conn arrived over TLS, else `\"http\"`."
-  fn scheme(conn) do
-    if http_conn_is_tls(fd(conn)) do "https" else "http" end
+  doc """
+  `"https"` when the conn arrived over TLS, else `"http"`. A conn kept after
+  its connection closed still answers.
+  """
+  fn scheme(conn) : String do
+    if http_conn_is_tls(socket(conn)) do "https" else "http" end
   end
 
   doc """
   The protocol the request came over: `"HTTP/2"` or `"HTTP/1.1"`, for a
-  request log or a metric. An HTTP/1.0 request, a `test_conn` and a conn kept
-  after its connection closed all read `"HTTP/1.1"`.
+  request log or a metric. An HTTP/1.0 request and a `test_conn` read
+  `"HTTP/1.1"`. A conn kept after its connection closed still answers.
 
   ## Examples
 
       Log.info(HttpServer.http_version(conn) ++ " " ++ HttpServer.path(conn))
   """
   fn http_version(conn) : String do
-    if http_conn_is_h2(fd(conn)) do "HTTP/2" else "HTTP/1.1" end
+    if http_conn_version(socket(conn)) == 2 do "HTTP/2" else "HTTP/1.1" end
   end
 
   -- ── Plugs for an HTTPS deployment ────────────────────────────────────
@@ -1205,12 +1195,7 @@ mod HttpServer do
 
   @[lemma]
   @[symbolic]
-  fn closed_descriptor(conn : Conn)
-    : {Unit | on_result(fd(conn), handle_enter(socket(conn), 3), -1, -1)} do () end
-
-  @[lemma]
-  @[symbolic]
-  fn peer_address_fallback(conn : Conn, reply : Result(String, SocketError))
-    : {Unit | on_result(peer_addr(conn), Socket.peer_addr(socket(conn)), reply,
-                match reply do Ok(ip) -> ip | Err(_) -> "" end)} do () end
+  fn connection_scheme(conn : Conn, reply : Bool)
+    : {Unit | on_result(scheme(conn), http_conn_is_tls(socket(conn)), reply,
+                if reply do "https" else "http" end)} do () end
 end

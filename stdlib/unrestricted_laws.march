@@ -4520,14 +4520,6 @@ mod UnrestrictedLaws do
 
   @[lemma]
   @[symbolic]
-  fn connection_scheme(c : Conn, first : Int, second : Bool)
-    : {Unit | on_results(HttpServer.scheme(c),
-                HttpServer.fd(c), first,
-                http_conn_is_tls(first), second,
-                if second do "https" else "http" end)} do () end
-
-  @[lemma]
-  @[symbolic]
   fn json_depth_limit(src : String, reply : Result(JsonValue, String))
     : {Unit | on_result(Json.parse(src),
                 Json.parse_with_max_depth(src, 512), reply,

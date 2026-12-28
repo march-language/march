@@ -117,6 +117,14 @@ void *march_http_parse_request(void *raw_string);
 void *march_http_serialize_response(int64_t status, void *headers, void *body);
 void march_http_send_early_hints(void *socket, void *headers);
 
+/* What HttpServer.peer_addr, scheme and http_version read from a Conn's
+ * Socket (march_http_conn_sock): the client's numeric IP (a new String), 1
+ * for TLS, and the HTTP major version. They answer after the connection
+ * closed too. A Socket no server made reads "", 0 and 1. */
+void   *march_http_conn_peer(void *socket);
+int64_t march_http_conn_is_tls(void *socket);
+int64_t march_http_conn_version(void *socket);
+
 /* Send an HTTP/1.1 response directly to client_fd using scatter-gather I/O.
  *
  * Builds an iovec array that points directly at the march_string name/value

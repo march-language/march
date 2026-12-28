@@ -197,6 +197,11 @@ Authority.must(HttpServer.new(443)
   limits as an `Http2` listener (event-loop server, compiled build).
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
 - **`http_version(conn)`**: `"HTTP/2"` or `"HTTP/1.1"`.
+- **`peer_addr(conn)`**: the client's numeric IP. The server records it, the
+  scheme and the version on the connection's `Socket` box when it makes the box
+  (`conn_meta_t`, `runtime/march_http.c`), so none of the three looks anything up
+  by descriptor, and all three still answer for a conn kept after its connection
+  closed.
 - **Stopping** (SIGTERM, SIGINT) with HTTP/2 connections open: each client gets a
   `GOAWAY`, the answers already owed are sent in full, and later requests are
   refused. Once the last handler is back, clients have `progress_timeout` to take

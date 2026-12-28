@@ -102,44 +102,9 @@ int march_https_awaiting_cert(void) {
     return g_march_https.tls && g_march_tls_ops && g_march_tls_ops->slot_generation() == 0;
 }
 
-int64_t march_http_conn_is_tls(int64_t fd) {
-    if (fd < 0 || fd > 0x7fffffff) return 0;
-    return mts_registry_get((int)fd) != NULL;
-}
-
-/* The descriptors that speak HTTP/2, one byte each: a handler's Conn knows
- * its connection only by fd, and may ask from any thread. */
-static pthread_mutex_t g_h2_mu = PTHREAD_MUTEX_INITIALIZER;
-static unsigned char *g_h2_fds;
-static size_t g_h2_cap;
-
-void march_http_conn_set_h2(int fd, int on) {
-    if (fd < 0) return;
-    pthread_mutex_lock(&g_h2_mu);
-    if ((size_t)fd >= g_h2_cap && on) {
-        size_t cap = g_h2_cap ? g_h2_cap : 1024;
-        while (cap <= (size_t)fd) cap *= 2;
-        unsigned char *n = realloc(g_h2_fds, cap);
-        if (!n) { pthread_mutex_unlock(&g_h2_mu); return; }
-        memset(n + g_h2_cap, 0, cap - g_h2_cap);
-        g_h2_fds = n;
-        g_h2_cap = cap;
-    }
-    if ((size_t)fd < g_h2_cap) g_h2_fds[fd] = on != 0;
-    pthread_mutex_unlock(&g_h2_mu);
-}
-
-int64_t march_http_conn_is_h2(int64_t fd) {
-    int r = 0;
-    pthread_mutex_lock(&g_h2_mu);
-    if (fd >= 0 && (uint64_t)fd < g_h2_cap) r = g_h2_fds[fd];
-    pthread_mutex_unlock(&g_h2_mu);
-    return r;
-}
-
 /* ── the fd -> session registry ───────────────────────────────────────── */
-/* WebSocket functions, HttpServer.scheme and both servers' close paths find
- * a connection's TLS session by its fd. Entries hold pointers only. */
+/* WebSocket functions and both servers' close paths find a connection's TLS
+ * session by its fd. Entries hold pointers only. */
 
 static pthread_mutex_t g_reg_mu = PTHREAD_MUTEX_INITIALIZER;
 static march_tls_session_t **g_reg;
@@ -159,14 +124,6 @@ void mts_registry_put(int fd, march_tls_session_t *s) {
     }
     g_reg[fd] = s;
     pthread_mutex_unlock(&g_reg_mu);
-}
-
-march_tls_session_t *mts_registry_get(int fd) {
-    march_tls_session_t *s = NULL;
-    pthread_mutex_lock(&g_reg_mu);
-    if (fd >= 0 && (size_t)fd < g_reg_cap) s = g_reg[fd];
-    pthread_mutex_unlock(&g_reg_mu);
-    return s;
 }
 
 march_tls_session_t *mts_registry_acquire(int fd, uint32_t gen) {
