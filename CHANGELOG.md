@@ -30,6 +30,7 @@ git log is authoritative for exact commits.
   { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
   with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
   the call.
+- **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
 - **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
   they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
   --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
@@ -359,6 +360,9 @@ git log is authoritative for exact commits.
 - **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
   reference to such a record at each field read, and never freed its Strings.
 - **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
+- **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
+  as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
+  the connection had been.
 - **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
   `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
   constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another
@@ -869,6 +873,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
+  `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
+  `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
+  patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
 - **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
   dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
   project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.

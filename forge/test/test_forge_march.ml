@@ -1552,7 +1552,7 @@ let calls =
       interp_cases
   @ List.map
       (fun (target, release, dump, pin, pmap, int_check, hcr, flags) ->
-        Printf.sprintf "    flags_case({ release: %b, dump_phases: %b, target: %s, suffix: \"\", flags: %s, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
+        Printf.sprintf "    flags_case({ release: %b, hot_reload: false, dump_phases: %b, target: %s, suffix: \"\", flags: %s, started: 0, pmap_threshold: %s, js_int_check: %s }, %b, %s)" release dump
           (march_option target) (march_string flags) (march_option pmap) (march_option int_check) pin
           (match hcr with None -> "None" | Some (a, b) -> Printf.sprintf "Some((%s, %s))" (march_string a) (march_string b)))
       flag_cases

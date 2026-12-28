@@ -70,6 +70,7 @@ and handle_cell =
   h_kind : int;
   h_raw : value;
   h_aux : value;
+  h_peer : string;
   mutable h_closed : bool;
   mutable h_released : bool;
   h_release : unit -> unit;

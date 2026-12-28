@@ -204,6 +204,10 @@ The socket is created automatically when the process starts. The `forge deploy h
 
 ## Configuring forge.toml
 
+The server must run a hot-reload build: `forge build --release`, `forge release build` or
+`forge deploy`. A plain `forge build` is a dev build and cannot be patched; for a debug build that
+can, use `forge build --hot-reload`.
+
 Add a `[hot-reload]` section to your project's `forge.toml`:
 
 ```toml

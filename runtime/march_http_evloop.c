@@ -477,7 +477,7 @@ static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t p
     /* Accept in a loop — edge-triggered kqueue/epoll may batch multiple
      * ready connections into a single event. */
     for (;;) {
-        struct sockaddr_in client_addr;
+        struct sockaddr_in6 client_addr = {0};   /* room for either family */
         socklen_t client_len = sizeof(client_addr);
         int cfd = accept(listener_fd,
                           (struct sockaddr *)&client_addr, &client_len);
@@ -503,6 +503,7 @@ static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t p
         conn_state_t *c = conn_state_alloc();
         if (!c) { close(cfd); continue; }
         c->fd       = cfd;
+        c->peer     = client_addr;
         c->phase    = CONN_PHASE_READING;
         c->pipeline = pipeline;
         c->protos   = protos;
@@ -598,16 +599,13 @@ static void h2_conn_link(conn_state_t *c) {
     c->h2_next = tl_h2_conns;
     if (tl_h2_conns) tl_h2_conns->h2_prev = c;
     tl_h2_conns = c;
-    march_http_conn_set_h2(c->fd, 1);
 }
 
-/* Before the fd is closed: its number may be reused at once. */
 static void h2_conn_unlink(conn_state_t *c) {
     if (c->h2_prev) c->h2_prev->h2_next = c->h2_next;
     else            tl_h2_conns = c->h2_next;
     if (c->h2_next) c->h2_next->h2_prev = c->h2_prev;
     c->h2_next = c->h2_prev = NULL;
-    march_http_conn_set_h2(c->fd, 0);
 }
 
 /* Release the handler results parked behind a deferred write (their slots
@@ -615,6 +613,14 @@ static void h2_conn_unlink(conn_state_t *c) {
 static void release_pending(conn_state_t *c) {
     if (c->pending_release_n > 0)
         march_http_release_conns(c->pending_release, &c->pending_release_n);
+}
+
+/* The Socket in this connection's Conns, made at its first request. By then
+ * it is known whether the connection speaks HTTP/2, and that never changes. */
+static void conn_make_sock(conn_state_t *c) {
+    if (!c->sock)
+        c->sock = march_http_conn_sock(c->fd, (const struct sockaddr *)&c->peer, c->tls != NULL,
+                                       c->h2 ? MARCH_HTTP_V2 : MARCH_HTTP_V1);
 }
 
 static void close_conn(int evfd, conn_state_t *c) {
@@ -1437,7 +1443,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
          * shifted until the batch is back (evloop_settle_job), and only by
          * the requests it ran; while the batch runs the connection is busy
          * and nothing touches rbuf. */
-        if (!c->sock) c->sock = march_http_conn_sock(c->fd);
+        conn_make_sock(c);
         for (int i = 0; i < n; i++) {
             j->req_end[i]     = i + 1 < n ? (size_t)(reqs[i + 1].method - c->rbuf) : consumed;
             j->keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
@@ -1860,7 +1866,7 @@ static evloop_job_t *h2_take_back(conn_state_t *c, evloop_job_t *j) {
 static int h2_start_job(conn_state_t *c) {
     march_h2_request_t *r = march_h2_conn_next_request(c->h2);
     if (!r) return 0;
-    if (!c->sock) c->sock = march_http_conn_sock(c->fd);
+    conn_make_sock(c);
     evloop_job_t *j = h2_job_new(c);
     if (!j) {
         march_h2_conn_reset(c->h2, r->stream_id, MARCH_H2_INTERNAL_ERROR);

@@ -6,13 +6,13 @@ owner's review), with slice 1 in steps in `specs/plans/2026-12-22-quic-slice1-ng
 vendored ngtcp2 over OpenSSL 3.5 or later, an engine that does no I/O, a `Quic`
 module for March programs, and HTTP/3 on the event-loop server.
 
-One finding stands on its own: `HttpServer.peer_addr`, `scheme` and `http_version`
-look the connection up by its TCP descriptor, so they cannot be right for a
-connection without one (slice 5).
-
 Slice 1 (ngtcp2 vendored and tested) is done:
 `specs/progress/2026-12-22-quic-ngtcp2-vendored.md`. So is slice 2 (the engine):
 `specs/progress/2026-12-23-quic-engine.md`. And slice 3 (the `Quic` module):
 `specs/progress/2026-12-27-quic-stdlib-module.md`; it has not been tried with `--static` or on macOS.
+Slice 5 (a conn's address, scheme and version live on its handle, not in tables keyed by
+descriptor): `specs/progress/2026-12-27-conn-metadata-on-handle.md`.
+
+HTTP/3 is QUIC's first use (owner, 2026-12-27), so slice 6 comes before slice 4.
 
 Done when slices 1 to 6 of the plan have landed. Slice 7 is Bastion's.

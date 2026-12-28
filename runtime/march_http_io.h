@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/uio.h>
+#include <netinet/in.h>
 
 /* ── Batch write sizing ───────────────────────────────────────────────── */
 
@@ -136,6 +137,8 @@ struct conn_state {
     char         *cout;
     size_t        cout_len, cout_pos, cout_cap;
     void         *pipeline;              /* the accepting listener's pipeline */
+    /* The client's address from accept(): a sockaddr_in or sockaddr_in6. */
+    struct sockaddr_in6 peer;
     /* The Socket in this connection's Conns (march_http_conn_sock), made at
      * its first request; closed and released when the loop lets go of the
      * fd (march_http_conn_sock_done). NULL until then. */

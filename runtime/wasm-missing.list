@@ -132,8 +132,9 @@ march_hb_finish
 march_hb_new
 march_hb_render
 march_html_render
-march_http_conn_is_h2
 march_http_conn_is_tls
+march_http_conn_peer
+march_http_conn_version
 march_http_fetch
 march_http_fetch_available
 march_http_parse_request

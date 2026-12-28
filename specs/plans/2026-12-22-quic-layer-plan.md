@@ -349,7 +349,8 @@ if measurement calls for them.
 *Done when* a client changing address mid-transfer keeps its connection, and throughput and CPU
 per GiB on Linux are recorded.
 
-**5. Conn metadata.** Peer address, scheme and version move from the fd to the conn's handle.
+**5. Conn metadata.** *Done: `specs/progress/2026-12-27-conn-metadata-on-handle.md`.* Peer address,
+scheme and version move from the fd to the conn's handle.
 No QUIC needed; it can run alongside 1 to 4.
 *Done when* HTTP/1.1 and HTTP/2 tests pass with the fd lookups gone.
 
@@ -365,7 +366,8 @@ WebSockets still work over HTTP/1.1 from a page loaded over HTTP/3.
 
 **Later:** datagrams, 0-RTT for handlers that opt in, reuseport BPF, an HTTP/3 client.
 
-Order: 1, 2, 3 in sequence, then 4 and 6 in either order. 5 any time before 6. 7 last.
+Order: 1, 2, 3 in sequence, then 5, 6, 7, and 4 last: HTTP/3 is the first use of QUIC (owner,
+2026-12-27). Slice 6 measures pacing, and takes the finer deadlines from slice 4 if it needs them.
 
 ## Risks
 
@@ -381,6 +383,7 @@ Order: 1, 2, 3 in sequence, then 4 and 6 in either order. 5 any time before 6. 7
 ## Questions for the owner
 
 1. **What is the first use besides HTTP/3?** If there is none yet, slice 6 should come before 4.
+   *Answered 2026-12-27: HTTP/3 primarily, so 6 comes before 4.*
 2. **Is OpenSSL 3.5 an acceptable floor for QUIC programs?** My answer is yes. The alternative is
    picotls from the start.
 3. **Is there a public host to test on?** Alt-Svc needs a real certificate, and forgepm sits behind
