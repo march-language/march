@@ -382,8 +382,8 @@ let native_runtime_sources dir =
       else
         match List.filter (( <> ) "") (String.split_on_char ' ' line
                                        |> List.concat_map (String.split_on_char '\t')) with
-        (* The QUIC host's builtins; its engine needs OpenSSL 3.5's headers. *)
-        | "march_quic.c" as f :: role :: _ -> Some (f, role)
+        (* The QUIC hosts' builtins; their engine needs OpenSSL 3.5's headers. *)
+        | ("march_quic.c" | "march_h3_host.c") as f :: role :: _ -> Some (f, role)
         | f :: role :: _ when List.mem role [ "core"; "codec"; "http"; "hcr"; "unit-test-only" ] ->
           Some (f, role)
         | _ -> None)
