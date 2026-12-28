@@ -21371,9 +21371,17 @@ let unknown_record_tests =
     rejected "a local function is not generic in a field of a record it captures"
       "expected `Int` but got `String`"
       "fn f(r) do\n let g = fn x -> { r with b: x }\n let p = g(1)\n g(\"s\")\n end";
-    rejected "a type variable in the signature promises any type"
-      "is not generic: the body fixes it to `{ b : Int }`"
-      "fn f(r : a) : a do { r with b: 5 } end";
+    ok "a type variable in the signature is asked for the field too"
+      "fn f(r : a) : a do { r with b: 5 } end\n\
+       fn p(r : a) : a do record_put(f(r), \"z\", 5) end\n\
+       fn g() : Int do\n let s = p({ a: 1, b: 2, z: 3 })\n s.a + s.b\n end";
+    rejected "a signature's type variable, a record without the field"
+      "does not have a field called `z`"
+      "fn p(r : a) : a do record_put(r, \"z\", 5) end\n\
+       fn g() do p({ x: 1 }) end";
+    rejected "record_put's result is not a record without the new field"
+      "but got `{ x : Int, z : Int }`"
+      "type P = { x : Int }\nfn f(p : P) : P do record_put(p, \"z\", 5) end";
     rejected "record_put changes the type of the field it replaces"
       "expected `Int` but got `String`"
       "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";

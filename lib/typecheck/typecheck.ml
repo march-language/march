@@ -8152,12 +8152,8 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
          mismatch at the call.  Skipped when the body reported an error: its
          unifications are then unreliable evidence of what the author meant. *)
       settle_fields env ~span:fn_span;
-      if not (Err.error_since env.errors diag_mark) then begin
-        (* A type variable written in the signature promises any type at all,
-           so a body that needs a field of it does fix it. *)
-        List.iter (fun (_, t) -> close_unknown_record env ~span:fn_span t) !fn_tvars;
-        check_annotated_tyvar_fixings env def !fn_tvars
-      end;
+      if not (Err.error_since env.errors diag_mark) then
+        check_annotated_tyvar_fixings env def !fn_tvars;
 
       (* Generalize; attach bound constraints and any when-clause class constraints *)
       let all_constraints = bound_constraints @ class_constraints in

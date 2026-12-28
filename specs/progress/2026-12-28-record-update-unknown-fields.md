@@ -44,10 +44,17 @@ a variable (`march_record_field_dyn`, `march_record_update_dyn`); it now gets to
 use them.
 
 A function that updates a parameter therefore takes any record with the field,
-where it used to take only a record with that field and no other. A type
-variable written in the signature (`fn f(r : a) : a`) is still refused.
+where it used to take only a record with that field and no other. That holds for
+a type variable written in the signature too (`fn f(r : a) : a`), which used to
+be refused.
 
 `record_put` with a literal key is typed as the record it makes.
+
+**What stops typechecking.** A program that gives the result of
+`record_put(r, "z", v)` a type without the field `z`: returns it as `P`, passes it
+to a `P` parameter, or has it in one `if` with `r`. Such a program ran correctly
+only if `z` sorts after every other field; with `a`, compiled code read the
+wrong fields. The type does not say which of the two it is.
 
 **Reference counts.** More programs now go through the by-name paths, and those
 leaked:

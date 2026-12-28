@@ -1399,6 +1399,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The result of `record_put` with a new literal key must be used as a record that has the key.** Returning
+  `record_put(p, "z", 5)` as a `P` whose type has no field `z` is a type error now. Compiled code read the wrong
+  fields from such a record unless the new name sorted last.
 - **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.

@@ -1837,12 +1837,6 @@ let settle_fields env ~span =
     end in
   go ()
 
-(** Give the unknown record [rec_ty] exactly the fields asked of it so far. *)
-let close_unknown_record env ~span rec_ty =
-  match unknown_record_fields env rec_ty with
-  | [] -> ()
-  | flds -> unify env ~span rec_ty (TRecord flds)
-
 (** A type whose values must be consumed exactly once: a [TLin Linear] wrapper
     (session channels excluded; they are tracked affine) or an
     [always_linear] type. *)
