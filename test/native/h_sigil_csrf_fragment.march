@@ -11,6 +11,11 @@
 -- page. When the page was freed, __drop$IOList walked the string's bytes as
 -- list cells, which crashed forgepm's admin pages.
 --
+-- A `<form>` tag with holes in it gets the token too (it used to get none: the
+-- tag was looked for inside one literal), and so does a form whose author wrote
+-- the String-returning `${CSRF.tag_string(conn)}`, which becomes the same kind
+-- of fragment.
+--
 -- The legs: the token is in the rendered form, once per form; the template
 -- around a nested form renders it too; many renders leak nothing; and freeing
 -- the pages does not crash.
@@ -28,6 +33,14 @@ mod Main do
     ~H"<div><form action=\"/reject\" method=\"post\"><input name=\"id\" value=\"${id}\"></form><form action=\"/approve\" method=\"post\"><input name=\"id\" value=\"${id}\"></form></div>"
   end
 
+  pfn holes(conn : String, id : String) : IOList do
+    ~H"<form class=\"${id}\" method=\"post\" action=\"/reset/${id}\"><b>${id}</b></form>"
+  end
+
+  pfn own(conn : String, id : String) : IOList do
+    ~H"<form method=\"post\" action=\"/reset/${id}\">${CSRF.tag_string(conn)}</form>"
+  end
+
   pfn rows(conn : String, n : Int, acc : IOList) : IOList do
     if n <= 0 do acc else rows(conn, n - 1, IOList.append(acc, row(conn, "u-" ++ int_to_string(n)))) end
   end
@@ -42,11 +55,14 @@ mod Main do
   end
 
   pfn churn(n : Int, acc : Int) : Int do
-    if n == 0 do acc else churn(n - 1, acc + string_byte_length(page("tok-" ++ int_to_string(n), 3))) end
+    if n == 0 do acc else churn(n - 1, acc + string_byte_length(page("tok-" ++ int_to_string(n), 3))
+      + IOList.byte_size(holes("tok", "u")) + IOList.byte_size(own("tok", "u"))) end
   end
 
   fn main() needs IO.Console do
     println(IOList.to_string(row("tok", "u-1")))
+    println(IOList.to_string(holes("tok", "u-1")))
+    println(IOList.to_string(own("tok", "u-1")))
     let p = page("tok", 2)
     println("one token per form: " ++ bool_to_string(count(p, "name=\"_csrf\" value=\"tok\"") == 4))
 
