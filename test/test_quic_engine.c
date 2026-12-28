@@ -684,6 +684,38 @@ static int case_backpressure(uint64_t seed) {
   return teardown();
 }
 
+/* With room to grow, the buffers follow the congestion window: more is held on a
+ * link that carries it, shared by the streams, and no more for a peer that is
+ * gone. */
+static int case_send_growth(uint64_t seed) {
+  mq_config_t cfg, big;
+  MUST(mq_config_default(&cfg) == 0 && mq_config_default(&big) == 0);
+  cfg.max_send_buffer = 10000;
+  cfg.max_send_growth = 400000;
+  big.stream_window = big.conn_window = 4 << 20;
+  setup(seed, &big, &cfg);
+  CHECK(open_pair() == 0);
+  strm *s = client_stream(1, 3000000);
+  CHECK(s && s->tx >= 10000 && s->tx <= 40000);          /* two initial windows */
+  size_t peak = 0;
+#define PEAK ({ size_t b = stats(CLIENT).buffered; if (b > peak) peak = b; })
+  RUN_UNTIL((PEAK, the_server.ns == 1 && the_server.s[0].fin_rx), 60000);
+  CHECK(the_server.s[0].rx == 3000000);
+  CHECK(peak > 200000 && peak <= 400000 + 2 * 16384);
+  /* Ten streams at once: twice the window between them, or 10,000 each. */
+  mq_conn_stats_t st;
+  mq_conn_stats(the_client.c, &st);
+  net.cut = 3;
+  size_t before = stats(CLIENT).buffered, all = 0;
+  for (int i = 0; i < 10; i++) { strm *t = client_stream(1, 3000000); CHECK(t); all += t->tx; }
+  CHECK(all > 10 * 10000 && all <= 2 * st.cwnd + 10 * 10000);
+  /* Nothing is acknowledged any more: nothing is added. */
+  before = stats(CLIENT).buffered;
+  RUN_UNTIL(the_client.closed, 5000);
+  CHECK(stats(CLIENT).buffered <= before);
+  return teardown();
+}
+
 /* The program does not read: the peer stops at the window, and goes on after. */
 static int case_slow_reader(uint64_t seed) {
   setup(seed, NULL, NULL);
@@ -1261,6 +1293,7 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"handshake_timeout", case_handshake_timeout, 2},
   {"bad_alpn", case_bad_alpn, 2},
   {"backpressure", case_backpressure, 3},
+  {"send_growth", case_send_growth, 3},
   {"slow_reader", case_slow_reader, 2},
   {"partial_reader", case_partial_reader, 2},
   {"early_half", case_early_half, 5},

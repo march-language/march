@@ -50,6 +50,12 @@ typedef struct {
     uint32_t max_streams_bidi, max_streams_uni;   /* that the peer may have open */
     uint64_t stream_window, conn_window;          /* unread bytes we let the peer send */
     size_t   max_send_buffer;                     /* unacknowledged bytes, a stream */
+    /* Not 0: more than that, up to this, on a link that carries it.  A
+     * connection then holds up to twice its congestion window, which grows only
+     * as the peer acknowledges; each of its streams may hold max_send_buffer
+     * anyway.  A fixed buffer is all that is sent in a round trip: 256 KiB is
+     * 100 Mbit/s at 20 ms. */
+    size_t   max_send_growth;
     /* Send buffers and unread data, all connections.  Writers on several threads
      * at once can each pass it by one write. */
     size_t   max_buffered;
@@ -90,6 +96,11 @@ int mq_endpoint_blocked(mq_endpoint_t *ep);
 /* Run what is due.  Call repeatedly: each call returns one connection with
  * something to collect, and NULL when nothing is due. */
 mq_conn_t *mq_tick(mq_endpoint_t *ep, uint64_t now);
+
+/* TLS for the connections accepted from here on, as cfg.server_ctx was: a
+ * renewed certificate, or the first one, until which an endpoint made without
+ * any answers no client.  The driver's thread. */
+void mq_endpoint_set_server_ctx(mq_endpoint_t *ep, SSL_CTX *ctx);
 
 /* From here on, new connections are refused.  Those that exist go on. */
 void mq_endpoint_refuse(mq_endpoint_t *ep);
@@ -156,6 +167,10 @@ void mq_conn_close(mq_conn_t *c, uint64_t code, const char *reason, size_t reaso
  * endpoint, unseen, while late packets must still be answered. */
 void mq_conn_free(mq_conn_t *c, uint64_t now);
 
+/* While [every] nanoseconds pass without a packet, send one that the peer must
+ * acknowledge, so that a peer that waits for a slow answer does not let the
+ * connection go idle.  A peer that is gone still ends it.  MQ_NEVER: stop. */
+void        mq_conn_keep_alive(mq_conn_t *c, uint64_t every);
 void        mq_conn_set_user(mq_conn_t *c, void *user);
 void       *mq_conn_user(const mq_conn_t *c);
 void        mq_conn_path(const mq_conn_t *c, mq_path_t *out);
