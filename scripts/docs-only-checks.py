@@ -101,7 +101,7 @@ def self_test():
     globs = ignored_globs(text)
     assert ignored_globs(text, "push") == globs, "ci.yml's two paths-ignore lists differ"
     skipped = ["README.md", "specs/a/b.md", "docs/x.md", "docs/_layouts/a/b.html", "docs/_config.yml",
-               "docs/Gemfile.lock", "docs/CNAME", "docs/pagefind/x/y.js", "docs/a.png", "docs/a/b/c.webp",
+               "docs/Gemfile.lock", "docs/CNAME", "docs/pagefind/x/y.js", "docs/docs/stdlib/List.html", "docs/a.png", "docs/a/b/c.webp",
                "docs/assets/march.js", "docs/assets/stdlib/list.js", "docs/assets/tetris/tetris.mjs"]
     for f in skipped:
         assert first_checked_file([f], globs) is None, f"ci.yml skips {f}"
