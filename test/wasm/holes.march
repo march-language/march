@@ -1,0 +1,47 @@
+-- Every kind of value in every `~H` context, natively and on wasm32
+-- (scripts/test-wasm-islands.sh): the two reports must be the same.
+mod Holes do
+  needs IO.Console
+
+  type Pt = Pt(Int, Int)
+  type Id = Id(Int)
+
+  pfn hostile() : List(String) do
+    ["plain", "", "<script>alert(1)</script>", "</script><script>alert(1)</script>",
+     "a&b \"q\" 'q' `q`", "\" onload=\"alert(1)", "' onload='alert(1)",
+     "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)",
+     "  javascript:alert(1)", "data:text/html,<script>1</script>", "vbscript:x",
+     "https://example.com/a?b=c&d=e", "/rel/path?q=1#f", "a/b:c", "..", ".", "...",
+     "expression(alert(1))", "red;background:url(javascript:1)", "var(--x)", "calc(1px + 2px)",
+     "');alert(1)//", "\\", "line\nbreak\r", "é€😀", "  ", "0123456789abcdef<0123456789abcdef>"]
+  end
+
+  -- text, attribute, whole URL, URL path, URL query, CSS value, CSS declaration,
+  -- CSS url(), JS string in an attribute, JS string and JS expression in a script
+  pfn contexts(s : String) : IOList do
+    ~H"""<p>${s}</p><i title="${s}" data-x='${s}'></i><a href="${s}">1</a><a href="/u/${s}/e?q=${s}#${s}">2</a><b style="color:${s}"></b><b style="${s}"></b><b style="background:url(${s})"></b><b onclick="f('${s}')"></b><script>var a = "${s}"; var b = ${s};</script>"""
+  end
+
+  pfn scalars(n : Int, big : Int, b : Bool, o : Option(Int), xs : List(String)) : IOList do
+    ~H"""<p title="${n}" data-b="${b}">${n} ${big} ${b} ${o} ${xs} ${Pt(1, -2)} ${Id(7)} ${("<", 3)}</p><a href="/p/${n}?b=${big}">${2.5} ${99.99}</a>"""
+  end
+
+  pfn item(s : String) : IOList do ~H"<li>${s}</li>" end
+
+  -- An IOList in text is markup and goes in as is; in any other context it is
+  -- escaped like a String.
+  pfn nested() : IOList do
+    let items = IOList.from_list(List.map(["a", "<b>", "&"], item))
+    let one = item("\"x\"")
+    ~H"""<ul title="${one}">${items}${one}${IOList.empty()}</ul><a href="${one}">x</a>"""
+  end
+
+  fn main() : Unit needs IO.Console do
+    let rows = List.map(hostile(), fn s -> IOList.to_string(contexts(s)))
+    println(String.join(rows, "\n"))
+    println(IOList.to_string(scalars(-7, 5000000000, true, Some(3), ["<a>", "b"])))
+    println(IOList.to_string(scalars(0, -4611686018427387903, false, None, [])))
+    println(IOList.to_string(nested()))
+    ()
+  end
+end

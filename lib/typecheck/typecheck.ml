@@ -5479,7 +5479,17 @@ let rec infer_expr env (e : Ast.expr) : ty =
 
     (* ── Record update: { base with f = e, … } ───────────────────── *)
     | Ast.ERecordUpdate (base, updates, sp) ->
-      let base_ty   = with_record_base base (fun () -> infer_expr env base) in
+      (* The base is inferred one level down, as a [let]'s right side is: a
+         type variable still at that level afterwards is reachable from
+         nothing in scope, so no later use can say what the record is.  Its
+         fields are known only at run time ([record_from_list],
+         [record_put]). *)
+      let base_ty =
+        with_record_base base (fun () -> infer_expr (enter_level env) base) in
+      let shape_unknown = match repr base_ty with
+        | TVar { contents = Unbound (_, l) } -> l > env.level
+        | _ -> false in
+      ignore (occurs (-1) env.level base_ty);   (* back to this level *)
       (match base with
        | Ast.EVar v ->
          record_update_base_use v.txt
@@ -5529,8 +5539,14 @@ let rec infer_expr env (e : Ast.expr) : ty =
          base_ty
        | _ ->
        (match repr base_ty with
+       | TVar _ when shape_unknown ->
+         (* Naming the updated fields as the whole type would refuse the other
+            fields, and compiled code would read them, and these, from the
+            wrong slots. *)
+         base_ty
        | TVar _ ->
-         (* Base type not yet known — build a partial record constraint *)
+         (* A parameter, or a type a later use settles: build a partial record
+            constraint, which checks the updated fields' types. *)
          let partial =
            TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b)
                       (List.map (fun (n, _, t) -> (n, t)) update_tys)) in

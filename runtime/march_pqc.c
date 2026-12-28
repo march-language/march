@@ -22,10 +22,12 @@
  * ML-KEM's implicit rejection returns a pseudorandom secret.
  *
  * Arguments are borrowed (lib/tir/borrow.ml); results are owned. */
-#include "march_runtime.h"
 #include "pqc.h"
+#ifndef MARCH_RUNTIME_WASM   /* march_wasm_crypto.c includes this file */
+#include "march_runtime.h"
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 /* Bytes(payload): the one-field boxed cell, the payload a march_string at +16
  * (the same shape march_nacl.c reads and builds). */

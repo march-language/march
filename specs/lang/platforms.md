@@ -66,7 +66,7 @@ and a bug that only happens there does not hold back a release. Fixes are welcom
 | Platform | Status |
 |---|---|
 | Windows | **Not supported.** The runtime is written for POSIX (threads, signals, Unix sockets), and no Windows port exists. March is not expected to build there. |
-| WASM (`--target wasm32-wasi`, `wasm64-wasi`, `wasm32-unknown-unknown`) | **Experimental.** The compiler can emit WebAssembly. For the browser target (`wasm32-unknown-unknown`) it links a minimal runtime (`runtime/march_runtime_wasm.c`) with no actors, networking, file IO or threads, and memory that is never freed. Some compiler tests check the code it emits; CI runs no program on a WASM runtime. |
+| WASM (`--target wasm32-wasi`, `wasm64-wasi`, `wasm32-unknown-unknown`) | **Experimental.** The compiler can emit WebAssembly. For the browser target (`wasm32-unknown-unknown`) it links a minimal runtime (`runtime/march_runtime_wasm.c`) with no actors, networking, file IO or threads, and memory that is never freed. CI compiles a few browser programs, runs them under Node and compares them with the native build (`scripts/test-wasm-islands.sh`); no program runs on a WASI runtime. A browser program that uses one of these is refused with an error that names the function; `runtime/wasm-missing.list` lists the runtime functions the target lacks. |
 | JavaScript (`--target js`) | **Experimental.** Emits an ES module for browsers and Node.js. `Int` there is a 53-bit subset of March's 63-bit `Int`; a CI test checks that subset matches the interpreter. |
 | The browser playground | **A demo, not a platform.** It runs the March interpreter compiled to JavaScript. Its `Int` is 32-bit and reports overflow as an error. It has no compatibility promise. |
 

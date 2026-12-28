@@ -1603,6 +1603,7 @@ let runtime_only_declares : (string * string) list = [
   ("march_record_put", "declare ptr  @march_record_put(ptr %rec, ptr %key, ptr %val, i64 %kind)");
   ("march_record_from_list_k", "declare ptr  @march_record_from_list_k(ptr %list, i64 %kind)");
   ("march_record_field_dyn", "declare ptr  @march_record_field_dyn(ptr %rec, ptr %name, i64 %len)");
+  ("march_record_field_dyn_float", "declare double @march_record_field_dyn_float(ptr %rec, ptr %name, i64 %len)");
   ("march_record_update_dyn", "declare ptr  @march_record_update_dyn(ptr %rec, i64 %n, ...)");
   ("march_checked_fdiv", "declare double @march_checked_fdiv(double %a, double %b)");
   ("march_checked_idiv", "declare i64    @march_checked_idiv(i64 %a, i64 %b)");
@@ -1783,6 +1784,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_record_from_list";
   PDeclare "march_record_from_list_k";
   PDeclare "march_record_field_dyn";
+  PDeclare "march_record_field_dyn_float";
   PDeclare "march_record_update_dyn";
   PDeclare "march_int_to_string";
   PDeclare "march_float_to_string";

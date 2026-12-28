@@ -663,7 +663,8 @@ let deps_cmd =
   in
   let install_term =
     Term.(const (fun ac ->
-        handle (Cmd_audit.deps_with_gate ~accept:ac ~resolve:Cmd_deps.run))
+        handle (Cmd_audit.deps_with_gate ~on_refused:Cmd_audit_paths.explain_refusal
+                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:ac ~resolve:Cmd_deps.run))
           $ accept_caps)
   in
   Cmd.group ~default:install_term
@@ -1639,10 +1640,19 @@ let audit_cmd =
                  checked, tests included, and every file is put back if that \
                  fails. Never widens a grant.")
   in
-  let run r inferred allow_unanalyzable laws strength why explain narrow apply release against verify_download code_diff json registry insecure =
+  let paths =
+    Arg.(value & flag &
+         info ["paths"]
+           ~doc:"Instead of comparing what each dependency declares, list the \
+                 calls from the project into its dependencies that reach a \
+                 capability they did not reach when forge.caps.lock was \
+                 recorded, each with one call chain. Only reports: exits 0 \
+                 whatever it finds. Runs in the forge-march program.")
+  in
+  let run r inferred allow_unanalyzable laws strength why explain narrow apply paths release against verify_download code_diff json registry insecure =
     let result =
       match release with
-      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply ->
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply || paths ->
           Error "--release cannot be combined with local capability or law audit options"
       | Some spec ->
           let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
@@ -1651,6 +1661,10 @@ let audit_cmd =
       | None when Option.is_some against || verify_download || code_diff || json
                    || Option.is_some registry || insecure ->
           Error "release audit options require --release PACKAGE@VERSION"
+      | None when paths ->
+          if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply then
+            Error "--paths is a report of its own: it cannot be combined with other audit options"
+          else Cmd_audit_paths.report ()
       | None when narrow ->
           if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain then
             Error "--narrow is a report of its own: it cannot be combined with other audit options"
@@ -1678,11 +1692,15 @@ let audit_cmd =
                  it (no `march caps --declared`, or a pin that is not
                  installed): then, and with no program, the OCaml audit. *)
               let flag on name = if on then [ name ] else [] in
+              let done_ status =
+                if status = 0 && r then Cmd_audit_paths.record ();
+                Ok status
+              in
               match March_program.run
                       ("audit" :: flag r "--record" @ flag inferred "--inferred"
                        @ flag allow_unanalyzable "--allow-unanalyzable") with
-              | Some status when status <> 3 -> Ok status
-              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+              | Some status when status <> 3 -> done_ status
+              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
               | Some _ ->
                 (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
                  | Some v when v <> "" && v <> "0" ->
@@ -1739,7 +1757,7 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow $ apply
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow $ apply $ paths
           $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)

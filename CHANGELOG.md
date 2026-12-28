@@ -27,6 +27,10 @@ git log is authoritative for exact commits.
 ### Added
 
 - **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
+- **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
+  they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
+  --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
+  refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
@@ -342,6 +346,30 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
+  `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
+  escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
+  types work too.
+- **Most library code that needs no operating system now works in a browser island.** `Json.to_string` and
+  `derive Json`, a `Map` with String keys, `Base64`, `Crypto` hashes and signatures, `Bytes`, code points, native
+  arrays, sorting, `Logger`, capabilities and `record_keys` / `record_get` failed with `undefined symbol`.
+  They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
+- **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
+  names the function, points at the call, and says why it cannot work and what to do instead.
+- **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
+  module with `invalid redefinition of function 'march_string_eq'`.
+- **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
+  garbage number instead of `1.5`.
+- **Updating a record built by `record_from_list` or `record_put` keeps its other fields.** After
+  `let s = { r with b: 5 }`, a compiled program read another field for `s.b`, and `s.a` was refused with
+  "This record does not have a field called `a`".
+- **Reading a Float field of such a record no longer crashes a compiled program.**
+- **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
+- **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
+  They now print as in a native program.
+- **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the
+  page then showed garbage. The stack is also larger (256 KiB, was 64 KiB), and freeing a deeply nested value no longer
+  overflows it.
 - **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
   shell ended the compile with `not found`. `forge audit --laws` had the same fault.
 - **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test
