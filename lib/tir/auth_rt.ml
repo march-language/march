@@ -1655,14 +1655,30 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
     { m with Tir.tm_fns = fns }
   end
 
-(** The functions [restricts], [frames], [grants] and [captures] can add a
+(** The functions [restricts], [frames], [grants], [edges] and [captures] can add a
     call of that the lowered TIR does not already call, given the tables they
     run on ([fn_needs_tbl], [restrict_sites], [fn_grant_tbl]).  Lazy lowering
     ([Lower.lower_module ~lazy_bodies]) lowers their bodies whatever the
     program calls, because these passes run between lowering and the pre-mono
     prune.  Builtins ([cap_save], [cap_enter], [cap_restore]) are not
     functions and are not listed.  Keep in step with the passes above: a name
-    missing here is caught by [Dce_pre_mono.prune]'s tripwire. *)
+    missing here is caught by [Dce_pre_mono.prune]'s tripwire.
+
+    With dependency grants (every [forge build] of a project that grants a
+    dependency something) [grants] and [edges] also ANALYSE the module, which
+    then holds unlowered stubs for the stdlib functions nothing reaches.  That
+    changes no answer about a function the prune keeps:
+    - the functions they rewrite are a granted package's, and those are never
+      deferred ([Lower_state.in_granted_package]);
+    - the facts they ask ([reaches_actor_spawn], [reaches_indirect_or_dispatch],
+      [reaches_authority]) follow direct calls to functions of the module, and
+      the demand walk lowers everything a lowered body mentions, so along
+      those calls no stub is met;
+    - what a stub alone would have had added to it (an extern's guard) is
+      dropped with it by the prune.
+    [layer_ty] reads [Authority.frame_layer]'s return type, which a stub does
+    not carry; its fallback spells the same type today, and lowering that one
+    function whenever a layer can be built keeps it from mattering. *)
 let minted_callees ~(needs : (string, Lower_state.fn_needs) Hashtbl.t)
     ~(sites : (string, Lower_state.restrict_site) Hashtbl.t)
     ~(grants : (string, Lower_state.fn_grant) Hashtbl.t) : string list =
@@ -1675,6 +1691,6 @@ let minted_callees ~(needs : (string, Lower_state.fn_needs) Hashtbl.t)
   @ (if Hashtbl.length sites > 0
      then [ Tir_names.enter_fn_name; restrict_layer_fn_name;
             Tir_names.frame_in_force_name ] else [])
-  @ (if Hashtbl.length grants > 0
+  @ (if Hashtbl.length grants > 0 || March_caps.Dep_grants.edges () <> []
      then [ Tir_names.enter_grant_name; Tir_names.grant_layer_builtin_name;
-            Tir_names.foreign_guard_name ] else [])
+            Tir_names.foreign_guard_name; Tir_names.frame_layer_fn_name ] else [])

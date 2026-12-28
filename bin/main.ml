@@ -4773,9 +4773,10 @@ let compile filename =
      as before: wherever the prune is off; the dumps and query/verify
      modes, which show every lowered function; a shared object, wasm and
      test builds; --report-contracts; the TRMC report and alias audit, which
-     read every body; and three ocap features whose passes analyse whole
-     modules before the prune (dependency grants, host-scoped network
-     capabilities, test-build mocking).  The emitted program is the same
+     read every body; and two ocap features whose passes analyse whole
+     modules before the prune (host-scoped network capabilities, test-build
+     mocking).  Dependency grants are analysed there too but do not need it
+     off: see [Auth_rt.minted_callees].  The emitted program is the same
      either way (scripts/lazy-lower-gate.sh).
 
      Read by two lowerings: the compile path's, and the check paths' one
@@ -4803,8 +4804,6 @@ let compile filename =
          && Sys.getenv_opt "MARCH_TRMC_REPORT" = None
          && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
          && not (cap_mocking ())
-         && March_caps.Dep_grants.active () = []
-         && March_caps.Dep_grants.edges () = []
          && not (net_scoped ())) in
   let lazy_bodies = lazy (
     if March_tir.Pass_switch.on "lazy-lower" && Lazy.force can_prune_before_mono then
