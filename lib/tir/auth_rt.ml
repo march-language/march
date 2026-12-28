@@ -100,28 +100,28 @@ let reaching (m : Tir.tir_module) ~(seed : defined:(string, unit) Hashtbl.t -> T
   : SSet.t =
   let defined = Hashtbl.create 256 in
   List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace defined f.Tir.fn_name ()) m.Tir.tm_fns;
-  let callees = Hashtbl.create 256 in
-  let seeds =
-    List.fold_left
-      (fun acc (f : Tir.fn_def) ->
-         let cs = ref SSet.empty in
-         iter_calls (fun n -> if Hashtbl.mem defined n then cs := SSet.add n !cs) f.Tir.fn_body;
-         Hashtbl.replace callees f.Tir.fn_name !cs;
-         if seed ~defined f then SSet.add f.Tir.fn_name acc else acc)
-      SSet.empty m.Tir.tm_fns
-  in
-  let rec fix reach =
-    let reach' =
-      Hashtbl.fold
-        (fun n cs acc ->
-           if SSet.mem n acc then acc
-           else if SSet.exists (fun c -> SSet.mem c reach) cs then SSet.add n acc
-           else acc)
-        callees reach
-    in
-    if SSet.cardinal reach' = SSet.cardinal reach then reach else fix reach'
-  in
-  fix seeds
+  (* Reaching spreads from callee to caller. *)
+  let callers : (string, string) Hashtbl.t = Hashtbl.create 4096 in
+  let reach : (string, unit) Hashtbl.t = Hashtbl.create 1024 in
+  let queue = Queue.create () in
+  let mark n =
+    if not (Hashtbl.mem reach n) then (Hashtbl.replace reach n (); Queue.push n queue) in
+  List.iter
+    (fun (f : Tir.fn_def) ->
+       let seen = Hashtbl.create 16 in
+       iter_calls
+         (fun n ->
+            if Hashtbl.mem defined n && not (Hashtbl.mem seen n) then begin
+              Hashtbl.replace seen n ();
+              Hashtbl.add callers n f.Tir.fn_name
+            end)
+         f.Tir.fn_body;
+       if seed ~defined f then mark f.Tir.fn_name)
+    m.Tir.tm_fns;
+  while not (Queue.is_empty queue) do
+    List.iter mark (Hashtbl.find_all callers (Queue.pop queue))
+  done;
+  Hashtbl.fold (fun n () s -> SSet.add n s) reach SSet.empty
 
 (** The fns of [m] that reach an actor spawn through direct calls. *)
 let reaches_actor_spawn (m : Tir.tir_module) : SSet.t =
