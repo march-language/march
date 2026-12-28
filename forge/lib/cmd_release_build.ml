@@ -130,7 +130,9 @@ let build ?target ?(profile = "release") ?(tar = false) () : (string * string op
   let label = target_label target in
   let root = proj.Project.root in
   let* topo_json, drain = topology_json ~proj in
-  let* binary = Cmd_build.build ~release ?target () in
+  (* A bundle is what a host runs and what [forge deploy hot] patches, so a
+     debug profile is a hot-reload build too. *)
+  let* binary = Cmd_build.build ~release ~hot_reload:true ?target () in
   let hot =
     match proj.Project.hot_reload with
     | Some { Project.hr_module_prefix = Some _; hr_public_key = Some _; _ } -> true

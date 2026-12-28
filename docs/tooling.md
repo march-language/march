@@ -216,9 +216,23 @@ objects are linked. The program behaves the same; only the build is faster.
   `MARCH_UNITS_JOBS=<n>` limits how many compiles run at once.
 - Release builds (`--release`, `--opt 2` and up), `--debug-info`, `--rc-trace`,
   hot-reload patches (`--compile-so`) and the WASM and JS targets always build
-  one unit. A `--hot-reload` server build splits like any other dev build.
+  one unit. A debug `--hot-reload` server build splits like any other dev build.
 - `march --emit-llvm` alone still writes one `.ll` file unless `MARCH_UNITS`
   asks for more. A split `--compile` leaves `<file>.ll` and `<file>.u<k>.ll`.
+
+#### Hot reload is for builds you deploy
+
+A project with a `[hot-reload]` section gets a hot-reloadable binary from the
+builds that go to a server: `forge build --release`, `forge release build` (either
+profile) and `forge deploy`. A plain `forge build`, `forge run --compiled` or
+`forge watch` leaves hot reload out, because it makes the compiler keep code and
+tables a dev build has no use for. `forge deploy hot` cannot patch a dev build.
+
+```sh
+forge build --hot-reload        # a debug build that forge deploy hot can patch
+```
+
+`forge run --processes --hot-reload` does the same for a local cluster.
 
 #### GUI apps: `main` on the process main thread
 
