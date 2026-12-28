@@ -1549,7 +1549,7 @@ mod Control do
       march> Control.missing({ ops with has: fn h -> false }, ord)
       ["m1"]
   """
-  fn missing(ops : AgentOps, o : StepOrder) : List(String) do
+  fn missing(ops : AgentOps needs c, o : StepOrder) : List(String) needs c do
     List.filter(order_artifacts(o), fn h -> not(ops.has(h)))
   end
 
@@ -1595,7 +1595,7 @@ mod Control do
       march> res.detail
       "ERR bad signature"
   """
-  fn agent_apply(ops : AgentOps, o : StepOrder) : StepResult do agent_apply_ticked(ops, o, 200) end
+  fn agent_apply(ops : AgentOps needs c, o : StepOrder) : StepResult needs c do agent_apply_ticked(ops, o, 200) end
 
   doc """
   `agent_apply` on a node whose placement loop ticks every [tick_ms]
@@ -1613,7 +1613,7 @@ mod Control do
       march> res.ok
       true
   """
-  fn agent_apply_ticked(ops : AgentOps, o : StepOrder, tick_ms : Int) : StepResult do
+  fn agent_apply_ticked(ops : AgentOps needs c, o : StepOrder, tick_ms : Int) : StepResult needs c do
     let tick = if tick_ms < 1 do 1 else tick_ms end
     agent_apply_within(ops, o, topology_wait_ms(tick), if tick < 100 do tick else 100 end)
   end
@@ -1656,7 +1656,7 @@ mod Control do
       march> res.detail
       "the node accepted every line but does not report activate(web) at m2"
   """
-  fn agent_apply_within(ops : AgentOps, o : StepOrder, wait_ms : Int, poll_ms : Int) : StepResult do
+  fn agent_apply_within(ops : AgentOps needs c, o : StepOrder, wait_ms : Int, poll_ms : Int) : StepResult needs c do
     if reports_state(ops.report(), o.action, o.want) do result_of(o, true, "already applied")
     else
       let ms = missing(ops, o)
@@ -1837,7 +1837,7 @@ mod Control do
   After the failure `mem` holds `"failure"` = `"1 1 missing artifacts: m1"` (`seq step
   why`); the success that follows removes it.
   """
-  fn agent_apply_recording(ops : AgentOps, memory : Vault(String), o : StepOrder, tick_ms : Int) : StepResult do
+  fn agent_apply_recording(ops : AgentOps needs c, memory : Vault(String), o : StepOrder, tick_ms : Int) : StepResult needs c do
     let _ = ops.request("ROLLBACK_BATCH")
     remember(memory, agent_apply_ticked(ops, o, tick_ms))
   end
@@ -1928,7 +1928,7 @@ mod Control do
         r -> if r.ok do () else println("refused: " ++ r.detail) end
       end
   """
-  fn agent_apply_certs(c : CertOps, o : StepOrder) : StepResult do
+  fn agent_apply_certs(c : CertOps needs c2, o : StepOrder) : StepResult needs c2 do
     match order_release(c, o) do
       Err(e) -> result_of(o, false, e)
       Ok(r) ->
@@ -1959,7 +1959,7 @@ mod Control do
       let res = Control.agent_apply_certs_recording(cert_ops, mem, order)
       Control.cert_floor(mem)    -- order.seq once res.ok
   """
-  fn agent_apply_certs_recording(c : CertOps, memory : Vault(String), o : StepOrder) : StepResult do
+  fn agent_apply_certs_recording(c : CertOps needs c2, memory : Vault(String), o : StepOrder) : StepResult needs c2 do
     let res = remember(memory, agent_apply_certs(c, o))
     if res.ok && o.seq > cert_floor(memory) do Vault.set(memory, "cert_floor", int_to_string(o.seq)) else () end
     res
