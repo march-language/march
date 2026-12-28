@@ -223,6 +223,58 @@ the `forge-march` program, the part of forge written in March. Release archives
 after 0.10.0 carry it in `libexec/`; a forge that cannot find it says so.
 
 <a id="narrowing"></a>
+### `--paths`: which of your calls reach something new
+{: #paths }
+
+`forge audit` can tell you that a dependency now asks for the network. `--paths` tells you
+which of your calls gets there. `forge audit --record` keeps, at the end of `forge.caps.lock`,
+each dependency function your project calls and the capabilities it reaches:
+
+```toml
+[calls]
+recorded = true
+
+[[call]]
+function = "Netlib.parse"
+package = "netlib"
+reaches = []
+```
+
+After an upgrade, `--paths` compares:
+
+```
+$ forge audit --paths
+netlib
+  Netlib.parse now reaches IO.NetConnect
+    Shop.main -> Billing.total -> Netlib.parse -> Netlib.fetch -> Socket.connect
+  it also uses IO.FileRead in code that yours does not reach:
+    Netlib.sync
+```
+
+- **`now reaches`**: a call you already made reaches a capability it did not reach before. This
+  can happen without the package asking for anything new, when one of its functions starts using
+  something that another of them already used. `forge audit` cannot see that.
+- **`is a new call, and reaches`**: your own code started calling this function since the
+  recording.
+- **`it also uses`**: the package asks for a new capability, and this is code of it that uses the
+  capability, but that your project cannot reach.
+
+`forge add` and `forge deps` print the same report when they refuse a change, for the packages
+they changed. With `--accept-caps` they record the new calls into those packages.
+
+What to know about it:
+
+- It only reports. It exits 0 whatever it finds; `forge audit` is still what fails.
+- Your project must typecheck. If it does not, `--record` still writes the capability sets, and
+  says that it left the calls out.
+- Calls made only by your tests are not included.
+- When a function on the way calls a value whose origin the compiler cannot trace, such as a
+  function taken out of a data structure, the report says so and names it. There may be a path it
+  did not find.
+- A `forge.caps.lock` without a `[calls]` section, from an older forge, still works. Then
+  `--paths` lists every path, because it cannot tell which are new.
+- It runs in the `forge-march` program. Without that program, `--record` leaves the calls out.
+
 ### `--narrow`: the smallest grant that still works
 
 `forge audit --narrow` proposes a `grant` for each dependency the project

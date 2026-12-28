@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
+  they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
+  --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
+  refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
