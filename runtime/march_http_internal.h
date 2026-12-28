@@ -137,6 +137,7 @@ void *march_conn_from_h2(const struct march_h2_request *r, void *sock);
 struct sockaddr;
 #define MARCH_HTTP_V1 1                /* HTTP/1.x */
 #define MARCH_HTTP_V2 2
+#define MARCH_HTTP_V3 3
 /* [peer], [tls] and [version] are what HttpServer.peer_addr, scheme and
  * http_version answer for every Conn over the box; they never change. A
  * [peer] that is not an INET address (AF_UNSPEC) reads "". */

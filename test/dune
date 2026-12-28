@@ -1674,6 +1674,10 @@
  (deps    test_http_io.c
           ../runtime/march_http_io.c
           ../runtime/march_http_io.h
+          ../runtime/march_http_mux.h
+          ../runtime/march_h2_conn.h
+          ../runtime/march_h2_frame.h
+          ../runtime/march_hpack.h
           ../runtime/march_http_parse_simd.c
           ../runtime/march_http_parse_simd.h
           ../runtime/march_http_response.h

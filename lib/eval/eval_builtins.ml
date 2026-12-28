@@ -4042,6 +4042,10 @@ let base_env : env =
           eval_error "HttpServer: HTTP/2 needs a compiled build (march --compile / forge build)"
         else VUnit
       | _ -> eval_error "http_server_set_main_protocols(protocols)"))
+  ; ("http_server_set_http3", VBuiltin ("http_server_set_http3", function
+      | [VInt _] ->
+        eval_error "HttpServer: HTTP/3 needs a compiled build (march --compile / forge build)"
+      | _ -> eval_error "http_server_set_http3(on)"))
   ; ("http_server_reload_tls", VBuiltin ("http_server_reload_tls", function
       | [VInt _; VString _; VString _] ->
         VCon ("Err", [VString "reload_tls: no TLS server is configured"])

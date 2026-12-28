@@ -242,7 +242,7 @@ validation, limits and handler dispatch stay common.
    app that sets its cookies' `Secure` flag from `scheme` would drop it. The conn's handle must
    carry its own peer address, scheme and version. **This lands first, as its own change, before any HTTP/3 request is served.**
 2. **The timing wheel ticks every 32 ms** (`TW_TICK_MS`). QUIC loss detection and pacing need about
-   1 ms or better. QUIC connections get their own per-loop min-heap; the wheel stays as it is.
+   1 ms or better. QUIC connections use the engine's own heap, on a loop thread of their own; the wheel stays as it is.
 3. **Jobs point at a `conn_state_t`**, which is one TCP socket. The job's owner becomes "an HTTP/2
    or HTTP/3 connection" before HTTP/3 is added.
 4. **The event loop is always linked and OpenSSL is not.** HTTP/3 goes through an ops table, as TLS
