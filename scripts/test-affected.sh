@@ -52,6 +52,11 @@ expect checks "test/test_h2_floods.sh" -- test/h2_floods_client.py
 expect dune "@test/runtest-h2-fuzz" -- runtime/march_hpack.c test/fuzz_h2.c scripts/fuzz-h2.sh
 expect suites "stdlib" -- runtime/march_http.c
 expect checks "!scripts/h2spec.sh" -- runtime/march_runtime.c
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_runtime_wasm.c
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_html_hole.h
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_digest.h runtime/march_wasm_crypto.c bin/wasm_report.ml
+expect suites "stdlib" -- runtime/march_ctx_escape.c
+expect suites "!ALL" -- test/wasm/holes.march runtime/wasm-missing.list scripts/test-wasm-islands.sh
 expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_conn.h test/hpack_rfc7541_vectors.h test/test_h2_conn.c
 expect checks "scripts/test-two-node.sh" -- scripts/two-node.sh
 expect checks "scripts/test-two-node.sh" -- scripts/test-two-node.sh

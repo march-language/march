@@ -537,13 +537,8 @@ let flush ctx (out : Buffer.t) : unit =
     [emit_to_string] is what emits, so the descriptor exists exactly when some
     site reads it. *)
 let id_for ctx (ty : Tir.ty) : int option =
-  (* Both runtime entry points live in march_extras.c, which the WASM runtime
-     does not build — the same reason [shape_meta] gates
-     `march_record_set_shape`.  Answering [None] here keeps every call site on
-     the generic renderer for WASM instead of emitting a call to a symbol that
-     does not exist at link time. *)
-  if not ctx.Llvm_ctx.shape_meta then None
-  else
+  (* Every target: the native and the WASM runtime both compile
+     march_ctor_desc.h, which defines the two entry points. *)
   match ty with
   | Tir.TCon _ | Tir.TRecord _ -> id_for_ty ctx ty
   (* A `to_string` of a tuple goes through its Show impl and never gets here;
@@ -581,10 +576,7 @@ let emit_ensure ctx : unit = ignore (emit_ensure_base ctx)
     one by itself.  Registering here is what makes the dynamic path available;
     it does not decide anything, so a value whose header says nothing (a
     C-built cell that predates stamping, a niche value with no cell at all)
-    renders exactly as it did before.
-
-    Gated like [id_for]: the runtime half lives in march_extras.c, which the
-    WASM runtime does not build. *)
+    renders exactly as it did before. *)
 let emit_ensure_if_erased ctx (ty : Tir.ty) : unit =
   let rec renderable = function
     | Tir.TVar _ -> true
@@ -594,7 +586,7 @@ let emit_ensure_if_erased ctx (ty : Tir.ty) : unit =
     | Tir.TRecord fs -> List.exists (fun (_, t) -> renderable t) fs
     | _ -> false
   in
-  if ctx.Llvm_ctx.shape_meta && renderable ty then emit_ensure ctx
+  if renderable ty then emit_ensure ctx
 
 (** Emit `march_value_to_string_typed(v, base + local_id)`, registering the
     table on first use.  Returns the ("ptr", ssa) pair of the result string. *)

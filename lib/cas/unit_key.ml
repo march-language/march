@@ -82,7 +82,7 @@ let ctx_split (ctx : T.Llvm_ctx.ctx) : (string * string) list * Obj.t list =
         owned_closure; tco_loop_label; tco_param_info; tco_stack_save; tco_in_tail;
         norm_ret_pos; tco_dup_bound; tco_defer_slot; mutual_tco_group; mutual_tco_tag_slot;
         mutual_tco_loop_label; mutual_tco_fn_params; mutual_tco_fn_tags;
-        mutual_tco_stack_save; repl; wasm32; shape_meta; remote_impl_hashes;
+        mutual_tco_stack_save; repl; wasm32; shape_meta; native_rt; remote_impl_hashes;
         remote_sig_hashes; hr_sig_hashes; multi_unit; compile_so } = ctx in
   let own =
     [ Obj.repr buf; Obj.repr preamble; Obj.repr call_tag_globals; Obj.repr var_slot;
@@ -124,7 +124,7 @@ let ctx_split (ctx : T.Llvm_ctx.ctx) : (string * string) list * Obj.t list =
              cur_emit_fn, owned_closure, tco_loop_label, tco_param_info, tco_stack_save,
              (tco_in_tail, norm_ret_pos, tco_dup_bound, tco_defer_slot, mutual_tco_group,
               mutual_tco_tag_slot, mutual_tco_loop_label, mutual_tco_fn_params,
-              mutual_tco_fn_tags, mutual_tco_stack_save, repl, wasm32, shape_meta,
+              mutual_tco_fn_tags, mutual_tco_stack_save, repl, wasm32, shape_meta, native_rt,
               multi_unit, compile_so)) ],
    own)
 

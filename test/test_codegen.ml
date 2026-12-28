@@ -10410,6 +10410,40 @@ let test_cap_unused_needs_warning () =
   Alcotest.(check bool) "unused needs produces a diagnostic" true
     (March_errors.Errors.has_diagnostics ctx)
 
+(* `wide_needs`: a `needs` wider than the module's code, with what to write
+   instead.  [Some text] is the fix's text, [None] no hint. *)
+let wide_needs_fix src =
+  List.find_map (fun (d : March_errors.Errors.diagnostic) ->
+      if d.code <> March_errors.Errors.Code.wide_needs then None
+      else
+        match d.fix with
+        | Some { edit = March_errors.Errors.FReplace { text; _ }; _ } -> Some text
+        | Some { edit = March_errors.Errors.FDelete _; _ } -> Some "(delete)"
+        | _ -> Some "(no fix)")
+    (March_errors.Errors.sorted (typecheck src))
+
+let test_cap_wide_needs () =
+  let check what want src = Alcotest.(check (option string)) what want (wide_needs_fix src) in
+  let clock = "fn go() : Int needs IO.Clock do 1 end" in
+  check "narrower" (Some "needs IO.Clock") ("mod T do\n needs IO\n " ^ clock ^ "\nend");
+  check "the clause keeps its other entries" (Some "needs IO.Console, IO.Clock")
+    ("mod T do\n needs IO.Console, IO\n fn a() needs IO.Console do () end\n " ^ clock ^ "\nend");
+  check "covered by another line" (Some "(delete)")
+    ("mod T do\n needs IO\n needs IO.Clock\n " ^ clock ^ "\nend");
+  check "a scoped neighbour is not rewritten" (Some "(no fix)")
+    ("mod T do\n needs IO.FileRead(\"/etc\"), IO\n " ^ clock ^ "\nend");
+  check "a function names the wide one" None
+    ("mod T do\n needs IO\n fn all() needs IO do () end\n " ^ clock ^ "\nend");
+  check "both children, but not the parent" (Some "needs IO.FileRead, IO.FileWrite")
+    "mod T do\n needs IO.FileSystem\n fn r() needs IO.FileRead do () end\n fn w() needs IO.FileWrite do () end\nend";
+  check "a leaf has nothing narrower" None ("mod T do\n needs IO.Clock\n " ^ clock ^ "\nend");
+  check "main asks for what it likes" None ("mod T do\n needs IO\n " ^ clock ^ "\n fn main() do () end\nend");
+  check "a module with tests" None
+    ("mod T do\n needs IO\n " ^ clock ^ "\n test \"t\" do\n assert true\n end\nend");
+  check "an actor is judged with the module that declares it" (Some "needs IO.Clock")
+    ("mod T do\n needs IO\n mod Inner do\n needs IO.Console\n actor W do\n state { n : Int }\n init { n: 0 }\n on Tick() do\n let _ = println(\"x\")\n state\n end\n end\n end\n " ^ clock ^ "\nend");
+  check "nothing used is `unused_needs`" None "mod T do\n needs IO\n fn go() : Int do 1 end\nend"
+
 (* An extern block's Cap(X) counts as USING X, so `needs X` + an extern block
    must NOT trigger the "declared but not used" warning.  An extern block ALSO
    implies `IO.Foreign` (the FFI meta-capability), so a clean module declares
@@ -20719,6 +20753,7 @@ declare ptr  @march_record_put3(ptr %rec, ptr %key, ptr %val)
 declare ptr  @march_record_from_list(ptr %list)
 declare ptr  @march_record_from_list_k(ptr %list, i64 %kind)
 declare ptr  @march_record_field_dyn(ptr %rec, ptr %name, i64 %len)
+declare double @march_record_field_dyn_float(ptr %rec, ptr %name, i64 %len)
 declare ptr  @march_record_update_dyn(ptr %rec, i64 %n, ...)
 declare ptr  @march_int_to_string(i64 %n)
 declare ptr    @march_float_to_string(double %f)
@@ -24778,6 +24813,7 @@ let codegen_suites =
           Alcotest.test_case "declared needs ok"         `Quick test_cap_needs_declared_ok;
           Alcotest.test_case "missing needs error"       `Quick test_cap_missing_needs_error;
           Alcotest.test_case "unused needs warning"      `Quick test_cap_unused_needs_warning;
+          Alcotest.test_case "wide needs hint"           `Quick test_cap_wide_needs;
           Alcotest.test_case "extern block counts as cap use" `Quick test_cap_extern_block_counts_as_use;
           Alcotest.test_case "supertype covers subtype"  `Quick test_cap_supertype_covers_subtype;
           Alcotest.test_case "wrong subtype error"       `Quick test_cap_needs_wrong_subtype;
