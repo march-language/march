@@ -16,10 +16,12 @@
  * Kept out of tweetnacl.c because that file is also compiled standalone into
  * the OCaml ed25519 library (lib/ed25519) and C test harnesses, which have no
  * March runtime to link against. */
-#include "march_runtime.h"
 #include "tweetnacl.h"
+#ifndef MARCH_RUNTIME_WASM   /* march_wasm_crypto.c includes this file */
+#include "march_runtime.h"
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 /* Bytes(payload): the one-field boxed cell, the payload a march_string at +16
  * (the shape march_extras.c's bytes_wrap builds and repr.ml relies on). */

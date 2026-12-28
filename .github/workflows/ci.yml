@@ -545,6 +545,18 @@ jobs:
         timeout-minutes: 3
         run: node scripts/browser-repl-smoke.js "$RUNNER_TEMP/browser"
 
+      # Browser islands: March compiled to wasm32-unknown-unknown and run under
+      # node. `~H` holes escape as they do natively, Json.parse gives the same
+      # values, and a small island stays small. Needs only main.exe.
+      - name: Browser islands (wasm32) match the native build
+        timeout-minutes: 8
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          ls /usr/lib/llvm-*/bin/wasm-ld >/dev/null 2>&1 || command -v wasm-ld >/dev/null \
+            || sudo apt-get install -y lld
+          scripts/test-wasm-islands.sh
+
       # Every stdlib `march>` example through the browser REPL's on-demand
       # module loading; failures must match the script's EXPECTED_FAILURES.
       - name: Stdlib doc examples run in the browser REPL

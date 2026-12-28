@@ -1,0 +1,20 @@
+-- PROGRAM ---------------------------------- vault.march
+
+`Vault.set` does not work on `wasm32-unknown-unknown`: a Vault is a table that actors share, and a browser module has no actors. [wasm_unsupported]
+
+7 |     Vault.set(t, "a", state)
+        ^^^^^^^^^
+
+    instead, keep the value in the state you pass between calls
+
+
+-- PROGRAM ---------------------------------- vault.march
+
+`Vault.get` does not work on `wasm32-unknown-unknown`: a Vault is a table that actors share, and a browser module has no actors. [wasm_unsupported]
+
+8 |     match Vault.get(t, "a") do
+              ^^^^^^^^^
+
+    instead, keep the value in the state you pass between calls
+
+

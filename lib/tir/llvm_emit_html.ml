@@ -34,20 +34,19 @@ let atom_tir_ty = Llvm_data.atom_tir_ty
     repr, and the untyped route calls [march_value_to_string_repr] rather
     than [march_value_to_string], which is `to_string`'s SHOW convention
     (the same text for every value except a top-level String, which Show
-    leaves bare).  WASM has no ctor
-    table and no repr entry ([shape_meta] is off, as in [id_for]), so it keeps
-    the plain renderer. *)
+    leaves bare).
+
+    WASM takes the same routes: its runtime compiles the native escapers and
+    hole dispatch (runtime/march_ctx_escape.c, runtime/march_html_hole.h) and
+    the same constructor table (runtime/march_ctor_desc.h). *)
 let stringify_for_escape ctx (a : Tir.atom) (v : string) : string =
   match Llvm_ctor_desc.id_for ctx (atom_tir_ty a) with
   | Some local_id -> snd (Llvm_ctor_desc.emit_to_string ctx v local_id)
   | None ->
     Llvm_ctor_desc.emit_ensure_if_erased ctx (atom_tir_ty a);
     let s = Llvm_ctx.fresh ctx "vts_str" in
-    let fn_name =
-      if ctx.shape_meta then "march_value_to_string_repr"
-      else "march_value_to_string" in
     Llvm_ctx.emit ctx
-      (Printf.sprintf "%s = call ptr @%s(ptr %s)" s fn_name v);
+      (Printf.sprintf "%s = call ptr @march_value_to_string_repr(ptr %s)" s v);
     s
 
 (* Ownership.  Both escaper builtins BORROW their value (Borrow's
@@ -109,7 +108,7 @@ let emit_html_auto_escape ~emit_atom ctx (a : Tir.atom) : string * string =
     in
     let v = emit_atom_as ctx "ptr" a in
     match atom_tir_ty a with
-    | Tir.TVar _ when ctx.shape_meta ->
+    | Tir.TVar _ ->
       Llvm_ctor_desc.emit_ensure ctx;
       let r = fresh ctx "haed" in
       emit ctx (Printf.sprintf "%s = call ptr @march_html_auto_escape_dyn(ptr %s)" r v);
@@ -180,7 +179,7 @@ let emit_html_escape_ctx_static ~emit_atom ctx (id : int) (a : Tir.atom)
       match atom_tir_ty a with Tir.TCon ("IOList", _) -> true | _ -> false in
     let v = emit_atom_as ctx "ptr" a in
     match atom_tir_ty a with
-    | Tir.TVar _ when ctx.shape_meta ->
+    | Tir.TVar _ ->
       (* Erased: undecidable here, decidable at runtime from the cell's header
          type id (runtime/march_runtime.h, march_hdr).  The runtime applies
          exactly this function's static rules -- flatten an IOList and insert
@@ -246,7 +245,7 @@ let emit_html_escape_ctx_dynamic ~emit_atom ctx (idx : Tir.atom)
     let id_v = emit_atom_as ctx "i64" idx in
     let v = emit_atom_as ctx "ptr" a in
     match atom_tir_ty a with
-    | Tir.TVar _ when ctx.shape_meta ->
+    | Tir.TVar _ ->
       (* Same dyn arm as the static-id path: decided by header type id. *)
       Llvm_ctor_desc.emit_ensure ctx;
       let r = fresh ctx "hecdyn" in
@@ -289,7 +288,7 @@ let emit_html_hole_static ~emit_atom ctx (id : int) (a : Tir.atom)
     let v = coerce ctx actual_ty v "ptr" in
     emit_incrc ctx v;
     ("ptr", v)
-  | Tir.TVar _ when ctx.shape_meta ->
+  | Tir.TVar _ ->
     let (actual_ty, v) = emit_atom ctx a in
     let v = coerce ctx actual_ty v "ptr" in
     Llvm_ctor_desc.emit_ensure ctx;
@@ -359,7 +358,7 @@ let emit_html_render ?hb ~emit_atom ctx (args : Tir.atom list) : string * string
       else
         match atom_tir_ty a with
         | Tir.TCon ("IOList", _) when code = 0 -> (hr_iolist, as_ptr ())
-        | Tir.TVar _ when ctx.shape_meta ->
+        | Tir.TVar _ ->
           let p = as_ptr () in
           Llvm_ctor_desc.emit_ensure ctx;
           (hr_dyn lor code, p)

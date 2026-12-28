@@ -5,6 +5,10 @@
     The arms themselves — position, guard, order — stay in [emit_expr]; only
     their bodies live here.  Call these only from the arm they were cut from. *)
 
+(** [needs_record_shapes ctx m]: does [m] read a record by a name or a shape the
+    compiler does not know?  A WASM module carries record shapes only then. *)
+val needs_record_shapes : Llvm_ctx.ctx -> Tir.tir_module -> bool
+
 (** Body of the `record_keys` / `record_values` / `record_entries` arm. *)
 val emit_record_walk :
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
@@ -42,6 +46,7 @@ val emit_record :
 
 (** Body of the [EField] arm. *)
 val emit_field :
+  ?want_float:bool ->
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
   Llvm_ctx.ctx -> Tir.atom -> string -> string * string
 

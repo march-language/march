@@ -27,4 +27,8 @@ uint32_t march_wasm_heap_live_bytes(void);
  * with a fresh allocation. */
 void march_wasm_heap_pin_literal(void *allocation);
 
+/* Marks what the static at [address] points at, now or later, as reachable.
+ * Internal hook for the runtime's own state; idempotent. */
+void march_wasm_heap_add_root(void **address);
+
 #endif

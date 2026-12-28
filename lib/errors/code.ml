@@ -265,6 +265,7 @@ let unused_import = "unused_import"
 let unused_needs = "unused_needs"
 let wide_needs = "wide_needs"
 let vectorize_failed = "vectorize_failed"
+let wasm_unsupported = "wasm_unsupported"
 let vault_check_then_act = "vault_check_then_act"
 let parallel_shared_write = "parallel_shared_write"
 let parallel_output_order = "parallel_output_order"
@@ -527,6 +528,7 @@ let all = [
   wide_needs;
   vault_check_then_act;
   vectorize_failed;
+  wasm_unsupported;
   copy_shared;
   panic;
   runtime_error;
@@ -652,7 +654,8 @@ let category_table : (string * string list) list = [
   "PROGRAM", [
     attribute_no_effect; compiled_unsupported; deprecated; internal_error; listener_closed_early;
     main_and_app;
-    redundant_csrf_token; stdlib_internal; unknown_attribute ];
+    redundant_csrf_token; stdlib_internal; unknown_attribute;
+    wasm_unsupported ];
 ]
 
 (** The category of a code (its slug; an argument after `:` is ignored).

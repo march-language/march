@@ -21,6 +21,7 @@ calls lower_state.ml get_iface_methods is_module_init_fn
 calls lower_types.ml record_type_params reply_tir_name
 calls migrate_msg_pins.ml actor_of_decl has_actor_msg_repr
 calls mono.ml stdlib_impl_syms
+calls policy_dce.ml fold_expr
 calls pp.ml string_of_atom string_of_ty
 calls provenance.ml display_file effective_span entry_file find host origin_resolver render_meta
 calls tir.ml atom br_body br_tag br_vars branch did_name expr extern_decl fn_body fn_def fn_name fn_params fn_ret_ty show_ty tir_module tm_externs tm_fns tm_types ty type_def v_name v_ty var

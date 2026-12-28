@@ -1,0 +1,17 @@
+-- Records looked at by name: a browser module carries their field names only when
+-- something needs them.
+mod Records do
+  needs IO.Console
+  fn main() do
+    let r = {name: "x", age: 1234567890123, w: 1.5}
+    println(String.join(record_keys(r), ","))
+    let r2 = record_put(r, "zz", 40)
+    println(String.join(record_keys(r2), ","))
+    println(to_string(record_entries(r2)))
+    println(to_string(record_get(r2, "age")))
+    println(to_string(record_has_key(r2, "w")) ++ to_string(record_has_key(r2, "none")))
+    let made = record_from_list([("b", 4000000000), ("a", 7), ("b", 1)])
+    println(String.join(record_keys(made), ",") ++ to_string(record_values(made)))
+    println(to_string(record_entries({ made with a: -4000000001 })))
+  end
+end
