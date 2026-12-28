@@ -55,6 +55,8 @@ same tree: its daemon shutdown kills the build.
    ```bash
    forge test
    ```
+   - After an edit: `forge test --affected --explain` runs only the tests the change can reach.
+     The first run makes the record, so it runs everything.
    - To filter: `forge test --filter=PATTERN`
    - To replay a failed property: `forge test --seed=N`
    - To skip property tests while iterating: `forge test --skip-properties`
