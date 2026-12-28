@@ -104,11 +104,12 @@ def self_test():
     assert ignored_globs(text, "push") == globs, "ci.yml's two paths-ignore lists differ"
     skipped = ["README.md", "specs/a/b.md", "docs/x.md", "docs/_layouts/a/b.html", "docs/_config.yml",
                "docs/Gemfile.lock", "docs/CNAME", "docs/pagefind/x/y.js", "docs/a.png", "docs/a/b/c.webp",
-               "docs/assets/march.js", "docs/assets/stdlib/list.js", "docs/assets/tetris/tetris.mjs"]
+               "docs/assets/march.js", "docs/assets/stdlib/list.js", "docs/assets/tetris/tetris.mjs",
+               "docs/docs/stdlib/List.html"]
     for f in skipped:
         assert first_checked_file([f], globs) is None, f"ci.yml skips {f}"
     for f in ["lib/a.ml", "a.md.ml", "README.mdx", "stdlib/list.march", "docs/_includes/a.html",
-              "docs/a.svg", "a.png", "docs/assets/march-repl.js", "docs/assets/error-tour/a.march", "x/docs/_layouts/a.html", "docs/Gemfile/x.rb", ".github/workflows/ci.yml"]:
+              "docs/a.svg", "a.png", "docs/assets/march-repl.js", "docs/docs/x.html", "docs/assets/error-tour/a.march", "x/docs/_layouts/a.html", "docs/Gemfile/x.rb", ".github/workflows/ci.yml"]:
         assert first_checked_file(skipped + [f], globs) == f, f"ci.yml runs for {f}"
     print("docs-only-checks: self-test passed")
 
