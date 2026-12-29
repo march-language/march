@@ -234,6 +234,8 @@ native_dns_resolve_parity: coverage audit (user + stdlib): 4204 enforced, 0 iner
 native_dns_resolve_parity: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dropped_closure_captures: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
 native_dropped_closure_captures: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_early_use_generic: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
+native_early_use_generic: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_list: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_list: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_string: coverage audit (user + stdlib): 4204 enforced, 0 inert (warned), 0 unenforced
