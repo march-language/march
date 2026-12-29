@@ -1,6 +1,6 @@
 # Resident compiler: what it can save, and the order to build it in
 
-**Date:** 2026-12-29. First draft, not reviewed.
+**Date:** 2026-12-29. Second draft, after an independent review against the source (§10).
 **Status:** proposed. Decisions in §7.
 **Replaces:** package D3 of `specs/plans/2026-12-21-compiler-speed-parallel-plan.md` and the order
 (not the content) of Phases 3–6 of `specs/plans/incremental-compiler-plan.md`.
@@ -11,9 +11,9 @@
 - A server that only keeps loaded state warm (D3 as written) saves **under 1 s** of that.
 - Running the proofs *beside* code generation saves **3.3 s** and needs no server. A prototype
   measured it, and the binary was byte-identical. Do this first.
-- After that, almost all the time is work repeated for code that did not change. A server helps only
-  if it remembers the results of that work. Two experiments (§5) say how much it could remember.
-  Build the server after them, not before.
+- After that, almost all the time is work repeated for code that did not change. Two experiments (§5)
+  say how much of it could be reused, and whether a file on disk would do as well as a server. The
+  server is on hold until they answer.
 - The one-second target still needs incremental type checking, whole-program passes and emission.
   Nothing here makes that cheap.
 
@@ -62,10 +62,10 @@ module whose *interface* did not change.
 start with `MARCH_`, and do two untimed edits before the first timed one. Assert in the harness that
 the layer hit (`MARCH_TYPECHECK_LAYERS_DEBUG=1`). Then record a new baseline.
 
-**R1a. Proofs beside code generation, in the compile.** In a build, refinement and the passes after
-it only report: `lib/tir`, `lib/driver` and `lib/cas` do not read their results. So fork after
-inference. The child runs the proofs and sends its diagnostics back. The parent goes on to lowering
-and emission, and joins the child before anything is published.
+**R1a. Proofs beside code generation, in the compile.** In a dev build, refinement and the passes
+after it only report: `lib/tir`, `lib/driver` and `lib/cas` do not link the proof libraries, and the
+proofs do not change the AST, the type map or typechecker state. So fork after inference. The child
+runs the proofs. The parent goes on to lowering and emission, and joins the child before the link.
 
 Prototype, 5 alternating pairs with the check running beside both:
 
@@ -75,30 +75,59 @@ Prototype, 5 alternating pairs with the check running beside both:
 | proofs beside code generation | 10.69 s | 10.47–11.05 |
 
 The same source built both ways gave the same binary (SHA-256). The prototype threw the child's
-diagnostics away, which is most of the real work:
+diagnostics away and enforced none of the rules below, which are most of the real work.
 
-- **Nothing may be published before the join.** Not the binary, and not a cache entry: an artifact
-  stored for a program whose proofs fail would be served to the next build as good
-  (`store_artifact`, `store_diagnostics` and `depend_store` in `bin/main.ml`).
-- Diagnostics come out in today's order, with today's text and exit code. The parent holds its own
-  output until the child's is printed.
-- If the proofs fail, stop the emit and clang workers and leave the previous binary in place.
-- If inference found errors, do not fork: run as today.
-- Any flag that prints from the obligation ledger or the verdict index (`--refine-report`, `--check`,
-  the audits, proof diagnostics) runs as today. Only a plain build overlaps.
-- If fork fails, or the child dies, run the proofs in the parent. A dead child is never a pass.
-- On fewer than 3 cores, run as today until it is measured there.
-- z3 is started by the child, and the child reaps it.
+*Which builds overlap.*
+- Use the test that already exists: `refine_skip_stdlib_bodies` (`bin/main.ml:1509`) lists every flag
+  and variable that reads the ledger or the verdicts, and an unhealthy z3. Share its condition; do not
+  write a second list.
+- **Hot-reload builds must not overlap.** They read proof results into the binary: `hr_abi_sigs` puts
+  `Reflect_state.used_logic_hash_of_name` in each slot hash, from a table the proofs fill. A parent
+  that skipped the proofs would emit different hashes with no error. The shared condition covers this;
+  a test must too.
+- `--check`, `--timings` and a program with inference errors run as today. So do machines with fewer
+  than 4 cores, until measured: with both overlaps, four busy processes run at once.
 
-**R1b. Proofs beside the capability check, in `march check`.** Same method. Expected: 10.3 s to about
-7 s. Without it the check becomes the longer half as soon as anything else in the compile improves.
+*What waits for the join.*
+- **Must wait:** the link, which writes the output file directly (`bin/stage_backend.ml:2176`); every
+  cache entry keyed on source (`store_artifact`, `store_diagnostics`, `depend_store`, in both
+  `stage_backend.ml` and `main.ml`); the post-TIR artifact; sidecars and `.testfacts`; the protocol
+  files (`emit_protocols`, which runs before lowering today); the `.ll` files, whose publication is an
+  `at_exit` action, and the removal of the last build's `.u<k>.ll`.
+- **May be written early:** stores keyed on their own content or on all their inputs: object-store
+  units, the VC cache, the typecheck layer.
 
-**Guards.** `test/errors`, `test_reports`, `refinecheck` and the refine oracle in both modes; a test
-that fails a proof *after* code generation finished and then checks that there is no binary, no cache
-entry and no surviving process; a test that kills the child.
+*Who prints.*
+- The child inherits the inference diagnostics, so it renders the whole front-end block, with the
+  hint and cascade filters that need both kinds together. It writes the text to a file and exits with
+  the verdict. `Stage_typecheck.in_child` already works this way. The parent adds the text to
+  `replay_log`, so a cached replay prints the same thing.
+- Today a program that fails a proof never reaches lowering. With the overlap the parent can meet its
+  own errors there (`exit 1` after lowering, host scopes, policy) before the child has reported. So
+  hold every exit and exception of the parent until the join. If the proofs failed, print only the
+  child's text.
+- A child that dies, or a fork that fails, means the parent runs the proofs itself. It is never a pass.
 
-**Expected:** 14.0 s to about 10.7 s (measured), then limited by the compile's own chain:
-load 0.4 + inference 2.6 + whole-program passes 4.4 + emit 2.8.
+*Stopping.* forge cancels a compile with `pkill -TERM -P <shell>`, which reaches `march` but not its
+children, and `march` handles SIGTERM only once the object store is open. Install the handler before
+the fork, and have it stop the proof child, z3 and the emit workers.
+
+*Memory.* The child is a copy of a 1.1 GB process and runs major GCs. Give it the emit workers'
+`space_overhead` setting and measure peak memory with both overlaps on, before turning it on.
+
+**R1b. Proofs beside the capability check, in `march check`.** The capability check reads only the
+type map and the typed environment, and `run_check_cmd` already holds its output until after the
+proofs. Expected: 10.3 s to **7.8 s** (0.1 + 1.6 + 2.6 + 3.5). `march caps`, `march facts` and
+`--obligations` run as today.
+
+**Guards.** `test/errors`, `test_reports`, `refinecheck` and the refine oracle in both modes. Tests for:
+a proof that fails after code generation finished (no binary, no source-keyed entry, no protocol file,
+last build's `.ll` untouched, no surviving process); a proof failure together with a lowering error
+(today's text only); a killed child; a cancelled build; a hot-reload manifest identical to today's for
+a program whose proofs unfold a reflected function; an identical replay from the cache.
+
+**Expected:** 14.0 s to about 10.7 s (measured). The compile is then the longer half: load 0.4 +
+inference 2.6 + whole-program passes 4.4 + emit 2.8. The check follows at 7.8 s.
 
 ## 4. What a server has to do to be worth it
 
@@ -110,10 +139,24 @@ After R1 the chain is about 10.2 s. What each kind of state could remove from it
 | typed project modules, reused while interfaces hold | most of 2.6 s | R3, experiment S1 |
 | per-function results of the whole-program passes | an unknown part of 4.4 s | R4, experiment S2 |
 | emitted units | part of 2.8 s (the object store already reuses 6–7 of 8) | R4 |
-| proof results per function | nothing on this chain once R1 has landed, until the rest is under 4 s | later |
+| proof results per function | nothing until the compile is under 7.8 s; then the proofs bound the check | later |
 
 The first row is the server in D3. On its own it is not worth its cost: a long-lived process, a
 protocol, cancellation, and a second way for every build to run.
+
+**The other rows do not need a server either, if the results can be stored on disk.** The dependency
+layer is an example: 24 MB, loaded in about 0.2 s. A server wins only if loading the state costs much
+more than that. S1 and S2 have to measure it.
+
+**The check and the compile also repeat each other.** `march check` gets every file in `lib/` but the
+entry, so almost all of forgepm goes through inference and the proofs twice. A text scan finds only 11
+modules, about 840 lines, that no other module names. Checking just those looks attractive, but:
+- it saves nothing until the compile is under 7.8 s, since the two run side by side;
+- the two commands differ. The compile's capability checks run on what is left after dead code is
+  removed, so the check reports things the compile does not
+  (`specs/progress/2026-12-02-forge-build-typechecks-twice.md`);
+- they cannot simply share typed state: they set different typechecker switches.
+The current decision is to keep both. Look again when the check becomes the longer half.
 
 ## 5. Two experiments first
 
@@ -123,30 +166,50 @@ Each is one session, on a scratch branch, and ends in a number and a go or no-go
 hash of it per module, before and after 30 real edits taken from forgepm's git history.
 - Report how often the hash is unchanged, and how long it takes to recheck one module on top of
   installed state, plus the whole-program steps that remain (capability rows and grants, about 0.5 s).
+- Report whether one module's result can be separated at all. The dependency layer is a single value
+  because modules share type-variable cells. Give the sizes of the groups of modules that depend on
+  each other in a cycle, and the time to write and read one module's result.
 - Watch for: spans in `type_map`, type-variable numbers, the order-dependent re-export
   (`specs/todos/2026-12-26-phantom-sibling-reexport-is-order-dependent.md`), and unannotated public
   functions, whose types come from the body.
-- **Go** if at least 70% of body edits keep the hash and a recheck is under 0.8 s in total.
+- **Go** if at least 70% of body edits keep the hash and an edit costs under 0.8 s in total,
+  including loading the state from disk.
 
 **S2. How much of the whole-program work repeats.** Run two body edits in a row and compare the input
-of each pass, function by function. `lib/tir/fn_memo.ml` already does this inside one compile.
-- Report, per pass, the share of its time spent on functions whose input was identical in the
-  previous build. Report separately the passes that need a whole-program answer (borrow inference,
-  reachability, escape).
-- **Go** if the repeats cover at least half of the 4.4 s.
+of each pass, function by function. `lib/tir/fn_memo.ml` is not enough: it matches physically equal
+values inside one `Opt.run`, and nothing is physically equal between two builds.
+- Count as input everything a pass reads about a function, including facts about the functions it calls.
+- Names in the TIR carry type-variable and lambda numbers, so one edit can rename unrelated functions.
+  Report the share with today's names and with those numbers normalised.
+- Report, per pass, the share of its time spent on functions whose input was identical, **minus** the
+  cost of hashing or comparing to find that out and of loading the stored results. Report separately
+  the passes that need a whole-program answer (borrow inference, reachability, escape).
+- **Go** if at least half of the 4.4 s is left after those costs.
+
+**Server or disk.** The server is worth building only if keeping the state in memory beats loading it
+by more than 1 s per edit. Otherwise build R3 and R4 on the existing store.
 
 If both are no-go, stop after R1 and spend the effort on single passes instead.
 
-## 6. The server
+## 6. The server (on hold until §5 answers)
 
 ### 6.1 Shape
 
 - **`march` is its own client.** `march --compile …` and `march check …` look for a server for this
   project. If there is one, they send the request, relay output and exit with its status. If not,
-  they do the work themselves, as today. Starting the binary costs 10–20 ms. forge, editors and
-  scripts do not change. This replaces D3's PR 2, which rewrote every compiler call in forge.
-- **One server per project directory**, compiler identity and digest of the `MARCH_*` environment. A
-  new compiler never talks to an old server.
+  they do the work themselves, as today. Starting the binary costs 10–20 ms, and reading it to get
+  its identity about 30 ms more. This replaces most of D3's PR 2, which rewrote every compiler call in
+  forge.
+- **forge still needs one change.** It deletes the staging directory as soon as the shell it started
+  has died. It has to wait until the client reports that the server stopped the work. On SIGTERM the
+  client asks the server to stop, waits for the answer, then exits.
+- **One server per project directory and compiler identity.** A new compiler never talks to an old
+  server. The environment is not part of that key: `MARCH_COLOR`, for one, differs between a terminal
+  and a pipe, and would give two servers.
+- **The whole environment travels with each request**, not only `MARCH_*`: the compiler also reads
+  `HOME`, `PATH`, `NO_COLOR`, `TERM`, `COLUMNS`, `XDG_CACHE_HOME`, `WASI_SDK_PATH` and `LLC`, and clang
+  reads more. The child installs it. Each piece of state in the parent is keyed on the variables it
+  depends on.
 - **Every request runs in a forked child.** The parent holds only state that is safe to share and
   never runs a request itself, so a crash, an `exit` or a stray global in a build cannot affect the
   next one. Fork costs about 25 ms per GB.
@@ -162,7 +225,7 @@ If both are no-go, stop after R1 and spend the effort on single passes instead.
 `compile` are still in `bin/main.ml` (8,434 lines).
 1. D1: move `run_check_cmd` and what it shares with `compile` out of `bin/main.ml`.
 2. D2: `main ~argv ~cwd ~env`. About a dozen variables are read when the program starts, before a
-   request exists. Each one becomes a late read, or part of the server's key.
+   request exists. Each one becomes a late read.
 3. The server, opt-in with `MARCH_SERVE=1`: socket, requests, fork, output relay, cancellation when
    the client goes away (kill and reap the whole process group), idle exit after 30 minutes, a memory
    limit, `march serve --stop`. The socket is in a directory only the user can read.
@@ -191,16 +254,16 @@ function at a time. The whole-program ones stay as they are until measured again
 |---|---|---|
 | today | 14.0 s | measured |
 | R1 | 10.7 s | measured with a prototype |
-| R2 | 9.5–10 s | estimate: 0.6 s of loading, plus noise |
-| R3 | 7.5–8 s | estimate, if S1 is a go |
-| R4 | not known | S2 decides |
+| R2 | about 10.1 s | estimate: 0.6 s of loading |
+| R3 | about 8 s | estimate, if S1 is a go; the check then bounds the build at 7.8 s |
+| R4 | not known | S2 decides, and only once the check is shorter too |
 
 ## 7. Decisions
 
 | # | question | recommendation |
 |---|---|---|
 | 1 | R1 before the server? | Yes. It is the largest single saving measured and has no long-lived process. |
-| 2 | Build the server core without a go from S1 or S2? | No. Alone it saves under 1 s. |
+| 2 | Build the server core before S1 and S2 have answered? | No. Alone it saves under 1 s, and the disk may serve R3 and R4 as well. |
 | 3 | On by default? | Opt-in until the CI job has been green for two weeks and edit sequences pass on forgepm. |
 | 4 | One process for builds and the LSP? | Two, as the incremental plan says. Look again after R3. |
 | 5 | Cross-function inlining in dev builds | Leave as is until S2 shows whether it limits reuse. |
@@ -213,10 +276,29 @@ function at a time. The whole-program ones stay as they are until measured again
 | S1 | scratch switch in `lib/typecheck` | now |
 | S2 | scratch switch in `lib/tir` | now |
 | D1, D2 | `bin/main.ml` | after R1 has merged: both edit the same functions |
-| R2 | new `bin/serve.ml` | after D2, with a go from S1 or S2 |
+| R2 | new `bin/serve.ml` | after D2, and only if §5 shows memory beats disk |
 
 ## 9. Not covered
 
 - Type edits and signature edits were not measured here.
 - macOS: fork with a large heap, and linking, were measured only on Linux.
 - `forge test` builds a different program. R1 applies to it; its time was not measured.
+
+## 10. Review record
+
+Reviewed 2026-12-29 by an independent agent that read the source and was asked to refute the plan. The
+findings that changed it were then checked again in the source:
+
+- **Hot-reload builds read proof results.** The first draft said no build does.
+- The overlap let a parent exit, write protocol files or replace the last `.ll` before the proofs had
+  answered. The rules now say what waits and who prints.
+- The first draft named only `main.ml` as the place artifacts are stored. The main sites are in
+  `stage_backend.ml`.
+- Cancelling a build would have left the proof child running.
+- R1b's estimate was wrong: 7.8 s, not about 7. So was R2's: about 10.1 s, not 9.5–10.
+- §4 did not consider keeping R3's and R4's results on disk, or the check and the compile repeating
+  each other.
+- S1 and S2 measured only upper bounds.
+- The server needed a change in forge, and its key was wrong.
+
+Not checked by the review: timings, macOS, the JS and WASM paths line by line, socket security.
