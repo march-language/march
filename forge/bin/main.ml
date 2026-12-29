@@ -18,7 +18,7 @@ let known_builtin_names =
     "install"; "uninstall"; "archives"; "update"; "verify";
     "toolchain"; "upgrade"; "watch"; "bench"; "version"; "release";
     "licenses"; "tree"; "outdated"; "why"; "search"; "notebook"; "doc"; "phases"; "cap"; "audit"; "ffi"; "fix"; "help";
-    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query"; "facts" ]
+    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query"; "facts"; "impact" ]
 
 (* --------------------------------------------------------- pre-dispatch ---
    Archive tasks look like "bastion.new" — dotted namespaces not used by any
@@ -1160,6 +1160,43 @@ let outdated_cmd =
   Cmd.v (Cmd.info "outdated"
            ~doc:"Show dependencies that have a newer version available in the registry")
     Term.(const (fun () -> handle (Cmd_outdated.run ())) $ const ())
+
+let impact_cmd =
+  let name =
+    Arg.(required & pos 0 (some string) None & info [] ~docv:"PACKAGE" ~doc:"The dependency to compare")
+  in
+  let wanted =
+    Arg.(value & opt (some string) None &
+         info ["to"] ~docv:"VERSION"
+           ~doc:"Compare with this release, or, for a git dependency, this tag, branch or commit. \
+                 Without it: the newest release, or the head of the branch the project follows")
+  in
+  let path =
+    Arg.(value & opt (some string) None &
+         info ["path"] ~docv:"DIR" ~doc:"Compare with the copy of the package in $(docv)")
+  in
+  let all =
+    Arg.(value & flag & info ["all"] ~doc:"List the changes the project does not use, too")
+  in
+  let run name wanted path all =
+    match Cmd_impact.run ~all ?path ?wanted ~name () with
+    | Ok 0 -> ()
+    | Ok status -> exit status
+    | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+  in
+  Cmd.v (Cmd.info "impact"
+           ~doc:"Show what another version of a dependency would change for this project"
+           ~man:[
+             `S Manpage.s_description;
+             `P "Typechecks the project with the other version in place of the installed one, and \
+                 changes nothing on disk. Lists the code that would stop compiling, with the change \
+                 behind each error, and the code that still compiles but would run changed code. \
+                 Exits with status 1 when something would stop compiling.";
+             `S Manpage.s_examples;
+             `Pre "  forge impact netlib                # the newest release\n\
+                  \  forge impact netlib --to 2.1.0\n\
+                  \  forge impact netlib --path ../netlib" ])
+    Term.(const run $ name $ wanted $ path $ all)
 
 let why_cmd =
   let name =
@@ -2787,7 +2824,7 @@ let () =
       interactive_cmd; i_cmd; clean_cmd; deps_cmd; add_cmd; publish_cmd; retire_cmd; login_cmd; logout_cmd;
       install_cmd; uninstall_cmd; archives_cmd; update_cmd; verify_cmd;
       toolchain_cmd; upgrade_cmd; watch_cmd; bench_cmd; version_cmd; release_cmd;
-      licenses_cmd; tree_cmd; outdated_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd; facts_cmd;
+      licenses_cmd; tree_cmd; outdated_cmd; impact_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd; facts_cmd;
       cap_cmd; audit_cmd; ffi_cmd; deploy_cmd; hot_reload_cmd; shell_cmd; rpc_cmd; observe_cmd; diagnose_cmd; top_cmd; status_cmd; topology_cmd; cluster_cmd; host_cmd; completions_cmd; help_cmd ]
   in
   let main =

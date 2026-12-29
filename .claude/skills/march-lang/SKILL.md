@@ -382,6 +382,7 @@ forge build --dump-phases   # emit IR to .march/phases/phases.json
 forge test                  # run all tests under test/
 forge test --verbose
 forge test --filter PATTERN
+forge test --affected --explain   # only the tests a change can reach
 forge test --coverage
 
 # Code quality
@@ -409,6 +410,12 @@ forge search sort --rebuild                    # force index rebuild
 forge search map --limit 5
 forge search --callers List.map                # reverse reference: who calls/uses it
 forge search "" --law "rev(rev"                # lemmas whose theorem contains the text
+
+# Questions about the whole project (the forge-ask skill has recipes)
+forge impact PKG --to 2.0.0       # what another version of a dependency would break or change
+forge facts --why-cap IO.Network  # which code needs a capability, and how main reaches it
+forge facts --rules q.dl 'dead(F)'  # your own Datalog question
+forge facts --actors              # actors that may wait for each other
 
 # Refinement contracts (see "Getting refinements inferred" below)
 forge refine --infer --diff      # propose every contract the checker can verify, as a diff

@@ -593,6 +593,48 @@ let drop_src =
 end
 |}
 
+(* A lemma is erasable only while nothing else in the program has its name;
+   each of these but [free] shares it with a binder of another kind. *)
+let taken_src =
+  let names =
+    [ "free"; "by_fn"; "by_param"; "by_let"; "by_top_let"; "by_pat"; "by_local_fn"; "by_lambda";
+      "by_impl_param"; "by_builtin"; "by_msg"; "by_letq"; "by_as" ] in
+  String.concat "\n"
+    ([ "mod N do"; "  type Blob = Blob(Int)" ]
+     @ List.map (fun n -> Printf.sprintf "  @[lemma]\n  fn %s(x : Int) : Unit do () end" n) names
+     @ [ {|  let by_top_let = 1
+  mod Inner do
+    fn by_fn(by_param) do
+      let by_let = by_param
+      let f = fn by_lambda -> by_lambda
+      fn by_local_fn(y) do y end
+      match Some(by_let) do
+        Some(by_pat) -> f(by_pat)
+        None -> by_local_fn(1)
+      end
+    end
+    fn q(r) do
+      let? by_letq = r
+      Ok(by_letq)
+    end
+    fn w(o) do
+      match o do
+        Some(_) as by_as -> by_as
+        None -> None
+      end
+    end
+  end
+  impl Show(Blob) do
+    fn show(by_impl_param) do "blob" end
+  end
+  actor Counter do
+    state { count : Int }
+    init { count: 0 }
+    on Inc(by_msg : Int) do { count: state.count + by_msg } end
+  end
+end
+|} ])
+
 (* Every [DFn] name in [decls], nested modules included. *)
 let rec fn_names (decls : March_ast.Ast.decl list) : string list =
   List.concat_map
@@ -615,6 +657,10 @@ let drop_unreferenced_cases =
     Alcotest.test_case "lemma_used_from_actor_handler_kept" `Quick (kept "l3");
     Alcotest.test_case "lemma_unmentioned_dropped" `Quick (fun () ->
         if List.mem "l4" (erased_fn_names ()) then Alcotest.fail "unmentioned lemma l4 was kept");
+    Alcotest.test_case "only_a_name_nothing_else_binds_is_erasable" `Quick (fun () ->
+        let decls = (Test_helpers.parse_and_desugar taken_src).March_ast.Ast.mod_decls in
+        let env = LE.env_of_decls ~reserved:(String.equal "by_builtin") decls in
+        Alcotest.(check (list string)) "erasable" [ "free" ] (LE.SS.elements env.LE.erasable));
     Alcotest.test_case "mentioned_names_matches_mentions" `Quick (fun () ->
         let decls = (Test_helpers.parse_and_desugar drop_src).March_ast.Ast.mod_decls in
         let names = LE.mentioned_names decls in

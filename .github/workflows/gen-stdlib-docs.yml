@@ -41,7 +41,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60  # +20 for a cold pinned-z3 build (march-setup)
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       # Shared with ci.yml: pins setup-ocaml, caches the opam switch (_opam),
       # and installs the same system libraries. Previously this job did all
@@ -87,7 +92,7 @@ jobs:
         run: |
           scripts/bot-pr.sh bot/stdlib-docs \
             "docs(stdlib): regenerate API docs from stdlib source" \
-            "Built from ${GITHUB_SHA} by \`gen-stdlib-docs.yml\`, which checked that every public symbol has an entry and that the \"Try it\" examples run. march-lang.org serves these pages once this is merged. A newer run replaces the commit on this branch." \
+            "Built from $(git rev-parse HEAD) by \`gen-stdlib-docs.yml\`, which checked that every public symbol has an entry and that the \"Try it\" examples run. march-lang.org serves these pages once this is merged. A newer run replaces the commit on this branch." \
             docs/docs/stdlib
 
       - name: Explain a red run on the commit that caused it
