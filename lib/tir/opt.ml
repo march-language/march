@@ -15,6 +15,10 @@
     - Fusion.run_struct eighth: collapses chains of record-update operations
     - DCE last: removes let bindings made dead by folding/simplification
 
+    A pass visits a function again in a later round only if some pass changed
+    it since ([Fn_memo]); the rounds and their results are those of running
+    every pass on every function.
+
     The optional [~snap] callback is invoked after each individual pass with
     a label of the form ["tir-opt-{iter}-{pass}"] and the post-pass module.
     When [~snap] is omitted (or is a no-op) behaviour is identical to before. *)
@@ -63,6 +67,9 @@ let run ?(snap = fun _label _m -> ()) ?(hot_reload = None)
      [Inline.with_host].  Unused (and empty) without
      [Tir_names.fn_local_counters]. *)
   Inline.reset_host_counters ();
+  (* What each pass learned about a function is kept for the later rounds of
+     this run, and only for them. *)
+  Fn_memo.scope @@ fun () ->
   Fun.protect ~finally:(fun () -> Inline.boundary_config := None) (fun () ->
     let changed = ref false in
     let apply iter p =

@@ -1,6 +1,6 @@
 ---
 name: forge-add
-description: Add a dependency to a March project's forge.toml (registry, git, or local path), including dev- and test-only dependencies and the capability-baseline check. Use when a project needs a new library.
+description: Add or upgrade a dependency in a March project's forge.toml (registry, git, or local path), including dev- and test-only dependencies, what an upgrade would break, and the capability-baseline check. Use when a project needs a new library or a newer version of one.
 ---
 
 # forge add
@@ -51,6 +51,22 @@ forge add my_lib --path=/Users/me/code/my_lib
 
 Use for local development when iterating on a library and its consumer together.
 
+## Upgrading
+
+Ask what the new version would do before you install it:
+
+```bash
+forge outdated                       # which registry dependencies have a newer release
+forge impact my_lib                  # the newest release, or the head of the branch it follows
+forge impact my_lib --to v2.0.0      # a release, or a git tag, branch or commit
+forge impact my_lib --path ../my_lib # a copy on disk
+```
+
+It lists what would stop compiling with the change behind each error, new warnings, and code that
+still compiles but runs changed code. It changes nothing on disk; status 1 means something breaks.
+Fix or plan for that list, then upgrade with `forge deps update my_lib`. If the project has a
+capability baseline, `forge audit --paths` then shows which calls reach something new.
+
 ### Overwrite existing
 
 ```bash
@@ -66,6 +82,7 @@ Required if `my_lib` is already in `forge.toml`.
 2. Run `forge search --rebuild` so subsequent searches include the new module.
 3. Import it in a `.march` file: `use MyLib` (or whatever the module name is).
 4. Run `forge check` to confirm the types line up.
+5. Give it only the authority it needs: `forge audit --narrow` proposes a `grant`, `--apply` writes it.
 
 ## Verifying what was added
 

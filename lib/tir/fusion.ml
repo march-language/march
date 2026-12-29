@@ -758,11 +758,12 @@ let rec fuse_struct_expr ~changed : Tir.expr -> Tir.expr = function
 (** Module-level struct-update fusion pass.
     Pipeline position: Opt coordinator (after Defun/Perceus/Escape).
     Runs in the fixed-point loop alongside Inline/CProp/Fold/Simplify/DCE. *)
+let settled_struct : unit Fn_memo.t = Fn_memo.create ()
+
 let run_struct ~(changed : bool ref) (m : Tir.tir_module) : Tir.tir_module =
   reset_gensym ();
-  { m with Tir.tm_fns = List.map (fun fd ->
-    { fd with Tir.fn_body = fuse_struct_expr ~changed fd.Tir.fn_body }
-  ) m.Tir.tm_fns }
+  Fn_memo.map_fns settled_struct ~changed (fun ~changed fd ->
+    { fd with Tir.fn_body = fuse_struct_expr ~changed fd.Tir.fn_body }) m
 
 (* ══ NativeArray map / map2 / fold chain fusion (phases B and C) ═════════════
 

@@ -30,6 +30,10 @@ git log is authoritative for exact commits.
   { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
   with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
   the call.
+- **`forge impact NAME`.** Shows what another version of a dependency would change for your project, before you
+  install it: the code that would stop compiling, with the type change behind each error, and the code that still
+  compiles but would run changed code. Compares with the newest release, `--to VERSION` (a git tag, branch or
+  commit for a git dependency) or `--path DIR`.
 - **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
 - **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
   they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
@@ -892,6 +896,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a
+  one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
+  a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
+  most of it. The compiled programs are the same, byte for byte.
 - **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and

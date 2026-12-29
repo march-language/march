@@ -102,3 +102,6 @@ other generic functions is older and still open:
 - `test/native/record_unknown_release_probe.march`: no object left per iteration.
 - `unknown_record_fields` in `test/test_compiler.ml`: what is accepted and refused.
 - `repl_session` in `test/test_jit.ml`: both JIT backends.
+- `test_fields` in `forge/test/test_impact.ml`: `forge impact` shows the fields a
+  function needs (`(a) -> a when a.b : Int`) and says who breaks when a version needs
+  one more (`constraint_text` in `lib/driver/api_facts.ml`).
