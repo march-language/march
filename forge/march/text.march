@@ -40,6 +40,30 @@ mod ForgeText do
     "\"" ++ string_join(List.reverse(escaped_from(s, 0, 0, Nil)), "") ++ "\""
   end
 
+  pfn hex(n : Int) : String do string_slice("0123456789abcdef", n, 1) end
+
+  pfn json_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
+    else
+      let b = at(s, i)
+      let e =
+        if b == 34 do "\\\""
+        else if b == 92 do "\\\\"
+        else if b == 10 do "\\n"
+        else if b == 13 do "\\r"
+        else if b == 9 do "\\t"
+        else if b < 32 do "\\u00" ++ hex(b / 16) ++ hex(b % 16)
+        else "" end end end end end end
+      if e == "" do json_from(s, i + 1, start, acc)
+      else json_from(s, i + 1, i + 1, Cons(e, Cons(string_slice(s, start, i - start), acc))) end
+    end
+  end
+
+  doc "The text as a string in JSON, in double quotes. `quoted` is not one: it writes a byte over 126 as `\\195`."
+  fn json_quoted(s : String) : String do
+    "\"" ++ string_join(List.reverse(json_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
   pfn shell_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
     if i >= len(s) do Cons(string_slice(s, start, i - start), acc)
     else if at(s, i) == 39 do shell_from(s, i + 1, i + 1, Cons("'\\''", Cons(string_slice(s, start, i - start), acc)))

@@ -363,6 +363,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
 - **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
   it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
@@ -919,6 +922,8 @@ git log is authoritative for exact commits.
   one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
   a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
   most of it. The compiled programs are the same, byte for byte.
+- **Working out which arguments a function borrows is about three times faster**: 0.5 seconds less for every
+  build of a large application (forgepm, 4 cores), cold builds included. The compiled programs are the same.
 - **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
