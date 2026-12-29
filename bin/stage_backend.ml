@@ -676,9 +676,11 @@ let check_codecs_available ~(cross : bool) : unit =
 (* QUIC (stdlib/quic.march) needs what OpenSSL added in 3.5: a TLS stack that a
    QUIC library can drive.  Like a missing codec, an older OpenSSL is a compile
    error for a program that reaches QUIC, and nothing to any other. *)
-let reaches_quic () =
-  List.exists (String.starts_with ~prefix:"march_quic_")
-    (March_tir.Llvm_builtins.called_c_symbols ())
+let calls prefix =
+  List.exists (String.starts_with ~prefix) (March_tir.Llvm_builtins.called_c_symbols ())
+(* HttpServer.http3: HTTP/3 (march_h3_host.c, nghttp3) on the same QUIC. *)
+let reaches_h3 () = calls "march_http_server_set_http3"
+let reaches_quic () = calls "march_quic_" || reaches_h3 ()
 
 (* The version of the OpenSSL the probe found: from the header its -I names,
    else what pkg-config says. *)
@@ -712,7 +714,8 @@ let openssl_version () : (int * int * string) option =
 let check_quic_available ~(cross : bool) : unit =
   if reaches_quic () && not !keeps_whole_stdlib then begin
     let refuse why =
-      Printf.eprintf "march: Quic is used, but %s\n" why;
+      Printf.eprintf "march: %s is used, but %s\n"
+        (if calls "march_quic_" then "Quic" else "HttpServer.http3") why;
       exit 1 in
     if cross then refuse "it is not available for cross targets";
     match openssl_version () with
@@ -730,31 +733,54 @@ let check_quic_available ~(cross : bool) : unit =
    entry in the object cache.  [cflags]: what the rest of the runtime gets.
    A build that holds quic.march only because it keeps the whole stdlib gets
    march_quic.c without MARCH_QUIC: the same symbols, no engine and no OpenSSL. *)
+let quic_fail why = Printf.eprintf "march: cannot build the QUIC runtime: %s\n" why; exit 1
+
+let archive_of ~cc ~cflags ~sources : string =
+  match March_cas.Runtime_archive.ensure ~cc ~cflags ~sources with
+  | Error e -> quic_fail e
+  | Ok objs ->
+    match March_cas.Runtime_archive.ensure_opt_archive ~objs with
+    | Error e -> quic_fail e
+    | Ok a -> a
+
+let c_files dir =
+  match Sys.readdir dir with
+  | files ->
+    Array.sort compare files;
+    Array.to_list files
+    |> List.filter (fun f -> Filename.check_suffix f ".c")
+    |> List.map (Filename.concat dir)
+  | exception Sys_error e -> quic_fail e
+
+let include_flags dir subs =
+  String.concat "" (List.map (fun d -> " -I" ^ Filename.quote (Filename.concat dir d)) subs)
+
 let quic_archive ~cc ~cflags ~runtime_dir : string =
   let ng = Filename.concat runtime_dir "third_party/ngtcp2" in
-  let fail why = Printf.eprintf "march: cannot build the QUIC runtime: %s\n" why; exit 1 in
-  let lib = Filename.concat ng "lib" in
   let sources =
-    List.map (Filename.concat runtime_dir) [ "march_quic.c"; "march_quic_engine.c" ]
+    List.map (Filename.concat runtime_dir) [ "march_quic.c"; "march_quic_engine.c"; "march_quic_sock.c" ]
     @ List.map (Filename.concat ng) [ "crypto/shared.c"; "crypto/ossl/ossl.c" ]
-    @ (match Sys.readdir lib with
-       | files ->
-         Array.sort compare files;
-         Array.to_list files
-         |> List.filter (fun f -> Filename.check_suffix f ".c")
-         |> List.map (Filename.concat lib)
-       | exception Sys_error e -> fail e) in
+    @ c_files (Filename.concat ng "lib") in
   let sources, cflags =
     if !keeps_whole_stdlib then ([ Filename.concat runtime_dir "march_quic.c" ], cflags)
     else sources, cflags ^ " -DMARCH_QUIC -DHAVE_CONFIG_H -DNGTCP2_STATICLIB"
-    ^ String.concat "" (List.map (fun d -> " -I" ^ Filename.quote (Filename.concat ng d))
-                          [ "."; "lib/includes"; "lib"; "crypto/includes"; "crypto" ]) in
-  match March_cas.Runtime_archive.ensure ~cc ~cflags ~sources with
-  | Error e -> fail e
-  | Ok objs ->
-    match March_cas.Runtime_archive.ensure_opt_archive ~objs with
-    | Error e -> fail e
-    | Ok a -> a
+    ^ include_flags ng [ "."; "lib/includes"; "lib"; "crypto/includes"; "crypto" ] in
+  archive_of ~cc ~cflags ~sources
+
+(* HTTP/3's own archive, before QUIC's in the link: march_h3_host.c, the engine
+   and the vendored nghttp3, whose config.h is not ngtcp2's.  The stub alone in a
+   build that keeps the whole stdlib. *)
+let h3_archive ~cc ~cflags ~runtime_dir : string =
+  let ng = Filename.concat runtime_dir "third_party/nghttp3" in
+  let host = Filename.concat runtime_dir "march_h3_host.c" in
+  if !keeps_whole_stdlib then archive_of ~cc ~cflags ~sources:[ host ]
+  else
+    archive_of ~cc
+      ~cflags:(cflags ^ " -DMARCH_QUIC -DHAVE_CONFIG_H -DBUILDING_NGHTTP3 -DNGHTTP3_STATICLIB"
+               ^ include_flags ng [ "."; "lib/includes"; "lib" ])
+      ~sources:([ host; Filename.concat runtime_dir "march_h3_conn.c" ]
+                @ c_files (Filename.concat ng "lib")
+                @ [ Filename.concat ng "lib/sfparse/sfparse.c" ])
 
 (* ── The object store (package B5, lib/cas/object_store.ml) ──────────────
 
@@ -1883,7 +1909,9 @@ then " -DMARCH_HTTP_USE_EVLOOP" else ""
     let post_ll_libs =
       if !compile_so || not (reaches_quic ()) then post_ll_libs
       else
-        " " ^ Filename.quote (quic_archive ~cc:cc_driver ~cflags:runtime_cflags ~runtime_dir)
+        (if reaches_h3 () then " " ^ Filename.quote (h3_archive ~cc:cc_driver ~cflags:runtime_cflags ~runtime_dir)
+         else "")
+        ^ " " ^ Filename.quote (quic_archive ~cc:cc_driver ~cflags:runtime_cflags ~runtime_dir)
         ^ (if opt_archive = None && not !static_build then openssl_flags2 else "")
         ^ post_ll_libs in
     (* [ffi_link] goes AFTER the program's own object ([ll_tmp]).

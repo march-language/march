@@ -14,6 +14,9 @@ cat > "$T/bin/gh" <<'G'
 #!/usr/bin/env bash
 url=$2
 head=$(git -C "$T/remote.git" rev-parse refs/heads/bot/x)
+# The real gh colours its JSON when CLICOLOR_FORCE is set, as setup-ocaml sets it.
+# It leaves the plain values that --jq picks alone.
+case " $* " in *" --jq "*) ;; *) [ "${CLICOLOR_FORCE:-0}" = 0 ] || printf '\033[1;37m' ;; esac
 case "$url" in
   *"/pulls?"*)  cat "$T/open" 2>/dev/null || true ;;
   */pulls)      if [ -e "$T/forbid" ]; then echo "not permitted to create" >&2; exit 1; fi
@@ -28,7 +31,7 @@ case "$url" in
 esac
 G
 chmod +x "$T/bin/gh"
-export T PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GH_TOKEN=x BOT_PR_WAIT=0
+export T PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GH_TOKEN=x BOT_PR_WAIT=0 CLICOLOR_FORCE=1
 
 git init -q --bare "$T/remote.git"
 git init -q -b main "$T/w"; cd "$T/w"

@@ -59,6 +59,7 @@ let callback_arity_mismatch = "callback_arity_mismatch"
 let codec_missing = "codec_missing"
 let compiled_unsupported = "compiled_unsupported"
 let constructor_arity = "constructor_arity"
+let csrf_method_unknown = "csrf_method_unknown"
 let curried_lambda_over_tuple = "curried_lambda_over_tuple"
 let dep_grant_exceeded = "dep_grant_exceeded"
 let dep_grant_invalid = "dep_grant_invalid"
@@ -319,6 +320,7 @@ let all = [
   codec_missing;
   compiled_unsupported;
   constructor_arity;
+  csrf_method_unknown;
   curried_lambda_over_tuple;
   dep_grant_exceeded;
   dep_grant_invalid;
@@ -652,7 +654,7 @@ let category_table : (string * string list) list = [
      the same renderer, so a failed test reads like a diagnostic. *)
   "TEST FAILURE", [ assert_failed; property_failed; test_panicked ];
   "PROGRAM", [
-    attribute_no_effect; compiled_unsupported; deprecated; internal_error; listener_closed_early;
+    attribute_no_effect; compiled_unsupported; csrf_method_unknown; deprecated; internal_error; listener_closed_early;
     main_and_app;
     redundant_csrf_token; stdlib_internal; unknown_attribute;
     wasm_unsupported ];

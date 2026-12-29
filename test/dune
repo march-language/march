@@ -1521,6 +1521,7 @@
  (deps    test_h2_conn.c
           ../runtime/march_h2_conn.c
           ../runtime/march_h2_conn.h
+          ../runtime/march_h2_fields.h
           ../runtime/march_hpack.c
           ../runtime/march_hpack.h
           ../runtime/march_hpack_tables.h
@@ -1545,6 +1546,7 @@
  (deps    fuzz_h2.c
           ../runtime/march_h2_conn.c
           ../runtime/march_h2_conn.h
+          ../runtime/march_h2_fields.h
           ../runtime/march_hpack.c
           ../runtime/march_hpack.h
           ../runtime/march_hpack_tables.h
@@ -1632,10 +1634,37 @@
            (run bash ../scripts/quic-tls-test.sh --threads)
            (run bash ../scripts/quic-tls-test.sh --fuzz))))
 
+; HTTP/3 on the engine (runtime/march_h3_conn.c, over the vendored nghttp3).
+(rule
+ (alias   runtest-h3-conn)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_engine.c
+          test_h3_conn.c
+          ../runtime/march_h3_conn.h
+          ../runtime/march_h3_conn.c
+          ../runtime/march_h2_fields.h
+          ../runtime/march_h2_conn.h
+          ../runtime/march_h2_conn.c
+          ../runtime/march_h2_frame.h
+          ../runtime/march_h2_frame.c
+          ../runtime/march_hpack.h
+          ../runtime/march_hpack.c
+          ../runtime/march_quic_engine.h
+          ../runtime/march_quic_engine.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (source_tree ../runtime/third_party/nghttp3)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (run bash ../scripts/quic-tls-test.sh --h3)))
+
 (alias
  (name runtest)
  (deps (alias runtest-quic-tls)
-       (alias runtest-quic-engine)))
+       (alias runtest-quic-engine)
+       (alias runtest-h3-conn)))
 
 ; ── Event-loop connection state: buffers and free list ──────────────────
 ; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
@@ -1645,6 +1674,10 @@
  (deps    test_http_io.c
           ../runtime/march_http_io.c
           ../runtime/march_http_io.h
+          ../runtime/march_http_mux.h
+          ../runtime/march_h2_conn.h
+          ../runtime/march_h2_frame.h
+          ../runtime/march_hpack.h
           ../runtime/march_http_parse_simd.c
           ../runtime/march_http_parse_simd.h
           ../runtime/march_http_response.h

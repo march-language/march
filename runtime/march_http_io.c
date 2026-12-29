@@ -498,6 +498,11 @@ void conn_state_free(conn_state_t *c) {
     tl_free_n++;
 }
 
+void conn_state_thread_done(void) {
+    for (conn_state_t *c; (c = tl_free_list);) { tl_free_list = c->next_free; free(c); }
+    tl_free_n = 0;
+}
+
 /* ── Returning freed memory to the OS ─────────────────────────────────── */
 
 /* Freed connection memory is process-wide (one malloc), so is the count. */
