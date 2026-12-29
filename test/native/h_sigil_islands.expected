@@ -1,0 +1,2 @@
+<main><x-island n="Counter" s='{"count":7}'><b>7</b></x-island><p>a&lt;b</p><x-island n="Label" s='{"text":"a<b","big":true}'><i>a&lt;b</i></x-island><x-island n="Clock">{}</x-island></main>
+5000 renders, 950000 bytes, leaked nothing: true

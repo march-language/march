@@ -1,0 +1,48 @@
+exit: 0
+-- WARNING: UNUSED ---- errors/island_tag_invalid_1.march
+
+Unused variable `id`. [unused_binding]
+Use `_` to mark intentionally unused params.
+
+7 |   fn page(id : String) : IOList do
+              ^^
+
+
+    fix (`forge fix` applies it):
+
+7 -   fn page(id : String) : IOList do
+7 +   fn page(_id : String) : IOList do
+
+
+-- WARNING: PROGRAM --- errors/island_tag_invalid_1.march
+
+An <island> tag has only the attributes `name` and `props`, so the value of `data-id` is not used. [island_tag_invalid]
+
+8 |     ~H"""<island name='Counter' props='{}' data-id="${id}" />"""
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Pass the value in `props`, or put it on an element around the island.
+
+
+-- WARNING: PROGRAM --- errors/island_tag_invalid_1.march
+
+The `props` of the `Counter` island is not a single interpolated value, so the island is rendered without props. [island_tag_invalid]
+
+8 |     ~H"""<island name='Counter' props='{}' data-id="${id}" />"""
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Interpolate one March value as the whole of `props`; it is passed to `Counter.create`.
+
+
+-- WARNING: PROGRAM --- errors/island_tag_invalid_1.march
+
+This <island> has no literal `name`, so ~H cannot tell which component to render. The tag is sent to the browser as it is. [island_tag_invalid]
+
+12 |     ~H"""<p><island name="${name}" /></p>"""
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Write the component's module name as the literal value of `name`.
+
+
+
+after fix: exit 0

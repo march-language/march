@@ -340,7 +340,12 @@ let stdlib_declares_nested (outer : string) (inner : string list) : bool =
 (** Recursively collect all .march files under [dir].
     Entries are sorted so discovery order is deterministic — raw
     [Sys.readdir] order is unspecified and filesystem-dependent, which
-    would make whole-program module discovery vary across machines. *)
+    would make whole-program module discovery vary across machines.
+
+    A directory named [_build] found on the way down is not entered: it holds
+    build output, which includes copies of the project's own sources.  [dir]
+    itself may be one, or be inside one (the staged stdlib is
+    [_build/default/stdlib]), so only entries are tested, never [dir]. *)
 let collect_lib_files dir =
   (* [March_fswalk]: a link back to a directory on the current path
      (`sub -> .`) is not entered again; two in one directory made this walk
@@ -372,7 +377,7 @@ let collect_lib_files dir =
              the link) raise [Sys_error]; skip any entry we can't stat rather
              than aborting the whole compile. *)
           match Sys.is_directory p with
-          | true -> walk ancestors acc p
+          | true -> if name = "_build" then acc else walk ancestors acc p
           | false -> if Filename.check_suffix p ".march" then p :: acc else acc
           | exception (Sys_error _ | Unix.Unix_error _) -> acc)
         acc entries

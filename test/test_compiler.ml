@@ -9368,6 +9368,35 @@ let test_resolver_skips_dangling_symlink () =
   Alcotest.(check bool) "dangling symlink not collected"
     false (List.exists (fun p -> Filename.basename p = "broken") files)
 
+(** A dune project keeps a copy of its sources in `_build`, and tools leave
+    generated programs there.  None of it is library source, so the walk does
+    not enter a `_build` it meets.  A walk that STARTS in one still works: the
+    test suites and the staged stdlib live in `_build/default`. *)
+let test_resolver_skips_build_dir () =
+  let dir = Filename.temp_file "march_resolver_build_" "" in
+  Sys.remove dir;
+  let mkdir p = Unix.mkdir (Filename.concat dir p) 0o755 in
+  let write p =
+    let oc = open_out (Filename.concat dir p) in
+    output_string oc "mod M do\nend\n"; close_out oc in
+  List.iter mkdir
+    [ ""; "lib"; "lib/_build"; "_build"; "_build/default"; "my_build" ];
+  List.iter write
+    [ "foo.march"; "lib/bar.march"; "lib/_build/bar.march"; "_build/foo.march";
+      "_build/default/foo.march"; "my_build/baz.march"; "_build.march" ];
+  let found root =
+    let root = Filename.concat dir root in
+    let n = String.length root + 1 in
+    March_resolver.Resolver.collect_lib_files root
+    |> List.map (fun p -> String.sub p n (String.length p - n))
+    |> List.sort compare in
+  Alcotest.(check (list string)) "a nested _build is not entered"
+    [ "_build.march"; "foo.march"; "lib/bar.march"; "my_build/baz.march" ] (found ".");
+  Alcotest.(check (list string)) "a walk that starts at _build"
+    [ "default/foo.march"; "foo.march" ] (found "_build");
+  Alcotest.(check (list string)) "a walk that starts inside _build"
+    [ "foo.march" ] (found "_build/default")
+
 (** A symbolic link back to a directory on the walk's path is a cycle: two
     of them in one directory (`sub -> .`, `again -> .`) made
     [collect_lib_files] double at every level, so `march --check` with that
@@ -20222,6 +20251,81 @@ let csrf_suite =
         test_csrf_get_form_never_injected;
     ] )
 
+(* ── <island> tags in ~H ──────────────────────────────────────────────────
+   The pass used to look at the start of ONE string literal at a time and
+   replace the whole literal: markup after a tag was dropped, and a tag after
+   other markup was sent to the browser as it was. *)
+
+let island_src body =
+  Printf.sprintf
+    {|mod T do
+      mod IslandView do
+        fn island(n, s) : String do "[" ++ n ++ s ++ "]" end
+        fn island_ssr(n, j, h) : String do "[" ++ n ++ " " ++ j ++ " " ++ h ++ "]" end
+      end
+      mod Json do
+        fn to_string(s) : String do s end
+      end
+      mod Box do
+        fn create(p) : String do "<" ++ p ++ ">" end
+        fn render(s) : IOList do ~H"<b>${s}</b>" end
+      end
+      fn to_json(s) : String do "json" ++ s end
+      fn render(a, b) do IOList.to_string(~H"""%s""") end
+    end|} body
+
+let check_island ?(warnings = 0) name body expected =
+  Alcotest.test_case name `Quick (fun () ->
+      let src = island_src body in
+      let errors = March_errors.Errors.create () in
+      ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+      Alcotest.(check (list string)) "diagnostics"
+        (List.init warnings (fun _ -> "island_tag_invalid"))
+        (List.map (fun (d : March_errors.Errors.diagnostic) -> d.code)
+           (March_errors.Errors.sorted errors));
+      let v s = March_eval.Eval.VString s in
+      match call_fn (eval_with_html src) "render" [v "A"; v "B"] with
+      | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+      | _ -> Alcotest.fail "render did not return a String")
+
+let island_suite =
+  let box p = Printf.sprintf "[Box json<%s> <b>&lt;%s&gt;</b>]" p p in
+  ( "h_island_tags", [
+      check_island "markup after the tag is kept"
+        {|<island name='X' /><p>kept</p>|} "[X{}]<p>kept</p>";
+      check_island "markup after a tag with props is kept"
+        {|<island name='Box' props=${a} /><p>kept</p>${b}|} (box "A" ^ "<p>kept</p>B");
+      check_island "tag after other markup"
+        {|<div class="${b}"><island name="X"/></div>|} {|<div class="B">[X{}]</div>|};
+      check_island "tag with props after other markup"
+        {|<div><island name="Box" props=${a} /></div>|} ("<div>" ^ box "A" ^ "</div>");
+      check_island "several tags"
+        {|<island name='X' /><island name='Box' props=${a} /> - <island name='Box' props=${b} />|}
+        ("[X{}]" ^ box "A" ^ " - " ^ box "B");
+      check_island "props before name, quoted, spaced"
+        "<island props = \"${a}\"\n  name = 'Box'\n/>." (box "A" ^ ".");
+      check_island "> in another attribute" {|<island data-x="a>b" name='X' />.|} "[X{}].";
+      check_island "data-name is not name" {|<island data-name='Y' name='X' />|} "[X{}]";
+      check_island "closing tag directly after" {|<island name='X'> </island><p>k</p>|} "[X{}]<p>k</p>";
+      check_island "form after a tag"
+        {|<island name='X' /><form method="post"><b>f</b></form>|}
+        {|[X{}]<form method="post"><b>f</b></form>|};
+      check_island "longer tag names are not islands"
+        {|<island-map name='X'></island-map>|} {|<island-map name='X'></island-map>|};
+      check_island "tag in a comment, a script and an attribute"
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|}
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|};
+      check_island ~warnings:1 "literal props take no value from the page"
+        {|<island name='X' props='{}' /><p>${a}</p>|} "[X{}]<p>A</p>";
+      check_island ~warnings:1 "props with text around the value"
+        {|<island name='X' props="n${a}" />.|} "[X{}].";
+      check_island ~warnings:1 "value in another attribute"
+        {|<island name='X' data-id=${a} />.|} "[X{}].";
+      check_island ~warnings:1 "no name" {|<p><island class="c" /></p>|} {|<p><island class="c" /></p>|};
+      check_island ~warnings:1 "name is a hole"
+        {|<island name="${a}" /><island name='X' />|} {|<island name="A" />[X{}]|};
+    ] )
+
 (* ---- restrict: the block form (ocap phase 5) ---- *)
 (* Parse [src] as the body of a function, the way real code reaches it. *)
 let parse_restrict_expr_of src =
@@ -21559,6 +21663,7 @@ let unknown_record_tests =
 let compiler_suites =
   [
       launch_request_suite;
+      island_suite;
       handle_types_suite;
       sigil_interp_suite;
       csrf_suite;
@@ -21680,6 +21785,8 @@ let compiler_suites =
             test_resolver_skips_dangling_symlink;
           Alcotest.test_case "collect_lib_files stops at symlink cycles" `Quick
             test_resolver_symlink_cycle;
+          Alcotest.test_case "collect_lib_files does not enter a nested _build" `Quick
+            test_resolver_skips_build_dir;
           Alcotest.test_case
             "large multi-file MARCH_LIB_PATH check is not quadratic (record_use import_tracker)"
             `Slow test_large_multi_file_check_is_not_quadratic;
