@@ -362,13 +362,13 @@ plain breadth-first walk.
     is left. The test program and the REPL each read a line of stdin. One
     tree uses the real compiler.
 
-15. `forge bench`: 14 trees and 29 forms of the command (all benchmarks,
+15. `forge bench`: 15 trees and 33 forms of the command (all benchmarks,
     some, none, `--json`; one that fails, one that is killed, one that does
     not compile; names with dots, quotes and spaces; a link that leads
     nowhere; `[[ffi]]`, `pin_main`, dependencies with grants). Compared as in
     12, with the decimals of each time masked. A program that sleeps a
     second must be reported at a second or more, and a quick one run after
-    it at less. The report itself is in the
+    it at less. The stdout of a `--json` run must parse as JSON. The report itself is in the
     transcript, for 16 times and 11 names, in both formats.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:

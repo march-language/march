@@ -49,14 +49,14 @@ mod ForgeCmdLicenses do
     match r do
       FlRow(n, v, l) ->
         let version = match v do
-          Some(x) -> ForgeText.quoted(x)
+          Some(x) -> ForgeText.json_quoted(x)
           None -> "null"
         end
         let license = match license_str(l) do
-          Some(x) -> ForgeText.quoted(x)
+          Some(x) -> ForgeText.json_quoted(x)
           None -> "null"
         end
-        "  {\"name\": " ++ ForgeText.quoted(n) ++ ", \"version\": " ++ version ++ ", \"license\": " ++ license ++ "}"
+        "  {\"name\": " ++ ForgeText.json_quoted(n) ++ ", \"version\": " ++ version ++ ", \"license\": " ++ license ++ "}"
     end
   end
 
