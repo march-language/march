@@ -32,14 +32,14 @@ let format_results results ~json =
 
 let discover root =
   let dir = Filename.concat root "bench" in
-  if not (Sys.file_exists dir) then []
+  if not (Sys.file_exists dir && Sys.is_directory dir) then []
   else
     Sys.readdir dir |> Array.to_list
     |> List.filter (fun f -> Filename.check_suffix f ".march")
     |> List.sort compare
     |> List.map (fun f -> (bench_name f, Filename.concat dir f))
 
-let run ?(filter = "") ?(json = false) () =
+let run_here ?(filter = "") ?(json = false) () =
   match Project.load () with
   | Error e -> Error e
   | Ok proj ->
@@ -83,3 +83,32 @@ let run ?(filter = "") ?(json = false) () =
       if List.for_all (fun (_, _, ok) -> ok) results then Ok ()
       else Error "some benchmarks failed"
     end
+
+(** forge's part of a run the March program finishes (forge/march/cmd_bench.march):
+    the dependency preflight and the FFI step, when there is a benchmark to
+    run.  The program reports a forge.toml that cannot be read. *)
+let prepare ~filter () =
+  match Project.load () with
+  | Error _ -> Ok ""
+  | Ok proj ->
+    if not (List.exists (fun (n, _) -> matches ~filter n) (discover proj.Project.root)) then Ok ""
+    else
+      match Cmd_build.deps_preflight ~scope:(Cmd_build.build_scope ~release:false proj) proj with
+      | Error e -> Error e
+      | Ok () -> Cmd_build.ffi_flags_full proj
+
+let run ?(filter = "") ?(json = false) () =
+  match March_program.locate () with
+  | None -> run_here ~filter ~json ()
+  | Some _ ->
+    match prepare ~filter () with
+    | Error e -> Error e
+    | Ok ffi_flags ->
+      match
+        March_program.run_result
+          ([ "bench" ] @ (if json then [ "--json" ] else [])
+           @ (if ffi_flags = "" then [] else [ "--flags"; ffi_flags ])
+           @ (if filter = "" then [] else [ "--filter"; filter ]))
+      with
+      | Some r -> r
+      | None -> run_here ~filter ~json ()

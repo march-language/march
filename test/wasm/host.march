@@ -24,6 +24,8 @@ mod HostImports do
     end
     let t0 = System.monotonic_time()
     println(to_string(System.monotonic_time() >= t0))
+    let n0 = System.monotonic_ns()
+    println(to_string(n0 >= t0 * 1000000 && System.monotonic_ns() >= n0))
     println(to_string(List.map([Math.sin(1.0), Math.cos(1.0), Math.exp(1.0), Math.log(10.0), Math.pow(2.0, 0.5), Math.sqrt(2.0)],
       fn x -> float_to_string(x))))
   end

@@ -8,6 +8,7 @@
 --   System.arch()        -- "x86_64" | "aarch64" | "x86" | ...
 --   System.cpu_count()   -- number of logical CPUs
 --   System.monotonic_time()  -- milliseconds since process start
+--   System.monotonic_ns()    -- nanoseconds since process start
 --   System.env("PATH")   -- Some(value) | None
 --   System.put_env("KEY", "val")
 --   System.argv()        -- List(String)
@@ -117,6 +118,22 @@ mod System do
   """
   fn monotonic_time() : Int do
     sys_uptime_ms()
+  end
+
+  doc """
+  Return nanoseconds elapsed since the process started, for timing something
+  that `monotonic_time` is too coarse for. It never goes back.
+
+  The clock underneath can have a larger step: about a microsecond in the
+  interpreter, and a millisecond in a browser. Not available with
+  `--target js`.
+
+      let t0 = System.monotonic_ns()
+      -- ... work ...
+      let micros = (System.monotonic_ns() - t0) / 1000
+  """
+  fn monotonic_ns() : Int do
+    sys_uptime_ns()
   end
 
   doc """

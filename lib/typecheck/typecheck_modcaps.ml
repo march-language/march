@@ -350,14 +350,15 @@ let check_no_panic_module (errors : Err.ctx) (env : env) (decls : Ast.decl list)
 let is_nondeterministic_cap (cap : string) : bool =
   cap = "IO.Clock" || cap = "IO.Random"
 
-(* Monotonic-clock reads (`sys_uptime_ms`, behind `System.monotonic_time`).
+(* Monotonic-clock reads (`sys_uptime_ms`, behind `System.monotonic_time`,
+   and `sys_uptime_ns`, behind `System.monotonic_ns`).
    AMBIENT for `needs` on purpose (see the comment at its signature in
    [Typecheck_builtins]: gating it on `IO.Clock` would break every timing
    caller granted only `IO.Console`), so it has no [builtin_cap_table] row and
    a banned set derived from the table alone missed it (issue #1180).  A clock
    read is still both a side effect and a nondeterminism source, so BOTH
    module caps ban it by name. *)
-let monotonic_clock_builtins : StringSet.t = StringSet.of_list [ "sys_uptime_ms" ]
+let monotonic_clock_builtins : StringSet.t = StringSet.of_list [ "sys_uptime_ms"; "sys_uptime_ns" ]
 
 (* `cap pure` = NO side effect at all → ban every builtin the authoritative
    effect map (`builtin_cap_table`) attributes an IO/effect cap to. Derived

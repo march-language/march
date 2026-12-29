@@ -199,6 +199,7 @@ System.cpu_load_milli() => via sys_cpu_load_milli
 System.mem_available_bytes() => via sys_mem_available_bytes
 System.mem_peak_bytes() => via peak_rss_bytes
 System.mem_total_bytes() => via sys_mem_total_bytes
+System.monotonic_ns() => via sys_uptime_ns
 System.monotonic_time() => via sys_uptime_ms
 System.os() => via sys_os
 System.version() => via march_version

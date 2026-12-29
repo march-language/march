@@ -35,6 +35,7 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
 | `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors, the preflight and the FFI step | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
 | `cmd_interactive.march` | `forge/lib/cmd_interactive.ml`, but for the preflight and the FFI step | `ForgeCmdInteractive`: `forge interactive` |
+| `cmd_bench.march` | `forge/lib/cmd_bench.ml`, but for the preflight and the FFI step | `ForgeCmdBench`: `forge bench`: compile each program in bench/ for release, run it, report the times |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -361,6 +362,15 @@ plain breadth-first walk.
     is left. The test program and the REPL each read a line of stdin. One
     tree uses the real compiler.
 
+15. `forge bench`: 14 trees and 29 forms of the command (all benchmarks,
+    some, none, `--json`; one that fails, one that is killed, one that does
+    not compile; names with dots, quotes and spaces; a link that leads
+    nowhere; `[[ffi]]`, `pin_main`, dependencies with grants). Compared as in
+    12, with the decimals of each time masked. A program that sleeps a
+    second must be reported at a second or more, and a quick one run after
+    it at less. The report itself is in the
+    transcript, for 16 times and 11 names, in both formats.
+
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
 
@@ -468,9 +478,11 @@ before it prepares anything. `forge/test/test_affected.ml` tests it.
 
 `forge test --upgrade-from` is not moved.
 
-`forge bench` and `forge lint` have not moved. `bench` needs a clock finer
-than a millisecond (`specs/todos/2026-12-27-system-clock-finer-than-milliseconds.md`);
-`lint` runs its rules over the compiler's syntax tree
+`forge bench` is split the same way:
+`forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE`.
+It times a program with `System.monotonic_ns`; OCaml reads the wall clock.
+
+`forge lint` has not moved. It runs its rules over the compiler's syntax tree
 (`specs/todos/2026-12-27-forge-lint-in-march.md`).
 
 ## What forge does around the program
@@ -479,8 +491,8 @@ than a millisecond (`specs/todos/2026-12-27-system-clock-finer-than-milliseconds
 
 - **`MARCH_GRANT`** narrows the authority of a March program, and
   `forge-march` is one. forge takes it out of the program's environment and
-  passes it as `FORGE_MARCH_GRANT`; `forge run`, `forge test` and
-  `forge interactive` put it back for the program the person runs.
+  passes it as `FORGE_MARCH_GRANT`; `forge run`, `forge test`,
+  `forge interactive` and `forge bench` put it back for the program the person runs.
 - **Ctrl-C** reaches forge, the program and what it runs. forge and the
   program both wait for the child to stop (`Process.run_inherit` ignores
   SIGINT and SIGQUIT meanwhile), so a server that drains is not left behind.
@@ -515,7 +527,7 @@ Shipping through opam. The release archives carry `forge-march`, but
 `opam install forge` installs only `forge`, so a forge from opam still runs
 the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge bench`, `forge audit` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

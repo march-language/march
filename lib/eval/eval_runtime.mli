@@ -243,6 +243,7 @@ val call_failures : (int, call_error) Hashtbl.t
 val open_call_fail : int -> call_error -> unit
 val open_calls_actor_died : int -> unit
 val process_start_time : float
+val uptime_ns : unit -> int
 val uname_info : (string * string) option Lazy.t
 val live_proc_tbl : (int, in_channel * out_channel * int) Hashtbl.t
 val live_proc_next_id : int ref

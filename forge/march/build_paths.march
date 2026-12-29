@@ -40,9 +40,8 @@ mod ForgeBuildPaths do
     n >= m && string_slice(s, n - m, m) == suffix
   end
 
-  -- A directory's entries in byte order, which is the order OCaml's
-  -- `compare` sorts them in.
-  pfn sorted_entries(dir : String) : List(String) do
+  doc "A directory's entries in byte order, which is the order OCaml's `compare` sorts them in."
+  fn sorted_entries(dir : String) : List(String) do
     match Dir.list(dir) do
       Ok(Ok(names)) ->
         List.sort_by(List.filter(names, fn n -> n != "." && n != ".."), fn (a, b) -> ForgeText.order(a, b) <= 0)

@@ -557,6 +557,8 @@ let builtins : builtin list = [
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_brotli_decode(ptr %b)" };
   { march_name = "sys_uptime_ms"; c_name = Some "march_sys_uptime_ms"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_sys_uptime_ms()" };
+  { march_name = "sys_uptime_ns"; c_name = Some "march_sys_uptime_ns"; ret_ty = Some Tir.TInt;
+    in_is_builtin = true; declare_sig = Some "declare i64  @march_sys_uptime_ns()" };
   { march_name = "sys_heap_bytes"; c_name = Some "march_sys_heap_bytes"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_sys_heap_bytes()" };
   { march_name = "sys_word_size"; c_name = Some "march_sys_word_size"; ret_ty = Some Tir.TInt;
@@ -1961,6 +1963,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_brotli_decode";
   PComment "; System introspection builtins";
   PDeclare "march_sys_uptime_ms";
+  PDeclare "march_sys_uptime_ns";
   PDeclare "march_sys_heap_bytes";
   PDeclare "march_sys_word_size";
   PDeclare "march_sys_minor_gcs";
