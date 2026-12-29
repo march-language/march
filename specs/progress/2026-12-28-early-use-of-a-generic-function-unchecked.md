@@ -67,6 +67,13 @@ wrapper above a `let` that calls a function below it.
   early use: number and interface constraints, a field read from the result, and
   whether a binding is linear.
 
+- A module's own function is bound from the start of the module, also over a builtin or
+  interface method of its name (`show`, `hash`, `eq`, `compare`). The driver puts the
+  standard library's declarations in the same unit as the program, and those mean the
+  method: `with_stdlib_names` checks them with what the program's functions cover.
+  Without it `println` took the type of a program's `show`
+  (`test/native/iface_method_collision.march`).
+
 Declarations are not reordered more than before.
 
 ## Other places with the same hole

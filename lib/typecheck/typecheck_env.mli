@@ -557,6 +557,9 @@ type early_table = {
   mutable et_open       : early_fn list;
   mutable et_unsettled  : int;
   mutable et_last       : early_use option;
+  mutable et_covered    :
+    (string * Typecheck_types.scheme * (int * Typecheck_types.Ast.span) option) list;
+                           (** what the entry module's own functions cover *)
   mutable et_later      : (Typecheck_types.ty * (unit -> unit)) list;
                            (** judgements that wait for a type an early use gives *)
 }

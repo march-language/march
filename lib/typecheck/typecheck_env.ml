@@ -3114,13 +3114,17 @@ type early_table = {
   mutable et_open       : early_fn list;
   mutable et_unsettled  : int;
   mutable et_last       : early_use option;
+  mutable et_covered    : (string * scheme * (int * Ast.span) option) list;
+                           (** what the entry module's own functions cover: the name, and
+                               the builtin or interface method it meant before
+                               ([Typecheck.with_stdlib_names]) *)
   mutable et_later      : (ty * (unit -> unit)) list;
                            (** judgements that wait for a type an early use gives *)
 }
 
 let new_early_table () =
   { et_by_id = Hashtbl.create 256; et_by_key = Hashtbl.create 256; et_owner = None;
-    et_open = []; et_unsettled = 0; et_last = None; et_later = [] }
+    et_open = []; et_unsettled = 0; et_last = None; et_later = []; et_covered = [] }
 
 (** This check's table; [Typecheck.check_module_core] installs a fresh one. *)
 let early : early_table ref = ref (new_early_table ())

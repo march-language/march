@@ -41,6 +41,21 @@ mod EarlyUse do
     end
   end
 
+  -- Named like interface methods: this module means its own functions, above
+  -- their definitions too, while the prelude's `println` keeps the methods.
+  fn own_names() do show(Some(1)) + hash(Some(2)) + eq(Some(3), 0) + compare(Some(4), 0) end
+  let j = 1
+  fn or_zero(r) do
+    match r do
+      Some(n) -> n
+      None -> 0
+    end
+  end
+  fn show(r : Option(Int)) : Int do or_zero(r) end
+  fn hash(r : Option(Int)) : Int do or_zero(r) end
+  fn eq(r : Option(Int), n : Int) : Int do or_zero(r) + n end
+  fn compare(r : Option(Int), n : Int) : Int do or_zero(r) + n end
+
   fn id(x) do x end
   fn item_of(x) do { item: x } end
 
@@ -51,6 +66,7 @@ mod EarlyUse do
     Authority.must(println(to_string(a) ++ b))
     Authority.must(println(to_string(is_even([1, 2])) ++ to_string(is_odd(["a", "b"]))))
     Authority.must(println(to_string(k)))
+    Authority.must(println(own_names() + j))
     let pid = spawn(Box)
     send(pid, Bump())
     send(pid, Bump())

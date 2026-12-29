@@ -9981,7 +9981,9 @@ let define_early env owner sch =
 (** Pre-binds a module's own functions to their [early_fn], one call per
     function.  The first of several functions with one name gets the binding,
     also over a builtin or a prelude function of that name: a use above the
-    definition means the module's own function, in both backends. *)
+    definition means the module's own function, in both backends.  Code of the
+    standard library in the same unit keeps the covered binding
+    ([with_stdlib_names]), so a program's function records what it covers. *)
 let prebind_own_fn () =
   let seen = Hashtbl.create 16 in
   fun ~path (def : Ast.fn_def) env ->
@@ -9990,8 +9992,35 @@ let prebind_own_fn () =
     else begin
       Hashtbl.replace seen name ();
       let f = early_fn ~path ~name ~span:def.fn_name.span (Some def) in
+      (match StrMap.find_opt name env.vars with
+       | Some outer when env.cap_qual_prefix = ""
+                      && not (span_is_stdlib def.fn_name.span) ->
+         !early.et_covered <-
+           (name, outer, StrMap.find_opt name env.fn_arities) :: !early.et_covered
+       | _ -> ());
       bind_var name (Mono f.ef_ph) env
     end
+
+(** Check the top-level declaration [d] with [check].  The driver puts the
+    standard library's declarations and the program's into one unit, so a
+    program's function named like an interface method (`show`) is in scope in
+    the prelude's own bodies too.  They mean the method: `println` must not
+    take the type of the program's `show`.  So a declaration from a standard
+    library file is checked with what those functions cover. *)
+let with_stdlib_names env d check =
+  match !early.et_covered with
+  | [] -> check env d
+  | covered when Typecheck_builtins.file_is_stdlib (Typecheck_layer.decl_file d) ->
+    let bind name var arity env =
+      { env with
+        vars = StrMap.update name (fun _ -> var) env.vars;
+        fn_arities = StrMap.update name (fun _ -> arity) env.fn_arities } in
+    let inner = List.fold_left (fun e (name, outer, arity) ->
+        bind name (Some outer) arity e) env covered in
+    List.fold_left (fun e (name, _, _) ->
+        bind name (StrMap.find_opt name env.vars) (StrMap.find_opt name env.fn_arities) e)
+      (check inner d) covered
+  | _ -> check env d
 
 let rec check_decl env (d : Ast.decl) : env =
   check_reply_placement_decl env d;
@@ -11841,7 +11870,8 @@ and check_decls_with_callarity ?plan env decls =
         if Tc_prof.on && top_level then
           Tc_prof.decl
             (match d with Ast.DMod _ -> Typecheck_layer.decl_file d | _ -> "<entry>")
-            (fun () -> check_decl env d)
+            (fun () -> with_stdlib_names env d check_decl)
+        else if top_level then with_stdlib_names env d check_decl
         else check_decl env d in
       match d with
       | Ast.DMod (n, _, _, _) ->
