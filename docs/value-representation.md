@@ -581,7 +581,7 @@ registers the empty table and shows the same program allocating. A compiled
 
 ## 8. The shallow-free RC contract (record update)
 
-**Governing text:** `runtime/march_extras.c`'s `march_record_update_dyn` doc
+**Governing text:** `runtime/march_records.h`'s `march_record_update_dyn` doc
 comment; contrasted with `march_record_field_dyn` immediately above it in the
 same file.
 
@@ -601,7 +601,7 @@ reference on any heap-pointer child field being copied forward (a *shallow*
 dup: the child cell itself is not deep-copied, only its reference count is
 bumped, since the new record now retains an independent reference to the same
 child). Each **updated field** takes ownership of the caller-supplied new
-value directly (no incref: the caller already transferred it in). Update
+value (the caller transferred it in, unlike `march_record_put`, which borrows its value). Update
 names are resolved against the shape registry **before** any refcount
 mutation begins ("resolve every name FIRST — fail loudly before touching
 refcounts", per the C comment): a missing field name panics before any
@@ -613,6 +613,16 @@ intentional: NATURAL representation is ambiguous for a type-erased value (an
 even `Int` ≥ 4096 shares its exact bit pattern with a plausible heap pointer, so a
 plausible-heap sniff would wrongly `incrc`/dereference the integer; this is
 exactly the `record_put`-large-even-int regression, §9).
+
+**Release.** A record this runtime built (`march_record_from_list`,
+`march_record_put`, or an update that replaced a heap field) has a shape
+descriptor that ends in a bare `#`. No typed drop from the compiler is
+registered for such a shape, because the replaced field may have another type
+than the one in the original layout. `march_decrc_erased` releases its heap
+fields by their kind when it frees the cell. A by-name read
+(`march_record_field_dyn`) borrows the record, like a static field load; a
+Float field is read with `march_record_field_dyn_float` when the read's type is
+known, and otherwise comes back in a `march_alloc_float` box.
 
 **Claim 13: verified (IR).** `{ built with x: built.x + 100 }` on a
 `record_from_list`-erased base compiles to a `march_record_update_dyn` call

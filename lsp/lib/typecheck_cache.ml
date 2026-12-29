@@ -56,6 +56,7 @@ let derive (base : Tc.env) : Tc.env =
        keystroke's bodies and the capture pass would walk them all. *)
     fn_row_bodies       = Hashtbl.copy base.Tc.fn_row_bodies;
     pending_constraints = ref [];
+    pending_fields      = ref [];
     decl_sites    = Hashtbl.create 16;
     import_tracker      = ref [];
     refs                = ref [];

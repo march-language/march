@@ -38,6 +38,10 @@ git log is authoritative for exact commits.
   they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
   --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
   refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
+- **A function that updates or destructures a record takes any record with those fields.** `fn set(r) do
+  { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
+  with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
+  the call.
 - **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
   tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
   is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
@@ -405,10 +409,16 @@ git log is authoritative for exact commits.
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
   garbage number instead of `1.5`.
-- **Updating a record built by `record_from_list` or `record_put` keeps its other fields.** After
-  `let s = { r with b: 5 }`, a compiled program read another field for `s.b`, and `s.a` was refused with
-  "This record does not have a field called `a`".
-- **Reading a Float field of such a record no longer crashes a compiled program.**
+- **Updating a record whose fields are known only at run time works in compiled programs.** After
+  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
+  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
+  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
+  Reading a Float field of such a record no longer crashes.
+- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
+  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
+- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
+  reference to such a record at each field read, and never freed its Strings.
+- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
 - **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
@@ -1450,6 +1460,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The result of `record_put` with a new literal key must be used as a record that has the key.** Returning
+  `record_put(p, "z", 5)` as a `P` whose type has no field `z` is a type error now. Compiled code read the wrong
+  fields from such a record unless the new name sorted last.
 - **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.

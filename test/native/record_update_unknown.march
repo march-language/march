@@ -1,0 +1,128 @@
+-- Updating, reading and destructuring a record whose fields the compiler does
+-- not know: record_from_list, record_put, and a function that takes any record.
+-- `{ r with b: 5 }` used to type `r` as a record of `b` alone, so native code
+-- read `b` from the slot of the first field and, in a function, dropped every
+-- other field.  The interpreter runs this file too and must print the same.
+mod RecordUpdateUnknown do
+  needs IO.Console
+
+  fn mk() do record_from_list([("c", 9), ("a", 1), ("b", 7)]) end
+  fn digits(r) do r.a * 100 + r.b * 10 + r.c end
+  fn ints(label, r) do println(label ++ int_to_string(digits(r))) end
+  fn entries(label, r) do println(label ++ to_string(record_entries(r))) end
+
+  -- The same functions serve records of known and unknown shape.
+  fn set_b(r, v) do { r with b: v } end
+  fn set_two(r) do { { r with c: 3 } with a: 2 } end
+  fn both(r) do
+    let s = { r with b: 5 }
+    r.b * 10 + s.b
+  end
+  fn no_items(r) do { r with items: [] } end
+  fn pick(r) do
+    match r do
+      { b: 7, a: x } -> x
+      { b: y } -> y * 100
+    end
+  end
+  fn rename(r, n) do { r with name: n ++ "!" } end
+
+  fn one_field() do
+    let r = mk()
+    let first = { r with a: 5 }
+    let middle = { r with b: 5 }
+    let last = { r with c: 5 }
+    println(int_to_string(first.a) ++ int_to_string(middle.b) ++ int_to_string(last.c))
+    ints("first ", first)
+    ints("middle ", middle)
+    ints("last ", last)
+    ints("original ", r)
+  end
+
+  fn many_fields() do
+    let r = mk()
+    ints("several ", { r with c: 3, a: 4 })
+    let s = { r with b: 5 }
+    let t = { s with b: 6 }
+    let u = { t with a: s.b + t.b }
+    ints("in a row ", t)
+    println(int_to_string(u.a))
+    ints("uses itself ", { r with b: r.a + 1 })
+  end
+
+  fn in_functions() do
+    let r = mk()
+    entries("param ", set_b(r, 5))
+    entries("known ", set_b({ a: 1, b: 2, z: "z" }, 5))
+    entries("two ", set_two(r))
+    println(int_to_string(both(r)) ++ " " ++ int_to_string(both({ a: 1, b: 2 })))
+    let ss = List.map([mk(), set_b(mk(), 2)], fn x -> { x with a: 8 })
+    println(to_string(List.map(ss, fn s -> digits(s))))
+    match Some(mk()) do
+      Some(m) -> entries("match ", { m with b: 4 })
+      None -> println("none")
+    end
+    let (p, k) = (mk(), 3)
+    entries("tuple ", { p with b: k })
+    entries("original ", r)
+  end
+
+  fn floats() do
+    let r = record_put(record_from_list([("a", 1), ("z", 2)]), "f", 2.5)
+    let s = { r with f: 3.5 }
+    println(float_to_string(s.f +. 1.0) ++ " " ++ float_to_string(r.f))
+    let t = { s with a: 4 }
+    println(float_to_string(t.f) ++ " " ++ int_to_string(t.a + t.z))
+  end
+
+  -- Heap values: the replaced value is released once, the kept ones shared.
+  fn heap(n : Int) do
+    let id = int_to_string(n)
+    let r = record_from_list([("name", "old" ++ id), ("age", "x" ++ id), ("tag", "t" ++ id)])
+    let s = rename(r, "new" ++ id)
+    let t = { { s with age: "y" ++ id } with age: s.name ++ s.age }
+    s.name ++ " " ++ t.age ++ " " ++ t.tag ++ " " ++ r.name ++ r.age
+  end
+
+  fn nested() do
+    let r = record_from_list([("a", { p: 1, q: "in" ++ "ner" }), ("b", { p: 3, q: "x" ++ "y" })])
+    let s = { r with b: { p: 5, q: "up" ++ "per" } }
+    println(int_to_string(s.b.p) ++ s.b.q ++ " " ++ int_to_string(s.a.p) ++ s.a.q)
+    let t = { s with b: { s.b with p: 9 } }
+    println(int_to_string(t.b.p) ++ t.b.q ++ " " ++ int_to_string(r.b.p) ++ r.b.q)
+    let o = no_items({ items: ["i" ++ "j"], n: 3 })
+    println(int_to_string(List.length(o.items) + o.n))
+  end
+
+  -- record_put adds a field, or changes one's type: the result is not laid out
+  -- like the record it was given.
+  fn put() do
+    let r = { x: 1, y: "why" ++ "?" }
+    let s = record_put(r, "a", 5)
+    let t = { s with x: 7 }
+    println(int_to_string(s.x) ++ int_to_string(t.x) ++ int_to_string(t.a) ++ t.y)
+    entries("put ", t)
+    let u = record_put(r, "x", "str" ++ "ing")
+    println(u.x ++ u.y ++ int_to_string(r.x))
+    let v = { record_put(mk(), "z", 2) with z: 8 }
+    println(int_to_string(v.z) ++ int_to_string(digits(v)))
+  end
+
+  fn patterns() do
+    let { b: x } = mk()
+    println(int_to_string(x))
+    println(int_to_string(pick(mk())) ++ " " ++ int_to_string(pick({ a: 1, b: 8, c: "c" })))
+  end
+
+  fn main() do
+    one_field()
+    many_fields()
+    in_functions()
+    floats()
+    println(heap(1))
+    println(heap(2))
+    nested()
+    put()
+    patterns()
+  end
+end
