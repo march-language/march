@@ -128,6 +128,7 @@ end
 forge test                                    # all tests
 forge test test/stdlib/test_foo.march         # one file
 forge test --filter=reverse                   # matching tests only
+forge test --affected --explain               # only the tests your change can reach, and why each one runs
 forge test --seed=42                          # deterministic property seed
 forge test --skip-properties                  # skip Check.all tests
 forge test -v                                 # print each test name
