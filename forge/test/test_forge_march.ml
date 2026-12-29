@@ -631,7 +631,7 @@ let expected_island t =
   Printf.sprintf "island: %s" (opt (if Cmd_build.has_island_annotation t then Cmd_build.extract_island_module_name t else None))
 
 let bench_files =
-  [ "fib.march"; "a.b.march"; ".march"; "..march"; "...march"; ".x.march"; "a..march"; "it's a \"b\".march"; "\195\169.march"; "a_name_that_is_longer_than_the_column.march";
+  [ "fib.march"; "a.b.march"; ".march"; "..march"; "...march"; ".x.march"; "a..march"; "it's a \"b\".march"; "\195\169.march"; "\001\t\n\r\031\\\127.march"; "a_name_that_is_longer_than_the_column.march";
     "exactly_twenty_eight_chars__.march" ]
 
 (* (nanoseconds, ended well).  No time falls half way between two decimals:
@@ -2906,8 +2906,11 @@ let bench_trees =
   [ ("a suite", "p", suite, "", [ "bench"; "bench fib"; "bench fib_big"; "bench --json"; "bench ee --json"; "bench nothing"; "bench 'no \"such\"'"; "bench ''"; "bench .march" ]);
     ("from a subdirectory", "p/bench", suite, "", [ "bench tree" ]);
     ("a grant and a setting in the environment", "p", suite, "MARCH_GRANT=IO.Console MARCH_PMAP_THRESHOLD=9", [ "bench tree" ]);
+    ("a Rust crate, which cargo builds", "p",
+      all [ check_file "p/forge.toml" (package ~rest:"[[ffi.rust]]\ncrate = \"native/a\"\nlib = \"a\"\n" "p"); check_file "p/native/a/Cargo.toml" "x"; check_file "p/bench/a.march" "x";
+            "printf '#!/bin/sh\\necho cargo says hello\\nmkdir -p target/release && echo x > target/release/liba.a\\n' > bin/cargo && chmod +x bin/cargo" ], "", [ "bench"; "bench --json"; "bench nothing --json" ]);
     ("one fails, one is killed, one does not compile", "p", all [ suite; check_file "p/bench/a.march" "-- FAIL\n"; check_file "p/bench/b.march" "-- CRASH\n"; check_file "p/bench/c.march" "-- NOBUILD\n" ], "", [ "bench"; "bench --json"; "bench b"; "bench c" ]);
-    ("odd names", "it's p", all [ check_file "it's p/forge.toml" (package "p"); check_file "it's p/bench/it's \"q\".march" "x"; check_file "it's p/bench/a.b.march" "x"; check_file "it's p/bench/.march" "x" ], "", [ "bench"; "bench --json" ]);
+    ("odd names", "it's p", all [ check_file "it's p/forge.toml" (package "p"); check_file "it's p/bench/it's \"q\".march" "x"; check_file "it's p/bench/a.b.march" "x"; check_file "it's p/bench/.march" "x"; check_file "it's p/bench/caf\195\169.march" "x" ], "", [ "bench"; "bench --json" ]);
     ("a link that leads nowhere, and a directory", "p", all [ suite; "ln -s /nowhere-at-all p/bench/gone.march && mkdir p/bench/dir.march" ], "", [ "bench gone"; "bench dir" ]);
     ("no bench/", "p", project, "", [ "bench"; "bench --json" ]);
     ("a bench that is a file", "p", all [ project; "echo x > p/bench" ], "", [ "bench" ]);
@@ -2917,7 +2920,7 @@ let bench_trees =
     ("dependencies, with a grant and an unknown key", "p",
       all [ check_file "p/forge.toml" (package "p" ^ "colour = 1\n[deps]\nd = { path = \"../d\", grant = [\"IO.Console\"] }\n[dev-deps]\ne = { path = \"../e\" }\n"); check_file "p/bench/a.march" "x"; check_file "d/forge.toml" (lib "d" ^ "shape = 2\n"); check_file "d/lib/d.march" (good "D"); check_file "e/forge.toml" (lib "e"); check_file "e/lib/e.march" (good "E") ], "", [ "bench" ]);
     ("a grant that cannot be placed", "p", all [ check_file "p/forge.toml" (package "p" ^ "[deps]\nghost = { path = \"../ghost\", grant = [] }\n"); check_file "p/bench/a.march" "x" ], "", [ "bench"; "bench nothing" ]);
-    ("the real compiler", "p", all [ project; check_file "p/bench/a.march" (exit_program "A" 0) ], "", [ "bench" ]) ]
+    ("the real compiler", "p", all [ project; check_file "p/bench/a.march" (exit_program "A" 0) ], "", [ "bench"; "bench --json" ]) ]
 
 let test_bench_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
@@ -2931,7 +2934,7 @@ let test_bench_agrees () =
   in
   let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
   let setup march tree = String.concat " && " [ "mkdir -p tmp"; march; tree ] in
-  let ran = ref 0 and failed = ref 0 and none = ref 0 and timed = ref 0 in
+  let ran = ref 0 and failed = ref 0 and none = ref 0 and timed = ref 0 and parsed = ref 0 in
   List.iter
     (fun (name, dir, tree, vars, forms) ->
       let real = name = "the real compiler" in
@@ -2949,6 +2952,17 @@ let test_bench_agrees () =
           if has "uncaught exception" err then Alcotest.failf "%s: %s" where err;
           let ((_, march_out, _, _) as handed) = raw march_forge in
           check_same_outcome where ocaml (mask handed);
+          (* With --json, stdout is the report and nothing else. *)
+          if has "--json" form then begin
+            match Yojson.Safe.from_string march_out with
+            | `List items ->
+              incr parsed;
+              if has "caf" tree && not (List.exists (function `Assoc l -> List.assoc_opt "name" l = Some (`String "caf\195\169") | _ -> false) items) then
+                Alcotest.failf "%s: a name that is not ASCII is wrong in %s" where march_out
+            | _ -> Alcotest.failf "%s: not a JSON array: %s" where march_out
+            | exception Yojson.Json_error e when status = 0 || has "FAIL" tree -> Alcotest.failf "%s: stdout is not JSON (%s): %s" where e march_out
+            | exception Yojson.Json_error _ -> ()
+          end;
           (* The time itself: the program that sleeps a second took at least
              that, and one that does not, run after it, took less.  Times
              counted from the start of forge would only grow. *)
@@ -2965,14 +2979,14 @@ let test_bench_agrees () =
               | Some quick when quick >= slow -> Alcotest.failf "%s: a program that sleeps 1 s took %f s, and one that does nothing %f s" where slow quick
               | _ -> ())
            | None, _ -> ());
-          if has "ran " out && has "on stderr" err then incr ran;
+          if has "ran " (out ^ err) && has "on stderr" err then incr ran;
           if status <> 0 then incr failed;
-          if has "no benchmarks found" out then incr none)
+          if has "no benchmarks found" (out ^ err) then incr none)
         forms)
     bench_trees;
   List.iter
     (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
-    [ ("runs ran a benchmark", !ran, 14); ("runs failed", !failed, 8); ("runs had nothing to run", !none, 6); ("times were checked", !timed, 3) ];
+    [ ("runs ran a benchmark", !ran, 14); ("runs failed", !failed, 8); ("runs had nothing to run", !none, 6); ("times were checked", !timed, 3); ("reports were read as JSON", !parsed, 7) ];
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\nprintf 'got:'; while [ $# -gt 0 ]; do [ \"$1\" = --error-file ] && { printf 'made up' > \"$2\"; shift 2; continue; }; printf ' [%s]' \"$1\"; shift; done; echo\nexit 7\n";
   ignore (sh t "chmod +x fake");

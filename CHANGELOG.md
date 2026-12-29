@@ -357,6 +357,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
 - **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
   `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
   `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
