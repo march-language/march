@@ -77,7 +77,9 @@ up || { cat server.log >&2; echo "h3spec.sh: the server never came up" >&2; exit
 
 echo "== h3spec $H3SPEC_VERSION"
 status=0
-timeout 300 "$h3spec" -n localhost "$port" >out.txt 2>&1 || true   # it fails: KNOWN
+# Not "localhost": that can be ::1, and the server listens on IPv4.  h3spec colours
+# what it prints when it sees GitHub Actions, and the lines below read it.
+env -u GITHUB_ACTIONS timeout 300 "$h3spec" -n 127.0.0.1 "$port" >out.txt 2>&1 || true   # it fails: KNOWN
 summary=$(grep -E '^[0-9]+ examples, ' out.txt || true)
 sed -nE 's/^  [0-9]+\) //p' out.txt | LC_ALL=C sort >failed.txt
 # The count guards against a run that stops early and says nothing.
