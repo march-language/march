@@ -139,6 +139,12 @@ typedef struct {
      * "#__drop$R.." suffix, which also makes the shape id distinct per field
      * TYPES); read by march_decrc_erased. */
     _Atomic(void *) drop;
+    /* This runtime built the record (record_from_list, record_put, a dynamic
+     * update): the descriptor ends in a bare '#'.  No compiler drop fits it;
+     * its heap fields are released by kind (rec_release_owned). */
+    int runtime_built;
+    /* The id of the runtime_built shape with the same fields, or 0. */
+    _Atomic int32_t runtime_twin;
 } march_record_shape;
 
 /* Shape registry.  Writers ([march_record_shape_intern]) hold [rec_shape_mu];
@@ -165,6 +171,7 @@ static march_record_shape *rec_shape_parse(const char *desc) {
     size_t dlen = strlen(desc) + 1;
     s->desc = malloc(dlen);
     memcpy(s->desc, desc, dlen);
+    s->runtime_built = dlen > 1 && desc[dlen - 2] == '#';
     int32_t n = 0;
     for (const char *p = desc; *p; p++) if (*p == ';') n++;
     s->nfields   = n;
@@ -264,6 +271,38 @@ void march_record_register_drops(void **triples, int64_t n) {
     }
 }
 
+void march_decrc_erased(void *p);
+void march_decrc_erased_local(void *p);
+
+/* Release a record this runtime built, and its fields if that freed it.  Such
+ * a record took a reference to each of its heap fields when it was built.  The
+ * field's own type is not known, so what a list or a variant in it holds is
+ * not released (a leak, as for any erased value). */
+static void rec_release_owned(march_record_shape *s, void *rec, int local) {
+    int64_t few[16];
+    int32_t n = s->nfields;
+    int64_t *fields = n <= 16 ? few : malloc((size_t)n * sizeof *fields);
+    memcpy(fields, (char *)rec + 16, (size_t)n * sizeof *fields);
+    if (local ? march_decrc_local_freed(rec) : march_decrc_freed(rec)) {
+        for (int32_t i = 0; i < n; i++) {
+            if (s->kinds[i] != 'p' && s->kinds[i] != 'g') continue;
+            void *child = (void *)(intptr_t)fields[i];
+            if (local) march_decrc_erased_local(child); else march_decrc_erased(child);
+        }
+    }
+    if (fields != few) free(fields);
+}
+
+/* Whether [p] is a record this runtime built; released here if so. */
+static int rec_released_owned(void *p, int local) {
+    march_hdr *h = (march_hdr *)p;
+    if (h->tag != 0 || h->pad <= 0) return 0;
+    march_record_shape *s = rec_shape_of(p);
+    if (!s || !s->runtime_built) return 0;
+    rec_release_owned(s, p, local);
+    return 1;
+}
+
 static march_rec_drop_fn rec_erased_drop(void *p) {
     march_hdr *h = (march_hdr *)p;
     if (h->tag != 0 || h->pad <= 0) return NULL;
@@ -276,13 +315,13 @@ static march_rec_drop_fn rec_erased_drop(void *p) {
 void march_decrc_erased(void *p) {
     if (!IS_HEAP_PTR(p)) return;
     march_rec_drop_fn drop = rec_erased_drop(p);
-    if (drop) drop(p); else march_decrc(p);
+    if (drop) drop(p); else if (!rec_released_owned(p, 0)) march_decrc(p);
 }
 
 void march_decrc_erased_local(void *p) {
     if (!IS_HEAP_PTR(p)) return;
     march_rec_drop_fn drop = rec_erased_drop(p);
-    if (drop) drop(p); else march_decrc_local(p);
+    if (drop) drop(p); else if (!rec_released_owned(p, 1)) march_decrc_local(p);
 }
 
 static int64_t rec_field_raw(void *rec, int32_t i) {
@@ -530,6 +569,34 @@ static char *rec_desc_with_kind(march_record_shape *s, int32_t fi, char kind) {
     return desc;
 }
 
+/* Give [desc] (freed here) the runtime_built mark and intern it. */
+static int32_t rec_intern_runtime(char *desc) {
+    size_t n = strlen(desc);
+    char *marked = malloc(n + 2);
+    memcpy(marked, desc, n);
+    memcpy(marked + n, "#", 2);
+    free(desc);
+    int32_t id = march_record_shape_intern(marked);
+    free(marked);
+    return id;
+}
+
+/* The shape id for a copy of [rec] (shape [s]) whose field kinds are the same
+ * and, when [heap_changed], one of whose heap fields was replaced.  The new
+ * value may have another type than the old one, so the compiler's drop for
+ * [s] no longer fits. */
+static int32_t rec_copy_shape(void *rec, march_record_shape *s, int heap_changed) {
+    if (s->runtime_built || !heap_changed) return ((march_hdr *)rec)->pad;
+    int32_t id = atomic_load_explicit(&s->runtime_twin, memory_order_acquire);
+    if (id == 0) {
+        id = rec_intern_runtime(rec_desc_with_kind(s, -1, 0));
+        atomic_store_explicit(&s->runtime_twin, id, memory_order_release);
+    }
+    return id;
+}
+
+static int rec_kind_is_heap(char k) { return k == 'p' || k == 'g'; }
+
 /* record_put(rec, key, value, kind) -> new record with the field set (or
  * added, interning an extended shape at runtime).  [value] arrives in UNIFORM
  * representation (scalars low-bit tagged); [kind] is the call site's static
@@ -549,19 +616,15 @@ void *march_record_put(void *rec, void *key, void *value, int64_t kind) {
             else         rec_field_set(out, i, rec_field_copy(rec, i, s->kinds[i]));
         }
         if (fk == s->kinds[fi]) {
-            ((march_hdr *)out)->pad = ((march_hdr *)rec)->pad;
+            ((march_hdr *)out)->pad = rec_copy_shape(rec, s, rec_kind_is_heap(fk));
         } else {
-            char *desc = rec_desc_with_kind(s, fi, fk);
-            ((march_hdr *)out)->pad = march_record_shape_intern(desc);
-            free(desc);
+            ((march_hdr *)out)->pad = rec_intern_runtime(rec_desc_with_kind(s, fi, fk));
         }
         return out;
     }
     /* New field: intern the extended shape. */
     int32_t pos;
-    char *desc = rec_desc_insert(s, ks->data, ks->len, k, &pos);
-    int32_t id = march_record_shape_intern(desc);
-    free(desc);
+    int32_t id = rec_intern_runtime(rec_desc_insert(s, ks->data, ks->len, k, &pos));
     void *out = march_alloc(16 + ((size_t)s->nfields + 1) * 8);
     for (int32_t i = 0; i < pos; i++)
         rec_field_set(out, i, rec_field_copy(rec, i, s->kinds[i]));
@@ -648,8 +711,7 @@ void *march_record_from_list_k(void *list, int64_t kind) {
         w += (size_t)snprintf(desc + w, cap - w, "%.*s:%c;", (int)ks->len, ks->data, fkinds[i]);
     }
     desc[w] = '\0';
-    int32_t id = march_record_shape_intern(desc);
-    free(desc);
+    int32_t id = rec_intern_runtime(desc);
     void *out = march_alloc(16 + (size_t)m * 8);
     for (int32_t i = 0; i < m; i++)
         rec_field_set(out, i, vals[i]);
@@ -711,7 +773,8 @@ double march_record_field_dyn_float(void *rec, const char *name, int64_t len) {
  * the base cell's fields copied, the named fields overwritten.  Varargs are
  * [n] quadruples of (const char *name, int64_t name_len, void *value, int64_t
  * kind); values arrive in UNIFORM representation (scalars low-bit tagged)
- * with the call site's static kind char, exactly like march_record_put.
+ * with the call site's static kind char, exactly like march_record_put,
+ * except that they are consumed (record_put borrows its value).
  * PANICS if any update name is
  * missing from the base shape (mirroring march_record_field_dyn): unlike a
  * statically-known update, the typechecker cannot validate names against a
@@ -770,16 +833,23 @@ void *march_record_update_dyn(void *rec, int64_t n, ...) {
     /* Shape: unchanged kinds reuse the base's id; otherwise intern the
      * kind-adjusted descriptor (same policy as march_record_put). */
     if (memcmp(new_kinds, s->kinds, (size_t)s->nfields) == 0) {
-        ((march_hdr *)out)->pad = ((march_hdr *)rec)->pad;
+        int heap_changed = 0;
+        for (int32_t i = 0; i < s->nfields; i++)
+            heap_changed |= is_upd[i] && rec_kind_is_heap(new_kinds[i]);
+        ((march_hdr *)out)->pad = rec_copy_shape(rec, s, heap_changed);
     } else {
         size_t cap = strlen(s->desc) + 1;
         char *desc = malloc(cap);
         size_t w = 0;
         for (int32_t i = 0; i < s->nfields; i++)
             w += (size_t)snprintf(desc + w, cap - w, "%s:%c;", s->names[i], new_kinds[i]);
-        ((march_hdr *)out)->pad = march_record_shape_intern(desc);
-        free(desc);
+        ((march_hdr *)out)->pad = rec_intern_runtime(desc);
     }
+    /* The caller hands its reference to each heap value over (Perceus: an
+     * update stores its values, like a construction), and rec_field_norm_in
+     * took one more for the field, so release the caller's. */
+    for (int64_t j = 0; j < n; j++)
+        if (rec_kind_is_heap(kins[j])) march_decrc_erased(vals[j]);
     free(names); free(lens); free(vals); free(kins); free(idx);
     free(is_upd); free(upd_bits); free(new_kinds);
     return out;

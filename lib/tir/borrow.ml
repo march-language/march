@@ -474,6 +474,16 @@ let extern_borrow_table : (string * bool list) list = [
   ("stdlib_base64_encode", [true]);
   ("base64_decode",        [true]);
   ("stdlib_base64_decode", [true]);
+  (* Each codec copies its input (compress_bytes_to_raw).  Unlisted, every call
+     leaked it: a server lost one whole body per compressed response. *)
+  ("stdlib_gzip_encode",  [true; false]);
+  ("stdlib_gzip_decode",  [true]);
+  ("stdlib_deflate_encode",[true]);
+  ("stdlib_deflate_decode",[true]);
+  ("stdlib_zstd_encode",  [true; false]);
+  ("stdlib_zstd_decode",  [true]);
+  ("stdlib_brotli_encode",[true; false; false]);
+  ("stdlib_brotli_decode",[true]);
   ("string_to_lowercase",  [true]);
   ("reload_request",       [true]);
   ("string_to_uppercase",  [true]);

@@ -138,6 +138,7 @@ struct conn_state {
     char         *cout;
     size_t        cout_len, cout_pos, cout_cap;
     void         *pipeline;              /* the accepting listener's pipeline */
+    int           h3;                    /* HTTP/3 answers for its port too: say so (Alt-Svc) */
     /* The client's address from accept(): a sockaddr_in or sockaddr_in6. */
     struct sockaddr_in6 peer;
     /* The Socket in this connection's Conns (march_http_conn_sock), made at

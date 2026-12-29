@@ -388,3 +388,4 @@ Order: 1, 2, 3 in sequence, then 5, 6, 7, and 4 last: HTTP/3 is the first use of
    picotls from the start.
 3. **Is there a public host to test on?** Alt-Svc needs a real certificate, and forgepm sits behind
    a Cloudflare Tunnel, which carries no QUIC to the origin server for browsers.
+   *Answered 2026-12-28: forgepm, later, on a name that does not go through the tunnel.*

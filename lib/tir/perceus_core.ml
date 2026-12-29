@@ -528,6 +528,8 @@ let builtin_op_result_ty (name : string) (args : Tir.atom list) : Tir.ty option 
      the aggregate scope-end drop, so [let (a, b) = (s, s) in a ++ b] leaked
      the pair and the references it held, once per call. *)
   | "++" -> if all_are Tir.TString then Some Tir.TString else None
+  (* What a chain of [++] is rewritten to. *)
+  | "string_concat3" | "string_concat_n" -> Some Tir.TString
   | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "not" -> Some Tir.TBool
   | _ -> None
 
@@ -1896,11 +1898,15 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
                   released it: a lambda left generic over a tuple of records
                   ([fn c -> match c do (g, _, _) -> g.node_id == me end] in
                   SessionNode.candidates) kept the record it took over from
-                  the tuple, once per call.  A dec of an erased value is
+                  the tuple, once per call.  Being passed at a borrowed
+                  position is a read too: [drop_agg_at_tails] tracks, per path,
+                  the release that follows such a call when it is the last
+                  use.  A dec of an erased value is
                   generic (march_decrc checks the pointer), so the same
                   scope-end drop applies. *)
                || ((match v.Tir.v_ty with Tir.TVar _ -> true | _ -> false)
                    && used_only_as_field_source ~releases_ok:false
+                        ~borrowed:(Borrow.is_borrowed env.borrow_map)
                         v.Tir.v_name e2))
               && v.Tir.v_lin = Tir.Unr
               && StringSet.mem v.Tir.v_name live_into_e2
@@ -2493,12 +2499,12 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
     let lb = StringSet.union live_after (vars_of_atoms atoms) in
     (e', lb)
 
-  | Tir.EField (a, f) ->
+  | Tir.EField (a, _) ->
     (* Field projection BORROWS the record: no ownership changes hands, so a
        borrowed-field record var must not be dup'd here (it would leak).
 
-       An AGGREGATE source is excluded from [find_inc_vars] outright.  That
-       function documents its atoms as sitting at CONSUMING positions, and a
+       The source is kept out of [find_inc_vars] altogether.  That function
+       documents its atoms as sitting at CONSUMING positions, and a
        projection is not one: it emitted an inc whenever the source was live
        after the read, which is ALWAYS true of a borrowed parameter, and
        nothing ever undid it.  A record passed to a field-reading helper
@@ -2527,19 +2533,11 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
        environment, and the drop pass must release the captures of exactly
        the closures whose environment owns them.
        See specs/progress/2026-09-13-closure-environment-released.md. *)
-    let a_is_aggregate = match a with
-      | Tir.AVar v -> (match v.Tir.v_ty with
-                       | Tir.TPtr _ -> true
-                       (* nominal records included: see [is_aggregate_ty] *)
-                       | t -> is_aggregate_ty env t)
-      | _ -> false
-    in
-    let inc_vars =
-      if a_is_aggregate then []
-      else find_inc_vars ~include_borrowed_fields:false env [a] live_after in
-    let e' = wrap_incrcs env inc_vars (Tir.EField (a, f)) in
-    let lb = StringSet.union live_after (vars_of_atom a) in
-    (e', lb)
+    (* So is a source of any other type.  A record whose fields are known only
+       at run time ([record_from_list]) is typed as a variable, or as whatever
+       [Mono] put in its place, so the test for an aggregate TYPE that used to
+       stand here missed it, and every read of a field leaked the record. *)
+    (e, StringSet.union live_after (vars_of_atom a))
 
   | Tir.EUpdate (a, fields) ->
     (* The BASE is borrowed, not consumed: [Llvm_emit_data.emit_update] reads

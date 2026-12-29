@@ -42,8 +42,9 @@ typedef struct {
 } mq_path_t;
 
 typedef struct {
-    /* TLS for accepted connections, with its ALPN callback set; NULL: a
-     * client-only endpoint.  The endpoint takes its own reference. */
+    /* TLS for accepted connections, with its ALPN callback and
+     * mq_client_hello set; NULL: a client-only endpoint.  The endpoint takes
+     * its own reference. */
     SSL_CTX *server_ctx;
     uint8_t  secret[32];          /* for Retry and stateless reset tokens; random, per process */
     uint32_t max_conns, max_half_open, retry_half_open;
@@ -101,6 +102,10 @@ mq_conn_t *mq_tick(mq_endpoint_t *ep, uint64_t now);
  * renewed certificate, or the first one, until which an endpoint made without
  * any answers no client.  The driver's thread. */
 void mq_endpoint_set_server_ctx(mq_endpoint_t *ep, SSL_CTX *ctx);
+/* For SSL_CTX_set_client_hello_cb on a server's context: a client that sends no
+ * QUIC transport parameters gets the alert RFC 9001, 8.2 names, which ngtcp2
+ * alone does not send. */
+int mq_client_hello(SSL *ssl, int *alert, void *arg);
 
 /* From here on, new connections are refused.  Those that exist go on. */
 void mq_endpoint_refuse(mq_endpoint_t *ep);

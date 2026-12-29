@@ -119,6 +119,7 @@ int64_t march_decrc_freed(void *p) {
 void march_decrc(void *p) { (void)march_decrc_freed(p); }
 void march_incrc_local(void *p) { march_incrc(p); }
 void march_decrc_local(void *p) { march_decrc(p); }
+int64_t march_decrc_local_freed(void *p) { return march_decrc_freed(p); }
 int64_t march_decrc_last(void *p) { return march_decrc_freed(p); }
 void    march_free_last(void *p) { (void)p; }
 

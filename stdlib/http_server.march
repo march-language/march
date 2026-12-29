@@ -789,8 +789,13 @@ mod HttpServer do
   without it. `protocols` still says what the TCP side speaks, and a client that
   cannot use UDP needs that. The firewall has to let UDP through on the port.
 
-  A client does not find HTTP/3 by itself: it has to be told to use it, as with
-  `curl --http3-only`.
+  A browser's first request goes over TCP. The answers there carry
+  `Alt-Svc: h3=":PORT"`, and the browser then moves to HTTP/3. They come from the
+  server's own port only, not from a `listener`'s. A handler that sets `alt-svc`
+  itself decides instead: do that when clients reach the server through another
+  port number, or answer `clear` for a while before turning HTTP/3 off, since a
+  browser remembers it for a day. A proxy that ends the TLS connection in front
+  of the server gets no HTTP/3 through, and should drop the header.
 
   Needs OpenSSL 3.5 or later where the program is compiled, a compiled build,
   and the event-loop server (the default).
