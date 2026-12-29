@@ -1327,7 +1327,7 @@ let owning_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
       Option.iter (scan k) def
     | _ -> ()
   in
-  List.iter (Reuse_probe.scan_ "owning" @@ fun f -> scan `Returned f.Tir.fn_body) m.Tir.tm_fns;
+  List.iter (fun f -> scan `Returned f.Tir.fn_body) m.Tir.tm_fns;
   let owning = Hashtbl.create 64 in
   Hashtbl.iter (fun clo_name ok ->
       if ok then
@@ -1357,7 +1357,7 @@ let try_thunk_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
       List.iter (fun br -> scan br.Tir.br_body) brs; Option.iter scan def
     | _ -> ()
   in
-  List.iter (Reuse_probe.scan_ "thunks" @@ fun f -> scan f.Tir.fn_body) m.Tir.tm_fns;
+  List.iter (fun f -> scan f.Tir.fn_body) m.Tir.tm_fns;
   out
 
 (** Release a capturing apply function's captures when its own release of the
@@ -2069,15 +2069,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
     Option.value ~default:[] (Hashtbl.find_opt clo_boxes apply) in
   let module_fns = Hashtbl.create 256 in
   List.iter (fun f -> Hashtbl.replace module_fns f.Tir.fn_name ()) m.Tir.tm_fns;
-  Reuse_probe.set_types m.Tir.tm_types;
-  let facts (f : Tir.fn_def) () =
-    Reuse_probe.modes (Option.bind borrow_map (Borrow.StringMap.find_opt f.Tir.fn_name))
-    :: Reuse_probe.flag (Hashtbl.mem owning f.Tir.fn_name)
-    :: Reuse_probe.flag (Hashtbl.mem try_thunks f.Tir.fn_name)
-    :: Reuse_probe.S (String.concat "," (List.map string_of_int (boxes_of f.Tir.fn_name)))
-    :: Reuse_probe.per_name f (fun n -> if Hashtbl.mem module_fns n then [ Reuse_probe.S "m" ] else [])
-    @ Reuse_probe.types f in
-  let fns = List.map (fun f -> Reuse_probe.fn_ "rewrite" ~facts:(facts f) (fun f -> fn_scope env @@ fun () ->
+  let fns = List.map (fun f -> fn_scope env @@ fun () ->
       (* The apply-function rewrite runs FIRST: it matches the raw
          [dec_rc $clo] / [dec_rc <self alias>] shapes Perceus spliced in, which
          the generic rewrite below would already have turned into calls.  The
@@ -2105,7 +2097,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
                Hashtbl.replace env.owned_locals p.Tir.v_name ())
            f.Tir.fn_params
        | None -> ());
-      { f with Tir.fn_body = rewrite env body }) f) m.Tir.tm_fns in
+      { f with Tir.fn_body = rewrite env body }) m.Tir.tm_fns in
   (* Capture releases for closures dropped without being called.  An apply
      function releases its environment's captures when IT frees the
      environment ([rewrite_apply_clo_drop]); a closure released anywhere else
@@ -2220,7 +2212,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
       Option.iter record_allocs d
     | _ -> ()
   in
-  List.iter (Reuse_probe.scan_ "record-allocs" @@ fun (f : Tir.fn_def) -> record_allocs f.Tir.fn_body) fns;
+  List.iter (fun (f : Tir.fn_def) -> record_allocs f.Tir.fn_body) fns;
   (* A computed-once function's result is made immortal by running its deep
      drop under the runtime's marking pass ([march_module_let_value]), so that
      drop must exist even when the program never releases a value of the

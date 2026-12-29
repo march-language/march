@@ -1922,7 +1922,6 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
      with the one every later pass builds. (Defun DOES append types afterwards,
      but only `$Clo_*` closure structs, whose names cannot collide with a user
      or builtin type and cannot make two existing names collide.) *)
-  Reuse_probe.set_types m.Tir.tm_types;
   repr_table := Some (Kind.of_module m);
   (* Build lookup table for original fn_defs *)
   let fn_table : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 32 in
@@ -2055,20 +2054,6 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
       else begin
         Hashtbl.replace spec_counts orig_name (count + 1);
         Hashtbl.add done_set target_name ();
-        let sig_of n = match Hashtbl.find_opt fn_table n with
-          | None -> []
-          | Some (g : Tir.fn_def) ->
-            Reuse_probe.T g.Tir.fn_ret_ty :: List.map (fun p -> Reuse_probe.V p) g.Tir.fn_params in
-        let facts () =
-          Reuse_probe.S target_name :: List.concat_map (fun (k, t) -> [ Reuse_probe.N k; Reuse_probe.T t ]) subst
-          @ Reuse_probe.per_name orig_fn (fun n ->
-              sig_of n
-              @ (match Tir_names.find_iface_impls iface_methods n with
-                  | Some l -> List.concat_map (fun (a, b) -> [ Reuse_probe.S a; Reuse_probe.S b ]) l
-                  | None -> []))
-          @ Reuse_probe.types orig_fn in
-        let fn' = Reuse_probe.work ~step:"fn" ~own:(fun () -> [ Reuse_probe.F orig_fn ]) ~facts
-            ~out:(fun f -> [ Reuse_probe.F f ]) target_name @@ fun () ->
         (* Apply substitution to get the specialized version *)
         let fn' = subst_fn_def subst orig_fn in
         let fn' = { fn' with Tir.fn_name = target_name } in
@@ -2091,8 +2076,7 @@ let monomorphize ?(iface_methods = Hashtbl.create 0) ?(pruned = Hashtbl.create 0
                       iface_methods record_to_typename
                       (shadow_params SSet.empty fn'.Tir.fn_params) refined_body in
         current_spec := None;
-        { fn' with Tir.fn_body = body' } in
-        result := fn' :: !result
+        result := { fn' with Tir.fn_body = body' } :: !result
       end
     end
   done;

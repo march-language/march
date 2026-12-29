@@ -170,11 +170,7 @@ let hash_module_with_base (m : tir_module)
   (* Merkle hash: base impl_hash of [fd], then fold the (sorted) impl_hashes of
      its already-resolved callees together with the base hashes of every type
      it transitively references. *)
-  March_tir.Reuse_probe.set_types m.tm_types;
   let merkle_hash_fn (fd : fn_def) : Hash.hashed_fn =
-    March_tir.Reuse_probe.work ~step:"hash" ~own:(fun () -> [March_tir.Reuse_probe.F fd])
-      ~facts:(fun () -> March_tir.Reuse_probe.per_name fd (fun n -> match Hashtbl.find_opt resolved n with Some h -> [March_tir.Reuse_probe.S h] | None -> []) @ March_tir.Reuse_probe.types fd)
-      ~out:(fun (h : Hash.hashed_fn) -> [March_tir.Reuse_probe.S h.Hash.impl_hash]) fd.fn_name @@ fun () ->
     let base = Hash.hash_fn_def fd in
     Hashtbl.replace base_hashes fd.fn_name base;
     let dep_hashes =

@@ -623,10 +623,7 @@ let rec transform_nested ~(on_decline : string -> string -> unit)
     runs it (compiled, REPL-JIT, LSP, contract check). *)
 let transform_module (m : Tir.tir_module) : Tir.tir_module =
   let report = Sys.getenv_opt "MARCH_TRMC_REPORT" <> None in
-  Reuse_probe.set_types m.Tir.tm_types;
-  let out = List.concat_map (fun (fn : Tir.fn_def) ->
-    Reuse_probe.work ~step:"fn" ~own:(fun () -> [ Reuse_probe.F fn ]) ~facts:(fun () -> Reuse_probe.types fn)
-      ~out:(List.map (fun f -> Reuse_probe.F f)) fn.Tir.fn_name @@ fun () ->
+  let out = List.concat_map (fun fn ->
     reset_counter ();
     (* No silent caps: a function the ANALYSIS considers transformable but
        the TRANSFORM declines is a coverage gap, and it must be visible in

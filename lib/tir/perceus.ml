@@ -1181,9 +1181,7 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
      process-global and the REPL / test drivers compile many modules in one
      process. *)
   Clo_flags.reset ();
-  Reuse_probe.set_types m.Tir.tm_types;
   List.iter (fun fn ->
-    Reuse_probe.scan_ "register" (fun fn ->
     (* An ERASED (TVar) parameter is never borrowable, so it is owned -- but
        outside an apply fn nothing drops an owned parameter the body never
        mentions ([insert_dead_apply_param_drops] is apply-fn only).  A generic
@@ -1199,7 +1197,7 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
     Clo_flags.register fn.Tir.fn_name
       (List.mapi (fun i p ->
            Borrow.is_borrowed borrow_map fn.Tir.fn_name i || unused_erased p)
-         fn.Tir.fn_params)) fn
+         fn.Tir.fn_params)
   ) m.Tir.tm_fns;
   (* A user extern passed as a value gets a [$clo_wrap] too, forwarding to
      its C symbol: publish its seeded modes (heap params borrowed unless
@@ -1228,7 +1226,7 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
   let repl_set =
     List.fold_left (fun s n -> StringSet.add n s) StringSet.empty repl_vars
   in
-  let preprocessed = List.map (fun fd -> Reuse_probe.fn_ "scrut" ~facts:(fun () -> Reuse_probe.types fd) (preprocess_fn ~k_table) fd) m.Tir.tm_fns in
+  let preprocessed = List.map (preprocess_fn ~k_table) m.Tir.tm_fns in
   (* Owned-call drop fusion (see [Perceus_core.owned_calls]).  The table is
      filled with the clone-eligible functions' PRE-RC bodies, exactly what
      [insert_rc] receives for the original, so a clone is the original
@@ -1248,23 +1246,7 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
     end
   in
   let module_env = { module_env with owned_calls = oc } in
-  let rc_facts modes (fn : Tir.fn_def) () =
-    let bm n = match Borrow.StringMap.find_opt n borrow_map with
-      | Some a -> [ Reuse_probe.modes (Some a) ] | None -> [] in
-    List.mapi (fun i _ -> Reuse_probe.flag (modes i)) fn.Tir.fn_params
-    @ Reuse_probe.per_name fn (fun n ->
-        bm n
-        @ (match Hashtbl.find_opt fn_ret_tys n with Some t -> [ Reuse_probe.T t ] | None -> [])
-        @ (if StringSet.mem n extern_names then [ Reuse_probe.S "x" ] else [])
-        @ (match oc with
-            | None -> []
-            | Some oc -> match Hashtbl.find_opt oc.oc_fns n with
-              | None -> []
-              | Some g -> List.mapi (fun i (p : Tir.var) ->
-                  Reuse_probe.S (p.Tir.v_name ^ (if Hashtbl.mem oc.oc_useful (n, i) then "!" else "."))) g.Tir.fn_params))
-    @ Reuse_probe.types fn in
   let rc_one ~(modes : int -> bool) (fn : Tir.fn_def) =
-    Reuse_probe.fn_ "insert-rc" ~facts:(rc_facts modes fn) (fun fn ->
     let base =
       if fn.Tir.fn_name = "main" then repl_set else StringSet.empty
     in
@@ -1276,7 +1258,7 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
     (match oc with
      | Some oc -> oc.oc_alloc_bound := collect_alloc_bound fn.Tir.fn_body
      | None -> ());
-    insert_rc ~module_env ~repl:clo_drop ~borrowed fn) fn
+    insert_rc ~module_env ~repl:clo_drop ~borrowed fn
   in
   let originals_after_insert =
     List.map (fun fn ->
@@ -1326,8 +1308,8 @@ and perceus_owned ~(owned_calls : bool) ?(repl : bool = false)
   let fns_after_insert = originals_after_insert @ clones_after_insert in
   let fns' =
     fns_after_insert
-    |> List.map (Reuse_probe.fn_ "elide" elide_cancel_pairs)
-    |> List.map (Reuse_probe.fn_ "fbip" insert_fbip)
+    |> List.map elide_cancel_pairs
+    |> List.map insert_fbip
   in
   if Lazy.force _perceus_debug then begin
     let before = count_rc_ops_module fns_after_insert in

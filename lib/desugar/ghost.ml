@@ -750,7 +750,6 @@ let rec erase_expr (sigs : sigs) ~(file : string) (locals : SS.t) (e : expr) : e
   | ELit _ | EVar _ | EHole _ | EResultRef _ | EDbg (None, _) -> e
 
 let erase_fn sigs ~file (fd : fn_def) : fn_def =
-  !Lemma_erase.probe "ghost" fd @@ fun () ->
   let erase_expr sigs locals e = erase_expr sigs ~file locals e in
   { fd with
     fn_clauses =

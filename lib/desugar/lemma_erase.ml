@@ -32,10 +32,6 @@ module SS = Set.Make (String)
 
 type env = { erasable : SS.t }
 
-(* SCRATCH: set by the driver under REUSE_PROBE. *)
-let probe : (string -> fn_def -> (unit -> fn_def) -> fn_def) ref = ref (fun _ _ f -> f ())
-let probe_scan : (string -> fn_def -> (unit -> unit) -> unit) ref = ref (fun _ _ f -> f ())
-
 let is_lemma (fd : fn_def) = List.mem "lemma" fd.fn_attrs
 
 let last_segment (s : string) =
@@ -197,7 +193,6 @@ let rec erase_expr (env : env) (e : expr) : expr =
   | ELit _ | EVar _ | EHole _ | EResultRef _ | EDbg (None, _) -> e
 
 let erase_fn env (fd : fn_def) : fn_def =
-  !probe "lemma" fd @@ fun () ->
   if is_lemma fd then
     { fd with
       fn_clauses =
@@ -278,7 +273,7 @@ let iter_mentioned (add : string -> unit) (decls : decl list) : unit =
     | ERefineMsg (x, _, _) -> [ x ]
     | EProof (p, _) -> proof_children p
   in
-  let fn (fd : fn_def) = !probe_scan "mentioned" fd @@ fun () ->
+  let fn (fd : fn_def) =
     List.iter
       (fun (c : fn_clause) ->
         ex c.fc_body;

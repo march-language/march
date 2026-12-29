@@ -200,6 +200,5 @@ let settled_user_not : unit Fn_memo.t = Fn_memo.create ()
 
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   let user_not = has_user_not m in
-  Reuse_probe.with_map_facts (fun _ -> [ Reuse_probe.flag user_not ]) @@ fun () ->
   Fn_memo.map_fns (if user_not then settled_user_not else settled) ~changed
     (fun ~changed fd -> run_fn ~user_not ~changed fd) m

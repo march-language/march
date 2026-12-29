@@ -380,7 +380,7 @@ let run_pre ~changed (m : Tir.tir_module) : Tir.tir_module =
   let rec fixpoint m =
     let local = ref false in
     let m' = { m with Tir.tm_fns =
-                 List.map (Reuse_probe.fn_ "fn" @@ fun (fn : Tir.fn_def) ->
+                 List.map (fun (fn : Tir.fn_def) ->
                      Tir_names.fn_counter_resume fn_counts jp_counter fn.Tir.fn_name
                        (fun () -> float_fn ~rename:true local fn))
                    m.Tir.tm_fns } in

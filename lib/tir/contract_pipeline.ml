@@ -114,8 +114,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
                | Alloc_contract.Transient) -> Some d.Alloc_contract.d_name
         | _ -> None) decls
   in
-  let pp = Reuse_probe.pass in
-  let tir = pp "trmc" @@ fun () -> Trmc.transform_module tir in
+  let tir = Trmc.transform_module tir in
   snap "tir-trmc" tir;
   (* For WASM island targets, mark render/update/init as exported.
      Set exports BEFORE monomorphization so the functions get mono'd. *)
@@ -146,16 +145,16 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     then (tir, None)
     else begin
       let tir, removed =
-        pp "dce-pre-mono" @@ fun () -> Dce_pre_mono.prune ?iface_methods ~extra_roots ~fail_open:dce_fail_open tir in
+        Dce_pre_mono.prune ?iface_methods ~extra_roots ~fail_open:dce_fail_open tir in
       stamp_tir "dce-pre-mono" tir;
       (tir, Some removed)
     end
   in
-  let tir = pp "mono" @@ fun () -> Mono.monomorphize ?iface_methods ?pruned tir in
+  let tir = Mono.monomorphize ?iface_methods ?pruned tir in
   (* Dev builds: the type variables Mono leaves behind get names that do not
      move with the type checker's counter ([Tvar_canon]), before any pass
      builds a table from the module's types. *)
-  let tir = if !Tir_names.fn_local_counters then pp "tvar-canon" (fun () -> Tvar_canon.run tir) else tir in
+  let tir = if !Tir_names.fn_local_counters then Tvar_canon.run tir else tir in
   snap "tir-mono" tir;
   stamp_tir "mono" tir;
   (* After mono, update tm_exports to use monomorphized names *)
@@ -198,19 +197,19 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
      (Lower_state.html_render_native), after Mono so every type is concrete
      and before Defun so a List.map lambda is still visible as a letrec. *)
   let tir =
-    if opt && (not is_js) && Pass_switch.on "html-dps" then pp "html-dps" (fun () -> Html_dps.run tir) else tir in
+    if opt && (not is_js) && Pass_switch.on "html-dps" then Html_dps.run tir else tir in
   snap "tir-html-dps" tir;
-  let tir = if opt && Pass_switch.on "fusion" then pp "fusion" (fun () -> Fusion.run ~changed:(ref false) tir) else tir in
+  let tir = if opt && Pass_switch.on "fusion" then Fusion.run ~changed:(ref false) tir else tir in
   (* NativeArray map/map2 chain fusion (body substitution).  Native/wasm only:
      JS has no NativeArray codegen, so there is nothing to win there. *)
   let tir =
     if opt && (not is_js) && not (Lazy.force nativearr_fusion_env_disabled)
        && Pass_switch.on "nativearr-fusion"
-    then pp "nativearr-fusion" (fun () -> Fusion.run_nativearr tir) else tir in
+    then Fusion.run_nativearr tir else tir in
   snap "tir-fusion" tir;
   stamp_tir "fusion" tir;
   after_fusion tir;
-  let tir = pp "defun" @@ fun () -> Defun.defunctionalize tir in
+  let tir = Defun.defunctionalize tir in
   snap "tir-defun" tir;
   stamp_tir "defun" tir;
   (* Early DCE: drop what the entry points cannot reach before the passes
@@ -243,7 +242,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   let tir =
     if not (opt && (not is_js) && Pass_switch.on "dce-early")
     then tir
-    else pp "dce-early" @@ fun () -> begin
+    else begin
       let wanted = Hashtbl.create 16 in
       List.iter (fun n -> Hashtbl.replace wanted n ())
         (extra_roots @ Dce.remote_ref_targets tir);
@@ -273,7 +272,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
      Alloc_contract all receive THIS table; [Kind.rebind] at the end of this
      function re-keys the same decision to the final type list for the
      emitter.  The JS backend gets a table with nothing unboxed. *)
-  let k0 = pp "kind-table" @@ fun () ->
+  let k0 =
     let collision_set = Collision_set.compute tir.Tir.tm_types in
     Kind.build ~externs:tir.Tir.tm_externs
       ~unboxing:(not is_js && not (Lazy.force unboxing_env_disabled))
@@ -287,7 +286,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
      before Hof_spec clones higher-order functions per lambda.  The JS backend
      has no threads. *)
   let portable_diags =
-    if is_js then [] else pp "portable" (fun () -> Portable.check ~k_table:k0 ~decls tir) in
+    if is_js then [] else Portable.check ~k_table:k0 ~decls tir in
   (* Known-call pass: run before Perceus so apply functions are still pure
      and eligible for inlining in the subsequent Opt fixed-point loop.  See
      the [is_apply_fn] guard in [Perceus]'s EApp post_dec_vars for why the
@@ -301,27 +300,27 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   let hof_spec_on =
     opt && (not is_js) && hot_reload = None && not (Lazy.force hof_spec_env_disabled)
     && Pass_switch.on "hof-spec" in
-  let tir = if hof_spec_on then pp "hof-spec" (fun () -> Hof_spec.specialize tir) else tir in
+  let tir = if hof_spec_on then Hof_spec.specialize tir else tir in
   snap "tir-hof-spec" tir;
-  let tir = if opt && Pass_switch.on "known-call-pre" then pp "known-call-pre" (fun () -> Known_call.run ~changed:(ref false) tir) else tir in
+  let tir = if opt && Pass_switch.on "known-call-pre" then Known_call.run ~changed:(ref false) tir else tir in
   snap "tir-known-call" tir;
   (* Beta-ADT: reduce case-of-known-constructor before Perceus so that the
      EAlloc is DCE'd before RC insertion. *)
-  let tir = if opt && Pass_switch.on "beta-adt-pre" then pp "beta-adt" (fun () -> Beta_adt.run ~changed:(ref false) tir) else tir in
+  let tir = if opt && Pass_switch.on "beta-adt-pre" then Beta_adt.run ~changed:(ref false) tir else tir in
   snap "tir-beta-adt-pre" tir;
   (* P1 Layer 1: alpha-merge let-floating on RC-free TIR.  Must run BEFORE
      Perceus so RC is inserted once for the hoisted binding. *)
-  let tir = if opt && Pass_switch.on "join-points-pre" then pp "join-points-pre" (fun () -> Join_points.run_pre ~changed:(ref false) tir) else tir in
+  let tir = if opt && Pass_switch.on "join-points-pre" then Join_points.run_pre ~changed:(ref false) tir else tir in
   snap "tir-join-points-pre" tir;
   (* Pre-Perceus simplify: folds that are only sound before RC insertion. *)
-  let tir = if opt && Pass_switch.on "simplify-pre" then pp "simplify-pre" (fun () -> Simplify.run ~pre_perceus:true ~changed:(ref false) tir) else tir in
+  let tir = if opt && Pass_switch.on "simplify-pre" then Simplify.run ~pre_perceus:true ~changed:(ref false) tir else tir in
   snap "tir-simplify-pre" tir;
   before_perceus ~k_table:k0 tir;
   (* Computed ONCE here and shared: [Perceus] places its RC ops against this
      answer, and [Escape]'s promotion-through-a-borrowed-callee verdict has to
      be taken against the SAME one — re-deriving it after RC insertion could
      disagree.  See [Escape]'s module doc. *)
-  let borrow_map = pp "borrow" @@ fun () -> Borrow.infer_module ~k_table:k0 tir in
+  let borrow_map = Borrow.infer_module ~k_table:k0 tir in
   (* Owned-call drop fusion: a call whose dying argument sits at a borrowed
      position goes to an owned clone of the callee instead of being followed
      by a deep drop (see [Perceus_core.owned_calls]).  The map handed on is
@@ -334,7 +333,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   let owned_calls =
     opt && (not is_js) && hot_reload = None
     && not (Lazy.force owned_calls_env_disabled) in
-  let tir, borrow_map = pp "perceus" @@ fun () -> Perceus.perceus_owned ~owned_calls ~k_table:k0 ~borrow_map
+  let tir, borrow_map = Perceus.perceus_owned ~owned_calls ~k_table:k0 ~borrow_map
       ~heap_lambdas:(hot_reload <> None) tir in
   (* The verifier judges every later stage against the map that includes the
      owned clones' modes. *)
@@ -345,14 +344,14 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   after_perceus tir;
   (* Deep-drop synthesis (lib/tir/drop.ml).  Skipped for the JS target, whose
      runtime is GC'd and ignores RC ops entirely. *)
-  let tir = if is_js then tir else pp "drop" (fun () -> Drop.run ~k_table:k0 ~borrow_map tir) in
+  let tir = if is_js then tir else Drop.run ~k_table:k0 ~borrow_map tir in
   snap "tir-drop" tir;
   stamp_tir "drop" tir;
-  let tir = pp "escape" @@ fun () -> Escape.escape_analysis ~k_table:k0 ~borrow_map tir in
+  let tir = Escape.escape_analysis ~k_table:k0 ~borrow_map tir in
   snap "tir-escape" tir;
   stamp_tir "escape" tir;
   let pre_opt = tir in
-  pp "cap-attribution" (fun () -> before_opt pre_opt);
+  before_opt pre_opt;
   (* Extra DCE roots, given by pre-Mono name: expand to every clone whose
      specialization-stripped name matches, then pin them via tm_exports so
      the DCE inside [Opt.run] cannot prune them.  A rooted function's BODY is
@@ -390,7 +389,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   (* Prune functions unreachable from the entry points BEFORE LLVM emit, even
      when the optimizer is disabled: a linkability requirement, not an
      optimization (see the comment at this call's original site). *)
-  let tir = pp "dce-final" @@ fun () -> Dce.prune_unreachable tir in
+  let tir = Dce.prune_unreachable tir in
   (* @[vectorize]/@[vectorize(warn)]: verify against the SAME pre-rewrite TIR
      shape Native_map_inline.run is about to consume.  [check]'s return value
      MUST be used going forward — it has every Vectorize_mark sentinel
@@ -399,19 +398,19 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     if is_js then (tir, [])
     else
       let ctx = March_errors.Errors.create () in
-      let tir' = pp "vectorize-check" @@ fun () -> Vectorize_check.check ctx tir in
+      let tir' = Vectorize_check.check ctx tir in
       (tir', March_errors.Errors.sorted ctx)
   in
   (* P10 Phase 2: inline non-capturing NativeArray.map closures.  Native/wasm
      only — Js_emit has no codegen arm for the synthetic call. *)
   let tir =
     if is_js then tir
-    else pp "native-map-inline" (fun () -> Native_map_inline.run ~sum_map:(not (Lazy.force nativearr_fusion_env_disabled)) tir) in
+    else Native_map_inline.run ~sum_map:(not (Lazy.force nativearr_fusion_env_disabled)) tir in
   snap "tir-native-map-inline" tir;
   (* Hof_spec.redirect_unboxed: a direct call to a Float/Int-signature apply fn
      goes to a clone emitted with native double/i64 parameters, so nothing is
      boxed.  After Perceus on purpose: the clone copies an RC-annotated body. *)
-  let tir = if hof_spec_on then pp "hof-unboxed" (fun () -> Hof_spec.redirect_unboxed tir) else tir in
+  let tir = if hof_spec_on then Hof_spec.redirect_unboxed tir else tir in
   snap "tir-hof-unboxed" tir;
   (* When opt is disabled there are no per-pass snaps; still emit one overall. *)
   if not opt then snap "tir-opt" tir;

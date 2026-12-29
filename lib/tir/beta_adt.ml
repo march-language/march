@@ -80,4 +80,4 @@ let run_fn ~changed (fd : Tir.fn_def) : Tir.fn_def =
   { fd with Tir.fn_body = beta_adt_expr ~changed fd.Tir.fn_body }
 
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
-  { m with Tir.tm_fns = List.map (Reuse_probe.fn_ "fn" (run_fn ~changed)) m.Tir.tm_fns }
+  { m with Tir.tm_fns = List.map (run_fn ~changed) m.Tir.tm_fns }

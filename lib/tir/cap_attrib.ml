@@ -271,10 +271,10 @@ let attribute ?(transparent = fun _ -> false)
   in
   List.iter
     (fun (fn : Tir.fn_def) ->
-       let caps, callees = Reuse_probe.scan_ "walk" (fun (fn : Tir.fn_def) ->
+       let caps, callees =
          walk ~is_defined:(Hashtbl.mem defined)
            ~bound:(bind_vars SSet.empty fn.Tir.fn_params)
-           (SSet.empty, SSet.empty) fn.Tir.fn_body) fn
+           (SSet.empty, SSet.empty) fn.Tir.fn_body
        in
        if not (SSet.is_empty caps) then
          Hashtbl.replace direct fn.Tir.fn_name caps;

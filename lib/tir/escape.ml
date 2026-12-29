@@ -444,10 +444,9 @@ let may_retain_table (m : Tir.tir_module) : (string, bool array) Hashtbl.t =
       | x :: t -> if f i x then true else go (i + 1) t
     in go 0 xs
   in
-  let spent = Hashtbl.create 1024 in
   let rec fix () =
     let changed = ref false in
-    List.iter (fun (fd : Tir.fn_def) -> Reuse_probe.clocked spent fd.Tir.fn_name @@ fun () ->
+    List.iter (fun (fd : Tir.fn_def) ->
         match Hashtbl.find_opt tbl fd.Tir.fn_name with
         | None -> ()
         | Some modes ->
@@ -460,7 +459,6 @@ let may_retain_table (m : Tir.tir_module) : (string, bool array) Hashtbl.t =
     if !changed then fix ()
   in
   fix ();
-  Reuse_probe.clocked_rows ~step:"retain" spent m.Tir.tm_fns (fun n -> Hashtbl.find_opt tbl n);
   tbl
 
 (** True iff [f] is defined in this module and provably does not retain the
@@ -722,11 +720,7 @@ let escape_analysis ?(k_table : Kind.table option) ?(borrow_map = Borrow.empty) 
   (* Retention verdicts for callees whose body this module contains; a C
      extern or runtime builtin is absent from the table and so always
      retaining.  See the module doc.  [borrow_map]: unused since 2026-12-19. *)
-  Reuse_probe.set_types m.Tir.tm_types;
   let retain_tbl = may_retain_table m in
   { m with Tir.tm_fns =
-      List.map (fun fd -> Reuse_probe.fn_ "promote" ~facts:(fun () ->
-          Reuse_probe.per_name fd (fun n -> match Hashtbl.find_opt retain_tbl n with
-              | Some a -> [ Reuse_probe.modes (Some a) ] | None -> [])
-          @ Reuse_probe.types fd) (escape_fn ~k_table ~borrow_map ~retain_tbl) fd)
+      List.map (escape_fn ~k_table ~borrow_map ~retain_tbl)
         m.Tir.tm_fns }

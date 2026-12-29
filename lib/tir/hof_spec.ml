@@ -242,12 +242,7 @@ let specialize (m : Tir.tir_module) : Tir.tir_module =
     let reachable = Dce.reachable_fns m in
     let fns' = List.map (fun (fd : Tir.fn_def) ->
         if Dce.StringSet.mem fd.Tir.fn_name reachable
-        then Reuse_probe.fn_ "rewrite" ~facts:(fun () -> Reuse_probe.per_name fd (fun n ->
-            match Hashtbl.find_opt st.statics n with
-            | None -> []
-            | Some idx -> [ Reuse_probe.S (String.concat "," (List.map string_of_int idx));
-                            Reuse_probe.S (string_of_int (min max_clones_per_fn (Option.value ~default:0 (Hashtbl.find_opt st.per_fn n)))) ]))
-            (fun fd -> { fd with Tir.fn_body = rewrite_calls st SMap.empty fd.Tir.fn_body }) fd
+        then { fd with Tir.fn_body = rewrite_calls st SMap.empty fd.Tir.fn_body }
         else fd) m.Tir.tm_fns in
     (* Inside a clone the static closure parameter IS a known closure, so a
        call that hands it on to another candidate (TRMC's [map] entry calling
@@ -329,7 +324,7 @@ let redirect_unboxed (m : Tir.tir_module) : Tir.tir_module =
   if Hashtbl.length tbl = 0 then m
   else begin
     let made = Hashtbl.create 16 in
-    let fns' = List.map (fun (fd : Tir.fn_def) -> Reuse_probe.fn_ "redirect" ~facts:(fun () -> Reuse_probe.per_name fd (fun n -> if Hashtbl.mem tbl n then [ Reuse_probe.S "u" ] else [])) (fun fd -> { fd with Tir.fn_body = redirect tbl made fd.Tir.fn_body }) fd) m.Tir.tm_fns in
+    let fns' = List.map (fun (fd : Tir.fn_def) -> { fd with Tir.fn_body = redirect tbl made fd.Tir.fn_body }) m.Tir.tm_fns in
     let existing = Hashtbl.create 64 in
     List.iter (fun (fd : Tir.fn_def) -> Hashtbl.replace existing fd.Tir.fn_name ()) fns';
     let extra = Hashtbl.fold (fun n fd acc -> if Hashtbl.mem existing n then acc else fd :: acc) made [] in

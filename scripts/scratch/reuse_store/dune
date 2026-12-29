@@ -1,3 +1,0 @@
-; SCRATCH, NOT FOR MERGING
-(executable (name reuse_store)
- (libraries march_tir march_cas unix))

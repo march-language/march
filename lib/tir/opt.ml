@@ -76,7 +76,7 @@ let run ?(snap = fun _label _m -> ()) ?(hot_reload = None)
       changed := false;
       List.fold_left (fun acc (label, pass) ->
         if not (Pass_switch.on ("opt." ^ label)) then acc else
-        let acc' = Reuse_probe.pass (Printf.sprintf "opt%d.%s" iter label) (fun () -> pass ~changed acc) in
+        let acc' = pass ~changed acc in
         snap (Printf.sprintf "tir-opt-%d-%s" iter label) acc';
         acc'
       ) p named_passes
