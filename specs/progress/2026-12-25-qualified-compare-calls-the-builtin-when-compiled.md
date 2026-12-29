@@ -1,11 +1,55 @@
-# `[P1]` Compiled: `M.compare(a, b)` on strings or ints runs the builtin, not the module's function
+# Compiled: a library function named like an interface method is the one called
+
+Fixed 2026-12-29. The report is below; what it turned out to be comes first.
+
+## Cause
+
+Not the builtin, and not only `compare`. A module in another file
+(`MARCH_LIB_PATH`) could define `compare`, `eq`, `show`, `hash`, or a function
+named like a method of a user's interface, and a compiled call to it ran the
+interface's impl for the first argument's type. Two passes find an interface
+method by stripping the module prefix, so `Util.eq` could become `Eq$Int.eq`:
+`Lower_state.resolve_iface_method` and mono's `find_iface_impls`.
+
+Modules in the entry file were already protected
+(`2026-11-10-user-stdlib-name-collisions.md`): lowering gives such a function
+its own name, `Util.eq$u`. Library modules had no row in that table.
+
+A second gap hit entry-file modules too. The check for "this is a user's
+function" compared the name as written, so `Sub.eq` inside `Util`, `show`
+inside `Util.Sub`, `eq` after `import Util`, and `U.eq` after `alias Util as U`
+were not recognised.
+
+## Fix
+
+- `Lower_state._library_shadows`: the rows for library modules, qualified names
+  only. It is in effect in library files, and the entry's table includes it.
+  The stdlib never sees it.
+- `Lower_state.names_user_fn` replaces the exact-name check. It also tries the
+  name below the current module and each enclosing one, and through this
+  module's own imports and aliases. The program-global alias tables are left
+  out: an import in one module must not take a method call away from its
+  interface in another.
+- `resolve_use_alias` maps an alias's expanded name through the table.
+
+If the entry file and a library both define `Util.eq`, each file calls its
+own: the entry's is `Util.eq$u` and the library's `Util.eq$u$u`.
+
+## Test
+
+`test/test_codegen.ml`, group `library_fn_named_like_method`: interpreted,
+compiled dev and `--opt 2`. With the old compiler every line but the last is
+wrong.
+
+# The original report
+
 
 A module that defines its own `compare` is ignored by a compiled program when
 the function is called from another module with `String` or `Int` arguments:
 the builtin `compare` runs. The interpreter calls the module's function. Both
 `--compile` and `--compile --opt 2` are wrong.
 
-## Reproduction
+### Reproduction
 
 `lib/a.march`:
 
@@ -67,7 +111,7 @@ So: only the name `compare`, only a call from outside the module, only when
 the arguments are `String` or `Int` (a record goes to the right function).
 No diagnostic either way.
 
-## Where to look
+### Where to look
 
 `compare` is in the builtin name list of `lib/tir/defun.ml` (with
 `compare_int`, `compare_string`), and `lib/tir/mono.ml` and `lib/tir/lower.ml`
@@ -76,7 +120,7 @@ probably loses its module once it is lowered and is then taken for the builtin
 by its bare name and argument type. Other names in that list (`hash`, `show`,
 `eq`) deserve the same test.
 
-## How it was found
+### How it was found
 
 `forge/march/text.march` had `ForgeText.compare` (the byte order of two
 strings, as OCaml's `String.compare`). A deliberate break that swapped its

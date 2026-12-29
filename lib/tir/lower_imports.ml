@@ -36,14 +36,18 @@ let fn_visibility (def : Ast.fn_def) =
 
 let build_index (decls : Ast.decl list) : index =
   let acc : (string, member list ref) Hashtbl.t = Hashtbl.create 512 in
-  let add prefix (n : Ast.name) vis =
+  let add ~in_library prefix (n : Ast.name) vis =
     let qualified = prefix ^ n.txt in
     (* An entry-file fn whose qualified name the stdlib also has is defined
-       under its own name ([Lower_state._entry_builtin_shadows]). *)
+       under its own name ([Lower_state._entry_builtin_shadows]), and so is
+       a library module's fn named like an interface method. *)
     let target =
       if String.equal n.span.file !Lower_state._entry_file then
         Option.value ~default:qualified
           (Hashtbl.find_opt !Lower_state._entry_builtin_shadows qualified)
+      else if in_library then
+        Option.value ~default:qualified
+          (Hashtbl.find_opt !Lower_state._library_shadows qualified)
       else qualified in
     let rec under i =
       match String.index_from_opt qualified i '.' with
@@ -59,15 +63,25 @@ let build_index (decls : Ast.decl list) : index =
     in
     under 0
   in
-  let rec walk prefix decls =
+  (* [in_library]: below a top-level module of a file that is neither the
+     entry nor the stdlib's, the one whose span picks the table its
+     definitions are lowered with ([Lower_state.with_decl_builtin_shadows]). *)
+  let rec walk ~in_library prefix decls =
+    let add = add ~in_library in
     List.iter (function
         | Ast.DFn (def, _) when prefix <> "" -> add prefix def.fn_name (fn_visibility def)
         | Ast.DLet (vis, { bind_pat = Ast.PatVar n; _ }, _) when prefix <> "" ->
           add prefix n (if vis = Ast.Private then Private else Public)
-        | Ast.DMod (name, _, inner, _) -> walk (prefix ^ name.txt ^ ".") inner
+        | Ast.DMod (name, _, inner, sp) ->
+          let in_library =
+            if prefix <> "" then in_library
+            else Hashtbl.length !Lower_state._library_shadows > 0
+                 && sp.Ast.file <> !Lower_state._entry_file
+                 && not (March_typecheck.Typecheck_builtins.span_is_stdlib sp) in
+          walk ~in_library (prefix ^ name.txt ^ ".") inner
         | _ -> ()) decls
   in
-  walk "" decls;
+  walk ~in_library:false "" decls;
   let index = Hashtbl.create (Hashtbl.length acc) in
   Hashtbl.iter (fun m cell -> Hashtbl.replace index m (List.rev !cell)) acc;
   index

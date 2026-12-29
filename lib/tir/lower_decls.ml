@@ -36,7 +36,9 @@ let rename_tir_vars (prefix : string) (names : string list) (fn : Tir.fn_def) : 
     then
       (* The qualified name may be one an entry-module fn is defined under
          distinctly ([Lower_state._entry_builtin_shadows]: `List.sum_int` ->
-         `List.sum_int$u`); the table is empty outside the entry file. *)
+         `List.sum_int$u`), or a library module's fn named like an interface
+         method ([Lower_state._library_shadows]); the table is empty in the
+         stdlib. *)
       let q = prefix ^ v.Tir.v_name in
       let q = match Hashtbl.find_opt !Lower_state._builtin_shadows q with
         | Some renamed -> renamed

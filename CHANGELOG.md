@@ -357,6 +357,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
+  If a library module defined one of these names (or a name an interface declares as a method), compiled code
+  called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
+  Calls to a nested module's function, or through an `import` or `alias`, had the same problem. The interpreter
+  was always right.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
   every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
   module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
