@@ -21613,6 +21613,11 @@ let early_use_tests =
   let b = "fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end\n"
   and a = "fn a(r, k) do if k == 0 do r else b(r, k - 1) end end\n"
   and bad_call = "fn go() do a(\"s\", 3) end\n" in
+  let ping = "fn ping(x, n) do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and ping_ann = "fn ping(x : a, n : Int) : Int do if n == 0 do 0 else pong(x, n - 1) + pong(\"s\", n - 1) end end\n"
+  and pong = "fn pong(x, n) do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and pong_ann = "fn pong(x : a, n : Int) : Int do if n == 0 do 1 else ping(x, n - 1) end end\n"
+  and poly_calls = "fn go() do ping(true, 3) + ping(1, 3) + pong([], 3) + pong(\"s\", 3) end\n" in
   let sp = "interface Sp(a) do fn sp : a -> String end\n\
             impl Sp(Int) do fn sp(x) do \"i\" end end\n" in
   let linear =
@@ -21687,6 +21692,37 @@ let early_use_tests =
     ok "polymorphic recursion between annotated functions"
       "fn f(x : a, n : Int) : Int do if n == 0 do 0 else g(\"s\", n - 1) + g(1, n - 1) end end\n\
        fn g(x : a, n : Int) : Int do if n == 0 do 1 else f([], n - 1) end end";
+    (* One full annotation is enough, on either member and in either order. *)
+    ok "polymorphic recursion, the member used at two types is annotated, second"
+      (ping ^ pong_ann ^ poly_calls);
+    ok "polymorphic recursion, the member used at two types is annotated, first"
+      (pong_ann ^ ping ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, second"
+      (pong ^ ping_ann ^ poly_calls);
+    ok "polymorphic recursion, the other member is annotated, first"
+      (ping_ann ^ pong ^ poly_calls);
+    ok "polymorphic recursion, one of three is annotated, last"
+      ("fn f(x, n) do if n == 0 do 0 else h(x, n - 1) + h(\"s\", n - 1) end end\n\
+        fn g(x, n) do if n == 0 do 1 else f(x, n - 1) + h(1, n - 1) end end\n\
+        fn h(x : a, n : Int) : Int do if n == 0 do 2 else g(x, n - 1) end end\n\
+        fn go() do f(true, 3) + g([], 3) + h(1.5, 3) end");
+    rejected "polymorphic recursion without an annotation" ~line:3 "expected `String` but got `Bool`"
+      (ping ^ pong ^ "fn go() do ping(true, 3) end");
+    rejected "an annotated member used at a wrong type inside its group" ~line:1 string_for_int
+      "fn f(x, n) do if n == 0 do 0 else g(x, \"s\") end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "an annotated member's result, through its group" ~line:3 int_for_string
+      (ping ^ pong_ann ^ "fn go() do string_byte_length(ping(true, 3)) end");
+    rejected "an annotated member that its group makes a number" ~line:2 "is not generic"
+      "fn f(x, n) do if n == 0 do x + 1 else g(x, n - 1) end end\n\
+       fn g(x : a, n : Int) : Int do if n == 0 do 1 else f(x, n - 1) end end";
+    rejected "a `when` bound of an annotated member" ~line:3 "does not implement interface `Sp`"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(\"s\", n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end");
+    ok "a `when` bound of an annotated member that holds"
+      (sp ^ "fn f(x, n) do if n == 0 do \"\" else g(1, n - 1) end end\n\
+             fn g(x : a, n : Int) : String when Sp(a) do if n == 0 do sp(x) else f(x, n - 1) end end\n\
+             fn go() do f(\"s\", 3) end");
     rejected "members with needs" ~line:4 string_for_int
       ("needs IO.Console\n\
         fn b(r, k) needs IO.Console do if k == 0 do r + 1 else a(r, k - 1) end end\n\

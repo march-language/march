@@ -3206,13 +3206,11 @@ let use_early ?use_span ?use_name level env (f : early_fn) =
       @ List.map (fun id -> (id, fresh_var unknown)) (scheme_open_vars sch) in
     push_scheme_constraints env ~site subst cs;
     (subst_vars subst t, List.length cs) in
-  let ty, eu_skip = match f.ef_state with
-    | Open sch -> copy ~bound:level sch
-    | _ ->
-      let shape = !early_shape_of env f in
-      (match shape with
-       | Declared sch -> copy ~bound:level sch
-       | Partly sch -> copy ~bound:unknown sch) in
+  (* A signature that says everything comes first, also once the function has
+     been checked: its own type may still wait for its group. *)
+  let ty, eu_skip = match !early_shape_of env f, f.ef_state with
+    | Declared sch, _ | Partly _, Open sch -> copy ~bound:level sch
+    | Partly sch, _ -> copy ~bound:unknown sch in
   let u = { eu_span = use_span; eu_name = Option.value ~default:f.ef_name use_name;
             eu_ty = ty; eu_env = env; eu_target = f; eu_owner = !early.et_owner;
             eu_skip; eu_args = []; eu_done = false } in

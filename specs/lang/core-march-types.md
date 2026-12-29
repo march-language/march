@@ -2357,9 +2357,10 @@ Hindley-Milner's rule for a binding group:
   `fn a(r, k) do if k == 0 do r else b(r, k - 1) end end`, both take an `Int`, and
   `a("s", 3)` is an error.
 - A member of a group that is used at two types inside the group, in a parameter
-  whose type goes through the other members, needs a full annotation (polymorphic
-  recursion). A function that calls *itself* at another type is refused even when
-  annotated.
+  whose type goes through the other members, is polymorphic recursion. It is refused
+  unless a member of that cycle is fully annotated (every parameter and the result);
+  the order of the definitions does not matter. A function that calls *itself* at
+  another type is refused even when annotated.
 - A mismatch is reported at the early use, with a label on the definition.
 
 Before 2026-12-28 the uses were compared with the definition only when the

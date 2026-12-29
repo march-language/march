@@ -152,6 +152,14 @@ let quantify_open sch =
 
 let scheme_constraints = function Mono _ -> [] | Poly (_, cs, _) -> cs
 
+(* Does [f]'s signature give every parameter and the result a type? *)
+let fully_annotated f = match f.ef_def with
+  | Some { Ast.fn_clauses = [ c ]; fn_ret_ty = Some _; _ } ->
+    List.for_all (function
+        | Ast.FPNamed p | Ast.FPDefault (p, _) -> p.Ast.param_ty <> None
+        | Ast.FPPat _ -> false) c.Ast.fc_params
+  | _ -> false
+
 let unsettled_deps f = List.filter (fun u -> not u.eu_done) f.ef_deps
 
 (* Close one group of open functions whose unsettled uses all lead to each
@@ -159,11 +167,20 @@ let unsettled_deps f = List.filter (fun u -> not u.eu_done) f.ef_deps
 let close_group env (group : early_fn list) =
   let partial f = match f.ef_state with Open s -> s | _ -> assert false in
   let uses = List.concat_map (fun f -> List.rev (unsettled_deps f)) group in
-  (* Every member's type is now one instance for the others. *)
-  List.iter (fun u ->
-      let sch = partial u.eu_target in
+  let settle scheme_of = List.iter (fun u ->
+      let sch = scheme_of u.eu_target in
       settle_use u sch;
-      u.eu_skip <- List.length (scheme_constraints sch)) uses;
+      u.eu_skip <- List.length (scheme_constraints sch)) in
+  (* An unannotated member has one type inside the group.  A fully annotated
+     one is as generic there as its signature says (polymorphic recursion), so
+     its uses are compared last, with its type generalized; compared earlier
+     they would tie its type variables to one use's types.  Every variable in
+     its type is written in the signature, and one that turns out not to be
+     generic is an error of its own ([ef_on_close]), so generalizing before
+     the last uses are settled cannot accept a wrong one. *)
+  let annotated, plain = List.partition (fun u -> fully_annotated u.eu_target) uses in
+  settle partial plain;
+  settle (fun f -> quantify_open (partial f)) annotated;
   settle_fields env ~span:(List.hd group).ef_span;
   let finals = List.map (fun f ->
       (f, ref (lift_pending_constraints env 0 (quantify_open (partial f))))) group in

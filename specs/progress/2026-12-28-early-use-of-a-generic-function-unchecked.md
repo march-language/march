@@ -101,7 +101,19 @@ All were accepted, and are now refused at the wrong use:
 ## What is refused and may look correct
 
 A group member that is used at two types inside its group, in a parameter that also
-goes through another member, needs a full annotation. That is polymorphic recursion.
+goes through another member. That is polymorphic recursion, and one member of the
+cycle needs a full annotation (every parameter and the result):
+
+```march
+fn ping(x, n) do if n == 0 do 0 else pong(x, n - 1) + pong("s", n - 1) end end
+fn pong(x, n) do if n == 0 do 1 else ping(x, n - 1) end end     -- refused: `x` is a String
+fn pong(x : a, n : Int) : Int do ... end                        -- accepted
+```
+
+Annotating `ping` instead works too, in either order. Uses of a fully annotated
+member are compared last, with its type generalized as its signature says
+(`close_group`); comparing them with its half-finished type tied `a` to one caller,
+and the result depended on which member came first.
 
 ## Not covered
 
