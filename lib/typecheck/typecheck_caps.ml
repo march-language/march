@@ -496,6 +496,9 @@ let closure_find (v : closure_view) (key : string) : string list option =
   end;
   r
 
+let closure_seed ~(from : closure_view) ~(into : closure_view) =
+  Hashtbl.iter (Hashtbl.replace into.cv_value) from.cv_value
+
 let last_closure_view : (Obj.t * Obj.t * Obj.t * Obj.t * int * closure_view) option ref =
   ref None
 
