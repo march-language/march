@@ -100,28 +100,28 @@ let reaching (m : Tir.tir_module) ~(seed : defined:(string, unit) Hashtbl.t -> T
   : SSet.t =
   let defined = Hashtbl.create 256 in
   List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace defined f.Tir.fn_name ()) m.Tir.tm_fns;
-  let callees = Hashtbl.create 256 in
-  let seeds =
-    List.fold_left
-      (fun acc (f : Tir.fn_def) ->
-         let cs = ref SSet.empty in
-         iter_calls (fun n -> if Hashtbl.mem defined n then cs := SSet.add n !cs) f.Tir.fn_body;
-         Hashtbl.replace callees f.Tir.fn_name !cs;
-         if seed ~defined f then SSet.add f.Tir.fn_name acc else acc)
-      SSet.empty m.Tir.tm_fns
-  in
-  let rec fix reach =
-    let reach' =
-      Hashtbl.fold
-        (fun n cs acc ->
-           if SSet.mem n acc then acc
-           else if SSet.exists (fun c -> SSet.mem c reach) cs then SSet.add n acc
-           else acc)
-        callees reach
-    in
-    if SSet.cardinal reach' = SSet.cardinal reach then reach else fix reach'
-  in
-  fix seeds
+  (* Reaching spreads from callee to caller. *)
+  let callers : (string, string) Hashtbl.t = Hashtbl.create 4096 in
+  let reach : (string, unit) Hashtbl.t = Hashtbl.create 1024 in
+  let queue = Queue.create () in
+  let mark n =
+    if not (Hashtbl.mem reach n) then (Hashtbl.replace reach n (); Queue.push n queue) in
+  List.iter
+    (fun (f : Tir.fn_def) ->
+       let seen = Hashtbl.create 16 in
+       iter_calls
+         (fun n ->
+            if Hashtbl.mem defined n && not (Hashtbl.mem seen n) then begin
+              Hashtbl.replace seen n ();
+              Hashtbl.add callers n f.Tir.fn_name
+            end)
+         f.Tir.fn_body;
+       if seed ~defined f then mark f.Tir.fn_name)
+    m.Tir.tm_fns;
+  while not (Queue.is_empty queue) do
+    List.iter mark (Hashtbl.find_all callers (Queue.pop queue))
+  done;
+  Hashtbl.fold (fun n () s -> SSet.add n s) reach SSet.empty
 
 (** The fns of [m] that reach an actor spawn through direct calls. *)
 let reaches_actor_spawn (m : Tir.tir_module) : SSet.t =
@@ -1655,14 +1655,30 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
     { m with Tir.tm_fns = fns }
   end
 
-(** The functions [restricts], [frames], [grants] and [captures] can add a
+(** The functions [restricts], [frames], [grants], [edges] and [captures] can add a
     call of that the lowered TIR does not already call, given the tables they
     run on ([fn_needs_tbl], [restrict_sites], [fn_grant_tbl]).  Lazy lowering
     ([Lower.lower_module ~lazy_bodies]) lowers their bodies whatever the
     program calls, because these passes run between lowering and the pre-mono
     prune.  Builtins ([cap_save], [cap_enter], [cap_restore]) are not
     functions and are not listed.  Keep in step with the passes above: a name
-    missing here is caught by [Dce_pre_mono.prune]'s tripwire. *)
+    missing here is caught by [Dce_pre_mono.prune]'s tripwire.
+
+    With dependency grants (every [forge build] of a project that grants a
+    dependency something) [grants] and [edges] also ANALYSE the module, which
+    then holds unlowered stubs for the stdlib functions nothing reaches.  That
+    changes no answer about a function the prune keeps:
+    - the functions they rewrite are a granted package's, and those are never
+      deferred ([Lower_state.in_granted_package]);
+    - the facts they ask ([reaches_actor_spawn], [reaches_indirect_or_dispatch],
+      [reaches_authority]) follow direct calls to functions of the module, and
+      the demand walk lowers everything a lowered body mentions, so along
+      those calls no stub is met;
+    - what a stub alone would have had added to it (an extern's guard) is
+      dropped with it by the prune.
+    [layer_ty] reads [Authority.frame_layer]'s return type, which a stub does
+    not carry; its fallback spells the same type today, and lowering that one
+    function whenever a layer can be built keeps it from mattering. *)
 let minted_callees ~(needs : (string, Lower_state.fn_needs) Hashtbl.t)
     ~(sites : (string, Lower_state.restrict_site) Hashtbl.t)
     ~(grants : (string, Lower_state.fn_grant) Hashtbl.t) : string list =
@@ -1675,6 +1691,6 @@ let minted_callees ~(needs : (string, Lower_state.fn_needs) Hashtbl.t)
   @ (if Hashtbl.length sites > 0
      then [ Tir_names.enter_fn_name; restrict_layer_fn_name;
             Tir_names.frame_in_force_name ] else [])
-  @ (if Hashtbl.length grants > 0
+  @ (if Hashtbl.length grants > 0 || March_caps.Dep_grants.edges () <> []
      then [ Tir_names.enter_grant_name; Tir_names.grant_layer_builtin_name;
-            Tir_names.foreign_guard_name ] else [])
+            Tir_names.foreign_guard_name; Tir_names.frame_layer_fn_name ] else [])

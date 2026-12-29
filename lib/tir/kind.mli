@@ -99,6 +99,10 @@ val llvm_ty_of : table -> Tir.ty -> string
 val find_variant : table -> string -> (string * Tir.ty list) list option
 val is_actor_struct_type : table -> string -> bool
 
+(** [is_actor_struct_type] for a pass that has the type list and no table
+    (building one costs a walk of every type). *)
+val declares_actor_struct : Tir.type_def list -> string -> bool
+
 (** True iff [name] is a nominal record type ([TDRecord]) of this module,
     actor structs excluded.  Perceus drops such a value at scope end exactly
     like a structural record; see [Perceus_core.is_aggregate_ty]. *)

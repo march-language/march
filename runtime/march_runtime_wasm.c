@@ -1538,15 +1538,18 @@ extern void march_host_random_bytes(void *into, int32_t len);   /* crypto.getRan
 int64_t march_unix_time_ms(void) { return (int64_t)march_host_now_ms(); }
 double march_unix_time(void) { return march_host_now_ms() / 1000.0; }
 
-/* System.monotonic_time, for timing something: milliseconds since the first
- * call, and never less than before when the page's clock is set back. */
-int64_t march_sys_uptime_ms(void) {
+/* For timing something: milliseconds since the first call, and never less
+ * than before when the page's clock is set back.  The host's clock has no
+ * smaller step, so System.monotonic_ns moves in whole milliseconds here. */
+static double uptime_ms(void) {
     static double start = -1, last;
     double now = march_host_now_ms();
     if (start < 0) start = now;
     if (now - start > last) last = now - start;
-    return (int64_t)last;
+    return last;
 }
+int64_t march_sys_uptime_ms(void) { return (int64_t)uptime_ms(); }
+int64_t march_sys_uptime_ns(void) { return (int64_t)(uptime_ms() * 1e6); }
 
 static void platform_random_bytes(uint8_t *buf, size_t n) {
     march_host_random_bytes(buf, (int32_t)n);

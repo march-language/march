@@ -257,6 +257,10 @@ workflow, so the script passes the required checks itself through
 file. This needs Settings > Actions > General > "Allow GitHub Actions to create and
 approve pull requests".
 
+Each builds from the newest `main` when it starts, not from the commit that triggered it.
+Merging a bot's PR while that bot is running can still leave its next PR with a conflict;
+run the workflow again (Actions > Run workflow) to rebuild it.
+
 Merge `bot/stdlib-docs` first: that merge makes the search index stale, and
 `sync-docs-search-index.yml` then updates its PR to cover the new pages. `ci.yml`'s one
 check on the stdlib pages (the "Try it" examples) runs in `gen-stdlib-docs.yml` instead,

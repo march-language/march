@@ -21,6 +21,7 @@ in a rules file for forge, and inside a March program, where the compiler checks
 | Why is this package in my build? | `forge why PACKAGE` |
 | Do my dependencies form a cycle? | `forge tree --cycles` |
 | Which dependencies hold a capability? | `forge audit --why CAPABILITY` |
+| Before an upgrade, what would break or behave differently? | [`forge impact PACKAGE`]({{ site.baseurl }}/docs/tooling/#upgrade-impact) |
 | After an upgrade, which of my calls reach something new? | [`forge audit --paths`]({{ site.baseurl }}/docs/capability-audit/#paths) |
 | Which of my code needs a capability, and how is it reached? | `forge facts --why-cap CAPABILITY` |
 | Anything else about functions, modules and packages | `forge facts --rules FILE GOAL` |

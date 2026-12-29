@@ -287,6 +287,15 @@ let note_fn_grant ~(final : string) ~(key : string option) ~(file : string) : un
              | Some k -> Hashtbl.mem March_caps.Dep_grants.proven k
              | None -> false) })
 
+(** Whether code written in [file] is a granted package's, or a package's that
+    a nested grant names: the functions [Auth_rt.grants] and [Auth_rt.edges]
+    look at. *)
+let in_granted_package (file : string) : bool =
+  (March_caps.Dep_grants.active () <> []
+   && March_caps.Dep_grants.package_of_file file <> None)
+  || (March_caps.Dep_grants.edges () <> []
+      && March_caps.Dep_grants.owner_of_file file <> None)
+
 (** [Auth_rt.grants] moved a module-initialiser fn's body to [body]: the
     body is module-initialiser code too ([is_module_init_fn]). *)
 let note_module_init_body (body : string) : unit =

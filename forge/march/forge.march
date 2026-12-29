@@ -13,6 +13,7 @@
 --   forge-march audit [--record] [--inferred] [--allow-unanalyzable]
 --   forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 --   forge-march audit-why [--explain] FACTS_FILE
+--   forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 --   forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 --   forge-march facts-check FACTS_FILE RULES_FILE
 --   forge-march facts-actors FACTS_FILE
@@ -24,6 +25,7 @@
 --   forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME
 --   forge-march test [OPTIONS] [--file FILE]... --error-file FILE
 --   forge-march interactive [--flags FLAGS] --error-file FILE
+--   forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE
 --   forge-march toolchain list
 --   forge-march toolchain which
 --   forge-march toolchain pin [--] VERSION
@@ -52,11 +54,13 @@ mod ForgeMain do
                  | FmBuild(ForgeCmdBuild.FbOptions, String)
                  | FmTest(ForgeCmdTest.FtOptions, String)
                  | FmRepl(String, String)
+                 | FmBench(Bool, String, String, String)
                  | FmCompile(String)
                  | FmRun(Bool, String, Option(String), List(String))
                  | FmAuditWhy(Bool, String) | FmAuditNarrow(Bool)
                  -- FmAuditPaths(record, gate, only, facts)
                  | FmAuditPaths(Bool, Bool, List(String), String)
+                 | FmImpact(ForgeImpact.FiAsk, String, String, String)
                  | FmQuery(Bool, String, String, String)
                  | FmCheckRules(String, String)
                  | FmWhyCap(Bool, Bool, Option(String), String, String) | FmActors(String) | FmUsage
@@ -107,6 +111,17 @@ mod ForgeMain do
       Cons("--flags", Cons(f, rest)) -> repl_args(rest, f, error_file)
       Cons("--error-file", Cons(f, rest)) -> repl_args(rest, flags, f)
       Nil -> if error_file == "" do FmUsage else FmRepl(flags, error_file) end
+      _ -> FmUsage
+    end
+  end
+
+  pfn bench_args(args : List(String), json : Bool, flags : String, pattern : String, error_file : String) : FmCommand do
+    match args do
+      Cons("--json", rest) -> bench_args(rest, true, flags, pattern, error_file)
+      Cons("--flags", Cons(f, rest)) -> bench_args(rest, json, f, pattern, error_file)
+      Cons("--filter", Cons(p, rest)) -> bench_args(rest, json, flags, p, error_file)
+      Cons("--error-file", Cons(f, rest)) -> bench_args(rest, json, flags, pattern, f)
+      Nil -> if error_file == "" do FmUsage else FmBench(json, flags, pattern, error_file) end
       _ -> FmUsage
     end
   end
@@ -287,6 +302,16 @@ mod ForgeMain do
   end
 
   doc "Read the arguments after the program name."
+  -- impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+  pfn impact_args(args : List(String), all : Bool) : FmCommand do
+    match args do
+      Cons("--all", rest) -> impact_args(rest, true)
+      [name, was, now, project, root, was_facts, now_facts] ->
+        FmImpact({ name: name, was: was, now: now, root: root, all: all }, project, was_facts, now_facts)
+      _ -> FmUsage
+    end
+  end
+
   fn command(args : List(String)) : FmCommand do
     match args do
       Cons("tree", rest) -> tree_args(rest, false)
@@ -299,6 +324,7 @@ mod ForgeMain do
       Cons("facts-why", rest) -> why_cap_args(rest, false, false, None)
       Cons("audit-narrow", Nil) -> FmAuditNarrow(false)
       Cons("audit-narrow", Cons("--apply", Nil)) -> FmAuditNarrow(true)
+      Cons("impact", rest) -> impact_args(rest, false)
       Cons("audit-paths", rest) -> paths_args(rest, false, false, Nil)
       Cons("audit", rest) -> audit_args(rest, false, false, false)
       Cons("audit-why", Cons("--explain", Cons(file, Nil))) -> FmAuditWhy(true, file)
@@ -317,6 +343,7 @@ mod ForgeMain do
         test_args(rest, { verbose: false, coverage: false, skip_properties: false, release: false, parity: false, pattern: "", seed: "",
                           flags: "", files: Nil, interpreter: false, grant: "", affected: None }, "")
       Cons("interactive", rest) -> repl_args(rest, "", "")
+      Cons("bench", rest) -> bench_args(rest, false, "", "", "")
       Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
       Cons("run", rest) -> run_args(rest, false, "", None)
       _ -> FmUsage
@@ -387,6 +414,11 @@ mod ForgeMain do
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         let env = outside()
         finish_to(error_file, ForgeCmdInteractive.run(world, env.march_home, grant, cwd, flags))
+      FmBench(json, flags, pattern, error_file) ->
+        let o = { release: true, hot_reload: false, dump_phases: false, target: None, suffix: "", flags: flags, started: 0,
+                  pmap_threshold: Authority.must(Process.env("MARCH_PMAP_THRESHOLD")), js_int_check: None }
+        let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
+        finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
@@ -396,6 +428,12 @@ mod ForgeMain do
       FmAuditPaths(true, _, picked, file) -> finish(ForgePaths.record(cwd, file, picked))
       FmAuditPaths(false, gate, picked, file) -> finish(ForgePaths.run(cwd, file, gate, picked))
       FmAuditWhy(explain, file) -> finish(ForgeCmdAudit.run_why(world, cwd, explain, file))
+      FmImpact(ask, project, was, now) ->
+        match ForgeImpact.run(ask, project, was, now) do
+          Ok(false) -> ()
+          Ok(true) -> Authority.ignore(Process.exit(1))
+          Err(m) -> finish(Err(m))
+        end
       FmQuery(explain, facts, rules, goal) -> finish(ForgeCmdFacts.run_query(facts, rules, goal, explain))
       FmCheckRules(facts, rules) -> finish(ForgeCmdFacts.run_check(facts, rules))
       FmActors(facts) -> finish(ForgeCmdFacts.run_actors(facts))
@@ -413,12 +451,14 @@ mod ForgeMain do
         IO.warn("       forge-march build [OPTIONS] --started MS --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march test [OPTIONS] [--file FILE]... --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march interactive [--flags FLAGS] --error-file FILE    (after forge's preparation)")
+        IO.warn("       forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
         IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-narrow [--apply]")
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")
         IO.warn("       forge-march audit-why [--explain] FACTS_FILE")
+        IO.warn("       forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS")
         IO.warn("       forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL")
         IO.warn("       forge-march facts-check FACTS_FILE RULES_FILE")
         IO.warn("       forge-march facts-actors FACTS_FILE")

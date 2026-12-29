@@ -30,7 +30,7 @@ let impure_builtins = [
   "random_bytes"; "stdlib_random_bytes"; "random_int";
   "uuid_v4";
   (* Time *)
-  "unix_time"; "unix_time_ms"; "sys_uptime_ms";
+  "unix_time"; "unix_time_ms"; "sys_uptime_ms"; "sys_uptime_ns";
   (* ocap phase 1: two checks must never be merged; the authority they read
      changes between them from phase 4 on. *)
   "cap_check_raw";
@@ -187,27 +187,50 @@ let rec is_pure_ext (impure_fns : StringSet.t) : Tir.expr -> bool = function
     expressions (fusion, inline). *)
 let is_pure (e : Tir.expr) : bool = is_pure_ext StringSet.empty e
 
+(* [None]: the body is impure whatever its callees are.  [Some names]: it is
+   impure exactly when one of [names] is.  The same cases as [is_pure_ext]. *)
+let memo_own : string list option Fn_memo.t = Fn_memo.create ()
+
+let own_purity : Tir.fn_def -> string list option =
+  Fn_memo.get memo_own (fun fd ->
+      if not (is_pure fd.Tir.fn_body) then None
+      else begin
+        let names = ref StringSet.empty in
+        let rec go = function
+          | Tir.EApp (f, _) ->
+            let n = f.Tir.v_name in
+            names := StringSet.add n
+                (StringSet.add (Tir_names.strip_specialization_suffix n) !names)
+          | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> go a; go b
+          | Tir.ELetRec (fns, b) -> List.iter (fun fd -> go fd.Tir.fn_body) fns; go b
+          | Tir.ECase (_, branches, default) ->
+            List.iter (fun b -> go b.Tir.br_body) branches; Option.iter go default
+          | _ -> ()
+        in
+        go fd.Tir.fn_body;
+        Some (StringSet.elements !names)
+      end)
+
 (** Compute the set of top-level function names that are *impure*: those whose
     body either contains an [ECallPtr] / RC op, calls an impure builtin, or
     (transitively) calls another impure top-level function. Computed as a
     fixed point over the module's call graph. Functions whose definitions are
     not in the module (e.g. true builtins) are handled via [impure_builtins]. *)
 let impure_fns_of_module (m : Tir.tir_module) : StringSet.t =
-  let defined =
-    List.fold_left (fun acc fd -> StringSet.add fd.Tir.fn_name acc)
-      StringSet.empty m.Tir.tm_fns in
-  let rec fixpoint impure =
-    let impure' =
-      List.fold_left (fun acc fd ->
-        if StringSet.mem fd.Tir.fn_name acc then acc
-        else if not (is_pure_ext acc fd.Tir.fn_body) then
-          StringSet.add fd.Tir.fn_name acc
-        else acc
-      ) impure m.Tir.tm_fns
-    in
-    if StringSet.cardinal impure' = StringSet.cardinal impure then impure'
-    else fixpoint impure'
-  in
-  (* Restrict the result to defined functions; builtin impurity is already
-     covered by [impure_builtins] in [is_pure_ext]. *)
-  StringSet.inter (fixpoint StringSet.empty) defined
+  (* Impurity spreads from callee to caller, so each function's own part is
+     read once: impure by itself, or the names whose impurity makes it impure
+     ([is_pure_ext] looks a call up both as written and with its
+     specialization suffix stripped). *)
+  let callers : (string, string) Hashtbl.t = Hashtbl.create 4096 in
+  let impure : (string, unit) Hashtbl.t = Hashtbl.create 4096 in
+  let queue = Queue.create () in
+  let mark n =
+    if not (Hashtbl.mem impure n) then (Hashtbl.replace impure n (); Queue.push n queue) in
+  let facts = List.map (fun fd -> (fd.Tir.fn_name, own_purity fd)) m.Tir.tm_fns in
+  List.iter (function
+      | n, None -> mark n
+      | n, Some names -> List.iter (fun callee -> Hashtbl.add callers callee n) names) facts;
+  while not (Queue.is_empty queue) do
+    List.iter mark (Hashtbl.find_all callers (Queue.pop queue))
+  done;
+  Hashtbl.fold (fun n () s -> StringSet.add n s) impure StringSet.empty

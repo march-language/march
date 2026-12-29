@@ -97,6 +97,7 @@ let invalid_type_bound = "invalid_type_bound"
 let invariant_not_deploy_checkable = "invariant_not_deploy_checkable"
 let io_not_allowed = "io_not_allowed"
 let island_missing_fn = "island_missing_fn"
+let island_tag_invalid = "island_tag_invalid"
 let json_derive_name_collision = "json_derive_name_collision"
 let kernel_subset = "kernel_subset"
 let ghost_in_runtime = "ghost_in_runtime"
@@ -358,6 +359,7 @@ let all = [
   invariant_not_deploy_checkable;
   io_not_allowed;
   island_missing_fn;
+  island_tag_invalid;
   json_derive_name_collision;
   kernel_subset;
   ghost_in_runtime;
@@ -657,7 +659,7 @@ let category_table : (string * string list) list = [
     attribute_no_effect; compiled_unsupported; csrf_method_unknown; deprecated; internal_error; listener_closed_early;
     main_and_app;
     redundant_csrf_token; stdlib_internal; unknown_attribute;
-    wasm_unsupported ];
+    island_tag_invalid; wasm_unsupported ];
 ]
 
 (** The category of a code (its slug; an argument after `:` is ignored).

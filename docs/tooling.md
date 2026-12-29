@@ -87,6 +87,7 @@ trying to do, and the table after it goes from a task to the command.
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
 | See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
+| See what an upgrade of a dependency would break | `forge impact` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
 | See what a binary may do, or run it in a sandbox | `forge cap inspect`, `forge cap run` |
@@ -569,6 +570,11 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `sends F A M` | `F`'s body sends message `M` to `A` and goes on: `send`, `send_checked`, `Actor.cast`, `Actor.send_after` |
 | `calls F A M` | `F`'s body calls `A` with `M` and waits: `Actor.call` |
 | `makes F A M` | `F`'s body builds `A`'s message `M`, whether or not it sends it |
+| `api_fn F TYPE`, `api_type T DEF` | `F` is public and has this type, inferred where it is not written; `T` is a public type. Only with `march facts --api` |
+| `api_ctor C T`, `api_in X T` | `C` is a constructor of `T`; the type of `X` names `T`. Only with `--api` |
+| `code F HASH` | A fingerprint of `F`'s source text, without comments, docs and layout. Only with `--api` |
+| `use F KIND NAME LINE` | `F` names `NAME`; `KIND` is `call`, `ctor` or `type`. Only with `--api` |
+| `diag SEVERITY CODE F FILE LINE MESSAGE` | A message of the compiler, and the function it is in. Only with `march facts --diagnostics` |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
 
@@ -1181,6 +1187,60 @@ forge cap run --allow-only IO.Console ./untrusted          # run untrusted code 
 ```
 
 `forge cap inspect` cross-checks capability markers the compiler emitted, capability-bearing runtime symbols that persisted through dead-stripping, and an embedded manifest when present; `--deny`/`--allow-only` are **fail-closed** (they fail on a binary with coverage that is not full, and foreign code requires `--allow-foreign`). `forge cap run` is the enforcing counterpart: it launches the binary under an OS sandbox before the program gets control. Both are covered in depth on the [Capability Audit](capability-audit.md) page and under [OS-level enforcement]({{ site.baseurl }}/docs/capability-enforcement/#os-level-enforcement-sandboxing-the-compiled-binary); a binary can also sandbox *itself* at startup when compiled with `march --compile --cap-sandbox`.
+
+---
+
+## Upgrade Impact
+
+`forge impact NAME` shows what another version of a dependency would change for your project. It
+installs nothing and changes no file.
+
+```sh
+forge impact netlib                    # the newest release, or the head of the branch you follow
+forge impact netlib --to 2.1.0         # a release; for a git dependency, a tag, branch or commit
+forge impact netlib --path ../netlib   # a copy on disk
+forge impact netlib --all              # also list the changes you do not use
+```
+
+```
+$ forge impact netlib --to 2.0.0
+netlib 1.0.0 -> 2.0.0
+
+1 place in your code would stop compiling.
+  Shop.total (lib/shop.march:3)
+    Function `Netlib.rate` expects 2 arguments, but got 1.
+      Netlib.rate
+        was  (String) -> Int
+        now  (String, Int) -> Int
+
+New warnings:
+  Shop.show (lib/shop.march:5)
+    Non-exhaustive pattern match — missing case: Retry.
+      Netlib.Status
+        was  Up | Down(Int)
+        now  Up | Down(Int) | Retry
+
+Compiles as before, but runs changed code:
+  Shop.double -> Netlib.twice -> Netlib.scale
+
+1 other change your code does not use, and 0 additions. `--all` lists them.
+```
+
+- **What stops compiling** comes from the compiler. forge typechecks your project twice, with the
+  installed version and with the other one, and lists the errors that are new. A contract the new
+  version makes stronger counts too, if z3 is available. Contracts are only checked once the types fit, so fix type
+  errors and run it again.
+- **What runs changed code** is the part no compiler reports. A function is listed when it calls,
+  directly or through other functions, a function of the package whose text changed. Comments,
+  docs and layout do not count. It says that the code differs, not that the result does.
+- **New warnings** include a `match` that misses a constructor the new version added. That
+  compiles, and panics when the value arrives.
+
+The exit status is 1 when something would stop compiling, or when there is no answer: the project
+does not compile now, or the new version needs a package you do not have.
+
+Not covered: tests (only the files `forge check` reads are compared), and new versions of the
+package's own dependencies. For what an upgrade may newly *do*, use `forge audit --paths`.
 
 ---
 

@@ -4640,6 +4640,9 @@ let base_env : env =
           let ms = int_of_float ((Unix.gettimeofday () -. process_start_time) *. 1000.0) in
           VInt ms
         | _ -> eval_error "sys_uptime_ms: no arguments expected"))
+  ; ("sys_uptime_ns", VBuiltin ("sys_uptime_ns", function
+        | [] | [VUnit] -> VInt (uptime_ns ())
+        | _ -> eval_error "sys_uptime_ns: no arguments expected"))
   ; ("sys_heap_bytes", VBuiltin ("sys_heap_bytes", function
         | [] | [VUnit] ->
           let s = Gc.stat () in

@@ -156,7 +156,15 @@ type kind = [ `Ghost_fn | `Ghost_params of int list | `Lemma | `Other ]
 
 (* What a callee written in [file] names, given the locals in scope. *)
 let classify (sigs : sigs) ~(file : string) (locals : SS.t) (e : expr) : kind =
-  match callee e with
+  (* Almost every callee of a program has a name no ghost declaration or lemma
+     has: answer those from the last segment alone. *)
+  let known n = SS.mem n sigs.ghost_fns || SM.mem n sigs.ghost_params || SS.mem n sigs.lemmas in
+  let possible = match e with
+    | ECon (n, [], _) | EVar n -> known (last_segment n.txt)
+    | EField (_, n, _) -> known n.txt
+    | _ -> false in
+  if not possible then `Other
+  else match callee e with
   | None -> `Other
   | Some ([], n) when SS.mem n locals -> `Other
   | Some (q, n) ->
@@ -819,17 +827,19 @@ let rec erase_decls sigs (decls : decl list) : decl list =
       | _ -> Some d)
     decls
 
-(* Remove ghost code from [decls], which [Lemma_erase] has already run over.
-   [whole] is the whole program before erasure (for resolution), [top] the
-   name of the module whose declarations [decls] are.  Raises [Not_erasable]
-   when the program breaks a rule [check] enforces (a check seeded without
-   the stdlib does not see a collision there), and for a ghost argument of a
-   lemma call [Lemma_erase] could not resolve, which would stay in the
-   running program. *)
-let erase ?(reserved = fun _ -> false) ?(exports = no_exports) ?(globals = fun _ -> false) ~(top : string)
-    ~(whole : decl list) (decls : decl list) : decl list =
+(* What erasing ghost code from a program's declarations takes: [None] when
+   the program has none. *)
+type erasure = sigs option
+
+(* Resolve [whole], the whole program before any erasure ([top]: the name of
+   the module whose declarations it holds).  Raises [Not_erasable] when the
+   program breaks a rule [check] enforces (a check seeded without the stdlib
+   does not see a collision there), and for a ghost argument of a lemma call
+   [Lemma_erase] could not resolve, which would stay in the running program. *)
+let prepare ?(reserved = fun _ -> false) ?(exports = no_exports) ?(globals = fun _ -> false) ~(top : string)
+    (whole : decl list) : erasure =
   let sigs = sigs_of ~top whole in
-  if no_ghost_code sigs whole then decls
+  if no_ghost_code sigs whole then None
   else begin
     let errors = Err.create () in
     let first () =
@@ -854,8 +864,19 @@ let erase ?(reserved = fun _ -> false) ?(exports = no_exports) ?(globals = fun _
           | _ -> acc)
         acc ds
     in
-    let sigs = { sigs with ghost_files = files SS.empty whole } in
+    Some { sigs with ghost_files = files SS.empty whole }
+  end
+
+(* Remove ghost code from [decls], some or all of the declarations of the
+   program [prepare] resolved, which [Lemma_erase] has already run over. *)
+let erase_prepared (e : erasure) (decls : decl list) : decl list =
+  match e with
+  | None -> decls
+  | Some sigs ->
     (* A lemma whose calls this removed is now referenced by nothing. *)
     let out = erase_decls sigs decls in
     Lemma_erase.drop_unreferenced out out
-  end
+
+(* [prepare] and [erase_prepared] in one. *)
+let erase ?reserved ?exports ?globals ~(top : string) ~(whole : decl list) (decls : decl list) : decl list =
+  erase_prepared (prepare ?reserved ?exports ?globals ~top whole) decls

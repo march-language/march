@@ -193,6 +193,12 @@ let rec fold_expr ~user_not ~changed : Tir.expr -> Tir.expr = function
 let run_fn ?(user_not = false) ~changed fd =
   { fd with Tir.fn_body = fold_expr ~user_not ~changed fd.Tir.fn_body }
 
+(* One table per value of [user_not]: a function left alone while the module
+   had its own [not] may fold once DCE has dropped that [not]. *)
+let settled : unit Fn_memo.t = Fn_memo.create ()
+let settled_user_not : unit Fn_memo.t = Fn_memo.create ()
+
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   let user_not = has_user_not m in
-  { m with Tir.tm_fns = List.map (run_fn ~user_not ~changed) m.Tir.tm_fns }
+  Fn_memo.map_fns (if user_not then settled_user_not else settled) ~changed
+    (fun ~changed fd -> run_fn ~user_not ~changed fd) m
