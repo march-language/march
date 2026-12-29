@@ -1701,22 +1701,24 @@ void *march_vault_ns_drop(void *ns_val, void *key_val) {
 
 /* ── System builtins ──────────────────────────────────────────────────── */
 
-static int64_t march_start_ms = 0;
+static int64_t march_start_ns = 0;
 static pthread_once_t march_start_once = PTHREAD_ONCE_INIT;
 
-static void init_start_time(void) {
+static int64_t monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    march_start_ms = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-int64_t march_sys_uptime_ms(void) {
+static void init_start_time(void) { march_start_ns = monotonic_ns(); }
+
+/* System.monotonic_ns: nanoseconds since the first reading of either clock. */
+int64_t march_sys_uptime_ns(void) {
     pthread_once(&march_start_once, init_start_time);
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    int64_t now = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000);
-    return now - march_start_ms;
+    return monotonic_ns() - march_start_ns;
 }
+
+int64_t march_sys_uptime_ms(void) { return march_sys_uptime_ns() / 1000000; }
 
 int64_t march_sys_cpu_count(void) {
 #ifdef __APPLE__

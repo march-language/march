@@ -11649,6 +11649,16 @@ let test_cap_deterministic_arithmetic_ok () =
    timing caller granted only IO.Console), so it has no `builtin_cap_table`
    row and neither banned set derived from that table contained it: both
    module caps accepted a clock read the docs say they ban. *)
+let test_sys_uptime_ns_like_ms () =
+  let check cap =
+    count_errors_with
+      (typecheck (Printf.sprintf "mod M do\n  %s\n  fn t() : Int do sys_uptime_ns() end\nend" cap))
+      "calls `sys_uptime_ns`, which" in
+  Alcotest.(check (list int)) "sys_uptime_ns: banned by cap pure and cap deterministic, ambient otherwise"
+    [ 1; 1; 0 ] (List.map check [ "cap pure"; "cap deterministic"; "" ]);
+  Alcotest.(check bool) "sys_uptime_ns needs no capability" false
+    (has_errors (typecheck "mod M do\n  fn t() : Int do sys_uptime_ns() end\nend"))
+
 let test_cap_pure_sys_uptime_ms_error () =
   let ctx = typecheck {|mod Pure do
     cap pure
@@ -22352,6 +22362,7 @@ let compiler_suites =
           Alcotest.test_case "cap pure + sys_uptime_ms: error (#1180)" `Quick test_cap_pure_sys_uptime_ms_error;
           Alcotest.test_case "cap deterministic + sys_uptime_ms: error (#1180)" `Quick test_cap_deterministic_sys_uptime_ms_error;
           Alcotest.test_case "sys_uptime_ms stays ambient (#1180)" `Quick test_sys_uptime_ms_stays_ambient;
+          Alcotest.test_case "sys_uptime_ns is gated like sys_uptime_ms" `Quick test_sys_uptime_ns_like_ms;
           Alcotest.test_case "cap pure + any needs: error (#1180)" `Quick test_cap_pure_rejects_needs;
           Alcotest.test_case "cap deterministic + clock/random needs: error (#1180)" `Quick test_cap_deterministic_rejects_clock_and_random_needs;
           Alcotest.test_case "cap deterministic + ordinary needs: ok (#1180)" `Quick test_cap_deterministic_allows_ordinary_needs;

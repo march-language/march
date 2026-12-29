@@ -526,6 +526,19 @@ let process_spawn_error (cmd : string) (fn : string) (err : Unix.error) : string
 (** Monotonic start time for sys_uptime_ms calculations. *)
 let process_start_time : float = Unix.gettimeofday ()
 
+(** Nanoseconds since the process started, for [sys_uptime_ns].  The clock
+    underneath has steps of about a microsecond, and somebody can set it back:
+    the answer is then the last one again, never less. *)
+let uptime_ns : unit -> int =
+  let last = Atomic.make 0 in
+  let rec go now =
+    let seen = Atomic.get last in
+    if now <= seen then seen
+    else if Atomic.compare_and_set last seen now then now
+    else go now
+  in
+  fun () -> go (int_of_float ((Unix.gettimeofday () -. process_start_time) *. 1e9))
+
 (** Cached uname output for sys_os / sys_arch: (os_name, arch_name). *)
 let uname_info : (string * string) option Lazy.t = lazy (
   try
