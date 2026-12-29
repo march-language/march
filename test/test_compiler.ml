@@ -21605,6 +21605,7 @@ let compiler_suites =
       ("unit-stability", Test_unit_stability.tests);
       ("object-store", Test_object_store.tests);
       ("emit-skip", Test_emit_skip.tests);
+      ("proof-overlap", Test_proof_overlap.tests);
       ("typecheck-layer", Test_typecheck_layer.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);

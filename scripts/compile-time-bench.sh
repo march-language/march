@@ -96,6 +96,10 @@
 #            (specs/features/typecheck-layer.md), the second uses it.
 #            The harness's own variables are CTBENCH_*, not MARCH_*: every
 #            MARCH_* variable is in that layer's key.
+#            On 4 or more CPUs the compiler runs its proofs beside code
+#            generation, and the harness measures that: `front` is then
+#            inference alone, and the `proofs` stamp is when the proofs ended.
+#            MARCH_PROOF_OVERLAP=0 in the environment measures the other mode.
 #
 # Exit status: 1 when any scenario failed to build, or when a compile or check
 # after an edit did not use the dependency typecheck layer (each is named),
@@ -473,10 +477,14 @@ def wrapper(args):
     import resource
     with tempfile.TemporaryFile() as err:
         t0 = now_ms()
-        # The one MARCH_* variable set here is one the layer's key leaves out
+        # The MARCH_* variables set here are ones the layer's key leaves out
         # (Stage_typecheck.env_for_key).
-        proc = subprocess.Popen([real] + run, stderr=err,
-                                env=dict(os.environ, MARCH_TYPECHECK_LAYERS_DEBUG="1"))
+        env = dict(os.environ, MARCH_TYPECHECK_LAYERS_DEBUG="1")
+        # --timings alone makes the compiler prove before it lowers.  Ask for
+        # what the same build does without it (bin/proof_overlap.ml).
+        if kind == "compile" and "MARCH_PROOF_OVERLAP" not in env and (os.cpu_count() or 1) >= 4:
+            env["MARCH_PROOF_OVERLAP"] = "1"
+        proc = subprocess.Popen([real] + run, stderr=err, env=env)
         # forge stops a compile it no longer wants with SIGTERM to its children.
         signal.signal(signal.SIGTERM, lambda *_: proc.terminate())
         rc = proc.wait()

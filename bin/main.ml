@@ -1502,6 +1502,9 @@ let refine_suggest_active () =
    - a z3 that is missing, broken or not the pinned version: [report_z3]
      then warns only if some query reached the solver, and a stdlib query
      may be the only one that did.
+   The same condition decides whether the proofs may run beside the work
+   that follows them ([Proof_overlap]): both need a build that nothing but
+   its diagnostics tells apart from one whose proofs were not looked at.
    One difference remains and is accepted: when z3 dies or hangs mid-run,
    [report_z3]'s "N of M queries got no answer" counts only the queries
    this run asked, and the stdlib bodies left out ask none.  See
@@ -4579,11 +4582,12 @@ let compile filename =
   (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
   let audit_result = ref [] in
   let reflect_certs = ref None in
-  run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
+  let skip_stdlib_bodies = refine_skip_stdlib_bodies ~filename in
+  let prove () = run_refine_passes ~stdlib_decls ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls ~type_map
     ~filename ~user_files
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
     ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
-    ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
+    ?skip_stdlib_bodies
     ~after_refine:(fun () ->
       if !refine_report then print_refine_report ~filename ~user_files ();
       if !refine_report_sites && not !refine_report_sites_all then
@@ -4667,7 +4671,48 @@ let compile filename =
         end
         else print_refine_infer ~filename ~user_files desugared
       end)
-    errors desugared;
+    errors desugared in
+  (* The front end's diagnostics, sorted and filtered for printing, once the
+     proofs have added theirs.  Called once: it moves the desugarer's into
+     [errors].
+
+     Print diagnostics sorted by position, filtering stdlib-internal errors.
+     "User" means any file loaded as user code: the entry file AND modules
+     resolved from the source dir / MARCH_LIB_PATH.  Filtering by entry
+     filename alone silently compiled ill-typed imported modules. *)
+  (* [dedupe_cap_hints]: trims/drops Cap_infer's call-site hint when Check 1b
+     already reported the identical missing capability at the identical
+     span — see its doc comment above. Applied here, once, so every
+     downstream consumer of [diags] (human-readable printing below,
+     --check-json, --emit-core-ast) sees the same de-duplicated set. *)
+  let is_user_file = user_diag ~filename ~user_files in
+  let front_end_diags () =
+    List.iter (March_errors.Errors.report errors) (List.rev desugar_errors.diagnostics);
+    March_errors.Errors.suppress_cascades ~visible:is_user_file
+      (dedupe_cap_hints (March_errors.Errors.sorted errors)) in
+  let is_user_error (d : March_errors.Errors.diagnostic) =
+    d.severity = March_errors.Errors.Error && is_user_file d in
+  (* Under --shell, only errors: they stop the session.  The program's
+     warnings and refinement hints are the build's business, and a real
+     project (forgepm) printed screens of them before the first prompt. *)
+  let print_front_end shown =
+    List.iter (fun (d : March_errors.Errors.diagnostic) ->
+        if is_user_file d
+           && (!shell_socket = None || d.severity = March_errors.Errors.Error) then
+          emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
+      ) shown in
+  (* Whether the proofs run beside lowering and emission ([Proof_overlap]).
+     [source_cas_state]: an ordinary --compile, none of whose switches print
+     from the front end or dump a stage.  [skip_stdlib_bodies]: nothing but
+     the diagnostics reads the proofs' results.  A program with an error
+     already never reaches lowering. *)
+  let overlap =
+    !do_compile && source_cas_state <> None && skip_stdlib_bodies <> None
+    && not has_resolve_errors && not has_desugar_errors
+    && Sys.getenv_opt "MARCH_CAPTURES" = None
+    && Proof_overlap.wanted ~timings:!do_timings
+    && not (List.exists is_user_error (March_errors.Errors.sorted errors)) in
+  if not overlap then prove ();
   stamp "typecheck";
   (* Capture inference (ocap phase 8a) runs only on demand: for
      --dump-captures above, for an editor hover, and for the soundness
@@ -4722,6 +4767,15 @@ let compile filename =
      (the stdlib's `impl Eq(List(a))`) ends. *)
   let shell_client_decls = desugared.March_ast.Ast.mod_decls in
   let desugared = erase desugared in
+  (* Here and not before the erasure: ghost code that cannot be erased ends
+     the build with that message alone. *)
+  if overlap then
+    Proof_overlap.start ~replay:replay_log ~front_end:(fun () ->
+        prove ();
+        let diags = front_end_diags () in
+        print_front_end diags;
+        stamp "proofs";
+        not (List.exists is_user_error diags));
   (* Allocation contracts (`cap no_alloc` modules and @[no_alloc] functions)
      are judged on lowered TIR.  --check lowers on demand for them (below);
      the interpreter and --jit never lower, so they give one
@@ -4736,20 +4790,10 @@ let compile filename =
   if interpreting then
     Option.iter (March_errors.Errors.report errors)
       (March_tir.Alloc_contract.interpreter_hint user_contract_decls);
-  (* Print diagnostics sorted by position, filtering stdlib-internal errors.
-     "User" means any file loaded as user code: the entry file AND modules
-     resolved from the source dir / MARCH_LIB_PATH.  Filtering by entry
-     filename alone silently compiled ill-typed imported modules. *)
-  (* [dedupe_cap_hints]: trims/drops Cap_infer's call-site hint when Check 1b
-     already reported the identical missing capability at the identical
-     span — see its doc comment above. Applied here, once, so every
-     downstream consumer of [diags] (human-readable printing below,
-     --check-json, --emit-core-ast) sees the same de-duplicated set. *)
-  let is_user_file = user_diag ~filename ~user_files in
-  List.iter (March_errors.Errors.report errors) (List.rev desugar_errors.diagnostics);
-  let diags =
-    March_errors.Errors.suppress_cascades ~visible:is_user_file
-      (dedupe_cap_hints (March_errors.Errors.sorted errors)) in
+  (* With the proofs running beside this, the front end's diagnostics are the
+     child's to print and judge; here the program counts as accepted until
+     [Proof_overlap.join] says otherwise. *)
+  let diags = if overlap then [] else front_end_diags () in
   (* The front-end half of --check's accept/reject condition (has_user_errors
      || has_resolve_errors || has_desugar_errors; a parse error never gets
      this far, [compile] exits at the parse step), hoisted
@@ -4758,9 +4802,7 @@ let compile filename =
      which also runs before that loop).  It is NOT the whole condition:
      --check also rejects on the post-typecheck contract stage
      ([contract_diags] below), which --emit-core-ast folds in as well. *)
-  let has_user_errors = List.exists (fun (d : March_errors.Errors.diagnostic) ->
-      d.severity = March_errors.Errors.Error && is_user_file d
-    ) diags in
+  let has_user_errors = List.exists is_user_error diags in
   (* Input to the TIR-side capability checks (lib/driver/cap_static.ml),
      shared by every mode. *)
   let cap_static_input = {
@@ -4950,6 +4992,8 @@ let compile filename =
        | [] -> ()
        | errs ->
          List.iter (fun e -> Printf.eprintf "%s: error: topology: %s\n" path e) errs;
+         (* This comes before the front end's diagnostics are printed. *)
+         Proof_overlap.omit_front_end_text ();
          exit 1);
       Some (Topology_gen.json sess derived)
     | _ -> None
@@ -4962,20 +5006,13 @@ let compile filename =
       ~rejected:(frontend_rejected || contract_rejected ()
                  || ((not frontend_rejected) && cap_rejected ()))
   end;
-  (* Under --shell, only errors: they stop the session.  The program's
-     warnings and refinement hints are the build's business, and a real
-     project (forgepm) printed screens of them before the first prompt. *)
   (* Under --check each fix is shown with the tier it earned on a re-check,
      as --check-json prints it.  A build or run shows the tier the compiler
      declared: re-checking there would rerun a compile. *)
   let shown =
     if !do_check && !shell_socket = None
     then Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file diags else diags in
-  List.iter (fun (d : March_errors.Errors.diagnostic) ->
-      if is_user_file d
-         && (!shell_socket = None || d.severity = March_errors.Errors.Error) then
-        emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))
-    ) shown;
+  print_front_end shown;
   (* --shell: the program typechecked as the node's build did; hand it to the
      remote shell instead of running or compiling it (bin/shell_cmd.ml). *)
   (match !shell_socket with
@@ -6190,11 +6227,16 @@ let compile filename =
          to finish leaves its IR at [ll_file], where tests and tooling read
          it. *)
       let ll_tmp = Printf.sprintf "%s.%d.tmp.ll" basename (Unix.getpid ()) in
-      let publish_ll () =
-        if Sys.file_exists ll_tmp then
-          try Sys.rename ll_tmp ll_file
-          with Sys_error _ -> (try Sys.remove ll_tmp with Sys_error _ -> ())
+      (* A program its proofs reject has no IR to publish: the last build's
+         files stay ([Proof_overlap]). *)
+      let publish tmp dest =
+        if Sys.file_exists tmp then
+          try if Proof_overlap.settle () then Sys.rename tmp dest else Sys.remove tmp
+          with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ())
       in
+      let remove_if_left tmp =
+        if Sys.file_exists tmp then try Sys.remove tmp with Sys_error _ -> () in
+      let publish_ll () = publish ll_tmp ll_file in
       (* Write [ir] to the temp and arrange for it to reach [ll_file] on every
          way out — the clang-failure and missing-runtime paths [exit 1], and
          an uncaught exception runs at_exit too — so a failed build still
@@ -6206,6 +6248,8 @@ let compile filename =
         let oc = open_out ll_tmp in
         output_string oc ir;
         close_out oc;
+        (* Runs after [publish_ll], which an [exit] inside [settle] leaves. *)
+        at_exit (fun () -> remove_if_left ll_tmp);
         at_exit publish_ll
       in
       (* MARCH_UNITS: the units after the first, each written to a
@@ -6230,19 +6274,17 @@ let compile filename =
                   build is not this build's IR for it, so it goes; the temp
                   is written, and published like the others, only if the
                   unit is emitted after all. *)
-               (try Sys.remove (unit_ll k) with Sys_error _ -> ()));
-            at_exit (fun () ->
-                if Sys.file_exists tmp then
-                  try Sys.rename tmp (unit_ll k)
-                  with Sys_error _ -> (try Sys.remove tmp with Sys_error _ -> ()));
+               Proof_overlap.when_passed (fun () ->
+                   try Sys.remove (unit_ll k) with Sys_error _ -> ()));
+            at_exit (fun () -> remove_if_left tmp);
+            at_exit (fun () -> publish tmp (unit_ll k));
             tmp) irs in
-        if irs <> [] then begin
+        if irs <> [] then Proof_overlap.when_passed (fun () ->
           let k = ref (List.length irs + 1) in
           while Sys.file_exists (unit_ll !k) do
             (try Sys.remove (unit_ll !k) with Sys_error _ -> ());
             incr k
-          done
-        end;
+          done);
         lls
       in
       if !do_compile then begin
@@ -6253,6 +6295,9 @@ let compile filename =
           else if target = March_tir.Llvm_emit.Js then basename ^ ".mjs"
           else basename
         in
+        (* Creating the output's directory is visible, and a directory that
+           cannot be created is an error to report here, before emission. *)
+        if not (Sys.file_exists (Filename.dirname out_bin)) then Proof_overlap.join ();
         prepare_output_path out_bin;
         (* JS target: skip LLVM/clang entirely *)
         if target = March_tir.Llvm_emit.Js then begin
@@ -6299,6 +6344,7 @@ let compile filename =
                List.iter (fun msg -> Printf.eprintf "%s\n" msg) msgs;
                exit 1)
           in
+          Proof_overlap.join ();
           (* Write source map if available, and append sourceMappingURL to JS *)
           let map_name = Filename.basename out_bin ^ ".map" in
           let js = match map_opt with
@@ -6443,6 +6489,7 @@ let compile filename =
           | None ->
           match March_cas.Cas.lookup_artifact store ch with
           | Some cached_bin ->
+            Proof_overlap.join ();
             March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin
           | None -> false
         in

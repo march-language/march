@@ -898,6 +898,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **A build proves and generates code at the same time.** On a machine with 4 or more CPUs the
+  compiler runs the refinement proofs in a second process beside lowering, emission and clang, and
+  waits for them before the link. What it prints, the exit status and the binary are the same.
+  `MARCH_PROOF_OVERLAP=0` turns it off.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.

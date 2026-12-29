@@ -5,7 +5,8 @@
    the capability sandbox (seatbelt on macOS), what ends up in a linked
    binary (cap_strip, cap_markers), the concurrent-compile race on the IR file
    (first seen as a macOS link error), hot reload and sessions (dlopen), the
-   compiled lowering of builtins, and program argv.
+   compiled lowering of builtins, program argv, and the proof child (fork with
+   a large heap, signals, process groups).
 
    The rest is typechecking, capability rules, diagnostics and CAS/cache logic;
    where it compiles a program, it asserts on the compiler's answer, not the
@@ -32,7 +33,7 @@ let () =
         [ "link_deps"; "static_link"; "cap_sandbox_runtime"; "cap_sandbox_profile";
           "cap_strip"; "cap_markers"; "compile_ll_race"; "hcr_closure_codegen";
           "hcr stdlib actors"; "session_compile"; "builtin_compiled_lowering";
-          "prog_argv" ]
+          "prog_argv"; "proof-overlap" ]
   in
   let alone = List.filter (fun g -> List.mem_assoc g suites) [ "resolver" ] in
   Test_helpers.run_groups "march-compiler" ~alone suites
