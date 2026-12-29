@@ -1708,7 +1708,8 @@ let test_transcript_has_content () =
       ("sets of rows with a license missing", count (fun l -> l = "missing: true"), 10);
       ("sets of rows with every license there", count (fun l -> l = "missing: false"), 3);
       ("tables with a name longer than its column", count (fun l -> starts "table: " l && has "more-than-twenty-four-chars-long " l), 5);
-      ("JSON with an escaped byte", count (fun l -> starts "json: " l && has "\\\\195" l), 5);
+      ("JSON with a control character escaped", count (fun l -> starts "json: " l && has "\\\\u00" l), 5);
+      ("JSON with a letter that is not ASCII, as it is", count (fun l -> starts "json: " l && has "\195\169" l), 5);
       ("warnings for an unknown key", count (starts "warns: "), 40);
       ("projects with a git dependency", count (fun l -> starts "project " l && (has "=tag(" l || has "=branch(" l || has "=rev(" l)), 8);
       ("projects with dev or test dependencies", count (fun l -> (starts "  dev: " l || starts "  test: " l || starts "  dev-only: " l) && has "=" l), 10);
