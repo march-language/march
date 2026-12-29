@@ -45,4 +45,14 @@ graphs counted a give-up as fine. It came out when a solver broken on purpose st
 - Not a check: the types oracle. With the walk broken on purpose, the diagnostics of all 85 capability
   programs in its corpus stay the same, because they come from the on-demand solve of Check 4.
 
-**Measurement.** Repeated before-and-after timings on forgepm are still to be taken on an idle machine.
+- The two solvers give the same answers on every program that typechecks among 1,285 (the accept and reject
+  corpora, `test/native`, the stdlib, `bench/`), none falling back to the fixpoint. This was one run by
+  hand of `MARCH_CAP_MEMO_VERIFY=1`, not a test.
+
+**Measurement.** CPU time from `MARCH_TC_PROF=1`, median of 7 runs taken in turns, 4 cores, idle.
+"Capability step" is the `cap-rows-grants` section, which also checks grants.
+
+| | capability step before | after | whole typecheck before | after |
+|---|---|---|---|---|
+| forgepm, dependency layer in use | 787 ms | 263 ms | 3.72 s | 3.28 s |
+| one-line program, stdlib already typechecked | 103 ms | 32 ms | 152 ms | 81 ms |

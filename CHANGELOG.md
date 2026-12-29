@@ -902,7 +902,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 - **Typechecking is faster.** The capability check at the end of every typecheck now goes over the program once
-  instead of repeatedly.
+  instead of repeatedly. On a large application (forgepm) the typecheck takes 3.3 seconds instead of 3.7; on a
+  one-line program, 0.08 seconds instead of 0.15.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.
