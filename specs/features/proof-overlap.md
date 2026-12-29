@@ -3,16 +3,18 @@
 The compiler typechecks a program, then proves its refinements, then lowers it, emits code and
 links. Nothing after the proofs reads what they computed: they accept or reject the program, and
 they print. So an ordinary build runs them in a second process, beside lowering and emission, and
-waits for them before the link.
+waits for them before the link. `march check` runs them beside its capability check in the same
+way.
 
 ## Where the code is
 
 | Part | File |
 |---|---|
 | The fork, the held output, the join, stopping | `bin/proof_overlap.ml` |
-| Which builds overlap; where a compile starts and joins | `bin/main.ml` (`refine_skip_stdlib_bodies`, `compile`) |
+| Which builds overlap; where a compile starts and joins | `bin/main.ml` (`refine_skip_stdlib_bodies`, `compile`, `run_check_cmd`) |
 | The join before the link | `bin/stage_backend.ml` |
 | Tests | `test/test_proof_overlap.ml` (suite `compiler`, group `proof-overlap`) |
+| Both modes compared over a corpus | `scripts/proof-overlap-oracle.sh` |
 
 ## What changes for a user
 
@@ -31,8 +33,10 @@ The variable is not in any cache key, so the two modes share every cache.
 
 All of these must hold:
 
-- it is a `--compile` that uses the source-level cache. A switch that prints from the front end or
-  dumps a stage turns that cache off, so such a build proves first;
+- it is a `--compile` that uses the source-level cache, or a plain `march check`. A switch that
+  prints from the front end or dumps a stage turns that cache off, so such a build proves first.
+  `march caps`, `march facts` and `--obligations` print what the proofs return, so they prove first
+  too;
 - `refine_skip_stdlib_bodies` allows leaving the stdlib's proofs out. That condition lists every
   flag and variable that reads the proofs' results, and an unhealthy z3. **Hot-reload builds**
   (`--hot-reload`, the node and its patches) are in it: a slot's hash contains the logic hash of a function
@@ -60,7 +64,10 @@ parent that overlaps sees empty tables, with no error.
 5. **Stopping stops everything.** SIGINT and SIGTERM kill the child's process group (z3 is in it),
    the emit workers and the unit compiles.
 
-## Known difference
+## Known differences
+
+If the compiler is killed with SIGKILL, the child finishes its proofs and exits, and the temporary
+directory (`march-proofs*`) stays.
 
 On a terminal, a clang that runs while the output is held writes to a file, so its own warnings
 have no colour. The compiler's diagnostics keep theirs: that choice is made at start-up.

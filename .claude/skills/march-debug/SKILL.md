@@ -319,10 +319,10 @@ build runs both checks and exits 3 with the lines that differ (the two summaries
 temporary directory). `rm -rf ~/.march/cas/tclayers-v1` empties the store.
 
 **The proofs run beside code generation** (`bin/proof_overlap.ml`, `specs/features/proof-overlap.md`)
-in an ordinary `--compile`. `MARCH_PROOF_OVERLAP=0` proves first, as `--timings`
-does: try it when a build's text, exit status or side files look wrong. Until the proofs have passed,
+in an ordinary `--compile`, and beside the capability check in `march check`.
+`MARCH_PROOF_OVERLAP=0` proves first, as `--timings` does: try it when a build's text, exit status or side files look wrong. Until the proofs have passed,
 everything the parent prints is held in a file, so a debug print shows late, or not at all if the
-proofs reject the program.
+proofs reject the program. `scripts/proof-overlap-oracle.sh --only NAME` compares the two modes.
 
 ## Compile is slow
 

@@ -7296,7 +7296,16 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
      checks).  `march caps` reports capabilities, not verdicts: none. *)
   let refine_ledger = ref [] in
   let typecheck_failed = user_errors <> [] in
-  let user_errors, user_warnings =
+  (* Lazy: it asks z3 for its version, which `march caps` does not need. *)
+  let skip_stdlib_bodies = lazy (refine_skip_stdlib_bodies ~filename:(List.hd files)) in
+  (* The proofs beside the capability check ([Proof_overlap]), for a plain
+     `march check`: `march caps` and `march facts` print what the proofs
+     return. *)
+  let overlap =
+    not emit_caps && not obligations && not diagnostics && not api
+    && not typecheck_failed && Proof_overlap.wanted ~timings:!do_timings
+    && Lazy.force skip_stdlib_bodies <> None in
+  let prove () =
     if user_errors <> [] || (emit_caps && not (obligations || diagnostics)) then (user_errors, user_warnings)
     else begin
       let ctx = March_errors.Errors.create () in
@@ -7310,7 +7319,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         ?skip_stdlib_bodies:
           (Option.map
              (fun _ f -> not (List.mem f lib_files) && March_typecheck.Typecheck_builtins.file_is_stdlib f)
-             (refine_skip_stdlib_bodies ~filename))
+             (Lazy.force skip_stdlib_bodies))
         ~after_safety:(fun () ->
             if obligations then
               refine_ledger :=
@@ -7326,10 +7335,18 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
       else (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
     end
   in
-  if not diagnostics then begin
+  let print_front_end (user_errors, user_warnings) =
     List.iter (print_diag "warning") user_warnings;
-    List.iter (print_diag "error") user_errors
-  end;
+    List.iter (print_diag "error") user_errors in
+  let user_errors, user_warnings =
+    if overlap then begin
+      Proof_overlap.start ~replay:replay_log ~front_end:(fun () ->
+          let (user_errors, _) as found = prove () in
+          print_front_end found;
+          user_errors = []);
+      ([], [])
+    end else prove () in
+  if not diagnostics then print_front_end (user_errors, user_warnings);
   if user_errors <> [] && not diagnostics then begin
     if emit_facts then
       Printf.eprintf
@@ -7396,6 +7413,7 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = fals
         fs;
       if cap_findings_rejected fs then exit 1
   end;
+  Proof_overlap.join ();
   if emit_reach then begin
     print_string
       (March_driver.Reach_report.render

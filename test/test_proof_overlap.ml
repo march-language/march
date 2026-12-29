@@ -170,6 +170,16 @@ let same_as_serial ?flags ?(children = answers) ~rc ~says ~not_says src () =
       Alcotest.(check bool) (what ^ ": the same IR") true (off_ll = on_ll))
     children
 
+(* This process failing with a status of its own while the proofs run. *)
+let test_exit_waits () =
+  let (off, _, _) = build ~mode:"0" bad in
+  let (on, _, _) = build ~env:"MARCH_PROOF_OVERLAP_TEST=exit:3" ~mode:"1" bad in
+  check_outcome "the proofs reject: their text and status" off on;
+  let (on, _, _) = build ~env:"MARCH_PROOF_OVERLAP_TEST=exit:3" ~mode:"1" good in
+  Alcotest.(check int) "the proofs accept: the other failure's status" 3 on.rc;
+  Alcotest.(check bool) "after the warnings" true (contains on.err "deprecated");
+  Alcotest.(check bool) "and its text" true (contains on.err "the back end failed")
+
 (* A proof failing once everything but the link is done. *)
 let test_late_failure () =
   with_scratch @@ fun dir ->
@@ -349,6 +359,26 @@ let test_replay () =
   List.iteri (fun i (a, b) -> check_outcome (Printf.sprintf "build %d" (i + 1)) a b)
     (List.combine off on)
 
+(* `march check`: what is judged on lowered code is the parent's. *)
+let test_check () =
+  List.iter (fun (what, src, rc, says, not_says) ->
+      with_scratch @@ fun dir ->
+      write_prog dir src;
+      let check mode env = run_march ~mode ~env ~dir "check prog.march" in
+      let off = check "0" "" in
+      Alcotest.(check int) (Printf.sprintf "%s:\n%s" what off.err) rc off.rc;
+      List.iter (fun s -> Alcotest.(check bool) (what ^ " says " ^ s ^ ":\n" ^ off.err) true (contains off.err s)) says;
+      List.iter (fun s -> Alcotest.(check bool) (what ^ " does not say " ^ s) false (contains off.err s)) not_says;
+      let trace = Filename.concat dir "traced" in
+      check_outcome what off (check "1" ("MARCH_PROOF_OVERLAP_TEST=trace:" ^ Filename.quote trace));
+      Alcotest.(check bool) (what ^ ": it overlapped") true (Sys.file_exists trace);
+      check_outcome (what ^ ", the child dies") off (check "1" "MARCH_PROOF_OVERLAP_TEST=die");
+      no_leftovers what dir)
+    [ "accepted", good, 0, [ "deprecated" ], [];
+      "rejected by the proofs", bad, 1, [ "refinement violation" ], [];
+      "rejected on lowered code", bad_later, 1, [ "make_pair"; "deprecated" ], [ "refinement violation" ];
+      "rejected by both", bad_both, 1, [ "refinement violation" ], [ "make_pair" ] ]
+
 let group = [
   Alcotest.test_case "MARCH_PROOF_OVERLAP=1 overlaps, =0 does not, an error already found does not" `Quick
     test_it_overlaps;
@@ -364,12 +394,14 @@ let group = [
     (same_as_serial ~flags:"--target js" ~rc:0 ~says:[ "compiled" ] ~not_says:[] good);
   Alcotest.test_case "the JS target, rejected by the proofs" `Quick
     (same_as_serial ~flags:"--target js" ~rc:1 ~says:[ "refinement violation" ] ~not_says:[ "compiled" ] bad);
+  Alcotest.test_case "an exit while the proofs run waits for them" `Quick test_exit_waits;
   Alcotest.test_case "a proof that fails last leaves nothing behind" `Quick test_late_failure;
   Alcotest.test_case "nor side files" `Quick test_no_side_files;
   Alcotest.test_case "SIGTERM and SIGINT stop the proofs, z3 and clang" `Quick test_cancel;
   Alcotest.test_case "hot-reload builds do not overlap, and their manifest is the same" `Quick
     test_hot_reload_manifest;
   Alcotest.test_case "a cached build replays the same text" `Quick test_replay;
+  Alcotest.test_case "march check: the same text and status" `Quick test_check;
 ]
 
 (* Without z3 nothing overlaps (an unhealthy solver runs as before), and the

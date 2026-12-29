@@ -29,7 +29,8 @@
     MARCH_PROOF_OVERLAP=0 turns this off; =1 turns it on whatever the number
     of CPUs, and under --timings.  MARCH_PROOF_OVERLAP_TEST is for the tests:
     [nofork], [die] (the child is killed before it answers), [sleep:SECONDS]
-    (the child waits before it proves), [trace:FILE] (the child creates FILE). *)
+    (the child waits before it proves), [trace:FILE] (the child creates FILE), [exit:N]
+    (this process exits with status N while the proofs run). *)
 
 type mode = Off | Auto | Forced
 
@@ -352,4 +353,9 @@ let start ~(replay : Buffer.t) ~(front_end : unit -> bool) : unit =
       try Sys.set_signal s (Sys.Signal_handle (cancel code))
       with Invalid_argument _ | Sys_error _ -> ()) signals;
   handles_signals := true;
-  ignore (Unix.sigprocmask Unix.SIG_SETMASK old_mask)
+  ignore (Unix.sigprocmask Unix.SIG_SETMASK old_mask);
+  match test_hook () with
+  | Some s when String.starts_with ~prefix:"exit:" s ->
+    prerr_endline "the back end failed";
+    exit (int_of_string (String.sub s 5 (String.length s - 5)))
+  | _ -> ()
