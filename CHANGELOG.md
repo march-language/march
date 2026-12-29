@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge outdated` says what holds a dependency back.** Under the table it names each
+  requirement that does not allow the newest release, whether a newer release of the package that
+  asks would, and the newest version that every requirement allows. It also lists what the next
+  `forge deps` would change, and dependencies installed against another package's requirement. A
+  pre-release no longer counts as the newest release unless you are on one.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
