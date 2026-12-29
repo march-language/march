@@ -382,6 +382,12 @@ git log is authoritative for exact commits.
   (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
   The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
   `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
+- **`<island>` tags in `~H` no longer lose the markup around them.** `<island name='X' /><p>text</p>` rendered
+  without the `<p>`; a second island was lost too. A tag after other markup, as in `<div><island name='X' /></div>`,
+  was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
+  `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
+  warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
