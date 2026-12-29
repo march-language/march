@@ -650,13 +650,14 @@ let emit_mutual_tco_ir = emit_tco_ir
     block, a switch dispatch, and back-edge branches must appear in the IR.
     The original even/odd names become thin wrapper functions that call the
     combined __mutco__ function. *)
-let borrow_module src =
+let perceus_input_module src =
   let m = parse_and_desugar src in
   let (_, type_map) = March_typecheck.Typecheck.check_module m in
   let tir = March_tir.Lower.lower_module ~type_map m in
   let tir = March_tir.Mono.monomorphize tir in
-  let tir = March_tir.Defun.defunctionalize tir in
-  March_tir.Borrow.infer_module tir
+  March_tir.Defun.defunctionalize tir
+
+let borrow_module src = March_tir.Borrow.infer_module (perceus_input_module src)
 
 (** True iff [e] contains any EIncRC / EAtomicIncRC node. *)
 let rec has_any_incrc = function
