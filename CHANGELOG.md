@@ -357,6 +357,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An unused import is reported even when another module uses the same name.** A function called `helper` in one
+  module used to silence the "unused import" warning of an unrelated module that imports a `helper` and never uses
+  it. You may see new warnings; each names an import you can delete.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
   every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
   module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
@@ -898,6 +901,8 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Typechecking is faster.** The capability check at the end of every typecheck now goes over the program once
+  instead of repeatedly.
 - **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
   in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
   `bench` is no longer an internal error.

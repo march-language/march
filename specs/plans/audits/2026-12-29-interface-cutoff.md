@@ -15,9 +15,9 @@ place to keep it as the memory of a server?
 - **Use the disk, not a server.** All of forgepm's module results are 3.3 MB and take about 55 ms to
   read and install. Keeping everything in memory would save about 0.3 s per edit. The bar was 1 s.
 - **Do one thing first, whatever happens to R3.** 0.60 s of every typecheck solves capabilities, and
-  88% of the functions solved belong to the stdlib and dependencies. Solving only the project's gave
-  the same answers in 45 ms
-  (`specs/todos/2026-12-29-keep-solved-capabilities-of-dependencies-in-the-layer.md`).
+  88% of the functions solved belong to the stdlib and dependencies. **Done since**, in a simpler way
+  than this report first proposed: solve in one pass, with nothing stored
+  (`specs/progress/2026-12-29-capability-solve-in-one-pass.md`). The numbers below are from before it.
 
 | criterion | bar | measured | |
 |---|---|---|---|
@@ -100,7 +100,7 @@ lines and the added parameter in 42: errors in the callers were missed.
 **Real edits.** The same comparison ran on 42 commits. 38 were identical. The other four differ in one
 line each, always the same one, and it is an existing bug: a name used in one module can silence the
 "unused import" warning of another
-(`specs/todos/2026-12-29-unused-import-warning-lost-to-another-module.md`). The reusing check prints
+(`specs/progress/2026-12-29-unused-import-warning-lost-to-another-module.md`, fixed since). The reusing check prints
 the warning; the plain check loses it.
 
 ## 3. Real edits from forgepm's history
@@ -199,7 +199,7 @@ unsolved variables in the project's results, none is in two groups and none belo
    *defined*, and the final sweep looks it up by position. In a two-module fixture, adding a comment
    line above `Aa.op` made the reused `Bb` print a false "result is discarded" warning. These must
    refer to functions by name. Error labels that point into another module have the same problem.
-4. **The import index is shared by all modules** (the bug above).
+4. **The import index was shared by all modules** (the bug above, fixed since).
 
 ## 6. Disk or memory
 
@@ -232,7 +232,7 @@ costs the same.
 ## 7. What this means for R3
 
 - **Do not build R3 on a server.** Nothing here needs one.
-- **Order of work.** First keep the dependencies' solved capabilities in the layer; it stands alone.
+- **Order of work.** First make the capability solve cheap; it stands alone, and is done.
   Then measure again. With it, R3 would bring an edit's typecheck from about 3.3 s to about 1.0 s here.
 - **The plan's estimate for R3** (10.1 s to about 8 s) is a little high. Today's prototype saves 2.1 s
   on this machine, or about 1.4 s scaled to the plan's.
@@ -262,7 +262,7 @@ costs the same.
 
 ## 9. How to repeat it
 
-The code is in the commit after this one, marked not for merging: `lib/typecheck/s1_probe.ml`, a block
+The code is commit `74265442`, which was taken off the branch again: `lib/typecheck/s1_probe.ml`, a block
 in `lib/typecheck/typecheck.ml`, and the scripts in `scratch/s1/`. Its switches are named `S1_*`,
 because a changing `MARCH_*` variable changes the layer's key.
 

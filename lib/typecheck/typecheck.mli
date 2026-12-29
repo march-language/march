@@ -177,6 +177,7 @@ type import_index = {
   ie_prefix_index : (string, import_entry list) Hashtbl.t;
 }
 val make_import_index : unit -> import_index
+val copy_import_index : import_index -> import_index
 val import_index_add_exact : import_index -> string -> import_entry -> unit
 type proto_info = {
   pi_def : Ast.protocol_def;

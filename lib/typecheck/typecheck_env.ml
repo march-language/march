@@ -163,6 +163,17 @@ type import_index = {
 let make_import_index () =
   { ie_exact_index = Hashtbl.create 64; ie_prefix_index = Hashtbl.create 16 }
 
+(** An index of its own for a nested module: it starts with the enclosing
+    modules' imports, which are in scope there (the entries are the same, so a
+    use inside marks them), and what the module imports itself stays out of
+    the enclosing index.  With one index for the whole check, a name used in
+    one module marked every other module's import of that name as used, and
+    the unused-import warning was lost
+    (specs/progress/2026-12-29-unused-import-warning-lost-to-another-module.md). *)
+let copy_import_index idx =
+  { ie_exact_index = Hashtbl.copy idx.ie_exact_index;
+    ie_prefix_index = Hashtbl.copy idx.ie_prefix_index }
+
 let import_index_add_exact idx key entry =
   let prev = try Hashtbl.find idx.ie_exact_index key with Not_found -> [] in
   Hashtbl.replace idx.ie_exact_index key (entry :: prev)
@@ -408,8 +419,8 @@ type env = {
   import_idx : import_index;
   (** O(1)-average-lookup index mirroring [import_tracker] -- see
       [import_index] for why [record_use] must not scan [import_tracker]
-      directly.  Shared (mutable) across all env copies derived from the
-      same root, same as [import_tracker]. *)
+      directly.  Unlike [import_tracker], each module has its own
+      ([copy_import_index], in [check_decl]'s [DMod] arm). *)
   deferred_check4 : (string * string list * string * Ast.span) list ref;
   (** Check-4 imports whose target sibling had not been analysed when the
       importer was checked (mutually importing modules: one is always first).

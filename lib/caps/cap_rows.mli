@@ -145,18 +145,42 @@ val solve :
   seeds:(string, seed) Hashtbl.t ->
   unit ->
   (string, row) Hashtbl.t
-(** Fixpoint over the reference graph. [own_caps] seeds [caps], [refs] carries
+(** The solved rows of every function in the reference graph. [own_caps] seeds [caps], [refs] carries
     both [caps] and [unknown] upward, [seeds] supplies [deps]/[unknown]/calls.
 
     Passing an empty [seeds] table yields exactly the pre-stage-C flat closure
     in the [caps] projection — that equivalence is the reason this function
     owns the caps fixpoint rather than duplicating it.
 
-    [with_rows] (default [true]) computes [deps] and [unknown]. Set it to
-    [false] when only [caps] will be read: that skips the per-sweep pass over
-    [seeds] and the [unknown] propagation, making the solve cost exactly what
-    the pre-stage-C flat closure cost. This matters because EVERY `--check`
-    projects the caps (the closure feeds Check 4 and the `main` grant) while
-    almost no program declares a capability parameter — measured, computing
-    rows unconditionally cost ~25% of `--check` wall-clock across the
-    conformance corpus. *)
+    [with_rows] (default [true]) computes [deps] and [unknown], by
+    [solve_fixpoint]. Set it to [false] when only [caps] will be read: with an
+    empty [seeds] that is [solve_caps_once], which answers in one pass. This
+    matters because EVERY typecheck projects the caps (the closure feeds
+    Check 4 and the `main` grant) while almost no program needs [deps] and
+    [unknown] for all of its functions. *)
+
+val solve_caps_once :
+  ?scopes:(string, string) Hashtbl.t ->
+  ?mods:(string, string list * (string * string) list) Hashtbl.t ->
+  own_caps:(string, string list) Hashtbl.t ->
+  refs:(string, string list) Hashtbl.t ->
+  unit ->
+  (string, row) Hashtbl.t option
+(** [solve_fixpoint ~with_rows:false]'s table with an empty [seeds], computed
+    in one walk of the graph. [None] when the fixpoint's answer would depend
+    on the order it visits functions in (a reference that resolves to a
+    function with no recorded caps, and would resolve to another one without
+    it); [solve] then runs the fixpoint. *)
+
+val solve_fixpoint :
+  ?with_rows:bool ->
+  ?scopes:(string, string) Hashtbl.t ->
+  ?mods:(string, string list * (string * string) list) Hashtbl.t ->
+  own_caps:(string, string list) Hashtbl.t ->
+  refs:(string, string list) Hashtbl.t ->
+  seeds:(string, seed) Hashtbl.t ->
+  unit ->
+  (string, row) Hashtbl.t
+(** [solve] by sweeping every function until nothing changes: the only solver
+    for [deps] and [unknown], and the reference [solve_caps_once] is tested
+    against ([MARCH_CAP_MEMO_VERIFY=1], test/test_compiler.ml). *)

@@ -210,6 +210,13 @@ let is_migrate_fn_name (fn_name : string) : bool =
   has "_migrate_state" || has "_migrate_msg" || has "_migrate_msg__hcr"
   || has "_migrate_state__check"
 
+let env_flag name =
+  match Sys.getenv_opt name with Some ("" | "0") | None -> false | Some _ -> true
+
+(* MARCH_CAP_MEMO_VERIFY=1: check every faster capability solve against
+   [Cap_rows.solve_fixpoint]. *)
+let closure_verify = lazy (env_flag "MARCH_CAP_MEMO_VERIFY")
+
 (** [fn_transitive_capability_closures_tbl env] is each function's capability set
     including everything it reaches through the reference graph:
 
@@ -268,14 +275,26 @@ let fn_capability_rows_tbl ?(with_rows = true) (env : env)
       t
     end
   in
-  March_caps.Cap_rows.solve ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes ~own_caps:env.own_cap_closures
-    ~refs:env.fn_refs ~seeds ()
+  let rows =
+    March_caps.Cap_rows.solve ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes ~own_caps:env.own_cap_closures
+      ~refs:env.fn_refs ~seeds () in
+  if (not with_rows) && Lazy.force closure_verify then begin
+    let full =
+      March_caps.Cap_rows.solve_fixpoint ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes
+        ~own_caps:env.own_cap_closures ~refs:env.fn_refs ~seeds () in
+    let covers a b = Hashtbl.iter (fun k v ->
+        if Hashtbl.find_opt b k <> Some v then
+          failwith (Printf.sprintf "the one-pass capability solve disagrees with the fixpoint on %S" k)) a in
+    covers full rows;
+    covers rows full
+  end;
+  rows
 
 let fn_transitive_capability_closures_tbl (env : env)
   : (string, string list) Hashtbl.t =
   (* The caps PROJECTION of the row table, not a second fixpoint.  R1 stage C
-     moved this computation into [Cap_rows.solve] verbatim — same resolver,
-     same [sort_uniq]-before-[normalize] ordering, same iterate-to-fixpoint
+     moved this computation into [Cap_rows.solve] — same resolver,
+     same [sort_uniq]-before-[normalize] ordering, same least solution
      over [fn_refs] — precisely so the flat closure and the rows cannot drift
      apart.  Two independently-maintained capability tables is this
      codebase's established failure mode; a projection cannot exhibit it. *)
@@ -358,11 +377,6 @@ let closure_views = ref 0
 let closure_lookups = ref 0
 let closure_fallbacks = ref 0
 
-let env_flag name =
-  match Sys.getenv_opt name with Some ("" | "0") | None -> false | Some _ -> true
-
-let closure_verify = lazy (env_flag "MARCH_CAP_MEMO_VERIFY")
-
 let closure_stats_registered = ref false
 
 let register_closure_stats () =
@@ -381,7 +395,8 @@ let solve_view (v : closure_view) : (string, string list) Hashtbl.t =
   let tbl = Hashtbl.create 64 in
   Hashtbl.iter
     (fun k (r : March_caps.Cap_rows.row) -> Hashtbl.replace tbl k r.caps)
-    (March_caps.Cap_rows.solve ~with_rows:false ~scopes:v.cv_scopes ~mods:v.cv_mods
+    ((if Lazy.force closure_verify then March_caps.Cap_rows.solve_fixpoint
+      else March_caps.Cap_rows.solve) ~with_rows:false ~scopes:v.cv_scopes ~mods:v.cv_mods
        ~own_caps:v.cv_own ~refs:v.cv_refs ~seeds:(Hashtbl.create 1) ());
   tbl
 

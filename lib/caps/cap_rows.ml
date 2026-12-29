@@ -327,7 +327,138 @@ let reaches_unknown ?scopes ?mods ~(known : (string, 'a) Hashtbl.t)
   in
   go [ root ]
 
-let solve ?(with_rows = true) ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
+(* The caps-only solve in one pass.
+
+   [solve_fixpoint] resolves every reference again on every sweep, and most of
+   a program's functions are the stdlib's and its dependencies', so the sweeps
+   cost more than the answer: about 0.6 s per typecheck of a 116-module app.
+   This resolves each reference once and walks the graph once (Tarjan): a
+   strongly connected component's members all reach the same functions, and a
+   component is finished after every component it refers to.
+
+   The table is the fixpoint's, entry for entry:
+
+   - The fixpoint's value for a key of [refs] is [normalize (sort_uniq (the own
+     caps of all it reaches, itself included))].  [Cap_lattice.cap_subsumes] is
+     ancestor-or-equal in a tree, so the maximal caps of a union do not depend
+     on how it was grouped.
+   - A key keeps its own caps list as recorded when the value is the same set,
+     and a key with [refs] but no own caps ("refs-only") is present only when
+     its value is not empty.
+   - The fixpoint resolves a reference against the keys of the table it is
+     filling, which a refs-only key joins partway through.  Here a reference
+     resolves against every key, so the two could differ when a reference
+     resolves to a refs-only key and would resolve to another key without it.
+     Then the answer depends on the sweep order: [None], and [solve] runs the
+     fixpoint.
+
+   Iterative, because the whole program's graph is deeper than a JavaScript
+   stack (the browser build runs this too). *)
+let solve_caps_once ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
+    ~(refs : (string, string list) Hashtbl.t) () : (string, row) Hashtbl.t option =
+  let exception Order_dependent in
+  let known : (string, unit) Hashtbl.t = Hashtbl.create (Hashtbl.length own_caps + 64) in
+  Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) own_caps;
+  Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) refs;
+  let resolve owner r =
+    match resolve_ref ?scopes ?mods known owner r with
+    | Some k as res when not (Hashtbl.mem own_caps k) ->
+      Hashtbl.remove known k;
+      let without = resolve_ref ?scopes ?mods known owner r in
+      Hashtbl.replace known k ();
+      if without <> None then raise Order_dependent;
+      res
+    | res -> res
+  in
+  (* A program has a few dozen distinct values: keep one list for each, so a
+     union can drop repeats by address and is rarely computed twice. *)
+  let interned : (string list, string list) Hashtbl.t = Hashtbl.create 64 in
+  let intern l =
+    match Hashtbl.find_opt interned l with
+    | Some l' -> l'
+    | None -> Hashtbl.replace interned l l; l
+  in
+  let value_of_set l = intern (Cap_lattice.normalize (List.sort_uniq compare l)) in
+  (* Finished keys; a key without [refs] has its own caps for a value. *)
+  let value : (string, string list) Hashtbl.t = Hashtbl.create (Hashtbl.length known) in
+  let index : (string, int) Hashtbl.t = Hashtbl.create (Hashtbl.length refs) in
+  let next = ref 0 and component = Stack.create () in
+  let open_frame k =
+    let i = !next in
+    incr next;
+    Hashtbl.replace index k i;
+    Stack.push k component;
+    let succs =
+      List.filter_map (resolve k) (Option.value ~default:[] (Hashtbl.find_opt refs k)) in
+    (* key, index, lowlink, successors left, values gathered so far *)
+    (k, i, ref i, ref succs, ref [])
+  in
+  let gather vals v = if v <> [] && not (List.memq v !vals) then vals := v :: !vals in
+  (* What the members of an unfinished component have gathered, by member. *)
+  let gathered : (string, string list list) Hashtbl.t = Hashtbl.create 64 in
+  let finish (k, i, low, _, vals) =
+    (match Hashtbl.find_opt own_caps k with
+     | Some own when own <> [] -> gather vals (intern own)
+     | _ -> ());
+    Hashtbl.replace gathered k !vals;
+    if !low = i then begin
+      let rec pop members all =
+        let m = Stack.pop component in
+        List.iter (gather all) (Hashtbl.find gathered m);
+        Hashtbl.remove gathered m;
+        if String.equal m k then m :: members else pop (m :: members) all
+      in
+      let all = ref [] in
+      let members = pop [] all in
+      let v = value_of_set (List.concat !all) in
+      List.iter (fun m -> Hashtbl.replace value m v) members
+    end
+  in
+  let walk root =
+    let frames = Stack.create () in
+    Stack.push (open_frame root) frames;
+    while not (Stack.is_empty frames) do
+      let (_, _, low, succs, vals) as frame = Stack.top frames in
+      match !succs with
+      | m :: rest ->
+        succs := rest;
+        (match Hashtbl.find_opt value m with
+         | Some v -> gather vals v
+         | None ->
+           match Hashtbl.find_opt index m with
+           | Some j -> low := min !low j   (* in an unfinished component *)
+           | None -> Stack.push (open_frame m) frames)
+      | [] ->
+        ignore (Stack.pop frames);
+        finish frame;
+        (match Stack.top_opt frames with
+         | None -> ()
+         | Some (_, _, parent_low, _, parent_vals) ->
+           let (k, _, low, _, _) = frame in
+           match Hashtbl.find_opt value k with
+           | Some v -> gather parent_vals v
+           | None -> parent_low := min !parent_low !low)
+    done
+  in
+  match Hashtbl.iter (fun k _ -> if not (Hashtbl.mem value k) then walk k) refs with
+  | exception Order_dependent -> None
+  | () ->
+    let rows : (string, row) Hashtbl.t = Hashtbl.create (Hashtbl.length known) in
+    let put k caps = Hashtbl.replace rows k { empty_row with caps } in
+    Hashtbl.iter
+      (fun k own ->
+         match Hashtbl.find_opt value k with
+         | Some v when Hashtbl.mem refs k && List.sort compare v <> List.sort compare own -> put k v
+         | _ -> put k own)
+      own_caps;
+    Hashtbl.iter
+      (fun k _ ->
+         if not (Hashtbl.mem own_caps k) then
+           match Hashtbl.find value k with [] -> () | v -> put k v)
+      refs;
+    Some rows
+
+let solve_fixpoint ?(with_rows = true) ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
     ~(refs : (string, string list) Hashtbl.t)
     ~(seeds : (string, seed) Hashtbl.t) () : (string, row) Hashtbl.t =
   let caps : (string, string list) Hashtbl.t = Hashtbl.create 64 in
@@ -450,3 +581,11 @@ let solve ?(with_rows = true) ?scopes ?mods ~(own_caps : (string, string list) H
            })
     seeds;
   rows
+
+let solve ?(with_rows = true) ?scopes ?mods ~own_caps ~refs ~seeds () =
+  let once =
+    if with_rows || Hashtbl.length seeds > 0 then None
+    else solve_caps_once ?scopes ?mods ~own_caps ~refs () in
+  match once with
+  | Some rows -> rows
+  | None -> solve_fixpoint ~with_rows ?scopes ?mods ~own_caps ~refs ~seeds ()

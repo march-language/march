@@ -617,6 +617,64 @@ let test_bound_check_classifies_only_reached_bodies () =
     (Printf.sprintf "classified %d bodies; the bounded impl reaches only a few" n)
     true (n <= 20)
 
+(* The one-pass capability solve ([Cap_rows.solve_caps_once]) gives the
+   fixpoint's table, key for key and list for list.  The graphs are small and
+   dense, so cycles, self-references, functions with references and no recorded
+   capabilities, unknown names, and references through a module prefix or an
+   import all come up often. *)
+let test_one_pass_solve_equals_fixpoint () =
+  let module R = March_caps.Cap_rows in
+  let rng = Random.State.make [| 20261229 |] in
+  let pick a = a.(Random.State.int rng (Array.length a)) in
+  let caps =
+    [| "IO"; "IO.Console"; "IO.FileRead"; "IO.Network"; "IO.NetConnect"; "IO.NetConnect.TLS";
+       "IO.Clock"; "LibFoo" |] in
+  let mods = [| ""; "A."; "B."; "A.In." |] and shorts = [| "f"; "g"; "h"; "k" |] in
+  let sorted h = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) h []) in
+  let once = ref 0 and fell_back = ref 0 in
+  for n = 1 to 4000 do
+    let own_caps = Hashtbl.create 16 and refs = Hashtbl.create 16 in
+    Array.iter (fun m -> Array.iter (fun f ->
+        let k = m ^ f in
+        if Random.State.int rng 5 > 0 then
+          Hashtbl.replace own_caps k
+            (List.init (Random.State.int rng 3) (fun _ -> pick caps));
+        if Random.State.int rng 5 > 0 then
+          Hashtbl.replace refs k
+            (List.init (Random.State.int rng 4) (fun _ ->
+                 (if Random.State.bool rng then "" else pick mods) ^ pick shorts))) shorts) mods;
+    let scopes = Hashtbl.create 1 and imports = Hashtbl.create 4 in
+    if Random.State.bool rng then Hashtbl.replace imports "" ([ "B" ], []);
+    if Random.State.bool rng then Hashtbl.replace imports "A" ([], [ ("In", "B") ]);
+    let full =
+      R.solve_fixpoint ~with_rows:false ~scopes ~mods:imports ~own_caps ~refs
+        ~seeds:(Hashtbl.create 1) () in
+    match R.solve_caps_once ~scopes ~mods:imports ~own_caps ~refs () with
+    | None -> incr fell_back
+    | Some rows ->
+      incr once;
+      if sorted rows <> sorted full then
+        Alcotest.failf "graph %d: the one-pass solve differs from the fixpoint" n
+  done;
+  Alcotest.(check bool) "many graphs were solved in one pass" true (!once > 500);
+  Alcotest.(check bool) "some graphs needed the fixpoint" true (!fell_back > 50)
+
+(* A chain longer than any native stack frame budget for recursion would like. *)
+let test_one_pass_solve_deep_chain () =
+  let module R = March_caps.Cap_rows in
+  let n = 200_000 in
+  let key i = "f" ^ string_of_int i in
+  let own_caps = Hashtbl.create n and refs = Hashtbl.create n in
+  for i = 0 to n - 1 do
+    Hashtbl.replace own_caps (key i) (if i = n - 1 then [ "IO.Clock" ] else []);
+    if i < n - 1 then Hashtbl.replace refs (key i) [ key (i + 1) ]
+  done;
+  match R.solve_caps_once ~own_caps ~refs () with
+  | None -> Alcotest.fail "a chain needs no fixpoint"
+  | Some rows ->
+    Alcotest.(check (list string)) "the first function reaches the last one's capability"
+      [ "IO.Clock" ] (Hashtbl.find rows (key 0)).R.caps
+
 let tests =
   [ Alcotest.test_case "direct reach" `Quick test_direct_reach
   ; Alcotest.test_case "transitive reach names the chain" `Quick test_transitive_reach_names_the_chain
@@ -658,4 +716,8 @@ let tests =
   ; Alcotest.test_case "built-in Hash bound" `Quick test_builtin_hash_bound
   ; Alcotest.test_case "bound check classifies only reached bodies" `Quick
       test_bound_check_classifies_only_reached_bodies
+  ; Alcotest.test_case "one-pass capability solve equals the fixpoint" `Quick
+      test_one_pass_solve_equals_fixpoint
+  ; Alcotest.test_case "one-pass capability solve on a deep chain" `Quick
+      test_one_pass_solve_deep_chain
   ]

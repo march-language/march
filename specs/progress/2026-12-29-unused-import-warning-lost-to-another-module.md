@@ -1,4 +1,4 @@
-`[P3]` **An unused import is not reported when another module uses the same name for something else**
+**Fixed: an unused import was not reported when another module uses the same name for something else**
 
 Found while measuring the interface cutoff
 (`specs/plans/audits/2026-12-29-interface-cutoff.md`).
@@ -39,6 +39,10 @@ appears therefore also depends on the order the modules are checked in.
 **Why it matters beyond the warning.** It is a way for one module's body to change another module's
 result, which a per-module typecheck cache would have to track.
 
-**Fix.** Give each module its own index: start a fresh `import_idx` in the `DMod` arm of
-`check_decl`, with a nested module still seeing its enclosing module's entries. Needs a
-`test/errors` fixture with two modules.
+**Fixed 2026-12-29.** Each module gets its own index: the `DMod` arm of `check_decl` starts it as a
+copy of the enclosing module's (`copy_import_index`), so a nested module still marks its enclosing
+module's imports, and nothing it imports leaks out. Fixture: `test/errors/unused_import_1.march`,
+with a nested module that uses the outer import and must stay quiet.
+
+On forgepm and its dependencies `march check` now reports five more unused imports. Each was deleted
+and the project still checked, so none of the five is a false warning.
