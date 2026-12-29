@@ -32,6 +32,7 @@ struct march_mux {
     const march_mux_ops_t *ops;
     void *pipeline;              /* the listener's, borrowed */
     void *sock;                  /* the Socket in its Conns; set before the first job */
+    int   say_h3;                /* answers carry Alt-Svc: HTTP/3 has the port too */
     int   jobs;                  /* parked on green threads: they hold its Conns */
 };
 
