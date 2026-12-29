@@ -275,10 +275,16 @@ let fn_capability_rows_tbl ?(with_rows = true) (env : env)
       t
     end
   in
+  let fixpoints = !March_caps.Cap_rows.order_dependent_solves in
   let rows =
     March_caps.Cap_rows.solve ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes ~own_caps:env.own_cap_closures
       ~refs:env.fn_refs ~seeds () in
   if (not with_rows) && Lazy.force closure_verify then begin
+    (* Said out loud: when the one-pass solve gives up, the comparison below
+       is the fixpoint against itself. *)
+    prerr_endline
+      (if !March_caps.Cap_rows.order_dependent_solves = fixpoints then "[cap-solve] one pass"
+       else "[cap-solve] fixpoint (order-dependent)");
     let full =
       March_caps.Cap_rows.solve_fixpoint ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes
         ~own_caps:env.own_cap_closures ~refs:env.fn_refs ~seeds () in

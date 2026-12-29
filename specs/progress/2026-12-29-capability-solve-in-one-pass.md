@@ -21,17 +21,28 @@ on each sweep. `Cap_rows.solve_caps_once` resolves each reference once and walks
 strongly connected component at a time. Nothing is stored, so nothing can go stale, and a program
 without dependencies gains too.
 
-The result is the fixpoint's table exactly. When a reference resolves to a function with no recorded
-capabilities and would resolve to another function without it, the fixpoint's answer depends on its
-sweep order; `solve` then runs the fixpoint (`solve_fixpoint`), as it does when `deps` and `unknown`
-are wanted.
+The result is the fixpoint's table exactly. One kind of reference needs care: `hash` inside `Simd` is
+`Simd.hash`, a function with no recorded capabilities, or the builtin `hash`, and the fixpoint takes
+whichever is in its table at that moment. The walk follows every candidate. If at most one of them ends
+up with a capability, the others add nothing and the answer is the fixpoint's. If two do, the answer
+may depend on the sweep order, and `solve` runs the fixpoint (`solve_fixpoint`), as it does when `deps`
+and `unknown` are wanted.
+
+**The first version (`ce4d05d6`) never ran on a real program.** It gave up as soon as a reference had two
+candidates, whatever they reached. The stdlib has six such references, so every program that loads the
+stdlib ran the fixpoint, and paid for the attempt as well. The answers were right and nothing was faster. The
+checks did not show it: `MARCH_CAP_MEMO_VERIFY=1` was comparing the fixpoint with itself, and the random
+graphs counted a give-up as fine. It came out when a solver broken on purpose still passed.
 
 **Checked by**
 
-- `test/test_cap_fn_bounds.ml`: 4,000 random graphs against the fixpoint, and a chain of 200,000
-  functions (the walk is iterative; the browser build has a small stack). Dropping the
-  component link makes the first one fail.
-- `MARCH_CAP_MEMO_VERIFY=1` now also compares this solve with the fixpoint, on any run.
+- `test/test_cap_fn_bounds.ml`: 4,000 random graphs against the fixpoint, the two-candidate shape in
+  all four combinations, and a chain of 200,000 functions (the walk is iterative; the browser build has
+  a small stack).
+- `MARCH_CAP_MEMO_VERIFY=1` compares this solve with the fixpoint on any run, and now prints which
+  solver answered (`[cap-solve] one pass`). `test/test_cap_ceiling.ml` requires that line for a program
+  with the whole stdlib.
+- Not a check: the types oracle. With the walk broken on purpose, the diagnostics of all 85 capability
+  programs in its corpus stay the same, because they come from the on-demand solve of Check 4.
 
-**First measurement.** One forgepm typecheck without the dependency layer: the capability step went from
-about 1,380 ms to about 320 ms. Repeated before-and-after timings with the layer are still to be taken.
+**Measurement.** Repeated before-and-after timings on forgepm are still to be taken on an idle machine.

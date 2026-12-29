@@ -659,6 +659,33 @@ let test_one_pass_solve_equals_fixpoint () =
   Alcotest.(check bool) "many graphs were solved in one pass" true (!once > 500);
   Alcotest.(check bool) "some graphs needed the fixpoint" true (!fell_back > 50)
 
+(* [hash] inside [Simd] is [Simd.hash], a function with references and no
+   recorded capabilities, or the builtin [hash].  The stdlib is full of such
+   references, so one of them must not send the whole program to the fixpoint:
+   only two candidates that both reach a capability may. *)
+let test_one_pass_solve_two_candidates () =
+  let module R = March_caps.Cap_rows in
+  let solve ~helper ~builtin =
+    let table l = let h = Hashtbl.create 8 in List.iter (fun (k, v) -> Hashtbl.replace h k v) l; h in
+    let own_caps = table [ ("Simd.use", []); ("Simd.helper", helper); ("hash", builtin) ] in
+    let refs = table [ ("Simd.use", [ "hash" ]); ("Simd.hash", [ "helper" ]) ] in
+    let full = R.solve_fixpoint ~with_rows:false ~own_caps ~refs ~seeds:(Hashtbl.create 1) () in
+    let caps_of rows = (Hashtbl.find rows "Simd.use").R.caps in
+    match R.solve_caps_once ~own_caps ~refs () with
+    | None -> None
+    | Some rows ->
+      Alcotest.(check (list string)) "the fixpoint's answer" (caps_of full) (caps_of rows);
+      Some (caps_of rows)
+  in
+  let answer = Alcotest.(option (list string)) in
+  Alcotest.check answer "neither reaches one" (Some []) (solve ~helper:[] ~builtin:[]);
+  Alcotest.check answer "only the module's own" (Some [ "IO.Clock" ])
+    (solve ~helper:[ "IO.Clock" ] ~builtin:[]);
+  Alcotest.check answer "only the other one" (Some [ "IO.Console" ])
+    (solve ~helper:[] ~builtin:[ "IO.Console" ]);
+  Alcotest.check answer "both: left to the fixpoint" None
+    (solve ~helper:[ "IO.Clock" ] ~builtin:[ "IO.Console" ])
+
 (* A chain longer than any native stack frame budget for recursion would like. *)
 let test_one_pass_solve_deep_chain () =
   let module R = March_caps.Cap_rows in
@@ -718,6 +745,8 @@ let tests =
       test_bound_check_classifies_only_reached_bodies
   ; Alcotest.test_case "one-pass capability solve equals the fixpoint" `Quick
       test_one_pass_solve_equals_fixpoint
+  ; Alcotest.test_case "one-pass capability solve with two candidates" `Quick
+      test_one_pass_solve_two_candidates
   ; Alcotest.test_case "one-pass capability solve on a deep chain" `Quick
       test_one_pass_solve_deep_chain
   ]

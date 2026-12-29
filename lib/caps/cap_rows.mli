@@ -167,10 +167,13 @@ val solve_caps_once :
   unit ->
   (string, row) Hashtbl.t option
 (** [solve_fixpoint ~with_rows:false]'s table with an empty [seeds], computed
-    in one walk of the graph. [None] when the fixpoint's answer would depend
-    on the order it visits functions in (a reference that resolves to a
-    function with no recorded caps, and would resolve to another one without
-    it); [solve] then runs the fixpoint. *)
+    in one walk of the graph. [None] when the fixpoint's answer may depend on
+    the order it visits functions in: some reference may resolve to a function
+    with no recorded caps or to another one, and both reach a capability.
+    [solve] then runs the fixpoint. *)
+
+val order_dependent_solves : int ref
+(** How many times [solve_caps_once] has answered [None]. *)
 
 val solve_fixpoint :
   ?with_rows:bool ->

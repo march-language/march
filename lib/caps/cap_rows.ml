@@ -346,29 +346,43 @@ let reaches_unknown ?scopes ?mods ~(known : (string, 'a) Hashtbl.t)
      and a key with [refs] but no own caps ("refs-only") is present only when
      its value is not empty.
    - The fixpoint resolves a reference against the keys of the table it is
-     filling, which a refs-only key joins partway through.  Here a reference
-     resolves against every key, so the two could differ when a reference
-     resolves to a refs-only key and would resolve to another key without it.
-     Then the answer depends on the sweep order: [None], and [solve] runs the
-     fixpoint.
+     filling, which a refs-only key joins partway through, once its value is not
+     empty.  So a reference that resolves to a refs-only key may resolve to
+     another key before that one joins: it has several candidates.  The walk
+     follows them all, which gives every key at least the fixpoint's value.  If
+     at most one candidate of each reference has a value, the rest add nothing
+     (and the refs-only ones among them never join), so it gives no more either.
+     If two have one, the answer may depend on the sweep order: [None], and
+     [solve] runs the fixpoint.  Such references are ordinary ([hash] inside
+     [Simd] is [Simd.hash] or the builtin), two candidates that both reach a
+     capability are not: every program has the first kind, from the stdlib.
 
    Iterative, because the whole program's graph is deeper than a JavaScript
    stack (the browser build runs this too). *)
+let order_dependent_solves = ref 0
+
 let solve_caps_once ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
     ~(refs : (string, string list) Hashtbl.t) () : (string, row) Hashtbl.t option =
-  let exception Order_dependent in
   let known : (string, unit) Hashtbl.t = Hashtbl.create (Hashtbl.length own_caps + 64) in
   Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) own_caps;
   Hashtbl.iter (fun k _ -> Hashtbl.replace known k ()) refs;
-  let resolve owner r =
+  (* Every key the fixpoint may resolve [r] to: the first is the one it uses
+     once all keys are in the table. *)
+  let rec candidates owner r =
     match resolve_ref ?scopes ?mods known owner r with
-    | Some k as res when not (Hashtbl.mem own_caps k) ->
+    | None -> []
+    | Some k when Hashtbl.mem own_caps k -> [ k ]
+    | Some k ->
       Hashtbl.remove known k;
-      let without = resolve_ref ?scopes ?mods known owner r in
+      let others = candidates owner r in
       Hashtbl.replace known k ();
-      if without <> None then raise Order_dependent;
-      res
-    | res -> res
+      k :: others
+  in
+  let ambiguous = ref [] in
+  let resolve owner r =
+    let ks = candidates owner r in
+    (match ks with _ :: _ :: _ -> ambiguous := ks :: !ambiguous | _ -> ());
+    ks
   in
   (* A program has a few dozen distinct values: keep one list for each, so a
      union can drop repeats by address and is rarely computed twice. *)
@@ -389,7 +403,7 @@ let solve_caps_once ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
     Hashtbl.replace index k i;
     Stack.push k component;
     let succs =
-      List.filter_map (resolve k) (Option.value ~default:[] (Hashtbl.find_opt refs k)) in
+      List.concat_map (resolve k) (Option.value ~default:[] (Hashtbl.find_opt refs k)) in
     (* key, index, lowlink, successors left, values gathered so far *)
     (k, i, ref i, ref succs, ref [])
   in
@@ -440,9 +454,13 @@ let solve_caps_once ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
            | None -> parent_low := min !parent_low !low)
     done
   in
-  match Hashtbl.iter (fun k _ -> if not (Hashtbl.mem value k) then walk k) refs with
-  | exception Order_dependent -> None
-  | () ->
+  Hashtbl.iter (fun k _ -> if not (Hashtbl.mem value k) then walk k) refs;
+  let has_value k = Hashtbl.find_opt value k <> Some [] in
+  if List.exists (fun ks -> List.compare_length_with (List.filter has_value ks) 1 > 0) !ambiguous
+  then begin
+    incr order_dependent_solves;
+    None
+  end else
     let rows : (string, row) Hashtbl.t = Hashtbl.create (Hashtbl.length known) in
     let put k caps = Hashtbl.replace rows k { empty_row with caps } in
     Hashtbl.iter
