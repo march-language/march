@@ -6,6 +6,7 @@
 #   scripts/quic-tls-test.sh --engine               # the engine's test
 #   scripts/quic-tls-test.sh --h3                   # test/test_h3_conn.c: HTTP/3 on the engine
 #   scripts/quic-tls-test.sh --threads [--tsan]    # test/test_quic_threads.c: its locking contract
+#   scripts/quic-tls-test.sh --sock                 # test/test_quic_sock.c: the UDP sockets
 #   scripts/quic-tls-test.sh --fuzz                 # test/fuzz_quic.c, seeded inputs
 #   scripts/quic-tls-test.sh --libfuzzer -- ARGS    # the same under libFuzzer (scripts/fuzz-quic.sh)
 #   scripts/quic-tls-test.sh --sanitize             # ASAN and UBSan, ngtcp2 included
@@ -29,6 +30,7 @@ while [ $# -gt 0 ]; do
     --runtime-flags) runtime_flags=1; shift ;;
     --engine) test=test_quic_engine; shift ;;
     --h3) test=test_h3_conn; shift ;;
+    --sock) test=test_quic_sock; shift ;;
     --fuzz) test=fuzz_quic; shift ;;
     --threads) test=test_quic_threads; shift ;;
     --tsan) tsan=1; shift ;;
@@ -121,6 +123,7 @@ flags=(-std=gnu11 -g -O1 -fno-strict-aliasing -fwrapv -DHAVE_CONFIG_H -DNGTCP2_S
 link=() quiet=()
 [ $test = test_quic_threads ] && quiet=(-Wno-unused-function) link=(-lpthread)
 if [ $libfuzzer = 1 ]; then flags+=(-fsanitize=fuzzer-no-link); link=(-fsanitize=fuzzer); fi
+[ $test = test_quic_sock ] && quiet=(-Wno-old-style-declaration) # march_scheduler.h
 [ $test = fuzz_quic ] && quiet=(-Wno-unused-function) # it includes the engine test
 [ $test = fuzz_quic ] && [ $libfuzzer = 0 ] && flags+=(-DFUZZ_QUIC_STANDALONE)
 [ $test = test_h3_conn ] && quiet=(-Wno-unused-function -I"$h3/lib/includes") # so does this one
@@ -155,7 +158,7 @@ for f in "${srcs[@]}"; do
   compile "$f" -Wall -Wextra ${quiet[@]+"${quiet[@]}"} -I"$root/runtime" ${alloc[@]+"${alloc[@]}"}
 done
 # The test seals frames of its own choosing: see mq_test_encrypt.
-[ $test != test_quic_tls ] && compile "$root/runtime/march_quic_engine.c" -Wall -Wextra \
+[ $test != test_quic_tls ] && [ $test != test_quic_sock ] && compile "$root/runtime/march_quic_engine.c" -Wall -Wextra \
   -Dngtcp2_crypto_encrypt_cb=mq_test_encrypt ${alloc[@]+"${alloc[@]}"}
 if [ $runtime_flags = 1 ]; then
   # Stands in for runtime/march_alloc.h's pair; compiled without the defines.

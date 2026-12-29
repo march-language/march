@@ -57,6 +57,8 @@ git log is authoritative for exact commits.
   HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
   that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers find it through the
   `Alt-Svc` header on the server's other answers; a handler that sets `alt-svc` itself decides instead.
+  On Linux it runs on as many threads as the TCP side (`MARCH_HTTP_EVLOOP_THREADS`), up to 8. A client keeps its
+  connection when its address changes, as when a phone goes from Wi-Fi to cellular.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code

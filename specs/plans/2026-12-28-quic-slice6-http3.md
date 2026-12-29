@@ -43,9 +43,9 @@ Cloudflare Tunnel: a DNS-only record, TCP and UDP 443 open, a real certificate, 
 
 - **A job belongs to a connection** (`march_mux_t`, `runtime/march_http_mux.h`), not to a TCP socket's state. HTTP/2 and
   HTTP/3 connections are both one, and share the code that starts handlers and takes answers back.
-- **One loop thread for HTTP/3**, with one UDP socket, one endpoint and no TCP listener. A client that changes its
-  address always reaches the endpoint that knows it, and QUIC work does not slow the TCP loops. The price is that
-  one core does all transport work until slice 4's shards; handlers run on the scheduler as before.
+- **Loop threads of its own for HTTP/3**, without a TCP listener, so that QUIC work does not slow the TCP loops.
+  At first one, with one UDP socket and one endpoint. Since slice 4 there are as many as TCP has, up to 8, on Linux
+  (`specs/progress/2026-12-29-quic-shards-and-speed.md`); handlers run on the scheduler as before.
 - **No heap of deadlines in the loop.** The engine already gives one earliest deadline for all its connections.
   HTTP/3's own timeouts are seconds long, so they are looked for over all connections, when the earliest is due and
   at most every 100 ms.
