@@ -326,6 +326,10 @@ let builtin_names : StringSet.t =
       "bytes_to_u8_arr"; "u8_arr_to_bytes"; "bytes_from_list";
       "stdlib_sha256"; "stdlib_sha512";
       "stdlib_base64_encode"; "stdlib_base64_decode";
+      "stdlib_gzip_encode"; "stdlib_gzip_decode";
+      "stdlib_deflate_encode"; "stdlib_deflate_decode";
+      "stdlib_zstd_encode"; "stdlib_zstd_decode";
+      "stdlib_brotli_encode"; "stdlib_brotli_decode";
       "stdlib_random_bytes";
       "random_int";
       (* System introspection builtins — eval-only in interpreter; in compiled mode

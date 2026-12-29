@@ -2,12 +2,15 @@
 with ngtcp2, nghttp3 or OpenSSL.  Prints one line per check, then "done".
 
   client.py run PORT CA.pem          the checks that need only the server
+  client.py same PORT CA.pem         test_https_native.ml's HTTP/2 checks, over HTTP/3
+  client.py swap PORT CA.pem NEW.pem KEY.pem DIR
+                                     NEW installed as DIR's certificate, under open connections
   client.py cert PORT CA.pem         one request, with that certificate trusted
   client.py stop PORT CA.pem PID     SIGTERM while requests run
   client.py deaf PORT CA.pem         ask for 2 large answers, then 58 more, and take none
   client.py hold PORT CA.pem N SECS  N quiet connections, each used once
 """
-import asyncio, os, signal, ssl, sys, time
+import asyncio, gzip, os, shutil, signal, ssl, sys, time
 
 from aioquic.asyncio import QuicConnectionProtocol, connect
 from aioquic.h3.connection import H3Connection
@@ -25,6 +28,8 @@ class Client(QuicConnectionProtocol):
         super().__init__(*a, **k)
         self.h3 = H3Connection(self._quic)
         self.waiting = {}
+        self.headers = {}             # of each stream's answer
+        self.order = []               # streams, as their answers ended
         self.ended = asyncio.get_running_loop().create_future()
 
     def quic_event_received(self, event):
@@ -41,20 +46,22 @@ class Client(QuicConnectionProtocol):
                 continue
             w = self.waiting[e.stream_id]
             if isinstance(e, HeadersReceived):
+                self.headers[e.stream_id] = dict(e.headers)
                 w[1] = int(dict(e.headers)[b":status"])
             elif isinstance(e, DataReceived):
                 w[2] += e.data
             if e.stream_ended:
+                self.order.append(e.stream_id)
                 self.waiting.pop(e.stream_id)
                 w[0].set_result((w[1], bytes(w[2])))
 
-    def start(self, path, body=None):
+    def start(self, path, body=None, more=()):
         """The stream and what it answers: (status, body), or (None, code) for a reset."""
         sid = self._quic.get_next_available_stream_id()
         fut = asyncio.get_running_loop().create_future()
         self.waiting[sid] = [fut, None, bytearray()]
         self.h3.send_headers(sid, [(b":method", b"GET" if body is None else b"POST"), (b":scheme", b"https"),
-                                   (b":authority", b"localhost"), (b":path", path.encode())], body is None)
+                                   (b":authority", b"localhost"), (b":path", path.encode()), *more], body is None)
         if body is not None:
             self.h3.send_data(sid, body, True)
         self.transmit()
@@ -62,6 +69,11 @@ class Client(QuicConnectionProtocol):
 
     async def get(self, path, body=None, within=30):
         return await asyncio.wait_for(self.start(path, body)[1], within)
+
+    async def full(self, path, more=()):
+        sid, fut = self.start(path, None, more)
+        r = await asyncio.wait_for(fut, 30)
+        return r[0], self.headers.get(sid, {}), r[1]
 
 
 def open_(port, ca, **more):
@@ -164,6 +176,75 @@ async def run(port, ca):
     await asyncio.gather(quiet(), idle(), stalled())
 
 
+async def same(port, ca):
+    async with open_(port, ca) as c:
+        r = await c.full("/hdr", [(b"x-probe", b"seen")])
+        check("a header each way", (r[0], r[1].get(b"x-answer"), r[2]) == (200, b"yes", b"hdr:seen"), r)
+        check("no Alt-Svc over HTTP/3", b"alt-svc" not in r[1], r)
+        r = [(await c.get(p))[0] for p in ("/boom", "/meta")]
+        check("a panic costs its own stream only", r == [500, 200], r)
+        body = bytes((i * 7919 + i // 256) & 255 for i in range(65536))
+        r = await c.get("/echo", body)
+        check("every byte value, there and back", r == (200, body), (r[0], len(r[1])))
+
+        s, h, b = await c.full("/static/app.css")
+        check("a static file", (s, h.get(b"content-type"), h.get(b"vary"), b) ==
+              (200, b"text/css", b"accept-encoding", b"body { color: red }"), (s, h, b))
+        s, h, b = await c.full("/static/app.css", [(b"accept-encoding", b"br")])
+        check("... and its brotli copy", (s, h.get(b"content-encoding"), b) == (200, b"br", b"BROTLI-COPY"), (s, h, b))
+        s, h, b = await c.full("/json", [(b"accept-encoding", b"gzip")])
+        check("compressed JSON", s == 200 and h.get(b"content-encoding") == b"gzip"
+              and gzip.decompress(b) == b'{"id":1,"name":"march"},' * 100, (s, h, len(b)))
+
+        # 32 requests in one go make one job.  The first parks, and the others are
+        # taken back from it and answered.
+        c.order.clear()
+        t = time.monotonic()
+        slow, slowed = c.start("/slow")
+        rest = [c.start("/meta")[1] for _ in range(31)]
+        r = await asyncio.gather(*rest)
+        took = time.monotonic() - t
+        await slowed
+        check("31 requests behind a slow one, sent with it", took < 1 and len(r) == 31 and c.order[-1] == slow, (took, c.order))
+        c.order.clear()
+        slow, slowed = c.start("/slow")
+        await asyncio.sleep(0.3)
+        late = [c.start(p, b)[0] for p, b in (("/meta", None), ("/echo", b"x"))]
+        await slowed
+        check("later requests overtake a slow one", sorted(c.order[:2]) == late and c.order[2:] == [slow], c.order)
+
+        gone = open_(port, ca)
+        g = await gone.__aenter__()
+        for _ in range(3):
+            g.start("/slow")
+        await asyncio.sleep(0.3)
+        await gone.__aexit__(None, None, None)
+        await asyncio.sleep(1.6)                # its handlers come back to nobody
+    async with open_(port, ca) as c:
+        r = await c.get("/meta")
+        check("a client that left while its handlers ran", r[0] == 200, r)
+
+
+async def swap(port, ca, new, key, into):
+    async with open_(port, ca) as quiet, open_(port, ca) as busy:
+        await quiet.get("/meta")
+        held = busy.start("/held")[1]           # 4 s
+        await asyncio.sleep(0.2)
+        for src, name in (key, "live-key.pem"), (new, "live-cert.pem"):
+            shutil.copy(src, os.path.join(into, name + ".new"))
+            os.replace(os.path.join(into, name + ".new"), os.path.join(into, name))
+        for _ in range(12):
+            await asyncio.sleep(0.25)
+            await quiet.get("/meta")
+        async with open_(port, new) as c:
+            r = await c.get("/meta")
+            check("a new connection gets the new certificate", r[0] == 200, r)
+        r = await quiet.get("/meta")
+        check("a connection from before it goes on", r[0] == 200, r)
+        r = await asyncio.wait_for(held, 10)
+        check("... and one whose handler was running", r == (200, b"held"), r)
+
+
 async def cert(port, ca):
     async with open_(port, ca) as c:
         r = await c.get("/meta")
@@ -171,8 +252,11 @@ async def cert(port, ca):
 
 
 async def stop(port, ca, pid):
-    async with open_(port, ca) as c, open_(port, ca) as other:
+    async with open_(port, ca) as c, open_(port, ca) as other, open_(port, ca) as stuck:
         await other.get("/meta")
+        await stuck.get("/meta")
+        stuck.start("/big")
+        stuck.datagram_received = lambda data, addr: None       # it takes none of it
         asked = [c.start(p)[1] for p in ("/slow", "/slow/big", "/big")]
         await asyncio.sleep(0.3)
         os.kill(int(pid), signal.SIGTERM)
@@ -181,11 +265,16 @@ async def stop(port, ca, pid):
         code = await asyncio.wait_for(asyncio.shield(other.ended), 5)
         took = time.monotonic() - t
         check("a connection that waits for nothing is closed at once", code == 0x100 and took < 1.4, (code, took))
+        c.h3._received_goaway_id = None         # aioquic would not send it
+        r = await asyncio.wait_for(c.start("/meta")[1], 5)
+        check("a request after GOAWAY is refused", r == (None, 0x10B), r)
         r = await asyncio.wait_for(asyncio.gather(*asked), 10)
         check("requests under way are answered", [(s, len(b)) for s, b in r] == [(200, 4), (200, 4 << 20), (200, 4 << 20)],
               [(s, len(b)) for s, b in r])
         code = await asyncio.wait_for(asyncio.shield(c.ended), 5)
         check("... and then the connection is closed", code == 0x100, code)
+        print("done", flush=True)
+        os._exit(0)                             # no goodbye from the stuck one
 
 
 async def deaf(port, ca):
@@ -222,5 +311,5 @@ async def hold(port, ca, n, secs):
     os._exit(0)
 
 
-asyncio.run({"run": run, "cert": cert, "stop": stop, "deaf": deaf, "hold": hold}[sys.argv[1]](*sys.argv[2:]))
+asyncio.run({"run": run, "same": same, "swap": swap, "cert": cert, "stop": stop, "deaf": deaf, "hold": hold}[sys.argv[1]](*sys.argv[2:]))
 print("done", flush=True)

@@ -19885,7 +19885,7 @@ let test_let_record_destructure_unknown_field_rejected () =
 let test_record_field_mismatch_note_polarity () =
   let ctx = typecheck {|mod T do
   needs IO.Console
-    fn width({ w: w }) : Int do w end
+    fn width(r : { w : Int }) : Int do r.w end
     fn main() : Unit needs IO.Console do Authority.ignore(println(int_to_string(width({ w: 8, h: 9 })))) end
   end|} in
   let notes =
@@ -21581,6 +21581,85 @@ let launch_request_suite =
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
 
+(* ── Fields of a record whose type is not known ───────────────────────────
+   `{ r with b: 5 }` and `{ b: x }` ask an unknown record for a field and leave
+   the rest of it open; the callers of a function that does so are checked.
+   specs/progress/2026-12-28-record-update-unknown-fields.md *)
+
+let unknown_record_tests =
+  let errors body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+        if d.severity = March_errors.Errors.Error then Some d.message else None) in
+  let ok name body = Alcotest.test_case name `Quick (fun () ->
+      Alcotest.(check (list string)) "no errors" [] (errors body)) in
+  let rejected name needle body = Alcotest.test_case name `Quick (fun () ->
+      match errors body with
+      | [ m ] when contains needle m -> ()
+      | es -> Alcotest.failf "expected one error with %S, got: %s" needle
+                (String.concat " | " es)) in
+  let set_b = "fn set_b(r, v : Int) do { r with b: v } end\n" in
+  let actor =
+    "actor Box do\n state { n : Int }\n init { n: 0 }\n\
+     on Bump() do\n h(state)\n end\n end\n" in
+  let cycle record =
+    "mod B do\n fn g(r, k) do\n let s = { r with x: 1 }\n s.x + A.f(k)\n end\n end\n\
+     mod A do\n fn f(k) do if k == 0 do 0 else B.g(" ^ record ^ ", k - 1) end end\n end" in
+  [ ok "the other fields of an updated record can be read"
+      "fn f(r) do\n let s = { r with b: 5 }\n s.a + s.b\n end";
+    ok "a caller's record may have more fields"
+      (set_b ^ "fn g() : Int do\n let s = set_b({ a: 1, b: 2 }, 3)\n s.a + s.b\n end");
+    ok "a pattern in a function takes any record with the field"
+      "fn f(r) do\n match r do\n { b: x } -> x\n end\n end\n\
+       fn g() : Int do f({ a: \"s\", b: 2 }) end";
+    ok "one function, two field types"
+      "fn set(r, v) do { r with b: v } end\n\
+       fn g() : Int do\n let s = set({ b: 1 }, 2)\n s.b\n end\n\
+       fn h() : String do\n let s = set({ b: \"x\" }, \"y\")\n s.b\n end";
+    ok "record_put with a new key gives a record that has it"
+      "fn f() : String do\n let r = record_put({ x: 1 }, \"a\", \"s\")\n r.a\n end";
+    rejected "a caller's record without the field" "does not have a field called `b`"
+      (set_b ^ "fn g() do set_b({ a: 1 }, 3) end");
+    rejected "a caller's field of another type" "expected `Int` but got `String`"
+      (set_b ^ "fn g() do set_b({ b: \"s\" }, 3) end");
+    rejected "a caller's value that is no record" "I need a record with a field `b`"
+      (set_b ^ "fn g() do set_b(3, 3) end");
+    rejected "two updates of one field at two types" "expected"
+      "fn f(r) do\n let s = { r with b: 5 }\n { s with b: \"x\" }\n end";
+    rejected "an updated field read at another type" "expected `String` but got `Int`"
+      "fn f(r) : String do\n let s = { r with b: 5 }\n s.b\n end";
+    rejected "a local function is not generic in a field of a record it captures"
+      "expected `Int` but got `String`"
+      "fn f(r) do\n let g = fn x -> { r with b: x }\n let p = g(1)\n g(\"s\")\n end";
+    ok "a type variable in the signature is asked for the field too"
+      "fn f(r : a) : a do { r with b: 5 } end\n\
+       fn p(r : a) : a do record_put(f(r), \"z\", 5) end\n\
+       fn g() : Int do\n let s = p({ a: 1, b: 2, z: 3 })\n s.a + s.b\n end";
+    rejected "a signature's type variable, a record without the field"
+      "does not have a field called `z`"
+      "fn p(r : a) : a do record_put(r, \"z\", 5) end\n\
+       fn g() do p({ x: 1 }) end";
+    rejected "record_put's result is not a record without the new field"
+      "but got `{ x : Int, z : Int }`"
+      "type P = { x : Int }\nfn f(p : P) : P do record_put(p, \"z\", 5) end";
+    rejected "record_put changes the type of the field it replaces"
+      "expected `Int` but got `String`"
+      "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";
+    (* Uses checked before the definition: a helper written below the actor that
+       calls it, and one member of a module cycle. *)
+    ok "an actor's helper written below it"
+      (actor ^ "fn h(s) do { s with n: s.n + 1 } end");
+    rejected "an actor's helper that needs a field the state lacks"
+      "does not have a field called `m`"
+      (actor ^ "fn h(s) do { s with m: 1 } end");
+    rejected "an actor's helper that changes a state field's type"
+      "expected `String` but got `Int`"
+      (actor ^ "fn h(s) do { s with n: \"x\" } end");
+    ok "module cycle, a record with the field" (cycle "{ x: 1, y: k }");
+    rejected "module cycle, a record without the field"
+      "does not have a field called `x`" (cycle "{ y: k }");
+  ]
+
 let compiler_suites =
   [
       launch_request_suite;
@@ -23011,4 +23090,5 @@ let compiler_suites =
           Alcotest.test_case "fn pair -> match pair rewrite: no error"          `Quick test_curried_lambda_match_rewrite_ok;
           Alcotest.test_case "(pair) -> Int -> Int callback: no error"          `Quick test_curried_lambda_pair_then_arg_ok;
         ] );
+      ( "unknown_record_fields", unknown_record_tests );
   ]

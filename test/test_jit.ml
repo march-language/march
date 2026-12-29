@@ -514,6 +514,35 @@ let test_repl_let_once_interp () =
   check_let_once ~label:"interpreter"
     (run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" let_once_session)
 
+(* ── a record whose fields are known only at run time ──────────────────
+   A field read from one is an erased word.  The prompt printed it as it was:
+   `r.b` gave 15 for 7, and a String its address.  An update's field type also
+   has to survive from one input to the next, since each is its own module. *)
+
+let unknown_record_session =
+  [ "let r = record_from_list([(\"a\", 1), (\"b\", 7), (\"c\", 9)])";
+    "let s = { r with b: 55 }"; "s.b"; "s.a * 1000 + r.b"; "r.c + 300"; "r.b";
+    "let t = record_from_list([(\"m\", \"y\" ++ \"2\"), (\"n\", \"x\" ++ \"1\")])";
+    "let u = { t with n: \"new\" ++ \"er\" }"; "u.n"; "u.m";
+    "let f = record_put(r, \"f\", 2.5)"; "{ f with f: 3.5 }.f +. f.f" ]
+
+let check_unknown_record ~label (out, code) =
+  Alcotest.(check int) (label ^ ": REPL exit code") 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle:(needle ^ "\n") out) then
+        Alcotest.failf "%s: expected %S, got:\n%s" label needle out)
+    [ "= 55"; "= 1007"; "= 309"; "= 7"; "= \"newer\""; "= \"y2\""; "= 6" ]
+
+let test_repl_unknown_record_clang () =
+  if clang_available () then
+    check_unknown_record ~label:"clang backend"
+      (run_repl_session ~env_prefix:"" unknown_record_session)
+
+let test_repl_unknown_record_orc () =
+  if clang_available () && March_jit.Jit_orc.available () then
+    check_unknown_record ~label:"ORC backend"
+      (run_repl_session ~env_prefix:"MARCH_JIT_BACKEND=orc" unknown_record_session)
+
 (* ── tiered prelude on a cold start ────────────────────────────────────
    With no cached stdlib prelude, a session compiles an unoptimized prelude
    for itself and leaves an optimized one building in the background; the
@@ -2900,6 +2929,10 @@ let () =
         test_repl_let_once_orc;
       Alcotest.test_case "a let's right-hand side runs once (interpreter)" `Quick
         test_repl_let_once_interp;
+      Alcotest.test_case "fields of a record of unknown shape (clang JIT)" `Slow
+        test_repl_unknown_record_clang;
+      Alcotest.test_case "fields of a record of unknown shape (ORC JIT)" `Slow
+        test_repl_unknown_record_orc;
       Alcotest.test_case "module typed at the prompt is callable (clang JIT)" `Slow
         test_repl_typed_module_clang;
       Alcotest.test_case "prompt module with needs and a capability call (clang JIT)" `Slow
