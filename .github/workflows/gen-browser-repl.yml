@@ -50,7 +50,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50  # +20 for a cold pinned-z3 build (march-setup)
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       - name: Set up toolchain (OCaml + cached opam deps + system libs)
         timeout-minutes: 30  # a cold pinned-z3 build (march-setup) takes ~15 min
@@ -82,7 +87,7 @@ jobs:
         run: |
           scripts/bot-pr.sh bot/browser-repl \
             "browser: regenerate the in-browser REPL and live compiler" \
-            "Built from ${GITHUB_SHA} by \`gen-browser-repl.yml\`, which ran the browser smoke tests on this build. march-lang.org serves these files once this is merged. A newer run replaces the commit on this branch." \
+            "Built from $(git rev-parse HEAD) by \`gen-browser-repl.yml\`, which ran the browser smoke tests on this build. march-lang.org serves these files once this is merged. A newer run replaces the commit on this branch." \
             docs/assets/march.js docs/assets/march_compile.js docs/assets/march_stdlib.js \
             docs/assets/march_stdlib_index.js docs/assets/stdlib docs/assets/tetris
 
