@@ -121,6 +121,13 @@ let direct_app ~(arity : int option) (apply_var : Tir.var) (clo : Tir.var)
     Tir.ELet (u, Tir.ETuple [], Tir.EApp (apply_var, [ Tir.AVar clo; Tir.AVar u ]))
   | _ -> Tir.EApp (apply_var, Tir.AVar clo :: args)
 
+(** What [run] reads off the module's apply functions.  Lazy: most rounds of
+    the optimiser convert no call. *)
+type tables = {
+  erased : (string, unit) Hashtbl.t;   (* signature not concrete ([concrete_apply_sig]) *)
+  arities : (string, int) Hashtbl.t;   (* parameter count, [$clo] included *)
+}
+
 (** The direct call replacing [ECallPtr(AVar v, args)].  The apply function
     takes ($clo, original_params...); we pass [AVar v] as the first argument
     (the closure pointer itself).
@@ -137,9 +144,10 @@ let direct_app ~(arity : int option) (apply_var : Tir.var) (clo : Tir.var)
     Before, `let keep = fn (p, x) -> p` called directly with Float arguments
     leaked one box per call
     (specs/progress/2026-10-02-known-call-generic-lambda-float-leak.md). *)
-let known_app ~(erased : (string, unit) Hashtbl.t) ~(arities : (string, int) Hashtbl.t)
+let known_app ~(tables : tables Lazy.t)
     ~(ret : Tir.ty)
     (v : Tir.var) (apply_name : string) (args : Tir.atom list) : Tir.expr =
+  let { erased; arities } = Lazy.force tables in
   let v_ty =
     if Hashtbl.mem erased apply_name then
       Tir.TFn (Tir.TPtr Tir.TUnit :: List.map Mono.atom_ty args, ret)
@@ -148,13 +156,11 @@ let known_app ~(erased : (string, unit) Hashtbl.t) ~(arities : (string, int) Has
   let apply_var = { Tir.v_name = apply_name; v_ty; v_lin = Tir.Unr } in
   direct_app ~arity:(Hashtbl.find_opt arities apply_name) apply_var v args
 
-(** [erased] holds the apply functions whose signature is not concrete
-    ([concrete_apply_sig]); [ret] is the type of the expression being
+(** [ret] is the type of the expression being
     traversed (see [known_app]). *)
-let rec go ~changed ~(erased : (string, unit) Hashtbl.t)
-    ~(arities : (string, int) Hashtbl.t) ~(ret : Tir.ty)
+let rec go ~changed ~(tables : tables Lazy.t) ~(ret : Tir.ty)
     ~(self : self_clo) (env : clo_env) : Tir.expr -> Tir.expr =
-  let go = go ~erased ~arities in
+  let go = go ~tables in
   function
 
   (* ── Track closure allocations ──────────────────────────────────────── *)
@@ -206,7 +212,7 @@ let rec go ~changed ~(erased : (string, unit) Hashtbl.t)
     (match List.assoc_opt v.Tir.v_name env with
      | Some apply_name ->
        changed := true;
-       known_app ~erased ~arities ~ret v apply_name args
+       known_app ~tables ~ret v apply_name args
      | None -> Tir.ECallPtr (Tir.AVar v, args))
 
   (* ── Recursive traversal ────────────────────────────────────────────── *)
@@ -234,15 +240,21 @@ let rec go ~changed ~(erased : (string, unit) Hashtbl.t)
     Tir.ESeq (go ~changed ~ret:Tir.TUnit ~self env e1, go ~changed ~ret ~self env e2)
   | other -> other
 
+(* Whether a function has a call to convert depends on its own body; [tables]
+   only shapes the call it is converted to. *)
+let settled : unit Fn_memo.t = Fn_memo.create ()
+
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
-  let erased = Hashtbl.create 16 in
-  let arities = Hashtbl.create 64 in
-  List.iter (fun fd ->
-    if Tir_names.is_apply_fn fd.Tir.fn_name then
-      Hashtbl.replace arities fd.Tir.fn_name (List.length fd.Tir.fn_params);
-    if Tir_names.is_apply_fn fd.Tir.fn_name && not (concrete_apply_sig fd) then
-      Hashtbl.replace erased fd.Tir.fn_name ()) m.Tir.tm_fns;
-  { m with Tir.tm_fns = List.map (fun fd ->
+  let tables = lazy (
+    let erased = Hashtbl.create 16 in
+    let arities = Hashtbl.create 64 in
+    List.iter (fun fd ->
+      if Tir_names.is_apply_fn fd.Tir.fn_name then begin
+        Hashtbl.replace arities fd.Tir.fn_name (List.length fd.Tir.fn_params);
+        if not (concrete_apply_sig fd) then Hashtbl.replace erased fd.Tir.fn_name ()
+      end) m.Tir.tm_fns;
+    { erased; arities }) in
+  Fn_memo.map_fns settled ~changed (fun ~changed (fd : Tir.fn_def) ->
     let self =
       if Tir_names.is_apply_fn fd.Tir.fn_name then
         match fd.Tir.fn_params with
@@ -250,5 +262,4 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
         | [] -> None
       else None
     in
-    { fd with Tir.fn_body = go ~changed ~erased ~arities ~ret:fd.Tir.fn_ret_ty ~self [] fd.Tir.fn_body }
-  ) m.Tir.tm_fns }
+    { fd with Tir.fn_body = go ~changed ~tables ~ret:fd.Tir.fn_ret_ty ~self [] fd.Tir.fn_body }) m

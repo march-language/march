@@ -1199,6 +1199,59 @@ let nested_runtime_project () =
 
 let nested_runtime_libs () = [ dep "nest_ra"; dep "nest_rb" ]
 
+let lifecycle_grant = "IO.FileRead(\"/srv/data\"), IO.Spawn, IO.Console, Actor.Introspect"
+
+(* Under grants a build lowers only the stdlib bodies the program reaches
+   ([Lower.lower_module ~lazy_bodies]), so the grant passes run over a module
+   with stubs in it.  The emitted program must be the one eager lowering
+   gives, byte for byte, for every kind of frame they build: scoped and
+   unscoped grants, spawns, module-level values, externs, impls reached by
+   dispatch, and nested grants. *)
+let test_lazy_lowering_same_ir () =
+  let g pkg scope = [ (pkg, dep pkg, scope) ] in
+  let grants gs () = project ~grants:gs () in
+  let read_file p = In_channel.with_open_bin p In_channel.input_all in
+  let data = "IO.FileRead(\"/srv/data\")" in
+  let cases =
+    [ ("scoped_refusal", grants (g "reader" data), [ dep "reader" ]);
+      ("module_value", grants (g "leaky" data), [ dep "leaky" ]);
+      ("extern_value", grants (g "pidval" "IO.Foreign"), [ dep "pidval" ]);
+      ("app_impl", grants (g "genx" "()"), [ dep "genx" ]);
+      ("lifecycle", grants (g "lifecycle" lifecycle_grant), [ dep "lifecycle" ]);
+      ("nested_runtime", nested_runtime_project, nested_runtime_libs ()) ] in
+  with_reset (fun () ->
+      List.iter (fun (name, project, libs) ->
+          let d = project () in
+          write (Filename.concat d "main.march") (read_file (app name));
+          let emit what flags =
+            let out = Filename.concat d (what ^ ".out") in
+            let code = Sys.command
+                (Printf.sprintf
+                   "cd %s && rm -f main.ll && HOME=%s MARCH_LIB_PATH=%s MARCH_DEP_GRANTS=%s %s \
+                    --emit-llvm --timings %s main.march > %s 2>&1"
+                   (Filename.quote d) (Filename.quote (Lazy.force private_home))
+                   (Filename.quote (String.concat ":" libs))
+                   (Filename.quote (Filename.concat d "dep-grants"))
+                   (Filename.quote (main_exe ())) flags (Filename.quote out)) in
+            let text = read_file out in
+            if code <> 0 then Alcotest.failf "%s (%s): exit %d\n%s" name what code text;
+            let lower_line =
+              List.find_opt (fun l -> has_sub l "[timings]" && has_sub l " lower ")
+                (String.split_on_char '\n' text) in
+            let counts = match lower_line with
+              | Some l -> (match String.index_opt l '=' with
+                  | Some i -> String.sub l i (String.length l - i)
+                  | None -> l)
+              | None -> Alcotest.failf "%s (%s): no `lower` stamp" name what in
+            (read_file (Filename.concat d "main.ll"), counts) in
+          let lazy_ir, lazy_counts = emit "lazy" "" in
+          let eager_ir, eager_counts = emit "eager" "--disable-pass lazy-lower" in
+          if lazy_counts = eager_counts then
+            Alcotest.failf "%s: lazy lowering did not engage" name;
+          if not (String.equal lazy_ir eager_ir) then
+            Alcotest.failf "%s: lazy and eager lowering emit different programs (see %s)" name d)
+        cases)
+
 (* Without nested grants the pass hands back the module itself (so a build
    with none emits exactly what it did before), with grants or without. *)
 let test_no_edges_identity () =
@@ -1387,8 +1440,6 @@ let test_app_impl_from_interpolation () =
    handler, on_stop, a supervised child and its restart), a task the
    package spawns, and a panic inside it.  Each runs under the grant, and
    the app's authority is back after each; interp and native agree. *)
-let lifecycle_grant = "IO.FileRead(\"/srv/data\"), IO.Spawn, IO.Console, Actor.Introspect"
-
 let test_lifecycle_under_grant () =
   with_reset (fun () ->
       let l = dep "lifecycle" in
@@ -2000,6 +2051,8 @@ let tests =
           test_repl_load_command_checked;
         Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
+        Alcotest.test_case "lazy and eager lowering emit the same program" `Quick
+          test_lazy_lowering_same_ir;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick
           test_proof_bit_read;
         Alcotest.test_case "a library let naming its own fn builds (no grants)" `Quick

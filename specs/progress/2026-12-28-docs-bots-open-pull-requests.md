@@ -20,7 +20,15 @@ no job reads the committed copies.
 
 Test: `scripts/test-bot-pr.sh` (CI: doc-lint), with a local remote and a fake `gh`.
 
+The bots built from the commit that triggered the run. #1729 and #1730 conflicted: each
+run had waited in the queue while the same bot's previous pull request was merged, so
+both changed the same generated files. All three workflows now check out `main` as it is
+when the job starts.
+
 ## Not covered
+
+- Merging a bot's pull request while that bot is running can still leave its next one
+  with a conflict. Running the workflow again rebuilds it.
 
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must
   be on. The script names it when GitHub refuses.

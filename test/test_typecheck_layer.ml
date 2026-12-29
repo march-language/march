@@ -283,6 +283,47 @@ let test_emit_llvm_same () =
   chk_string "cold IR = layers-off IR" off cold;
   chk_string "warm IR = layers-off IR" off warm_ir
 
+(* The parts of a split build's pre-emit keys (Unit_key) that describe the
+   whole program must not depend on whether a layer was used: the first builds
+   after a dependency changes go from no layer to a layer, and a part that
+   moved made each of them emit every unit.  The program's IO module names
+   did, being listed in the order the modules were checked. *)
+let test_emit_key_same () =
+  with_project @@ fun dir ->
+  List.iter (fun (rel, name, cap) ->
+      write_file (Filename.concat dir rel)
+        (Printf.sprintf "mod %s do\n  needs %s\n  fn id(n : Int) : Int do n end\nend\n" name cap))
+    [ "deps/alpha/clock.march", "DepClock", "IO.Clock"; "deps/beta/files.march", "DepFiles", "IO.FileRead";
+      "app/lib/app_rand.march", "AppRand", "IO.Random"; "app/lib/app_clock.march", "AppClock", "IO.Clock" ];
+  (* One output path for every build: a MARCH_* variable is in the layer key. *)
+  let out = Filename.concat dir "parts" in
+  let parts i layers =
+    (* Another literal, so no build is answered from the artifact cache; a
+       body is not among the parts. *)
+    write_file (Filename.concat dir "app/entry.march")
+      (Str.global_replace (Str.regexp_string ", 7)") (Printf.sprintf ", %d)" (70 + i)) entry_src
+       (* Only a module the program refers to is in the list. *)
+       |> Str.global_replace (Str.regexp_string "println(Helper.report())")
+         "println(int_to_string(DepClock.id(AppRand.id(DepFiles.id(AppClock.id(1))))))");
+    (try Sys.remove out with Sys_error _ -> ());
+    let (rc, text, notes) =
+      (* The project's modules first: that is the order a check without a
+         layer takes them in, and with one the dependencies come first. *)
+      march ~layers ~lib_path:"lib:../deps/alpha:../deps/beta"
+        ~env:[ "MARCH_UNITS", "2"; "MARCH_EMIT_SKIP_DEBUG", out ] ~dir
+        [ "--compile"; "-o"; "prog"; "entry.march" ] in
+    if rc <> 0 then failf "--compile failed (rc=%d):\n%s" rc text;
+    let t = read_file out in
+    if t = "" then failf "no pre-emit key was computed (build %d)" i;
+    (t, notes) in
+  let (off, _) = parts 1 "0" in
+  let (cold, notes_cold) = parts 2 "eager" in
+  expect_built "first layered build" notes_cold;
+  let (warm, notes_warm) = parts 3 "eager" in
+  expect_hit "second layered build" notes_warm;
+  chk_string "key parts, layer built = layers off" off cold;
+  chk_string "key parts, layer used = layers off" off warm
+
 let test_emit_core_ast_same () =
   with_project @@ fun dir ->
   (* The inferred types of the project's own file.  A build that makes the
@@ -693,6 +734,7 @@ let scenarios : (string * (unit -> unit)) list = [
   "interpreted run: off, cold and warm agree", test_run_same;
   "march check: off, cold and warm print the same", test_march_check_same;
   "--emit-llvm: off, cold and warm emit the same IR", test_emit_llvm_same;
+  "split build: off, cold and warm have the same pre-emit key parts", test_emit_key_same;
   "--emit-core-ast: cold and warm print the same types", test_emit_core_ast_same;
   "verify mode passes", test_verify_mode;
   "stale: an edited dependency misses", test_dependency_edit_misses;

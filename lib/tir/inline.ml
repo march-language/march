@@ -504,11 +504,42 @@ let inline_expr ~changed ?(bound = SSet.empty) (fn_env : (string, Tir.fn_def) Ha
   in
   go bound
 
+(** Every name [e] calls directly ([EApp]), nested functions included, each
+    once. *)
+let called_names (e : Tir.expr) : string list =
+  let seen : (string, unit) Hashtbl.t = Hashtbl.create 16 in
+  let acc = ref [] in
+  let rec go = function
+    | Tir.EApp (f, _) ->
+      let n = f.Tir.v_name in
+      if not (Hashtbl.mem seen n) then (Hashtbl.replace seen n (); acc := n :: !acc)
+    | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> go a; go b
+    | Tir.ELetRec (fns, b) ->
+      List.iter (fun (f : Tir.fn_def) -> go f.Tir.fn_body) fns; go b
+    | Tir.ECase (_, branches, default) ->
+      List.iter (fun (b : Tir.branch) -> go b.Tir.br_body) branches;
+      Option.iter go default
+    | _ -> ()
+  in
+  go e;
+  !acc
+
+(* What a round asks of each function, kept between rounds ([Fn_memo]). *)
+let memo_small : bool Fn_memo.t = Fn_memo.create ()
+let memo_pure : bool Fn_memo.t = Fn_memo.create ()
+let memo_calls : string list Fn_memo.t = Fn_memo.create ()
+let memo_free : SSet.t Fn_memo.t = Fn_memo.create ()
+
+(** At most [inline_size_threshold] nodes. *)
+let is_small =
+  Fn_memo.get memo_small (fun fd -> node_count fd.Tir.fn_body <= inline_size_threshold)
+
+(** [Purity.is_pure] of the body. *)
+let has_pure_body = Fn_memo.get memo_pure (fun fd -> Purity.is_pure fd.Tir.fn_body)
+
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   let fn_env : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 16 in
   List.iter (fun fd ->
-    let is_pure     = Purity.is_pure fd.Tir.fn_body in
-    let is_small    = node_count fd.Tir.fn_body <= inline_size_threshold in
     (* Hot Code Reload: a reloadable (boundary) function must never be inlined,
        or its call sites would be fixed into callers and could not be swapped. *)
     let is_reloadable = never_inline fd.Tir.fn_name in
@@ -516,15 +547,25 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
        has several callers. Its mismatch arm releases the callback after
        Perceus, so the ordinary purity check excludes it. *)
     let exposes_native_map = fd.Tir.fn_name = "Gpu.map2" in
-    if (is_pure || exposes_native_map) && is_small && not is_reloadable then
+    if is_small fd && not is_reloadable && (exposes_native_map || has_pure_body fd) then
       Hashtbl.add fn_env fd.Tir.fn_name fd
   ) m.Tir.tm_fns;
   let recursive = recursive_candidate_names fn_env in
   SSet.iter (Hashtbl.remove fn_env) recursive;
   let free = Hashtbl.create (Hashtbl.length fn_env) in
-  Hashtbl.iter (fun name fd -> Hashtbl.replace free name (free_names fd)) fn_env;
-  { m with Tir.tm_fns = List.map (fun fd -> with_host fd @@ fun () ->
+  Hashtbl.iter (fun name fd ->
+      Hashtbl.replace free name (Fn_memo.get memo_free free_names fd)) fn_env;
+  (* [inline_expr] rewrites nothing but calls of a name in [fn_env], so a
+     function with no such call is returned as it is. *)
+  let one (fd : Tir.fn_def) =
+    let calls = Fn_memo.get memo_calls (fun fd -> called_names fd.Tir.fn_body) fd in
+    if not (List.exists (Hashtbl.mem fn_env) calls) then fd
+    else
+      with_host fd @@ fun () ->
       let bound =
         List.fold_left (fun s (v : Tir.var) -> SSet.add v.Tir.v_name s) SSet.empty fd.Tir.fn_params in
-      { fd with Tir.fn_body = inline_expr ~changed ~bound fn_env free fd.Tir.fn_body }
-    ) m.Tir.tm_fns }
+      let c = ref false in
+      let body = inline_expr ~changed:c ~bound fn_env free fd.Tir.fn_body in
+      if !c then (changed := true; { fd with Tir.fn_body = body }) else fd
+  in
+  { m with Tir.tm_fns = List.map one m.Tir.tm_fns }

@@ -66,6 +66,17 @@ the last stage that had it, and `--no-opt` keeps it. `why-miss` says which layer
 will hit (source-level, post-TIR, neither) and names each changed input; it needs
 one successful build of FILE in this project first.
 
+## Who calls this, and what does it reach?
+
+`march query callers` reads one program's final IR, after inlining. For the source program,
+or a whole project, use the typechecker's facts:
+```bash
+march facts FILE | grep -P '^refs\t.*\tMod\.fn$'   # one file: who names Mod.fn
+forge facts --rules q.dl 'above(F)'               # a project: everything that reaches it
+forge test --affected --explain                   # which tests the last edit can have broken
+```
+The `forge-ask` skill has the rules and the other questions `forge` answers.
+
 ## What can this function value reach?
 
 **First command:**

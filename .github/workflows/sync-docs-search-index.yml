@@ -55,7 +55,12 @@ jobs:
     if: github.ref == 'refs/heads/main'  # the pull request is against main
     runs-on: ubuntu-24.04
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       # Fast path: `--check` only hashes the docs sources — no Jekyll, no Node, seconds.
       # When the committed index already matches (the common case, e.g. a change to
@@ -97,5 +102,5 @@ jobs:
           scripts/gen-docs-search-index.sh --check
           scripts/bot-pr.sh bot/search-index \
             "docs: sync pagefind search index with docs sources" \
-            "Built from ${GITHUB_SHA} by \`sync-docs-search-index.yml\`. Search on march-lang.org uses it once this is merged. A newer run replaces the commit on this branch." \
+            "Built from $(git rev-parse HEAD) by \`sync-docs-search-index.yml\`. Search on march-lang.org uses it once this is merged. A newer run replaces the commit on this branch." \
             docs/pagefind

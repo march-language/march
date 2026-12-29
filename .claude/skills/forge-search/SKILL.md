@@ -54,6 +54,9 @@ forge search --callers ClusterNode.start
 Use it before deleting or renaming a declaration, and before grepping to check whether something
 is still used.
 
+It lists direct uses. For anything that follows a chain (what `main` never reaches, everything
+that reaches a function, why a capability is needed), load the `forge-ask` skill.
+
 ### By law (`--law`)
 
 Searches the theorems of `@[lemma]`s, as written: a lemma matches when its theorem contains the

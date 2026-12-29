@@ -842,6 +842,13 @@ pass with a label `"tir-opt-{iter}-{pass}"`, and an optional `~hot_reload`
 config that it installs into `Inline.boundary_config` for the duration of the
 run (restored via `Fun.protect`).
 
+A pass does not walk a function again in a later iteration if it left it alone and
+no pass has changed it since (`lib/tir/fn_memo.ml`). Two rules for a pass in this
+loop follow. It must set `~changed` on every rewrite: a rewrite it does not report
+is thrown away. And what it keeps with `Fn_memo` must be a fact of the function
+alone; anything that depends on the rest of the module is recomputed each
+iteration.
+
 > **Correction (2026-08-25 claim audit): this was the worst error in the
 > document after §17.** The previous text claimed the loop runs
 > "**Inline → Fold → Simplify → DCE**", and illustrated it with a block of

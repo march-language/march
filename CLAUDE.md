@@ -309,6 +309,7 @@ it current when the code it describes changes (doc-lint checks their source poin
 | `march-test` | Writing `.march` unit and property tests (`Check.all`), and running them here. |
 | `march-docs` | `doc` annotations and `march>` doctests; `forge doc`. |
 | `forge-search` | Finding March code by name, type or doc text, and every caller of a name. |
+| `forge-ask` | Questions about a whole project, answered from the compiler's facts: dead code, who reaches what, why a capability is needed, what an upgrade breaks, affected tests, actor deadlocks, rules to keep. |
 | `forge-add` | Adding a dependency to a March project. |
 | `pulse`, `narratives`, `archaeology` | Decision-graph modes (see Decision Graph Workflow below). |
 
@@ -400,6 +401,22 @@ forge search --callers NAME     # reverse-reference: find every resolved call/ct
 
 Always use `forge search` before grepping or manually reading files when looking for modules, functions, or types in March code. Use `--callers` before grepping when checking whether a declaration is still used anywhere.
 
+**For a question about a whole March project, ask `forge` before you read its source.** These
+commands answer from the typechecker's facts, so they see functions passed as values, impl
+methods and calls through dependencies, which reading and grep miss. The `forge-ask` skill has
+rule recipes and how to read the answers.
+
+```
+forge impact PKG [--to V | --path DIR]    # what another version of a dependency would break or change
+forge facts --why-cap IO.Network          # which code needs a capability, and how main reaches it
+forge facts --rules FILE GOAL             # your own Datalog question: dead code, who reaches F
+forge facts --actors                      # actors that may wait for each other for good
+forge test --affected --explain           # only the tests a change can reach
+forge audit --narrow                      # the least authority each dependency can work with
+```
+
+`march facts FILE` gives the same facts for one file without a `forge.toml`.
+
 ## Project layout
 
 ```
@@ -448,7 +465,7 @@ forge/                      build tool (new, build, run, test, deps, search, pub
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
                              and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
-                             OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) and `forge audit --why` are answered there too (Datalog rules in
+                             OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) `forge impact` (impact.march over `march facts --api --diagnostics`: lib/driver/api_facts.ml; test_impact.ml) and `forge audit --why` are answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
                              (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml), and the choice behind `forge test --affected`
                              (`--test-facts`: lib/driver/test_facts.ml; affected.march; test_affected.ml). forge/march/README.md says how a module moves

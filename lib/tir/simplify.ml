@@ -182,9 +182,14 @@ let rec simplify_expr ~user_not ~changed ~pre_perceus : Tir.expr -> Tir.expr = f
     (currently the empty-string concat identities).  The post-Perceus Opt loop
     omits it (default [false]); the dedicated pre-Perceus pipeline step passes
     [~pre_perceus:true]. *)
+(* As in [Fold]: one table per value of [user_not].  Neither is live in the
+   pre-Perceus run, which is outside [Opt.run]. *)
+let settled : unit Fn_memo.t = Fn_memo.create ()
+let settled_user_not : unit Fn_memo.t = Fn_memo.create ()
+
 let run ?(pre_perceus = false) ~changed (m : Tir.tir_module) : Tir.tir_module =
   (* A user top-level `fn not` owns the name (#1177): see [Fold.has_user_not]. *)
   let user_not = Fold.has_user_not m in
-  { m with Tir.tm_fns = List.map (fun fd ->
-      { fd with Tir.fn_body = simplify_expr ~user_not ~changed ~pre_perceus fd.Tir.fn_body }
-    ) m.Tir.tm_fns }
+  let run_fn ~changed (fd : Tir.fn_def) =
+    { fd with Tir.fn_body = simplify_expr ~user_not ~changed ~pre_perceus fd.Tir.fn_body } in
+  Fn_memo.map_fns (if user_not then settled_user_not else settled) ~changed run_fn m

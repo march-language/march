@@ -13,7 +13,7 @@
       is exactly one call site to move it to.
     - Exhaustive reference counting: the eligibility test is "exactly one
       *total* free top-level reference in the whole artifact, and that
-      occurrence is an arity-correct direct [EApp]". [scan_atom]/[scan_expr]
+      occurrence is an arity-correct direct [EApp]". [mentions]
       below must visit every atom position in every body with no gaps —
       that's why [ADefRef], closure-stored atoms, [ECallPtr] targets, etc.
       all count via [NonDirect] rather than being skipped. A future new
@@ -63,7 +63,7 @@
 module SSet = Set.Make (String)
 
 type occurrence =
-  | DirectCall of { caller : string; arity : int }
+  | DirectCall of { arity : int }
   | NonDirect
 
 type summary = {
@@ -178,18 +178,129 @@ let rewrite_expr ~changed candidates candidate_free_names resolve_name ~bound =
   in
   rewrite ~bound
 
+(** One free reference in a body, before the name is resolved against the
+    module. *)
+type mention =
+  | Call of { name : string; arity : int }  (* the callee of a direct [EApp] *)
+  | Value of string                         (* any other [AVar] *)
+  | Def of string                           (* an [ADefRef] *)
+
+(** Every free reference in [fn], once per occurrence.  This is a fact of the
+    function alone, so it is kept between the optimiser's rounds
+    ([memo_mentions]); what the names resolve to, and how often each function
+    is referred to, is worked out from these lists every round. *)
+let mentions (fn : Tir.fn_def) : mention list =
+  let acc = ref [] in
+  let record m = acc := m :: !acc in
+  let scan_atom ~bound = function
+    | Tir.AVar var when not (SSet.mem var.Tir.v_name bound) ->
+      record (Value var.Tir.v_name)
+    (* Kept apart from [Value]: it counts as a reference (so the single-use
+       COUNT stays correct) but is NOT one of the names [free_names_of] gives
+       the capture guard.  That is safe, not an oversight: [ADefRef] is
+       emitted at exactly one site, llvm_emit.ml's ("ptr", "@" ^ llvm_name
+       (mangle_extern …)) arm, unconditionally and with no [var_slot]
+       consultation — capture can only happen through the var_slot-sensitive
+       [AVar] paths.  (For belt and braces, [Inline.alpha_rename] also folds
+       ADefRef names into its used-name set, so freshening can never mint a
+       local equal to an ADefRef target.) *)
+    | Tir.ADefRef def -> record (Def def.Tir.did_name)
+    | Tir.AVar _ | Tir.ALit _ -> ()
+  in
+  let rec scan_expr ~bound = function
+    | Tir.EAtom atom -> scan_atom ~bound atom
+    | Tir.EApp (callee, args) ->
+      if not (SSet.mem callee.Tir.v_name bound) then
+        record (Call { name = callee.Tir.v_name; arity = List.length args });
+      List.iter (scan_atom ~bound) args
+    | Tir.ECallPtr (callee, args) ->
+      scan_atom ~bound callee;
+      List.iter (scan_atom ~bound) args
+    | Tir.ELet (var, rhs, body) ->
+      scan_expr ~bound rhs;
+      scan_expr ~bound:(SSet.add var.Tir.v_name bound) body
+    | Tir.ELetRec (fns, body) ->
+      let recursive_bound =
+        List.fold_left
+          (fun names fn -> SSet.add fn.Tir.fn_name names)
+          bound fns
+      in
+      List.iter
+        (fun fn ->
+          let fn_bound =
+            List.fold_left
+              (fun names param -> SSet.add param.Tir.v_name names)
+              recursive_bound fn.Tir.fn_params
+          in
+          scan_expr ~bound:fn_bound fn.Tir.fn_body)
+        fns;
+      scan_expr ~bound:recursive_bound body
+    | Tir.ECase (atom, branches, default) ->
+      scan_atom ~bound atom;
+      List.iter
+        (fun branch ->
+          let branch_bound =
+            List.fold_left
+              (fun names var -> SSet.add var.Tir.v_name names)
+              bound branch.Tir.br_vars
+          in
+          scan_expr ~bound:branch_bound branch.Tir.br_body)
+        branches;
+      Option.iter (scan_expr ~bound) default
+    | Tir.ETuple atoms
+    | Tir.EAlloc (_, atoms)
+    | Tir.EStackAlloc (_, atoms) ->
+      List.iter (scan_atom ~bound) atoms
+    | Tir.ERecord fields ->
+      List.iter (fun (_, atom) -> scan_atom ~bound atom) fields
+    | Tir.EField (atom, _) -> scan_atom ~bound atom
+    | Tir.EUpdate (atom, fields) ->
+      scan_atom ~bound atom;
+      List.iter (fun (_, value) -> scan_atom ~bound value) fields
+    | Tir.EFree atom
+    | Tir.EIncRC atom
+    | Tir.EDecRC atom
+    | Tir.EAtomicIncRC atom
+    | Tir.EAtomicDecRC atom -> scan_atom ~bound atom
+    | Tir.EReuse (reuse, _, args) ->
+      scan_atom ~bound reuse;
+      List.iter (scan_atom ~bound) args
+    | Tir.EAllocHole (tok, _, args, _) ->
+      Option.iter (scan_atom ~bound) tok;
+      List.iter (scan_atom ~bound) args
+    | Tir.ESetField (o, _, v) ->
+      scan_atom ~bound o;
+      scan_atom ~bound v
+    | Tir.ESeq (first, second) ->
+      scan_expr ~bound first;
+      scan_expr ~bound second
+  in
+  let bound =
+    SSet.of_list (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params) in
+  scan_expr ~bound fn.Tir.fn_body;
+  !acc
+
+let memo_mentions : mention list Fn_memo.t = Fn_memo.create ()
+let mentions_of = Fn_memo.get memo_mentions mentions
+
+(** The free variables and callees of [fn], for the capture guard. *)
+let free_names_of (fn : Tir.fn_def) : SSet.t =
+  List.fold_left
+    (fun names -> function
+      | Call { name; _ } | Value name -> SSet.add name names
+      | Def _ -> names)
+    SSet.empty (mentions_of fn)
+
 let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
-  let top_names =
-    SSet.of_list
-      (List.map (fun fn -> fn.Tir.fn_name) module_.Tir.tm_fns)
-  in
-  let extern_names =
-    SSet.of_list
-      (List.map
-         (fun extern_ -> extern_.Tir.ed_march_name)
-         module_.Tir.tm_externs)
-  in
-  let aliases : (string, SSet.t) Hashtbl.t = Hashtbl.create 16 in
+  let summaries : (string, summary) Hashtbl.t = Hashtbl.create 4096 in
+  List.iter
+    (fun fn -> Hashtbl.replace summaries fn.Tir.fn_name { count = 0; sole = None })
+    module_.Tir.tm_fns;
+  let extern_names : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+  List.iter
+    (fun extern_ -> Hashtbl.replace extern_names extern_.Tir.ed_march_name ())
+    module_.Tir.tm_externs;
+  let aliases : (string, SSet.t) Hashtbl.t = Hashtbl.create 4096 in
   List.iter
     (fun fn ->
       match String.rindex_opt fn.Tir.fn_name '.' with
@@ -205,22 +316,13 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
       | Some _ | None -> ())
     module_.Tir.tm_fns;
   let resolve_name name =
-    if SSet.mem name extern_names then []
-    else if SSet.mem name top_names then [name]
+    if Hashtbl.mem extern_names name then []
+    else if Hashtbl.mem summaries name then [name]
     else
       match Hashtbl.find_opt aliases name with
       | Some targets -> SSet.elements targets
       | None -> []
   in
-  let summaries : (string, summary) Hashtbl.t = Hashtbl.create 16 in
-  let successors : (string, SSet.t) Hashtbl.t = Hashtbl.create 16 in
-  let free_names : (string, SSet.t) Hashtbl.t = Hashtbl.create 16 in
-  SSet.iter
-    (fun name ->
-      Hashtbl.add summaries name { count = 0; sole = None };
-      Hashtbl.add successors name SSet.empty;
-      Hashtbl.add free_names name SSet.empty)
-    top_names;
   let record name occurrence =
     match Hashtbl.find_opt summaries name with
     | None -> ()
@@ -229,167 +331,102 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
       summary.sole <-
         if summary.count = 1 then Some occurrence else None
   in
-  let record_free caller name =
-    Hashtbl.replace free_names caller
-      (SSet.add name (Hashtbl.find free_names caller))
-  in
   let record_resolved occurrence targets =
     match targets with
     | [] -> ()
     | [target] -> record target occurrence
     | targets -> List.iter (fun target -> record target NonDirect) targets
   in
-  let scan_atom ~caller ~bound occurrence = function
-    | Tir.AVar var when not (SSet.mem var.Tir.v_name bound) ->
-      record_free caller var.Tir.v_name;
-      record_resolved occurrence (resolve_name var.Tir.v_name)
-    (* Deliberate asymmetry with the [AVar] arm above: this records the
-       occurrence (so the single-use COUNT stays correct) but does NOT
-       call [record_free], so an [ADefRef]-only reference never enters
-       [free_names] and is invisible to the capture guard.  That is safe,
-       not an oversight: [ADefRef] is emitted at exactly one site,
-       llvm_emit.ml's ("ptr", "@" ^ llvm_name (mangle_extern …)) arm,
-       unconditionally and with no [var_slot] consultation — capture can
-       only happen through the var_slot-sensitive [AVar] paths.  (For
-       belt and braces, [Inline.alpha_rename] also folds ADefRef names
-       into its used-name set, so freshening can never mint a local equal
-       to an ADefRef target.) *)
-    | Tir.ADefRef def
-      when SSet.mem def.Tir.did_name top_names ->
-      record def.Tir.did_name occurrence
-    | Tir.AVar _ | Tir.ADefRef _ | Tir.ALit _ -> ()
-  in
-  let rec scan_expr ~caller ~bound = function
-    | Tir.EAtom atom -> scan_atom ~caller ~bound NonDirect atom
-    | Tir.EApp (callee, args) ->
-      let callee_is_free = not (SSet.mem callee.Tir.v_name bound) in
-      if callee_is_free then begin
-        record_free caller callee.Tir.v_name;
-        let targets = resolve_name callee.Tir.v_name in
-        List.iter
-          (fun target ->
-            Hashtbl.replace successors caller
-              (SSet.add target (Hashtbl.find successors caller)))
-          targets;
-        record_resolved
-          (DirectCall { caller; arity = List.length args })
-          targets;
-        if Dispatch_registry.is_sentinel callee.Tir.v_name then
-          match Dispatch_registry.lookup callee.Tir.v_name with
-          | Some rows ->
-            List.iter
-              (fun (_, target) ->
-                record_resolved NonDirect (resolve_name target))
-              rows
-          | None -> ()
-      end;
-      List.iter (scan_atom ~caller ~bound NonDirect) args
-    | Tir.ECallPtr (callee, args) ->
-      scan_atom ~caller ~bound NonDirect callee;
-      List.iter (scan_atom ~caller ~bound NonDirect) args
-    | Tir.ELet (var, rhs, body) ->
-      scan_expr ~caller ~bound rhs;
-      scan_expr ~caller ~bound:(SSet.add var.Tir.v_name bound) body
-    | Tir.ELetRec (fns, body) ->
-      let recursive_bound =
-        List.fold_left
-          (fun names fn -> SSet.add fn.Tir.fn_name names)
-          bound fns
-      in
-      List.iter
-        (fun fn ->
-          let fn_bound =
-            List.fold_left
-              (fun names param -> SSet.add param.Tir.v_name names)
-              recursive_bound fn.Tir.fn_params
-          in
-          scan_expr ~caller ~bound:fn_bound fn.Tir.fn_body)
-        fns;
-      scan_expr ~caller ~bound:recursive_bound body
-    | Tir.ECase (atom, branches, default) ->
-      scan_atom ~caller ~bound NonDirect atom;
-      List.iter
-        (fun branch ->
-          let branch_bound =
-            List.fold_left
-              (fun names var -> SSet.add var.Tir.v_name names)
-              bound branch.Tir.br_vars
-          in
-          scan_expr ~caller ~bound:branch_bound branch.Tir.br_body)
-        branches;
-      Option.iter (scan_expr ~caller ~bound) default
-    | Tir.ETuple atoms
-    | Tir.EAlloc (_, atoms)
-    | Tir.EStackAlloc (_, atoms) ->
-      List.iter (scan_atom ~caller ~bound NonDirect) atoms
-    | Tir.ERecord fields ->
-      List.iter
-        (fun (_, atom) -> scan_atom ~caller ~bound NonDirect atom)
-        fields
-    | Tir.EField (atom, _) ->
-      scan_atom ~caller ~bound NonDirect atom
-    | Tir.EUpdate (atom, fields) ->
-      scan_atom ~caller ~bound NonDirect atom;
-      List.iter
-        (fun (_, value) -> scan_atom ~caller ~bound NonDirect value)
-        fields
-    | Tir.EFree atom
-    | Tir.EIncRC atom
-    | Tir.EDecRC atom
-    | Tir.EAtomicIncRC atom
-    | Tir.EAtomicDecRC atom ->
-      scan_atom ~caller ~bound NonDirect atom
-    | Tir.EReuse (reuse, _, args) ->
-      scan_atom ~caller ~bound NonDirect reuse;
-      List.iter (scan_atom ~caller ~bound NonDirect) args
-    | Tir.EAllocHole (tok, _, args, _) ->
-      Option.iter (scan_atom ~caller ~bound NonDirect) tok;
-      List.iter (scan_atom ~caller ~bound NonDirect) args
-    | Tir.ESetField (o, _, v) ->
-      scan_atom ~caller ~bound NonDirect o;
-      scan_atom ~caller ~bound NonDirect v
-    | Tir.ESeq (first, second) ->
-      scan_expr ~caller ~bound first;
-      scan_expr ~caller ~bound second
-  in
   List.iter
     (fun fn ->
-      let bound =
-        SSet.of_list (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)
-      in
-      scan_expr ~caller:fn.Tir.fn_name ~bound fn.Tir.fn_body)
+      List.iter
+        (function
+          | Call { name; arity } ->
+            record_resolved (DirectCall { arity }) (resolve_name name);
+            if Dispatch_registry.is_sentinel name then
+              (match Dispatch_registry.lookup name with
+               | Some rows ->
+                 List.iter
+                   (fun (_, target) ->
+                     record_resolved NonDirect (resolve_name target))
+                   rows
+               | None -> ())
+          | Value name -> record_resolved NonDirect (resolve_name name)
+          | Def name -> record name NonDirect)
+        (mentions_of fn))
     module_.Tir.tm_fns;
   let roots = SSet.of_list (Dce.root_names module_) in
-  let recursive = Inline.recursive_names_in_graph successors in
-  let candidates : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 16 in
+  (* Every condition but the last, which needs the call graph. *)
+  let single_use =
+    List.filter
+      (fun fn ->
+        let summary = Hashtbl.find summaries fn.Tir.fn_name in
+        (match summary.sole with
+         | Some (DirectCall { arity }) ->
+           summary.count = 1 && arity = List.length fn.Tir.fn_params
+         | Some NonDirect | None -> false)
+        && not (SSet.mem fn.Tir.fn_name roots)
+        && not (Inline.never_inline fn.Tir.fn_name)
+        && Inline.is_small fn
+        && not (Inline.has_pure_body fn))
+      module_.Tir.tm_fns
+  in
+  let recursive =
+    if single_use = [] then SSet.empty
+    else begin
+      let successors : (string, SSet.t) Hashtbl.t = Hashtbl.create 4096 in
+      List.iter
+        (fun fn ->
+          (* By name, not by definition: two functions of one name are one
+             node. *)
+          let before =
+            Option.value ~default:SSet.empty
+              (Hashtbl.find_opt successors fn.Tir.fn_name) in
+          Hashtbl.replace successors fn.Tir.fn_name
+            (List.fold_left
+               (fun targets -> function
+                 | Call { name; _ } ->
+                   List.fold_left (fun t n -> SSet.add n t) targets
+                     (resolve_name name)
+                 | Value _ | Def _ -> targets)
+               before (mentions_of fn)))
+        module_.Tir.tm_fns;
+      Inline.recursive_names_in_graph successors
+    end
+  in
+  let candidates : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
+  let free_names : (string, SSet.t) Hashtbl.t = Hashtbl.create 256 in
   List.iter
     (fun fn ->
-      let summary = Hashtbl.find summaries fn.Tir.fn_name in
-      let sole_direct_call =
-        match summary.sole with
-        | Some (DirectCall { arity; _ }) ->
-          arity = List.length fn.Tir.fn_params
-        | Some NonDirect | None -> false
+      if not (SSet.mem fn.Tir.fn_name recursive) then begin
+        Hashtbl.add candidates fn.Tir.fn_name fn;
+        Hashtbl.replace free_names fn.Tir.fn_name (free_names_of fn)
+      end)
+    single_use;
+  (* [rewrite_expr] touches nothing but calls of a candidate, so a function
+     that makes none is returned as it is. *)
+  let calls_candidate fn =
+    List.exists
+      (function
+        | Call { name; _ } ->
+          (match resolve_name name with
+           | [target] -> Hashtbl.mem candidates target
+           | [] | _ :: _ :: _ -> false)
+        | Value _ | Def _ -> false)
+      (mentions_of fn)
+  in
+  let one fn =
+    if Hashtbl.length candidates = 0 || not (calls_candidate fn) then fn
+    else
+      Inline.with_host fn @@ fun () ->
+      let bound =
+        SSet.of_list
+          (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)
       in
-      if not (Purity.is_pure fn.Tir.fn_body)
-         && Inline.node_count fn.Tir.fn_body <= Inline.inline_size_threshold
-         && summary.count = 1
-         && sole_direct_call
-         && not (SSet.mem fn.Tir.fn_name recursive)
-         && not (SSet.mem fn.Tir.fn_name roots)
-         && not (Inline.never_inline fn.Tir.fn_name)
-      then Hashtbl.add candidates fn.Tir.fn_name fn)
-    module_.Tir.tm_fns;
-  { module_ with
-    Tir.tm_fns =
-      List.map
-        (fun fn -> Inline.with_host fn @@ fun () ->
-          let bound =
-            SSet.of_list
-              (List.map (fun param -> param.Tir.v_name) fn.Tir.fn_params)
-          in
-          { fn with
-            Tir.fn_body =
-              rewrite_expr ~changed candidates free_names resolve_name
-                ~bound fn.Tir.fn_body })
-        module_.Tir.tm_fns }
+      let c = ref false in
+      let body =
+        rewrite_expr ~changed:c candidates free_names resolve_name
+          ~bound fn.Tir.fn_body in
+      if !c then (changed := true; { fn with Tir.fn_body = body }) else fn
+  in
+  { module_ with Tir.tm_fns = List.map one module_.Tir.tm_fns }
