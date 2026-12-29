@@ -1618,11 +1618,12 @@
           quic_sim.h
           quic_sim.c
           test_quic_sock.c
-          ../runtime/march_quic_engine.h
-          ../runtime/march_quic_sock.h
+          (glob_files ../runtime/*.h)
           ../runtime/march_quic_sock.c
-          ../runtime/march_scheduler.h
+          ../runtime/march_quic.c
+          ../runtime/march_h3_host.c
           (source_tree ../runtime/third_party/ngtcp2)
+          (source_tree ../runtime/third_party/nghttp3)
           (env_var CC)
           (env_var QUIC_OPENSSL_PREFIX)
           (env_var QUIC_REQUIRE))

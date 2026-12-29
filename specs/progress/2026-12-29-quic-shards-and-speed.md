@@ -21,6 +21,10 @@ Slice 4 of `specs/plans/2026-12-22-quic-layer-plan.md`.
 accepted only 2 of a client's connection IDs at a time, and each move needs a new one. With none left ngtcp2 drops the
 client's packets, those that bring new IDs among them. We now accept 8, all that ngtcp2 has room for.
 
+**A bug that macOS CI found with the new socket test:** since `march_quic_sock.c` was split off (2026-12-28), a program
+that uses `Quic` or `http3()` did not compile on macOS (`IPV6_PKTINFO` needs `__APPLE_USE_RFC_3542`). The socket test
+runs there, and now also compiles `march_quic.c` and `march_h3_host.c`, so that this shows at once.
+
 Changing address once already worked with one thread. The shards had to keep that.
 
 ## Measurements
@@ -49,5 +53,5 @@ client. Medians.
 - `scripts/http3-test.sh`: four clients that change address and connection ID during downloads, on four threads; and
   a port that is taken.
 
-Not tried: macOS, `--static`, IPv6 (this machine has none; the socket test tries it where there is one), a real
+Not tried: a server on macOS (its sockets are tested in CI), `--static`, IPv6 (this machine has none; the socket test tries it where there is one), a real
 network.

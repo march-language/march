@@ -9,6 +9,9 @@
 #ifndef _GNU_SOURCE
 #  define _GNU_SOURCE        /* sendmmsg, struct in6_pktinfo */
 #endif
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_3542)
+#  define __APPLE_USE_RFC_3542        /* IPV6_PKTINFO */
+#endif
 
 #include "march_quic_engine.h"
 

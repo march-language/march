@@ -15,6 +15,7 @@ static int test_sendmmsg(int fd, struct mmsghdr *mm, unsigned n, int flags);
 #undef sendmmsg
 
 #include <arpa/inet.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -81,6 +82,12 @@ static void open_sock(march_quic_sock_t *s, int family, int any) {
 typedef struct { size_t len; uint8_t ecn, first; } sent;
 static sent log_[PEERS][4096];
 static int nlog[PEERS], nread[PEERS];
+static int marks_lost;
+/* Linux delivers over loopback before the send returns; macOS a little later. */
+static int arrives(int fd, int ms) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    return poll(&p, 1, ms) == 1;
+}
 static uint8_t serial;
 
 static void add(int peer, size_t len, uint8_t ecn, int lost) {
@@ -99,7 +106,7 @@ static void add(int peer, size_t len, uint8_t ecn, int lost) {
 static void send_all(void) {
     int full = 0;
     tx.from = 0;
-    while (march_quic_sock_send(&from, &tx)) MUST(++full < 1000);
+    while (march_quic_sock_send(&from, &tx)) { MUST(++full < 1000); if (full > 50) poll(NULL, 0, 1); }
     MUST(tx.from == tx.n);
     tx.n = 0;
 }
@@ -109,17 +116,23 @@ static void read_all(void) {
         const mq_path_t *path;
         const uint8_t *p;
         uint8_t ecn;
-        for (int more = 1; more;) {
-            more = march_quic_sock_recv(&to[i], &rx);
+        while (nread[i] < nlog[i]) {
+            MUST(arrives(to[i].fd, 5000));
+            march_quic_sock_recv(&to[i], &rx);
             for (size_t n; march_quic_sock_next(&to[i], &rx, &path, &ecn, &p, &n);) {
                 MUST(nread[i] < nlog[i]);
                 sent w = log_[i][nread[i]++];
-                MUST(n == w.len && ecn == w.ecn);
+                MUST(n == w.len);
+#if defined(__linux__)
+                MUST(ecn == w.ecn);
+#else
+                if (ecn != w.ecn) { MUST(ecn == 0); marks_lost++; }   /* it may not let us mark */
+#endif
                 for (size_t k = 0; k < n; k++) MUST(p[k] == (uint8_t)(w.first + k * 7));
                 MUST(same_addr(&path->remote, &from.local) && same_addr(&path->local, &to[i].local));
             }
         }
-        MUST(nread[i] == nlog[i]);
+        MUST(!arrives(to[i].fd, 0));             /* and nothing else */
         nread[i] = nlog[i] = 0;
     }
 }
@@ -209,6 +222,7 @@ int main(void) {
     size_t n = MARCH_QUIC_RX_SIZE + 1;
 #endif
     MUST(sendto(from.fd, junk, n, 0, (struct sockaddr *)&to[0].local, to[0].local_len) == (ssize_t)n);
+    MUST(arrives(to[0].fd, 5000));
     march_quic_sock_recv(&to[0], &rx);
     const mq_path_t *path; const uint8_t *p; uint8_t ecn;
     size_t got = 0;
@@ -216,5 +230,6 @@ int main(void) {
     MUST(one ? got == n : n > MARCH_QUIC_RX_SIZE);
     MUST(!march_quic_sock_next(&to[0], &rx, &path, &ecn, &p, &got));
     end("one long datagram");
+    if (marks_lost) printf("note: %d datagrams arrived without their congestion mark\n", marks_lost);
     return 0;
 }

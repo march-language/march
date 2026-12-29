@@ -123,7 +123,7 @@ flags=(-std=gnu11 -g -O1 -fno-strict-aliasing -fwrapv -DHAVE_CONFIG_H -DNGTCP2_S
 link=() quiet=()
 [ $test = test_quic_threads ] && quiet=(-Wno-unused-function) link=(-lpthread)
 if [ $libfuzzer = 1 ]; then flags+=(-fsanitize=fuzzer-no-link); link=(-fsanitize=fuzzer); fi
-[ $test = test_quic_sock ] && quiet=(-Wno-old-style-declaration) # march_scheduler.h
+[ $test = test_quic_sock ] && quiet=(-Wno-unknown-warning-option -Wno-old-style-declaration) # march_scheduler.h
 [ $test = fuzz_quic ] && quiet=(-Wno-unused-function) # it includes the engine test
 [ $test = fuzz_quic ] && [ $libfuzzer = 0 ] && flags+=(-DFUZZ_QUIC_STANDALONE)
 [ $test = test_h3_conn ] && quiet=(-Wno-unused-function -I"$h3/lib/includes") # so does this one
@@ -160,6 +160,14 @@ done
 # The test seals frames of its own choosing: see mq_test_encrypt.
 [ $test != test_quic_tls ] && [ $test != test_quic_sock ] && compile "$root/runtime/march_quic_engine.c" -Wall -Wextra \
   -Dngtcp2_crypto_encrypt_cb=mq_test_encrypt ${alloc[@]+"${alloc[@]}"}
+if [ $test = test_quic_sock ]; then
+  # What stands on those sockets has code for macOS too, and no macOS test runs it.
+  for f in march_quic march_h3_host; do
+    "${cc[@]}" -std=gnu11 -fsyntax-only -Wall -Wextra "${quiet[@]}" -Wno-unused-parameter -Wno-deprecated-declarations \
+      -DMARCH_QUIC -DHAVE_CONFIG_H -DNGTCP2_STATICLIB -DNGHTTP3_STATICLIB \
+      -I"$root/runtime" -I"$h3/lib/includes" "${incs[@]}" "$root/runtime/$f.c" || ok=0
+  done
+fi
 if [ $runtime_flags = 1 ]; then
   # Stands in for runtime/march_alloc.h's pair; compiled without the defines.
   cat > "$work/alloc_shim.c" <<'C'

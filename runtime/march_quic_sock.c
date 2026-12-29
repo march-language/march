@@ -40,9 +40,6 @@ static int same_addr(const struct sockaddr_storage *a, const struct sockaddr_sto
     return x->sin6_port == y->sin6_port && x->sin6_scope_id == y->sin6_scope_id
         && memcmp(&x->sin6_addr, &y->sin6_addr, sizeof x->sin6_addr) == 0;
 }
-static int same_path(const mq_path_t *a, const mq_path_t *b) {
-    return same_addr(&a->remote, &b->remote) && same_addr(&a->local, &b->local);
-}
 
 /* The [k] datagrams from m[i] on, as one message: which of our addresses they
  * leave from, when the socket has them all, their congestion mark, and where the
@@ -97,7 +94,7 @@ static int run_of(march_quic_sock_t *s, const march_quic_tx_t *b, int i) {
     for (; i + k < b->n; k++) {
         const mq_path_t *q = &b->m[i + k].path;
         size_t len = b->m[i + k].len;
-        if (len > each || total + len > RUN_MAX || b->m[i + k].ecn != b->m[i].ecn || !same_path(p, q)) break;
+        if (len > each || total + len > RUN_MAX || b->m[i + k].ecn != b->m[i].ecn || !same_addr(&p->remote, &q->remote) || !same_addr(&p->local, &q->local)) break;
         total += len;
         if (len < each) return k + 1;
     }

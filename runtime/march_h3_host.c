@@ -468,7 +468,6 @@ static int h3_open(int port, void *pipeline, int want, march_h3_host_t **out) {
     h3_group *group = calloc(1, sizeof *group);
     if (!group) { errno = ENOMEM; return 0; }
     /* Alone first: a port that is taken is an error, not one to share. */
-    unsigned got = 0;
     if ((fd[0] = bind_port(port, 0)) < 0) { int e = errno; free(group); errno = e; return 0; }
     wake[0] = -1;
 #if defined(__linux__)
@@ -476,6 +475,7 @@ static int h3_open(int port, void *pipeline, int want, march_h3_host_t **out) {
         struct sockaddr_in a;
         socklen_t len = sizeof a;
         int alone = fd[0], e = 0;
+        unsigned got = 0;
         if (getsockname(alone, (struct sockaddr *)&a, &len) == 0) port = ntohs(a.sin_port);
         close(alone);
         for (; got < n; got++) {
