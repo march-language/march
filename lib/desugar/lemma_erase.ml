@@ -45,86 +45,88 @@ let rec pat_names (acc : SS.t) (p : pattern) : SS.t =
   | PatRecord (fs, _) -> List.fold_left (fun acc (_, p) -> pat_names acc p) acc fs
   | PatAs (p, n, _) -> pat_names (SS.add n.txt acc) p
 
-(* Every name an expression binds: parameters, patterns, `let`s, local fns. *)
-let rec expr_binders (acc : SS.t) (e : expr) : SS.t =
-  let go = expr_binders in
-  let params acc (ps : param list) = List.fold_left (fun acc (p : param) -> SS.add p.param_name.txt acc) acc ps in
-  match e with
-  | ELit _ | EVar _ | EHole _ | EResultRef _ | EDbg (None, _) -> acc
-  | EApp (f, args, _) -> List.fold_left go (go acc f) args
-  | ECon (_, args, _) | ETuple (args, _) | EAtom (_, args, _) | EBlock (args, _) -> List.fold_left go acc args
-  | ELam (ps, body, _) -> go (params acc ps) body
-  | ELet (b, _) -> go (pat_names acc b.bind_pat) b.bind_expr
-  | ELetFn (n, ps, _, body, _) -> go (params (SS.add n.txt acc) ps) body
-  | ELetQ (p, a, b, _) | ELetStar (p, a, b, _) -> go (go (pat_names acc p) a) b
-  | EMatch (s, brs, _) ->
-    List.fold_left
-      (fun acc (br : branch) ->
-        let acc = pat_names acc br.branch_pat in
-        let acc = match br.branch_guard with Some g -> go acc g | None -> acc in
-        go acc br.branch_body)
-      (go acc s) brs
-  | ERecord (fs, _) -> List.fold_left (fun acc (_, x) -> go acc x) acc fs
-  | ERecordUpdate (b, fs, _) -> List.fold_left (fun acc (_, x) -> go acc x) (go acc b) fs
-  | EField (x, _, _) | EAnnot (x, _, _) | ESpawn (x, _) | EAssert (x, _) | ESigil (_, x, _) | EDbg (Some x, _) -> go acc x
-  | EIf (c, t, f, _) -> go (go (go acc c) t) f
-  | ERestrict (es, b, _) -> go (List.fold_left go acc es) b
-  | EMock (es, h, b, _) -> go (List.fold_left go acc (es @ [ h ])) b
-  | ECond (arms, _) -> List.fold_left (fun acc (c, b) -> go (go acc c) b) acc arms
-  | EPipe (a, b, _) | ESend (a, b, _) -> go (go acc a) b
-  | ERefineMsg (x, _, _) -> go acc x
-  | EProof (p, _) -> List.fold_left go acc (proof_children p)
+(* Report to [add] every name the program binds that is not a lemma
+   declaration's own: parameters, patterns, `let`s, local and top-level fns,
+   methods, externs. *)
+let iter_binders (add : string -> unit) (decls : decl list) : unit =
+  let rec pat (p : pattern) =
+    match p with
+    | PatWild _ | PatLit _ -> ()
+    | PatVar n -> add n.txt
+    | PatCon (_, ps) | PatAtom (_, ps, _) | PatTuple (ps, _) | PatOr (ps, _) -> List.iter pat ps
+    | PatRecord (fs, _) -> List.iter (fun (_, p) -> pat p) fs
+    | PatAs (p, n, _) -> add n.txt; pat p
+  in
+  let params (ps : param list) = List.iter (fun (p : param) -> add p.param_name.txt) ps in
+  let rec go (e : expr) =
+    match e with
+    | ELit _ | EVar _ | EHole _ | EResultRef _ | EDbg (None, _) -> ()
+    | EApp (f, args, _) -> go f; List.iter go args
+    | ECon (_, args, _) | ETuple (args, _) | EAtom (_, args, _) | EBlock (args, _) -> List.iter go args
+    | ELam (ps, body, _) -> params ps; go body
+    | ELet (b, _) -> pat b.bind_pat; go b.bind_expr
+    | ELetFn (n, ps, _, body, _) -> add n.txt; params ps; go body
+    | ELetQ (p, a, b, _) | ELetStar (p, a, b, _) -> pat p; go a; go b
+    | EMatch (s, brs, _) ->
+      go s;
+      List.iter
+        (fun (br : branch) -> pat br.branch_pat; Option.iter go br.branch_guard; go br.branch_body)
+        brs
+    | ERecord (fs, _) -> List.iter (fun (_, x) -> go x) fs
+    | ERecordUpdate (b, fs, _) -> go b; List.iter (fun (_, x) -> go x) fs
+    | EField (x, _, _) | EAnnot (x, _, _) | ESpawn (x, _) | EAssert (x, _) | ESigil (_, x, _) | EDbg (Some x, _) -> go x
+    | EIf (c, t, f, _) -> go c; go t; go f
+    | ERestrict (es, b, _) -> List.iter go es; go b
+    | EMock (es, h, b, _) -> List.iter go es; go h; go b
+    | ECond (arms, _) -> List.iter (fun (c, b) -> go c; go b) arms
+    | EPipe (a, b, _) | ESend (a, b, _) -> go a; go b
+    | ERefineMsg (x, _, _) -> go x
+    | EProof (p, _) -> List.iter go (proof_children p)
+  in
+  let fn (fd : fn_def) =
+    List.iter
+      (fun (c : fn_clause) ->
+        List.iter
+          (function
+            | FPPat p -> pat p
+            | FPNamed p -> add p.param_name.txt
+            | FPDefault (p, d) -> add p.param_name.txt; go d)
+          c.fc_params;
+        Option.iter go c.fc_guard;
+        go c.fc_body)
+      fd.fn_clauses
+  in
+  let rec decl (d : decl) =
+    match d with
+    | DFn (fd, _) -> if not (is_lemma fd) then add fd.fn_name.txt; fn fd
+    | DLet (_, b, _) -> pat b.bind_pat; go b.bind_expr
+    | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> List.iter decl inner
+    | DImpl (idef, _) -> List.iter (fun ((n : name), fd) -> add n.txt; fn fd) idef.impl_methods
+    | DInterface (idef, _) ->
+      List.iter (fun (m : method_decl) -> add m.md_name.txt; Option.iter go m.md_default) idef.iface_methods
+    | DExtern (ext, _) -> List.iter (fun (f : extern_fn) -> add f.ef_name.txt) ext.ext_fns
+    | DActor (_, _, a, _) ->
+      params a.actor_init_params;
+      go a.actor_init;
+      let handler (h : actor_handler) = params h.ah_params; go h.ah_body in
+      List.iter handler a.actor_handlers;
+      Option.iter handler a.actor_on_stop
+    | DTest (t, _) -> go t.test_body
+    | DSetup (e, _) | DSetupAll (e, _) -> go e
+    | DApp (a, _) -> go a.app_body; Option.iter go a.app_on_start; Option.iter go a.app_on_stop
+    | _ -> ()
+  in
+  List.iter decl decls
 
-let fn_binders (acc : SS.t) (fd : fn_def) : SS.t =
+(* The names of the program's lemmas: at the top level, in modules and
+   in describe blocks. *)
+let rec lemma_names (acc : SS.t) (decls : decl list) : SS.t =
   List.fold_left
-    (fun acc (c : fn_clause) ->
-      let acc =
-        List.fold_left
-          (fun acc -> function
-            | FPPat p -> pat_names acc p
-            | FPNamed p -> SS.add p.param_name.txt acc
-            | FPDefault (p, d) -> expr_binders (SS.add p.param_name.txt acc) d)
-          acc c.fc_params
-      in
-      let acc = match c.fc_guard with Some g -> expr_binders acc g | None -> acc in
-      expr_binders acc c.fc_body)
-    acc fd.fn_clauses
-
-(* (lemma names, every other name the program binds). *)
-let rec scan acc (decls : decl list) =
-  List.fold_left
-    (fun (lemmas, others) d ->
+    (fun acc d ->
       match d with
-      | DFn (fd, _) when is_lemma fd -> (SS.add fd.fn_name.txt lemmas, fn_binders others fd)
-      | DFn (fd, _) -> (lemmas, fn_binders (SS.add fd.fn_name.txt others) fd)
-      | DLet (_, b, _) -> (lemmas, expr_binders (pat_names others b.bind_pat) b.bind_expr)
-      | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> scan (lemmas, others) inner
-      | DImpl (idef, _) ->
-        ( lemmas,
-          List.fold_left (fun acc (n, fd) -> fn_binders (SS.add n.txt acc) fd) others idef.impl_methods )
-      | DInterface (idef, _) ->
-        ( lemmas,
-          List.fold_left
-            (fun acc (m : method_decl) ->
-              let acc = SS.add m.md_name.txt acc in
-              match m.md_default with Some e -> expr_binders acc e | None -> acc)
-            others idef.iface_methods )
-      | DExtern (ext, _) -> (lemmas, List.fold_left (fun acc (f : extern_fn) -> SS.add f.ef_name.txt acc) others ext.ext_fns)
-      | DActor (_, _, a, _) ->
-        let others = List.fold_left (fun acc (p : param) -> SS.add p.param_name.txt acc) others a.actor_init_params in
-        let others = expr_binders others a.actor_init in
-        let handler acc (h : actor_handler) =
-          expr_binders (List.fold_left (fun acc (p : param) -> SS.add p.param_name.txt acc) acc h.ah_params) h.ah_body
-        in
-        let others = List.fold_left handler others a.actor_handlers in
-        (lemmas, Option.fold ~none:others ~some:(handler others) a.actor_on_stop)
-      | DTest (t, _) -> (lemmas, expr_binders others t.test_body)
-      | DSetup (e, _) | DSetupAll (e, _) -> (lemmas, expr_binders others e)
-      | DApp (a, _) ->
-        let others = expr_binders others a.app_body in
-        let others = Option.fold ~none:others ~some:(expr_binders others) a.app_on_start in
-        (lemmas, Option.fold ~none:others ~some:(expr_binders others) a.app_on_stop)
-      | _ -> (lemmas, others))
+      | DFn (fd, _) when is_lemma fd -> SS.add fd.fn_name.txt acc
+      | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> lemma_names acc inner
+      | _ -> acc)
     acc decls
 
 (* A lemma name a builtin also spells, bare or as the last segment of a
@@ -137,8 +139,13 @@ let reserved_by (builtins : string list) : string -> bool =
   Hashtbl.mem tbl
 
 let env_of_decls ?(reserved : string -> bool = fun _ -> false) (decls : decl list) : env =
-  let lemmas, others = scan (SS.empty, SS.empty) decls in
-  { erasable = SS.filter (fun n -> not (SS.mem n others || reserved n)) lemmas }
+  let lemmas = lemma_names SS.empty decls in
+  (* Only a lemma's name matters here, and a program binds a hundred times as
+     many others: strike the taken ones off a small table. *)
+  let free : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  SS.iter (fun n -> if not (reserved n) then Hashtbl.replace free n ()) lemmas;
+  if Hashtbl.length free > 0 then iter_binders (Hashtbl.remove free) decls;
+  { erasable = SS.filter (Hashtbl.mem free) lemmas }
 
 let erasable_call (env : env) (f : expr) =
   match f with EVar n -> SS.mem (last_segment n.txt) env.erasable | _ -> false
@@ -236,16 +243,15 @@ let rec erase_decls env (decls : decl list) : decl list =
       | _ -> d)
     decls
 
-(* Every name an expression of [decls] mentions, each as its last segment
+(* Report to [add] every name an expression of [decls] mentions, as its last segment
    (the spelling [mentions] compares).  One walk, so a caller asking about
    many names pays for the program once: [drop_unreferenced] used to walk
    the whole program per lemma, ~0.35 s of every compile with the stdlib's
    128 lemmas (specs/2026-11-24-stdlib-compile-floor-design.md, Part 1). *)
-let rec mentioned_names (decls : decl list) : SS.t =
-  let acc = ref SS.empty in
+let iter_mentioned (add : string -> unit) (decls : decl list) : unit =
   let rec ex (e : expr) =
     match e with
-    | EVar v -> acc := SS.add (last_segment v.txt) !acc
+    | EVar v -> add (last_segment v.txt)
     | _ -> List.iter ex (children e)
   and children (e : expr) : expr list =
     match e with
@@ -275,11 +281,11 @@ let rec mentioned_names (decls : decl list) : SS.t =
         List.iter (function FPDefault (_, d) -> ex d | _ -> ()) c.fc_params)
       fd.fn_clauses
   in
-  List.iter
+  let rec go decls = List.iter
     (function
       | DFn (fd, _) -> fn fd
       | DLet (_, b, _) -> ex b.bind_expr
-      | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> acc := SS.union !acc (mentioned_names inner)
+      | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> go inner
       | DImpl (idef, _) -> List.iter (fun (_, f) -> fn f) idef.impl_methods
       | DInterface (idef, _) -> List.iter (fun m -> Option.iter ex m.md_default) idef.iface_methods
       | DActor (_, _, a, _) ->
@@ -294,19 +300,31 @@ let rec mentioned_names (decls : decl list) : SS.t =
         Option.iter ex a.app_on_start;
         Option.iter ex a.app_on_stop
       | _ -> ())
-    decls;
+    decls
+  in
+  go decls
+
+let mentioned_names (decls : decl list) : SS.t =
+  let acc = ref SS.empty in
+  iter_mentioned (fun n -> acc := SS.add n !acc) decls;
   !acc
 
 (* Does any expression of [decls] still name [n] (as spelled, last segment)? *)
-let mentions (n : string) (decls : decl list) : bool = SS.mem n (mentioned_names decls)
+let mentions (n : string) (decls : decl list) : bool =
+  let found = ref false in
+  iter_mentioned (fun m -> if String.equal m n then found := true) decls;
+  !found
 
 let drop_unreferenced (whole : decl list) (decls : decl list) : decl list =
-  let mentioned = mentioned_names whole in
+  (* The lemmas nothing names any more. *)
+  let unnamed : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  SS.iter (fun n -> Hashtbl.replace unnamed n ()) (lemma_names SS.empty decls);
+  if Hashtbl.length unnamed > 0 then iter_mentioned (Hashtbl.remove unnamed) whole;
   let rec drop decls =
     List.filter_map
       (fun d ->
         match d with
-        | DFn (fd, _) when is_lemma fd && not (SS.mem fd.fn_name.txt mentioned) -> None
+        | DFn (fd, _) when is_lemma fd && Hashtbl.mem unnamed fd.fn_name.txt -> None
         (* An impl method's copy for an interface law ([Interface_laws]): only
            its lemmas used it. *)
         | DFn (fd, _) when String.starts_with ~prefix:Interface_laws.copy_prefix fd.fn_name.txt -> None

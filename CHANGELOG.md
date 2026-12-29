@@ -886,6 +886,10 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a
+  one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
+  a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
+  most of it. The compiled programs are the same, byte for byte.
 - **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
   `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
   `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and

@@ -39,6 +39,9 @@ type table = {
   (* Names of the module's nominal record types ([TDRecord]), actor structs
      excluded; see [is_record_type]. *)
   k_records         : (string, (string * Tir.ty) list) Hashtbl.t;
+  (* The module's variants by declaration name, the first of a name kept;
+     see [find_variant]. *)
+  k_variants        : (string, (string * Tir.ty list) list) Hashtbl.t;
 }
 
 (* An actor struct is the [TDRecord] whose first field is ["$d_dispatch"]
@@ -49,6 +52,14 @@ let record_names (type_defs : Tir.type_def list)
   List.iter (function
     | Tir.TDRecord (_, ("$d_dispatch", _) :: _) -> ()
     | Tir.TDRecord (n, fields) -> Hashtbl.replace h n fields
+    | _ -> ()) type_defs;
+  h
+
+let variants_by_name (type_defs : Tir.type_def list)
+  : (string, (string * Tir.ty list) list) Hashtbl.t =
+  let h = Hashtbl.create 256 in
+  List.iter (function
+    | Tir.TDVariant (n, ctors) -> if not (Hashtbl.mem h n) then Hashtbl.add h n ctors
     | _ -> ()) type_defs;
   h
 
@@ -141,12 +152,14 @@ let build ?(externs : Tir.extern_decl list = []) ?(unboxing = true)
   { k_type_defs = type_defs; k_collision = collision_set;
     k_unboxed; k_unboxed_by_llvm; k_unboxed_short = unboxed_short_index k_unboxed;
     k_memo = Hashtbl.create 64;
-    k_records = record_names type_defs }
+    k_records = record_names type_defs;
+    k_variants = variants_by_name type_defs }
 
 let rebind ?collision_set (t : table) (type_defs : Tir.type_def list) : table =
   let k_collision = match collision_set with Some cs -> cs | None -> t.k_collision in
   { t with k_type_defs = type_defs; k_collision; k_memo = Hashtbl.create 64;
-           k_records = record_names type_defs }
+           k_records = record_names type_defs;
+           k_variants = variants_by_name type_defs }
 
 let empty : table = build ~unboxing:false ~collision_set:(Hashtbl.create 0) []
 
@@ -258,9 +271,7 @@ let unboxed_types (t : table) : (string * string * Tir.ty list) list =
 
 let find_variant (t : table) (name : string)
   : (string * Tir.ty list) list option =
-  List.find_map (function
-    | Tir.TDVariant (n, variants) when n = name -> Some variants
-    | _ -> None) t.k_type_defs
+  Hashtbl.find_opt t.k_variants name
 
 (** True iff [name] is a nominal record type of this module: a [TDRecord]
     such as [type St = { n : Int }] or an actor's [Name_State], but never an
@@ -380,10 +391,13 @@ let record_fields_short (k_table : table) (n : string)
     always-in-place mutation: that branch is UNSOUND for a non-actor value (it
     skips the refcount check FBIP relies on for shared-value safety), so the
     gate must never admit a false positive. *)
-let is_actor_struct_type (t : table) (name : string) : bool =
+let declares_actor_struct (type_defs : Tir.type_def list) (name : string) : bool =
   List.exists (function
-    | Tir.TDRecord (n, (fname, _) :: _) -> n = name && fname = "$d_dispatch"
-    | _ -> false) t.k_type_defs
+    | Tir.TDRecord (n, (fname, _) :: _) -> String.equal n name && String.equal fname "$d_dispatch"
+    | _ -> false) type_defs
+
+let is_actor_struct_type (t : table) (name : string) : bool =
+  declares_actor_struct t.k_type_defs name
 
 (** True if [name] has the Option-shaped pattern: exactly one nullary ctor and
     exactly one single-field ctor (in either order).  Does NOT check whether the
@@ -1017,7 +1031,8 @@ let of_ty (t : table) (ty : Tir.ty) : kind =
 let facts (t : table) : string =
   let sorted h = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) h []) in
   let { k_type_defs; k_collision; k_unboxed; k_unboxed_by_llvm; k_unboxed_short;
-        k_memo = _; k_records } = t in
+        k_memo = _; k_records;
+        k_variants = _ (* an index of k_type_defs *) } = t in
   Marshal.to_string
     (k_type_defs, sorted k_collision, sorted k_unboxed, sorted k_unboxed_by_llvm,
      sorted k_unboxed_short, sorted k_records)
