@@ -28,6 +28,10 @@ cache. With the slowest run of every cost it is 43–47%, with the fastest 53–
 **One pass is a clear go alone: borrow inference.** It takes 0.7 s here, 92% of it per function. A
 standalone cache of its answers saves at least 0.35 s after hashing, and stores about 0.1 MB.
 
+*Added later the same day:* borrow inference was restructured instead of cached, which saves more (0.5 s) and
+needs no store (`specs/progress/2026-12-29-borrow-inference-callees-first.md`). The tables here are from
+before that change.
+
 Times are from a machine about 1.4 times slower than the plan's: TIR takes 6.3 s here and 4.4 s there.
 Half of 4.4 s is about 2.2 s per edit.
 
