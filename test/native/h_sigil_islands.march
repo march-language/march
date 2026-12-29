@@ -1,0 +1,54 @@
+-- `<island>` tags in a compiled `~H` template.
+--
+-- The desugar replaced the whole string literal that began with a tag, so the
+-- markup after it was dropped, and it did not see a tag after other markup.
+-- An island with props did not compile at all: every generated node had the
+-- template's span, so `to_json` got the template's type as its argument's.
+--
+-- The legs: two islands with different state types in one template, each with
+-- its own JSON and HTML, and the markup around them; many renders leak nothing.
+mod Main do
+
+  needs IO.Console
+
+  mod IslandView do
+    fn island(name : String, state : String) : String do
+      "<x-island n=\"" ++ name ++ "\">" ++ state ++ "</x-island>"
+    end
+    fn island_ssr(name : String, state : String, html : String) : String do
+      "<x-island n=\"" ++ name ++ "\" s='" ++ state ++ "'>" ++ html ++ "</x-island>"
+    end
+  end
+
+  mod Counter do
+    type Count = { count : Int }
+    derive Json for Count
+    fn create(n : Int) : Count do { count: n } end
+    fn render(s : Count) : IOList do ~H"<b>${s.count}</b>" end
+  end
+
+  mod Label do
+    type Text = { text : String, big : Bool }
+    derive Json for Text
+    fn create(t : String) : Text do { text: t, big: true } end
+    fn render(s : Text) : IOList do ~H"<i>${s.text}</i>" end
+  end
+
+  pfn page(n : Int, t : String) : IOList do
+    ~H"<main><island name='Counter' props=${n} /><p>${t}</p><island name='Label' props=${t} /><island name='Clock' /></main>"
+  end
+
+  pfn churn(n : Int, acc : Int) : Int do
+    if n == 0 do acc else churn(n - 1, acc + IOList.byte_size(page(7, "a<b"))) end
+  end
+
+  fn main() needs IO.Console do
+    println(IOList.to_string(page(7, "a<b")))
+    churn(50, 0)
+    let a0 = live_allocs()
+    let total = churn(5000, 0)
+    println("5000 renders, " ++ int_to_string(total) ++ " bytes, leaked nothing: "
+      ++ bool_to_string(live_allocs() - a0 < 50))
+  end
+
+end

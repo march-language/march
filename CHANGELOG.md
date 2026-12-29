@@ -360,6 +360,9 @@ git log is authoritative for exact commits.
 - **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
   goes to stderr. With nothing to run it prints `[]`.
 - **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
+- **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
+  every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
+  module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
 - **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
   `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
   `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
@@ -385,6 +388,12 @@ git log is authoritative for exact commits.
   (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
   The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
   `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
+- **`<island>` tags in `~H` no longer lose the markup around them.** `<island name='X' /><p>text</p>` rendered
+  without the `<p>`; a second island was lost too. A tag after other markup, as in `<div><island name='X' /></div>`,
+  was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
+  `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
+  warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
