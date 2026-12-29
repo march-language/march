@@ -30,7 +30,7 @@ static void put_cmsg(struct msghdr *h, int level, int type, const void *p, size_
     h->msg_controllen += CMSG_SPACE(n);
 }
 
-static int same_addr(const struct sockaddr_storage *a, const struct sockaddr_storage *b) {
+static inline int same_addr(const struct sockaddr_storage *a, const struct sockaddr_storage *b) {
     if (a->ss_family != b->ss_family) return 0;
     if (a->ss_family == AF_INET) {
         const struct sockaddr_in *x = (const void *)a, *y = (const void *)b;
