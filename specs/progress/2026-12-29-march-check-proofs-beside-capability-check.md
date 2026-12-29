@@ -32,5 +32,7 @@ IR file removed early, the replay log without the child's text, an output direct
 an exit that does not wait. With hot reload overlapping, the slot hash of a function a proof unfolds
 did change and its `logic=` field was gone.
 
-`scripts/proof-overlap-oracle.sh` compares the two modes over `test/errors`, `test/native`, `bench`
-and the snapshot sources.
+`scripts/proof-overlap-oracle.sh` compares the two modes over `test/errors`, `test/native`, `bench`,
+the snapshot sources and `specs/lang/refine/reject` (programs only the proofs reject). Comparing
+`--check` output with `MARCH_PROOF_OVERLAP=1` shows nothing: `--check` never overlaps, so
+`scripts/refine-oracle.sh` and the `errors` suite run the same code in both modes.

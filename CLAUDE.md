@@ -245,7 +245,7 @@ scripts/determinism-oracle.sh [--corpus small|all] [--split UNITS] [--self-test]
 scripts/units-oracle.sh [--units "2 4 module provenance auto"] [--corpus bench|native|all] [--stability]  # MARCH_UNITS split vs MARCH_UNITS=1: same exit status and stdout (`auto`: the dev default, unset); --stability: provenance units keep their functions after an edit
 scripts/units-emit-oracle.sh [--units "4 module"] [--emit-jobs N]  # MARCH_UNITS units emitted in parallel vs serially: every unit file byte-identical
 scripts/backend-oracle.sh baseline|check <dir> [--corpus bench|native|all] [--modes "dev units ..."]  # two compilers: same clang command lines (MARCH_ECHO_CC), cache behaviour and program output, per build mode
-scripts/proof-overlap-oracle.sh [--corpus errors|native|all] [--only REGEX]  # one compiler, proofs first vs beside code generation: same text, exit status and IR
+scripts/proof-overlap-oracle.sh [--corpus errors|native|refine|all] [--only REGEX]  # one compiler, proofs first vs beside code generation: same text, exit status and IR
 ```
 
 The ir and refine oracles fan out over `MARCH_ORACLE_JOBS` processes (default: CPU count;

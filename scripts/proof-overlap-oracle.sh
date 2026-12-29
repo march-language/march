@@ -3,7 +3,7 @@
 # must differ from one that proves first in nothing but time
 # (specs/features/proof-overlap.md).
 #
-#   scripts/proof-overlap-oracle.sh [--corpus errors|native|all] [--only REGEX]
+#   scripts/proof-overlap-oracle.sh [--corpus errors|native|refine|all] [--only REGEX]
 #
 # For every program it runs `--compile` and `march check` with
 # MARCH_PROOF_OVERLAP=0 and =1, and requires the same exit status, stdout and
@@ -12,6 +12,7 @@
 #
 # errors  test/errors/*.march: programs that are rejected, most of them early
 # native  test/native, bench and test/snapshots/src: programs that compile
+# refine  specs/lang/refine/reject: programs only the proofs reject
 #
 # The overlapped run goes first and leaves a file if it started a proof child.
 # If it did not (a type error, say), both modes run the same code and the other
@@ -43,8 +44,9 @@ export ROOT EXE EXE_B W MARCH_VC_GLOBAL=0
 
 errors() { ls "$ROOT"/test/errors/*.march; }
 native() { ls "$ROOT"/test/native/*.march "$ROOT"/bench/*.march "$ROOT"/test/snapshots/src/*.march; }
+refine() { ls "$ROOT"/specs/lang/refine/reject/*.march; }
 case "$CORPUS" in
-  errors) errors ;; native) native ;; all) errors; native ;;
+  errors) errors ;; native) native ;; refine) refine ;; all) errors; native; refine ;;
   *) echo "unknown corpus: $CORPUS" >&2; exit 2 ;;
 esac | grep -E -- "$ONLY" > "$W/list"
 [ -s "$W/list" ] || { echo "FATAL: no program matches" >&2; exit 2; }
