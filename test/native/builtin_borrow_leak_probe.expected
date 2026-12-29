@@ -1,3 +1,4 @@
+gzip and deflate, there and back = 10786, flat: true
 String == = 10000, flat: true
 String != = 9999, flat: true
 String < = 4445, flat: true

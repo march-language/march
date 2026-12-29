@@ -134,7 +134,11 @@ and tvar =
     [COrd t] asserts t must be Int, Float, or String (ordered).
     [CInterface (name, t)] asserts t must implement interface [name].
     [CADTBound (adt, t)] asserts t must be a constructor of ADT named [adt].
-    [CTNatBound t] asserts t must be a type-level natural number (TNat). *)
+    [CTNatBound t] asserts t must be a type-level natural number (TNat).
+    [CField (r, f, t)] asserts [r] is a record with a field [f] of type [t],
+    whatever other fields it has.  An update or a record pattern on a value of
+    unknown type raises it.  It waits in [env.pending_fields], not in
+    [env.pending_constraints]. *)
 type constraint_ =
   | CNum of ty
   | CAdd of ty
@@ -142,6 +146,7 @@ type constraint_ =
   | CInterface of string * ty
   | CADTBound of string * ty
   | CTNatBound of ty
+  | CField of ty * string * ty
 
 (** Where a pending constraint came from: the variable whose instantiation
     produced it (an operator like [<], or a call to a generic function) and

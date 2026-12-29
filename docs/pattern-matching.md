@@ -323,23 +323,16 @@ match (reply, retries) do
 end
 ```
 
-#### The one exception: a bare pattern as a parameter
+#### In a parameter
 
-A pattern written directly as a parameter, `fn get_w({ w: w })`, is the one
-place a record pattern is *closed*, matching exactly the fields it names.
-Parameter patterns can't carry a type annotation (only `name : Type` can), so
-the pattern is the sole source of its own type: `get_w` is inferred as taking
-exactly `{ w : Int }` and rejects a wider `{ w: 8, h: 9 }`.
-
-Give the parameter a name and a type, then destructure in the body, and the
-field list opens as everywhere else:
+A pattern written directly as a parameter is open too: `get_w` takes any
+record with a field `w`, and each caller's record is checked for it.
 
 ```march
-fn get_w(r : { w : Int, h : Int }) : Int do
-  match r do
-    { w: w } -> w      -- open: `r` may carry other fields too
-  end
-end
+fn get_w({ w: w }) do w end
+
+get_w({ w: 8, h: 9 })   -- 8
+get_w({ h: 9 })         -- error: this record does not have a field called `w`
 ```
 
 #### Coverage
