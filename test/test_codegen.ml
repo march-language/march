@@ -12491,6 +12491,28 @@ let test_library_fn_named_like_method () =
           (read_cmd_output (Filename.quote bin)))
     [ "dev", ""; "opt2", "--opt 2" ]
 
+(* The stdlib is not a library here: its modules have no span of their own
+   (the loader wraps each file), and going by that span renamed every one. *)
+let test_stdlib_fn_named_like_method_keeps_name () =
+  let project_root, main_exe, src, _ =
+    write_march_source ~name:"march_stdlib_method_name" {|mod Main do
+  needs IO.Console
+  fn main() needs IO.Console do
+    match VectorClock.compare(VectorClock.new(), VectorClock.new()) do
+      _ -> println("ok")
+    end
+  end
+end
+|} in
+  let log = read_cmd_output (Printf.sprintf "cd %s && %s --emit-llvm %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  let ll = Filename.remove_extension src ^ ".ll" in
+  Alcotest.(check bool) ("emitted: " ^ log) true (Sys.file_exists ll);
+  let defined = read_cmd_output (Printf.sprintf
+      "grep -oE '^define [^(]*@VectorClock\\.compare[^(]*' %s | sed 's/.*@//'"
+      (Filename.quote ll)) in
+  Alcotest.(check string) "the fn's symbol" "VectorClock.compare" defined
+
 let test_nested_module_parent_call_lib_path_compiled () =
   let (project_root, main_exe, src, tmp, lib_dir) =
     write_nested_parent_lib_path_project ~name:"march_nested_parent" in
@@ -25059,6 +25081,8 @@ let codegen_suites =
       ( "library_fn_named_like_method", [
           Alcotest.test_case "a library fn named like an interface method is the one called" `Quick
             test_library_fn_named_like_method;
+          Alcotest.test_case "a stdlib fn named like an interface method keeps its symbol" `Quick
+            test_stdlib_fn_named_like_method_keeps_name;
         ] );
       ( "borrowed_field_owner_consumed", [
           Alcotest.test_case "borrowed field outlives its consumed owner (compiled, no leak)" `Quick

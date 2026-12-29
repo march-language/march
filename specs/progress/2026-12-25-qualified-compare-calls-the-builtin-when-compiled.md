@@ -24,7 +24,9 @@ were not recognised.
 
 - `Lower_state._library_shadows`: the rows for library modules, qualified names
   only. It is in effect in library files, and the entry's table includes it.
-  The stdlib never sees it.
+  The stdlib never sees it. A module counts as a library by the file of the
+  declarations inside it (`Lower_state.decl_is_library`): the loaders wrap each
+  file in a module with no span, and going by that span renamed stdlib fns too.
 - `Lower_state.names_user_fn` replaces the exact-name check. It also tries the
   name below the current module and each enclosing one, and through this
   module's own imports and aliases. The program-global alias tables are left
@@ -39,7 +41,7 @@ own: the entry's is `Util.eq$u` and the library's `Util.eq$u$u`.
 
 `test/test_codegen.ml`, group `library_fn_named_like_method`: interpreted,
 compiled dev and `--opt 2`. With the old compiler every line but the last is
-wrong.
+wrong. A second case checks that a stdlib fn keeps its symbol.
 
 # The original report
 

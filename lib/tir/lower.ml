@@ -599,10 +599,10 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           row; the library's gets a second suffix, so the two are two symbols.
           specs/progress/2026-12-25-qualified-compare-calls-the-builtin-when-compiled.md *)
        let lib = Hashtbl.create 8 in
-       List.iter (function
+       List.iter (fun d -> match d with
            | Ast.DMod (nm, _, inner, sp)
              when sp.Ast.file <> !Lower_state._entry_file
-               && not (March_typecheck.Typecheck_builtins.span_is_stdlib sp) ->
+               && Lower_state.decl_is_library d ->
              walk_mod lib (nm.txt ^ ".") false inner
            | _ -> ()) m.mod_decls;
        Hashtbl.filter_map_inplace (fun q renamed ->
@@ -1153,7 +1153,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      decls but the imports, in [pass1_level]. *)
   let pass1_level = impl_level () in
   List.iter (fun d ->
-      Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) (fun () ->
+      Lower_state.with_decl_builtin_shadows d (Lower_decls.decl_span d) (fun () ->
           collect_iface_impls ~lower_bodies:true ~level:pass1_level [d]))
     m.mod_decls;
   let all_context_decls = stdlib_context @ m.mod_decls in
@@ -1217,7 +1217,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   (* Pass 2: Lower all other declarations, each in its own file's
      builtin-shadow scope (see [Lower_state.with_decl_builtin_shadows]). *)
   List.iter (fun d ->
-      Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) (fun () ->
+      Lower_state.with_decl_builtin_shadows d (Lower_decls.decl_span d) (fun () ->
       match d with
       | Ast.DFn (def, sp) ->
         (* Skip dispatcher DFns (original-named wrappers for default-arg functions).
@@ -1835,7 +1835,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
             _module_aliases := Hashtbl.create 0)
           (fun () ->
              List.iter (fun d ->
-                 Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) (fun () ->
+                 Lower_state.with_decl_builtin_shadows d (Lower_decls.decl_span d) (fun () ->
                      match d with
                      | Ast.DFn (def, _) when not (Hashtbl.mem dispatch def.fn_name.txt) ->
                        let fn = Lower_decls.lower_fn_def env def in

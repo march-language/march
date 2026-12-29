@@ -1235,11 +1235,20 @@ let with_builtin_shadows (tbl : (string, string) Hashtbl.t) (f : unit -> 'a) : '
   _builtin_shadows := tbl;
   Fun.protect ~finally:(fun () -> _builtin_shadows := saved) f
 
-(** Run [f], which lowers the top-level declaration whose span is [sp], with
+(** Whether top-level declaration [d] comes from a library file: neither the
+    entry's nor the stdlib's.  The loaders wrap a whole file, stdlib or not,
+    in a [DMod] with no span, so this asks for the file found inside it; by
+    the wrapper's own span every stdlib module would count as a library. *)
+let decl_is_library (d : Ast.decl) : bool =
+  let file = March_typecheck.Typecheck_layer.decl_file d in
+  file <> "" && file <> !_entry_file
+  && not (March_typecheck.Typecheck_builtins.file_is_stdlib file)
+
+(** Run [f], which lowers the top-level declaration [d], whose span is [sp], with
     the builtin-shadow table that declaration's scope sees: the entry's when
     it is written in the entry file, the libraries' in a module loaded from
     another file, none in the stdlib and the prelude. *)
-let with_decl_builtin_shadows (sp : Ast.span) (f : unit -> 'a) : 'a =
+let with_decl_builtin_shadows (d : Ast.decl) (sp : Ast.span) (f : unit -> 'a) : 'a =
   let entry = !_entry_file in
   let saved = !_in_entry_file in
   _in_entry_file := entry = "" || entry = Ast.dummy_span.file || sp.Ast.file = entry;
@@ -1247,7 +1256,7 @@ let with_decl_builtin_shadows (sp : Ast.span) (f : unit -> 'a) : 'a =
   if entry <> "" && sp.Ast.file = entry
   then with_builtin_shadows !_entry_builtin_shadows f
   else if Hashtbl.length !_library_shadows > 0
-       && not (March_typecheck.Typecheck_builtins.span_is_stdlib sp)
+       && decl_is_library d
   then with_builtin_shadows !_library_shadows f
   else with_builtin_shadows (Hashtbl.create 0) f)
 

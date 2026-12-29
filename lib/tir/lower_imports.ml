@@ -68,7 +68,7 @@ let build_index (decls : Ast.decl list) : index =
      definitions are lowered with ([Lower_state.with_decl_builtin_shadows]). *)
   let rec walk ~in_library prefix decls =
     let add = add ~in_library in
-    List.iter (function
+    List.iter (fun d -> match d with
         | Ast.DFn (def, _) when prefix <> "" -> add prefix def.fn_name (fn_visibility def)
         | Ast.DLet (vis, { bind_pat = Ast.PatVar n; _ }, _) when prefix <> "" ->
           add prefix n (if vis = Ast.Private then Private else Public)
@@ -77,7 +77,7 @@ let build_index (decls : Ast.decl list) : index =
             if prefix <> "" then in_library
             else Hashtbl.length !Lower_state._library_shadows > 0
                  && sp.Ast.file <> !Lower_state._entry_file
-                 && not (March_typecheck.Typecheck_builtins.span_is_stdlib sp) in
+                 && Lower_state.decl_is_library d in
           walk ~in_library (prefix ^ name.txt ^ ".") inner
         | _ -> ()) decls
   in
