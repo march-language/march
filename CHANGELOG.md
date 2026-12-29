@@ -350,6 +350,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
+  every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
+  module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
 - **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
   `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
   `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute

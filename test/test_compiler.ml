@@ -9368,6 +9368,35 @@ let test_resolver_skips_dangling_symlink () =
   Alcotest.(check bool) "dangling symlink not collected"
     false (List.exists (fun p -> Filename.basename p = "broken") files)
 
+(** A dune project keeps a copy of its sources in `_build`, and tools leave
+    generated programs there.  None of it is library source, so the walk does
+    not enter a `_build` it meets.  A walk that STARTS in one still works: the
+    test suites and the staged stdlib live in `_build/default`. *)
+let test_resolver_skips_build_dir () =
+  let dir = Filename.temp_file "march_resolver_build_" "" in
+  Sys.remove dir;
+  let mkdir p = Unix.mkdir (Filename.concat dir p) 0o755 in
+  let write p =
+    let oc = open_out (Filename.concat dir p) in
+    output_string oc "mod M do\nend\n"; close_out oc in
+  List.iter mkdir
+    [ ""; "lib"; "lib/_build"; "_build"; "_build/default"; "my_build" ];
+  List.iter write
+    [ "foo.march"; "lib/bar.march"; "lib/_build/bar.march"; "_build/foo.march";
+      "_build/default/foo.march"; "my_build/baz.march"; "_build.march" ];
+  let found root =
+    let root = Filename.concat dir root in
+    let n = String.length root + 1 in
+    March_resolver.Resolver.collect_lib_files root
+    |> List.map (fun p -> String.sub p n (String.length p - n))
+    |> List.sort compare in
+  Alcotest.(check (list string)) "a nested _build is not entered"
+    [ "_build.march"; "foo.march"; "lib/bar.march"; "my_build/baz.march" ] (found ".");
+  Alcotest.(check (list string)) "a walk that starts at _build"
+    [ "default/foo.march"; "foo.march" ] (found "_build");
+  Alcotest.(check (list string)) "a walk that starts inside _build"
+    [ "foo.march" ] (found "_build/default")
+
 (** A symbolic link back to a directory on the walk's path is a cycle: two
     of them in one directory (`sub -> .`, `again -> .`) made
     [collect_lib_files] double at every level, so `march --check` with that
@@ -21591,6 +21620,8 @@ let compiler_suites =
             test_resolver_skips_dangling_symlink;
           Alcotest.test_case "collect_lib_files stops at symlink cycles" `Quick
             test_resolver_symlink_cycle;
+          Alcotest.test_case "collect_lib_files does not enter a nested _build" `Quick
+            test_resolver_skips_build_dir;
           Alcotest.test_case
             "large multi-file MARCH_LIB_PATH check is not quadratic (record_use import_tracker)"
             `Slow test_large_multi_file_check_is_not_quadratic;
