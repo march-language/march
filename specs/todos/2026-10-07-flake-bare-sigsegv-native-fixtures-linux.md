@@ -120,6 +120,18 @@ print those from the core alone when the executable is gone.
 
 Not reproduced: 4,356 runs of the same command, six at a time on four cores (x86_64).
 
+## 2026-12-29: the same again, with a second core
+
+`test (ubuntu-24.04, forge)`, PR #1724, head ace9be28a, run 52471326696 attempt 1, job
+162323440722. The test `forge clean leaves the same on disk from both` failed at
+`forge clean --all`: stdout was right and the status was 255, so `forge-march` died of a
+signal after its last line of output, as on 2026-12-27. Attempt 2 passed.
+
+The core is in the artifact `evidence-test-ubuntu-24.04-forge`, id 18126511881, kept until
+2027-01-05. The binary was gone again, so there is no backtrace. Nobody has read `$_siginfo` yet.
+
+Not reproduced: 9,587 runs of the same command, six at a time on four cores (x86_64).
+
 ## Decision (2026-11-23, owner)
 
 Closing rule for a flake that cannot be reproduced: it closes after 10 clean CI runs of the

@@ -867,6 +867,13 @@ static mq_conn_t *conn_after(mq_conn_t *c, int rv) {
     mq_endpoint_t *ep = c->ep;
     uint64_t now = c->now;
     if (rv != 0) {
+        if (!c->accepted && c->hs_done) {
+            /* A client that is who it says, faster than the host accepts:
+             * what it sent before it heard of the close must find it. */
+            conn_fail(c, rv, now);
+            conn_linger(c, now);
+            return NULL;
+        }
         if (!c->accepted) {
             /* Gone at once.  Anyone can forge what brings us here, from any
              * address: it must not hold a place, and it counts towards Retry. */
@@ -1144,6 +1151,15 @@ int mq_config_default(mq_config_t *g) {
     g->max_early = 64; g->early_hold = 100 * MQ_MS;
     g->handshake_timeout = 10000 * MQ_MS; g->idle_timeout = 30000 * MQ_MS; g->retry_timeout = 10000 * MQ_MS;
     return RAND_bytes(g->secret, sizeof g->secret) == 1 ? 0 : -1;
+}
+
+int mq_client_hello(SSL *ssl, int *alert, void *arg) {
+    (void)arg;
+    const unsigned char *p;
+    size_t n;
+    if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_quic_transport_parameters, &p, &n)) return SSL_CLIENT_HELLO_SUCCESS;
+    *alert = SSL_AD_MISSING_EXTENSION;
+    return SSL_CLIENT_HELLO_ERROR;
 }
 
 mq_endpoint_t *mq_endpoint_new(const mq_config_t *cfg) {

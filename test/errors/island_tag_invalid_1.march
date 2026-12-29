@@ -1,0 +1,14 @@
+-- An <island> tag takes `name` and `props` only, and its name has to be literal.
+mod IslandTagInvalid do
+  mod IslandView do
+    fn island(name : String, _state : String) : String do name end
+  end
+
+  fn page(id : String) : IOList do
+    ~H"""<island name='Counter' props='{}' data-id="${id}" />"""
+  end
+
+  fn by_name(name : String) : IOList do
+    ~H"""<p><island name="${name}" /></p>"""
+  end
+end

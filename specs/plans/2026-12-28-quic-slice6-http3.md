@@ -14,11 +14,13 @@ Each leaves main working.
    UDP socket and a QUIC endpoint, and `HttpServer.http3()` turns it on. Hosting cannot be tried without the API,
    a certificate and a way to stop, so these came with it: `http3()`, the compile error without OpenSSL 3.5, the
    refusals at `listen` (no `tls`, the thread-pool server), the first and a renewed certificate, graceful stop.
-3. **Reaching it.** Alt-Svc; the HTTP/2 end-to-end suite over HTTP/3; h3spec; a browser on a public host.
+3. **Reaching it.** Alt-Svc; the HTTP/2 end-to-end suite over HTTP/3; h3spec: done,
+   `specs/progress/2026-12-28-http3-alt-svc.md`. A browser on a public host: open.
 
 Slice 6 is done when a browser moves to HTTP/3 through Alt-Svc on a public host, the HTTP/2 end-to-end
 suite passes over HTTP/3, `peer_addr` and `scheme` are checked over it, and h3spec passes with any
-exception listed. The public host is still to be named.
+exception listed. The public host will be forgepm, later, on a name that does not go through its
+Cloudflare Tunnel: a DNS-only record, TCP and UDP 443 open, a real certificate, OpenSSL 3.5 or later.
 
 ## Part 1: decisions
 

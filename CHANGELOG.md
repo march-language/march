@@ -55,8 +55,8 @@ git log is authoritative for exact commits.
   names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
 - **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
   HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
-  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers do not find it by
-  themselves yet: the server does not send `Alt-Svc`.
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers find it through the
+  `Alt-Svc` header on the server's other answers; a handler that sets `alt-svc` itself decides instead.
 - **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
   instead of the system's.
 - **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
@@ -367,16 +367,11 @@ git log is authoritative for exact commits.
   an `impl`, a test, a module-level `let`, a function above such a `let`, or a nested module. The error is at the wrong
   use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
   such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
-- **Updating a record whose fields are known only at run time works in compiled programs.** After
-  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
-  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
-  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
-  Reading a Float field of such a record no longer crashes.
-- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
-  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
-- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
-  reference to such a record at each field read, and never freed its Strings.
-- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
+- **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
+  it was given, so a server lost the memory of one uncompressed body per compressed response.
+- **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
+  every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
+  module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
 - **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
   `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
   `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
@@ -402,6 +397,12 @@ git log is authoritative for exact commits.
   (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
   The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
   `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
+- **`<island>` tags in `~H` no longer lose the markup around them.** `<island name='X' /><p>text</p>` rendered
+  without the `<p>`; a second island was lost too. A tag after other markup, as in `<div><island name='X' /></div>`,
+  was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
+  `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
+  warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
   escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
@@ -416,6 +417,16 @@ git log is authoritative for exact commits.
   module with `invalid redefinition of function 'march_string_eq'`.
 - **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
   garbage number instead of `1.5`.
+- **Updating a record whose fields are known only at run time works in compiled programs.** After
+  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
+  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
+  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
+  Reading a Float field of such a record no longer crashes.
+- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
+  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
+- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
+  reference to such a record at each field read, and never freed its Strings.
+- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
 - **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
 - **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
   They now print as in a native program.
