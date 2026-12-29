@@ -577,7 +577,9 @@ let collect_lambdas (m : Tir.tir_module) (top_level : StringSet.t) : lambda_info
     | _ -> ()
   in
 
-  List.iter (fun fn ->
+  let tl fn = Reuse_probe.per_name fn (fun n -> if StringSet.mem n top_level then [ Reuse_probe.S "t" ] else []) in
+  List.iter (fun (fn : Tir.fn_def) ->
+    Reuse_probe.work ~step:"collect" ~own:(fun () -> [ Reuse_probe.F fn ]) ~facts:(fun () -> tl fn) ~out:(fun _ -> []) fn.Tir.fn_name @@ fun () ->
     host := fn.Tir.fn_name; host_k := 0; Hashtbl.reset local_counts;
     collect_expr (add_bound StringSet.empty fn.Tir.fn_params) fn.Tir.fn_body)
     m.Tir.tm_fns;
@@ -749,7 +751,19 @@ let defunctionalize (m : Tir.tir_module) : Tir.tir_module =
   let known_lambdas = List.map (fun lam -> (lam.lam_fn.Tir.fn_name, lam)) lambdas in
 
   (* Phase 2: generate closure structs and lifted fns *)
-  let (new_types, new_fns) = List.split (List.map lift_lambda lambdas) in
+  let lam_items lam = Reuse_probe.F lam.lam_fn :: Reuse_probe.N lam.lam_uid
+    :: Reuse_probe.flag lam.lam_is_recursive :: List.map (fun v -> Reuse_probe.V v) lam.lam_fvs in
+  let (new_types, new_fns) = List.split (List.map (fun lam ->
+      Reuse_probe.work ~step:"lift" ~own:(fun () -> lam_items lam)
+        ~out:(fun (t, f) -> [ Reuse_probe.D t; Reuse_probe.F f ]) lam.lam_uid
+        (fun () -> lift_lambda lam)) lambdas) in
+  let lam_tbl = Hashtbl.create 1024 in
+  if Reuse_probe.dig then List.iter (fun (n, l) -> Hashtbl.add lam_tbl n l) known_lambdas;
+  let rw_facts fn () =
+    Reuse_probe.per_name fn (fun n ->
+        (if StringSet.mem n top_level then [ Reuse_probe.S "t" ] else [])
+        @ (match List.rev (Hashtbl.find_all lam_tbl n) with [] -> [] | l :: _ ->
+            Reuse_probe.N l.lam_uid :: List.map (fun v -> Reuse_probe.V v) l.lam_fvs)) in
 
   (* Phase 3: rewrite all top-level fn bodies.  The initial bound set is the
      function's own parameters, so a call to a function-typed parameter whose
@@ -758,14 +772,14 @@ let defunctionalize (m : Tir.tir_module) : Tir.tir_module =
     List.fold_left (fun s (p : Tir.var) -> StringSet.add p.Tir.v_name s)
       StringSet.empty fn.Tir.fn_params
   in
-  let rewritten_fns = List.map (fun fn ->
+  let rewritten_fns = List.map (fun fn -> Reuse_probe.fn_ "rewrite" ~facts:(rw_facts fn) (fun fn ->
       { fn with Tir.fn_body =
-          rewrite_expr known_lambdas top_level (params_set fn) fn.Tir.fn_body }
+          rewrite_expr known_lambdas top_level (params_set fn) fn.Tir.fn_body }) fn
     ) m.Tir.tm_fns in
   (* Also rewrite lifted apply fns (to handle nested lambdas) *)
-  let rewritten_new_fns = List.map (fun fn ->
+  let rewritten_new_fns = List.map (fun fn -> Reuse_probe.fn_ "rewrite" ~facts:(rw_facts fn) (fun fn ->
       { fn with Tir.fn_body =
-          rewrite_expr known_lambdas top_level (params_set fn) fn.Tir.fn_body }
+          rewrite_expr known_lambdas top_level (params_set fn) fn.Tir.fn_body }) fn
     ) new_fns in
 
   {

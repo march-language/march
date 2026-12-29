@@ -107,7 +107,7 @@ let reaching (m : Tir.tir_module) ~(seed : defined:(string, unit) Hashtbl.t -> T
   let mark n =
     if not (Hashtbl.mem reach n) then (Hashtbl.replace reach n (); Queue.push n queue) in
   List.iter
-    (fun (f : Tir.fn_def) ->
+    (Reuse_probe.scan_ "calls" @@ fun (f : Tir.fn_def) ->
        let seen = Hashtbl.create 16 in
        iter_calls
          (fun n ->
@@ -1117,6 +1117,14 @@ let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t
       let fns =
         List.concat_map
           (fun (f : Tir.fn_def) ->
+             Reuse_probe.work ~step:"rewrite" ~own:(fun () -> [ Reuse_probe.F f ])
+               ~facts:(fun () ->
+                   (match grant_of f with
+                    | None -> [] | Some g -> [ Reuse_probe.S g.Lower_state.fg_pkg; Reuse_probe.S g.Lower_state.fg_text ])
+                   @ Reuse_probe.flag (Hashtbl.mem prologued f.Tir.fn_name)
+                     :: Reuse_probe.per_name f (fun n -> match Hashtbl.find_opt wrapped n with
+                         | Some (g : Lower_state.fn_grant) -> [ Reuse_probe.S g.Lower_state.fg_pkg ] | None -> []))
+               ~out:(List.map (fun f -> Reuse_probe.F f)) f.Tir.fn_name @@ fun () ->
              let name = f.Tir.fn_name in
              match grant_of f with
              | None -> [ f ]
@@ -1297,7 +1305,7 @@ let edges (m : Tir.tir_module) : Tir.tir_module * bool =
           if !changed then { f with Tir.fn_body = body } else f
         end
     in
-    let fns = List.map rewrite_fn m.Tir.tm_fns in
+    let fns = List.map (fun f -> Reuse_probe.fn_ "rewrite" ~facts:(fun () -> Reuse_probe.per_name f (fun n -> match owner_of n with Some (r, _) -> [ Reuse_probe.S r ] | None -> [])) rewrite_fn f) m.Tir.tm_fns in
     if !wrappers = [] then (m, false)
     else begin
       let layer_ty = layer_ty m and auth_ty = auth_ref_ty in
@@ -1644,12 +1652,19 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
     in
     let fns =
       List.map
-        (fun (f : Tir.fn_def) ->
+        (fun f -> Reuse_probe.fn_ "rewrite" ~facts:(fun () ->
+             Reuse_probe.flag (Lower_state.is_module_init_fn f.Tir.fn_name)
+             :: Reuse_probe.per_name f (fun n ->
+                 (match Hashtbl.find_opt defined n with
+                  | Some g -> Reuse_probe.T g.Tir.fn_ret_ty :: List.map (fun p -> Reuse_probe.V p) g.Tir.fn_params
+                  | None -> [])
+                 @ (if SSet.mem n reach then [ Reuse_probe.S "r" ] else [])
+                 @ (if SSet.mem n actor_glue then [ Reuse_probe.S "g" ] else []))) (fun (f : Tir.fn_def) ->
            counter := 0;
            let init = Lower_state.is_module_init_fn f.Tir.fn_name in
            let bound = List.fold_right add f.Tir.fn_params SSet.empty in
            let body' = process_body ~init ~host:f.Tir.fn_name bound f.Tir.fn_body in
-           if body' == f.Tir.fn_body then f else { f with Tir.fn_body = body' })
+           if body' == f.Tir.fn_body then f else { f with Tir.fn_body = body' }) f)
         m.Tir.tm_fns
     in
     { m with Tir.tm_fns = fns }

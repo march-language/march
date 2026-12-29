@@ -183,7 +183,7 @@ let slots_reached (fn : Tir.fn_def) (l : locals) (a : Tir.atom) : slot list =
 type fn_facts = { f_fn : Tir.fn_def; f_locals : locals; f_uses : (string * slot * Tir.atom) list }
 
 let facts (m : Tir.tir_module) : fn_facts list =
-  List.map (fun (fn : Tir.fn_def) ->
+  List.map (Reuse_probe.scan_ "facts" @@ fun (fn : Tir.fn_def) ->
       { f_fn = fn; f_locals = locals_of fn; f_uses = uses fn.Tir.fn_body })
     m.Tir.tm_fns
 

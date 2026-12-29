@@ -4714,6 +4714,14 @@ let compile filename =
   (* Lemma erasure (§4.5): after the refinement checker, before anything
      lowers, interprets or JIT-compiles the program. *)
   let erase = lemma_eraser ~errors desugared in
+  (if March_tir.Reuse_probe.on then begin
+     let module P = March_tir.Reuse_probe in
+     let work step (fd : March_ast.Ast.fn_def) f out =
+       P.work ~step ~own:(fun () -> [ P.A (Obj.repr fd) ]) ~out fd.March_ast.Ast.fn_name.March_ast.Ast.txt f in
+     March_desugar.Lemma_erase.probe := (fun s fd f -> work s fd f (fun r -> [ P.A (Obj.repr r) ]));
+     March_desugar.Lemma_erase.probe_scan := (fun s fd f -> work s fd f (fun () -> []))
+   end);
+  let erase m = March_tir.Reuse_probe.pass "erase" (fun () -> erase m) in
   let user_only_desugared = erase user_only_desugared in
   (* The shell's identity table hashes source regions that run from one
      declaration to the next, so it must see the declarations the node's
@@ -5147,7 +5155,7 @@ let compile filename =
        | March_tir.Llvm_emit.Js -> false
        | t -> not (March_tir.Llvm_emit.is_wasm_target t));
     let tir =
-      try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies desugared
+      try March_tir.Reuse_probe.pass "lower" @@ fun () -> March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies desugared
       with
       | March_errors.Errors.Diagnostic_exn d ->
         (* A positioned rejection of something the compiled backend does not
@@ -5198,7 +5206,7 @@ let compile filename =
        here and Vectorize_check.check far below, including inlining.
        Native/wasm compile only — no sentinel should reach Js_emit.ml, which
        has no codegen arm for the synthetic call this pass introduces. *)
-    let tir = if is_js_target then tir else March_tir.Vectorize_mark.mark desugared tir in
+    let tir = if is_js_target then tir else March_tir.Reuse_probe.pass "vectorize-mark" (fun () -> March_tir.Vectorize_mark.mark desugared tir) in
     (* Inject IO-module names from the typecheck env so the policy audit can
        identify calls that require Cap(IO) at the TIR level. *)
     let io_modules =
@@ -5224,22 +5232,22 @@ let compile filename =
        Mono.  A program with no such clause comes back physically unchanged.
        Then function values capture the authority they are made under
        (Task 5); with no frame that is the identity too. *)
-    let tir, restricts_kept =
+    let tir, restricts_kept = March_tir.Reuse_probe.pass "auth.restricts" @@ fun () ->
       March_tir.Auth_rt.restricts tir ~sites:March_tir.Lower.restrict_sites in
-    let tir, frames_kept =
+    let tir, frames_kept = March_tir.Reuse_probe.pass "auth.frames" @@ fun () ->
       March_tir.Auth_rt.frames tir ~needs:March_tir.Lower.fn_needs_tbl in
     (* Ocap phase 6: a granted dependency package's fns run under its grant
        ([Auth_rt.grants]); with no grants file the table is empty and this is
        the identity. *)
-    let tir, grants_kept =
+    let tir, grants_kept = March_tir.Reuse_probe.pass "auth.grants" @@ fun () ->
       March_tir.Auth_rt.grants tir ~tbl:March_tir.Lower.fn_grant_tbl in
     (* Nested grants: a call written in a dependency of another dependency's
        fn runs under the first one's grant for it; identity without them. *)
-    let tir, edges_kept = March_tir.Auth_rt.edges tir in
+    let tir, edges_kept = March_tir.Reuse_probe.pass "auth.edges" @@ fun () -> March_tir.Auth_rt.edges tir in
     (* A mock (ocap phase 7) is a layer too: closures made inside one keep it. *)
     let has_frames = frames_kept || restricts_kept || grants_kept || edges_kept
                      || !March_tir.Lower.mock_sites > 0 in
-    let tir = March_tir.Auth_rt.captures tir ~has_frames ~repl:false in
+    let tir = March_tir.Reuse_probe.pass "auth.captures" @@ fun () -> March_tir.Auth_rt.captures tir ~has_frames ~repl:false in
     (* Ocap phase 4, Task 4b: a native binary judges capability operations
        with the C runtime's copy of the Authority policy
        (runtime/march_authority.c), so it links no March matcher or parser
@@ -5247,7 +5255,7 @@ let compile filename =
     let tir =
       let t = parse_target !target_str in
       if t = March_tir.Llvm_emit.Js || March_tir.Llvm_emit.is_wasm_target t then tir
-      else March_tir.Auth_native.retarget tir in
+      else March_tir.Reuse_probe.pass "auth.retarget" (fun () -> March_tir.Auth_native.retarget tir) in
     snap_tir "tir-lower" tir;
     (* A6: the same per-pass counts Contract_pipeline puts on its stamps. *)
     stamp (if !do_timings
@@ -6327,7 +6335,7 @@ let compile filename =
         (* CAS: check for a cached binary before running clang *)
         let target_label = cas_target_label target in
         let store = March_cas.Cas.create ~project_root:(Sys.getcwd ()) () in
-        let (h_sccs, h_base) = March_cas.Pipeline.hash_module_with_base tir in
+        let (h_sccs, h_base) = March_tir.Reuse_probe.pass "cas-hash" @@ fun () -> March_cas.Pipeline.hash_module_with_base tir in
         (* Its own stamp so --timings does not fold the SCC build + Merkle
            hashing into the next stamp (llvm-emit, or nothing on a cache hit). *)
         stamp "cas-hash";
@@ -6385,7 +6393,7 @@ let compile filename =
            only the leaf's slot.  Built only when this build reads them, and
            from hashes already computed where there is one
            ([March_cas.Hash_tables]). *)
-        let hash_tables =
+        let hash_tables = March_tir.Reuse_probe.pass "hash-tables" @@ fun () ->
           March_cas.Hash_tables.for_build
             ~hot_reload:(!hot_reload_prefix <> None || !compile_so)
             ~base:h_base ~pre_opt:pre_opt_tir tir h_sccs in
@@ -6393,6 +6401,8 @@ let compile filename =
         let remote_sig_hashes = hash_tables.March_cas.Hash_tables.sig_hashes in
         let rpc_impl_hashes = hash_tables.March_cas.Hash_tables.rpc_impl_hashes in
         stamp "hash-tables";
+        if March_tir.Reuse_probe.dump then (let oc = open_out_bin (March_tir.Reuse_probe.out_path ^ ".tir") in Marshal.to_channel oc (tir, pre_opt_tir, List.rev !March_tir.Reuse_probe.outs) []; close_out oc);
+        March_tir.Reuse_probe.flush ();
         (match hr_config () with
          | None -> ()
          | Some cfg ->

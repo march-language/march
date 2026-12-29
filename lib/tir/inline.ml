@@ -558,6 +558,10 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
   (* [inline_expr] rewrites nothing but calls of a name in [fn_env], so a
      function with no such call is returned as it is. *)
   let one (fd : Tir.fn_def) =
+    Reuse_probe.fn_ "rewrite" ~facts:(fun () ->
+        Reuse_probe.S (string_of_int (Option.value ~default:0 (Hashtbl.find_opt host_counters fd.Tir.fn_name)))
+        :: Reuse_probe.per_name fd (fun n -> match Hashtbl.find_opt fn_env n with
+            | Some g -> [ Reuse_probe.F g ] | None -> [])) (fun fd ->
     let calls = Fn_memo.get memo_calls (fun fd -> called_names fd.Tir.fn_body) fd in
     if not (List.exists (Hashtbl.mem fn_env) calls) then fd
     else
@@ -566,6 +570,6 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
         List.fold_left (fun s (v : Tir.var) -> SSet.add v.Tir.v_name s) SSet.empty fd.Tir.fn_params in
       let c = ref false in
       let body = inline_expr ~changed:c ~bound fn_env free fd.Tir.fn_body in
-      if !c then (changed := true; { fd with Tir.fn_body = body }) else fd
+      if !c then (changed := true; { fd with Tir.fn_body = body }) else fd) fd
   in
   { m with Tir.tm_fns = List.map one m.Tir.tm_fns }

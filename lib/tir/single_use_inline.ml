@@ -415,7 +415,12 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
         | Value _ | Def _ -> false)
       (mentions_of fn)
   in
-  let one fn =
+  let one (fn : Tir.fn_def) =
+    Reuse_probe.fn_ "rewrite" ~facts:(fun () ->
+        Reuse_probe.S (string_of_int (Option.value ~default:0 (Hashtbl.find_opt Inline.host_counters fn.Tir.fn_name)))
+        :: Reuse_probe.per_name fn (fun n ->
+            List.concat_map (fun t -> match Hashtbl.find_opt candidates t with
+                | Some g -> [ Reuse_probe.N t; Reuse_probe.F g ] | None -> []) (resolve_name n))) (fun fn ->
     if Hashtbl.length candidates = 0 || not (calls_candidate fn) then fn
     else
       Inline.with_host fn @@ fun () ->
@@ -427,6 +432,6 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
       let body =
         rewrite_expr ~changed:c candidates free_names resolve_name
           ~bound fn.Tir.fn_body in
-      if !c then (changed := true; { fn with Tir.fn_body = body }) else fn
+      if !c then (changed := true; { fn with Tir.fn_body = body }) else fn) fn
   in
   { module_ with Tir.tm_fns = List.map one module_.Tir.tm_fns }

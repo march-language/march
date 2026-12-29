@@ -49,6 +49,7 @@ let scope (f : unit -> 'a) : 'a =
 
 (** [compute fd], or the answer kept for this very [fd]. *)
 let get (t : 'a t) (compute : Tir.fn_def -> 'a) (fd : Tir.fn_def) : 'a =
+  let compute fd = Reuse_probe.scan_ "scan" compute fd in
   if not !active then compute fd
   else
     match Hashtbl.find_opt t fd.Tir.fn_name with
@@ -71,7 +72,7 @@ let map_fns (settled : unit t) ~(changed : bool ref)
     | Some (g, ()) when g == fd -> fd
     | _ ->
       let c = ref false in
-      let fd' = f ~changed:c fd in
+      let fd' = Reuse_probe.fn_ "map" ~facts:(fun () -> !Reuse_probe.map_facts fd) (f ~changed:c) fd in
       if !c then (changed := true; fd')
       else begin
         if !active then Hashtbl.replace settled fd.Tir.fn_name (fd, ());

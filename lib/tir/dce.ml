@@ -452,7 +452,11 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
      drop a binding whose RHS calls (directly or indirectly) an impure builtin
      — e.g. [let _ = System.put_env(k, v)], which performs a [setenv]. *)
   let impure_fns = lazy (Purity.impure_fns_of_module m) in
-  let m1 = Fn_memo.map_fns settled ~changed (fun ~changed fd ->
+  let m1 = Reuse_probe.with_map_facts (fun fd -> Reuse_probe.per_name fd (fun n ->
+      if Purity.StringSet.mem n (Lazy.force impure_fns)
+      || Purity.StringSet.mem (Tir_names.strip_specialization_suffix n) (Lazy.force impure_fns)
+      then [ Reuse_probe.S "i" ] else [])) @@ fun () ->
+    Fn_memo.map_fns settled ~changed (fun ~changed fd ->
       { fd with Tir.fn_body =
                   dce_into (Hashtbl.create 64) ~impure_fns ~changed fd.Tir.fn_body }) m in
   (* Step 2: remove unreachable top-level functions *)

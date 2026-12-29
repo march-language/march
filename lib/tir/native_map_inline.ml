@@ -900,7 +900,7 @@ let reuse_f32_map2_length expr =
 let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
   let apply_fns = apply_fn_table m in
   let extra_fns = ref [] in
-  let new_fns = List.map (fun fn ->
+  let new_fns = List.map (Reuse_probe.fn_ "fn" @@ fun fn ->
       let body = rewrite_expr apply_fns extra_fns fn.Tir.fn_body in
       let body = rewrite_retained_f32_map2 apply_fns extra_fns body in
       let body = if sum_map then fuse_sum_map body else body in

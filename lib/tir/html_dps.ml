@@ -256,15 +256,17 @@ let rec pure_with impure (e : Tir.expr) : bool =
   | _ -> Purity.is_pure_ext impure e
 
 let impure_fns (m : Tir.tir_module) : Purity.StringSet.t =
+  let spent = Hashtbl.create 1024 in
+  let done_ r = Reuse_probe.clocked_rows ~step:"impure" spent m.Tir.tm_fns (fun n -> if Purity.StringSet.mem n r then Some [| true |] else Some [| false |]); r in
   let rec fix impure =
-    let impure' = List.fold_left (fun acc (fd : Tir.fn_def) ->
+    let impure' = List.fold_left (fun acc (fd : Tir.fn_def) -> Reuse_probe.clocked spent fd.Tir.fn_name @@ fun () ->
         if Purity.StringSet.mem fd.Tir.fn_name acc then acc
         else if not (pure_with acc fd.Tir.fn_body) then Purity.StringSet.add fd.Tir.fn_name acc
         else acc) impure m.Tir.tm_fns in
     if Purity.StringSet.cardinal impure' = Purity.StringSet.cardinal impure then impure'
     else fix impure'
   in
-  fix Purity.StringSet.empty
+  done_ (fix Purity.StringSet.empty)
 
 let pure ctx e = pure_with ctx.impure e
 
@@ -719,7 +721,12 @@ let run (m : Tir.tir_module) : Tir.tir_module =
       let extra = ref [] in
       let fns = List.concat_map (fun (fd : Tir.fn_def) ->
           if not (SS.mem fd.Tir.fn_name cands) then [ fd ]
-          else begin
+          else Reuse_probe.work ~step:"splice" ~own:(fun () -> [ Reuse_probe.F fd ])
+              ~facts:(fun () -> Reuse_probe.per_name fd (fun n ->
+                  (if SS.mem n cands then [ Reuse_probe.S "c" ] else [])
+                  @ (if Purity.StringSet.mem n impure then [ Reuse_probe.S "i" ] else [])
+                  @ (if SS.mem n cands then [ Reuse_probe.F (Hashtbl.find by_name n) ] else [])))
+              ~out:(List.map (fun f -> Reuse_probe.F f)) fd.Tir.fn_name @@ fun () -> begin
             let uses, binds = count_uses fd.Tir.fn_body in
             let ctx = { cands; impure; top_level; uses; binds; locals = locals_of fd;
                         owner = fd.Tir.fn_name; extra; spliced = ref false;

@@ -1308,7 +1308,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 in
                 let lower_named () =
                   let fn = Lower_decls.lower_fn_def mod_env def in
-                  let fn = Lower_decls.rename_scoped_vars scopes fn in
+                  let fn = Reuse_probe.fn_ "rename" ~facts:(fun () -> Reuse_probe.per_name fn (fun n -> List.filter_map (fun (p, ns) -> if List.mem n ns then Some (Reuse_probe.S p) else None) scopes)) (Lower_decls.rename_scoped_vars scopes) fn in
                   let qname = qname_of fn.fn_name in
                   Provenance.rename ~old:fn.fn_name ~new_:qname;
                   { fn with fn_name = qname }
@@ -1744,13 +1744,13 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   (* A reference to a function-typed module-level let calls it for the
      closure first (see [Lower_decls.call_fn_typed_module_lets]). *)
   let fn_lets = Hashtbl.copy Lower_state._fn_typed_module_lets in
-  let all_fns = List.map (Lower_decls.call_fn_typed_module_lets fn_lets) all_fns in
+  let all_fns = List.map (fun fd -> Reuse_probe.fn_ "mod-lets" ~facts:(fun () -> Reuse_probe.per_name fd (fun n -> match Hashtbl.find_opt fn_lets n with Some t -> [ Reuse_probe.T t ] | None -> [])) (Lower_decls.call_fn_typed_module_lets fn_lets) fd) all_fns in
   (* Alpha-rename any shadowed local binder to a fresh unique name so that
      every name-based downstream pass (cprop/fold/inline/dce and the JS
      [const] emitter) is immune to variable capture across shadowing.  A
      non-shadowing binder keeps its source name, so only genuinely-shadowing
      functions change shape.  See [Lower_decls.uniquify_fn]. *)
-  let all_fns = List.map uniquify_fn all_fns in
+  let all_fns = List.map (Reuse_probe.fn_ "uniquify" uniquify_fn) all_fns in
   let result : Tir.tir_module = { tm_name = m.mod_name.txt;
     tm_fns = all_fns;
     tm_types = builtin_type_defs @ List.rev !types;

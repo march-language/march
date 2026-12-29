@@ -61,4 +61,4 @@ let applicable (m : Tir.tir_module) : bool =
 
 let retarget (m : Tir.tir_module) : Tir.tir_module =
   if not (applicable m) then m
-  else { m with Tir.tm_fns = List.map map_fn m.Tir.tm_fns }
+  else { m with Tir.tm_fns = List.map (Reuse_probe.fn_ "fn" map_fn) m.Tir.tm_fns }

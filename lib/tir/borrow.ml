@@ -1487,6 +1487,7 @@ let call_sccs (fns : Tir.fn_def list) : (string, int) Hashtbl.t =
       fn.Tir.fn_body;
     !out
   in
+  let succs = Reuse_probe.scan_ "succs" succs in
   let index = Hashtbl.create 256 and low = Hashtbl.create 256 in
   let on_stack = Hashtbl.create 256 and comp = Hashtbl.create 256 in
   let stack = ref [] and next = ref 0 and next_comp = ref 0 in
@@ -1591,14 +1592,14 @@ let owned_loop_args_env_disabled : bool Lazy.t =
 (** The (function, parameter index) pairs the loop-carried rule makes owned
     under the current map [bm] -- see the section comment.  Only positions
     still borrowed are reported, so an empty answer means no change. *)
-let loop_carried_flips (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
+let loop_carried_flips ?(clocked = fun (_ : string) (f : unit -> unit) -> f ()) (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
     (fns : Tir.fn_def list) (bm : borrow_map) : (string * int) list =
   let by_name = Hashtbl.create 256 in
   List.iter (fun fn -> Hashtbl.replace by_name fn.Tir.fn_name fn) fns;
   let is_record ty =
     match Kind.canonical_ty k_table ty with Tir.TRecord _ -> true | _ -> false in
   let flips = ref [] in
-  List.iter (fun (f : Tir.fn_def) ->
+  List.iter (fun (f : Tir.fn_def) -> clocked f.Tir.fn_name @@ fun () ->
       match Hashtbl.find_opt sccs f.Tir.fn_name with
       | None -> ()
       | Some cf ->
@@ -1711,8 +1712,15 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
   set_scalar_only_types m.Tir.tm_types;
   set_variant_decls m.Tir.tm_types;
   (* Initialise: borrow-eligible params start as borrowed; others are false. *)
+  Reuse_probe.set_types m.Tir.tm_types;
+  let spent : (string, float) Hashtbl.t = Hashtbl.create 1024 in
+  let clocked : 'a. string -> (unit -> 'a) -> 'a = fun n f ->
+    if not Reuse_probe.on then f () else begin
+      let t0 = Reuse_probe.now () in
+      let r = f () in
+      Hashtbl.replace spent n (Reuse_probe.now () -. t0 +. Option.value ~default:0. (Hashtbl.find_opt spent n)); r end in
   let init =
-    List.fold_left (fun acc fn ->
+    List.fold_left (fun acc fn -> clocked fn.Tir.fn_name @@ fun () ->
       let n = List.length fn.Tir.fn_params in
       let free = lazy (Dce.free_vars fn.Tir.fn_body) in
       let modes = Array.init n (fun i ->
@@ -1795,7 +1803,7 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
   let rec iterate (bm : borrow_map) : borrow_map =
     let changed = ref false in
     let bm' =
-      List.fold_left (fun acc fn ->
+      List.fold_left (fun acc fn -> clocked fn.Tir.fn_name @@ fun () ->
         let modes =
           match StringMap.find_opt fn.Tir.fn_name acc with
           | Some m -> Array.copy m
@@ -1824,11 +1832,49 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
             changed := true;
             StringMap.add g modes acc
           | _ -> acc)
-        bm' (loop_carried_flips k_table sccs m.Tir.tm_fns bm')
+        bm' (loop_carried_flips ~clocked:(fun n f -> clocked n f) k_table sccs m.Tir.tm_fns bm')
     in
     if !changed then iterate bm' else bm'
   in
   let result = iterate init in
+  (* One row per function: its time over all rounds.  What a component-wise
+     inference reads: the bodies of the function's own cycle, and the final
+     modes of the callees outside it. *)
+  if Reuse_probe.on then begin
+    let members = Hashtbl.create 256 in
+    if Reuse_probe.dig then
+      List.iter (fun (f : Tir.fn_def) -> match Hashtbl.find_opt sccs f.Tir.fn_name with
+          | Some c -> Hashtbl.add members c f | None -> ()) m.Tir.tm_fns;
+    List.iter (fun (fd : Tir.fn_def) ->
+        let dt = Option.value ~default:0. (Hashtbl.find_opt spent fd.Tir.fn_name) in
+        Reuse_probe.fns_s := !Reuse_probe.fns_s +. dt;
+        if not Reuse_probe.dig then
+          Reuse_probe.log_time "fixpoint" fd.Tir.fn_name dt
+        else begin
+          let once () =
+          let cyc = match Hashtbl.find_opt sccs fd.Tir.fn_name with
+            | Some c -> List.filter (fun g -> g != fd) (Hashtbl.find_all members c) | None -> [] in
+          let inside n = List.exists (fun (g : Tir.fn_def) -> g.Tir.fn_name = n) (fd :: cyc) in
+          let facts = List.concat_map (fun g ->
+              Reuse_probe.per_name g (fun n -> if inside n then [] else
+                                         match StringMap.find_opt n result with
+                                         | Some a -> [ Reuse_probe.modes (Some a) ] | None -> [])
+              @ Reuse_probe.types g) (fd :: cyc)
+                      @ List.map (fun g -> Reuse_probe.F g) cyc in
+          facts in
+          if Reuse_probe.chain then begin
+            ignore (Reuse_probe.key_of (Reuse_probe.F fd :: once ()));
+            Reuse_probe.sums := ("borrow/fixpoint", fd.Tir.fn_name, "", "", fst (Reuse_probe.scan fd), snd (Reuse_probe.scan fd)) :: !Reuse_probe.sums
+          end;
+          let t0 = Reuse_probe.now () in
+          let facts = once () in
+          Reuse_probe.row ~step:"fixpoint" ~fname:fd.Tir.fn_name ~dt
+            (Reuse_probe.digests [ Reuse_probe.F fd ] facts)
+            (Reuse_probe.digests [ Reuse_probe.modes (StringMap.find_opt fd.Tir.fn_name result) ] []);
+          if Reuse_probe.cost then Reuse_probe.cost_add "fixpoint" (Reuse_probe.now () -. t0);
+          Reuse_probe.self_s := !Reuse_probe.self_s +. (Reuse_probe.now () -. t0)
+        end) m.Tir.tm_fns
+  end;
   (* Seed user-defined extern (FFI) functions: their heap arguments are
      borrowed by default (Phase 2 FFI ownership convention), so Perceus drops
      them caller-side after the call.  Without this seeding they fall through to

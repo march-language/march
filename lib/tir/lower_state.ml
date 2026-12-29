@@ -866,7 +866,9 @@ let ty_of_span (env : env) (sp : Ast.span) : Tir.ty =
   | Some tbl ->
     (match Hashtbl.find_opt tbl sp with
      | Some t ->
-       Lower_types.convert_ty t
+       let t = Lower_types.convert_ty t in
+       if !Reuse_probe.tracing then Reuse_probe.note (Reuse_probe.T t);
+       t
      | None   -> Lower_types.unknown_ty)
 
 (** True when the expression at [sp] has type [Actor.Request(m, a)]: a call
@@ -1296,7 +1298,12 @@ let with_scope_locals (names : string list) (f : unit -> 'a) : 'a =
 let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
-let resolve_use_alias (env : env) (name : string) : string =
+let rec resolve_use_alias (env : env) (name : string) : string =
+  let r = resolve_use_alias_ env name in
+  if !Reuse_probe.tracing then Reuse_probe.note (Reuse_probe.N r);
+  r
+
+and resolve_use_alias_ (env : env) (name : string) : string =
   (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
      the builtin itself, whatever the program declares under the bare name. *)
   match List.assoc_opt name March_ast.Ast.unshadowable_builtins with

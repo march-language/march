@@ -192,4 +192,5 @@ let run ?(pre_perceus = false) ~changed (m : Tir.tir_module) : Tir.tir_module =
   let user_not = Fold.has_user_not m in
   let run_fn ~changed (fd : Tir.fn_def) =
     { fd with Tir.fn_body = simplify_expr ~user_not ~changed ~pre_perceus fd.Tir.fn_body } in
+  Reuse_probe.with_map_facts (fun _ -> [ Reuse_probe.flag user_not ]) @@ fun () ->
   Fn_memo.map_fns (if user_not then settled_user_not else settled) ~changed run_fn m

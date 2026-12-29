@@ -254,6 +254,11 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
         if not (concrete_apply_sig fd) then Hashtbl.replace erased fd.Tir.fn_name ()
       end) m.Tir.tm_fns;
     { erased; arities }) in
+  Reuse_probe.with_map_facts (fun fd -> Reuse_probe.per_name fd (fun n ->
+      let t = Lazy.force tables in
+      match Hashtbl.find_opt t.arities n with
+      | None -> []
+      | Some k -> [ Reuse_probe.S (string_of_int k); Reuse_probe.flag (Hashtbl.mem t.erased n) ])) @@ fun () ->
   Fn_memo.map_fns settled ~changed (fun ~changed (fd : Tir.fn_def) ->
     let self =
       if Tir_names.is_apply_fn fd.Tir.fn_name then

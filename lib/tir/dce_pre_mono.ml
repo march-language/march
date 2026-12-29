@@ -93,7 +93,7 @@ let walk ~(iface_methods : (string, (string * string) list) Hashtbl.t)
     if not (Hashtbl.mem visited name) then begin
       Hashtbl.replace visited name ();
       List.iter (fun (fd : Tir.fn_def) ->
-          iter_edges ~iface_methods fd push;
+          Reuse_probe.scan_ "edges" (fun fd -> iter_edges ~iface_methods fd push) fd;
           List.iter push (extra fd))
         (defs name)
     end

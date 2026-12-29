@@ -426,7 +426,21 @@ let fn_params (env : Lower_state.env) (def : Ast.fn_def) : Tir.var list =
     ) (the_clause def).fc_params
 
 (** Lower a single function definition (post-desugaring: exactly 1 clause). *)
-let lower_fn_def (env : Lower_state.env) (def : Ast.fn_def) : Tir.fn_def =
+let rec lower_fn_def (env : Lower_state.env) (def : Ast.fn_def) : Tir.fn_def =
+  if not Reuse_probe.on then lower_fn_def_ env def
+  else begin
+    let s_tr = !Reuse_probe.tracing and s_l = !Reuse_probe.trace in
+    Fun.protect ~finally:(fun () -> Reuse_probe.tracing := s_tr; Reuse_probe.trace := s_l) @@ fun () ->
+    Reuse_probe.work ~step:"body"
+      ~own:(fun () -> Reuse_probe.trace := []; Reuse_probe.tracing := true;
+             [ Reuse_probe.S env.Lower_state.mod_prefix; Reuse_probe.A (Obj.repr def) ])
+      ~late:(fun () -> List.rev !Reuse_probe.trace)
+      ~out:(fun f -> [ Reuse_probe.F f ])
+      (env.Lower_state.mod_prefix ^ def.fn_name.txt)
+      (fun () -> lower_fn_def_ env def)
+  end
+
+and lower_fn_def_ (env : Lower_state.env) (def : Ast.fn_def) : Tir.fn_def =
   let clause = the_clause def in
   (* For polymorphic fn_defs, prefer the typechecker's inferred type over the
      surface annotation.  The typechecker has already unified the source-level

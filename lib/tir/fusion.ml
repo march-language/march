@@ -695,10 +695,12 @@ and try_fuse_2step_let
 let run ~(changed : bool ref) (m : Tir.tir_module) : Tir.tir_module =
   reset_gensym ();
   let new_fns_acc = ref [] in
+  Reuse_probe.set_types m.Tir.tm_types;
   let fns' = List.map (fun fd ->
+    Reuse_probe.fn_ "fn" ~facts:(fun () -> Reuse_probe.types fd) (fun fd ->
     Provenance.with_host fd.Tir.fn_name (fun () ->
     { fd with Tir.fn_body =
-        fuse_expr m.Tir.tm_types new_fns_acc ~changed fd.Tir.fn_body })
+        fuse_expr m.Tir.tm_types new_fns_acc ~changed fd.Tir.fn_body })) fd
   ) m.Tir.tm_fns in
   { m with Tir.tm_fns = List.rev !new_fns_acc @ fns' }
 
