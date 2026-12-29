@@ -15511,420 +15511,6 @@ let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme S
   errors.Err.diagnostics <- layer_ctx.Err.diagnostics;
   ({ e with errors }, layer_ctx, seed_vars)
 
-(* ── SCRATCH, NOT FOR MERGING: experiment S1 ([S1_probe]) ───────────────
-   The project's modules, checked group by group, with each group's result cut
-   out of the state and, under S1_LOAD, reused. *)
-
-let s1_layer_keys : (string, unit) Hashtbl.t = Hashtbl.create 16384
-let s1_layer_view : closure_view option ref = ref None
-
-let s1_tables (e : env) : S1_probe.table list =
-  let open S1_probe in
-  [ (* keyed by a span of the module's own file *)
-    tbl "type_map" By_file e.type_map; tbl "vault_calls" By_file e.vault_calls;
-    tbl "inst_witnesses" By_file e.inst_witnesses;
-    tbl "linear_generic_uses" By_file e.linear_generic_uses;
-    tbl "cap_fn_leaves" By_file cap_fn_leaves;
-    tbl "cap_block_tail_leaves" By_file cap_block_tail_leaves;
-    tbl "stdlib_only_call_spans" By_file stdlib_only_call_spans;
-    tbl "field_access_keys" By_file field_access_keys;
-    tbl "cap_result_rhs" By_file Typecheck_unify.cap_result_rhs;
-    tbl "used_use_spans" By_file Typecheck_nominal.used_use_spans;
-    (* keyed by a name or an id *)
-    tbl "decl_sites" By_snapshot e.decl_sites;
-    tbl "scheme_witnesses" By_snapshot e.scheme_witnesses;
-    tbl "linear_ok_ids" By_snapshot e.linear_ok_ids;
-    tbl "actor_init_sigs" By_snapshot e.actor_init_sigs;
-    tbl "actor_names" By_snapshot e.actor_names;
-    tbl "cap_closures" By_snapshot e.cap_closures;
-    tbl "own_cap_closures" By_snapshot e.own_cap_closures;
-    tbl "body_cap_closures" By_snapshot e.body_cap_closures;
-    tbl "stdlib_fns" By_snapshot e.stdlib_fns;
-    tbl "net_dest_params" By_snapshot e.net_dest_params;
-    tbl "ceiling_extra_roots" By_snapshot e.ceiling_extra_roots;
-    tbl "fn_scopes" By_snapshot e.fn_scopes; tbl "fn_refs" By_snapshot e.fn_refs;
-    tbl "fn_row_bodies" By_snapshot e.fn_row_bodies;
-    tbl "role_grants" By_snapshot e.role_grants;
-    tbl "fn_grant_points" By_snapshot e.fn_grant_points;
-    tbl "scoped_params" By_snapshot e.scoped_params;
-    tbl "fn_bound_points" By_snapshot e.fn_bound_points;
-    tbl "restrict_owners" By_snapshot e.restrict_owners;
-    tbl "grant_owners" By_snapshot e.grant_owners;
-    tbl "grant_module_pkgs" By_snapshot e.grant_module_pkgs;
-    tbl "module_scopes" By_snapshot e.module_scopes;
-    tbl "edge_module_roots" By_snapshot e.edge_module_roots;
-    tbl "variant_ctor_order" By_snapshot variant_ctor_order;
-    tbl "cap_module_let_names" By_snapshot cap_module_let_names;
-    tbl "field_call_arities" By_snapshot field_call_arities;
-    tbl "record_names" By_snapshot Typecheck_types._record_names;
-    tbl "record_home_defs" By_snapshot record_home_defs ]
-
-let s1_cells (e : env) : S1_probe.cell list =
-  let open S1_probe in
-  [ cell "refs" e.refs; cell "nonexhaustive" e.nonexhaustive_match_spans;
-    cell "cap_dict_decl_sites" e.cap_dict_decl_sites;
-    cell "cap_impl_sites" e.cap_impl_sites; cell "cap_dict_sites" e.cap_dict_sites;
-    cell "mint_cap_sites" e.mint_cap_sites; cell "node_send_sites" e.node_send_sites;
-    cell "json_codecs" e.json_codecs; cell "json_cap_sites" e.json_cap_sites;
-    cell "deferred_check4" e.deferred_check4;
-    cell "deferred_unused_needs" e.deferred_unused_needs;
-    cell "import_tracker" e.import_tracker; cell "deprecated_fns" e.deprecated_fns;
-    cell "offer_conts" e.offer_conts;
-    cell "untyped_reply_handlers" untyped_reply_handlers;
-    cell "untyped_form_actors" untyped_form_actors;
-    cell "untyped_form_calls" untyped_form_calls;
-    cell "field_fn_values" field_fn_values;
-    { c_name = "cap_discard_sites";
-      c_get = (fun () -> Obj.magic !cap_discard_sites);
-      c_set = (fun l ->
-          cap_discard_sites :=
-            List.map (fun d -> { d with cd_errors = e.errors }) (Obj.magic l : cap_discard_site list)) };
-    { c_name = "diagnostics";
-      c_get = (fun () -> Obj.magic e.errors.Err.diagnostics);
-      c_set = (fun l -> e.errors.Err.diagnostics <- Obj.magic l) } ]
-
-(* The flat namespace every module sees: what pass 1 put there, beyond the
-   layer's.  Any change here rechecks everything. *)
-let s1_world (base : env) (e : env) : string =
-  let open S1_probe in
-  let b = Buffer.create 65536 in
-  let add name v = Buffer.add_string b name; raw ~spans:false b (Obj.repr v) in
-  let addm name f = add name (map_diff (f base) (f e)) in
-  addm "types" (fun e -> e.types); addm "ctors" (fun e -> e.ctors);
-  addm "records" (fun e -> e.records); addm "aliases" (fun e -> e.ty_aliases);
-  addm "interfaces" (fun e -> e.interfaces);
-  add "sigs" (list_diff base.sigs e.sigs);
-  List.iter (fun (n, l) ->
-      Buffer.add_string b n;
-      List.iter (fun (t, _, m, bounds) ->
-          let names = Hashtbl.create 4 in
-          let lin_ok _ = false in
-          ty_text ~spans:false ~lin_ok names b t;
-          raw ~spans:false b (Obj.repr m);
-          List.iter (fun (i, t) -> Buffer.add_string b i; ty_text ~spans:false ~lin_ok names b t) bounds)
-        (Option.value ~default:[] l))
-    (map_diff base.impls e.impls);
-  let names h = List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) h []) in
-  add "arity" (names Typecheck_nominal.arity_tbl);
-  add "short" (names Typecheck_nominal.short_tbl);
-  add "display" (names Typecheck_nominal.display_short);
-  add "base-shadow" (names Typecheck_nominal.base_shadow_tbl);
-  add "record-short" (names Typecheck_nominal.record_short);
-  add "private-ctors" (names program_private_ctors);
-  digest (Buffer.contents b)
-
-(* One module's interface: what another module's check can read, as
-   (component, text) pairs.  [spans] adds the definition spans and the
-   private names, which only error texts read. *)
-let s1_interface ~spans ~(name : string) ~(owner : string -> string option)
-    ~(members : string list) (e : env) (d : S1_probe.env_delta)
-    ~(tables : (string * (Obj.t * Obj.t) list) list) ~(cells : (string * Obj.t list) list)
-  : (string * string) list =
-  let open S1_probe in
-  (* A bare key of a group with several members belongs to all of them. *)
-  let mine k = match owner k with Some m -> m = name | None -> true in
-  let lin_ok id = Hashtbl.mem e.linear_ok_ids id in
-  let text f l =
-    let b = Buffer.create 1024 in
-    List.iter (fun (k, v) -> if mine k then begin
-        Buffer.add_string b k; Buffer.add_char b '=';
-        (match v with Some v -> f b v | None -> Buffer.add_string b "-"); Buffer.add_char b '\n' end) l;
-    Buffer.contents b in
-  let r b v = raw ~spans b (Obj.repr v) in
-  let table n : (string * 'v) list =
-    match List.assoc_opt n tables with
-    | None -> [] | Some l -> List.sort compare (List.map (fun (k, v) -> ((Obj.obj k : string), v)) l) in
-  let some l = List.map (fun (k, v) -> (k, Some v)) l in
-  let caps =
-    let view = lazy (closure_view_of e) in
-    text (fun b v -> Buffer.add_string b (String.concat "," (List.sort_uniq compare v)))
-      (List.map (fun (k, _) ->
-           (k, Some (Option.value ~default:[] (closure_find (Lazy.force view) k)))) d.d_qual_fn_names) in
-  [ "schemes", text (fun b s -> Buffer.add_string b (scheme_text ~spans ~lin_ok s)) d.d_vars;
-    "types", text r d.d_types;
-    "ctors", text (fun b cis ->
-        r b (List.filter (fun ci -> List.mem ci.ci_module members) cis)) d.d_ctors;
-    "records", text r d.d_records;
-    "fn-names", text r d.d_qual_fn_names;
-    "arities", text (fun b (n, sp) -> r b n; if spans then r b sp) d.d_qual_fn_arities;
-    "callback-arities", text (fun b (sp, l) -> r b l; if spans then r b sp) d.d_param_call_arities;
-    "needs", raw_str ~spans (d.d_module_caps, d.d_module_need_scopes, d.d_proof_caps,
-                             d.d_cap_dicts, d.d_always_linear, d.d_no_panic);
-    "tables", String.concat ";"
-      [ text r (some (table "actor_names"));
-        text (fun b (l : (string * ty) list) -> List.iter (fun (n, t) ->
-            Buffer.add_string b n; ty_text ~spans ~lin_ok (Hashtbl.create 4) b t) l)
-          (some (List.map (fun (k, v) -> (k, Obj.obj v)) (table "actor_init_sigs")));
-        text r (some (table "net_dest_params")); text r (some (table "variant_ctor_order"));
-        text r (some (table "cap_module_let_names"));
-        text r (some (table "stdlib_fns"));
-        String.concat "," (List.map (fun o ->
-            let (s, _, m) : scheme * Ast.span * string = Obj.obj o in
-            scheme_text ~spans ~lin_ok s ^ m)
-            (Option.value ~default:[] (List.assoc_opt "deprecated_fns" cells))) ];
-    "caps", caps ]
-  @ (if spans then [ "private", text r d.d_local_mods ] else [])
-
-(* What the source of a module declares, for sorting edits: four digests, each
-   blind to more than the one before.  Same [k0]: only positions and comments
-   moved.  Same [k1]: only function and `let` bodies changed.  Same [k2]:
-   private functions too.  Same [k3]: imports, aliases and `needs` too. *)
-let s1_skeleton (ds : Ast.decl list) : string list =
-  let open S1_probe in
-  let head (d : Ast.fn_def) =
-    raw_str ~spans:false
-      (d.fn_name.txt, d.fn_vis, d.fn_attrs, d.fn_ret_ty,
-       List.map (fun (c : Ast.fn_clause) -> c.fc_params) d.fn_clauses, d.fn_bounds, d.fn_needs) in
-  let rec go ~lvl ds =
-    List.concat_map (fun (d : Ast.decl) -> match d with
-        | Ast.DFn (f, _) -> if lvl >= 2 && f.fn_vis = Ast.Private then [] else [ "fn" ^ head f ]
-        | Ast.DLet (vis, b, _) ->
-          if lvl >= 2 && vis = Ast.Private then []
-          else [ "let" ^ raw_str ~spans:false (vis, b.Ast.bind_pat, b.Ast.bind_ty) ]
-        | Ast.DTest _ | Ast.DDescribe _ | Ast.DSetup _ | Ast.DSetupAll _ -> []
-        | Ast.DImpl (i, _) ->
-          [ "impl" ^ raw_str ~spans:false (i.Ast.impl_iface, i.Ast.impl_ty, i.Ast.impl_constraints, i.Ast.impl_assoc_types)
-            ^ String.concat "" (List.map (fun (_, f) -> head f) i.Ast.impl_methods) ]
-        | Ast.DMod (n, v, inner, _) -> ("mod" ^ raw_str ~spans:false (n, v)) :: go ~lvl inner
-        | Ast.DUse _ | Ast.DAlias _ | Ast.DNeeds _ when lvl >= 3 -> []
-        | d -> [ raw_str ~spans:false d ]) ds in
-  digest (raw_str ~spans:false ds)
-  :: List.map (fun lvl -> digest (String.concat "\n" (List.sort compare (go ~lvl ds)))) [ 1; 2; 3 ]
-
-let s1_share_report (results : S1_probe.result list) ~(base_counter : int) =
-  let open S1_probe in
-  let first : (int, string) Hashtbl.t = Hashtbl.create 4096 in
-  let shared = Hashtbl.create 16 and layer = Hashtbl.create 16 and total = Hashtbl.create 4096 in
-  List.iter (fun r ->
-      let g = String.concat "," r.r_members in
-      let visit id =
-        Hashtbl.replace total id ();
-        if id <= base_counter then Hashtbl.replace layer id g
-        else match Hashtbl.find_opt first id with
-          | None -> Hashtbl.replace first id g
-          | Some g' when g' = g -> ()
-          | Some g' -> Hashtbl.replace shared id (g', g) in
-      let tys =
-        Seq.append
-          (Seq.filter_map (fun (_, s) -> Option.map (function Mono t | Poly (_, _, t) -> t) s)
-             (List.to_seq r.r_delta.d_vars))
-          (Seq.map (fun (_, t) -> (Obj.obj t : ty))
-             (List.to_seq (Option.value ~default:[] (List.assoc_opt "type_map" r.r_tables)))) in
-      unbound_ids visit tys) results;
-  Printf.eprintf "[s1-share] unbound variables %d, in two groups' results %d, of the layer %d\n"
-    (Hashtbl.length total) (Hashtbl.length shared) (Hashtbl.length layer);
-  Hashtbl.iter (fun id (a, b) -> Printf.eprintf "[s1-share] '%d %s | %s\n" id a b) shared
-
-let s1_check ~(world : string) (env : env)
-    ((ordered, groups, siblings) : Ast.decl list * (string * int * bool * string list) list * StringSet.t)
-    (decls : Ast.decl list) : env =
-  let open S1_probe in
-  let base_counter = !Typecheck_types._counter in
-  let defs = List.filter_map (function Ast.DFn (def, _) -> Some def | _ -> None) decls in
-  let refresh env =
-    if defs = [] then env
-    else
-      let lookup n =
-        if String.contains n '.' then StrMap.find_opt n env.param_call_arities else None in
-      { env with param_call_arities =
-          List.fold_left (fun m (n, e) -> StrMap.add n e m) env.param_call_arities
-            (Typecheck_callarity.compute ~lookup defs) } in
-  let owner_of k =
-    let best = ref None in
-    String.iteri (fun i c ->
-        if c = '.' && i > 0 then
-          let pre = String.sub k 0 i in
-          if StringSet.mem pre siblings then best := Some pre) k;
-    !best in
-  let tables = s1_tables env and cells = s1_cells env in
-  let name_of = function Ast.DMod (n, _, _, _) -> n.Ast.txt | _ -> "" in
-  lap "s1-setup";
-  (* Stored results, read first: their variable numbers must be out of the way
-     of every variable this check makes. *)
-  let stored : (string, result) Hashtbl.t = Hashtbl.create 128 in
-  (match load_dir with
-   | None -> ()
-   | Some dir ->
-     let texts =
-       if blob_mode then [ read (Filename.concat dir "all.blob") ]
-       else Array.to_list (Sys.readdir dir)
-            |> List.filter (fun f -> Filename.check_suffix f ".res")
-            |> List.map (fun f -> read (Filename.concat dir f)) in
-     lap "read";
-     let keep ((counter, r) : int * result) =
-       if counter > !Typecheck_types._counter then Typecheck_types._counter := counter;
-       Hashtbl.replace stored (List.hd r.r_members) r in
-     if blob_mode then List.iter (fun s -> List.iter keep (Marshal.from_string s 0)) texts
-     else List.iter (fun s -> keep (Marshal.from_string s 0)) texts;
-     lap "unmarshal");
-  let hashes : (string, string) Hashtbl.t = Hashtbl.create 128 in
-  let results = ref [] and fresh = ref [] and hash_lines = ref [] in
-  let n_reused = ref 0 in
-  let install env (r : result) =
-    let env' = env_apply env r.r_delta in
-    lap "install-env";
-    List.iter (fun (n, l) ->
-        let t = List.find (fun t -> t.t_name = n) tables in
-        match n with
-        | "field_call_arities" -> List.iter (fun (k, v) -> Hashtbl.add t.t_h k v) l
-        | "record_home_defs" ->
-          List.iter (fun (k, v) ->
-              let (a, b, c, _) : string * string list * (string * Ast.ty) list * Obj.t = Obj.obj v in
-              Hashtbl.replace record_home_defs (Obj.obj k) (a, b, c, env')) l
-        | _ -> List.iter (fun (k, v) -> Hashtbl.replace t.t_h k v) l) r.r_tables;
-    incr cap_solve_generation;
-    List.iter (fun (n, l) ->
-        let c = List.find (fun c -> c.c_name = n) cells in
-        c.c_set (l @ c.c_get ())) r.r_cells;
-    lap "install-tables";
-    env' in
-  let files : (string, string) Hashtbl.t = Hashtbl.create 128 in
-  let check_group env (run : Ast.decl list) (members : string list) src =
-    let snaps = snapshot tables in
-    let cells0 = List.map (fun c -> (c, c.c_get ())) cells in
-    lap "snapshot";
-    let env' = List.fold_left check_decl env run in
-    let env' = close_dep_group env' ~siblings members in
-    lap "recheck";
-    let delta = env_delta env env' in
-    let added = added_since snaps in
-    let cl = List.filter_map (fun (c, old) ->
-        match list_diff old (c.c_get ()) with [] -> None | l -> Some (c.c_name, l)) cells0 in
-    lap "cut";
-    let hash =
-      List.map (fun m ->
-          let parts = s1_interface ~spans:false ~name:m ~owner:owner_of ~members env' delta ~tables:added ~cells:cl in
-          let h = digest (String.concat "\x00" (List.map snd parts)) in
-          if opt "S1_HASHES" <> None then begin
-            let strict = s1_interface ~spans:true ~name:m ~owner:owner_of ~members env' delta ~tables:added ~cells:cl in
-            hash_lines :=
-              String.concat "\t"
-                (m :: h :: digest (String.concat "\x00" (List.map snd strict))
-                 :: List.map (fun (n, t) -> n ^ "=" ^ digest t) parts) :: !hash_lines;
-            match opt "S1_DUMP" with
-            | None -> ()
-            | Some dir -> write (Filename.concat dir (m ^ ".iface"))
-                            (String.concat "\n" (List.map (fun (n, t) -> "## " ^ n ^ "\n" ^ t) parts))
-          end;
-          (m, h)) members in
-    lap "hash";
-    let within = StringSet.diff siblings
-        (List.fold_left (fun s m -> StringSet.add m s) StringSet.empty members) in
-    let deps =
-      List.fold_left (fun s d -> match d with
-          | Ast.DMod (_, _, ds, _) -> StringSet.union s (module_refs_in_decls ~within ~deep:true ds)
-          | _ -> s) StringSet.empty run
-      |> StringSet.elements
-      |> List.filter_map (fun m -> Option.map (fun h -> (m, h)) (Hashtbl.find_opt hashes m)) in
-    List.iter (fun d -> Hashtbl.replace files (Typecheck_layer.decl_file d) (List.hd members)) run;
-    let r = { r_members = members; r_src = src; r_deps = deps; r_world = world; r_hash = hash;
-              r_delta = delta; r_tables = added; r_cells = cl } in
-    fresh := r :: !fresh;
-    lap "deps";
-    (env', r) in
-  let step env (run : Ast.decl list) (members : string list) =
-    if opt "S1_SKELETON" <> None then
-      List.iter (function
-          | Ast.DMod (n, _, ds, _) as d ->
-            hash_lines := String.concat "\t" ("SKEL" :: n.Ast.txt :: Typecheck_layer.decl_file d :: s1_skeleton ds) :: !hash_lines
-          | _ -> ()) run;
-    lap "skeleton";
-    let src = List.map (fun d -> (name_of d, digest (Marshal.to_string d []))) run in
-    lap "src-digest";
-    let usable = match Hashtbl.find_opt stored (List.hd members) with
-      | Some r when r.r_members = members && r.r_src = src && r.r_world = world
-                    && (opt "S1_UNSOUND" <> None || List.for_all (fun (m, h) -> Hashtbl.find_opt hashes m = Some h) r.r_deps) -> Some r
-      | _ -> None in
-    let env, r = match usable with
-      | Some r -> incr n_reused; (install env r, r)
-      | None ->
-        if load_dir <> None && opt "S1_TIMES" <> None then
-          Printf.eprintf "[s1] recheck %s (%s)\n" (String.concat "," members)
-            (match Hashtbl.find_opt stored (List.hd members) with
-             | None -> "no result" | Some r when r.r_src <> src -> "source"
-             | Some r when r.r_world <> world -> "type names"
-             | Some r -> "uses " ^ String.concat "," (List.filter_map (fun (m, h) ->
-                 if Hashtbl.find_opt hashes m = Some h then None else Some m) r.r_deps));
-        check_group env run members src in
-    List.iter (fun (m, h) -> Hashtbl.replace hashes m h) r.r_hash;
-    results := r :: !results;
-    let env = refresh env in
-    lap "refresh";
-    env in
-  let rec go env run = function
-    | [] -> env
-    | (Ast.DMod (n, _, _, _) as d) :: rest ->
-      (match List.find_opt (fun (m, _, _, _) -> m = n.Ast.txt) groups with
-       | Some (_, _, true, members) -> go (step env (List.rev (d :: run)) members) [] rest
-       | Some (_, _, false, _) -> go env (d :: run) rest
-       | None -> go (refresh (check_decl env d)) run rest)
-    | d :: rest -> let env = check_decl env d in lap "entry-decls"; go env run rest in
-  let env = go (refresh env) [] ordered in
-  lap "entry-decls";
-  (* Cut the span-keyed tables, for the results made here. *)
-  let fresh = !fresh in
-  if save_dir <> None then begin
-    let by : (string * string, (Obj.t * Obj.t) list) Hashtbl.t = Hashtbl.create 1024 in
-    let unowned = Hashtbl.create 16 in
-    List.iter (fun t ->
-        if t.t_cut = By_file then
-          Hashtbl.iter (fun k v ->
-              match Hashtbl.find_opt files (span_file k) with
-              | Some g ->
-                let key = (g, t.t_name) in
-                Hashtbl.replace by key ((k, v) :: Option.value ~default:[] (Hashtbl.find_opt by key))
-              | None -> Hashtbl.replace unowned (span_file k) t.t_name) t.t_h) tables;
-    List.iter (fun r ->
-        let own = List.filter_map (fun t ->
-            if t.t_cut <> By_file then None
-            else Option.map (fun l -> (t.t_name, l)) (Hashtbl.find_opt by (List.hd r.r_members, t.t_name))) tables in
-        r.r_tables <- own @ List.map (fun (n, l) ->
-            if n = "record_home_defs" then
-              (n, List.map (fun (k, v) ->
-                   let (a, b, c, _) : string * string list * (string * Ast.ty) list * env = Obj.obj v in
-                   (k, Obj.repr (a, b, c, Obj.repr 0))) l)
-            else (n, l)) r.r_tables) fresh;
-    lap "cut-spans"
-  end;
-  let strip r = { r with r_cells = List.map (fun (n, l) ->
-      if n = "cap_discard_sites" then
-        (n, List.map (fun d -> Obj.repr { (Obj.obj d : cap_discard_site) with cd_errors = Err.create () }) l)
-      else (n, l)) r.r_cells } in
-  if opt "S1_SHARE" <> None then s1_share_report !results ~base_counter;
-  (match save_dir with
-   | None -> ()
-   | Some dir ->
-     if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
-     let counter = !Typecheck_types._counter in
-     let time f = let t0 = Unix.gettimeofday () in let r = f () in (r, (Unix.gettimeofday () -. t0) *. 1000.) in
-     List.iter (fun r ->
-         let r = strip r in
-         let s, tm = time (fun () -> Marshal.to_string (counter, r) [ Marshal.Closures ]) in
-         let (), tw = time (fun () -> write (Filename.concat dir (List.hd r.r_members ^ ".res")) s) in
-         let _, tr = time (fun () -> read (Filename.concat dir (List.hd r.r_members ^ ".res"))) in
-         let (_ : int * result), tu = time (fun () -> Marshal.from_string s 0) in
-         if opt "S1_SIZES" <> None then begin
-           Printf.eprintf "[s1-size] %s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\n" (List.hd r.r_members)
-             (String.length s) tm tw tr tu;
-           List.iter (fun (n, l) -> Printf.eprintf "[s1-part] %s\t%d\n" n
-                         (String.length (Marshal.to_string l [ Marshal.Closures ]))) (r.r_tables @ Obj.magic r.r_cells);
-           Printf.eprintf "[s1-part] env-delta\t%d\n" (String.length (Marshal.to_string r.r_delta [ Marshal.Closures ]))
-         end) fresh;
-     lap "write-files";
-     if load_dir = None || blob_mode then begin
-       let s = Marshal.to_string (List.rev_map (fun r -> (counter, strip r)) !results) [ Marshal.Closures ] in
-       lap "marshal-blob";
-       write (Filename.concat dir "all.blob") s;
-       if opt "S1_SIZES" <> None then Printf.eprintf "[s1-size] BLOB\t%d\n" (String.length s);
-       lap "write-blob"
-     end);
-  (match opt "S1_HASHES" with
-   | Some f -> write f (String.concat "\n" (("WORLD\t" ^ world) :: List.rev !hash_lines) ^ "\n")
-   | None -> ());
-  if load_dir <> None && opt "S1_TIMES" <> None then
-    Printf.eprintf "[s1] groups reused %d, checked %d\n" !n_reused (List.length fresh);
-  env
-
 let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   (* The seed, as its summary and the environment itself, forced only where
@@ -15933,7 +15519,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
     | Some s, _ -> Some s
     | None, Some se -> Some (seed_summary_of se, Lazy.from_val se)
     | None, None -> None in
-  S1_probe.t_start ();
   Tc_prof.start ();
   untyped_reply_handlers := [];
   (* This check's own untyped-form records ([check_untyped_call_form]); a
@@ -16368,8 +15953,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                | Ok blob -> Some (r, r_plan, blob, seed_summary)
                | Error why -> lh.Typecheck_layer.lh_note ("off: " ^ why); None)))
     | _ -> None in
-  S1_probe.lap "before-layer-install";
-  let s1_base = ref None in
   let layer_errors_base = ref None in
   (* The seed's own bindings, for [Ghost.check] below. *)
   let seed_vars = ref (lazy (match seed with
@@ -16392,17 +15975,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
                    own_records = ss.ss_own_records;
                    enclosing_package = ss.ss_enclosing_package }
         | None -> e in
-      s1_base := Some e;
-      if S1_probe.opt "S1_ALT" <> None then begin
-        Hashtbl.reset s1_layer_keys;
-        incr cap_solve_generation;
-        let v = closure_view_of e in
-        Hashtbl.iter (fun k _ -> Hashtbl.replace s1_layer_keys k ()) e.own_cap_closures;
-        Hashtbl.iter (fun k _ -> Hashtbl.replace s1_layer_keys k ()) e.fn_refs;
-        Hashtbl.iter (fun k () -> ignore (closure_find v k)) s1_layer_keys;
-        s1_layer_view := Some v
-      end;
-      S1_probe.lap "layer-install";
       pass1_fold e r
   in
   (* With a layer installed, the table every environment of the layer
@@ -16439,13 +16011,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
            else pre_env.enclosing_package) } in
   let final_env = match staged with
     | None -> check_decls_with_callarity pre_env m.Ast.mod_decls
-    | Some (r, r_plan, _, _) when S1_probe.on ->
-      S1_probe.lap "pass1";
-      let world = s1_world (Option.get !s1_base) pre_env in
-      S1_probe.lap "world-hash";
-      s1_check ~world pre_env r_plan r
     | Some (r, r_plan, _, _) -> check_decls_with_callarity ~plan:r_plan pre_env r in
-  S1_probe.lap "pass2-rest";
   Tc_prof.stamp "pass2";
   (* MARCH_TC_ORDER_TRACE: the scheme every pre-bound public fn ended with, one
      line each, variables lettered afresh per line so two runs compare. *)
@@ -16516,43 +16082,14 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
   (* Caps only: [check_fn_bounds] computes its bound points' [unknown] flags
      itself, from what each one reaches, and nothing reads [deps]. *)
   let cap_rows = fn_capability_rows_tbl ~with_rows:false final_env in
-  Tc_prof.stamp "  cap: solve rows";
-  if S1_probe.opt "S1_ALT" <> None then begin
-    (* Would the on-demand solver answer every key faster than the fixpoint? *)
-    let t0 = Unix.gettimeofday () in
-    incr cap_solve_generation;
-    let view = closure_view_of final_env in
-    let keys = Hashtbl.create 4096 in
-    Hashtbl.iter (fun k _ -> Hashtbl.replace keys k ()) final_env.own_cap_closures;
-    Hashtbl.iter (fun k _ -> Hashtbl.replace keys k ()) final_env.fn_refs;
-    let ta = Unix.gettimeofday () in
-    (match !s1_layer_view with Some from -> closure_seed ~from ~into:view | None -> ());
-    let own = Hashtbl.fold (fun k () acc -> if Hashtbl.mem s1_layer_keys k then acc else k :: acc) keys [] in
-    let tb = Unix.gettimeofday () in
-    let mine = List.map (fun k -> (k, closure_find view k)) own in
-    let t1 = Unix.gettimeofday () in
-    let answers = mine @ Hashtbl.fold (fun k () acc -> (k, closure_find view k) :: acc) s1_layer_keys [] in
-    Printf.eprintf "[s1-alt] copy tables %.1f ms; take over the layer's %d answers %.1f ms; solve %d project keys %.1f ms\n"
-      ((ta -. t0) *. 1000.) (Hashtbl.length s1_layer_keys) ((tb -. ta) *. 1000.) (List.length own) ((t1 -. tb) *. 1000.);
-    let norm l = List.sort_uniq compare l in
-    let differ = List.filter (fun (k, a) ->
-        norm (Option.value ~default:[] a)
-        <> norm (match Hashtbl.find_opt cap_rows k with
-            | Some (r : March_caps.Cap_rows.row) -> r.caps | None -> [])) answers in
-    Printf.eprintf "[s1-alt] %d keys, %.1f ms in all, %d answers differ from the fixpoint\n"
-      (Hashtbl.length keys) ((t1 -. t0) *. 1000.) (List.length differ)
-  end;
   dump_cap_rows final_env;
   check_main_grant ~rows:cap_rows ~mod_name:m.Ast.mod_name final_env m.Ast.mod_decls;
-  Tc_prof.stamp "  cap: main grant";
   check_fn_bounds ~rows:cap_rows final_env;
   check_restrict_reach ~rows:cap_rows final_env;
-  Tc_prof.stamp "  cap: fn bounds, restrict";
   (* Dependency grants: the reached code of each granted package, held
      under its grant.  No-op without a grants file. *)
   if !March_caps.Dep_grants.reach_only then add_test_keys final_env m.Ast.mod_decls;
   check_dep_grants ~rows:cap_rows ~entry_mod:m.Ast.mod_name final_env;
-  Tc_prof.stamp "  cap: dependency grants";
   (* Per-role grants: the same walk from each runner-entry callback, bounded
      by `role R needs ...` (distributed-deploys step 4).  No-op for a
      program with no grant line. *)
@@ -16645,7 +16182,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.
      stdlib environment. Lowering still needs the stdlib's solved Vault calls. *)
   Tc_prof.stamp "capture-escape";
   set_vault_type_map final_env;
-  Tc_prof.stamp "vault"; Tc_prof.report (); S1_probe.lap "end-sweeps"; S1_probe.report_times ();
+  Tc_prof.stamp "vault"; Tc_prof.report ();
   (* An environment inside the layer (a record's home environment, a
      recorded discard site) reports into the layer's own diagnostic list,
      not [errors].  Move what the rest of the check put there. *)

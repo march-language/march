@@ -363,15 +363,6 @@ let differing ~(n : int) (a : string list) (b : string list) : string list =
     difference is an internal error (exit 3). *)
 let check ~(entry_files : string list) ~(stdlib_id : string) ~(for_js : bool)
     (run : layer:Layer.hooks option -> result) : result =
-  let run ~layer =
-    let t0 = Unix.gettimeofday () in
-    let r = run ~layer in
-    if Sys.getenv_opt "S1_TIMES" <> None then
-      Printf.eprintf "[s1-time] TOTAL-CHECK %.1f\n%!" ((Unix.gettimeofday () -. t0) *. 1000.);
-    (match Sys.getenv_opt "S1_SUMMARY" with
-     | Some f when f <> "" -> write_lines f (summary r) | _ -> ());
-    if Sys.getenv_opt "S1_EXIT" <> None then Unix._exit 0;
-    r in
   let layer = hooks ~entry_files ~stdlib_id ~for_js in
   match mode (), layer with
   | Verify, Some _ ->

@@ -98,8 +98,6 @@ type closure_view
 
 val closure_view_of : env -> closure_view
 val closure_find : closure_view -> string -> string list option
-(* SCRATCH (experiment S1): start [into] with every value [from] has solved. *)
-val closure_seed : from:closure_view -> into:closure_view -> unit
 
 (** Views built, lookups answered, and lookups that fell back to the full
     solve, since start. *)
