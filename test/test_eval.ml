@@ -4228,6 +4228,67 @@ let test_borrow_returned_param_is_owned () =
   Alcotest.(check bool) "returned conn param is owned (not borrowed)" false
     (March_tir.Borrow.is_borrowed bm "passthrough" 0)
 
+(* Borrow inference visits callees first and, between its first and last
+   rounds, only functions with a callee that changed.  Neither may show in the
+   answer: the map must be closed under the ownership rules (a missed revisit
+   would leave a parameter borrowed that is consumed, a use-after-free), and
+   the same whatever order the module lists its functions in. *)
+let test_borrow_fixpoint_any_order () =
+  (* An owning use at the bottom of a chain of callers, listed callers first
+     and callees first; a cycle in which every flip
+     but the first needs the other member visited again; and
+     a loop handed a freshly built record. *)
+  let src = {|mod Test do
+    type Conn = Conn(String)
+    type St = { total : Int, name : String }
+    fn a4(c : Conn) : Conn do a3(c) end
+    fn a3(c : Conn) : Conn do a2(c) end
+    fn a2(c : Conn) : Conn do a1(c) end
+    fn a1(c : Conn) : Conn do c end
+    fn b1(c : Conn) : Int do match c do Conn(s) -> String.byte_size(s) end end
+    fn b2(c : Conn) : Int do b1(c) end
+    fn b3(c : Conn) : Int do b2(c) end
+    fn even(c : Conn, d : Conn, n : Int) : Conn do
+      if n == 0 do c else odd(d, d, n - 1) end
+    end
+    fn odd(c : Conn, d : Conn, n : Int) : Conn do
+      if n == 1 do even(c, d, n - 1) else even(c, d, n - 2) end
+    end
+    fn loop(st : St, n : Int) : Int do
+      if n == 0 do st.total
+      else loop({ st with total: st.total + n }, n - 1) end
+    end
+  end|} in
+  let module T = March_tir.Tir in
+  let module B = March_tir.Borrow in
+  let m = perceus_input_module src in
+  let k_table = March_tir.Kind.of_module m in
+  let infer fns = B.infer_module ~k_table { m with T.tm_fns = fns } in
+  let bindings bm = B.StringMap.bindings bm in
+  let bm = infer m.T.tm_fns in
+  List.iter (fun (f, i, want) ->
+      Alcotest.(check bool) (Printf.sprintf "%s param %d borrowed" f i) want
+        (B.is_borrowed bm f i))
+    [ ("a1", 0, false); ("a4", 0, false); ("b1", 0, true); ("b3", 0, true);
+      ("even", 0, false); ("odd", 0, false); ("even", 1, false); ("odd", 1, false);
+      ("loop", 0, false) ];
+  let closed what bm =
+    List.iter (fun (fn : T.fn_def) ->
+        List.iteri (fun i (p : T.var) ->
+            if B.is_borrowed bm fn.T.fn_name i
+            && B.owned_in p.T.v_name bm fn.T.fn_body then
+              Alcotest.failf "%s: %s keeps %s borrowed but consumes it" what
+                fn.T.fn_name p.T.v_name) fn.T.fn_params) m.T.tm_fns in
+  closed "module order" bm;
+  let rng = Random.State.make [| 7 |] in
+  let shuffle l =
+    List.map (fun x -> (Random.State.bits rng, x)) l
+    |> List.sort (fun (a, _) (b, _) -> Int.compare a b) |> List.map snd in
+  List.iteri (fun k fns ->
+      Alcotest.(check bool) (Printf.sprintf "order %d gives the same map" k) true
+        (bindings (infer fns) = bindings bm))
+    (List.rev m.T.tm_fns :: List.init 20 (fun _ -> shuffle m.T.tm_fns))
+
 let test_borrow_stored_param_is_owned () =
   (* A function that wraps the param in a constructor must NOT be marked borrowed. *)
   let bm = borrow_module {|mod Test do
@@ -6799,6 +6860,7 @@ let eval_suites =
           Alcotest.test_case "read-only param is borrowed"           `Quick test_borrow_read_only_param_is_borrowed;
           Alcotest.test_case "returned param is owned"               `Quick test_borrow_returned_param_is_owned;
           Alcotest.test_case "stored param is owned"                 `Quick test_borrow_stored_param_is_owned;
+          Alcotest.test_case "fixpoint in any function order"        `Quick test_borrow_fixpoint_any_order;
           Alcotest.test_case "Int param not borrowed (no RC needed)" `Quick test_borrow_int_param_not_in_map;
           Alcotest.test_case "passed to borrowed callee: stays borrowed"  `Quick test_borrow_passed_to_borrowed_callee_stays_borrowed;
           Alcotest.test_case "mixed type: scalar field escape stays borrowed" `Quick test_borrow_mixed_type_scalar_field_escape_stays_borrowed;
