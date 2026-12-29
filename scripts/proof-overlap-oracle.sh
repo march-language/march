@@ -68,8 +68,9 @@ run() {
   ( cd "$d" && HOME="$d/home" TMPDIR="$d" MARCH_PROOF_OVERLAP="$3" \
       MARCH_PROOF_OVERLAP_TEST="trace:$W/overlapped/$1.$4" "$2" "${args[@]}" < /dev/null \
       > "$out" 2> "$out.err" ); local rc=$?
-  # A temporary file's name (clang prints it) has the process id in it.
-  { echo "== exit $rc"; sed -E 's/\.[0-9]+(\.u[0-9]+)?\.tmp\./.PID\1.tmp./g' "$out.err"; } >> "$out"
+  # A temporary file's name (clang prints it) has the process id in it, and
+  # the object clang hands to the linker a random suffix.
+  { echo "== exit $rc"; sed -E -e 's/\.[0-9]+(\.u[0-9]+)?\.tmp\./.PID\1.tmp./g' -e 's/-[0-9a-f]{6}\.o/-TMP.o/g' "$out.err"; } >> "$out"
   [ ! -f "$d/$base.ll" ] || { echo "== IR"; cksum < "$d/$base.ll"; } >> "$out"
   ( cd "$d" && ls -d ./*.tmp.* march-proofs* 2>/dev/null | sed 's/^/== left behind: /' ) >> "$out"
   rm -rf "$out.err" "$W/dirs/$1"
