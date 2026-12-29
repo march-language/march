@@ -670,6 +670,7 @@ System.os()                -- "macos" | "linux" | "windows" | "unknown"
 System.arch()              -- "x86_64" | "aarch64" | "x86" | ...
 System.cpu_count()         -- number of logical CPUs
 System.monotonic_time()    -- Int (milliseconds since process start)
+System.monotonic_ns()      -- Int (nanoseconds since process start)
 System.env("HOME")         -- Option(String)
 System.put_env("KEY", "val")
 System.argv()              -- List(String)

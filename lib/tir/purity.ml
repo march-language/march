@@ -30,7 +30,7 @@ let impure_builtins = [
   "random_bytes"; "stdlib_random_bytes"; "random_int";
   "uuid_v4";
   (* Time *)
-  "unix_time"; "unix_time_ms"; "sys_uptime_ms";
+  "unix_time"; "unix_time_ms"; "sys_uptime_ms"; "sys_uptime_ns";
   (* ocap phase 1: two checks must never be merged; the authority they read
      changes between them from phase 4 on. *)
   "cap_check_raw";

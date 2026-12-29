@@ -1398,7 +1398,7 @@ let event_builtins =
     "tcp_recv_timeout"; "tls_accept"; "tls_read"; "tls_read_timeout"; "ws_recv"; "ws_select";
     "file_read"; "file_read_line"; "file_read_chunk"; "csv_next_row"; "io_read_byte"; "io_read_line"; "io_read_line_opt";
     "process_read_line"; "process_wait_proc"; "http_server_wait"; "unix_time"; "unix_time_ms";
-    "sys_uptime_ms"; "vault_get"; "vault_ns_get"; "vault_put_new"; "mailbox_size"; "mailbox_backlog" ]
+    "sys_uptime_ms"; "sys_uptime_ns"; "vault_get"; "vault_ns_get"; "vault_put_new"; "mailbox_size"; "mailbox_backlog" ]
 
 (** Is [u] marked [@[diverges]] (§2.2, phase 4)? *)
 let is_diverges (u : unit_) : bool = List.mem "diverges" u.u_attrs

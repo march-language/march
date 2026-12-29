@@ -233,7 +233,8 @@ not let a program inspect every actor's state. A program that uses them asks for
 `main`'s request (`fn main() needs IO.Console, Actor.Introspect do`).
 
 **Monotonic time is ambient.** `sys_uptime_ms` and its stdlib wrapper
-`System.monotonic_time` (milliseconds since the process started) are not gated
+`System.monotonic_time` (milliseconds since the process started), and
+`sys_uptime_ns` with `System.monotonic_ns` (nanoseconds), are not gated
 by `IO.Clock`: they read elapsed time inside the process, not the wall clock,
 and gating them would break every timing caller granted only `IO.Console`. They
 are still a clock read, so `cap pure` and `cap deterministic` both reject them,

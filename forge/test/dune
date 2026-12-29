@@ -96,7 +96,7 @@
 (executable
  (name test_forge_march)
  (modules test_forge_march)
- (libraries march_forge alcotest unix))
+ (libraries march_forge alcotest unix str))
 
 (rule
  (alias runtest)
