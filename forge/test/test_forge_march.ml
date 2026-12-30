@@ -2589,8 +2589,8 @@ let test_check_agrees () =
   if !replayed < 3 then
     Alcotest.failf "only %d trees printed a stored warning again:\n%s" !replayed (String.concat "\n" (List.rev !shown));
   if !alone < 18 then Alcotest.failf "only %d trees were compared with the program alone" !alone;
-  (* What forge passes on.  With rules of its own, a project is prepared by
-     forge first, and a refusal there stops it. *)
+  (* What forge passes on, with rules of its own or without: the program checks
+     those too. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\necho \"got: $*\"\nexit 7\n";
   ignore (sh t "chmod +x fake");
@@ -2600,10 +2600,13 @@ let test_check_agrees () =
   Alcotest.(check string) "forge check: what the program is given" "got: --check-deps check\n" out;
   Alcotest.(check int) "forge check: the program's status" 7 status;
   let _, _, empty_tree = List.find (fun (name, _, _) -> name = "a library with no files") check_trees in
-  let status, out, err, _ = fresh_outcome t ~setup:(empty_tree ^ " && touch p/rules.dl") ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake) (forge ^ " check") in
-  Alcotest.(check string) "forge check with rules and no files: the program is not run" "" out;
-  Alcotest.(check int) "forge check with no files: status" 1 status;
-  if not (has "no .march files found" err) then Alcotest.failf "forge check with no files said: %s" err;
+  let with_rules bin = fresh_outcome t ~setup:(empty_tree ^ " && touch p/rules.dl") ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ bin) (forge ^ " check") in
+  let status, out, _, _ = with_rules (Filename.quote fake) in
+  Alcotest.(check string) "forge check with rules: what the program is given" "got: --check-deps check\n" out;
+  Alcotest.(check int) "forge check with rules: the program's status" 7 status;
+  let status, _, err, _ = with_rules march_forge in
+  Alcotest.(check int) "forge check with rules and no files: status" 1 status;
+  if not (has "no .march files found" err) then Alcotest.failf "forge check with rules and no files said: %s" err;
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The dependencies against forge.lock, before a check ──────────────── *)
@@ -2829,6 +2832,13 @@ let deps_env c =
   let at name = Filename.quote (Filename.concat c name) in
   Printf.sprintf "HOME=%s MARCH_HOME=%s TMPDIR=%s FORGE_REGISTRY=http://127.0.0.1:9 PATH=%s:\"$PATH\" %s" (at "home") (at "mhome") (at "tmp") (at "bin") git_env
 
+(* [text] without the lines it has had before. *)
+let lines_once text =
+  let seen = Hashtbl.create 16 in
+  String.split_on_char '\n' text
+  |> List.filter (fun l -> l = "" || not (Hashtbl.mem seen l) && (Hashtbl.add seen l (); true))
+  |> String.concat "\n"
+
 let test_deps_check_agrees () =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
   let march_forge = Filename.quote (forge_march_program ()) in
@@ -2856,12 +2866,16 @@ let test_deps_check_agrees () =
           let where = Printf.sprintf "%s, `forge%s check`" name flag in
           let setup = base ^ " && " ^ script in
           let outcome env2 cmd = mask (fresh_outcome t ~setup ~inspect ~dir:"p" ~env:(env ^ " " ^ env2) cmd) in
-          let ((status, out, err, _) as ocaml) = outcome "FORGE_MARCH_BIN=off" (forge ^ flag ^ " check") in
+          let status, out, err, left = outcome "FORGE_MARCH_BIN=off" (forge ^ flag ^ " check") in
+          (* The OCaml code says that a package is missing once for the check and
+             once for the rules; the program says it once. *)
+          let err = if name = "rules of its own, and a missing package" then lines_once err else err in
+          let ocaml = (status, out, err, left) in
           check_same_outcome (where ^ ", forge with the program") ocaml (outcome ("FORGE_MARCH_BIN=" ^ march_forge) (forge ^ flag ^ " check"));
           let program = outcome ("FORGE_MARCH_FORGE=" ^ forge ^ if flag = "" then "" else " FORGE_OFFLINE=1") (march_forge ^ " --check-deps check") in
           let asked = has "registry client" out in
           if asked then incr needed_client;
-          if name <> "rules of its own, and a missing package" then check_same_outcome (where ^ ", the program alone") ocaml program;
+          check_same_outcome (where ^ ", the program alone") ocaml program;
           if has "replaced it with" err then incr repaired;
           if status = 0 && asked then incr downloaded;
           if has "offline:" err then incr said;
