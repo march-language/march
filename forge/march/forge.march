@@ -533,7 +533,7 @@ mod ForgeMain do
       Cons("deps", Cons("--accept-caps", rest)) -> if List.is_empty(rest) do FmDepsGated(true) else FmUsage end
       Cons("deps", Cons("--gate", rest)) -> if List.is_empty(rest) do FmDepsGated(false) else FmUsage end
       Cons("add", rest) ->
-        add_args(rest, { name: "", git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
+        add_args(rest, { name: "", want: None, git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
       Cons("deps-update", Cons("--name", Cons(name, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))))) -> FmUpdate(Some(name), error, printed)
       Cons("deps-update", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmUpdate(None, error, printed)
       Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
@@ -587,6 +587,7 @@ mod ForgeMain do
   -- add [--git URL] [--tag T] [--branch B] [--rev R] [--path P] [--dev | --dev-only | --test] [--force] [--accept-caps] --name NAME FILES
   pfn add_args(args : List(String), a : ForgeCmdAdd.FaAsk) : FmCommand do
     match args do
+      Cons("--want", Cons(v, rest)) -> add_args(rest, { a with want: Some(v) })
       Cons("--git", Cons(v, rest)) -> add_args(rest, { a with git: Some(v) })
       Cons("--tag", Cons(v, rest)) -> add_args(rest, { a with tag: Some(v) })
       Cons("--branch", Cons(v, rest)) -> add_args(rest, { a with branch: Some(v) })

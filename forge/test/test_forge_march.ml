@@ -3922,7 +3922,7 @@ let deps_trees t (main, tagged) =
   let path name p = Printf.sprintf "%s = { path = \"%s\" }" name p in
   let lib ?(rest = "") dir = check_file (dir ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\nhue = 1\n%s" (Filename.basename dir) rest) ^ " && " ^ check_file (dir ^ "/lib/x.march") (good "X") in
   let cached n = "home/.march/cas/deps/" ^ n in
-  let once = [ "deps" ] and usual = [ "deps"; "deps && @ deps"; "deps update"; "--offline deps" ] in
+  let once = [ "deps" ] and usual = [ "deps"; "deps && $F deps"; "deps update"; "--offline deps" ] in
   let baseline caps = check_file "p/forge.caps.lock" ("mode = \"declared\"\n" ^ String.concat "" (List.map (fun (n, cs) -> Printf.sprintf "\n[[package]]\nname = \"%s\"\ncaps = [%s]\n" n (String.concat ", " (List.map (Printf.sprintf "%S") cs))) caps)) in
   [ ("a branch", "p", deps [ git "core" "branch" "main" ], "true", usual @ [ "! --offline deps"; "deps update core"; "deps update nothing" ]);
     ("a tag", "p", deps [ git "core" "tag" "v1.0.0" ], "true", usual); ("a tag that is not a version", "p", deps [ git "core" "tag" "nightly" ], "true", usual);
@@ -3971,6 +3971,11 @@ let deps_trees t (main, tagged) =
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
 
+(* What `forge add` has to choose from: package, (version, retired). *)
+let choices =
+  [ ("c", [ ("1.0.0", false); ("1.0.1", false); ("1.2.0", false); ("2.0.0", false); ("2.1.0", true); ("3.0.0-rc.1", false) ]); ("odd", [ ("1.4.0", false); ("1.4.7", false) ]);
+    ("zero", [ ("0.1.0", false); ("0.3.2", false) ]); ("pre", [ ("2.0.0-rc.1", false) ]); ("gone", [ ("1.0.0", true) ]) ]
+
 (* Run every form of [trees t commits] both ways; [least]: how many runs
    must reach each outcome. *)
 let compare_deps trees least =
@@ -3983,6 +3988,7 @@ let compare_deps trees least =
   make_release ~deps:(Printf.sprintf "[deps]\na = \"~> 1.0\"\ncore = { git = \"%s/git/core\", branch = \"main\" }\n" t) t ("web", "0.3.0", []);
   make_release ~deps:(Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", branch = \"main\" }\n" t) t ("hub", "1.0.0", []);
   List.iter (make_release t) [ ("net", "1.0.0", []); ("net", "1.1.0", [ "IO.Network" ]) ];
+  List.iter (fun (n, vs) -> List.iter (fun (v, _) -> make_release t (n, v, [])) vs) choices;
   let env = deps_env c in
   let setup = registry_setup t in
   let inspect =
@@ -4001,7 +4007,7 @@ let compare_deps trees least =
           let where = Printf.sprintf "%s, `forge %s`%s" name form (if again then " after one that worked" else "") in
           let ready = if again then Printf.sprintf " && (cd %s && env %s %s deps) && rm requests.log; %s" dir (vars "off") forge damage else "" in
           let outcome bin =
-            let command = "env " ^ vars bin ^ " " ^ forge ^ " " ^ String.concat (Printf.sprintf "env %s %s" (vars bin) forge) (String.split_on_char '@' form) in
+            let command = "env " ^ vars bin ^ " " ^ forge ^ " " ^ String.concat (Printf.sprintf " && env %s %s " (vars bin) forge) (Str.split_delim (Str.regexp_string " && $F ") form) in
             let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree ^ ready) ~inspect ~dir ~env:(vars bin) command in
             (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_calls (mask_staging l)) in
           let ((status, out, err, left) as ocaml) = outcome "off" in
@@ -4011,7 +4017,7 @@ let compare_deps trees least =
           List.iter (fun (what, text) -> if has text out || has text err then note what)
             [ ("installed", ": installed to "); ("cached", "already cached at"); ("replaced", "did not match the commit"); ("migrated", "migrated cached copy"); ("moved aside", "moved aside to"); ("used an archive", "using cached tarball");
               ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it");
-              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
+              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("not looked at", "capabilities: not checked: one (the audit"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("held back", "is the newest release, but"); ("nothing fits", " fits "); ("a line of its own", "edit forge.toml yourself"); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
         forms)
     (trees t commits);
   List.iter
@@ -4073,8 +4079,35 @@ let add_trees t (main, tagged) =
     ("an upgrade that brings in another package", "p", all [ toml (Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", tag = \"before\" }\n" t); baseline [ ("mid", []) ] ], "sed -i 's/, tag = .before./, branch = \"main\"/' p/forge.toml", [ "! deps" ]);
     ("a downgrade", "p", all [ toml (net "1.1.0"); baseline [ ("net", [ "IO.Network" ]) ] ], "sed -i 's/1.1.0/1.0.0/' p/forge.toml", [ "! deps" ]) ]
 
+(* `forge add NAME` chooses a release: `odd` and `zero` have odd numbers, `c`
+   is held back by who asks for it. *)
+let choice_trees t _ =
+  let all = String.concat " && " in
+  let toml text = all [ check_file "p/forge.toml" ("[package]\nname = \"p\"\ntype = \"lib\"\nodd = 1\n" ^ text); check_file "p/lib/p.march" (good "P") ] in
+  let one = check_file "one/forge.toml" "[package]\nname = \"one\"\ntype = \"lib\"\nhue = 1\n" ^ " && " ^ check_file "one/lib/x.march" "mod X do\n  needs IO.Clock\n  fn f() : Int do 1 end\nend\n" in
+  let choices =   (* the registry *)
+    all (List.concat_map (fun (n, vs) ->
+        [ check_file ("reg/" ^ n ^ ".json") (Printf.sprintf {|{"name":"%s","versions":[%s]}|} n
+              (String.concat "," (List.map (fun (v, retired) -> Printf.sprintf {|{"version":"%s","checksum":"%s","retired":%b}|} v (sha256_of (Printf.sprintf "%s/rel/%s-%s.tar.gz" t n v)) retired) vs)));
+          Printf.sprintf "cp %s/rel/%s-*.tar.gz reg/" t n ])
+        choices) in
+  let needing n deps = check_file (n ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\n[deps]\n%s" n deps) ^ " && " ^ check_file (Printf.sprintf "%s/lib/%s.march" n n) (good (String.capitalize_ascii n)) in
+  [ ("a release of its own choice", "p", all [ toml ""; choices ], "true",
+     [ "add odd"; "add zero"; "add pre"; "add gone"; "add none"; "add c"; "add c@1.0.1"; "add 'c@~> 1.0.0'"; "add 'c@>= 1.0, < 2.0'"; "add c@9.0.0"; "add c@banana"; "add c@"; "add pre@2.0.0-rc.1"; "add gone@1.0.0"; "add c@1.0.0 --path ../one"; "add @c";
+       "add c --dev"; "--offline add c@1.0.0" ]);
+    ("another section asks for it", "p", all [ toml "[test-deps]\nc = \"~> 1.0.0\"\n[dev-deps]\nodd = \"9.0.0\"\n[dev-only-deps]\nzero = \"nonsense\"\n"; choices ], "true", [ "add c"; "add odd"; "add zero"; "add c@2.0.0" ]);
+    ("an installed package asks for it", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\n"; choices; needing "user" "c = \"~> 1.0.0\"\nfar = { path = \"../far\" }\n"; needing "far" "c = \"< 1.0.1\"\nodd = { path = \"../x\" }\n" ], "true", [ "add c"; "add odd"; "add c@2.0.0" ]);
+    ("two packages that do not agree", "p", all [ toml "[deps]\nuser = { path = \"../user\" }\nfar = { path = \"../far\" }\n"; choices; needing "user" "c = \"2.0.0\"\n"; needing "far" "c = \"~> 1.0.0\"\n" ], "true", [ "add c" ]);
+    ("an entry to replace", "p",
+     all [ toml "# top\n[deps]\nb = \"2.0.0\"\n  c = { registry = \"forge\", version = \"1.0.0\", grant = [\"IO.FileRead(\\\"/x\\\")\", \"IO.Clock\"] } # why\none = { path = \"../gone\" }\n[test-deps]\nc = \"~> 1.0.0\"\n[deps.zero]\nversion = \"0.1.0\"\n"; one; choices ], "true",
+     [ "add c --force"; "add c@2.0.0 --force"; "add one --path ../one --force"; "add b --path ../one --force"; "add c --test --force"; "add zero --force" ]);
+    ("an entry on several lines", "p", all [ toml "[deps]\none = { path = \"../gone\", grant = [\n  \"IO.Clock\",\n] }\n"; one ], "true", [ "add one --path ../one --force" ]) ]
+
+let test_choice_agrees () = compare_deps choice_trees
+    [ ("worked", 19); ("failed", 13); ("held back", 4); ("nothing fits", 3); ("a line of its own", 2) ]
+
 let test_add_agrees () = compare_deps add_trees
-    [ ("worked", 49); ("failed", 15); ("refused", 6); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("kept unresolved", 12); ("not analyzable", 2); ("there already", 2) ]
+    [ ("worked", 46); ("failed", 18); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("kept unresolved", 1); ("not analyzable", 2); ("there already", 2) ]
 
 (* ── Installing a toolchain ───────────────────────────────────────────── *)
 
@@ -5238,5 +5271,6 @@ let () =
           Alcotest.test_case "forge facts collects the same from both" `Slow test_facts_agree;
           Alcotest.test_case "forge impact gets the other version from a registry or a directory" `Slow test_impact_versions;
           Alcotest.test_case "forge cap query and coverage print the same from both" `Slow test_cap_agrees;
-          Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees ] in
+          Alcotest.test_case "forge ffi add-rust writes the same crate from both" `Slow test_add_rust_agrees;
+          Alcotest.test_case "forge add chooses a release, and replaces an entry, the same from both" `Slow test_choice_agrees ] in
   Alcotest.run name [ ("port", cases) ]

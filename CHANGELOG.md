@@ -368,6 +368,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge add NAME` works for a package from the registry.** It wrote the version `*`, which forge does not accept, so
+  every later `forge deps` failed too. It takes the newest stable release that fits what your project and its
+  packages already ask for, and writes, say, `~> 1.4`. `forge add NAME@1.4.2` or `NAME@'~> 1.4'` takes a release of
+  your choice. When there is none, `forge.toml` is not changed and the exit status is 1.
+- **`forge add --force` replaces the entry.** It added a second line for the same package, and forge went on using
+  the first one. The entry's `grant` stays.
 - **`forge add --dev` no longer calls a package fine that it did not look at.** The capability gate reads `[deps]`
   only, but it said `no new authority requested` for packages in `[dev-deps]`, `[dev-only-deps]` and
   `[test-deps]` too. It says `not checked: NAME` for them now.
