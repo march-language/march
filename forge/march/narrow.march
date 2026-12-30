@@ -647,7 +647,7 @@ mod ForgeNarrow do
               -- A project that fails now would fail afterwards too, and the
               -- change would be blamed for it.
               out("narrow: checking the project as it is")
-              match ForgeCheck.run(world, env, cwd) do
+              match ForgeCheck.run(world, env, cwd, true) do
                 Err(e) -> Err("the project must pass `forge check` before it can be narrowed (" ++ e ++ "). Nothing was changed")
                 Ok(_) ->
                   let start = { saved: Nil, lines: Nil, wrong: None }
@@ -666,7 +666,7 @@ mod ForgeNarrow do
                                 Ok(())
                               else
                                 out("narrow: checking it with the changes")
-                                match ForgeCheck.run(world, env, cwd) do
+                                match ForgeCheck.run(world, env, cwd, true) do
                                   Err(e) -> put_back(done, "the narrowed project does not pass `forge check` (" ++ e ++ ")")
                                   Ok(_) ->
                                     out("narrow: " ++ plural(List.length(done.lines), "change", "changes"))
