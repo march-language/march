@@ -3958,6 +3958,7 @@ let add_trees t (main, tagged) =
     ("such a compiler and a baseline", "p", all [ toml ""; one; baseline []; "touch old_compiler" ], "true", both "add one --path ../one" @ [ "deps" ]);
     ("a pinned toolchain that is not there", "p", all [ toml ""; one; baseline []; check_file "p/.march-version" "v9.8.7\n" ], "true", [ "add one --path ../one" ]);
     ("an upgrade that asks for more", "p", all [ toml (net "1.0.0"); baseline [ ("net", []) ] ], bump, [ "! deps"; "! deps --accept-caps" ]);
+    ("an upgrade that asks for more, and a compiler that cannot say", "p", all [ toml (net "1.0.0"); baseline [ ("net", []) ] ], bump ^ " && touch old_compiler", [ "! deps" ]);
     ("an upgrade, with no baseline", "p", toml (net "1.0.0"), bump, [ "! deps"; "! add b" ]);
     ("an upgrade that brings in another package", "p", all [ toml (Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", tag = \"before\" }\n" t); baseline [ ("mid", []) ] ], "sed -i 's/, tag = .before./, branch = \"main\"/' p/forge.toml", [ "! deps" ]);
     ("a downgrade", "p", all [ toml (net "1.1.0"); baseline [ ("net", [ "IO.Network" ]) ] ], "sed -i 's/1.1.0/1.0.0/' p/forge.toml", [ "! deps" ]) ]
