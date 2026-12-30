@@ -361,6 +361,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
 - **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
   it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read

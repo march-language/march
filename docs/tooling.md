@@ -1877,7 +1877,7 @@ Open `tools/gc-viewer.html` after running with `MARCH_TRACE_GC=1`:
 ```sh
 forge bench                   # run all benchmarks under bench/
 forge bench list_ops          # run only benchmarks whose name contains "list_ops"
-forge bench --json            # emit timings as JSON (for CI tracking)
+forge bench --json            # print only the timings, as JSON, on stdout (for CI tracking)
 ```
 
 Each `bench/*.march` file is a standalone benchmark program with a `main()` function. Benchmarks are compiled at `-O2` and timed.
