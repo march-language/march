@@ -104,7 +104,7 @@ mod ForgeCmdOutdated do
       Some(caps) -> (Some(caps), printed)
       None ->
         let audit = ctx.audit
-        match ForgeAudit.collect({ audit with wanted: Some(name) }, ctx.inferred, ctx.proj, printed) do
+        match ForgeAudit.collect({ audit with wanted: Some([name]) }, ctx.inferred, ctx.proj, printed) do
           (Ok(Some(c)), printed2) ->
             match c.found do
               Cons(d, Nil) -> if d.dc_installed do (Some(d.dc_caps), printed2) else (None, printed2) end

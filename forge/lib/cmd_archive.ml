@@ -84,9 +84,14 @@ let resolve_commit path =
   | (0, sha) when String.length sha >= 7 -> Some sha
   | _ -> None
 
-let tmp_clone_dir () =
-  Filename.concat (Filename.get_temp_dir_name ())
-    (Printf.sprintf "forge-archive-%d" (Random.int 1_000_000))
+(* Run [f] with the path to clone to, in a directory only this user can write
+   and that is removed afterwards. The name used to come from [Random.int] with
+   no seed, so it was the same path in /tmp each time: another user could have
+   it made first and change the code before it was installed. *)
+let with_clone_dir f =
+  let tmp = Filename.temp_dir "forge-archive-" "" in
+  Fun.protect ~finally:(fun () -> ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote tmp))))
+    (fun () -> f (Filename.concat tmp "archive"))
 
 (** Read the package name from a forge.toml in a directory.
     Returns Error if forge.toml is absent or has no [archive] section. *)
@@ -139,7 +144,7 @@ let install_from_git ~name ~url ~fragment ~force =
       Ok ()
     | None -> Ok ()
   end else begin
-    let tmp = tmp_clone_dir () in
+    with_clone_dir @@ fun tmp ->
     let branch_arg = match fragment with
       | Some b -> Printf.sprintf "--branch %s" (Filename.quote b)
       | None   -> ""
@@ -177,8 +182,6 @@ let install_from_git ~name ~url ~fragment ~force =
              end;
              Ok ())
       in
-      (* Clean up temp clone *)
-      ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote tmp)));
       result
     end
   end
@@ -189,9 +192,7 @@ let install_from_path ~name ~raw_path ~force =
       Filename.concat (Sys.getcwd ()) raw_path
     else raw_path
   in
-  (* Normalise (resolve ../ etc.) via pwd -P in a subshell *)
-  let (rc, resolved) = run_cmd (Printf.sprintf "cd %s && pwd -P" (Filename.quote abs_path)) in
-  let abs_path = if rc = 0 && resolved <> "" then resolved else abs_path in
+  let abs_path = try Unix.realpath abs_path with Unix.Unix_error _ -> abs_path in
   if not (Sys.file_exists abs_path) then
     Error (Printf.sprintf "path not found: %s" abs_path)
   else
@@ -282,6 +283,19 @@ let run_list () =
 (*  forge update [name]                                                *)
 (* ------------------------------------------------------------------ *)
 
+(* [f] on the entry named, or on every one: all the errors. *)
+let on_each entries name_opt f =
+  let on chosen =
+    match List.filter_map (fun (n, e) -> match f n e with Error m -> Some m | Ok () -> None) chosen with
+    | [] -> Ok ()
+    | errors -> Error (String.concat "\n" errors) in
+  match name_opt with
+  | None -> on entries
+  | Some n ->
+    (match List.assoc_opt n entries with
+     | None -> Error (Printf.sprintf "'%s' is not installed" n)
+     | Some e -> on [ (n, e) ])
+
 let update_one name entry =
   match entry.Archive_store.source with
   | Archive_store.Registry _ ->
@@ -291,7 +305,7 @@ let update_one name entry =
     Printf.printf "  %s: path archive — nothing to update (re-reads on every invocation)\n%!" name;
     Ok ()
   | Archive_store.Git { url; git_ref; _ } ->
-    let tmp = tmp_clone_dir () in
+    with_clone_dir @@ fun tmp ->
     let branch_arg = match git_ref with
       | Some b -> Printf.sprintf "--branch %s" (Filename.quote b)
       | None   -> ""
@@ -317,12 +331,10 @@ let update_one name entry =
       in
       if not changed then begin
         Printf.printf "  %s: already up to date\n%!" name;
-        ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote tmp)));
         Ok ()
       end else begin
         let source = Archive_store.Git { url; git_ref; rev = new_rev } in
         let result = Archive_store.install_from_dir ~name ~src_dir:tmp ~source in
-        ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote tmp)));
         (match result with
          | Ok () ->
            let rev_str = match new_rev with
@@ -337,22 +349,7 @@ let update_one name entry =
 
 let run_update name_opt =
   let entries = Archive_store.load_registry () in
-  let to_update = match name_opt with
-    | None   -> entries
-    | Some n ->
-      (match List.assoc_opt n entries with
-       | None   ->
-         Printf.eprintf "error: '%s' is not installed\n%!" n;
-         []
-       | Some e -> [(n, e)])
-  in
-  if to_update = [] then Ok ()
-  else begin
-    let results = List.map (fun (n, e) -> update_one n e) to_update in
-    let errors = List.filter_map (function Error e -> Some e | Ok _ -> None) results in
-    if errors = [] then Ok ()
-    else Error (String.concat "\n" errors)
-  end
+  on_each entries name_opt update_one
 
 (* ------------------------------------------------------------------ *)
 (*  forge verify [name]                                                *)
@@ -389,19 +386,4 @@ let verify_one name entry =
 
 let run_verify name_opt =
   let entries = Archive_store.load_registry () in
-  let to_check = match name_opt with
-    | None   -> entries
-    | Some n ->
-      (match List.assoc_opt n entries with
-       | None   ->
-         Printf.eprintf "error: '%s' is not installed\n%!" n;
-         []
-       | Some e -> [(n, e)])
-  in
-  if to_check = [] then Ok ()
-  else begin
-    let results = List.map (fun (n, e) -> verify_one n e) to_check in
-    let errors = List.filter_map (function Error e -> Some e | Ok _ -> None) results in
-    if errors = [] then Ok ()
-    else Error (String.concat "\n" errors)
-  end
+  on_each entries name_opt verify_one

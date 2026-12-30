@@ -115,9 +115,10 @@ message from both.
 |---|---|---|
 | 3a | `outdated` | Also moves the registry reader and the archive downloads (**done**, `specs/progress/2026-12-30-forge-outdated-in-march.md`). |
 | 3b | the version solver | A pure function (**done**, `specs/progress/2026-12-30-forge-version-solver-in-march.md`). |
-| 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) The capability gate around it stays in OCaml until 3d. |
-| 3d | `add`, `install <project>`, `toolchain install`, `use`, `list --remote`, `upgrade` | Includes the capability gate in `cmd_audit.ml`. |
-| 3e | archives, `notebook` | |
+| 3c | `deps`, `deps update` | (**done**, `specs/progress/2026-12-30-forge-deps-in-march.md`) |
+| 3d | `add` and the capability gate of `add` and `deps` | (**done**, `specs/progress/2026-12-30-forge-add-in-march.md`) |
+| 3d2 | `toolchain install`, `use`, `list --remote`, `upgrade` | (**done**, `specs/progress/2026-12-30-forge-toolchain-install-and-archives-in-march.md`). Installing one before a build (`Toolchain.ensure_installed`) is still OCaml. `install <project>` (`cmd_install.ml`) is not a command: nothing calls that module. |
+| 3e | the archive commands | (**done**, same note). Running a tool's task and `notebook` are left. |
 | 3f | `login`, `logout` | Hidden password input and the macOS Keychain. |
 | 3g | `publish`, `retire`, `audit --release` | `publish` compares public APIs, see D1. |
 

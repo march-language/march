@@ -55,12 +55,19 @@ mod ForgeMain do
   needs IO.Process
 
   -- FmQuery(explain, facts, rules, goal); FmWhyCap(explain, all, from, facts, capability).
+  -- Where to write an error, the warnings printed, and what is to be done
+  -- about the packages a change brought in.
+  type FmFiles = { error : String, printed : String, verdict : String }
+
   type FmCommand = FmTree(Bool) | FmWhy(Bool, String) | FmLicenses(Bool, Bool) | FmClean(Bool, Bool) | FmVersion(String, Bool)
                  | FmInit | FmToolList | FmToolWhich | FmToolPin(String) | FmToolUninstall(String)
+                 -- FmArInstall(what, force)
+                 | FmArInstall(String, Bool) | FmArUninstall(String) | FmArList | FmArUpdate(Option(String)) | FmArVerify(Option(String))
+                 | FmToolInstall(Option(String)) | FmToolUse(String) | FmToolRemote | FmUpgrade
                  | FmNew(String, String, Option(String))
                  | FmCheck | FmOutdated
                  -- FmDeps(the file for an error, for the warnings printed), FmUpdate(package; none: all)
-                 | FmDeps(String, String) | FmUpdate(Option(String), String, String)
+                 | FmDeps(String, String) | FmDepsGated(Bool, FmFiles) | FmAdd(ForgeCmdAdd.FaAsk, FmFiles) | FmUpdate(Option(String), String, String)
                  -- FmFix(options, the paths; none: the project)
                  | FmFix(ForgeCmdFix.FiOptions, List(String))
                  | FmAsk(ForgeCmdQuery.FqOptions, List(String))
@@ -181,6 +188,23 @@ mod ForgeMain do
       (printed, r) ->
         Authority.ignore(File.write(file, string_join(printed, "\n")))
         finish_to(error, r)
+    end
+  end
+
+  -- The first line of the verdict file says what is to be done, the others
+  -- name the packages looked at (forge/lib/dep_change.ml reads it).
+  pfn finish_gated(files : FmFiles, printed : List(String), word : String, names : List(String), r : Result((), String)) : Unit do
+    Authority.ignore(File.write(files.verdict, string_join(Cons(word, names), "\n")))
+    finish_deps(files.error, files.printed, (printed, r))
+  end
+
+  pfn finish_verdict(files : FmFiles, printed : List(String), names : List(String), v : ForgeGate.GtVerdict) : Unit do
+    match v do
+      ForgeGate.GtKept -> finish_gated(files, printed, "kept", names, Ok(()))
+      ForgeGate.GtAccepted -> finish_gated(files, printed, "accepted", names, Ok(()))
+      ForgeGate.GtOld -> finish_gated(files, printed, "old", names, Ok(()))
+      ForgeGate.GtRefused(true, e) -> finish_gated(files, printed, "refused", names, Err(e))
+      ForgeGate.GtRefused(false, e) -> finish_gated(files, printed, "undo", names, Err(e))
     end
   end
 
@@ -311,6 +335,18 @@ mod ForgeMain do
     match args do
       Cons("list", Nil) -> FmToolList
       Cons("which", Nil) -> FmToolWhich
+      Cons("list", Cons("--remote", Nil)) -> FmToolRemote
+      Cons("install", Nil) -> FmToolInstall(None)
+      Cons("install", rest) ->
+        match one_arg(rest) do
+          Some(v) -> FmToolInstall(Some(v))
+          None -> FmUsage
+        end
+      Cons("use", rest) ->
+        match one_arg(rest) do
+          Some(v) -> FmToolUse(v)
+          None -> FmUsage
+        end
       Cons("pin", rest) ->
         match one_arg(rest) do
           Some(v) -> FmToolPin(v)
@@ -383,9 +419,22 @@ mod ForgeMain do
       Cons("init", Nil) -> FmInit
       Cons("new", rest) -> new_args(rest, "app", None)
       Cons("toolchain", rest) -> toolchain_args(rest)
+      Cons("upgrade", Nil) -> FmUpgrade
+      Cons("install", Cons("--force", Cons("--", Cons(a, Nil)))) -> FmArInstall(a, true)
+      Cons("install", Cons("--", Cons(a, Nil))) -> FmArInstall(a, false)
+      Cons("uninstall", Cons("--", Cons(n, Nil))) -> FmArUninstall(n)
+      Cons("archives", Nil) -> FmArList
+      Cons("update", Nil) -> FmArUpdate(None)
+      Cons("update", Cons("--", Cons(n, Nil))) -> FmArUpdate(Some(n))
+      Cons("verify", Nil) -> FmArVerify(None)
+      Cons("verify", Cons("--", Cons(n, Nil))) -> FmArVerify(Some(n))
       Cons("check", Nil) -> FmCheck
       Cons("outdated", Nil) -> FmOutdated
       Cons("deps", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmDeps(error, printed)
+      Cons("deps", Cons("--accept-caps", rest)) -> with_files(rest, fn f -> FmDepsGated(true, f))
+      Cons("deps", Cons("--gate", rest)) -> with_files(rest, fn f -> FmDepsGated(false, f))
+      Cons("add", rest) ->
+        add_args(rest, { name: "", git: None, tag: None, branch: None, rev: None, path: None, dev: false, dev_only: false, tests: false, force: false, accept: false })
       Cons("deps-update", Cons("--name", Cons(name, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))))) -> FmUpdate(Some(name), error, printed)
       Cons("deps-update", Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil))))) -> FmUpdate(None, error, printed)
       Cons("fix", rest) -> fix_args(rest, { dry_run: false, contracts: false, codes: Nil, march_bin: None })
@@ -403,6 +452,32 @@ mod ForgeMain do
       Cons("bench", rest) -> bench_args(rest, false, "", "", "")
       Cons("compile", Cons("--", Cons(file, Nil))) -> FmCompile(file)
       Cons("run", rest) -> run_args(rest, false, "", None)
+      _ -> FmUsage
+    end
+  end
+
+  pfn with_files(args : List(String), f : FmFiles -> FmCommand) : FmCommand do
+    match args do
+      Cons("--verdict-file", Cons(verdict, Cons("--printed-file", Cons(printed, Cons("--error-file", Cons(error, Nil)))))) ->
+        f({ error: error, printed: printed, verdict: verdict })
+      _ -> FmUsage
+    end
+  end
+
+  -- add [--git URL] [--tag T] [--branch B] [--rev R] [--path P] [--dev | --dev-only | --test] [--force] [--accept-caps] --name NAME FILES
+  pfn add_args(args : List(String), a : ForgeCmdAdd.FaAsk) : FmCommand do
+    match args do
+      Cons("--git", Cons(v, rest)) -> add_args(rest, { a with git: Some(v) })
+      Cons("--tag", Cons(v, rest)) -> add_args(rest, { a with tag: Some(v) })
+      Cons("--branch", Cons(v, rest)) -> add_args(rest, { a with branch: Some(v) })
+      Cons("--rev", Cons(v, rest)) -> add_args(rest, { a with rev: Some(v) })
+      Cons("--path", Cons(v, rest)) -> add_args(rest, { a with path: Some(v) })
+      Cons("--dev", rest) -> add_args(rest, { a with dev: true })
+      Cons("--dev-only", rest) -> add_args(rest, { a with dev_only: true })
+      Cons("--test", rest) -> add_args(rest, { a with tests: true })
+      Cons("--force", rest) -> add_args(rest, { a with force: true })
+      Cons("--accept-caps", rest) -> add_args(rest, { a with accept: true })
+      Cons("--name", Cons(name, rest)) -> with_files(rest, fn f -> FmAdd({ a with name: name }, f))
       _ -> FmUsage
     end
   end
@@ -486,6 +561,19 @@ mod ForgeMain do
       FmDeps(error, printed) ->
         let env = outside()
         finish_deps(error, printed, ForgeCmdDeps.run(world, env.march_home, cwd))
+      FmDepsGated(accept, files) ->
+        match ForgeCmdDeps.run_gated(world, outside(), cwd, accept) do
+          (printed, Err(e)) -> finish_gated(files, printed, "unresolved", Nil, Err(e))
+          (printed, Ok((names, Err(e)))) -> finish_gated(files, printed, "undo", names, Err(e))
+          (printed, Ok((names, Ok(v)))) -> finish_verdict(files, printed, names, v)
+        end
+      FmAdd(ask, files) ->
+        match ForgeCmdAdd.run(world, outside(), cwd, ask) do
+          (printed, Err(e)) -> finish_gated(files, printed, "stopped", Nil, Err(e))
+          (printed, Ok(ForgeCmdAdd.FaUnresolved)) -> finish_gated(files, printed, "unresolved", Nil, Ok(()))
+          (printed, Ok(ForgeCmdAdd.FaUndo(e))) -> finish_gated(files, printed, "undo", Nil, Err(e))
+          (printed, Ok(ForgeCmdAdd.FaChecked(names, v))) -> finish_verdict(files, printed, names, v)
+        end
       FmUpdate(name, error, printed) -> finish_deps(error, printed, ForgeCmdDeps.run_update(world, cwd, name))
       FmOutdated ->
         match ForgeCmdOutdated.run(world, outside(), cwd) do
@@ -522,6 +610,15 @@ mod ForgeMain do
         let grant = ForgeCmdRun.grant_env(Authority.must(Process.env("FORGE_MARCH_GRANT")))
         finish_to(error_file, ForgeCmdBench.run(world, outside(), cwd, o, grant, json, pattern))
       FmToolList -> with_home(fn h -> ForgeToolchain.list(h))
+      FmToolRemote -> with_home(fn h -> ForgeToolchainInstall.list_remote(h))
+      FmToolInstall(v) -> with_home(fn h -> ForgeToolchainInstall.install(h, v))
+      FmToolUse(v) -> with_home(fn h -> ForgeToolchainInstall.use_version(h, v))
+      FmArInstall(a, force) -> finish(ForgeCmdArchive.install(world, cwd, a, force))
+      FmArUninstall(n) -> finish(ForgeCmdArchive.uninstall(world, n))
+      FmArList -> finish(ForgeCmdArchive.list(world))
+      FmArUpdate(n) -> finish(ForgeCmdArchive.update(world, n))
+      FmArVerify(n) -> finish(ForgeCmdArchive.verify(world, n))
+      FmUpgrade -> with_home(fn h -> ForgeToolchainInstall.upgrade(h))
       FmToolWhich -> with_home(fn h -> ForgeToolchain.which(h, cwd))
       FmToolPin(v) -> with_home(fn h -> ForgeToolchain.pin(h, cwd, v))
       FmToolUninstall(v) -> with_home(fn h -> ForgeToolchain.uninstall(h, v))
@@ -553,6 +650,8 @@ mod ForgeMain do
         IO.warn("       forge-march compile -- FILE")
         IO.warn("       forge-march --client PATH outdated")
         IO.warn("       forge-march deps --printed-file FILE --error-file FILE")
+        IO.warn("       forge-march deps (--gate | --accept-caps) --verdict-file FILE --printed-file FILE --error-file FILE")
+        IO.warn("       forge-march add [OPTIONS] --name NAME --verdict-file FILE --printed-file FILE --error-file FILE")
         IO.warn("       forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE")
         IO.warn("       forge-march fix [--dry-run] [--contracts] [--only CODE]... -- PATH...")
         IO.warn("       forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...")
@@ -561,7 +660,10 @@ mod ForgeMain do
         IO.warn("       forge-march interactive [--flags FLAGS] --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE    (after forge's preparation)")
         IO.warn("       forge-march new [--lib | --tool] [--syntax-reference FILE] -- NAME")
-        IO.warn("       forge-march toolchain list | which | pin VERSION | uninstall VERSION")
+        IO.warn("       forge-march toolchain list [--remote] | which | pin VERSION | use VERSION | uninstall VERSION | install [VERSION]")
+        IO.warn("       forge-march upgrade")
+        IO.warn("       forge-march install [--force] -- NAME[@SOURCE]")
+        IO.warn("       forge-march uninstall -- NAME | archives | update [-- NAME] | verify [-- NAME]")
         IO.warn("       forge-march audit [--record] [--inferred] [--allow-unanalyzable]")
         IO.warn("       forge-march audit-narrow [--apply]")
         IO.warn("       forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE")

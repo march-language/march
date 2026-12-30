@@ -1,0 +1,141 @@
+-- ForgeCmdAdd: `forge add NAME`.
+--
+-- A port of forge/lib/cmd_add.ml (see forge/march/README.md): add a line to
+-- forge.toml, resolve the dependencies, and look at what the new one asks for
+-- (ForgeGate).
+mod ForgeCmdAdd do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  type FaAsk = { name : String, git : Option(String), tag : Option(String), branch : Option(String), rev : Option(String), path : Option(String),
+                 dev : Bool, dev_only : Bool, tests : Bool, force : Bool, accept : Bool }
+
+  -- FaUnresolved: the line is in forge.toml, but `forge deps` failed; that was
+  -- said, and the command counts as done.  FaUndo: what the packages ask for
+  -- could not be worked out.
+  type FaOutcome = FaUnresolved | FaUndo(String) | FaChecked(List(String), ForgeGate.GtVerdict)
+
+  pfn out(line : String) : Unit do
+    Authority.ignore(println(line))
+    ()
+  end
+
+  pfn read(path : String) : String do
+    match File.read(path) do
+      Ok(Ok(text)) -> text
+      _ -> ""
+    end
+  end
+
+  doc "A dependency as the value of its line in forge.toml."
+  fn inline_toml(dep : ForgeProject.FpDep) : String do
+    match dep do
+      ForgeProject.FpRegistry(version) -> "{ registry = \"forge\", version = \"" ++ version ++ "\" }"
+      ForgeProject.FpGitTag(url, tag) -> "{ git = \"" ++ url ++ "\", tag = \"" ++ tag ++ "\" }"
+      ForgeProject.FpGitBranch(url, branch) -> "{ git = \"" ++ url ++ "\", branch = \"" ++ branch ++ "\" }"
+      ForgeProject.FpGitRev(url, rev) -> "{ git = \"" ++ url ++ "\", rev = \"" ++ rev ++ "\" }"
+      ForgeProject.FpPath(path) -> "{ path = \"" ++ path ++ "\" }"
+    end
+  end
+
+  -- `acc` is what was read, the last line first.
+  pfn insert(lines : List(String), header : String, line : String, inside : Bool, acc : List(String)) : List(String) do
+    match lines do
+      Nil ->
+        if inside do List.reverse(Cons(line, acc)) else List.append(List.reverse(acc), ["", header, line]) end
+      Cons(l, rest) ->
+        let t = ForgeToml.trim(l)
+        if inside && string_starts_with(t, "[") do List.append(List.reverse(Cons(l, Cons("", Cons(line, acc)))), rest)
+        else insert(rest, header, line, inside || t == header, Cons(l, acc)) end
+    end
+  end
+
+  doc "The manifest with a line for the dependency at the end of `section`, which is made when it is not there."
+  fn insert_line(text : String, section : String, name : String, dep : ForgeProject.FpDep) : String do
+    string_join(insert(ForgeText.split_on(text, 10), "[" ++ section ++ "]", name ++ " = " ++ inline_toml(dep), false, Nil), "\n")
+  end
+
+  pfn source(ask : FaAsk) : ForgeProject.FpDep do
+    match (ask.git, ask.path) do
+      (Some(url), _) ->
+        match (ask.tag, ask.branch, ask.rev) do
+          (Some(t), _, _) -> ForgeProject.FpGitTag(url, t)
+          (_, Some(b), _) -> ForgeProject.FpGitBranch(url, b)
+          (_, _, Some(r)) -> ForgeProject.FpGitRev(url, r)
+          _ -> ForgeProject.FpGitBranch(url, "main")
+        end
+      (None, Some(p)) -> ForgeProject.FpPath(p)
+      (None, None) -> ForgeProject.FpRegistry("*")
+    end
+  end
+
+  pfn section_of(ask : FaAsk, proj : ForgeProject.FpProject) : (String, List((String, ForgeProject.FpDep))) do
+    if ask.dev_only do ("dev-only-deps", proj.dev_only_deps)
+    else if ask.tests do ("test-deps", proj.test_deps)
+    else if ask.dev do ("dev-deps", proj.dev_deps)
+    else ("deps", proj.deps) end end end
+  end
+
+  pfn with_name(names : List(String), name : String) : List(String) do
+    if List.member(names, name) do names else ForgeAudit.sort_uniq(Cons(name, names)) end
+  end
+
+  pfn resolved(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : FaAsk, before : List(ForgeLockfile.FkEntry), printed : List(String))
+      : (List(String), Result(FaOutcome, String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed2 = ForgeWarn.fresh(world, printed, path, ws)
+        match loaded do
+          Err(e) -> (printed2, Ok(FaUndo(e)))
+          Ok(proj) ->
+            -- The one added is always looked at, also when its entry is the
+            -- same as before (--force).
+            let names = with_name(ForgeGate.touched(before, ForgeGate.lock_entries(proj.root)), ask.name)
+            match ForgeGate.check(world, env, cwd, proj, printed2, { for_deps: false, accept: ask.accept }, names) do
+              (printed3, Ok(v)) -> (printed3, Ok(FaChecked(names, v)))
+              (printed3, Err(e)) -> (printed3, Ok(FaUndo(e)))
+            end
+        end
+    end
+  end
+
+  pfn add_to(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : FaAsk, proj : ForgeProject.FpProject, printed : List(String))
+      : (List(String), Result(FaOutcome, String)) do
+    let dep = source(ask)
+    match section_of(ask, proj) do
+      (section, there) ->
+        if List.any(there, fn d -> Tuple.first(d) == ask.name) && !ask.force do
+          (printed, Err("dependency '" ++ ask.name ++ "' already exists in [" ++ section ++ "] (use --force to overwrite)"))
+        else
+          let file = ForgeProject.concat(proj.root, "forge.toml")
+          let before = ForgeGate.lock_entries(proj.root)
+          Authority.ignore(File.write(file, insert_line(read(file), section, ask.name, dep)))
+          out("added " ++ ask.name ++ " to [" ++ section ++ "]: " ++ inline_toml(dep))
+          out("resolving dependencies...")
+          -- What it prints about the project's own manifest was printed.
+          match ForgeCmdDeps.run_after(world, env.march_home, cwd, printed) do
+            (printed2, Err(e)) ->
+              Authority.ignore(IO.warn("warning: dep resolution failed: " ++ e))
+              out("the entry was added to forge.toml — run `forge deps` to retry.")
+              (printed2, Ok(FaUnresolved))
+            (printed2, Ok(_)) -> resolved(world, env, cwd, ask, before, printed2)
+          end
+        end
+    end
+  end
+
+  doc "`forge add`.  Gives the warnings printed, and what is to be done about the new packages."
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, ask : FaAsk) : (List(String), Result(FaOutcome, String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> (printed, Err(e))
+          Ok(proj) -> add_to(world, env, cwd, ask, proj, printed)
+        end
+    end
+  end
+end

@@ -4,8 +4,8 @@
 -- forge/march/README.md): the layout under ~/.march, the `.march-version`
 -- pin, the active toolchain, the check of forge.toml's `march` constraint,
 -- and the commands `forge toolchain list`, `which`, `pin` and `uninstall`.
--- Installing a toolchain (the network, tar, the wrapper scripts) is not
--- ported.  forge/test/test_forge_march.ml holds the two equal.
+-- Installing a toolchain (the network, tar, the wrapper scripts) is in
+-- ForgeToolchainInstall.  forge/test/test_forge_march.ml holds the two equal.
 --
 -- `home` everywhere is the March home: $MARCH_HOME, or ~/.march.
 mod ForgeToolchain do
@@ -189,7 +189,7 @@ mod ForgeToolchain do
 
   -- ── Commands ──────────────────────────────────────────────────────────
 
-  pfn installed_tags(home : String) : List(String) do
+  fn installed_tags(home : String) : List(String) do
     let dir = join(home, "versions")
     match Dir.list(dir) do
       Ok(Ok(names)) ->

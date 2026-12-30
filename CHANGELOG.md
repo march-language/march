@@ -367,6 +367,13 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **`forge update` installs the new version of a tool.** It copied the new files into a folder inside the old
+  one, so the old code kept running while forge said it was updated. `forge install --force` did the same.
+  Reinstall tools you have updated: `forge install NAME@SOURCE --force`.
+- **A tool is cloned to a private directory.** The path in `/tmp` was the same in every run, so another user of
+  the machine could have changed the code before it was installed.
+- **`forge update NAME` and `forge verify NAME` fail for a name that is not installed.** They printed an error and
+  ended with status 0.
 - **The capability gate sees the packages an upgrade brings in.** When the cache held two versions of a
   package, as it does after any upgrade, `forge deps`, `forge add` and `forge audit` did not look at what the
   package depends on. A new version could bring in a package with, say, `IO.Network`, and forge said `no new
@@ -937,7 +944,8 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
-- **`forge outdated` and `forge deps` run in March**, in `forge-march`. Same output, exit status and files.
+- **`forge outdated`, `forge deps`, `forge add`, `forge toolchain install`, `forge upgrade` and the archive
+  commands (`forge install`, `uninstall`, `archives`, `update`, `verify`) run in March**, in `forge-march`. Same output, exit status and files.
   Commands that check dependencies first now also download a damaged package in March.
 - **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
   packages by name. The order used to be that of an internal table. The first run may move entries; what

@@ -29,6 +29,8 @@ written largely in March. This directory holds the parts that have moved.
 | `solver.march` | `solve` in `forge/lib/resolver_pubgrub.ml`, the in-memory index in `resolver_registry.ml` | `ForgeSolver`: choose one version of every package, or say what stands in the way. `forge deps` uses it |
 | `lockfile.march` | `forge/lib/resolver_lockfile.ml` | `ForgeLockfile`: forge.lock: its text to entries and back, the manifest hash, the format, the toolchain, drift |
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
+| `toolchain_install.march` | the network part of `forge/lib/toolchain.ml` | `ForgeToolchainInstall`: `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: find a release on GitHub, check its checksum, put it in place, make it the active one |
+| `cmd_archive.march` | `forge/lib/cmd_archive.ml` and the registry in `archive_store.ml` | `ForgeCmdArchive`: tools for every project: `forge install NAME@SOURCE`, `uninstall`, `archives`, `update`, `verify`. Running a tool's task is still OCaml |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
 | `deps_check.march` | `deps_preflight` in `cmd_build.ml`, `offline_deps.ml`, `dep_refetch.ml`, `tarball_cache.ml`, the hash in `resolver_cas_package.ml` | `ForgeDepsCheck`: are the installed dependencies the ones forge.lock names: hash each, fetch one that does not match again, and offline restore one from its archive |
@@ -36,6 +38,8 @@ written largely in March. This directory holds the parts that have moved.
 | `registry.march` | the reading half of `forge/lib/registry_query.ml`, the downloads in `dep_refetch.ml` | `ForgeRegistry`: run the registry client, many requests in one run, a package's versions, an archive checked against its checksum |
 | `cmd_outdated.march` | `forge/lib/cmd_outdated.ml`, `inferred_caps_of_tree` in `cmd_audit.ml` | `ForgeCmdOutdated`: `forge outdated`: the table: the newest version of each registry dependency, and what an upgrade would newly be allowed to do. The report under it is `outdated.march` |
 | `cmd_deps.march` | `forge/lib/cmd_deps.ml` | `ForgeCmdDeps`: `forge deps`, with `--offline`, and `deps update`: install path and git dependencies level by level, choose and install registry packages, write forge.lock |
+| `cmd_add.march` | `forge/lib/cmd_add.ml` | `ForgeCmdAdd`: `forge add`: the new line in forge.toml, then `forge deps` and the gate |
+| `gate.march` | `gate_dependency_change` and `update_baseline` in `forge/lib/cmd_audit.ml` | `ForgeGate`: what the packages a change brought in ask for, against forge.caps.lock |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
@@ -99,6 +103,8 @@ forge-march licenses [--json] [--strict]
 forge-march [--check-deps] check
 forge-march --client PATH outdated
 forge-march deps --printed-file FILE --error-file FILE
+forge-march deps (--gate | --accept-caps) --verdict-file FILE --printed-file FILE --error-file FILE
+forge-march add [OPTIONS] --name NAME --verdict-file FILE --printed-file FILE --error-file FILE
 forge-march deps-update [--name PACKAGE] --printed-file FILE --error-file FILE
 forge-march fix [--dry-run] [--contracts] [--only CODE]... -- [PATH]...
 forge-march [--check-deps] query [--release] [--target T] [--at PASS] [--json] -- ARGS...
@@ -110,6 +116,15 @@ forge-march toolchain list
 forge-march toolchain which
 forge-march toolchain pin [--] VERSION
 forge-march toolchain uninstall [--] VERSION
+forge-march toolchain use [--] VERSION
+forge-march toolchain install [[--] VERSION]
+forge-march toolchain list --remote
+forge-march upgrade
+forge-march install [--force] -- NAME[@SOURCE]
+forge-march uninstall -- NAME
+forge-march archives
+forge-march update [-- NAME]
+forge-march verify [-- NAME]
 ```
 
 The toolchain commands also read `MARCH_HOME`.
@@ -174,14 +189,30 @@ between needs the dependencies or would report first:
 - `run --compiled FILE`, `install`, `facts` and `impact`, which are still
   OCaml.
 
-## `forge deps`, and the gate around it
+## `forge deps` and `forge add`: who puts the files back
 
-`forge deps` and `forge add` compare what the new dependencies may do with
-forge.caps.lock, and put the old forge.lock back when that is refused. That
-gate is still OCaml (`Cmd_audit.deps_with_gate`). It calls `Cmd_deps.run`, and
-that is what the program does. The gate then reads the dependencies' manifests
-too, so the program writes the unknown-key warnings it has printed to
-`--printed-file`, and they are not printed twice.
+Both install first, then compare what the new packages may do with
+forge.caps.lock (`ForgeGate`). When that is refused the old files come back. Two
+steps in between need the compiler's facts, which forge collects: showing which
+calls reach the new capability, and recording the calls of a change that is
+accepted. Both must happen while the new code is in place.
+
+So the program does everything up to the verdict and writes that, with the names
+of the packages it looked at, to `--verdict-file`. forge does the rest
+(`forge/lib/dep_change.ml`):
+
+| Verdict | Meaning | forge then |
+|---|---|---|
+| `kept` | nothing new is asked for | is done |
+| `accepted` | `--accept-caps`; forge.caps.lock is updated | records the calls |
+| `refused` | a package asks for more | shows the calls, puts the files back |
+| `undo` | what one asks for could not be worked out | puts the files back |
+| `old` | this toolchain has no `march caps --declared` | asks the question itself |
+| `unresolved` | the install failed | is done; the error was reported |
+| `stopped` | nothing was changed | is done |
+
+The unknown-key warnings the program has printed go to `--printed-file`, so that
+they are not printed twice.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -222,9 +253,8 @@ dependency, a toolchain that cannot answer, and five runs in inferred mode. Each
 copies at the same path, and stdout, stderr, the exit status and
 `forge.caps.lock` must be the same.
 
-Still OCaml: the collecting half of `--why` (next section), `--laws`,
-`--release`, and the gates `forge add` and `forge deps` put
-on a dependency change (`gate_dependency_change`).
+Still OCaml: the collecting half of `--why` (next section), `--laws` and
+`--release`.
 
 ## A command that is only half moved: `forge audit --why`
 
@@ -257,7 +287,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, twenty-three cases:
+`forge/test/test_forge_march.ml`, twenty-six cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -468,6 +498,17 @@ plain breadth-first walk.
     patches, damaged and missing copies, the cache layout before versions,
     archives that do not match, a refused capability, `forge add`), compared
     with forge.lock, the whole package cache and the requests.
+24. `forge add`, and the gate: 22 projects and 64 forms of the command (every
+    kind of source, every section, odd layouts of forge.toml, a baseline that is
+    missing, damaged, declared or inferred, grants, upgrades that ask for more),
+    compared as in 23.
+25. `forge toolchain install`, `use`, `list --remote` and `forge upgrade`: 24
+    setups and 52 forms of the command. A `curl` in shell serves the releases from
+    the disk and a `uname` says which platform it is, so every platform, a
+    release with no checksum, a wrong one and an odd archive are covered. The
+    token in `GITHUB_TOKEN` must not show up anywhere.
+26. `forge install`, `uninstall`, `archives`, `update` and `verify`: 14 setups and
+    61 forms of the command, with git repositories on the disk.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -625,7 +666,7 @@ Shipping through opam. The release archives carry `forge-march`, but
 `opam install forge` installs only `forge`, so a forge from opam still runs
 the OCaml code for `forge tree` and
 `forge why PKG`, `forge licenses`, `forge clean`, `forge version`,
-`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge bench`, `forge audit`, `forge fix`, `forge query`, `forge outdated`, `forge deps` and the four `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
+`forge init`, `forge new`, `forge check`, `forge run`, `forge compile`, `forge build`, `forge test`, `forge interactive`, `forge bench`, `forge audit`, `forge fix`, `forge query`, `forge outdated`, `forge deps`, `forge add`, `forge upgrade`, the archive commands and the `forge toolchain` commands, and has no `tree --cycles` or `why --explain`: those two are
 Datalog queries, the only Datalog engine is `stdlib/datalog.march`, and
 without `forge-march` forge says that the program is missing. Once every way
 of shipping forge ships `forge-march` too, `deptree.ml` and `cmd_tree.ml` can

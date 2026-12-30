@@ -724,9 +724,14 @@ mod ForgeCmdDeps do
 
   doc "`forge deps`: install every dependency and write forge.lock.  Gives the warnings printed too."
   fn run(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String) : (List(String), Result((), String)) do
+    run_after(world, march_home, cwd, Nil)
+  end
+
+  doc "`run`, when the warnings `before` have been printed."
+  fn run_after(world : ForgeProject.FpWorld, march_home : Option(String), cwd : String, before : List(String)) : (List(String), Result((), String)) do
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
-        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        let printed = ForgeWarn.fresh(world, before, path, ws)
         match loaded do
           Err(e) -> (printed, Err(e))
           Ok(proj) -> run_in(world, printed, proj, march_home, cwd)
@@ -749,6 +754,32 @@ mod ForgeCmdDeps do
         None -> None
       end
       online(world, printed, proj, all, lock, toml, toolchain)
+    end
+  end
+
+  doc """
+  `run`, then ForgeGate over what it changed in forge.lock.  An error is the
+  install's; the packages looked at come with the verdict, or with why there is
+  none.
+  """
+  fn run_gated(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, accept : Bool)
+      : (List(String), Result((List(String), Result(ForgeGate.GtVerdict, String)), String)) do
+    match ForgeProject.load(cwd) do
+      (path, ws, loaded) ->
+        let printed = ForgeWarn.fresh(world, Nil, path, ws)
+        match loaded do
+          Err(e) -> (printed, Err(e))
+          Ok(proj) ->
+            let before = ForgeGate.lock_entries(proj.root)
+            match run_after(world, env.march_home, cwd, printed) do
+              (printed2, Err(e)) -> (printed2, Err(e))
+              (printed2, Ok(_)) ->
+                let names = ForgeGate.touched(before, ForgeGate.lock_entries(proj.root))
+                match ForgeGate.check(world, env, cwd, proj, printed2, { for_deps: true, accept: accept }, names) do
+                  (printed3, r) -> (printed3, Ok((names, r)))
+                end
+            end
+        end
     end
   end
 

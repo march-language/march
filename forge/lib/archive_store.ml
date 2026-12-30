@@ -147,7 +147,12 @@ let is_installed name =
 (** Copy forge.toml + forge/ from src_dir to ~/.march/archives/<name>/.
     Also stores in CAS for integrity.  Returns the content hash. *)
 let extract_archive ~name ~src_dir =
-  let dest = archive_dir name in
+  let final = archive_dir name in
+  (* Put together beside its place, which it then takes. Copied over an earlier
+     version, `cp -r forge` went into forge/forge: the old code stayed and was
+     what ran, and a file the new version has not was kept. *)
+  let dest = Filename.concat (archives_dir ()) (Printf.sprintf ".staging-%s-%d" name (Unix.getpid ())) in
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dest)));
   Project.mkdir_p dest;
   (* Copy forge.toml *)
   let src_toml = Filename.concat src_dir "forge.toml" in
@@ -175,10 +180,14 @@ let extract_archive ~name ~src_dir =
                      (Filename.quote src_lib) (Filename.quote dst_lib))
     else 0
   in
-  if rc1 <> 0 || rc2 <> 0 || rc3 <> 0 then
+  let placed =
+    rc1 = 0 && rc2 = 0 && rc3 = 0
+    && Sys.command (Printf.sprintf "rm -rf %s && mv %s %s" (Filename.quote final) (Filename.quote dest) (Filename.quote final)) = 0 in
+  if not placed then begin
+    ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dest)));
     Error (Printf.sprintf "failed to extract archive for '%s'" name)
-  else begin
-    let hash = Resolver_cas_package.store_directory ~name ~source:("archive:" ^ name) dest in
+  end else begin
+    let hash = Resolver_cas_package.store_directory ~name ~source:("archive:" ^ name) final in
     Ok hash
   end
 

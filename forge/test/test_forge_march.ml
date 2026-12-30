@@ -3760,7 +3760,8 @@ let make_repositories t =
       (check_file (Printf.sprintf "git/%s/lib/%s.march" name name) (good (String.capitalize_ascii name))) in
   let commit name = Printf.sprintf "(cd git/%s && git init -q -b main && git add . && git commit -q -m one)" name in
   ok (package "core" ^ " && " ^ commit "core" ^ " && cd git/core && git tag v1.0.0 && echo two > two && git add . && git commit -q -m two && git tag nightly && git checkout -q -b next && echo three > three && git add . && git commit -q -m three && git checkout -q main");
-  ok (package ~rest:(Printf.sprintf "[deps]\ncore = { git = \"%s/git/core\", tag = \"v1.0.0\" }\na = \"~> 1.0\"\n" t) "mid" ^ " && " ^ commit "mid");
+  ok (package "mid" ^ " && " ^ commit "mid" ^ " && git -C git/mid tag before");
+  ok (package ~rest:(Printf.sprintf "[deps]\ncore = { git = \"%s/git/core\", tag = \"v1.0.0\" }\na = \"~> 1.0\"\n" t) "mid" ^ " && (cd git/mid && git add . && git commit -q -m two)");
   ok (check_file "git/odd/forge.toml" "[package\n" ^ " && mkdir -p git/odd/lib && " ^ commit "odd");
   let commit_of ref_name =
     let out = Filename.concat t "commit.txt" in
@@ -3770,6 +3771,10 @@ let make_repositories t =
 
 let mask_staging text =
   Str.global_replace (Str.regexp "\\(\\.staging-[a-z]*-\\|\\.legacy-\\|\\.migrating\\.\\)[0-9]+") "\\1N" text
+
+(* Only the March program can work out the calls into a dependency
+   (test_audit_paths.ml), so here just that the section is still there. *)
+let mask_calls text = Str.global_replace (Str.regexp "^\\[calls\\]\n\\(.*=.*\n\\)*") "[calls]\nCALLS\n" text
 
 (* (name, the directory forge runs in, the tree, the forms).  `!` in front of
    a form: run it in a tree where `forge deps` has worked and [damage] has
@@ -3839,7 +3844,9 @@ let deps_trees t (main, tagged) =
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
 
-let test_deps_agrees () =
+(* Run every form of [trees t commits] both ways; [least]: how many runs
+   must reach each outcome. *)
+let compare_deps trees least =
   let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
   let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
   let t = Filename.temp_dir "forge_march_fdeps" "" in
@@ -3848,11 +3855,12 @@ let test_deps_agrees () =
   List.iter (make_release t) [ ("a", "1.0.0", [ "IO.Console" ]); ("a", "1.2.0", [ "IO.Console" ]); ("a", "2.0.0", []); ("b", "2.0.0", []) ];
   make_release ~deps:(Printf.sprintf "[deps]\na = \"~> 1.0\"\ncore = { git = \"%s/git/core\", branch = \"main\" }\n" t) t ("web", "0.3.0", []);
   make_release ~deps:(Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", branch = \"main\" }\n" t) t ("hub", "1.0.0", []);
+  List.iter (make_release t) [ ("net", "1.0.0", []); ("net", "1.1.0", [ "IO.Network" ]) ];
   let env = deps_env c in
   let setup = registry_setup t in
   let inspect =
     "echo lock:; cat p/forge.lock p/forge.toml p/forge.caps.lock; echo asked:; cat requests.log; echo cache:; find home/.march/cas \\( -name .git -o -name registry-client -o -name 'tclayers*' \\) -prune -o -print | sort; \
-     find home/.march/cas p -name .git -prune -o -name 'tclayers*' -prune -o -name registry-client -prune -o -type f -print | sort | xargs sha256sum; echo tmp:; ls -A tmp" in
+     find home/.march/cas p -name .git -prune -o -name 'tclayers*' -prune -o -name registry-client -prune -o -name forge.caps.lock -prune -o -type f -print | sort | xargs sha256sum; echo tmp:; ls -A tmp" in
   let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
   let count = Hashtbl.create 16 in
   let note what = Hashtbl.replace count what (1 + Option.value ~default:0 (Hashtbl.find_opt count what)) in
@@ -3868,22 +3876,241 @@ let test_deps_agrees () =
           let outcome bin =
             let command = "env " ^ vars bin ^ " " ^ forge ^ " " ^ String.concat (Printf.sprintf "env %s %s" (vars bin) forge) (String.split_on_char '@' form) in
             let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree ^ ready) ~inspect ~dir ~env:(vars bin) command in
-            (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_staging l) in
+            (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_calls (mask_staging l)) in
           let ((status, out, err, left) as ocaml) = outcome "off" in
           check_same_outcome where ocaml (outcome march_forge);
           if has "the key is here" left then Alcotest.failf "%s: the client was given the API key" where;
           if status = 0 then note "worked" else note "failed";
           List.iter (fun (what, text) -> if has text out || has text err then note what)
             [ ("installed", ": installed to "); ("cached", "already cached at"); ("replaced", "did not match the commit"); ("migrated", "migrated cached copy"); ("moved aside", "moved aside to"); ("used an archive", "using cached tarball");
-              ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it") ])
+              ("offline and whole", "offline: all "); ("offline and not", "not available locally"); ("corrupt", ": CORRUPT"); ("restored", "restored from the tarball"); ("unsolved", "NO VERSIONS FOUND"); ("refused", "does not grant it");
+              ("accepted", "accepted with --accept-caps"); ("nothing new", "no new authority requested"); ("no baseline", "(no forge.caps.lock"); ("kept unresolved", "to retry."); ("not analyzable", "NOT ANALYZABLE"); ("there already", "already exists in") ])
         forms)
-    (deps_trees t commits);
+    (trees t commits);
   List.iter
     (fun (what, least) ->
       let n = Option.value ~default:0 (Hashtbl.find_opt count what) in
       if n < least then Alcotest.failf "only %d runs: %s" n what)
-    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1) ];
+    least;
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
+
+let test_deps_agrees () = compare_deps deps_trees
+    [ ("worked", 60); ("failed", 25); ("installed", 45); ("cached", 10); ("replaced", 2); ("migrated", 1); ("moved aside", 2); ("used an archive", 9); ("offline and whole", 8); ("offline and not", 3); ("corrupt", 1); ("restored", 2); ("unsolved", 2); ("refused", 1) ]
+
+(* ── `forge add`, and the gate of both ────────────────────────────────── *)
+
+let add_trees t (main, tagged) =
+  let all = String.concat " && " in
+  let sum n v = sha256_of (Printf.sprintf "%s/rel/%s-%s.tar.gz" t n v) in
+  let registry =
+    all (List.concat_map (fun (n, vs) ->
+        check_file ("reg/" ^ n ^ ".json") (Printf.sprintf {|{"name":"%s","versions":[%s]}|} n
+            (String.concat "," (List.map (fun v -> Printf.sprintf {|{"version":"%s","checksum":"%s","retired":false}|} v (sum n v)) vs)))
+        :: List.map (fun v -> Printf.sprintf "cp %s/rel/%s-%s.tar.gz reg/" t n v) vs)
+        [ ("a", [ "1.0.0"; "1.2.0"; "2.0.0" ]); ("b", [ "2.0.0" ]); ("web", [ "0.3.0" ]); ("net", [ "1.0.0"; "1.1.0" ]) ]) in
+  let toml ?(head = "[package]\nname = \"p\"\ntype = \"lib\"\nodd = 1\n") text = all [ registry; check_file "p/forge.toml" (head ^ text); check_file "p/lib/p.march" (good "P") ] in
+  let one = check_file "one/forge.toml" "[package]\nname = \"one\"\ntype = \"lib\"\nhue = 1\n" ^ " && " ^ check_file "one/lib/x.march" "mod X do\n  needs IO.Clock\n  fn f() : Int do 1 end\nend\n" in
+  let core = Printf.sprintf "add core --git %s/git/core" t in
+  let baseline ?(mode = "declared") ?(rest = "") caps =
+    check_file "p/forge.caps.lock"
+      ("# kept?\nmode = \"" ^ mode ^ "\"\n" ^ String.concat "" (List.map (fun (n, cs) -> Printf.sprintf "\n[[package]]\nname = \"%s\"\ncaps = [%s]\n" n (String.concat ", " (List.map (Printf.sprintf "%S") cs))) caps) ^ rest) in
+  let both x = [ x; x ^ " --accept-caps" ] in
+  let net v = Printf.sprintf "[deps]\nnet = \"%s\"\n" v in
+  (* net 1.1.0 is locked by a run that worked, then the manifest changes. *)
+  let bump = "sed -i 's/1.0.0/1.1.0/' p/forge.toml" in
+  [ ("no dependencies yet", "p", all [ toml ""; one ], "true",
+     [ "add one --path ../one"; core; core ^ " --tag v1.0.0"; core ^ " --branch next"; core ^ " --rev " ^ tagged; core ^ " --tag v1.0.0 --branch next --rev " ^ main; core ^ " --path ../one";
+       "add a"; "add web"; "add nothing"; "add one --path ../one --dev"; "add one --path ../one --dev-only"; "add one --path ../one --test"; "add one --path ../one --dev --test"; "add one --path ../gone"; core ^ " --branch gone";
+       "add one --path ../one --accept-caps"; "--offline add one --path ../one"; "--offline " ^ core; "--offline add a"; "add 'odd name' --path ../one" ]);
+    ("from below", "p/lib", all [ toml ""; one ], "true", [ "add one --path ../one" ]);
+    ("there already", "p", all [ toml "[deps]\nb = \"2.0.0\"\n[dev-deps]\none = { path = \"../one\" }\n"; one ], "true", [ "add b"; "add b --force"; "add one --path ../one"; "add one --path ../one --dev"; "add one --path ../one --dev --force" ]);
+    ("a section in the middle", "p", all [ toml "[deps]\n# first\nb = \"2.0.0\"   # why\n\n\n[contracts]\nno_alloc = []\n[dev-deps]\n"; one ], "true", [ "add one --path ../one"; "add one --path ../one --dev"; "add one --path ../one --test" ]);
+    ("a last line that does not end", "p", all [ toml "[deps]\nb = \"2.0.0\""; one ], "true", [ "add one --path ../one"; "add one --path ../one --dev" ]);
+    ("a section with blanks around, and tables", "p", all [ toml "  [deps]  \n  b = \"2.0.0\"\n[deps.a]\nversion = \"1.0.0\"\n"; one ], "true", [ "add one --path ../one" ]);
+    ("lines that end in CR", "p", all [ toml ~head:"[package]\r\nname = \"p\"\r\ntype = \"lib\"\r\n" "[deps]\r\nb = \"2.0.0\"\r\n[test-deps]\r\n"; one ], "true", [ "add one --path ../one" ]);
+    ("no project", ".", "mkdir p", "true", [ "add a" ]); ("a manifest that is rejected", "p", check_file "p/forge.toml" "[package\n", "true", [ "add a" ]);
+    ("a baseline", "p", all [ toml "[deps]\nb = \"2.0.0\"\n"; one; baseline [ ("b", []) ] ], "true",
+     both "add net" @ [ core ^ " --tag v1.0.0"; "add web"; "add one --path ../one --dev"; "add one --path ../gone"; "! add one --path ../one --accept-caps" ]);
+    ("a baseline with grants and calls", "p",
+     all [ toml "[deps]\nb = { version = \"2.0.0\", grant = [\"IO.Console\"] }\nnet = { version = \"1.0.0\", grant = [\"IO.Network\"] }\n"; one; baseline ~rest:"grant = [\"IO.Network\"]\n\n[calls]\nx = 1\n" [ ("b", []); ("net", [ "IO.NetConnect" ]); ("z", [ "IO.Clock" ]) ] ], "true",
+     both "add one --path ../one" @ [ "deps" ]);
+    ("a baseline that is not one", "p", all [ toml "[deps]\nb = \"2.0.0\"\n"; one; check_file "p/forge.caps.lock" "mode = \"declared\"\n[[package]\n" ], "true", [ "add one --path ../one"; "deps" ]);
+    ("an inferred baseline", "p", all [ toml ""; one; baseline ~mode:"inferred" [] ], "true", [ "add one --path ../one --accept-caps"; "add b" ]);
+    ("an inferred baseline and a package that does not compile", "p", all [ toml ""; check_file "one/forge.toml" "[package]\nname = \"one\"\ntype = \"lib\"\n"; check_file "one/lib/x.march" (wrong "X"); baseline ~mode:"inferred" [ ("one", [ "IO.Clock" ]) ] ], "true", both "add one --path ../one");
+    ("a compiler that cannot say", "p", all [ toml ""; one; "touch old_compiler" ], "true", [ "add one --path ../one"; "add net" ]);
+    ("such a compiler and a baseline", "p", all [ toml ""; one; baseline []; "touch old_compiler" ], "true", both "add one --path ../one" @ [ "deps" ]);
+    ("a pinned toolchain that is not there", "p", all [ toml ""; one; baseline []; check_file "p/.march-version" "v9.8.7\n" ], "true", [ "add one --path ../one" ]);
+    ("an upgrade that asks for more", "p", all [ toml (net "1.0.0"); baseline [ ("net", []) ] ], bump, [ "! deps"; "! deps --accept-caps" ]);
+    ("an upgrade, with no baseline", "p", toml (net "1.0.0"), bump, [ "! deps"; "! add b" ]);
+    ("an upgrade that brings in another package", "p", all [ toml (Printf.sprintf "[deps]\nmid = { git = \"%s/git/mid\", tag = \"before\" }\n" t); baseline [ ("mid", []) ] ], "sed -i 's/, tag = .before./, branch = \"main\"/' p/forge.toml", [ "! deps" ]);
+    ("a downgrade", "p", all [ toml (net "1.1.0"); baseline [ ("net", [ "IO.Network" ]) ] ], "sed -i 's/1.1.0/1.0.0/' p/forge.toml", [ "! deps" ]) ]
+
+let test_add_agrees () = compare_deps add_trees
+    [ ("worked", 49); ("failed", 15); ("refused", 6); ("accepted", 4); ("nothing new", 5); ("no baseline", 25); ("kept unresolved", 13); ("not analyzable", 2); ("there already", 2) ]
+
+(* ── Installing a toolchain ───────────────────────────────────────────── *)
+
+(* `curl` serves the directory `web`: the API's answers are JSON files, the
+   archives and checksums of a release lie under `web/dl`.  `uname` says what
+   the files `os` and `arch` say. *)
+let install_base t =
+  let c = Filename.concat t "c" in
+  let q = Filename.quote in
+  let script name lines = check_file ("bin/" ^ name) (String.concat "\n" (("#!/bin/sh\nhere=" ^ q c) :: lines) ^ "\n") ^ " && chmod +x bin/" ^ name in
+  let release ?(sums = true) tag assets =
+    check_file ("web/tags/" ^ tag ^ ".json")
+      (Printf.sprintf {|{"tag_name":"%s","assets":[%s]}|} tag
+         (String.concat "," (List.map (fun a -> Printf.sprintf {|{"name":"x","browser_download_url":"https://dl.example/%s/%s"}|} tag a) (assets @ if sums then [ "checksums.txt" ] else [])))) in
+  String.concat " && "
+    [ "mkdir -p proj web/dl mh tmp";
+      script "curl"
+        [ "echo \"curl $*\" >> $here/calls.log"; "out=; url="; "while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; -K) sed 's/Bearer .*/Bearer .../' >> $here/calls.log; shift;; -*) ;; *) url=$1;; esac; shift; done";
+          "case $url in https://api.github.com/repos/march-language/march/releases) f=$here/web/releases.json;; */releases/tags/*) f=$here/web/tags/${url##*/}.json;; https://dl.example/*) f=$here/web/dl/${url#https://dl.example/};; *) exit 6;; esac";
+          "[ -f \"$f\" ] || { echo \"curl: (22) no $url\" >&2; exit 22; }"; "if [ -n \"$out\" ]; then cp \"$f\" \"$out\"; else cat \"$f\"; fi" ];
+      script "uname" [ "case $1 in -s) cat $here/os;; -m) cat $here/arch;; esac" ]; "echo Linux > os && echo x86_64 > arch";
+      check_file "web/releases.json" {|[{"tag_name":"nightly-20261229"},{"tag_name":"v1.3.0"},{"name":"no tag"},{"tag_name":"v1.2.0"},{"tag_name":"nightly-20261201"},3]|};
+      release "v1.3.0" [ "march-1.3.0-darwin-arm64.tar.gz"; "march-1.3.0-linux-x86_64.tar.gz"; "march-1.3.0-linux-aarch64.tar.gz" ]; release "v1.2.0" [ "march-1.2.0-linux-x86_64.tar.gz" ];
+      release "nightly-20261229" [ "march-nightly-linux-x86_64.tar.gz" ]; release ~sums:false "v0.9.0" [ "march-0.9.0-linux-x86_64.tar.gz" ]; release "v0.8.0" [ "march-0.8.0-darwin-arm64.tar.gz" ];
+      Printf.sprintf "cp -r %s/dl/. web/dl/" (q t) ]
+
+(* The archives, made once in [t]/dl. *)
+let make_toolchains t =
+  let make tag name =
+    let cmd =
+      Printf.sprintf
+        "mkdir -p dl/%s src/%s/bin src/%s/stdlib && printf '#!/bin/sh\\necho \"march %s $* sync=$MARCH_JIT_PRELUDE_SYNC std=$MARCH_STDLIB\"\\n' > src/%s/bin/march && cp src/%s/bin/march src/%s/bin/forge && chmod +x src/%s/bin/* && echo s > src/%s/stdlib/s.march && \
+         tar czf dl/%s/%s.tar.gz -C src %s && (cd dl/%s && sha256sum %s.tar.gz >> checksums.txt)"
+        tag name name tag name name name name name tag name name tag name in
+    if sh t "{ %s; } > made.txt 2>&1" cmd <> 0 then Alcotest.failf "could not make a toolchain: %s" (read (Filename.concat t "made.txt")) in
+  List.iter (fun (tag, name) -> make tag name)
+    [ ("v1.3.0", "march-1.3.0-linux-x86_64"); ("v1.3.0", "march-1.3.0-linux-aarch64"); ("v1.3.0", "march-1.3.0-darwin-arm64"); ("v1.2.0", "march-1.2.0-linux-x86_64"); ("nightly-20261229", "march-nightly-linux-x86_64"); ("v0.9.0", "march-0.9.0-linux-x86_64") ]
+
+let install_trees =
+  let sums = "web/dl/v1.3.0/checksums.txt" and tar = "web/dl/v1.3.0/march-1.3.0-linux-x86_64.tar.gz" in
+  let installed tag = Printf.sprintf "mkdir -p mh/versions/%s/bin && touch mh/versions/%s/bin/march mh/versions/%s/old" tag tag tag in
+  let resum = Printf.sprintf "echo \"$(sha256sum %s | cut -c1-64)  march-1.3.0-linux-x86_64.tar.gz\" > %s" tar sums in
+  let once = [ "toolchain install" ] in
+  [ ("nothing installed", "true", [ "toolchain install"; "toolchain install v1.2.0"; "toolchain install nightly"; "toolchain install v9.9.9"; "toolchain install v0.9.0"; "toolchain install v0.8.0"; "toolchain install bad/tag"; "toolchain install -- -x";
+                                    "toolchain list --remote"; "upgrade"; "toolchain use v1.3.0"; "toolchain use ../x"; "--offline toolchain install"; "--offline toolchain install v1.2.0"; "--offline toolchain list --remote"; "--offline upgrade" ]);
+    ("one in use", installed "v1.2.0" ^ " && ln -s versions/v1.2.0 mh/current", [ "toolchain install"; "toolchain install v1.2.0"; "toolchain list --remote"; "upgrade"; "toolchain use v1.2.0" ]);
+    ("the newest is there, another in use", String.concat " && " [ installed "v1.2.0"; installed "v1.3.0"; "ln -s versions/v1.2.0 mh/current && ln -s nowhere mh/current.tmp" ], [ "upgrade"; "toolchain use v1.3.0"; "--offline toolchain use v1.3.0"; "toolchain install" ]);
+    ("the newest is in use", installed "v1.3.0" ^ " && ln -s versions/v1.3.0 mh/current", [ "upgrade"; "toolchain list --remote" ]);
+    ("only nightly builds", check_file "web/releases.json" {|[{"tag_name":"nightly-20261229"}]|}, [ "toolchain install"; "toolchain list --remote" ]);
+    ("only one that is stable", check_file "web/releases.json" {|[{"tag_name":"v1.3.0"}]|}, [ "toolchain install nightly"; "toolchain list --remote" ]);
+    ("no releases", check_file "web/releases.json" "[]", [ "toolchain install"; "toolchain list --remote"; "upgrade" ]); ("an answer that is an object", check_file "web/releases.json" {|{"message":"limit"}|}, [ "toolchain install"; "toolchain list --remote" ]);
+    ("an answer that is not JSON", check_file "web/releases.json" "<html>", [ "toolchain install"; "toolchain list --remote" ]); ("no answer", "rm web/releases.json", [ "toolchain install"; "toolchain list --remote"; "upgrade" ]);
+    ("a release that is not JSON", check_file "web/tags/v1.3.0.json" "{", once); ("a release with no assets", check_file "web/tags/v1.3.0.json" "{\"assets\":null}", once);
+    ("a Mac", "echo Darwin > os && echo arm64 > arch", once); ("an Intel Mac", "echo Darwin > os", once); ("Linux on arm64", "echo arm64 > arch", once); ("another system", "echo Plan9 > os", once);
+    ("a damaged archive", "echo x >> " ^ tar, once); ("an archive the checksums do not name", "echo 'abc  other.tar.gz' > " ^ sums, once); ("no checksums file", "rm " ^ sums, once); ("the archive is gone", "rm " ^ tar, once);
+    ("checksums of the old kind", Printf.sprintf "echo \"sha256:$(sha256sum %s | cut -c1-64 | tr a-f A-F)  dist/march-1.3.0-linux-x86_64.tar.gz\" > %s" tar sums, once);
+    ("an archive that is not one", Printf.sprintf "echo junk > %s && %s" tar resum, once); ("an archive with another layout", Printf.sprintf "mkdir odd && echo x > odd/march-file && tar czf %s -C odd march-file && %s" tar resum, once);
+    ("a home that cannot be made", "rmdir mh && echo file > mh", once) ]
+
+let test_install_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_install" "" in
+  let c = Filename.concat t "c" in
+  make_toolchains t;
+  let base = install_base t in
+  let at name = Filename.quote (Filename.concat c name) in
+  let inspect =
+    "echo calls:; cat calls.log; for i in 1 2 3 4 5 6 7 8 9 10; do ls mh/versions/*/warmup.log > /dev/null 2>&1 && [ ! -s mh/versions/*/warmup.log ] && sleep 0.1; done; echo home:; find mh -print | sort; readlink mh/current; \
+     ls -l mh/bin | cut -c1-10; find mh -type f | sort | while read -r f; do echo \"== $f\"; cat \"$f\"; done; echo tmp:; ls -A tmp" in
+  let mask text = Str.global_replace (Str.regexp "forge-toolchain-[A-Za-z0-9]+") "forge-toolchain-TMP" text in
+  let installed = ref 0 and failed = ref 0 and seen = Hashtbl.create 32 in
+  let compare_on ?(vars = "MARCH_TOOLCHAIN_NO_WARMUP=1") (name, setup) form =
+    let where = Printf.sprintf "%s, `forge %s`" name form in
+    let outcome bin =
+      let s, o, e, l =
+        fresh_outcome t ~setup:(base ^ " && " ^ setup) ~inspect ~dir:"proj"
+          ~env:(Printf.sprintf "MARCH_HOME=%s TMPDIR=%s PATH=%s:\"$PATH\" FORGE_MARCH_BIN=%s %s" (at "mh") (at "tmp") (at "bin") bin vars) (forge ^ " " ^ form) in
+      (s, mask o, mask e, mask l) in
+    let ((status, out, err, left) as ocaml) = outcome "off" in
+    check_same_outcome where ocaml (outcome march_forge);
+    List.iter (fun text -> if Str.string_match (Str.regexp ".*s3cret") (Str.global_replace (Str.regexp "\n") " " text) 0 then Alcotest.failf "%s: the token is shown" where) [ out; err; left ];
+    if status <> 0 then (incr failed; Hashtbl.replace seen err ()) else if Str.string_match (Str.regexp "March .* \\(re\\)?installed") out 0 then incr installed in
+  List.iter (fun (name, setup, forms) -> List.iter (compare_on (name, setup)) forms) install_trees;
+  let name, setup, _ = List.hd install_trees in
+  compare_on ~vars:"GITHUB_TOKEN=s3cret" (name, setup) "toolchain install";
+  compare_on ~vars:"GITHUB_TOKEN=s3cret MARCH_TOOLCHAIN_NO_WARMUP=1" (name, setup) "toolchain install v9.9.9";
+  compare_on ~vars:"GITHUB_TOKEN= MARCH_TOOLCHAIN_NO_WARMUP=1" (name, setup) "toolchain install";
+  if !installed < 10 then Alcotest.failf "only %d runs installed a toolchain" !installed;
+  if Hashtbl.length seen < 15 then Alcotest.failf "only %d different errors" (Hashtbl.length seen);
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
+
+(* ── Tools for every project: `forge install` ─────────────────────────── *)
+
+(* Repositories in [t]/tools: `tool`, with a second commit on main that drops a
+   file and a branch `old` at the first; `plain`, which is no archive. *)
+let make_tools t =
+  let ok cmd = if sh t "{ export %s; %s; } > git.txt 2>&1" git_env cmd <> 0 then Alcotest.failf "repository: %s\n%s" cmd (read (Filename.concat t "git.txt")) in
+  let toml ?(rest = "") name = Printf.sprintf "[package]\nname = \"%s\"\nversion = \"1.0.0\"\n%s" name rest in
+  let tasks = "[archive.task.hi]\ncommand = \"hi\"\nmodule = \"forge/hi.march\"\ndoc = \"d\"\n[archive.task.gone]\ncommand = \"gone\"\nmodule = \"forge/gone.march\"\n[archive.task.by]\ncommand = \"by.e\"\nmodule = \"lib/l.march\"\n" in
+  ok (String.concat " && "
+        [ check_file "tools/tool/forge.toml" (toml ~rest:tasks "tool"); check_file "tools/tool/forge/hi.march" "one\n"; check_file "tools/tool/forge/old.march" "old\n"; check_file "tools/tool/lib/l.march" "one\n"; check_file "tools/tool/README" "x\n";
+          "cd tools/tool && git init -q -b main && git add . && git commit -q -m one && git branch old && echo two > forge/hi.march && git rm -q forge/old.march && git add . && git commit -q -m two" ]);
+  ok (check_file "tools/plain/forge.toml" (toml "plain") ^ " && (cd tools/plain && git init -q -b main && git add . && git commit -q -m one)")
+
+let archive_trees t =
+  let all = String.concat " && " in
+  let reg entries = check_file "home/.march/archives/registry.toml" (String.concat "" (List.map (fun (n, fields) -> Printf.sprintf "[%s]\n%s\n" n (String.concat "" (List.map (fun (k, v) -> Printf.sprintf "%s = \"%s\"\n" k v) fields))) entries)) in
+  let url = "https://x.example/tool" in
+  let old = Printf.sprintf "tool@%s#old" url in
+  let local ?(toml = "[package]\nname = \"near\"\n[archive]\n[archive.task.x]\ncommand = \"x\"\nmodule = \"x.march\"\n") () = check_file "near/forge.toml" toml ^ " && echo x > near/x.march" in
+  let installed = "install " ^ old in
+  let path p = ("near", [ ("source", "path"); ("path", p); ("hash", "path:" ^ p); ("installed_at", "2020-01-01T00:00:00Z") ]) in
+  [ ("nothing installed", "true",
+     [ "archives"; "update"; "verify"; "update tool"; "verify tool"; "uninstall tool"; "install tool"; "install tool@latest"; "install tool@"; "install tool@1.2.0"; "install @x"; "install tool@" ^ url; installed; "install other@" ^ url ^ "#"; "install tool@" ^ url ^ "#gone";
+       "install tool@https://x.example/gone"; "install plain@https://x.example/plain"; "--offline install tool@" ^ url; "--offline install tool"; "--offline archives" ]);
+    ("one from git, an old one", "@ " ^ installed, [ "archives"; "update"; "update tool"; "verify"; "verify tool"; "verify nothing"; "install tool@" ^ url; "install tool@" ^ url ^ " --force"; "uninstall tool"; "update && @ update"; "--offline update"; "--offline verify"; "install tool@../near" ]);
+    ("one from git, the newest", "@ install tool@" ^ url, [ "update"; "archives" ]);
+    ("a copy that was changed", "@ " ^ installed ^ " && echo x >> home/.march/archives/tool/forge/hi.march", [ "verify"; "update"; "install " ^ old ^ " --force" ]);
+    ("a copy that is gone", "@ " ^ installed ^ " && rm -r home/.march/archives/tool", [ "verify"; "archives"; "uninstall tool"; "update" ]);
+    ("from a path", local (), [ "install near@../near"; "install near@./../near/"; "install other@../near"; "install near@" ^ t ^ "/c/near"; "install near@../gone"; "install near@../near && @ archives"; "install near@../near && @ install near@../near"; "install near@../near && @ uninstall near" ]);
+    ("a path, a link to it", local () ^ " && ln -s near link", [ "install near@../link" ]);
+    ("not a tool", all [ local ~toml:"[package]\nname = \"near\"\n" () ], [ "install near@../near" ]); ("a tool of the old kind", all [ local ~toml:"[project]\nname = \"near\"\n[archive]\n" () ], [ "install near@../near" ]);
+    ("a tool with no name", all [ local ~toml:"[package]\n[archive]\n" () ], [ "install near@../near" ]); ("a tool whose manifest is not one", all [ local ~toml:"[package\n" () ], [ "install near@../near" ]);
+    ("several, of every kind", all [ local (); reg [ path (t ^ "/c/near"); ("lost", [ ("source", "path"); ("path", "/nowhere/at/all") ]); ("r", [ ("source", "registry"); ("version", "1.0.0"); ("hash", "h") ]); ("r2", [ ("source", "registry") ]); ("g", [ ("source", "git"); ("url", "u"); ("rev", "0123456789abcdef"); ("ref", "main") ]);
+                                                     ("no-url", [ ("source", "git") ]); ("what", [ ("source", "x") ]); ("a.b", [ ("source", "path"); ("path", "/x") ]); ("a-name-that-is-longer-than-twenty", [ ("source", "path"); ("path", t ^ "/c/near") ]) ] ],
+     [ "archives"; "verify"; "update"; "uninstall lost"; "uninstall r"; "verify near"; "update r"; "uninstall a.b" ]);
+    ("a registry that is not TOML", check_file "home/.march/archives/registry.toml" "[tool\n", [ "archives"; "verify"; "uninstall tool"; "install tool@" ^ url ]) ]
+
+let test_archives_agree () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_tools" "" in
+  let c = Filename.concat t "c" in
+  make_tools t;
+  let at name = Filename.quote (Filename.concat c name) in
+  let vars bin =
+    Printf.sprintf "HOME=%s TMPDIR=%s %s GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%s GIT_CONFIG_VALUE_0=https://x.example/ FORGE_MARCH_BIN=%s" (at "home") (at "tmp") git_env
+      (Filename.quote (Printf.sprintf "url.%s/tools/.insteadOf" t)) bin in
+  let inspect = "find near -print | sort; find home/.march -print | sort; find home/.march -type f | sort | while read -r f; do echo \"== $f\"; cat \"$f\"; echo; done; echo tmp:; ls -A tmp" in
+  let mask text =
+    Str.global_replace (Str.regexp "20[0-9][0-9]-[0-9-]+T[0-9:]+Z") "TIME"
+      (Str.global_replace (Str.regexp "'[^']*/tmp/[^']*/archive'") "'CLONE'" text) in
+  let worked = ref 0 and errors = Hashtbl.create 32 in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let outcome bin =
+            let again text = Str.global_replace (Str.regexp "\\(^\\|&& \\)@ ") (Printf.sprintf "\\1env %s %s " (vars bin) forge) text in
+            let ready text = Str.global_replace (Str.regexp "^@ ") (Printf.sprintf "env %s %s " (vars "off") forge) text in
+            let s, o, e, l = fresh_outcome t ~setup:("mkdir -p p tmp && " ^ ready tree) ~inspect ~dir:"p" ~env:(vars bin) ("env " ^ vars bin ^ " " ^ forge ^ " " ^ again form) in
+            (s, mask o, mask e, mask l) in
+          let ((status, _, err, left) as ocaml) = outcome "off" in
+          check_same_outcome where ocaml (outcome march_forge);
+          (* Whatever was installed, no copy of forge/ or lib/ is inside another. *)
+          if Str.string_match (Str.regexp ".*/\\(forge/forge\\|lib/lib\\)") (Str.global_replace (Str.regexp "\n") " " left) 0 then Alcotest.failf "%s: a copy inside a copy:\n%s" where left;
+          if status = 0 then incr worked else Hashtbl.replace errors err ())
+        forms)
+    (archive_trees t);
+  if !worked < 30 then Alcotest.failf "only %d runs worked" !worked;
+  if Hashtbl.length errors < 15 then Alcotest.failf "only %d different errors" (Hashtbl.length errors);
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* The other commands that check the dependencies first.  Which files, flags
    and paths they give the compiler is compared elsewhere: here, that the
@@ -4091,4 +4318,7 @@ let () =
           Alcotest.test_case "forge query asks the compiler the same from both" `Slow test_query_agrees;
           Alcotest.test_case "forge outdated asks the registry and reports the same from both" `Slow test_outdated_agrees;
           Alcotest.test_case "the version solver chooses and explains the same from both" `Slow test_solver_agrees;
-          Alcotest.test_case "forge deps installs, locks and reports the same from both" `Slow test_deps_agrees ] ) ]
+          Alcotest.test_case "forge deps installs, locks and reports the same from both" `Slow test_deps_agrees;
+          Alcotest.test_case "forge add, and what a change may bring in, is the same from both" `Slow test_add_agrees;
+          Alcotest.test_case "installing, choosing and upgrading a toolchain is the same from both" `Slow test_install_agrees;
+          Alcotest.test_case "installing, updating and checking tools is the same from both" `Slow test_archives_agree ] ) ]

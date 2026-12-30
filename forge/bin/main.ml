@@ -658,8 +658,7 @@ let deps_cmd =
   in
   let install_term =
     Term.(const (fun ac ->
-        handle (Cmd_audit.deps_with_gate ~on_refused:Cmd_audit_paths.explain_refusal
-                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:ac ~resolve:Cmd_deps.run))
+        handle (Dep_change.deps ~accept:ac ()))
           $ accept_caps)
   in
   Cmd.group ~default:install_term
@@ -713,7 +712,7 @@ let add_cmd =
                  forge.toml and forge.lock are left unchanged.")
   in
   let run n g t b r p d do_ td f ac =
-    handle (Cmd_add.run ~accept_caps:ac ~name:n ~git:g ~tag:t ~branch:b ~rev:r ~path:p
+    handle (Dep_change.add ~accept_caps:ac ~name:n ~git:g ~tag:t ~branch:b ~rev:r ~path:p
               ~dev:d ~dev_only:do_ ~test_dep:td ~force:f ())
   in
   Cmd.v (Cmd.info "add" ~doc:"Add a dependency to forge.toml"
@@ -911,6 +910,10 @@ let logout_cmd =
 
 (* -------------------------------------------------------------- forge install *)
 
+(* Offline, a clone is refused by the OCaml code. *)
+let archive_program args fallback = if Net_gate.is_offline () then fallback () else March_program.run_or args fallback
+let named = function Some n -> [ "--"; n ] | None -> []
+
 let install_cmd =
   let arg =
     Arg.(required & pos 0 (some string) None &
@@ -923,7 +926,8 @@ let install_cmd =
   let no_verify =
     Arg.(value & flag & info ["no-verify"] ~doc:"Skip checksum verification")
   in
-  let run a f v = handle (Cmd_archive.run_install a ~force:f ~no_verify:v) in
+  let run a f v =
+    archive_program ([ "install" ] @ (if f then [ "--force" ] else []) @ [ "--"; a ]) (fun () -> handle (Cmd_archive.run_install a ~force:f ~no_verify:v)) in
   Cmd.v (Cmd.info "install" ~doc:"Install a forge archive globally")
     Term.(const run $ arg $ force $ no_verify)
 
@@ -934,7 +938,7 @@ let uninstall_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to remove")
   in
-  let run n = handle (Cmd_archive.run_uninstall n) in
+  let run n = March_program.run_or [ "uninstall"; "--"; n ] (fun () -> handle (Cmd_archive.run_uninstall n)) in
   Cmd.v (Cmd.info "uninstall" ~doc:"Remove a globally installed archive")
     Term.(const run $ name)
 
@@ -942,7 +946,7 @@ let uninstall_cmd =
 
 let archives_cmd =
   Cmd.v (Cmd.info "archives" ~doc:"List installed forge archives")
-    Term.(const (fun () -> Cmd_archive.run_list ()) $ const ())
+    Term.(const (fun () -> March_program.run_or [ "archives" ] (fun () -> Cmd_archive.run_list ())) $ const ())
 
 (* --------------------------------------------------------------- forge update *)
 
@@ -951,7 +955,7 @@ let update_cmd =
     Arg.(value & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to update (omit to update all)")
   in
-  let run n = handle (Cmd_archive.run_update n) in
+  let run n = archive_program ("update" :: named n) (fun () -> handle (Cmd_archive.run_update n)) in
   Cmd.v (Cmd.info "update" ~doc:"Update one or all installed archives")
     Term.(const run $ name)
 
@@ -962,11 +966,14 @@ let verify_cmd =
     Arg.(value & pos 0 (some string) None &
          info [] ~docv:"NAME" ~doc:"Archive to verify (omit to verify all)")
   in
-  let run n = handle (Cmd_archive.run_verify n) in
+  let run n = March_program.run_or ("verify" :: named n) (fun () -> handle (Cmd_archive.run_verify n)) in
   Cmd.v (Cmd.info "verify" ~doc:"Verify integrity of installed archives")
     Term.(const run $ name)
 
 (* ------------------------------------------------------------- forge toolchain *)
+
+(* A command that is nothing but network: offline, the OCaml code refuses. *)
+let online_program args fallback = if Net_gate.is_offline () then fallback () else March_program.run_or args fallback
 
 let toolchain_cmd =
   let install_sub =
@@ -976,7 +983,9 @@ let toolchain_cmd =
              ~doc:"Release to install: a tag ($(b,v0.1.0), $(b,nightly-YYYYMMDD)), \
                    $(b,nightly) for the latest nightly, or omit for the latest stable.")
     in
-    let run v = handle (Toolchain.install v) in
+    (* Offline there is nothing to download, and the refusal is here. *)
+    let run v =
+      online_program ([ "toolchain"; "install" ] @ (match v with Some v -> [ "--"; v ] | None -> [])) (fun () -> handle (Toolchain.install v)) in
     Cmd.v (Cmd.info "install" ~doc:"Download and install a March toolchain")
       Term.(const run $ version)
   in
@@ -985,7 +994,7 @@ let toolchain_cmd =
       Arg.(required & pos 0 (some string) None &
            info [] ~docv:"VERSION" ~doc:"Installed toolchain to activate")
     in
-    let run v = handle (Toolchain.use v) in
+    let run v = March_program.run_or [ "toolchain"; "use"; "--"; v ] (fun () -> handle (Toolchain.use v)) in
     Cmd.v (Cmd.info "use" ~doc:"Switch the active March toolchain")
       Term.(const run $ version)
   in
@@ -994,9 +1003,8 @@ let toolchain_cmd =
       Arg.(value & flag &
            info ["remote"] ~doc:"List versions available to install from GitHub releases")
     in
-    (* The local forms of `toolchain` have moved to March: see forge/lib/march_program.ml. *)
     let run r =
-      if r then handle (Toolchain.list_remote ())
+      if r then online_program [ "toolchain"; "list"; "--remote" ] (fun () -> handle (Toolchain.list_remote ()))
       else March_program.run_or [ "toolchain"; "list" ] (fun () -> handle (Toolchain.list ()))
     in
     Cmd.v (Cmd.info "list" ~doc:"List installed March toolchains ($(b,--remote): installable versions)")
@@ -1031,7 +1039,7 @@ let toolchain_cmd =
 
 let upgrade_cmd =
   Cmd.v (Cmd.info "upgrade" ~doc:"Install the latest March and make it the active toolchain")
-    Term.(const (fun () -> handle (Toolchain.upgrade ())) $ const ())
+    Term.(const (fun () -> online_program [ "upgrade" ] (fun () -> handle (Toolchain.upgrade ()))) $ const ())
 
 (* ------------------------------------------------------------- forge watch *)
 

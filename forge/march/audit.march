@@ -438,9 +438,9 @@ mod ForgeAudit do
   -- What a run needs from outside: the world, the check environment, the
   -- working directory, the project's root and the prefix its toolchain's
   -- `march` runs under, and what forge.lock says about where dependencies are.
-  -- With `wanted`, only that dependency's set is worked out.
+  -- With `wanted`, only the sets of those dependencies are worked out.
   type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String,
-                 coords : List((String, String)), wanted : Option(String) }
+                 coords : List((String, String)), wanted : Option(List(String)) }
 
   -- The walk so far.  `seen` and `visited` are newest first.  `caps` is the
   -- set of each dependency already analyzed (inferred mode), `failed` each
@@ -460,7 +460,7 @@ mod ForgeAudit do
   pfn is_wanted(ctx : FuCtx, name : String) : Bool do
     match ctx.wanted do
       None -> true
-      Some(n) -> n == name
+      Some(names) -> mem(names, name)
     end
   end
 
@@ -764,6 +764,16 @@ mod ForgeAudit do
     end
   end
 
+  doc "`read_baseline_grants` of the baseline at `path`, with the error as it is reported."
+  fn recorded_grants(path : String, text : String) : Result(List((String, List(String))), String) do
+    match read_baseline_grants(text) do
+      Ok(grants) -> Ok(grants)
+      Err((line, msg)) ->
+        Err(ForgeProject.basename(path) ++ ":" ++ int_to_string(line) ++ ": " ++ msg
+            ++ " (cannot read the recorded grants; fix or re-record it with `forge audit --record`)")
+    end
+  end
+
   -- ── Changes ───────────────────────────────────────────────────────────
 
   doc "Whether a change is new authority: only these fail the audit."
@@ -836,7 +846,7 @@ mod ForgeAudit do
     end
   end
 
-  pfn change_dep(c : FuChange) : String do
+  fn change_dep(c : FuChange) : String do
     match c do
       FuAdded(n, _) -> n
       FuWidened(n, _) -> n
@@ -934,7 +944,7 @@ mod ForgeAudit do
     List.append(deps, ["", scope_note(inferred)])
   end
 
-  pfn say(lines : List(String)) : Unit do
+  fn say(lines : List(String)) : Unit do
     match lines do
       Nil -> ()
       Cons(l, rest) ->
@@ -945,7 +955,7 @@ mod ForgeAudit do
 
   -- ── Record and check ──────────────────────────────────────────────────
 
-  pfn baseline_path(root : String) : String do join(root, "forge.caps.lock") end
+  fn baseline_path(root : String) : String do join(root, "forge.caps.lock") end
 
   pfn carried(proj : ForgeProject.FpProject, previous : List((String, List(String))), un : List((String, String))) : List(FuDep) do
     List.flat_map(un, fn u ->
@@ -1056,10 +1066,8 @@ mod ForgeAudit do
           None -> ()
         end
         let baseline = List.filter(read_baseline(text), fn b -> match b do (n, _) -> !List.any(c.unknown, fn u -> match u do (un, _) -> un == n end) end)
-        match read_baseline_grants(text) do
-          Err((line, msg)) ->
-            Err(ForgeProject.basename(path) ++ ":" ++ int_to_string(line) ++ ": " ++ msg
-                ++ " (cannot read the recorded grants; fix or re-record it with `forge audit --record`)")
+        match recorded_grants(path, text) do
+          Err(e) -> Err(e)
           Ok(baseline_grants) ->
             let changes = diff_grants(baseline_grants, baseline, c.found, fn pair -> match pair do (olds, news) -> grant_diff(ctx.prefix, olds, news) end)
             let code = report_changes(c, changes)
