@@ -1,0 +1,47 @@
+-- frontend: the March frontend as a program the OCaml compiler can run.
+--
+--   frontend NAME PATH
+--
+-- reads the source file PATH, parses it as the module of a file named NAME
+-- (the name every span carries), and prints two lines:
+--
+--   ok                 or      error
+--   <the tree>                 <the diagnostic>
+--
+-- both in the wire format of lib/wire (MarchAstWire, MarchParse.wire).  This
+-- is the seam between the two halves of the frontend: text goes in, a tree or
+-- one diagnostic comes out, which is what `March_parser.Parse.module_` gives.
+-- The compiler runs this program in place of its own lexer, token filter and
+-- parser when MARCH_FRONTEND names it (lib/parser/selfhost_frontend.ml).
+--
+-- It exits 0 for a rejected program too: a rejection is an answer.  It exits
+-- 2 when it cannot do its job (bad arguments, an unreadable file).
+mod Frontend do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Process
+
+  pfn answer(name : String, src : String) : String do
+    match MarchParse.module_(name, src) do
+      Ok(m) -> "ok\n" ++ MarchAstWire.w_module_(m) ++ "\n"
+      Err(d) -> "error\n" ++ MarchParse.wire(d) ++ "\n"
+    end
+  end
+
+  pfn fail(message : String) : Unit do
+    let _ = IO.warn(message)
+    let _ = Process.exit(2)
+    ()
+  end
+
+  fn main() : Unit do
+    match Authority.must(Process.argv()) do
+      Cons(_, Cons(name, Cons(path, Nil))) ->
+        match Authority.must(File.read(path)) do
+          Ok(src) -> let _ = IO.write(answer(name, src))
+          Err(_) -> fail("frontend: cannot read " ++ path)
+        end
+      _ -> fail("usage: frontend NAME PATH")
+    end
+  end
+end

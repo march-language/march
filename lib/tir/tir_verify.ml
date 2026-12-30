@@ -345,6 +345,7 @@ let check_types ~report ~(k_table : Kind.table option) (m : Tir.tir_module) =
       if fd.Tir.fn_kind = Tir.FnNormal
          && not (String.starts_with ~prefix:Tir_names.drop_fn_prefix fd.Tir.fn_name)
          && not (String.starts_with ~prefix:Tir_names.drop_depth_fn_prefix fd.Tir.fn_name)
+         && not (Tir_names.is_update_fn fd.Tir.fn_name)
          && (List.exists (fun (v : Tir.var) -> has_named_tvar v.Tir.v_ty) fd.Tir.fn_params
              || has_named_tvar fd.Tir.fn_ret_ty) then
         report fd.Tir.fn_name
@@ -408,6 +409,8 @@ let check ~(stage : string) ?(borrow_map : Borrow.borrow_map option)
     || Tir_names.has_runtime_prefix name
     || Builtin_table.is_builtin name
     || known_fn name
+    || String.equal name Tir_names.rc_unique_op
+    || String.equal name Tir_names.record_store_op
     || emitter_arm name
     || js_only_name name
     (* An interface-method call left unresolved is a USER error the emitter

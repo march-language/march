@@ -1,5 +1,6 @@
 #!/bin/sh
-# build-forge-march.sh -- compile forge-march (forge/march/) with a PACKAGED
+# build-forge-march.sh -- compile forge-march (forge/march/, and the
+# formatter and parser it uses from selfhost/) with a PACKAGED
 # toolchain and put it in that toolchain's libexec/.
 #
 # Usage: scripts/build-forge-march.sh DIST
@@ -14,7 +15,7 @@
 # (forge/lib/march_program.ml).
 set -eu
 
-[ $# -eq 1 ] || { sed -n '2,15p' "$0" >&2; exit 2; }
+[ $# -eq 1 ] || { sed -n '2,16p' "$0" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dist="$(cd "$1" && pwd)"
 mkdir -p "$dist/libexec"
@@ -24,7 +25,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 HOME="$work" MARCH_STDLIB="$dist/stdlib" MARCH_RUNTIME_DIR="$dist/runtime" \
-  MARCH_LIB_PATH="$root/forge/march" \
+  MARCH_LIB_PATH="$root/forge/march:$root/selfhost" \
   "$dist/bin/march" --compile --opt 2 --static -o "$work/forge-march" \
   "$root/forge/march/forge.march" > "$work/log" 2>&1 || {
     echo "build-forge-march: the packaged compiler could not build forge/march/forge.march:" >&2
