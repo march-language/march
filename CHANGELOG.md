@@ -367,6 +367,10 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **forge no longer shows `GITHUB_TOKEN`.** With the variable set, `forge toolchain install`, `forge upgrade` and
+  `forge toolchain list --remote` put the token on `curl`'s command line, and printed that command when the
+  request failed, so it could end up in a CI log. `install.sh` had it on the command line too. If a log of
+  yours holds `error: command failed: curl ... Authorization: Bearer`, replace that token.
 
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
