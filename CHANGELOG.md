@@ -463,6 +463,9 @@ git log is authoritative for exact commits.
   was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
   `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
   warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **A misspelled function of your own module gets the right error.** `Shapes.aera(..)` said ``Unknown module
+  `Shapes` `` when `Shapes` was a library module or nested in the file. It says ``Module `Shapes` does not export
+  `aera`. Did you mean `Shapes.area`?`` now, and `forge fix` can apply it.
 - **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
 - **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
   `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
