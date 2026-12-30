@@ -29,4 +29,12 @@ mod ForgeWarn do
   fn fresh(world : ForgeProject.FpWorld, printed : List(String), path : String, ws : List(String)) : List(String) do
     if List.any(world.warned, fn p -> p == path) do printed else each(printed, path, ws) end
   end
+
+  doc "`fresh` for every manifest a walk over the dependencies read."
+  fn loads(world : ForgeProject.FpWorld, printed : List(String), read : List(ForgeBuildPaths.FbLoaded)) : List(String) do
+    match read do
+      Nil -> printed
+      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> loads(world, fresh(world, printed, path, ws), rest)
+    end
+  end
 end

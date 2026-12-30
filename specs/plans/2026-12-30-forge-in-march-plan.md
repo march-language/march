@@ -95,8 +95,11 @@ The most useful phase: it completes commands that are now half moved.
 
 | Round | Moves |
 |---|---|
-| 2a | `net_gate`, `tarball_cache`, `resolver_cas_package` (the package hash), `offline_deps` |
-| 2b | `dep_refetch`, then `deps_preflight`. The March program does the whole of `check`, and of the other five when the project has no FFI section |
+| 2a | The package hash, the archive cache, `offline_deps`, `dep_refetch` and `deps_preflight`, used by `forge check` (**done**, `specs/progress/2026-12-30-forge-dependency-check-in-march.md`) |
+| 2b | The other five commands use it when the project has no FFI section |
+
+Downloading an archive needs the registry client, so that one case goes back
+to the OCaml code until round 3a.
 
 The package hash must equal the OCaml one byte for byte: a different hash makes
 every lockfile look corrupt. Compare it on generated trees with links, odd file

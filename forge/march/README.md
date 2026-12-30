@@ -30,7 +30,8 @@ written largely in March. This directory holds the parts that have moved.
 | `toolchain.march` | the local part of `forge/lib/toolchain.ml` | `ForgeToolchain`: the `.march-version` pin, the active toolchain, the `march` constraint, and `forge toolchain list`, `which`, `pin`, `uninstall` |
 | `project.march` | `forge/lib/project.ml` | `ForgeProject`: every field of a project, every check that rejects a manifest, the unknown-key warnings, the grant a project gives a dependency, the entry file, and where an installed dependency lives, with and without a lockfile |
 | `build_paths.march` | the first third of `forge/lib/cmd_build.ml` | `ForgeBuildPaths`: what a build hands the compiler: the library path (the project's lib/, every dependency's, walked level by level), the dependency-grants file, and the shell prefix with both |
-| `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check` after the dependency preflight: one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
+| `deps_check.march` | `deps_preflight` in `cmd_build.ml`, `offline_deps.ml`, `dep_refetch.ml`, `tarball_cache.ml`, the hash in `resolver_cas_package.ml` | `ForgeDepsCheck`: are the installed dependencies the ones forge.lock names: hash each, fetch one that does not match again, and offline restore one from its archive |
+| `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
 | `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors, the preflight and the FFI step | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
@@ -86,6 +87,7 @@ forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
+forge-march check [--deps-checked | --hand-back FILE]
 forge-march clean [--cas] [--all]
 forge-march version [--tag] [--] [SPEC]
 forge-march init
@@ -117,6 +119,21 @@ If it finds none, it runs the OCaml code, which prints the same.
 forge passes two things in the environment: `FORGE_OFFLINE=1` for
 `--offline`, and `FORGE_MARCH_WARNED`, the manifests whose unknown-key
 warnings it has already printed, so they are not printed twice.
+
+## `forge check`: one case is handed back
+
+`forge-march check` compares the dependencies with forge.lock itself. One case
+it cannot finish: a registry package that does not match, whose archive is not
+in the cache, has to be downloaded, and the registry client is started from
+OCaml. The program then changes nothing, writes the manifest warnings it has
+printed to the `--hand-back` file (so they are not printed twice), and exits
+with status 3. After that forge does the dependency check in OCaml and runs
+`forge-march check --deps-checked`. A project with a `rules.dl` takes this
+second way from the start, because the facts its rules read are collected in
+OCaml (`Cmd_check.through_program`).
+
+`build`, `run`, `test`, `interactive` and `bench` still check the dependencies
+in OCaml before they start the program.
 
 ## `forge audit`: the compiler answers two questions
 
@@ -193,7 +210,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, thirteen cases:
+`forge/test/test_forge_march.ml`, seventeen cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -370,6 +387,15 @@ plain breadth-first walk.
     second must be reported at a second or more, and a quick one run after
     it at less. The stdout of a `--json` run must parse as JSON. The report itself is in the
     transcript, for 16 times and 11 names, in both formats.
+16. The hash of a package: 200 generated trees (links, one that leads nowhere
+    and one back to its own directory, odd names, empty and binary files, the
+    files that do not count), with and without macOS's `._NAME` files; and
+    15 checksum texts.
+17. The dependency check of `forge check`: 48 setups (a package changed,
+    emptied or missing; an archive missing, corrupt or not one; a repository
+    or commit that is gone; a forge.lock that is absent, not one, out of date,
+    of the first format, or with another hash), online and offline, compared
+    as in 10 with the whole package cache.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.

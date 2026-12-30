@@ -361,6 +361,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
+  leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
+  machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
 - **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
   goes to stderr. With nothing to run it prints `[]`.
 - **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
