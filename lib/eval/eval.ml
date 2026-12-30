@@ -5469,11 +5469,13 @@ let eval_module_env ?launch (m : module_) : env =
   let shares_name =
     List.exists (function DMod (n, _, _, _) -> n.txt = m.mod_name.txt | _ -> false)
       m.mod_decls in
+  let own_members =
+    if shares_name then List.map (fun (k, v) -> (k, v)) entry_members else [] in
   let run_envs, final_env =
     List.fold_left (fun (acc, env) run ->
         let is_entry_run =
           List.exists (function DFn (def, sp) -> is_entry_fn def sp | _ -> false) run in
-        let env = if is_entry_run && shares_name then entry_members @ env else env in
+        let env = if is_entry_run then own_members @ env else env in
         let scope_ref = ref env in
         if is_entry_run then entry_scope := scope_ref;
         scope_ref := install_stubs scope_ref run env;
@@ -5485,6 +5487,14 @@ let eval_module_env ?launch (m : module_) : env =
         (run_env :: acc, run_env))
       ([], task_builtins @ base_env @ entry_members) runs
   in
+  (* [own_members] is for the entry file's code alone.  The final environment
+     is also where the law prover evaluates the stdlib's theorems
+     ([Lemma_reduce]), and there `String.byte_size` is the stdlib's. *)
+  let run_envs, final_env =
+    if own_members = [] then run_envs, final_env
+    else
+      let final = List.filter (fun b -> not (List.memq b own_members)) final_env in
+      final :: run_envs, final in
   (* Never launched: no [Authority] was defined (or [launch_authority]
      fails closed on a half-defined one). *)
   (match !pending with

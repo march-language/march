@@ -40,6 +40,10 @@ file already had that bug:
 
 When the entry shares a stdlib module's name (`mod List`), `List.length` in a
 library is still the stdlib's; in the entry file it is the entry's.
+The interpreter's final environment has the stdlib's too: the law prover
+(`Lemma_reduce`) evaluates the stdlib's theorems there, and an earlier version
+that exposed the entry's lost five proofs in programs with a user `mod List` or
+`mod String` (`test_entry_sharing_a_module_name`; the refine oracle found it).
 
 ## Found on the way
 
