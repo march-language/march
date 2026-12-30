@@ -1,0 +1,284 @@
+-- MarchRender: a parse diagnostic as the text the compiler prints, a port of
+-- `Errors.render_diagnostic` (lib/errors/errors.ml) for the diagnostics
+-- `MarchParse.module_` gives.
+--
+--   -- SYNTAX ---------------------------------- app.march
+--
+--   the message [slug]
+--
+--   3 |   the source line
+--         ^^^^
+--       a note
+--
+--       fix (`forge fix` applies it):
+--
+--   3 - the line before
+--   3 + the line after
+--       run `march --explain slug`
+--
+-- Not ported, because a parse diagnostic never has them: colour (forge prints
+-- without it), labels, a severity other than error, and a fix whose edits
+-- are in another file.
+--
+-- The compiler says where a code's `--explain` page is only the first time
+-- it renders that code in a run.  OCaml keeps the codes already shown in a
+-- global table; here `render` takes them and returns them with its own.
+--
+-- A code's category and whether it has an explain page come from the
+-- generated selfhost/codes.march.  selfhost/test/test_selfhost.ml holds this
+-- equal to the OCaml function.
+mod MarchRender do
+  import MarchParse
+
+  pfn blen(s : String) : Int do string_byte_length(s) end
+
+  pfn from(s : String, i : Int) : String do string_slice(s, i, blen(s) - i) end
+
+  pfn max(a : Int, b : Int) : Int do if a > b do a else b end end
+  pfn min(a : Int, b : Int) : Int do if a < b do a else b end end
+
+  pfn mem(xs : List(String), x : String) : Bool do
+    match xs do
+      Nil -> false
+      Cons(y, rest) -> if x == y do true else mem(rest, x) end
+    end
+  end
+
+  pfn nth_or(xs : List(String), i : Int) : String do
+    match xs do
+      Nil -> ""
+      Cons(x, rest) -> if i <= 0 do x else nth_or(rest, i - 1) end
+    end
+  end
+
+  -- Source line `n` (1-based); "" outside the text.
+  pfn get(lines : List(String), n : Int) : String do
+    if n < 1 do "" else nth_or(lines, n - 1) end
+  end
+
+  pfn index_byte(s : String, b : Int, i : Int) : Int do
+    let c = string_byte_at(s, i)
+    if c < 0 do -1 else if c == b do i else index_byte(s, b, i + 1) end end
+  end
+
+  -- The message with ` [slug]` at the end of its first line.
+  pfn headline(d : ParseDiag) : String do
+    let suffix = " [" ++ d.code ++ "]"
+    let i = index_byte(d.message, 10, 0)
+    if i < 0 do d.message ++ suffix else string_slice(d.message, 0, i) ++ suffix ++ from(d.message, i) end
+  end
+
+  -- Every line of every note, four spaces in.
+  pfn notes_block(notes : List(String)) : String do
+    match notes do
+      Nil -> ""
+      _ ->
+        "\n" ++ string_join(List.map(notes, fn n ->
+          string_join(List.map(string_split(n, "\n"), fn l -> if l == "" do l else "    " ++ l end), "\n")), "\n")
+    end
+  end
+
+  -- ── the fix, as the lines it changes ──────────────────────────────────
+
+  pfn fix_edits(f : ParseFix) : List(ParseFix) do
+    match f do
+      FixMulti(fs) -> List.flat_map(fs, fn x -> fix_edits(x))
+      _ -> Cons(f, Nil)
+    end
+  end
+
+  -- Where an edit sorts: its line, then its column.
+  pfn edit_key(e : ParseFix) : (Int, Int) do
+    match e do
+      FixInsert(after, _) -> (after, 4611686018427387903)
+      FixDelete(a, _) -> (a, 0)
+      FixReplace(sp, _) -> (sp.start_line, sp.start_col)
+      FixMulti(_) -> (0, 0)
+    end
+  end
+
+  pfn key_le(a : (Int, Int), b : (Int, Int)) : Bool do
+    match a do
+      (al, ac) ->
+        match b do
+          (bl, bc) -> al < bl || (al == bl && ac <= bc)
+        end
+    end
+  end
+
+  -- `x` into the sorted `xs`, after every element that does not come after it.
+  pfn insert_by(xs : List(a), x : a, le : a -> a -> Bool) : List(a) do
+    match xs do
+      Nil -> Cons(x, Nil)
+      Cons(y, rest) -> if le(y, x) do Cons(y, insert_by(rest, x, le)) else Cons(x, xs) end
+    end
+  end
+
+  pfn sort_by(xs : List(a), le : a -> a -> Bool, acc : List(a)) : List(a) do
+    match xs do
+      Nil -> acc
+      Cons(x, rest) -> sort_by(rest, le, insert_by(acc, x, le))
+    end
+  end
+
+  pfn one_line(e : ParseFix) : Bool do
+    match e do
+      FixReplace(sp, _) -> sp.start_line == sp.end_line
+      _ -> false
+    end
+  end
+
+  pfn line_of(e : ParseFix) : Int do
+    match e do
+      FixReplace(sp, _) -> sp.start_line
+      _ -> 0
+    end
+  end
+
+  pfn col_of(e : ParseFix) : Int do
+    match e do
+      FixReplace(sp, _) -> sp.start_col
+      _ -> 0
+    end
+  end
+
+  pfn count_on(es : List(ParseFix), l : Int, n : Int) : Int do
+    match es do
+      Nil -> n
+      Cons(e, rest) -> count_on(rest, l, if one_line(e) && line_of(e) == l do n + 1 else n end)
+    end
+  end
+
+  pfn clamp(s : String, c : Int) : Int do max(0, min(c, blen(s))) end
+
+  -- One-line replaces on the same line, rightmost first, all applied.
+  pfn apply_all(text : String, es : List(ParseFix)) : String do
+    match es do
+      Nil -> text
+      Cons(FixReplace(sp, new_text), rest) ->
+        let sc = clamp(text, sp.start_col)
+        let ec = clamp(text, sp.end_col)
+        apply_all(string_slice(text, 0, sc) ++ new_text ++ from(text, ec), rest)
+      Cons(_, rest) -> apply_all(text, rest)
+    end
+  end
+
+  pfn uniq_ints(xs : List(Int), acc : List(Int)) : List(Int) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) ->
+        match acc do
+          Cons(y, _) -> if x == y do uniq_ints(rest, acc) else uniq_ints(rest, Cons(x, acc)) end
+          Nil -> uniq_ints(rest, Cons(x, acc))
+        end
+    end
+  end
+
+  pfn numbered(k : Int, mark : String, ls : List(String), acc : List((Int, String, String))) : List((Int, String, String)) do
+    match ls do
+      Nil -> List.reverse(acc)
+      Cons(l, rest) -> numbered(k + 1, mark, rest, Cons((k, mark, l), acc))
+    end
+  end
+
+  pfn removed(lines : List(String), a : Int, b : Int, acc : List((Int, String, String))) : List((Int, String, String)) do
+    if a > b do List.reverse(acc) else removed(lines, a + 1, b, Cons((a, "-", get(lines, a)), acc)) end
+  end
+
+  -- The rows of one edit: `-` a line that goes, `+` a line that comes, `|`
+  -- the line an insertion follows.
+  pfn edit_rows(lines : List(String), e : ParseFix) : List((Int, String, String)) do
+    match e do
+      FixInsert(after, text) ->
+        let anchor = if after >= 1 do Cons((after, "|", get(lines, after)), Nil) else Nil end
+        List.append(anchor, numbered(after + 1, "+", string_split(text, "\n"), Nil))
+      FixDelete(a, b) -> removed(lines, a, b, Nil)
+      FixReplace(sp, text) ->
+        let first = get(lines, sp.start_line)
+        let last = get(lines, sp.end_line)
+        let joined = string_slice(first, 0, clamp(first, sp.start_col)) ++ text ++ from(last, clamp(last, sp.end_col))
+        List.append(removed(lines, sp.start_line, sp.end_line, Nil), numbered(sp.start_line, "+", string_split(joined, "\n"), Nil))
+      FixMulti(_) -> Nil
+    end
+  end
+
+  pfn row_line(r : (Int, String, String)) : Int do
+    match r do
+      (k, _, _) -> k
+    end
+  end
+
+  pfn row_text(w : Int, r : (Int, String, String)) : String do
+    match r do
+      (k, mark, l) ->
+        let ns = int_to_string(k)
+        string_repeat(" ", w - blen(ns)) ++ ns ++ " " ++ mark ++ " " ++ l
+    end
+  end
+
+  pfn widest(rows : List((Int, String, String)), w : Int) : Int do
+    match rows do
+      Nil -> w
+      Cons(r, rest) -> widest(rest, max(w, blen(int_to_string(row_line(r)))))
+    end
+  end
+
+  -- A fix under its diagnostic: a heading that says how far to trust it,
+  -- then the lines it changes.  "" for a fix that changes none.
+  pfn fix_block(lines : List(String), f : ParseFix, tier : String) : String do
+    let edits = sort_by(fix_edits(f), fn (a, b) -> key_le(edit_key(a), edit_key(b)), Nil)
+    -- One-line replaces that share a line show as one changed line.
+    let shares = fn e -> one_line(e) && count_on(edits, line_of(e), 0) > 1
+    let merged = List.filter(edits, fn e -> shares(e))
+    let single = List.filter(edits, fn e -> !shares(e))
+    let merged_lines = uniq_ints(sort_by(List.map(merged, fn e -> line_of(e)), fn (a, b) -> a <= b, Nil), Nil)
+    let merged_rows = List.flat_map(merged_lines, fn l ->
+      let es = sort_by(List.filter(merged, fn e -> line_of(e) == l), fn (a, b) -> col_of(a) >= col_of(b), Nil)
+      [(l, "-", get(lines, l)), (l, "+", apply_all(get(lines, l), es))])
+    let unsorted = List.append(List.flat_map(single, fn e -> edit_rows(lines, e)), merged_rows)
+    let rows = sort_by(unsorted, fn (a, b) -> row_line(a) <= row_line(b), Nil)
+    match rows do
+      Nil -> ""
+      _ ->
+        let heading =
+          if tier == "machine-applicable" do "fix (`forge fix` applies it):"
+          else if tier == "has-placeholders" do "fix, with a placeholder to fill in:"
+          else "possible fix (a guess: check it before applying it):" end end
+        let w = widest(rows, 1)
+        "\n\n    " ++ heading ++ "\n\n" ++ string_join(List.map(rows, fn r -> row_text(w, r)), "\n")
+    end
+  end
+
+  -- ── the diagnostic ────────────────────────────────────────────────────
+
+  doc "A diagnostic as text.  `shown` is the codes whose explain pointer was already printed; the result carries them with this one's."
+  fn render(src : String, filename : String, d : ParseDiag, shown : List(String)) : (String, List(String)) do
+    let top = MarchCodes.category(d.code)
+    let loc = if filename == "" do "" else " " ++ filename end
+    let header = "-- " ++ top ++ " " ++ string_repeat("-", max(2, 53 - blen(top) - blen(loc))) ++ loc
+    let points = MarchCodes.has_page(d.code) && !mem(shown, d.code)
+    let explain = if points do "\n    run `march --explain " ++ d.code ++ "`" else "" end
+    let shown1 = if points do Cons(d.code, shown) else shown end
+    let line = d.span.start_line
+    if line <= 0 || src == "" do
+      (string_join([header, "", headline(d), notes_block(d.notes)], "\n") ++ explain, shown1)
+    else
+      let lines = string_split(src, "\n")
+      let width = blen(int_to_string(max(d.span.end_line, line))) + 3
+      let ns = int_to_string(line)
+      let gutter = string_repeat(" ", width - blen(ns) - 3) ++ ns ++ " | "
+      let src_line = get(lines, line)
+      -- A span on one line is underlined to its end; any other to the end
+      -- of its first line.
+      let stop = if d.span.end_line == line && d.span.end_col > d.span.start_col do d.span.end_col else blen(src_line) end
+      let underline = string_repeat(" ", d.span.start_col) ++ string_repeat("^", max(1, stop - d.span.start_col))
+      let body = string_join([header, "", headline(d), "", gutter ++ src_line, string_repeat(" ", width) ++ underline,
+                              notes_block(d.notes)], "\n")
+      let fix = match d.fix do
+        Some(f) -> fix_block(lines, f, d.tier)
+        None -> ""
+      end
+      (body ++ fix ++ (if fix != "" && explain != "" do "\n" else "" end) ++ explain, shown1)
+    end
+  end
+end
