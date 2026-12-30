@@ -373,6 +373,11 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+- **The capability gate sees the packages an upgrade brings in.** When the cache held two versions of a
+  package, as it does after any upgrade, `forge deps`, `forge add` and `forge audit` did not look at what the
+  package depends on. A new version could bring in a package with, say, `IO.Network`, and forge said `no new
+  authority requested`. They now read the version `forge.lock` names, and so do `forge tree`, `forge why`
+  and `forge licenses`. Run `forge audit` once after updating forge.
 
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
