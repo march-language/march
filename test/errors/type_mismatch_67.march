@@ -1,0 +1,8 @@
+-- EXPECT-ERROR: expected `Int` but got `String`
+-- `a` and `b` are one recursive group: `b` adds 1 to `r`, so `a` takes an Int too.
+mod T do
+  needs IO.Console
+  fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end
+  fn a(r, k) do if k == 0 do r else b(r, k - 1) end end
+  fn main() needs IO.Console do Authority.must(println(to_string(a("s", 3)))) end
+end

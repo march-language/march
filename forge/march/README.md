@@ -87,6 +87,7 @@ forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 forge-march audit-why [--explain] FACTS_FILE
 forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
 forge-march outdated FACTS_FILE
+forge-march deps-clashes
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]

@@ -26,9 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
-- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
-  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
-  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
+- **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
+  two requirements on one dependency, the one nearest to your project decides; the other was
+  dropped silently. The install still succeeds.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
@@ -37,6 +37,9 @@ git log is authoritative for exact commits.
   asks would, and the newest version that every requirement allows. It also lists what the next
   `forge deps` would change, and dependencies installed against another package's requirement. A
   pre-release no longer counts as the newest release unless you are on one.
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -374,11 +377,6 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **`Process.run` and `Process.run_stream` lost output in compiled programs.** They kept the first 64 KB of a child's
-  stdout and 16 KB of its stderr and dropped the rest without an error. A child that wrote more than a pipe holds to
-  stderr could also hang the program. They now read all of both, as the interpreter does for stdout.
-- **`Seq.from_string_lines` overflowed the stack on long input** in compiled programs (40,000 lines is enough).
-  `Process.run_stream` uses it.
 - **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
   leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
   machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
@@ -392,6 +390,11 @@ git log is authoritative for exact commits.
 - **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
 - **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
   it was given, so a server lost the memory of one uncompressed body per compressed response.
+- **`Process.run` and `Process.run_stream` lost output in compiled programs.** They kept the first 64 KB of a child's
+  stdout and 16 KB of its stderr and dropped the rest without an error. A child that wrote more than a pipe holds to
+  stderr could also hang the program. They now read all of both, as the interpreter does for stdout.
+- **`Seq.from_string_lines` overflowed the stack on long input** in compiled programs (40,000 lines is enough).
+  `Process.run_stream` uses it.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
   every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
   module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
@@ -505,6 +508,13 @@ git log is authoritative for exact commits.
 - **An error names a record type only when the field types match.** A record with the same field names as a
   declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
   now shows the pattern's own type.
+- **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
+  `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
+  native code added 1 to the string's address. The same went for a function used above its definition from an actor,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
+  calls into the program's entry module. The error is at the wrong
+  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.

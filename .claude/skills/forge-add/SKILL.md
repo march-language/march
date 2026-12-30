@@ -66,8 +66,9 @@ It lists what would stop compiling with the change behind each error, new warnin
 still compiles but runs changed code. It changes nothing on disk; status 1 means something breaks.
 Fix or plan for that list, then upgrade: for a registry or tag dependency change its version in
 `forge.toml` and run `forge deps`; for a branch dependency run `forge deps update my_lib`.
-`forge deps` goes by the requirement nearest to the project and does not report that another
-package asks for something else; `forge outdated` does ("Installed against a requirement"). If the project has a
+`forge deps` goes by the requirement nearest to the project. When another package asks for
+something else it installs anyway and prints `warning: ... is installed, but ... asks for ...`:
+don't ignore that line, pick versions that agree, or tell the user. If the project has a
 capability baseline, `forge audit --paths` then shows which calls reach something new.
 
 ### Overwrite existing

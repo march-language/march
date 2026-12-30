@@ -430,7 +430,7 @@ lib/parser/parse.ml         the ONE parse entry point (owns the token filter + p
 lib/desugar/desugar.ml      pipe desugar, multi-head fn → single EMatch clause
                              (+desugar_derive: derive/satisfy expansion + span uniquification)
 lib/typecheck/                bidirectional HM type inference: typecheck (inference core),
-                             +typecheck_{env,types,builtins,exhaustive,caps,tailcall,unify,reorder,modcaps,session}
+                             +typecheck_{env,types,builtins,exhaustive,caps,tailcall,unify,early,reorder,modcaps,session}
 lib/eval/                     tree-walking interpreter: eval (evaluator),
                              +eval_{types,prim,builtins,runtime,net,session,simd}
 lib/tir/                    typed IR: lower (+lower_state/types/match/decls/expr/actor/tests), mono, defun,
