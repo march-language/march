@@ -7,7 +7,9 @@
   checksum.
 - `forge/march/archives.march` (`ForgeArchives`) is the archive cache.
 - `forge/march/cmd_outdated.march` (`ForgeCmdOutdated`) is `forge outdated`,
-  with the preview of what an upgrade would newly be allowed to do.
+  with the preview of what an upgrade would newly be allowed to do. The report
+  under the table (`forge/march/outdated.march`, from the day before) gets what
+  the registry said directly, not through a file.
 - The dependency check in front of `check`, `run`, `build`, `test`,
   `interactive`, `bench` and `query` now downloads a package itself. Before,
   it handed that case back to OCaml.

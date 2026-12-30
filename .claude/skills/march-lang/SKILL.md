@@ -412,6 +412,7 @@ forge search --callers List.map                # reverse reference: who calls/us
 forge search "" --law "rev(rev"                # lemmas whose theorem contains the text
 
 # Questions about the whole project (the forge-ask skill has recipes)
+forge outdated                    # newer releases, and whose requirement holds each one back
 forge impact PKG --to 2.0.0       # what another version of a dependency would break or change
 forge facts --why-cap IO.Network  # which code needs a capability, and how main reaches it
 forge facts --rules q.dl 'dead(F)'  # your own Datalog question

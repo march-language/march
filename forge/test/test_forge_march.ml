@@ -1919,6 +1919,14 @@ let make_world t =
         [deps.far]\npath = \"%s\"\n[deps.far2]\npath = \"%s\"\nbranhc = \"x\"\n"
        (Filename.concat t "far") (Filename.concat t "far"));
   mk "proj/sub/dir/keep" "";
+  (* A package with two versions in the cache, of which forge.lock names one,
+     with a dependency only that one has; and a version that is not there. *)
+  mk (deps ^ "two/old1/forge.toml") "[package]\nname = \"two\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n";
+  mk (deps ^ "two/new2/forge.toml") "[package]\nname = \"two\"\nversion = \"2.0.0\"\n[deps]\nmulti = \"2.0\"\n";
+  mk "locked/forge.toml" "[package]\nname = \"locked\"\n[deps]\ntwo = { git = \"u\", tag = \"v2\" }\nalpha = \"9.9\"\nlocal = { path = \"../local\" }\n";
+  mk "locked/forge.lock"
+    "[manifest_hash]\nvalue = \"x\"\n\n[[package]]\nname = \"two\"\nsource = \"git:u\"\ncommit = \"new2\"\nhash = \"x\"\n\n[[package]]\nname = \"multi\"\nversion = \"2.0\"\nsource = \"registry:forge\"\nhash = \"x\"\n\n\
+     [[package]]\nname = \"alpha\"\nversion = \"9.9\"\nsource = \"registry:forge\"\nhash = \"x\"\n";
   mk "local/forge.toml" "[package]\nname = \"local\"\nlicense = \"MIT OR \\\"x\\\" \\t caf\xc3\xa9\"\n[deps]\nalpha = \"1\"\napp = { path = \"../proj\" }\nsolo = \"1\"\n";
   (* Reached under two names, far and far2: its warning is printed once. *)
   mk "far/forge.toml" "[package]\nname = \"far\"\nhomepgae = \"x\"\n[deps]\nmissing = \"2\"\na-dependency-with-a-very-long-name = \"1\"\n";
@@ -1942,7 +1950,8 @@ let invocations t =
     ("proj", home ^ " FORGE_OFFLINE=1", "tree --cycles"); ("plain", home, "tree"); ("plain", home, "tree --cycles");
     ("plain", home, "why leaf"); ("plain", home, "why --explain nope"); ("local", home, "tree");
     ("local", home, "why --explain solo"); ("proj", home, "why --explain far"); ("proj", home, "why --explain nope");
-    ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
+    ("locked", home, "tree"); ("locked", home, "why multi"); ("locked", home, "why hidden"); ("locked", home, "why beta"); ("locked", home, "licenses"); ("locked", home, "licenses --json");
+    ("locked", home ^ " FORGE_OFFLINE=1", "tree"); ("empty", home, "tree"); ("empty", home, "why x"); ("badroot", home, "tree"); ("badroot", home, "why --explain x");
     ("brokenroot", home, "tree --cycles"); ("grantroot", home, "why a");
     (* `forge licenses`.  In proj: a version and a license, a blank license, none, a manifest that is
        not there or is rejected, a package that depends back on the project, and names longer than
@@ -3665,7 +3674,14 @@ let outdated_trees t =
   let one = all [ project [ ("a", "1.0.0") ] [ reg "a" "1.0.0" ]; meta "a" [ version "a" "1.0.0"; version "a" "1.2.0" ]; serve "a" "1.2.0"; install "a" "1.0.0" ] in
   let baseline ?(mode = "declared") caps = check_file "p/forge.caps.lock" (Printf.sprintf "mode = \"%s\"\n\n[[package]]\nname = \"a\"\ncaps = [%s]\n" mode (String.concat ", " (List.map (Printf.sprintf "%S") caps))) in
   let old = "touch old_compiler" in
-  [ ("one of two is outdated", usual); ("only one package", one); ("nothing is outdated", all [ usual; meta "a" [ version "a" "1.0.0" ] ]);
+  let dep_on ?(v = "2.0.0") lines = check_file ("home/.march/cas/deps/b/" ^ v ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"b\"\nversion = \"%s\"\ntype = \"lib\"\nshade = 1\n[deps]\n%s\n" v lines) in
+  let two = all [ usual; project [ ("b", "~> 2.0") ] [ reg "a" "1.0.0"; reg "b" "2.0.0" ]; "rm -rf home/.march/cas/deps/b"; dep_on "a = \"~> 1.0.0\"" ] in
+  [ ("held back by a package that is up to date", all [ two; meta "b" [ version "b" "2.0.0" ] ]); ("held back by a package with a newer release", all [ two; serve "b" "2.1.0" ]);
+    ("held back, and only a retired release fits", all [ two; meta "a" [ version "a" "1.0.0"; version ~retired:true "a" "1.0.9"; version "a" "1.2.0" ] ]);
+    ("held back by one whose newer release cannot be read", two); ("the registry does not know the one that holds", all [ two; "rm reg/b.json" ]);
+    ("a pre-release in use", all [ one; project [ ("a", "1.0.0") ] [ reg "a" "1.2.0-beta.1" ]; meta "a" [ version "a" "1.2.0-rc.1"; version "a" "1.0.0" ] ]);
+    ("only pre-releases", all [ one; meta "a" [ version "a" "2.0.0-rc.1"; version "a" "banana" ] ]);
+    ("one of two is outdated", usual); ("only one package", one); ("nothing is outdated", all [ usual; meta "a" [ version "a" "1.0.0" ] ]);
     ("both are outdated", all [ usual; project [ ("a", "1.0.0"); ("b", "2.0.0") ] [ reg "a" "1.0.0"; reg "b" "2.0.0" ]; serve "b" "2.1.0"; "rm -rf home/.march/cas/deps/b"; install "b" "2.0.0" ]);
     ("a package that is not installed", all [ one; "rm -rf home/.march/cas/deps/a" ]);
     ("a reviewed set that has it already", all [ one; baseline [ "IO.Console"; "IO.FileRead" ] ]); ("a reviewed set with less", all [ one; baseline [] ]);
@@ -3700,15 +3716,22 @@ let test_outdated_agrees () =
   let inspect =
     "echo asked:; cat requests.log; echo cache:; find home/.march/cas -print | sort | grep -v registry-client; find home/.march/cas/tarballs -type f | sort | xargs sha256sum; echo tmp:; ls -A tmp; find p -type f | sort" in
   let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
-  let newer = ref 0 and unknown = ref 0 and failed = ref 0 and gained = ref 0 in
+  let newer = ref 0 and unknown = ref 0 and failed = ref 0 and gained = ref 0 and held = ref 0 in
   let setup = registry_setup t in
+  (* Only the March program can write the report under the table.  For the
+     OCaml side this one gives up on the command as a whole, as it does with
+     an old toolchain, so OCaml prints the table and hands over the facts. *)
+  let table_by_ocaml = Filename.concat t "table_by_ocaml" in
+  write table_by_ocaml (Printf.sprintf "#!/bin/sh\n[ \"$1\" = --client ] && exit 3\nexec %s \"$@\"\n" march_forge);
+  Unix.chmod table_by_ocaml 0o755;
   let compare_on ?(registry = "http://reg.example") ?(flag = "") (name, tree) =
     let where = Printf.sprintf "%s, `forge%s outdated` with %s" name flag registry in
     let outcome bin =
       let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree) ~inspect ~dir:"p" ~env:(Printf.sprintf "%s FORGE_REGISTRY=%s FORGE_TOKEN=secret FORGE_MARCH_BIN=%s" env registry bin) (forge ^ flag ^ " outdated") in
       (s, o, mask_client e, l) in
-    let ((status, out, _, left) as ocaml) = outcome "off" in
+    let ((status, out, _, left) as ocaml) = outcome (Filename.quote table_by_ocaml) in
     check_same_outcome where ocaml (outcome march_forge);
+    if has "is held back" out then incr held;
     if has "the key is here" left then Alcotest.failf "%s: the client was given the API key" where;
     if has "OUTDATED" out then incr newer;
     if has "unknown (" out then incr unknown;
@@ -3721,7 +3744,7 @@ let test_outdated_agrees () =
   compare_on ~flag:" --offline" (List.hd trees);
   List.iter
     (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
-    [ ("runs found a newer release", !newer, 18); ("runs could not tell", !unknown, 11); ("runs found new capabilities", !gained, 6); ("runs failed", !failed, 4) ];
+    [ ("runs found a newer release", !newer, 18); ("runs could not tell", !unknown, 11); ("runs found new capabilities", !gained, 6); ("runs failed", !failed, 4); ("runs found one held back", !held, 3) ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── `forge deps` ─────────────────────────────────────────────────────── *)

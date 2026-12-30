@@ -224,7 +224,7 @@ mod ForgeCmdDeps do
       ForgeProject.FpGitBranch(url, branch) -> clone(world, name, url, branch, false)
       ForgeProject.FpGitRev(url, rev) -> clone(world, name, url, rev, true)
       ForgeProject.FpPath(path) ->
-        let dir = if root == "" do path else ForgeProject.dep_dir(world, root, name, dep) end
+        let dir = if root == "" do path else ForgeProject.dep_dir_locked(world, Nil, root, name, dep) end
         if exists(dir) do
           out("  " ++ name ++ ": found at " ++ path)
           let source = "path:" ++ relative_to(root, path)

@@ -772,27 +772,34 @@ mod ForgeProject do
   doc """
   The directory of dependency `name`, declared by the project in
   `project_root`.  A path dependency is relative to that project.  Any other
-  is in the cache, found with `coords`; when it is not installed, this is
-  where it would be.
+  is in the cache, found with `coords`, which come from the forge.lock of the
+  project the command runs in; when it is not installed, this is where it
+  would be.  It is never the directory that holds every version of the
+  package: nothing there says what the package depends on.
   """
   fn dep_dir_locked(world : FpWorld, coords : List((String, String)), project_root : String, name : String, dep : FpDep) : String do
     match dep do
       FpPath(rel) -> if is_relative(rel) do concat(project_root, rel) else rel end
       _ ->
-        match cache_dir(world, coords, false, name) do
+        match cache_dir(world, coords, true, name) do
           Some(d) -> d
           None ->
             match world.home do
-              Some(home) -> concat(home, concat(".march", concat("cas", concat("deps", name))))
+              Some(home) -> place_of(concat(home, concat(".march", concat("cas", concat("deps", name)))), coord_of(coords, name))
               None -> concat(project_root, name)
             end
         end
     end
   end
 
-  doc "`dep_dir_locked` with no lockfile, which is how `forge tree` and `forge licenses` look a dependency up."
-  fn dep_dir(world : FpWorld, project_root : String, name : String, dep : FpDep) : String do
-    dep_dir_locked(world, Nil, project_root, name, dep)
+  -- Where a dependency that is not installed would be.
+  pfn place_of(container : String, coord : Option(String)) : String do
+    match coord do
+      Some(c) -> concat(container, c)
+      None ->
+        if is_nil(entries(container)) || exists(concat(container, "lib")) || exists(concat(container, "forge.toml")) do container
+        else concat(container, "not-in-forge.lock") end
+    end
   end
 
   -- ── Grants and the entry file ─────────────────────────────────────────

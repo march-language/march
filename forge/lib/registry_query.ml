@@ -185,7 +185,7 @@ let parse_versions body =
         ) (List.rev !objs)
     end
 
-(* Answers [prefetch_versions] got, by metadata URL. *)
+(* Answers of the registry in this run, by metadata URL. *)
 let prefetched : (string, reg_version list) Hashtbl.t = Hashtbl.create 16
 
 (** Look up every one of [names] at once, so that [available_versions] on them
@@ -226,4 +226,7 @@ let available_versions ~binary ~registry name =
       (fun () ->
         match fetch ~binary ~url ~out:tmp with
         | Error e -> Error e
-        | Ok () -> Ok (parse_versions (read_whole tmp)))
+        | Ok () ->
+          let vs = parse_versions (read_whole tmp) in
+          if vs <> [] then Hashtbl.replace prefetched url vs;
+          Ok vs)

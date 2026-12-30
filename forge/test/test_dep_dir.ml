@@ -112,8 +112,8 @@ let cases ~what dep_dir_fn =
 let () =
   Alcotest.run "forge-dep-dir"
     [ ( "Cmd_audit.dep_dir",
-        cases ~what:"audit" (fun ~base ~name ~dep -> Cmd_audit.dep_dir ~base ~name ~dep) );
+        cases ~what:"audit" (fun ~base ~name ~dep -> Cmd_audit.dep_dir ~base ~name ~dep ()) );
       ( "Cmd_licenses.dep_dir",
-        cases ~what:"licenses" (fun ~base ~name ~dep -> Cmd_licenses.dep_dir ~base ~name ~dep) );
+        cases ~what:"licenses" (fun ~base ~name ~dep -> Cmd_licenses.dep_dir ~base ~name ~dep ()) );
       ( "Cmd_tree.dep_dir",
-        cases ~what:"tree" (fun ~base ~name ~dep -> Cmd_tree.dep_dir ~base ~name ~dep) ) ]
+        cases ~what:"tree" (fun ~base ~name ~dep -> Cmd_tree.dep_dir ~base ~name ~dep ()) ) ]

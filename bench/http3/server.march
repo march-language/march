@@ -1,0 +1,36 @@
+-- The server bench/http3/run.sh loads.  The large body is made once, so what is
+-- measured is sending it.
+mod BenchHttp3 do
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.FileRead
+
+  fn env_str(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  fn router(conn, big) do
+    match HttpServer.path(conn) do
+    "/big" -> conn |> HttpServer.text(200, big)
+    "/up" -> conn |> HttpServer.text(200, int_to_string(String.byte_size(HttpServer.req_body(conn))))
+    _ -> conn |> HttpServer.text(200, "hello")
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.FileRead do
+    let big = String.repeat("0123456789abcdef", 262144)
+    let port = match string_to_int(env_str("H3_PORT")) do
+      Some(n) -> n
+      None -> 4433
+    end
+    Authority.must(HttpServer.new(port)
+    |> HttpServer.tls(HttpServer.TlsFiles(env_str("H3_CERT"), env_str("H3_KEY")))
+    |> HttpServer.http2()
+    |> HttpServer.http3()
+    |> HttpServer.plug(fn conn -> router(conn, big))
+    |> HttpServer.listen())
+  end
+end

@@ -34,7 +34,7 @@ written largely in March. This directory holds the parts that have moved.
 | `deps_check.march` | `deps_preflight` in `cmd_build.ml`, `offline_deps.ml`, `dep_refetch.ml`, `tarball_cache.ml`, the hash in `resolver_cas_package.ml` | `ForgeDepsCheck`: are the installed dependencies the ones forge.lock names: hash each, fetch one that does not match again, and offline restore one from its archive |
 | `archives.march` | `forge/lib/tarball_cache.ml` and the extract command | `ForgeArchives`: the archive cache under `~/.march/cas/tarballs`: look one up by its checksum, store one, unpack one |
 | `registry.march` | the reading half of `forge/lib/registry_query.ml`, the downloads in `dep_refetch.ml` | `ForgeRegistry`: run the registry client, many requests in one run, a package's versions, an archive checked against its checksum |
-| `cmd_outdated.march` | `forge/lib/cmd_outdated.ml`, `inferred_caps_of_tree` in `cmd_audit.ml` | `ForgeCmdOutdated`: `forge outdated`: the newest version of each registry dependency, and what an upgrade would newly be allowed to do |
+| `cmd_outdated.march` | `forge/lib/cmd_outdated.ml`, `inferred_caps_of_tree` in `cmd_audit.ml` | `ForgeCmdOutdated`: `forge outdated`: the table: the newest version of each registry dependency, and what an upgrade would newly be allowed to do. The report under it is `outdated.march` |
 | `cmd_deps.march` | `forge/lib/cmd_deps.ml` | `ForgeCmdDeps`: `forge deps`, with `--offline`, and `deps update`: install path and git dependencies level by level, choose and install registry packages, write forge.lock |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
@@ -51,6 +51,7 @@ written largely in March. This directory holds the parts that have moved.
 | `narrow.march` | nothing (the report has no OCaml version) | `ForgeNarrow`: `forge audit --narrow`: runs `march caps --reach` (what each dependency's reached code needs, from the grant check's own walk) and compares it with each grant; with `--apply`, writes the result and checks it. `forge/test/test_audit_narrow.ml` holds it to a plain reference and to the real grant check |
 | `paths.march` | nothing (the report has no OCaml version) | `ForgePaths`: `forge audit --paths`: Datalog rules over `forge facts` that compare the calls into dependencies with the ones recorded in forge.caps.lock, whose `[calls]` section it writes. `forge/test/test_audit_paths.ml` holds it to a plain graph search |
 | `impact.march` | nothing (the report has no OCaml version) | `ForgeImpact`: `forge impact`: Datalog rules over the project's facts with two versions of a dependency (`march facts --api --diagnostics`, collected by `forge/lib/cmd_impact.ml`). `forge/test/test_impact.ml` holds it to a plain reference and to the compiler |
+| `outdated.march` | nothing (the report has no OCaml version) | `ForgeOutdated`: the report of `forge outdated`: Datalog rules over the releases the registry has and the installed manifests: whose requirement holds a dependency back, and what `forge deps` would change. `forge/test/test_outdated.ml` holds it to `forge deps` |
 | `edit.march` | nothing | `ForgeEdit`: a replacement at a source position, and a dependency's `grant` set in the text of forge.toml, with every other byte kept |
 | `cmd_audit.march` | nothing (the query has no OCaml version) | `ForgeCmdAudit`: `forge audit --why`: reads the facts file forge writes, prints the answer |
 | `facts.march` | nothing | `ForgeFacts`: reads the fact lines `march facts` and `forge facts` print (schema, relations, escapes) into Datalog facts |
@@ -91,6 +92,7 @@ forge-march audit-narrow [--apply]
 forge-march audit-paths [--record | --gate] [--only PACKAGE]... FACTS_FILE
 forge-march audit-why [--explain] FACTS_FILE
 forge-march impact [--all] NAME WAS NOW PROJECT ROOT WAS_FACTS NOW_FACTS
+forge-march outdated FACTS_FILE
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
@@ -157,6 +159,9 @@ forge compiles the client if there is none, says so as usual, and writes
 the program; without it, a run that needs the client is an error.
 
 `forge outdated` always needs the client, so forge gives it with `--client`.
+When the toolchain cannot say what a package declares (no `march caps
+--declared`), the program ends with status 3 before it prints anything; forge
+then prints the table and runs `forge-march outdated FACTS_FILE` for the report.
 The client runs with a limit of 30 seconds, and without `FORGE_TOKEN` in its
 environment: nothing it reads needs a key.
 
@@ -451,7 +456,9 @@ plain breadth-first walk.
     topology, protocols, C code, dependencies, no project).
 21. `forge outdated`: projects whose packages are current, behind, retired,
     unknown to the registry or under another checksum, with and without a
-    baseline and with a `march` too old to answer. A shell script stands in for
+    baseline and with a `march` too old to answer; packages held back by others.
+    The report has no OCaml version, so the OCaml side prints the table and
+    has the program write the rest from its facts. A shell script stands in for
     the registry client, so the requests, their number and the client's
     environment are compared too.
 22. The version solver: 4,000 package graphs made at random from a fixed seed,

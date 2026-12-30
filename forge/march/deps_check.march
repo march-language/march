@@ -292,7 +292,7 @@ mod ForgeDepsCheck do
   pfn path_status(path : String) : FdStatus do FdPathDep(path, exists(path)) end
 
   pfn status_of(world : ForgeProject.FpWorld, entries : List(ForgeLockfile.FkEntry), format : Int, root : String, name : String, dep : ForgeProject.FpDep) : FdStatus do
-    if is_path(dep) do path_status(ForgeProject.dep_dir(world, root, name, dep))
+    if is_path(dep) do path_status(ForgeProject.dep_dir_locked(world, Nil, root, name, dep))
     else
       match entry_named(entries, name) do
         None -> FdNotLocked(cached_versions(world, name))
