@@ -81,7 +81,7 @@ prints the same and takes 5.1 s instead of 5.9 s; `bench/hash_map_bench.march` i
 place short, a partial product at the wrong place, a wrong sign, a dropped remainder, a double
 rotation never taken, a wrong height, swapped subtrees, no rebalancing after a removal, ...).
 Library-mode skips (`--stdlib-source --refine-report stdlib/list.march`): 76; none of the new
-proofs leaves a precondition or a `uses:` row. Audit baselines: `(user + stdlib)` +72.
+proofs leaves a precondition or a `uses:` row. Audit baselines: `(user + stdlib)` +80.
 
 ## Not done
 
