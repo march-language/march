@@ -3948,6 +3948,11 @@ let deps_trees t (main, tagged) =
     ("a reviewed set with less", "p", all [ deps [ "a = \"1.0.0\"" ]; baseline [ ("a", []) ]; check_file "p/forge.lock" "[manifest_hash]\nvalue = \"old\"\n" ], "true", once @ [ "deps --accept-caps" ]);
     ("adding a package", "p", deps [ "b = \"2.0.0\"" ], "true", [ "add a"; "add core --git " ^ t ^ "/git/core --tag v1.0.0"; "add one --path ../one" ]) ]
 
+let without_clashes text =
+  String.split_on_char '\n' text
+  |> List.filter (fun l -> not (Str.string_match (Str.regexp "warning: .* is installed, but .* asks for \"\\|  `forge deps` uses the requirement nearest") l 0))
+  |> String.concat "\n"
+
 (* Run every form of [trees t commits] both ways; [least]: how many runs
    must reach each outcome. *)
 let compare_deps trees least =
@@ -3982,7 +3987,13 @@ let compare_deps trees least =
             let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree ^ ready) ~inspect ~dir ~env:(vars bin) command in
             (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_calls (mask_staging l)) in
           let ((status, out, err, left) as ocaml) = outcome "off" in
-          check_same_outcome where ocaml (outcome march_forge);
+          (* Only the March program can say which requirements the installed
+             versions do not meet (test_outdated.ml holds what it says to a
+             reference). *)
+          let s2, o2, e2, l2 = outcome march_forge in
+          let said = without_clashes e2 in
+          if said <> e2 then note "clash";
+          check_same_outcome where ocaml (s2, o2, said, l2);
           if has "the key is here" left then Alcotest.failf "%s: the client was given the API key" where;
           if status = 0 then note "worked" else note "failed";
           List.iter (fun (what, text) -> if has text out || has text err then note what)

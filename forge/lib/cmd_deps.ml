@@ -620,6 +620,18 @@ let rec bfs_install visited ~reg_acc ~project_root wave =
 (*  forge deps                                                         *)
 (* ------------------------------------------------------------------ *)
 
+(** Warn about each requirement the installed versions do not meet: nearest
+    wins, and the farther requirements are otherwise dropped without a word.
+    The rule is forge/march/outdated.march's; without the forge-march program
+    nothing is said.  Never fails the install. *)
+let warn_clashes ~project_root =
+  match Resolver_lockfile.read (Filename.concat project_root "forge.lock") with
+  | Ok (entries, _)
+    when List.length entries > 1
+      && List.exists (fun e -> e.Resolver_lockfile.version <> None) entries ->
+    ignore (March_program.run [ "deps-clashes" ])
+  | _ -> ()
+
 (** `forge deps --offline`: the "can I build on a plane?" check (design §3.6).
 
     Fetches nothing and rewrites nothing. It resolves every declared
@@ -709,6 +721,7 @@ let run_offline proj ~toml_content ~all_deps =
     in
     if problems = [] then begin
       Printf.printf "offline: all %d dependencies available\n%!" !ok;
+      warn_clashes ~project_root:root;
       Ok ()
     end else Error (String.concat "\n" problems)
 
@@ -876,6 +889,7 @@ let run_here () =
         let mhash = Resolver_lockfile.compute_manifest_hash toml_content in
         Resolver_lockfile.write ~toolchain:(Toolchain.resolve_version ())
           lock_path entries ~manifest_hash:mhash;
+        warn_clashes ~project_root:proj.Project.root;
         Ok ()
       end else
         Error (String.concat "\n" errors

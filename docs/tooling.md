@@ -1232,6 +1232,15 @@ the report are about that:
 - **Installed against a requirement** lists the ones where that is so already. The build may
   still work; the package's author did not promise it.
 
+`forge deps` and `forge add` warn about the second kind when they install:
+
+```
+warning: depot 0.10.0 is installed, but web 0.10.0 (shop -> site -> web) asks for "0.9.1"
+  `forge deps` uses the requirement nearest to your project and does not check the others.
+```
+
+The install still succeeds. There is no warning for a package you override under `[patch]`.
+
 A pre-release counts as newer only when you are on one. For what an upgrade would do to your code,
 use `forge impact`.
 

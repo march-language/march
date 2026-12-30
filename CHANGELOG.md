@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge deps` and `forge add` warn when a package does not get the version it asks for.** Of
+  two requirements on one dependency, the one nearest to your project decides; the other was
+  dropped silently. The install still succeeds.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
