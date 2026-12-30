@@ -125,5 +125,5 @@ Found while adding proofs for bug-prone stdlib loops
     a function (L2), and the call-site specialisation of rule R7 does not cover a curried
     lambda applied in two steps. `List.sort` on `Int` has its laws; the generic sorts have none.
 
-Also noted: lemmas cannot take a function parameter (L2), so there are no laws about `map`,
-`filter` or `fold` over arbitrary functions.
+Also noted: lemmas could not take a function parameter (L2). Done 2026-12-30, with laws for the
+insertion sort: `specs/progress/2026-12-30-lemmas-over-functions.md`.

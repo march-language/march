@@ -47,6 +47,10 @@ list and one-branch laws are proved. The law about the whole trie is not. In ord
 9. **`int_popcount` has no step for a negative value**, so the popcount laws carry `b < 0 ||`.
    A bitmap is never negative; nothing states that as a type.
 
+**2026-12-30, later:** `hamt_get` terminates by `7 - level` and is defined for any `eq`
+(`specs/progress/2026-12-30-lemmas-over-functions.md`), so item 1 is done for lookup, and item 5's
+"a lemma cannot take a function" no longer holds. `hamt_insert` and `hamt_remove` are still out.
+
 **2026-12-30:** `Map`, `Set` and `HashMap` now call `Hamt`'s bitmap and list helpers, so the laws
 proved here cover all four. Lookup on its own is proved outside March by
 `scripts/check-map-lookup.py`; insertion and removal are not.
