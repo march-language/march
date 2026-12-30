@@ -4063,6 +4063,11 @@ let choices =
   [ ("c", [ ("1.0.0", false); ("1.0.1", false); ("1.2.0", false); ("2.0.0", false); ("2.1.0", true); ("3.0.0-rc.1", false) ]); ("odd", [ ("1.4.0", false); ("1.4.7", false) ]);
     ("zero", [ ("0.1.0", false); ("0.3.2", false) ]); ("pre", [ ("2.0.0-rc.1", false) ]); ("gone", [ ("1.0.0", true) ]) ]
 
+let without_clashes text =
+  String.split_on_char '\n' text
+  |> List.filter (fun l -> not (Str.string_match (Str.regexp "warning: .* is installed, but .* asks for \"\\|  `forge deps` uses the requirement nearest") l 0))
+  |> String.concat "\n"
+
 (* Run every form of [trees t commits] both ways; [least]: how many runs
    must reach each outcome. *)
 let compare_deps trees least =
@@ -4098,7 +4103,13 @@ let compare_deps trees least =
             let s, o, e, l = fresh_outcome t ~setup:(setup ^ " && " ^ tree ^ ready) ~inspect ~dir ~env:(vars bin) command in
             (s, mask_staging (mask_client o), mask_staging (mask_client e), mask_calls (mask_staging l)) in
           let ((status, out, err, left) as ocaml) = outcome "off" in
-          check_same_outcome where ocaml (outcome march_forge);
+          (* Only the March program can say which requirements the installed
+             versions do not meet (test_outdated.ml holds what it says to a
+             reference). *)
+          let s2, o2, e2, l2 = outcome march_forge in
+          let said = without_clashes e2 in
+          if said <> e2 then note "clash";
+          check_same_outcome where ocaml (s2, o2, said, l2);
           if has "the key is here" left then Alcotest.failf "%s: the client was given the API key" where;
           if status = 0 then note "worked" else note "failed";
           List.iter (fun (what, text) -> if has text out || has text err then note what)
@@ -4191,7 +4202,7 @@ let choice_trees t _ =
     ("an entry on several lines", "p", all [ toml "[deps]\none = { path = \"../gone\", grant = [\n  \"IO.Clock\",\n] }\n"; one ], "true", [ "add one --path ../one --force" ]) ]
 
 let test_choice_agrees () = compare_deps choice_trees
-    [ ("worked", 19); ("failed", 13); ("held back", 4); ("nothing fits", 3); ("a line of its own", 2) ]
+    [ ("worked", 19); ("failed", 13); ("held back", 4); ("clash", 1); ("nothing fits", 3); ("a line of its own", 2) ]
 
 let test_add_agrees () = compare_deps add_trees
     [ ("worked", 46); ("failed", 18); ("refused", 8); ("accepted", 4); ("nothing new", 4); ("not looked at", 3); ("no baseline", 25); ("kept unresolved", 1); ("not analyzable", 2); ("there already", 2) ]

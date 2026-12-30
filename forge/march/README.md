@@ -131,6 +131,7 @@ forge-march notebook-serve --port PORT [--no-open] [-- FILE]
 forge-march audit-why [--explain] FACTS_FILE
 forge-march --check-deps impact [--all] [--to VERSION] [--path DIR] -- PACKAGE
 forge-march outdated FACTS_FILE
+forge-march deps-clashes
 forge-march facts-query [--explain] FACTS_FILE RULES_FILE GOAL
 forge-march facts-why [--explain] [--all] [--from FN] FACTS_FILE CAPABILITY
 forge-march licenses [--json] [--strict]
