@@ -114,12 +114,16 @@ mod ForgeCmdQuery do
       None -> files
     end
     let hot = if release && proj.kind != "lib" do ForgeCmdBuild.hot_reload_of(proj) else None end
-    let extra = topology_flags(proj.root) ++ protocol_flags(proj.root, sources)
     let build = o.build
+    let? asked = match ForgeFfi.query_flags(world, cwd, printed2, build.target, ForgeBuildPaths.build_scope(release, proj), proj) do
+      (_, Err(e)) -> Err(e)
+      (printed3, Ok(f)) -> Ok((printed3, f))
+    end
+    let extra = Tuple.second(asked) ++ topology_flags(proj.root) ++ protocol_flags(proj.root, sources)
     let flags = ForgeCmdBuild.compile_flags({ build with flags: extra }, proj.pin_main, hot)
     match ForgeBuildPaths.lib_path_env(world, march_home, cwd, release, true, proj) do
       (granted, loads) ->
-        let _ = ForgeWarn.loads(world, printed2, loads)
+        let _ = ForgeWarn.loads(world, Tuple.first(asked), loads)
         let? prefix = granted
         ask(command(prefix, flags, entry, o, args))
     end

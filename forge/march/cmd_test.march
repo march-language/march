@@ -1,9 +1,6 @@
--- ForgeCmdTest: `forge test`, from after forge's own preparation
--- (forge/lib/cmd_test.ml).
+-- ForgeCmdTest: `forge test` (forge/lib/cmd_test.ml).
 --
--- forge's OCaml code runs the preprocessors, the dependency preflight and
--- the FFI step, and gives this program the compiler flags they produced.
--- This finds the test files, compiles them into one program and runs it (or
+-- forge's OCaml code runs the preprocessors.  This finds the test files, compiles them into one program and runs it (or
 -- runs them in the interpreter), then runs the reflection parity net and the
 -- lemma tests.
 mod ForgeCmdTest do
@@ -340,7 +337,8 @@ mod ForgeCmdTest do
       None -> interpret(o, "", "", files)
       Some(proj) ->
         let scope = List.append(proj.deps, List.append(proj.dev_deps, proj.test_deps))
-        let? printed2 = ForgeDepsCheck.gate(world, printed, proj.root, scope)
+        let? prepared = ForgeFfi.prepare(world, cwd, printed, scope, proj)
+        let printed2 = Tuple.first(prepared)
         match ForgeBuildPaths.scoped_lib_paths(world, scope, proj) do
           (paths, loads) ->
             let toolchain = ForgeBuildPaths.toolchain_prefix(env.march_home, cwd)
@@ -349,7 +347,7 @@ mod ForgeCmdTest do
                 let _ = ForgeCheck.warn_loads(world, printed2, List.append(loads, more))
                 match granted do
                   Err(e) -> Err(e)
-                  Ok(g) -> run_in(env, o, proj, toolchain ++ g, paths, files)
+                  Ok(g) -> run_in(env, { o with flags: Tuple.second(prepared) }, proj, toolchain ++ g, paths, files)
                 end
             end
         end

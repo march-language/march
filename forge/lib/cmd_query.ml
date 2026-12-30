@@ -117,25 +117,14 @@ let run_here ?(release = false) ?target ?at ?(json = false) (args : string list)
     let rc = Sys.command c in
     if rc = 0 then Ok () else exit rc
 
-(** Through the March program (forge/march/cmd_query.march), unless the
-    project has an FFI section: its flags are worked out here, from the
-    dependencies, once they are checked. *)
+(** Through the March program (forge/march/cmd_query.march), when there is one. *)
 let run ?(release = false) ?target ?at ?(json = false) (args : string list) : (unit, string) result =
   let here () = run_here ~release ?target ?at ~json args in
   if March_program.locate () = None || Result.is_error (check_args args) then here ()
   else
-    let unchecked =
-      match Project.load_optional () with
-      | Error _ | Ok None -> Some March_program.Checked
-      | Ok (Some proj) when Cmd_build.needs_ffi proj -> None
-      | Ok (Some _) -> Some (March_program.Unchecked { quiet = false })
-    in
-    match unchecked with
-    | None -> here ()
-    | Some deps ->
       let opt name = function Some v -> [ name; v ] | None -> [] in
       match
-        March_program.run_checked deps
+        March_program.run_checked (March_program.Unchecked { quiet = false })
           ([ "query" ] @ (if release then [ "--release" ] else [])
            @ opt "--target" (Option.map Cmd_build.normalise_target target)
            @ opt "--at" at @ (if json then [ "--json" ] else []) @ ("--" :: args))

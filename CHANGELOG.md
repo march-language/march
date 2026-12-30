@@ -950,7 +950,8 @@ git log is authoritative for exact commits.
 ### Changed
 - **`forge outdated`, `forge deps`, `forge add`, `forge toolchain install`, `forge upgrade` and the archive
   commands (`forge install`, `uninstall`, `archives`, `update`, `verify`) run in March**, in `forge-march`. Same output, exit status and files.
-  Commands that check dependencies first now also download a damaged package in March.
+  Commands that check dependencies first now also download a damaged package in March, and work out the flags
+  for C code and Rust crates there.
 - **`forge deps` writes `forge.lock` in a fixed order**: packages as they are found, then registry
   packages by name. The order used to be that of an internal table. The first run may move entries; what
   they say does not change.

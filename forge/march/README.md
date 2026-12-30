@@ -41,11 +41,12 @@ written largely in March. This directory holds the parts that have moved.
 | `cmd_add.march` | `forge/lib/cmd_add.ml` | `ForgeCmdAdd`: `forge add`: the new line in forge.toml, then `forge deps` and the gate |
 | `gate.march` | `gate_dependency_change` and `update_baseline` in `forge/lib/cmd_audit.ml` | `ForgeGate`: what the packages a change brought in ask for, against forge.caps.lock |
 | `check.march` | `forge/lib/cmd_check.ml`, `check_all` and its cache in `cmd_build.ml`, `compiler_identity.ml` | `ForgeCheck`: `forge check`: the dependency check, then one `march check` over the project's files, the check cache, the count of errors and warnings, the summary line |
+| `ffi.march` | `ffi_flags_full` and `ffi_query_flags` in `forge/lib/cmd_build.ml` | `ForgeFfi`: the compiler flags for a project's C files, link flags and Rust crates, and for those of the dependencies it names; it runs `cargo` |
 | `cmd_run.march` | `forge/lib/cmd_compile.ml`, the interpreted run in `forge/lib/cmd_run.ml` | `ForgeCmdRun`: `forge compile FILE`, and `forge run` through the interpreter after forge's own preparation |
 | `cmd_build.march` | the last part of `build` in `forge/lib/cmd_build.ml`, with `compile_flags`, the background compile and the islands | `ForgeCmdBuild`: `forge build` from where the compile starts |
-| `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors, the preflight and the FFI step | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
-| `cmd_interactive.march` | `forge/lib/cmd_interactive.ml`, but for the preflight and the FFI step | `ForgeCmdInteractive`: `forge interactive` |
-| `cmd_bench.march` | `forge/lib/cmd_bench.ml`, but for the preflight and the FFI step | `ForgeCmdBench`: `forge bench`: compile each program in bench/ for release, run it, report the times |
+| `cmd_test.march` | `forge/lib/cmd_test.ml`, but for the preprocessors | `ForgeCmdTest`: `forge test`: which files, the staged selection, the compiled run and the interpreted one, reflection parity, lemma tests |
+| `cmd_interactive.march` | `forge/lib/cmd_interactive.ml` | `ForgeCmdInteractive`: `forge interactive` |
+| `cmd_bench.march` | `forge/lib/cmd_bench.ml` | `ForgeCmdBench`: `forge bench`: compile each program in bench/ for release, run it, report the times |
 | `run.march` | (`Sys.command`) | `ForgeRun`: run git or rm with forge's own stdout and stderr (`Process.run_inherit`) |
 | `warn.march` | (the `warned` table in `project.ml`) | `ForgeWarn`: print a manifest's unknown-key warnings, each one once |
 | `graph.march` | (the `Hashtbl` in `cmd_tree.ml`) | `ForgeGraph`: a dependency graph as data, and the pure lookup function over it |
@@ -64,7 +65,7 @@ written largely in March. This directory holds the parts that have moved.
 | `affected.march` | nothing | `ForgeAffected`: which tests a change reaches, as Datalog rules over the test program's graph and the record of the last run |
 | `cmd_affected.march` | nothing | `ForgeCmdAffected`: the two steps of `forge test --affected` around the run: choose the tests, then write the new record. `cmd_test.march` builds and runs |
 | `cmd_fix.march` | `forge/lib/cmd_fix.ml` | `ForgeCmdFix`: `forge fix`, in a project or on paths: ask `march --check-json` and apply the edits it gives |
-| `cmd_query.march` | `forge/lib/cmd_query.ml`, but for a project with an FFI section | `ForgeCmdQuery`: `forge query`: `march query` with the build's entry, library path and flags |
+| `cmd_query.march` | `forge/lib/cmd_query.ml` | `ForgeCmdQuery`: `forge query`: `march query` with the build's entry, library path and flags |
 | `cmd_licenses.march` | `forge/lib/cmd_licenses.ml` | `ForgeCmdLicenses`: `forge licenses` |
 | `cmd_clean.march` | `forge/lib/cmd_clean.ml` | `ForgeCmdClean`: `forge clean` |
 | `cmd_version.march` | `forge/lib/cmd_version.ml`, `rewrite_version_line` in `versioning.ml` | `ForgeCmdVersion`: `forge version` |
@@ -180,14 +181,15 @@ then prints the table and runs `forge-march outdated FACTS_FILE` for the report.
 The client runs with a limit of 30 seconds, and without `FORGE_TOKEN` in its
 environment: nothing it reads needs a key.
 
-forge does the check itself, before it starts the program, when something in
-between needs the dependencies or would report first:
+The FFI step comes right after the check, in `ForgeFfi.prepare`: it reads the
+dependencies' manifests, so they must be the right ones.
 
-- a project with an `[[ffi]]` or `[[ffi.rust]]` section (`Cmd_build.before_handover`);
+forge does both itself when something in between needs them or would report
+first:
+
 - `forge build` for JavaScript (it installs npm packages) or without an entry file;
 - `forge check` with a `rules.dl` (`Cmd_check.through_program`);
-- `run --compiled FILE`, `install`, `facts` and `impact`, which are still
-  OCaml.
+- `run --compiled FILE`, `facts` and `impact`, which are still OCaml.
 
 ## `forge deps` and `forge add`: who puts the files back
 
@@ -287,7 +289,7 @@ plain breadth-first walk.
 
 ## What the test covers
 
-`forge/test/test_forge_march.ml`, twenty-six cases:
+`forge/test/test_forge_march.ml`, twenty-seven cases:
 
 1. 43 dependency graphs: tree, reachable set, cycles, paths, proof.
 2. 509 manifests (76 written by hand, 33 `rlimit` values, 400 damaged copies
@@ -509,6 +511,9 @@ plain breadth-first walk.
     token in `GITHUB_TOKEN` must not show up anywhere.
 26. `forge install`, `uninstall`, `archives`, `update` and `verify`: 14 setups and
     61 forms of the command, with git repositories on the disk.
+27. C code and Rust crates: 21 projects with every kind of section, for every
+    target, in front of `run`, `build`, `test`, `interactive`, `bench` and `query`.
+    A `cargo` in shell writes the archives, or fails.
 
 A `forge run` that Ctrl-C ends can report another code than the OCaml forge:
 130 where OCaml's `Sys.command` gives 255.
@@ -562,12 +567,11 @@ the other.
 the interpreter. forge's OCaml code keeps what comes first: it decides what
 kind of run this is (a topology app and `--compiled` stay in OCaml whole),
 checks the topology, sets `MARCH_GRANT` for `--grant`, and for a run inside
-a project installs the toolchain when it is missing, runs the dependency
-preflight and builds the FFI flags, which may run cargo
+a project installs the toolchain when it is missing
 (`Cmd_run.prepare_interpreted`). It then runs
-`forge-march run [--dump-phases] --ffi-flags FLAGS [--file FILE] -- ARGS...`,
-and the program finds the entry, works out the library path and the grants,
-and runs the interpreter with its own stdin, stdout and stderr
+`forge-march --check-deps run [--dump-phases] [--file FILE] -- ARGS...`,
+and the program finds the entry, checks the dependencies, works out the FFI
+flags, the library path and the grants, and runs the interpreter with its own stdin, stdout and stderr
 (`Process.run_inherit`).
 
 `forge compile FILE` is moved whole: it reads no project.
@@ -575,13 +579,14 @@ and runs the interpreter with its own stdin, stdout and stderr
 ## `forge build`: the last part
 
 `Cmd_build.build` does the topology check, the lockfile and toolchain
-checks, the preprocessors, the dependency preflight, the FFI and npm steps
-and the protocol flags. It then runs
+checks, the preprocessors and the protocol flags, and for JavaScript the
+dependency check and the npm packages too. It then runs
 
     forge-march build [--release] [--dump-phases] [--target T] [--suffix S]
                       [--flags FLAGS] --started MS --error-file FILE
 
-with the compiler flags those steps produced. The program works out the
+with the compiler flags those steps produced. The program checks the
+dependencies and does the FFI step when they are left to it, works out the
 library path and the output's name, compiles the entry into a staging
 directory while it checks every other file, prints the summary, and builds
 the islands.
@@ -596,15 +601,14 @@ code's message does not say why.
 
 ## `forge test` and `forge interactive`
 
-forge's OCaml code runs the preprocessors (for `test`), the dependency
-preflight and the FFI step (`Cmd_test.prepare`, `Cmd_interactive.prepare`),
-then runs
+forge's OCaml code runs the preprocessors (for `test`, `Cmd_test.prepare`), then
+runs
 
     forge-march test [--verbose] [--coverage] [--skip-properties] [--release]
                      [--reflection-parity] [--affected [--explain]]
                      [--filter P] [--seed S]
-                     [--flags FLAGS] [--file FILE]... --error-file FILE
-    forge-march interactive [--flags FLAGS] --error-file FILE
+                     [--file FILE]... --error-file FILE
+    forge-march interactive --error-file FILE
 
 `forge watch` and a workspace run go on after a failed test run, so the
 error comes back as for `forge build`. OCaml looks for a test file too, only
@@ -618,7 +622,7 @@ before it prepares anything. `forge/test/test_affected.ml` tests it.
 `forge test --upgrade-from` is not moved.
 
 `forge bench` is split the same way:
-`forge-march bench [--json] [--flags FLAGS] [--filter NAME] --error-file FILE`.
+`forge-march bench [--json] [--filter NAME] --error-file FILE`.
 It times a program with `System.monotonic_ns`; OCaml reads the wall clock.
 
 `forge lint` has not moved. It runs its rules over the compiler's syntax tree

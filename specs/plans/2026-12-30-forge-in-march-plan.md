@@ -139,9 +139,10 @@ program's environment. It goes to the client on stdin today. Test that.
 | 4c | `search` | return the index, or answer the query |
 | 4d | `refine`, `ffi gen-c`, `ffi add-rust` | parse and splice for `refine`; D1 for `gen-c` |
 
-This phase also moves the FFI build step (native sources and Rust crates) out
-of `cmd_build.ml`, which finishes `build`, `run`, `test`, `interactive` and
-`bench` for projects with an FFI section.
+The FFI build step (native sources and Rust crates) moved out of
+`cmd_build.ml` early (**done**, `specs/progress/2026-12-30-forge-ffi-step-in-march.md`),
+which finished `run`, `test`, `interactive`, `bench` and `query` for projects
+with an FFI section. `build` still starts in OCaml.
 
 ### Phase 5: capabilities, topology, release bundles (4,265 lines, 5 rounds)
 

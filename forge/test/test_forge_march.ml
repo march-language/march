@@ -1140,7 +1140,7 @@ let driver =
     match names do
       Nil -> ()
       Cons(name, rest) ->
-        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: None, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+        let world = { home: Some(home), offline: offline, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
         out("cache [" ++ show_pairs(coords) ++ "] offline " ++ yes(offline) ++ " strict " ++ yes(strict) ++ " " ++ name ++ ": "
             ++ opt(ForgeProject.cache_dir(world, coords, strict, name)))
         cache_case(home, coords, offline, strict, rest)
@@ -1436,7 +1436,7 @@ let driver =
   end
 
   fn bp_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: None, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("bp " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -1473,7 +1473,7 @@ let driver =
   end
 
   fn key_case(home : String, root : String, name : String) : Unit do
-    let world = { home: Some(home), offline: false, warned: Nil, check_deps: None, client: ForgeProject.FpNoClient, registry: "", quiet: false }
+    let world = { home: Some(home), offline: false, warned: Nil, check_deps: false, client: ForgeProject.FpNoClient, registry: "", quiet: false }
     match ForgeProject.load_from_dir(root) do
       (_, _, Err(_)) -> out("key " ++ name ++ ": no project")
       (_, _, Ok(p)) ->
@@ -2997,16 +2997,16 @@ let test_run_agrees () =
   (* The plain form forge gives the program for a run: the first word after
      `run` is the file, the rest are the program's arguments. *)
   let bare_run form =
-    if form = "run" then Some "run --ffi-flags '' --"
+    if form = "run" then Some "run --"
     else if has "'" form || has "--grant" form || has "--dump-phases" form then None
     else
       let rest = String.sub form 4 (String.length form - 4) in
       match String.index_opt rest ' ' with
-      | None -> Some (Printf.sprintf "run --ffi-flags '' --file %s --" rest)
+      | None -> Some (Printf.sprintf "run --file %s --" rest)
       | Some i ->
         let file = String.sub rest 0 i and args = String.sub rest (i + 1) (String.length rest - i - 1) in
         (* forge's own command line drops a `--`; the program's keeps what follows it. *)
-        if has " -- " (" " ^ args ^ " ") then None else Some (Printf.sprintf "run --ffi-flags '' --file %s -- %s" file args)
+        if has " -- " (" " ^ args ^ " ") then None else Some (Printf.sprintf "run --file %s -- %s" file args)
   in
   each run_trees ~bare:bare_run
     ~inspect:"echo calls:; cat calls.log; echo files:; find . -path ./bin -prune -o -path ./tmp -prune -o -type f -print | sort; echo kept:; ls tmp"
@@ -3035,7 +3035,7 @@ let test_run_agrees () =
       let status, out, _, _ = fresh_outcome t ~setup:(wrapper ^ " && " ^ app_tree) ~inspect:"true" ~dir:"app" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ env) (forge ^ " " ^ args) in
       Alcotest.(check string) ("forge " ^ args ^ ": what the program is given") ("got: " ^ passed ^ "\n") out;
       Alcotest.(check int) ("forge " ^ args ^ ": the program's status") 7 status)
-    [ ("run", "[--check-deps] [run] [--ffi-flags] [] [--]"); ("run --dump-phases scratch.march a 'b c'", "[--check-deps] [run] [--dump-phases] [--ffi-flags] [] [--file] [scratch.march] [--] [a] [b c]");
+    [ ("run", "[--check-deps] [run] [--]"); ("run --dump-phases scratch.march a 'b c'", "[--check-deps] [run] [--dump-phases] [--file] [scratch.march] [--] [a] [b c]");
       ("compile scratch.march", "[compile] [--] [scratch.march]") ];
   (* A MARCH_GRANT in the person's environment is for the programs they run;
      forge-march is one too, and must not be narrowed by it. *)
@@ -3421,8 +3421,8 @@ let test_bench_agrees () =
     (fun (form, passed) ->
       let status, out, err, _ = fresh_outcome t ~setup:(setup bench_stand_in suite) ~inspect:"true" ~dir:"p" ~env:("FORGE_MARCH_BIN=" ^ Filename.quote fake ^ " " ^ path) (forge ^ " " ^ form) in
       Alcotest.(check (triple int string string)) ("forge " ^ form ^ ": what the program is given") (1, "got: " ^ passed ^ "\n", "error: made up\n") (status, out, err))
-    (* No benchmark matches `a b`, so there is nothing to check. *)
-    [ ("bench", "[--check-deps] [bench]"); ("bench 'a b' --json", "[bench] [--json] [--filter] [a b]") ];
+    (* With --json, what is said about downloads must not be on stdout. *)
+    [ ("bench", "[--check-deps] [bench]"); ("bench 'a b' --json", "[--check-deps] [--quiet] [bench] [--json] [--filter] [a b]") ];
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── `forge fix` and `forge query` ────────────────────────────────────── *)
@@ -3946,7 +3946,7 @@ let add_trees t (main, tagged) =
     ("a downgrade", "p", all [ toml (net "1.1.0"); baseline [ ("net", [ "IO.Network" ]) ] ], "sed -i 's/1.1.0/1.0.0/' p/forge.toml", [ "! deps" ]) ]
 
 let test_add_agrees () = compare_deps add_trees
-    [ ("worked", 49); ("failed", 15); ("refused", 6); ("accepted", 4); ("nothing new", 5); ("no baseline", 25); ("kept unresolved", 13); ("not analyzable", 2); ("there already", 2) ]
+    [ ("worked", 49); ("failed", 15); ("refused", 6); ("accepted", 4); ("nothing new", 5); ("no baseline", 25); ("kept unresolved", 12); ("not analyzable", 2); ("there already", 2) ]
 
 (* ── Installing a toolchain ───────────────────────────────────────────── *)
 
@@ -4166,7 +4166,7 @@ let test_deps_check_everywhere_agrees () =
   List.iter
     (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
     [ ("runs repaired a package", !repaired, 20); ("runs refused one", !refused, 15); ("runs went on to the compiler", !ran, 80) ];
-  (* Who does the check: the program, unless there is an FFI step. *)
+  (* Who does the check: the program, but for JavaScript, whose npm packages are installed in between. *)
   let fake = Filename.concat t "fake" in
   write fake "#!/bin/sh\nprintf 'got:'; while [ $# -gt 0 ]; do case \"$1\" in --check-deps|run|build|test|interactive|bench) printf ' %s' \"$1\";; esac; shift; done; echo\nexit 1\n";
   ignore (sh t "chmod +x fake");
@@ -4180,8 +4180,76 @@ let test_deps_check_everywhere_agrees () =
     [ ("everything as locked", "true",
        [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("test", "--check-deps test"); ("interactive", "--check-deps interactive"); ("bench", "--check-deps bench");
          ("build --target js", "build") ]);
-      ("C code", List.assoc "C code and a changed package" more, [ ("run", "run"); ("build", "build"); ("test", "test"); ("interactive", "interactive"); ("bench", "bench") ]) ];
+      ("C code", List.assoc "C code and a changed package" more, [ ("run", "--check-deps run"); ("build", "--check-deps build"); ("build --target js", "build") ]) ];
   ignore (Sys.command (Printf.sprintf "chmod -R u+w %s; rm -rf %s" (Filename.quote t) (Filename.quote t)))
+
+(* ── C code and Rust crates ───────────────────────────────────────────── *)
+
+let ffi_trees t =
+  let all = String.concat " && " in
+  let app ?(deps = "") ffi = all [ check_file "p/forge.toml" (Printf.sprintf "[package]\nname = \"p\"\ntype = \"app\"\nodd = 1\n%s%s" deps ffi); check_file "p/lib/p.march" (good "P"); check_file "p/lib/q.march" (good "Q"); check_file "p/test/test_p.march" (good "TestP"); check_file "p/bench/b.march" (good "B") ] in
+  let dep ?(ffi = "") ?(rest = "") dir = all [ check_file (dir ^ "/forge.toml") (Printf.sprintf "[package]\nname = \"%s\"\ntype = \"lib\"\nhue = 1\n%s%s" (Filename.basename dir) rest ffi); check_file (dir ^ "/lib/x.march") (good "X") ] in
+  let c = "[[ffi]]\nsources = [\"c/x.c\", \"/abs/y's.c\"]\ninputs = [\"c/x.h\"]\nlink = [\"-lm\", \"native/z.a\", \"-Lvendor\", \"-Iinc\"]\n" in
+  let rust ?(path = "rs") lib = Printf.sprintf "[[ffi.rust]]\ncrate = \"%s\"\nlib = \"%s\"\n" path lib in
+  let crate dir = check_file (dir ^ "/Cargo.toml") "[package]\n" in
+  let wants names = Printf.sprintf "[[ffi]]\ndependencies = [%s]\n" (String.concat ", " (List.map (Printf.sprintf "%S") names)) in
+  let d = "[deps]\nd = { path = \"../d\" }\n" in
+  let some = [ "run"; "build"; "query fn P.one" ] and every = [ "run"; "run lib/q.march a"; "build"; "build --release"; "build --target linux/arm64"; "build --target browser"; "build --target js"; "test"; "interactive"; "bench"; "bench --json"; "query fn P.one"; "query fn P.one --target linux/amd64" ] in
+  [ ("C code", app c, every); ("for each system", app (c ^ "[[ffi]]\nos = \"linux\"\nsources = [\"c/linux.c\"]\nlink = [\"-lrt\"]\n[[ffi]]\nos = \"macos\"\nsources = [\"c/mac.c\"]\n"), every);
+    ("a crate", all [ app (c ^ rust "one"); crate "p/rs" ], every @ [ "--offline run"; "--offline bench --json" ]);
+    ("two crates", all [ app (rust "one" ^ rust ~path:(t ^ "/c/far") "two"); crate "p/rs"; crate "far" ], some);
+    ("a crate that is built", all [ app (rust "one"); crate "p/rs"; "mkdir -p p/rs/target/release && touch p/rs/target/release/libone.a" ], [ "query fn P.one"; "query fn P.one --target linux/arm64" ]);
+    ("a crate that does not build", all [ app (rust "one"); crate "p/rs"; "touch p/rs/fail" ], some @ [ "test"; "interactive"; "bench --json" ]);
+    ("a crate with another name", all [ app (rust "one"); crate "p/rs"; "touch p/rs/nothing" ], some); ("a crate that is not there", app (rust "one"), some);
+    ("a crate that does not build, and a file that is wrong", all [ app (rust "one"); crate "p/rs"; "touch p/rs/fail"; check_file "p/lib/q.march" (wrong "Q") ], [ "build" ]);
+    ("a dependency's code", all [ app ~deps:d (wants [ "d" ]); dep ~ffi:(c ^ "[[ffi]]\nos = \"linux\"\nlink = [\"-L sub/dir\", \"-L\", \"-L/abs\", \"\"]\n") "d" ], every);
+    ("a dependency's code that is not asked for", all [ app ~deps:d c; dep ~ffi:c "d" ], some);
+    ("a dependency's crate", all [ app ~deps:d (wants [ "d"; "d" ] ^ rust "own"); crate "p/rs"; dep ~ffi:(rust "one") "d"; crate "d/rs" ], some @ [ "test"; "bench --json"; "--offline run" ]);
+    ("a dependency of a dependency", all [ app ~deps:d (wants [ "e" ]); dep ~rest:"[deps]\ne = { path = \"../far/e\" }\n" "d"; dep ~ffi:c "far/e" ], some);
+    ("a name that is no dependency", app ~deps:d (wants [ "nope" ]) ^ " && " ^ dep "d", some @ [ "test"; "interactive"; "bench --json" ]);
+    ("a dependency that is not there", app ~deps:d (wants [ "d" ]), some); ("a dependency that is not installed", app ~deps:"[deps]\ng = { git = \"nowhere\", branch = \"main\" }\n" (wants [ "g" ]), some);
+    ("a dependency for development", all [ app ~deps:"[dev-deps]\nd = { path = \"../d\" }\n" (wants [ "d" ]); dep ~ffi:c "d" ], [ "run"; "build"; "build --release"; "test"; "query fn P.one --release" ]);
+    ("a dependency for tests", all [ app ~deps:"[test-deps]\nd = { path = \"../d\" }\n" (wants [ "d" ]); dep ~ffi:c "d" ], [ "run"; "test" ]);
+    ("only for another system", all [ app ~deps:d "[[ffi]]\nos = \"macos\"\ndependencies = [\"d\"]\nsources = [\"m.c\"]\n"; dep ~ffi:c "d" ], some);
+    ("a library", all [ app c; "sed -i 's/\"app\"/\"lib\"/' p/forge.toml" ], [ "build"; "test"; "query fn P.one lib/p.march" ]) ]
+
+let test_ffi_agrees () =
+  let forge = Filename.quote (resolve "MARCH_TEST_FORGE_BIN") in
+  let march_forge = Filename.quote (compile ~name:"forge-march" (Filename.concat (resolve "MARCH_TEST_FORGE_MARCH_DIR") "forge.march")) in
+  let t = Filename.temp_dir "forge_march_ffi" "" in
+  let c = Filename.concat t "c" in
+  let script name lines = Printf.sprintf "mkdir -p bin && printf '%%s\\n' '#!/bin/sh' %s > bin/%s && chmod +x bin/%s" (String.concat " " (List.map Filename.quote lines)) name name in
+  let base =
+    String.concat " && "
+      [ "mkdir -p tmp mhome home";
+        script "march"
+          [ call_line; "[ \"$1\" = check ] && { grep -q '\"x\"' $(echo \"$*\" | tr ' ' '\\n' | grep '[.]march$') && { echo 'x.march:1:1: error: wrong' >&2; exit 1; }; exit 0; }"; "line=\"$*\"; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done";
+            "[ -z \"$out\" ] && { echo \"interpreted $line\"; exit 0; }"; "printf '#!/bin/sh\\necho the program ran\\n' > \"$out\" && chmod +x \"$out\"" ];
+        script "cargo"
+          [ "echo \"cargo in $PWD: $*\" >> " ^ Filename.quote (Filename.concat c "calls.log"); "echo building; echo noise >&2"; "[ -f fail ] && exit 101"; "[ -f nothing ] && exit 0";
+            "out=target; while [ $# -gt 0 ]; do [ \"$1\" = --target-dir ] && out=$2; shift; done"; "mkdir -p \"$out/release\" && for l in one two own; do touch \"$out/release/lib$l.a\"; done" ] ] in
+  let env = deps_env c in
+  let inspect = "echo calls:; sort calls.log | sed 's/forge-compile[.][0-9]*/forge-compile.PID/g'; echo files:; find . -path ./bin -prune -o -print | sort; echo tmp:; ls -A tmp" in
+  let has needle text = match Str.search_forward (Str.regexp_string needle) text 0 with _ -> true | exception Not_found -> false in
+  let flagged = ref 0 and cargo = ref 0 and errors = Hashtbl.create 16 in
+  List.iter
+    (fun (name, tree, forms) ->
+      List.iter
+        (fun form ->
+          let where = Printf.sprintf "%s, `forge %s`" name form in
+          let outcome bin =
+            let s, o, e, l = fresh_outcome t ~setup:(base ^ " && " ^ tree) ~inspect ~dir:"p" ~env:(env ^ " FORGE_MARCH_BIN=" ^ bin) (forge ^ " " ^ form) in
+            (s, mask_bench (mask_times o), e, l) in
+          let ((status, _, err, left) as ocaml) = outcome "off" in
+          check_same_outcome where ocaml (outcome march_forge);
+          if has "--ffi-" left then incr flagged;
+          if has "cargo in" left then incr cargo;
+          if status <> 0 then Hashtbl.replace errors err ())
+        forms)
+    (ffi_trees t);
+  List.iter (fun (what, n, least) -> if n < least then Alcotest.failf "only %d %s" n what)
+    [ ("runs gave the compiler FFI flags", !flagged, 50); ("runs built a crate", !cargo, 25); ("different errors", Hashtbl.length errors, 8) ];
+  ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote t)))
 
 (* ── The handover: forge runs the March program ───────────────────────── *)
 
@@ -4321,4 +4389,5 @@ let () =
           Alcotest.test_case "forge deps installs, locks and reports the same from both" `Slow test_deps_agrees;
           Alcotest.test_case "forge add, and what a change may bring in, is the same from both" `Slow test_add_agrees;
           Alcotest.test_case "installing, choosing and upgrading a toolchain is the same from both" `Slow test_install_agrees;
-          Alcotest.test_case "installing, updating and checking tools is the same from both" `Slow test_archives_agree ] ) ]
+          Alcotest.test_case "installing, updating and checking tools is the same from both" `Slow test_archives_agree;
+          Alcotest.test_case "C code and Rust crates give the compiler the same flags from both" `Slow test_ffi_agrees ] ) ]
