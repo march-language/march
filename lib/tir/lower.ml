@@ -897,8 +897,12 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       ~ambient:(fn_names stdlib_context @ fn_names ambient_decls) (fn_names entry_decls) in
   _current_module_fns := top_level_fns;
   Lower_state._top_level_fns := top_level_fns;
+  (* The entry module's, with the modules generated from its declarations. *)
+  let own_decls =
+    List.filter (fun d ->
+        not (March_typecheck.Typecheck_layer.from_other_file ~entry_file d)) m.mod_decls in
   let import_index = lazy (Lower_imports.build_index
-      ~entry:(!Lower_state._entry_prefix, entry_decls) (stdlib_context @ m.mod_decls)) in
+      ~entry:(!Lower_state._entry_prefix, own_decls) (stdlib_context @ m.mod_decls)) in
   (* Pass 1: Collect interface/impl declarations first so that interface
      method resolution is available when lowering function bodies.
      Recursively processes DMod contents so that impls declared inside
@@ -1207,7 +1211,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   in
   build_default_dispatch "" all_context_decls;
   if !Lower_state._entry_prefix <> "" then
-    build_default_dispatch !Lower_state._entry_prefix entry_decls;
+    build_default_dispatch !Lower_state._entry_prefix own_decls;
   _default_dispatch := default_dispatch;
   (* Pre-pass: Lower top-level DFn declarations from stdlib_context so that
      monomorphization can specialize them at user call sites.  These are

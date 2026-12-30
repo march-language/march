@@ -10046,7 +10046,8 @@ let under_entry_name ~(entry : string) (n : string) (env : env) : env =
     calls `App.f`, or imports it, as it would any other module's. *)
 let without_entry_fns env d check =
   match d with
-  | Ast.DMod _ when env.entry_fns <> [] && Typecheck_layer.decl_file d <> env.entry_file ->
+  | Ast.DMod _ when env.entry_fns <> []
+                 && Typecheck_layer.from_other_file ~entry_file:env.entry_file d ->
     let bind name var arity e =
       { e with vars = StrMap.update name (fun _ -> var) e.vars;
                fn_arities = StrMap.update name (fun _ -> arity) e.fn_arities } in
@@ -11921,7 +11922,8 @@ and check_decls_with_callarity ?plan env decls =
               close_dep_group env ~siblings members
             | _ -> env in
         let env =
-          if top_level && env.entry_file <> "" && Typecheck_layer.decl_file d = env.entry_file
+          if top_level && env.entry_file <> ""
+             && not (Typecheck_layer.from_other_file ~entry_file:env.entry_file d)
           then under_entry_name ~entry:env.current_module n.Ast.txt env else env in
         refresh env
       | _ -> env)
@@ -15534,7 +15536,8 @@ let bind_below_entry ~prebind ~entry_file (m : Ast.module_) (env : env) : env =
   if entry_file = "" then env
   else
     List.fold_left (fun e d -> match d with
-        | Ast.DMod (n, Ast.Public, _, _) when Typecheck_layer.decl_file d = entry_file ->
+        | Ast.DMod (n, Ast.Public, _, _)
+          when not (Typecheck_layer.from_other_file ~entry_file d) ->
           under_entry_name ~entry:m.Ast.mod_name.txt n.txt e
         | _ -> e) { env with entry_file } m.Ast.mod_decls
 

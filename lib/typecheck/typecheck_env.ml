@@ -2129,7 +2129,8 @@ let note_program_members ~(entry : string) ~(entry_file : string) (decls : Ast.d
           List.iter (fun p -> Hashtbl.add program_members p ("", Private_member)) inner_paths;
           go inner_paths inner
         | _ -> ()) decls in
-  let of_entry d = entry_file <> "" && Typecheck_layer.decl_file d = entry_file in
+  let of_entry d =
+    entry_file <> "" && not (Typecheck_layer.from_other_file ~entry_file d) in
   let entry_decls = List.filter of_entry decls in
   if entry_decls <> [] then begin
     Hashtbl.add program_members entry ("", Private_member);

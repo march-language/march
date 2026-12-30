@@ -5307,12 +5307,18 @@ let eval_module_group (env : env) (decls : decl list) : env =
     cannot be told from the prelude's. *)
 let entry_public_fns (m : module_) : string list =
   let file = m.mod_name.span.file in
+  (* A module's file is the first one found in it (the loader's wrapper has
+     none).  One without any was generated from the entry's declarations. *)
+  let rec file_of d = match top_level_decl_file d, d with
+    | (Some _ as f), _ -> f
+    | None, DMod (_, _, inner, _) -> List.find_map file_of inner
+    | None, _ -> None in
   if file = "" || file = March_ast.Ast.dummy_span.file then []
   else
     public_fn_paths "" (List.filter (fun d ->
-        match d with
-        | DMod (n, _, _, sp) -> sp.file = file || n.span.file = file
-        | _ -> top_level_decl_file d = Some file) m.mod_decls)
+        match file_of d with
+        | Some f -> f = file || f.[0] = '<'
+        | None -> true) m.mod_decls)
 
 let eval_module_env ?launch (m : module_) : env =
   (* The launch happens as soon as [Authority] is defined: right after the
