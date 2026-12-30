@@ -18,7 +18,7 @@ let known_builtin_names =
     "install"; "uninstall"; "archives"; "update"; "verify";
     "toolchain"; "upgrade"; "watch"; "bench"; "version"; "release";
     "licenses"; "tree"; "outdated"; "why"; "search"; "notebook"; "doc"; "phases"; "cap"; "audit"; "ffi"; "fix"; "help";
-    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query"; "facts" ]
+    "completions"; "deploy"; "hot-reload"; "topology"; "cluster"; "host"; "observe"; "diagnose"; "top"; "status"; "query"; "facts"; "impact" ]
 
 (* --------------------------------------------------------- pre-dispatch ---
    Archive tasks look like "bastion.new" — dotted namespaces not used by any
@@ -182,6 +182,12 @@ let build_cmd =
                  cross-compile a dynamic-glibc Linux binary via $(b,zig cc). \
                  Use $(b,js) to emit an ES module (.mjs) for browsers and Node.js.")
   in
+  let hot_reload =
+    Arg.(value & flag & info ["hot-reload"]
+           ~doc:"Make a debug build hot-reloadable, as a $(b,--release) build of a project with a \
+                 $(b,[hot-reload]) section always is. A plain dev build is not, and \
+                 $(b,forge deploy hot) cannot patch it.")
+  in
   let wasm_tracing_heap =
     Arg.(value & flag & info ["wasm-tracing-heap"]
            ~doc:"Use the host-driven tracing heap with $(b,--target wasm32-unknown-unknown).")
@@ -194,12 +200,19 @@ let build_cmd =
      | Error _ -> ());
     Printf.printf "built: %s\n%!" binary
   in
-  let run r d f pkg tgt tracing_heap =
+  let run r hr d f pkg tgt tracing_heap =
     if tracing_heap && not (Cmd_build.is_browser_target tgt) then begin
       prerr_endline "error: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
       exit 1
     end;
     let extra_flags = if tracing_heap then " --wasm-tracing-heap" else "" in
+    let build () =
+      match Project.load () with
+      | Ok proj when hr && Cmd_build.hcr_of proj = None ->
+        Error "--hot-reload needs an app with module_prefix and public_key in forge.toml's [hot-reload]"
+      | _ ->
+        Cmd_build.build ~release:r ~hot_reload:(r || hr) ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags ()
+    in
     let cwd = Sys.getcwd () in
     match Workspace.find_root cwd with
     | Some root when root = cwd ->
@@ -207,23 +220,23 @@ let build_cmd =
       if members <> [] then
         (match Workspace.run_for_members ~root ~members ~package:pkg
                  (fun () ->
-                    match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+                    match build () with
                     | Ok binary -> report binary; Ok ()
                     | Error m   -> Error m) with
          | Ok ()   -> ()
          | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
       else begin
-        match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+        match build () with
         | Ok binary -> report binary
         | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
       end
     | _ ->
-      match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
+      match build () with
       | Ok binary -> report binary
       | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "build" ~doc:"Build the current project")
-    Term.(const run $ release $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
+    Term.(const run $ release $ hot_reload $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
 
 (* ----------------------------------------------------------------- forge check *)
 
@@ -234,7 +247,8 @@ let check_cmd =
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   (* Half moved: the dependency preflight (it hashes cached trees and may
-     fetch one again) runs here, and the March program does the rest.  It
+     fetch one again) runs here, then the March program typechecks, then the
+     project's own rules run (Cmd_check.project_rules).  The March program
      loads the project again; the preflight changes nothing it reads except a
      dependency tree it had to replace. *)
   let run () =
@@ -243,10 +257,19 @@ let check_cmd =
     | Some _ ->
       match Cmd_check.prepare () with
       | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
-      | Ok _ -> March_program.run_or [ "check" ] ocaml
+      | Ok (proj, _, _, _) ->
+        match March_program.run [ "check" ] with
+        | None -> ocaml ()
+        | Some 0 ->
+          (match Cmd_check.project_rules proj with
+           | Ok None -> ()
+           | Ok (Some held) -> Printf.printf "%s\n%!" held
+           | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
+        | Some status -> exit status
   in
   Cmd.v (Cmd.info "check"
-           ~doc:"Typecheck every .march file in the project without producing a binary")
+           ~doc:"Typecheck every .march file in the project without producing a binary, and run the \
+                 project's own rules (rules.dl) if it has them")
     Term.(const run $ const ())
 
 (* ------------------------------------------------------------------- forge fix *)
@@ -384,6 +407,14 @@ let test_cmd =
                  interpreter on generated inputs, boundary Ints included (refinement reflection's \
                  parity net); fail on a mismatch or an interpreter failure")
   in
+  let affected =
+    Arg.(value & flag & info ["affected"]
+           ~doc:"Run only the tests that a change since their last passing run can reach. Tests that \
+                 read a file, the network or the environment always run")
+  in
+  let explain =
+    Arg.(value & flag & info ["explain"] ~doc:"With --affected: say why each test runs")
+  in
   let files =
     Arg.(value & pos_all string [] &
          info [] ~docv:"FILE" ~doc:"Test files to run (default: all test files under test/)")
@@ -398,7 +429,11 @@ let test_cmd =
                  test's own checks fail or the reload servers report dropped messages, \
                  hard-deadline kills or lost markers. Runs instead of the unit tests.")
   in
-  let run v c f s sp r rp fs pkg up =
+  let run v c f s sp r rp aff expl fs pkg up =
+    if expl && not aff then begin
+      prerr_endline "error: --explain needs --affected"; exit 1
+    end;
+    let affected = if aff then Some expl else None in
     match up with
     | Some ref_ ->
       (match Upgrade_test.run ~ref_ () with
@@ -411,14 +446,14 @@ let test_cmd =
       let members = Workspace.members_from_root root in
       if members <> [] then
         handle (Workspace.run_for_members ~root ~members ~package:pkg
-                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ()))
+                  (fun () -> Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ()))
       else
-        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+        handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
     | _ ->
-      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ~files:fs ())
+      handle (Cmd_test.run ~verbose:v ~coverage:c ~filter:f ~seed:s ~skip_properties:sp ~release:r ~reflection_parity:rp ?affected ~files:fs ())
   in
   Cmd.v (Cmd.info "test" ~doc:"Run the test suite")
-    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ files $ workspace_package_flag $ upgrade_from)
+    Term.(const run $ verbose $ coverage $ filter $ seed $ skip_props $ release $ reflection_parity $ affected $ explain $ files $ workspace_package_flag $ upgrade_from)
 
 (* ------------------------------------------------------------------ forge lint *)
 
@@ -644,7 +679,8 @@ let deps_cmd =
   in
   let install_term =
     Term.(const (fun ac ->
-        handle (Cmd_audit.deps_with_gate ~accept:ac ~resolve:Cmd_deps.run))
+        handle (Cmd_audit.deps_with_gate ~on_refused:Cmd_audit_paths.explain_refusal
+                  ~on_accepted:(fun only -> Cmd_audit_paths.record ~only ()) ~accept:ac ~resolve:Cmd_deps.run))
           $ accept_caps)
   in
   Cmd.group ~default:install_term
@@ -1141,6 +1177,43 @@ let outdated_cmd =
            ~doc:"Show dependencies that have a newer version available in the registry")
     Term.(const (fun () -> handle (Cmd_outdated.run ())) $ const ())
 
+let impact_cmd =
+  let name =
+    Arg.(required & pos 0 (some string) None & info [] ~docv:"PACKAGE" ~doc:"The dependency to compare")
+  in
+  let wanted =
+    Arg.(value & opt (some string) None &
+         info ["to"] ~docv:"VERSION"
+           ~doc:"Compare with this release, or, for a git dependency, this tag, branch or commit. \
+                 Without it: the newest release, or the head of the branch the project follows")
+  in
+  let path =
+    Arg.(value & opt (some string) None &
+         info ["path"] ~docv:"DIR" ~doc:"Compare with the copy of the package in $(docv)")
+  in
+  let all =
+    Arg.(value & flag & info ["all"] ~doc:"List the changes the project does not use, too")
+  in
+  let run name wanted path all =
+    match Cmd_impact.run ~all ?path ?wanted ~name () with
+    | Ok 0 -> ()
+    | Ok status -> exit status
+    | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
+  in
+  Cmd.v (Cmd.info "impact"
+           ~doc:"Show what another version of a dependency would change for this project"
+           ~man:[
+             `S Manpage.s_description;
+             `P "Typechecks the project with the other version in place of the installed one, and \
+                 changes nothing on disk. Lists the code that would stop compiling, with the change \
+                 behind each error, and the code that still compiles but would run changed code. \
+                 Exits with status 1 when something would stop compiling.";
+             `S Manpage.s_examples;
+             `Pre "  forge impact netlib                # the newest release\n\
+                  \  forge impact netlib --to 2.1.0\n\
+                  \  forge impact netlib --path ../netlib" ])
+    Term.(const run $ name $ wanted $ path $ all)
+
 let why_cmd =
   let name =
     Arg.(required & pos 0 (some string) None &
@@ -1176,7 +1249,7 @@ let compile_cmd =
     Arg.(required & pos 0 (some string) None &
          info [] ~docv:"FILE" ~doc:"Path to the .march source file to compile")
   in
-  let run f = handle (Cmd_compile.run ~file:f ()) in
+  let run f = March_program.run_or [ "compile"; "--"; f ] (fun () -> handle (Cmd_compile.run ~file:f ())) in
   Cmd.v (Cmd.info "compile"
            ~doc:"Compile a single .march file and dump all compiler phases to trace/phases/phases.json")
     Term.(const run $ file)
@@ -1307,7 +1380,26 @@ let facts_cmd =
   in
   let fail m = Printf.eprintf "error: %s\n%!" m; exit 1 in
   let finish = function Ok 0 -> () | Ok status -> exit status | Error m -> fail m in
-  let run rules goal why_cap from all explain =
+  let obligations =
+    Arg.(value & flag &
+         info ["obligations"]
+           ~doc:"Print $(b,obligation) facts too: each contract the refinement checker looked at, and \
+                 its verdict. Needs z3. $(b,--rules) collects them by itself when the rules read them")
+  in
+  let actors =
+    Arg.(value & flag &
+         info ["actors"]
+           ~doc:"List the actors that may wait for each other's answers for good, the messages no \
+                 code makes and the actors no code starts")
+  in
+  let run rules goal why_cap from all explain obligations actors =
+    if actors then begin
+      if rules <> None || goal <> None || why_cap <> None || from <> None || all || explain || obligations then
+        fail "--actors is a question of its own and takes no other option";
+      finish (Cmd_facts.actors ())
+    end else begin
+    if obligations && (rules <> None || why_cap <> None) then
+      fail "--obligations is for printing the facts; --rules collects them when the rules read them";
     match rules, why_cap with
     | Some _, Some _ -> fail "--rules and --why-cap are two questions; ask one at a time"
     | Some rules, None ->
@@ -1321,7 +1413,8 @@ let facts_cmd =
     | None, None ->
       if goal <> None || from <> None || all || explain then
         fail "a goal, --from, --all and --explain need --rules or --why-cap"
-      else handle (Cmd_facts.print ())
+      else handle (Cmd_facts.print ~obligations ())
+    end
   in
   Cmd.v (Cmd.info "facts"
            ~doc:"Print what the compiler knows about the project as facts, or run Datalog rules over them"
@@ -1335,8 +1428,9 @@ let facts_cmd =
              `Pre "  forge facts                                  # every fact\n\
                   \  forge facts --why-cap IO.Network             # where main reaches the network\n\
                   \  forge facts --why-cap IO.FileWrite --from Store.save --explain\n\
+                  \  forge facts --actors                         # may actors block each other?\n\
                   \  forge facts --rules rules.dl 'dead(F)'       # your own rules" ])
-    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain)
+    Term.(const run $ rules $ goal $ why_cap $ from $ all $ explain $ obligations $ actors)
 
 (* ------------------------------------------------------------------ forge query *)
 
@@ -1581,10 +1675,37 @@ let audit_cmd =
            ~doc:"With $(b,--why): print one proof per answer instead of the paths: \
                  the facts and the rule behind each step.")
   in
-  let run r inferred allow_unanalyzable laws strength why explain release against verify_download code_diff json registry insecure =
+  let narrow =
+    Arg.(value & flag &
+         info ["narrow"]
+           ~doc:"Instead of comparing against the baseline, propose for each \
+                 dependency the smallest $(b,grant) that covers what the \
+                 project's code and tests reach in it, with the call chain \
+                 behind each capability, and list the project's own modules \
+                 whose $(b,needs) is wider than their code. Changes nothing \
+                 without $(b,--apply). Runs in the forge-march program.")
+  in
+  let apply =
+    Arg.(value & flag &
+         info ["apply"]
+           ~doc:"With $(b,--narrow): write the proposals into forge.toml and \
+                 narrow the project's own $(b,needs) lines. The project is then \
+                 checked, tests included, and every file is put back if that \
+                 fails. Never widens a grant.")
+  in
+  let paths =
+    Arg.(value & flag &
+         info ["paths"]
+           ~doc:"Instead of comparing what each dependency declares, list the \
+                 calls from the project into its dependencies that reach a \
+                 capability they did not reach when forge.caps.lock was \
+                 recorded, each with one call chain. Only reports: exits 0 \
+                 whatever it finds. Runs in the forge-march program.")
+  in
+  let run r inferred allow_unanalyzable laws strength why explain narrow apply paths release against verify_download code_diff json registry insecure =
     let result =
       match release with
-      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain ->
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply || paths ->
           Error "--release cannot be combined with local capability or law audit options"
       | Some spec ->
           let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
@@ -1593,6 +1714,22 @@ let audit_cmd =
       | None when Option.is_some against || verify_download || code_diff || json
                    || Option.is_some registry || insecure ->
           Error "release audit options require --release PACKAGE@VERSION"
+      | None when paths ->
+          if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain || narrow || apply then
+            Error "--paths is a report of its own: it cannot be combined with other audit options"
+          else Cmd_audit_paths.report ()
+      | None when narrow ->
+          if r || inferred || allow_unanalyzable || laws || strength || Option.is_some why || explain then
+            Error "--narrow is a report of its own: it cannot be combined with other audit options"
+          else begin
+            match March_program.run ("audit-narrow" :: (if apply then [ "--apply" ] else [])) with
+            | Some status -> Ok status
+            | None ->
+              Error
+                "--narrow runs in the forge-march program, which was not found next to forge (or \
+                 FORGE_MARCH_BIN is `off`). Set FORGE_MARCH_BIN to its path."
+          end
+      | None when apply -> Error "--apply needs --narrow"
       | None ->
           match Cmd_audit.laws_flags ~laws ~strength, why with
           | Error e, _ -> Error e
@@ -1602,7 +1739,28 @@ let audit_cmd =
           | Ok (), Some cap -> Cmd_audit.why ~inferred ~explain ~cap ()
           | Ok (), None ->
             if laws then Cmd_audit.run_laws ~strength ()
-            else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            else begin
+              (* The audit is in the forge-march program.  It exits 3, with
+                 nothing printed, when the toolchain's `march` cannot answer
+                 it (no `march caps --declared`, or a pin that is not
+                 installed): then, and with no program, the OCaml audit. *)
+              let flag on name = if on then [ name ] else [] in
+              let done_ status =
+                if status = 0 && r then Cmd_audit_paths.record ();
+                Ok status
+              in
+              match March_program.run
+                      ("audit" :: flag r "--record" @ flag inferred "--inferred"
+                       @ flag allow_unanalyzable "--allow-unanalyzable") with
+              | Some status when status <> 3 -> done_ status
+              | None -> Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()   (* no program: no calls either *)
+              | Some _ ->
+                (match Sys.getenv_opt "FORGE_MARCH_TRACE" with
+                 | Some v when v <> "" && v <> "0" ->
+                   prerr_endline "forge: the toolchain cannot answer forge-march; running the OCaml audit"
+                 | _ -> ());
+                Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+            end
     in
     match result with
     | Ok code -> exit code
@@ -1640,6 +1798,8 @@ let audit_cmd =
              `P "forge audit --record   # accept the current set, commit forge.caps.lock";
              `P "forge audit            # in CI: fail if a dependency gained authority";
              `P "forge audit --why IO.Network   # who holds it, and by which dependency paths";
+             `P "forge audit --narrow   # the smallest grant each dependency can work with";
+             `P "forge audit --narrow --apply   # write those grants, and narrow your own needs lines";
              `S "PUBLISHED RELEASES";
              `P "forge audit --release example@1.2.0 --against 1.1.0 --code-diff";
              `P "Release audits report declared and publisher-inferred authority, where available, and check changes in dependency requirements. They can run outside a project and never execute package code. Code diffs compare the verified published source archives.";
@@ -1650,7 +1810,7 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength $ why $ explain $ narrow $ apply $ paths
           $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)
@@ -2680,7 +2840,7 @@ let () =
       interactive_cmd; i_cmd; clean_cmd; deps_cmd; add_cmd; publish_cmd; retire_cmd; login_cmd; logout_cmd;
       install_cmd; uninstall_cmd; archives_cmd; update_cmd; verify_cmd;
       toolchain_cmd; upgrade_cmd; watch_cmd; bench_cmd; version_cmd; release_cmd;
-      licenses_cmd; tree_cmd; outdated_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd; facts_cmd;
+      licenses_cmd; tree_cmd; outdated_cmd; impact_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd; facts_cmd;
       cap_cmd; audit_cmd; ffi_cmd; deploy_cmd; hot_reload_cmd; shell_cmd; rpc_cmd; observe_cmd; diagnose_cmd; top_cmd; status_cmd; topology_cmd; cluster_cmd; host_cmd; completions_cmd; help_cmd ]
   in
   let main =

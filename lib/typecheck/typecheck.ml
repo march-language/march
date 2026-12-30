@@ -1109,10 +1109,10 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
        instead, and return the expected type unchanged so the caller's unify
        is a no-op.
 
-       With no expected type available (an unannotated scrutinee whose type is
-       still a fresh var), fall back to the old closed-record synthesis: it is
-       the only thing that can constrain the scrutinee at all, and it matches
-       the pre-existing behaviour for full destructures. *)
+       When the expected type is still a variable, ask it for the mentioned
+       fields ([need_field]) and leave it open, as an update does.  With no
+       expected type at all, fall back to the old closed-record synthesis: it
+       is the only thing that can constrain the scrutinee. *)
     let expected_rec =
       match expected with
       | Some t -> expand_record env (repr t)
@@ -1150,6 +1150,22 @@ let rec infer_pattern ?expected env (pat : Ast.pattern)
           this span is the only place the record type can be recovered from. *)
        Hashtbl.replace env.type_map sp (TRecord expected_flds);
        !bindings, TRecord expected_flds
+     | _ when Option.bind expected unknown_record_var <> None ->
+       let rec_ty = Option.get expected in
+       let bindings = List.fold_left (fun acc ((name : Ast.name), pat) ->
+           let fty = match needed_field_ty env rec_ty name.Ast.txt with
+             | Some t -> t
+             | None ->
+               let t = fresh_var env.level in
+               need_field env ~span:name.Ast.span rec_ty name.Ast.txt t;
+               t in
+           let bs, pty = infer_pattern ~expected:fty env pat in
+           unify env ~span:name.Ast.span ~reason:(Some (RMatchArm sp)) fty pty;
+           bs @ acc) [] flds in
+       (* The variable itself: lowering reads the record type it ends up as,
+          and reads the fields by name if it never becomes one. *)
+       Hashtbl.replace env.type_map sp rec_ty;
+       bindings, rec_ty
      | _ ->
        let bindings = ref [] in
        let fld_tys = List.map (fun ((name : Ast.name), pat) ->
@@ -4829,6 +4845,33 @@ let rec infer_expr env (e : Ast.expr) : ty =
       demote_to_monomorphic rty;
       rty
 
+    (* [record_put]'s scheme gives the result the type of the record it was
+       given, which is wrong when the call adds a field or changes one's type:
+       compiled code would then read the result by the old layout.  A literal
+       key says which field it is, so the result's type is known here. *)
+    | Ast.EApp (Ast.EVar { txt = "record_put"; _ } as fv,
+                ([_; Ast.ELit (Ast.LitString key, _); value] as args), sp)
+      when lookup_var "record_put" env
+           = List.assoc_opt "record_put" builtin_bindings ->
+      let rec_ty = infer_app env sp (infer_expr env fv) args 0 in
+      let value_ty = Hashtbl.find_opt env.type_map (span_of_expr value) in
+      (match value_ty, expand_record env (strip_lin rec_ty) with
+       | Some value_ty, Some (TRecord flds) ->
+         (match List.assoc_opt key flds with
+          | Some fty when type_diffs env value_ty fty = [] ->
+            unify env ~span:sp fty value_ty;
+            rec_ty
+          | _ ->
+            TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b)
+                       ((key, value_ty) :: List.remove_assoc key flds)))
+       | Some value_ty, None when unknown_record_var rec_ty <> None ->
+         (* Not the variable of the record it was given: that one may be known
+            to hold this field at another type, or turn out not to hold it. *)
+         let result = fresh_var env.level in
+         need_field env ~span:sp result key value_ty;
+         result
+       | _ -> rec_ty)
+
     (* Variadic builtins.  The generic path below cannot type these: a builtin's
        type comes from its name via [instantiate], with no view of the argument
        list, so the arity is fixed before the call is in scope.  Here it is in
@@ -5530,11 +5573,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | _ ->
        (match repr base_ty with
        | TVar _ ->
-         (* Base type not yet known — build a partial record constraint *)
-         let partial =
-           TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b)
-                      (List.map (fun (n, _, t) -> (n, t)) update_tys)) in
-         unify env ~span:sp base_ty partial;
+         (* Base type not yet known, or known only at run time: ask for the
+            updated fields and leave the rest of the record open. *)
+         List.iter (fun (n, _, t) -> need_field env ~span:sp base_ty n t) update_tys;
          base_ty
        | other ->
          Err.error ~code:Err.Code.record_update_non_record env.errors ~span:sp
@@ -5645,9 +5686,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | _ ->
          (match repr e_ty with
           | TVar _ ->
-            (* Field-access on an unknown record type — return a fresh var for now.
+            (* Field-access on an unknown record type: the type an update or
+               a pattern asked of this field, else a fresh var for now.
                A row-polymorphism extension would constrain this properly. *)
-            fresh_var env.level
+            (match needed_field_ty env e_ty name.txt with
+             | Some t -> t
+             | None -> fresh_var env.level)
           | other ->
             (* Name what the user actually wrote when we can. A bare variable
                is by far the common shape (`l.value`), and "`l` has type ..."
@@ -7026,6 +7070,7 @@ and infer_block env exprs =
     if not (is_syntactic_value b.bind_expr)
        && (match repr rhs_ty with TArrow _ | TVar _ -> false | _ -> true)
     then demote_to_level env.level rhs_ty;
+    settle_fields env ~span:sp;
     let gen_binding bnd = match bnd with
       | (name, Mono t) ->
         (name, lift_pending_constraints env env.level (generalize env.level t))
@@ -7305,6 +7350,7 @@ and infer_block env exprs =
         ~span:sp ~reason:None fn_ty arrow_ty
     else
       unify env ~span:sp ~reason:None fn_ty arrow_ty;
+    settle_fields env ~span:sp;
     let gen_ty =
       lift_pending_constraints env (env.level - 1)
         (generalize (env.level - 1) arrow_ty) in
@@ -8105,6 +8151,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
          rather than leaving the first caller at another type to report a
          mismatch at the call.  Skipped when the body reported an error: its
          unifications are then unreliable evidence of what the author meant. *)
+      settle_fields env ~span:fn_span;
       if not (Err.error_since env.errors diag_mark) then
         check_annotated_tyvar_fixings env def !fn_tvars;
 
@@ -8124,7 +8171,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
               are properly generalized even when not referenced in the type *)
            let constraint_tv = function
              | CInterface (_, tv) | CADTBound (_, tv) | CTNatBound tv -> Some tv
-             | CNum tv | CAdd tv | COrd tv -> Some tv
+             | CNum tv | CAdd tv | COrd tv | CField (tv, _, _) -> Some tv
            in
            let extra_ids = List.filter_map (fun c ->
                match constraint_tv c with
@@ -8161,10 +8208,20 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
      type, so unifying every forward use site with it is always sound.  A
      POLYMORPHIC function must keep its per-use instantiation (a caller may use
      it at several types — see the "forward-ref pfn called at two element
-     types" test), so we leave the placeholder alone in that case. *)
+     types" test), so we leave the placeholder alone in that case.
+
+     Unless it is polymorphic in a record it needs fields of (a [CField]).
+     The early uses share the one placeholder, so they are one instance
+     already, and comparing them with an instance is what checks that the
+     record they pass has those fields: an actor handler that calls a
+     `fn h(s) do { s with n: "x" } end` written below the actor. *)
   (match placeholder, sch with
    | Some pv, Mono t ->
      unify env' ~span:fn_span ~reason:None pv t
+   | Some pv, Poly (_, cs, _)
+     when List.exists (function CField _ -> true | _ -> false) cs ->
+     unify env ~span:fn_span ~reason:None pv (instantiate env.level env sch);
+     settle_fields env ~span:fn_span
    | _ -> ());
 
   ignore (leave_level env');
@@ -8627,8 +8684,12 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
 
 (** Discharge all pending Num/Ord/CInterface constraints accumulated during
     inference.  Called at each declaration boundary (DFn, DLet) to verify
-    that constrained type variables were unified with a compatible type. *)
-let discharge_constraints env span =
+    that constrained type variables were unified with a compatible type.
+    [keep_fields]: leave the fields asked of a record that is still unknown,
+    for the binding about to be generalized over it. *)
+let discharge_constraints ?(keep_fields = false) env span =
+  settle_fields env ~span;
+  if not keep_fields then env.pending_fields := [];
   (* Linearity is transparent to constraint discharge: `linear T` satisfies
      exactly the constraints `T` satisfies.  impl_matches_ty already strips
      TLin (its TLin/TLin arm) and unification coerces TLin transparently —
@@ -8773,6 +8834,7 @@ let discharge_constraints env span =
            Err.error ~code:Err.Code.not_a_nat env.errors ~span
              (Printf.sprintf "Expected a type-level natural number (Nat), got `%s`."
                 (pp_ty ty)))
+      | CField _ -> ()   (* in [pending_fields], settled above *)
     ) !(env.pending_constraints);
   env.pending_constraints := []
 
@@ -8785,6 +8847,7 @@ let discharge_constraints env span =
     unchecked, as at a top-level [let]. *)
 let infer_repl_expr env (e : Ast.expr) : ty =
   env.pending_constraints := [];
+  env.pending_fields := [];
   let t = infer_expr env e in
   discharge_constraints env (span_of_expr e);
   t
@@ -8985,7 +9048,8 @@ let close_dep_group (env : env) ~(siblings : StringSet.t) (members : string list
             order_trace [ "reconcile"; p.ph_qname; pp_ty (repr p.ph_var); pp_ty (repr inst) ];
           (* An unlinked placeholder is unified too: a use that only
              aliased another variable to it left it [Unbound]. *)
-          unify env ~span:p.ph_span ~reason:None p.ph_var inst
+          unify env ~span:p.ph_span ~reason:None p.ph_var inst;
+          settle_fields env ~span:p.ph_span
         | None -> ())
     (List.rev !order_placeholders);
   (* The reconciliation links every placeholder of the group; they are not
@@ -9977,7 +10041,7 @@ let rec check_decl env (d : Ast.decl) : env =
       unify env' ~span:sp ~reason:(Some (RLetBind sp))
         ~provided:(provided_of_expr b.bind_expr rhs_ty) rhs_ty pat_ty;
       (rhs_ty, bindings) in
-    discharge_constraints env sp;
+    discharge_constraints ~keep_fields:true env sp;
     ignore (leave_level env');
     (* Part C, Phase C2 (specs/2026-10-06-linear-ringbuf-and-sendable-arrays-
        design.md section 3.5): an always_linear type, or a type that holds
@@ -10014,6 +10078,7 @@ let rec check_decl env (d : Ast.decl) : env =
       | Ast.PatVar _ -> List.map gen_bnd bindings
       | _            -> bindings
     in
+    env.pending_fields := [];
     (match b.bind_pat with
      | Ast.PatVar n -> Hashtbl.replace cap_module_let_names n.Ast.txt ()
      | _ -> ());
@@ -10121,7 +10186,7 @@ let rec check_decl env (d : Ast.decl) : env =
            in
            (f.fld_name.txt, fty)
          ) fields in
-       register_record_name ~name:name.txt (List.map fst field_pairs);
+       register_record_name ~name:name.txt field_pairs;
        { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
      | Ast.TDAlias (rhs, _) ->
        (* A transparent alias: record the right-hand side so [surface_ty]
@@ -11674,7 +11739,7 @@ let rec check_decl env (d : Ast.decl) : env =
     front, and recomputed after each nested/sibling [DMod] is checked, since a
     fn here may hand a parameter to that module's exported fns
     (`Map.insert(m, k, v, cmp)`) whose entries only exist once it is checked. *)
-and check_decls_with_callarity env decls =
+and check_decls_with_callarity ?plan env decls =
   let defs = List.filter_map (function
       | Ast.DFn (def, _) -> Some def | _ -> None) decls in
   let refresh env =
@@ -11687,16 +11752,26 @@ and check_decls_with_callarity env decls =
       { env with param_call_arities =
           List.fold_left (fun m (n, e) -> StrMap.add n e m)
             env.param_call_arities entries } in
-  let ordered = reorder_decls decls in
-  (* The strongly connected groups [reorder_decls] chose for the sibling
-     modules ([Typecheck_reorder]); each is closed after its last member. *)
-  let groups = !last_dep_groups in
-  let siblings =
-    List.fold_left (fun s (m, _, _, _) -> StringSet.add m s) StringSet.empty groups in
+  (* [?plan]: the order, groups and sibling names are the caller's, a part of
+     a larger run's ([check_module_core] with a dependency layer). *)
+  let (ordered, groups, siblings) = match plan with
+    | Some p -> p
+    | None ->
+      let ordered = reorder_decls decls in
+      (* The strongly connected groups [reorder_decls] chose for the sibling
+         modules ([Typecheck_reorder]); each is closed after its last member. *)
+      let groups = !last_dep_groups in
+      (ordered, groups,
+       List.fold_left (fun s (m, _, _, _) -> StringSet.add m s) StringSet.empty groups) in
   let tracing = order_trace_file () <> None in
   let top_level = env.cap_qual_prefix = "" in
   List.fold_left (fun env d ->
-      let env = check_decl env d in
+      let env =
+        if Tc_prof.on && top_level then
+          Tc_prof.decl
+            (match d with Ast.DMod _ -> Typecheck_layer.decl_file d | _ -> "<entry>")
+            (fun () -> check_decl env d)
+        else check_decl env d in
       if tracing then
         scan_order_placeholders
           ~by:((if env.cap_qual_prefix <> "" then env.cap_qual_prefix
@@ -12758,6 +12833,36 @@ let rec iter_expr (f : Ast.expr -> unit) (e : Ast.expr) : unit =
    within the grant and reaches no untraceable call (decision 7).
 
    Without a grants file this returns at once. *)
+
+(* `march caps --reach` counts what the project's tests make a package do; the
+   check itself does not see test bodies, which have no key of their own
+   (specs/todos/2026-12-27-dep-grant-check-skips-test-bodies.md).  Each test,
+   `setup` and `setup_all` of the project's own files becomes a key of its
+   module, with no capability row: only its references are read. *)
+let add_test_keys (env : env) (decls : Ast.decl list) : unit =
+  let add prefix label (sp : Ast.span) e =
+    if March_caps.Dep_grants.package_of_file sp.Ast.file = None
+       && not (Typecheck_builtins.span_is_stdlib sp) then begin
+      let key =
+        Printf.sprintf "%s%s (line %d)" (if prefix = "" then "" else prefix ^ ".") label
+          sp.Ast.start_line in
+      Hashtbl.replace env.fn_scopes key prefix;
+      Hashtbl.replace env.fn_refs key
+        (List.sort_uniq compare (free_vars_expr [] e @ March_ast.Calls.spawned_actor_names [] e));
+      Hashtbl.replace env.fn_row_bodies key [ ([], e) ]
+    end
+  in
+  let rec go prefix = function
+    | Ast.DMod (n, _, inner, _) ->
+      List.iter (go (if prefix = "" then n.Ast.txt else prefix ^ "." ^ n.Ast.txt)) inner
+    | Ast.DDescribe (_, inner, _) -> List.iter (go prefix) inner
+    | Ast.DTest (t, sp) -> add prefix (Printf.sprintf "test %S" t.Ast.test_name) sp t.Ast.test_body
+    | Ast.DSetup (e, sp) -> add prefix "setup" sp e
+    | Ast.DSetupAll (e, sp) -> add prefix "setup_all" sp e
+    | _ -> ()
+  in
+  List.iter (go "") decls
+
 let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
     ~(entry_mod : Ast.name) (env : env) : unit =
   let module G = March_caps.Dep_grants in
@@ -13216,7 +13321,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        package).  A reference that resolves to nothing and is no builtin is
        an unknown target: such a function is never proven.  Returns each
        reached capability with the path to the key that holds it (the
-       start excluded), and whether the reach is unknown. *)
+       start excluded), and, when the reach is unknown, the path to the first
+       place that makes it so. *)
     let builtin_names = Hashtbl.create 512 in
     List.iter (fun (n, _) -> Hashtbl.replace builtin_names n ())
       (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings
@@ -13251,7 +13357,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        kind" guards that.  A stdlib function forwarding a caller's kind
        String would need adding here. *)
     let authority_check_key = "Authority.check" in
-    let full_reach (start : string) : (string * string list) list * bool =
+    let full_reach (start : string) : (string * string list) list * string list option =
       let caps = Hashtbl.create 8 in
       let order = ref [] in
       let note c path =
@@ -13260,7 +13366,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           order := c :: !order
         end
       in
-      let unknown = ref false in
+      let unknown = ref None in
+      let lost path = if !unknown = None then unknown := Some path in
       let visited = Hashtbl.create 32 in
       let queue = Queue.create () in
       Queue.push (start, []) queue;
@@ -13270,7 +13377,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           Hashtbl.replace visited v ();
           List.iter (fun c -> note c path)
             (Option.value ~default:[] (Hashtbl.find_opt env.own_cap_closures v));
-          if seed_unknown v then unknown := true;
+          if seed_unknown v then lost path;
           List.iter (fun w ->
               match resolve v w with
               | Some q when Hashtbl.mem env.stdlib_fns q ->
@@ -13278,9 +13385,9 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                  | Some row ->
                    List.iter (fun c -> note c (path @ [ q ])) row.March_caps.Cap_rows.caps
                  | None -> ());
-                if stdlib_unknown q || q = authority_check_key then unknown := true
+                if stdlib_unknown q || q = authority_check_key then lost (path @ [ q ])
               | Some q -> if not (Hashtbl.mem visited q) then Queue.push (q, path @ [ q ]) queue
-              | None -> if not (Hashtbl.mem builtin_names w) then unknown := true)
+              | None -> if not (Hashtbl.mem builtin_names w) then lost (path @ [ w ]))
             (refs_of v)
         end
       done;
@@ -13300,6 +13407,36 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       compare
         (a.Ast.file <> entry_file, a.Ast.file, a.Ast.start_line, a.Ast.start_col)
         (b.Ast.file <> entry_file, b.Ast.file, b.Ast.start_line, b.Ast.start_col)
+    in
+    (* `march caps --reach`: say what the package needs instead of judging it.
+       The same reach and the same package-wide rule for C code as below, so
+       a grant naming exactly these kinds is one the check accepts. *)
+    G.reached := [];
+    let record_reach pkg ~roots ~chain_head =
+      let caps = Hashtbl.create 8 and unknown = ref None in
+      let note chain (c, path) =
+        if March_caps.Cap_lattice.is_authority c && not (Hashtbl.mem caps c) then
+          Hashtbl.replace caps c (render_cap_chain (chain @ List.map shown path)) in
+      List.iter (fun (r, _, caller) ->
+          let reached, lost = full_reach r in
+          let head = chain_head r caller in
+          List.iter (note head) reached;
+          match lost with
+          | Some path when !unknown = None ->
+            unknown := Some (render_cap_chain (head @ List.map shown path))
+          | _ -> ())
+        roots;
+      Hashtbl.fold (fun k _ acc -> if pkg_of_key k = Some pkg then k :: acc else acc) rows []
+      |> List.sort String.compare
+      |> List.iter (fun k ->
+          List.iter (fun (c, path) ->
+              if cap_subsumes "IO.Foreign" c then note [ shown k ] (c, path))
+            (fst (full_reach k)));
+      G.reached :=
+        { G.r_pkg = pkg; r_used = roots <> []; r_unknown = !unknown;
+          r_caps =
+            List.sort compare (Hashtbl.fold (fun c chain acc -> (c, chain) :: acc) caps []) }
+        :: !G.reached
     in
     List.iter (fun (g : G.grant) ->
         let pkg = g.G.g_pkg in
@@ -13334,6 +13471,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         let chain_head r caller =
           match caller with Some c -> [ shown c; shown r ] | None -> [ shown r ]
         in
+        if !G.reach_only then record_reach pkg ~roots ~chain_head
+        else begin
         let seen = Hashtbl.create 4 in
         List.iter (fun (r, sp, caller) ->
               let reached, _ = full_reach r in
@@ -13430,6 +13569,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                 end
               done)
             roots
+        end
         end)
       grants;
     (* ── What the frame-drop rule may rely on (decision 7) ── *)
@@ -13441,7 +13581,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           let reached, unknown = full_reach k in
           if not (List.exists (outside ks) row.March_caps.Cap_rows.caps)
              && not (List.exists (fun (c, _) -> outside ks c) reached)
-             && not unknown
+             && unknown = None
           then Hashtbl.replace G.proven k ())
       rows;
     (* ── Nested grants: one check per edge A -> B ──
@@ -13724,7 +13864,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                   let reached, unknown = full_reach k in
                   if not (List.exists (outside ks) row.March_caps.Cap_rows.caps)
                      && not (List.exists (fun (c, _) -> outside ks c) reached)
-                     && not unknown
+                     && unknown = None
                   then Hashtbl.replace G.edge_proven (e.G.e_index, k) ()
                 end)
               edge_list)
@@ -14718,8 +14858,8 @@ let fn_stdlib_mediated_caps (env : env) : string -> string list =
       [] (refs q)
     |> March_caps.Cap_lattice.normalize
 
-let program_facts ~(entry_module : string) ?sites ?modules (env : env) : string list =
-  Typecheck_facts.lines ~entry_module ?sites ?modules env
+let program_facts ~(entry_module : string) ?sites ?modules ?actors ?extra (env : env) : string list =
+  Typecheck_facts.lines ~entry_module ?sites ?modules ?actors ?extra env
 
 let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
     ~(entry_name : string) ~(entry_needs : string list)
@@ -15227,8 +15367,208 @@ type stdlib_seed = {
 }
 let stdlib_seed : stdlib_seed ref = ref { seed_ids = []; seed_refs = [] }
 
-let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
+(** What [check_module_core] reads of its seed before it needs the seed's
+    whole environment.  With a dependency layer the environment comes out of
+    the layer, and a caller that hands the seed over lazily ([?seed]) never
+    loads the stdlib's own; these few fields are all the check still needs
+    from it.  [seed_summary_of] is the only producer. *)
+type seed_summary = {
+  ss_variant_types : string list;
+  (** The bare type names the seed's constructors belong to. *)
+  ss_identities : (string * int) list;       (** [stdlib_identities_of_ctors] *)
+  ss_record_names : (string * Typecheck_types.record_name option) list;
+  ss_json_derive_sites : (string * Ast.span) list;
+  ss_current_module : string;
+  ss_enclosing_package : string;
+  ss_own_records : string list;
+}
+
+let seed_summary_of (se : env) : seed_summary =
+  let seen : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+  StrMap.iter (fun _ cis ->
+      List.iter (fun (ci : ctor_info) ->
+          if not (String.contains ci.ci_type '.') then
+            Hashtbl.replace seen ci.ci_type ()) cis) se.ctors;
+  { ss_variant_types = List.sort compare (Hashtbl.fold (fun t () acc -> t :: acc) seen []);
+    ss_identities = stdlib_identities_of_ctors se.ctors;
+    ss_record_names = se.record_names_snapshot;
+    ss_json_derive_sites = se.json_derive_sites;
+    ss_current_module = se.current_module;
+    ss_enclosing_package = se.enclosing_package;
+    ss_own_records = se.own_records }
+
+(* ── The dependency typecheck layer ───────────────────────────────────────
+   specs/features/typecheck-layer.md.  A project's dependencies do not change
+   between edits of its own modules, so [check_module_core] can check them
+   once, on the stdlib seed, and store the state that check ended in.  The
+   functions here say what that state is ([layer_capture], [layer_install]),
+   what it depends on ([layer_key]) and when a program cannot be split
+   ([layer_ineligible]).  test/test_typecheck_layer.ml pins that every
+   module-level table pass 2 fills is in the state. *)
+
+(** Why this program's dependency modules [l] cannot be checked ahead of the
+    rest [r], or [None].  A layer is checked with only the stdlib and [l] in
+    scope, so nothing in it may name a project module. *)
+let layer_ineligible ~(entry : string) ~(groups : (string * int * bool * string list) list)
+    (l : Ast.decl list) (r : Ast.decl list) : string option =
+  let mod_name = function Ast.DMod (n, _, _, _) -> Some n.Ast.txt | _ -> None in
+  let l_names = List.filter_map mod_name l and r_names = List.filter_map mod_name r in
+  let set ns = List.fold_left (fun s n -> StringSet.add n s) StringSet.empty ns in
+  let dup =
+    let rec go seen = function
+      | [] -> None
+      | n :: rest -> if StringSet.mem n seen then Some n else go (StringSet.add n seen) rest in
+    go StringSet.empty (l_names @ r_names) in
+  let l_set = set l_names in
+  let mixed =
+    List.find_map (fun (_, _, _, members) ->
+        match List.partition (fun n -> StringSet.mem n l_set) members with
+        | dep :: _, other :: _ -> Some (dep, other)
+        | _ -> None) groups in
+  match dup, mixed with
+  | Some n, _ -> Some (Printf.sprintf "two modules are named `%s`" n)
+  | None, Some (dep, other) ->
+    Some (Printf.sprintf
+            "dependency module `%s` and `%s`, which is not a dependency, depend on each other"
+            dep other)
+  | None, None ->
+    let outside = set (entry :: r_names) in
+    let within = StringSet.union outside (set l_names) in
+    let found = ref None in
+    List.iter (function
+        | Ast.DMod (n, _, decls, _) when !found = None ->
+          let refs = module_refs_in_decls ~within ~deep:true decls in
+          (match StringSet.choose_opt (StringSet.inter refs outside) with
+           | Some target ->
+             found := Some (Printf.sprintf
+               "dependency module `%s` refers to `%s`, which is not a dependency"
+               n.Ast.txt target)
+           | None -> ())
+        | _ -> ()) l;
+    !found
+
+(** The check's half of the layer key: everything the check of the
+    dependency modules [l] reads that is not fixed by the driver's half (the
+    compiler, the stdlib seed, the command line and environment, the files'
+    identities).  That is [l] itself with its spans, and what the whole
+    program contributes before pass 1: the order the whole program's
+    dependency ordering puts [l] in ([l_order]), the entry module's name and the
+    context fields derived from it, the next type-variable id, the nominal
+    identities ([Typecheck_nominal.layer_key_view]), the private
+    constructors, and the driver-set cells pass 2 reads. *)
+let layer_key ~(m : Ast.module_) ~(l : Ast.decl list) ~(l_order : string list)
+    ~(r : Ast.decl list) ~(seed : seed_summary) : string =
+  let project_files : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+  List.iter (fun d ->
+      let f = Typecheck_layer.decl_file d in
+      if f <> "" then Hashtbl.replace project_files f ()) r;
+  let d x = Digest.to_hex (Digest.string (Marshal.to_string x [])) in
+  String.concat "\n"
+    [ "entry " ^ m.Ast.mod_name.txt;
+      "ctx " ^ d ( own_records_in ~outer:[] m.Ast.mod_decls,
+                   always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls,
+                   seed.ss_current_module, seed.ss_enclosing_package, seed.ss_own_records );
+      "counter " ^ string_of_int !Typecheck_types._counter;
+      "decls " ^ (if Sys.getenv_opt "MARCH_TYPECHECK_LAYERS_TEST_WEAK_KEY" = Some "decls"
+                  then "-"   (* test/test_typecheck_layer.ml: a key that misses an input *)
+                  else d l);
+      "order " ^ String.concat "," l_order;
+      "nominal " ^ Typecheck_nominal.layer_key_view ~project_file:(Hashtbl.mem project_files);
+      "private-ctors " ^ d (Typecheck_layer.tbl_sorted program_private_ctors);
+      (* Tables the check reads that no check resets: what desugaring every
+         module of the program put there, and whatever an earlier check in
+         this process left. *)
+      "history " ^ d ( Typecheck_layer.tbl_sorted variant_ctor_order,
+                       Typecheck_layer.tbl_sorted Typecheck_unify.cap_result_rhs,
+                       Typecheck_layer.tbl_sorted March_ast.Session_term.typecheck_views,
+                       Typecheck_layer.tbl_sorted March_ast.Protocol_states.table,
+                       Typecheck_layer.tbl_sorted March_ast.Protocol_states.calls,
+                       Typecheck_layer.tbl_sorted March_ast.Protocol_states.protocols,
+                       Typecheck_layer.tbl_sorted March_desugar.Desugar_endpoints.step_spans,
+                       Typecheck_layer.tbl_sorted March_desugar.Desugar_endpoints.emitted );
+      "config " ^ d ( !Typecheck_builtins.stdlib_source_files, !Typecheck_builtins.stdlib_roots,
+                      !cap_strict_ceiling, !proof_based_panic_surface, !test_build,
+                      !dump_role_authority, !Capture.lint_bare_callbacks <> None ) ]
+
+(** The state the check of the dependency modules ended in, as one value:
+    [Marshal] keeps the sharing between the environment, the type map and the
+    side tables (a type variable in a scheme is the same cell as in the type
+    map entries that mention it), which the rest of the check relies on.
+    Every module-level table pass 1 or pass 2 writes and a later step reads
+    is here.  A table that only an end-of-check sweep fills (the JSON and
+    Vault dispatch tables, the dependency-grant proofs, the capability rows)
+    is not: the sweeps run after [layer_install], over the installed state. *)
+let layer_capture ~(seed_vars : scheme StrMap.t) (e : env) =
+  let open Typecheck_layer in
+  ( ( e, seed_vars, !Typecheck_types._counter,
+      tbl_dump Typecheck_types._tvar_names, !Typecheck_types._tvar_ctr,
+      tbl_dump Typecheck_types._record_names ),
+    ( !untyped_reply_handlers, !untyped_form_actors, !untyped_form_calls,
+      tbl_dump variant_ctor_order ),
+    ( tbl_dump cap_module_let_names, tbl_dump cap_fn_leaves, !cap_discard_sites,
+      tbl_dump cap_block_tail_leaves ),
+    ( tbl_dump stdlib_only_call_spans, tbl_dump field_access_keys,
+      tbl_dump field_call_arities, !field_fn_values ),
+    ( tbl_dump record_home_defs, tbl_dump Typecheck_unify.cap_result_rhs,
+      tbl_dump Typecheck_nominal.used_use_spans ),
+    ( !order_placeholders, tbl_dump order_ph_by_short, !order_active, !order_prebound ),
+    ( tbl_dump March_ast.Session_term.typecheck_views,
+      tbl_dump March_ast.Protocol_states.protocols ) )
+
+(** Put a stored layer's state in place and return the environment to go on
+    from, with the layer's own diagnostic list (see the end of
+    [check_module_core]) and the seed's own bindings, which the layer was
+    built on.  [errors] takes the layer's diagnostics. *)
+let layer_install ~(errors : Err.ctx) (blob : string) : env * Err.ctx * scheme StrMap.t =
+  let open Typecheck_layer in
+  let ( ( e, seed_vars, counter, tvar_names, tvar_ctr, record_names ),
+        ( reply_handlers, form_actors, form_calls, ctor_order ),
+        ( let_names, fn_leaves, discard_sites, tail_leaves ),
+        ( only_call_spans, access_keys, call_arities, fn_values ),
+        ( home_defs, result_rhs, use_spans ),
+        ( placeholders, ph_by_short, active, prebound ),
+        ( session_views, protocols ) ) = Marshal.from_string blob 0 in
+  if counter > !Typecheck_types._counter then Typecheck_types._counter := counter;
+  tbl_load Typecheck_types._tvar_names tvar_names;
+  Typecheck_types._tvar_ctr := tvar_ctr;
+  tbl_load Typecheck_types._record_names record_names;
+  untyped_reply_handlers := reply_handlers;
+  untyped_form_actors := form_actors;
+  untyped_form_calls := form_calls;
+  tbl_load variant_ctor_order ctor_order;
+  tbl_load cap_module_let_names let_names;
+  tbl_load cap_fn_leaves fn_leaves;
+  cap_discard_sites := discard_sites;
+  tbl_load cap_block_tail_leaves tail_leaves;
+  tbl_load stdlib_only_call_spans only_call_spans;
+  tbl_load field_access_keys access_keys;
+  tbl_load field_call_arities call_arities;
+  field_fn_values := fn_values;
+  tbl_load record_home_defs home_defs;
+  tbl_load Typecheck_unify.cap_result_rhs result_rhs;
+  tbl_load Typecheck_nominal.used_use_spans use_spans;
+  order_placeholders := placeholders;
+  tbl_load order_ph_by_short ph_by_short;
+  order_active := active;
+  order_prebound := prebound;
+  tbl_load March_ast.Session_term.typecheck_views session_views;
+  tbl_load March_ast.Protocol_states.protocols protocols;
+  (* The capability tables came in as new objects: no solve of the closure
+     memoised before this point describes them. *)
+  incr cap_solve_generation;
+  let (layer_ctx : Err.ctx) = e.errors in
+  errors.Err.diagnostics <- layer_ctx.Err.diagnostics;
+  ({ e with errors }, layer_ctx, seed_vars)
+
+let check_module_core ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
+  (* The seed, as its summary and the environment itself, forced only where
+     the check needs more than the summary.  [?seed_env] is the eager form. *)
+  let seed : (seed_summary * env Lazy.t) option = match seed, seed_env with
+    | Some s, _ -> Some s
+    | None, Some se -> Some (seed_summary_of se, Lazy.from_val se)
+    | None, None -> None in
+  Tc_prof.start ();
   untyped_reply_handlers := [];
   (* This check's own untyped-form records ([check_untyped_call_form]); a
      check nested in another's gets them back on the way out. *)
@@ -15266,19 +15606,15 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      (* Variant types the seed (the cached stdlib env) already declares, by
         the bare name its signatures spell them with. *)
      let seeded : (string, unit) Hashtbl.t = Hashtbl.create 64 in
-     (match seed_env with
-      | Some (se : env) ->
-        StrMap.iter (fun _ cis ->
-            List.iter (fun (ci : ctor_info) ->
-                if not (String.contains ci.ci_type '.') then
-                  Hashtbl.replace seeded ci.ci_type ()) cis) se.ctors
+     (match seed with
+      | Some (ss, _) -> List.iter (fun t -> Hashtbl.replace seeded t ()) ss.ss_variant_types
       | None -> ());
      (* The seed's own identities: a variant two stdlib modules declare has
         its module-qualified name as [ci_type] (`Config.Error`).  Its short
         name is still a base name for a user declaration. *)
-     let stdlib_identities = match seed_env with
-       | Some (se : env) ->
-         let from_ctors = stdlib_identities_of_ctors se.ctors in
+     let stdlib_identities = match seed with
+       | Some (ss, _) ->
+         let from_ctors = ss.ss_identities in
          let seeded_ids = !stdlib_seed.seed_ids in
          List.sort_uniq compare
            (seeded_ids
@@ -15292,10 +15628,10 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      stdlib_identities in
    let (base, stdlib_identities) = base in
    Hashtbl.reset record_home_defs;
-   let stdlib_refs = if seed_env = None then [] else !stdlib_seed.seed_refs in
+   let stdlib_refs = if seed = None then [] else !stdlib_seed.seed_refs in
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
-     ~user_only:(seed_env <> None) ~stdlib_identities ~stdlib_refs m;
-   if seed_env = None then
+     ~user_only:(seed <> None) ~stdlib_identities ~stdlib_refs m;
+   if seed = None then
      stdlib_seed := { seed_ids = Typecheck_nominal.stdlib_identities ();
                       seed_refs = Typecheck_nominal.stdlib_refs () });
   (* Type-variable letters in messages are assigned on first print from a
@@ -15303,27 +15639,38 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      print one of its variables, so the user's first variable came out `b`
      where a warm run (stdlib from the cache) said `a`.  Each check starts
      lettering afresh; messages already rendered keep their text. *)
+  Tc_prof.stamp "nominal";
   reset_tvar_display_names ();
   (* Same discipline for the display-only record-name index: start from the
      seed's snapshot (stdlib's names when seeded from the stdlib env; nothing
      for a from-scratch check), never from whatever the previous check in this
      process left behind. See [record_names_dump]. *)
-  record_names_load (match seed_env with
-    | Some (se : env) -> se.record_names_snapshot
+  record_names_load (match seed with
+    | Some (ss, _) -> ss.ss_record_names
     | None -> []);
   let json_derive_sites =
-    let seed = match seed_env with
-      | Some (se : env) -> se.json_derive_sites
+    let seed_sites = match seed with
+      | Some (ss, _) -> ss.ss_json_derive_sites
       | None -> [] in
     let own = collect_json_derive_sites m.Ast.mod_decls in
-    check_json_derive_collisions errors ~seed ~own;
+    check_json_derive_collisions errors ~seed:seed_sites ~own;
     check_alias_shadows_module errors m.Ast.mod_decls;
-    seed @ own
+    seed_sites @ own
   in
-  let type_map = match seed_env with
-    | Some (se : env) -> se.type_map
-    | None -> Hashtbl.create 256
-  in
+  (* The seed's environment for this check: its own type map (the check
+     adds to it) and a copy of [fn_row_bodies].  Not built when a dependency
+     layer supplies the environment. *)
+  let pass1_init = lazy (match seed with
+      | Some (_, se) ->
+        let se = Lazy.force se in
+        (* [fn_row_bodies] APPENDS a function's bodies to what the table
+           already holds, so a seed shared by many checks (the LSP's cached
+           stdlib env, `march test`'s files, a test harness) would collect
+           every earlier check's bodies under the same name, and the capture
+           pass walks them all: each check slower than the one before.  Each
+           check gets its own copy; the seed keeps only its own bodies. *)
+        { se with errors; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
+      | None -> base_env errors (Hashtbl.create 256)) in
   (* A fresh placeholder registry per check ([close_dep_group] reads it). *)
   reset_order_audit ~unit_name:m.Ast.mod_name.Ast.txt;
   (* Helper: recursively collect qualified "Mod.fn" names from nested DMod
@@ -15469,8 +15816,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                 to a structural TRecord, not an opaque TCon. *)
              let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
              let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-             register_record_name ~name:name.txt (List.map fst field_pairs);
-             register_record_name ~name:qname (List.map fst field_pairs);
+             register_record_name ~name:name.txt field_pairs;
+             register_record_name ~name:qname field_pairs;
              let e2 = { e1 with records = StrMap.add name.txt (param_names, field_pairs) e1.records } in
              { e2 with records = StrMap.add qname (param_names, field_pairs) e2.records }
            | Ast.TDAlias (rhs, _) ->
@@ -15506,7 +15853,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                    StringSet.empty sdef.Ast.sig_types in
         StrMap.add sname.Ast.txt ts m
       | _ -> m) StrMap.empty m.Ast.mod_decls in
-  let pre_env = List.fold_left (fun env d ->
+  let pass1_fold init decls = List.fold_left (fun env d ->
       match d with
       | Ast.DFn (def, _) ->
         (* Record the name as locally defined so bulk imports cannot clobber
@@ -15556,7 +15903,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
          | Ast.TDRecord fields ->
            let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
            let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-           register_record_name ~name:name.txt (List.map fst field_pairs);
+           register_record_name ~name:name.txt field_pairs;
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->
@@ -15579,18 +15926,109 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
             | _ -> e
           ) env inner_decls
       | _ -> env
-    ) (match seed_env with
-        | Some se ->
-          (* [fn_row_bodies] APPENDS a function's bodies to what the table
-             already holds, so a seed shared by many checks (the LSP's cached
-             stdlib env, `march test`'s files, a test harness) would collect
-             every earlier check's bodies under the same name, and the capture
-             pass walks them all: each check slower than the one before.  Each
-             check gets its own copy; the seed keeps only its own bodies. *)
-          { se with errors; type_map; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
-        | None -> base_env errors type_map)
-      m.Ast.mod_decls
+    ) init decls in
+  let ctx_env pre_env =
+    { pre_env with
+      current_module = m.Ast.mod_name.txt;
+      own_records = own_records_in ~outer:[] m.Ast.mod_decls;
+      always_linear_types =
+        always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
+        @ pre_env.always_linear_types;
+      enclosing_package =
+        (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
+         else pre_env.enclosing_package) } in
+  (* The dependency layer ([Typecheck_layer], specs/features/typecheck-layer.md).
+     [Some (r, r_plan, blob, _)]: the dependency modules were checked on their
+     own, on the seed, by a builder process (now or by an earlier build), and
+     [blob] is the state that check ended in.  This check installs it and
+     goes on with [r], the project's own declarations.  [None]: one
+     whole-program check, exactly as without [?layer]. *)
+  let staged =
+    match layer, seed with
+    | Some (lh : Typecheck_layer.hooks), Some (seed_summary, _) ->
+      let is_l d = match d with
+        | Ast.DMod (_, Ast.Public, _, _) -> lh.Typecheck_layer.lh_is_layer d
+        | _ -> false in
+      let l, r = List.partition is_l m.Ast.mod_decls in
+      if l = [] then None
+      else
+        (* The modules are checked in the order a whole-program check puts
+           them in, the dependencies' ahead of the rest: each side keeps its
+           own relative order and its own groups. *)
+        let ordered = reorder_decls m.Ast.mod_decls in
+        let groups = !last_dep_groups in
+        let l_ord, r_ord = List.partition is_l ordered in
+        let name_of = function Ast.DMod (n, _, _, _) -> n.Ast.txt | _ -> "" in
+        let l_names =
+          List.fold_left (fun s d -> StringSet.add (name_of d) s) StringSet.empty l in
+        let in_l (n, _, _, _) = StringSet.mem n l_names in
+        let l_plan = (l_ord, List.filter in_l groups, l_names) in
+        let r_plan =
+          (r_ord, List.filter (fun g -> not (in_l g)) groups,
+           List.fold_left (fun s (n, _, _, _) -> StringSet.add n s) StringSet.empty groups) in
+        Tc_prof.stamp "layer-order";
+        (match layer_ineligible ~entry:m.Ast.mod_name.txt ~groups l r with
+         | Some why -> lh.Typecheck_layer.lh_note ("off: " ^ why); None
+         | None ->
+           let build () =
+             let diags0 = errors.Err.diagnostics in
+             let init = Lazy.force pass1_init in
+             let e = pass1_fold init l in
+             let e = ctx_env e in
+             let e = check_decls_with_callarity ~plan:l_plan e l in
+             let rec added acc ds =
+               if ds == diags0 then acc
+               else match ds with [] -> acc | d :: rest -> added (d :: acc) rest in
+             match List.find_opt (fun (d : Err.diagnostic) -> d.Err.severity = Err.Error)
+                     (added [] errors.Err.diagnostics) with
+             | Some d ->
+               Error (Printf.sprintf "a dependency module has a type error on its own (%s:%d: %s)"
+                        d.Err.span.Ast.file d.Err.span.Ast.start_line
+                        (match String.index_opt d.Err.message '\n' with
+                         | Some i -> String.sub d.Err.message 0 i | None -> d.Err.message))
+             | None ->
+               (try Ok (Marshal.to_string (layer_capture ~seed_vars:init.vars e)
+                          [ Marshal.Closures ])
+                with Failure msg | Invalid_argument msg ->
+                  Error ("the layer's state could not be stored: " ^ msg)) in
+           Tc_prof.stamp "layer-eligible";
+           (match layer_key ~m ~l ~l_order:(List.map name_of l_ord) ~r ~seed:seed_summary with
+            | exception (Failure why | Invalid_argument why) ->
+              lh.Typecheck_layer.lh_note ("off: the layer key could not be computed: " ^ why);
+              None
+            | key ->
+              Tc_prof.stamp "layer-key";
+              (match lh.Typecheck_layer.lh_obtain ~key ~build with
+               | Ok blob -> Some (r, r_plan, blob, seed_summary)
+               | Error why -> lh.Typecheck_layer.lh_note ("off: " ^ why); None)))
+    | _ -> None in
+  let layer_errors_base = ref None in
+  (* The seed's own bindings, for [Ghost.check] below. *)
+  let seed_vars = ref (lazy (match seed with
+      | Some (_, se) -> Some (Lazy.force se).vars
+      | None -> None)) in
+  let pre_env = match staged with
+    | None -> pass1_fold (Lazy.force pass1_init) m.Ast.mod_decls
+    | Some (r, _, blob, _) ->
+      Tc_prof.stamp "layer-read";
+      let (e, layer_ctx, vars) = layer_install ~errors blob in
+      layer_errors_base := Some (layer_ctx, layer_ctx.Err.diagnostics);
+      seed_vars := Lazy.from_val (Some vars);
+      Tc_prof.stamp "layer-install";
+      (* Pass 1 of the project's declarations sees the context fields a
+         whole-program pass 1 has (the seed's), not the ones pass 2 runs
+         with. *)
+      let e = match staged with
+        | Some (_, _, _, ss) ->
+          { e with current_module = ss.ss_current_module;
+                   own_records = ss.ss_own_records;
+                   enclosing_package = ss.ss_enclosing_package }
+        | None -> e in
+      pass1_fold e r
   in
+  (* With a layer installed, the table every environment of the layer
+     writes to is the layer's own: it is this check's type map from here. *)
+  let type_map = pre_env.type_map in
   (* Pass 1b: the entry module's own declarations live at the TOP LEVEL of the
      combined module (only the imported sibling modules are wrapped in [DMod]).
      They were registered under their BARE names above, but sibling modules
@@ -15607,18 +16045,23 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
       (function Ast.DMod _ -> false | _ -> true) m.Ast.mod_decls in
     prebind_mod_members m.Ast.mod_name.txt pre_env top_level
   in
+  Tc_prof.stamp "pass1";
   (* Pass 2: full checking *)
-  let pre_env =
-    { pre_env with
-      current_module = m.Ast.mod_name.txt;
-      own_records = own_records_in ~outer:[] m.Ast.mod_decls;
-      always_linear_types =
-        always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
-        @ pre_env.always_linear_types;
-      enclosing_package =
-        (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
-         else pre_env.enclosing_package) } in
-  let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
+  let pre_env = match staged with
+    | None -> ctx_env pre_env
+    | Some _ ->
+      (* [always_linear_types] already holds the whole program's names: the
+         layer was checked with them. *)
+      { pre_env with
+        current_module = m.Ast.mod_name.txt;
+        own_records = own_records_in ~outer:[] m.Ast.mod_decls;
+        enclosing_package =
+          (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
+           else pre_env.enclosing_package) } in
+  let final_env = match staged with
+    | None -> check_decls_with_callarity pre_env m.Ast.mod_decls
+    | Some (r, r_plan, _, _) -> check_decls_with_callarity ~plan:r_plan pre_env r in
+  Tc_prof.stamp "pass2";
   (* MARCH_TC_ORDER_TRACE: the scheme every pre-bound public fn ended with, one
      line each, variables lettered afresh per line so two runs compare. *)
   if order_trace_file () <> None then begin
@@ -15670,8 +16113,10 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      functions are keyed by their bare name and nested DMod functions are
      keyed starting from that nested module's own name (e.g. "Lib.Sub.f"),
      never "EntryName.Lib.Sub.f". *)
+  Tc_prof.stamp "sites-races-retire";
   check_module_needs final_env m.Ast.mod_name m.Ast.mod_decls
     ~cap_qname_prefix:"";
+  Tc_prof.stamp "module-needs";
   check_deferred_imports final_env;
   report_cap_result_discards ();
   (* R1: hold the program's capability closure under main's grant. *)
@@ -15692,6 +16137,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   check_restrict_reach ~rows:cap_rows final_env;
   (* Dependency grants: the reached code of each granted package, held
      under its grant.  No-op without a grants file. *)
+  if !March_caps.Dep_grants.reach_only then add_test_keys final_env m.Ast.mod_decls;
   check_dep_grants ~rows:cap_rows ~entry_mod:m.Ast.mod_name final_env;
   (* Per-role grants: the same walk from each runner-entry callback, bounded
      by `role R needs ...` (distributed-deploys step 4).  No-op for a
@@ -15703,6 +16149,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      header span if it declares none, so a violation and its `needs` fix land
      where a user would add the line. The entry module is keyed by its own
      name to match [owner_of]'s resolution of bare (entry-unwrapped) names. *)
+  Tc_prof.stamp "cap-rows-grants";
   if !cap_strict_ceiling then begin
     let module_spans = ref [] in
     let first_needs_span decls hdr =
@@ -15755,7 +16202,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   March_desugar.Ghost.check errors m.Ast.mod_decls ~top:m.Ast.mod_name.Ast.txt
     (* A check seeded with the stdlib's environment has no stdlib
        declarations to scan: its globals are the seed's names. *)
-    ~globals:(fun n -> match seed_env with Some (se : env) -> StrMap.mem n se.vars | None -> false)
+    ~globals:(fun n -> match Lazy.force !seed_vars with Some vars -> StrMap.mem n vars | None -> false)
     ~exports:(fun path ->
         Option.map
           (fun (me : March_modules.Module_registry.module_exports) ->
@@ -15773,14 +16220,28 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
           holds_linear final_env t
           || (match repr t with TLin ((Ast.Linear | Ast.Affine), _) -> true | _ -> false)
         | None -> false);
+  Tc_prof.stamp "ceiling-ghost-misc";
   (* Pass 3: tail-call enforcement *)
   check_nonregular_types errors m.Ast.mod_decls;
   enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   last_nonexhaustive_match_spans := !(final_env.nonexhaustive_match_spans);
+  Tc_prof.stamp "tailcalls";
   !capture_escape_hook ~raise_on_failure:true final_env errors m.Ast.mod_decls;
   (* A type-only entry may never call [infer_expr] after loading a cached
      stdlib environment. Lowering still needs the stdlib's solved Vault calls. *)
+  Tc_prof.stamp "capture-escape";
   set_vault_type_map final_env;
+  Tc_prof.stamp "vault"; Tc_prof.report ();
+  (* An environment inside the layer (a record's home environment, a
+     recorded discard site) reports into the layer's own diagnostic list,
+     not [errors].  Move what the rest of the check put there. *)
+  (match !layer_errors_base with
+   | None -> ()
+   | Some (ctx, base) ->
+     let rec added acc ds =
+       if ds == base then acc
+       else match ds with [] -> acc | d :: rest -> added (d :: acc) rest in
+     List.iter (Err.report errors) (added [] ctx.Err.diagnostics));
   (errors, type_map, { final_env with record_names_snapshot = record_names_dump ();
                                       json_derive_sites })
 
@@ -16329,8 +16790,8 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
            | Ast.TDRecord fields ->
              let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
              let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-             register_record_name ~name:name.txt (List.map fst field_pairs);
-             register_record_name ~name:qname (List.map fst field_pairs);
+             register_record_name ~name:name.txt field_pairs;
+             register_record_name ~name:qname field_pairs;
              let e2 = { e1 with records = StrMap.add name.txt (param_names, field_pairs) e1.records } in
              { e2 with records = StrMap.add qname (param_names, field_pairs) e2.records }
            | Ast.TDAlias (rhs, _) ->
@@ -16397,7 +16858,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
          | Ast.TDRecord fields ->
            let param_names = List.map (fun (p : Ast.name) -> p.txt) params in
            let field_pairs = List.map (fun (f : Ast.field) -> (f.fld_name.txt, f.fld_ty)) fields in
-           register_record_name ~name:name.txt (List.map fst field_pairs);
+           register_record_name ~name:name.txt field_pairs;
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->
@@ -16443,9 +16904,9 @@ let check_module_with_env_full (env : env) (m : Ast.module_)
     a reduced duplicate here previously skipped the pass-1 type/ctor/record
     prebinding, so qualified type annotations (Bastion.Channel.ChannelConn)
     failed to resolve only in the LSP. *)
-let check_module_full ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
+let check_module_full ?(errors = Err.create ()) ?seed_env ?seed ?layer (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
-  check_module_core ~errors ?seed_env m
+  check_module_core ~errors ?seed_env ?seed ?layer m
 
 let check_letq_repl (env : env) (p : Ast.pattern) (e : Ast.expr) : env =
   let env' = enter_level env in

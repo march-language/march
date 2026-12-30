@@ -664,28 +664,34 @@ void march_tcp_shutdown(int64_t fd) {
     (void)shutdown((int)fd, SHUT_RDWR);
 }
 
+/* The numeric IP in [sa] (an AF_INET or AF_INET6 address of its full size),
+ * or "" for any other family. IPv4-mapped IPv6 addresses (::ffff:1.2.3.4)
+ * are normalized to plain IPv4 notation. */
+static void format_ip(const struct sockaddr *sa, char out[INET6_ADDRSTRLEN]) {
+    out[0] = '\0';
+    if (sa->sa_family == AF_INET) {
+        struct sockaddr_in v4;
+        memcpy(&v4, sa, sizeof v4);
+        inet_ntop(AF_INET, &v4.sin_addr, out, INET6_ADDRSTRLEN);
+    } else if (sa->sa_family == AF_INET6) {
+        struct sockaddr_in6 v6;
+        memcpy(&v6, sa, sizeof v6);
+        inet_ntop(AF_INET6, &v6.sin6_addr, out, INET6_ADDRSTRLEN);
+        if (strncmp(out, "::ffff:", 7) == 0 && strchr(out + 7, '.'))
+            memmove(out, out + 7, strlen(out + 7) + 1);
+    }
+}
+
 /* tcp_peer_addr(fd) → String: numeric IP of the connected peer.
- * Returns "" when fd is not a connected INET socket.  IPv4-mapped IPv6
- * addresses (::ffff:1.2.3.4) are normalized to plain IPv4 notation. */
+ * Returns "" when fd is not a connected INET socket. */
 void *march_tcp_peer_addr(int64_t fd) {
     struct sockaddr_storage ss;
     socklen_t len = sizeof(ss);
-    char ip[INET6_ADDRSTRLEN] = {0};
+    char ip[INET6_ADDRSTRLEN];
     if (getpeername((int)fd, (struct sockaddr *)&ss, &len) != 0)
         return march_string_lit("", 0);
-    if (ss.ss_family == AF_INET) {
-        struct sockaddr_in *sa = (struct sockaddr_in *)&ss;
-        inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip));
-    } else if (ss.ss_family == AF_INET6) {
-        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&ss;
-        inet_ntop(AF_INET6, &sa6->sin6_addr, ip, sizeof(ip));
-    } else {
-        return march_string_lit("", 0);
-    }
-    const char *p = ip;
-    if (strncmp(ip, "::ffff:", 7) == 0 && strchr(ip + 7, '.'))
-        p = ip + 7;   /* IPv4-mapped IPv6 → plain IPv4 */
-    return march_string_lit(p, (int64_t)strlen(p));
+    format_ip((const struct sockaddr *)&ss, ip);
+    return march_string_lit(ip, (int64_t)strlen(ip));
 }
 
 /* tcp_recv_all(fd, max_bytes, timeout_ms) → Result(String, String)
@@ -2097,11 +2103,69 @@ static void *make_int(int64_t value) {
     return i;
 }
 
+/* What a TCP_BORROWED box's spare word points at starts with this: the
+ * function that drops the box's hold on it, which also says what it is. */
+typedef struct {
+    void (*release)(void *spare);
+} box_spare_t;
+
+/* march_handle_dtor, for a box whose spare is still set. */
+static void box_spare_free(void *spare) {
+    ((box_spare_t *)spare)->release(spare);
+}
+
+/* What HttpServer.peer_addr, scheme and http_version answer. Written once,
+ * before any handler can see the box, and freed with it: readers need no
+ * lock, and a Conn kept after its connection closed still answers. Nothing
+ * here is found by descriptor, so connections that share one (HTTP/3 over
+ * one UDP socket) can each have their own. */
+typedef struct {
+    box_spare_t spare;                 /* first */
+    int32_t     version;               /* MARCH_HTTP_V1, _V2 or _V3 */
+    int32_t     tls;
+    char        peer[INET6_ADDRSTRLEN];
+} conn_meta_t;
+
+static void conn_meta_release(void *spare) { free(spare); }
+
+/* [sock]'s metadata, or NULL for a Socket no server made (test_conn's). */
+static const conn_meta_t *conn_meta(void *sock) {
+    if (march_handle_kind(sock) != MARCH_HANDLE_TCP_BORROWED) return NULL;
+    box_spare_t *s = (box_spare_t *)MARCH_HANDLE_SPARE(sock);
+    return s && s->release == conn_meta_release ? (const conn_meta_t *)s : NULL;
+}
+
 /* The Socket every Conn of one connection shares (HttpServer.Conn's first
  * field): a TCP_BORROWED handle box over [fd], made once per connection.
  * The server owns the fd; the box never closes it. */
-void *march_http_conn_sock(int fd) {
-    return march_handle_new(MARCH_HANDLE_TCP_BORROWED, (int64_t)fd, 1);  /* aux 1: borrowed (Socket.borrow) */
+void *march_http_conn_sock(int fd, const struct sockaddr *peer, int tls, int version) {
+    conn_meta_t *m = calloc(1, sizeof *m);
+    /* Going on without it would answer "http" for a TLS connection. */
+    if (!m) { fprintf(stderr, "march: out of memory (HTTP connection)\n"); abort(); }
+    m->spare.release = conn_meta_release;
+    m->version = version;
+    m->tls = tls != 0;
+    format_ip(peer, m->peer);
+    march_handle_set_spare_free(box_spare_free);   /* before any box holds a spare */
+    void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, (int64_t)fd, 1);  /* aux 1: borrowed (Socket.borrow) */
+    MARCH_HANDLE_SPARE(box) = m;
+    return box;
+}
+
+void *march_http_conn_peer(void *sock) {
+    const conn_meta_t *m = conn_meta(sock);
+    const char *p = m ? m->peer : "";
+    return march_string_lit(p, (int64_t)strlen(p));
+}
+
+int64_t march_http_conn_is_tls(void *sock) {
+    const conn_meta_t *m = conn_meta(sock);
+    return m && m->tls;
+}
+
+int64_t march_http_conn_version(void *sock) {
+    const conn_meta_t *m = conn_meta(sock);
+    return m ? m->version : MARCH_HTTP_V1;
 }
 
 /* The connection is over: close its box, so a Conn a handler kept (sent to
@@ -2214,7 +2278,8 @@ static int detect_keep_alive(void *raw_s, void *req_headers) {
  * head_only=1 → omit the body and the generated Content-Length. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive, int head_only) {
+                                 void *body, int keep_alive, int head_only,
+                                 const char *alt_svc) {
     resp->iov_count = 0;   /* reset iovecs only; scratch_used carries forward */
 
     /* Status line (static string for common codes, scratch for others). */
@@ -2231,11 +2296,15 @@ void march_populate_response_ka(march_response_t *resp,
         march_response_add_header(resp,
                                   hname->data, (size_t)hname->len,
                                   hval->data,  (size_t)hval->len);
+        if (alt_svc && hname->len == 7 && istrncmp(hname->data, "alt-svc", 7) == 0)
+            alt_svc = NULL;                  /* the handler knows better */
         cur = tail;
     }
 
     /* Date header (cached, zero syscall cost on most requests). */
     march_response_add_date_header(resp);
+
+    if (alt_svc) march_response_add_header(resp, "Alt-Svc", 7, alt_svc, strlen(alt_svc));
 
     /* Connection header. */
     if (keep_alive)
@@ -2273,7 +2342,7 @@ int march_send_response_with_ka(int fd, int64_t status, void *headers,
     march_response_t resp;
     resp.iov_count    = 0;
     resp.scratch_used = 0;
-    march_populate_response_ka(&resp, status, headers, body, keep_alive, head_only);
+    march_populate_response_ka(&resp, status, headers, body, keep_alive, head_only, NULL);
     return march_response_send(&resp, fd);
 }
 
@@ -2898,10 +2967,13 @@ static void *connection_thread(void *arg) {
     if (!buf) { close(fd); return NULL; }
 
     /* The Socket in every Conn this connection builds. */
-    void *sock = march_http_conn_sock(fd);
+    struct sockaddr_storage peer = {0};     /* AF_UNSPEC if the call fails */
+    socklen_t peer_len = sizeof peer;
+    (void)getpeername(fd, (struct sockaddr *)&peer, &peer_len);
+    void *sock = march_http_conn_sock(fd, (const struct sockaddr *)&peer, is_tls, MARCH_HTTP_V1);
 
     /* HTTPS: a session on the current certificate, registered by fd for
-     * HttpServer.scheme and WebSocket I/O, then the handshake. */
+     * WebSocket I/O, then the handshake. */
     pconn_t pc = { fd, NULL };
     int     running = 1;
     int     ws_handed = 0;        /* the TLS session went to a WebSocket handler */
@@ -3097,7 +3169,7 @@ static void *connection_thread(void *arg) {
 
                     march_populate_response_ka(&bresp, resp_status,
                                                 resp_headers, resp_body,
-                                                keep_alive, head_only);
+                                                keep_alive, head_only, NULL);
 
                     /* If this response would overflow the batch, flush and
                      * restart.  In normal operation (≤16 headers/response)
@@ -3110,7 +3182,7 @@ static void *connection_thread(void *arg) {
                         bresp.scratch_used = 0;
                         march_populate_response_ka(&bresp, resp_status,
                                                     resp_headers, resp_body,
-                                                    keep_alive, head_only);
+                                                    keep_alive, head_only, NULL);
                     }
 
                     memcpy(batch_iov + batch_n, bresp.iov,
@@ -3679,9 +3751,9 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
         int h1only = g_march_https.main_protos == 0
                      || g_march_https.main_protos == MTS_PROTO_HTTP1;
         if (n > 1 || (n == 1 && (l[0].tls || (l[0].protos != 0 && l[0].protos != MTS_PROTO_HTTP1)))
-                || !h1only) {
+                || !h1only || g_march_https.http3) {
             fprintf(stderr, "march: HttpServer: the thread-pool server (MARCH_HTTP_EVLOOP=0) "
-                            "serves one extra plain HTTP/1.1 listener at most and no HTTP/2; "
+                            "serves one extra plain HTTP/1.1 listener at most and no HTTP/2 or HTTP/3; "
                             "this server needs the event-loop server\n");
             exit(1);
         }
@@ -4072,7 +4144,7 @@ static void ws_keepalive_apply(int fd) {
 static void ws_box_spare_free(void *spare);
 void *march_ws_sock_new(int64_t v, void **box_out) {
     /* Before any box holds a queue, so no destructor can miss it. */
-    march_handle_set_spare_free(ws_box_spare_free);
+    march_handle_set_spare_free(box_spare_free);
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
     ws_keepalive_apply(WS_FD(v));   /* ws:// and wss://, every upgrade path */
     if (WS_GEN(v) == 0) {
@@ -4386,6 +4458,7 @@ typedef struct ws_sendq_item {
 } ws_sendq_item;
 
 struct ws_sendq {
+    box_spare_t     spare;         /* first: see WS_BOX_SENDQ */
     pthread_mutex_t mu;
     pthread_cond_t  cv;            /* OS-thread waiters (send_frame off a green thread) */
     _Atomic int     refs;          /* the box's one + one per flusher task */
@@ -4440,6 +4513,7 @@ static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t 
 #endif
     ws_sendq_t *q = calloc(1, sizeof *q);
     if (!q) return NULL;           /* no queue: see above (the caller keeps [s]) */
+    q->spare.release = ws_box_spare_free;
     pthread_mutex_init(&q->mu, NULL);
     pthread_cond_init(&q->cv, NULL);
     atomic_init(&q->refs, 1);
@@ -4782,7 +4856,7 @@ static void ws_sendq_teardown(ws_sendq_t *q) {
     if (s) mts_free(s);
 }
 
-/* march_handle_dtor, for a TCP_BORROWED box whose spare is still set: the
+/* box_spare_free, for a WsSocket's box whose queue is still set: the
  * box's last reference is gone, so no use can reach the queue through it
  * any more (every use holds a box reference: the WsSocket's, a flusher's
  * own, or the entered stack's for a use a panic stranded). Drop the box's

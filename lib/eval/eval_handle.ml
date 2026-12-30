@@ -42,6 +42,7 @@ let kind_udp = 6
 let kind_tls = 7
 let kind_tls_ctx = 8
 let kind_process = 9
+(* 10 to 13 are QUIC, which only compiled programs have: they are never made here. *)
 
 (** The type name a box of [kind] renders as; march_handle_kind_name. *)
 let kind_name (kind : int) : string =
@@ -54,6 +55,10 @@ let kind_name (kind : int) : string =
   | 7 -> "Tls.TlsConn"
   | 8 -> "Tls.TlsCtx"
   | 9 -> "Process"
+  | 10 -> "Quic.QuicEndpoint"
+  | 11 -> "Quic.QuicConnection"
+  | 12 -> "Quic.QuicSendStream"
+  | 13 -> "Quic.QuicRecvStream"
   | _ -> "Handle?"
 
 (** `#<Socket>`, `#<Socket closed>`: never the descriptor. *)
@@ -78,9 +83,9 @@ let finalise (c : handle_cell) : unit =
      compiled destructor drops it. *)
   try release_once c with _ -> ()
 
-let make (kind : int) (raw : value) (aux : value) : value =
+let make ?(peer = "") (kind : int) (raw : value) (aux : value) : value =
   let cell = {
-    h_kind = kind; h_raw = raw; h_aux = aux;
+    h_kind = kind; h_raw = raw; h_aux = aux; h_peer = peer;
     h_closed = false; h_released = false;
     h_release = (fun () ->
         match Hashtbl.find_opt releasers kind with

@@ -31,6 +31,7 @@ typedef struct {
     int   poll_secs;        /* certificate file poll interval; 0 = off */
     int   wait_for_cert;    /* bootstrap: missing files are not fatal */
     int   files;            /* the certificate came from files (pollable) */
+    int   http3;            /* HttpServer.http3: also HTTP/3, on the main port's UDP side */
     uint32_t main_protos;   /* the main listener's ALPN list; 0 = [http/1.1] */
     int   nlisteners;       /* extra listeners in use */
     march_http_listener_t listeners[MARCH_HTTP_MAX_LISTENERS];
@@ -62,15 +63,12 @@ void    march_http_server_set_max_request(int64_t n);
 /* HttpServer.protocols: the main listener's protocol list (MTS_PROTOS
  * packing; 0 = [http/1.1]). */
 void    march_http_server_set_main_protocols(int64_t protos);
+/* HttpServer.http3 (march_h3_host.c, linked only when called).  Call it before
+ * march_http_server_tls_configure. */
+void    march_http_server_set_http3(int64_t on);
 /* The cap both servers enforce: MARCH_HTTP_MAX_REQUEST_BYTES when set to a
  * positive integer (an operator override, read once), else max_request. */
 size_t  march_http_max_request(void);
-int64_t march_http_conn_is_tls(int64_t fd);
-/* 1 when the live connection on fd speaks HTTP/2 (HttpServer.http_version). The
- * event loop sets it when it starts a connection's HTTP/2 engine and clears
- * it before the fd is closed. */
-int64_t march_http_conn_is_h2(int64_t fd);
-void    march_http_conn_set_h2(int fd, int on);
 
 /* WebSocket handoff of a connection that may be TLS (march_http.c). The
  * WsSocket Int for fd and its session (s may be NULL for plain), and the

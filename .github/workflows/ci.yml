@@ -21,12 +21,13 @@
 #   tree-sitter   (ubuntu)              tree-sitter-march/ parses what the compiler accepts
 #   h2spec        (gate ubuntu) ── ubuntu  HTTP/2 conformance, when HTTP code changed
 #   quic-tls      (same gate) ── ubuntu    vendored ngtcp2 under ASAN, when it changed
+#   quic-march    (same gate) ── ubuntu    March programs over QUIC, when what they use changed
 #   refine-agreement (gate ubuntu) ── × darwin-arm64 | linux-x86_64 | linux-aarch64
 #                                       ── compare: refinement verdicts agree across platforms
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
 #   ocaml-build   (ubuntu) ─┬─ property-tests × 3
 #                           ├─ cross-linux-oracle
-#                           ├─ determinism (small corpus on PRs, full on main as 2 shards)
+#                           ├─ determinism (small corpus on PRs, full on main as 4 shards)
 #                           └─ property-oracle × 2 (4 case lists each)
 #
 # Two other changes cut the per-job floor and the per-compile cost:
@@ -52,10 +53,14 @@ name: CI
 # mixes .md with anything else runs everything.
 #
 # The same goes for the site's chrome under docs/ (Jekyll layouts and config,
-# the bot-owned search index, raster images): no job reads those either. The
+# the bot-owned search index, raster images) and for the bot-owned in-browser
+# March under docs/assets: no job reads those either (browser-repl builds its own
+# copy, and gen-browser-repl.yml smoke-tests the one it proposes). A change to the
+# bot-owned stdlib pages (docs/docs/stdlib) alone is skipped too: browser-repl does
+# read them, but gen-stdlib-docs.yml runs that same check on the pages it proposes. The
 # rest of docs/ is NOT ignored, and docs/_includes and the SVGs stay out of
 # the list on purpose: browser-repl reads docs/_includes/error-playground.html,
-# docs/docs/stdlib and the cookbook pages, and conformance compares docs/_data
+# the stdlib pages and the cookbook pages, and conformance compares docs/_data
 # and the explainer programs under docs/assets with a fresh compiler run.
 # Before adding a path, grep scripts/ and test/dune for it. Keep the two
 # lists below identical.
@@ -73,6 +78,13 @@ on:
       - 'docs/Gemfile*'
       - 'docs/CNAME'
       - 'docs/pagefind/**'
+      - 'docs/docs/stdlib/**'
+      - 'docs/assets/march.js'
+      - 'docs/assets/march_compile.js'
+      - 'docs/assets/march_stdlib.js'
+      - 'docs/assets/march_stdlib_index.js'
+      - 'docs/assets/stdlib/**'
+      - 'docs/assets/tetris/**'
       - 'docs/**/*.png'
       - 'docs/**/*.webp'
   pull_request:
@@ -84,6 +96,13 @@ on:
       - 'docs/Gemfile*'
       - 'docs/CNAME'
       - 'docs/pagefind/**'
+      - 'docs/docs/stdlib/**'
+      - 'docs/assets/march.js'
+      - 'docs/assets/march_compile.js'
+      - 'docs/assets/march_stdlib.js'
+      - 'docs/assets/march_stdlib_index.js'
+      - 'docs/assets/stdlib/**'
+      - 'docs/assets/tetris/**'
       - 'docs/**/*.png'
       - 'docs/**/*.webp'
   # Manual: a verdict for a commit that has none. Pushes to main share one
@@ -244,7 +263,7 @@ jobs:
             # children print whole, then one summary line with the slowest
             # groups. Not a new shard: no extra runner from the 20-slot pool.
             refinecheck) MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-test_refinecheck ;;
-            # run_cap_conformance (~8 min on this runner) runs in `forge`:
+            # run_cap_conformance (~8 min on this runner) runs in `captures`:
             # beside run_compiler (~60 min) it took this step past 75.
             # The run-time authority suites are their own runner
             # (run_authority), an ordinary stanza the `rest` shard runs:
@@ -274,18 +293,22 @@ jobs:
             # step's 75 and timed out on every slow runner (November 2026);
             # `forge` ran 13-19 min. With run_errors alone moved, `rest` took
             # 47 and `forge` 40 (PR #1271).
-            # run_dep_grants (seconds) is here too, to keep it off `rest` and
-            # `compiler`, both near their step timeout.
             # @selfhost/runtest: the frontend pieces written in March against
             # their OCaml modules (selfhost/test, about three minutes).
-            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors @test/runtest-test_jit @test/runtest-run_cap_conformance @test/runtest-run_dep_grants ;;
+            forge)       dune build @forge/runtest @selfhost/runtest @test/runtest-run_errors @test/runtest-test_jit ;;
             # run_captures (capture sets, ocap phase 8a) is its own shard.
             # It is ~15 CPU-min of `march --check` and interpreter runs, each
             # from a cold cache. In `forge` (44-61 min on main) it took this
             # step past 75 and starved upgrade-from's timing-sensitive
             # migrating case into a failure (PR #1323). No other shard has
             # the room: all five ran 42-61 min on main that week.
-            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures ;;
+            # run_dep_grants is here since PR #1698: it had grown to 36 min
+            # beside the other suites of `forge`, whose step then took 72 of
+            # its 75 min on a slow runner. This shard ran 11-16.
+            # run_cap_conformance followed in PR #1710: `forge` took 47-64 min
+            # on main and hit 75 on a slow runner, with this suite, started
+            # last and 40 min long there, the one still running.
+            captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures @test/runtest-run_dep_grants @test/runtest-run_cap_conformance ;;
             # macOS skips the suites whose answer does not depend on the OS
             # (refinecheck, golden diagnostics, LSP; see "CI sharding" in
             # test/dune), and runs only the OS-sensitive groups of the mixed
@@ -542,6 +565,18 @@ jobs:
         timeout-minutes: 3
         run: node scripts/browser-repl-smoke.js "$RUNNER_TEMP/browser"
 
+      # Browser islands: March compiled to wasm32-unknown-unknown and run under
+      # node. `~H` holes escape as they do natively, Json.parse gives the same
+      # values, and a small island stays small. Needs only main.exe.
+      - name: Browser islands (wasm32) match the native build
+        timeout-minutes: 8
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          ls /usr/lib/llvm-*/bin/wasm-ld >/dev/null 2>&1 || command -v wasm-ld >/dev/null \
+            || sudo apt-get install -y lld
+          scripts/test-wasm-islands.sh
+
       # Every stdlib `march>` example through the browser REPL's on-demand
       # module loading; failures must match the script's EXPECTED_FAILURES.
       - name: Stdlib doc examples run in the browser REPL
@@ -556,6 +591,8 @@ jobs:
 
       # The "Try it" examples on the committed stdlib pages (docs/docs/stdlib,
       # bot-regenerated by gen-stdlib-docs.yml) against this build of the REPL.
+      # A change to those pages alone skips ci.yml; gen-stdlib-docs.yml runs this
+      # check on the pages it proposes.
       - name: Stdlib "Try it" examples run
         timeout-minutes: 3
         run: node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
@@ -1388,7 +1425,7 @@ jobs:
   #
   # Corpus by event (2026-10-07): pull requests run `--corpus small` (the
   # TIR snapshot programs + topology_app, ~30 programs, ~2 min), pushes to
-  # main run `--corpus all` (~417 programs, ~50 min). The full corpus was the
+  # main run `--corpus all` (then ~417 programs, ~50 min). The full corpus was the
   # slowest job on every PR. A drift that only a program outside the small
   # corpus shows is caught by the next main run, which the nightly gate reads.
   determinism:
@@ -1404,10 +1441,14 @@ jobs:
     # 2026-11-04: `--corpus all` also runs the `--check` leg over test/errors
     # (~340 programs at ~6.5 CPU-s each, measured locally), about 5 more
     # minutes per shard at the dev box's speed.
+    # 2026-12-28: four shards. With ~1260 programs, two shards took 57-58 of
+    # the 60 minutes on 2026-12-23 and hit the limit on nearly every main push
+    # after it. A shard is now ~320 programs, ~30 min at that rate; the extra
+    # cost is two more set-ups (~30 s each).
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2]' || '[1]') }}
+        shard: ${{ fromJSON(github.event_name != 'pull_request' && '[1, 2, 3, 4]' || '[1]') }}
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
@@ -1443,11 +1484,11 @@ jobs:
         timeout-minutes: 5
         run: scripts/determinism-oracle.sh --self-test
 
-      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/2', matrix.shard) || 'small corpus' }})
+      - name: Determinism oracle (${{ github.event_name != 'pull_request' && format('full corpus, shard {0}/4', matrix.shard) || 'small corpus' }})
         timeout-minutes: 60
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then
-            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/2
+            scripts/determinism-oracle.sh --corpus all --shard ${{ matrix.shard }}/4
           else
             scripts/determinism-oracle.sh --corpus small
           fi
@@ -2078,6 +2119,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       quic: ${{ steps.decide.outputs.quic }}
+      quic_march: ${{ steps.decide.outputs.quic_march }}
     steps:
       # The file list from the API, not a checkout (see refine-agreement-gate).
       - id: decide
@@ -2090,11 +2132,11 @@ jobs:
             push)
               before="${{ github.event.before }}"
               if [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ]; then
-                printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0
+                printf 'run=true\nquic=true\nquic_march=true\n' >> "$GITHUB_OUTPUT"; exit 0
               fi
               files=$(gh api "repos/${{ github.repository }}/compare/$before...${{ github.sha }}" --jq '.files[].filename') ;;
             *)
-              printf 'run=true\nquic=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
+              printf 'run=true\nquic=true\nquic_march=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           changed=$(printf '%s\n' "$files" \
             | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|test/(test_)?h2_floods|scripts/h2spec\.sh)' || true)
@@ -2106,13 +2148,22 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
           changed=$(printf '%s\n' "$files" \
-            | grep -E '^(runtime/(third_party/ngtcp2/|march_quic_)|test/(test_quic_|fuzz_quic\.|quic_sim\.)|scripts/(quic-tls-test|fuzz-quic)\.sh)' || true)
+            | grep -E '^(runtime/(third_party/(ngtcp2|nghttp3)/|march_(quic_|h3_|h2_|hpack))|test/(test_quic_|test_h3_|fuzz_quic\.|quic_sim\.)|scripts/(quic-tls-test|fuzz-quic)\.sh)' || true)
           if [ -n "$changed" ]; then
             echo "QUIC files changed:"; echo "$changed"
             echo "quic=true" >> "$GITHUB_OUTPUT"
           else
             echo "no QUIC change; skipping quic-tls"
             echo "quic=false" >> "$GITHUB_OUTPUT"
+          fi
+          changed=$(printf '%s\n' "$files" \
+            | grep -E '^(runtime/(third_party/(ngtcp2|nghttp3)/|march_(quic|h3_|h2_|http|tls|handle|scheduler|udp)[^/]*)|stdlib/(quic|http_server)\.march|test/(quic|h3)/|scripts/(quic-march-test|http3-test|h3spec|install-openssl35)\.sh|bin/(stage_backend|static_link)\.ml)' || true)
+          if [ -n "$changed" ]; then
+            echo "files under March's Quic changed:"; echo "$changed"
+            echo "quic_march=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing under March's Quic changed; skipping quic-march"
+            echo "quic_march=false" >> "$GITHUB_OUTPUT"
           fi
 
   h2spec:
@@ -2187,12 +2238,93 @@ jobs:
       - name: The engine, many lossy seeds
         run: scripts/quic-tls-test.sh --engine --runtime-flags -- --only echo_loss --seeds 2000
 
+      - name: HTTP/3 on it, under ASAN and UBSan, and with the allocator defines
+        run: |
+          scripts/quic-tls-test.sh --h3 --sanitize
+          scripts/quic-tls-test.sh --h3 --runtime-flags -- --only load --seeds 300
+
       - name: Cancel the rest of this run (pull request, first failure)
         if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
         uses: ./.github/actions/first-failure
         with:
           job-status: ${{ job.status }}
           name: quic-tls
+
+  # March programs over QUIC (scripts/quic-march-test.sh, test/quic/), against
+  # an OpenSSL 3.5 built here: the March toolchain is on ubuntu-24.04, whose
+  # OpenSSL is 3.0.
+  quic-march:
+    needs: [h2spec-gate]
+    if: needs.h2spec-gate.outputs.quic_march == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60  # +20 for a cold pinned-z3 build (march-setup)
+    env:
+      QUIC_REQUIRE: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up toolchain
+        timeout-minutes: 30
+        uses: ./.github/actions/march-setup
+
+      - name: OpenSSL 3.5 (cached)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/march-openssl35
+          key: openssl35-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-openssl35.sh') }}
+
+      - name: OpenSSL 3.5 and aioquic
+        timeout-minutes: 15
+        run: |
+          scripts/install-openssl35.sh "$HOME/.cache/march-openssl35"
+          python3 -m venv "$RUNNER_TEMP/aioquic"
+          "$RUNNER_TEMP/aioquic/bin/pip" install -q aioquic==1.10.0
+          echo "MARCH_OPENSSL_PREFIX=$HOME/.cache/march-openssl35" >> "$GITHUB_ENV"
+          echo "QUIC_PYTHON=$RUNNER_TEMP/aioquic/bin/python" >> "$GITHUB_ENV"
+
+      - name: Build the compiler
+        timeout-minutes: 15
+        run: |
+          eval $(opam env)
+          dune build --root . bin/main.exe @test/stage-source-trees
+
+      - name: An older OpenSSL is a compile error
+        run: |
+          if env -u MARCH_OPENSSL_PREFIX _build/default/bin/main.exe --compile -o "$RUNNER_TEMP/load" test/quic/load.march >"$RUNNER_TEMP/log" 2>&1; then
+            echo "::error::a Quic program compiled against the system's OpenSSL"; exit 1
+          fi
+          grep '^march: Quic is used, but it needs OpenSSL 3.5' "$RUNNER_TEMP/log"
+
+      - name: Closing, load, idle connections, aioquic
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh
+
+      - name: Under ASAN and UBSan
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh --sanitize
+
+      - name: Under TSAN
+        timeout-minutes: 10
+        run: scripts/quic-march-test.sh --tsan
+
+      - name: HttpServer.http3, aioquic as the client
+        timeout-minutes: 5
+        run: scripts/http3-test.sh
+
+      - name: HttpServer.http3 under ASAN and UBSan
+        timeout-minutes: 10
+        run: scripts/http3-test.sh --sanitize
+
+      - name: h3spec, QUIC and HTTP/3 conformance
+        timeout-minutes: 5
+        run: scripts/h3spec.sh
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: quic-march
 
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its

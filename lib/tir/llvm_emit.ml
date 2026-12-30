@@ -180,6 +180,7 @@ type ctx = Llvm_ctx.ctx = {
   repl : bool;
   wasm32 : bool;
   mutable shape_meta : bool;
+  mutable native_rt : bool;
   mutable atom_table_defined : bool;
   rec_shape_globals : (string, string * string) Hashtbl.t;
   mutable ctor_desc_globals : (string * string) option;
@@ -1337,7 +1338,10 @@ and emit_node ctx (e : Tir.expr) : string * string =
     let saved_ret = ctx.norm_ret_pos in
     ctx.tco_in_tail <- false;
     ctx.norm_ret_pos <- false;
-    let (rhs_ty, rhs_val) = emit_expr ctx rhs in
+    let (rhs_ty, rhs_val) = match v.Tir.v_ty, rhs with
+      | Tir.TFloat, Tir.EField (obj, name) ->
+        Llvm_emit_data.emit_field ~want_float:true ~emit_atom ctx obj name
+      | _ -> emit_expr ctx rhs in
     ctx.tco_in_tail <- saved_tail;
     ctx.norm_ret_pos <- saved_ret;
     if is_vec_ty rhs_ty then begin
@@ -1928,7 +1932,7 @@ and emit_node ctx (e : Tir.expr) : string * string =
      names; they rely on the shape id stamped into the header pad word by
      emit_set_shape and pass call-site value-kind hints where the C side
      needs to know a value's natural representation.  See the "Record shape
-     registry" section in runtime/march_extras.c for the conventions. *)
+     registry" section in runtime/march_records.h for the conventions. *)
   | Tir.EApp (f, [r])
     when (match f.Tir.v_name with
           | "record_keys" | "record_values" | "record_entries" -> true
@@ -3056,6 +3060,28 @@ let emit_module_units ~(units : Llvm_units.spec) ?fork_map ?jobs ?finish ?fast_m
         ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
         ?cap_manifest ?k_table m in
     Llvm_units.emit ~emit_expr ?fork_map ?jobs ?finish p parts
+
+(** {!emit_module_units} for a build that may leave out units the object
+    store has ({!Llvm_units.skip}): the shared unit's text and the other
+    units.  One unit: the module's text and no other units. *)
+let emit_module_units_skip ~(units : Llvm_units.spec) ?fork_map ?jobs ?finish ?summarize ?skip ?fast_math
+    ?pmap_threshold ?target ?hot_reload
+    ?impl_hashes ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib
+    ?cap_decls ?cap_manifest ?k_table (m : Tir.tir_module) : string * Llvm_units.foreign_unit list =
+  match Llvm_units.partition units m.Tir.tm_fns with
+  | [] | [ _ ] ->
+    (emit_module ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+       ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+       ?cap_manifest ?k_table m, [])
+  | parts ->
+    !Llvm_units.prof_hook "partition";
+    let p =
+      Llvm_prepass.prepass
+        ?fast_math ?pmap_threshold ?target ?hot_reload ?impl_hashes
+        ?remote_impl_hashes ?remote_sig_hashes ?hr_sig_hashes ?emit_main ?cap_attrib ?cap_decls
+        ?cap_manifest ?k_table m in
+    !Llvm_units.prof_hook "prepass";
+    Llvm_units.emit_units ~emit_expr ?fork_map ?jobs ?finish ?summarize ?skip p parts
 
 
 type repl_slot_info = Llvm_repl.repl_slot_info = {

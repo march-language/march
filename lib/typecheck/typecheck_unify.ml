@@ -625,9 +625,28 @@ and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff exp
       | [] -> Option.to_list (Typecheck_suggest.conversion_note env expected found)
       | hs -> hs
   in
-  (* Same-printed-name explanation.  Two shapes reach here: a genuine
-     global-namespace collision, and (commoner) a parameterised record type
-     referenced with zero type arguments.
+  (* A record type declared WITH type parameters, referenced somewhere that
+     supplies none.
+     Read off the types, not off how they print: a record is printed by its
+     declared name only when its field types agree with the declaration
+     ([recover_record_name]), and the missing argument is as true when they
+     do not. *)
+  let bare_parameterised =
+    let field_names flds = List.sort String.compare (List.map fst flds) in
+    match repr expected, repr found with
+    | TCon (n, []), TRecord flds | TRecord flds, TCon (n, []) ->
+      let name = Typecheck_nominal.display n in
+      let decl = match StrMap.find_opt n env.records with
+        | Some _ as d -> d
+        | None -> StrMap.find_opt name env.records in
+      (match decl with
+       | Some ((_ :: _ as params), decl) when field_names decl = field_names flds ->
+         Some (name, params)
+       | _ -> None)
+    | _ -> None
+  in
+  (* Same-printed-name explanation, for a genuine global-namespace collision
+     (a parameterised record used bare is [bare_parameterised], above).
      March has a single global type namespace, so a user-defined type can share
      its printed name with a stdlib type (e.g. local `Config` vs `Config` from the
      standard library).  When that happens unification fails but both sides render
@@ -638,22 +657,19 @@ and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff exp
      when the types genuinely differ despite printing alike. *)
   let same_name_note =
     let pe = pp_ty (repr expected) in
-    if not same_printed then []
-    else
-      (* The commonest way to get here is not a collision at all: a record type
-         declared WITH type parameters, referenced somewhere that supplies
-         none.  Say that instead of blaming the namespace. *)
-      match StrMap.find_opt pe env.records with
-      | Some ((_ :: _) as params, _) ->
-        [ Printf.sprintf
-            "`%s` is declared with %d type parameter%s (`%s(%s)`), but here it \
-             is used with none. A bare `%s` never unifies with `%s(%s)`; \
-             supply the argument, or declare the type without parameters."
-            pe (List.length params)
-            (if List.length params = 1 then "" else "s")
-            pe (String.concat ", " params)
-            pe pe (String.concat ", " params) ]
-      | _ ->
+    match bare_parameterised with
+    | Some (name, params) ->
+      let applied = Printf.sprintf "%s(%s)" name (String.concat ", " params) in
+      [ Printf.sprintf
+          "`%s` is declared with %d type parameter%s (`%s`), but here it \
+           is used with none. A bare `%s` never unifies with `%s`; \
+           supply the argument, or declare the type without parameters."
+          name (List.length params)
+          (if List.length params = 1 then "" else "s")
+          applied name applied ]
+    | None ->
+      if not same_printed then []
+      else
       [ Printf.sprintf
           "Two distinct types are both named `%s` — they print the same but have \
            different definitions. March has a single global type namespace, so a \
@@ -1727,6 +1743,99 @@ let () = expand_record_ref := (fun env ty ->
   match repr ty with
   | TCon (name, _) when name_is_variant env name -> None
   | _ -> expand_record env ty)
+
+(* -----------------------------------------------------------------
+   Fields of a record whose type is not known yet.
+
+   `{ r with b: 5 }` and the pattern `{ b: x }` say that a record has a field
+   [b], not that [b] is its only one.  When [r]'s type is still a variable,
+   the field is remembered as a [field_need] and the type stays a variable.
+   Unifying it with the closed record `{ b : Int }` instead is wrong for a
+   record whose fields are known only at run time ([record_from_list]):
+   nothing ever contradicts the closed type, so compiled code read [b] from
+   the slot of the first field and an update kept only [b].
+   ----------------------------------------------------------------- *)
+
+(** The type already required of field [name] of the unknown record [rec_ty]. *)
+let needed_field_ty env rec_ty name =
+  List.assoc_opt name (unknown_record_fields env rec_ty)
+
+(** Require field [name] of type [ty] of the unknown record [rec_ty]. *)
+let need_field env ~span rec_ty name ty =
+  match needed_field_ty env rec_ty name with
+  | Some known ->
+    unify env ~span
+      ~reason:(Some (RBuiltin
+        (Printf.sprintf "field `%s` must keep its original type" name)))
+      known ty
+  | None ->
+    env.pending_fields :=
+      { need_rec = rec_ty; need_name = name; need_ty = ty;
+        need_site = Some { cs_span = span; cs_name = "" } } :: !(env.pending_fields)
+
+(** Check one need against the type its record turned out to have. *)
+let check_field_need env ~span (n : field_need) =
+  let span, caller = match n.need_site with
+    | Some { cs_span; cs_name } when cs_span.Ast.start_line > 0 -> cs_span, cs_name
+    | _ -> span, "" in
+  let at_call msg =
+    if caller = "" then msg
+    else Printf.sprintf "%s\nThe call to `%s` needs it here." msg caller in
+  match expand_nominal_record env (strip_lin n.need_rec) with
+  | Some (TRecord flds) ->
+    (match List.assoc_opt n.need_name flds with
+     | Some fty ->
+       unify env ~span
+         ~reason:(Some (RBuiltin
+           (Printf.sprintf "field `%s` must keep its original type" n.need_name)))
+         fty n.need_ty
+     | None ->
+       Err.report env.errors
+         { Err.severity = Err.Error; span;
+           message = at_call (Printf.sprintf
+             "This record does not have a field called `%s`." n.need_name);
+           labels = [];
+           notes = [ Printf.sprintf "The fields I know about are: %s"
+                       (String.concat ", " (List.map fst flds)) ];
+           code = Err.Code.unknown_record_field; fix = None })
+  | _ ->
+    (match strip_lin n.need_rec with
+     | TError -> ()
+     | other ->
+       Err.error ~code:Err.Code.record_update_non_record env.errors ~span
+         (at_call (Printf.sprintf
+            "I need a record with a field `%s` here, but this has type `%s`."
+            n.need_name (pp_ty other))))
+
+(** Check every need whose record is known by now, and make two needs of one
+    field of one record agree.  A need that stays has its field type lowered
+    to its record's level: a function may not be generic in the type of a
+    field of a record it does not own.  Call before generalizing. *)
+let settle_fields env ~span =
+  let rec go () =
+    if !(env.pending_fields) <> [] then begin
+      let progress = ref false in
+      let seen = Hashtbl.create 8 in
+      (* Oldest first, so a mismatch is reported at the later use. *)
+      let work = List.rev !(env.pending_fields) in
+      env.pending_fields := List.fold_left (fun kept n ->
+          match unknown_record_var n.need_rec with
+          | None -> progress := true; check_field_need env ~span n; kept
+          | Some { contents = Unbound (id, level) } ->
+            (match Hashtbl.find_opt seen (id, n.need_name) with
+             | Some first ->
+               progress := true;
+               check_field_need env ~span
+                 { n with need_rec = TRecord [ (n.need_name, first) ] };
+               kept
+             | None ->
+               Hashtbl.replace seen (id, n.need_name) n.need_ty;
+               demote_to_level level n.need_ty;
+               n :: kept)
+          | Some _ -> kept) [] work;
+      if !progress then go ()
+    end in
+  go ()
 
 (** A type whose values must be consumed exactly once: a [TLin Linear] wrapper
     (session channels excluded; they are tracked affine) or an

@@ -251,13 +251,18 @@ let user_diag_file ~filename ~user_files f =
     that), and the user cannot edit what a `derive` expanded -- the flat
     constructor namespace makes a derived `Eq` on a type whose constructor
     name the stdlib also uses hint on every run.  Errors and warnings there
-    are kept: they are the generator's bugs and the user's problem. *)
+    are kept: they are the generator's bugs and the user's problem.
+
+    [wide_needs] in a dependency's file is dropped for the same reason: the
+    line to narrow is the dependency's, and its own build shows the hint. *)
 let user_diag ~filename ~user_files (d : March_errors.Errors.diagnostic) =
   let f = d.span.March_ast.Ast.file in
   if is_control_wiring_file f then d.severity = March_errors.Errors.Error
   else
     user_diag_file ~filename ~user_files f
     && not (f = synthetic_file && d.severity = March_errors.Errors.Hint)
+    && not (d.code = March_errors.Errors.Code.wide_needs
+            && Stage_typecheck.in_dependency ~entry:filename f)
 
 (* Diagnostics replay (observability plan B7.1): every diagnostic text a
    compile prints to stderr goes through [emit_diag_text], which also keeps
@@ -329,16 +334,19 @@ let stdlib_module_names = March_driver.Cap_static.stdlib_module_names
     applied to stdlib alone first — so a cache hit here is behaviorally
     identical to what today's from-scratch combined check would have done
     for stdlib's own portion, not a reduced approximation of it. *)
-let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
+let stdlib_tc_content_hash (stdlib_decls : March_ast.Ast.decl list) : string =
   (* Keyed on what determines [stdlib_decls] (the stdlib load's directory,
      file digest and target, plus which loaded modules a shadowing filter
      dropped: [Toolchain.stdlib_decls_identity]), not on a Marshal of the
      whole AST, which cost 0.07-0.1 s per compile before the cache was even
      read.  Decls that are not a filtering of the last load fall back to the
      Marshal digest. *)
-  let content_hash = match stdlib_decls_identity stdlib_decls with
-    | Some h -> h
-    | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
+  match stdlib_decls_identity stdlib_decls with
+  | Some h -> h
+  | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls []))
+
+let stdlib_tc_cache_path ~for_js (stdlib_decls : March_ast.Ast.decl list) : string * string =
+  let content_hash = stdlib_tc_content_hash stdlib_decls in
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
@@ -348,8 +356,23 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
      otherwise be read back at the wrong shape.  See the note on the AST
      cache above. *)
   let build_id = String.sub (Lazy.force March_cas.Cas.compiler_identity) 0 12 in
-  let cache_path = Filename.concat cache_dir
-    (Printf.sprintf "stdlib_tcenv_cli%s_%s_%s.bin" js_suffix build_id short_hash) in
+  (cache_dir,
+   Filename.concat cache_dir
+     (Printf.sprintf "stdlib_tcenv_cli%s_%s_%s.bin" js_suffix build_id short_hash))
+
+(* The type-variable counter the stdlib's own check ended at, as the last
+   [get_stdlib_tc_env] read or computed it: what [get_stdlib_tc_seed] stores. *)
+let last_stdlib_tc_counter : int ref = ref 0
+
+(* Set when [get_stdlib_tc_env] typechecked the stdlib in this process (no
+   cached environment to load).  That check leaves entries in tables no later
+   check resets, so this process is not one to build a dependency layer in:
+   the layer would hold them, and a process that loaded the stdlib would not
+   have made the same one. *)
+let stdlib_tc_built_here : bool ref = ref false
+
+let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
+  let (cache_dir, cache_path) = stdlib_tc_cache_path ~for_js stdlib_decls in
   let type_map : (March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t =
     Hashtbl.create 4096 in
   (* Drop staging files left by processes that died mid-write — the REPL
@@ -402,7 +425,8 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
                the same reason the round-1 fix insisted on byte-identical
                diagnostics rather than "close enough". *)
         let (cached_counter : int) = next () in
-        let (cached_record_names : (string * string option) list) =
+        let (cached_record_names :
+               (string * March_typecheck.Typecheck_types.record_name option) list) =
           next () in
         (* The stdlib's own type identities and what the type names in its
            files resolved to (Typecheck_nominal): a warm run never walks the
@@ -410,6 +434,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
            of the stdlib left them. *)
         let (cached_seed : March_typecheck.Typecheck.stdlib_seed) = next () in
         March_typecheck.Typecheck.stdlib_seed := cached_seed;
+        last_stdlib_tc_counter := cached_counter;
         List.iter (fun (k, v) -> Hashtbl.replace type_map k v) cached_tm;
         if cached_counter > !March_typecheck.Typecheck._counter then
           March_typecheck.Typecheck._counter := cached_counter;
@@ -440,6 +465,7 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
       March_ast.Ast.mod_decls = stdlib_decls;
     } in
     let errors = March_errors.Errors.create () in
+    stdlib_tc_built_here := true;
     let (_errs, _tm, final_env) =
       March_typecheck.Typecheck.check_module_core ~errors synthetic in
     (* No program sees the stdlib's own diagnostics; MARCH_DEBUG_STDLIB_ERRORS=1
@@ -503,6 +529,66 @@ let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
         | p :: tl -> rest := tl; Marshal.from_string p 0
         | [] -> assert false
     end)
+
+(** The stdlib seed for a check that may take its dependencies from a stored
+    typecheck layer ([Stage_typecheck]): the seed's summary, and the
+    environment itself as a lazy value.  A check that finds its layer never
+    forces it, so it never reads the 23 MB environment file.
+
+    The summary sits beside that file, under the same key
+    ([stdlib_tc_cache_path]) with `.sum` appended, and is written the first
+    time this is called for a key.  It also carries the two process-global
+    values [get_stdlib_tc_env] restores (the type-variable counter and
+    [Typecheck.stdlib_seed]): they are set here, since the check reads them
+    before it could force the environment. *)
+let get_stdlib_tc_seed ~for_js (stdlib_decls : March_ast.Ast.decl list)
+    : March_typecheck.Typecheck.seed_summary * March_typecheck.Typecheck.env Lazy.t =
+  let (cache_dir, cache_path) = stdlib_tc_cache_path ~for_js stdlib_decls in
+  let sum_path = cache_path ^ ".sum" in
+  let load () :
+      (March_typecheck.Typecheck.seed_summary * int * March_typecheck.Typecheck.stdlib_seed) option =
+    if not (Sys.file_exists sum_path && Sys.file_exists cache_path) then None
+    else
+      try
+        let ic = open_in_bin sum_path in
+        Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> Some (Marshal.from_channel ic))
+      with _ -> None in
+  match load () with
+  | Some (summary, counter, seed) ->
+    March_typecheck.Typecheck.stdlib_seed := seed;
+    if counter > !March_typecheck.Typecheck._counter then
+      March_typecheck.Typecheck._counter := counter;
+    (summary,
+     lazy (
+       (* Forced inside a check.  If the environment file has gone since the
+          summary was read, loading it would typecheck the stdlib here, in
+          the middle of another check, and reset that check's tables. *)
+       if not (Sys.file_exists cache_path) then begin
+         Printf.eprintf
+           "march: the stdlib typecheck cache (%s) was removed while this build was running; \
+            run the build again.\n%!" cache_path;
+         exit 3
+       end;
+       get_stdlib_tc_env ~for_js stdlib_decls))
+  | None ->
+    let env = get_stdlib_tc_env ~for_js stdlib_decls in
+    let summary = March_typecheck.Typecheck.seed_summary_of env in
+    (try
+       mkdir_p cache_dir;
+       let tmp = Printf.sprintf "%s.%d.tmp" sum_path (Unix.getpid ()) in
+       let oc = open_out_bin tmp in
+       Fun.protect
+         ~finally:(fun () ->
+             (try close_out oc with _ -> ());
+             if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+         (fun () ->
+            Marshal.to_channel oc
+              (summary, !last_stdlib_tc_counter, !March_typecheck.Typecheck.stdlib_seed) [];
+            close_out oc;
+            Sys.rename tmp sum_path)
+     with _ -> ());
+    (summary, Lazy.from_val env)
 
 (* Substring test used by the MARCH_DUMP_TXT stage filter (see snap_tir). *)
 let contains_substring (hay : string) (needle : string) =
@@ -950,37 +1036,45 @@ let module_exports path =
         me.me_entries)
     (March_modules.Module_registry.ensure_loaded path)
 
-let erase_ghost ?errors ~top ~(whole : March_ast.Ast.decl list) (decls : March_ast.Ast.decl list) =
-  try March_desugar.Ghost.erase ~reserved:lemma_reserved ~exports:module_exports ~top ~whole decls
-  with March_desugar.Ghost.Not_erasable (sp, msg) -> (
-    match errors with
-    (* The typechecker already reported it, and the driver stops on that
-       before anything lowers. *)
-    | Some errors
-      when List.exists
-             (fun (d : March_errors.Errors.diagnostic) ->
-               let c = March_errors.Errors.Code.slug_of d.March_errors.Errors.code in
-               c = March_errors.Errors.Code.ghost_in_runtime || c = March_errors.Errors.Code.ghost_misuse)
-             errors.March_errors.Errors.diagnostics -> decls
-    (* Otherwise nothing downstream would stop a program whose ghost code
-       could not be removed, so stop here. *)
-    | _ ->
-      Printf.eprintf "%s:%d:%d: error: %s [%s]\n%!" sp.March_ast.Ast.file sp.March_ast.Ast.start_line
-        sp.March_ast.Ast.start_col msg March_errors.Errors.Code.ghost_misuse;
-      exit 1)
+(* The erasure of lemmas and ghost code from (parts of) one program [whole].
+   Resolving names takes several walks over the whole program, stdlib and
+   dependencies included, so a caller that erases more than one list of
+   declarations of a program builds one eraser and applies it to each: a
+   compile used to resolve the same program twice, 0.6 s on forgepm. *)
+let lemma_eraser ?errors (whole : March_ast.Ast.module_) : March_ast.Ast.module_ -> March_ast.Ast.module_ =
+  let env = lazy (March_desugar.Lemma_erase.env_of_decls ~reserved:lemma_reserved whole.March_ast.Ast.mod_decls) in
+  let ghost = lazy (
+    March_desugar.Ghost.prepare ~reserved:lemma_reserved ~exports:module_exports
+      ~top:whole.March_ast.Ast.mod_name.March_ast.Ast.txt whole.March_ast.Ast.mod_decls) in
+  let erase_ghost decls =
+    try March_desugar.Ghost.erase_prepared (Lazy.force ghost) decls
+    with March_desugar.Ghost.Not_erasable (sp, msg) -> (
+      match errors with
+      (* The typechecker already reported it, and the driver stops on that
+         before anything lowers. *)
+      | Some errors
+        when List.exists
+               (fun (d : March_errors.Errors.diagnostic) ->
+                 let c = March_errors.Errors.Code.slug_of d.March_errors.Errors.code in
+                 c = March_errors.Errors.Code.ghost_in_runtime || c = March_errors.Errors.Code.ghost_misuse)
+               errors.March_errors.Errors.diagnostics -> decls
+      (* Otherwise nothing downstream would stop a program whose ghost code
+         could not be removed, so stop here. *)
+      | _ ->
+        Printf.eprintf "%s:%d:%d: error: %s [%s]\n%!" sp.March_ast.Ast.file sp.March_ast.Ast.start_line
+          sp.March_ast.Ast.start_col msg March_errors.Errors.Code.ghost_misuse;
+        exit 1)
+  in
+  fun m ->
+    { m with
+      March_ast.Ast.mod_decls =
+        erase_ghost
+          (March_desugar.Lemma_erase.erase_module_with (Lazy.force env) m.March_ast.Ast.mod_decls) }
 
 let erase_lemmas_in ?errors ~(whole : March_ast.Ast.module_) (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
-  let env = March_desugar.Lemma_erase.env_of_decls ~reserved:lemma_reserved whole.March_ast.Ast.mod_decls in
-  let decls = March_desugar.Lemma_erase.erase_module_with env m.March_ast.Ast.mod_decls in
-  { m with
-    March_ast.Ast.mod_decls =
-      erase_ghost ?errors ~top:whole.March_ast.Ast.mod_name.March_ast.Ast.txt ~whole:whole.March_ast.Ast.mod_decls decls }
+  lemma_eraser ?errors whole m
 
-let erase_lemmas ?errors (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
-  let decls = March_desugar.Lemma_erase.erase_module ~reserved:lemma_reserved m.March_ast.Ast.mod_decls in
-  { m with
-    March_ast.Ast.mod_decls =
-      erase_ghost ?errors ~top:m.March_ast.Ast.mod_name.March_ast.Ast.txt ~whole:m.March_ast.Ast.mod_decls decls }
+let erase_lemmas ?errors (m : March_ast.Ast.module_) : March_ast.Ast.module_ = lemma_eraser ?errors m m
 
 (* --refine-report-sites=all (reflection design §6.1): one line per
    obligation of any verdict, so a run can be compared site by site against a
@@ -2479,6 +2573,11 @@ let codegen_cas_tags () =
      code without changing the compiler binary: without this tag an A/B run
      reuses whichever variant was cached first. *)
   @ (if Lazy.force March_tir.Contract_pipeline.unboxing_env_disabled then ["nounbox"] else [])
+  (* MARCH_TYPECHECK_LAYERS=0 checks a program's modules in another order
+     than a build with dependency layers ([Stage_typecheck]), which numbers
+     type variables differently; the post-TIR hash (and with it the
+     hot-reload manifest) sees those numbers. *)
+  @ Stage_typecheck.cas_tag ()
 
 (** The CAS key's opt component.  "O<n>" when program and runtime share a
     level, which is every explicit [--opt] build and every [--release] build,
@@ -4024,7 +4123,7 @@ let compile filename =
         (match March_cas.Cas.lookup_artifact store ch,
                March_cas.Cas.lookup_diagnostics store ch with
          | Some cached_bin, Some diag_text
-           when ((not !compile_so && !hot_reload_prefix = None) || March_cas.Cas.restore_sidecars store ch out_bin)
+           when ((not !compile_so && !hot_reload_prefix = None && not !test_facts) || March_cas.Cas.restore_sidecars store ch out_bin)
                 && March_cas.Cas.copy_artifact ~src:cached_bin ~dest:out_bin ->
            (* B7.1: print what the compile that produced this artifact
               printed.  No [.diag] record (an entry cached before replay
@@ -4433,8 +4532,24 @@ let compile filename =
      just cache-stale — mirrors [run_check_cmd]'s identical fallback. *)
   let (errors, type_map, typecheck_env) =
     if no_shadowing then
-      let seed_env = get_stdlib_tc_env ~for_js:is_js_target stdlib_decls in
-      March_typecheck.Typecheck.check_module_full ~seed_env user_only_desugared
+      (* The dependencies' modules come from a stored layer when there is
+         one ([Stage_typecheck]; MARCH_TYPECHECK_LAYERS=0 turns it off).  A
+         check that may use one takes the stdlib seed lazily: with the layer
+         found it never loads the seed's own environment. *)
+      Stage_typecheck.check ~entry_files:[ filename ]
+        ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js:is_js_target
+        (fun ~layer ->
+           match layer with
+           | None ->
+             let seed_env = get_stdlib_tc_env ~for_js:is_js_target stdlib_decls in
+             March_typecheck.Typecheck.check_module_full ~seed_env user_only_desugared
+           | Some layer ->
+             let seed = get_stdlib_tc_seed ~for_js:is_js_target stdlib_decls in
+             if !stdlib_tc_built_here then begin
+               Stage_typecheck.note "off: this process typechecked the stdlib itself";
+               March_typecheck.Typecheck.check_module_full ~seed user_only_desugared
+             end else
+               March_typecheck.Typecheck.check_module_full ~seed ~layer user_only_desugared)
     else
       March_typecheck.Typecheck.check_module_full desugared
   in
@@ -4598,14 +4713,15 @@ let compile filename =
    | _ -> ());
   (* Lemma erasure (§4.5): after the refinement checker, before anything
      lowers, interprets or JIT-compiles the program. *)
-  let user_only_desugared = erase_lemmas_in ~errors ~whole:desugared user_only_desugared in
+  let erase = lemma_eraser ~errors desugared in
+  let user_only_desugared = erase user_only_desugared in
   (* The shell's identity table hashes source regions that run from one
      declaration to the next, so it must see the declarations the node's
      build hashed (before erasure, see "The shell's identity table" above):
      erasure drops lemma declarations, which moves where the one before them
      (the stdlib's `impl Eq(List(a))`) ends. *)
   let shell_client_decls = desugared.March_ast.Ast.mod_decls in
-  let desugared = erase_lemmas ~errors desugared in
+  let desugared = erase desugared in
   (* Allocation contracts (`cap no_alloc` modules and @[no_alloc] functions)
      are judged on lowered TIR.  --check lowers on demand for them (below);
      the interpreter and --jit never lower, so they give one
@@ -4657,9 +4773,10 @@ let compile filename =
      as before: wherever the prune is off; the dumps and query/verify
      modes, which show every lowered function; a shared object, wasm and
      test builds; --report-contracts; the TRMC report and alias audit, which
-     read every body; and three ocap features whose passes analyse whole
-     modules before the prune (dependency grants, host-scoped network
-     capabilities, test-build mocking).  The emitted program is the same
+     read every body; and two ocap features whose passes analyse whole
+     modules before the prune (host-scoped network capabilities, test-build
+     mocking).  Dependency grants are analysed there too but do not need it
+     off: see [Auth_rt.minted_callees].  The emitted program is the same
      either way (scripts/lazy-lower-gate.sh).
 
      Read by two lowerings: the compile path's, and the check paths' one
@@ -4687,8 +4804,6 @@ let compile filename =
          && Sys.getenv_opt "MARCH_TRMC_REPORT" = None
          && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
          && not (cap_mocking ())
-         && March_caps.Dep_grants.active () = []
-         && March_caps.Dep_grants.edges () = []
          && not (net_scoped ())) in
   let lazy_bodies = lazy (
     if March_tir.Pass_switch.on "lazy-lower" && Lazy.force can_prune_before_mono then
@@ -5095,6 +5210,10 @@ let compile filename =
         then Some mod_name
         else None
       ) typecheck_env.March_typecheck.Typecheck.module_caps
+      (* A set.  The table's order is the order modules were checked in, which
+         the typecheck layer changes, and the list is part of every unit's
+         pre-emit key ([March_cas.Unit_key]). *)
+      |> List.sort_uniq String.compare
     in
     let tir = { tir with March_tir.Tir.tm_io_fns = io_modules } in
     (* Ocap phase 4: run-time frames for function `needs` clauses that carry
@@ -5392,6 +5511,8 @@ let compile filename =
           tir.March_tir.Tir.tm_fns
       end
     in
+    keeps_whole_stdlib :=
+      mainless_roots = [] && March_tir.Dce.root_names ~fail_open:false tir = [];
     (* A shell node keeps each of the program's own actors' spawn fn
        (`Counter_spawn`), which the optimiser otherwise inlines into its
        callers and drops, so it is in the shell identity table and a shell
@@ -6092,15 +6213,24 @@ let compile filename =
          `<basename>.u<k>.ll` on every way out.  The temps' names, in unit
          order.  A `.u<k>.ll` a previous build with more units left is
          removed, so the files on disk are one build's. *)
-      let write_unit_lls (irs : string list) : string list =
+      let write_unit_lls (irs : string option list) : string list =
         let unit_ll k = Printf.sprintf "%s.u%d.ll" basename k in
         let lls = List.mapi (fun i ir ->
             let k = i + 1 in
             let tmp = Printf.sprintf "%s.%d.u%d.tmp.ll" basename (Unix.getpid ()) k in
             if Sys.file_exists tmp then Sys.remove tmp;
-            let oc = open_out tmp in
-            output_string oc ir;
-            close_out oc;
+            (match ir with
+             | Some ir ->
+               let oc = open_out tmp in
+               output_string oc ir;
+               close_out oc
+             | None ->
+               (* A unit this build did not emit (the object store has its
+                  object: [Stage_backend]).  The `.u<k>.ll` of an earlier
+                  build is not this build's IR for it, so it goes; the temp
+                  is written, and published like the others, only if the
+                  unit is emitted after all. *)
+               (try Sys.remove (unit_ll k) with Sys_error _ -> ()));
             at_exit (fun () ->
                 if Sys.file_exists tmp then
                   try Sys.rename tmp (unit_ll k)
@@ -6336,7 +6466,23 @@ let compile filename =
              bare [;]: [;] binds looser than if/else, which would leave
              only this assignment in the else branch and run emission +
              clang on every cache hit too. *)
-          Stage_backend.run ~target ~tir ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files ());
+          Stage_backend.run ~target ~tir ~pre_opt_tir ~entry:filename
+            ~is_user_file:(user_diag_file ~filename ~user_files)
+            ~report_diags:(List.iter (fun d ->
+                emit_diag_text (Printf.sprintf "%s\n\n\n" (render_user_diag ~src ~filename ~read_file d))))
+            ~pipe ~typecheck_env ~desugared ~stdlib_decls ~user_files ~is_wasm ~target_label ~basename ~out_bin ~ll_tmp ~write_ll_tmp ~write_unit_lls ~publish_ll ~stamp ~store ~ch ~source_cas_state ~hcr_manifest ~embed_hcr_metadata ~hr_impl_hashes ~rpc_impl_hashes ~remote_sig_hashes ~hr_sig_hashes ~cap_attrib ~cap_decls ~cap_manifest ~replay_log ~depend_store ~hr_config ~shell_linker_flag ~own_caps_of_this_module ~stdlib_span_files
+            ~emit_key_extra:(fun () ->
+                (* The compiler's identity and every switch that changes
+                   emitted code, as the binary cache keys them, for the
+                   pre-emit key of a unit ([Stage_backend]).  Without the
+                   shell identity tag: it stands for the source declarations
+                   in `__march_shell_ident`, a global of the shared unit,
+                   which is always emitted; with it, every unit's key would
+                   change on every edit. *)
+                let saved = !shell_ident_tag in
+                shell_ident_tag := None;
+                Fun.protect ~finally:(fun () -> shell_ident_tag := saved) (fun () ->
+                    snd (build_cas_key ~target ~target_label ~src_hash:"march-unit-pre-key"))) ());
         (* When building a hot-reload .so, write a sidecar manifest so that
            forge deploy hot knows each function's impl_hash and sig_hash
            without having to dlopen the artifact.  Format:
@@ -6381,12 +6527,25 @@ let compile filename =
           write_sidecar ".hcr_manifest" (hcr_manifest ch);
           write_sidecar ".schemas.json" hcr_schemas
         end);
+        (* --test-facts: what `forge test --affected` selects from. *)
+        if !test_facts then begin
+          let flags, _ = build_cas_key ~target ~target_label ~src_hash:"" in
+          let text =
+            March_driver.Test_facts.render
+              ~build:(March_cas.Cas.compilation_hash "test-facts" ~target:target_label ~flags)
+              ~hash_fn:(fun fd -> March_cas.Blake3.hash
+                           (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd))
+              ~hash_type:(fun td ->
+                  March_cas.Blake3.hash (March_cas.Serialize.serialize_type_def ~canon_tvars:true td))
+              pre_opt_tir in
+          Out_channel.with_open_bin (out_bin ^ ".testfacts") (fun oc -> output_string oc text)
+        end;
         (* Phase 5: emit .schemas.json sidecar for actor state schema checking
            at deploy time.  Each entry records the actor's state field names
            and types so forge deploy hot can diff old vs new schemas. *)
         (* Cache the sidecars just written with the artifact, under both
            keys, so the source-level early hit can restore them. *)
-        if !compile_so || !hot_reload_prefix <> None then
+        if !compile_so || !hot_reload_prefix <> None || !test_facts then
           List.iter (fun (st, key) -> March_cas.Cas.store_sidecars st key out_bin)
             ((store, ch) :: (match source_cas_state with Some p -> [ p ] | None -> []))
       end (* else begin: non-JS LLVM/clang path *)
@@ -6431,8 +6590,9 @@ let compile filename =
         (* MARCH_UNITS: the other units go beside it as <basename>.u<k>.ll
            (renamed from their temps at exit). *)
         ignore (write_unit_lls
-                  (if units_finish target <> None then unit_irs
-                   else List.map (finish_ir target) unit_irs));
+                  (List.map Option.some
+                     (if units_finish target <> None then unit_irs
+                      else List.map (finish_ir target) unit_irs)));
         publish_ll ();
         Printf.eprintf "wrote %s\n" ll_file
       end
@@ -6809,11 +6969,12 @@ let caps_env : March_typecheck.Typecheck.env option ref = ref None
    capability set to the package's OWN modules. *)
 let file_modules : (string, string list) Hashtbl.t = Hashtbl.create 32
 
-let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
+let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) ?(emit_reach = false) ?(obligations = false)
+    ?(api = false) ?(diagnostics = false) files =
   (* `march facts` reports, as `march caps` does: every place below that
      skips a verdict for [emit_caps] skips it for facts too. *)
   let want_caps = emit_caps in
-  let emit_caps = emit_caps || emit_facts in
+  let emit_caps = emit_caps || emit_facts || emit_reach in
   if files = [] then begin
     Printf.eprintf "march check: no files specified\n"; exit 1
   end;
@@ -6927,6 +7088,25 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
       else begin Hashtbl.add seen_mod_names mn (); true end
     | _ -> true
   ) all_decls in
+  (* The same rule drops a listed file whose module another listed file also
+     declares.  For the reach report that would leave a file's calls out and
+     call the answer complete, so it is an error there. *)
+  if emit_reach then begin
+    let owner = Hashtbl.create 16 in
+    List.iter (fun f ->
+        match Hashtbl.find_opt file_modules f with
+        | Some names when names <> [] ->
+          let m = List.nth names (List.length names - 1) in
+          (match Hashtbl.find_opt owner m with
+           | Some g ->
+             Printf.eprintf
+               "march caps --reach: `%s` and `%s` both declare module `%s`; one check cannot hold both\n"
+               g f m;
+             exit 1
+           | None -> Hashtbl.replace owner m f)
+        | _ -> ())
+      (List.sort_uniq String.compare files)
+  end;
   (* Interface laws whose impl and interface are in different files. *)
   let all_decls = March_desugar.Desugar.link_program all_decls in
   (* If a checked file's own module name shadows a stdlib module (e.g. a
@@ -6980,14 +7160,26 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
   } in
   let (errors, check_type_map) =
     if no_shadowing then begin
-      let seed_env = get_stdlib_tc_env
-        ~for_js:(parse_target !target_str = March_tir.Llvm_emit.Js) stdlib_decls in
+      let for_js = parse_target !target_str = March_tir.Llvm_emit.Js in
       let user_only = {
         March_ast.Ast.mod_name = { March_ast.Ast.txt = "LibCheck"; span = dummy_span };
         March_ast.Ast.mod_decls = all_decls;
       } in
       let (errs, tm, env) =
-        March_typecheck.Typecheck.check_module_core ~seed_env user_only in
+        Stage_typecheck.check ~entry_files:files
+          ~stdlib_id:(stdlib_tc_content_hash stdlib_decls) ~for_js
+          (fun ~layer ->
+             match layer with
+             | None ->
+               let seed_env = get_stdlib_tc_env ~for_js stdlib_decls in
+               March_typecheck.Typecheck.check_module_core ~seed_env user_only
+             | Some layer ->
+               let seed = get_stdlib_tc_seed ~for_js stdlib_decls in
+               if !stdlib_tc_built_here then begin
+                 Stage_typecheck.note "off: this process typechecked the stdlib itself";
+                 March_typecheck.Typecheck.check_module_core ~seed user_only
+               end else
+                 March_typecheck.Typecheck.check_module_core ~seed ~layer user_only) in
       caps_env := Some env;
       (errs, tm)
     end else begin
@@ -7055,8 +7247,10 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
   (* The refinement passes, as `march --check` runs them, once the combined
      program typechecks (todo 2026-12-16-march-check-runs-no-refinement-
      checks).  `march caps` reports capabilities, not verdicts: none. *)
+  let refine_ledger = ref [] in
+  let typecheck_failed = user_errors <> [] in
   let user_errors, user_warnings =
-    if user_errors <> [] || emit_caps then (user_errors, user_warnings)
+    if user_errors <> [] || (emit_caps && not (obligations || diagnostics)) then (user_errors, user_warnings)
     else begin
       let ctx = March_errors.Errors.create () in
       let whole = {
@@ -7070,16 +7264,26 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
           (Option.map
              (fun _ f -> not (List.mem f lib_files) && March_typecheck.Typecheck_builtins.file_is_stdlib f)
              (refine_skip_stdlib_bodies ~filename))
+        ~after_safety:(fun () ->
+            if obligations then
+              refine_ledger :=
+                List.filter (fun (o : March_refinecheck.Obligation.t) ->
+                    List.mem o.span.March_ast.Ast.file lib_files)
+                  (March_refinecheck.Obligation.all ()))
         ctx whole;
       let refine_diags sev =
         List.filter (fun (d : March_errors.Errors.diagnostic) -> is_user_file d && d.severity = sev)
           (March_errors.Errors.sorted ctx) in
-      (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
+      (* Facts report: a violated contract is a line, not a failure. *)
+      if emit_facts && not diagnostics then (user_errors, user_warnings)
+      else (refine_diags March_errors.Errors.Error, user_warnings @ refine_diags March_errors.Errors.Warning)
     end
   in
-  List.iter (print_diag "warning") user_warnings;
-  List.iter (print_diag "error") user_errors;
-  if user_errors <> [] then begin
+  if not diagnostics then begin
+    List.iter (print_diag "warning") user_warnings;
+    List.iter (print_diag "error") user_errors
+  end;
+  if user_errors <> [] && not diagnostics then begin
     if emit_facts then
       Printf.eprintf
         "march facts: %d error(s). A program that does not typecheck has no facts.\n"
@@ -7145,6 +7349,15 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
         fs;
       if cap_findings_rejected fs then exit 1
   end;
+  if emit_reach then begin
+    print_string
+      (March_driver.Reach_report.render
+         ~wide:(List.filter (fun (d : March_errors.Errors.diagnostic) ->
+             d.code = March_errors.Errors.Code.wide_needs && is_user_file d
+             && March_caps.Dep_grants.package_of_file d.span.March_ast.Ast.file = None) diags)
+         (List.rev !March_caps.Dep_grants.reached));
+    exit 0
+  end;
   if emit_facts then begin
     match !caps_env with
     | None ->
@@ -7157,8 +7370,14 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
         | _ -> ""
       in
       (* Where each function and module is declared, from the declarations
-         themselves: the checker's tables keep names, not places. *)
-      let sites = ref [] and modules = ref [] in
+         themselves: the checker's tables keep names, not places.  An impl
+         method and an actor's handler are spelled as the capability tables
+         key them ([Typecheck_caps]); a name they do not hold is dropped. *)
+      let sites = ref [] and modules = ref [] and actors = ref [] and spans = ref [] and lemmas = ref [] in
+      let note q (sp : March_ast.Ast.span) =
+        sites := (q, sp.file, sp.start_line) :: !sites;
+        spans := (q, sp) :: !spans
+      in
       let rec walk prefix decls =
         List.iter (fun (d : March_ast.Ast.decl) ->
             match d with
@@ -7173,13 +7392,88 @@ let run_check_cmd ?(emit_caps = false) ?(emit_facts = false) files =
               walk q inner
             | March_ast.Ast.DFn (fd, sp) ->
               let name = fd.March_ast.Ast.fn_name.March_ast.Ast.txt in
-              sites := ((if prefix = "" then name else prefix ^ "." ^ name),
-                        sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites
+              let q = if prefix = "" then name else prefix ^ "." ^ name in
+              note q sp;
+              if List.mem "lemma" fd.March_ast.Ast.fn_attrs then lemmas := [ "lemma"; q ] :: !lemmas
+            | March_ast.Ast.DImpl (idef, _) ->
+              let ty = March_typecheck.Typecheck_caps.impl_ty_key idef.March_ast.Ast.impl_ty in
+              List.iter (fun ((m : March_ast.Ast.name), (fd : March_ast.Ast.fn_def)) ->
+                  let name = idef.March_ast.Ast.impl_iface.March_ast.Ast.txt ^ "$" ^ ty ^ "." ^ m.txt in
+                  let q = if prefix = "" then name else prefix ^ "." ^ name in
+                  List.iter (fun (c : March_ast.Ast.fn_clause) -> note q c.fc_span) fd.fn_clauses)
+                idef.March_ast.Ast.impl_methods
+            | March_ast.Ast.DActor (_, name, actor, sp) ->
+              let key = if prefix = "" then name.March_ast.Ast.txt else prefix ^ "." ^ name.March_ast.Ast.txt in
+              actors := (key, prefix, actor) :: !actors;
+              sites := (key, sp.March_ast.Ast.file, sp.March_ast.Ast.start_line) :: !sites;
+              List.iter (fun (h : March_ast.Ast.actor_handler) ->
+                  let name = name.March_ast.Ast.txt ^ "_" ^ h.ah_msg.March_ast.Ast.txt in
+                  let q = if prefix = "" then name else prefix ^ "." ^ name in
+                  let sp = h.ah_msg.March_ast.Ast.span in
+                  let body = March_typecheck.Typecheck_types.span_of_expr h.ah_body in
+                  note q { sp with end_line = body.end_line; end_col = body.end_col })
+                (March_ast.Ast.actor_body_handlers actor)
             | _ -> ()) decls
       in
       walk "" all_decls;
-      List.iter print_endline
-        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules env);
+      let within (o : March_ast.Ast.span) (f : March_ast.Ast.span) =
+        o.file = f.file
+        && compare (f.start_line, f.start_col) (o.start_line, o.start_col) <= 0
+        && compare (o.end_line, o.end_col) (f.end_line, f.end_col) <= 0
+      in
+      (* The innermost declaration around a span: the one that starts last. *)
+      let enclosing sp =
+        List.fold_left (fun acc (q, f) ->
+            if not (within sp f) then acc
+            else match acc with
+              | Some (_, (b : March_ast.Ast.span))
+                when compare (b.start_line, b.start_col) (f.March_ast.Ast.start_line, f.start_col) >= 0 -> acc
+              | _ -> Some (q, f)) None !spans
+        |> Option.fold ~none:"" ~some:fst
+      in
+      let obligation_facts =
+        if not obligations then []
+        else begin
+          (* A program with a contract and no working solver would print every
+             obligation as skipped: refuse instead. *)
+          (match !refine_ledger, March_refine.Refine.run_report () with
+           | [], _ | _, (None | Some (March_refine.Solver.Healthy _)) -> ()
+           | _ ->
+             Printf.eprintf
+               "march facts: --obligations needs z3, and no working one was found. Reinstall the March \
+                toolchain (`forge toolchain install`), or set MARCH_Z3 to a z3 %s binary.\n"
+               March_refine.Z3_pin.version;
+             exit 1);
+          List.mapi (fun i (o : March_refinecheck.Obligation.t) ->
+              [ "obligation"; string_of_int i; enclosing o.span;
+                March_refinecheck.Obligation.kind_name o.kind;
+                March_refinecheck.Obligation.verdict_name o.verdict;
+                string_of_int o.span.March_ast.Ast.start_line ])
+            !refine_ledger
+        end
+      in
+      let api_facts =
+        if not api then []
+        else
+          March_driver.Api_facts.declared env (List.rev !pre_desugar)
+          @ March_driver.Api_facts.uses env ~files:lib_files
+      in
+      let diag_facts =
+        if not diagnostics then []
+        else List.map (March_driver.Api_facts.diagnostic ~owner:enclosing) (user_errors @ user_warnings)
+      in
+      let extra = !lemmas @ obligation_facts @ api_facts @ diag_facts in
+      (* After an error the reference tables are not complete, so only the
+         rows that stand by themselves are printed: a `refs` that is missing
+         would read as "calls nothing". *)
+      let partial = typecheck_failed in
+      List.iter
+        (fun l ->
+           let rel = match String.index_opt l '\t' with Some i -> String.sub l 0 i | None -> l in
+           if (not partial) || List.mem rel [ "schema"; "module"; "at"; "api_fn"; "api_type"; "api_ctor"; "api_in"; "code"; "diag" ]
+           then print_endline l)
+        (March_typecheck.Typecheck.program_facts ~entry_module ~sites:!sites ~modules:!modules ~actors:!actors
+           ~extra env);
       exit 0
   end;
   if want_caps then begin
@@ -7407,6 +7701,39 @@ let () =
      Same loading path as `check` so sibling/dependency imports resolve. *)
   if Array.length argv >= 2 && argv.(1) = "caps" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
+    (* Two forms that only read: no stdlib is loaded and nothing is checked.
+       `--declared DIR...` prints the `needs` each directory's source
+       declares; `--grant-diff --old E... --new E...` compares two grants.
+       They are how the forge written in March asks what takes the parser
+       (lib/caps/declared_caps.ml). *)
+    (match rest with
+     | "--declared" :: dirs ->
+       print_string (March_caps.Declared_caps.declared_text dirs);
+       exit 0
+     | "--grant-diff" :: args ->
+       let rec split olds news = function
+         | [] -> Some (List.rev olds, List.rev news)
+         | "--old" :: e :: tl -> split (e :: olds) news tl
+         | "--new" :: e :: tl -> split olds (e :: news) tl
+         | _ -> None
+       in
+       (match split [] [] args with
+        | Some (olds, news) ->
+          print_string (March_caps.Declared_caps.grant_diff_text ~olds ~news);
+          exit 0
+        | None ->
+          prerr_endline "usage: march caps --grant-diff [--old ENTRY]... [--new ENTRY]...";
+          exit 2)
+     | "--reach" :: packages :: (_ :: _ as files) ->
+       (* What each package of PACKAGES (a grants file, whose grants are not
+          judged) reaches in this program: `forge audit --narrow`. *)
+       install_dep_grants ~flag:packages ();
+       March_caps.Dep_grants.reach_only := true;
+       run_check_cmd ~emit_reach:true files
+     | "--reach" :: _ ->
+       prerr_endline "usage: march caps --reach PACKAGES FILE...";
+       exit 2
+     | _ -> ());
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
     run_check_cmd ~emit_caps:true rest
@@ -7418,7 +7745,13 @@ let () =
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
-    run_check_cmd ~emit_facts:true rest
+    (* The contracts the refinement checker looked at, too: runs z3. *)
+    let obligations = List.mem "--obligations" rest in
+    (* `forge impact`: types and code of the listed files, and what the check
+       says as lines rather than a refusal (lib/driver/api_facts.ml). *)
+    let api = List.mem "--api" rest and diagnostics = List.mem "--diagnostics" rest in
+    run_check_cmd ~emit_facts:true ~obligations ~api ~diagnostics
+      (List.filter (fun a -> not (List.mem a [ "--obligations"; "--api"; "--diagnostics" ])) rest)
   end;
   if Array.length argv >= 2 && argv.(1) = "test" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
@@ -7902,6 +8235,7 @@ let () =
     ("--refine-suggest-budget", Arg.Set_int refine_suggest_budget,
      "<N>  Cap the hypothesis re-checks --refine-suggest may spend per function (default 200)");
     ("--test",       Arg.Set do_test,     " Compile test blocks into a standalone test-runner binary (use with --compile, or --target js for a test-runner .mjs)");
+    ("--test-facts", Arg.Set test_facts,  " With --compile --test: also write OUT.testfacts, the test program's call graph and hashes (`forge test --affected`)");
     ("--emit-io-ops", Arg.Set emit_io_ops, " Print the generated per-IO-capability dictionary module (stdlib/io_ops.march) and exit");
     ("--target",     Arg.Set_string target_str,  "<target>  Compilation target: native, wasm64-wasi, wasm32-wasi, wasm32-unknown-unknown");
     ("--wasm-tracing-heap", Arg.Set wasm_tracing_heap,

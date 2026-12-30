@@ -24,10 +24,26 @@ type unit_ir = {
   (* Slot-id globals the unit reads, name and global ([Llvm_ctx.hr_slot_id]):
      a hot patch's private cells, or a split program's shared constants. *)
   u_hr_so_slots : (string * string) list;
-  (* The C symbols resolved through [Llvm_builtins.mangle_extern] by the
-     time the unit was emitted, sorted. *)
+  (* The C symbols resolved through [Llvm_builtins.mangle_extern], sorted:
+     with one unit, every symbol resolved by the time it was emitted; in a
+     split program ([multi]), the symbols this unit's own emission resolved
+     and no other's, so that the record can be kept and used again by a build
+     that does not emit the unit ([Llvm_units.skip]). *)
   u_called_c_symbols : string list;
 }
+
+(** The mutual-TCO groups a unit with the functions named in [in_unit]
+    emits: see {!emit_unit}. *)
+let unit_groups ~(multi : bool) (p : Llvm_prepass.t) (in_unit : (string, unit) Hashtbl.t)
+  : Tir.fn_def list list =
+  List.filter (fun g ->
+      if multi then
+        (match g with
+         | (fn : Tir.fn_def) :: _ -> Hashtbl.mem in_unit fn.Tir.fn_name
+         | [] -> false)
+      else
+        List.exists (fun (fn : Tir.fn_def) -> Hashtbl.mem in_unit fn.Tir.fn_name) g)
+    p.Llvm_prepass.p_mutual_groups
 
 (** Emit one unit: [fns], and the mutual-TCO groups whose FIRST member is
     one of them (a group is one combined function plus a wrapper per member,
@@ -36,18 +52,18 @@ type unit_ir = {
 let emit_unit ?(multi = false) ~emit_expr (p : Llvm_prepass.t) (fns : Tir.fn_def list) : unit_ir =
   let ctx = Llvm_ctx.unit_ctx p.Llvm_prepass.p_facts in
   let ctx = if multi then { ctx with Llvm_ctx.multi_unit = true } else ctx in
+  (* In a split program the set of resolved C symbols is emptied for the
+     unit and merged back afterwards: see [u_called_c_symbols]. *)
+  let syms_before =
+    if multi then begin
+      let before = Llvm_builtins.called_c_symbols () in
+      Llvm_builtins.reset_called_syms ();
+      Some before
+    end else None in
   let mutual_fn_names = p.Llvm_prepass.p_mutual_fn_names in
   let in_unit : (string, unit) Hashtbl.t = Hashtbl.create (List.length fns) in
   List.iter (fun (fn : Tir.fn_def) -> Hashtbl.replace in_unit fn.Tir.fn_name ()) fns;
-  let mutual_groups =
-    List.filter (fun g ->
-        if multi then
-          (match g with
-           | (fn : Tir.fn_def) :: _ -> Hashtbl.mem in_unit fn.Tir.fn_name
-           | [] -> false)
-        else
-          List.exists (fun (fn : Tir.fn_def) -> Hashtbl.mem in_unit fn.Tir.fn_name) g)
-      p.Llvm_prepass.p_mutual_groups in
+  let mutual_groups = unit_groups ~multi p in_unit in
   (* Emit the combined function + wrappers for each mutual-TCO group.
      emit_expr is passed as a labeled callback (de-cycling move, Wave 3
      Task 6, chunk 2 — same pattern as Llvm_case.emit_case in Task 5). *)
@@ -157,18 +173,20 @@ let emit_unit ?(multi = false) ~emit_expr (p : Llvm_prepass.t) (fns : Tir.fn_def
     ) fns;
   let ctor_desc = Buffer.create 256 in
   Llvm_ctor_desc.flush ctx ctor_desc;
+  let atom_table_scan =
+    Llvm_toplevel.atom_table_scans ~jit:false ctx.Llvm_ctx.extern_map
+    && Llvm_toplevel.atom_table_scan_hit ~jit:false ctx in
+  let called = List.sort String.compare (Llvm_builtins.called_c_symbols ()) in
+  Option.iter Llvm_builtins.note_called_c_symbols syms_before;
   { u_preamble = Buffer.contents ctx.Llvm_ctx.preamble;
     u_body = Buffer.contents ctx.Llvm_ctx.buf;
     u_extra_fns = Buffer.contents ctx.Llvm_ctx.extra_fns;
     u_ctor_desc = Buffer.contents ctor_desc;
     u_atom_names =
       Hashtbl.fold (fun h n acc -> (h, n) :: acc) ctx.Llvm_ctx.atom_names [];
-    u_atom_table_scan =
-      Llvm_toplevel.atom_table_scans ~jit:false ctx.Llvm_ctx.extern_map
-      && Llvm_toplevel.atom_table_scan_hit ~jit:false ctx;
+    u_atom_table_scan = atom_table_scan;
     u_rec_drops = Llvm_data.shape_drop_registrations ctx;
     u_hr_so_slots =
       Hashtbl.fold (fun n g acc -> (n, g) :: acc) ctx.Llvm_ctx.hr_so_slots [];
-    u_called_c_symbols =
-      List.sort String.compare (Llvm_builtins.called_c_symbols ()) }
+    u_called_c_symbols = called }
 

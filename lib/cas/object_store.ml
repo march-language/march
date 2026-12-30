@@ -25,6 +25,10 @@
       <2 hex>/<62 hex>.o      the object, read-only
       <2 hex>/<62 hex>.sum    BLAKE3 of the object's bytes
       tmp/<pid>.<n>.<key>/    a build in progress ([slot])
+      pre/<2 hex>/<62 hex>.rec  a record: what a build that emitted a unit
+                              keeps under the unit's pre-emit key
+                              ([Unit_key]), so the next build can leave the
+                              unit out of emission ([put_record])
 
     Writing
     ───────
@@ -89,15 +93,37 @@ let add_field (b : Buffer.t) (s : string) : unit =
   Buffer.add_char b ':';
   Buffer.add_string b s
 
-(** The key of a unit: its exact IR text and every named field. *)
-let key ~(ir : string) ~(fields : (string * string) list) : string =
+(** A name for an IR text that stands for the text in {!key}: its length and
+    its BLAKE3.  A build that does not emit a unit knows the unit's text by
+    this name alone ({!put_record}). *)
+type ir_name = { ir_len : int; ir_hash : string }
+
+let ir_name (ir : string) : ir_name =
+  { ir_len = String.length ir; ir_hash = Blake3.hash (Bytes.unsafe_of_string ir) }
+
+let string_of_ir_name (n : ir_name) : string = Printf.sprintf "%d:%s" n.ir_len n.ir_hash
+
+let ir_name_of_string (s : string) : ir_name option =
+  match String.index_opt s ':' with
+  | Some i ->
+    (match int_of_string_opt (String.sub s 0 i) with
+     | Some ir_len when ir_len >= 0 ->
+       Some { ir_len; ir_hash = String.sub s (i + 1) (String.length s - i - 1) }
+     | _ -> None)
+  | None -> None
+
+(** The key of a unit: its exact IR text, by name, and every named field. *)
+let key_of_name ~(ir : ir_name) ~(fields : (string * string) list) : string =
   let b = Buffer.create 1024 in
   add_field b "march-object-store";
   add_field b version;
-  add_field b (string_of_int (String.length ir));
-  add_field b (Blake3.hash (Bytes.unsafe_of_string ir));
+  add_field b (string_of_int ir.ir_len);
+  add_field b ir.ir_hash;
   List.iter (fun (name, value) -> add_field b name; add_field b value) fields;
   Blake3.hash_string (Buffer.contents b)
+
+let key ~(ir : string) ~(fields : (string * string) list) : string =
+  key_of_name ~ir:(ir_name ir) ~fields
 
 let entry_path (t : t) (key : string) : string =
   Filename.concat (Filename.concat t.root (String.sub key 0 2))
@@ -180,6 +206,51 @@ let find ?force_copy (t : t) ~(key : string) ~(dest : string) : bool =
        remove_quiet entry;
        remove_quiet (sum_path t key);
        false)
+
+(* ── Records: what a build knows about a unit before emitting it ──────── *)
+
+(* A record is a small file under [pre/], named by the unit's pre-emit key
+   ([Unit_key]): the BLAKE3 of the payload, a newline, the payload.  The
+   payload is the driver's: the unit's {!ir_name} and what the emitter kept
+   ([March_tir.Llvm_units.kept]).  A record says "a unit with this key was
+   emitted to the text of this name"; the object itself is looked up under
+   {!key_of_name} as always, so a record whose object is gone costs one
+   emission and nothing else. *)
+let record_path (t : t) (key : string) : string =
+  Filename.concat (Filename.concat (Filename.concat t.root "pre") (String.sub key 0 2))
+    (String.sub key 2 (String.length key - 2) ^ ".rec")
+
+(** The payload stored under [key], or [None]: no record, or one that does
+    not match its checksum (removed). *)
+let get_record (t : t) ~(key : string) : string option =
+  let path = record_path t key in
+  match read_file path with
+  | None -> None
+  | Some s ->
+    (match String.index_opt s '\n' with
+     | Some i
+       when String.sub s 0 i
+            = Blake3.hash_string (String.sub s (i + 1) (String.length s - i - 1)) ->
+       touch path;
+       Some (String.sub s (i + 1) (String.length s - i - 1))
+     | _ -> remove_quiet path; None)
+
+(** Store [payload] under [key], replacing what was there.  Written beside
+    the record and renamed into place; a failure stores nothing. *)
+let put_record (t : t) ~(key : string) (payload : string) : unit =
+  let path = record_path t key in
+  try
+    mkdir_p (Filename.dirname path);
+    let tmp = Printf.sprintf "%s.%d.tmp" path (Unix.getpid ()) in
+    let oc = open_out_bin tmp in
+    (try
+       output_string oc (Blake3.hash_string payload);
+       output_char oc '\n';
+       output_string oc payload;
+       close_out oc
+     with e -> close_out_noerr oc; remove_quiet tmp; raise e);
+    Sys.rename tmp path
+  with Sys_error _ | Unix.Unix_error _ -> ()
 
 (** A build in progress: the unit's IR goes to [ll] (the name is the same
     for every unit, because clang writes it into the object) and clang's
@@ -286,27 +357,31 @@ let is_shard (name : string) : bool =
   String.length name = 2
   && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) name
 
-(* Every stored object: (path, size, last use). *)
+(* Every stored object, and every record ({!put_record}): (path, size, last
+   use). *)
 let entries (t : t) : (string * int * float) list =
-  let shards = try Sys.readdir t.root with Sys_error _ -> [||] in
-  Array.fold_left (fun acc shard ->
-      if not (is_shard shard) then acc
-      else
-        let dir = Filename.concat t.root shard in
-        let names = try Sys.readdir dir with Sys_error _ -> [||] in
-        Array.fold_left (fun acc n ->
-            if not (Filename.check_suffix n ".o") then acc
-            else
-              let p = Filename.concat dir n in
-              match Unix.stat p with
-              | st -> (p, st.Unix.st_size, st.Unix.st_mtime) :: acc
-              | exception Unix.Unix_error _ -> acc)
-          acc names)
-    [] shards
+  let scan root suffix acc =
+    let shards = try Sys.readdir root with Sys_error _ -> [||] in
+    Array.fold_left (fun acc shard ->
+        if not (is_shard shard) then acc
+        else
+          let dir = Filename.concat root shard in
+          let names = try Sys.readdir dir with Sys_error _ -> [||] in
+          Array.fold_left (fun acc n ->
+              if not (Filename.check_suffix n suffix) then acc
+              else
+                let p = Filename.concat dir n in
+                match Unix.stat p with
+                | st -> (p, st.Unix.st_size, st.Unix.st_mtime) :: acc
+                | exception Unix.Unix_error _ -> acc)
+            acc names)
+      acc shards in
+  scan t.root ".o" [] |> scan (Filename.concat t.root "pre") ".rec"
 
-(** Number of objects and their total size. *)
+(** Number of objects and their total size (records not counted). *)
 let stats (t : t) : int * int =
-  List.fold_left (fun (n, b) (_, size, _) -> (n + 1, b + size)) (0, 0) (entries t)
+  List.fold_left (fun (n, b) (p, size, _) ->
+      if Filename.check_suffix p ".o" then (n + 1, b + size) else (n, b)) (0, 0) (entries t)
 
 let pid_alive (pid : int) : bool =
   match Unix.kill pid 0 with
@@ -354,7 +429,8 @@ let sweep_leftovers (t : t) : unit =
       end) shards
 
 (** Bring the store under [max_bytes] (to four fifths of it), least recently
-    used first.  Returns the number of objects removed and their bytes.
+    used first, objects and records ({!put_record}) alike.  Returns the
+    number of objects removed and their bytes.
     Safe beside running builds: a build's pinned objects are its own names
     for the bytes, and a lookup that finds its entry gone builds the unit. *)
 let trim ?(max_bytes = max_bytes ()) (t : t) : int * int =
@@ -374,8 +450,11 @@ let trim ?(max_bytes = max_bytes ()) (t : t) : int * int =
           remove_quiet p;
           remove_quiet (Filename.remove_extension p ^ ".sum");
           left := !left - size;
-          incr removed;
-          freed := !freed + size
+          (* The result counts objects; records go by the same rule. *)
+          if Filename.check_suffix p ".o" then begin
+            incr removed;
+            freed := !freed + size
+          end
         end) oldest_first;
     (!removed, !freed)
   end

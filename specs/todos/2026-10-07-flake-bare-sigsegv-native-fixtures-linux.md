@@ -102,6 +102,36 @@ MARCH_DEBUG_RUNTIME=1` (`ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`), Docker
 sweep for load: 0 failures, no sanitizer report. Both fixtures named above (`branch_alias_tail_drop`, `run_until_idle_ping_pong`) were looped. Both are also clean in
 the full `scripts/native-sanitize-sweep.sh` error pass at 1 and 14 schedulers.
 
+## 2026-12-27: a likely third sighting, with the first core
+
+`test (ubuntu-24.04, forge)`, PR #1710, head 62314d8f3, run 52157625772 attempt 1, job
+161283167547. The test `forge version leaves the same manifest and repository from both`
+failed at `forge version 1.2.3 --tag`: stdout was right, and the status was 255, which
+`forge/lib/march_program.ml` returns when the `forge-march` program is killed by a signal.
+So the process died after its last line of output, or while exiting. Which signal it was,
+and whether the runtime printed its `fatal SIGSEGV` line, is not known: the test compares the
+status first and stops there, and the job's log does not show the signal.
+
+The job captured a core of `forge-march` (artifact `evidence-test-ubuntu-24.04-forge`, id
+18001610668, kept until 2027-01-03). There is no backtrace: the test had already removed
+the binary it compiled in its temp directory. The core still holds `$_siginfo` and the
+registers, which is what tells the three cases above apart. `scripts/ci-evidence.sh` could
+print those from the core alone when the executable is gone.
+
+Not reproduced: 4,356 runs of the same command, six at a time on four cores (x86_64).
+
+## 2026-12-29: the same again, with a second core
+
+`test (ubuntu-24.04, forge)`, PR #1724, head ace9be28a, run 52471326696 attempt 1, job
+162323440722. The test `forge clean leaves the same on disk from both` failed at
+`forge clean --all`: stdout was right and the status was 255, so `forge-march` died of a
+signal after its last line of output, as on 2026-12-27. Attempt 2 passed.
+
+The core is in the artifact `evidence-test-ubuntu-24.04-forge`, id 18126511881, kept until
+2027-01-05. The binary was gone again, so there is no backtrace. Nobody has read `$_siginfo` yet.
+
+Not reproduced: 9,587 runs of the same command, six at a time on four cores (x86_64).
+
 ## Decision (2026-11-23, owner)
 
 Closing rule for a flake that cannot be reproduced: it closes after 10 clean CI runs of the

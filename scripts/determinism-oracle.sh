@@ -53,7 +53,12 @@
 #     fails that build);
 #   - the object keys are identical between the two HOMEs and cwds (a key
 #     that held a path would miss in every other checkout);
-#   - the four binaries print the same (a program whose first binary prints
+#   - a warm build finds a pre-emit record for every unit but the shared one
+#     (lib/cas/unit_key.ml), each naming the text and unit record that
+#     emitting the unit gives now (the verify switch again);
+#   - a fifth build, warm and without the verify switch, leaves every unit
+#     but the shared one out of emission;
+#   - the five binaries print the same (a program whose first binary prints
 #     differently on two runs, or runs past 5 s, is not compared on output).
 #
 # The corpus is ir-oracle's (test/native, test/snapshots/src, bench) plus
@@ -66,9 +71,9 @@
 # LOUDLY, since a run without it cannot see that drift class.
 #
 #   scripts/determinism-oracle.sh                    # --corpus small (snapshots + topology_app, ~30 programs)
-#   scripts/determinism-oracle.sh --corpus all       # + test/native + bench + test/errors (~770 programs; CI)
+#   scripts/determinism-oracle.sh --corpus all       # + test/native + bench + test/errors (~1260 programs; CI)
 #   scripts/determinism-oracle.sh --corpus errors    # the --check leg alone (test/errors, ~345 programs)
-#   scripts/determinism-oracle.sh --corpus all --shard 1/2   # shard K of N (1-based), CI runs two
+#   scripts/determinism-oracle.sh --corpus all --shard 1/4   # shard K of N (1-based), CI runs four
 #   scripts/determinism-oracle.sh --split 4          # the split-build leg over the same corpus (no --check leg)
 #   scripts/determinism-oracle.sh --split 4 --self-test   # must print RED for that leg
 #   scripts/determinism-oracle.sh --self-test        # must print RED: proves the oracle can fail
@@ -124,9 +129,14 @@ if [ "${1:-}" = "--one" ]; then
   stdlib_b="${MARCH_DET_PERTURB_STDLIB:-}"
   if [ "${mode%% *}" = split ]; then
     units="${mode#split }"
-    run_split() { # <n> <cwd> <home> <stdlib-override-or-empty> <verify: 0|1>
+    run_split() { # <n> <cwd> <home> <stdlib-override-or-empty> <verify: 0|1|again>
       local n="$1" cwd="$2" home="$3" sl="$4" verify="$5" rc
       rm -f "$cwd"/"$base".ll "$cwd"/"$base".u*.ll "$cwd/prog"
+      # `again`: the same build once more without the verify switch, with the
+      # binary caches removed so that it reaches the back end.  Every unit
+      # but the shared one has a record and an object by now, so none of
+      # them is emitted.
+      [ "$verify" = again ] && rm -rf "$cwd/.march/cas/artifacts-v2" "$home/.march/cas/artifacts-v2"
       # shellcheck disable=SC2086
       (cd "$cwd" && env HOME="$home" MARCH_UNITS="$units" MARCH_ECHO_CC=1 \
           ${sl:+"MARCH_STDLIB=$sl"} $( [ "$verify" = 1 ] && echo MARCH_OBJECT_STORE_VERIFY=1 ) \
@@ -140,6 +150,8 @@ if [ "${1:-}" = "--one" ]; then
       } > "$out/$n.units"
       sed -n 's/^MARCH_OBJ_HIT: \(unit [0-9]* of [0-9]* [0-9a-f]*\)$/\1/p' "$out/$n.log" > "$out/$n.keys"
       sed -n 's/^MARCH_OBJ_VERIFY: \([0-9]* of [0-9]*\) units.*/\1/p' "$out/$n.log" > "$out/$n.verified"
+      sed -n 's/^MARCH_EMIT_SKIP_VERIFY: \([0-9]* of [0-9]*\) units.*/\1/p' "$out/$n.log" > "$out/$n.records"
+      grep -c '^MARCH_EMIT_SKIP: unit ' "$out/$n.log" > "$out/$n.left_out"
       (cd "$cwd" && timeout 5 ./prog </dev/null 2>/dev/null | sed "s#$cwd/#<cwd>/#g" > "$out/$n.run"; echo "exit ${PIPESTATUS[0]}" >> "$out/$n.run")
     }
     # The C runtime's object cache is copied into both HOMEs: it is keyed on
@@ -156,6 +168,7 @@ if [ "${1:-}" = "--one" ]; then
     run_split 2 "$cwdX" "$homeA" "" 1
     run_split 3 "$cwdY" "$homeB" "$stdlib_b" 0
     run_split 4 "$cwdY" "$homeB" "$stdlib_b" 1
+    run_split 5 "$cwdX" "$homeA" "" again
     s1="$(cat "$out/1.status")"; s2="$(cat "$out/2.status")"
     s3="$(cat "$out/3.status")"; s4="$(cat "$out/4.status")"
     if [ "$s1" != ok ] && [ "$s3" != ok ]; then
@@ -185,14 +198,30 @@ if [ "${1:-}" = "--one" ]; then
       if [ "$(cat "$out/$n.verified")" != "$n_units of $n_units" ]; then
         echo "FAIL  $tag  condition $n: a warm build found '$(cat "$out/$n.verified")' units stored, expected $n_units of $n_units" > "$out/result"; exit 0
       fi
+      # ... and a pre-emit record for every unit but the shared one, each
+      # naming the text and the unit record that emitting the unit gives
+      # (a wrong one fails the build above).
+      if [ "$(cat "$out/$n.records")" != "$((n_units - 1)) of $n_units" ]; then
+        echo "FAIL  $tag  condition $n: a warm build found pre-emit records for '$(cat "$out/$n.records")' units, expected $((n_units - 1)) of $n_units" > "$out/result"; exit 0
+      fi
     done
+    # Condition 5: the build that leaves those units out.
+    if [ "$n_units" -gt 1 ]; then
+      if [ "$(cat "$out/5.status" 2>/dev/null)" != ok ]; then
+        echo "FAIL  $tag  condition 5 (units left out of emission): $(cat "$out/5.status" 2>/dev/null)" > "$out/result"; exit 0
+      fi
+      if [ "$(cat "$out/5.left_out")" != "$((n_units - 1))" ]; then
+        echo "FAIL  $tag  condition 5: $(cat "$out/5.left_out") units were left out of emission, expected $((n_units - 1))" > "$out/result"; exit 0
+      fi
+    fi
     if ! cmp -s "$out/2.keys" "$out/4.keys"; then
       echo "FAIL  $tag  object keys depend on HOME or cwd: $(diff "$out/2.keys" "$out/4.keys" | grep '^[<>]' | head -1)" > "$out/result"; exit 0
     fi
     # Output: only when the first binary is itself stable and in time.
     (cd "$cwdX" && timeout 5 ./prog </dev/null 2>/dev/null | sed "s#$cwdX/#<cwd>/#g" > "$out/1b.run"; echo "exit ${PIPESTATUS[0]}" >> "$out/1b.run")
     if cmp -s "$out/1.run" "$out/1b.run" && ! grep -qx 'exit 124' "$out/1.run"; then
-      for n in 2 3 4; do
+      for n in 2 3 4 5; do
+        [ "$n" != 5 ] || [ "$n_units" -gt 1 ] || continue
         if ! cmp -s "$out/1.run" "$out/$n.run"; then
           echo "FAIL  $tag  conditions (1,$n) the program prints differently" > "$out/result"; exit 0
         fi

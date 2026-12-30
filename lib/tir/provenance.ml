@@ -201,12 +201,26 @@ let rename ~old ~new_ =
     restore_displaced displaced_locals locals old
   end
 
-let find name = Hashtbl.find_opt table name
+(* [find], [span_of] and [effective_span] are TRACED inputs of emission
+   ([Emit_trace]): the emitter reads source positions through them (panic
+   sites, the function table), and they change with every edit that moves a
+   line.  [find_raw] and friends are the lookups themselves. *)
+let find_raw name = Hashtbl.find_opt table name
 
-let span_of name =
+let find name =
+  let r = find_raw name in
+  Emit_trace.note "provenance.find" name r;
+  r
+
+let span_of_raw name =
   match Hashtbl.find_opt table name with
   | Some { src_span = Some sp; _ } -> Some sp
   | _ -> Hashtbl.find_opt pending name
+
+let span_of name =
+  let r = span_of_raw name in
+  Emit_trace.note "provenance.span_of" name r;
+  r
 
 let seed_from_lowering ~file (m : Tir.tir_module) =
   if file <> "" then module_file := Some file;
@@ -257,10 +271,10 @@ let sweep ~pass (m : Tir.tir_module) =
 
 (** The span to emit for [name]: its own, else its host's (transitively),
     else [None] (the emitter falls back to the module file, line 1). *)
-let effective_span name =
+let effective_span_raw name =
   let rec go seen name =
     if List.mem name seen then None else
-    match span_of name with
+    match span_of_raw name with
     | Some sp -> Some sp
     | None ->
       (match Hashtbl.find_opt table name with
@@ -268,6 +282,27 @@ let effective_span name =
        | _ -> None)
   in
   go [] name
+
+let effective_span name =
+  let r = effective_span_raw name in
+  Emit_trace.note "provenance.effective_span" name r;
+  r
+
+(** The entry file, as emission reads it: a TRACED read, like the positions
+    above.  It is an absolute path when the compiler was given one, so
+    hashing it into every unit's key ([March_cas.Unit_key]) would tie every
+    unit to one directory; only debug information reads it. *)
+let entry_file () : string option =
+  let r = !module_file in
+  Emit_trace.note "provenance.module_file" "" r;
+  r
+
+let () =
+  Emit_trace.register "provenance.module_file" (fun _ -> Emit_trace.digest !module_file);
+  Emit_trace.register "provenance.find" (fun n -> Emit_trace.digest (find_raw n));
+  Emit_trace.register "provenance.span_of" (fun n -> Emit_trace.digest (span_of_raw n));
+  Emit_trace.register "provenance.effective_span"
+    (fun n -> Emit_trace.digest (effective_span_raw n))
 
 (* ── Origins: every source file a function's code depends on ─────────── *)
 

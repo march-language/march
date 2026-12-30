@@ -59,6 +59,7 @@ let callback_arity_mismatch = "callback_arity_mismatch"
 let codec_missing = "codec_missing"
 let compiled_unsupported = "compiled_unsupported"
 let constructor_arity = "constructor_arity"
+let csrf_method_unknown = "csrf_method_unknown"
 let curried_lambda_over_tuple = "curried_lambda_over_tuple"
 let dep_grant_exceeded = "dep_grant_exceeded"
 let dep_grant_invalid = "dep_grant_invalid"
@@ -96,6 +97,7 @@ let invalid_type_bound = "invalid_type_bound"
 let invariant_not_deploy_checkable = "invariant_not_deploy_checkable"
 let io_not_allowed = "io_not_allowed"
 let island_missing_fn = "island_missing_fn"
+let island_tag_invalid = "island_tag_invalid"
 let json_derive_name_collision = "json_derive_name_collision"
 let kernel_subset = "kernel_subset"
 let ghost_in_runtime = "ghost_in_runtime"
@@ -263,7 +265,9 @@ let unused_binding = "unused_binding"
 let listener_closed_early = "listener_closed_early"
 let unused_import = "unused_import"
 let unused_needs = "unused_needs"
+let wide_needs = "wide_needs"
 let vectorize_failed = "vectorize_failed"
+let wasm_unsupported = "wasm_unsupported"
 let vault_check_then_act = "vault_check_then_act"
 let parallel_shared_write = "parallel_shared_write"
 let parallel_output_order = "parallel_output_order"
@@ -317,6 +321,7 @@ let all = [
   codec_missing;
   compiled_unsupported;
   constructor_arity;
+  csrf_method_unknown;
   curried_lambda_over_tuple;
   dep_grant_exceeded;
   dep_grant_invalid;
@@ -354,6 +359,7 @@ let all = [
   invariant_not_deploy_checkable;
   io_not_allowed;
   island_missing_fn;
+  island_tag_invalid;
   json_derive_name_collision;
   kernel_subset;
   ghost_in_runtime;
@@ -523,8 +529,10 @@ let all = [
   listener_closed_early;
   unused_import;
   unused_needs;
+  wide_needs;
   vault_check_then_act;
   vectorize_failed;
+  wasm_unsupported;
   copy_shared;
   panic;
   runtime_error;
@@ -595,7 +603,7 @@ let category_table : (string * string list) list = [
     capture_unlisted_call; proof_cap_foreign;
     proof_cap_mint_private; proof_cap_return; role_grant_exceeded;
     role_grant_too_wide; role_grant_unverified; root_cap_reference;
-    undeclared_requirement; unknown_capability; unused_needs ];
+    undeclared_requirement; unknown_capability; unused_needs; wide_needs ];
   "LINEARITY", [
     linear_captured; linear_discarded; linear_field_untracked;
     linear_generic_param; linear_mixed_consumption; linear_module_let;
@@ -648,9 +656,10 @@ let category_table : (string * string list) list = [
      the same renderer, so a failed test reads like a diagnostic. *)
   "TEST FAILURE", [ assert_failed; property_failed; test_panicked ];
   "PROGRAM", [
-    attribute_no_effect; compiled_unsupported; deprecated; internal_error; listener_closed_early;
+    attribute_no_effect; compiled_unsupported; csrf_method_unknown; deprecated; internal_error; listener_closed_early;
     main_and_app;
-    redundant_csrf_token; stdlib_internal; unknown_attribute ];
+    redundant_csrf_token; stdlib_internal; unknown_attribute;
+    island_tag_invalid; wasm_unsupported ];
 ]
 
 (** The category of a code (its slug; an argument after `:` is ignored).

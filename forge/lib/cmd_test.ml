@@ -162,6 +162,9 @@ let invoke_march_interp ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="
   if rc = 0 then Ok ()
   else Error (Printf.sprintf "test run failed (exit %d)" rc)
 
+(** The value of a MARCH_LIB_PATH assignment in a shell command. *)
+let quoted_paths paths = String.concat ":" (List.map Filename.quote paths)
+
 (** Build the MARCH_LIB_PATH prefix string and test output path for a project.
     Test scope: [deps] + [dev-deps] + [test-deps] (not [dev-only-deps]).
 
@@ -207,7 +210,7 @@ let project_env proj =
     toolchain_pfx
     ^ Cmd_build.dep_grants_env ~scope:test_scope_deps ~lib_paths:all_lib_paths proj in
   let lib_path_env =
-    Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (String.concat ":" all_lib_paths) in
+    Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (quoted_paths all_lib_paths) in
   (* Test binary goes in .march/build/test/ — same CAS root as forge build. *)
   let test_build_dir =
     Filename.concat proj.Project.root
@@ -238,7 +241,10 @@ let project_sources root =
           List.sort compare (Array.to_list (Sys.readdir dir))
           |> List.concat_map (fun e ->
                  let p = Filename.concat dir e in
-                 if Sys.is_directory p then walk ancestors p
+                 (* A dangling link is no source file, and [Sys.is_directory]
+                    raises on it. *)
+                 if not (Sys.file_exists p) then []
+                 else if Sys.is_directory p then walk ancestors p
                  else if Filename.check_suffix e ".march" then [ p ]
                  else [])
         in
@@ -344,6 +350,22 @@ let run_lemma_tests ~lib_path_env (files : string list) : (unit, string) result 
          if failed = [] then []
          else [ Printf.sprintf "lemma tests: the check failed in %s" (String.concat ", " failed) ]))
 
+(** What comes before the tests of a project are compiled: the preprocessors,
+    the dependency preflight and the FFI step (which may run cargo).  Gives
+    the compiler flags of the [[ffi]] shims, the same ones `forge build` uses:
+    without them a test that calls into native code fails to link, or to find
+    its symbol in the interpreter. *)
+let prepare_project proj =
+  let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
+  let src_dir = Filename.concat proj.Project.root "src" in
+  let lib_dir = Filename.concat proj.Project.root "lib" in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
+  let _ = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir ~gen_dir in
+  let scope = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps in
+  match Cmd_build.deps_preflight ~scope proj with
+  | Error e -> Error e
+  | Ok () -> Cmd_build.ffi_flags_full ~scope proj
+
 (** Run forge test for a given list of test files (after directory expansion). *)
 let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) test_files =
   (* coverage is only supported on the interpreter path *)
@@ -354,16 +376,9 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
     (* No project: fall back to interpreter for ad-hoc files. *)
     invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~lib_path_env:"" test_files
   | Ok (Some proj) ->
-    (* Run preprocessors before test compilation *)
-    let gen_dir = Filename.concat proj.Project.root ".forge/generated" in
-    let src_dir = Filename.concat proj.Project.root "src" in
-    let lib_dir_pp = Filename.concat proj.Project.root "lib" in
-    let _pp = Cmd_build.run_preprocessors ~proj ~src_dir ~gen_dir in
-    let _pp2 = Cmd_build.run_preprocessors ~proj ~src_dir:lib_dir_pp ~gen_dir in
-    let scope = proj.Project.deps @ proj.Project.dev_deps @ proj.Project.test_deps in
-    match Cmd_build.deps_preflight ~scope proj with
+    match prepare_project proj with
     | Error e -> Error e
-    | Ok () ->
+    | Ok ffi_flags ->
     let (lib_path_env, output, all_lib_paths, env_pfx) = project_env proj in
     let with_parity r =
       match r with
@@ -378,13 +393,7 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
     in
     with_lemmas @@ with_parity @@
     if use_interp then
-      (* Link the same FFI shims as the compiled path below (and `forge build`)
-         so interpreter-mode tests that call into [[ffi]] code don't fail with
-         "runtime not loaded" — see invoke_march_interp's doc comment. *)
-      (match Cmd_build.ffi_flags_full ~scope proj with
-      | Error msg -> Error msg
-      | Ok ffi_flags ->
-        invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags ~lib_path_env test_files)
+      invoke_march_interp ~verbose ~filter ~coverage ~seed ~skip_properties ~ffi_flags ~lib_path_env test_files
     else begin
       (* Compiled path: we need a single entry point.  When multiple test files
          are present, use the first one as entry — MARCH_LIB_PATH includes the
@@ -413,21 +422,16 @@ let run_files ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_
                   Use the full computed path (deps + every lib/ subdirectory)
                   so modules grouped into subfolders resolve. *)
                env_pfx
-               (String.concat ":" all_lib_paths)
-               test_dir
+               (quoted_paths all_lib_paths)
+               (Filename.quote test_dir)
         else lib_path_env
       in
       (* Use first test file as entry; MARCH_LIB_PATH provides the rest. *)
       let entry = match staged with Some e -> e | None -> List.hd test_files in
-      (* Link the same FFI shims as `forge build` so native tests that call
-         into [[ffi]] code (e.g. the sqlite shim) don't fail at link time. *)
-      match Cmd_build.ffi_flags_full ~scope proj with
-      | Error msg -> Error msg
-      | Ok ffi_flags ->
-        invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ~lib_path_env:lib_path_with_test ~output entry
+      invoke_compiled ~verbose ~filter ~seed ~skip_properties ~release ~ffi_flags ~lib_path_env:lib_path_with_test ~output entry
     end
 
-let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?(files=[]) () =
+let run_here ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?(files=[]) () =
   if files <> [] then begin
     let expanded = expand_paths files in
     if expanded = [] then begin
@@ -449,5 +453,60 @@ let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_proper
           Printf.printf "no test files found under %s\n%!" test_dir;
           Ok ()
         end else
-          run_files ~verbose ~filter ~coverage ~seed ~release ~reflection_parity test_files
+          run_files ~verbose ~filter ~coverage ~seed ~skip_properties ~release ~reflection_parity test_files
       end
+
+(** forge's part of a run the March program finishes (forge/march/cmd_test.march):
+    [prepare_project], when there is a project and a test file to run.  The
+    program finds the tests again, and reports what stops it before that. *)
+let prepare ~files () =
+  let found =
+    if files <> [] then expand_paths files <> []
+    else
+      match find_test_dir () with
+      | Ok (Some dir) -> Sys.file_exists dir && find_test_files dir <> []
+      | Ok None | Error _ -> false
+  in
+  if not found then Ok ""
+  else
+    match Project.load_optional () with
+    | Error _ | Ok None -> Ok ""
+    | Ok (Some proj) -> prepare_project proj
+
+(** [affected]: `--affected` ([Some explain]), which runs the tests that a
+    change can reach.  The choice and the record of the last run are the March
+    program's (forge/march/affected.march); without that program there is
+    nothing to choose with, so every test runs. *)
+let run ?(verbose=false) ?(filter="") ?(coverage=false) ?(seed="") ?(skip_properties=false) ?(release=false) ?(reflection_parity=false) ?affected ?(files=[]) () =
+  let no what = Error (Printf.sprintf "--affected cannot be combined with %s" what) in
+  if affected <> None && files <> [] then no "test files: it chooses among all of the project's tests"
+  else if affected <> None && coverage then no "--coverage"
+  else if affected <> None
+       && (skip_properties || Sys.getenv_opt "MARCH_SKIP_PROPERTIES" = Some "1")
+  then no "skipped properties: a skipped property would be recorded as passed"
+  else if affected <> None && Sys.getenv_opt "MARCH_TEST_INTERPRETER" = Some "1"
+  then no "MARCH_TEST_INTERPRETER=1"
+  else
+  let here () =
+    if affected <> None then
+      prerr_endline "warning: this forge has no forge-march beside it, so --affected runs every test";
+    run_here ~verbose ~filter ~coverage ~seed ~skip_properties ~release ~reflection_parity ~files () in
+  match March_program.locate () with
+  | None -> here ()
+  | Some _ ->
+    match prepare ~files () with
+    | Error e -> Error e
+    | Ok ffi_flags ->
+      let flag on name = if on then [ name ] else [] in
+      let value v name = if v = "" then [] else [ name; v ] in
+      match
+        March_program.run_result
+          ([ "test" ] @ flag verbose "--verbose" @ flag coverage "--coverage"
+           @ flag skip_properties "--skip-properties" @ flag release "--release"
+           @ flag reflection_parity "--reflection-parity"
+           @ flag (affected <> None) "--affected" @ flag (affected = Some true) "--explain"
+           @ value filter "--filter" @ value seed "--seed" @ value ffi_flags "--flags"
+           @ List.concat_map (fun f -> [ "--file"; f ]) files)
+      with
+      | Some r -> r
+      | None -> here ()

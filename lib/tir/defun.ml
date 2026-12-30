@@ -83,6 +83,7 @@ let builtin_names : StringSet.t =
       (* TCP/network builtins *)
       "tcp_connect"; "tcp_connect_timeout"; "tcp_close"; "tcp_shutdown"; "sleep_ms"; "tcp_listen"; "tcp_accept"; "tcp_accept_timeout"; "tcp_local_port";
       "udp_open"; "udp_resolve"; "udp_addr_to_string"; "udp_connect"; "udp_close"; "udp_local_addr"; "udp_stats"; "udp_send_batch"; "udp_send_many"; "udp_recv_batch";
+      "quic_listen"; "quic_connect"; "quic_accept"; "quic_local_port"; "quic_close_endpoint"; "quic_open"; "quic_accept_stream"; "quic_conn_info"; "quic_stats"; "quic_close"; "quic_write"; "quic_finish"; "quic_reset"; "quic_read"; "quic_stop";
       "tcp_send_all"; "tcp_recv_all"; "tcp_recv_exact"; "tcp_recv_http"; "tcp_recv_http_headers";
       "tcp_recv_chunk"; "tcp_recv_chunked_frame";
       "tcp_recv_chunk_timeout"; "tcp_set_recv_timeout"; "tcp_recv_timeout";
@@ -135,8 +136,8 @@ let builtin_names : StringSet.t =
       (* HTTP server spawn/wait builtins *)
       "http_server_spawn_n"; "http_server_wait"; "http_server_bind_host";
       "http_server_tls_configure"; "http_server_set_timeouts"; "http_server_reload_tls";
-      "http_server_set_max_request"; "http_server_set_main_protocols";
-      "http_server_plain_listener"; "http_server_add_listener"; "http_conn_is_tls"; "http_conn_is_h2"; "http_send_early_hints";
+      "http_server_set_max_request"; "http_server_set_main_protocols"; "http_server_set_http3";
+      "http_server_plain_listener"; "http_server_add_listener"; "http_conn_is_tls"; "http_conn_version"; "http_conn_peer"; "http_send_early_hints";
       (* Char/byte conversion builtins *)
       "byte_to_char"; "char_is_alphanumeric"; "char_is_whitespace";
       (* Char builtins *)
@@ -325,11 +326,15 @@ let builtin_names : StringSet.t =
       "bytes_to_u8_arr"; "u8_arr_to_bytes"; "bytes_from_list";
       "stdlib_sha256"; "stdlib_sha512";
       "stdlib_base64_encode"; "stdlib_base64_decode";
+      "stdlib_gzip_encode"; "stdlib_gzip_decode";
+      "stdlib_deflate_encode"; "stdlib_deflate_decode";
+      "stdlib_zstd_encode"; "stdlib_zstd_decode";
+      "stdlib_brotli_encode"; "stdlib_brotli_decode";
       "stdlib_random_bytes";
       "random_int";
       (* System introspection builtins — eval-only in interpreter; in compiled mode
          these map to C stub functions that return sensible defaults. *)
-      "sys_uptime_ms"; "sys_heap_bytes"; "sys_word_size";
+      "sys_uptime_ms"; "sys_uptime_ns"; "sys_heap_bytes"; "sys_word_size";
       "sys_minor_gcs"; "sys_major_gcs";
       "sys_actor_count"; "sys_cpu_count";
       "sys_cpu_load_milli"; "sys_mem_total_bytes"; "sys_mem_available_bytes";

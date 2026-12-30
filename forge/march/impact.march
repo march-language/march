@@ -1,0 +1,393 @@
+-- ForgeImpact: `forge impact`, what another version of a dependency would
+-- change for the project, before it is installed.
+--
+-- OCaml forge (forge/lib/cmd_impact.ml) fetches the version and asks the
+-- compiler for facts twice: `march facts --api --diagnostics` on the project
+-- with the installed version, and with the other one.  So the typechecker
+-- decides what breaks.  The rules here say why, and find what no typechecker
+-- reports: code that still compiles and now runs something else.
+mod ForgeImpact do
+  needs IO.Console
+  needs IO.FileRead
+
+  -- The two versions of `name`, as they are called in the report.
+  type FiAsk = { name : String, was : String, now : String, root : String, all : Bool }
+
+  doc """
+  `was` and `now` hold the types of the package's public functions and types.
+  `via(N, C)`: a use of `N` can feel the change of `C`: `N` is `C`, or its
+  type names a type that feels it. `cause(F, C)`: `F` uses such an `N`;
+  `far(F, C)`: something `F` leads to does. `fresh`: a message of the
+  compiler that the installed version does not give; `heard(F)`: `F` has one. `moved(G)`: the text of
+  `G` differs or is gone; `touches(G)`: `G` leads to it. `starts(F, G)`: the
+  project's `F` names `G`, which touches changed code.
+  """
+  fn rules() : String do
+    "[named_was] was_name(N) :- was(N, _). "
+    ++ "[named_now] now_name(N) :- now(N, _). "
+    ++ "[gone] gone(N) :- was(N, _), not now_name(N). "
+    ++ "[added] added(N) :- now(N, _), not was_name(N). "
+    ++ "[differs] differs(N) :- was(N, A), now(N, B), A != B. "
+    ++ "[broken_gone] broken(N) :- gone(N). "
+    ++ "[broken_differs] broken(N) :- differs(N). "
+    ++ "[self] via(N, N) :- broken(N). "
+    ++ "[holds] via(N, C) :- holds(N, T), via(T, C). "
+    ++ "[cause] cause(F, C) :- use(F, _, N, _), via(N, C). "
+    ++ "[far] far(F, C) :- refs(F, G), cause(G, C), not theirs(G). "
+    ++ "[farther] far(F, C) :- refs(F, G), far(G, C), not theirs(G). "
+    ++ "[said] said(S, K, F, M) :- was_diag(S, K, F, _, _, M). "
+    ++ "[fresh] fresh(S, F, P, L, M) :- now_diag(S, K, F, P, L, M), not said(S, K, F, M). "
+    ++ "[stops] stops(F) :- fresh(error, F, _, _, _). "
+    ++ "[heard] heard(F) :- fresh(_, F, _, _, _). "
+    ++ "[fits] fits(F, C) :- mine(F), cause(F, C), not heard(F). "
+    ++ "[felt] felt(C) :- cause(F, C), not theirs(F). "
+    ++ "[unused] unused(C) :- broken(C), not felt(C). "
+    ++ "[has_code] has_code(G) :- now_code(G, _). "
+    ++ "[rewritten] moved(G) :- was_code(G, A), now_code(G, B), A != B. "
+    ++ "[dropped] moved(G) :- was_code(G, _), not has_code(G). "
+    ++ "[touch] touches(G) :- moved(G). "
+    ++ "[touch_on] touches(G) :- refs(G, H), touches(H), not mine(G). "
+    ++ "[starts] starts(F, G) :- mine(F), refs(F, G), touches(G), not mine(G), not stops(F). "
+    ++ "[enters] enters(G) :- mine(F), refs(F, G), theirs(G). "
+    ++ "[enters_on] enters(H) :- enters(G), refs(G, H), theirs(H). "
+    ++ "[blind] blind(G) :- enters(G), unknown(G)."
+  end
+
+  pfn s(x : String) : Datalog.DlConst do Datalog.sym(x) end
+
+  pfn text_of(c : Datalog.DlConst) : String do
+    match c do
+      Datalog.DlSym(x) -> x
+      Datalog.DlInt(n) -> int_to_string(n)
+    end
+  end
+
+  pfn str_le(a : String, b : String) : Bool do ForgeText.order(a, b) <= 0 end
+
+  -- ── The database ─────────────────────────────────────────────────────
+
+  -- The package of the module that a name is in: the longest module name
+  -- that starts it.
+  pfn owner(modules : Map(String, String), name : String) : Option(String) do
+    match string_last_index_of(name, ".") do
+      None -> None
+      Some(i) ->
+        let m = string_slice(name, 0, i)
+        match Map.get(modules, m, fn a -> fn b -> ForgeText.order(a, b) < 0) do
+          Some(p) -> Some(p)
+          None -> owner(modules, m)
+        end
+    end
+  end
+
+  pfn modules_of(facts : List(Datalog.DlFact)) : Map(String, String) do
+    List.fold_left(facts, Map.empty(), fn (m, f) ->
+      match f do
+        Datalog.DlFact("module_pkg", Cons(Datalog.DlSym(k), Cons(Datalog.DlSym(p), Nil))) ->
+          Map.insert(m, k, p, fn a -> fn b -> ForgeText.order(a, b) < 0)
+        _ -> m
+      end)
+  end
+
+  -- One version's facts under the names the rules read.  `side` is `was` or
+  -- `now`; only the package's own types and code are compared.
+  pfn side_facts(side : String, name : String, facts : List(Datalog.DlFact)) : List(Datalog.DlFact) do
+    let modules = modules_of(facts)
+    let theirs = fn n -> owner(modules, text_of(n)) == Some(name)
+    List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("api_fn", Cons(n, rest)) -> if theirs(n) do Some(Datalog.DlFact(side, Cons(n, rest))) else None end
+        Datalog.DlFact("api_type", Cons(n, rest)) -> if theirs(n) do Some(Datalog.DlFact(side, Cons(n, rest))) else None end
+        Datalog.DlFact("api_in", args) -> Some(Datalog.DlFact("holds", args))
+        Datalog.DlFact("api_ctor", args) -> Some(Datalog.DlFact("holds", args))
+        Datalog.DlFact("code", Cons(n, rest)) -> if theirs(n) do Some(Datalog.DlFact(side ++ "_code", Cons(n, rest))) else None end
+        Datalog.DlFact("diag", args) -> Some(Datalog.DlFact(side ++ "_diag", args))
+        _ -> None
+      end)
+  end
+
+  -- What only the installed version's facts give: who refers to what.
+  pfn graph_facts(name : String, project : String, facts : List(Datalog.DlFact)) : List(Datalog.DlFact) do
+    let modules = modules_of(facts)
+    List.flat_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("refs", _) -> [f]
+        Datalog.DlFact("use", _) -> [f]
+        Datalog.DlFact("unknown", _) -> [f]
+        Datalog.DlFact("fn", Cons(n, Cons(Datalog.DlSym("user"), _))) ->
+          match owner(modules, text_of(n)) do
+            Some(p) ->
+              if p == name do [Datalog.DlFact("theirs", [n])]
+              else if p == project do [Datalog.DlFact("mine", [n])] else Nil end end
+            None -> Nil
+          end
+        _ -> Nil
+      end)
+  end
+
+  doc "The database for the two versions, with one proof for each derived fact."
+  fn solve(name : String, project : String, was : List(Datalog.DlFact), now : List(Datalog.DlFact)) : Result(Datalog.DlDb, String) do
+    let given = List.concat([side_facts("was", name, was), side_facts("now", name, now), graph_facts(name, project, was)])
+    match Datalog.of_string(rules()) do
+      Err(e) -> Err("impact: " ++ Datalog.error_to_string(e))
+      Ok(prog) ->
+        match Datalog.run_with(prog, given, Datalog.DlFirst, 1000000) do
+          Err(e) -> Err("impact: " ++ Datalog.error_to_string(e))
+          Ok(db) -> Ok(db)
+        end
+    end
+  end
+
+  -- ── Reading it ───────────────────────────────────────────────────────
+
+  pfn names(db : Datalog.DlDb, pred : String) : List(String) do
+    ForgeAudit.sort_uniq(List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Nil) -> Some(text_of(a))
+        _ -> None
+      end))
+  end
+
+  pfn pairs(db : Datalog.DlDb, pred : String) : List((String, String)) do
+    List.sort_by(List.filter_map(Datalog.facts(db, pred), fn row ->
+      match row do
+        Cons(a, Cons(b, Nil)) -> Some((text_of(a), text_of(b)))
+        _ -> None
+      end), fn (x, y) -> match (x, y) do ((a, b), (c, d)) -> if a == c do str_le(b, d) else str_le(a, c) end end)
+  end
+
+  pfn seconds(rows : List((String, String)), key : String) : List(String) do
+    List.filter_map(rows, fn r -> match r do (a, b) -> if a == key do Some(b) else None end end)
+  end
+
+  -- One message the installed version does not give.
+  type FiNote = { fault : Bool, owner : String, file : String, line : Int, message : String }
+
+  pfn notes(db : Datalog.DlDb) : List(FiNote) do
+    let found = List.filter_map(Datalog.facts(db, "fresh"), fn row ->
+      match row do
+        Cons(sev, Cons(f, Cons(p, Cons(Datalog.DlInt(l), Cons(m, Nil))))) ->
+          Some({ fault: text_of(sev) == "error", owner: text_of(f), file: text_of(p), line: l, message: text_of(m) })
+        _ -> None
+      end)
+    List.sort_by(found, fn (a, b) -> if a.file == b.file do a.line <= b.line else str_le(a.file, b.file) end)
+  end
+
+  -- The functions a proof of `touches` walks, up to the changed one.
+  pfn walked(p : Datalog.DlProof) : List(String) do
+    match p do
+      Datalog.DlBy(Datalog.DlFact(_, Cons(f, _)), _, premises, _) ->
+        Cons(text_of(f), List.flat_map(premises, fn q ->
+          match q do
+            Datalog.DlBy(Datalog.DlFact("touches", _), _, _, _) -> walked(q)
+            _ -> Nil
+          end))
+      _ -> Nil
+    end
+  end
+
+  pfn chain(db : Datalog.DlDb, f : String, g : String) : String do
+    let rest = match Datalog.explain(db, Datalog.fact("touches", [s(g)])) do
+      Some(p) -> walked(p)
+      None -> [g]
+    end
+    string_join(Cons(f, rest), " -> ")
+  end
+
+  -- ── The report ───────────────────────────────────────────────────────
+
+  pfn shape(db : Datalog.DlDb, pred : String, n : String) : Option(String) do
+    match seconds(pairs(db, pred), n) do
+      Cons(t, _) -> Some(t)
+      Nil -> None
+    end
+  end
+
+  doc "What happened to one name: its old and new type, or that it is gone."
+  fn change_lines(db : Datalog.DlDb, n : String) : List(String) do
+    match (shape(db, "was", n), shape(db, "now", n)) do
+      (Some(a), Some(b)) -> [n, "  was  " ++ a, "  now  " ++ b]
+      (Some(a), None) -> [n ++ " is gone", "  was  " ++ a]
+      _ -> [n]
+    end
+  end
+
+  pfn indent(by : String, lines : List(String)) : List(String) do List.map(lines, fn l -> by ++ l) end
+
+  pfn count(n : Int, one : String, many : String) : String do
+    if n == 1 do "1 " ++ one else int_to_string(n) ++ " " ++ many end
+  end
+
+  pfn under(root : String, file : String) : String do
+    let pre = root ++ "/"
+    if string_starts_with(file, pre) do
+      let k = string_byte_length(pre)
+      string_slice(file, k, string_byte_length(file) - k)
+    else file end
+  end
+
+  pfn place(ask : FiAsk, n : FiNote) : String do
+    let at = under(ask.root, n.file) ++ ":" ++ int_to_string(n.line)
+    if n.owner == "" do at else n.owner ++ " (" ++ at ++ ")" end
+  end
+
+  -- The messages at one place, then the changes behind them.
+  pfn note_lines(db : Datalog.DlDb, ask : FiAsk, near : List((String, String)), far : List((String, String)), n : FiNote) : List(String) do
+    let causes = match seconds(near, n.owner) do
+      Nil -> seconds(far, n.owner)
+      cs -> cs
+    end
+    Cons("  " ++ place(ask, n), Cons("    " ++ n.message, List.flat_map(causes, fn c -> indent("      ", change_lines(db, c)))))
+  end
+
+  pfn section(title : String, body : List(String)) : List(String) do
+    match body do
+      Nil -> Nil
+      _ -> Cons("", Cons(title, body))
+    end
+  end
+
+  pfn change_list(db : Datalog.DlDb, ns : List(String)) : List(String) do
+    List.flat_map(ns, fn n -> indent("  ", change_lines(db, n)))
+  end
+
+  pfn owners(ns : List(FiNote)) : Int do
+    List.length(ForgeAudit.sort_uniq(List.map(ns, fn n -> if n.owner == "" do n.file ++ ":" ++ int_to_string(n.line) else n.owner end)))
+  end
+
+  doc """
+  The report, and whether the upgrade is one to stop at: something no longer
+  compiles.
+  """
+  fn render(db : Datalog.DlDb, ask : FiAsk) : (List(String), Bool) do
+    let found = notes(db)
+    let faults = List.filter(found, fn n -> n.fault)
+    let warnings = List.filter(found, fn n -> !n.fault)
+    let near = pairs(db, "cause")
+    let far = pairs(db, "far")
+    let show = fn n -> note_lines(db, ask, near, far, n)
+    let fits = pairs(db, "fits")
+    let runs = List.map(pairs(db, "starts"), fn r -> match r do (f, g) -> "  " ++ chain(db, f, g) end)
+    let unused = names(db, "unused")
+    let added = names(db, "added")
+    let blind = names(db, "blind")
+    let n_faults = owners(faults)
+    let verdict = match faults do
+      Nil -> "Your code still compiles."
+      _ -> count(n_faults, "place in your code would stop compiling.", "places in your code would stop compiling.")
+    end
+    let fit_names = ForgeAudit.sort_uniq(List.map(fits, fn r -> match r do (_, c) -> c end))
+    let fit_lines = List.flat_map(fit_names, fn c ->
+      let who = List.filter_map(fits, fn r -> match r do (f, k) -> if k == c do Some(f) else None end end)
+      List.append(indent("  ", change_lines(db, c)), ["    used by  " ++ string_join(who, ", ")]))
+    let rest = match (unused, added) do
+      (Nil, Nil) -> Nil
+      _ ->
+        if ask.all do
+          List.append(section("Changes your code does not use:", change_list(db, unused)),
+                      section("New:", List.flat_map(added, fn n ->
+                        match shape(db, "now", n) do
+                          Some(t) -> ["  " ++ n, "    " ++ t]
+                          None -> ["  " ++ n]
+                        end)))
+        else
+          ["", count(List.length(unused), "other change", "other changes") ++ " your code does not use, and "
+               ++ count(List.length(added), "addition", "additions") ++ ". `--all` lists them."]
+        end
+    end
+    let doubt = match blind do
+      Nil -> Nil
+      _ ->
+        ["", "This may not be everything: " ++ count(List.length(blind), "function", "functions") ++ " of " ++ ask.name
+             ++ " that your code reaches " ++ (if List.length(blind) == 1 do "calls" else "call" end) ++ " a value whose origin is not known."]
+    end
+    let lines = List.concat([
+      [ask.name ++ " " ++ ask.was ++ " -> " ++ ask.now, "", verdict],
+      List.flat_map(faults, show),
+      section("New warnings:", List.flat_map(warnings, show)),
+      section("Changed, and your code still fits:", fit_lines),
+      section("Compiles as before, but runs changed code:", runs),
+      rest,
+      match runs do
+        Nil -> Nil
+        _ -> doubt
+      end])
+    (lines, !List.is_empty(faults))
+  end
+
+  -- ── The command ──────────────────────────────────────────────────────
+
+  pfn read(file : String) : Result(List(Datalog.DlFact), String) do
+    match File.read(file) do
+      Ok(Ok(text)) -> ForgeFacts.parse(text)
+      _ -> Err("cannot read the facts file " ++ file)
+    end
+  end
+
+  -- The files that declare the package's modules.
+  pfn files_of(facts : List(Datalog.DlFact), name : String) : List(String) do
+    let modules = modules_of(facts)
+    List.filter_map(facts, fn f ->
+      match f do
+        Datalog.DlFact("module", Cons(m, Cons(file, Nil))) ->
+          if owner(modules, text_of(m) ++ ".x") == Some(name) do Some(text_of(file)) else None end
+        _ -> None
+      end)
+  end
+
+  pfn in_files(files : List(String), f : Datalog.DlFact) : Bool do
+    match f do
+      Datalog.DlFact("diag", Cons(_, Cons(_, Cons(_, Cons(file, _))))) -> List.any(files, fn x -> x == text_of(file))
+      _ -> false
+    end
+  end
+
+  pfn is_fault(f : Datalog.DlFact) : Bool do
+    match f do
+      Datalog.DlFact("diag", Cons(sev, _)) -> text_of(sev) == "error"
+      _ -> false
+    end
+  end
+
+  pfn said(f : Datalog.DlFact) : String do
+    match f do
+      Datalog.DlFact("diag", Cons(_, Cons(_, Cons(_, Cons(file, Cons(line, Cons(m, Nil))))))) ->
+        text_of(file) ++ ":" ++ text_of(line) ++ ": " ++ text_of(m)
+      _ -> ""
+    end
+  end
+
+  pfn each_line(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        println(l)
+        each_line(rest)
+    end
+  end
+
+  doc "`forge impact`. `Ok(true)` when the project would stop compiling."
+  fn run(ask : FiAsk, project : String, was_file : String, now_file : String) : Result(Bool, String) do
+    let? was = read(was_file)
+    let? now = read(now_file)
+    match List.find(was, fn f -> is_fault(f)) do
+      Some(f) ->
+        Err("the project does not compile with the installed " ++ ask.name ++ ", so there is nothing to compare with:\n  " ++ said(f))
+      None ->
+        let files = files_of(now, ask.name)
+        match List.find(now, fn f -> is_fault(f) && in_files(files, f)) do
+          Some(f) -> Err(ask.name ++ " " ++ ask.now ++ " does not compile here:\n  " ++ said(f))
+          None ->
+            -- The package's own warnings are not the project's.
+            let old_files = files_of(was, ask.name)
+            let clean = fn (fs, own) -> List.filter(fs, fn f -> !in_files(own, f))
+            let? db = solve(ask.name, project, clean(was, old_files), clean(now, files))
+            match render(db, ask) do
+              (lines, stop) ->
+                each_line(lines)
+                Ok(stop)
+            end
+        end
+    end
+  end
+end

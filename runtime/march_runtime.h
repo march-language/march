@@ -100,14 +100,14 @@ static inline int32_t march_bytes_type_id(void) {
     return -(int32_t)(1u + (h & 0x3FFFFFFFu));
 }
 /* `~H` hole on an ERASED value: flattens iff the header id says IOList,
- * otherwise renders by name and escapes (march_extras.c). */
+ * otherwise renders by name and escapes (march_html_hole.h). */
 void   *march_html_auto_escape_dyn(void *v);
-/* Same decision under a context escaper id (march_extras.c). */
+/* Same decision under a context escaper id (march_html_hole.h). */
 void   *march_html_escape_ctx_dyn(int64_t escaper_id, void *v);
 /* `~H` hole returning an IOList (html_hole): shares a nested IOList in HTML
- * context, otherwise escapes and wraps (march_extras.c). */
+ * context, otherwise escapes and wraps (march_html_hole.h). */
 void   *march_html_hole_dyn(int64_t escaper_id, void *v);
-/* IOList.Str(s), taking ownership of [s] (march_extras.c). */
+/* IOList.Str(s), taking ownership of [s] (march_html_hole.h). */
 void   *march_iolist_leaf(void *s);
 void   *march_html_render(int64_t n, const int64_t *kinds, void *const *vals);
 int64_t march_hb_new(void);
@@ -448,8 +448,9 @@ void march_clo_frame_enter(void *clo);
  *   [rc][tag=MARCH_HANDLE_TAG][pad=kind][raw@16][aux@24][state@32][spare@40]
  * spare (MARCH_HANDLE_SPARE) is zeroed by march_handle_new and otherwise
  * unused by march_handle.c, except that the destructor of a TCP_BORROWED box
- * whose spare is set hands it to march_handle_set_spare_free's fn; a ws:// WsSocket's
- * TCP_BORROWED box keeps its send queue there (march_http.c, WS_BOX_SENDQ).
+ * whose spare is set hands it to march_handle_set_spare_free's fn; a WsSocket's
+ * TCP_BORROWED box keeps its send queue there (march_http.c, WS_BOX_SENDQ), and
+ * an HTTP Conn's its peer address, scheme and version (conn_meta_t).
  * state (an _Atomic int64): bit 0 closed, bit 1 released, bits 2.. the
  * in-flight count.  A use brackets the raw descriptor with enter/leave; the
  * descriptor is released exactly once, by whichever of close, the last leave
@@ -481,6 +482,10 @@ void march_open_calls_actor_died(int64_t pid);
 #define MARCH_HANDLE_TLS          7   /* raw: SSL*, aux: its TCP fd */
 #define MARCH_HANDLE_TLS_CTX      8   /* raw: SSL_CTX* */
 #define MARCH_HANDLE_PROCESS      9   /* raw: live-process slot handle */
+#define MARCH_HANDLE_QUIC_ENDPOINT 10 /* raw: march_quic.c's own structures */
+#define MARCH_HANDLE_QUIC_CONN     11
+#define MARCH_HANDLE_QUIC_SEND     12
+#define MARCH_HANDLE_QUIC_RECV     13
 void   *march_handle_new(int64_t kind, int64_t raw, int64_t aux);
 /* raw with the in-flight count raised, or -1 when closed.  Fatal (the fatal
  * hook runs, then abort) when h is not a handle or not of [kind]; a
@@ -537,6 +542,9 @@ void    march_handle_set_spare_free(void (*fn)(void *spare));
  * file (march_udp.c, march_tls.c register theirs from a constructor, so the
  * box itself stays a core file).  An unregistered UDP release is close(raw). */
 void    march_handle_set_releaser(int64_t kind, void (*fn)(int64_t raw, int64_t aux));
+/* What wakes the uses in flight when a box of [kind] is closed, for a kind whose
+ * waits are not on a descriptor.  Called by march_handle_close before the release. */
+void    march_handle_set_canceller(int64_t kind, void (*fn)(int64_t raw, int64_t aux));
 /* Test hook (test/test_handle.c): when set, replaces every release. */
 extern void (*march_handle_test_release_hook)(int64_t kind, int64_t raw, int64_t aux);
 /* Release a live-process slot the way process_wait_proc does, without
@@ -1480,6 +1488,7 @@ void   *march_dns_resolve(void *host);
 
 /* System introspection builtins (march_extras.c). */
 int64_t march_sys_uptime_ms(void);
+int64_t march_sys_uptime_ns(void);
 int64_t march_sys_cpu_count(void);
 int64_t march_sys_heap_bytes(void);
 int64_t march_sys_word_size(void);

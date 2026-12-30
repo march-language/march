@@ -888,6 +888,17 @@ let test_walks_stop_at_symlink_cycles () =
   Alcotest.(check (list string)) "Cmd_test.project_sources"
     [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
     (sorted (fun () -> Cmd_test.project_sources dir));
+  (* A link that leads nowhere is no source file.  [Sys.is_directory] raises
+     on it, which ended `forge test` and `forge lint` with an internal error. *)
+  Unix.symlink "/nowhere-at-all" (Filename.concat dir "src/gone.march");
+  Alcotest.(check (list string)) "Cmd_test.project_sources, a dangling link"
+    [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.project_sources dir));
+  List.iter (fun (what, found) ->
+      Alcotest.(check (list string)) (what ^ ", a dangling link") []
+        (List.filter (fun p -> Filename.basename p = "gone.march") found))
+    [ ("Cmd_lint.collect_march_files", Cmd_lint.collect_march_files dir);
+      ("Cmd_build.find_files_with_ext", Cmd_build.find_files_with_ext ".march" dir) ];
   ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
 
 let check_lib proj =
@@ -1001,11 +1012,16 @@ let test_fix_capture_into_pure_cross_file () =
       write_file (lib "repo.march")
         "mod Repo do\n  fn transaction(f : Int -> Result(Int, String)) : Result(Int, String) do\n    f(1)\n  end\nend\n";
       (match Cmd_fix.run () with
-       | Ok m -> Alcotest.(check bool) ("the callee is fixed: " ^ m) true (contains m "1 file changed")
+       | Ok m ->
+         Alcotest.(check bool) ("the callee is fixed, and the caller's wide `needs`: " ^ m) true
+           (contains m "2 files changed, 3 fixes applied")
        | Error e -> Alcotest.failf "forge fix failed: %s" e);
       Alcotest.(check string) "the callee's parameter and result get `needs c`"
         "mod Repo do\n  fn transaction(f : Int -> Result(Int, String) needs c) : Result(Int, String) needs c do\n    f(1)\n  end\nend\n"
         (read_file_text (lib "repo.march"));
+      let caller = read_file_text (lib "caller.march") in
+      Alcotest.(check bool) ("the caller's `needs IO` is narrowed to what it reads:\n" ^ caller) true
+        (contains caller "mod Caller do\n  needs IO.FileRead\n");
       (match Cmd_fix.run () with
        | Ok m -> Alcotest.(check string) "nothing left" "no auto-fixable diagnostics found" m
        | Error e -> Alcotest.failf "second forge fix failed: %s" e))

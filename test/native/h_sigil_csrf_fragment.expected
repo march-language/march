@@ -1,3 +1,5 @@
 <div><form action="/reject" method="post"><input type="hidden" name="_csrf" value="tok"><input name="id" value="u-1"></form><form action="/approve" method="post"><input type="hidden" name="_csrf" value="tok"><input name="id" value="u-1"></form></div>
+<form class="u-1" method="post" action="/reset/u-1"><input type="hidden" name="_csrf" value="tok"><b>u-1</b></form>
+<form method="post" action="/reset/u-1"><input type="hidden" name="_csrf" value="tok"></form>
 one token per form: true
-5000 renders, 4053358 bytes, leaked nothing: true
+5000 renders, 5053358 bytes, leaked nothing: true

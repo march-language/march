@@ -167,23 +167,36 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Base64.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Base64.html">Base64</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="BigInt.html"><span class="sb-chevron">&#9656;</span><a class="sl" href="BigInt.html">BigInt</a></div><div class="sb-sub"><a class="sl" href="BigInt.html#type-BigInt"><span class="sb-kind" style="color:var(--ty)">T</span>BigInt</a>
 <a class="sl" href="BigInt.html#fn-abs"><span class="sb-kind" style="color:var(--fn)">F</span>abs</a>
+<a class="sl" href="BigInt.html#fn-abs_preserves_magnitude"><span class="sb-kind" style="color:var(--fn)">F</span>abs_preserves_magnitude</a>
 <a class="sl" href="BigInt.html#fn-add"><span class="sb-kind" style="color:var(--fn)">F</span>add</a>
 <a class="sl" href="BigInt.html#fn-compare"><span class="sb-kind" style="color:var(--fn)">F</span>compare</a>
+<a class="sl" href="BigInt.html#fn-compare_across_signs"><span class="sb-kind" style="color:var(--fn)">F</span>compare_across_signs</a>
 <a class="sl" href="BigInt.html#fn-div"><span class="sb-kind" style="color:var(--fn)">F</span>div</a>
 <a class="sl" href="BigInt.html#fn-eq"><span class="sb-kind" style="color:var(--fn)">F</span>eq</a>
+<a class="sl" href="BigInt.html#fn-eq_comparison"><span class="sb-kind" style="color:var(--fn)">F</span>eq_comparison</a>
 <a class="sl" href="BigInt.html#fn-from_int"><span class="sb-kind" style="color:var(--fn)">F</span>from_int</a>
 <a class="sl" href="BigInt.html#fn-gt"><span class="sb-kind" style="color:var(--fn)">F</span>gt</a>
+<a class="sl" href="BigInt.html#fn-gt_comparison"><span class="sb-kind" style="color:var(--fn)">F</span>gt_comparison</a>
 <a class="sl" href="BigInt.html#fn-gte"><span class="sb-kind" style="color:var(--fn)">F</span>gte</a>
+<a class="sl" href="BigInt.html#fn-gte_comparison"><span class="sb-kind" style="color:var(--fn)">F</span>gte_comparison</a>
 <a class="sl" href="BigInt.html#fn-is_negative"><span class="sb-kind" style="color:var(--fn)">F</span>is_negative</a>
+<a class="sl" href="BigInt.html#fn-is_negative_by_magnitude"><span class="sb-kind" style="color:var(--fn)">F</span>is_negative_by_magnitude</a>
 <a class="sl" href="BigInt.html#fn-is_positive"><span class="sb-kind" style="color:var(--fn)">F</span>is_positive</a>
+<a class="sl" href="BigInt.html#fn-is_positive_by_magnitude"><span class="sb-kind" style="color:var(--fn)">F</span>is_positive_by_magnitude</a>
 <a class="sl" href="BigInt.html#fn-is_zero"><span class="sb-kind" style="color:var(--fn)">F</span>is_zero</a>
+<a class="sl" href="BigInt.html#fn-is_zero_by_magnitude"><span class="sb-kind" style="color:var(--fn)">F</span>is_zero_by_magnitude</a>
 <a class="sl" href="BigInt.html#fn-lt"><span class="sb-kind" style="color:var(--fn)">F</span>lt</a>
+<a class="sl" href="BigInt.html#fn-lt_comparison"><span class="sb-kind" style="color:var(--fn)">F</span>lt_comparison</a>
 <a class="sl" href="BigInt.html#fn-lte"><span class="sb-kind" style="color:var(--fn)">F</span>lte</a>
+<a class="sl" href="BigInt.html#fn-lte_comparison"><span class="sb-kind" style="color:var(--fn)">F</span>lte_comparison</a>
 <a class="sl" href="BigInt.html#fn-mod_"><span class="sb-kind" style="color:var(--fn)">F</span>mod_</a>
 <a class="sl" href="BigInt.html#fn-mul"><span class="sb-kind" style="color:var(--fn)">F</span>mul</a>
 <a class="sl" href="BigInt.html#fn-negate"><span class="sb-kind" style="color:var(--fn)">F</span>negate</a>
+<a class="sl" href="BigInt.html#fn-negate_sign_and_magnitude"><span class="sb-kind" style="color:var(--fn)">F</span>negate_sign_and_magnitude</a>
 <a class="sl" href="BigInt.html#fn-one"><span class="sb-kind" style="color:var(--fn)">F</span>one</a>
 <a class="sl" href="BigInt.html#fn-sub"><span class="sb-kind" style="color:var(--fn)">F</span>sub</a>
+<a class="sl" href="BigInt.html#fn-to_integer_negate"><span class="sb-kind" style="color:var(--fn)">F</span>to_integer_negate</a>
+<a class="sl" href="BigInt.html#fn-to_integer_zero_one"><span class="sb-kind" style="color:var(--fn)">F</span>to_integer_zero_one</a>
 <a class="sl" href="BigInt.html#fn-to_string"><span class="sb-kind" style="color:var(--fn)">F</span>to_string</a>
 <a class="sl" href="BigInt.html#fn-zero"><span class="sb-kind" style="color:var(--fn)">F</span>zero</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Bytes.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Bytes.html">Bytes</a></div></div>
@@ -206,8 +219,10 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Crypto.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Crypto.html">Crypto</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Csv.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Csv.html">Csv</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="DataFrame.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DataFrame.html">DataFrame</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Datalog.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Datalog.html">Datalog</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="DateTime.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DateTime.html">DateTime</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Decimal.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Decimal.html">Decimal</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="DenialLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="DenialLaws.html">DenialLaws</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Deque.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Deque.html">Deque</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Diagnose.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnose.html">Diagnose</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Diagnostics.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnostics.html">Diagnostics</a></div></div>
@@ -222,6 +237,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Flow.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Flow.html">Flow</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Forge.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Forge.html">Forge</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="GeneralLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GeneralLaws.html">GeneralLaws</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
@@ -279,6 +295,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Process.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Process.html">Process</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="PubSub.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="PubSub.html">PubSub</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Queue.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Queue.html">Queue</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Quic.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Quic.html">Quic</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="RRB.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RRB.html">RRB</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Random.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Random.html">Random</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Range.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Range.html">Range</a></div></div>
@@ -316,7 +333,9 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Tuple.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Tuple.html">Tuple</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="UUID.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="UUID.html">UUID</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Udp.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Udp.html">Udp</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="UnrestrictedLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="UnrestrictedLaws.html">UnrestrictedLaws</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Uri.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Uri.html">Uri</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="ValueLaws.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="ValueLaws.html">ValueLaws</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Vault.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Vault.html">Vault</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="VectorClock.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="VectorClock.html">VectorClock</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
@@ -343,6 +362,7 @@ BigInt.to_string(BigInt.abs(BigInt.from_int(123)))" data-try-kind="transcript"><
 <span class="tok-str">&quot;123&quot;</span>
 march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.abs(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">123</span>)))
 <span class="tok-str">&quot;123&quot;</span></code></pre></div></div>
+<div class="item" id="fn-abs_preserves_magnitude"><div class="ih"><span class="badge bfn">fn</span><span class="name">abs_preserves_magnitude</span><span class="sig">abs_preserves_magnitude(n : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-abs_preserves_magnitude" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-add"><div class="ih"><span class="badge bfn">fn</span><span class="name">add</span><span class="sig">add(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-add" title="Link">#</a></div><div class="ib"><p>Adds two BigInts. A result of zero is always non-negative.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.add(BigInt.from_int(9999), BigInt.from_int(1)))
 BigInt.to_string(BigInt.add(BigInt.from_int(5), BigInt.from_int(-12)))
 BigInt.to_string(BigInt.add(BigInt.mul(BigInt.from_int(2000000000), BigInt.from_int(2000000000)), BigInt.one()))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.add(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">9999</span>), <span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">1</span>)))
@@ -359,6 +379,7 @@ march&gt; <span class="tok-ty">BigInt</span>.compare(<span class="tok-ty">BigInt
 <span class="tok-num">1</span>
 march&gt; <span class="tok-ty">BigInt</span>.compare(<span class="tok-ty">BigInt</span>.zero(), <span class="tok-ty">BigInt</span>.negate(<span class="tok-ty">BigInt</span>.zero()))
 <span class="tok-num">0</span></code></pre></div></div>
+<div class="item" id="fn-compare_across_signs"><div class="ih"><span class="badge bfn">fn</span><span class="name">compare_across_signs</span><span class="sig">compare_across_signs(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-compare_across_signs" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-div"><div class="ih"><span class="badge bfn">fn</span><span class="name">div</span><span class="sig">div(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-div" title="Link">#</a></div><div class="ib"><p>Divides a by b, truncating toward zero: <code>div(-17, 3) == -5</code>, <code>div(17, -3) == -5</code>, <code>div(-17, -3) == 5</code>. Panics if b is zero. Both a and b may be arbitrarily large.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.div(BigInt.from_int(-17), BigInt.from_int(3)))
 BigInt.to_string(BigInt.div(BigInt.from_int(17), BigInt.from_int(-3)))
 BigInt.to_string(BigInt.div(BigInt.mul(BigInt.from_int(123456789), BigInt.from_int(987654321)), BigInt.from_int(9999)))
@@ -375,6 +396,7 @@ BigInt.eq(BigInt.from_int(7), BigInt.from_int(-7))" data-try-kind="transcript"><
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.eq(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">7</span>), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">7</span>))
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-eq_comparison"><div class="ih"><span class="badge bfn">fn</span><span class="name">eq_comparison</span><span class="sig">eq_comparison(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>, ordering : Int)</span><a class="anchor-link" href="#fn-eq_comparison" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-from_int"><div class="ih"><span class="badge bfn">fn</span><span class="name">from_int</span><span class="sig">from_int(n : Int) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-from_int" title="Link">#</a></div><div class="ib"><p>Converts a native Int to a BigInt. Negative values keep their sign; every Int converts, including <code>int_min_value()</code>.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.from_int(1234567))
 BigInt.to_string(BigInt.from_int(-42))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">1234567</span>))
 <span class="tok-str">&quot;1234567&quot;</span>
@@ -385,36 +407,43 @@ BigInt.gt(BigInt.from_int(-1), BigInt.zero())" data-try-kind="transcript"><code>
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.gt(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">1</span>), <span class="tok-ty">BigInt</span>.zero())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-gt_comparison"><div class="ih"><span class="badge bfn">fn</span><span class="name">gt_comparison</span><span class="sig">gt_comparison(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>, ordering : Int)</span><a class="anchor-link" href="#fn-gt_comparison" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-gte"><div class="ih"><span class="badge bfn">fn</span><span class="name">gte</span><span class="sig">gte(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-gte" title="Link">#</a></div><div class="ib"><p>Returns true if a &gt;= b.</p><h3>Examples</h3><pre data-try="BigInt.gte(BigInt.zero(), BigInt.from_int(-3))
 BigInt.gte(BigInt.from_int(-4), BigInt.from_int(-3))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.gte(<span class="tok-ty">BigInt</span>.zero(), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">3</span>))
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.gte(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">4</span>), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">3</span>))
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-gte_comparison"><div class="ih"><span class="badge bfn">fn</span><span class="name">gte_comparison</span><span class="sig">gte_comparison(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>, ordering : Int)</span><a class="anchor-link" href="#fn-gte_comparison" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-is_negative"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_negative</span><span class="sig">is_negative(n : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-is_negative" title="Link">#</a></div><div class="ib"><p>Returns true if the BigInt is negative (&lt; 0). Zero is not negative.</p><h3>Examples</h3><pre data-try="BigInt.is_negative(BigInt.from_int(-1))
 BigInt.is_negative(BigInt.zero())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.is_negative(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">1</span>))
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.is_negative(<span class="tok-ty">BigInt</span>.zero())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-is_negative_by_magnitude"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_negative_by_magnitude</span><span class="sig">is_negative_by_magnitude(n : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-is_negative_by_magnitude" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-is_positive"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_positive</span><span class="sig">is_positive(n : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-is_positive" title="Link">#</a></div><div class="ib"><p>Returns true if the BigInt is positive (&gt; 0). Zero is not positive.</p><h3>Examples</h3><pre data-try="BigInt.is_positive(BigInt.from_int(1))
 BigInt.is_positive(BigInt.zero())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.is_positive(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">1</span>))
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.is_positive(<span class="tok-ty">BigInt</span>.zero())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-is_positive_by_magnitude"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_positive_by_magnitude</span><span class="sig">is_positive_by_magnitude(n : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-is_positive_by_magnitude" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-is_zero"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_zero</span><span class="sig">is_zero(n : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-is_zero" title="Link">#</a></div><div class="ib"><p>Returns true if the BigInt is zero.</p><h3>Examples</h3><pre data-try="BigInt.is_zero(BigInt.sub(BigInt.one(), BigInt.one()))
 BigInt.is_zero(BigInt.one())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.is_zero(<span class="tok-ty">BigInt</span>.sub(<span class="tok-ty">BigInt</span>.one(), <span class="tok-ty">BigInt</span>.one()))
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.is_zero(<span class="tok-ty">BigInt</span>.one())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-is_zero_by_magnitude"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_zero_by_magnitude</span><span class="sig">is_zero_by_magnitude(n : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-is_zero_by_magnitude" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-lt"><div class="ih"><span class="badge bfn">fn</span><span class="name">lt</span><span class="sig">lt(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-lt" title="Link">#</a></div><div class="ib"><p>Returns true if a &lt; b.</p><h3>Examples</h3><pre data-try="BigInt.lt(BigInt.from_int(-10), BigInt.from_int(-2))
 BigInt.lt(BigInt.one(), BigInt.one())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.lt(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">10</span>), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">2</span>))
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.lt(<span class="tok-ty">BigInt</span>.one(), <span class="tok-ty">BigInt</span>.one())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-lt_comparison"><div class="ih"><span class="badge bfn">fn</span><span class="name">lt_comparison</span><span class="sig">lt_comparison(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>, ordering : Int)</span><a class="anchor-link" href="#fn-lt_comparison" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-lte"><div class="ih"><span class="badge bfn">fn</span><span class="name">lte</span><span class="sig">lte(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : Bool</span><a class="anchor-link" href="#fn-lte" title="Link">#</a></div><div class="ib"><p>Returns true if a &lt;= b.</p><h3>Examples</h3><pre data-try="BigInt.lte(BigInt.one(), BigInt.one())
 BigInt.lte(BigInt.from_int(2), BigInt.one())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.lte(<span class="tok-ty">BigInt</span>.one(), <span class="tok-ty">BigInt</span>.one())
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.lte(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">2</span>), <span class="tok-ty">BigInt</span>.one())
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-lte_comparison"><div class="ih"><span class="badge bfn">fn</span><span class="name">lte_comparison</span><span class="sig">lte_comparison(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>, ordering : Int)</span><a class="anchor-link" href="#fn-lte_comparison" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-mod_"><div class="ih"><span class="badge bfn">fn</span><span class="name">mod_</span><span class="sig">mod_(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-mod_" title="Link">#</a></div><div class="ib"><p>Computes a mod b (truncated modulo: the result has the sign of a, or is zero). The identity <code>a == div(a, b) * b + mod_(a, b)</code> always holds. Panics if b is zero. Both a and b may be arbitrarily large.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.mod_(BigInt.from_int(17), BigInt.from_int(3)))
 BigInt.to_string(BigInt.mod_(BigInt.from_int(-17), BigInt.from_int(3)))
 BigInt.to_string(BigInt.mod_(BigInt.from_int(17), BigInt.from_int(-3)))
@@ -438,7 +467,8 @@ march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigI
 BigInt.to_string(BigInt.negate(BigInt.zero()))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.negate(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">15</span>)))
 <span class="tok-str">&quot;-15&quot;</span>
 march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.negate(<span class="tok-ty">BigInt</span>.zero()))
-<span class="tok-str">&quot;0&quot;</span></code></pre></div></div>
+<span class="tok-str">&quot;0&quot;</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>to_integer(negate(a)) == 0 - to_integer(a)</code> <span class="law-by">(lemma <code>to_integer_negate</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-negate_sign_and_magnitude"><div class="ih"><span class="badge bfn">fn</span><span class="name">negate_sign_and_magnitude</span><span class="sig">negate_sign_and_magnitude(n : <a href="#type-BigInt">BigInt</a>)</span><a class="anchor-link" href="#fn-negate_sign_and_magnitude" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-one"><div class="ih"><span class="badge bfn">fn</span><span class="name">one</span><span class="sig">one() : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-one" title="Link">#</a></div><div class="ib"><p>Returns BigInt one.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.one())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.one())
 <span class="tok-str">&quot;1&quot;</span></code></pre></div></div>
 <div class="item" id="fn-sub"><div class="ih"><span class="badge bfn">fn</span><span class="name">sub</span><span class="sig">sub(a : <a href="#type-BigInt">BigInt</a>, b : <a href="#type-BigInt">BigInt</a>) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-sub" title="Link">#</a></div><div class="ib"><p>Subtracts b from a.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.sub(BigInt.from_int(5), BigInt.from_int(12)))
@@ -446,6 +476,8 @@ BigInt.is_zero(BigInt.sub(BigInt.from_int(-3), BigInt.from_int(-3)))" data-try-k
 <span class="tok-str">&quot;-7&quot;</span>
 march&gt; <span class="tok-ty">BigInt</span>.is_zero(<span class="tok-ty">BigInt</span>.sub(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">3</span>), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">3</span>)))
 <span class="tok-kw">true</span></code></pre></div></div>
+<div class="item" id="fn-to_integer_negate"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_integer_negate</span><span class="sig">to_integer_negate(a : <a href="#type-BigInt">BigInt</a>) : {Unit | to_integer(negate(a)) == 0 - to_integer(a)}</span><a class="anchor-link" href="#fn-to_integer_negate" title="Link">#</a></div><div class="ib"><p><code>negate</code> negates the integer.</p></div></div>
+<div class="item" id="fn-to_integer_zero_one"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_integer_zero_one</span><span class="sig">to_integer_zero_one() : {Unit | to_integer(BigInt.zero()) == 0 &amp;&amp; to_integer(BigInt.one()) == 1} do () end</span><a class="anchor-link" href="#fn-to_integer_zero_one" title="Link">#</a></div><div class="ib"><p><code>zero()</code> stands for 0 and <code>one()</code> for 1.</p></div></div>
 <div class="item" id="fn-to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_string</span><span class="sig">to_string(n : <a href="#type-BigInt">BigInt</a>) : String</span><a class="anchor-link" href="#fn-to_string" title="Link">#</a></div><div class="ib"><p>Converts a BigInt to its decimal string representation, with a leading <code>-</code> for negative values and <code>&quot;0&quot;</code> for zero.</p><p>The digits are stored in base 10^4 (little-endian), so each limb contributes 4 decimal characters (with leading zeros on all but the most-significant limb). Pieces are collected into a list and <code>string_join</code>-ed once at the end, making the routine O(number of limbs) rather than the quadratic behaviour of repeated <code>++</code>.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.from_int(100020003))
 BigInt.to_string(BigInt.mul(BigInt.from_int(-1000000), BigInt.from_int(1000000)))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">100020003</span>))
 <span class="tok-str">&quot;100020003&quot;</span>

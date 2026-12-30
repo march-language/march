@@ -1,0 +1,13 @@
+-- The Vault, which only actors share.
+mod Island do
+  needs IO.Mut
+  fn update(state : String, _msg : String) : String do state end
+  fn render(state : String) : String do
+    let t = Authority.must(Vault.new("x"))
+    Vault.set(t, "a", state)
+    match Vault.get(t, "a") do
+    Some(v) -> v
+    None -> ""
+    end
+  end
+end

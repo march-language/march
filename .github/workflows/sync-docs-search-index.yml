@@ -1,7 +1,7 @@
 name: Sync Docs Search Index
 
 # Keeps the committed Pagefind index (docs/pagefind/) in sync with docs sources,
-# automatically, on every push to main that touches docs.
+# with a bot pull request after every push to main that makes it stale.
 #
 # WHY THIS EXISTS
 # ───────────────
@@ -24,10 +24,9 @@ name: Sync Docs Search Index
 # WHY push-to-main, not pull_request
 # ──────────────────────────────────
 # The stale state can arise purely from MERGING two green PRs, so it only becomes visible
-# on main. A push-to-main self-heal is the only thing that can catch it. Contributors are
-# still free to regenerate in their PR (doc-lint will tell them if they forgot), but they
-# no longer HAVE to, and a merge-interaction staleness that no PR could have caught is
-# fixed within a minute of landing.
+# on main. So this runs after the merge and opens a pull request with the new index
+# (scripts/bot-pr.sh), which a person merges. Contributors never regenerate it: doc-lint
+# rejects any other pull request that carries docs/pagefind/.
 
 on:
   push:
@@ -35,36 +34,37 @@ on:
     paths:
       # Any docs source can change what gets indexed …
       - 'docs/**'
-      # … except the generated index itself — excluding it means this workflow's own
-      # commit (which touches only docs/pagefind/**) never re-triggers it.
+      # … except the generated index itself, so merging this workflow's own pull request
+      # (which touches only docs/pagefind/**) does not start it again.
       - '!docs/pagefind/**'
   workflow_dispatch:
 
 permissions:
   contents: write
+  pull-requests: write
+  statuses: write
 
-# Serialize with any other run of this workflow so two overlapping pushes cannot race each
-# other's `git push`. gen-stdlib-docs.yml pushes the index too, usually for the SAME merge
-# (stdlib PRs touch docs/); both commit steps retry against a moving main rather than
-# share a group across workflows, because a group keeps only one pending run and cancels
-# the older one, which would silently drop a queued run of the other workflow.
+# One run at a time, so an older index cannot replace a newer one on bot/search-index.
+# A queued run that a newer one cancels loses nothing: the newer one covers its docs too.
 concurrency:
   group: sync-docs-search-index
   cancel-in-progress: false
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'  # the pull request is against main
     runs-on: ubuntu-24.04
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
         with:
-          # Need real history so the bot commit can be pushed as a fast-forward on top of
-          # main, and so the rebase-retry below has something to rebase onto.
-          fetch-depth: 0
+          ref: main
 
       # Fast path: `--check` only hashes the docs sources — no Jekyll, no Node, seconds.
-      # When the committed index already matches (the common case, e.g. the contributor
-      # regenerated in their PR), every heavy step below is skipped.
+      # When the committed index already matches (the common case, e.g. a change to
+      # an SVG or a script), every heavy step below is skipped.
       - name: Check whether the committed index is stale
         id: check
         run: |
@@ -89,44 +89,18 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Regenerate, commit, and push the index
+      # main rejects a direct push, so the index goes on a pull request from the branch
+      # bot/search-index. The stale check above is also what stops needless commits:
+      # Pagefind's file names differ on every run, so comparing files would always
+      # find a change.
+      - name: Regenerate the index and propose it
         if: steps.check.outputs.stale == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          # Regenerate + commit + push, retrying against a moving main. The commit guard is
-          # the DIGEST (via --check), never the file list: Pagefind filenames embed a
-          # per-run content hash, so a plain `git status docs/pagefind` is dirty after every
-          # regeneration even when the sources are unchanged — gating on that would let two
-          # bots ping-pong regenerated indexes forever. Gating on --check means once the
-          # digest matches sources, there is nothing to do, whoever fixed it.
-          for attempt in 1 2 3; do
-            if scripts/gen-docs-search-index.sh --check; then
-              echo "Index is already in sync (fixed by a concurrent run) — nothing to do."
-              exit 0
-            fi
-
-            scripts/gen-docs-search-index.sh
-            git add docs/pagefind
-            # No [skip ci], though it would change nothing: a push made with GITHUB_TOKEN
-            # starts no `on: push` workflow (not this one, nor deploy-pages.yml). The live
-            # site is GitHub's legacy Pages build over main:/docs, which does rebuild on it.
-            git commit -m "docs: sync pagefind search index with docs sources"
-
-            if git push origin HEAD:main; then
-              echo "Pushed the regenerated index."
-              exit 0
-            fi
-
-            echo "Push rejected (main moved); rebasing and retrying (attempt $attempt)."
-            git fetch origin main
-            # Drop our just-made commit and re-evaluate against the new main. A hard reset
-            # is safe: the only local change was the regenerated index, which the loop
-            # rebuilds from scratch on the next pass if still needed.
-            git reset --hard origin/main
-          done
-
-          echo "::error::Could not sync the search index after 3 attempts (main kept moving)." >&2
-          exit 1
+          scripts/gen-docs-search-index.sh
+          scripts/gen-docs-search-index.sh --check
+          scripts/bot-pr.sh bot/search-index \
+            "docs: sync pagefind search index with docs sources" \
+            "Built from $(git rev-parse HEAD) by \`sync-docs-search-index.yml\`. Search on march-lang.org uses it once this is merged. A newer run replaces the commit on this branch." \
+            docs/pagefind

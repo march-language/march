@@ -59,6 +59,7 @@ static struct {
   mq_conn_t *fed[2];    /* what the last mq_feed returned */
   app *cl, *sv;         /* the connections under test */
   app *(*on_accept)(mq_conn_t *c);
+  int hold_accept;      /* the server's host is slow to accept */
 } net;
 
 static SSL_CTX *sctx, *cctx;
@@ -242,7 +243,7 @@ static void settle(void) {
   mq_path_t p;
   size_t n;
   mq_conn_t *c;
-  if (net.ep[SERVER])
+  if (net.ep[SERVER] && !net.hold_accept)
     while ((c = mq_accept(net.ep[SERVER])))
       MUST(net.on_accept(c));
   app *as[2] = {net.cl, net.sv};
@@ -531,6 +532,87 @@ static int case_close_code(uint64_t seed) {
   return teardown();
 }
 
+/* The peer finishes a stream and closes: the end of it can still be read, and
+ * one it had not finished cannot. */
+static int case_read_after_close(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  the_server.no_read = 1;
+  strm *whole = client_stream(1, 50000), *half = client_stream(1, 50000), *both = client_stream(0, 100);
+  CHECK(whole && half && both && whole->fin_sent && both->fin_sent);
+  int64_t open_id;
+  size_t took, got; uint64_t code; uint8_t b[64];
+  CHECK(mq_stream_open(the_client.c, 1, &open_id) == MQ_OK);
+  CHECK(mq_stream_write(the_client.c, open_id, (const uint8_t *)"abc", 3, &took, &code) == MQ_OK && took == 3);
+  RUN_UNTIL(the_server.opened == 4, 60000);
+  RUN_UNTIL(0, 500); /* all of it arrives */
+  CHECK(mq_conn_streams(the_client.c) == 2); /* [both], which the server has not ended, and the open one */
+  mq_conn_close(the_client.c, 0, "", 0, net.now);
+  RUN_UNTIL(the_server.closed, 60000);
+  CHECK(the_server.why == MQ_CLOSED_PEER);
+  CHECK(mq_conn_streams(the_server.c) == 3);
+  CHECK(mq_stream_read(the_server.c, open_id, b, sizeof b, &got, &code) == MQ_CLOSED);
+  CHECK(mq_stream_write(the_server.c, both->id, b, 1, &took, &code) == MQ_CLOSED);
+  the_server.no_read = 0;
+  strm *r = find(&the_server, whole->id);
+  pull(&the_server, r);
+  CHECK(r->rx == 50000 && r->fin_rx);
+  CHECK(mq_stream_stop(the_server.c, half->id, 0) == MQ_OK);
+  CHECK(mq_stream_read(the_server.c, half->id, b, sizeof b, &got, &code) == MQ_CLOSED);
+  CHECK(mq_conn_streams(the_server.c) == 1); /* [both], left for teardown to free */
+  return teardown();
+}
+
+/* Opened, finished and closed before the host has looked once. */
+static int case_close_at_once(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  echo_all = 0;
+  CHECK(open_pair() == 0);
+  RUN_UNTIL(0, 200);
+  mq_conn_t *sv = the_server.c;
+  static int mark_;
+  the_server.c = NULL; /* nobody collects */
+  strm *s = client_stream(1, 500);
+  CHECK(s && s->fin_sent);
+  RUN_UNTIL(0, 200);
+  mq_conn_close(the_client.c, 0, "", 0, net.now);
+  RUN_UNTIL(0, 200);
+  the_server.c = sv;
+  CHECK(mq_stream_set_user(sv, s->id, &mark_) == 1 && mq_stream_set_user(sv, s->id + 4, &mark_) == 0);
+  mq_event_t ev;
+  CHECK(mq_conn_event(sv, &ev) && ev.kind == MQ_EV_OPENED && ev.stream == s->id && ev.user == &mark_);
+  collect(&the_server);
+  CHECK(the_server.closed && find(&the_server, s->id)->fin_rx && mq_conn_streams(sv) == 0);
+  return teardown();
+}
+
+/* mq_endpoint_refuse: a new connection hears so at once, an old one goes on. */
+static int case_refuse(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  CHECK(open_pair() == 0);
+  mq_endpoint_refuse(net.ep[SERVER]);
+  static app late;
+  memset(&late, 0, sizeof late);
+  late.c = dial();
+  uint64_t from = net.now;
+  mq_event_t ev = {0};
+  for (; ev.kind != MQ_EV_CLOSED && net.now - from < 60000 * MQ_MS; mq_conn_event(late.c, &ev)) {
+    flush_conn(CLIENT, late.c);
+    RUN_UNTIL(0, 1);
+  }
+  CHECK(ev.kind == MQ_EV_CLOSED && net.now - from < 1000 * MQ_MS);
+  uint64_t code;
+  CHECK(mq_conn_closed(late.c, &code, NULL) == MQ_CLOSED_TRANSPORT && code == NGTCP2_CONNECTION_REFUSED);
+  mq_conn_free(late.c, net.now);
+  strm *s = client_stream(0, 5000);
+  RUN_UNTIL(s->fin_rx, 60000);
+  mq_conn_stats_t st;
+  mq_conn_stats(the_client.c, &st);
+  CHECK(s->rx == 5000 && st.rtt > 0 && st.bytes_sent > 5000 && st.pkts_recv > 0);
+  return teardown();
+}
+
 /* A close whose packet is lost is said again when the peer keeps talking. */
 static int case_close_lost(uint64_t seed) {
   setup(seed, NULL, NULL);
@@ -600,6 +682,38 @@ static int case_backpressure(uint64_t seed) {
   CHECK(st.buffered >= 10000 && st.buffered < 40000);
   RUN_UNTIL(s->fin_rx, 60000);
   CHECK(s->rx == 200000 && the_client.writable > 0);
+  return teardown();
+}
+
+/* With room to grow, the buffers follow the congestion window: more is held on a
+ * link that carries it, shared by the streams, and no more for a peer that is
+ * gone. */
+static int case_send_growth(uint64_t seed) {
+  mq_config_t cfg, big;
+  MUST(mq_config_default(&cfg) == 0 && mq_config_default(&big) == 0);
+  cfg.max_send_buffer = 10000;
+  cfg.max_send_growth = 400000;
+  big.stream_window = big.conn_window = 4 << 20;
+  setup(seed, &big, &cfg);
+  CHECK(open_pair() == 0);
+  strm *s = client_stream(1, 3000000);
+  CHECK(s && s->tx >= 10000 && s->tx <= 40000);          /* two initial windows */
+  size_t peak = 0;
+#define PEAK ({ size_t b = stats(CLIENT).buffered; if (b > peak) peak = b; })
+  RUN_UNTIL((PEAK, the_server.ns == 1 && the_server.s[0].fin_rx), 60000);
+  CHECK(the_server.s[0].rx == 3000000);
+  CHECK(peak > 200000 && peak <= 400000 + 2 * 16384);
+  /* Ten streams at once: twice the window between them, or 10,000 each. */
+  mq_conn_stats_t st;
+  mq_conn_stats(the_client.c, &st);
+  net.cut = 3;
+  size_t before = stats(CLIENT).buffered, all = 0;
+  for (int i = 0; i < 10; i++) { strm *t = client_stream(1, 3000000); CHECK(t); all += t->tx; }
+  CHECK(all > 10 * 10000 && all <= 2 * st.cwnd + 10 * 10000);
+  /* Nothing is acknowledged any more: nothing is added. */
+  before = stats(CLIENT).buffered;
+  RUN_UNTIL(the_client.closed, 5000);
+  CHECK(stats(CLIENT).buffered <= before);
   return teardown();
 }
 
@@ -1048,6 +1162,34 @@ static int case_closed_unaccepted(uint64_t seed) {
   return teardown();
 }
 
+/* A client that breaks a rule right after its handshake, before the host has
+ * accepted it: its next packet is answered by the close again, not by a
+ * stateless reset, which says the server has forgotten it (RFC 9000, 10.2). */
+static void forge_done(uint8_t *f, size_t n) { (void)n; f[0] = 0x1e; } /* HANDSHAKE_DONE, a server's to send */
+static int case_broken_unaccepted(uint64_t seed) {
+  setup(seed, NULL, NULL);
+  net.hold_accept = 1;
+  dial_main();
+  RUN_UNTIL(the_client.connected && stats(SERVER).half_open == 0, 5000);
+  CHECK(the_client.connected && stats(SERVER).conns == 1);
+  forge = forge_done;
+  forge_packets(1);
+  forge = NULL;
+  RUN_UNTIL(the_client.closed, 1000);
+  CHECK(the_client.why == MQ_CLOSED_TRANSPORT && the_client.code == NGTCP2_PROTOCOL_VIOLATION);
+  CHECK(!mq_accept(net.ep[SERVER]));
+  long before = net.sent[SERVER];
+  for (int i = 0; i < 64 && net.sent[SERVER] == before; i++) { /* said again ever more rarely */
+    mq_path_t p = path_from(SERVER);
+    put(net.last[CLIENT], net.last_n[CLIENT], SERVER, &p, net.now);
+    step(net.now);
+  }
+  CHECK(net.sent[SERVER] > before && stats(SERVER).stateless_resets == 0 && stats(SERVER).conns == 1);
+  RUN_UNTIL(0, 5000);
+  CHECK(stats(SERVER).conns == 0);
+  return teardown();
+}
+
 /* Forged first packets: their keys come from the packet itself, so anyone can
  * seal one, from any address. */
 static int junk_kind;
@@ -1173,10 +1315,14 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"stop", case_stop, 3},
   {"close_code", case_close_code, 3},
   {"close_lost", case_close_lost, 3},
+  {"read_after_close", case_read_after_close, 3},
+  {"close_at_once", case_close_at_once, 3},
+  {"refuse", case_refuse, 3},
   {"idle", case_idle, 2},
   {"handshake_timeout", case_handshake_timeout, 2},
   {"bad_alpn", case_bad_alpn, 2},
   {"backpressure", case_backpressure, 3},
+  {"send_growth", case_send_growth, 3},
   {"slow_reader", case_slow_reader, 2},
   {"partial_reader", case_partial_reader, 2},
   {"early_half", case_early_half, 5},
@@ -1202,6 +1348,7 @@ static const struct { const char *name; int (*run)(uint64_t); int seeds; } cases
   {"clock_behind", case_clock_behind, 2},
   {"fin_past_blocked", case_fin_past_blocked, 1},
   {"closed_unaccepted", case_closed_unaccepted, 1},
+  {"broken_unaccepted", case_broken_unaccepted, 2},
   {"forged_initials", case_forged_initials, 4},
   {"early_cap", case_early_cap, 1},
   {"windows", case_windows, 1},

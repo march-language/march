@@ -73,6 +73,7 @@ let cap_table : (string * string) list = [
   ("tcp_listen",            "IO.NetListen");
   ("udp_open",              "IO.NetConnect");
   ("udp_resolve",           "IO.NetConnect");
+  ("quic_listen",           "IO.NetListen");
   ("http_server_listen",    "IO.NetListen");
   ("http_server_spawn_n",   "IO.NetListen");
   ("http_server_wait",      "IO.NetListen");
@@ -82,6 +83,7 @@ let cap_table : (string * string) list = [
   ("http_server_set_timeouts",   "IO.NetListen");
   ("http_server_set_max_request", "IO.NetListen");
   ("http_server_set_main_protocols", "IO.NetListen");
+  ("http_server_set_http3", "IO.NetListen");
   ("http_server_tls_configure",  "IO.NetListen");
   ("http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)
@@ -133,6 +135,7 @@ let cap_table : (string * string) list = [
   (* IO.NetConnect.TLS *)
   ("tls_client_ctx",        "IO.NetConnect.TLS");
   ("tls_server_ctx",        "IO.NetConnect.TLS");
+  ("quic_connect",          "IO.NetConnect.TLS");
   (* IO.Registry *)
   ("actor_register",        "IO.Registry");
   ("actor_unregister",      "IO.Registry");

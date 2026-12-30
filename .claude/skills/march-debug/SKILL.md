@@ -66,6 +66,17 @@ the last stage that had it, and `--no-opt` keeps it. `why-miss` says which layer
 will hit (source-level, post-TIR, neither) and names each changed input; it needs
 one successful build of FILE in this project first.
 
+## Who calls this, and what does it reach?
+
+`march query callers` reads one program's final IR, after inlining. For the source program,
+or a whole project, use the typechecker's facts:
+```bash
+march facts FILE | grep -P '^refs\t.*\tMod\.fn$'   # one file: who names Mod.fn
+forge facts --rules q.dl 'above(F)'               # a project: everything that reaches it
+forge test --affected --explain                   # which tests the last edit can have broken
+```
+The `forge-ask` skill has the rules and the other questions `forge` answers.
+
 ## What can this function value reach?
 
 **First command:**
@@ -203,6 +214,18 @@ build names the unit whose stored object differs from a fresh compile (exit 1,
 both objects kept beside the output). `MARCH_ECHO_CC=1` shows which units were
 hits (`MARCH_OBJ_HIT`) and which went through clang.
 
+A unit whose record the store has is not emitted either (`MARCH_EMIT_SKIP: unit K of N`,
+`emit-skip(n/m)` under `--timings`; it has no `<file>.u<k>.ll`). The record's key is
+computed before emission (`lib/cas/unit_key.ml`). `MARCH_NO_EMIT_SKIP=1` emits every
+unit and keeps the store: if that fixes a build that `MARCH_NO_OBJECT_STORE=1` also
+fixes, the pre-emit key missed an input. `MARCH_OBJECT_STORE_VERIFY=1` then names the
+unit (`its pre-emit record names the text ..., and emitting the unit gives ...`).
+To see why a unit was NOT left out: `MARCH_EMIT_SKIP_DEBUG=<file>` writes one line per
+hashed input (diff two builds' files to find the input that changed) and prints, per
+unit, the key's three parts, `no record`, or how many traced reads changed.
+`scripts/check-emit-state.sh` fails when the emitter reads process state the key does
+not cover.
+
 A program that misbehaves at `--opt 0`/`--opt 1` and not at `--opt 2`, or the
 reverse: besides clang's level, the TIR passes number their fresh names per
 function below `-O2` and in one sequence over the module from `-O2` up
@@ -287,6 +310,14 @@ builds; `ch=` folds in the compiler executable. After editing `runtime/*.c`, a
 targeted `dune build bin/main.exe` does **not** restage the runtime; build
 something that does (`dune build --root .`) or the edit is not in the build.
 
+**A dependency typecheck layer** (`~/.march/cas/tclayers-v1/`, `specs/features/typecheck-layer.md`)
+holds the typechecked dependencies of a project with a `MARCH_LIB_PATH` directory outside its own.
+`MARCH_TYPECHECK_LAYERS_DEBUG=1` prints what became of it (`hit`, `built`, `off: <why>`).
+`MARCH_TYPECHECK_LAYERS=0` checks the whole program: try it when a diagnostic or a type looks wrong
+only in a project with dependencies. If that fixes it, `MARCH_TYPECHECK_LAYERS=verify` on the same
+build runs both checks and exits 3 with the lines that differ (the two summaries are kept in the
+temporary directory). `rm -rf ~/.march/cas/tclayers-v1` empties the store.
+
 ## Compile is slow
 
 **First command:** `--timings` prints per-stage stamps to stderr (each TIR
@@ -298,12 +329,31 @@ near zero when the build reads none).
 ```bash
 scripts/compile-time-bench.sh          # cold / warm / edit scenarios over a corpus, three buckets
 ```
+**The `llvm-emit` stamp is large:** `MARCH_EMIT_PROF=1` breaks it down for a split build
+(prepass, keys and lookups, units, shared unit, the driver's rewrites), and
+`emit-skip(n/m)` says how many units were not emitted.
+
+**The `infer` stamp is large:** `MARCH_TC_PROF=1` prints the typechecker's own table to stderr
+(`lib/typecheck/tc_prof.ml`): CPU milliseconds per section of `check_module_core`
+(`[tc-prof] section pass2 3954.9`) and, for pass 2, per source file a top-level module came from
+(`[tc-prof] file <path> <ms> <decls>`). It works for `march check` too, which has no `--timings`.
+With a dependency layer in use the dependency files have no line: `layer-read` and
+`layer-install` are what they cost instead.
+
 **The `refine` stamp is large:** `MARCH_REFINE_PROF=1` (with `--check` or a compile, or
 `march check`) prints the stage's own table to stderr (`lib/refine/prof.ml`): wall time per
 phase of each pass of `Refine_check.check_module_pass`, time and calls of the discharge path
 (key, cache lookup, solver), the VC-cache hits and misses by stage, and `visit <file>` per
 source file. Two passes in the table mean a late metric certificate
 (`MARCH_REFLECT_DEBUG=1` names the functions). The switch only measures.
+A written metric the guards alone prove is decided before the encoder, which spares that second
+pass (`Refine_check.early_metric_certs`, a `reflect-early:` line per function);
+`MARCH_REFINE_EARLY_CERTS=0` puts every certificate back on the two-pass route, for an A/B.
+`Refine_reflect.install` runs its analysis for two certificate tables and shares the part
+that reads no certificate (`analyze_multi`); `MARCH_REFLECT_ANALYZE_CHECK=1` also runs the
+two analyses separately and fails the check if the rows or an exported table differ.
+`MARCH_REFINE_RESOLVE_CHECK=1` does the same for the call resolutions
+`Refine_resolve.resolve_call` remembers.
 
 **Don't:** use absolute-ms baselines as regression detectors. Only a same-box
 A/B against a compiler built from the base commit means anything; check the load

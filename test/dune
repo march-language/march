@@ -11,7 +11,7 @@
 (library
  (name march_test_compiler)
  (wrapped false)
- (modules test_compiler test_dl_check test_object_store test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_hash_tables test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_units test_unit_stability test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
+ (modules test_compiler test_dl_check test_object_store test_emit_skip test_typecheck_layer test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_hash_tables test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_units test_unit_stability test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
  (libraries march_test_helpers march_dlcheck march_lexer march_parser march_ast march_desugar march_typecheck march_refinecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_format march_ctxesc march_modules march_resolver march_forge march_lint march_jit yojson alcotest str unix threads.posix))
 
 (library
@@ -23,7 +23,7 @@
 (library
  (name march_test_codegen)
  (wrapped false)
- (modules test_codegen test_ir_verify test_collision_set test_ctor_tags test_trmc test_kind test_provenance test_rc_trace test_dce_pre_mono test_fresh_names test_lazy_lower)
+ (modules test_codegen test_ir_verify test_collision_set test_ctor_tags test_trmc test_kind test_provenance test_rc_trace test_dce_pre_mono test_fresh_names test_lazy_lower test_opt_memo)
  (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_modules march_resolver march_forge march_lint march_driver alcotest str unix threads.posix))
 
 (library
@@ -52,9 +52,10 @@
 ; ubuntu runner), so ci.yml runs each as its own job via its per-test alias
 ; (`dune build @test/runtest-run_codegen`, ...) and runs everything else with
 ; MARCH_CI_RUNTEST_SPLIT=1 set, which drops exactly these three stanzas (exe
-; and alias both) from `dune runtest`, along with run_cap_conformance,
-; run_errors, test_jit and run_dep_grants, which CI runs in the `forge` shard,
-; and run_captures, which is its own shard (`captures`). Unset --
+; and alias both) from `dune runtest`, along with
+; run_errors and test_jit, which CI runs in the `forge` shard, and
+; run_dep_grants and run_cap_conformance, which it runs in the `captures` shard,
+; and run_captures, which gives that shard its name. Unset --
 ; every local run -- nothing
 ; changes. Do not set it outside that CI job: a local `dune runtest` with it
 ; set runs none of the three and still reports success.
@@ -113,9 +114,9 @@
  (action (run %{test} -e)))
 
 ;; The dependency-grants loader and package membership (ocap phase 6,
-;; lib/caps/dep_grants.ml). Fast unit tests, but kept out of the `rest` and
+;; lib/caps/dep_grants.ml). Kept out of the `rest` and
 ;; `compiler` shards (both near their 75-minute step timeout): CI runs it in
-;; the `forge` shard through its alias, @test/runtest-run_dep_grants.
+;; the `captures` shard through its alias, @test/runtest-run_dep_grants.
 (test
  (name run_dep_grants)
  (enabled_if (<> %{env:MARCH_CI_RUNTEST_SPLIT=} 1))   ; see "CI sharding" above
@@ -1520,6 +1521,7 @@
  (deps    test_h2_conn.c
           ../runtime/march_h2_conn.c
           ../runtime/march_h2_conn.h
+          ../runtime/march_h2_fields.h
           ../runtime/march_hpack.c
           ../runtime/march_hpack.h
           ../runtime/march_hpack_tables.h
@@ -1544,6 +1546,7 @@
  (deps    fuzz_h2.c
           ../runtime/march_h2_conn.c
           ../runtime/march_h2_conn.h
+          ../runtime/march_h2_fields.h
           ../runtime/march_hpack.c
           ../runtime/march_hpack.h
           ../runtime/march_hpack_tables.h
@@ -1631,10 +1634,37 @@
            (run bash ../scripts/quic-tls-test.sh --threads)
            (run bash ../scripts/quic-tls-test.sh --fuzz))))
 
+; HTTP/3 on the engine (runtime/march_h3_conn.c, over the vendored nghttp3).
+(rule
+ (alias   runtest-h3-conn)
+ (deps    ../scripts/quic-tls-test.sh
+          quic_sim.h
+          quic_sim.c
+          test_quic_engine.c
+          test_h3_conn.c
+          ../runtime/march_h3_conn.h
+          ../runtime/march_h3_conn.c
+          ../runtime/march_h2_fields.h
+          ../runtime/march_h2_conn.h
+          ../runtime/march_h2_conn.c
+          ../runtime/march_h2_frame.h
+          ../runtime/march_h2_frame.c
+          ../runtime/march_hpack.h
+          ../runtime/march_hpack.c
+          ../runtime/march_quic_engine.h
+          ../runtime/march_quic_engine.c
+          (source_tree ../runtime/third_party/ngtcp2)
+          (source_tree ../runtime/third_party/nghttp3)
+          (env_var CC)
+          (env_var QUIC_OPENSSL_PREFIX)
+          (env_var QUIC_REQUIRE))
+ (action  (run bash ../scripts/quic-tls-test.sh --h3)))
+
 (alias
  (name runtest)
  (deps (alias runtest-quic-tls)
-       (alias runtest-quic-engine)))
+       (alias runtest-quic-engine)
+       (alias runtest-h3-conn)))
 
 ; ── Event-loop connection state: buffers and free list ──────────────────
 ; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
@@ -1644,6 +1674,10 @@
  (deps    test_http_io.c
           ../runtime/march_http_io.c
           ../runtime/march_http_io.h
+          ../runtime/march_http_mux.h
+          ../runtime/march_h2_conn.h
+          ../runtime/march_h2_frame.h
+          ../runtime/march_hpack.h
           ../runtime/march_http_parse_simd.c
           ../runtime/march_http_parse_simd.h
           ../runtime/march_http_response.h
@@ -4276,6 +4310,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_csrf_fragment.expected native_h_sigil_csrf_fragment.out)))
 
+; ── <island> tags in a ~H template: two islands with different state types and
+; the markup around them. Red on main: an island with props did not compile
+; (its generated nodes shared one span, so `to_json` got the wrong type).
+(rule
+ (targets native_h_sigil_islands native_h_sigil_islands.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_islands.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_islands
+        native/h_sigil_islands.march)
+   (with-stdout-to native_h_sigil_islands.out
+        (system "./native_h_sigil_islands")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_islands.expected native_h_sigil_islands.out)))
+
 ; ── A Vault write released only the displaced value's own cell, never its
 ; children; a closed table must be freed. live_allocs() deltas per operation,
 ; booleans in the golden. Red on main: every displaced-value leg.
@@ -6672,6 +6726,10 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;                                Option(Float) cell that llvm_case unboxes ->
 ;                                SIGSEGV in march_unbox_float /
 ;                                march_string_concat3
+;   record_from_list_float       a Float in the list was stored as its box's
+;                                address, not its value
+;   record_from_list_update      `{ r with b: v }` typed as a record of `b` alone;
+;                                a Float field read as raw bits -> SIGSEGV
 ;   vault_non_string_key         a non-String key: fixed by PR #315 without a
 ;                                fixture, pinned here
 ;   record_get_let_bound_eq      an un-annotated `let` LET-GENERALIZED the
@@ -6723,6 +6781,48 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        native/record_erased_field_repr.expected)
  (action (diff native/record_erased_field_repr.expected
                native_record_erased_field_repr.out)))
+
+(rule
+ (targets native_record_from_list_float native_record_from_list_float.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_float.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_float
+         native/record_from_list_float.march)
+    (with-stdout-to native_record_from_list_float.out
+         (system "./native_record_from_list_float"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_float.out
+       native/record_from_list_float.expected)
+ (action (diff native/record_from_list_float.expected
+               native_record_from_list_float.out)))
+
+(rule
+ (targets native_record_from_list_update native_record_from_list_update.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/record_from_list_update.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_record_from_list_update
+         native/record_from_list_update.march)
+    (with-stdout-to native_record_from_list_update.out
+         (system "./native_record_from_list_update"))))))
+
+(rule
+ (alias runtest)
+ (deps native_record_from_list_update.out
+       native/record_from_list_update.expected)
+ (action (diff native/record_from_list_update.expected
+               native_record_from_list_update.out)))
 
 (rule
  (targets native_record_get_let_bound_eq native_record_get_let_bound_eq.out)
@@ -18082,7 +18182,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ; UPDATE_CAP_CONFORMANCE=1 ./_build/default/test/run_cap_conformance.exe -e
 (test
  (name run_cap_conformance)
- ; Runs in CI's `forge` shard (ci.yml), not `rest` or `compiler`: its five
+ ; Runs in CI's `captures` shard (ci.yml), not `rest` or `compiler`: its five
  ; runtimes per fixture (~8 min there) pushed `rest`, then `compiler`
  ; (beside run_compiler), past the 75-minute step timeout.
  (enabled_if
@@ -18317,6 +18417,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/erased_record_deep_release_probe.expected native_erased_record_deep_release_probe.out)))
+
+; ── A record whose fields are known only at run time (record_from_list,
+; record_put, any record a function takes): `{ r with b: 5 }` used to type it as
+; a record of `b` alone, so native code read the wrong slot and dropped the other
+; fields.  The interpreter must print the same.  The probe checks that such a
+; record, and what it holds, is released once.
+; specs/progress/2026-12-28-record-update-unknown-fields.md
+(rule
+ (targets native_record_update_unknown native_record_update_unknown.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_update_unknown.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_record_update_unknown
+        native/record_update_unknown.march)
+   (with-stdout-to native_record_update_unknown.out
+        (system "./native_record_update_unknown")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_unknown.expected native_record_update_unknown.out)))
+
+(rule
+ (targets interp_record_update_unknown.out)
+ (deps (source_tree ../stdlib) (file native/record_update_unknown.march))
+ (action (with-stdout-to interp_record_update_unknown.out
+          (run %{exe:../bin/main.exe} native/record_update_unknown.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_update_unknown.expected interp_record_update_unknown.out)))
+
+(rule
+ (targets native_record_unknown_release_probe native_record_unknown_release_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/record_unknown_release_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_record_unknown_release_probe
+        native/record_unknown_release_probe.march)
+   (with-stdout-to native_record_unknown_release_probe.out
+        (system "./native_record_unknown_release_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/record_unknown_release_probe.expected native_record_unknown_release_probe.out)))
 
 ; ── Leak guard: file_open / csv_open handles were heap cells passed around as
 ; Ints, never freed (a second close must stay a no-op). Handles are now

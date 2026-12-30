@@ -2420,6 +2420,19 @@ static void mbox_unlink_send_waiter(march_proc *target, march_proc *self) {
 
 /* ── Trampoline ───────────────────────────────────────────────────────── */
 
+#ifdef MARCH_TSAN_BUILD
+/* TSAN runs a deferred signal handler (the preempt tick) on the green stack
+ * with every signal blocked, so the stack cannot grow by SIGSEGV there: a tick
+ * near a page boundary killed the process.  Grow it now, while it can. */
+__attribute__((noinline))
+static void proc_reach_down(void) {
+    volatile char deep[64 * 1024];
+    for (size_t i = sizeof deep; i > 0; i -= 1024) deep[i - 1] = 0;
+}
+#else
+#  define proc_reach_down() ((void)0)
+#endif
+
 static void proc_run(void *arg) {
     march_proc *proc = (march_proc *)arg;
 
@@ -2431,6 +2444,8 @@ static void proc_run(void *arg) {
      * start_switch_fiber calls with no finish in between and aborts with
      * "starting fiber switch while in fiber switch"). */
     MARCH_ASAN_SWITCH_DONE(proc);
+
+    proc_reach_down();
 
     /* Run the user-supplied function. */
     proc->fn(proc->arg);
@@ -6919,7 +6934,7 @@ void march_errno_set(int e) {
 /* march_sched_wait_fd over up to four fds: one entry per fd, one park.
  * Returns index+1 of a ready fd, 0 on timeout, -1 on error. */
 __attribute__((noinline))
-int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
+static int sched_wait_fds(const int *fds, int n, int64_t deadline_ms, int stoppable) {
     if (n <= 0 || n > 4) { errno = EINVAL; return MARCH_FDWAIT_ERROR; }
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (!p || !atomic_load_explicit(&g_preempt_active, memory_order_acquire)) {
@@ -6950,6 +6965,10 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
         return MARCH_FDWAIT_TIMEOUT;
     }
 
+    if (stoppable && atomic_load_explicit(&p->stop_requested, memory_order_acquire)) {
+        march_errno_set(ECANCELED);
+        return MARCH_FDWAIT_ERROR;
+    }
     fdwait_poller_ensure();
 
     fdwait_ent ents[4];
@@ -6989,6 +7008,10 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
         result = MARCH_FDWAIT_TIMEOUT;
         for (int i = 0; i < n; i++) if (ents[i].done) { result = i + 1; break; }
         if (result > 0) break;
+        if (stoppable && atomic_load_explicit(&p->stop_requested, memory_order_acquire)) {
+            ents[0].cancelled = 1;
+            break;
+        }
         if (deadline_ms > 0 && march_now_ms() >= deadline_ms) break;
         pthread_mutex_unlock(&g_fdwait_mu);
     }
@@ -6998,6 +7021,13 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
     pthread_mutex_unlock(&g_fdwait_mu);
     if (cancelled) { march_errno_set(ECANCELED); return MARCH_FDWAIT_ERROR; }
     return result;
+}
+
+int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
+    return sched_wait_fds(fds, n, deadline_ms, 0);
+}
+int march_sched_wait_fds_or_stop(const int *fds, int n, int64_t deadline_ms) {
+    return sched_wait_fds(fds, n, deadline_ms, 1);
 }
 
 /* ── getaddrinfo on a helper thread ─────────────────────────────────────── */

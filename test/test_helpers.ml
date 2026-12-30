@@ -650,13 +650,14 @@ let emit_mutual_tco_ir = emit_tco_ir
     block, a switch dispatch, and back-edge branches must appear in the IR.
     The original even/odd names become thin wrapper functions that call the
     combined __mutco__ function. *)
-let borrow_module src =
+let perceus_input_module src =
   let m = parse_and_desugar src in
   let (_, type_map) = March_typecheck.Typecheck.check_module m in
   let tir = March_tir.Lower.lower_module ~type_map m in
   let tir = March_tir.Mono.monomorphize tir in
-  let tir = March_tir.Defun.defunctionalize tir in
-  March_tir.Borrow.infer_module tir
+  March_tir.Defun.defunctionalize tir
+
+let borrow_module src = March_tir.Borrow.infer_module (perceus_input_module src)
 
 (** True iff [e] contains any EIncRC / EAtomicIncRC node. *)
 let rec has_any_incrc = function
@@ -927,7 +928,7 @@ let setup_jit_runtime () =
        march_compress.c: those pull in libssl/libz and aren't referenced by
        the symbols these tests need. *)
     let extra_src_list = List.filter_map opt_path [
-      "march_scheduler.c"; "march_reclaim.c"; "march_message.c"; "march_heap.c";
+      "march_scheduler.c"; "march_reclaim.c"; "march_quic.c"; "march_h3_host.c"; "march_message.c"; "march_heap.c";
       "march_gc.c"; "sha1.c"; "march_extras.c"; "march_ctx_escape.c";
       "march_handle.c"; "march_file_beneath.c"; "base64.c"; "march_ffi.c";
       "march_dispatch.c"; "march_reload.c"; "march_remote_registry.c";

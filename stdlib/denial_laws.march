@@ -375,6 +375,16 @@ mod DenialLaws do
 
   @[lemma]
   @[symbolic]
+  fn quic_listen_denial(host : String, port : Int, identity : QuicIdentity, config : QuicConfig)
+    : {Unit | denial_propagates(Quic.listen(host, port, identity, config), "IO.NetListen", int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
+  fn quic_connect_denial(host : String, port : Int, trust : QuicTrust, config : QuicConfig)
+    : {Unit | denial_propagates(Quic.connect(host, port, trust, config), "IO.NetConnect.TLS", host ++ ":" ++ int_to_string(port))} do () end
+
+  @[lemma]
+  @[symbolic]
   fn httpserver_bind_host_denial(host : String)
     : {Unit | denial_propagates(HttpServer.bind_host(host), "IO.NetListen", host ++ ":0")} do () end
 

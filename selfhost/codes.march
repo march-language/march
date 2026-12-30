@@ -58,6 +58,7 @@ mod MarchCodes do
       "compiled_unsupported" -> "PROGRAM"
       "constructor_arity" -> "TYPE MISMATCH"
       "copy_shared" -> "COPY"
+      "csrf_method_unknown" -> "PROGRAM"
       "curried_lambda_over_tuple" -> "SYNTAX"
       "dep_grant_exceeded" -> "CAPABILITY"
       "dep_grant_invalid" -> "CAPABILITY"
@@ -97,6 +98,7 @@ mod MarchCodes do
       "invariant_not_deploy_checkable" -> "REFINEMENT"
       "io_not_allowed" -> "CAPABILITY"
       "island_missing_fn" -> "ACTOR"
+      "island_tag_invalid" -> "PROGRAM"
       "json_derive_name_collision" -> "INTERFACE"
       "kernel_subset" -> "TYPE"
       "lemma_argument_impure" -> "REFINEMENT"
@@ -260,6 +262,8 @@ mod MarchCodes do
       "unused_needs" -> "CAPABILITY"
       "vault_check_then_act" -> "CONCURRENCY"
       "vectorize_failed" -> "CONTRACT"
+      "wasm_unsupported" -> "PROGRAM"
+      "wide_needs" -> "CAPABILITY"
       _ -> "ERROR"
     end
   end
@@ -382,6 +386,7 @@ mod MarchCodes do
       "unknown_role" -> true
       "unknown_session_op" -> true
       "vault_check_then_act" -> true
+      "wide_needs" -> true
       _ -> false
     end
   end

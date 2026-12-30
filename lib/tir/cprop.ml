@@ -356,5 +356,7 @@ let rec cprop_expr ~changed (env : env) (avar : avar_env) (fenv : field_env)
 let run_fn ~changed (fd : Tir.fn_def) : Tir.fn_def =
   { fd with Tir.fn_body = cprop_expr ~changed [] [] [] fd.Tir.fn_body }
 
+let settled : unit Fn_memo.t = Fn_memo.create ()
+
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
-  { m with Tir.tm_fns = List.map (run_fn ~changed) m.Tir.tm_fns }
+  Fn_memo.map_fns settled ~changed run_fn m

@@ -80,11 +80,14 @@ trying to do, and the table after it goes from a task to the command.
 | Start a project | `forge new my_app`, or `forge init` in an existing directory |
 | Build, run, test | `forge build`, `forge run`, `forge test`; add `--compiled` or `--release` for native builds |
 | Typecheck without building | `forge check` |
+| Run only the tests a change can reach | `forge test --affected`, with `--explain` for the reason |
 | Rebuild on every save | `forge watch`, `forge watch test`, `forge watch run` |
 | Apply the fixes the compiler already knows | `forge fix` |
 | Find a function by name, type or docstring | `forge search "map"`, `forge search --type "List(a) -> (a -> b) -> List(b)"` |
 | Understand what the compiler did to a function | `forge query fn Name`, `forge query origin`, `forge query why-miss` |
 | Find the function that makes `main` need a capability, or run your own rules over the call graph | `forge facts --why-cap IO.Network`, `forge facts --rules FILE GOAL` |
+| See which actors may wait for each other for good, and which messages nothing sends | `forge facts --actors` |
+| See what an upgrade of a dependency would break | `forge impact` |
 | Add a dependency, or see what it would newly be allowed to do | `forge add`, `forge audit`, `forge outdated` |
 | Get refinement contracts proposed, or written | `forge refine --infer --diff`, `forge refine --infer --apply`; one function: `forge refine fn_name` |
 | See what a binary may do, or run it in a sandbox | `forge cap inspect`, `forge cap run` |
@@ -214,9 +217,23 @@ objects are linked. The program behaves the same; only the build is faster.
   `MARCH_UNITS_JOBS=<n>` limits how many compiles run at once.
 - Release builds (`--release`, `--opt 2` and up), `--debug-info`, `--rc-trace`,
   hot-reload patches (`--compile-so`) and the WASM and JS targets always build
-  one unit. A `--hot-reload` server build splits like any other dev build.
+  one unit. A debug `--hot-reload` server build splits like any other dev build.
 - `march --emit-llvm` alone still writes one `.ll` file unless `MARCH_UNITS`
   asks for more. A split `--compile` leaves `<file>.ll` and `<file>.u<k>.ll`.
+
+#### Hot reload is for builds you deploy
+
+A project with a `[hot-reload]` section gets a hot-reloadable binary from the
+builds that go to a server: `forge build --release`, `forge release build` (either
+profile) and `forge deploy`. A plain `forge build`, `forge run --compiled` or
+`forge watch` leaves hot reload out, because it makes the compiler keep code and
+tables a dev build has no use for. `forge deploy hot` cannot patch a dev build.
+
+```sh
+forge build --hot-reload        # a debug build that forge deploy hot can patch
+```
+
+`forge run --processes --hot-reload` does the same for a local cluster.
 
 #### GUI apps: `main` on the process main thread
 
@@ -435,6 +452,10 @@ whose static archive is missing is an error naming the package to install. `--st
 cannot be combined with `--hot-reload` (hot patches are loaded with `dlopen`) or
 `--compile-so`, and not yet with `--target`.
 
+**Another OpenSSL.** `MARCH_OPENSSL_PREFIX=DIR` compiles and links against the OpenSSL installed
+in `DIR` (`DIR/include`, `DIR/lib`) instead of the system's. A program that uses `Quic` needs
+OpenSSL 3.5 or later, which older systems lack.
+
 **TLS certificates.** A static binary carries no CA bundle. Point it at one with OpenSSL's
 standard variables, `SSL_CERT_FILE` (a bundle file) or `SSL_CERT_DIR` (a directory), and copy
 the bundle into a `scratch` image:
@@ -459,6 +480,8 @@ forge check
 ```
 
 This catches type errors in every file under `lib/` (including orphaned modules that aren't reachable from the entry point), without paying for codegen or linking.
+
+If the project has a `rules.dl` at its root, `forge check` also runs [your project's own rules](#project-rules).
 
 ### Asking the Compiler Questions
 
@@ -501,6 +524,8 @@ A query uses existing `[ffi.rust]` archives to calculate its cache keys. Build o
 
 ### Program facts
 
+For a guided tour of this command and the others built on Datalog, with a primer on writing rules, see [Asking questions about a project]({{ site.baseurl }}/docs/datalog-tooling/).
+
 `forge facts` prints what the compiler knows about your project as facts: one per line, fields separated by tabs. With a flag it runs Datalog rules (the stdlib's `Datalog` module, see [stdlib.md](stdlib.md)) over them and prints the answers. Nothing is built.
 
 ```sh
@@ -535,8 +560,21 @@ Each answer is a function whose own code needs the capability, a wider one, or (
 | `unknown F` | `F` calls a value whose origin the compiler could not trace |
 | `module_needs M C` | Module `M` declares `needs C` |
 | `cap_parent K P` | In the capability lattice, `P` directly contains `K` |
-| `at F FILE LINE` | Where a user function is declared |
+| `at F FILE LINE` | Where a user function, impl method or actor handler is declared |
+| `lemma F` | User function `F` is an `@[lemma]` |
+| `obligation ID F KIND VERDICT LINE` | A contract the refinement checker looked at in `F`. `VERDICT` is `proved`, `violated`, `trusted` or `skipped`; `KIND` is `precondition`, `postcondition`, `division`, `termination`, `overflow` or `assertion`. Only with `--obligations` |
 | `module M FILE` | The file that declares a user module |
+| `actor A MODULE` | An actor of yours or a dependency's |
+| `handler A M F KIND` | `F` is `A`'s code for message `M`. `KIND` is `call` (the handler takes a `Reply`), `message`, or `stop` (`on_stop`) |
+| `spawns F A`, `supervises A B` | `F`'s body starts actor `A`; `A`'s `supervise` block starts `B` |
+| `sends F A M` | `F`'s body sends message `M` to `A` and goes on: `send`, `send_checked`, `Actor.cast`, `Actor.send_after` |
+| `calls F A M` | `F`'s body calls `A` with `M` and waits: `Actor.call` |
+| `makes F A M` | `F`'s body builds `A`'s message `M`, whether or not it sends it |
+| `api_fn F TYPE`, `api_type T DEF` | `F` is public and has this type, inferred where it is not written; `T` is a public type. Only with `march facts --api` |
+| `api_ctor C T`, `api_in X T` | `C` is a constructor of `T`; the type of `X` names `T`. Only with `--api` |
+| `code F HASH` | A fingerprint of `F`'s source text, without comments, docs and layout. Only with `--api` |
+| `use F KIND NAME LINE` | `F` names `NAME`; `KIND` is `call`, `ctor` or `type`. Only with `--api` |
+| `diag SEVERITY CODE F FILE LINE MESSAGE` | A message of the compiler, and the function it is in. Only with `march facts --diagnostics` |
 | `pkg P`, `depends P Q` | A package of the build, and one line of its `[deps]` |
 | `module_pkg M P` | Module `M` belongs to package `P` |
 
@@ -559,7 +597,87 @@ crosses(F, G, P, Q) :- refs(F, G), fn(F, user, M), fn(G, user, N),
 
 A rule that reads a relation nothing defines is an error, not an empty answer, so a misspelt `ref(F, G)` is caught. `--explain` prints the proof of each answer.
 
-`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge`; release archives do not carry it yet, and without it `forge facts` alone still prints the facts.
+`obligation` facts need z3, so plain `forge facts` leaves them out; `forge facts --obligations` prints them. Rules that mention `obligation` get them without the flag. This one finds the functions that reach a contract nobody has proved:
+
+```
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+unproved(F, G) :- reaches(F, G), obligation(_, G, _, skipped, _).
+```
+
+#### What the actors do to each other
+
+An `Actor.call` waits, and an actor that waits takes no other message. If `Stock` calls `Till` while `Till` calls `Stock`, neither answers, and both calls run until they time out. The types can't show this, because each call is fine alone. `forge facts --actors` looks for it:
+
+```
+$ forge facts --actors
+3 actors, 1 cycle of calls
+
+these may wait for each other until a call times out:
+  Shop.Stock -> Shop.Till -> Shop.Stock
+      Shop.Stock_Audit -> Shop.total calls Shop.Till.Total  (lib/shop.march:51)
+      Shop.Till_Sell -> Shop.ask calls Shop.Stock.Take  (lib/shop.march:44)
+
+no code makes these messages:
+  Shop.Idle.Nap  (lib/shop.march:41)
+  Shop.Stock.Recount  (lib/shop.march:16)
+
+no code starts these actors:
+  Shop.Idle
+```
+
+Under each cycle is the code that makes each wait: the handler, the functions it goes through, and the call. To break a cycle, make one side a `send`, or pass the value along in the message.
+
+It says "may" for two reasons:
+
+- **It sees actors as declared, not running processes.** A tree whose nodes call their children is a cycle of one actor with itself, and may never block.
+- **It doesn't see order.** The two calls may never happen at the same time.
+
+It can also miss a wait. A function that is generic in its message, or a handler that calls a function value of unknown origin, is listed at the end as not followed. In a library, a message that no code makes may be there for the library's users.
+
+The command only reports. To make `forge check` fail on a cycle, put this in `rules.dl`:
+
+```
+starts(A, F) :- handler(A, _, F, _).
+runs(F, F) :- handler(_, _, F, _).
+runs(F, H) :- runs(F, G), refs(G, H), not starts(G, H).
+waits(A, B) :- handler(A, _, F, _), runs(F, G), calls(G, B, _), actor(B, _).
+far(A, B) :- waits(A, B).
+far(A, C) :- waits(A, B), far(B, C).
+violation_cycle(A) :- far(A, A).
+```
+
+In these facts `A` or `M` is `?` where the source does not say which actor or message is meant. Two actors of the same name in one file are told apart by their module path, as in `Shop.Left.Left__Twin`.
+
+#### Project rules
+
+Put rules in a file named `rules.dl` at the project root, and `forge check` keeps them true. A relation named `violation`, or a name that starts with `violation_`, must have no answers:
+
+```
+% Nothing in Billing may reach the network.
+reaches(F, F) :- fn(F, user, _).
+reaches(F, H) :- reaches(F, G), refs(G, H).
+within(C, C) :- cap(_, C).
+within(C, P) :- within(C, K), cap_parent(K, P).
+violation_billing(F, G) :- fn(F, user, "Billing"), reaches(F, G), cap(G, C), within(C, "IO.Network").
+```
+
+`forge check` typechecks first, then runs the rules. Each violation is printed with its proof, and the command fails:
+
+```
+project rules broken:
+  violation_billing("Billing.total", "Socket.connect")
+    violation_billing("Billing.total", "Socket.connect")  [violation_billing#1]
+      fn("Billing.total", user, "Billing")
+      reaches("Billing.total", "Socket.connect")  [reaches#2]
+      ...
+```
+
+- **A rule that cannot be checked fails too:** a relation nothing defines, a facts relation with the wrong number of fields, a `rules.dl` with no `violation` relation, or a missing `forge-march`.
+- **A function that calls a value of unknown origin hides what is behind it.** The rules cannot see past it, so `forge check` prints a note that names those functions. The note does not fail the check.
+- **`cap` holds the exact capability.** `Socket.connect` needs `IO.NetConnect`, a part of `IO.Network`, so `cap(G, "IO.Network")` alone misses it. The `within` rules above include the parts. `forge check` prints a note when a rule names a capability that has parts and no rule reads `cap_parent`.
+
+`march facts FILE...` prints the compiler's part without the project: everything above except `pkg`, `depends` and `module_pkg`. The rules run in the `forge-march` program, which a repository build puts next to `forge` and release archives after 0.10.0 carry in `libexec/`. Without it, `forge facts` alone still prints the facts.
 
 ### Auto-fixing Diagnostics
 
@@ -609,7 +727,54 @@ forge test --coverage
 
 # Compile test binary at -O2 (slower build, faster runtime)
 forge test --release
+
+# Run only the tests a change can reach
+forge test --affected
 ```
+
+#### Only the affected tests
+
+`forge test --affected` builds the test binary as usual, then runs only the tests whose
+result could differ from their last passing run. The first time, that is all of them. Say
+you then edit `with_tax` in `lib/price.march`:
+
+```
+$ forge test --affected --explain
+affected: 3 of 8 tests
+  file
+    it uses Store.has, which uses File.exists, which uses the builtin file_exists, which needs IO.FileRead, so its inputs are not all in the program
+  price tax on food
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+  price books
+    it uses Price.total, which uses a function inside Price.total, which uses Priced(Item).cents, which uses Price.with_tax (lib/price.march:14), which changed
+...
+Finished: 3 tests, 0 failures
+```
+
+Without `--explain` it prints counts. A test runs when:
+
+- **It reaches a definition that changed**, through any chain of calls, closures, interface
+  methods, module-level `let`s and types. The compiler reads this from the lowered program,
+  not from the source, so a function kept in a list or an `Eq` impl counts too. Moving code
+  or adding a comment is not a change.
+- **It has no passing run on record**: it is new, it failed, or the last run ended before it.
+- **It reads something outside the program**: a file, the network, the environment, another
+  process or foreign code. forge can't see whether that changed.
+- **It shares state with a test that runs.** Two tests that use a vault or the actor registry
+  can depend on each other, so if one runs, both do.
+
+A new compiler, a new runtime or different build flags run everything.
+
+Three limits:
+
+- It saves the time tests take to **run**. The build before it takes as long as ever.
+- A test that uses the clock or random numbers is not rerun for that reason. A property test
+  that passed is not tried with new random inputs until something it uses changes.
+- It has to choose among all the project's tests, so it can't be combined with test files,
+  `--coverage` or `--skip-properties`.
+
+Run plain `forge test` before you merge. The record lives in `.march/build/test/`, so
+`forge clean` forgets it.
 
 ### Linting
 
@@ -668,6 +833,12 @@ a rebuild after an edit compiles only the units that changed. The store is
 shared by all your projects and trims itself to 2 GB, least recently used
 first (`MARCH_OBJECT_STORE_MAX_MB` sets another limit; `0` turns the trim
 off). `MARCH_NO_OBJECT_STORE=1` makes a build compile every unit.
+
+For a unit it has stored, the compiler also skips writing the unit's LLVM IR:
+it recognises the unit before emitting it, from the unit's own functions and
+the program's signatures and types. `--timings` shows how many units a build
+left out (`emit-skip(7/8)`). `MARCH_NO_EMIT_SKIP=1` makes a build write every
+unit's IR and keeps the store.
 
 ### Interactive Mode (REPL)
 
@@ -1019,6 +1190,60 @@ forge cap run --allow-only IO.Console ./untrusted          # run untrusted code 
 
 ---
 
+## Upgrade Impact
+
+`forge impact NAME` shows what another version of a dependency would change for your project. It
+installs nothing and changes no file.
+
+```sh
+forge impact netlib                    # the newest release, or the head of the branch you follow
+forge impact netlib --to 2.1.0         # a release; for a git dependency, a tag, branch or commit
+forge impact netlib --path ../netlib   # a copy on disk
+forge impact netlib --all              # also list the changes you do not use
+```
+
+```
+$ forge impact netlib --to 2.0.0
+netlib 1.0.0 -> 2.0.0
+
+1 place in your code would stop compiling.
+  Shop.total (lib/shop.march:3)
+    Function `Netlib.rate` expects 2 arguments, but got 1.
+      Netlib.rate
+        was  (String) -> Int
+        now  (String, Int) -> Int
+
+New warnings:
+  Shop.show (lib/shop.march:5)
+    Non-exhaustive pattern match — missing case: Retry.
+      Netlib.Status
+        was  Up | Down(Int)
+        now  Up | Down(Int) | Retry
+
+Compiles as before, but runs changed code:
+  Shop.double -> Netlib.twice -> Netlib.scale
+
+1 other change your code does not use, and 0 additions. `--all` lists them.
+```
+
+- **What stops compiling** comes from the compiler. forge typechecks your project twice, with the
+  installed version and with the other one, and lists the errors that are new. A contract the new
+  version makes stronger counts too, if z3 is available. Contracts are only checked once the types fit, so fix type
+  errors and run it again.
+- **What runs changed code** is the part no compiler reports. A function is listed when it calls,
+  directly or through other functions, a function of the package whose text changed. Comments,
+  docs and layout do not count. It says that the code differs, not that the result does.
+- **New warnings** include a `match` that misses a constructor the new version added. That
+  compiles, and panics when the value arrives.
+
+The exit status is 1 when something would stop compiling, or when there is no answer: the project
+does not compile now, or the new version needs a package you do not have.
+
+Not covered: tests (only the files `forge check` reads are compared), and new versions of the
+package's own dependencies. For what an upgrade may newly *do*, use `forge audit --paths`.
+
+---
+
 ## Dependency Capability Audit
 
 ```sh
@@ -1027,6 +1252,9 @@ forge audit                                      # exit 1 if a dependency gained
 forge audit --inferred                           # infer each set from the code (`march caps`), not `needs`
 forge audit --inferred --allow-unanalyzable      # gate on the deps that typecheck; list the rest
 forge audit --why IO.Network                     # which dependencies hold it, and by which dependency paths
+forge audit --paths                              # which of your calls reach a capability they did not reach when recorded
+forge audit --narrow                             # the smallest grant each dependency can work with
+forge audit --narrow --apply                     # write those grants, and narrow your own needs lines
 forge audit --why IO.Network --explain           # one proof per answer: the facts and the rule behind each step
 forge add <name> ... --accept-caps               # keep a new dep that widens the baseline
 forge deps --accept-caps                         # keep a hand-edited upgrade that widens it
@@ -1194,9 +1422,10 @@ reaches(app, depot)  [transitive]
 ```
 
 `tree --cycles` and `why --explain` run in `forge-march`, the part of forge
-that is written in March. A forge built from the repository has it. The
-release archives do not carry it yet; there, the two commands report that the
-program was not found.
+that is written in March. A forge built from the repository has it, and so do
+the release archives after 0.10.0 (`libexec/forge-march`). A forge installed
+with `opam` does not; there, the two commands report that the program was not
+found.
 
 ---
 
@@ -1648,7 +1877,7 @@ Open `tools/gc-viewer.html` after running with `MARCH_TRACE_GC=1`:
 ```sh
 forge bench                   # run all benchmarks under bench/
 forge bench list_ops          # run only benchmarks whose name contains "list_ops"
-forge bench --json            # emit timings as JSON (for CI tracking)
+forge bench --json            # print only the timings, as JSON, on stdout (for CI tracking)
 ```
 
 Each `bench/*.march` file is a standalone benchmark program with a `main()` function. Benchmarks are compiled at `-O2` and timed.

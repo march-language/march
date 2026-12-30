@@ -55,8 +55,10 @@ let table : (string * cls) list = [
   ("udp_resolve",            c ~gated:false ["Udp.resolve"]);
   ("tls_client_ctx",         c ~gated:false ["Tls.client_ctx"]);
   ("tls_server_ctx",         c ~gated:false ["Tls.server_ctx"]);
+  ("quic_connect",           c ~gated:false ["Quic.connect"]);
   (* IO.NetListen *)
   ("tcp_listen",             c ~gated:false ["HttpServer.listen"]);
+  ("quic_listen",            c ~gated:false ["Quic.listen"]);
   ("http_server_listen",     c ~gated:false ["HttpServer.listen"]);
   ("http_server_spawn_n",    c ~gated:false ["HttpServer.spawn_n"]);
   ("http_server_plain_listener", c ~gated:false ["HttpServer.plain_listener"]);
@@ -66,6 +68,7 @@ let table : (string * cls) list = [
   ("http_server_set_timeouts", Use);
   ("http_server_set_max_request", Use);
   ("http_server_set_main_protocols", Use);
+  ("http_server_set_http3", Use);
   ("http_server_tls_configure", Use);
   ("http_server_reload_tls", Use);
   (* IO.Process *)

@@ -36,74 +36,14 @@ module A = March_ast.Ast
 (*  Capability extraction                                              *)
 (* ------------------------------------------------------------------ *)
 
-(** Every [needs] path declared anywhere in [decls], including nested modules.
-    Paths are dot-joined ("IO.FileRead"), matching how the compiler and
-    [forge cap] spell them. *)
-let rec needs_in_decls (decls : A.decl list) : string list =
-  List.concat_map
-    (function
-      | A.DNeeds (paths, _) ->
-        (* Render the scope into the reported string: a dependency narrowed to
-           IO.FileRead("/etc/app") must not audit identically to one that reads
-           anywhere, and the baseline diff compares these strings. *)
-        List.map
-          (fun (path, scope) ->
-             let p = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) path) in
-             match scope with None -> p | Some sc -> Printf.sprintf "%s(%s)" p sc)
-          paths
-      | A.DMod (_, _, inner, _) -> needs_in_decls inner
-      | _ -> [])
-    decls
-
-let parse_file path : A.decl list option =
-  try
-    let ic = open_in path in
-    let src = really_input_string ic (in_channel_length ic) in
-    close_in ic;
-    let lexbuf = Lexing.from_string src in
-    lexbuf.Lexing.lex_curr_p <-
-      { lexbuf.Lexing.lex_curr_p with Lexing.pos_fname = path };
-    let m =
-      March_parser.Parse.module_of_lexbuf lexbuf
-    in
-    Some m.A.mod_decls
-  with _ -> None
-
-(** Recursively collect .march files, skipping the build/cache directory so a
-    vendored copy of a dependency's own deps is not counted as this package's
-    surface. *)
-let march_files_under root =
-  let acc = ref [] in
-  let rec walk ancestors dir =
-    match March_fswalk.Fswalk.enter ancestors dir with
-    | None -> ()
-    | Some ancestors ->
-    match Sys.readdir dir with
-    | entries ->
-      Array.iter
-        (fun name ->
-          if name <> ".march" && name <> ".git" then begin
-            let path = Filename.concat dir name in
-            if Sys.is_directory path then walk ancestors path
-            else if Filename.check_suffix name ".march" then acc := path :: !acc
-          end)
-        entries
-    | exception Sys_error _ -> ()
-  in
-  if Sys.file_exists root && Sys.is_directory root then walk March_fswalk.Fswalk.root root;
-  List.sort compare !acc
-
+(* Reading `needs` out of source takes the compiler's parser.  It lives in
+   [March_caps.Declared_caps], which `march caps --declared` prints for the
+   forge written in March (forge/march/audit.march). *)
+let needs_in_decls = March_caps.Declared_caps.needs_in_decls
+let parse_file = March_caps.Declared_caps.parse_file
+let march_files_under = March_caps.Declared_caps.march_files_under
+let caps_of_dir = March_caps.Declared_caps.of_dir
 let sorted_uniq xs = List.sort_uniq compare xs
-
-(** The capability set a package declares, across every .march file it ships.
-    A file that fails to parse contributes nothing — [forge build] is where a
-    broken dependency should be reported, and failing the audit for it would
-    conflate "cannot read" with "asks for nothing". *)
-let caps_of_dir (dir : string) : string list =
-  march_files_under dir
-  |> List.filter_map parse_file
-  |> List.concat_map needs_in_decls
-  |> sorted_uniq
 
 (** The capability set a package's code INFERS, via `march caps`, rather than
     the set it declares.
@@ -131,7 +71,7 @@ let inferred_caps_of_dir ~env_prefix (dir : string) : (string list, string) resu
 let scope_note ~inferred =
   if inferred then
     "note: inferred from each package's own code. Does not cover capabilities
-    \      reached through a stdlib or dependency function, or through FFI.
+    \      reached through another dependency's function, or through FFI.
     \      `forge cap inspect <binary>` is the sound check for a built artifact."
   else
     "note: read from `needs` declarations. Does not cover a capability builtin
@@ -561,34 +501,7 @@ let is_escalation = function
   | Widened _ | Grant_widened _ | Grant_removed _ -> true
   | Narrowed _ | Removed _ | Grant_narrowed _ | Grant_added _ -> false
 
-(** Whether grant entry [e] adds nothing to the entries [olds]: it is written
-    there, or every scope it names is covered by a scope of some entry there.
-    Compared as scopes, with the containment test the compiler uses for
-    `needs` ([Capture_set.scope_covers]: the capability lattice, then
-    [Cap_scope], [Host_scope] or [Name_scope] on the scope argument), so
-    [IO.NetConnect("a.test")] is inside [IO.Network], and a reordered option
-    list or a path with a trailing [/] is the same grant.  An entry that does
-    not parse as `needs` syntax is compared as text: unknown is "new". *)
-let grant_entry_covered ~(olds : string list) (e : string) : bool =
-  let module C = March_caps.Capture_set in
-  let scopes_of text =
-    match March_caps.Dep_grants.parse_scope_text text with
-    | Error _ -> None
-    | Ok entries ->
-      Some
-        (List.map
-           (fun ((path : A.name list), arg) ->
-              { C.kind = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) path);
-                arg })
-           entries)
-  in
-  List.mem e olds
-  ||
-  match scopes_of e with
-  | None -> false
-  | Some need ->
-    let have = List.concat (List.filter_map scopes_of olds) in
-    List.for_all (fun n -> List.exists (fun h -> C.scope_covers h n) have) need
+let grant_entry_covered = March_caps.Declared_caps.grant_entry_covered
 
 let diff_grants ~(baseline_grants : (string * string list) list)
     ~(baseline : (string * string list) list) ~(current : dep_caps list) : change list =
@@ -885,6 +798,8 @@ let check_proj ?(inferred = false) ?(allow_unanalyzable = false) (proj : Project
         end
         else begin
           print_endline (escalation_summary escalations);
+          if List.exists (function Widened _ -> true | _ -> false) escalations then
+            print_endline "`forge audit --paths` shows which of your calls reach it.";
           print_endline "Review the change, then accept it with `forge audit --record`.";
           1
         end
@@ -1035,8 +950,19 @@ let touched_entries ~(before : Resolver_lockfile.entry list)
     after
   |> sorted_uniq
 
-(** Merge [updates] into the baseline at [path], keeping every other entry and
-    the recorded mode. *)
+(** The [calls] section that `forge audit --record` keeps at the end of the
+    baseline (forge/march/paths.march), or "" when there is none. *)
+let calls_section path =
+  let rec from = function
+    | [] -> []
+    | l :: _ as ls when String.trim l = "[calls]" -> ls
+    | _ :: rest -> from rest
+  in
+  String.concat "\n"
+    (from (String.split_on_char '\n' (In_channel.with_open_bin path In_channel.input_all)))
+
+(** Merge [updates] into the baseline at [path], keeping every other entry,
+    the recorded calls and the recorded mode. *)
 let update_baseline ~inferred path (updates : dep_caps list) =
   let grants = read_baseline_grants path in
   let kept =
@@ -1046,8 +972,11 @@ let update_baseline ~inferred path (updates : dep_caps list) =
         { dc_name = n; dc_caps = caps; dc_installed = true;
           dc_grant = List.assoc_opt n grants; dc_nested_grants = [] })
   in
+  let calls = calls_section path in
   write_baseline ~inferred path
-    (List.sort (fun a b -> compare a.dc_name b.dc_name) (kept @ updates))
+    (List.sort (fun a b -> compare a.dc_name b.dc_name) (kept @ updates));
+  if calls <> "" then
+    Out_channel.with_open_gen [ Open_append; Open_binary ] 0o644 path (fun oc -> output_string oc calls)
 
 (** The capability check `forge add` runs once the new dependency is resolved,
     before it is kept: the xz/event-stream moment, when a dependency arrives
@@ -1062,8 +991,11 @@ let update_baseline ~inferred path (updates : dep_caps list) =
     inferred mode, is refused unless [accept] -- `--accept-caps` -- in which
     case the accepted sets are merged into forge.caps.lock, as a
     `forge audit --record` would, but without touching any other entry.
-    [Error] means the caller must undo the add. *)
-let gate_dependency_change ?(for_deps = false) ~(accept : bool)
+    [Error] means the caller must undo the add.  [on_refused] and
+    [on_accepted] are told [touched] while the new code is still in place
+    ([Cmd_audit_paths]: this module cannot call it). *)
+let gate_dependency_change ?(for_deps = false) ?(on_refused = fun _ -> ())
+    ?(on_accepted = fun _ -> ()) ~(accept : bool)
     ~(touched : string list) (proj : Project.project) : (unit, string) result =
   if touched = [] then Ok ()
   else begin
@@ -1121,9 +1053,13 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
             Printf.printf "accepted with --accept-caps; %s updated for %s\n"
               (Filename.basename path)
               (String.concat ", " (List.map (fun d -> d.dc_name) c.deps));
+            flush stdout;
+            on_accepted touched;
             Ok ()
           end
-          else
+          else begin
+            flush stdout;
+            if escalations <> [] then on_refused touched;
             Error
               (Printf.sprintf
                  (if for_deps then
@@ -1145,6 +1081,7 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
                          | Narrowed (n, _) | Removed n | Grant_removed n -> n)
                        escalations
                      @ List.map fst c.unanalyzable)))
+          end
         end
     end
   end
@@ -1170,7 +1107,7 @@ let gate_dependency_change ?(for_deps = false) ~(accept : bool)
     The newly fetched code stays in the dependency cache, as after a refused
     `forge add`; a registry or git dependency is built from the coordinate
     forge.lock names, so the restored lock keeps the old version in use. *)
-let deps_with_gate ~(accept : bool) ~(resolve : unit -> (unit, string) result)
+let deps_with_gate ~on_refused ~on_accepted ~(accept : bool) ~(resolve : unit -> (unit, string) result)
     : (unit, string) result =
   match Project.load () with
   | Error e -> Error e
@@ -1190,7 +1127,7 @@ let deps_with_gate ~(accept : bool) ~(resolve : unit -> (unit, string) result)
       let touched = touched_entries ~before ~after:(entries ()) in
       (match
          Result.bind (Project.load ())
-           (gate_dependency_change ~for_deps:true ~accept ~touched)
+           (gate_dependency_change ~for_deps:true ~on_refused ~on_accepted ~accept ~touched)
        with
        | Ok () -> Ok ()
        | Error msg ->
@@ -1310,7 +1247,7 @@ let run_laws ~strength () : (int, string) result =
     let _, _, lib_paths, env_pfx = Cmd_test.project_env proj in
     let src = Filename.concat proj.Project.root "src" in
     let paths = lib_paths @ (if Sys.file_exists src then [ src ] else []) in
-    let lib_path_env = Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (String.concat ":" paths) in
+    let lib_path_env = Printf.sprintf "%sMARCH_LIB_PATH=%s " env_pfx (Cmd_test.quoted_paths paths) in
     let root = proj.Project.root ^ Filename.dir_sep in
     let display f =
       if String.starts_with ~prefix:root f then String.sub f (String.length root) (String.length f - String.length root) else f

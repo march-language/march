@@ -26,7 +26,7 @@ every `specs/lang/*.md` with Jekyll front matter) are GENERATED from it by
 un-regenerated `docs/` chapter. `docs/pagefind/` is still bot-owned: don't regenerate it in a PR.
 The in-browser March (`docs/assets/march.js`, `march_compile.js`, `march_stdlib.js`,
 `docs/assets/tetris/`) is bot-owned too: `gen-browser-repl.yml` rebuilds it with
-`scripts/build-browser-repl.sh` after each merge. A PR need not regenerate it; CI's
+`scripts/build-browser-repl.sh` after each merge and opens a PR from `bot/browser-repl`. A PR need not regenerate it; CI's
 `browser-repl` job builds it fresh and runs `scripts/browser-repl-smoke.js`.
 
 **Doc freshness lint.** `scripts/check-docs.sh` (run in CI) guards the current-truth docs
@@ -39,7 +39,8 @@ sibling, `scripts/check-runtime-sources.sh`, polices every hand-maintained runti
 list (drivers, JIT, dune rules) against `runtime/sources.list`; adding a runtime `.c`
 means adding one manifest line with a role. `scripts/check-actor-rc-stores.sh` (also CI)
 forbids a plain store to an actor record's refcount word (word 0); change it only
-through `march_incrc`/`march_decrc`. It does
+through `march_incrc`/`march_decrc`. `scripts/check-emit-state.sh` pins the process state
+LLVM emission reads (see "Units left out of emission" below). It does
 **not** lint the historical corpus (`specs/plans/`, dated design specs, `specs/todos/`,
 `specs/progress/`). If a current doc must reference a since-removed file or a frozen
 count, say so in words ("no longer exists", "removed") or add a `doc-lint:ignore-count` /
@@ -308,6 +309,7 @@ it current when the code it describes changes (doc-lint checks their source poin
 | `march-test` | Writing `.march` unit and property tests (`Check.all`), and running them here. |
 | `march-docs` | `doc` annotations and `march>` doctests; `forge doc`. |
 | `forge-search` | Finding March code by name, type or doc text, and every caller of a name. |
+| `forge-ask` | Questions about a whole project, answered from the compiler's facts: dead code, who reaches what, why a capability is needed, what an upgrade breaks, affected tests, actor deadlocks, rules to keep. |
 | `forge-add` | Adding a dependency to a March project. |
 | `pulse`, `narratives`, `archaeology` | Decision-graph modes (see Decision Graph Workflow below). |
 
@@ -349,6 +351,34 @@ unit and keeping both objects) when a stored object is not byte-identical to the
 `rm -rf ~/.march/cas/objects-v1/` or `forge clean --cas` empties it. It trims itself to
 `MARCH_OBJECT_STORE_MAX_MB` (default 2048), least recently used first.
 
+**Units left out of emission.** The store also keeps, per unit, a record under a key computed
+*before* the unit's IR is emitted (`lib/cas/unit_key.ml`: the unit's own functions, the program
+without function bodies, the emitter's fact tables and the process state it reads). A rebuild
+that finds a unit's record and object does not emit the unit at all: `--timings` shows
+`emit-skip(<left out>/<units>)`, `MARCH_ECHO_CC=1` prints `MARCH_EMIT_SKIP: unit K of N`, and
+the unit has no `<file>.u<k>.ll`. `MARCH_NO_EMIT_SKIP=1` emits every unit (the store then
+matches IR texts, as before); try it when a dev build misbehaves and `MARCH_NO_OBJECT_STORE=1`
+fixes it. `MARCH_OBJECT_STORE_VERIFY=1` also emits every unit a record was found for and fails
+the build when the record names another text than emission gives. **When you add module-level
+state the emitter reads, or call from an `llvm_*.ml` file into another pass's module,
+`scripts/check-emit-state.sh` (CI: doc-lint) fails until the state is hashed in
+`Unit_key.process_parts`, traced (`Emit_trace`), or listed with a reason in
+`scripts/emit-state.list`.** A new field of `Llvm_ctx.ctx` or `Llvm_prepass.t` does not compile
+until `Unit_key` classifies it.
+
+**Typecheck layer.** A program with dependencies (a `MARCH_LIB_PATH` directory outside the project's
+own directory) has its dependency modules typechecked once: the state that check ends in is kept in
+`~/.march/cas/tclayers-v1/` and the next builds typecheck only the project's modules
+(`specs/features/typecheck-layer.md`; `bin/stage_typecheck.ml`, `Typecheck.check_module_core ?layer`).
+The second build with the same dependencies makes the layer and the third uses it.
+`MARCH_TYPECHECK_LAYERS_DEBUG=1` prints `[tclayer] hit <key>`, `built <key>` or `off: <why>` per
+typecheck. If a build misbehaves and the same build with `MARCH_TYPECHECK_LAYERS=0` does not, run
+it once with `MARCH_TYPECHECK_LAYERS=verify`: it runs the whole-program typecheck too and exits 3,
+naming the lines that differ, when the layered one disagrees. A new module-level `ref` or `Hashtbl`
+in `lib/typecheck/` must be classified in `test/test_typecheck_layer.ml` (layer state, key input,
+or neither), or the `typecheck-layer` group of the `compiler` suite fails.
+`rm -rf ~/.march/cas/tclayers-v1/` or `forge clean --cas` empties the store.
+
 **Example (test_conduit_app):**
 ```bash
 cd /Users/80197052/code/march && \
@@ -370,6 +400,22 @@ forge search --callers NAME     # reverse-reference: find every resolved call/ct
 ```
 
 Always use `forge search` before grepping or manually reading files when looking for modules, functions, or types in March code. Use `--callers` before grepping when checking whether a declaration is still used anywhere.
+
+**For a question about a whole March project, ask `forge` before you read its source.** These
+commands answer from the typechecker's facts, so they see functions passed as values, impl
+methods and calls through dependencies, which reading and grep miss. The `forge-ask` skill has
+rule recipes and how to read the answers.
+
+```
+forge impact PKG [--to V | --path DIR]    # what another version of a dependency would break or change
+forge facts --why-cap IO.Network          # which code needs a capability, and how main reaches it
+forge facts --rules FILE GOAL             # your own Datalog question: dead code, who reaches F
+forge facts --actors                      # actors that may wait for each other for good
+forge test --affected --explain           # only the tests a change can reach
+forge audit --narrow                      # the least authority each dependency can work with
+```
+
+`march facts FILE` gives the same facts for one file without a `forge.toml`.
 
 ## Project layout
 
@@ -416,15 +462,16 @@ lsp/lib/                    LSP analysis: analysis (+.mli) + analysis_{types,uti
                              code_actions_{ast,diag} (the two code-action engines)
 lsp/test/                   test_lsp (Alcotest registration only) + the test bodies in
                              test_lsp_{harness,analysis,actions,perf,features,refactor,html,depot}
-stdlib/                     149 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
+stdlib/                     150 March stdlib modules (list, map, enum, sort, crypto, http, json, distributed-OTP, …)
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool (new, build, run, test, deps, search, publish subcommands)
 forge/march/                the parts of forge already written in March: the forge.toml reader, the project loader, a build's library path and grants (build_paths.march),
-                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `toolchain list|which|pin|uninstall` and `check` (after its dependency preflight, which stays in OCaml) as a program (forge.march, built to forge/bin/forge-march,
+                             and the commands `tree`, `why`, `licenses`, `clean`, `version`, `init`, `new`, `format`, `compile`, `toolchain list|which|pin|uninstall`, `audit` (audit.march; it asks `march caps --declared` and `--grant-diff`, lib/caps/declared_caps.ml, and is held equal by test_audit_march.ml), and `check`, `build`, `test`, `interactive`, `bench` and the interpreted `run` (each after a first part that stays in OCaml: the dependency preflight, the toolchain install, the FFI build) as a program (forge.march, built to forge/bin/forge-march,
                              which forge runs for those commands: forge/lib/march_program.ml). Each is held equal to its
-                             OCaml module by forge/test/test_forge_march.ml. `forge audit --why` is answered there too (Datalog rules in
+                             OCaml module by forge/test/test_forge_march.ml. `forge audit --narrow` (narrow.march over `march caps --reach`; test_audit_narrow.ml) `forge audit --paths` (paths.march over `forge facts`; test_audit_paths.ml) `forge impact` (impact.march over `march facts --api --diagnostics`: lib/driver/api_facts.ml; test_impact.ml) and `forge audit --why` are answered there too (Datalog rules in
                              capgraph.march; test_audit_why.ml is its reference), and so are the rules of `forge facts`
-                             (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml). forge/march/README.md says how a module moves
+                             (`march facts`: lib/typecheck/typecheck_facts.ml; cmd_facts.march; test_facts.ml), and the choice behind `forge test --affected`
+                             (`--test-facts`: lib/driver/test_facts.ml; affected.march; test_affected.ml). forge/march/README.md says how a module moves
 lsp/                        LSP server (diagnostics, hover, goto-def, completions, code actions)
 selfhost/                   the compiler frontend written in March: the lexer (lexer.march, token.march),
                              the token filter (filter.march), the AST types (ast.march), the AST-to-JSON writer (ast_json.march), the parser (parser.march)

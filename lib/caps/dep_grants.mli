@@ -172,3 +172,24 @@ val preload_check_verdict : Unix.process_status -> string -> preload_verdict
     that crashed (an uncaught exception exits 2), was killed or stopped by a
     signal, or exited non-zero with no diagnostic it can recognise, never
     finished the grant checks, so the entry is not loaded unchecked. *)
+
+(** {1 The reach report (`march caps --reach`)} *)
+
+type reach = {
+  r_pkg : string;
+  r_used : bool;
+      (** whether code outside the package uses it, or it has a module-level
+          binding: with neither, none of its code runs *)
+  r_caps : (string * string) list;
+      (** each capability its reached code needs, with one chain of names from
+          the outside caller to the function that needs it *)
+  r_unknown : string option;
+      (** the chain to the first call the compiler cannot trace, if any: what
+          that call needs is not in [r_caps] *)
+}
+
+val reach_only : bool ref
+(** Set by `march caps --reach`: [Typecheck.check_dep_grants] fills {!reached}
+    for every package in the file and judges no grant. *)
+
+val reached : reach list ref

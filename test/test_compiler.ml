@@ -5197,6 +5197,31 @@ let test_actor_spawned_not_sent_still_charged () =
   Alcotest.(check bool) "spawning the actor charges its handler to the grant"
     true (has_error_with ctx "granted `needs IO.Console`")
 
+(* `spawn(A, x)` hands [x] to `init`.  The walk used to match a spawn with no
+   arguments only, so an actor started with one left the grant entirely: the
+   program compiled and wrote the file. *)
+let test_actor_spawned_with_init_args_is_charged () =
+  let ctx = typecheck {|mod SpawnArgs do
+    needs IO.Console
+    needs IO.FileWrite
+    actor Z do
+      state { p : String }
+      init(p : String) { p: p }
+      on Go() do
+        let _ = file_write(state.p, "x")
+        state
+      end
+    end
+    fn main() : () needs IO.Console do
+      let z = spawn(Z, "/tmp/cap_grant_actor_test4")
+      send(z, Go())
+      println("done")
+      ()
+    end
+  end|} in
+  Alcotest.(check bool) "a spawn with init arguments charges the handlers"
+    true (has_error_with ctx "granted `needs IO.Console`")
+
 (* Dead-code-is-free is preserved: an actor DEFINED but never spawned can never
    run, so its handler's caps must NOT be charged to the grant. *)
 let test_actor_defined_never_spawned_is_free () =
@@ -9343,6 +9368,35 @@ let test_resolver_skips_dangling_symlink () =
   Alcotest.(check bool) "dangling symlink not collected"
     false (List.exists (fun p -> Filename.basename p = "broken") files)
 
+(** A dune project keeps a copy of its sources in `_build`, and tools leave
+    generated programs there.  None of it is library source, so the walk does
+    not enter a `_build` it meets.  A walk that STARTS in one still works: the
+    test suites and the staged stdlib live in `_build/default`. *)
+let test_resolver_skips_build_dir () =
+  let dir = Filename.temp_file "march_resolver_build_" "" in
+  Sys.remove dir;
+  let mkdir p = Unix.mkdir (Filename.concat dir p) 0o755 in
+  let write p =
+    let oc = open_out (Filename.concat dir p) in
+    output_string oc "mod M do\nend\n"; close_out oc in
+  List.iter mkdir
+    [ ""; "lib"; "lib/_build"; "_build"; "_build/default"; "my_build" ];
+  List.iter write
+    [ "foo.march"; "lib/bar.march"; "lib/_build/bar.march"; "_build/foo.march";
+      "_build/default/foo.march"; "my_build/baz.march"; "_build.march" ];
+  let found root =
+    let root = Filename.concat dir root in
+    let n = String.length root + 1 in
+    March_resolver.Resolver.collect_lib_files root
+    |> List.map (fun p -> String.sub p n (String.length p - n))
+    |> List.sort compare in
+  Alcotest.(check (list string)) "a nested _build is not entered"
+    [ "_build.march"; "foo.march"; "lib/bar.march"; "my_build/baz.march" ] (found ".");
+  Alcotest.(check (list string)) "a walk that starts at _build"
+    [ "default/foo.march"; "foo.march" ] (found "_build");
+  Alcotest.(check (list string)) "a walk that starts inside _build"
+    [ "foo.march" ] (found "_build/default")
+
 (** A symbolic link back to a directory on the walk's path is a cycle: two
     of them in one directory (`sub -> .`, `again -> .`) made
     [collect_lib_files] double at every level, so `march --check` with that
@@ -11624,6 +11678,16 @@ let test_cap_deterministic_arithmetic_ok () =
    timing caller granted only IO.Console), so it has no `builtin_cap_table`
    row and neither banned set derived from that table contained it: both
    module caps accepted a clock read the docs say they ban. *)
+let test_sys_uptime_ns_like_ms () =
+  let check cap =
+    count_errors_with
+      (typecheck (Printf.sprintf "mod M do\n  %s\n  fn t() : Int do sys_uptime_ns() end\nend" cap))
+      "calls `sys_uptime_ns`, which" in
+  Alcotest.(check (list int)) "sys_uptime_ns: banned by cap pure and cap deterministic, ambient otherwise"
+    [ 1; 1; 0 ] (List.map check [ "cap pure"; "cap deterministic"; "" ]);
+  Alcotest.(check bool) "sys_uptime_ns needs no capability" false
+    (has_errors (typecheck "mod M do\n  fn t() : Int do sys_uptime_ns() end\nend"))
+
 let test_cap_pure_sys_uptime_ms_error () =
   let ctx = typecheck {|mod Pure do
     cap pure
@@ -16227,7 +16291,9 @@ let test_cap_infer_pure_no_hint () =
     (has_hints ctx)
 
 let test_cap_infer_parent_cap_covers () =
-  (* needs IO covers all IO.* children — no hint for random_bytes *)
+  (* needs IO covers all IO.* children: random_bytes is declared, so nothing
+     asks for IO.Random to be added.  [wide_needs] does name it here, as the
+     narrower line to write, and is a different finding. *)
   let ctx = check_cap_infer {|mod M do
     needs IO
     fn f() : Int do
@@ -16235,8 +16301,13 @@ let test_cap_infer_parent_cap_covers () =
       0
     end
   end|} in
-  Alcotest.(check bool) "needs IO covers IO.Random child: no hint" false
-    (has_hint_with ctx "IO.Random")
+  Alcotest.(check bool) "needs IO covers IO.Random child: no cap_needs finding" false
+    (List.exists (fun (d : March_errors.Errors.diagnostic) ->
+         (* The code carries the kind: [cap_needs:IO.Random]. *)
+         String.starts_with ~prefix:March_errors.Errors.Code.cap_needs d.code)
+       (March_errors.Errors.sorted ctx));
+  Alcotest.(check bool) "the wide line is hinted at instead" true
+    (has_hint_with ctx "needs IO.Random")
 
 let test_cap_infer_nested_mod_inner_declared () =
   (* Inner mod has its own needs IO.Random — no hint for the inner call *)
@@ -17012,15 +17083,15 @@ let test_record_name_index_does_not_leak_across_checks () =
    namespace collision that does not exist.  The record side must now be spelt
    out structurally, and the note must name the type parameter.
    See specs/todos/2026-09-02-cap-with-clause-is-monomorphic.md. *)
-let test_parameterised_type_arity_note () =
-  let ctx = typecheck {|mod P do
+let check_parameterised_type_arity_note emit =
+  let ctx = typecheck (Printf.sprintf {|mod P do
   needs IO
   type SessionOps(m) = { emit : (Int, m) -> Int }
   proof cap Live with SessionOps
   fn boot(c : Cap(IO)) : Cap(P.Live) do
-    cap_impl(mint_cap(c), { emit: fn (ep, msg) -> ep })
+    cap_impl(mint_cap(c), { emit: %s })
   end
-end|} in
+end|} emit) in
   let errors = List.filter (fun d ->
     d.March_errors.Errors.severity = March_errors.Errors.Error)
     (March_errors.Errors.sorted ctx) in
@@ -17042,6 +17113,14 @@ end|} in
     (not (List.exists (fun d ->
       List.exists (fun note -> _contains_substr note "Two distinct types")
         d.March_errors.Errors.notes) errors))
+
+(* The note must not depend on how the record prints. `fn (ep, msg) -> ep` is a
+   curried function and contradicts the declared tuple parameter, so the record
+   prints structurally; `fn _ -> 1` agrees with it, so both sides would print
+   as `SessionOps`. *)
+let test_parameterised_type_arity_note () =
+  check_parameterised_type_arity_note "fn (ep, msg) -> ep";
+  check_parameterised_type_arity_note "fn _ -> 1"
 
 (* ------------------------------------------------------------------ *)
 (* return_refine_infer guard tests                                     *)
@@ -19877,7 +19956,7 @@ let test_let_record_destructure_unknown_field_rejected () =
 let test_record_field_mismatch_note_polarity () =
   let ctx = typecheck {|mod T do
   needs IO.Console
-    fn width({ w: w }) : Int do w end
+    fn width(r : { w : Int }) : Int do r.w end
     fn main() : Unit needs IO.Console do Authority.ignore(println(int_to_string(width({ w: 8, h: 9 })))) end
   end|} in
   let notes =
@@ -20087,6 +20166,146 @@ let test_csrf_get_form_never_injected () =
   let (_, n) = csrf_tokens_in {|~H"<form method=\"get\">a</form>"|} in
   Alcotest.(check int) "a GET form is never injected" 0 n
 
+(* ── ~H CSRF injection when the <form> tag contains holes ─────────────────
+   A hole splits the opening tag across several string literals. The injection
+   used to look for the whole tag inside ONE literal, so such a form silently
+   got no token. The stub token here is real markup, unlike the "[TOK]" above,
+   so an HTML-escaped token (which protects nothing) does not count as one. *)
+
+let csrf_input = {|<input type="hidden" name="_csrf_token" value="t0">|}
+
+let csrf_hole_src ?(params = "conn, a, b, m") body =
+  Printf.sprintf
+    {|mod T do
+      mod CSRF do
+        fn tag_string(_c) : String do "<input type=\"hidden\" name=\"_csrf_token\" value=\"t0\">" end
+        fn tag(c) : IOList do IOList.from_string(tag_string(c)) end
+      end
+      fn render(%s) do IOList.to_string(~H"""%s""") end
+    end|} params body
+
+(* Diagnostics the desugar reports for the template: (severity, code). *)
+let csrf_diags src =
+  let errors = March_errors.Errors.create () in
+  ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+  List.map (fun (d : March_errors.Errors.diagnostic) -> (d.severity, d.code))
+    (March_errors.Errors.sorted errors)
+
+let csrf_warnings src =
+  List.map (fun (sev, code) ->
+      if sev <> March_errors.Errors.Warning then
+        Alcotest.failf "unexpected desugar error [%s]" code;
+      code) (csrf_diags src)
+
+(* [body] marks each place a token must appear with "@@"; the rendered page
+   must equal it exactly, with a = "A", b = "B", m = [meth]. *)
+let check_csrf_page ?(meth = "post") ?(warnings = []) ?expect name body () =
+  let strip = Str.global_replace (Str.regexp_string "@@") "" body in
+  let src = csrf_hole_src strip in
+  let expected =
+    let e = Option.value expect ~default:body in
+    List.fold_left (fun acc (pat, v) ->
+        Str.global_substitute (Str.regexp_string pat) (fun _ -> v) acc)
+      e [ ("@@", csrf_input); ("${a}", "A"); ("${b}", "B"); ("${m}", meth);
+          ("${CSRF.tag(conn)}", csrf_input);
+          ("${CSRF.tag_string(conn)}", csrf_input) ] in
+  Alcotest.(check (list string)) (name ^ ": warnings") warnings (csrf_warnings src);
+  let v s = March_eval.Eval.VString s in
+  match call_fn (eval_with_html src) "render" [v "c"; v "A"; v "B"; v meth] with
+  | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+  | _ -> Alcotest.fail "render did not return a String"
+
+let test_csrf_hole_no_conn () =
+  let src = csrf_hole_src ~params:"c, a, m"
+      {|<form method="post" action="/r/${a}">x</form><form method="${m}">${c}</form>|} in
+  Alcotest.(check (list string)) "no warnings without conn" [] (csrf_warnings src);
+  let v s = March_eval.Eval.VString s in
+  match call_fn (eval_with_html src) "render" [v "c"; v "A"; v "post"] with
+  | March_eval.Eval.VString out ->
+    Alcotest.(check string) "no conn, no token"
+      {|<form method="post" action="/r/A">x</form><form method="post">c</form>|} out
+  | _ -> Alcotest.fail "render did not return a String"
+
+(* A form in a <script> string cannot take a token there. That is a compile
+   error for a literal tag, so it is one for a tag with a hole too. *)
+let test_csrf_hole_in_script_is_loud () =
+  let codes src = List.map snd (csrf_diags src) in
+  let script tag = csrf_hole_src ({|<script>var f = '|} ^ tag ^ {|</form>';</script>|}) in
+  Alcotest.(check (list string)) "literal tag" ["template_fragment_position"]
+    (codes (script {|<form method="post">|}));
+  Alcotest.(check (list string)) "tag with a hole" ["template_fragment_position"]
+    (codes (script {|<form method="post" action="/r/${a}">|}));
+  (* The author's own token works there, and nothing calls it redundant. *)
+  Alcotest.(check (list string)) "explicit token" []
+    (codes (script {|<form method="post" action="/r/${a}">${CSRF.tag(conn)}|}))
+
+let csrf_hole_suite =
+  let case ?meth ?warnings ?expect name body =
+    Alcotest.test_case name `Quick
+      (check_csrf_page ?meth ?warnings ?expect name body) in
+  let redundant = ["redundant_csrf_token"] in
+  let dynamic = ["csrf_method_unknown"] in
+  ( "h_csrf_hole_in_form_tag", [
+      case "hole in action" {|<form method="post" action="/reset/${a}">@@<b>x</b></form>|};
+      case "hole before method" {|<form action="/reset/${a}" method="post">@@x</form>|};
+      case "hole in another attribute" {|<form method="put" class="${a}">@@x</form>|};
+      case "several holes" {|<form id="${a}" method="patch" action="/${a}/x/${b}">@@x</form>|};
+      case "two adjacent holes" {|<form method="delete" class="${a}${b}">@@x</form>|};
+      case "single quotes" {|<form action='/r/${a}' method='post'>@@x</form>|};
+      case "unquoted hole last" {|<form method=post class=${a}>@@x</form>|}
+        ~expect:{|<form method=post class="A">@@x</form>|};
+      case "unquoted hole before method" {|<form class=${a} method=post>@@x</form>|}
+        ~expect:{|<form class="A" method=post>@@x</form>|};
+      case "self-closing spelling" {|<form class="${a}" method=post/>@@x</form>|};
+      case "> in a quoted value, with a hole" {|<form data-q="1>${a}>2" method="post">@@x</form>|};
+      case "> in a quoted value, no hole" {|<form data-q="1>2" method="post" title='>'>@@x</form>|};
+      case "> in a hole's expression"
+        {|<form method="post" class="${if 2 > 1 do a else b end}">@@x</form>|}
+        ~expect:{|<form method="post" class="A">@@x</form>|};
+      case "markup in a hole's expression"
+        {|<form method="post" class="${a ++ "<form>"}">@@x</form>|}
+        ~expect:{|<form method="post" class="A&lt;form&gt;">@@x</form>|};
+      case "upper case, spaces and newlines"
+        "<FORM\n  ACTION=\"/r/${a}\"\n  Method = \"POST\"\n>@@x</FORM>";
+      case "GET form" {|<form method="get" action="/s/${a}">x</form>|};
+      case "form with no method" {|<form action="/s/${a}">x</form>|};
+      case "method in another attribute's value"
+        {|<form action="/s/${a}" title="method=post">x</form>|};
+      case "data-method is not method" {|<form data-method="post" action="/s/${a}">x</form>|};
+      case "first method attribute wins"
+        {|<form method="get" action="/s/${a}" method="post">x</form>|};
+      case "formdata tag" {|<formdata method="post" class="${a}">x</formdata>|};
+      case "each form judged alone"
+        {|<form method="post" action="/${a}">@@1</form><form action="/${b}">2</form><form class="${a}" method="post">@@3</form><form method="post">@@4</form>|};
+      case "explicit tag" ~warnings:redundant
+        {|<form method="post" action="/r/${a}"><p>${CSRF.tag(conn)}</p></form>|};
+      case "explicit tag_string is real markup" ~warnings:redundant
+        {|<form method="post" action="/r/${a}">${CSRF.tag_string(conn)}</form>|};
+      case "explicit tag_string, literal tag" ~warnings:redundant
+        {|<form method="post">${CSRF.tag_string(conn)}</form>|};
+      case "explicit token after a formdata tag" ~warnings:redundant
+        {|<form method="post"><formdata></formdata>${CSRF.tag(conn)}</form>|};
+      case "explicit token in one form of two" ~warnings:redundant
+        {|<form method="post" action="/${a}">${CSRF.tag(conn)}</form><form method="post" action="/${b}">@@</form>|};
+      case "a token in an attribute value protects nothing"
+        {|<form method="post"><i title="${CSRF.tag_string(conn)}"></i></form>|}
+        ~expect:{|<form method="post">@@<i title="&lt;input type=&quot;hidden&quot; name=&quot;_csrf_token&quot; value=&quot;t0&quot;&gt;"></i></form>|};
+      case "a token in a script inside the form protects nothing"
+        {|<form method="post" class="${a}"><script>var t = '${CSRF.tag(conn)}';</script></form>|}
+        ~expect:({|<form method="post" class="${a}">@@<script>var t = '|}
+                 ^ {|\u003cinput type\u003d\u0022hidden\u0022 name\u003d\u0022_csrf_token\u0022 value\u003d\u0022t0\u0022\u003e';</script></form>|});
+      case "text with a bare < before the form"
+        {|<p>1 < 2</p>a < b <form method="post" action="/${a}">@@x</form>|};
+      case "method hole" ~warnings:dynamic {|<form method="${m}">@@x</form>|};
+      case "method hole, unquoted" ~warnings:dynamic {|<form method=${m} action="/${a}">@@x</form>|}
+        ~expect:{|<form method="post" action="/A">@@x</form>|};
+      case "method partly a hole" ~warnings:dynamic ~meth:"st"
+        {|<form method="po${m}">@@x</form>|};
+      case "method hole with an explicit token" {|<form method="${m}">${CSRF.tag(conn)}</form>|};
+      Alcotest.test_case "no conn in scope" `Quick test_csrf_hole_no_conn;
+      Alcotest.test_case "form inside a script" `Quick test_csrf_hole_in_script_is_loud;
+    ] )
+
 let csrf_suite =
   ( "h_csrf_explicit_token", [
       Alcotest.test_case "auto-injection emits one" `Quick
@@ -20101,6 +20320,81 @@ let csrf_suite =
         test_csrf_two_forms_explicit_second;
       Alcotest.test_case "GET form never injected" `Quick
         test_csrf_get_form_never_injected;
+    ] )
+
+(* ── <island> tags in ~H ──────────────────────────────────────────────────
+   The pass used to look at the start of ONE string literal at a time and
+   replace the whole literal: markup after a tag was dropped, and a tag after
+   other markup was sent to the browser as it was. *)
+
+let island_src body =
+  Printf.sprintf
+    {|mod T do
+      mod IslandView do
+        fn island(n, s) : String do "[" ++ n ++ s ++ "]" end
+        fn island_ssr(n, j, h) : String do "[" ++ n ++ " " ++ j ++ " " ++ h ++ "]" end
+      end
+      mod Json do
+        fn to_string(s) : String do s end
+      end
+      mod Box do
+        fn create(p) : String do "<" ++ p ++ ">" end
+        fn render(s) : IOList do ~H"<b>${s}</b>" end
+      end
+      fn to_json(s) : String do "json" ++ s end
+      fn render(a, b) do IOList.to_string(~H"""%s""") end
+    end|} body
+
+let check_island ?(warnings = 0) name body expected =
+  Alcotest.test_case name `Quick (fun () ->
+      let src = island_src body in
+      let errors = March_errors.Errors.create () in
+      ignore (March_desugar.Desugar.desugar_module ~errors (parse_module src));
+      Alcotest.(check (list string)) "diagnostics"
+        (List.init warnings (fun _ -> "island_tag_invalid"))
+        (List.map (fun (d : March_errors.Errors.diagnostic) -> d.code)
+           (March_errors.Errors.sorted errors));
+      let v s = March_eval.Eval.VString s in
+      match call_fn (eval_with_html src) "render" [v "A"; v "B"] with
+      | March_eval.Eval.VString out -> Alcotest.(check string) name expected out
+      | _ -> Alcotest.fail "render did not return a String")
+
+let island_suite =
+  let box p = Printf.sprintf "[Box json<%s> <b>&lt;%s&gt;</b>]" p p in
+  ( "h_island_tags", [
+      check_island "markup after the tag is kept"
+        {|<island name='X' /><p>kept</p>|} "[X{}]<p>kept</p>";
+      check_island "markup after a tag with props is kept"
+        {|<island name='Box' props=${a} /><p>kept</p>${b}|} (box "A" ^ "<p>kept</p>B");
+      check_island "tag after other markup"
+        {|<div class="${b}"><island name="X"/></div>|} {|<div class="B">[X{}]</div>|};
+      check_island "tag with props after other markup"
+        {|<div><island name="Box" props=${a} /></div>|} ("<div>" ^ box "A" ^ "</div>");
+      check_island "several tags"
+        {|<island name='X' /><island name='Box' props=${a} /> - <island name='Box' props=${b} />|}
+        ("[X{}]" ^ box "A" ^ " - " ^ box "B");
+      check_island "props before name, quoted, spaced"
+        "<island props = \"${a}\"\n  name = 'Box'\n/>." (box "A" ^ ".");
+      check_island "> in another attribute" {|<island data-x="a>b" name='X' />.|} "[X{}].";
+      check_island "data-name is not name" {|<island data-name='Y' name='X' />|} "[X{}]";
+      check_island "closing tag directly after" {|<island name='X'> </island><p>k</p>|} "[X{}]<p>k</p>";
+      check_island "form after a tag"
+        {|<island name='X' /><form method="post"><b>f</b></form>|}
+        {|[X{}]<form method="post"><b>f</b></form>|};
+      check_island "longer tag names are not islands"
+        {|<island-map name='X'></island-map>|} {|<island-map name='X'></island-map>|};
+      check_island "tag in a comment, a script and an attribute"
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|}
+        {|<!-- <island name='X' /> --><script>var t = "<island name='X' />";</script><p title="<island name='X' />">z</p>|};
+      check_island ~warnings:1 "literal props take no value from the page"
+        {|<island name='X' props='{}' /><p>${a}</p>|} "[X{}]<p>A</p>";
+      check_island ~warnings:1 "props with text around the value"
+        {|<island name='X' props="n${a}" />.|} "[X{}].";
+      check_island ~warnings:1 "value in another attribute"
+        {|<island name='X' data-id=${a} />.|} "[X{}].";
+      check_island ~warnings:1 "no name" {|<p><island class="c" /></p>|} {|<p><island class="c" /></p>|};
+      check_island ~warnings:1 "name is a hole"
+        {|<island name="${a}" /><island name='X' />|} {|<island name="A" />[X{}]|};
     ] )
 
 (* ---- restrict: the block form (ocap phase 5) ---- *)
@@ -21358,12 +21652,93 @@ let launch_request_suite =
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
 
+(* ── Fields of a record whose type is not known ───────────────────────────
+   `{ r with b: 5 }` and `{ b: x }` ask an unknown record for a field and leave
+   the rest of it open; the callers of a function that does so are checked.
+   specs/progress/2026-12-28-record-update-unknown-fields.md *)
+
+let unknown_record_tests =
+  let errors body =
+    (typecheck ("mod Test do\n" ^ body ^ "\nend")).March_errors.Errors.diagnostics
+    |> List.filter_map (fun (d : March_errors.Errors.diagnostic) ->
+        if d.severity = March_errors.Errors.Error then Some d.message else None) in
+  let ok name body = Alcotest.test_case name `Quick (fun () ->
+      Alcotest.(check (list string)) "no errors" [] (errors body)) in
+  let rejected name needle body = Alcotest.test_case name `Quick (fun () ->
+      match errors body with
+      | [ m ] when contains needle m -> ()
+      | es -> Alcotest.failf "expected one error with %S, got: %s" needle
+                (String.concat " | " es)) in
+  let set_b = "fn set_b(r, v : Int) do { r with b: v } end\n" in
+  let actor =
+    "actor Box do\n state { n : Int }\n init { n: 0 }\n\
+     on Bump() do\n h(state)\n end\n end\n" in
+  let cycle record =
+    "mod B do\n fn g(r, k) do\n let s = { r with x: 1 }\n s.x + A.f(k)\n end\n end\n\
+     mod A do\n fn f(k) do if k == 0 do 0 else B.g(" ^ record ^ ", k - 1) end end\n end" in
+  [ ok "the other fields of an updated record can be read"
+      "fn f(r) do\n let s = { r with b: 5 }\n s.a + s.b\n end";
+    ok "a caller's record may have more fields"
+      (set_b ^ "fn g() : Int do\n let s = set_b({ a: 1, b: 2 }, 3)\n s.a + s.b\n end");
+    ok "a pattern in a function takes any record with the field"
+      "fn f(r) do\n match r do\n { b: x } -> x\n end\n end\n\
+       fn g() : Int do f({ a: \"s\", b: 2 }) end";
+    ok "one function, two field types"
+      "fn set(r, v) do { r with b: v } end\n\
+       fn g() : Int do\n let s = set({ b: 1 }, 2)\n s.b\n end\n\
+       fn h() : String do\n let s = set({ b: \"x\" }, \"y\")\n s.b\n end";
+    ok "record_put with a new key gives a record that has it"
+      "fn f() : String do\n let r = record_put({ x: 1 }, \"a\", \"s\")\n r.a\n end";
+    rejected "a caller's record without the field" "does not have a field called `b`"
+      (set_b ^ "fn g() do set_b({ a: 1 }, 3) end");
+    rejected "a caller's field of another type" "expected `Int` but got `String`"
+      (set_b ^ "fn g() do set_b({ b: \"s\" }, 3) end");
+    rejected "a caller's value that is no record" "I need a record with a field `b`"
+      (set_b ^ "fn g() do set_b(3, 3) end");
+    rejected "two updates of one field at two types" "expected"
+      "fn f(r) do\n let s = { r with b: 5 }\n { s with b: \"x\" }\n end";
+    rejected "an updated field read at another type" "expected `String` but got `Int`"
+      "fn f(r) : String do\n let s = { r with b: 5 }\n s.b\n end";
+    rejected "a local function is not generic in a field of a record it captures"
+      "expected `Int` but got `String`"
+      "fn f(r) do\n let g = fn x -> { r with b: x }\n let p = g(1)\n g(\"s\")\n end";
+    ok "a type variable in the signature is asked for the field too"
+      "fn f(r : a) : a do { r with b: 5 } end\n\
+       fn p(r : a) : a do record_put(f(r), \"z\", 5) end\n\
+       fn g() : Int do\n let s = p({ a: 1, b: 2, z: 3 })\n s.a + s.b\n end";
+    rejected "a signature's type variable, a record without the field"
+      "does not have a field called `z`"
+      "fn p(r : a) : a do record_put(r, \"z\", 5) end\n\
+       fn g() do p({ x: 1 }) end";
+    rejected "record_put's result is not a record without the new field"
+      "but got `{ x : Int, z : Int }`"
+      "type P = { x : Int }\nfn f(p : P) : P do record_put(p, \"z\", 5) end";
+    rejected "record_put changes the type of the field it replaces"
+      "expected `Int` but got `String`"
+      "fn f() : Int do\n let r = record_put({ x: 1 }, \"x\", \"s\")\n r.x\n end";
+    (* Uses checked before the definition: a helper written below the actor that
+       calls it, and one member of a module cycle. *)
+    ok "an actor's helper written below it"
+      (actor ^ "fn h(s) do { s with n: s.n + 1 } end");
+    rejected "an actor's helper that needs a field the state lacks"
+      "does not have a field called `m`"
+      (actor ^ "fn h(s) do { s with m: 1 } end");
+    rejected "an actor's helper that changes a state field's type"
+      "expected `String` but got `Int`"
+      (actor ^ "fn h(s) do { s with n: \"x\" } end");
+    ok "module cycle, a record with the field" (cycle "{ x: 1, y: k }");
+    rejected "module cycle, a record without the field"
+      "does not have a field called `x`" (cycle "{ y: k }");
+  ]
+
 let compiler_suites =
   [
       launch_request_suite;
+      island_suite;
       handle_types_suite;
       sigil_interp_suite;
       csrf_suite;
+      csrf_hole_suite;
       ("repl_cache", Test_repl_cache.tests);
       ("tcenv_cli_cache", Test_tcenv_cli_cache.tests);
       ("cap_strip", Test_cap_strip.tests);
@@ -21379,6 +21754,8 @@ let compiler_suites =
       ("units", Test_units.tests);
       ("unit-stability", Test_unit_stability.tests);
       ("object-store", Test_object_store.tests);
+      ("emit-skip", Test_emit_skip.tests);
+      ("typecheck-layer", Test_typecheck_layer.tests);
       ("cas_report_bypass", Test_cas_report_bypass.tests);
       ("cas_b7", Test_cas_b7.tests);
       ("link_deps", Test_link_deps.tests);
@@ -21479,6 +21856,8 @@ let compiler_suites =
             test_resolver_skips_dangling_symlink;
           Alcotest.test_case "collect_lib_files stops at symlink cycles" `Quick
             test_resolver_symlink_cycle;
+          Alcotest.test_case "collect_lib_files does not enter a nested _build" `Quick
+            test_resolver_skips_build_dir;
           Alcotest.test_case
             "large multi-file MARCH_LIB_PATH check is not quadratic (record_use import_tracker)"
             `Slow test_large_multi_file_check_is_not_quadratic;
@@ -21979,6 +22358,7 @@ let compiler_suites =
           Alcotest.test_case "actor handler body IO, no needs: warns"    `Quick test_actor_handler_body_io_missing_needs_warns;
           Alcotest.test_case "actor handler body IO, needs declared: no warning" `Quick test_actor_handler_body_io_with_needs_no_warning;
           (* Actor grant bypass (2026-08-16): handler IO must count against main's grant *)
+          Alcotest.test_case "spawn with init arguments: handler charged to grant" `Quick test_actor_spawned_with_init_args_is_charged;
           Alcotest.test_case "actor handler escapes grant: caught" `Quick test_actor_handler_escapes_grant_is_caught;
           Alcotest.test_case "actor spawned not sent: charged" `Quick test_actor_spawned_not_sent_still_charged;
           Alcotest.test_case "actor defined never spawned: free" `Quick test_actor_defined_never_spawned_is_free;
@@ -22241,6 +22621,7 @@ let compiler_suites =
           Alcotest.test_case "cap pure + sys_uptime_ms: error (#1180)" `Quick test_cap_pure_sys_uptime_ms_error;
           Alcotest.test_case "cap deterministic + sys_uptime_ms: error (#1180)" `Quick test_cap_deterministic_sys_uptime_ms_error;
           Alcotest.test_case "sys_uptime_ms stays ambient (#1180)" `Quick test_sys_uptime_ms_stays_ambient;
+          Alcotest.test_case "sys_uptime_ns is gated like sys_uptime_ms" `Quick test_sys_uptime_ns_like_ms;
           Alcotest.test_case "cap pure + any needs: error (#1180)" `Quick test_cap_pure_rejects_needs;
           Alcotest.test_case "cap deterministic + clock/random needs: error (#1180)" `Quick test_cap_deterministic_rejects_clock_and_random_needs;
           Alcotest.test_case "cap deterministic + ordinary needs: ok (#1180)" `Quick test_cap_deterministic_allows_ordinary_needs;
@@ -22783,4 +23164,5 @@ let compiler_suites =
           Alcotest.test_case "fn pair -> match pair rewrite: no error"          `Quick test_curried_lambda_match_rewrite_ok;
           Alcotest.test_case "(pair) -> Int -> Int callback: no error"          `Quick test_curried_lambda_pair_then_arg_ok;
         ] );
+      ( "unknown_record_fields", unknown_record_tests );
   ]

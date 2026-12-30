@@ -1,0 +1,32 @@
+-- What a browser module gets from its page: the clock, random bytes and the
+-- `Math` functions.  Random and clock values differ from run to run, so this
+-- prints facts about them, which must be the same natively.
+mod HostImports do
+  needs IO.Console, IO.Clock, IO.Random
+
+  fn main() do
+    match (System.now_ms(), System.now_ms()) do
+    (Ok(a), Ok(b)) -> println(to_string(a > 1700000000000 && b >= a && b - a < 60000))
+    _ -> println("no clock")
+    end
+    match Crypto.random_bytes(32) do
+    Ok(b) -> println(int_to_string(Bytes.length(b)))
+    Err(_) -> println("no random bytes")
+    end
+    match (UUID.v4(), UUID.v7()) do
+    (Ok(a), Ok(b)) ->
+      println(to_string(UUID.version(a)) ++ to_string(UUID.version(b)) ++ to_string(UUID.to_string(a) != UUID.to_string(b)))
+    _ -> println("no uuid")
+    end
+    match Random.int(5, 7) do
+    Ok(n) -> println(to_string(n >= 5 && n <= 7))
+    Err(_) -> println("no random int")
+    end
+    let t0 = System.monotonic_time()
+    println(to_string(System.monotonic_time() >= t0))
+    let n0 = System.monotonic_ns()
+    println(to_string(n0 >= t0 * 1000000 && System.monotonic_ns() >= n0))
+    println(to_string(List.map([Math.sin(1.0), Math.cos(1.0), Math.exp(1.0), Math.log(10.0), Math.pow(2.0, 0.5), Math.sqrt(2.0)],
+      fn x -> float_to_string(x))))
+  end
+end

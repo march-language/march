@@ -233,7 +233,8 @@ not let a program inspect every actor's state. A program that uses them asks for
 `main`'s request (`fn main() needs IO.Console, Actor.Introspect do`).
 
 **Monotonic time is ambient.** `sys_uptime_ms` and its stdlib wrapper
-`System.monotonic_time` (milliseconds since the process started) are not gated
+`System.monotonic_time` (milliseconds since the process started), and
+`sys_uptime_ns` with `System.monotonic_ns` (nanoseconds), are not gated
 by `IO.Clock`: they read elapsed time inside the process, not the wall clock,
 and gating them would break every timing caller granted only `IO.Console`. They
 are still a clock read, so `cap pure` and `cap deterministic` both reject them,
@@ -891,7 +892,8 @@ sequentially when spawning is refused, `IO.inspect` and `debug` still return
 their argument, and the Logger drops a line or a timestamp.
 
 **Handles need no capability.** A `File.Handle`, `File.Dir`, `Socket`,
-`Listener`, `Udp.UdpSocket`, `Tls.TlsConn`, `WebSocket.WsSocket` or `Process`
+`Listener`, `Udp.UdpSocket`, `Tls.TlsConn`, `WebSocket.WsSocket`, `Process` or one of the
+four `Quic` handles (`QuicEndpoint`, `QuicConnection`, `QuicSendStream`, `QuicRecvStream`)
 is an unforgeable, reference-counted handle: user code gets one only from a
 checked open (`File.open`, `Socket.connect`, `Socket.listen`,
 `Process.spawn_async`, ...), and the raw integer builtins under them
@@ -937,7 +939,9 @@ An operation is refused at run time when it lies outside the current
 authority: `main`'s request, narrowed by `--grant` or `MARCH_GRANT` at launch,
 and by each function `needs` clause and `restrict` block it runs under; see
 [Run-time authority](#run-time-authority). UDP sockets and TLS contexts are handles opened by a
-checked open (`Udp.open`, `Tls.client_ctx`). `HttpServer.listen`, `spawn_n` and
+checked open (`Udp.open`, `Tls.client_ctx`). `Quic.listen` checks `IO.NetListen` on the
+port and `Quic.connect` checks `IO.NetConnect.TLS` on `host:port`; using the connections and
+streams that follow needs nothing more. `HttpServer.listen`, `spawn_n` and
 `bind_host` check `IO.NetListen` (on the port, each extra `listener` or `plain_listener`
 port, the bind address) and return `Result((), CapError)` / `Result(Int, CapError)`;
 `Udp.resolve` checks `IO.NetConnect` on its `host:port` and returns
@@ -1260,6 +1264,8 @@ the grant (and with the function's own `needs`, as always). A grant never widens
 it cannot give a dependency a capability its caller lacks, and it adds nothing the
 dependency's own `needs` lines do not already declare. `grant = []` grants nothing, so the
 dependency may still compute but no capability operation it reaches is allowed.
+`forge audit --narrow` proposes the smallest grant for each dependency, from the code the
+project reaches in it.
 
 **A dependency with no grant** is unchanged: it is limited only by
 its own `needs` and by its caller's authority. It gets no frame and costs nothing.

@@ -96,7 +96,7 @@
 (executable
  (name test_forge_march)
  (modules test_forge_march)
- (libraries march_forge alcotest unix))
+ (libraries march_forge alcotest unix str yojson))
 
 (rule
  (alias runtest)
@@ -111,8 +111,9 @@
      (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
       (setenv MARCH_TEST_SELFHOST_DIR %{workspace_root}/selfhost
        (setenv MARCH_TEST_FORGE_MARCH_GOLDEN forge_march
-        (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
-         (run %{exe:test_forge_march.exe}))))))))))
+        (setenv MARCH_TEST_CHECK_FORGE_MARCH %{dep:../../scripts/check-forge-march.sh}
+         (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+          (run %{exe:test_forge_march.exe})))))))))))
 
 ; test_audit_why.ml: `forge audit --why` (forge collects, the forge-march
 ; program answers with Datalog) against a plain reference, on projects it
@@ -130,6 +131,82 @@
   (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
    (run %{exe:test_audit_why.exe}))))
 
+; test_audit_march.ml: `forge audit` in OCaml (forge/lib/cmd_audit.ml) against
+; the forge-march program (forge/march/audit.march), on projects it generates.
+; It runs the real forge, the forge-march program and the real march
+; (`march caps`: parse only for declared mode, a typecheck for inferred).
+(executable
+ (name test_audit_march)
+ (modules test_audit_march)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_audit_march.exe}))))))
+
+; test_audit_paths.ml: `forge audit --paths` (forge/march/paths.march over
+; `forge facts`) against a plain graph search, on generated upgrades. It runs
+; the real forge, forge-march and march (typecheck only: no runtime tree).
+(executable
+ (name test_audit_paths)
+ (modules test_audit_paths)
+ (libraries alcotest str unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_audit_paths.exe}))))))
+
+; test_impact.ml: `forge impact` (forge/march/impact.march over `march facts
+; --api --diagnostics`) against a plain reference and the compiler, on upgrades
+; it generates. It runs the real forge, forge-march and march (typecheck only:
+; no runtime tree). The contract case needs z3.
+(executable
+ (name test_impact)
+ (modules test_impact)
+ (libraries alcotest str unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+     (run %{exe:test_impact.exe}))))))
+
+; test_audit_narrow.ml: `forge audit --narrow` (forge/march/narrow.march over
+; `march caps --reach`) against a plain reference and the real grant check, on
+; projects it generates. It runs the real forge, forge-march and march
+; (typecheck only: no runtime tree).
+(executable
+ (name test_audit_narrow)
+ (modules test_audit_narrow)
+ (libraries alcotest str unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/forge/march) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_FORGE_MARCH_DIR %{workspace_root}/forge/march
+     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+      (run %{exe:test_audit_narrow.exe})))))))
+
 ; test_facts.ml: `march facts`, `forge facts` and the rules over them
 ; (forge/march/cmd_facts.march), on projects it generates. It runs the real
 ; forge, which runs the real march (typecheck only: no runtime tree), and the
@@ -137,7 +214,7 @@
 (executable
  (name test_facts)
  (modules test_facts)
- (libraries march_forge march_caps yojson alcotest unix))
+ (libraries march_forge march_caps yojson str alcotest unix))
 
 (rule
  (alias runtest)
@@ -472,7 +549,8 @@
    (setenv FORGE_TEST_BIN %{bin:forge}
     (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
      (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
-      (run %{exe:test_release_build.exe})))))))
+      (setenv MARCH_TEST_FORGE_MARCH %{dep:../bin/forge-march}
+       (run %{exe:test_release_build.exe}))))))))
 
 ; test_so_exports_symbol.ml: Cmd_deploy_hot.so_exports_symbol, the check
 ; `forge deploy hot` uses to find a patch's migrate_state, on a real
@@ -486,3 +564,23 @@
  (name test_schema_baseline)
  (modules test_schema_baseline)
  (libraries march_forge alcotest unix str yojson))
+
+; test_affected.ml: `forge test --affected` finds the failures a full run
+; finds, on a project it generates and edits. It runs the real forge, march
+; and forge-march, and compiles and links test binaries, so it needs the
+; runtime tree.
+(executable
+ (name test_affected)
+ (modules test_affected)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) (source_tree %{workspace_root}/runtime) ../bin/forge-march)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+     (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
+      (run %{exe:test_affected.exe})))))))

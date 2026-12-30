@@ -39,6 +39,7 @@ in depth.
 - [What will not compile](#what-will-not-compile)
 - [Trusted content, and why trust does not travel](#trusted-content-and-why-trust-does-not-travel)
 - [Composing templates](#composing-templates)
+- [Interactive components: the `<island>` tag](#interactive-components-the-island-tag)
 - [A gotcha worth knowing: CSRF injection](#a-gotcha-worth-knowing-csrf-injection)
 
 **Reference**
@@ -297,6 +298,26 @@ collection, and ordinary recursion works too for anything more custom. See [HTML
 cookbook]({{ site.baseurl }}/docs/cookbook/html/) for a complete worked example
 (layouts, partials, a full user-list page) built entirely from these pieces.
 
+### Interactive components: the `<island>` tag
+
+In an app with an `IslandView` module (the Bastion web framework has one), an `<island>` tag
+renders a component. The tag can go anywhere in element content, any number of times:
+
+```march
+~H"""
+<main>
+  <island name='Counter' props=${start} />
+  <p>Text around an island is kept.</p>
+  <island name='Clock' />
+</main>
+"""
+```
+
+`name` is the component's module, written literally. `props` is one interpolated value, passed to the
+module's `create`; its `render` gives the first HTML. The tag has no other attributes. A tag without a
+literal `name`, and a value that isn't used, get an `island_tag_invalid` warning. In a comment, a script or
+an attribute value, `<island` is plain text.
+
 ### A gotcha worth knowing: CSRF injection
 
 If you're building a web app with March's HTTP framework, `~H` automatically injects a
@@ -307,17 +328,33 @@ isn't injected and you won't get a compile error about it; so if you rely on thi
 protection, make sure the form-rendering function actually has `conn` available, rather
 than assuming every `~H` form is automatically protected.
 
-**Do not add your own token as well.** Injection is automatic, so writing
-`${CSRF.tag(conn)}` inside the form used to emit two hidden inputs. `~H` now notices an
-explicit token and skips its own injection, warning that yours is redundant, but the
-clean form is simply to leave it out:
+The opening tag may contain interpolated values anywhere, in `action` or in any other
+attribute. The method itself should be literal text, so that `~H` can tell whether the form
+needs a token:
 
 ```march
-~H"<form method=\"post\">...</form>"    -- token injected for you
+~H"""<form method="post" action="/reset/${token}">...</form>"""   -- token injected
+~H"""<form method="get" action="/search">...</form>"""            -- no token
+~H"""<form method="${m}" action="/save">...</form>"""             -- token injected, with a warning
 ```
 
-Explicit token helpers are for markup built *outside* `~H`, by string concatenation,
-where no content is injected.
+In the last form `m` is only known when the page is rendered. `~H` injects the token,
+because a form that posts without one is unprotected, and warns (`csrf_method_unknown`)
+because a form that turns out to be GET puts its token in the URL. Write one `<form>` per
+method to avoid the warning. If the form never uses GET, write `${CSRF.tag(conn)}` in it
+yourself: then there is no warning and no second token.
+
+**Otherwise, do not add your own token.** If you write `${CSRF.tag(conn)}` or
+`${CSRF.tag_string(conn)}` in a form with a literal method, `~H` uses yours, injects
+nothing, and warns that yours is redundant. It only sees those two calls written directly in
+the template: a token from a variable or from a nested partial is sent in addition to the
+injected one.
+
+A form inside a `<script>` string can't take the injected markup, so it is a compile error.
+Write `${CSRF.tag(conn)}` right after its opening tag, where it is escaped for JavaScript.
+
+Explicit token helpers are also for markup built *outside* `~H`, by string concatenation,
+where nothing is injected.
 
 ---
 

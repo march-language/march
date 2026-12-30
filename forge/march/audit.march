@@ -1,0 +1,1104 @@
+-- ForgeAudit: `forge audit`, `--record`, `--inferred` and
+-- `--allow-unanalyzable` (forge/lib/cmd_audit.ml: `collect`, the baseline
+-- file, `diff_grants`, the reports, `record`, `check_proj`, `run`).
+--
+-- Two questions here take the compiler's parser: which `needs` a
+-- dependency's source declares, and whether one grant entry is inside
+-- another.  This program asks the compiler for both:
+--
+--   march caps --declared DIR...
+--   march caps --grant-diff [--old ENTRY]... [--new ENTRY]...
+--
+-- (lib/caps/declared_caps.ml, the module OCaml forge is linked with).  A
+-- toolchain without those forms cannot answer, and then `run` gives
+-- `FuOld`: forge runs its OCaml audit instead.
+mod ForgeAudit do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  pfn len(s : String) : Int do string_byte_length(s) end
+  pfn at(s : String, i : Int) : Int do string_byte_at(s, i) end
+  pfn sub(s : String, i : Int, n : Int) : String do string_slice(s, i, n) end
+  pfn join(dir : String, name : String) : String do ForgeProject.concat(dir, name) end
+  pfn nul() : String do char_from_int(0) end
+  pfn trim(s : String) : String do ForgeToml.trim(s) end
+
+  pfn exists(path : String) : Bool do
+    match File.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+      Ok(b) -> b
+      Err(_) -> false
+    end
+  end
+
+  pfn read(path : String) : Option(String) do
+    match File.read(path) do
+      Ok(Ok(text)) -> Some(text)
+      _ -> None
+    end
+  end
+
+  pfn ends_with(s : String, suffix : String) : Bool do
+    len(s) >= len(suffix) && sub(s, len(s) - len(suffix), len(suffix)) == suffix
+  end
+
+  pfn mem(xs : List(String), x : String) : Bool do
+    List.any(xs, fn y -> y == x)
+  end
+
+  pfn sorted(xs : List(String)) : List(String) do
+    List.sort_by(xs, fn (a, b) -> ForgeText.order(a, b) <= 0)
+  end
+
+  pfn uniq(xs : List(String), acc : List(String)) : List(String) do
+    match xs do
+      Nil -> List.reverse(acc)
+      Cons(x, rest) ->
+        match acc do
+          Cons(last, _) -> if last == x do uniq(rest, acc) else uniq(rest, Cons(x, acc)) end
+          Nil -> uniq(rest, Cons(x, acc))
+        end
+    end
+  end
+
+  doc "The texts in byte order, each once: OCaml's `List.sort_uniq compare`."
+  fn sort_uniq(xs : List(String)) : List(String) do
+    uniq(sorted(xs), Nil)
+  end
+
+  pfn assoc(pairs : List((String, List(String))), key : String) : Option(List(String)) do
+    match pairs do
+      Nil -> None
+      Cons((k, v), rest) -> if k == key do Some(v) else assoc(rest, key) end
+    end
+  end
+
+  pfn plural(n : Int, one : String, many : String) : String do
+    if n == 1 do one else many end
+  end
+
+  pfn commas(xs : List(String)) : String do string_join(xs, ", ") end
+
+  -- ── What one audit found ──────────────────────────────────────────────
+
+  -- One dependency: the capabilities it has, whether it is installed, the
+  -- project's grant for it (None for no grant), and the grants other
+  -- packages' forge.toml write for it: (granting package, grant, applied).
+  type FuDep = { dc_name : String, dc_caps : List(String), dc_installed : Bool, dc_grant : Option(List(String)),
+                 dc_nested : List((String, List(String), Bool)) }
+
+  -- `found` is every dependency whose set is known, by name.  `unknown` is
+  -- (name, reason) for each one `march caps` could not analyze: never
+  -- listed in `found` with an empty set.
+  type FuCollected = { found : List(FuDep), unknown : List((String, String)) }
+
+  type FuChange = FuAdded(String, List(String)) | FuWidened(String, List(String)) | FuNarrowed(String, List(String))
+                | FuRemoved(String)
+                | FuGrantWidened(String, List(String)) | FuGrantNarrowed(String, List(String)) | FuGrantRemoved(String)
+                | FuGrantAdded(String, List(String))
+
+  -- What `run` did: the exit status of an audit that ran, or `FuOld` when
+  -- the toolchain cannot answer and nothing was printed.
+  type FuOutcome = FuDone(Int) | FuOld
+
+  doc "What the audit does not cover, printed with every report."
+  fn scope_note(inferred : Bool) : String do
+    if inferred do
+      "note: inferred from each package's own code. Does not cover capabilities\n          reached through another dependency's function, or through FFI.\n          `forge cap inspect <binary>` is the sound check for a built artifact."
+    else
+      "note: read from `needs` declarations. Does not cover a capability builtin\n          called directly in a body without a matching `needs` (a warning, not\n          an error), or anything reached through FFI. `forge cap inspect <binary>`\n          is the sound check for a built artifact."
+    end
+  end
+
+  -- ── Lines the compiler prints ─────────────────────────────────────────
+
+  pfn unescape_go(cs : List(String), acc : List(String)) : String do
+    match cs do
+      Nil -> string_join(List.reverse(acc), "")
+      Cons("\\", Cons("t", rest)) -> unescape_go(rest, Cons("\t", acc))
+      Cons("\\", Cons("n", rest)) -> unescape_go(rest, Cons("\n", acc))
+      Cons("\\", Cons("r", rest)) -> unescape_go(rest, Cons("\r", acc))
+      Cons("\\", Cons("\\", rest)) -> unescape_go(rest, Cons("\\", acc))
+      Cons(c, rest) -> unescape_go(rest, Cons(c, acc))
+    end
+  end
+
+  pfn unescape(field : String) : String do
+    if string_contains(field, "\\") do unescape_go(string_chars(field), Nil) else field end
+  end
+
+  doc "The fields of a line the compiler printed: split at tabs, escapes undone."
+  fn fields(line : String) : List(String) do
+    List.map(ForgeText.split_on(line, 9), fn f -> unescape(f))
+  end
+
+  -- The lines after the magic line, or None when the text does not start with it.
+  pfn after_magic(text : String, magic : String) : Option(List(String)) do
+    match ForgeText.split_on(text, 10) do
+      Cons(first, rest) -> if first == magic do Some(List.filter(rest, fn l -> l != "")) else None end
+      Nil -> None
+    end
+  end
+
+  pfn declared_go(lines : List(String), cur : List(String), started : Bool, acc : List(List(String))) : List(List(String)) do
+    match lines do
+      Nil -> List.reverse(if started do Cons(List.reverse(cur), acc) else acc end)
+      Cons(line, rest) ->
+        match fields(line) do
+          Cons("dir", _) -> declared_go(rest, Nil, true, (if started do Cons(List.reverse(cur), acc) else acc end))
+          Cons("needs", Cons(cap, Nil)) -> declared_go(rest, Cons(cap, cur), started, acc)
+          _ -> declared_go(rest, cur, started, acc)
+        end
+    end
+  end
+
+  doc """
+  Read what `march caps --declared` printed: the capabilities of each
+  directory, in the order the directories were given.  None when the text is
+  not that command's output.
+  """
+  fn parse_declared(text : String) : Option(List(List(String))) do
+    match after_magic(text, "declared-caps 1") do
+      None -> None
+      Some(lines) -> Some(declared_go(lines, Nil, false, Nil))
+    end
+  end
+
+  pfn tagged(lines : List(String), tag : String) : List(String) do
+    List.flat_map(lines, fn line ->
+      match fields(line) do
+        Cons(t, Cons(e, Nil)) -> if t == tag do [e] else Nil end
+        _ -> Nil
+      end)
+  end
+
+  doc "Read what `march caps --grant-diff` printed: the entries gained and the entries lost."
+  fn parse_grant_diff(text : String) : Option((List(String), List(String))) do
+    match after_magic(text, "grant-diff 1") do
+      None -> None
+      Some(lines) -> Some((tagged(lines, "gained"), tagged(lines, "lost")))
+    end
+  end
+
+  pfn shell(cmd : String) : (Int, String, String) do
+    match Process.run("sh", ["-c", cmd]) do
+      Ok(Ok(r)) -> (Process.exit_code(r), Process.stdout(r), Process.stderr(r))
+      _ -> (127, "", "")
+    end
+  end
+
+  pfn quoted_args(flag : String, xs : List(String)) : String do
+    string_join(List.map(xs, fn x -> " " ++ flag ++ ForgeText.shell_quoted(x)), "")
+  end
+
+  doc "The `needs` each directory's source declares, from the compiler under `prefix`.  None when that compiler cannot say."
+  fn declared_of(prefix : String, dirs : List(String)) : Option(List(List(String))) do
+    match shell(prefix ++ "march caps --declared" ++ quoted_args("", dirs)) do
+      (0, out, _) ->
+        match parse_declared(out) do
+          Some(sets) -> if List.length(sets) == List.length(dirs) do Some(sets) else None end
+          None -> None
+        end
+      _ -> None
+    end
+  end
+
+  doc """
+  The entries of grant `news` that add to grant `olds`, and the entries of
+  `olds` that `news` no longer covers.  Two grants with the same entries
+  need no compiler; any other pair is compared as scopes by the compiler
+  under `prefix`.  When it cannot say, the entries are compared as text,
+  which reports more, never less.
+  """
+  fn grant_diff(prefix : String, olds : List(String), news : List(String)) : (List(String), List(String)) do
+    let gained = List.filter(news, fn e -> !mem(olds, e))
+    let lost = List.filter(olds, fn e -> !mem(news, e))
+    if List.is_empty(gained) && List.is_empty(lost) do (Nil, Nil)
+    else
+      match shell(prefix ++ "march caps --grant-diff" ++ quoted_args("--old ", olds) ++ quoted_args("--new ", news)) do
+        (0, out, _) ->
+          match parse_grant_diff(out) do
+            Some(d) -> d
+            None -> (gained, lost)
+          end
+        _ -> (gained, lost)
+      end
+    end
+  end
+
+  -- ── The inferred set and its cache ────────────────────────────────────
+
+  pfn sorted_entries(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> sorted(List.filter(names, fn n -> n != "." && n != ".."))
+      _ -> Nil
+    end
+  end
+
+  pfn enter(ancestors : List(String), dir : String) : Option(List(String)) do
+    match File.real_path(dir) do
+      Ok(Ok(id)) -> if mem(ancestors, id) do None else Some(Cons(id, ancestors)) end
+      _ -> Some(ancestors)
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn files_walk(ancestors : List(String), acc : List(String), d : String) : List(String) do
+    match enter(ancestors, d) do
+      None -> acc
+      Some(inside) -> files_each(inside, acc, d, sorted_entries(d))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn files_each(ancestors : List(String), acc : List(String), d : String, names : List(String)) : List(String) do
+    match names do
+      Nil -> acc
+      Cons(name, rest) ->
+        let p = join(d, name)
+        let acc2 =
+          if name == ".march" || name == ".git" do acc
+          else if is_dir(p) do files_walk(ancestors, acc, p)
+          else if ends_with(name, ".march") do Cons(p, acc)
+          else acc end end end
+        files_each(ancestors, acc2, d, rest)
+    end
+  end
+
+  doc "Every `.march` file a package ships, by path: its whole tree but the `.march` and `.git` directories."
+  fn march_files_under(root : String) : List(String) do
+    if is_dir(root) do sorted(files_walk(Nil, Nil, root)) else Nil end
+  end
+
+  pfn top_march_files(dir : String) : List(String) do
+    match Dir.list(dir) do
+      Ok(Ok(names)) -> List.map(List.filter(names, fn n -> ends_with(n, ".march")), fn n -> join(dir, n))
+      _ -> Nil
+    end
+  end
+
+  -- Every `.march` file on the package's library path that comes from
+  -- another package.
+  pfn lib_path_files(world : ForgeProject.FpWorld, dir : String) : List(String) do
+    match ForgeProject.load_from_dir(dir) do
+      (_, _, Err(_)) -> Nil
+      (_, _, Ok(dp)) ->
+        let coords = ForgeBuildPaths.coords_of(dir)
+        match ForgeBuildPaths.collect_transitive_deps(world, coords, dir, ForgeBuildPaths.build_scope(false, dp)) do
+          (entries, _) ->
+            let dirs = List.flat_map(entries, fn e ->
+              match e do
+                ForgeBuildPaths.FbDep(root, name, dep) -> ForgeBuildPaths.dep_to_lib_paths(world, coords, root, name, dep)
+              end)
+            sort_uniq(List.flat_map(dirs, fn ld -> top_march_files(ld)))
+        end
+    end
+  end
+
+  pfn file_part(f : String) : String do
+    let bytes = match read(f) do
+      Some(b) -> b
+      None -> "<unreadable>"
+    end
+    f ++ nul() ++ bytes ++ nul()
+  end
+
+  doc """
+  The key of one dependency's inferred set: the compiler, the prefix it is
+  analyzed under, its directory, every `.march` file it ships and every one
+  on its library path, each by path and contents.
+  """
+  fn inferred_cache_key(world : ForgeProject.FpWorld, identity : String, env_prefix : String, dir : String) : String do
+    md5("forge-audit-inferred-v1" ++ nul() ++ identity ++ nul() ++ env_prefix ++ nul() ++ dir ++ nul()
+        ++ string_join(List.map(march_files_under(dir), fn f -> file_part(f)), "")
+        ++ "--lib-path--" ++ nul()
+        ++ string_join(List.map(lib_path_files(world, dir), fn f -> file_part(f)), ""))
+  end
+
+  pfn cache_magic() : String do "forge-audit-caps v1" end
+
+  doc "Read a cached set.  Only a text that starts with the magic line is one."
+  fn cache_parse(text : String) : Option(List(String)) do
+    match ForgeText.split_on(text, 10) do
+      Cons(first, rest) -> if first == cache_magic() do Some(List.filter(rest, fn c -> trim(c) != "")) else None end
+      Nil -> None
+    end
+  end
+
+  pfn cache_write(path : String, caps : List(String)) : Unit do
+    Authority.ignore(Dir.mkdir_p(ForgeProject.dirname(path)))
+    let tmp = path ++ ".tmp"
+    Authority.ignore(File.write(tmp, string_join(Cons(cache_magic(), caps), "\n") ++ "\n"))
+    Authority.ignore(File.rename(tmp, path))
+    ()
+  end
+
+  pfn caps_tokens(toks : List(String)) : List(String) do
+    List.flat_map(toks, fn tok ->
+      let t = trim(tok)
+      let n = len(t)
+      if n >= 2 && at(t, 0) == 34 && at(t, n - 1) == 34 do [sub(t, 1, n - 2)] else Nil end)
+  end
+
+  doc "The capabilities in `march caps` JSON, `{\"caps\":[\"a\",\"b\"]}`: the quoted runs between the first `[` and the `]` after it."
+  fn parse_caps_json(s : String) : List(String) do
+    let lb = ForgeText.index_of(s, 91)
+    if lb < 0 do Nil
+    else
+      let tail = sub(s, lb + 1, len(s) - lb - 1)
+      let rb = ForgeText.index_of(tail, 93)
+      let body = if rb < 0 do tail else sub(tail, 0, rb) end
+      caps_tokens(ForgeText.split_on(body, 44))
+    end
+  end
+
+  doc "The capability set the compiler infers for the package in `root`, analyzed under `env_prefix`."
+  fn inferred_caps_of_dir(env_prefix : String, root : String) : Result(List(String), String) do
+    let files = ForgeBuildPaths.find_march_files(join(root, "lib"))
+    if List.is_empty(files) do Err(root ++ ": no .march files under lib/")
+    else
+      match shell(env_prefix ++ "march caps" ++ quoted_args("", files)) do
+        (0, out, _) -> Ok(parse_caps_json(out))
+        (rc, _, err) ->
+          Err(ForgeProject.basename(root) ++ ": capability set could not be computed (march caps exited " ++ int_to_string(rc) ++ ")"
+              ++ (if trim(err) == "" do "" else "\n" ++ trim(err) end))
+      end
+    end
+  end
+
+  pfn first_lines(lines : List(String), n : Int) : List(String) do
+    match lines do
+      Nil -> Nil
+      Cons(l, rest) -> if n <= 0 do Nil else Cons(l, first_lines(rest, n - 1)) end
+    end
+  end
+
+  pfn pid() : String do
+    match Process.pid() do
+      Ok(n) -> int_to_string(n)
+      Err(_) -> "0"
+    end
+  end
+
+  doc "Whether the toolchain under `prefix` answers `march caps` for a trivial module; if not, the error `forge audit --inferred` gives."
+  fn probe_caps_support(tmp : String, prefix : String) : Result((), String) do
+    let dir = join(tmp, "forge_caps_probe" ++ pid())
+    let file = join(dir, "forge_caps_probe.march")
+    Authority.ignore(Dir.mkdir_p(dir))
+    Authority.ignore(File.write(file, "mod ForgeCapsProbe do\n  fn probe() : Int do 1 end\nend\n"))
+    match shell(prefix ++ "MARCH_LIB_PATH= march caps " ++ ForgeText.shell_quoted(file)) do
+      (rc, o, e) ->
+        Authority.ignore(File.delete(file))
+        Authority.ignore(Dir.rmdir(dir))
+        if rc == 0 && string_contains(o, "{") && string_contains(o, "\"caps\"") do Ok(())
+        else
+          let where = match ForgeCheck.resolve_march(prefix) do
+            Some(p) -> p
+            None -> "(no `march` found on PATH)"
+          end
+          let version = match shell(prefix ++ "march --version") do
+            (0, v, _) -> if trim(v) != "" do trim(v) else "version unknown" end
+            _ -> "version unknown"
+          end
+          let s = trim(if trim(e) != "" do e else o end)
+          let detail = if s == "" do "" else "\n  " ++ string_join(first_lines(ForgeText.split_on(s, 10), 3), "\n  ") end
+          Err("the March toolchain this audit runs does not support `march caps`, which `forge audit --inferred` needs.\n"
+              ++ "toolchain: " ++ where ++ " (" ++ version ++ ")\n"
+              ++ "`march caps` first shipped in march 0.3.0 (or nightly-20260805). Install a newer toolchain "
+              ++ "(`forge toolchain install`, then `forge toolchain use`) or update the project's .march-version pin.\n"
+              ++ "A trivial module run through `march caps` exited " ++ int_to_string(rc)
+              ++ (if detail == "" do " with no output." else ":" ++ detail end))
+        end
+    end
+  end
+
+  -- ── The walk ──────────────────────────────────────────────────────────
+
+  -- What a run needs from outside: the world, the check environment, the
+  -- working directory, the project's root and the prefix its toolchain's
+  -- `march` runs under.
+  type FuCtx = { world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, root : String, prefix : String }
+
+  -- The walk so far.  `seen` and `visited` are newest first.  `caps` is the
+  -- set of each dependency already analyzed (inferred mode), `failed` each
+  -- one that could not be, `nested` (child, granting package, grant).
+  -- `identity` and `probed` are worked out once, when first needed.
+  type FuWalk = { seen : List(String), visited : List((String, String, Bool)), caps : List((String, List(String))),
+                  failed : List((String, String)), nested : List((String, String, List(String))), printed : List(String),
+                  identity : Option(String), probed : Bool, stopped : Option(String) }
+
+  pfn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
+    match loads do
+      Nil -> printed
+      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
+    end
+  end
+
+  -- One dependency's inferred set: from the cache, or by running the
+  -- compiler on it in its own scope.
+  pfn infer(ctx : FuCtx, w : FuWalk, name : String, dir : String) : FuWalk do
+    let scoped = match ForgeProject.load_from_dir(dir) do
+      (path, ws, Ok(dp)) ->
+        let printed = ForgeWarn.fresh(ctx.world, w.printed, path, ws)
+        match ForgeBuildPaths.lib_path_env(ctx.world, ctx.env.march_home, ctx.cwd, false, false, dp) do
+          (Ok(p), loads) -> (p, warn_loads(ctx.world, printed, loads))
+          (Err(_), loads) -> ("", warn_loads(ctx.world, printed, loads))
+        end
+      (path, ws, Err(_)) -> ("", ForgeWarn.fresh(ctx.world, w.printed, path, ws))
+    end
+    match scoped do
+      (env_prefix, printed) ->
+        let identity = match w.identity do
+          Some(id) -> id
+          None ->
+            let global = match ctx.env.march_home do
+              Some(home) -> ForgeToolchain.global_version(home)
+              None -> None
+            end
+            ForgeCheck.compiler_identity(ctx.prefix, global, ctx.env.stdlib)
+        end
+        let w1 = { w with printed: printed, identity: Some(identity) }
+        let path = join(join(ctx.root, join(".forge", "audit-cache")), inferred_cache_key(ctx.world, identity, env_prefix, dir) ++ ".caps")
+        let cached = match read(path) do
+          Some(text) -> cache_parse(text)
+          None -> None
+        end
+        match cached do
+          Some(caps) -> { w1 with caps: Cons((name, caps), w1.caps) }
+          None ->
+            let probe = if w1.probed do Ok(()) else probe_caps_support(ctx.env.tmp, ctx.prefix) end
+            match probe do
+              Err(e) -> { w1 with stopped: Some(e) }
+              Ok(_) ->
+                match inferred_caps_of_dir(env_prefix, dir) do
+                  Ok(caps) ->
+                    cache_write(path, caps)
+                    { w1 with probed: true, caps: Cons((name, caps), w1.caps) }
+                  Err(e) -> { w1 with probed: true, failed: Cons((name, e), w1.failed) }
+                end
+            end
+        end
+    end
+  end
+
+  pfn has_dep(deps : List((String, ForgeProject.FpDep)), name : String) : Bool do
+    List.any(deps, fn d -> match d do (n, _) -> n == name end)
+  end
+
+  pfn nested_of(pkg : String, p : ForgeProject.FpProject, acc : List((String, String, List(String)))) : List((String, String, List(String))) do
+    List.fold_left(p.dep_entries, acc, fn (a, entry) ->
+      match entry do
+        (child, e) ->
+          match e.grant do
+            Some(g) -> if has_dep(p.deps, child) do Cons((child, pkg, g), a) else a end
+            None -> a
+          end
+      end)
+  end
+
+  -- Visit `name` once: note where it is, analyze it (inferred mode), record
+  -- the grants its manifest writes for its own dependencies, then visit those.
+  @[no_warn_recursion]
+  pfn visit(ctx : FuCtx, inferred : Bool, w : FuWalk, base : String, name : String, dep : ForgeProject.FpDep) : FuWalk do
+    if mem(w.seen, name) || w.stopped != None do w
+    else
+      let dir = ForgeProject.dep_dir(ctx.world, base, name, dep)
+      let installed = is_dir(dir)
+      let w1 = { w with seen: Cons(name, w.seen), visited: Cons((name, dir, installed), w.visited) }
+      let w2 = if inferred && installed do infer(ctx, w1, name, dir) else w1 end
+      match w2.stopped do
+        Some(_) -> w2
+        None ->
+          match ForgeProject.load_from_dir(dir) do
+            (path, ws, loaded) ->
+              let w3 = { w2 with printed: ForgeWarn.fresh(ctx.world, w2.printed, path, ws) }
+              match loaded do
+                Ok(p) -> visit_all(ctx, inferred, { w3 with nested: nested_of(name, p, w3.nested) }, dir, p.deps)
+                Err(_) -> w3
+              end
+          end
+      end
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn visit_all(ctx : FuCtx, inferred : Bool, w : FuWalk, base : String, deps : List((String, ForgeProject.FpDep))) : FuWalk do
+    match deps do
+      Nil -> w
+      Cons((name, dep), rest) -> visit_all(ctx, inferred, visit(ctx, inferred, w, base, name, dep), base, rest)
+    end
+  end
+
+  pfn list_le(a : List(String), b : List(String)) : Bool do
+    match (a, b) do
+      (Nil, _) -> true
+      (_, Nil) -> false
+      (Cons(x, xs), Cons(y, ys)) ->
+        let c = ForgeText.order(x, y)
+        if c < 0 do true else if c > 0 do false else list_le(xs, ys) end end
+    end
+  end
+
+  pfn nested_for(nested : List((String, String, List(String))), name : String, installed : Bool) : List((String, List(String), Bool)) do
+    let mine = List.flat_map(nested, fn n ->
+      match n do
+        (child, pkg, g) -> if child == name do [(pkg, g, installed)] else Nil end
+      end)
+    List.sort_by(mine, fn (a, b) ->
+      match (a, b) do
+        ((p1, g1, _), (p2, g2, _)) ->
+          let c = ForgeText.order(p1, p2)
+          if c < 0 do true else if c > 0 do false else list_le(g1, g2) end end
+      end)
+  end
+
+  pfn grant_only(proj : ForgeProject.FpProject, name : String) : Option(List(String)) do
+    match ForgeProject.grant_of(proj, name) do
+      Some((g, _)) -> Some(g)
+      None -> None
+    end
+  end
+
+  -- The declared set of each visited dependency, asked in one compiler run.
+  pfn declared_sets(ctx : FuCtx, visited : List((String, String, Bool))) : Option(List((String, List(String)))) do
+    let installed = List.filter(visited, fn v -> match v do (_, _, i) -> i end)
+    match installed do
+      Nil -> Some(Nil)
+      _ ->
+        match declared_of(ctx.prefix, List.map(installed, fn v -> match v do (_, dir, _) -> dir end)) do
+          None -> None
+          Some(sets) -> Some(List.zip(List.map(installed, fn v -> match v do (name, _, _) -> name end), sets))
+        end
+    end
+  end
+
+  pfn by_name(deps : List(FuDep)) : List(FuDep) do
+    List.sort_by(deps, fn (a, b) -> ForgeText.order(a.dc_name, b.dc_name) <= 0)
+  end
+
+  doc """
+  Every transitive dependency of `proj` with its capability set: the `needs`
+  its source declares, or with `inferred` what the compiler infers from its
+  code.  `Ok(None)` when the toolchain cannot read declarations.  Also what
+  was printed on the way.
+  """
+  fn collect(ctx : FuCtx, inferred : Bool, proj : ForgeProject.FpProject, printed : List(String)) : (Result(Option(FuCollected), String), List(String)) do
+    let start = { seen: Nil, visited: Nil, caps: Nil, failed: Nil, nested: Nil, printed: printed, identity: None, probed: false,
+                  stopped: None }
+    let w = visit_all(ctx, inferred, start, proj.root, proj.deps)
+    let visited = List.reverse(w.visited)
+    let sets = if inferred do Some(w.caps) else declared_sets(ctx, visited) end
+    match (w.stopped, sets) do
+      (Some(e), _) -> (Err(e), w.printed)
+      (None, None) -> (Ok(None), w.printed)
+      (None, Some(known)) ->
+        let found = List.flat_map(visited, fn v ->
+          match v do
+            (name, _, installed) ->
+              let caps = if !installed do Some(Nil) else assoc(known, name) end
+              match caps do
+                Some(cs) -> [{ dc_name: name, dc_caps: cs, dc_installed: installed, dc_grant: grant_only(proj, name),
+                               dc_nested: nested_for(w.nested, name, installed) }]
+                None -> Nil
+              end
+          end)
+        let unknown = List.sort_by(w.failed, fn (a, b) ->
+          match (a, b) do
+            ((n1, _), (n2, _)) -> ForgeText.order(n1, n2) <= 0
+          end)
+        (Ok(Some({ found: by_name(found), unknown: unknown })), w.printed)
+    end
+  end
+
+  -- ── The baseline file ─────────────────────────────────────────────────
+
+  pfn key_value(line : String) : Option((String, String)) do
+    let i = ForgeText.index_of(line, 61)
+    if i < 0 do None else Some((trim(sub(line, 0, i)), trim(sub(line, i + 1, len(line) - i - 1)))) end
+  end
+
+  pfn mode_go(lines : List(String)) : Option(Bool) do
+    match lines do
+      Nil -> None
+      Cons(raw, rest) ->
+        let line = trim(raw)
+        if line == "[[package]]" do None
+        else
+          match key_value(line) do
+            Some(("mode", "\"inferred\"")) -> Some(true)
+            Some(("mode", "\"declared\"")) -> Some(false)
+            _ -> mode_go(rest)
+          end
+        end
+    end
+  end
+
+  doc "Which extraction a baseline was recorded with: Some(true) for inferred, Some(false) for declared, None when it does not say."
+  fn baseline_mode(text : String) : Option(Bool) do
+    mode_go(ForgeText.split_on(text, 10))
+  end
+
+  pfn toml_from(s : String, i : Int, start : Int, acc : List(String)) : List(String) do
+    if i >= len(s) do Cons(sub(s, start, i - start), acc)
+    else
+      let c = at(s, i)
+      let esc = if c == 34 do "\\\"" else if c == 92 do "\\\\" else if c == 10 do "\\n" else if c == 9 do "\\t"
+                else if c == 13 do "\\r" else "" end end end end end
+      if esc == "" do toml_from(s, i + 1, start, acc)
+      else toml_from(s, i + 1, i + 1, Cons(esc, Cons(sub(s, start, i - start), acc))) end
+    end
+  end
+
+  doc "A TOML basic string."
+  fn toml_string(s : String) : String do
+    "\"" ++ string_join(List.reverse(toml_from(s, 0, 0, Nil)), "") ++ "\""
+  end
+
+  pfn package_text(d : FuDep) : String do
+    "[[package]]\n" ++ "name = " ++ ForgeText.quoted(d.dc_name) ++ "\n"
+    ++ "caps = [" ++ commas(List.map(d.dc_caps, fn c -> ForgeText.quoted(c))) ++ "]\n"
+    ++ (match d.dc_grant do
+          None -> ""
+          Some(g) -> "grant = [" ++ commas(List.map(g, fn e -> toml_string(e))) ++ "]\n"
+        end)
+    ++ "\n"
+  end
+
+  doc "The text of forge.caps.lock for these dependencies."
+  fn baseline_text(inferred : Bool, deps : List(FuDep)) : String do
+    "# Capability baseline — written by `forge audit --record`.\n"
+    ++ "# Each entry is the set of `needs` declarations a dependency ships.\n"
+    ++ "# `forge audit` fails when a dependency asks for more than is recorded here.\n\n"
+    ++ "mode = \"" ++ (if inferred do "inferred" else "declared" end) ++ "\"\n\n"
+    ++ string_join(List.map(deps, fn d -> package_text(d)), "")
+  end
+
+  pfn unquote(raw : String) : String do
+    let s = trim(raw)
+    let n = len(s)
+    if n >= 2 && at(s, 0) == 34 && at(s, n - 1) == 34 do sub(s, 1, n - 2) else s end
+  end
+
+  pfn caps_value(value : String) : List(String) do
+    let v = trim(value)
+    let n = len(v)
+    let inner = if n >= 2 && at(v, 0) == 91 && at(v, n - 1) == 93 do sub(v, 1, n - 2) else v end
+    sort_uniq(List.filter(List.map(ForgeText.split_on(inner, 44), fn s -> unquote(s)), fn s -> s != ""))
+  end
+
+  pfn baseline_go(lines : List(String), cur : Option(String), acc : List((String, List(String)))) : List((String, List(String))) do
+    match lines do
+      Nil -> List.reverse(acc)
+      Cons(raw, rest) ->
+        let line = trim(raw)
+        if line == "" || at(line, 0) == 35 do baseline_go(rest, cur, acc)
+        else if line == "[[package]]" do baseline_go(rest, None, acc)
+        else
+          match key_value(line) do
+            Some(("name", value)) -> baseline_go(rest, Some(unquote(value)), acc)
+            Some(("caps", value)) ->
+              match cur do
+                Some(n) -> baseline_go(rest, cur, Cons((n, caps_value(value)), acc))
+                None -> baseline_go(rest, cur, acc)
+              end
+            _ -> baseline_go(rest, cur, acc)
+          end
+        end end
+    end
+  end
+
+  doc "The recorded set of each dependency in a baseline, in file order.  Reads the shape `baseline_text` writes."
+  fn read_baseline(text : String) : List((String, List(String))) do
+    baseline_go(ForgeText.split_on(text, 10), None, Nil)
+  end
+
+  pfn strings_of(items : List(ForgeToml.FtValue)) : List(String) do
+    List.flat_map(items, fn v ->
+      match v do
+        ForgeToml.FtStr(s) -> [s]
+        _ -> Nil
+      end)
+  end
+
+  doc "The recorded grant of each dependency that has one, or the line and message of a baseline that is not TOML."
+  fn read_baseline_grants(text : String) : Result(List((String, List(String))), (Int, String)) do
+    match ForgeToml.parse(text) do
+      Err(e) -> Err(e)
+      Ok(toml) ->
+        Ok(List.flat_map(ForgeToml.sections_named(toml, "package"), fn sec ->
+          let pairs = ForgeToml.pairs_of(sec)
+          match (ForgeToml.get_string(pairs, "name"), ForgeToml.find(pairs, "grant")) do
+            (Some(n), Some(ForgeToml.FtArray(items))) -> [(n, strings_of(items))]
+            _ -> Nil
+          end))
+    end
+  end
+
+  -- ── Changes ───────────────────────────────────────────────────────────
+
+  doc "Whether a change is new authority: only these fail the audit."
+  fn is_escalation(c : FuChange) : Bool do
+    match c do
+      FuAdded(_, caps) -> !List.is_empty(caps)
+      FuWidened(_, _) -> true
+      FuGrantWidened(_, _) -> true
+      FuGrantRemoved(_) -> true
+      _ -> false
+    end
+  end
+
+  pfn some_if(caps : List(String), c : FuChange) : List(FuChange) do
+    if List.is_empty(caps) do Nil else [c] end
+  end
+
+  pfn changes_of(baseline_grants : List((String, List(String))), baseline : List((String, List(String))), d : FuDep,
+                 differ : (List(String), List(String)) -> (List(String), List(String))) : List(FuChange) do
+    match assoc(baseline, d.dc_name) do
+      None -> [FuAdded(d.dc_name, d.dc_caps)]
+      Some(old) ->
+        let gained = List.filter(d.dc_caps, fn c -> !mem(old, c))
+        let lost = List.filter(old, fn c -> !mem(d.dc_caps, c))
+        let grants = match (assoc(baseline_grants, d.dc_name), d.dc_grant) do
+          (None, None) -> Nil
+          (Some(_), None) -> [FuGrantRemoved(d.dc_name)]
+          (None, Some(g)) -> [FuGrantAdded(d.dc_name, g)]
+          (Some(og), Some(g)) ->
+            match differ((og, g)) do
+              (more, less) ->
+                List.append(some_if(more, FuGrantWidened(d.dc_name, more)), some_if(less, FuGrantNarrowed(d.dc_name, less)))
+            end
+        end
+        List.append(some_if(gained, FuWidened(d.dc_name, gained)), List.append(some_if(lost, FuNarrowed(d.dc_name, lost)), grants))
+    end
+  end
+
+  doc """
+  What changed between a baseline and the current sets, in the order of
+  `current` and then each recorded dependency that is gone.  `differ((olds,
+  news))` compares two grants: the entries gained and the entries lost.
+  """
+  fn diff_grants(baseline_grants : List((String, List(String))), baseline : List((String, List(String))), current : List(FuDep),
+                 differ : (List(String), List(String)) -> (List(String), List(String)) needs c) : List(FuChange) needs c do
+    let changed = List.flat_map(current, fn d -> changes_of(baseline_grants, baseline, d, differ))
+    let removed = List.flat_map(baseline, fn b ->
+      match b do
+        (name, _) -> if List.any(current, fn d -> d.dc_name == name) do Nil else [FuRemoved(name)] end
+      end)
+    List.append(changed, removed)
+  end
+
+  pfn grant_text(g : List(String)) : String do
+    if List.is_empty(g) do "()" else commas(g) end
+  end
+
+  doc "One change as a report line."
+  fn string_of_change(c : FuChange) : String do
+    match c do
+      FuAdded(n, Nil) -> "  + " ++ n ++ " — new dependency, declares no capabilities"
+      FuAdded(n, caps) -> "  + " ++ n ++ " — new dependency, declares: " ++ commas(caps)
+      FuWidened(n, caps) -> "  ! " ++ n ++ " — now ALSO needs: " ++ commas(caps)
+      FuNarrowed(n, caps) -> "  - " ++ n ++ " — no longer needs: " ++ commas(caps)
+      FuRemoved(n) -> "  - " ++ n ++ " — dependency removed"
+      FuGrantWidened(n, es) -> "  ! " ++ n ++ " — its grant now ALSO allows: " ++ commas(es)
+      FuGrantNarrowed(n, es) -> "  - " ++ n ++ " — its grant no longer allows: " ++ commas(es)
+      FuGrantRemoved(n) -> "  ! " ++ n ++ " — its grant was REMOVED (no grant: limited only by its own needs)"
+      FuGrantAdded(n, g) -> "  - " ++ n ++ " — now granted: " ++ grant_text(g)
+    end
+  end
+
+  pfn change_dep(c : FuChange) : String do
+    match c do
+      FuAdded(n, _) -> n
+      FuWidened(n, _) -> n
+      FuNarrowed(n, _) -> n
+      FuRemoved(n) -> n
+      FuGrantWidened(n, _) -> n
+      FuGrantNarrowed(n, _) -> n
+      FuGrantRemoved(n) -> n
+      FuGrantAdded(n, _) -> n
+    end
+  end
+
+  pfn asks(c : FuChange) : Bool do
+    match c do
+      FuAdded(_, _) -> true
+      FuWidened(_, _) -> true
+      _ -> false
+    end
+  end
+
+  pfn grants_more(c : FuChange) : Bool do
+    match c do
+      FuGrantWidened(_, _) -> true
+      FuGrantRemoved(_) -> true
+      _ -> false
+    end
+  end
+
+  doc "The closing line over the escalations: counted by dependency, worded by what changed."
+  fn escalation_summary(escalations : List(FuChange)) : String do
+    let asking = sort_uniq(List.map(List.filter(escalations, fn c -> asks(c)), fn c -> change_dep(c)))
+    let granting = sort_uniq(List.map(List.filter(escalations, fn c -> grants_more(c)), fn c -> change_dep(c)))
+    let n = List.length(sort_uniq(List.append(asking, granting)))
+    let deps = int_to_string(n) ++ " dependenc" ++ plural(n, "y", "ies")
+    if List.is_empty(granting) do
+      deps ++ " " ++ plural(n, "is", "are") ++ " asking for capabilities " ++ plural(n, "it", "they") ++ " did not have."
+    else if List.is_empty(asking) do
+      deps ++ " " ++ plural(n, "has", "have") ++ " a grant that was widened or removed."
+    else
+      deps ++ " " ++ plural(n, "has", "have") ++ " new authority to review (capabilities asked for, or a grant widened or removed)."
+    end end
+  end
+
+  -- ── Reports ───────────────────────────────────────────────────────────
+
+  pfn reason_lines(reason : String) : List(String) do
+    let lines = List.filter(ForgeText.split_on(trim(reason), 10), fn l -> trim(l) != "")
+    let more = List.length(lines) - 8
+    List.append(List.map(first_lines(lines, 8), fn l -> "      " ++ l),
+                (if more > 0 do ["      … " ++ int_to_string(more) ++ " more line" ++ plural(more, "", "s")] else Nil end))
+  end
+
+  doc "The list of dependencies whose capability set could not be computed, with why; no lines when there are none."
+  fn unanalyzable_lines(allowed : Bool, un : List((String, String))) : List(String) do
+    match un do
+      Nil -> Nil
+      _ ->
+        let n = List.length(un)
+        let head = int_to_string(n) ++ " dependenc" ++ plural(n, "y", "ies") ++ " NOT ANALYZABLE — capability set unknown"
+                   ++ (if allowed do " (excluded from the gate by --allow-unanalyzable)" else "" end) ++ ":"
+        let body = List.flat_map(un, fn u ->
+          match u do
+            (name, reason) -> Cons("  ? " ++ name ++ " — NOT ANALYZABLE", reason_lines(reason))
+          end)
+        Cons(head, List.append(body, [""]))
+    end
+  end
+
+  pfn unanalyzable_hint() : String do
+    "Fix them (`march check` over the dependency reproduces the error), or pass --allow-unanalyzable to gate on the analyzable subset while these stay listed."
+  end
+
+  doc "One dependency's report line: its capabilities, the project's grant for it, and any grant another package writes for it."
+  fn describe_dep(d : FuDep) : String do
+    let caps =
+      if !d.dc_installed do "not installed (run `forge deps`)"
+      else if List.is_empty(d.dc_caps) do "no capabilities"
+      else commas(d.dc_caps) end end
+    let grant = match d.dc_grant do
+      None -> "no grant"
+      Some(g) -> "grant: " ++ grant_text(g)
+    end
+    let nested = List.map(d.dc_nested, fn n ->
+      match n do
+        (pkg, g, applied) ->
+          "; grant from " ++ pkg ++ "'s forge.toml " ++ (if applied do "applied" else "not applied: not installed" end)
+          ++ " (" ++ grant_text(g) ++ ")"
+      end)
+    "  " ++ d.dc_name ++ " — " ++ caps ++ " — " ++ grant ++ string_join(nested, "")
+  end
+
+  doc "Every dependency's line, then the note on what the audit does not cover."
+  fn sets_lines(inferred : Bool, c : FuCollected) : List(String) do
+    let deps = if List.is_empty(c.found) && List.is_empty(c.unknown) do ["no dependencies"] else List.map(c.found, fn d -> describe_dep(d)) end
+    List.append(deps, ["", scope_note(inferred)])
+  end
+
+  pfn say(lines : List(String)) : Unit do
+    match lines do
+      Nil -> ()
+      Cons(l, rest) ->
+        println(l)
+        say(rest)
+    end
+  end
+
+  -- ── Record and check ──────────────────────────────────────────────────
+
+  pfn baseline_path(root : String) : String do join(root, "forge.caps.lock") end
+
+  pfn carried(proj : ForgeProject.FpProject, previous : List((String, List(String))), un : List((String, String))) : List(FuDep) do
+    List.flat_map(un, fn u ->
+      match u do
+        (name, _) ->
+          match assoc(previous, name) do
+            Some(caps) -> [{ dc_name: name, dc_caps: caps, dc_installed: true, dc_grant: grant_only(proj, name), dc_nested: Nil }]
+            None -> Nil
+          end
+      end)
+  end
+
+  doc "`forge audit --record`: write the current sets to forge.caps.lock."
+  fn record(inferred : Bool, allow_unanalyzable : Bool, proj : ForgeProject.FpProject, c : FuCollected) : Result((), String) do
+    let missing = List.filter(c.found, fn d -> !d.dc_installed)
+    let n_un = List.length(c.unknown)
+    if !List.is_empty(missing) do
+      let n = List.length(missing)
+      Err("cannot record a baseline while " ++ int_to_string(n) ++ " dependenc" ++ plural(n, "y is", "ies are") ++ " not installed ("
+          ++ commas(List.map(missing, fn d -> d.dc_name)) ++ ") — run `forge deps` first.\n"
+          ++ "Recording now would treat them as asking for nothing, and a later install would look like an escalation.")
+    else if n_un > 0 && !allow_unanalyzable do
+      say(unanalyzable_lines(false, c.unknown))
+      Err("refusing to record a baseline while " ++ int_to_string(n_un) ++ " dependenc" ++ plural(n_un, "y", "ies")
+          ++ " cannot be analyzed: recording " ++ plural(n_un, "it", "them") ++ " would treat " ++ plural(n_un, "it", "them")
+          ++ " as asking for nothing.\n" ++ unanalyzable_hint())
+    else
+      let path = baseline_path(proj.root)
+      let previous = match read(path) do
+        Some(text) -> read_baseline(text)
+        None -> Nil
+      end
+      let kept = carried(proj, previous, c.unknown)
+      Authority.ignore(File.write(path, baseline_text(inferred, by_name(List.append(c.found, kept)))))
+      say(unanalyzable_lines(true, c.unknown))
+      let n = List.length(c.found)
+      println("recorded " ++ int_to_string(n) ++ " dependenc" ++ plural(n, "y", "ies") ++ " to " ++ ForgeProject.basename(path))
+      if n_un > 0 do
+        let k = List.length(kept)
+        println("not recorded: " ++ int_to_string(n_un) ++ " unanalyzable dependenc" ++ plural(n_un, "y", "ies") ++ " ("
+                ++ int_to_string(k) ++ " previously recorded set" ++ plural(k, "", "s") ++ " kept as-is)")
+        Ok(())
+      else Ok(()) end
+    end end
+  end
+
+  -- The list of unanalyzable dependencies, and 1 when they fail the audit.
+  pfn unanalyzable_verdict(allow : Bool, un : List((String, String))) : Int do
+    say(unanalyzable_lines(allow, un))
+    let n = List.length(un)
+    if n > 0 && !allow do
+      println(int_to_string(n) ++ " dependenc" ++ plural(n, "y", "ies") ++ " could not be analyzed, so this audit cannot vouch for "
+              ++ plural(n, "it", "them") ++ ".")
+      println(unanalyzable_hint())
+      1
+    else 0 end
+  end
+
+  pfn mode_warning(path : String, recorded_inferred : Bool, inferred : Bool) : String do
+    "warning: " ++ ForgeProject.basename(path) ++ " was recorded "
+    ++ (if recorded_inferred do "with --inferred" else "from `needs` declarations" end) ++ "; comparing it "
+    ++ (if inferred do "with --inferred" else "without --inferred" end)
+    ++ " reports differences that are only the extraction mode. Run `forge audit"
+    ++ (if recorded_inferred do " --inferred" else "" end) ++ "`.\n"
+  end
+
+  pfn report_changes(c : FuCollected, changes : List(FuChange)) : Int do
+    let n = List.length(c.found)
+    match changes do
+      Nil ->
+        println("capabilities unchanged across " ++ int_to_string(n) ++ " " ++ (if List.is_empty(c.unknown) do "" else "analyzable " end)
+                ++ "dependenc" ++ plural(n, "y", "ies"))
+        0
+      _ ->
+        say(List.map(changes, fn ch -> string_of_change(ch)))
+        println("")
+        let escalations = List.filter(changes, fn ch -> is_escalation(ch))
+        if List.is_empty(escalations) do
+          println("No new capabilities requested. Refresh the baseline with `forge audit --record`.")
+          0
+        else
+          println(escalation_summary(escalations))
+          if List.any(escalations, fn ch -> match ch do
+                FuWidened(_, _) -> true
+                _ -> false
+              end) do say(["`forge audit --paths` shows which of your calls reach it."]) else () end
+          println("Review the change, then accept it with `forge audit --record`.")
+          1
+        end
+    end
+  end
+
+  doc "`forge audit`: compare the current sets with forge.caps.lock.  Gives the exit status: 1 when a dependency gained authority, or could not be analyzed and that is not allowed."
+  fn check(ctx : FuCtx, inferred : Bool, allow_unanalyzable : Bool, proj : ForgeProject.FpProject, c : FuCollected) : Result(Int, String) do
+    let path = baseline_path(proj.root)
+    match (if exists(path) do read(path) else None end) do
+      None ->
+        println("no capability baseline recorded.")
+        println("")
+        say(sets_lines(inferred, c))
+        println("")
+        println("Record the current set with `forge audit --record`, commit forge.caps.lock, and this command will fail whenever a dependency asks for more.")
+        println("")
+        Ok(unanalyzable_verdict(allow_unanalyzable, c.unknown))
+      Some(text) ->
+        match baseline_mode(text) do
+          Some(m) -> if m != inferred do say([mode_warning(path, m, inferred)]) else () end
+          None -> ()
+        end
+        let baseline = List.filter(read_baseline(text), fn b -> match b do (n, _) -> !List.any(c.unknown, fn u -> match u do (un, _) -> un == n end) end)
+        match read_baseline_grants(text) do
+          Err((line, msg)) ->
+            Err(ForgeProject.basename(path) ++ ":" ++ int_to_string(line) ++ ": " ++ msg
+                ++ " (cannot read the recorded grants; fix or re-record it with `forge audit --record`)")
+          Ok(baseline_grants) ->
+            let changes = diff_grants(baseline_grants, baseline, c.found, fn pair -> match pair do (olds, news) -> grant_diff(ctx.prefix, olds, news) end)
+            let code = report_changes(c, changes)
+            if List.is_empty(c.unknown) do () else say([""]) end
+            let un_code = unanalyzable_verdict(allow_unanalyzable, c.unknown)
+            Ok(if code > un_code do code else un_code end)
+        end
+    end
+  end
+
+  doc """
+  `forge audit [--record] [--inferred] [--allow-unanalyzable]`.  `FuOld`,
+  with nothing printed, when the toolchain's `march` cannot be run or has no
+  `march caps --declared`.
+  """
+  fn run(world : ForgeProject.FpWorld, env : ForgeCheck.FxEnv, cwd : String, record_mode : Bool, inferred : Bool,
+         allow_unanalyzable : Bool) : Result(FuOutcome, String) do
+    if allow_unanalyzable && !inferred do
+      Err("--allow-unanalyzable only applies with --inferred: reading `needs` declarations never fails to analyze a dependency.")
+    else
+      let toolchain = match env.march_home do
+        None -> Ok("")
+        Some(home) -> ForgeBuildPaths.path_prefix(home, cwd)
+      end
+      let ready = match toolchain do
+        Err(_) -> None
+        Ok(prefix) ->
+          match declared_of(prefix, Nil) do
+            Some(_) -> Some(prefix)
+            None -> None
+          end
+      end
+      match ready do
+        None -> Ok(FuOld)
+        Some(prefix) ->
+          match ForgeProject.load(cwd) do
+            (path, ws, loaded) ->
+              let printed = ForgeWarn.fresh(world, Nil, path, ws)
+              match loaded do
+                Err(e) -> Err(e)
+                Ok(proj) ->
+                  let ctx = { world: world, env: env, cwd: cwd, root: proj.root, prefix: prefix }
+                  match collect(ctx, inferred, proj, printed) do
+                    (Err(e), _) -> Err(e)
+                    (Ok(None), _) -> Err("the March toolchain could not read the dependencies' `needs` declarations (`march caps --declared` failed)")
+                    (Ok(Some(c)), _) ->
+                      if record_mode do
+                        match record(inferred, allow_unanalyzable, proj, c) do
+                          Ok(_) -> Ok(FuDone(0))
+                          Err(m) -> Err(m)
+                        end
+                      else
+                        match check(ctx, inferred, allow_unanalyzable, proj, c) do
+                          Ok(code) -> Ok(FuDone(code))
+                          Err(m) -> Err(m)
+                        end
+                      end
+                  end
+              end
+          end
+      end
+    end
+  end
+end

@@ -8,7 +8,8 @@ name: Regenerate Browser REPL
 # typechecker, evaluator, JS backend and stdlib, so nearly any compiler or stdlib
 # change alters them. Rather than make every such PR regenerate and commit ~4 MB of
 # JS, they are BOT-OWNED: this workflow rebuilds them with
-# scripts/build-browser-repl.sh after each merge and commits the result. PR CI
+# scripts/build-browser-repl.sh after each merge and opens a pull request with the
+# result (scripts/bot-pr.sh), which a person merges. PR CI
 # (ci.yml, job browser-repl) builds them fresh and smoke-tests that build, so a PR
 # that breaks the browser REPL still goes red before merge.
 #
@@ -36,6 +37,8 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+  statuses: write
 
 concurrency:
   group: gen-browser-repl
@@ -43,10 +46,16 @@ concurrency:
 
 jobs:
   regenerate:
+    if: github.ref == 'refs/heads/main'  # the pull request is against main
     runs-on: ubuntu-24.04
     timeout-minutes: 50  # +20 for a cold pinned-z3 build (march-setup)
     steps:
+      # The newest main, not the commit that started this run. A run can wait in the queue
+      # while this bot's last pull request is merged; built from before that merge, the new
+      # one changes the same files and conflicts.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       - name: Set up toolchain (OCaml + cached opam deps + system libs)
         timeout-minutes: 30  # a cold pinned-z3 build (march-setup) takes ~15 min
@@ -68,26 +77,19 @@ jobs:
           node scripts/browser-repl-smoke.js
           node scripts/browser-repl-doc-sweep.js
 
-      - name: Commit regenerated artifacts
+      # main rejects a direct push, so the build goes on a pull request from the
+      # branch bot/browser-repl. ci.yml ignores these paths (nothing in it reads the
+      # committed copies; the smoke test above is their check), so the script can
+      # pass the required checks itself.
+      - name: Propose the regenerated artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # None of these paths is in this workflow's trigger list, so the commit
-          # does not re-trigger it.
-          if git status --porcelain docs/assets | grep -q .; then
-            git add -A docs/assets/march.js docs/assets/march_compile.js docs/assets/march_stdlib.js \
-              docs/assets/march_stdlib_index.js docs/assets/stdlib docs/assets/tetris
-            git commit -m "browser: regenerate the in-browser REPL and live compiler"
-            # Another bot (or a merge) may have pushed meanwhile; rebase onto it.
-            for attempt in 1 2 3; do
-              git pull --rebase origin main && git push && exit 0
-              sleep $((attempt * 10))
-            done
-            echo "::error::could not push the regenerated artifacts after 3 attempts"
-            exit 1
-          else
-            echo "docs/assets browser artifacts already up to date — nothing to commit."
-          fi
+          scripts/bot-pr.sh bot/browser-repl \
+            "browser: regenerate the in-browser REPL and live compiler" \
+            "Built from $(git rev-parse HEAD) by \`gen-browser-repl.yml\`, which ran the browser smoke tests on this build. march-lang.org serves these files once this is merged. A newer run replaces the commit on this branch." \
+            docs/assets/march.js docs/assets/march_compile.js docs/assets/march_stdlib.js \
+            docs/assets/march_stdlib_index.js docs/assets/stdlib docs/assets/tetris
 
       - name: Explain a red run on the commit that caused it
         if: failure()

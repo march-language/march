@@ -1,0 +1,12 @@
+-- A mutating form built in a script: the injected CSRF token is markup, which
+-- cannot go inside a JS string.
+mod TemplateFragmentPosition do
+  mod CSRF do
+    fn tag(conn : String) : IOList do IOList.from_string(conn) end
+    fn tag_string(conn : String) : String do conn end
+  end
+
+  fn page(conn : String, id : String) : IOList do
+    ~H"""<script>var f = '<form method="post" action="/r/${id}"></form>';</script>"""
+  end
+end

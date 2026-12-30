@@ -66,7 +66,7 @@ The quicly, lsquic and picoquic rows are from general knowledge, not tested here
 **Pin: v1.27.0** (2026-12-20, commit `7e02290f4b90f7986eb7ff298e90e0cd30e10403`). It is two days old
 as this is written, but it is the right one: it carries two OpenSSL-backend fixes (upstream PRs 2426
 and 2449). Two security advisories have been published, both in qlog, both fixed before it. We do not
-turn qlog on. nghttp3 (v1.20.0 today) is pinned when slice 6 starts.
+turn qlog on. nghttp3 is vendored at v1.20.0 beside it.
 
 **Rules slice 1 taught us.** The engine must follow these. `test/test_quic_tls.c` exercises 2, 3, 4
 and 6, and pins ngtcp2's own answer to 1; rule 5 is slice 2's to build and test.
@@ -242,7 +242,7 @@ validation, limits and handler dispatch stay common.
    app that sets its cookies' `Secure` flag from `scheme` would drop it. The conn's handle must
    carry its own peer address, scheme and version. **This lands first, as its own change, before any HTTP/3 request is served.**
 2. **The timing wheel ticks every 32 ms** (`TW_TICK_MS`). QUIC loss detection and pacing need about
-   1 ms or better. QUIC connections get their own per-loop min-heap; the wheel stays as it is.
+   1 ms or better. QUIC connections use the engine's own heap, on a loop thread of their own; the wheel stays as it is.
 3. **Jobs point at a `conn_state_t`**, which is one TCP socket. The job's owner becomes "an HTTP/2
    or HTTP/3 connection" before HTTP/3 is added.
 4. **The event loop is always linked and OpenSSL is not.** HTTP/3 goes through an ops table, as TLS
@@ -349,12 +349,13 @@ if measurement calls for them.
 *Done when* a client changing address mid-transfer keeps its connection, and throughput and CPU
 per GiB on Linux are recorded.
 
-**5. Conn metadata.** Peer address, scheme and version move from the fd to the conn's handle.
+**5. Conn metadata.** *Done: `specs/progress/2026-12-27-conn-metadata-on-handle.md`.* Peer address,
+scheme and version move from the fd to the conn's handle.
 No QUIC needed; it can run alongside 1 to 4.
 *Done when* HTTP/1.1 and HTTP/2 tests pass with the fd lookups gone.
 
 **6. HTTP/3.** nghttp3, `march_h3_conn`, event loop hosting, `http3()`, Alt-Svc, certificate
-reload, graceful stop.
+reload, graceful stop. In three parts: `2026-12-28-quic-slice6-http3.md`.
 *Done when* a browser moves to HTTP/3 through Alt-Svc on a public host; the HTTP/2 end-to-end
 suite passes over HTTP/3; `peer_addr` and `scheme` are checked over it; and h3spec passes, with any
 exception listed.
@@ -365,7 +366,8 @@ WebSockets still work over HTTP/1.1 from a page loaded over HTTP/3.
 
 **Later:** datagrams, 0-RTT for handlers that opt in, reuseport BPF, an HTTP/3 client.
 
-Order: 1, 2, 3 in sequence, then 4 and 6 in either order. 5 any time before 6. 7 last.
+Order: 1, 2, 3 in sequence, then 5, 6, 7, and 4 last: HTTP/3 is the first use of QUIC (owner,
+2026-12-27). Slice 6 measures pacing, and takes the finer deadlines from slice 4 if it needs them.
 
 ## Risks
 
@@ -381,7 +383,9 @@ Order: 1, 2, 3 in sequence, then 4 and 6 in either order. 5 any time before 6. 7
 ## Questions for the owner
 
 1. **What is the first use besides HTTP/3?** If there is none yet, slice 6 should come before 4.
+   *Answered 2026-12-27: HTTP/3 primarily, so 6 comes before 4.*
 2. **Is OpenSSL 3.5 an acceptable floor for QUIC programs?** My answer is yes. The alternative is
    picotls from the start.
 3. **Is there a public host to test on?** Alt-Svc needs a real certificate, and forgepm sits behind
    a Cloudflare Tunnel, which carries no QUIC to the origin server for browsers.
+   *Answered 2026-12-28: forgepm, later, on a name that does not go through the tunnel.*

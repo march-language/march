@@ -199,7 +199,6 @@ HttpClient.transport_keepalive(s,req,retries_left) => $0=@keepalive_backoff(s,re
 HttpClient.transport_with_retry(req,retries_left) => $0=@transport_with_backoff(req,retries_left,0); $0
 HttpClient.with_connection(client,url,callback) => $0=@with_connection_scoped(client,url,callback,""); $0
 
-HttpServer.fd(conn) => $0=@socket(conn); $1=@Socket.raw_fd($0); $1
 HttpServer.http2(server) => $0=@protocols(server,Cons(Http2,Cons(Http1,Nil))); $0
 HttpServer.redirect(conn,url) => $0=@put_resp_header(conn,"location",url); $1=@send_resp($0,302,""); $1
 

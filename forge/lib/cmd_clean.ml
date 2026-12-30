@@ -37,6 +37,17 @@ let clean_object_store () =
     Printf.printf "cleaned %s\n%!" root
   | _ -> ()
 
+(** Remove the compiler's store of dependency typecheck layers,
+    [~/.march/cas/tclayers-v1] ([March_cas.Tc_layer_store]).  Shared by every
+    project of this user: the next build of any of them typechecks its
+    dependencies once.  [--cas] and [--all] do this. *)
+let clean_typecheck_layers () =
+  match March_cas.Tc_layer_store.root () with
+  | Some root when Sys.file_exists root ->
+    rm_rf root;
+    Printf.printf "cleaned %s\n%!" root
+  | _ -> ()
+
 let run ~cas ~all =
   match Project.load () with
   | Error msg -> Error msg
@@ -47,6 +58,7 @@ let run ~cas ~all =
       if Sys.file_exists march_dir then rm_rf march_dir;
       Printf.printf "cleaned %s\n%!" march_dir;
       clean_object_store ();
+      clean_typecheck_layers ();
       Ok ()
     end else if cas then begin
       let build_dir = Filename.concat march_dir "build" in
@@ -55,6 +67,7 @@ let run ~cas ~all =
       if Sys.file_exists cas_dir   then rm_rf cas_dir;
       Printf.printf "cleaned build/ and cas/\n%!";
       clean_object_store ();
+      clean_typecheck_layers ();
       Ok ()
     end else begin
       let build_dir = Filename.concat march_dir "build" in

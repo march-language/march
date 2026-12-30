@@ -11,7 +11,7 @@ type dest =
 let builtin_dest (name : string) : dest option =
   match name with
   (* Connections made from a host name and port. *)
-  | "tcp_connect" | "tcp_connect_timeout" -> Some (Host (0, Some 1))
+  | "tcp_connect" | "tcp_connect_timeout" | "quic_connect" -> Some (Host (0, Some 1))
   (* Operations on an already-open fd.  tls_connect is one of them: its third
      argument is the SNI / certificate name, NOT where the fd is connected. *)
   | "tcp_send_all" | "tcp_recv_all" | "tcp_recv_exact" | "tcp_recv_http"
@@ -20,10 +20,12 @@ let builtin_dest (name : string) : dest option =
   | "tls_connect" | "tls_read" | "tls_read_timeout" | "tls_write"
   | "tls_negotiated_alpn" | "tls_peer_cn" | "tls_negotiated_group"
   | "ws_recv" | "ws_send" | "ws_send_queued" | "ws_abort" | "ws_select"
-  | "udp_close" | "udp_local_addr" | "udp_stats" | "udp_recv_batch" ->
+  | "udp_close" | "udp_local_addr" | "udp_stats" | "udp_recv_batch"
+  | "quic_open" | "quic_accept_stream" | "quic_conn_info" | "quic_stats" | "quic_close" | "quic_write" | "quic_finish" | "quic_reset" | "quic_read" | "quic_stop" ->
     Some Handle
   (* Server side. *)
-  | "tls_server_ctx" | "tls_accept" -> Some Inbound
+  | "tls_server_ctx" | "tls_accept"
+  | "quic_listen" | "quic_accept" | "quic_local_port" | "quic_close_endpoint" -> Some Inbound
   (* Contact no remote host. *)
   | "tls_client_ctx" | "tls_ctx_set_groups" | "udp_open" | "udp_resolve" ->
     Some Neutral

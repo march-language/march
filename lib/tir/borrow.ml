@@ -372,10 +372,17 @@ let extern_borrow_table : (string * bool list) list = [
   ("udp_connect",          [false; true]);
   ("udp_send_batch",       [false; true; true]);
   ("udp_send_many",        [false; true]);
+  ("quic_listen", [true; false; true; true; false; true; true]);
+  ("quic_connect", [true; false; false; true; true; true]);
+  ("quic_close", [false; false; true]);
+  ("quic_write", [false; true; false]);
     (* march_http_server_bind_host copies the host's bytes into a stack
        buffer for inet_pton and keeps nothing. *)
   ("http_server_bind_host", [true]);
   ("http_send_early_hints", [true; true]);
+  ("http_conn_peer",        [true]);
+  ("http_conn_is_tls",      [true]);
+  ("http_conn_version",     [true]);
   (* march_https.c copies or reads its path / PEM Strings (into C buffers or
      an OpenSSL context) and keeps nothing. *)
   ("http_server_tls_configure", [false; true; true; false; false]);
@@ -467,6 +474,16 @@ let extern_borrow_table : (string * bool list) list = [
   ("stdlib_base64_encode", [true]);
   ("base64_decode",        [true]);
   ("stdlib_base64_decode", [true]);
+  (* Each codec copies its input (compress_bytes_to_raw).  Unlisted, every call
+     leaked it: a server lost one whole body per compressed response. *)
+  ("stdlib_gzip_encode",  [true; false]);
+  ("stdlib_gzip_decode",  [true]);
+  ("stdlib_deflate_encode",[true]);
+  ("stdlib_deflate_decode",[true]);
+  ("stdlib_zstd_encode",  [true; false]);
+  ("stdlib_zstd_decode",  [true]);
+  ("stdlib_brotli_encode",[true; false; false]);
+  ("stdlib_brotli_decode",[true]);
   ("string_to_lowercase",  [true]);
   ("reload_request",       [true]);
   ("string_to_uppercase",  [true]);
@@ -1467,17 +1484,35 @@ let rec iter_calls (scope : (string, unit) Hashtbl.t)
     under names body
   | _ -> ()
 
-(** Strongly connected components of the module's direct-call graph:
-    function name -> component id (Tarjan). *)
-let call_sccs (fns : Tir.fn_def list) : (string, int) Hashtbl.t =
+(** The module's direct calls, read once per [infer_module]. *)
+type call_graph = {
+  comp : (string, int) Hashtbl.t;
+    (** function name -> its strongly connected component (Tarjan).  A
+        component is numbered after every component it calls, so ascending
+        numbers visit callees before their callers. *)
+  callees : (string, string list) Hashtbl.t;
+    (** function name -> the module functions its body calls *)
+}
+
+let call_graph (fns : Tir.fn_def list) : call_graph =
   let defined = Hashtbl.create 256 in
   List.iter (fun fn -> Hashtbl.replace defined fn.Tir.fn_name fn) fns;
+  let callees = Hashtbl.create 256 in
   let succs (fn : Tir.fn_def) : string list =
     let out = ref [] in
-    iter_calls (Hashtbl.create 1)
-      (fun f _ ->
-         if Hashtbl.mem defined f.Tir.v_name then out := f.Tir.v_name :: !out)
-      fn.Tir.fn_body;
+    let rec go = function
+      | Tir.EApp (f, _) ->
+        let g = f.Tir.v_name in
+        if Hashtbl.mem defined g then out := g :: !out
+      | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> go a; go b
+      | Tir.ECase (_, brs, def) ->
+        List.iter (fun br -> go br.Tir.br_body) brs; Option.iter go def
+      | Tir.ELetRec (fns, body) ->
+        List.iter (fun f -> go f.Tir.fn_body) fns; go body
+      | _ -> ()
+    in
+    go fn.Tir.fn_body;
+    Hashtbl.replace callees fn.Tir.fn_name !out;
     !out
   in
   let index = Hashtbl.create 256 and low = Hashtbl.create 256 in
@@ -1523,7 +1558,7 @@ let call_sccs (fns : Tir.fn_def list) : (string, int) Hashtbl.t =
   in
   List.iter (fun fn ->
       if not (Hashtbl.mem index fn.Tir.fn_name) then visit fn.Tir.fn_name) fns;
-  comp
+  { comp; callees }
 
 (** Like [iter_calls], for the loop-carried rule's non-record arm: [k] gets
     each direct call with the set of names bound, at that point, to a value
@@ -1583,11 +1618,12 @@ let owned_loop_args_env_disabled : bool Lazy.t =
 
 (** The (function, parameter index) pairs the loop-carried rule makes owned
     under the current map [bm] -- see the section comment.  Only positions
-    still borrowed are reported, so an empty answer means no change. *)
+    still borrowed are reported, so an empty answer means no change.  [fns]
+    may leave out a function that calls nothing in its own cycle: the rule
+    says nothing about it. *)
 let loop_carried_flips (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
+    (by_name : (string, Tir.fn_def) Hashtbl.t)
     (fns : Tir.fn_def list) (bm : borrow_map) : (string * int) list =
-  let by_name = Hashtbl.create 256 in
-  List.iter (fun fn -> Hashtbl.replace by_name fn.Tir.fn_name fn) fns;
   let is_record ty =
     match Kind.canonical_ty k_table ty with Tir.TRecord _ -> true | _ -> false in
   let flips = ref [] in
@@ -1667,6 +1703,21 @@ let loop_carried_flips (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
        any owning use exists in the function body using the current borrow_map.
        If so, flip the parameter to owned.
     3. Repeat until the map reaches a fixpoint (no more flips occur).
+
+    The order functions are visited in cannot change the answer: a rule only
+    ever asks whether a parameter is NOT borrowed any more ([owned_in]'s call
+    case, [loop_carried_flips]' scope), so a flip can enable other flips and
+    never prevent one, and every order ends in the same map.  It decides how
+    many rounds that takes.  Callees come first ([call_graph]), so outside a
+    call cycle a function is judged against final answers and the first
+    round settles nearly everything; in the module's own order a flip climbed
+    about one caller a round (9 full rounds on forgepm).
+
+    The rounds between the first and the last look only at functions with a
+    callee whose modes changed.  That is a shortcut and is not trusted: the
+    inference ends only when a round over EVERY function changes nothing, so
+    a revisit the shortcut missed costs a round and not a wrong mode, which
+    would be a use-after-free.
 
     Termination: parameters only transition borrowed → owned, never back.
     The iteration is bounded by the total number of RC-needing parameters.
@@ -1783,29 +1834,48 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
       StringMap.add fn.Tir.fn_name modes acc
     ) StringMap.empty m.Tir.tm_fns
   in
-  let sccs = call_sccs m.Tir.tm_fns in
-  (* Fixpoint loop *)
-  let rec iterate (bm : borrow_map) : borrow_map =
-    let changed = ref false in
+  let { comp = sccs; callees } = call_graph m.Tir.tm_fns in
+  let comp_of fn = Hashtbl.find sccs fn.Tir.fn_name in
+  let ordered =
+    List.stable_sort (fun a b -> Int.compare (comp_of a) (comp_of b)) m.Tir.tm_fns in
+  let callees_of fn =
+    Option.value ~default:[] (Hashtbl.find_opt callees fn.Tir.fn_name) in
+  let by_name = Hashtbl.create 256 in
+  List.iter (fun fn -> Hashtbl.replace by_name fn.Tir.fn_name fn) m.Tir.tm_fns;
+  (* The functions the loop-carried rule can say anything about. *)
+  let in_cycle =
+    List.filter (fun fn ->
+        List.exists (fun g -> Hashtbl.find sccs g = comp_of fn) (callees_of fn))
+      m.Tir.tm_fns in
+  (* Fixpoint loop.  [stale]: the functions whose modes the last round
+     changed, or [None] to visit every function. *)
+  let rec iterate (stale : (string, unit) Hashtbl.t option) (bm : borrow_map)
+    : borrow_map =
+    let flipped = Hashtbl.create 64 in
+    let needs_visit fn = match stale with
+      | None -> true
+      | Some names ->
+        List.exists (fun g -> Hashtbl.mem names g || Hashtbl.mem flipped g)
+          (callees_of fn) in
     let bm' =
       List.fold_left (fun acc fn ->
-        let modes =
-          match StringMap.find_opt fn.Tir.fn_name acc with
-          | Some m -> Array.copy m
-          | None   -> Array.make 0 false
-        in
-        List.iteri (fun i p ->
-          if modes.(i) then begin
-            (* Currently borrowed — check whether any owning use exists.
-               Flip to owned if so. *)
-            if owned_in p.Tir.v_name acc fn.Tir.fn_body then begin
-              modes.(i) <- false;
-              changed := true
-            end
+        let name = fn.Tir.fn_name in
+        match StringMap.find_opt name acc with
+        | Some modes when Array.exists Fun.id modes && needs_visit fn ->
+          (* For each parameter still borrowed, look for an owning use. *)
+          let flips =
+            List.mapi (fun i p ->
+                i < Array.length modes && modes.(i)
+                && owned_in p.Tir.v_name acc fn.Tir.fn_body) fn.Tir.fn_params in
+          if not (List.mem true flips) then acc
+          else begin
+            Hashtbl.replace flipped name ();
+            let modes = Array.copy modes in
+            List.iteri (fun i flip -> if flip then modes.(i) <- false) flips;
+            StringMap.add name modes acc
           end
-        ) fn.Tir.fn_params;
-        StringMap.add fn.Tir.fn_name modes acc
-      ) bm m.Tir.tm_fns
+        | _ -> acc
+      ) bm ordered
     in
     (* Loop-carried record parameters are owned -- see [loop_carried_flips]. *)
     let bm' =
@@ -1814,14 +1884,16 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
           | Some modes when i < Array.length modes && modes.(i) ->
             let modes = Array.copy modes in
             modes.(i) <- false;
-            changed := true;
+            Hashtbl.replace flipped g ();
             StringMap.add g modes acc
           | _ -> acc)
-        bm' (loop_carried_flips k_table sccs m.Tir.tm_fns bm')
+        bm' (loop_carried_flips k_table sccs by_name in_cycle bm')
     in
-    if !changed then iterate bm' else bm'
+    if Hashtbl.length flipped > 0 then iterate (Some flipped) bm'
+    else if stale <> None then iterate None bm'
+    else bm'
   in
-  let result = iterate init in
+  let result = iterate None init in
   (* Seed user-defined extern (FFI) functions: their heap arguments are
      borrowed by default (Phase 2 FFI ownership convention), so Perceus drops
      them caller-side after the call.  Without this seeding they fall through to

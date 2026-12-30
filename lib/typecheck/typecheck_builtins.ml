@@ -403,6 +403,7 @@ let builtin_cap_table : (string * string) list = [
   ("tcp_listen",            "IO.NetListen");
   ("udp_open",              "IO.NetConnect");
   ("udp_resolve",           "IO.NetConnect");
+  ("quic_listen",           "IO.NetListen");
   ("http_server_listen",    "IO.NetListen");
   ("http_server_spawn_n",   "IO.NetListen");
   ("http_server_wait",      "IO.NetListen");
@@ -412,6 +413,7 @@ let builtin_cap_table : (string * string) list = [
   ("http_server_set_timeouts",   "IO.NetListen");
   ("http_server_set_max_request", "IO.NetListen");
   ("http_server_set_main_protocols", "IO.NetListen");
+  ("http_server_set_http3", "IO.NetListen");
   ("http_server_tls_configure",  "IO.NetListen");
   ("http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)
@@ -472,6 +474,7 @@ let builtin_cap_table : (string * string) list = [
      resulting TlsConn charge nothing. *)
   ("tls_client_ctx",        "IO.NetConnect.TLS");
   ("tls_server_ctx",        "IO.NetConnect.TLS");
+  ("quic_connect",          "IO.NetConnect.TLS");
   (* IO.Registry — naming and finding actors by name (ocap phase 2, spec §6).
      A lookup turns a string into a Pid, which is a capability; registering a
      name can impersonate the actor that name stands for; listing reveals
@@ -1069,8 +1072,9 @@ let builtin_bindings : (string * scheme) list =
        UUID.v4 / UUID.v7 wrap one each.  Capability: IO.Random (table above). *)
     ("uuid_v4",         Mono (TArrow (t_unit,  t_string)));
     (* System introspection (stdlib/system.march).  All ambient, like
-       peak_rss_bytes.  sys_uptime_ms (System.monotonic_time) stays ambient
-       too: it is process-relative elapsed time, not the wall clock
+       peak_rss_bytes.  sys_uptime_ms (System.monotonic_time) and
+       sys_uptime_ns (System.monotonic_ns) stay ambient
+       too: each is process-relative elapsed time, not the wall clock
        unix_time_ms reads, and gating it would break every existing timing
        caller granted only IO.Console.  Ambient for `needs` only: `cap pure`
        and `cap deterministic` still ban it, directly and through any stdlib
@@ -1085,6 +1089,7 @@ let builtin_bindings : (string * scheme) list =
     ("sys_mem_total_bytes",     Mono (TArrow (t_unit, t_int)));
     ("sys_mem_available_bytes", Mono (TArrow (t_unit, t_int)));
     ("sys_uptime_ms",           Mono (TArrow (t_unit, t_int)));
+    ("sys_uptime_ns",           Mono (TArrow (t_unit, t_int)));
     ("march_version",           Mono (TArrow (t_unit, t_string)));
     ("uuid_v7_at",      Mono (TArrow (t_int,   t_string)));
     ("float_from_string",Mono (TArrow (t_string, t_option t_float)));
@@ -1493,6 +1498,22 @@ let builtin_bindings : (string * scheme) list =
     ("udp_send_batch",     Mono (TArrow (t_int, TArrow (t_string, TArrow (t_list t_string, t_result t_int t_string)))));
     ("udp_send_many",      Mono (TArrow (t_int, TArrow (t_list (TTuple [t_string; t_string]), t_result t_int t_string))));
     ("udp_recv_batch",     Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result (t_list (TTuple [t_string; t_string])) t_string))))));
+    (* QUIC (runtime/march_quic.c, stdlib/quic.march).  An error is (kind, code, message). *)
+    ("quic_listen", Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, TArrow (t_string, TArrow (t_int, TArrow (t_list t_string, TArrow (t_list t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))))))));
+    ("quic_connect", Mono (TArrow (t_string, TArrow (t_int, TArrow (t_int, TArrow (t_string, TArrow (t_list t_string, TArrow (t_list t_int, t_result t_int (TTuple [t_int; t_int; t_string])))))))));
+    ("quic_accept", Mono (TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string])))));
+    ("quic_local_port", Mono (TArrow (t_int, t_int)));
+    ("quic_close_endpoint", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
+    ("quic_open", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))));
+    ("quic_accept_stream", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_int (TTuple [t_int; t_int; t_string]))))));
+    ("quic_conn_info", Mono (TArrow (t_int, TTuple [t_string; t_string])));
+    ("quic_stats", Mono (TArrow (t_int, t_list t_int)));
+    ("quic_close", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_string, t_unit)))));
+    ("quic_write", Mono (TArrow (t_int, TArrow (t_string, TArrow (t_int, t_result t_unit (TTuple [t_int; t_int; t_string]))))));
+    ("quic_finish", Mono (TArrow (t_int, t_result t_unit (TTuple [t_int; t_int; t_string]))));
+    ("quic_reset", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
+    ("quic_read", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_result t_string (TTuple [t_int; t_int; t_string]))))));
+    ("quic_stop", Mono (TArrow (t_int, TArrow (t_int, t_unit))));
     (* tcp_shutdown(fd): shutdown(SHUT_RDWR) without close -- wakes a reader parked on fd *)
     ("tcp_shutdown",            Mono (TArrow (t_int, t_unit)));
     (* sleep_ms(ms): park this green thread for ms, holding no scheduler thread *)
@@ -1555,6 +1576,8 @@ let builtin_bindings : (string * scheme) list =
     ("http_server_set_max_request", Mono (TArrow (t_int, t_unit)));
     (* http_server_set_main_protocols(packed) -> Unit: the main listener's protocols for the next listen *)
     ("http_server_set_main_protocols", Mono (TArrow (t_int, t_unit)));
+    (* http_server_set_http3(on) -> Unit: also serve HTTP/3 in the next listen; called before tls_configure *)
+    ("http_server_set_http3", Mono (TArrow (t_int, t_unit)));
     (* http_server_reload_tls(kind, a, b) -> Result(Int, String) *)
     ("http_server_reload_tls",    Mono (TArrow (t_int, TArrow (t_string, TArrow (t_string, TCon ("Result", [t_int; t_string]))))));
     (* http_server_plain_listener(port, pipeline_fn) -> Unit: an extra plain-HTTP port for the next listen *)
@@ -1563,10 +1586,12 @@ let builtin_bindings : (string * scheme) list =
        listener for the next listen; tls 0/1, protos the packed ALPN list *)
     ("http_server_add_listener",
      poly1 (fun a -> TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (TArrow (a, a), t_unit))))));
-    (* http_conn_is_tls(fd) -> Bool: the connection on fd runs over TLS *)
-    ("http_conn_is_tls",          Mono (TArrow (t_int, t_bool)));
-    (* http_conn_is_h2(fd) -> Bool: the connection on fd speaks HTTP/2 *)
-    ("http_conn_is_h2",           Mono (TArrow (t_int, t_bool)));
+    (* What the server recorded on a Conn's Socket: the client's numeric IP
+       ("" when no server made the Socket), whether the connection runs over
+       TLS, and its HTTP major version. *)
+    ("http_conn_peer",            Mono (TArrow (TCon ("Socket", []), t_string)));
+    ("http_conn_is_tls",          Mono (TArrow (TCon ("Socket", []), t_bool)));
+    ("http_conn_version",         Mono (TArrow (TCon ("Socket", []), t_int)));
     ("http_send_early_hints", Mono (TArrow (TCon ("Socket", []), TArrow (t_list (TCon ("Header", [])), t_unit))));
     (* WebSocket builtins — WsFrame and SelectResult declared in websocket.march *)
     ("ws_recv",   Mono (TArrow (t_int, TCon ("WsFrame", []))));

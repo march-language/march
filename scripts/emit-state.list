@@ -1,0 +1,86 @@
+# What unit emission reads from process state: the list scripts/check-emit-state.sh
+# checks lib/tir against.  The script's header says what each line means and what
+# to do when it fails.  Never edit this file alone: a new line here is a claim about
+# the pre-emit key of the object store (lib/cas/unit_key.ml).
+
+# Values of other modules that emitter files name.
+calls borrow.ml empty is_borrowed
+calls builtin_name.ml is of_string t
+calls builtin_table.ml is_builtin ret_ty
+calls case_handoff.ml body_reuses_scrut strip_scrut_decrc
+calls clo_flags.ml borrowed_params
+calls collision_set.ml compute is_colliding keeps_declared_tags
+calls dispatch_registry.ml is_sentinel lookup
+calls drop.ml mangle
+calls hot_reload.ml config is_entry_file_slot is_slot_actor_dispatch is_work_entry module_of_name needs_dispatch
+calls kind.ml build canonical_name empty is_actor_struct_type is_niche_shaped llvm_ty_of needs_rc_of niche_payload_ok niche_repr_of_concrete payload_needs_tag record_fields record_fields_short repr_of table unboxed_llvm_name unboxed_of_llvm_ty unboxed_of_type_name unboxed_types
+calls llvm_prepass.ml p_facts p_module p_mutual_fn_names p_mutual_groups p_target p_type_decls prepass t unit_view
+calls llvm_repl.ml emit_fns_fragment emit_repl_decl emit_repl_expr emit_repl_fn_with_closure_slot repl_slot_info
+calls llvm_shared.ml emit_shared fn_table_predicted
+calls lower_state.ml get_iface_methods is_module_init_fn
+calls lower_types.ml record_type_params reply_tir_name
+calls migrate_msg_pins.ml actor_of_decl has_actor_msg_repr
+calls mono.ml stdlib_impl_syms
+calls policy_dce.ml fold_expr
+calls pp.ml string_of_atom string_of_ty
+calls provenance.ml display_file effective_span entry_file find host origin_resolver render_meta
+calls tir.ml atom br_body br_tag br_vars branch did_name expr extern_decl fn_body fn_def fn_name fn_params fn_ret_ty show_ty tir_module tm_externs tm_fns tm_types ty type_def v_name v_ty var
+calls tir_names.ml actor_dispatch_suffix actor_drop_fn_name actor_drop_fn_prefix actor_msg_suffix actor_on_stop_suffix actor_struct_suffix apply_fn_base atom_cell_payload_slot atom_payload_tag_name atom_ty clo_drop_fn_name drop_fn_prefix f32_map2_known_length fn_local_counters fv_field_index has_runtime_prefix is_actor_dispatch_fn is_actor_inspect_fn is_actor_msg_name is_actor_on_stop_fn is_actor_state_name is_actor_struct_name is_apply_fn is_atom_cell is_auth_layer_fn is_clo_struct is_drop_fn is_fv_field is_iface_mangled is_migrate_check_name is_migrate_fn_name is_migrate_msg_wrapper_name is_once_fn migrate_check_suffix migrate_msg_wrapper_suffix record_drop_fn_name
+calls tir_verify.ml enabled
+calls unwind.ml active fn_has_pads releases
+
+# Module-level mutable state of the emitter files and of those modules.
+state borrow.ml _scalar_only hashed scalar-only variant types
+state borrow.ml _variant_decls hashed variant declarations borrow inference saw
+state clo_flags.ml table hashed borrowed parameters per function: call sites and trampolines release by it
+state collision_set.ml frozen hashed the frozen short-name collision set
+state dispatch_registry.ml table hashed dispatch sentinel rows
+state emit_trace.ml current own the recorder of the unit being emitted
+state emit_trace.ml hash own the digest function, set once at start-up
+state emit_trace.ml probes own the traced tables, registered at start-up
+state hot_reload.ml entry_file_fns hashed which bare names are the entry file's slots
+state hot_reload.ml stdlib_actor_fns hashed stdlib actor dispatch functions (never slots)
+state hot_reload.ml user_actor_fns hashed user actor dispatch functions
+state hot_reload.ml work_entry_fns hashed work entry points called through a slot
+state llvm_builtins.ml called_syms own written by emission, read by the shared unit; a split unit starts from an empty set (Llvm_unit.emit_unit) and its symbols are kept in its record
+state llvm_builtins.ml rc_checks hashed MARCH_SANITIZE: checked RC extras in the emitted code
+state llvm_ctx.ml _repr_audit own written by emission; read after it only under --verify-tir or MARCH_REPR_AUDIT, and then no unit is left out (Stage_backend.run)
+state llvm_ctx.ml repl_prior_fns not-read REPL sessions only; None in a compile
+state llvm_ctx.ml repr_audit_env not-read MARCH_REPR_AUDIT: no unit is left out when it is set (Stage_backend.run)
+state llvm_ctx.ml repr_audit_forced not-read --verify-tir: no unit is left out when it is on (Stage_backend.run)
+state llvm_rc_inline.ml env_disabled hashed MARCH_NO_INLINE_RC: the rewrite applied to every unit's text
+state llvm_toplevel.ml dbg_files not-read --debug-info tables: a --debug-info build is one unit, and no unit is left out when it is on
+state llvm_toplevel.ml dbg_next_id not-read --debug-info (see dbg_files)
+state llvm_toplevel.ml dbg_nodes not-read --debug-info (see dbg_files)
+state llvm_toplevel.ml dbg_prov_nodes not-read --debug-info (see dbg_files)
+state llvm_toplevel.ml dbg_subprograms not-read --debug-info (see dbg_files)
+state llvm_toplevel.ml debug_info hashed --debug-info
+state llvm_toplevel.ml native_triple not-read the host triple, a constant of the compiler binary; the target is in the view and in the driver's switches
+state llvm_toplevel.ml pin_main hashed the REPL JIT's switch for main's linkage
+state llvm_units.ml prof_hook own MARCH_EMIT_PROF timing output
+state lower_state.ml _module_init_fns hashed module-initialiser functions: a memoized module let is emitted differently
+state lower_state.ml _saved_iface_methods hashed through get_iface_methods: interface-method candidates of a bare call
+state lower_state.ml html_render_native hashed a lowering switch; hashed with the rest though emission does not read it
+state lower_types.ml record_type_params hashed type parameters of generic records: structural equality of a record
+state lower_types.ml type_params hashed type parameters of declared types
+state migrate_msg_pins.ml by_fn hashed pinned message types
+state migrate_msg_pins.ml pending hashed pins not yet resolved
+state migrate_msg_pins.ml pinned_names hashed pinned message types
+state migrate_msg_pins.ml pins hashed pinned message types
+state mono.ml stdlib_impl_syms hashed stdlib interface impls a user call must not resolve to
+state provenance.ml current_host hashed the host being lowered; None by emission
+state provenance.ml module_file traced the entry file: read through entry_file, by debug information only
+state provenance.ml pending traced spans not yet attached: read by span_of and effective_span only
+state provenance.ml table traced origins: find, span_of and effective_span record each lookup
+state tir_names.ml fn_local_counters hashed per-function numbering of registers and labels
+state unwind.ml active hashed whether any function has a cleanup pad
+state unwind.ml fns_with_pads hashed which functions have a cleanup pad
+state unwind.ml mode hashed MARCH_UNWIND, through Unwind.cas_tag
+state unwind.ml recorded hashed how many entries of the table each function has: Unit_key.unwind_of checks its walk against it (recorded_for)
+state unwind.ml supported hashed cleared for targets with no unwinder
+state unwind.ml table hashed the releases of each call, keyed by the call node: found by walking the unit's own bodies (Unit_key.unwind_of, which names Unwind.releases)
+state borrow.ml * not-read the emitter calls is_borrowed on the empty map, which falls through to the hardcoded extern table; the two tables it could reach are hashed above
+state lower_state.ml * not-read lowering's own state; the two functions called read the two tables above and nothing else
+state mono.ml * not-read monomorphisation's own state; the emitter reads one table, above
+state provenance.ml * not-read lowering and partition bookkeeping; emission reads positions through find and effective_span (traced), display_file is a function of its argument, origin_resolver runs in the partition, whose result is the unit's own functions, and host and render_meta are read under --debug-info only
+state tir_verify.ml * not-read --verify-tir switches: no unit is left out when the verifier is on (Stage_backend.run)

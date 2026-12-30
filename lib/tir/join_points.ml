@@ -361,8 +361,10 @@ let float_fn ?(rename = false) (changed : bool ref) (fn : Tir.fn_def)
 
     This is the conservative variant (binder names must match) run inside the
     post-Perceus opt loop. *)
+let settled : unit Fn_memo.t = Fn_memo.create ()
+
 let run ~changed (m : Tir.tir_module) : Tir.tir_module =
-  { m with Tir.tm_fns = List.map (float_fn changed) m.Tir.tm_fns }
+  Fn_memo.map_fns settled ~changed (fun ~changed fn -> float_fn changed fn) m
 
 (** P1 Layer 1: pre-Perceus alpha-merge.  Floats common leading lets even when
     arms bind the shared RHS under different (fresh ANF) names, substituting

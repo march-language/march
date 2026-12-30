@@ -208,8 +208,10 @@ let installed_dep_root ?coords ~root ((name, dep) as entry) =
     resolved relative to (a PathDep is relative to the DECLARING project's
     root, not the top-level one).  Dedup is by dep name, nearest-wins (a
     project's own direct dep shadows the same name pulled in transitively),
-    and a [visited] set guards against dependency cycles. *)
-let collect_transitive_deps ?coords visited (root, deps) =
+    and a [visited] set guards against dependency cycles.
+    [swap = (name, dir)] takes that package from [dir], whatever version is
+    installed, and walks the dependencies [dir] declares ([forge impact]). *)
+let collect_transitive_deps ?coords ?swap visited (root, deps) =
   (* Walk the dependency graph BREADTH-FIRST by depth, so a SHALLOWER dep
      always shadows a same-named dep reachable only through a deeper path.
      In particular every DIRECT dep of the root is claimed before any
@@ -239,6 +241,9 @@ let collect_transitive_deps ?coords visited (root, deps) =
               if Hashtbl.mem visited dep_name then None
               else begin
                 Hashtbl.add visited dep_name ();
+                let dep = match swap with
+                  | Some (name, dir) when name = dep_name -> Project.PathDep dir
+                  | _ -> dep in
                 Some (root, dep_name, dep)
               end)
             deps)
@@ -275,7 +280,7 @@ let build_scope ~release proj =
 
     [release=true]  → only prod [deps] are on the path (ships to users).
     [release=false] → [deps] + [dev-deps] + [dev-only-deps] are included. *)
-let lib_paths ?(release=false) proj =
+let lib_paths ?(release=false) ?swap proj =
   let lib_dir    = Filename.concat proj.Project.root "lib" in
   let config_dir = Filename.concat proj.Project.root "config" in
   (* Collect deps for the current build scope. *)
@@ -286,7 +291,7 @@ let lib_paths ?(release=false) proj =
   let coords = Project.dep_coords ~project_root:proj.Project.root in
   let visited = Hashtbl.create 16 in
   let transitive_deps =
-    collect_transitive_deps ~coords visited (proj.Project.root, scoped_deps) in
+    collect_transitive_deps ~coords ?swap visited (proj.Project.root, scoped_deps) in
   (* A dependency's lib/ may group modules into subfolders exactly like the
      primary package (e.g. lib/api, lib/wire).  The module resolver searches
      each lib path flatly, so expand every dep lib root into the root plus all
@@ -530,8 +535,8 @@ let dep_grants_file_of_env (env : string) : string option =
     leaves grants out: `forge audit` analyzes each dependency in its own
     scope, where its own forge.toml's grants do not apply (plan Q1) and
     must not be written into its tree. *)
-let lib_path_env ?(release=false) ?(grants=true) proj =
-  let all_lib_paths = lib_paths ~release proj in
+let lib_path_env ?(release=false) ?(grants=true) ?swap proj =
+  let all_lib_paths = lib_paths ~release ?swap proj in
   (* Put the resolved toolchain (project .march-version pin, else global) first
      on PATH so the bare `march` in the commands below uses the pinned version.
      Quote each path so a metachar in a project/dep path can't inject shell. *)
@@ -1178,6 +1183,16 @@ let output_ext = function
 
 type hcr_build = { prefix : string; public_key : string }
 
+(** What a hot-reload build of [proj] is compiled with; [None] when its
+    forge.toml has no complete [hot-reload] section. *)
+let hcr_of (proj : Project.project) : hcr_build option =
+  match proj.Project.project_type, proj.Project.hot_reload with
+  | (Project.App | Project.Tool), Some hr ->
+    (match hr.Project.hr_module_prefix, hr.Project.hr_public_key with
+     | Some prefix, Some public_key -> Some { prefix; public_key }
+     | _ -> None)
+  | _ -> None
+
 (** The compiler flags a build passes for the build's own settings: optimisation
     level, [--pmap-threshold], [--target], [--pin-main], [--dump-phases],
     hot-reload and the FFI/protocol/topology flags in [ffi_flags].  Shared by
@@ -1374,8 +1389,8 @@ let find_files_with_ext ext dir =
     | Some ancestors ->
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk ancestors acc path
-          else if Filename.check_suffix name ext
+          if is_dir path then walk ancestors acc path
+          else if Filename.check_suffix name ext && Sys.file_exists path
           then path :: acc
           else acc)
         acc (Sys.readdir d)
@@ -1549,7 +1564,7 @@ let protocol_flags ?(emit = true) ~root (sources : string list) : string =
     the compiler's baselines in [.forge/protocols/]): [forge deploy] builds
     against the environment's deploy baselines instead, and must not write
     the compiler's. *)
-let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
+let build ~release ?(hot_reload=release) ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
     ?(output_suffix = "") ?topology_env ?(extra_flags = "") ?protocol_flags:protocol_flags_override () =
   let t0 = Unix.gettimeofday () in
   (* Normalize cross-target aliases to the compiler's canonical form and derive
@@ -1650,8 +1665,24 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
         if total > 0 then
           Printf.printf "Islands: %d/%d compiled to %s\n%!" built total islands_dir
       in
+      (* From here the March program does the work when there is one
+         (forge/march/cmd_build.march), with the flags worked out here. *)
+      let handed ~flags =
+        March_program.run_result
+          ([ "build" ] @ (if release then [ "--release" ] else [])
+           @ (if hot_reload then [ "--hot-reload" ] else [])
+           @ (if dump_phases then [ "--dump-phases" ] else [])
+           @ (match target with Some t -> [ "--target"; t ] | None -> [])
+           @ (if output_suffix = "" then [] else [ "--suffix"; output_suffix ])
+           @ (if flags = "" then [] else [ "--flags"; flags ])
+           @ [ "--started"; Printf.sprintf "%.0f" (t0 *. 1000.) ])
+      in
       match proj.Project.project_type with
       | Project.Lib ->
+        (match handed ~flags:"" with
+        | Some (Error e) -> Error e
+        | Some (Ok ()) -> Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
+        | None ->
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
         let (failed, errors, warnings) = check_all ~library:true ~lib_path_env ~cache_dir files in
         print_build_summary ~t0 ~errors ~warnings;
@@ -1660,7 +1691,7 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
         else begin
           do_islands ();
           Ok (Printf.sprintf "checked %d file(s) in %s" (List.length files) lib_dir)
-        end
+        end)
       | Project.App | Project.Tool ->
         match Project.entry ~js:(match target with Some ("js" | "javascript") -> true | _ -> false) proj with
         | Error e -> Error e
@@ -1711,18 +1742,17 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
           if check_failed r then Error "typecheck failed" else Error e
         | Ok ffi_flags ->
           let hcr =
-            match proj.Project.project_type, proj.Project.hot_reload with
-            | (Project.App | Project.Tool), Some hr ->
-              (match hr.hr_module_prefix, hr.hr_public_key with
-               | Some prefix, Some public_key -> Some { prefix; public_key }
-               | _ -> None)
-            | _ -> None
+            if hot_reload then hcr_of proj else None
           in
           let protocol_flags =
             match protocol_flags_override with
             | Some f -> f
             | None -> protocol_flags ~root:proj.Project.root (entry_path :: files)
           in
+          match handed ~flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags) with
+          | Some (Error e) -> Error e
+          | Some (Ok ()) -> Ok output
+          | None ->
           (* The orphan check and the compile run at the same time
              (specs/progress/2026-12-02-forge-build-typechecks-twice.md): the
              compile starts in the background, writing into a private staging

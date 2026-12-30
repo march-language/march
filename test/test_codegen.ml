@@ -226,8 +226,10 @@ let test_tir_names_try_call () =
     (March_tir.Tir_names.is_try_call "try_call")
 
 let test_tir_names_test_and_setup_fn_names () =
-  Alcotest.(check string) "test_fn_name 0" "__march_test_0__" (March_tir.Tir_names.test_fn_name 0);
-  Alcotest.(check string) "test_fn_name 7" "__march_test_7__" (March_tir.Tir_names.test_fn_name 7);
+  let name m d nth = March_tir.Tir_names.test_fn_name ~mod_prefix:m ~display:d ~nth in
+  Alcotest.(check string) "test_fn_name" "__march_test_0884e2039471b6c7__" (name "M." "adds" 0);
+  Alcotest.(check bool) "the second test of a name is another function" true (name "M." "adds" 0 <> name "M." "adds" 1);
+  Alcotest.(check bool) "the module is part of the name" true (name "M." "adds" 0 <> name "N." "adds" 0);
   Alcotest.(check string) "setup_fn_name" "__march_setup__" March_tir.Tir_names.setup_fn_name;
   Alcotest.(check string) "setup_all_fn_name" "__march_setup_all__" March_tir.Tir_names.setup_all_fn_name
 
@@ -10408,6 +10410,40 @@ let test_cap_unused_needs_warning () =
   Alcotest.(check bool) "unused needs produces a diagnostic" true
     (March_errors.Errors.has_diagnostics ctx)
 
+(* `wide_needs`: a `needs` wider than the module's code, with what to write
+   instead.  [Some text] is the fix's text, [None] no hint. *)
+let wide_needs_fix src =
+  List.find_map (fun (d : March_errors.Errors.diagnostic) ->
+      if d.code <> March_errors.Errors.Code.wide_needs then None
+      else
+        match d.fix with
+        | Some { edit = March_errors.Errors.FReplace { text; _ }; _ } -> Some text
+        | Some { edit = March_errors.Errors.FDelete _; _ } -> Some "(delete)"
+        | _ -> Some "(no fix)")
+    (March_errors.Errors.sorted (typecheck src))
+
+let test_cap_wide_needs () =
+  let check what want src = Alcotest.(check (option string)) what want (wide_needs_fix src) in
+  let clock = "fn go() : Int needs IO.Clock do 1 end" in
+  check "narrower" (Some "needs IO.Clock") ("mod T do\n needs IO\n " ^ clock ^ "\nend");
+  check "the clause keeps its other entries" (Some "needs IO.Console, IO.Clock")
+    ("mod T do\n needs IO.Console, IO\n fn a() needs IO.Console do () end\n " ^ clock ^ "\nend");
+  check "covered by another line" (Some "(delete)")
+    ("mod T do\n needs IO\n needs IO.Clock\n " ^ clock ^ "\nend");
+  check "a scoped neighbour is not rewritten" (Some "(no fix)")
+    ("mod T do\n needs IO.FileRead(\"/etc\"), IO\n " ^ clock ^ "\nend");
+  check "a function names the wide one" None
+    ("mod T do\n needs IO\n fn all() needs IO do () end\n " ^ clock ^ "\nend");
+  check "both children, but not the parent" (Some "needs IO.FileRead, IO.FileWrite")
+    "mod T do\n needs IO.FileSystem\n fn r() needs IO.FileRead do () end\n fn w() needs IO.FileWrite do () end\nend";
+  check "a leaf has nothing narrower" None ("mod T do\n needs IO.Clock\n " ^ clock ^ "\nend");
+  check "main asks for what it likes" None ("mod T do\n needs IO\n " ^ clock ^ "\n fn main() do () end\nend");
+  check "a module with tests" None
+    ("mod T do\n needs IO\n " ^ clock ^ "\n test \"t\" do\n assert true\n end\nend");
+  check "an actor is judged with the module that declares it" (Some "needs IO.Clock")
+    ("mod T do\n needs IO\n mod Inner do\n needs IO.Console\n actor W do\n state { n : Int }\n init { n: 0 }\n on Tick() do\n let _ = println(\"x\")\n state\n end\n end\n end\n " ^ clock ^ "\nend");
+  check "nothing used is `unused_needs`" None "mod T do\n needs IO\n fn go() : Int do 1 end\nend"
+
 (* An extern block's Cap(X) counts as USING X, so `needs X` + an extern block
    must NOT trigger the "declared but not used" warning.  An extern block ALSO
    implies `IO.Foreign` (the FFI meta-capability), so a clean module declares
@@ -16563,6 +16599,34 @@ let test_compiled_unix_time_ms_parity () =
     ~expected:"true\ntrue\ntrue\ntrue"
     ()
 
+(** sys_uptime_ns (System.monotonic_ns): the two clocks agree, and successive
+    reads find a step under a millisecond.  As above, this does not hold the
+    entry in lib/tir/purity.ml: it passes without it. *)
+let test_compiled_sys_uptime_ns_parity () =
+  assert_compiled_interp_parity
+    ~name:"march_sys_uptime_ns"
+    ~src:"mod UptimeNsParity do\n\
+    \  needs IO.Console\n\
+         \  fn step(tries : Int, best : Int) : Int do\n\
+         \    if tries == 0 do best\n\
+         \    else\n\
+         \      let a = System.monotonic_ns()\n\
+         \      let b = System.monotonic_ns()\n\
+         \      step(tries - 1, (if b > a && b - a < best do b - a else best end))\n\
+         \    end\n\
+         \  end\n\
+         \  fn main() needs IO.Console do\n\
+         \    let before = System.monotonic_time()\n\
+         \    let ns = System.monotonic_ns()\n\
+         \    let later = System.monotonic_time()\n\
+         \    println(ns / 1000000 >= before && ns / 1000000 <= later)\n\
+         \    let best = step(20000, 1000000)\n\
+         \    println(best > 0 && best < 1000000)\n\
+         \  end\n\
+          end\n"
+    ~expected:"true\ntrue"
+    ()
+
 (** int_div_euclid: native codegen must route through march_checked_ediv and
     match the interpreter's Euclidean quotient across all four sign quadrants.
     Pre-fix the builtin had no llvm_emit mapping, so compiling ANY caller failed
@@ -20717,6 +20781,7 @@ declare ptr  @march_record_put3(ptr %rec, ptr %key, ptr %val)
 declare ptr  @march_record_from_list(ptr %list)
 declare ptr  @march_record_from_list_k(ptr %list, i64 %kind)
 declare ptr  @march_record_field_dyn(ptr %rec, ptr %name, i64 %len)
+declare double @march_record_field_dyn_float(ptr %rec, ptr %name, i64 %len)
 declare ptr  @march_record_update_dyn(ptr %rec, i64 %n, ...)
 declare ptr  @march_int_to_string(i64 %n)
 declare ptr    @march_float_to_string(double %f)
@@ -20889,6 +20954,7 @@ declare ptr  @march_brotli_encode(ptr %b, i64 %mode, i64 %quality)
 declare ptr  @march_brotli_decode(ptr %b)
 ; System introspection builtins
 declare i64  @march_sys_uptime_ms()
+declare i64  @march_sys_uptime_ns()
 declare i64  @march_sys_heap_bytes()
 declare i64  @march_sys_word_size()
 declare i64  @march_sys_minor_gcs()
@@ -21015,6 +21081,21 @@ declare ptr  @march_udp_stats(i64 %fd)
 declare ptr  @march_udp_send_batch(i64 %fd, ptr %addr, ptr %payloads)
 declare ptr  @march_udp_send_many(i64 %fd, ptr %pairs)
 declare ptr  @march_udp_recv_batch(i64 %fd, i64 %max_msgs, i64 %max_size, i64 %timeout_ms)
+declare ptr  @march_quic_listen(ptr %host, i64 %port, ptr %cert, ptr %key, i64 %files, ptr %alpn, ptr %options)
+declare ptr  @march_quic_connect(ptr %host, i64 %port, i64 %trust_mode, ptr %trust, ptr %alpn, ptr %options)
+declare ptr  @march_quic_accept(i64 %endpoint, i64 %timeout_ms)
+declare i64  @march_quic_local_port(i64 %endpoint)
+declare void @march_quic_close_endpoint(i64 %endpoint, i64 %drain_ms)
+declare ptr  @march_quic_open(i64 %conn, i64 %uni, i64 %timeout_ms)
+declare ptr  @march_quic_accept_stream(i64 %conn, i64 %uni, i64 %timeout_ms)
+declare ptr  @march_quic_conn_info(i64 %conn)
+declare ptr  @march_quic_stats(i64 %conn)
+declare void @march_quic_close(i64 %conn, i64 %code, ptr %reason)
+declare ptr  @march_quic_write(i64 %stream, ptr %data, i64 %timeout_ms)
+declare ptr  @march_quic_finish(i64 %stream)
+declare void @march_quic_reset(i64 %stream, i64 %code)
+declare ptr  @march_quic_read(i64 %stream, i64 %max, i64 %timeout_ms)
+declare void @march_quic_stop(i64 %stream, i64 %code)
 declare void @march_sleep_ms(i64 %ms)
 declare ptr  @march_tcp_peer_addr(i64 %fd)
 declare ptr  @march_http_parse_request(ptr %raw)
@@ -21027,11 +21108,13 @@ declare ptr  @march_http_server_tls_configure(i64 %kind, ptr %a, ptr %b, i64 %po
 declare void @march_http_server_set_timeouts(i64 %handshake_secs, i64 %header_secs, i64 %progress_secs)
 declare void @march_http_server_set_max_request(i64 %n)
 declare void @march_http_server_set_main_protocols(i64 %protos)
+declare void @march_http_server_set_http3(i64 %on)
 declare ptr  @march_http_server_reload_tls(i64 %kind, ptr %a, ptr %b)
 declare void @march_http_server_plain_listener(i64 %port, ptr %pipeline)
 declare void @march_http_server_add_listener(i64 %port, i64 %tls, i64 %protos, ptr %pipeline)
-declare i64  @march_http_conn_is_tls(i64 %fd)
-declare i64  @march_http_conn_is_h2(i64 %fd)
+declare i64  @march_http_conn_is_tls(ptr %sock)
+declare i64  @march_http_conn_version(ptr %sock)
+declare ptr  @march_http_conn_peer(ptr %sock)
 declare void @march_http_send_early_hints(ptr %socket, ptr %headers)
 declare void @march_ws_handshake(i64 %fd, ptr %key)
 declare ptr  @march_ws_recv(i64 %fd)
@@ -24760,6 +24843,7 @@ let codegen_suites =
           Alcotest.test_case "declared needs ok"         `Quick test_cap_needs_declared_ok;
           Alcotest.test_case "missing needs error"       `Quick test_cap_missing_needs_error;
           Alcotest.test_case "unused needs warning"      `Quick test_cap_unused_needs_warning;
+          Alcotest.test_case "wide needs hint"           `Quick test_cap_wide_needs;
           Alcotest.test_case "extern block counts as cap use" `Quick test_cap_extern_block_counts_as_use;
           Alcotest.test_case "supertype covers subtype"  `Quick test_cap_supertype_covers_subtype;
           Alcotest.test_case "wrong subtype error"       `Quick test_cap_needs_wrong_subtype;
@@ -25231,6 +25315,8 @@ let codegen_suites =
       ( "unix_time_ms", [
           Alcotest.test_case "unix_time_ms builtin links and matches interp" `Quick
             test_compiled_unix_time_ms_parity;
+          Alcotest.test_case "sys_uptime_ns: agrees with sys_uptime_ms, in finer steps" `Quick
+            test_compiled_sys_uptime_ns_parity;
         ] );
       ( "string_concat_n", [
           Alcotest.test_case "every argument is borrowed, at any arity" `Quick
@@ -25334,6 +25420,7 @@ let codegen_suites =
   @ Test_trmc.suites (* TRMC Phase 1: tail-recursion-modulo-cons eligibility *)
   @ Test_dce_pre_mono.suites (* the pre-mono prune and Mono's pruned-name tripwire *)
   @ Test_lazy_lower.suites (* lazy lowering of stdlib bodies: stubs, walk, tripwire *)
+  @ Test_opt_memo.suites (* the optimiser's per-function memory and one-walk DCE *)
   @ prune_roots_tests
   @ Test_provenance.suites (* A2: provenance side table + --debug-info *)
   @ Test_fresh_names.suites (* function-local fresh-name counters *)

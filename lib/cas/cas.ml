@@ -416,13 +416,14 @@ let copy_artifact ~(src : string) ~(dest : string) : bool =
     in
     same_file || copy_file_exec ~src ~dest
 
-(* The files a `--compile-so` build writes NEXT TO its artifact: the
-   hot-reload manifest and the actor schema file (bin/main.ml). They are
+(* The files a build writes NEXT TO its artifact: for `--compile-so` the
+   hot-reload manifest and the actor schema file, for `--test-facts` the test
+   program's facts (bin/main.ml). They are
    part of the build's output, so they are cached with it: a hit that
    restored only the .so left `forge deploy hot` and `forge test
    --upgrade-from` with "no manifest"
    (specs/progress/2026-09-25-cas-hit-restores-so-sidecars.md). *)
-let sidecar_suffixes = [ ".hcr_manifest"; ".schemas.json" ]
+let sidecar_suffixes = [ ".hcr_manifest"; ".schemas.json"; ".testfacts" ]
 
 (* [<blob>.sidecars] lists the suffixes stored for [ch], one per line; its
    presence is what says "this entry's sidecars were recorded" (an entry

@@ -40,9 +40,8 @@ mod ForgeBuildPaths do
     n >= m && string_slice(s, n - m, m) == suffix
   end
 
-  -- A directory's entries in byte order, which is the order OCaml's
-  -- `compare` sorts them in.
-  pfn sorted_entries(dir : String) : List(String) do
+  doc "A directory's entries in byte order, which is the order OCaml's `compare` sorts them in."
+  fn sorted_entries(dir : String) : List(String) do
     match Dir.list(dir) do
       Ok(Ok(names)) ->
         List.sort_by(List.filter(names, fn n -> n != "." && n != ".."), fn (a, b) -> ForgeText.order(a, b) <= 0)
@@ -115,6 +114,28 @@ mod ForgeBuildPaths do
   """
   fn find_march_files(dir : String) : List(String) do
     files_walk(Nil, Nil, dir)
+  end
+
+  @[no_warn_recursion]
+  pfn named_walk(ancestors : List(String), wanted : String -> Bool, dangling : Bool, d : String) : List(String) do
+    match enter(ancestors, d) do
+      None -> Nil
+      Some(inside) ->
+        List.flat_map(sorted_entries(d), fn name ->
+          let path = join(d, name)
+          if is_dir(path) do named_walk(inside, wanted, dangling, path)
+          else if wanted(name) && (dangling || exists(path)) do [path]
+          else Nil end end)
+    end
+  end
+
+  doc """
+  The files under `dir` whose name is `wanted`, in the order a walk meets
+  them: each directory's entries by name.  A link that leads nowhere is left
+  out, unless `dangling`.
+  """
+  fn files_named(dir : String, dangling : Bool, wanted : String -> Bool) : List(String) do
+    named_walk(Nil, wanted, dangling, dir)
   end
 
   @[no_warn_recursion]
@@ -283,13 +304,35 @@ mod ForgeBuildPaths do
   .forge/generated and config/ when they are there.
   """
   fn lib_paths(world : ForgeProject.FpWorld, release : Bool, proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
+    scoped_lib_paths(world, build_scope(release, proj), proj)
+  end
+
+  doc "`lib_paths`, for the dependencies in `scope`."
+  fn scoped_lib_paths(world : ForgeProject.FpWorld, scope : List((String, ForgeProject.FpDep)), proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
     let coords = coords_of(proj.root)
-    match collect_transitive_deps(world, coords, proj.root, build_scope(release, proj)) do
+    match collect_transitive_deps(world, coords, proj.root, scope) do
       (entries, loads) ->
         let gen = join(proj.root, ".forge/generated")
         let config = join(proj.root, "config")
         let tail = List.append((if exists(gen) do [gen] else Nil end), (if exists(config) do [config] else Nil end))
         (List.append(all_lib_paths(world, coords, entries), List.append(collect_lib_dirs(join(proj.root, "lib")), tail)), loads)
+    end
+  end
+
+  doc """
+  The directories of MARCH_LIB_PATH for the project with everything it can
+  run: the dependencies of `scope`, its own lib/, the generated and config/
+  directories, and test/.
+  """
+  fn lib_paths_with_tests(world : ForgeProject.FpWorld, scope : List((String, ForgeProject.FpDep)),
+                          proj : ForgeProject.FpProject) : (List(String), List(FbLoaded)) do
+    let coords = coords_of(proj.root)
+    match collect_transitive_deps(world, coords, proj.root, scope) do
+      (entries, loads) ->
+        let own = List.flat_map(["lib", ".forge/generated", "config", "test"], fn d ->
+          let dir = join(proj.root, d)
+          if exists(dir) do collect_lib_dirs(dir) else Nil end)
+        (List.append(all_lib_paths(world, coords, entries), own), loads)
     end
   end
 
@@ -555,6 +598,23 @@ mod ForgeBuildPaths do
     end
   end
 
+  doc "`path_prefix`, or \"\" without a March home or a toolchain."
+  fn toolchain_prefix(march_home : Option(String), cwd : String) : String do
+    match march_home do
+      None -> ""
+      Some(home) ->
+        match path_prefix(home, cwd) do
+          Ok(p) -> p
+          Err(_) -> ""
+        end
+    end
+  end
+
+  doc "The value of a MARCH_LIB_PATH assignment in a shell command."
+  fn quoted_paths(paths : List(String)) : String do
+    string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":")
+  end
+
   doc """
   The shell prefix every `march` of a build runs under: the resolved
   toolchain first on PATH, the [refine] limit, MARCH_DEP_GRANTS when
@@ -565,15 +625,8 @@ mod ForgeBuildPaths do
                   proj : ForgeProject.FpProject) : (Result(String, String), List(FbLoaded)) do
     match lib_paths(world, release, proj) do
       (paths, loads) ->
-        let toolchain = match march_home do
-          None -> ""
-          Some(home) ->
-            match path_prefix(home, cwd) do
-              Ok(p) -> p
-              Err(_) -> ""
-            end
-        end
-        let quoted = string_join(List.map(paths, fn p -> ForgeText.shell_quoted(p)), ":")
+        let toolchain = toolchain_prefix(march_home, cwd)
+        let quoted = quoted_paths(paths)
         let rlimit = match proj.refine_rlimit do
           Some(n) -> "MARCH_REFINE_RLIMIT=" ++ int_to_string(n) ++ " "
           None -> ""

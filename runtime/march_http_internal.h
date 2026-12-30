@@ -134,7 +134,14 @@ void *march_conn_from_h2(const struct march_h2_request *r, void *sock);
  * Conn, by every Conn built from it (march_conn_from_parsed). When the
  * connection ends, march_http_conn_sock_done closes it and drops the
  * server's reference; call it before close(fd). */
-void *march_http_conn_sock(int fd);
+struct sockaddr;
+#define MARCH_HTTP_V1 1                /* HTTP/1.x */
+#define MARCH_HTTP_V2 2
+#define MARCH_HTTP_V3 3
+/* [peer], [tls] and [version] are what HttpServer.peer_addr, scheme and
+ * http_version answer for every Conn over the box; they never change. A
+ * [peer] that is not an INET address (AF_UNSPEC) reads "". */
+void *march_http_conn_sock(int fd, const struct sockaddr *peer, int tls, int version);
 void march_http_conn_sock_done(void *sock);
 /* The same close for a connection whose fd is handed on (to a WebSocket
  * thread), not closed: no drain, no shutdown. */
@@ -201,7 +208,10 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
  * call); resp->scratch_used carries forward so iovecs from multiple pipelined
  * responses share the TLS scratch buffer without overlap.
  * Use the batch pattern: init bresp once, call clear_no_free + this per req,
- * accumulate iovecs into batch_iov[], then writev the entire batch at once. */
+ * accumulate iovecs into batch_iov[], then writev the entire batch at once.
+ * alt_svc: an Alt-Svc value to send unless [headers] has one of its own (a
+ * string that lives as long as the process), or NULL. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive, int head_only);
+                                 void *body, int keep_alive, int head_only,
+                                 const char *alt_svc);

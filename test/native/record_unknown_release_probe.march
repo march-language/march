@@ -1,0 +1,82 @@
+-- What a record of unknown shape holds is released once, when the record is.
+-- Before the fix every read of a field kept a reference to the record, and
+-- releasing a record built at run time freed its cell and leaked its fields.
+-- Each leg replaces or keeps heap fields and checks that the original record
+-- is intact, so a release of a reference it did not own is a wrong length here
+-- and a use-after-free under ASAN.
+mod RecordUnknownRelease do
+  needs IO.Console
+
+  fn mk(i : Int) do
+    record_from_list([("name", "n" ++ int_to_string(i)), ("tag", "t" ++ int_to_string(i))])
+  end
+  fn rename(r, n) do { r with name: n ++ "!" } end
+  fn size(r) do string_length(r.name) + string_length(r.tag) end
+
+  fn reads(i : Int, acc : Int) : Int do
+    if i <= 0 do acc else reads(i - 1, acc + size(mk(i))) end
+  end
+
+  fn updates(i : Int, acc : Int) : Int do
+    if i <= 0 do acc
+    else
+      let r = mk(i)
+      let s = { r with name: "longer" ++ int_to_string(i) }
+      let t = rename(s, "in a function")
+      let u = { { t with tag: s.name ++ "+" } with tag: r.tag ++ t.name }
+      updates(i - 1, acc + size(r) + size(s) + size(t) + size(u))
+    end
+  end
+
+  fn floats(i : Int, acc : Float) : Float do
+    if i <= 0 do acc
+    else
+      let r = record_put(mk(i), "f", 1.5)
+      let s = { r with f: r.f +. 1.0 }
+      floats(i - 1, acc +. s.f)
+    end
+  end
+
+  fn nested(i : Int, acc : Int) : Int do
+    if i <= 0 do acc
+    else
+      let r = record_from_list([("a", { p: i, q: "a" ++ int_to_string(i) }), ("b", { p: i, q: "b" })])
+      let s = { r with b: { p: 1, q: "new" ++ int_to_string(i) } }
+      let t = { s with b: { s.b with q: s.a.q ++ s.b.q } }
+      nested(i - 1, acc + string_length(t.b.q) + string_length(r.b.q) + t.b.p)
+    end
+  end
+
+  -- The replaced field changes type, so the drop of the old layout must not run.
+  fn puts(i : Int, acc : Int) : Int do
+    if i <= 0 do acc
+    else
+      let r = { x: [i, i], y: "y" ++ int_to_string(i) }
+      let s = record_put(r, "x", "x" ++ int_to_string(i))
+      let t = record_put(s, "z", r.y ++ s.x)
+      puts(i - 1, acc + string_length(s.x) + string_length(t.z) + List.length(r.x))
+    end
+  end
+
+  fn main() do
+    let w = reads(3, 0) + updates(3, 0) + nested(3, 0) + puts(3, 0)
+    let wf = floats(3, 0.0)
+    let a0 = live_allocs()
+    let a = reads(200, 0)
+    let a1 = live_allocs()
+    let b = updates(200, 0)
+    let a2 = live_allocs()
+    let c = floats(200, 0.0)
+    let a3 = live_allocs()
+    let d = nested(200, 0)
+    let a4 = live_allocs()
+    let e = puts(200, 0)
+    let a5 = live_allocs()
+    println("warmup " ++ int_to_string(w) ++ " " ++ float_to_string(wf))
+    println("reads: total " ++ int_to_string(a) ++ ", growth " ++ int_to_string(a1 - a0))
+    println("updates: total " ++ int_to_string(b) ++ ", growth " ++ int_to_string(a2 - a1))
+    println("floats: total " ++ float_to_string(c) ++ ", growth " ++ int_to_string(a3 - a2))
+    println("nested: total " ++ int_to_string(d) ++ ", growth " ++ int_to_string(a4 - a3))
+    println("puts: total " ++ int_to_string(e) ++ ", growth " ++ int_to_string(a5 - a4))
+  end
+end

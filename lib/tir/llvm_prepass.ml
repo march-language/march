@@ -90,10 +90,12 @@ let prepass
   (* Distributed OTP L4: populate CAS hash maps for remote_ref_hashes constant folding. *)
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_impl_hashes) remote_impl_hashes;
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_sig_hashes)  remote_sig_hashes;
-  (* Record shape metadata requires the native runtime (march_extras.c);
-     the WASM runtime does not provide march_record_set_shape. *)
-  ctx.Llvm_ctx.shape_meta <- not (Llvm_toplevel.is_wasm_target target);
+  ctx.Llvm_ctx.native_rt <- not (Llvm_toplevel.is_wasm_target target);
   Llvm_toplevel.build_ctor_info ctx m;
+  (* A browser module is downloaded, so it carries record shapes only when
+     something reads them. *)
+  ctx.Llvm_ctx.shape_meta <-
+    ctx.Llvm_ctx.native_rt || Llvm_emit_data.needs_record_shapes ctx m;
   (* Register user-defined extern functions *)
   Llvm_toplevel.register_externs ctx m.Tir.tm_externs;
   List.iter (fun fn ->
@@ -172,3 +174,10 @@ let prepass
     p_type_decls = Buffer.contents ctx.Llvm_ctx.preamble;
     p_mutual_groups = mutual_groups; p_mutual_fn_names = mutual_fn_names }
 
+
+let unit_view (p : t) : t =
+  let m = p.p_module in
+  let stub (fn : Tir.fn_def) = { fn with Tir.fn_body = Tir.ETuple [] } in
+  { p with
+    p_module = { m with Tir.tm_fns = List.map stub m.Tir.tm_fns };
+    p_impl_hashes = Hashtbl.create 0 }

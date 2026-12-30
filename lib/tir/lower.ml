@@ -1316,7 +1316,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 let fn =
                   if not (lazy_on && mod_is_stdlib
                           && March_typecheck.Typecheck_builtins.span_is_stdlib
-                               def.fn_name.span)
+                               def.fn_name.span
+                          && not (Lower_state.in_granted_package def.fn_name.span.file))
                   then lower_named ()
                   else begin
                     let bare = def.fn_name.txt in

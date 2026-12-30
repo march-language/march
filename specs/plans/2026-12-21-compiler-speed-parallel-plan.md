@@ -452,6 +452,11 @@ forgepm's compile.
 
 **C3b. The optimiser's changed-function worklist** (C1 candidates 2 and 3). Lane C. Up to about
 3% of the compile at identical output.
+- **Done 2026-12-28** (`specs/progress/2026-12-28-opt-remembers-settled-functions.md`), as a memory
+  keyed on each function's value instead of a changed set, together with a DCE that is no longer
+  quadratic in a body's length. The "later, separately" items below are still open, and are worth
+  little now: rounds 4 and 5 cost 0.15 and 0.12 s on forgepm. The dev-build profile that replaces C1's
+  numbers is `specs/plans/audits/2026-12-28-tir-dev-build-profile.md`.
 - Do: carry the set of functions changed in the previous round; the per-function passes
   (`Join_points`, `Known_call`, `Cprop`, `Fold`, `Simplify`, `Fusion.run_struct`) visit only
   those; skip `Dce.run`'s reachability after a round in which no inliner changed anything; keep
@@ -467,7 +472,8 @@ forgepm's compile.
   6,000 lookups over 12,000 entries on forgepm. Index by base name once, keeping
   `List.find_opt`'s first-match rule for duplicate base names. Guard: the IR oracle at zero diff.
 
-**C3d. Hot-reload tables from one serialisation** (C1 candidate 4). Lane C, after C2. 2.4% of
+**C3d. Hot-reload tables from one serialisation** (C1 candidate 4). Lane C, after C2. Dev builds
+have no hot-reload tables since 2026-12-28, so this now concerns release builds only. 2.4% of
 forgepm's compile, hot-reload builds only: `hr_slot_hashes` and `hr_canon_type_sigs` serialise each
 function again in canonical form. Guard: two-node deploy scenarios and `test_cas`.
 
@@ -537,6 +543,12 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
   `MARCH_ECHO_CC` shows clang running on one unit.
 - Expected with two units: on topology (93% stdlib) about a third off a compile; on forgepm
   (30% stdlib) at most 30% of clang, about 8% of a compile. The forgepm value comes with B7.
+- Done 2026-12-25 (`specs/progress/2026-12-25-object-store.md`), keyed on the unit's IR text, so
+  every unit was still emitted.
+- Emission skipped 2026-12-26 (`specs/progress/2026-12-26-emit-skip.md`): a record per unit under
+  a key computed before emission. forgepm body edit, 8 units: 7 not emitted, `llvm-emit` 5.9 s to
+  3.3 s, back end 8.4 s to 5.6 s (medians of 5 alternating runs). A type edit leaves none out.
+  `module` against the size split, measured again: equal on wall time, so the default stays.
 
 **B6. `lld` on macOS.** Measure, then switch or record why not.
 
@@ -554,6 +566,12 @@ stdlib-derived code together until B7. Lower M2's pins to the prototype's.
 ### Lane A
 
 **A3. Dependencies typechecked once** (incremental plan, Phase 2; read its bullets first).
+- **Status, 2026-12-26: done in one change, on by default**, with a narrower scope than the PRs
+  below: one layer for all dependencies, built by a forked child so a build that makes the layer
+  and one that finds it run the same code, a verify mode, no proof reuse, the stdlib cache left
+  in place. A re-measure after A7, A8 and A9 put the dependencies' share of pass 2 at 1.9 to 2.0 s
+  in each of the check and the compile. `specs/progress/2026-12-26-typecheck-dependency-layer.md`,
+  `specs/features/typecheck-layer.md`. The bullets below are the plan as written.
 - Files: new `lib/typecheck/typecheck_layer.ml`; new `bin/stage_typecheck.ml`.
 - Do: the stdlib and each dependency package become closed layers cached under `~/.march/cas/`,
   keyed on the package's sources, the compiler identity, the layers beneath, and the typechecker

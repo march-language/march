@@ -14385,7 +14385,9 @@ type pass_memo_run =
     pr_lemma_envs : int;  (** [Lemma_reduce] environments built *)
     pr_budget : int  (** what the witness budget has left after the check *) }
 
-let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
+(* [early]: whether metric certificates are decided before the encoder, which
+   spares the second pass these tests are about ([early_certs_suite]). *)
+let pass_memo_run ?(early = false) ~(memo : bool) (src : string) : pass_memo_run =
   let m = March_desugar.Desugar.desugar_module (parse src) in
   let listmod, list_path = Lazy.force stdlib_list_mod in
   let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
@@ -14396,9 +14398,13 @@ let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
   let p0 = !RC.passes_run and t0 = !RC.term_builds and e0 = !W.env_builds in
   let l0 = !March_refinecheck.Lemma_reduce.env_builds in
   let saved = Sys.getenv_opt "MARCH_REFINE_PASS_MEMO" in
+  let saved_early = Sys.getenv_opt "MARCH_REFINE_EARLY_CERTS" in
   Unix.putenv "MARCH_REFINE_PASS_MEMO" (if memo then "1" else "0");
+  Unix.putenv "MARCH_REFINE_EARLY_CERTS" (if early then "1" else "0");
   Fun.protect
-    ~finally:(fun () -> Unix.putenv "MARCH_REFINE_PASS_MEMO" (Option.value ~default:"1" saved))
+    ~finally:(fun () ->
+      Unix.putenv "MARCH_REFINE_PASS_MEMO" (Option.value ~default:"1" saved);
+      Unix.putenv "MARCH_REFINE_EARLY_CERTS" (Option.value ~default:"1" saved_early))
     (fun () -> RC.check_module ~stdlib_files:[ list_path; prelude_path ] ~type_map errors m);
   let show (d : March_errors.Errors.diagnostic) =
     let sp = d.March_errors.Errors.span in
@@ -14409,6 +14415,156 @@ let pass_memo_run ~(memo : bool) (src : string) : pass_memo_run =
   { pr_diags = List.map show (March_errors.Errors.sorted errors);
     pr_passes = !RC.passes_run - p0; pr_terms = !RC.term_builds - t0; pr_envs = !W.env_builds - e0;
     pr_lemma_envs = !March_refinecheck.Lemma_reduce.env_builds - l0; pr_budget = !W.wall_budget }
+
+(* Metric certificates decided before the encoder ([early_metric_certs]).
+   Every fixture is checked by both routes; the diagnostics must be equal, and
+   the number of passes says which route each certificate took. *)
+let early_certs_suite =
+  let module RC = March_refinecheck.Refine_check in
+  let module RT = March_refinecheck.Refine_term in
+  let both src =
+    let run early =
+      let c0 = !RC.early_certified in
+      let r = pass_memo_run ~early ~memo:true src in
+      let certs =
+        List.sort compare
+          (Hashtbl.fold
+             (fun (sp : March_ast.Ast.span) c acc ->
+               Printf.sprintf "%s:%d: %s" sp.March_ast.Ast.file sp.March_ast.Ast.start_line c :: acc)
+             RT.last_certs [])
+      in
+      let frontier =
+        List.sort compare
+          (Hashtbl.fold (fun f () acc -> f :: acc) March_refinecheck.Reflect_state.check_frontier [])
+      in
+      (r, !RC.early_certified - c0, certs, frontier)
+    in
+    let late, none, late_certs, late_frontier = run false in
+    let early, n, early_certs, early_frontier = run true in
+    (* What the hot-reload slot hashes read. *)
+    Alcotest.(check (list string)) "functions some proof unfolded identical" late_frontier early_frontier;
+    Alcotest.(check int) "the switch turns it off" 0 none;
+    Alcotest.(check (list string)) "diagnostics identical" late.pr_diags early.pr_diags;
+    Alcotest.(check (list string)) "certificates identical" late_certs early_certs;
+    (late.pr_passes, early.pr_passes, n, early.pr_diags)
+  in
+  let expect ~late ~early ~certified src =
+    let l, e, n, diags = both src in
+    Alcotest.(check (list int)) "passes (late, early), functions certified early" [ late; early; certified ] [ l; e; n ];
+    diags
+  in
+  [ gated "a metric its guards prove is certified early: one pass" (fun () ->
+        let diags = expect ~late:2 ~early:1 ~certified:1 pass_memo_src in
+        Alcotest.(check bool) "the fixture has diagnostics" true (diags <> []))
+  ; gated "a metric that needs a callee's contract is left to the late route" (fun () ->
+        (* [less]'s contract is another proof's result, and a proof may use
+           the equation of the function being certified, so the early route
+           must not see it.  Certified early only if [defs] kept contracts. *)
+        ignore
+          (expect ~late:2 ~early:2 ~certified:0
+             "mod M do\n\
+             \  fn less(n : {Int | _ > 0}) : {Int | _ < n && _ >= 0} do n - 1 end\n\
+             \  @[decreases(n)]\n\
+             \  fn f(n : {Int | _ >= 0}) : Int do\n\
+             \    if n == 0 do 0 else f(less(n)) end\n\
+             \  end\n\
+              end\n"))
+  ; gated "a callee's FALSE contract certifies nothing" (fun () ->
+        (* [less] returns [n], so [f] never ends.  Before the gate runs,
+           [defs] still holds the contract [less] breaks; read there, it
+           would certify [f]. *)
+        let diags =
+          expect ~late:1 ~early:1 ~certified:0
+            "mod M do\n\
+            \  fn less(n : {Int | _ > 0}) : {Int | _ < n && _ >= 0} do n end\n\
+            \  @[decreases(n)]\n\
+            \  fn f(n : {Int | _ >= 0}) : Int do\n\
+            \    if n == 0 do 0 else f(less(n)) + 1 end\n\
+            \  end\n\
+             end\n"
+        in
+        Alcotest.(check bool) "the false contract is reported" true
+          (List.exists (fun d -> contains d "does not satisfy its return type") diags))
+  ; gated "a metric that needs a reflected function takes one pass more" (fun () ->
+        ignore
+          (expect ~late:3 ~early:2 ~certified:1
+             "mod M do\n\
+             \  @[decreases(n)]\n\
+             \  fn drop_one(n : Int) : Int do\n\
+             \    if n <= 0 do 0 else\n\
+             \      if n == 1 do drop_one(0) else n - 1 end\n\
+             \    end\n\
+             \  end\n\
+             \  @[decreases(n)]\n\
+             \  fn countdown(n : Int) : Int do\n\
+             \    if n <= 1 do 0 else countdown(drop_one(n)) end\n\
+             \  end\n\
+              end\n"))
+  ; gated "a metric that does not decrease is certified by neither route" (fun () ->
+        let diags =
+          expect ~late:1 ~early:1 ~certified:0
+            "mod M do\n\
+            \  cap verified\n\
+            \  @[decreases(n)]\n\
+            \  fn f(n : {Int | _ >= 0}) : Int do\n\
+            \    if n == 0 do 0 else f(n) end\n\
+            \  end\n\
+             end\n"
+        in
+        Alcotest.(check bool) "it is reported" true (List.exists (fun d -> contains d "decrease") diags))
+  ; gated "a user function named like a builtin is not taken for it" (fun () ->
+        (* `-2 + n` through a user `negate` that adds: no decrease. *)
+        ignore
+          (expect ~late:1 ~early:1 ~certified:0
+             "mod M do\n\
+             \  fn negate(n : Int) : Int do n + 10 end\n\
+             \  @[decreases(n)]\n\
+             \  fn f(n : {Int | _ >= 0}) : Int do\n\
+             \    if n == 0 do 0 else f(n + negate(1)) end\n\
+             \  end\n\
+              end\n"))
+  ; gated "a metric search that fails leaves no trace in the hot-reload hashes" (fun () ->
+        (* The search tries a metric for [walk], which unfolds [step], and
+           proves none.  Those tries are not proofs. *)
+        ignore
+          (expect ~late:2 ~early:1 ~certified:1
+             "mod M do\n\
+             \  @[decreases(n)]\n\
+             \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
+             \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
+             \  end\n\
+             \  fn step(n : Int) : Int do if n > 5 do n - 1 else n end end\n\
+             \  fn walk(n : Int, stop : Int) : Int do\n\
+             \    if n == stop do 0 else walk(step(n), stop) end\n\
+             \  end\n\
+             \  @[lemma]\n\
+             \  fn walk_zero(n : Int) : {Unit | walk(n, n) == 0} do\n\
+             \    ()\n\
+             \  end\n\
+              end\n"))
+  ; gated "a metric search that succeeds restarts on the late route" (fun () ->
+        (* [up] has no written metric and a lemma needs it: the search proves
+           `hi - lo`.  The early pass is thrown away, then the late route runs
+           its own passes. *)
+        let l, e, n, _ =
+          both
+            "mod M do\n\
+            \  @[decreases(n)]\n\
+            \  fn cnt(n : {Int | _ >= 0}) : Int do\n\
+            \    if n == 0 do 0 else cnt(n - 1) + 1 end\n\
+            \  end\n\
+            \  fn down(n : Int) : Int do\n\
+            \    if n <= 0 do 0 else down(n - 1) end\n\
+            \  end\n\
+            \  @[lemma]\n\
+            \  fn down_zero(n : {Int | _ <= 0}) : {Unit | down(n) == 0} do\n\
+            \    ()\n\
+            \  end\n\
+             end\n"
+        in
+        Alcotest.(check int) "[cnt] was certified early" 1 n;
+        Alcotest.(check int) "one pass more than the late route" (l + 1) e)
+  ]
 
 let pass_memo_suite =
   (* The dependency of the warm-build tests: [three] meets [positive]'s
@@ -14438,7 +14594,7 @@ let pass_memo_suite =
     let dep_p = Filename.concat lib "tally.march" and app_p = Filename.concat d "app.march" in
     write app_p app;
     let check () =
-      run_march_on_env ~cwd:d [ ("HOME", d); ("MARCH_LIB_PATH", lib); ("MARCH_REFLECT_DEBUG", "1") ] args app_p
+      run_march_on_env ~cwd:d [ ("HOME", d); ("MARCH_LIB_PATH", lib); ("MARCH_REFLECT_DEBUG", "1"); ("MARCH_REFINE_EARLY_CERTS", "0") ] args app_p
     in
     write dep_p (dep "3");
     let rc, _, err = check () in
@@ -14492,6 +14648,74 @@ let pass_memo_suite =
         Alcotest.(check int) "the witness budget left is the reference's" ref_.pr_budget r.pr_budget;
         Alcotest.(check bool) "the fixture has diagnostics" true (ref_.pr_diags <> []);
         Alcotest.(check (list string)) "diagnostics identical" ref_.pr_diags r.pr_diags)
+  ; gated "install's two analyses share their first part and agree with two separate ones" (fun () ->
+        (* [down] is recursive on an Int with no `@[decreases]`: a candidate
+           of the optimistic analysis, which reflects it where the real one
+           blocks it on R2, so the two analyses of one [install] differ. *)
+        let src =
+          "mod M do\n\
+          \  fn down(n : Int) : Int do\n\
+          \    if n <= 0 do 0 else down(n - 1) end\n\
+          \  end\n\
+          \  fn main() : Int do down(3) end\n\
+           end\n"
+        in
+        let module RR = March_refinecheck.Refine_reflect in
+        let run ?perturb () =
+          let saved = Sys.getenv_opt "MARCH_REFLECT_PERTURB" in
+          RR.analyze_self_check := true;
+          Option.iter (Unix.putenv "MARCH_REFLECT_PERTURB") perturb;
+          Fun.protect
+            ~finally:(fun () ->
+              RR.analyze_self_check := false;
+              Unix.putenv "MARCH_REFLECT_PERTURB" (Option.value ~default:"" saved))
+            (fun () ->
+              let c0 = !RR.analyze_self_checks in
+              let r = pass_memo_run ~memo:true src in
+              (r.pr_passes, !RR.analyze_self_checks - c0))
+        in
+        let passes, compared = run () in
+        Alcotest.(check bool)
+          (Printf.sprintf "the comparison ran in every pass (%d passes, %d comparisons)" passes compared)
+          true (passes >= 1 && compared = passes);
+        (* RED control: the second analysis given the first one's answer. *)
+        match run ~perturb:"analyze-share-certs" () with
+        | exception Failure msg ->
+          Alcotest.(check bool) ("the difference is reported: " ^ msg) true (contains msg "differs from two separate ones")
+        | _ -> Alcotest.fail "the self-check did not see the real analysis given the optimistic one's rows")
+  ; Alcotest.test_case "a remembered call resolution follows the scope, new keys and replaced values" `Quick (fun () ->
+        let module R = March_refinecheck.Refine_resolve in
+        let module A = March_ast.Ast in
+        let some_sig =
+          let m = March_desugar.Desugar.desugar_module (parse "mod M do\n  fn f(n : {Int | _ > 0}) : Int do n end\nend\n") in
+          match Hashtbl.find_opt (March_refinecheck.Refine_scope.collect_all_defs m.A.mod_decls) "f" with
+          | Some (Some sg) -> sg
+          | _ -> Alcotest.fail "the fixture has a contract"
+        in
+        let defs = Hashtbl.create 8 in
+        let show = function None -> "unresolved" | Some None -> "plain" | Some (Some _) -> "contract" in
+        let ask ctx what expected =
+          (* Twice: the first answer is computed, the second remembered. *)
+          Alcotest.(check string) what expected (show (R.resolve_call ctx defs "f"));
+          Alcotest.(check string) (what ^ ", remembered") expected (show (R.resolve_call ctx defs "f"))
+        in
+        let at modpath = { R.rctx0 with R.modpath } in
+        let saved = !R.resolve_check in
+        R.resolve_check := true;
+        Fun.protect ~finally:(fun () -> R.resolve_check := saved) (fun () ->
+            let c0 = !R.resolve_checks in
+            ask (at "A") "no such function" "unresolved";
+            Hashtbl.replace defs "f" None;
+            ask (at "A") "a key added after the miss" "plain";
+            Hashtbl.replace defs "f" (Some some_sig);
+            ask (at "A") "its value replaced (no key added)" "contract";
+            Hashtbl.replace defs "A.f" None;
+            ask (at "A") "a nearer definition added" "plain";
+            ask (at "B") "another module still reaches the outer one" "contract";
+            ask { (at "B") with R.uses = [ ("A", A.UseAll, "B") ] } "the same module after a `use`" "plain";
+            ask { (at "A") with R.locals = [ "f" ] } "a local of that name" "unresolved";
+            ask (at "A") "and without the local" "plain";
+            Alcotest.(check bool) "remembered answers were compared" true (!R.resolve_checks - c0 >= 7)))
   ; gated "a one-pass program is untouched" (fun () ->
         let r = pass_memo_run ~memo:true skip_src in
         Alcotest.(check int) "one pass" 1 r.pr_passes;
@@ -31954,6 +32178,7 @@ let () =
       ("stdlib-body-skip", stdlib_skip_suite);
       ("refine-whole-skip", whole_skip_suite);
       ("refine-pass-memo", pass_memo_suite);
+      ("refine-early-certs", early_certs_suite);
       ("vc-global-tier", global_tier_suite);
       ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);

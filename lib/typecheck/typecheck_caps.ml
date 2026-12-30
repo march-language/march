@@ -1015,6 +1015,58 @@ let warn_unused_needs (env : env) (mod_name : string) (need : string) (need_sp :
       MPCode ("Cap(" ^ need ^ ")"); MPText " or a sub-capability.";
       MPBreak; MPText "help: remove the unused capability declaration." ])
 
+(* A `needs` wider than the module's code: [needs IO] over functions that only
+   read files.  [narrower] is what to declare instead; [[]] means the module's
+   other `needs` lines already cover it.  The fix rewrites the whole clause, so
+   it is offered only when the clause can be written back exactly ([rest], its
+   other entries, carry no scope). *)
+let hint_wide_needs (env : env) (mod_name : string) (need : string) (need_sp : Ast.span)
+    ~(narrower : string list) ~(rest : string list option) : unit =
+  let message =
+    render_parts
+      ([ MPText "Module "; MPCode mod_name; MPText " declares "; MPCode ("needs " ^ need);
+         MPText ", which is wider than its code uses."; MPBreak ]
+       @ (match narrower with
+          | [] ->
+            [ MPText "help: remove "; MPCode need;
+              MPText "; the module's other "; MPCode "needs"; MPText " cover everything it does." ]
+          | caps ->
+            [ MPText "help: declare "; MPCode ("needs " ^ String.concat ", " caps); MPText " instead." ]))
+  in
+  let fix =
+    match rest with
+    | None -> None
+    | Some rest ->
+      Some (Err.fix
+              (match rest @ narrower with
+               | [] ->
+                 Err.FDelete { start_line = need_sp.Ast.start_line; end_line = need_sp.Ast.end_line }
+               | caps -> Err.FReplace { span = need_sp; text = "needs " ^ String.concat ", " caps }))
+  in
+  Err.report env.errors
+    { Err.severity = Err.Hint; span = need_sp; message; labels = []; notes = [];
+      code = Err.Code.wide_needs; fix }
+
+(* An [impl]'s target type, keyed the way lib/tir/lower.ml keys it when it
+   builds the [Iface$Ty.method] mangled symbol — same four cases, same
+   arity-keyed tuple spelling.
+
+   NOT a full mirror, deliberately: lower.ml additionally applies a
+   COLLISION-CONDITIONAL module qualification (lower.ml:1299-1301) when a
+   short type name is declared more than once in the program, so two impls of
+   a general interface for same-short-named types get distinct symbols. This
+   key does not reproduce that, so two such impls in ONE module would share a
+   cap-closure key and their capabilities would merge. Harmless today —
+   nothing cross-references the TIR symbol from here, and the merge is a
+   union within a single module's own impls — but it is the one place where
+   these two manglings can disagree. *)
+let impl_ty_key (t : Ast.ty) : string =
+  match t with
+  | Ast.TyCon (n, _) -> n.Ast.txt
+  | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
+  | Ast.TyRecord _ -> "$Record"
+  | _ -> "$Unknown"
+
 let check_module_needs (env : env) (mod_name : Ast.name)
     ~(cap_qname_prefix : string) (decls : Ast.decl list) =
   (* [cap_qname_prefix] carries no trailing dot (e.g. "", "Lib", "Lib.Sub").
@@ -1673,26 +1725,6 @@ let check_module_needs (env : env) (mod_name : Ast.name)
     record_body_caps qname sp body_caps;
     record_fn_refs qname (List.map (fun e -> (bound, e)) es);
     record_restricts ~owner:qname (List.map (fun e -> (bound, e)) es)
-  in
-  (* An [impl]'s target type, keyed the way lib/tir/lower.ml keys it when it
-     builds the [Iface$Ty.method] mangled symbol — same four cases, same
-     arity-keyed tuple spelling.
-
-     NOT a full mirror, deliberately: lower.ml additionally applies a
-     COLLISION-CONDITIONAL module qualification (lower.ml:1299-1301) when a
-     short type name is declared more than once in the program, so two impls of
-     a general interface for same-short-named types get distinct symbols. This
-     key does not reproduce that, so two such impls in ONE module would share a
-     cap-closure key and their capabilities would merge. Harmless today —
-     nothing cross-references the TIR symbol from here, and the merge is a
-     union within a single module's own impls — but it is the one place where
-     these two manglings can disagree. *)
-  let impl_ty_key (t : Ast.ty) : string =
-    match t with
-    | Ast.TyCon (n, _) -> n.Ast.txt
-    | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
-    | Ast.TyRecord _ -> "$Record"
-    | _ -> "$Unknown"
   in
   (* Append a single reference edge without a body walk. Used only for the
      impl dispatch node, which owns no expression of its own. *)
@@ -2634,6 +2666,105 @@ let check_module_needs (env : env) (mod_name : Ast.name)
           (mod_name.txt, need, need_sp) :: !(env.deferred_unused_needs)
       else warn_unused_needs env mod_name.txt need need_sp
   ) (List.filter (fun need -> not (List.mem need unknown_needs)) declared_needs);
+  (* Check 2b: a `needs` wider than what the module does (`wide_needs`, a hint).
+     Judged only on what this module itself is known to use, never on Check 2's
+     "some module requires it" test, and left alone wherever the narrower line
+     could be wrong:
+     - the module holds `main`, whose `needs` is the authority the program
+       asks for, not a record of its own code;
+     - it holds tests, whose bodies have no capability row of their own;
+     - it declares a protocol: a topology app has no `main` of its own, and
+       forge writes one that runs under this module's `needs`;
+     - an import is not analysed yet, so what it requires is not known;
+     - a body has a `restrict` or a `mock`, which name kinds themselves. *)
+  let holds_an_entry =
+    List.exists (function
+        | Ast.DFn (d, _) -> d.Ast.fn_name.Ast.txt = "main"
+        | Ast.DTest _ | Ast.DDescribe _ | Ast.DSetup _ | Ast.DSetupAll _ | Ast.DApp _
+        | Ast.DProtocol _ -> true
+        | _ -> false) decls
+  in
+  let has_children need =
+    March_caps.Cap_lattice.is_authority need
+    && List.exists (fun (c, _) -> c <> need && cap_subsumes need c) March_caps.Cap_lattice.hierarchy
+  in
+  let clauses =
+    List.filter_map (function
+        | Ast.DNeeds (caps, sp) when not (span_is_stdlib sp) ->
+          Some (List.map (fun (names, scope) -> (cap_path_of_names names, scope)) caps, sp)
+        | _ -> None) decls
+  in
+  let candidates =
+    List.concat_map (fun (entries, sp) ->
+        List.filter_map (fun (need, scope) ->
+            if scope = None && has_children need then Some (need, entries, sp) else None)
+          entries)
+      clauses
+  in
+  if candidates <> [] && not holds_an_entry && not has_deferred_import
+     && not (List.exists
+               (March_ast.Calls.exists_subexpr (function
+                  | Ast.ERestrict _ | Ast.EMock _ -> true
+                  | _ -> false))
+               (module_own_exprs decls))
+  then begin
+    (* Every key recorded under this module: functions, impl methods, actor
+       handlers, interface defaults and module-level bindings. *)
+    let own_keys =
+      let mine = if cap_qname_prefix = "" then "" else cap_qname_prefix ^ "." in
+      (* An actor is also recorded under a flat name with no module in it
+         ([Worker], [Topology__Anchor]), which looks like the entry module's
+         own.  Of those the entry module owns the ones it declares. *)
+      let own_actor_keys =
+        List.concat_map (function
+            | Ast.DActor (_, name, a, _) ->
+              name.Ast.txt
+              :: List.map (fun h -> name.Ast.txt ^ "_" ^ h.Ast.ah_msg.Ast.txt) a.Ast.actor_handlers
+            | _ -> []) decls
+      in
+      let is_flat_actor k = mine = "" && k <> "" && k.[0] >= 'A' && k.[0] <= 'Z' && not (String.contains k '.') in
+      let add k _ acc =
+        if March_caps.Cap_rows.ref_prefix ~scopes:env.fn_scopes k = mine
+           && not (Hashtbl.mem env.stdlib_fns k)
+           && (not (is_flat_actor k) || List.mem k own_actor_keys)
+        then k :: acc else acc in
+      List.sort_uniq String.compare
+        (Hashtbl.fold add env.own_cap_closures (Hashtbl.fold add env.fn_refs []))
+    in
+    let view = Lazy.force trans_closures in
+    let uses =
+      List.map (fun (c, _, _) -> c) used_caps
+      @ List.map (fun (c, _, _) -> c) body_cap_uses
+      @ List.map fst extern_cap_uses
+      @ Lazy.force own_transitive_caps
+      @ List.concat_map (fun k -> Option.value ~default:[] (closure_find view k)) own_keys
+      @ List.concat_map (function
+          | Ast.DUse (ud, sp) ->
+            import_required_caps ud sp
+              (String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path))
+          | Ast.DFn ({ Ast.fn_needs = Some (caps, _); _ }, _) ->
+            List.map (fun (names, _) -> cap_path_of_names names) caps
+          | _ -> []) decls
+      |> List.sort_uniq String.compare
+    in
+    let others need = List.filter (fun n -> n <> need) declared_needs in
+    List.iter (fun (need, entries, sp) ->
+        let under = List.filter (fun c -> cap_subsumes need c) uses in
+        let twice = List.length (List.filter (fun n -> n = need) declared_needs) > 1 in
+        if under <> [] && not (List.mem need under) && not twice then begin
+          let narrower =
+            March_caps.Cap_lattice.normalize under
+            |> List.filter (fun c -> not (List.exists (fun n -> cap_subsumes n c) (others need)))
+          in
+          let left = List.filter (fun (n, _) -> n <> need) entries in
+          let rest =
+            if List.exists (fun (_, scope) -> scope <> None) left then None
+            else Some (List.map fst left)
+          in
+          hint_wide_needs env mod_name.txt need sp ~narrower ~rest
+        end)
+      candidates
+  end;
   (* Check 3 (the `cap_root_broad` hint, "narrow `Cap(IO)` to a sub-capability")
      was removed in ocap phase 7b: a `Cap(IO)` parameter is now the error
      `cap_param_retired`, and suggesting a narrower `Cap(...)` value would be

@@ -383,11 +383,11 @@ let render_call (fn : string) (args : (string * V.value) list) : string option =
    safety. *)
 let blocked_prefixes =
   [ "tcp_"; "tls_"; "ws_"; "http_"; "process_"; "task_"; "actor_"; "file_"
-  ; "dir_"; "socket_"; "udp_"; "signal_"; "vault_"; "channel_" ]
+  ; "dir_"; "socket_"; "udp_"; "quic_"; "signal_"; "vault_"; "channel_" ]
 
 let blocked_exact =
   [ "random_bytes"; "stdlib_random_bytes"; "random_int"; "unix_time"; "unix_time_ms"
-  ; "sys_uptime_ms"; "send_checked"; "mint_cap" ]
+  ; "sys_uptime_ms"; "sys_uptime_ns"; "send_checked"; "mint_cap" ]
 
 let blocked_name : string -> bool =
   let table = lazy (

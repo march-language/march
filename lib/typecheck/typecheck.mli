@@ -125,15 +125,17 @@ type constraint_ =
   | CInterface of string * ty
   | CADTBound of string * ty
   | CTNatBound of ty
+  | CField of ty * string * ty
 type constraint_site = { cs_span : Ast.span; cs_name : string; }
 type scheme = Mono of ty | Poly of int list * constraint_ list * ty
 val _counter : int ref
 val fresh_var : int -> ty
 val repr : ty -> ty
 val reset_tvar_display_names : unit -> unit
-val _record_names : (string, string option) Hashtbl.t
-val record_names_dump : unit -> (string * string option) list
-val record_names_load : (string * string option) list -> unit
+val _record_names : (string, Typecheck_types.record_name option) Hashtbl.t
+val recover_record_name : (string * ty) list -> string option
+val record_names_dump : unit -> (string * Typecheck_types.record_name option) list
+val record_names_load : (string * Typecheck_types.record_name option) list -> unit
 val pp_ty : ?parens:bool -> ty -> string
 val pp_ty_pretty : ?indent:int -> ?width:int -> ty -> string
 val pp_session_ty : session_ty -> string
@@ -270,11 +272,12 @@ type env = {
   lin : lin_entry list;
   errors : Err.ctx;
   pending_constraints : (constraint_ * constraint_site option) list ref;
+  pending_fields : Typecheck_env.field_need list ref;
   decl_sites : (string, Ast.span) Hashtbl.t;
   type_map : (Ast.span, ty) Hashtbl.t;
   vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Ast.span) list;
-  record_names_snapshot : (string * string option) list;
+  record_names_snapshot : (string * Typecheck_types.record_name option) list;
   refs : ref_record list ref;
   current_decl : string ref;
   scheme_witnesses : (int list, constraint_ list * ty) Hashtbl.t;
@@ -435,7 +438,7 @@ val fn_stdlib_mediated_caps : env -> string -> string list
     the module whose functions are keyed bare. *)
 val program_facts :
   entry_module:string -> ?sites:(string * string * int) list -> ?modules:(string * string) list ->
-  env -> string list
+  ?actors:(string * string * Ast.actor_def) list -> ?extra:string list list -> env -> string list
 val fn_transitive_capability_closures : env -> (string * string list) list
 val subst_svar : string -> session_ty -> session_ty -> session_ty
 val dual_session_ty : session_ty -> session_ty
@@ -463,9 +466,33 @@ type stdlib_seed = {
   seed_refs : (Ast.span * string) list;
 }
 val stdlib_seed : stdlib_seed ref
+
+(* What a check reads of its seed before it needs the seed's whole
+   environment; see the definition. *)
+type seed_summary = {
+  ss_variant_types : string list;
+  ss_identities : (string * int) list;
+  ss_record_names : (string * Typecheck_types.record_name option) list;
+  ss_json_derive_sites : (string * Ast.span) list;
+  ss_current_module : string;
+  ss_enclosing_package : string;
+  ss_own_records : string list;
+}
+val seed_summary_of : env -> seed_summary
+
+(* [?seed]: the seed as its summary and a lazy environment, forced only
+   when the check needs it (a check that takes the dependencies from a
+   stored layer does not).  [?seed_env] is the same seed given eagerly.
+   [?layer]: check the dependency modules ahead of the rest and store, or
+   reuse, the state that check ends in ([Typecheck_layer],
+   specs/features/typecheck-layer.md).  Only with a seed; without a usable
+   layer the check is the whole-program one. *)
 val check_module_core :
   ?errors:Err.ctx ->
-  ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
+  ?seed_env:env ->
+  ?seed:seed_summary * env Lazy.t ->
+  ?layer:Typecheck_layer.hooks ->
+  Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val test_build : bool ref
 
 val forget_module : string -> env -> env
@@ -484,7 +511,10 @@ val check_module_with_env_full :
   env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val check_module_full :
   ?errors:Err.ctx ->
-  ?seed_env:env -> Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
+  ?seed_env:env ->
+  ?seed:seed_summary * env Lazy.t ->
+  ?layer:Typecheck_layer.hooks ->
+  Ast.module_ -> Err.ctx * (Ast.span, ty) Hashtbl.t * env
 val check_letq_repl : env -> Ast.pattern -> Ast.expr -> env
 val check_letstar_repl : env -> Ast.pattern -> Ast.expr -> env
 
@@ -494,3 +524,6 @@ val check_letstar_repl : env -> Ast.pattern -> Ast.expr -> env
 val capture_analyse :
   ?unsound:[ `Drop_callee_effect | `Drop_arg_flow | `Narrow_values | `Escape ] ->
   ?all:bool -> ?migrate:bool -> env -> Ast.decl list -> Capture.result
+
+(** Call the function on an expression and on every expression inside it. *)
+val iter_expr : (March_ast.Ast.expr -> unit) -> March_ast.Ast.expr -> unit

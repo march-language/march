@@ -382,6 +382,7 @@ forge build --dump-phases   # emit IR to .march/phases/phases.json
 forge test                  # run all tests under test/
 forge test --verbose
 forge test --filter PATTERN
+forge test --affected --explain   # only the tests a change can reach
 forge test --coverage
 
 # Code quality
@@ -409,6 +410,12 @@ forge search sort --rebuild                    # force index rebuild
 forge search map --limit 5
 forge search --callers List.map                # reverse reference: who calls/uses it
 forge search "" --law "rev(rev"                # lemmas whose theorem contains the text
+
+# Questions about the whole project (the forge-ask skill has recipes)
+forge impact PKG --to 2.0.0       # what another version of a dependency would break or change
+forge facts --why-cap IO.Network  # which code needs a capability, and how main reaches it
+forge facts --rules q.dl 'dead(F)'  # your own Datalog question
+forge facts --actors              # actors that may wait for each other
 
 # Refinement contracts (see "Getting refinements inferred" below)
 forge refine --infer --diff      # propose every contract the checker can verify, as a diff
@@ -556,7 +563,7 @@ references inside interface method signatures and impl headers are not tracked
 
 ## 5. Stdlib Manifest
 
-149 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
+150 stdlib modules are loaded by `bin/main.ml`. The most commonly used are listed
 below (use `forge search` to discover the rest):
 
 ### Auto-imported (Prelude)
@@ -671,6 +678,8 @@ Functions always in scope without `use`:
 **Socket** — handles `Socket` (connection) and `Listener`; a use after `close` is `Err(Closed)`, closing wakes a task parked in `recv`/`accept`: `connect`, `connect_timeout`, `write`, `recv`, `recv_timeout`, `recv_deadline`, `set_recv_timeout`, `peer_addr`, `close`, `with_connection`, `listen(port)` (0 = any free port), `accept`, `accept_timeout`, `local_port`, `close_listener`. `Tls.connect(s, ctx, host)` / `Tls.accept(s, ctx)` take the `Socket` over on success (`Tls.close` closes both)
 
 **Udp** — `open`, `open_with`, `open_sharded`, `defaults`, `resolve`, `connect`, `send_to`, `send`, `send_batch`, `send_batch_connected`, `send_many`, `recv`, `recv_batch`, `local_addr`, `local_port`, `addr_to_string`, `addr_port`, `stats`, `close`. Packets are `String`; types are `UdpSocket`/`UdpAddr`/`UdpOptions`/`UdpStats` (global type namespace)
+
+**Quic** — `listen(host, port, identity, config)`, `connect(host, port, trust, config)`, `defaults(alpn)`, `accept`, `local_port`, `close_endpoint`, `open_bi`, `accept_bi` (a send and a receive half), `open_uni`, `accept_uni`, `write`, `finish`, `reset`, `read` (`Ok(None)` at the end), `read_all`, `stop`, `peer_addr`, `alpn`, `stats`, `close`. Compiled programs only, over OpenSSL 3.5 or later (a compile error otherwise; `MARCH_OPENSSL_PREFIX` names another one). Handles `QuicEndpoint`/`QuicConnection`/`QuicSendStream`/`QuicRecvStream`; errors are `QuicError`
 
 **Session.Theory** — `project`, `project_bs`, `dual`, `erase`, `same`, `merge`, `informed`, `binary`; lemmas `dual_dual`, `project_dual`, `same_eq`. Types `SessionGlobal`/`SessionGBranches`/`SessionLocal`/`SessionLBranches` over `Int` ids. The spec the compiler's protocol projectors are validated against (`--validate-projections`)
 
@@ -1061,7 +1070,7 @@ fix. Using a handle (`Vault.set`, socket send/recv) is not an operation.
 ### Handles (files, sockets, processes)
 
 A `File.Handle`, `File.Dir`, `Socket`, `Listener`, `Udp.UdpSocket`, `Tls.TlsConn`,
-`WebSocket.WsSocket` or `Process` is an unforgeable, reference-counted box, not an `Int`.
+a `Quic` handle, `WebSocket.WsSocket` or `Process` is an unforgeable, reference-counted box, not an `Int`.
 Only a checked open makes one (`File.open`, `Socket.connect`, `Socket.listen`,
 `Process.spawn_async`, ... each returns `Result(Result(Handle, E), CapError)`), and using one
 you hold needs no capability (a `needs ()` function may read a `File.Handle`). A use after
@@ -1111,6 +1120,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | Listen / accept | `Socket.listen`, `Socket.accept`, `Listener` |
 | TLS | `Tls.connect(s, ctx, host)`, `Tls.read`, `Tls.write`, `Tls.close` |
 | UDP | `Udp.open`, `Udp.send_to`, `Udp.recv` |
+| QUIC | `Quic.listen`, `Quic.connect`, `Quic.open_bi`, `Quic.write`, `Quic.read` |
 
 ### Crypto
 
@@ -1129,7 +1139,7 @@ The raw descriptor builtins (`tcp_*`, `udp_*`, `tls_*`, `file_open`, `process_sp
 | Builtin | Description |
 |---------|-------------|
 | `System.now()` / `System.now_ms()` | Current Unix time (s / ms); returns `Result(_, CapError)` |
-| `sys_uptime_ms()` | Uptime in ms |
+| `sys_uptime_ms()` / `sys_uptime_ns()` | Uptime in ms / ns (`System.monotonic_time` / `System.monotonic_ns`) |
 | `sys_heap_bytes()` | Heap memory usage |
 | `sys_cpu_count()` | CPU count |
 | `sys_actor_count()` | Live actor count |
@@ -1286,7 +1296,7 @@ lib/tir/                    typed IR (lower/mono/defun/perceus/borrow/fusion/llv
 lib/jit/                    REPL JIT
 lib/errors/errors.ml        diagnostics
 lib/search/search.ml        Hoogle-style search
-stdlib/                     149 March stdlib modules
+stdlib/                     150 March stdlib modules
 runtime/                    C runtime (GC, scheduler, HTTP, TLS, WASM)
 forge/                      build tool
 lsp/                        LSP server

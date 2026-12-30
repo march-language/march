@@ -782,6 +782,9 @@ let field_ptr (ptr : nativeint) (i : int) : nativeint =
     [march_float_box] {rc, tag, pad, double val}. *)
 let march_float_tag = -3
 
+(** [MARCH_STRING_TAG] there. *)
+let march_string_tag = -1
+
 (** Is [w] a [march_float_box] pointer?  Never dereferences an odd (tagged
     scalar) or null word. *)
 let is_float_box (w : nativeint) : bool =
@@ -1224,6 +1227,7 @@ and pp_word ?(depth=0) ~type_defs ~ctor_tags ~tagged (ty : March_tir.Tir.ty) (w 
       Int64.to_string (Int64.shift_right (Int64.of_nativeint w) 1)
     else if w = Nativeint.zero then "null"
     else if is_float_box w then pp_float_word ~erased:true w
+    else if heap_tag w = march_string_tag then quote_string (Jit.read_march_string w)
     else Printf.sprintf "#<tag:%d>" (heap_tag w)
   | _ ->
     (* A zero word is a niche type's nullary ctor (`None` in a list of
@@ -1706,15 +1710,11 @@ let run_expr ctx ~tc_env m =
          else if ptr = Nativeint.zero then "null"
          else pp_heap_value ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx) ty ptr
        | None ->
-         (* No type information — call as ptr (safer than int for heap objects).
-            Small values that fit in a tagged integer are displayed as integers;
-            everything else shown as an opaque address. *)
-         let ptr = Int64.to_nativeint (guarded_call `Word fptr) in
-         let raw = Int64.of_nativeint ptr in
-         if Int64.compare raw 0x100000000L < 0 && Int64.compare raw 0L >= 0 then
-           Int64.to_string raw
-         else
-           Printf.sprintf "#<0x%Lx>" raw)
+         (* No type information, as for a field of a record whose shape is
+            known only at run time: an erased word, which says itself whether
+            it is a tagged scalar or a heap value. *)
+         pp_word ~type_defs:ctx.global_type_defs ~ctor_tags:(ctor_tags_of ctx)
+           ~tagged:true ret_ty (Int64.to_nativeint (guarded_call `Word fptr)))
     | ty when is_raw_word_ty ~type_defs:ctx.global_type_defs ty ->
       (* Niche/newtype: the returned word IS the value (0 = nullary ctor),
          so neither the null check nor the small-integer fallback applies. *)

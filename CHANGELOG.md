@@ -29,6 +29,59 @@ git log is authoritative for exact commits.
 - **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
   build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
   before. An experiment, off by default: see `selfhost/README.md`, "The seam".
+- **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
+  `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
+  `--target js`, and moves in milliseconds in a browser's wasm module.
+- **`forge impact NAME`.** Shows what another version of a dependency would change for your project, before you
+  install it: the code that would stop compiling, with the type change behind each error, and the code that still
+  compiles but would run changed code. Compares with the newest release, `--to VERSION` (a git tag, branch or
+  commit for a git dependency) or `--path DIR`.
+- **`forge build --hot-reload`** makes a debug build that `forge deploy hot` can patch.
+- **`forge audit --paths`.** After a dependency upgrade, lists the calls from your project that reach a capability
+  they did not reach before, each with its call chain, and the new code that yours does not reach. `forge audit
+  --record` now keeps the calls in `forge.caps.lock`, and `forge add` and `forge deps` print the report when they
+  refuse a change. See the [capability audit guide](docs/capability-audit.md#paths).
+- **A function that updates or destructures a record takes any record with those fields.** `fn set(r) do
+  { r with b: 5 } end` and `fn get({ b: x }) do x end` accept `{ a: 1, b: 2 }`; they used to accept only a record
+  with the field `b` and no other. A caller whose record lacks the field, or has it at another type, is an error at
+  the call.
+- **`forge audit --narrow`.** Proposes the smallest `grant` for each dependency: what the code your project and its
+  tests reach in it needs, with the call chain behind each capability. It also lists your own modules whose `needs`
+  is wider than their code. `--apply` writes the grants into `forge.toml` and narrows those `needs` lines, checks the
+  project again and puts every file back if that fails. It never widens a grant. See the
+  [capability audit guide](docs/capability-audit.md#narrowing).
+- **The `wide_needs` hint.** A module that declares `needs IO` and only reads files is told to declare
+  `needs IO.FileRead`; `forge fix` rewrites the line. It is a hint, and stays silent for a module with `main`.
+- **QUIC.** The `Quic` module has QUIC clients and servers: `Quic.listen` and `Quic.connect`, then many
+  streams on one encrypted connection (`open_bi`, `accept_bi`, `write`, `read`, `finish`). It works in compiled
+  programs and needs OpenSSL 3.5 or later; with an older one, a program that uses `Quic` is a compile error that
+  names the version found. Other programs link nothing of it. See the QUIC section of the standard library guide.
+- **`HttpServer.http3(server)` serves HTTP/3** on the UDP side of the server's own port, to the same plugs, beside
+  HTTP/1.1 and HTTP/2. It needs `tls`, the event-loop server and OpenSSL 3.5 or later; with an older one, a program
+  that calls it is a compile error. `HttpServer.http_version(conn)` answers `"HTTP/3"`. Browsers find it through the
+  `Alt-Svc` header on the server's other answers; a handler that sets `alt-svc` itself decides instead.
+- **`MARCH_OPENSSL_PREFIX=DIR`** makes `march --compile` build and link against the OpenSSL installed in `DIR`
+  instead of the system's.
+- **`forge facts --actors`.** Lists actors that may wait for each other in a cycle of `Actor.call`, with the code
+  behind each wait, and the messages no code makes and the actors no code starts. The facts behind it (`actor`,
+  `handler`, `spawns`, `supervises`, `sends`, `calls`, `makes`) are there for your own rules. See `docs/tooling.md`.
+- **`forge test --affected`.** Runs only the tests that a change since their last passing run can reach, and with
+  `--explain` prints the chain of uses for each. Tests that read files, the network or the environment always run,
+  as do failed and new ones. See `docs/tooling.md`. The compiler flag behind it is `--test-facts` (with
+  `--compile --test`), and a compiled test binary now takes `--only=FILE` and `--results=FILE`.
+- **`march caps --declared` and `march caps --grant-diff`.** `march caps --declared DIR...` prints the `needs` each
+  directory's source declares, and `march caps --grant-diff --old E... --new E...` prints which grant entries were
+  gained and lost, compared as scopes. Both only parse, so they answer in milliseconds. `forge audit` uses them.
+- **Release archives carry `forge-march`.** The part of forge written in March now ships in `libexec/`, so
+  `forge tree --cycles`, `forge why --explain`, `forge audit --why`, `forge facts --rules` and project rules in
+  `forge check` work in an installed toolchain. Before, they reported that the program was not found. A forge
+  installed with `opam` still lacks it.
+- **Project rules in `forge check`.** Put Datalog rules over the facts of `forge facts` in a `rules.dl` at the
+  project root, for example "nothing in `Billing` reaches `IO.Network`". `forge check` fails if a relation named
+  `violation` or `violation_...` has an answer, and prints each answer with its proof. See `docs/tooling.md`.
+- **`forge facts` knows about contracts.** `--obligations` prints each refinement contract the checker looked at,
+  with its verdict and the function that holds it, and `lemma` facts name the lemmas. A rule can ask which
+  functions reach a contract that is not proved.
 - **`Process.run_inherit(command, args)`** runs a child that shares the program's stdin, stdout and
   stderr: its output appears as it is written and keeps its colours, and it can read the terminal.
   It returns the exit code (128 + n for a child that signal n ended). `Process.run` still captures.
@@ -65,8 +118,7 @@ git log is authoritative for exact commits.
   each module. `forge facts --why-cap CAPABILITY [--from FN]` lists the functions `main` reaches that need the
   capability, each with a shortest chain of references; `forge facts --rules FILE GOAL` runs your own rules, and
   refuses a rule that reads a relation nothing defines. `--explain` prints a proof under each answer. The rules
-  run on `stdlib/datalog.march` in the `forge-march` program, so these two flags need a repository build for
-  now. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
+  run on `stdlib/datalog.march` in the `forge-march` program. Schema 1 may still change. See [docs/tooling.md](docs/tooling.md#program-facts).
 - **`forge audit --why CAPABILITY`.** Lists every dependency that needs the capability, a wider one
   (`IO` contains `IO.Network`) or a part of it, with its grant and each dependency path from the
   project to it. `--explain` prints one proof per answer instead of the paths. The answer is a
@@ -197,6 +249,18 @@ git log is authoritative for exact commits.
   byte-identical to the fresh one. On a large
   application (4 cores) a body edit's clang step goes from 2.8 s to 1.6 s and the build uses
   7.5 s less CPU; the saving depends on how many units an edit changes.
+- **A dev build no longer writes LLVM IR for the units it does not compile.** The object store
+  above was keyed on a unit's IR text, so every unit was still emitted on every build. A build now
+  also stores a record per unit under a key computed before emission (the unit's own functions,
+  every signature and type of the program, and the compiler's switches). A rebuild that finds a
+  unit's record and object skips the unit: no IR, no `clang`. `--timings` shows
+  `emit-skip(<left out>/<units>)`, and a unit that was left out has no `<file>.u<k>.ll`. On a
+  large application (4 cores, `forge build`) a body edit leaves 7 of 8 units out: the `llvm-emit`
+  stage goes from 5.9 s to 3.3 s and the build uses 7 s less CPU. An edit that adds or removes a
+  function, a lambda or a type, or changes a signature, still emits every unit.
+  `MARCH_NO_EMIT_SKIP=1` emits every unit; `MARCH_OBJECT_STORE_VERIFY=1` now also emits every
+  unit it has a record for and fails the build if the record names another IR text.
+  `--release` and other one-unit builds are unchanged.
 - **Experimental: `MARCH_UNITS=provenance` splits a dev build by where code came from.** Two
   units: the standard library's code, and the program's with its dependencies'. A function's unit
   depends on its own origin alone, so an edit to the program never moves a function into or out
@@ -299,6 +363,91 @@ git log is authoritative for exact commits.
   were an error.
 
 ### Fixed
+
+- **`forge bench --json` prints only JSON on stdout.** What the benchmarks, the compiler and cargo print now
+  goes to stderr. With nothing to run it prints `[]`.
+- **`forge bench --json` and `forge licenses --json` write names that are not ASCII as valid JSON.**
+- **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
+  it was given, so a server lost the memory of one uncompressed body per compressed response.
+- **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read
+  every `.march` file in a nested `_build`, so `import` could find a stale copy of a deleted
+  module there, and one resolved import could use gigabytes of memory. A `_build` you name yourself is still read.
+- **Security: `~H` left the CSRF token out of a form whose opening tag contains an interpolated value.**
+  `<form method="post" action="/reset/${token}">` got no hidden `_csrf_token` input and no warning, with
+  `conn` in scope. The token is now injected wherever the holes are, and also when a quoted attribute
+  contains `>` or there are spaces around `method = "post"`. **Rebuild apps that use `~H` forms.** What
+  can change in existing templates:
+  - A form whose method is itself interpolated (`method="${m}"`) gets a token and a new warning,
+    `csrf_method_unknown`.
+  - A `${CSRF.tag(conn)}` you added by hand to work around this is still the only token, and now gets the
+    `redundant_csrf_token` warning. A token from a variable or a partial is now sent twice.
+  - A mutating form with a hole in its tag, inside a `<script>` string, is now a compile error, as it
+    already was without the hole. The message says what to write.
+  - `<form data-method="post">` with no `method` is a GET form and no longer gets a token.
+- **Security: `${CSRF.tag_string(conn)}` in a `~H` form left it with no token.** It stopped the injection, but
+  was itself escaped into visible text. It is now inserted as the hidden input. A token call inside an
+  attribute value no longer stops the injection.
+- **`HttpServer.peer_addr`, `scheme` and `http_version` answer for a conn kept after its connection closed**,
+  as in a task that writes an access log. They used to answer `""`, `"http"` and `"HTTP/1.1"` there, whatever
+  the connection had been.
+- **A bare record type in a public signature now captures nothing, as documented.** `fn go(p : Plugin)` with
+  `type Plugin = { run : Int -> Int }` accepted a record whose `run` reads a file; only a function type or a
+  constructor type was checked. It is now a `capture_into_pure` error, also for a record inside a list or another
+  record. Likewise, a public function that runs a function from a `Plugin needs c` parameter must list `c`
+  (`capture_unlisted_call`). A program that relied on this needs `p : Plugin needs c`; `forge fix` writes it.
+  The standard library's own signatures that take such records (`OrderedMap`, `SortedSet`, `Topology.place`,
+  `ClusterNode.start`, `SessionNode.serve` and others) now write `needs c`. (#1703)
+- **`<island>` tags in `~H` no longer lose the markup around them.** `<island name='X' /><p>text</p>` rendered
+  without the `<p>`; a second island was lost too. A tag after other markup, as in `<div><island name='X' /></div>`,
+  was sent to the browser as it was. Tags now work anywhere in a template's element content. A tag without a literal
+  `name`, `props` that is not one interpolated value, and an interpolated value in any other attribute get a new
+  warning, `island_tag_invalid`. `<island-map>` and other longer names are left alone.
+- **An island with `props` compiles.** `march --compile` stopped with "no `JsonTo` implementation for type `IOList`".
+- **Browser islands can use `~H` holes and `Json.parse`.** Compiling one for `wasm32-unknown-unknown` failed with
+  `undefined symbol: march_html_escape_ctx`, `march_iolist_leaf` or `march_string_byte_at`. Holes now run the same
+  escaping code as on the server, in every context. `Html.tag`, the `Char` functions and `to_string` of your own
+  types work too.
+- **Most library code that needs no operating system now works in a browser island.** `Json.to_string` and
+  `derive Json`, a `Map` with String keys, `Base64`, `Crypto` hashes and signatures, `Bytes`, code points, native
+  arrays, sorting, `Logger`, capabilities and `record_keys` / `record_get` failed with `undefined symbol`.
+  They are the native runtime's own code, so results are the same. `println` compiles and prints nothing.
+- **A browser island that uses a file, a socket, an actor or the Vault gets a March error**, not a linker error. It
+  names the function, points at the call, and says why it cannot work and what to do instead.
+- **An island with a `type Msg` compiles.** If the type had a constructor without arguments, clang refused the
+  module with `invalid redefinition of function 'march_string_eq'`.
+- **`record_from_list` keeps Float values.** In a compiled program `record_from_list([("a", 1.5)])` held a tiny
+  garbage number instead of `1.5`.
+- **Updating a record whose fields are known only at run time works in compiled programs.** After
+  `let r = record_from_list([("a", 1), ("b", 7)])` and `let s = { r with b: 5 }`, a compiled program read `a` for
+  `s.b`, and `s.a` did not type-check. In a function or a lambda (`fn set(r) do { r with b: 5 } end`) the update also
+  dropped every other field, and a pattern such as `{ b: x }` bound the first field. The interpreter was right.
+  Reading a Float field of such a record no longer crashes.
+- **`record_put` with a literal key gives a record that has that field.** After `let s = record_put({ x: 1 }, "a", 5)`,
+  `s.x` was `5` in a compiled program, and `s.a` did not type-check.
+- **Records built by `record_from_list` and `record_put` are freed, with what they hold.** A compiled program kept a
+  reference to such a record at each field read, and never freed its Strings.
+- **The REPL prints a field of such a record.** `r.b` printed `15` for `7`, and an address for a String.
+- **Strings sort the same in a browser build as natively.** A String with a non-ASCII character sorted before `"a"`.
+- **Floats print correctly in the browser build.** `99.99` printed as `99.989999` and `1e21` as a negative number.
+  They now print as in a native program.
+- **A stack overflow in a browser build stops the program.** It used to overwrite the program's own data, and the
+  page then showed garbage. The stack is also larger (256 KiB, was 64 KiB), and freeing a deeply nested value no longer
+  overflows it.
+- **`forge test` works in a directory with a space in its path.** The library path was not quoted, so the
+  shell ended the compile with `not found`. `forge audit --laws` had the same fault.
+- **`forge test --skip-properties` skips them without a file name too.** The flag was dropped unless test
+  files were named on the command line.
+- **`forge test` and `forge lint` no longer end with an internal error for a dangling link** under `lib/`,
+  `src/` or `test/`; nor does a preprocessor's search for its files.
+- **An actor started with `init` arguments now counts against `main`'s capabilities.** `spawn(Worker, path)` was
+  left out of the check, so a `main` without `IO.FileWrite` could start an actor whose handler writes files, and the
+  program compiled and wrote them. `spawn(Worker)` was always checked. A program that relied on this is now an error
+  (`cap_grant_exceeded`): add the capability to `main`'s `needs`. `march caps` and `forge facts` see these actors too.
+- **`Process.run_inherit` waits when Ctrl-C is pressed.** The program ended at once and left its child
+  running. It now ignores SIGINT and SIGQUIT while the child runs; the child still gets them.
+- **A `MARCH_GRANT` in the environment no longer breaks forge commands that run in March.**
+  `MARCH_GRANT=IO.Console forge tree` ended with "capability refused". The grant now reaches only
+  the program `forge run` starts.
 - **`forge build` no longer ends with an internal error for a dangling link under `lib/`.** A link
   whose target is gone stopped the walk over the library directories with an uncaught `Sys_error`.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
@@ -330,7 +479,9 @@ git log is authoritative for exact commits.
   written after another statement in an arm's body was rejected with a syntax error on the next
   line: the parser's token filter handed on `match do y` in place of `match y do`. The same
   mistake could reach a `choose` or a continuation line (`|> f`) in that position.
-
+- **An error names a record type only when the field types match.** A record with the same field names as a
+  declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
+  now shows the pattern's own type.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -791,6 +942,36 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+- **`forge bench` runs in March**, in `forge-march`, after the dependency preflight and the FFI step, which stay
+  in OCaml. Same output, exit status and files. It times with a clock that cannot be set back. A file named
+  `bench` is no longer an internal error.
+- **Builds compile faster after an edit.** On a large application (forgepm, 4 cores) `forge build` after a
+  one-line edit takes about 4 seconds less, 15%. The optimiser no longer revisits functions it has finished, and
+  a project that grants its dependencies capabilities no longer lowers the whole standard library only to drop
+  most of it. The compiled programs are the same, byte for byte.
+- **Working out which arguments a function borrows is about three times faster**: 0.5 seconds less for every
+  build of a large application (forgepm, 4 cores), cold builds included. The compiled programs are the same.
+- **Dev builds are no longer hot-reload builds.** In a project with a `[hot-reload]` section, `forge build`,
+  `forge run --compiled` and `forge watch` now leave hot reload out, so they compile less code.
+  `forge build --release`, `forge release build` and `forge deploy` keep it. If you deploy a debug binary and
+  patch it with `forge deploy hot`, build it with `forge build --hot-reload`.
+- **`forge test` and `forge interactive` run in March**, in `forge-march`, after the preprocessors, the
+  dependency preflight and the FFI step, which stay in OCaml. Same output, exit status and files. When a
+  project has both a grant that cannot be placed and an FFI step that fails, the FFI error comes first.
+- **`forge audit` runs in March**, in `forge-march`: the plain audit, `--record`, `--inferred` and
+  `--allow-unanalyzable`. Same output, same exit status, same `forge.caps.lock`, and the same
+  `.forge/audit-cache`. It reads each dependency's `needs` with the project's toolchain
+  (`march caps --declared`); with a toolchain from before that command, or `FORGE_MARCH_BIN=off`, forge
+  runs the OCaml audit as before. `--why`, `--laws` and `--release` are unchanged.
+- **`forge build` compiles through `forge-march`.** The checks and preparation before the compile stay
+  in OCaml; the compile, the check of the other files beside it, the summary and the islands run in
+  March. So do the builds `forge run --compiled`, `forge watch`, release and deploy make. Same output
+  and same files. `FORGE_MARCH_BIN=off` runs the OCaml code.
+- **`forge run` (interpreted) and `forge compile` run in March**, in `forge-march`. `forge run` keeps
+  its first part in OCaml (the toolchain install, the dependency preflight, the FFI build, and every
+  `--compiled` or topology run); the program then finds the entry and the library path and runs the
+  interpreter with its own stdin, stdout and stderr. Same output and exit status.
+  `FORGE_MARCH_BIN=off` runs the OCaml code.
 - **`forge check` runs in March**, in `forge-march`, after its dependency preflight (which stays in
   OCaml). Same output, same exit status, and the same check cache: a check passed by one is a cache
   hit for the other. `FORGE_MARCH_BIN=off` runs the OCaml code.
@@ -798,11 +979,21 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
-- **`forge format` runs in March.** A forge built from this repository with `dune build` now formats with
+- **`forge format` runs in March.** `forge format` now formats with
   a formatter written in March (`selfhost/format.march`, on the parser written in March), inside the
   `forge-march` program. The output, the messages and the files left on disk are the same as before;
   `FORGE_MARCH_BIN=off` runs the OCaml code. `march fmt` and the language server still use the OCaml
-  formatter. Release archives do not carry the program yet, so they keep running the OCaml code.
+  formatter.
+- **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
+  typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
+  from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
+  the same, dependency warnings included. On a 230-module application with nine dependencies this takes about
+  2 s off the compile and about 3 s off `march check`. The result is kept under `~/.march/cas/tclayers-v1/`
+  (`forge clean --cas` removes it) and is made again when a dependency's source, the dependency order, a
+  compiler flag or the compiler changes. `MARCH_TYPECHECK_LAYERS=0` turns it off, and
+  `MARCH_TYPECHECK_LAYERS=verify` also runs the whole typecheck and stops if the two differ.
+- **`Datalog.add` and `Datalog.retract` are incremental for every program.** With `not` or a lattice column they
+  used to evaluate everything again. Now only the relations a change reaches are worked out again.
 - **`Decimal` and `Msgpack` ghost functions lost their `_dec` and `_mp` suffixes.** `Decimal.ten_pow_dec`, `scaled_to_dec`, `common_scale_dec`, `order_of_dec`, `round_error_dec` and `half_up_error_dec` are now `ten_pow`, `scaled_to`, `common_scale`, `order_of`, `round_error` and `half_up_error`. The suffixes only worked around the ghost name check, which is fixed. A refinement that names one of them needs the new name.
 - **A `~dl"..."` literal is built once.** The program a rule literal stands for used to be parsed and compiled
   again each time the literal was evaluated, which costs about as much as running it over a few facts. It is now
@@ -845,6 +1036,20 @@ git log is authoritative for exact commits.
   (on a 235-unit application, a one-call edit changed 201 units and now changes 2). Release
   builds emit the same IR as before.
 
+- **Programs that depend on a library with `@[decreases]` functions are checked once, not twice.** A
+  termination metric that follows from the guards around the recursive call is now proved before the
+  rest of the check. It used to be proved at the end, and the whole program was then checked again.
+  On the forgepm application (4 cores) the refinement stage of a compile after an edit drops from
+  9.3 s to 5.2 s, and `march check` from 21.5 s to 17.8 s. No diagnostic changes.
+- **Refinement checking analyses reflection once per pass.** The checker decided which
+  functions are reflected twice in each pass (once assuming every missing termination proof,
+  to know which proofs to look for, and once for real), and the two runs repeated the same walk
+  over the whole program. They now share everything that does not depend on a termination
+  certificate. A scan of every call site per lambda of a specialised call is also gone, and the
+  function a call name refers to is looked up once per module scope. On the
+  forgepm application (4 cores) the refinement stage of a compile after an edit drops from
+  9.1 s to 7.4 s (1.6 s less, median of six alternating runs) and `march check` by about 1.8 s.
+  Diagnostics are unchanged.
 - **Refinement checking does less repeated work on large programs.** The second pass of a
   two-pass check (see the next entry) no longer evaluates the program again to reduce
   `@[by_reduction]` lemmas it already reduced, and several lookups that scanned the whole
@@ -1123,6 +1328,10 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **New guide: [Asking questions about a project](docs/datalog-tooling.md).** One small project, taken through
+  `forge why`, `forge audit --why`, `forge facts --why-cap`, your own rules with `forge facts --rules`, project
+  rules in `forge check`, and contracts as facts. It starts with a short primer on writing Datalog rules and ends
+  with the same rules inside a March program, as a checked `~dl` literal.
 - **Capabilities: "How it fits with the rest of March" corrected.** The Modules row no
   longer says `Cap(X)` parameters are checked at every `use` (a `use` charges only the
   referenced functions' capabilities); the Hot code reload row describes the two deploy
@@ -1292,6 +1501,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The result of `record_put` with a new literal key must be used as a record that has the key.** Returning
+  `record_put(p, "z", 5)` as a `P` whose type has no field `z` is a type error now. Compiled code read the wrong
+  fields from such a record unless the new name sorted last.
 - **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.

@@ -113,7 +113,10 @@ jobs:
               libxml2-dev libxml2-static \
               openssl-dev openssl-libs-static \
               g++ libstdc++-dev \
-              cmake python3 curl
+              cmake python3 curl \
+              clang libucontext-dev
+            # (clang and libucontext-dev: `march --compile --static` builds
+            # forge-march below, the way a user on Alpine would.)
             # /work is the host checkout bind-mounted in; it is owned by the
             # runner user (uid 1001) while this container runs as root, so git
             # refuses it as "dubious ownership" and every plumbing command exits
@@ -188,6 +191,14 @@ jobs:
             mkdir -p _dist/libexec _dist/licenses
             cp .z3-release/z3 _dist/libexec/z3
             cp .z3-release/LICENSE.txt _dist/licenses/z3-LICENSE.txt
+            # forge-march: the commands of forge written in March, compiled by
+            # the compiler just packaged. Static, like the other binaries.
+            # The guard, here and in every step below: this workflow also
+            # rebuilds the archives of older tags (release.yml, by hand), and
+            # v0.10.0 and before have no forge-march and no such script.
+            if [ -f scripts/build-forge-march.sh ]; then
+              scripts/build-forge-march.sh _dist
+            fi
 
       # --- macOS: built on the runner host ---
 
@@ -258,6 +269,11 @@ jobs:
           mkdir -p _dist/libexec _dist/licenses
           cp .z3-release/z3 _dist/libexec/z3
           cp .z3-release/LICENSE.txt _dist/licenses/z3-LICENSE.txt
+          # forge-march: see the Linux leg above. --static on macOS means it
+          # loads nothing outside /usr/lib and /System.
+          if [ -f scripts/build-forge-march.sh ]; then
+            scripts/build-forge-march.sh _dist
+          fi
 
       - name: Save the pinned z3
         if: steps.z3-cache.outputs.cache-hit != 'true'
@@ -277,11 +293,13 @@ jobs:
       #
       # Runs BEFORE `strip`, because strip's `|| true` was the second place the
       # absence was swallowed.
-      - name: Verify the build produced both binaries
+      - name: Verify the build produced every binary
         run: |
           set -euo pipefail
           fail=0
-          for p in _dist/bin/march _dist/bin/forge _dist/libexec/z3 _dist/licenses/z3-LICENSE.txt; do
+          forge_march=""
+          [ ! -f scripts/build-forge-march.sh ] || forge_march=_dist/libexec/forge-march
+          for p in _dist/bin/march _dist/bin/forge _dist/libexec/z3 $forge_march _dist/licenses/z3-LICENSE.txt; do
             if [ ! -f "$p" ]; then
               echo "::error::${{ matrix.platform }}: $p is MISSING — the build did not produce it, or the copy into _dist failed. Refusing to publish an archive with no compiler in it." >&2
               fail=1
@@ -399,9 +417,19 @@ jobs:
                 fail=1
               fi
             done
+            # forge-march has no --version: ask forge what only it can answer.
+            [ -f scripts/build-forge-march.sh ] || continue
+            echo "--- forge runs libexec/forge-march in $image ---"
+            docker run --rm --entrypoint /bin/sh -v "$PWD/_dist:/dist:ro" \
+              -v "$PWD/scripts:/scripts:ro" "$image" \
+              /scripts/check-forge-march.sh /dist || {
+                echo "::error::${{ matrix.platform }}: the packaged forge does not run its forge-march in a bare ${image}." >&2
+                fail=1; }
           done
           echo "--- readelf -d (should list no NEEDED entries) ---"
-          for b in bin/march libexec/z3; do
+          forge_march=""
+          [ ! -f scripts/build-forge-march.sh ] || forge_march=libexec/forge-march
+          for b in bin/march libexec/z3 $forge_march; do
             readelf -d "_dist/$b" | grep NEEDED && {
               echo "::error::${{ matrix.platform }}: _dist/$b has NEEDED entries; it is not statically linked." >&2
               fail=1
@@ -484,6 +512,16 @@ jobs:
             strip _dist/bin/march || true
             strip _dist/bin/forge || true
             strip _dist/libexec/z3 || true
+            strip _dist/libexec/forge-march || true
+          fi
+
+      # On every platform, and after `strip`, so what is tested is what ships.
+      - name: Verify forge runs forge-march
+        run: |
+          if [ -f scripts/build-forge-march.sh ]; then
+            scripts/check-forge-march.sh _dist
+          else
+            echo "${{ inputs.version }} predates forge-march: nothing to check"
           fi
 
       - name: Package archive

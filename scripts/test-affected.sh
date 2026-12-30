@@ -36,6 +36,22 @@ expect dune "@test/runtest-h2-codec" -- runtime/march_hpack.c test/test_h2_codec
 expect suites "stdlib" -- runtime/march_hpack.c runtime/march_h2_frame.h runtime/march_h2_conn.c
 expect dune "@test/runtest-h2-conn" -- runtime/march_h2_conn.c test/test_h2_conn.c
 expect dune "@test/runtest-quic-tls" -- runtime/third_party/ngtcp2/lib/ngtcp2_conn.c test/quic_sim.h test/test_quic_tls.c scripts/quic-tls-test.sh
+expect dune "@test/runtest-h3-conn" -- runtime/march_h3_conn.c runtime/third_party/nghttp3/lib/nghttp3_conn.c test/test_h3_conn.c
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic.c
+expect checks "scripts/quic-march-test.sh" -- stdlib/quic.march
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_sock.c
+expect checks "scripts/http3-test.sh" -- runtime/march_quic_sock.c
+expect checks "scripts/http3-test.sh" -- runtime/march_h3_host.c
+expect checks "scripts/http3-test.sh" -- runtime/march_h3_conn.c runtime/march_h3_ops.h
+expect checks "scripts/http3-test.sh" -- runtime/march_http_evloop.c
+expect checks "scripts/http3-test.sh" -- stdlib/http_server.march
+expect checks "scripts/http3-test.sh" -- test/h3/client.py scripts/http3-test.sh
+expect checks "scripts/h3spec.sh" -- runtime/march_h3_host.c runtime/march_h3_conn.c runtime/march_quic_engine.c
+expect checks "scripts/h3spec.sh" -- test/h3/server.march scripts/h3spec.sh
+expect suites "stdlib" -- runtime/march_h3_host.c
+expect checks "scripts/quic-march-test.sh" -- runtime/march_quic_engine.c
+expect checks "scripts/quic-march-test.sh" -- test/quic/closing.march scripts/quic-march-test.sh
+expect suites "stdlib" -- stdlib/quic.march runtime/march_quic.h
 expect checks "scripts/h2spec.sh" -- runtime/march_h2_conn.c
 expect checks "scripts/h2spec.sh" -- runtime/march_http_evloop.c
 expect checks "scripts/h2spec.sh" -- runtime/march_tls_session.c
@@ -47,6 +63,11 @@ expect checks "test/test_h2_floods.sh" -- test/h2_floods_client.py
 expect dune "@test/runtest-h2-fuzz" -- runtime/march_hpack.c test/fuzz_h2.c scripts/fuzz-h2.sh
 expect suites "stdlib" -- runtime/march_http.c
 expect checks "!scripts/h2spec.sh" -- runtime/march_runtime.c
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_runtime_wasm.c
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_html_hole.h
+expect checks "scripts/test-wasm-islands.sh" -- runtime/march_digest.h runtime/march_wasm_crypto.c bin/wasm_report.ml
+expect suites "stdlib" -- runtime/march_ctx_escape.c
+expect suites "!ALL" -- test/wasm/holes.march runtime/wasm-missing.list scripts/test-wasm-islands.sh
 expect suites "!ALL" -- runtime/march_hpack.c runtime/march_h2_conn.h test/hpack_rfc7541_vectors.h test/test_h2_conn.c
 expect checks "scripts/test-two-node.sh" -- scripts/two-node.sh
 expect checks "scripts/test-two-node.sh" -- scripts/test-two-node.sh
@@ -80,6 +101,9 @@ expect suites "!eval" -- lib/tir/perceus.ml
 expect suites "eval" -- lib/eval/eval.ml
 expect oracles "!ir" -- lib/eval/eval.ml
 expect checks "scripts/check-runtime-sources.sh" -- runtime/march_runtime.c
+expect checks "scripts/check-emit-state.sh" -- lib/tir/llvm_case.ml
+expect checks "scripts/check-emit-state.sh" -- lib/cas/unit_key.ml
+expect checks "scripts/check-emit-state.sh" -- scripts/emit-state.list
 expect checks "scripts/check-tree-sitter.sh" -- lib/parser/parser.mly
 expect oracles "types" -- lib/typecheck/typecheck.ml
 expect suites "stdlib_march" -- test/stdlib/test_list.march

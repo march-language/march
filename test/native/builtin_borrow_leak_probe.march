@@ -114,6 +114,31 @@ mod Main do
     end
   end
 
+  -- The codecs copy their input. zstd and brotli are the same and are left out:
+  -- a program that uses them needs their libraries.
+  pfn leg_codec(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let data = Bytes.from_string("body " ++ int_to_string(n))
+      let hit = match Compress.Gzip.encode(data) do
+        Ok(z) ->
+          match Compress.Gzip.decode(z) do
+          Ok(b) -> Bytes.length(b)
+          Err(_) -> 0
+          end
+        Err(_) -> 0
+      end
+      let raw = match Compress.Deflate.encode(Bytes.from_string(int_to_string(n))) do
+        Ok(z) ->
+          match Compress.Deflate.decode(z) do
+          Ok(b) -> Bytes.length(b)
+          Err(_) -> 0
+          end
+        Err(_) -> 0
+      end
+      leg_codec(n - 1, acc + hit + raw)
+    end
+  end
+
   -- `result` is PRINTED on purpose: a loop whose value is discarded with
   -- `let _ = leg(n, 0)` is a pure call, and the optimizer deletes it, so the
   -- delta measured nothing. The first draft of this probe did exactly that and
@@ -126,6 +151,10 @@ mod Main do
 
   fn main() needs IO.Console do
     let n = 10000
+    leg_codec(5, 0)
+    let z = live_allocs()
+    let r_z = leg_codec(1000, 0)
+    flat("gzip and deflate, there and back", z, r_z)
     leg_eq(5, 0)
     let a = live_allocs()
     let r_a = leg_eq(n, 0)

@@ -271,7 +271,7 @@ mod ForgeCheck do
     if i > 0 && is_space(at(s, i - 1)) do trim_end(s, i - 1) else i end
   end
 
-  pfn trim(s : String) : String do
+  fn trim(s : String) : String do
     let a = trim_start(s, 0)
     let b = trim_end(s, len(s))
     if b <= a do "" else string_slice(s, a, b - a) end
@@ -326,7 +326,7 @@ mod ForgeCheck do
   end
 
   -- True when stderr is a terminal: a child that shares it can tell.
-  pfn stderr_is_tty() : Bool do
+  fn stderr_is_tty() : Bool do
     match Process.run_inherit("sh", ["-c", "test -t 2"]) do
       Ok(Ok(0)) -> true
       _ -> false
@@ -419,7 +419,7 @@ mod ForgeCheck do
     List.any(files, fn f -> ForgeBuildPaths.real(f) == target)
   end
 
-  pfn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
+  fn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
     match loads do
       Nil -> printed
       Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)

@@ -100,7 +100,7 @@ let md_escape s =
   Buffer.contents b
 
 let dbg_module_file () =
-  match !Provenance.module_file with Some f -> f | None -> "<unknown>.march"
+  match Provenance.entry_file () with Some f -> f | None -> "<unknown>.march"
 
 let dbg_file_node (path : string) : int =
   match Hashtbl.find_opt dbg_files path with
@@ -862,14 +862,14 @@ let atom_table_scan_hit ~jit ctx : bool =
    || in_module "call ptr @march_logger_dispatch("
    || in_module "call ptr @march_logger_get_context("
    || in_module "call i64 @march_hash_atom("
-   || (jit && ctx.Llvm_ctx.shape_meta
+   || (jit && ctx.Llvm_ctx.native_rt
        && Hashtbl.length ctx.Llvm_ctx.atom_names > 0))
   && not (buffer_contains ctx.Llvm_ctx.extra_fns
             "define internal ptr @march_atom_to_string")
 
 (* The table's IR for [atom_names], to which the runtime's own atoms are
    added. *)
-let atom_table_ir ~jit ~shape_meta ~wasm32 (atom_names : (int64, string) Hashtbl.t) : string =
+let atom_table_ir ~jit ~native_rt ~wasm32 (atom_names : (int64, string) Hashtbl.t) : string =
   (* Pre-seed the atoms the RUNTIME itself produces (the capability plane's
      :ok/:error from march_send_checked/march_revoke_cap) so they render as
      ":ok"/":error" even when the program never writes those literals —
@@ -925,7 +925,7 @@ let atom_table_ir ~jit ~shape_meta ~wasm32 (atom_names : (int64, string) Hashtbl
      first @march_atom_to_string the dynamic linker found (an earlier
      fragment's, or the runtime's since-removed weak NULL stub) and showed
      "null" for `show(:ok)`. *)
-  if jit && shape_meta then
+  if jit && native_rt then
     Buffer.add_string b
       "declare ptr @march_atom_name_registered(i64)\n\
        declare ptr @march_atom_value_to_string(ptr)\n\
@@ -984,10 +984,9 @@ let atom_table_ir ~jit ~shape_meta ~wasm32 (atom_names : (int64, string) Hashtbl
      fields (march_set_atom_namer, march_runtime.c), and unregister it when
      the module is unloaded (a REPL fragment or hot patch being
      dlclose'd), so the runtime never keeps a pointer into unmapped code.
-     The WASM runtime has no registry ([shape_meta] is the "native runtime
-     present" switch): one program is one module, so the lookup is defined
+     The WASM runtime has no registry ([native_rt] is false): one program is one module, so the lookup is defined
      over the runtime's weak default (march_runtime_wasm.c). *)
-  if not shape_meta then
+  if not native_rt then
     Buffer.add_string b
       "define ptr @march_wasm_atom_name(i64 %h) {\n\
        entry:\n\
@@ -1038,7 +1037,7 @@ let emit_atom_show_table ?(jit = false) ctx =
   if wanted && not ctx.Llvm_ctx.atom_table_defined then begin
     ctx.Llvm_ctx.atom_table_defined <- true;
     Buffer.add_string ctx.Llvm_ctx.extra_fns
-      (atom_table_ir ~jit ~shape_meta:ctx.Llvm_ctx.shape_meta
+      (atom_table_ir ~jit ~native_rt:ctx.Llvm_ctx.native_rt
          ~wasm32:ctx.Llvm_ctx.wasm32 ctx.Llvm_ctx.atom_names)
   end
 
