@@ -119,7 +119,7 @@ void    march_quic_close_endpoint(int64_t e, int64_t d)              { (void)e; 
 #  include <sys/eventfd.h>
 #endif
 
-#define BATCH      MARCH_QUIC_BATCH
+#define BATCH      MARCH_QUIC_TX_BATCH
 #define LINGER_NS  (30000 * MQ_MS)    /* for a connection nobody holds to deliver what it was given */
 #define TX_WAIT_MS 20                 /* for room in the socket; then the datagrams are lost */
 #define MAX_CODE   ((INT64_C(1) << 62) - 1)
@@ -593,16 +593,14 @@ static void driver_main(void *arg) {
     if (!b) { fputs("march: out of memory (QUIC driver)\n", stderr); abort(); }
     int stop = 0, refusing = 0;
     for (;;) {
-        int got = march_quic_sock_recv(&ep->so, ep->rx);
+        int more = march_quic_sock_recv(&ep->so, ep->rx);
         uint64_t now = march_mono_ns();
         mq_conn_t *c;
-        for (int i = 0; i < got; i++) {
-            mq_path_t path;
-            uint8_t ecn;
-            if (ep->rx->mm[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
-            march_quic_sock_path(&ep->so, ep->rx, i, &path, &ecn);
-            if ((c = mq_feed(ep->mq, &path, ecn, ep->rx->buf[i], ep->rx->mm[i].msg_len, now))) attend(ep, c, b);
-        }
+        const mq_path_t *path;
+        const uint8_t *p;
+        uint8_t ecn;
+        for (size_t n; march_quic_sock_next(&ep->so, ep->rx, &path, &ecn, &p, &n);)
+            if ((c = mq_feed(ep->mq, path, ecn, p, n, now))) attend(ep, c, b);
         accept_new(ep);
         while ((c = mq_tick(ep->mq, march_mono_ns()))) attend(ep, c, b);
         do {
@@ -654,7 +652,7 @@ static void driver_main(void *arg) {
             over = st.conns == 0;            /* late packets still need an answer */
         }
         if (over) break;
-        if (got == BATCH || !idle) { march_sched_yield(); continue; }
+        if (more || !idle) { march_sched_yield(); continue; }
 
         uint64_t until = mq_endpoint_deadline(ep->mq);
         if (ep->linger_head && ep->linger_head->linger_until < until) until = ep->linger_head->linger_until;

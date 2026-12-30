@@ -344,7 +344,8 @@ The objects are compiled only for a program that reaches QUIC.
 wakes whoever is parked on it; it is clean under TSAN; and it interoperates with one independent
 implementation in both directions.
 
-**4. Shards and speed.** Shard-carrying IDs, handover between shards, GSO and GRO, finer deadlines
+**4. Shards and speed.** *Done for HTTP/3: `specs/progress/2026-12-29-quic-shards-and-speed.md`. `Quic` has GSO and
+GRO, and still one shard.* Shard-carrying IDs, handover between shards, GSO and GRO, finer deadlines
 if measurement calls for them.
 *Done when* a client changing address mid-transfer keeps its connection, and throughput and CPU
 per GiB on Linux are recorded.
