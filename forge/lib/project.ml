@@ -394,7 +394,7 @@ let known_keys_of_section (name : string) : string list option =
   | "hot-reload.env" -> Some [ "name"; "ssh_host"; "socket"; "public_key" ]
   | "contracts" -> Some [ "no_alloc" ]
   | "refine" -> Some [ "rlimit" ]
-  | _ when has_prefix "archive.task." -> Some [ "command"; "module"; "doc" ]
+  | _ when has_prefix "archive.task." -> Some [ "command"; "module"; "doc"; "compile" ]
   | _ when has_prefix "patch." -> Some dep_table_keys
   | _ when List.exists has_prefix [ "deps."; "dev-deps."; "dev-only-deps."; "test-deps." ] ->
     Some dep_section_keys

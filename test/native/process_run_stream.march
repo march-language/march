@@ -31,6 +31,11 @@ mod ProcessRunStream do
     report("echo", Authority.must(Process.run_stream("echo", ["hello"])))
     report("printf", Authority.must(Process.run_stream("printf", ["a\nb\n\nc\n"])))
     report("no trailing newline", Authority.must(Process.run_stream("printf", ["x\ny"])))
+    -- More than 64 KB: a compiled program used to drop the rest.
+    match Authority.must(Process.run_stream("seq", ["1", "40000"])) do
+      Ok(seq) -> Authority.ignore(println("long: " ++ int_to_string(List.length(Seq.to_list(seq))) ++ " lines"))
+      Err(_) -> Authority.ignore(println("long: error"))
+    end
     report("empty", Authority.must(Process.run_stream("true", [])))
     match Authority.must(Process.run_stream("printf", ["1\n2\n3\n"])) do
       Ok(seq) ->

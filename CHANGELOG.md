@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`compile = true` in `[archive.task.NAME]`.** forge runs the task as a compiled program: `forge bastion.mcp` started
+  in 0.14 s instead of 9 to 12 s. The first run after a change is still interpreted, while forge compiles in the
+  background. See [Archive Management](docs/tooling.md#archive-management) for what to test first.
 - **`System.monotonic_ns()`**: nanoseconds since the process started, to time something that
   `System.monotonic_time()` (milliseconds) is too coarse for. It needs no capability. It is not available with
   `--target js`, and moves in milliseconds in a browser's wasm module.
@@ -361,6 +364,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Process.run` and `Process.run_stream` lost output in compiled programs.** They kept the first 64 KB of a child's
+  stdout and 16 KB of its stderr and dropped the rest without an error. A child that wrote more than a pipe holds to
+  stderr could also hang the program. They now read all of both, as the interpreter does for stdout.
+- **`Seq.from_string_lines` overflowed the stack on long input** in compiled programs (40,000 lines is enough).
+  `Process.run_stream` uses it.
 - **`Compress` and `HttpCompress` leaked their input** in compiled programs: every encode and decode kept a copy of what
   it was given, so a server lost the memory of one uncompressed body per compressed response.
 - **Imports no longer pick up files from `_build`.** The compiler, the editor and `march fmt DIR` also read

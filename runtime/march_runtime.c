@@ -15422,6 +15422,42 @@ static void *spawn_err(const char *cmd, int err) {
    Err when the pipes cannot be made or the command cannot be executed. */
 static void live_proc_reap_sweep(void);
 
+/* What a child wrote to one pipe. */
+typedef struct { char *buf; size_t len, cap; } spawn_capture;
+
+/* Read what is there on [fd] into [c].  1 while there may be more, 0 at the
+   end of the output (or on an error that ends it). */
+static int spawn_capture_read(int fd, spawn_capture *c) {
+    if (c->cap - c->len < 32768) {
+        size_t cap = c->cap ? c->cap * 2 : 65536;
+        char *nb = (char *)realloc(c->buf, cap);
+        if (!nb) {
+            fputs("march: out of memory reading a child process's output\n", stderr);
+            abort();
+        }
+        c->buf = nb;
+        c->cap = cap;
+    }
+    ssize_t nr = read(fd, c->buf + c->len, c->cap - c->len);
+    if (nr > 0) { c->len += (size_t)nr; return 1; }
+    return nr < 0 && (errno == EINTR || errno == EAGAIN);
+}
+
+/* Read both pipes to their end.  They are read together: a child that fills
+   the one nobody is reading blocks, and never closes the other. */
+static void spawn_read_both(int out_fd, spawn_capture *out,
+                            int err_fd, spawn_capture *err) {
+    struct pollfd p[2] = { { out_fd, POLLIN, 0 }, { err_fd, POLLIN, 0 } };
+    while (p[0].fd >= 0 || p[1].fd >= 0) {
+        if (poll(p, 2, -1) < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            break;
+        }
+        if (p[0].fd >= 0 && p[0].revents && !spawn_capture_read(out_fd, out)) p[0].fd = -1;
+        if (p[1].fd >= 0 && p[1].revents && !spawn_capture_read(err_fd, err)) p[1].fd = -1;
+    }
+}
+
 void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
     live_proc_reap_sweep();
     char **argv = spawn_argv_build((march_string *)cmd_obj, args_list);
@@ -15445,23 +15481,16 @@ void *march_process_spawn_sync(void *cmd_obj, void *args_list) {
         return err;
     }
     spawn_argv_free(argv);
-    /* Read stdout and stderr */
-    char out_buf[65536]; size_t out_len = 0;
-    char err_buf[16384]; size_t err_len = 0;
-    ssize_t nr;
-    while (out_len < sizeof(out_buf) &&
-           (nr = read(stdout_pipe[0], out_buf + out_len, sizeof(out_buf) - out_len)) > 0)
-        out_len += (size_t)nr;
-    while (err_len < sizeof(err_buf) &&
-           (nr = read(stderr_pipe[0], err_buf + err_len, sizeof(err_buf) - err_len)) > 0)
-        err_len += (size_t)nr;
+    spawn_capture out = { NULL, 0, 0 }, err = { NULL, 0, 0 };
+    spawn_read_both(stdout_pipe[0], &out, stderr_pipe[0], &err);
     close(stdout_pipe[0]); close(stderr_pipe[0]);
     int status = 0;
-    waitpid(pid, &status, 0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     /* Build ProcessResult(exit_code, stdout, stderr): tag=0, 3 fields */
-    void *out_str = march_string_lit(out_buf, (int64_t)out_len);
-    void *err_str = march_string_lit(err_buf, (int64_t)err_len);
+    void *out_str = march_string_lit(out.buf ? out.buf : "", (int64_t)out.len);
+    void *err_str = march_string_lit(err.buf ? err.buf : "", (int64_t)err.len);
+    free(out.buf); free(err.buf);
     void *pr = march_alloc(16 + 24); /* header(16) + 3 fields * 8 */
     MARCH_FIELD(pr, 0) = exit_code;
     MARCH_FIELD(pr, 1) = (int64_t)out_str;

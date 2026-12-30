@@ -582,3 +582,21 @@
     (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
      (setenv MARCH_TEST_FORGE_BIN %{exe:../bin/main.exe}
       (run %{exe:test_affected.exe})))))))
+
+; test_task_program.ml: archive tasks run as compiled programs
+; (forge/lib/task_program.ml).  Runs the real forge, whose `march` is a wrapper
+; around the just-built compiler, under a private MARCH_HOME.
+(executable
+ (name test_task_program)
+ (modules test_task_program)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv FORGE_TEST_BIN %{bin:forge}
+    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+      (run %{exe:test_task_program.exe})))))))
