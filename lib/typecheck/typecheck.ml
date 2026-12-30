@@ -17095,6 +17095,24 @@ let check_letstar_repl (env : env) (p : Ast.pattern) (e : Ast.expr) : env =
   | Some bindings -> bind_vars bindings env
   | None -> env
 
+(** Check one declaration as a check of its own, and return the environment
+    after it: what the REPL does with each stdlib module and each input.
+
+    The inner [check_decl] is one step of a larger check, which ends by
+    binding every name to its final type ([finish_early]).  A function whose
+    type waited for another one is bound to a placeholder until then, and only
+    this check's own table can resolve that.  So a caller that keeps the
+    environment for later checks needs this one. *)
+let check_decl env (d : Ast.decl) : env =
+  let outer_early = !early in
+  early := new_early_table ();
+  Fun.protect ~finally:(fun () -> early := outer_early) @@ fun () ->
+  let env = check_decl env d in
+  let waited = !early.et_unsettled > 0 || !early.et_later <> [] in
+  let env = finish_early env in
+  if waited then discharge_constraints env Ast.dummy_span;
+  env
+
 (* Capture sets (ocap phase 8a): the pass lives in [Capture]; re-exported
    here because [env] is only nameable through this module's interface. *)
 let capture_analyse = Capture.analyse

@@ -76,6 +76,14 @@ wrapper above a `let` that calls a function below it.
 
 Declarations are not reordered more than before.
 
+- The REPL checks one stdlib module or input at a time with `Typecheck.check_decl`
+  and keeps the environment. That entry point is a check of its own now, with its
+  own table and the final `finish_early`. Without it a function that had waited for
+  another one (`List.pmap`, `Set.contains`) stayed bound to its placeholder, and the
+  REPL printed `#<tag:1>` for a list and `1` for `true`. The stdlib doctests
+  (CI job `conformance`) found it; the `early_use` case "a module checked alone,
+  used by later checks" pins it.
+
 ## Other places with the same hole
 
 All were accepted, and are now refused at the wrong use:

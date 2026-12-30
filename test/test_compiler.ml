@@ -21623,7 +21623,39 @@ let early_use_tests =
   let linear =
     "always_linear type H = H(Int)\n\
      fn eat(h : H) : Int do match h do H(n) -> n end end\n" in
-  [ (* The two programs of the report. *)
+  (* The REPL checks one declaration at a time and uses the result in later,
+     separate checks.  A module's functions must leave their own check with
+     their final types, not a placeholder that only that check can resolve. *)
+  let session = Alcotest.test_case "a module checked alone, used by later checks" `Quick (fun () ->
+      let module T = March_typecheck.Typecheck in
+      let decls src =
+        (March_desugar.Desugar.desugar_module (parse_module ("mod Test do\n" ^ src ^ "\nend")))
+          .March_ast.Ast.mod_decls in
+      let env = T.base_env (March_errors.Errors.create ()) (Hashtbl.create 16) in
+      let env = List.fold_left T.check_decl env
+          (decls "mod M do\n\
+                  fn a(x, n) do if n == 0 do [x] else b(x, n - 1) end end\n\
+                  fn b(x, n) do if n == 0 do [x] else a(x, n - 1) end end\nend") in
+      let later src =
+        let errors = March_errors.Errors.create () in
+        let m = March_desugar.Desugar.desugar_module
+            (parse_module ("mod Later do\n" ^ src ^ "\nend")) in
+        let errs, _ = T.check_module_with_env { env with T.errors = errors } m in
+        messages (List.filter (fun (d : March_errors.Errors.diagnostic) ->
+            d.severity = March_errors.Errors.Error) errs.March_errors.Errors.diagnostics) in
+      List.iter (fun f ->
+          (match T.StrMap.find_opt ("M." ^ f) env.T.vars with
+           | Some (T.Poly ([ _ ], _, _)) -> ()
+           | _ -> Alcotest.failf "`M.%s` is not bound to its generic type" f);
+          Alcotest.(check string) "one type" ""
+            (later (Printf.sprintf "fn f() : List(Int) do M.%s(1, 2) end" f));
+          Alcotest.(check string) "another type" ""
+            (later (Printf.sprintf "fn f() : List(String) do M.%s(\"s\", 2) end" f));
+          let wrong = later (Printf.sprintf "fn f() : List(Int) do M.%s(\"s\", 2) end" f) in
+          if not (contains "String" wrong && contains "Int" wrong) then
+            Alcotest.failf "a wrong use of `M.%s` gave: %S" f wrong) [ "a"; "b" ]) in
+  [ session;
+    (* The two programs of the report. *)
     rejected "a recursive group" ~line:3 string_for_int (b ^ a ^ bad_call);
     rejected "a recursive group, the other order" ~line:3 string_for_int (a ^ b ^ bad_call);
     rejected "an actor's handler, a field of the result" ~line:6 int_for_string
