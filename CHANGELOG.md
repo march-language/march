@@ -672,7 +672,8 @@ git log is authoritative for exact commits.
   preconditions are verified.
 - **`march --check` no longer accepts calls between modules that cannot run.** A library module could name the entry
   module's functions without importing it, or call its private ones; `M.f` was accepted when module `M` has no `f`
-  but the prelude or a builtin does. Each is an error at the call. An error about a module of your own no longer
+  but the prelude or a builtin does, or when `f` is a method of an interface in `M`, which only compiled code could
+  call that way. Each is an error at the call. An error about a module of your own no longer
   says "Unknown module", and using a module-level `let` of a module that is checked later says what to do instead.
 - **The REPL loads modules that call each other.** `:load` and `march repl FILE` reported "Unknown module".
 - **`Yaml.parse` treats `#` as a comment only after white space.** `url: http://h/p#top` lost

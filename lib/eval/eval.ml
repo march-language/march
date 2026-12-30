@@ -178,6 +178,8 @@ let is_type_dispatched_method iface meth =
   | "JsonTo", "to_json" -> true
   | _ -> false
 
+let is_json_iface_name (iface : string) : bool = String.starts_with ~prefix:"Json" iface
+
 (** Whether [iface] is a built-in interface whose value-level dispatch reads
     [impl_tbl] under the shared (iface, type) key (see [is_type_dispatched_method]).
 
@@ -2204,35 +2206,6 @@ let rec assoc_str (name : string) (env : env) : value option =
          | Some tbl -> Hashtbl.find_opt tbl name
          | None -> assoc_str name rest)
 
-(** The type-dispatcher of method [mname] of the general interface [iface]:
-    calls the impl for the runtime type of the first argument. *)
-let dispatcher_of (iface : string) (mname : string) : value =
-  VBuiltin ("$dispatch$" ^ iface ^ "$" ^ mname, fun args ->
-      match args with
-      | arg0 :: _ ->
-        (match dispatch_type_name_of_value arg0 with
-         | Some tname ->
-           (match Hashtbl.find_opt iface_method_tbl (iface, mname, tname) with
-            | Some m -> !iface_dispatch_hook m args
-            | None -> eval_error
-                "no implementation of interface `%s` for type `%s`" iface tname)
-         | None -> eval_error
-             "cannot dispatch interface method `%s`: argument has no dispatchable type" mname)
-      | [] -> eval_error
-          "interface method `%s` called with no arguments" mname)
-
-(** The dispatcher of interface method [m], by the type of its first argument,
-    whichever interface declares it: `App.speak` where `speak` is a method of
-    an interface in `App`.  [None] when no interface has an impl of [m]. *)
-let method_dispatcher (m : string) : value option =
-  match
-    List.sort_uniq compare
-      (Hashtbl.fold (fun (iface, m', _) _ acc -> if m' = m then iface :: acc else acc)
-         iface_method_tbl [])
-  with
-  | [] -> None
-  | iface :: _ -> Some (dispatcher_of iface m)
-
 let lookup name env =
   match assoc_str name env with
   | Some v -> v
@@ -2281,10 +2254,7 @@ let lookup name env =
                when the impl was evaluated. *)
             let rec strip_lookup nm =
               match String.index_opt nm '.' with
-              | None ->
-                (match method_dispatcher nm with
-                 | Some v -> v
-                 | None -> own_module_lookup ())
+              | None -> own_module_lookup ()
               | Some i ->
                 let shorter = String.sub nm (i+1) (String.length nm - i - 1) in
                 match Hashtbl.find_opt module_registry shorter with
@@ -2294,6 +2264,23 @@ let lookup name env =
             strip_lookup name))
     else
       eval_error "unbound variable: %s" name
+
+(** The type-dispatcher of method [mname] of the general interface [iface]:
+    calls the impl for the runtime type of the first argument. *)
+let dispatcher_of (iface : string) (mname : string) : value =
+  VBuiltin ("$dispatch$" ^ iface ^ "$" ^ mname, fun args ->
+      match args with
+      | arg0 :: _ ->
+        (match dispatch_type_name_of_value arg0 with
+         | Some tname ->
+           (match Hashtbl.find_opt iface_method_tbl (iface, mname, tname) with
+            | Some m -> !iface_dispatch_hook m args
+            | None -> eval_error
+                "no implementation of interface `%s` for type `%s`" iface tname)
+         | None -> eval_error
+             "cannot dispatch interface method `%s`: argument has no dispatchable type" mname)
+      | [] -> eval_error
+          "interface method `%s` called with no arguments" mname)
 
 (** Extract parameter names from a single fn_clause (after desugaring,
     all params are FPNamed or FPPat(PatVar)). *)
@@ -4859,10 +4846,7 @@ let rec eval_decl (env : env) (d : decl) : env =
         then current_doc_prefix () ^ type_name
         else type_name
     in
-    let is_json_iface =
-      String.length idef.impl_iface.txt >= 4
-      && String.sub idef.impl_iface.txt 0 4 = "Json"
-    in
+    let is_json_iface = is_json_iface_name idef.impl_iface.txt in
     (* ocap phase 6: an impl method written in a granted package runs under
        the grant, as its compiled twin is wrapped ([Auth_rt.grants] tags an
        impl method by the file its code is written in,
@@ -5264,6 +5248,24 @@ let forward_module_fns (decls : decl list) : env =
           (public_fn_paths "" inner)
       | _ -> []) decls
 
+(** The dispatcher of each method of the general interfaces in [decls], under
+    its bare name.  A module may call a method whose first `impl`, which binds
+    it, is evaluated later: the entry module's always is.  Left out for a name
+    that a builtin has. *)
+let interface_dispatchers (decls : decl list) : env =
+  let rec go acc = function
+    | DInterface (idef, _)
+      when not (is_type_dispatched_iface idef.iface_name.txt
+                || is_json_iface_name idef.iface_name.txt) ->
+      List.fold_left (fun acc (m : method_decl) ->
+          let n = m.md_name.txt in
+          if List.mem_assoc n acc || List.mem_assoc n base_env
+             || List.mem_assoc n task_builtins then acc
+          else (n, dispatcher_of idef.iface_name.txt n) :: acc) acc idef.iface_methods
+    | DMod (_, _, inner, _) -> List.fold_left go acc inner
+    | _ -> acc in
+  List.fold_left go [] decls
+
 (** The modules of [decls] that a module before them imports or aliases. *)
 let imported_before_evaluated (decls : decl list) : decl list =
   let rec paths acc = function
@@ -5296,7 +5298,9 @@ let eval_module_group (env : env) (decls : decl list) : env =
           (env, []) pending in
       if List.length stopped = List.length pending then raise (snd (List.hd stopped))
       else pass env' (List.rev_map fst stopped) in
-  pass (forward_module_fns (imported_before_evaluated decls) @ env) decls
+  let methods =
+    List.filter (fun (n, _) -> not (List.mem_assoc n env)) (interface_dispatchers decls) in
+  pass (forward_module_fns (imported_before_evaluated decls) @ methods @ env) decls
 
 (** The entry module's public functions ([public_fn_paths]).  [] when the
     module has no source file (a string-parsed fixture), where its declarations
@@ -5623,7 +5627,8 @@ let eval_module_env ?launch (m : module_) : env =
             (fun () -> make_recursive_env scope_ref run !scope_ref) in
         scope_ref := run_env;
         (run_env :: acc, run_env))
-      ([], entry_forwards @ library_forwards @ task_builtins @ base_env) runs
+      ([], entry_forwards @ library_forwards @ interface_dispatchers m.mod_decls
+           @ task_builtins @ base_env) runs
   in
   (* Never launched: no [Authority] was defined (or [launch_authority]
      fails closed on a half-defined one). *)

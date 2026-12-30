@@ -46,7 +46,9 @@ the bare name cannot work: the calling module may have its own `f`, or a paramet
 - A capability reached through `App.f` did not count towards `main`'s grant.
 - `M.f` typechecked when the program's module `M` has no `f` and something else in scope is called `f`
   (a builtin, the prelude's, the entry's private `f`). Two library modules had this too.
-- `App.speak`, for a method of an interface in `App`, ran compiled and not interpreted.
+- `App.speak`, for a method of an interface in `App`, passed the check and ran compiled, but not interpreted.
+  Methods are not callable through a module, by decision
+  (`2026-08-03-interface-method-names-qualifiability-disposition.md`), so it is an error at the call now.
 - In the entry file, `App.f` inside a nested module that has its own `f`, or under a parameter `f`,
   meant the nearer one (`strip_entry_self_qual`).
 - The REPL could not load two modules that call each other.

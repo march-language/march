@@ -56,6 +56,9 @@ reject/import_needs check=1 run=1 compile=1
   Module `Helper` imports `App` which requires `Cap(IO.Console)`, but `IO.Console` is not declared in `needs`. [import_cap_missing]
   help: add `needs IO.Console` to the module body.
   3 |   import App
+reject/interface_method check=1 run=1 compile=1
+  `speak` is a method of interface `Speak`, not a function of module `App`. Call it `speak(...)`: the implementation is chosen by the argument's type. [unknown_qualified_name]
+  3 |   fn f(d : App.Dog) : String do App.speak(d) end
 reject/main_grant check=1 run=1 compile=1
   `main` is granted `needs IO.FileRead`, but the program reaches `IO.Console` (reached from `main`: main → Helper.f → log). The grant is a ceiling on the WHOLE program — declaring `needs IO.Console` does not raise it. [cap_grant_exceeded]
   help: add `IO.Console` to `main`'s request (its `needs` clause, or the module's `needs` line when `main` has no clause), or request all of `IO`, or remove the use.

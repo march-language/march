@@ -1,0 +1,4 @@
+-- `speak(d)` and `App.Speak.speak(d)` are the spellings that work.
+mod Helper do
+  fn f(d : App.Dog) : String do App.speak(d) end
+end

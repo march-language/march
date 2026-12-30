@@ -31,7 +31,7 @@ mod Helper do
   fn string_pair(s) do App.pair(s ++ "!") end
   fn noted(s) needs IO.Console do App.note(s) end
 
-  fn talk(d : App.Dog) : String do App.Speak.speak(d) ++ " " ++ App.speak(d) end
+  fn talk(d : App.Dog) : String do App.Speak.speak(d) ++ " " ++ speak(d) end
   fn label(n : Int) : String do App.label(n) end
   fn start() : Int do first end
   fn pos(n : Int) : { v : Int | v > 0 } do App.positive(n) end

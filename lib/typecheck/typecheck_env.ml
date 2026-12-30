@@ -2097,7 +2097,9 @@ let rec note_private_ctors ?(path = "") (decls : Ast.decl list) : unit =
     value: module path -> (member, what it is).  The entry module is here
     under its name, its nested modules both under their own names and below
     it.  Filled by [note_program_members] at the start of a check. *)
-type member_kind = Fn_member | Let_member | Private_member
+type member_kind =
+  | Fn_member | Let_member | Private_member
+  | Method_member of string   (** a method of this interface *)
 
 (* The member name that marks a path as a top-level module of the program. *)
 let top_level_mark = "<top>"
@@ -2117,6 +2119,10 @@ let note_program_members ~(entry : string) ~(entry_file : string) (decls : Ast.d
           add n.Ast.txt (if vis = Ast.Public then Let_member else Private_member)
         | Ast.DExtern (edef, _) ->
           List.iter (fun (ef : Ast.extern_fn) -> add ef.ef_name.txt Fn_member) edef.ext_fns
+        | Ast.DInterface (idef, _) ->
+          List.iter (fun (md : Ast.method_decl) ->
+              if not (List.mem_assoc md.md_name.txt (Hashtbl.find_all program_members (List.hd paths)))
+              then add md.md_name.txt (Method_member idef.iface_name.txt)) idef.iface_methods
         | Ast.DMod (n, _, inner, _) ->
           (* The empty name marks the path as a module, whatever it holds. *)
           let inner_paths = List.map (fun p -> p ^ "." ^ n.Ast.txt) paths in
@@ -2154,19 +2160,26 @@ let written_inside (q : string) (env : env) : bool =
 (** The program module that [name] (`M.f`) is qualified with and that cannot
     answer for it: it has no such public function or `let`, and the reference
     is not written inside it.  The dot-suffix fallback must not then resolve
-    the bare `f`, which is some other `f` (a builtin's, the prelude's). *)
+    the bare `f`, which is some other `f` (a builtin's, the prelude's).
+
+    A method of an interface [M] declares is refused too: a method belongs to
+    its interface, not to the module
+    (specs/progress/2026-08-03-interface-method-names-qualifiability-disposition.md),
+    and the interpreter cannot run the call.  A method of some other interface
+    is left to the fallback. *)
 let program_module_lacks (name : string) (env : env) : bool =
   match split_qualified name with
   | None -> false
   | Some (q, member) ->
     Hashtbl.mem program_members q
-    && (match program_member q member with
-        | None | Some Private_member -> true
-        | Some (Fn_member | Let_member) -> false)
     && not (written_inside q env)
-    && not (StrMap.exists (fun _ (i : Ast.interface_def) ->
-        List.exists (fun (m : Ast.method_decl) -> m.md_name.txt = member) i.iface_methods)
-        env.interfaces)
+    && (match program_member q member with
+        | Some (Fn_member | Let_member) -> false
+        | Some (Private_member | Method_member _) -> true
+        | None ->
+          not (StrMap.exists (fun _ (i : Ast.interface_def) ->
+              List.exists (fun (m : Ast.method_decl) -> m.md_name.txt = member) i.iface_methods)
+              env.interfaces))
 
 (** The module-level `let` that [name] names, or goes through
     (`App.table.go`), in one of the program's own modules. *)
@@ -2305,6 +2318,14 @@ let qualified_error_msg (name : string) (env : env) : string =
     Printf.sprintf "Function `%s` is private to module `%s`." member mod_name
   | Some (mod_name, member) when program_member mod_name member = Some Private_member ->
     Printf.sprintf "Function `%s` is private to module `%s`." member mod_name
+  | Some (mod_name, member)
+    when (match program_member mod_name member with Some (Method_member _) -> true | _ -> false) ->
+    let iface = match program_member mod_name member with
+      | Some (Method_member i) -> i | _ -> "" in
+    Printf.sprintf
+      "`%s` is a method of interface `%s`, not a function of module `%s`. Call it `%s(...)`: \
+       the implementation is chosen by the argument's type."
+      member iface mod_name member
   | Some _ when program_let_of name <> None ->
     (* A module's `let` has a type only once the module is checked.  This
        reference is checked before that: the entry module is always checked
