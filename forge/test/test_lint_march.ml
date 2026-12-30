@@ -376,8 +376,32 @@ let places = {|mod Places do
     on Inc() do panic("handler") end
     on_stop do panic("on-stop") end
   end
+  actor Boss do
+    state { child : Int }
+    init { child: 0 }
+    supervise do
+      strategy one_for_one
+      max_restarts 5 within 60
+      Child child(panic("child-init"))
+    end
+  end
+  actor Moved do
+    state { total : Int }
+    init { total: 0 }
+    migrate old -> { total: panic("migrate") }
+    on Inc() do state end
+  end
+  fn proof(x : Int) : Int do
+    assert x == x by do panic("proof") end
+    x
+  end
   pfn save(x : Int) : Result(Int, String) do Ok(x) end
   pfn f(x : Int, y : Int) : Int do x + y end
+  test "mocked" do
+    mock IO.Console with { print_line: only_in_mock() } do println(only_in_mock_body()) end
+  end
+  pfn only_in_mock() : Int do 1 end
+  pfn only_in_mock_body() : String do "" end
   setup do panic("IN-TEST") end
   describe "group" do
     test "t" do
@@ -388,6 +412,19 @@ end
 |}
 
 (* The other rules in those places. *)
+let app = {|mod Service do
+  app Main do
+    on_start do
+      panic("on-start")
+    end
+    on_stop do
+      panic("on-stop")
+    end
+    panic("app")
+  end
+end
+|}
+
 let deeper = {|mod Deeper do
   pfn save(x : Int) : Result(Int, String) do Ok(x) end
   pfn boom() : Never do panic("x") end
@@ -447,10 +484,14 @@ let patterns = {|mod Patterns do
   type Wrapper = Wrapper(Int)
   type Two = One(Int) | Other
   always_linear type Held = Held(Int)
+  always_linear type Gate = Shut(Int) | Ajar(Int)
   mod Inner do
     type Pair = Pair(Int, Int)
     type Ok2 = Left2(Int) | Right2(Int)
     let (Some(deep)) = Some(1)
+  end
+  mod Again do
+    type Three = Pair(Int, Int) | Triple(Int)
   end
   let (Some(top)) = Some(1)
   let (fine, _) = (1, 2)
@@ -472,6 +513,7 @@ let patterns = {|mod Patterns do
     let { n: Some(r) } = d
     let ((Some(s) as whole), _) = (a, b)
     let (Patterns.One(v)) = d
+    let (Shut(g)) = d
     x
   end
   fn good(a, b) do
@@ -515,7 +557,7 @@ let broken =
 let all_rules =
   [ ("lib/naming.march", naming); ("lib/style.march", style); ("lib/sub/safety.march", safety); ("lib/dead.march", dead);
     ("lib/a.march", actors); ("lib/a/actors.march", actors);
-    ("lib/places.march", places); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped);
+    ("lib/places.march", places); ("lib/app.march", app); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped);
     (* The same panics where they are allowed. *)
     ("test/safety.march", safety); ("lib/x_test.march", safety); ("lib/main.march", safety); ("lib/tests/p.march", safety);
     ("lib/notes.txt", "not March\n"); ("other/skipped.march", naming) ]
@@ -581,13 +623,15 @@ let lines_of out file rule =
 let numbered text = List.mapi (fun i l -> (i + 1, l)) (String.split_on_char '\n' text)
 
 let test_every_place () =
-  let dir = project "places" [ ("lib/places.march", places); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped) ] in
+  let dir = project "places" [ ("lib/places.march", places); ("lib/app.march", app); ("lib/deeper.march", deeper); ("lib/patterns.march", patterns); ("lib/untyped.march", untyped) ] in
   let _, out, _ = compare_on "every place" dir in
   let lines pred text = List.filter_map (fun (i, l) -> if pred l then Some i else None) (numbered text) in
   let check_lines what expected got = Alcotest.(check (list int)) what expected (List.sort_uniq compare got) in
   check_lines "a panic is found wherever it is, but not in a test"
     (lines (fun l -> contains l "panic(" && not (contains l "IN-TEST")) places)
     (lines_of out "places.march" "safety/no-panic-in-lib");
+  check_lines "an app's parts" (lines (fun l -> contains l "panic(") app) (lines_of out "app.march" "safety/no-panic-in-lib");
+  check_lines "functions used in a mock" [] (lines_of out "places.march" "dead-code/unused-private-fn");
   let deeper_lines rule = lines_of out "deeper.march" rule in
   check_lines "discarded results" [ 6; 19; 50 ] (deeper_lines "safety/discard-result");
   check_lines "unreachable code" [ 8; 21 ] (deeper_lines "dead-code/unreachable-after-diverge");
@@ -598,7 +642,7 @@ let test_every_place () =
   let bad = lines (fun l -> contains l "let (Some(" || contains l "let? (Some(" || contains l "let* (Some(") patterns in
   let from = 1 + List.hd (lines (fun l -> contains l "fn bad") patterns) in
   check_lines "partial patterns"
-    (List.sort_uniq compare (bad @ List.init 17 (fun i -> from + i)))
+    (List.sort_uniq compare (bad @ List.init 18 (fun i -> from + i)))
     (lines_of out "patterns.march" "safety/partial-let-pattern");
   let fields = List.filter (fun l -> contains l "[actors/annotate-state-fields]") (String.split_on_char '\n' out) in
   List.iter
