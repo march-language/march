@@ -5016,12 +5016,13 @@ let cap_trees =
   [ ("a project", "p", all [ project; test (starts ^ ticks) ], [ "query"; "coverage"; "query --dir lib"; "query --dir lib/"; "coverage --dir ."; "coverage --dir lib/deep"; "query --dir gone"; "coverage --dir gone"; "query --dir lib/net.march" ]);
     ("from a subdirectory", "p/lib", all [ project; test starts ], [ "query"; "coverage" ]); ("no tests", "p", project, [ "coverage" ]);
     ("everything is reached", "p", all [ toml; files; app; test starts ], [ "coverage" ]);
+    ("a test that calls three functions", "p", all [ project; test "  test \"all\" do\n    let n = String.byte_size(Net.get(App.start(\"x\")))\n    assert n + App.tick() == 2\n  end\n" ], [ "coverage" ]);
     ("a test of the same name in two files", "p", all [ project; test starts; test ~name:"p/lib/app_test.march" (starts ^ "  test \"net\" do assert Net.get(\"a\") == \"a\" end\n") ], [ "coverage"; "query" ]);
     ("files that do not parse", "p", all [ project; test starts; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n"; check_file "p/lib/zbad.march" "mod" ], [ "query"; "coverage" ]);
     ("only files that do not parse", "p", all [ toml; check_file "p/lib/bad.march" "mod Bad do\n  fn (\nend\n" ], [ "query"; "coverage" ]);
     ("nothing declared", "p", all [ toml; check_file "p/lib/p.march" (good "P") ], [ "query"; "coverage" ]); ("no files", "p", toml, [ "query"; "coverage" ]);
     ("hidden and built directories", "p", all [ project; check_file "p/.hid/x.march" "mod X do\n  needs IO.Env\nend\n"; check_file "p/_build/y.march" "mod Y do\n  needs IO.Env\nend\n"; "ln -s . p/lib/loop" ], [ "query"; "coverage" ]);
-    ("an odd name", "p", all [ toml; check_file "p/lib/it's a.march" "mod A do\n  needs IO.Clock\nend\n" ], [ "query"; "coverage" ]);
+    ("odd names", "p", all [ toml; check_file "p/lib/it's a.march" "mod A do\n  needs IO.Clock\nend\n"; check_file "p/lib/back\\slash.march" "mod B do\n  needs IO.Env\nend\n" ], [ "query"; "coverage" ]);
     ("an unknown key", "p", all [ project; "echo 'colour = 1' >> p/forge.toml" ], [ "query"; "coverage"; "query --dir lib" ]); ("a manifest that is broken", "p", all [ project; "echo '[' >> p/forge.toml" ], [ "query"; "coverage" ]);
     ("no project", "o", check_file "o/x.march" "mod X do\n  needs IO.Clock\nend\n", [ "query"; "coverage" ]) ]
 
