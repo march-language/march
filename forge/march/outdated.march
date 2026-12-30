@@ -20,6 +20,8 @@
 --   outdated  PACKAGE VERSION        the newest release, when it is newer
 --   next      PACKAGE VERSION DIR    that release, unpacked
 --   unknown   PACKAGE                the registry did not answer
+--
+-- `warn_clashes` is the one part `forge deps` uses, after an install.
 mod ForgeOutdated do
   needs IO.Console
   needs IO.FileRead
@@ -402,6 +404,15 @@ mod ForgeOutdated do
       section("Not installed, so what they ask for is not known (run `forge deps`):", absent)])
   end
 
+  -- The project and everything installed for it, the project first.
+  pfn installed(world : ForgeProject.FpWorld, proj : ForgeProject.FpProject, lock : List(ForgeLockfile.FkEntry)) : List(FoPackage) do
+    let first = declared(proj)
+    let wave = List.map(first, fn d -> match d do (n, e) -> (proj.root, n, e) end)
+    Cons(package(proj.name, proj.version, first), walk(world, ForgeProject.dep_coords(lock), wave, Nil, Nil))
+  end
+
+  pfn asks_of(packages : List(FoPackage)) : List(FoAsk) do List.flat_map(packages, fn p -> p.asks) end
+
   doc "The part of `forge outdated` after the table."
   fn run(world : ForgeProject.FpWorld, cwd : String, file : String) : Result((), String) do
     match ForgeProject.load(cwd) do
@@ -410,11 +421,8 @@ mod ForgeOutdated do
         match (File.read(file), File.read(proj.root ++ "/forge.lock")) do
           (Ok(Ok(text)), Ok(Ok(lock))) ->
             let f = parse(text)
-            let coords = match ForgeLockfile.of_text(lock) do (entries, _) -> ForgeProject.dep_coords(entries) end
-            let first = declared(proj)
-            let me = package(proj.name, proj.version, first)
-            let packages = Cons(me, walk(world, coords, List.map(first, fn d -> match d do (n, e) -> (proj.root, n, e) end), Nil, Nil))
-            let asks = List.flat_map(packages, fn p -> p.asks)
+            let packages = match ForgeLockfile.of_text(lock) do (entries, _) -> installed(world, proj, entries) end
+            let asks = asks_of(packages)
             match solve(f, asks, next_asks(f)) do
               Err(e) -> Err(e)
               Ok(db) ->
@@ -422,6 +430,54 @@ mod ForgeOutdated do
                 Ok(())
             end
           _ -> Err("cannot read " ++ file ++ " or forge.lock")
+        end
+    end
+  end
+
+  -- `rows` are `clash` facts.  A package under [patch] is left out: there the
+  -- project says on purpose to use something else.
+  pfn warning(root : String, packages : List(FoPackage), f : FoFacts, patched : List(String),
+              rows : List((String, String, String))) : List(String) do
+    let lines = List.filter_map(rows, fn t ->
+      match t do
+        (from, dep, want) ->
+          if List.member(patched, dep) do None
+          else Some("warning: " ++ dep ++ " " ++ version_in(packages, f, dep) ++ " is installed, but "
+                    ++ asker(root, packages, f, from) ++ " asks for \"" ++ want ++ "\"") end
+      end)
+    match lines do
+      Nil -> Nil
+      _ -> List.append(lines, ["  `forge deps` uses the requirement nearest to your project and does not check the others."])
+    end
+  end
+
+  doc """
+  What `forge deps` says after it has installed: each requirement that the
+  installed version does not meet.  Goes by forge.lock alone, so it asks no
+  registry.
+  """
+  fn warn_clashes(world : ForgeProject.FpWorld, cwd : String) : Result((), String) do
+    match ForgeProject.load(cwd) do
+      (_, _, Err(e)) -> Err(e)
+      (_, _, Ok(proj)) ->
+        match File.read(proj.root ++ "/forge.lock") do
+          Ok(Ok(lock)) ->
+            let entries = match ForgeLockfile.of_text(lock) do (es, _) -> es end
+            let locked = List.filter_map(entries, fn e ->
+              match e.version do
+                Some(v) -> Some((e.name, v))
+                None -> None
+              end)
+            let f = { parse("") with locked: locked }
+            let packages = installed(world, proj, entries)
+            let patched = List.map(proj.patches, fn p -> match p do (n, _) -> n end)
+            match solve(f, asks_of(packages), Nil) do
+              Err(e) -> Err(e)
+              Ok(db) ->
+                List.each(warning(proj.name, packages, f, patched, triples(db, "clash")), fn l -> Authority.ignore(IO.warn(l)))
+                Ok(())
+            end
+          _ -> Err("cannot read forge.lock")
         end
     end
   end
