@@ -368,6 +368,7 @@ let run ~changed (module_ : Tir.tir_module) : Tir.tir_module =
         && not (SSet.mem fn.Tir.fn_name roots)
         && not (Inline.never_inline fn.Tir.fn_name)
         && Inline.is_small fn
+        && not (Tir_names.is_update_fn fn.Tir.fn_name)
         && not (Inline.has_pure_body fn))
       module_.Tir.tm_fns
   in

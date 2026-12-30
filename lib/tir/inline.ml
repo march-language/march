@@ -547,7 +547,7 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
        has several callers. Its mismatch arm releases the callback after
        Perceus, so the ordinary purity check excludes it. *)
     let exposes_native_map = fd.Tir.fn_name = "Gpu.map2" in
-    if is_small fd && not is_reloadable && (exposes_native_map || has_pure_body fd) then
+    if is_small fd && not is_reloadable && not (Tir_names.is_update_fn fd.Tir.fn_name) && (exposes_native_map || has_pure_body fd) then
       Hashtbl.add fn_env fd.Tir.fn_name fd
   ) m.Tir.tm_fns;
   let recursive = recursive_candidate_names fn_env in
