@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/type_mismatch_68.march","start_line":10,"start_col":28,"end_line":10,"end_col":34,"message":"expected `String` but got `Int`.","code":"type_mismatch","fix":null,"labels":[],"notes":["The record's field `item` has another type.","Use `int_to_string(x)` to convert an Int to a String."],"category":"TYPE MISMATCH"}

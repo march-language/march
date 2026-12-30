@@ -54,3 +54,13 @@ val emit_field :
 val emit_update :
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
   Llvm_ctx.ctx -> Tir.atom -> (string * Tir.atom) list -> string * string
+
+(** [Tir_names.rc_unique_op]: 1 when this record's count is 1, else 0. *)
+val emit_rc_unique :
+  emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
+  Llvm_ctx.ctx -> Tir.atom -> string * string
+
+(** [Tir_names.record_store_op]: overwrite one field; touches no refcount. *)
+val emit_record_store :
+  emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
+  Llvm_ctx.ctx -> Tir.atom -> string -> Tir.atom -> string * string

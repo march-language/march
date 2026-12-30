@@ -22,4 +22,4 @@ changes acceptance or diagnostics under the switch. 30 public functions (8 stdli
 forgepm's program) get a more specific type. Six dependency functions get a different type
 standalone than inside forgepm today, none in dependency order.
 
-Open follow-up: `specs/todos/2026-12-21-typecheck-order-dependence.md`.
+Follow-up, fixed since: `specs/progress/2026-12-21-typecheck-order-dependence.md`.

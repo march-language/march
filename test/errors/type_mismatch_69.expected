@@ -1,0 +1,18 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_69.march
+
+expected `String` but got `Int`. [type_mismatch]
+
+5 |   fn go() do String.byte_size(id(1)) end
+                                  ^^
+
+    This use expects another result than the definition of `id` gives.
+    Use `int_to_string(x)` to convert an Int to a String.
+
+    `id` returns `Int`:
+
+7 |   fn id(x) do x end
+         ^^
+    run `march --explain type_mismatch`
+
+

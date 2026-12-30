@@ -195,6 +195,7 @@ type env = {
      needs one ([needs_depth]).  Registered with [names], before the
      body is built. *)
   dnames        : (string, string) Hashtbl.t;
+  updates       : (string, unit) Hashtbl.t;   (** in-place update functions built *)
   mutable fns   : Tir.fn_def list;
   mutable ctr   : int;
   (* Locals of the function being rewritten that are bound to the RESULT of a
@@ -1138,6 +1139,149 @@ and tuple_boxed_float (ty : Tir.ty) (fty : Tir.ty) : bool =
   | Tir.TTuple _, Tir.TFloat -> true
   | _ -> false
 
+(* ── In-place record update ────────────────────────────────────────────── *)
+
+(** The function that updates [fields] of a dying record of type [ty] in
+    place, or [None] when that is not done for this type:
+
+      fn __upd$R$$f$g(b, v1, v2) =
+        let u = __rc_is_unique(b) in
+        case u of
+          True -> let o1 = b.f in let o2 = b.g in
+                  __record_store(b, "f", v1); __record_store(b, "g", v2);
+                  drop o1; drop o2; b
+          _    -> let r = { b with f = v1, g = v2 } in drop b; r
+
+    An [EUpdate] borrows its base: it copies every kept field, with a
+    reference taken for each heap one, and the release of the base that
+    follows gives them all back and frees the cell.  When the base was not
+    shared, all of that cancels out except the updated fields.
+
+    [update_base_prefix] says why the parameter's name is reserved.  A field
+    whose slot does not hold its value directly (an unboxed aggregate is boxed
+    there) or whose representation is not known (a type variable) is left to
+    the copy, as is a value whose type is not exactly the field's. *)
+let update_fn_for (env : env) (ty : Tir.ty) (fields : (string * Tir.atom) list)
+  : Tir.var option =
+  let known = match ty with
+    | Tir.TTuple _ -> None
+    | _ -> aggregate_fields env.k_table ty in
+  match known with
+  | None -> None
+  | Some all ->
+    let plain fty = match fty with
+      | Tir.TVar _ -> false
+      | Tir.TCon (n, _) -> Kind.unboxed_of_type_name env.k_table n = None
+      | _ -> true in
+    let field_ty (n, a) =
+      match List.assoc_opt n all with
+      | Some fty when plain fty
+                   && String.equal (mangle fty) (mangle (Tir_names.atom_ty a)) -> Some fty
+      | _ -> None in
+    let tys = List.map field_ty fields in
+    if fields = [] || List.mem None tys then None
+    else begin
+      let tys = List.map Option.get tys in
+      let names = List.map fst fields in
+      let fname = Printf.sprintf "%s%s$$%s" Tir_names.update_fn_prefix (mangle ty)
+          (String.concat "$" names) in
+      if not (Hashtbl.mem env.updates fname) then begin
+        Hashtbl.replace env.updates fname ();
+        fn_scope env @@ fun () ->
+        let var hint v_ty = { Tir.v_name = fresh env hint; v_ty; v_lin = Tir.Unr } in
+        let op name args ret =
+          Tir.EApp ({ Tir.v_name = name;
+                      v_ty = Tir.TFn (List.map Tir_names.atom_ty args, ret);
+                      v_lin = Tir.Unr }, args) in
+        let b = var "updbase" ty in
+        let vals = List.map (var "updv") tys in
+        let olds = List.filter_map (fun (n, fty) ->
+            if Kind.needs_rc_of env.k_table fty then Some (n, var "updo" fty) else None)
+            (List.combine names tys) in
+        let seq = List.fold_right (fun e acc -> Tir.ESeq (e, acc)) in
+        let in_place =
+          List.fold_right (fun (n, o) acc -> Tir.ELet (o, Tir.EField (Tir.AVar b, n), acc)) olds
+            (seq (List.map2 (fun n v ->
+                 op Tir_names.record_store_op
+                   [ Tir.AVar b; Tir.ALit (March_ast.Ast.LitString n); Tir.AVar v ] Tir.TUnit)
+                 names vals)
+               (seq (List.map (fun (_, o) -> drop_op env o) olds) (Tir.EAtom (Tir.AVar b)))) in
+        let r = var "updr" ty in
+        let copied =
+          Tir.ELet (r, Tir.EUpdate (Tir.AVar b, List.map2 (fun n v -> (n, Tir.AVar v)) names vals),
+                    Tir.ESeq (drop_op env b, Tir.EAtom (Tir.AVar r))) in
+        let u = var "updu" Tir.TBool in
+        let body =
+          Tir.ELet (u, op Tir_names.rc_unique_op [ Tir.AVar b ] Tir.TBool,
+            Tir.ECase (Tir.AVar u,
+              [ { Tir.br_tag = "True"; br_vars = []; br_body = in_place } ], Some copied)) in
+        Provenance.note_glue fname (Provenance.Glue_of_types [ ty ]);
+        let fd = { Tir.fn_name = fname; fn_params = b :: vals; fn_ret_ty = ty;
+                   fn_body = body; fn_kind = Tir.FnNormal } in
+        env.fns <- fd :: env.fns
+      end;
+      Some { Tir.v_name = fname; v_ty = Tir.TFn (ty :: tys, ty); v_lin = Tir.Unr }
+    end
+
+(** [let r = { b with .. } in .. dec_rc b ..]: the update and the release of
+    its base, as one call of [update_fn_for]'s function.
+
+    That moves the release up to the update, so what stands between the two
+    must not read [b] nor a value borrowed from it ([let x = b.f] with no
+    reference of its own).  Two things qualify: a release, and a binding that
+    only builds a cell.  Both take over the references they are given, so
+    their operands are owned and do not need [b].  An [inc_rc x] reads [x],
+    which may be borrowed: it stops the search unless [x] was bound after the
+    update.
+
+    The update may be the last step of a longer right-hand side; the steps
+    before it stay where they are. *)
+let update_in_place (env : env) (e : Tir.expr) : Tir.expr option =
+  match e with
+  | Tir.ELet (r, rhs, rest) when Pass_switch.on "update-in-place" ->
+    let rec update wrap = function
+      | Tir.ESeq (a, inner) -> update (fun e -> wrap (Tir.ESeq (a, e))) inner
+      | Tir.ELet (x, a, inner) ->
+        (match update (fun e -> wrap (Tir.ELet (x, a, e))) inner with
+         | Some (_, b, _) when String.equal b.Tir.v_name x.Tir.v_name -> None
+         | found -> found)
+      | Tir.EUpdate (Tir.AVar b, fields)
+        when b.Tir.v_lin = Tir.Unr
+          && not (String.equal r.Tir.v_name b.Tir.v_name)
+          && not (List.exists (function
+              | (_, Tir.AVar v) -> String.equal v.Tir.v_name b.Tir.v_name
+              | _ -> false) fields) -> Some (wrap, b, fields)
+      | _ -> None in
+    let without_release b rest =
+      let is n = function Tir.AVar v -> String.equal v.Tir.v_name n | _ -> false in
+      let rec builds bound = function
+        | Tir.ESeq (Tir.EIncRC a, inner) ->
+          List.exists (fun n -> is n a) bound && builds bound inner
+        | Tir.ETuple args | Tir.EAlloc (_, args) -> not (List.exists (is b) args)
+        | Tir.ERecord fields -> not (List.exists (fun (_, a) -> is b a) fields)
+        | _ -> false in
+      let rec go bound = function
+        | Tir.ESeq (Tir.EDecRC a, rest) when is b a -> Some rest
+        | Tir.ESeq ((Tir.EDecRC _ as d), rest) ->
+          Option.map (fun rest -> Tir.ESeq (d, rest)) (go bound rest)
+        | Tir.ESeq ((Tir.EIncRC a as d), rest) when List.exists (fun n -> is n a) bound ->
+          Option.map (fun rest -> Tir.ESeq (d, rest)) (go bound rest)
+        | Tir.ELet (v, rhs, rest)
+          when not (String.equal v.Tir.v_name b) && builds bound rhs ->
+          Option.map (fun rest -> Tir.ELet (v, rhs, rest)) (go (v.Tir.v_name :: bound) rest)
+        | _ -> None in
+      go [ r.Tir.v_name ] rest in
+    (match update Fun.id rhs with
+     | None -> None
+     | Some (wrap, b, fields) ->
+       match without_release b.Tir.v_name rest with
+       | None -> None
+       | Some rest ->
+         Option.map (fun f ->
+             Tir.ELet (r, wrap (Tir.EApp (f, Tir.AVar b :: List.map snd fields)), rest))
+           (update_fn_for env b.Tir.v_ty fields))
+  | _ -> None
+
 (* ── Closure environments ──────────────────────────────────────────────── *)
 
 (** The 1-based [$fvN] indices of the [Repr.Unboxed] aggregates among a
@@ -1908,7 +2052,7 @@ let rec rewrite env (e : Tir.expr) : Tir.expr =
   match dead_clo_pair env e with
   | Some rest -> rewrite env rest
   | None ->
-  match e with
+  match Option.value (update_in_place env e) ~default:e with
   | Tir.EDecRC (Tir.AVar c) when Hashtbl.mem env.clo_caps c.Tir.v_name ->
     dead_clo_release env c (Hashtbl.find env.clo_caps c.Tir.v_name)
   | Tir.EDecRC a -> rewrite_dec env a e
@@ -2026,7 +2170,7 @@ let releaser ~(k_table : Kind.table) (m : Tir.tir_module)
   : (Tir.var -> Tir.expr) * (unit -> Tir.fn_def list) =
   let env = { type_defs = m.Tir.tm_types;
               collision_set = Collision_set.compute m.Tir.tm_types; k_table;
-              names = Hashtbl.create 32; dnames = Hashtbl.create 8; fns = []; ctr = 0;
+              names = Hashtbl.create 32; dnames = Hashtbl.create 8; updates = Hashtbl.create 8; fns = []; ctr = 0;
               owned_locals = Hashtbl.create 1; clo_caps = Hashtbl.create 1;
               binder_tys = Hashtbl.create 1 } in
   let glue () =
@@ -2045,7 +2189,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
   let k_table = match k_table with Some t -> t | None -> Kind.of_module m in
   let collision_set = Collision_set.compute m.Tir.tm_types in
   let env = { type_defs = m.Tir.tm_types; collision_set; k_table;
-              names = Hashtbl.create 32; dnames = Hashtbl.create 8; fns = []; ctr = 0;
+              names = Hashtbl.create 32; dnames = Hashtbl.create 8; updates = Hashtbl.create 8; fns = []; ctr = 0;
               owned_locals = Hashtbl.create 64;
               clo_caps = Hashtbl.create 16;
               binder_tys = Hashtbl.create 16 } in

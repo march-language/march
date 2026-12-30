@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`MARCH_FRONTEND`: the compiler can parse through the frontend written in March.** Build it with `dune
+  build selfhost/bin/march-frontend` and set the variable to its path; unset, the OCaml frontend runs as
+  before. An experiment, off by default: see `selfhost/README.md`, "The seam".
 - **`forge outdated` says what holds a dependency back.** Under the table it names each
   requirement that does not allow the newest release, whether a newer release of the package that
   asks would, and the newest version that every requirement allows. It also lists what the next
@@ -489,9 +492,42 @@ git log is authoritative for exact commits.
   It is now passed over as a directory, and a dangling `.march` link reaches the compiler, which
   says it cannot read the file.
 
+- **Carets after two soft keywords in a row.** In code such as `on loop(x)` or `not not (x)`, the token after the
+  two words was reported where the first word ended, or on an earlier line, so a diagnostic could point at the
+  wrong place.
+- **The formatter accepts a bare carriage return.** A file with a `\r` that is not part of a `\r\n` pair was
+  left unformatted ("This is a formatter bug") by `march fmt` and `forge format`. The compiler reads it as a line
+  break, and the formatter now does too and writes a newline there. Inside a plain string it is kept.
+- **The formatter no longer refuses seven syntax forms.** `march fmt` and `forge format` left a
+  file unformatted ("This is a formatter bug") when it used a list comprehension, `spawn` with
+  arguments, an atom variant (`:ok`), `import A.{B, c}` with an upper-case name, one attribute
+  name with and without a payload, type-variable bounds (`fn f[a : Eq](...)`) or `type T a b` in
+  a `sig`. Each now prints as written. `spawn(Worker(a, b))` prints as `spawn(Worker, a, b)`
+  (the same program), and `type E = {}` no longer prints as `{  }`.
+- **`main` no longer dies at a few thousand levels of recursion.** A compiled program's `main` now has a stack
+  limit of 256 MiB (it was 1 MiB, the limit of every green thread), committed as it grows;
+  `MARCH_MAIN_STACK_MB` changes it. Tasks and actors keep 1 MiB. See "Stack size" in the parallelism chapter.
+
+- **A syntax error inside `${...}` no longer disturbs the next parse in the same process.** The lexer kept its
+  place inside a string interpolation in global state. A parse that stopped there left it set, so the next parse
+  (the next file in the language server, the next REPL input) read its first stray `}` as the end of an
+  interpolation and lexed the code after it as string text; the error was then reported lines away from the
+  brace. Every parse now starts from a clean lexer.
+
+- **A `match` inside a call, on a later line of a match arm, parses.** `foo(match y do ... end)`
+  written after another statement in an arm's body was rejected with a syntax error on the next
+  line: the parser's token filter handed on `match do y` in place of `match y do`. The same
+  mistake could reach a `choose` or a continuation line (`|> f`) in that position.
 - **An error names a record type only when the field types match.** A record with the same field names as a
   declared type but other field types was reported under that type's name. A refused `derive Relation` pattern
   now shows the pattern's own type.
+- **A call checked before a generic function's definition is now compared with it.** Wrong programs typechecked: in
+  `fn b(r, k) do if k == 0 do r + 1 else a(r, k - 1) end end` with a matching `fn a`, `a("s", 3)` was accepted and
+  native code added 1 to the string's address. The same went for a function used above its definition from an actor,
+  an `impl`, a test, a module-level `let`, a function above such a `let`, a nested module, or a library module that
+  calls into the program's entry module. The error is at the wrong
+  use and names what the definition expects. Uses at several types stay legal, and some that were refused by mistake,
+  such as `id(1)` and `id("s")` in one actor handler above `fn id(x) do x end`, are now accepted.
 - **Your function can share a name with a ghost function inside a module you load.** A program with its own `date_y` failed with a `ghost_misuse` error reported inside `stdlib/datetime.march`, because the ghost name check compared against the whole program. It now compares against the ghost function's own file, plus globals and builtins.
 - **`forge toolchain list` no longer stops on a dangling link.** A link under `~/.march/versions`
   whose target is gone ended the command with an internal error. It is skipped now.
@@ -952,6 +988,11 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`{ r with field: v }` updates the record in place when nothing else holds it.** It used to copy the
+  whole record every time. `@[no_alloc]` now accepts such an update.
+- **A `match` on string literals is faster.** Compiled code switches on the length and compares the
+  bytes inline, where it called the runtime once per arm.
 - **`forge outdated`, `forge deps`, `forge add`, `forge toolchain install`, `forge upgrade` and the archive
   commands (`forge install`, `uninstall`, `archives`, `update`, `verify`) run in March**, in `forge-march`. Same output, exit status and files.
   Commands that check dependencies first now also download a damaged package in March, and work out the flags
@@ -1001,6 +1042,11 @@ git log is authoritative for exact commits.
   The March program used to collect a child's output and print it when the child had ended; it now
   gives the child its own stdout and stderr (`Process.run_inherit`), as the OCaml code does.
 
+- **`forge format` runs in March.** `forge format` now formats with
+  a formatter written in March (`selfhost/format.march`, on the parser written in March), inside the
+  `forge-march` program. The output, the messages and the files left on disk are the same as before;
+  `FORGE_MARCH_BIN=off` runs the OCaml code. `march fmt` and the language server still use the OCaml
+  formatter.
 - **A project's dependencies are typechecked once.** A build of a project that has dependencies used to
   typecheck every dependency module again on each build. The compiler now keeps the result of that check and,
   from the third build on, typechecks only the project's own modules; what it accepts, rejects and prints is
