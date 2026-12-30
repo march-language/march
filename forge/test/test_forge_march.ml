@@ -4423,7 +4423,8 @@ let prepare_trees =
     ("a preprocessor that is not there", all [ usual ~rest:"[preprocessors]\n\".tpl\" = \"pre2 2>/dev/null\"\n" (); check_file "p/lib/b.tpl" "b" ], [ "$F build" ]); ("only what the preprocessors make", all [ app ~rest:("type = \"lib\"\n" ^ pre) (); check_file "p/src/c.tpl" "c" ], [ "$F build" ]);
     ("nothing to build", all [ app ~rest:pre (); "mkdir p/lib" ], [ "$F build"; "$F build --target js" ]); ("a library with nothing in it", app ~rest:"type = \"lib\"\n" (), [ "$F build" ]);
     ("npm packages", usual ~rest:js (), [ "$F build --target js; $F build --target javascript"; "$F build"; "$F --offline build --target js"; "touch no_npm; $F build --target js" ]);
-    ("a package.json that names them", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\", \"preact\": \"^10.0.0\" } }\n" ], [ "$F build --target js" ]); ("a package.json that names one", all [ usual ~rest:js (); check_file "p/package.json" "{ \"dependencies\": { \"@a/b\": \"1.2\" } }\n" ], [ "$F build --target js" ]);
+    ("a package.json that names them", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\", \"preact\": \"^10.0.0\" } }\n" ], [ "$F build --target js" ]); ("a package.json that names one", all [ usual ~rest:js (); check_file "p/package.json" "{ \"scripts\": {}, \"dependencies\": { \"@a/b\": \"1.2\" } }\n" ], [ "$F build --target js"; "touch no_npm; $F build --target js" ]);
+    ("a package.json that is empty", all [ usual ~rest:js (); check_file "p/package.json" "\n" ], [ "$F build --target js" ]);
     ("a package.json that cannot be written", all [ usual ~rest:js (); "mkdir p/package.json" ], [ "$F build --target js" ]); ("npm packages of a library", all [ app ~rest:("type = \"lib\"\n" ^ js) (); check_file "p/lib/p.march" (good "P") ], [ "$F build --target js" ]);
     ("protocols", all [ usual (); check_file "p/lib/q.march" "@[endpoints]\n"; check_file "p/.forge/protocols/B b.json" "{}"; check_file "p/.forge/protocols/A.json" "{}"; check_file "p/.forge/protocols/no.txt" "" ], [ "$F build"; "$F run --compiled"; "$F query fn main" ]);
     ("protocols, for the first time", all [ app (); check_file "p/lib/p.march" "-- @[endpoints]\n" ], [ "$F build" ]); ("kept protocols, and none declared", all [ usual (); check_file "p/.forge/protocols/A.json" "{}" ], [ "$F build" ]);
@@ -4454,14 +4455,14 @@ let test_prepare_agrees () =
           let ((status, out, err, left) as ocaml) = outcome "off" in
           check_same_outcome (Printf.sprintf "%s, `%s`" name form) ocaml (outcome march_forge);
           note "worked" (status = 0); note "failed" (status <> 0); note "installed" (has "Installing to" err); note "offline" (has "refusing to" err); note "preprocessed" (has "[preprocess] " out);
-          note "npm" (has "npm install --silent in p" out); note "baselines" (has "--protocol-baseline" left); note "topology" (has "--topology" left); note "drift" (has "forge.lock records" err); note "frozen" (has "--frozen forbids" err))
+          note "npm" (has "npm install --silent in p" out); note "npm kept" (has "npm pkg set dependencies[preact]=^10.0.0 in p" out && has "\"scripts\"" left); note "baselines" (has "--protocol-baseline" left); note "topology" (has "--topology" left); note "drift" (has "forge.lock records" err); note "frozen" (has "--frozen forbids" err))
         forms)
     prepare_trees;
   List.iter
     (fun (what, least) ->
       let n = Option.value ~default:0 (Hashtbl.find_opt seen what) in
       if n < least then Alcotest.failf "%s: only %d" what n)
-    [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
+    [ ("worked", 40); ("failed", 18); ("installed", 5); ("offline", 4); ("preprocessed", 10); ("npm", 5); ("npm kept", 2); ("baselines", 2); ("topology", 2); ("drift", 2); ("frozen", 1) ];
   (* What only a deploy passes. *)
   let _, _, _, left =
     fresh_outcome t ~setup:(prepare_base t ^ " && mkdir -p p/lib && printf '[package]\\nname = \"p\"\\n' > p/forge.toml && echo '-- @[endpoints]' > p/lib/p.march") ~inspect ~dir:"p" ~env:path

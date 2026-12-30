@@ -168,13 +168,33 @@ mod ForgePrepare do
     end
   end
 
-  doc "Install the npm packages of forge.toml's [js_deps], for a JavaScript build."
+  -- npm sets the entries that a package.json lacks and keeps the rest of it.
+  pfn update_package_json(root : String, path : String, missing : List((String, String))) : Result((), String) do
+    let entries = List.map(missing, fn d -> quoted("dependencies[" ++ Tuple.first(d) ++ "]=" ++ Tuple.second(d)))
+    let rc = sh("cd " ++ quoted(root) ++ " && npm pkg set " ++ string_join(entries, " ") ++ " 2>&1")
+    if rc != 0 do Err("could not add [js_deps] to " ++ path ++ " (npm pkg set: exit " ++ int_to_string(rc) ++ ")")
+    else
+      out("  [js_deps] updated package.json")
+      Ok(())
+    end
+  end
+
+  doc """
+  Install the npm packages of forge.toml's [js_deps], for a JavaScript build.
+  A package.json that is there is the author's; without one, forge writes one.
+  """
   fn npm_packages(proj : ForgeProject.FpProject) : Result((), String) do
     if proj.js_deps == Nil do Ok(())
     else
       let path = join(proj.root, "package.json")
       let text = read(path)
-      if List.all(proj.js_deps, fn d -> string_contains(text, js_dep(d))) do () else write_package_json(proj, path) end
+      let missing = List.filter(proj.js_deps, fn d -> !string_contains(text, js_dep(d)))
+      let? _ = if List.is_empty(missing) do Ok(())
+        else if ForgeToml.trim(text) != "" do update_package_json(proj.root, path, missing)
+        else
+          write_package_json(proj, path)
+          Ok(())
+        end end
       let? _ = ForgeOffline.permit("run `npm install` for [js_deps]", "Build once with network access so npm can populate node_modules/.")
       let rc = sh("cd " ++ quoted(proj.root) ++ " && npm install --silent 2>&1")
       out("  [js_deps] npm install...")

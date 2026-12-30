@@ -342,7 +342,7 @@ mod App do
 end
 ```
 
-Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` will write a `package.json` and run `npm install` automatically:
+Declare npm dependencies in forge.toml under `[js_deps]`. `forge build --target js` puts them in `package.json` and runs `npm install` automatically. It writes that file if you have none, and otherwise only adds the entries that are missing:
 
 ```toml
 [js_deps]

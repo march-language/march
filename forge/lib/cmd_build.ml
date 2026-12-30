@@ -1444,7 +1444,9 @@ let run_preprocessors ~proj ~src_dir ~gen_dir =
     !count
   end
 
-(** Write package.json and run npm install for [js_deps] declared in forge.toml.
+(** Put the [js_deps] of forge.toml in package.json and run npm install.  A
+    package.json that is there is the author's: npm sets the entries that it
+    lacks and keeps the rest.  Without one, forge writes one.
     Called before JS compilation so imported npm packages are available.
     No-op when js_deps is empty. *)
 let ensure_js_deps ~root (proj : Project.project) =
@@ -1468,20 +1470,26 @@ let ensure_js_deps ~root (proj : Project.project) =
         with _ -> ""
       else ""
     in
-    (* Only write if the deps section would change.
-       Simple heuristic: check if every declared dep appears verbatim in the file. *)
-    let needs_write =
-      not (List.for_all (fun (name, ver) ->
-        let needle = Printf.sprintf {|"%s": "%s"|} name ver in
-        let len = String.length existing - String.length needle in
-        let found = ref false in
-        for i = 0 to len do
-          if String.sub existing i (String.length needle) = needle then found := true
-        done;
-        !found
-      ) proj.Project.js_deps)
+    let missing =
+      List.filter (fun (name, ver) ->
+          let needle = Printf.sprintf {|"%s": "%s"|} name ver in
+          let len = String.length existing - String.length needle in
+          let rec at i = i <= len && (String.sub existing i (String.length needle) = needle || at (i + 1)) in
+          not (at 0)) proj.Project.js_deps
     in
-    if needs_write then begin
+    let ( let* ) = Result.bind in
+    let* () =
+    if missing = [] then Ok ()
+    else if String.trim existing <> "" then begin
+      let entry (name, ver) = Filename.quote (Printf.sprintf "dependencies[%s]=%s" name ver) in
+      match
+        Sys.command (Printf.sprintf "cd %s && npm pkg set %s 2>&1" (Filename.quote root)
+                       (String.concat " " (List.map entry missing)))
+      with
+      | 0 -> Printf.printf "  [js_deps] updated package.json\n%!"; Ok ()
+      | rc -> Error (Printf.sprintf "could not add [js_deps] to %s (npm pkg set: exit %d)" pkg_path rc)
+    end
+    else begin
       let pkg_name = proj.Project.name in
       let pkg_version = proj.Project.version in
       let json =
@@ -1500,8 +1508,9 @@ let ensure_js_deps ~root (proj : Project.project) =
         output_string oc json; close_out oc;
         Printf.printf "  [js_deps] wrote package.json\n%!"
        with Sys_error _ ->
-         Printf.eprintf "  [js_deps] warning: could not write %s\n%!" pkg_path)
-    end;
+         Printf.eprintf "  [js_deps] warning: could not write %s\n%!" pkg_path);
+      Ok ()
+    end in
     match
       Net_gate.command ~what:"run `npm install` for [js_deps]"
         ~remedy:"Build once with network access so npm can populate node_modules/."

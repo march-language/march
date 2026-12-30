@@ -368,6 +368,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge build --target js` keeps your `package.json`.** When an entry of `[js_deps]` was missing from it, forge
+  replaced the whole file, and `scripts`, `devDependencies` and packages you had added were lost. It adds the
+  missing entries now, with `npm pkg set`.
 - **`forge ffi add-rust NAME` keeps a crate that is already there.** Run a second time, it replaced `src/lib.rs` with
   the example. It also said to put `crate = "NAME"` in `forge.toml`, which `forge build` does not find: the path is
   `native/NAME`. `--dir` can name a directory whose parents do not exist yet.
