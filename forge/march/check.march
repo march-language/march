@@ -420,18 +420,27 @@ mod ForgeCheck do
   end
 
   fn warn_loads(world : ForgeProject.FpWorld, printed : List(String), loads : List(ForgeBuildPaths.FbLoaded)) : List(String) do
-    match loads do
-      Nil -> printed
-      Cons(ForgeBuildPaths.FbLoaded(path, ws), rest) -> warn_loads(world, ForgeWarn.fresh(world, printed, path, ws), rest)
-    end
+    ForgeWarn.loads(world, printed, loads)
+  end
+
+  -- What a check did: it passed; or it needs forge to download a dependency
+  -- first, with the warnings it has printed so far (as ForgeWarn keeps them).
+  type FxDone = FxPassed | FxHandBack(List(String))
+
+  -- The dependencies against forge.lock, unless forge has done that.
+  pfn dependencies(world : ForgeProject.FpWorld, checked : Bool, printed : List(String), proj : ForgeProject.FpProject)
+      : (List(String), ForgeDepsCheck.FdOutcome) do
+    if checked do (printed, ForgeDepsCheck.FdPassed)
+    else ForgeDepsCheck.preflight(world, printed, proj.root, ForgeBuildPaths.build_scope(false, proj)) end
   end
 
   doc """
-  `forge check`, from after the dependency preflight: check every `.march`
-  file under lib/ and, for an app or a tool, the entry file.  Prints the
-  summary line and `checked N file(s) in <lib>`.
+  `forge check`: compare the dependencies with forge.lock (unless
+  `deps_checked`), then check every `.march` file under lib/ and, for an app
+  or a tool, the entry file.  Prints the summary line and `checked N file(s)
+  in <lib>`.
   """
-  fn run(world : ForgeProject.FpWorld, env : FxEnv, cwd : String) : Result((), String) do
+  fn run(world : ForgeProject.FpWorld, env : FxEnv, cwd : String, deps_checked : Bool) : Result(FxDone, String) do
     let t0 = Authority.must(System.now_ms())
     match ForgeProject.load(cwd) do
       (path, ws, loaded) ->
@@ -448,30 +457,39 @@ mod ForgeCheck do
             end
             if List.is_empty(files) && !has_entry do Err("no .march files found in " ++ lib_dir)
             else
-              match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
-                (granted, loads) ->
-                  let _ = warn_loads(world, printed, loads)
-                  match (granted, entry) do
-                    (Err(e), _) -> Err(e)
-                    (_, Some(Err(e))) -> Err(e)
-                    (Ok(prefix), _) ->
-                      let all_files = match entry do
-                        Some(Ok(entry_path)) ->
-                          if has_real(files, ForgeBuildPaths.real(entry_path)) do files else Cons(entry_path, files) end
-                        _ -> files
-                      end
-                      let cache_dir = join(proj.root, join(".forge", "check-cache"))
-                      match check_all(env, proj.kind == "lib", prefix, cache_dir, all_files) do
-                        (failed, errors, warnings) ->
-                          println(summary(Authority.must(System.now_ms()) - t0, errors, warnings))
-                          if failed > 0 do Err("typecheck failed")
-                          else
-                            println("checked " ++ int_to_string(List.length(all_files)) ++ " file(s) in " ++ lib_dir)
-                            Ok(())
-                          end
-                      end
-                  end
+              match dependencies(world, deps_checked, printed, proj) do
+                (printed2, ForgeDepsCheck.FdHandBack) -> Ok(FxHandBack(printed2))
+                (_, ForgeDepsCheck.FdRefused(e)) -> Err(e)
+                (printed2, ForgeDepsCheck.FdPassed) -> check_files(world, env, cwd, t0, printed2, proj, lib_dir, files, entry)
               end
+            end
+        end
+    end
+  end
+
+  pfn check_files(world : ForgeProject.FpWorld, env : FxEnv, cwd : String, t0 : Int, printed : List(String), proj : ForgeProject.FpProject,
+                  lib_dir : String, files : List(String), entry : Option(Result(String, String))) : Result(FxDone, String) do
+    match ForgeBuildPaths.lib_path_env(world, env.march_home, cwd, false, true, proj) do
+      (granted, loads) ->
+        let _ = warn_loads(world, printed, loads)
+        match (granted, entry) do
+          (Err(e), _) -> Err(e)
+          (_, Some(Err(e))) -> Err(e)
+          (Ok(prefix), _) ->
+            let all_files = match entry do
+              Some(Ok(entry_path)) ->
+                if has_real(files, ForgeBuildPaths.real(entry_path)) do files else Cons(entry_path, files) end
+              _ -> files
+            end
+            let cache_dir = join(proj.root, join(".forge", "check-cache"))
+            match check_all(env, proj.kind == "lib", prefix, cache_dir, all_files) do
+              (failed, errors, warnings) ->
+                println(summary(Authority.must(System.now_ms()) - t0, errors, warnings))
+                if failed > 0 do Err("typecheck failed")
+                else
+                  println("checked " ++ int_to_string(List.length(all_files)) ++ " file(s) in " ++ lib_dir)
+                  Ok(FxPassed)
+                end
             end
         end
     end

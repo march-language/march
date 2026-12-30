@@ -368,6 +368,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A changed file in a dependency could pass the check against `forge.lock`.** If a package held a symbolic link that
+  leads nowhere, forge left some of the files beside it out of the package's hash, and which ones could differ between
+  machines. They all count now. The hash of such a package changes: run `forge deps` and commit the new `forge.lock`.
 - **A compiled call to your own `compare`, `eq`, `show` or `hash` in another module could run the wrong function.**
   If a library module defined one of these names (or a name an interface declares as a method), compiled code
   called the interface's implementation for the argument's type instead, and gave a wrong answer with no error.
